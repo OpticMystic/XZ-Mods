@@ -83,6 +83,7 @@ enum xz_shell_field {
  XZ_SHELL_F_AUTO_CUE,
  XZ_SHELL_F_KEY_PROOF,
  XZ_SHELL_F_RAM_ONLY,
+ XZ_SHELL_F_LIVE_NOTE,
  XZ_SHELL_FIELD_COUNT
 };
 /* The deck carries the 3-stem waveform layer (struct xz_shell_deck stems, XZ_SHELL_F_STEM_WAVE). */
@@ -190,6 +191,10 @@ struct xz_shell_deck {
  /* 3-stem layer, covering the track from 0 like wave: low = drums, mid = harmonics, high = vocal, each
     0..255 with the loudest stem's peaks at full height. It may arrive seconds after wave, or never. */
  struct xz_shell_wave stems;
+ /* Optional per-column validity bitset for stems ((stems.count + 7) / 8 bytes, bit i = column i analysed).
+    NULL means every column of stems is valid (complete waveform). While non-NULL (a live stem waveform
+    building progressively from the playhead outward), unanalysed columns fall back to wave / overview. */
+ const uint8_t *stems_valid;
  uint8_t stem_muted;                 /* XZ_SHELL_F_STEM_MUTE: bit 0 drums, 1 harmonics (INST), 2 vocal. Known
                                         only while the deck plays 3 local stems: then the PLAY screen shows
                                         its DRUMS / VOCAL / INST mute buttons */
@@ -229,6 +234,19 @@ struct xz_shell_deck {
     place; title, times, BPM, tempo, key, lamps and cues stay as they are. The card goes when a waveform arrives
     (the same USB back, or a track loaded from another) or the RAM copy ends. */
  int ram_only;
+ /* XZ_SHELL_F_LIVE_NOTE: while the deck is on its way to live stems from a computer or phone, the words for the
+    place its stem buttons will take (live_stems.h xz_live_stems_note): "LIVE STEMS · WAITING FOR DECK 1",
+    "SEPARATING", "ARRIVING", or a failure. live_note_level 1 a stage, 2 a failure; 0 nothing. The bar beside the
+    words is live (live_progress.h): fill per mille toward usable (never down within a job), moving while the
+    amount is unknown, eta_s seconds left when measured (-1 none). Once the stems play at the playhead the words
+    go, the stem buttons take the place, and `whole` (per mille of the track built) underlines them until the
+    track is whole. Nothing covers a waveform. */
+ char live_note[64];
+ int live_note_level;
+ /* behind (stage USABLE): the store does not cover the playhead, the full mix plays there; the stem buttons stay
+    and act on release of the wait, drawn as not acting with "WAIT D<turn>" (another deck has the stems server
+    first) or "BUILDING" (turn 0). live_progress.h. */
+ struct xz_shell_live { uint8_t stage, moving; uint16_t fill, whole; int32_t eta_s; uint8_t behind, turn; } live;
 };
 
 /* Actions the runtime can execute. A missing bit hides or disables the control. */
@@ -270,6 +288,7 @@ struct xz_shell_settings {
    flagship blank convention. Strings are runtime-owned. */
 enum xz_shell_fx_field { XZ_SHELL_FX_F_ON, XZ_SHELL_FX_F_NAME, XZ_SHELL_FX_F_BEAT, XZ_SHELL_FX_F_CHANNEL,
  XZ_SHELL_FX_F_LEVEL, XZ_SHELL_FX_F_TIME, XZ_SHELL_FX_F_BPM, XZ_SHELL_FX_F_TAP, XZ_SHELL_FX_F_QUANTIZE,
+ XZ_SHELL_FX_F_PERCENT,
  XZ_SHELL_FX_FIELD_COUNT };
 /* Every BEAT FX target the XZ mixer selects (XZ manual pp.73, 100): channels 1-4, MIC, crossfader A and B,
    MASTER. A value past these draws no target, never MASTER. */
@@ -286,6 +305,8 @@ struct xz_shell_fx {
  int32_t bpm_x10;                    /* BEAT FX BPM, 0.1 BPM */
  int tap;                            /* BPM source: 1 = TAP, 0 = AUTO */
  int quantize;                       /* XZ_SHELL_FX_F_QUANTIZE: BEAT FX QUANTIZE is on (its own lamp) */
+ int percent;                        /* XZ_SHELL_FX_F_PERCENT: REVERB and PITCH show their parameter in percent,
+                                        signed, where the other effects show their time (XZ manual pp.104, 106) */
 };
 /* ABLETON LINK as PLAY shows it (the runtime maps link_status.h's states onto these four). ON covers "in the
    session" whether or not the unit has a tempo master to send; FAILED covers a helper that is not staged and one
@@ -312,6 +333,9 @@ struct xz_shell_model {
  int link_known, link_connected;
  struct xz_shell_fx fx;
  int stems_known, stems_on;          /* lights the STEMS header button */
+ /* LIVE STEMS' connected sign on the STEMS header button (live_stems.h xz_live_stems_server): 0 off (nothing
+    drawn), 1 searching (a grey ring), 2 a stems server connected (a solid dot), 3 the server gone (a red dot). */
+ int live_server;
  int mods_settings_known,stem_order,key_format,key_feedback,browse_traffic; /* shared MODS policy, zero = legacy caller */
  int stem_rgb_known;
  uint32_t wave_band_rgb[3];           /* custom 3-BAND low/mid/high RGB888; zero keeps STANDARD */
@@ -375,7 +399,8 @@ enum xz_shell_key {
  XZ_SHELL_KEY_SEARCH, XZ_SHELL_KEY_MENU, XZ_SHELL_KEY_MENU_HOLD, XZ_SHELL_KEY_SHORTCUT, XZ_SHELL_KEY_INFO,
  XZ_SHELL_KEY_SOURCE, XZ_SHELL_KEY_TAG_TRACK, XZ_SHELL_KEY_TIME_MODE, XZ_SHELL_KEY_QUANTIZE, XZ_SHELL_KEY_LOAD,
  XZ_SHELL_KEY_SOURCE_USB1, XZ_SHELL_KEY_SOURCE_USB2, /* the two USB buttons: browse that stick, or the picker */
- XZ_SHELL_KEY_TRACK_FILTER,          /* opens the FILTER panel (over BROWSE when another screen is up) */
+ XZ_SHELL_KEY_TRACK_FILTER,          /* pressed: the filter on or off with its conditions (XZ manual p.79); the
+                                        FILTER panel when no condition is set (over BROWSE when another screen is up) */
  XZ_SHELL_KEY_SOURCE_LINK, XZ_SHELL_KEY_SOURCE_COMPUTER, /* the LINK and computer source buttons: the picker at that slot */
  XZ_SHELL_KEY_BROWSE_HOLD,           /* always open SEARCH, even when it is already visible */
  XZ_SHELL_KEY_TAG_TRACK_HOLD,        /* held TAG TRACK/REMOVE: on TAG LIST, removes the highlighted track */
@@ -383,6 +408,7 @@ enum xz_shell_key {
                                         screen it closes it as a short MENU does there; anywhere else it opens
                                         MODS on its first mod tab, as a short MENU on PLAY does, list screens
                                         included */
+ XZ_SHELL_KEY_TRACK_FILTER_HOLD,     /* held 1 s: the FILTER panel, the conditions (XZ manual p.79) */
  XZ_SHELL_KEY_COUNT
 };
 /* deck: the deck a per-deck key (TIME MODE, QUANTIZE, LOAD) belongs to, or -1 for the active deck. */
@@ -508,6 +534,8 @@ struct xz_shell_filter {
  int rating_min;                     /* 0 = any, else at least this many stars */
  uint32_t colors;                    /* bit i = colour tag i (shell_browse.h XZ_SHELL_TAG_COLOR_*); 0 = any */
  uint32_t my_tags;                   /* bit i = browse model my_tags[i]; 0 = any */
+ int my_tags_any;                    /* 0: a track carries every chosen MY TAG (AND), 1: any of them (OR) */
+ int off;                            /* TRACK FILTER pressed: the conditions kept, the filter not applied */
 };
 /* Pending browse choice is value-owned so key probes can safely copy the shell. */
 struct xz_shell_load_choice {
@@ -576,6 +604,8 @@ enum xz_shell_play_focus { XZ_SHELL_FOCUS_NONE, XZ_SHELL_FOCUS_CARD_PRIMARY, XZ_
 
 void xz_shell_init(struct xz_shell *);
 enum xz_shell_screen xz_shell_screen(const struct xz_shell *);
+/* The deck PLAY's per-deck keys and edits act on (0..3), as the play screen shows it. */
+int xz_shell_play_active_deck(const struct xz_shell *, const struct xz_shell_model *);
 /* Up to XZ_SHELL_ACTIONS actions; returns how many. */
 size_t xz_shell_input(struct xz_shell *, const struct xz_shell_model *, const struct xz_shell_event *, struct xz_shell_action out[XZ_SHELL_ACTIONS]);
 /* 0 when pixels is NULL or stride < XZ_SHELL_WIDTH. */

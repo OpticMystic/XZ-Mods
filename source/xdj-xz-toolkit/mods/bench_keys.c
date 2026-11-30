@@ -250,7 +250,7 @@ static void browse_reply(struct xz_bk *b, struct xz_bench_result *r) {
 }
 static int browse_key(struct xz_bk *b, const struct xz_bench_request *q, struct xz_bench_result *r) {
  int32_t key = q->args[0], amount = q->args[1];
- if (key < XZ_BK_BROWSE_READ || key > XZ_BK_BROWSE_TURN) return -EINVAL;
+ if (key < XZ_BK_BROWSE_READ || key > XZ_BK_BROWSE_TAG_LIST) return -EINVAL;
  if (key == XZ_BK_BROWSE_READ) { browse_reply(b, r); return 0; }
  if ((avail(b) & (XZ_BK_AV_KEYS | XZ_BK_AV_BROWSE_KEYS)) != (XZ_BK_AV_KEYS | XZ_BK_AV_BROWSE_KEYS) || !b->env.send_key) return -EOPNOTSUPP;
  if (__atomic_load_n(&b->held.active, __ATOMIC_ACQUIRE)) { browse_reply(b, r); return -EBUSY; }
@@ -262,7 +262,8 @@ static int browse_key(struct xz_bk *b, const struct xz_bench_request *q, struct 
   r->args[0] = 1; browse_reply(b, r); return 0;
  }
  if (amount < 0 || amount > XZ_BK_HOLD_MAX_MS) return -EINVAL;
- unsigned code = key == XZ_BK_BROWSE_BROWSE ? XZ_BK_KEY_BROWSE : key == XZ_BK_BROWSE_BACK ? XZ_BK_KEY_BACK : XZ_BK_KEY_SELECTOR;
+ unsigned code = key == XZ_BK_BROWSE_BROWSE ? XZ_BK_KEY_BROWSE : key == XZ_BK_BROWSE_BACK ? XZ_BK_KEY_BACK :
+  key == XZ_BK_BROWSE_TAG_TRACK ? XZ_BK_KEY_TAG_TRACK : key == XZ_BK_BROWSE_TAG_LIST ? XZ_BK_KEY_TAG_LIST : XZ_BK_KEY_SELECTOR;
  if (!amount) { int rc = tap(b, code, 0, r); if (!rc) browse_reply(b, r); return rc; }
  int rc = b->env.send_key(b->env.ctx, code, XZ_BK_OP_PRESS, 0);
  if (rc < 0) return rc;
@@ -290,6 +291,32 @@ static int usb_stop_key(struct xz_bk *b, const struct xz_bench_request *q, struc
  __atomic_store_n(&b->held.active, 1, __ATOMIC_RELEASE);
  r->args[0] = 1; browse_reply(b, r); return 0;
 }
+/* Op 27: one stock key, any code (test only; the bench socket is opt-in). */
+static int raw_key(struct xz_bk *b, const struct xz_bench_request *q, struct xz_bench_result *r) {
+ int32_t code = q->args[0], how = q->args[1], channel = q->args[2], value = q->args[3];
+ if (code < 1 || code > 0xffff || channel < 0 || channel > 8) return -EINVAL;
+ if (!(avail(b) & XZ_BK_AV_KEYS) || !b->env.send_key) return -EOPNOTSUPP;
+ if (__atomic_load_n(&b->held.active, __ATOMIC_ACQUIRE)) { browse_reply(b, r); return -EBUSY; }
+ int rc;
+ switch (how) {
+ case XZ_BK_RAW_PRESS: case XZ_BK_RAW_RELEASE:
+  rc = b->env.send_key(b->env.ctx, (unsigned)code, (unsigned)how, (unsigned)channel); break;
+ case XZ_BK_RAW_ROTATE:
+  if (!b->env.send_key_value) return -EOPNOTSUPP;
+  rc = b->env.send_key_value(b->env.ctx, (unsigned)code, XZ_BK_RAW_ROTATE, (unsigned)channel, value); break;
+ case XZ_BK_RAW_TAP: rc = tap(b, (unsigned)code, (unsigned)channel, r); break;
+ case XZ_BK_RAW_HOLD:
+  if (value < 1 || value > XZ_BK_HOLD_MAX_MS) return -EINVAL;
+  rc = b->env.send_key(b->env.ctx, (unsigned)code, XZ_BK_OP_PRESS, (unsigned)channel);
+  if (rc < 0) return rc;
+  b->held.code = (uint16_t)code; b->held.channel = (uint8_t)channel; b->held.due = now(b) + (uint32_t)value;
+  __atomic_store_n(&b->held.active, 1, __ATOMIC_RELEASE);
+  break;
+ default: return -EINVAL;
+ }
+ if (rc < 0) return rc;
+ r->args[0] = 1; browse_reply(b, r); return 0;
+}
 static void browse_release(struct xz_bk *b, int force) {
  if (!__atomic_load_n(&b->held.active, __ATOMIC_ACQUIRE)) return;
  if (!force && (int32_t)(now(b) - b->held.due) < 0) return;
@@ -298,14 +325,89 @@ static void browse_release(struct xz_bk *b, int force) {
  if (rc < 0) rc = b->env.send_key(b->env.ctx, b->held.code, XZ_BK_OP_RELEASE, b->held.channel);
  if (rc < 0 && !force) __atomic_store_n(&b->held.active, 1, __ATOMIC_RELEASE); /* the next tick tries again */
 }
-void xz_bk_tick(struct xz_bk *b) { if (b) browse_release(b, 0); }
-void xz_bk_flush(struct xz_bk *b) { if (b) browse_release(b, 1); }
+static void jog_end(struct xz_bk *b) {
+ if (!__atomic_exchange_n(&b->jog.active, 0, __ATOMIC_ACQ_REL)) return;
+ if (b->jog.hold && b->env.send_key_full) {
+  if (b->env.send_key_full(b->env.ctx, b->jog.hold, XZ_BK_OP_RELEASE, b->jog.channel, 0, 0) < 0)
+   (void)b->env.send_key_full(b->env.ctx, b->jog.hold, XZ_BK_OP_RELEASE, b->jog.channel, 0, 0);
+ }
+}
+static void jog_step(struct xz_bk *b, int force) {
+ if (!__atomic_load_n(&b->jog.active, __ATOMIC_ACQUIRE)) return;
+ if (force || (int32_t)(now(b) - b->jog.due) >= 0) { jog_end(b); return; }
+ if (b->env.send_key_full(b->env.ctx, XZ_BK_KEY_JOG, XZ_BK_OP_JOG_TURN, b->jog.channel, b->jog.delta, b->jog.speed_bits) >= 0)
+  b->jog.ticks++;
+}
+static int jog_start(struct xz_bk *b, int deck, const struct xz_bench_request *q, struct xz_bench_result *r) {
+ int32_t delta = q->args[0], ms = q->args[2], hold = q->args[3];
+ if (deck > 1 || !delta || delta > 4096 || delta < -4096 || ms < 1 || ms > 5000) return -EINVAL;
+ if (hold && hold != 0x4121 && hold != 0x4122 && hold != 0x4212 && hold != 0x4213) return -EINVAL;
+ if (!b->env.send_key_full || !(avail(b) & XZ_BK_AV_KEYS)) return -EOPNOTSUPP;
+ if (__atomic_load_n(&b->jog.active, __ATOMIC_ACQUIRE)) { r->args[1] = (int32_t)b->jog.ticks; return -EBUSY; }
+ b->jog.channel = (uint8_t)(deck + 1); b->jog.hold = (uint16_t)hold; b->jog.delta = delta;
+ b->jog.speed_bits = (uint32_t)q->args[1]; b->jog.ticks = 0; b->jog.due = now(b) + (uint32_t)ms;
+ if (hold && b->env.send_key_full(b->env.ctx, (unsigned)hold, XZ_BK_OP_PRESS, b->jog.channel, 0, 0) < 0) return -EIO;
+ __atomic_store_n(&b->jog.active, 1, __ATOMIC_RELEASE);
+ r->args[0] = 1; return 0;
+}
+void xz_bk_tick(struct xz_bk *b) { if (b) { browse_release(b, 0); jog_step(b, 0); } }
+void xz_bk_flush(struct xz_bk *b) { if (b) { browse_release(b, 1); jog_step(b, 1); } }
 
 void xz_bk_apply(struct xz_bk *b, const struct xz_bench_request *q, struct xz_bench_result *r,
                  const struct xz_bk_native_deck *n) {
  if (!r) return;
  memset(r, 0, sizeof *r); r->status = -EINVAL;
- if (!b || !q || q->deck > 4 || ((q->op < XZ_BK_OP_FIRST || q->op > XZ_BK_OP_LAST) && q->op != XZ_BK_OP_USB_STOP)) return;
+ if (!b || !q || q->deck > 4 || ((q->op < XZ_BK_OP_FIRST || q->op > XZ_BK_OP_LAST) && q->op != XZ_BK_OP_USB_STOP &&
+                                  q->op != XZ_BK_OP_RAW_KEY && q->op != XZ_BK_OP_AUTO_CUE && q->op != XZ_BK_OP_DECK_KEY)) return;
+ if (q->op == XZ_BK_OP_RAW_KEY && q->deck == 4) { r->status = raw_key(b, q, r); return; }
+ if (q->op == XZ_BK_OP_JOG) { r->status = jog_start(b, (int)q->deck, q, r); return; }
+ if (q->op == XZ_BK_OP_DECK_KEY && (q->deck == 2 || q->deck == 3)) {
+  if (!b->env.extra_event) { r->status = -EOPNOTSUPP; return; }
+  if (q->args[1] < 0 || q->args[1] > 7) return;
+  int rc = b->env.extra_event(b->env.ctx, (int)q->deck, q->args[0], (unsigned)q->args[1], q->args[2]);
+  r->args[0] = rc > 0; r->status = rc > 0 ? 0 : rc < 0 ? rc : -EAGAIN; return;
+ }
+ if (q->op == XZ_BK_OP_DECK_KEY && q->deck == 4) {
+  if (!b->env.side_deck) { r->status = -EOPNOTSUPP; return; }
+  r->args[0] = b->env.side_deck(b->env.ctx, 0); r->args[1] = b->env.side_deck(b->env.ctx, 1);
+  if (!q->args[0]) { r->status = 0; return; }
+  int32_t code = q->args[1];
+  if (q->args[0] != XZ_BK_E3_MAGIC || (code && code != 0x4208 && code != 0x4212)) return;
+  if (!b->env.send_key || !(avail(b) & XZ_BK_AV_KEYS)) { r->status = -EOPNOTSUPP; return; }
+  unsigned channel = code == 0x4208 ? 0u : 1u; int rc = 0;
+  rc |= b->env.send_key(b->env.ctx, 0x4103u, XZ_BK_OP_PRESS, 1u);
+  if (code) { rc |= b->env.send_key(b->env.ctx, (unsigned)code, XZ_BK_OP_PRESS, channel);
+              rc |= b->env.send_key(b->env.ctx, (unsigned)code, XZ_BK_OP_RELEASE, channel); }
+  rc |= b->env.send_key(b->env.ctx, 0x4103u, XZ_BK_OP_RELEASE, 1u);
+  rc |= b->env.send_key(b->env.ctx, 0x4103u, XZ_BK_OP_PRESS, 1u);
+  rc |= b->env.send_key(b->env.ctx, 0x4103u, XZ_BK_OP_RELEASE, 1u);
+  r->args[2] = code ? 6 : 4; r->status = rc < 0 ? -EIO : 0; return;
+ }
+ if (q->op == XZ_BK_OP_DECK_KEY) {
+  int32_t code = q->args[0];
+  int ok = (code >= 0x4119 && code <= 0x4120) || code == 0x4114 || code == 0x4127 || code == 0x4126 || code == 0x4324 || code == 0x4325;
+  if (q->deck > 1 || !ok || q->args[1] < 0 || q->args[1] > 1) return;
+  if (!b->env.send_key || !(avail(b) & XZ_BK_AV_KEYS)) { r->status = -EOPNOTSUPP; return; }
+  unsigned ch = q->deck + 1u; int rc = 0;
+  if (q->args[1]) rc = b->env.send_key(b->env.ctx, 0x4103u, XZ_BK_OP_PRESS, ch);
+  if (rc >= 0) { rc = b->env.send_key(b->env.ctx, (unsigned)code, XZ_BK_OP_PRESS, ch); r->args[0]++; }
+  int rel = b->env.send_key(b->env.ctx, (unsigned)code, XZ_BK_OP_RELEASE, ch);
+  if (rel < 0) rel = b->env.send_key(b->env.ctx, (unsigned)code, XZ_BK_OP_RELEASE, ch);
+  if (q->args[1] && b->env.send_key(b->env.ctx, 0x4103u, XZ_BK_OP_RELEASE, ch) < 0) (void)b->env.send_key(b->env.ctx, 0x4103u, XZ_BK_OP_RELEASE, ch);
+  r->status = rc < 0 || rel < 0 ? -EIO : 0; return;
+ }
+ if (q->op == XZ_BK_OP_AUTO_CUE) {
+  if (q->deck > 1) return;
+  if (!b->env.send_key || !(avail(b) & XZ_BK_AV_KEYS)) { r->status = -EOPNOTSUPP; return; }
+  unsigned ch = q->deck + 1u, ops[3] = {XZ_BK_OP_PRESS, XZ_BK_OP_HELD, XZ_BK_OP_RELEASE};
+  for (unsigned i = 0; i < 3; i++) {
+   int rc = b->env.send_key(b->env.ctx, XZ_BK_KEY_TIME_MODE, ops[i], ch);
+   if (rc < 0 && i == 2) rc = b->env.send_key(b->env.ctx, XZ_BK_KEY_TIME_MODE, ops[i], ch);
+   if (rc < 0) { r->status = i ? -EIO : rc; return; }
+   r->args[0]++;
+  }
+  r->status = 0; return;
+ }
  int d = (int)q->deck;
  if (q->op <= XZ_BK_OP_HOT_CUE && d > 3) return;
  if (q->op >= XZ_BK_OP_REC_PRESS && d != 4) return;
@@ -358,20 +460,20 @@ void xz_bk_apply(struct xz_bk *b, const struct xz_bench_request *q, struct xz_be
 
 /* FNV-1a 64 of stock code windows (bench-keys/work/gen_guards.py, stock 1.26 md5 6a7ccb45...). No stock bytes
    are stored here. None of the windows contains an address the mods patch. */
-enum { G_KEYS = 1, G_DECK = 2, G_JUMP = 4, G_LOOP = 8, G_REC = 16, G_BROWSE = 32, G_USB_STOP = 64 };
+enum { G_KEYS = 1, G_DECK = 2, G_JUMP = 4, G_LOOP = 8, G_REC = 16, G_BROWSE = 32, G_USB_STOP = 64, G_NEEDLE = 128 };
 static const struct { uint32_t address, length; uint64_t hash; unsigned use; } guard_windows[] = {
  {0x2ea3f8u, 0x09cu, 0x3ab5a78786fee982ull, G_KEYS},          /* IKeyManager::sendKey: post branch, field stores */
  {0x2ea974u, 0x008u, 0xd8ab76f8a562dd0eull, G_KEYS},          /* sendKey literals: DataSet vtable, mainMsgManager */
  {0x47ba58u, 0x024u, 0xe20e1a821e6a097aull, G_KEYS},          /* ui::KeyManager vtable: sendKey +8 */
  {0x2ecaf0u, 0x100u, 0xb5129cd04a221ab9ull, G_KEYS},          /* KeyMsgHandler::onMessage replays sendKey */
- {0x296430u, 0x014u, 0x5f1f7bbe3b016b2full, G_KEYS | G_DECK}, /* IUiObjManager::getKeyManager */
- {0x2b7ce4u, 0x024u, 0xe02c8e0808897ddbull, G_KEYS | G_JUMP}, /* PanelComPeerLinux::isOnMessageThread */
- {0x2b7e14u, 0x090u, 0x14a0d143aeede186ull, G_KEYS | G_JUMP}, /* PanelComPeerLinux::postMessage */
- {0x47c444u, 0x010u, 0x87e46169202cf541ull, G_KEYS | G_JUMP}, /* its MsgManager vtable */
- {0x2b7cdcu, 0x008u, 0x65492929a947d8a4ull, G_KEYS | G_JUMP}, /* MsgManager-subobject thunk: this - 0x40 */
- {0x2b7e0cu, 0x008u, 0x65492929a947d8a4ull, G_KEYS | G_JUMP}, /* MsgManager-subobject thunk: this - 0x40 */
- {0x2575d0u, 0x03cu, 0x176e25710eac78ecull, G_KEYS | G_JUMP}, /* IMsgHandler::postMessageInternal */
- {0x257564u, 0x04cu, 0x719a88b434639de4ull, G_JUMP},          /* MsgManager::handleMessage */
+ {0x296430u, 0x014u, 0x5f1f7bbe3b016b2full, G_KEYS | G_DECK | G_NEEDLE}, /* IUiObjManager::getKeyManager */
+ {0x2b7ce4u, 0x024u, 0xe02c8e0808897ddbull, G_KEYS | G_JUMP | G_NEEDLE}, /* PanelComPeerLinux::isOnMessageThread */
+ {0x2b7e14u, 0x090u, 0x14a0d143aeede186ull, G_KEYS | G_JUMP | G_NEEDLE}, /* PanelComPeerLinux::postMessage */
+ {0x47c444u, 0x010u, 0x87e46169202cf541ull, G_KEYS | G_JUMP | G_NEEDLE}, /* its MsgManager vtable */
+ {0x2b7cdcu, 0x008u, 0x65492929a947d8a4ull, G_KEYS | G_JUMP | G_NEEDLE}, /* MsgManager-subobject thunk: this - 0x40 */
+ {0x2b7e0cu, 0x008u, 0x65492929a947d8a4ull, G_KEYS | G_JUMP | G_NEEDLE}, /* MsgManager-subobject thunk: this - 0x40 */
+ {0x2575d0u, 0x03cu, 0x176e25710eac78ecull, G_KEYS | G_JUMP | G_NEEDLE}, /* IMsgHandler::postMessageInternal */
+ {0x257564u, 0x04cu, 0x719a88b434639de4ull, G_JUMP | G_NEEDLE},          /* MsgManager::handleMessage */
  {0x0444ccu, 0x02cu, 0x75c5c36418b22c18ull, G_JUMP},          /* DjEngineIF::playBeatJump facade */
  {0x044574u, 0x004u, 0x3724c3ea8a87e6b2ull, G_JUMP},          /* its PlayEngine singleton literal */
  {0x04b050u, 0x030u, 0x5d7feb63aca0f52full, G_JUMP | G_LOOP}, /* PlayEngine::playBeatJump: players vector */
@@ -409,6 +511,10 @@ static const struct { uint32_t address, length; uint64_t hash; unsigned use; } g
  {0x2a0090u, 0x060u, 0x6274582a584fd952ull, G_USB_STOP},      /* UsbStorageManager::onKey: 0x8002, channel == +0x84 */
  {0x29fdc4u, 0x078u, 0xb4b84ac7de389278ull, G_USB_STOP},      /* onUsbStopKey: press/hold/release dispatch */
  {0x29ff24u, 0x03cu, 0x93c2f969f38be427ull, G_USB_STOP},      /* onUsbStopKey: hold -> request_usb_stop */
+ /* NEEDLE SEARCH from MODERN's overview (fb1125/controls): stock's own key handler, run on UiMain. It reads the
+    key's operation (+0xb low nibble: 0/6 touch, 2/3 release) and the position (+0x10, float 0..1 of the track;
+    NeedleSearch::searchMeasure 0x8b420 refuses outside 0..1), and applies NEEDLE LOCK, VINYL and jog itself. */
+ {0x28cce0u, 0x208u, 0xabacdc4db42423abull, G_NEEDLE},        /* PlayerInnards::onKey_NeedleSearch */
 };
 #define UI_OBJ_MANAGER_CELL 0x1c8a308u  /* [0x1c8a1f0+0x118], getKeyManager 0x296430 */
 #define KEY_MANAGER_VPTR 0x47ba58u
@@ -421,6 +527,7 @@ static const struct { uint32_t address, length; uint64_t hash; unsigned use; } g
 #define FN_SEND_KEY 0x2ea3f8u
 #define FN_POST_INTERNAL 0x2575d0u
 #define FN_PLAY_BEAT_JUMP 0x444ccu
+#define FN_NEEDLE_SEARCH 0x28cce0u
 
 static struct xz_bk bench;
 static int bench_ready;
@@ -444,7 +551,7 @@ static unsigned guards(void) {
   }
   if (h != guard_windows[i].hash) failed |= guard_windows[i].use;
  }
- unsigned passed = (G_KEYS | G_DECK | G_JUMP | G_LOOP | G_REC | G_BROWSE | G_USB_STOP) & ~failed;
+ unsigned passed = (G_KEYS | G_DECK | G_JUMP | G_LOOP | G_REC | G_BROWSE | G_USB_STOP | G_NEEDLE) & ~failed;
  __atomic_store_n(&guard_state, 0x100u | passed, __ATOMIC_RELEASE);
  if (failed) xz_log("Bench keys: stock code differs from firmware 1.26; the affected bench operations are refused");
  return passed;
@@ -459,6 +566,7 @@ static unsigned available(void *ctx) {
  if ((g & (G_KEYS | G_REC)) == (G_KEYS | G_REC)) a |= XZ_BK_AV_REC_KEYS;
  if ((g & (G_KEYS | G_BROWSE)) == (G_KEYS | G_BROWSE)) a |= XZ_BK_AV_BROWSE_KEYS;
  if ((g & (G_KEYS | G_USB_STOP)) == (G_KEYS | G_USB_STOP)) a |= XZ_BK_AV_USB_STOP;
+ if ((g & (G_KEYS | G_NEEDLE)) == (G_KEYS | G_NEEDLE)) a |= XZ_BK_AV_NEEDLE;
  return a;
 }
 
@@ -504,6 +612,20 @@ static int send_key_value(void *ctx, unsigned code, unsigned operation, unsigned
  return 0;
 }
 static int send_key(void *ctx, unsigned code, unsigned operation, unsigned channel) { return send_key_value(ctx, code, operation, channel, 0); }
+/* sendKey with the float too (its bits; soft-float ABI): op 27's jog packets, as JogCpuCom sends them. */
+static int send_key_full(void *ctx, unsigned code, unsigned operation, unsigned channel, int32_t value, uint32_t fbits) {
+ (void)ctx;
+ if (!(available(NULL) & XZ_BK_AV_KEYS)) return -EOPNOTSUPP;
+ uint32_t manager, km, vptr, input, handler, own_mm, mm;
+ if (word(UI_OBJ_MANAGER_CELL, &manager) || !sane(manager, 0x100) || word(manager + 0x64, &km) || !sane(km, 0x100) ||
+     word(km, &vptr) || vptr != KEY_MANAGER_VPTR) return -EAGAIN;
+ if (word(km + 0x84, &input) || !input || word(km + 0x58, &handler) || !sane(handler, 8) || word(km + 4, &own_mm)) return -EAGAIN;
+ int rc = msg_manager(own_mm, &mm);
+ if (rc) return rc;
+ ((void (*)(void *, int, int, int, int32_t, uint32_t, int32_t))(uintptr_t)FN_SEND_KEY)(
+  (void *)(uintptr_t)km, (int)code, (int)operation, (int)channel, value, fbits, 0);
+ return 0;
+}
 
 /* PlayerInnards of a stock deck (as ui_runtime.c key_player), checked by its channel byte. */
 static uint32_t innards_of(int deck) {
@@ -566,7 +688,7 @@ static int stock_loop(void *ctx, int deck, struct xz_bk_loop_view *out) {
 /* Beat jump jobs: a stock IMsgHandler whose onMessage (vtable slot 0) is ours, posted with
    postMessageInternal; MsgManager::handleMessage calls it on UiMain and, because it returns 0, leaves our
    data set alone. The slot stays ours until the job clears it. */
-struct job_slot { const void *const *vptr; uint32_t msg_manager; int deck, beats; uint32_t job, state; };
+struct job_slot { const void *const *vptr; uint32_t msg_manager; int deck, beats; uint32_t job, state; int needle; float position; };
 #define JOB_SLOTS 8u
 static struct job_slot jobs[JOB_SLOTS];
 static uint32_t jobs_in_flight;
@@ -581,20 +703,46 @@ static int run_jump(int deck, int beats) {
  if (locks[0] || locks[1]) return -EBUSY;
  return ((int (*)(void *, int, int))(uintptr_t)FN_PLAY_BEAT_JUMP)(NULL, deck, beats) ? 1 : 0;
 }
+/* One NEEDLE SEARCH touch and its release, as the touch panel's key reaches stock: stock's handler decides
+   (NEEDLE LOCK, play state, VINYL and the jog) and moves the deck. A key input record as IKeyInput holds it:
+   +8 code, +0xa channel, +0xb operation (low nibble), +0x10 the float. */
+static void run_needle(int deck, float position) {
+ uint32_t innards = innards_of(deck);
+ if (!innards || !(available(NULL) & XZ_BK_AV_NEEDLE)) return;
+ uint32_t key[8];
+ memset(key, 0, sizeof key);
+ unsigned char *k = (unsigned char *)key;
+ uint16_t code = 0x4128u;
+ memcpy(k + 8, &code, 2); k[10] = (unsigned char)(deck + 1); memcpy(k + 0x10, &position, 4);
+ k[11] = 0;
+ ((int (*)(void *, const void *))(uintptr_t)FN_NEEDLE_SEARCH)((void *)(uintptr_t)innards, key);
+ k[11] = 2;
+ ((int (*)(void *, const void *))(uintptr_t)FN_NEEDLE_SEARCH)((void *)(uintptr_t)innards, key);
+}
 static int job_on_message(void *self, void *data) {
  struct job_slot *slot = data;
  (void)self;
  if (slot >= jobs && slot < jobs + JOB_SLOTS && __atomic_load_n(&slot->state, __ATOMIC_ACQUIRE) == 1u) {
-  int32_t result = run_jump(slot->deck, slot->beats);
-  xz_bk_job_done(&bench, slot->job, result);
+  if (slot->needle) run_needle(slot->deck, slot->position);
+  else xz_bk_job_done(&bench, slot->job, run_jump(slot->deck, slot->beats));
   __atomic_store_n(&slot->state, 0u, __ATOMIC_RELEASE);
   __atomic_sub_fetch(&jobs_in_flight, 1u, __ATOMIC_ACQ_REL);
  }
  return 0;
 }
+static int post_job(int deck, int beats, uint32_t job, int needle, float position);
 static int post_jump(void *ctx, int deck, int beats, uint32_t job) {
  (void)ctx;
  if (!(available(NULL) & XZ_BK_AV_JUMP)) return -EOPNOTSUPP;
+ return post_job(deck, beats, job, 0, 0.f);
+}
+int xz_stock_needle_search(int deck, float position) {
+ if (deck < 0 || deck > 1 || !(position >= 0.f && position <= 1.f)) return -EINVAL;
+ if (!(available(NULL) & XZ_BK_AV_NEEDLE)) return -EOPNOTSUPP;
+ if (!innards_of(deck)) return -EAGAIN;
+ return post_job(deck, 0, 0, 1, position);
+}
+static int post_job(int deck, int beats, uint32_t job, int needle, float position) {
  uint32_t mm;
  int rc = msg_manager(0, &mm);
  if (rc) return rc;
@@ -605,6 +753,7 @@ static int post_jump(void *ctx, int deck, int beats, uint32_t job) {
  }
  if (!slot) return -EBUSY;
  slot->vptr = job_vtable; slot->msg_manager = mm; slot->deck = deck; slot->beats = beats; slot->job = job;
+ slot->needle = needle; slot->position = position;
  __atomic_add_fetch(&jobs_in_flight, 1u, __ATOMIC_ACQ_REL);
  __atomic_store_n(&slot->state, 1u, __ATOMIC_RELEASE);
  /* IMsgHandler::postMessageInternal(handler, data): handler +4 is the message manager it posts to. */
@@ -647,6 +796,23 @@ static int extra_input(void *ctx, int deck, enum xz_bk_soft_kind kind, int press
  if (kind == XZ_BK_SOFT_BEAT_JUMP) e.beats = value; else e.hot_cue = value;
  return xz_extra_deck_input(&e);
 }
+/* Op 30 on DECK 3/4 (decks34): kinds a panel key or the screen produces; LOAD, KEY, INSTANT DOUBLES and the
+   bench-only kinds stay out. */
+static int extra_event(void *ctx, int deck, int kind, unsigned flags, int32_t value) {
+ (void)ctx;
+ if (deck < 2 || deck > 3 || kind < 0 || kind >= XZ_EXTRA_INPUT_COUNT || kind == XZ_EXTRA_IN_LOAD ||
+     kind == XZ_EXTRA_IN_KEY || kind == XZ_EXTRA_IN_INSTANT_DOUBLES || kind == XZ_EXTRA_IN_TRACK_NEXT ||
+     kind == XZ_EXTRA_IN_TRACK_PREV || kind == XZ_EXTRA_IN_BEAT_LOOP || kind == XZ_EXTRA_IN_BEAT_JUMP) return -EINVAL;
+ struct xz_extra_deck_event e;
+ memset(&e, 0, sizeof e);
+ e.deck = deck - 2; e.kind = (enum xz_extra_input)kind;
+ e.pressed = !!(flags & 1u); e.held = !!(flags & 2u); e.shift = !!(flags & 4u);
+ if (kind == XZ_EXTRA_IN_TEMPO || kind == XZ_EXTRA_IN_VINYL_SPEED) e.tempo_position = value;
+ else if (kind == XZ_EXTRA_IN_SEEK) e.seek_ms = value;
+ else if (kind == XZ_EXTRA_IN_JOG_TURN) e.jog.delta = value;
+ else e.hot_cue = value;
+ return xz_extra_deck_input(&e);
+}
 static int recorder(void *ctx, struct xz_bk_rec_view *out) {
  (void)ctx; struct xz_recorder_state s;
  memset(out, 0, sizeof *out);
@@ -671,7 +837,8 @@ void xz_bench_keys_apply(const struct xz_bench_request *q, struct xz_bench_resul
   const struct xz_bk_env env = {.ctx = NULL, .now_ms = now_ms, .available = available, .send_key = send_key,
    .post_jump = post_jump, .stock_loop = stock_loop, .stock_pad_mode = stock_pad_mode, .side_deck = side_deck,
    .extra_view = extra_view, .extra_input = extra_input, .recorder = recorder, .entropy = entropy,
-   .send_key_value = send_key_value, .usb_release = usb_release};
+   .send_key_value = send_key_value, .usb_release = usb_release, .send_key_full = send_key_full,
+   .extra_event = extra_event};
   xz_bk_init(&bench, &env); bench_ready = 1;
  }
  xz_bk_apply(&bench, q, r, n);

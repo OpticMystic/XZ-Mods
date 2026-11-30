@@ -58,7 +58,8 @@ static void pickup_matrix(void){
 static void direct_manual_commands(void){
  for(int d=0;d<2;d++)for(int promote=0;promote<2;promote++)for(int command_kind=0;command_kind<3;command_kind++){
   begin_hold("accepted-manual-command-replaces-exact-retained-rate");follow_exact(d);
-  tempo(d,7000);press(d,XZ_EXTRA_IN_TEMPO_RANGE);press(d,XZ_EXTRA_IN_TEMPO_RESET);
+  /* No TEMPO RESET here: on a synced deck it turns SYNC off and resets, as stock's setTempoReset (decks34 D5). */
+  tempo(d,7000);press(d,XZ_EXTRA_IN_TEMPO_RANGE);
   rate_is(d,1.09375,13125);CHECK(view.deck[d].tempo_range==10);CHECK(!debug(d).tempo_reset);
   release_exact(d,promote);
   if(command_kind==0)tempo(d,7000);

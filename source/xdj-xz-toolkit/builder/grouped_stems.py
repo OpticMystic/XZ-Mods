@@ -23,7 +23,9 @@ BLOCK=65536
 VERDICTS=('mismatch','weak','aligned')
 
 def read_audio(path, target=None):
-    info=sf.info(path)
+    try:info=sf.info(path)
+    except RuntimeError as exc:  # soundfile.LibsndfileError: not audio it can read
+        raise ValueError(f'{Path(path).name} could not be read as audio ({exc}). Export it again as WAV, AIFF, FLAC, OGG or MP3.') from None
     if info.channels not in (1,2):raise ValueError(Path(path).name+': use mono or stereo audio')
     if not 0<info.frames/info.samplerate<=MAX_SOURCE_FRAMES/RATE:raise ValueError(Path(path).name+': audio is empty or too long')
     factor=math.gcd(info.samplerate,RATE);up,down=RATE//factor,info.samplerate//factor

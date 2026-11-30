@@ -400,7 +400,7 @@ SYNC | Press [[SYNC]] on deck 3. It takes the master's BPM at once and reads SYN
 Tempo only | With QUANTIZE off, only the tempo follows, and deck 3 reads BPM 1.
 ```
 
-If the beats drift apart, press [[SYNC]] off and on again. With QUANTIZE on, every engage snaps to the nearest position at the selected beat value, even for a small drift. The beat value can be 1, 1/2, 1/4 or 1/8 beat. With QUANTIZE off, only the tempo follows.
+If the beats drift apart, press [[SYNC]] off and on again. With QUANTIZE on, every engage snaps to the master's nearest beat, even for a small drift. The QUANTIZE BEAT VALUE does not change this: SYNC always lines up whole beats. With QUANTIZE off, only the tempo follows.
 
 - The tempo follows even when the master or the synced deck is paused. If the beat position is available, the paused deck aligns once. If it is unavailable, alignment happens as soon as it can be read. Continuous beat lock resumes when both decks play.
 - A pause, a jump, a loop or a new master never turns SYNC off. The deck follows again on its own, with no second press.

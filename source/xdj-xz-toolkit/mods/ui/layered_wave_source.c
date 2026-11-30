@@ -103,6 +103,26 @@ uint32_t xz_wave_normalization(const uint8_t *bands,uint32_t count,unsigned kind
  for(unsigned e=0;e<1021;e++){seen+=histogram[e];if(seen>=target)return e?e:1;}
  return 1;
 }
+uint32_t xz_wave_normalization_masked(const uint8_t *bands,uint32_t count,unsigned kind,const uint8_t *block_done,uint32_t blocks,uint32_t block_cols){
+ if(!block_done||!blocks||!block_cols)return xz_wave_normalization(bands,count,kind);
+ (void)kind;
+ uint32_t histogram[1021];memset(histogram,0,sizeof(histogram));
+ uint32_t valid=0;
+ for(uint32_t b=0;b<blocks;b++){
+  if(!block_done[b])continue;
+  uint32_t first=b*block_cols;
+  if(first>=count)break;
+  uint32_t end=first+block_cols;
+  if(end>count)end=count;
+  for(uint32_t i=first;i<end;i++){
+   const uint8_t *s=bands+i*3;histogram[s[0]+s[1]+s[2]]++;valid++;
+  }
+ }
+ if(!valid)return 1;
+ uint64_t target=((uint64_t)valid*995+999)/1000,seen=0;
+ for(unsigned e=0;e<1021;e++){seen+=histogram[e];if(seen>=target)return e?e:1;}
+ return 1;
+}
 
 void xz_wave_load_free(struct xz_wave_load *w){if(w){free(w->bands);memset(w,0,sizeof(*w));}}
 

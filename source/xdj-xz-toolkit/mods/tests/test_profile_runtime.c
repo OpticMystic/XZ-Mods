@@ -105,6 +105,39 @@ static void appearance_preferences_runtime(void){
  puts("PASS band/display action plumbing, frame publication, USB worker save, reboot restore, bit preservation and read-only live edits");
 }
 
+/* LIVE STEMS on by default (owner, 2026-11-28), through the real UI runtime: the boot default, records with no key, 0
+   and 1 come up on, 2 comes up off; the MODS toggle writes 2 for off and 1 for on, and each written record restores
+   the same state. Read-only, so nothing is queued to disk. */
+static int live_bit(void){return !!(model.enabled&XZ_UI_LIVE_STEMS);}
+static void live_restore(const char *record,unsigned want_present,int want_on){
+ struct xz_settings saved,merged=settings_snapshot();unsigned present=0;
+ assert(!xz_settings_parse_present(record,&saved,&present)&&present==want_present);
+ assert(!xz_settings_overlay(&merged,&saved,present));profile_apply_locked(&merged,"test-live");assert(live_bit()==want_on);
+}
+static void live_stems_default_runtime(void){
+ pthread_mutex_lock(&ui_mutex);settings_readonly=1;
+ model.enabled&=~(uint32_t)XZ_UI_LIVE_STEMS;live_stems_default_locked();assert(live_bit());
+ struct xz_settings s=settings_snapshot();assert(s.live_stems==XZ_LIVE_STEMS_ON);
+ char text[1024],old[1024];assert(xz_settings_format(&s,text,sizeof text)>0);
+ /* A 0.6.0 record (no key) at boot: the default stays. */
+ snprintf(old,sizeof old,"%s",text);*strstr(old,"live_stems=")=0;
+ model.enabled&=~(uint32_t)XZ_UI_LIVE_STEMS;live_stems_default_locked();live_restore(old,62,1);
+ for(int value=0;value<=2;value++){
+  char *at=strstr(text,"live_stems=");snprintf(at,24,"live_stems=%d\n",value);
+  model.enabled|=XZ_UI_LIVE_STEMS;if(value<2)model.enabled&=~(uint32_t)XZ_UI_LIVE_STEMS; /* start from the other state */
+  live_restore(text,63,value!=XZ_LIVE_STEMS_OFF);
+ }
+ /* The MODS toggle: off writes 2, on writes 1; each record restores its state. */
+ for(int on=0;on<=1;on++){
+  struct xz_ui_action toggle={.kind=XZ_UI_ENABLE,.index=XZ_UI_LIVE_STEMS,.value=on};apply(NULL,&toggle,1);assert(live_bit()==on);
+  s=settings_snapshot();assert(s.live_stems==(on?XZ_LIVE_STEMS_ON:XZ_LIVE_STEMS_OFF));
+  assert(xz_settings_format(&s,text,sizeof text)>0&&strstr(text,on?"\nlive_stems=1\n":"\nlive_stems=2\n"));
+  model.enabled^=XZ_UI_LIVE_STEMS;live_restore(text,63,on);
+ }
+ settings_readonly=0;pthread_mutex_unlock(&ui_mutex);
+ puts("PASS LIVE STEMS default on: boot default on, no key on, 0 on, 1 on, 2 off, MODS toggle writes 2 / 1 and restores");
+}
+
 int main(void){
  char a[]="/dev/shm/xz-runtime-profile-a-XXXXXX",b[]="/dev/shm/xz-runtime-profile-b-XXXXXX",internal[]="/dev/shm/xz-runtime-internal-XXXXXX";
  assert(mkdtemp(a)&&mkdtemp(b)&&mkdtemp(internal));xz_settings_internal_test_root(internal);
@@ -174,6 +207,7 @@ int main(void){
  char diagnostics[8192];struct xz_ui_model unchanged=model;size_t size=xz_mods_stem_status_json_v1(diagnostics,sizeof(diagnostics));assert(size&&diagnostics[size]==0);assert(strstr(diagnostics,"\"layout\":4")&&strstr(diagnostics,"\"profile_apply_count\":")&&strstr(diagnostics,"\"alignment_correlation\":"));assert(!memcmp(&unchanged,&model,sizeof(model)));
  assert(strstr(diagnostics,"\"runtime_pid\":")&&strstr(diagnostics,"\"boot_runtime\":")&&strstr(diagnostics,"\"profile_owner_usb\":")&&strstr(diagnostics,"\"profile_owner_matches_target\":true")&&strstr(diagnostics,"\"profile_target_empty\":false"));
  char too_small[16];memset(too_small,0x5a,sizeof(too_small));assert(!xz_mods_stem_status_json_v1(too_small,sizeof(too_small)));for(unsigned i=0;i<sizeof(too_small);i++)assert(too_small[i]==0x5a);
+ live_stems_default_runtime();
  clean(a);clean(b);clean_internal(internal);
  puts("PASS applied-profile ownership: browsed USB byte-preserved, own/blank USB saves, durable edit survives source and session-profile changes, stale saves, explicit boot restore, explicit Apply+Save and read-only diagnostics");
 }

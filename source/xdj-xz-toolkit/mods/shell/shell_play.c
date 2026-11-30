@@ -176,16 +176,23 @@ static int stem_layout(const struct xz_shell_model *m) {
 static int pad_row(const struct xz_shell_model *m) { int layout=stem_layout(m);return layout_of(m)->pad_row_h&&(layout<0||layout==XZ_SHELL_STEMS_PADS); }
 static int stem_row_full(int layout) { return layout==XZ_SHELL_STEMS_BELOW_FULL||layout==XZ_SHELL_STEMS_OUTSIDE_FULL; }
 static int stem_buttons(const struct xz_shell_model *m, int deck);
+static int live_note_level(const struct xz_shell_deck *d);
 struct xz_shell_rect xz_shell_stem_row(const struct xz_shell_model *m, int deck) {
  if(!m||!sh_play_visible(m,deck))return (struct xz_shell_rect){0,0,0,0};
  const struct play_layout *L=layout_of(m);
  int layout=stem_layout(m);
  if(L->stem_rows_half){
   /* Four lanes: one half row for a deck whose track has stems, unless the STEMS button hid them; the 2 DECKS
-     layouts do not apply. A deck without stems keeps its whole lane. */
+     layouts do not apply. A deck without stems keeps its whole lane. A deck on its way to live stems has the half
+     row for its bar even while STEMS hides the buttons: the DJ asked to see when stems will come; it goes when
+     they are usable. */
+  if(live_note_level(&m->deck[deck]))return (struct xz_shell_rect){WAVE_X,lane_y(L,m,deck)+L->lane_h-STEM_ROW_HALF,WAVE_W,STEM_ROW_HALF};
   if(m->four_stems_hidden||!stem_buttons(m,deck))return (struct xz_shell_rect){0,0,0,0};
   return (struct xz_shell_rect){WAVE_X,lane_y(L,m,deck)+L->lane_h-STEM_ROW_HALF,WAVE_W,STEM_ROW_HALF};
  }
+ /* HIDDEN: no stem row, except a half row under the lane for a deck on its way to live stems (its bar). */
+ if(layout==XZ_SHELL_STEMS_HIDDEN&&live_note_level(&m->deck[deck]))
+  return (struct xz_shell_rect){WAVE_X,lane_y(L,m,deck)+L->lane_h-STEM_ROW_HALF,WAVE_W,STEM_ROW_HALF};
  if(layout<=XZ_SHELL_STEMS_HIDDEN||layout==XZ_SHELL_STEMS_PADS)return (struct xz_shell_rect){0,0,0,0};
  int h=stem_row_full(layout)?STEM_ROW_FULL:STEM_ROW_HALF;
  int top=(deck&1)==0&&(layout==XZ_SHELL_STEMS_OUTSIDE_FULL||layout==XZ_SHELL_STEMS_OUTSIDE_HALF);
@@ -348,12 +355,17 @@ static uint32_t overlay_token(const struct xz_shell *u, const struct xz_shell_mo
 uint32_t xz_shell_motion_ms(const struct xz_shell *u, const struct xz_shell_model *m) {
  return u&&m?xz_shell_play_motion_ms(u,m):0;
 }
+static int live_moving(const struct xz_shell_model *m, int deck);
 uint32_t xz_shell_play_motion_ms(const struct xz_shell *u, const struct xz_shell_model *m) {
  if(!u||!m||xz_shell_screen(u)!=XZ_SHELL_PLAY)return 0;
  struct xz_shell_model view;xz_shell_play_projection(u,m,&view);
- if(!card_shown(&view))return 0;
+ /* A live stems bar that sweeps (amount unknown) moves at 10 frames a second. */
+ uint32_t live=0;
+ for(int d=0;d<2;d++)if(live_moving(&view,d))live=100;
+ if(!card_shown(&view))return live;
  struct xz_route_card_input in=card_input(u,&view);
- return xz_route_card_motion_ms(&in);
+ uint32_t card=xz_route_card_motion_ms(&in);
+ return live&&(!card||live<card)?live:card;
 }
 
 /* Readout text. Unknown values take the flagship's dash conventions. */
@@ -539,10 +551,16 @@ static void render_fx(const struct xz_shell_model *m, struct xz_canvas c, struct
  char beat[12],time[12];
  int has_beat=fx_has(f,XZ_SHELL_FX_F_BEAT)&&f->beat_num>0,has_time=fx_has(f,XZ_SHELL_FX_F_TIME)&&f->time_ms>=0;
  if(has_beat)fmt_fraction(beat,sizeof beat,f->beat_num,f->beat_den);else snprintf(beat,sizeof beat,"-");
- if(has_time)snprintf(time,sizeof time,"%dms",(int)(f->time_ms>99999?99999:f->time_ms));else snprintf(time,sizeof time,"---ms");
- /* An effect without beats (REVERB, PITCH) reads its name alone. */
+ /* REVERB and PITCH: their parameter in percent where the others show their time (XZ manual pp.104, 106). */
+ int has_pct=!has_time&&fx_has(f,XZ_SHELL_FX_F_PERCENT);
+ if(has_time)snprintf(time,sizeof time,"%dms",(int)(f->time_ms>99999?99999:f->time_ms));
+ /* Stock prints the same integer, held to -100..100 (ui_PLAYMODE_Set 0x1fcef4-0x1fd740, firmware 1.26). */
+ else if(has_pct)snprintf(time,sizeof time,"%d%%",f->percent<-100?-100:f->percent>100?100:f->percent);
+ else snprintf(time,sizeof time,"---ms");
+ /* An effect without beats (REVERB, PITCH) reads its name and its percent. */
  int name_known=fx_has(f,XZ_SHELL_FX_F_NAME)&&f->name&&*f->name;
- int show_beat=has_beat||!name_known,show_time=has_time||!name_known;
+ int show_beat=has_beat||!name_known,show_time=has_time||has_pct||!name_known;
+ has_time=has_time||has_pct;
  int tw=show_time?sh_text_width(c,time,SH_SMALL):0,bw=show_beat?sh_text_width(c,beat,SH_TEXT):0;
  /* The time gives way to the name: where both do not fit (a long name at a short beat and a long time), the
     name shows in full and the time is left out, rather than the name being cut to "...". */
@@ -744,8 +762,8 @@ static void render_lane(const struct play_layout *L, const struct xz_shell *u, c
  struct lane_view v={0,sh_axis(zoom_pps[u->zoom<0?0:u->zoom>XZ_SHELL_ZOOM_MAX?XZ_SHELL_ZOOM_MAX:u->zoom],d),playhead_x(u)};
  if(loaded&&sh_has(d,XZ_SHELL_F_ELAPSED)){
   v.axis=sh_axis_window(v.axis,elapsed,WAVE_W);
-  if(deck<2){double precise=xz_shell_elapsed_precise(m,deck);int64_t us=(int64_t)(precise*1000+(precise<0?-.5:.5));v.head_px=sh_axis_px_us(v.axis,us);}
-  else v.head_px=track_px(v.axis,elapsed);
+  /* Every deck at its microsecond: DECK 3/4 come projected to the frame's instant too (ledger 1e). */
+  {double precise=xz_shell_elapsed_precise(m,deck);int64_t us=(int64_t)(precise*1000+(precise<0?-.5:.5));v.head_px=sh_axis_px_us(v.axis,us);}
   int32_t first=lane_ms(&v,WAVE_X),last=lane_ms(&v,WAVE_X+WAVE_W);
   first=first<INT32_MIN+50?INT32_MIN:first-50;last=last>INT32_MAX-50?INT32_MAX:last+50;
   struct xz_canvas lane=xz_sub(c,WAVE_X,ly,WAVE_W,lh);
@@ -1155,9 +1173,13 @@ static int stem_slot_of(const struct xz_shell_model *m,int stem){
 }
 static const char *const stem_name[3]={"DRUMS","INST","VOCAL"};
 enum { BYPASS_ROW_W=96, PAD_STEM_W=54, PAD_STEM_GAP=5, PAD_BYPASS_GAP=8 };
+static int live_note_level(const struct xz_shell_deck *d);
+/* A deck on its way to live stems shows its bar in the buttons' place until the stems play at the playhead: a mute
+   pressed before would do nothing audible and then cut a stem by surprise when the store reached the playhead. */
 static int stem_buttons(const struct xz_shell_model *m, int deck) {
  const struct xz_shell_deck *d=&m->deck[deck];
- return (sh_deck_caps(m,deck)&XZ_SHELL_CAP_STEM_MUTE)&&sh_has(d,XZ_SHELL_F_STEM_MUTE)&&(!sh_has(d,XZ_SHELL_F_LOADED)||d->loaded);
+ return (sh_deck_caps(m,deck)&XZ_SHELL_CAP_STEM_MUTE)&&sh_has(d,XZ_SHELL_F_STEM_MUTE)&&(!sh_has(d,XZ_SHELL_F_LOADED)||d->loaded)&&
+  !live_note_level(d);
 }
 /* No shell (the geometry queries' NULL) counts as the default: shown. */
 static int bypass_shown(const struct xz_shell *u, const struct xz_shell_model *m, int deck) {
@@ -1219,17 +1241,100 @@ static void render_bypass(struct xz_canvas c, struct xz_shell_rect b, int on, in
  if(full)xz_border(c,b.x+1,b.y+1,b.w-2,b.h-2,edge);
  sh_text_center(c,b.x+b.w/2,b.y+(b.h-(full?SH_CAP_TEXT:SH_CAP_SMALL))/2,"BYPASS",full?SH_TEXT:SH_SMALL,on?SH_BLACK:0xa4a4a4);
 }
+/* The deck's live stems words (shell.h live_note), 0 when there are none to show. */
+static int live_note_level(const struct xz_shell_deck *d) {
+ return sh_has(d,XZ_SHELL_F_LIVE_NOTE)&&d->live_note[0]&&(!sh_has(d,XZ_SHELL_F_LOADED)||d->loaded)?d->live_note_level:0;
+}
+/* Live stems' bar (shell.h live): three stripes in the stem colours, as the buttons that will take its place. Dim
+   for the way still to go, bright for the part done; while the amount is unknown a bright piece sweeps along
+   (xz_shell_play_motion_ms asks for the frames). Stages without a bar (waiting for the other deck, queued, no
+   server, failures) draw nothing here: their words say it. */
+enum { LIVE_BAR_H=9, LIVE_SWEEP_MS=1600, LIVE_FRAME_MS=100 };
+enum { LIVE_ST_NO_SERVER=1, LIVE_ST_WAIT_TURN=2, LIVE_ST_QUEUED=4, LIVE_ST_USABLE=8 }; /* live_progress.h */
+static int live_has_bar(const struct xz_shell_deck *d) {
+ int s=d->live.stage;
+ return live_note_level(d)==1&&s!=LIVE_ST_NO_SERVER&&s!=LIVE_ST_WAIT_TURN&&s!=LIVE_ST_QUEUED&&s<LIVE_ST_USABLE;
+}
+static int live_moving(const struct xz_shell_model *m, int deck) {
+ return sh_play_visible(m,deck)&&live_has_bar(&m->deck[deck])&&m->deck[deck].live.moving;
+}
+static void live_bar(const struct xz_shell_model *m, struct xz_canvas c, int x, int y, int w, const struct xz_shell_live *l) {
+ if(w<8)return;
+ int done=l->moving?0:(int)((int64_t)w*sh_min(l->fill,1000)/1000),sx=0,sw=0;
+ if(l->moving){sw=w/4;int span=w+sw;sx=(int)((uint64_t)(m->clock_ms%LIVE_SWEEP_MS)*(uint32_t)span/LIVE_SWEEP_MS)-sw;}
+ for(int i=0;i<3;i++){
+  uint32_t bright=stem_rgb(m,stem_at(m,i));
+  int sy=y+i*3;
+  xz_rect(c,x,sy,w,3,xz_blend(0,bright,92));
+  if(done>0)xz_rect(c,x,sy,done,3,bright);
+  if(sw){int a=sh_max(sx,0),b=sh_min(sx+sw,w);if(b>a)xz_rect(c,x+a,sy,b-a,3,bright);}
+ }
+}
+/* "0:40 LEFT": the measured time until every stem page is in, the upper bound of the wait (live_progress.h). */
+static int live_eta(const struct xz_shell_deck *d, char *out, size_t cap) {
+ if(d->live.eta_s<0||!live_has_bar(d)){out[0]=0;return 0;}
+ snprintf(out,cap,"%d:%02d LEFT",(int)(d->live.eta_s/60),(int)(d->live.eta_s%60));
+ return 1;
+}
+/* The words, the bar and the time in a slot [x, x+w): words first, the time at the right, the bar between.
+   Words alone (no bar) for the stages that have none and for failures (red). */
+static void live_slot(const struct xz_shell_model *m, struct xz_canvas c, int x, int y, int w, int h, const struct xz_shell_deck *d, int prefix) {
+ const char *line=d->live_note,*dot=strstr(line,"\xc2\xb7 ");
+ if(!prefix&&dot)line=dot+3;
+ int level=live_note_level(d),ty=y+(h-SH_CAP_SMALL)/2;
+ if(!live_has_bar(d)){
+  if(sh_text_width(c,line,SH_SMALL)>w&&dot)line=dot+3;
+  /* In a stem row (prefix) the words stand in the middle, as the row's other hints do. */
+  if(prefix&&sh_text_width(c,line,SH_SMALL)<=w)sh_text_center(c,x+w/2,ty,line,SH_SMALL,level==2?SH_RED:0x9a9a9a);
+  else sh_text_fit(c,x,ty,w,line,SH_SMALL,level==2?SH_RED:0x9a9a9a);
+  return;
+ }
+ char eta[24];live_eta(d,eta,sizeof eta);
+ int tw=sh_text_width(c,line,SH_SMALL),ew=eta[0]?sh_text_width(c,eta,SH_SMALL):0;
+ int bar=w-tw-10-(ew?ew+10:0);
+ if(bar<48&&dot&&line!=dot+3){line=dot+3;tw=sh_text_width(c,line,SH_SMALL);bar=w-tw-10-(ew?ew+10:0);}
+ if(bar<48){ew=0;bar=w-tw-10;}
+ sh_text(c,x,ty,line,SH_SMALL,0xb4b4b4);
+ live_bar(m,c,x+tw+10,y+(h-LIVE_BAR_H)/2,bar,&d->live);
+ if(ew)sh_text_right(c,x+w,ty,eta,SH_SMALL,0xb4b4b4);
+}
+/* Usable once, and the store no longer covers the playhead (shell.h live.behind): the full mix plays there, so the
+   stem buttons keep their place and touch but are drawn at about 45 % with no level fill, and a word says why:
+   "WAIT D<n>" while another deck has the stems server first, else "BUILDING" (2026-11-28, the owner: "they
+   appeared but they aren't cutting out the parts of the song"). */
+enum { LIVE_BEHIND_DIM=115 };
+static int live_behind(const struct xz_shell_deck *d) {
+ return sh_has(d,XZ_SHELL_F_LIVE_NOTE)&&d->live.stage==LIVE_ST_USABLE&&d->live.behind;
+}
+static const char *live_behind_word(const struct xz_shell_deck *d, char *out, size_t cap) {
+ if(d->live.turn)snprintf(out,cap,"WAIT D%u",(unsigned)d->live.turn);else snprintf(out,cap,"BUILDING");
+ return out;
+}
+/* Once the stems play at the playhead, while the rest of the track still comes: a thin line along the foot of
+   the stem buttons, filled as far as the track is built. */
+static void live_whole(struct xz_canvas c, const struct xz_shell_deck *d, int x0, int x1, int y) {
+ if(!sh_has(d,XZ_SHELL_F_LIVE_NOTE)||d->live.stage!=LIVE_ST_USABLE||x1<=x0)return;
+ int w=x1-x0,done=(int)((int64_t)w*sh_min(d->live.whole,1000)/1000);
+ xz_rect(c,x0,y,w,2,0x343434);
+ if(done>0)xz_rect(c,x0,y,done,2,0xd2d2d2);
+}
 static void render_stem_row(const struct xz_shell *u, const struct xz_shell_model *m, struct xz_canvas c, int deck) {
  struct xz_shell_rect row=xz_shell_stem_row(m,deck);
  if(!row.h)return;
  const struct xz_shell_deck *d=&m->deck[deck];
  xz_rect(c,row.x,row.y,row.w,row.h,SH_BLACK);
  if(!stem_buttons(m,deck)){
+  if(live_note_level(d)){
+   /* Live stems on their way: words, bar and time in the middle of the row, where the buttons will be. */
+   int w=sh_min(row.w-24,560);
+   live_slot(m,c,row.x+(row.w-w)/2,row.y,w,row.h,d,1);
+   return;
+  }
   const char *why=m->stems_known&&!m->stems_on?"STEMS ARE OFF":sh_has(d,XZ_SHELL_F_LOADED)&&!d->loaded?"":"NO STEMS ON THIS TRACK";
   if(*why)sh_text_center(c,row.x+row.w/2,row.y+(row.h-SH_CAP_SMALL)/2,why,SH_SMALL,0x5a5a5a);
   return;
  }
- int full=row.h>=STEM_ROW_FULL,gain_known=sh_has(d,XZ_SHELL_F_STEM_GAIN),by=bypassed(u,m,deck);
+ int full=row.h>=STEM_ROW_FULL,gain_known=sh_has(d,XZ_SHELL_F_STEM_GAIN),by=bypassed(u,m,deck),behind=live_behind(d);
  for(int slot=0;slot<3;slot++){
   int stem=stem_at(m,slot),muted=by||((d->stem_muted>>stem)&1);
   struct xz_shell_rect b=row_button(u,m,deck,slot);
@@ -1238,16 +1343,27 @@ static void render_stem_row(const struct xz_shell *u, const struct xz_shell_mode
   /* Two tones as the reference stem buttons: dark inside, bright outline and label. The level is a
      lighter fill from the left; muted, the button goes grey and keeps its level only in the label. */
   uint32_t edge=muted?0x4a4a4a:bright,ink=muted?0x6e6e6e:bright;
+  if(behind){edge=xz_blend(0,edge,LIVE_BEHIND_DIM);ink=xz_blend(0,ink,LIVE_BEHIND_DIM);dark=xz_blend(0,dark,LIVE_BEHIND_DIM);}
   xz_rect(c,b.x,b.y,b.w,b.h,muted?0x161616:dark);
-  if(!muted&&gain_known&&full)xz_rect(c,b.x+2,b.y+2,(b.w-4)*gain/XZ_SHELL_STEM_GAIN_MAX,b.h-4,xz_blend(dark,bright,90));
+  if(!muted&&!behind&&gain_known&&full)xz_rect(c,b.x+2,b.y+2,(b.w-4)*gain/XZ_SHELL_STEM_GAIN_MAX,b.h-4,xz_blend(dark,bright,90));
   xz_border(c,b.x,b.y,b.w,b.h,edge);
   if(full)xz_border(c,b.x+1,b.y+1,b.w-2,b.h-2,edge);
+  /* Behind: the word right-aligned in the middle button, where a full row prints the level; left out where it does
+     not clear the button's own name. */
+  char word[16];const char *why=behind&&slot==1?live_behind_word(d,word,sizeof word):NULL;
   if(full){
    sh_text(c,b.x+12,b.y+(b.h-SH_CAP_TEXT)/2,stem_name[stem],SH_TEXT,ink);
-   if(gain_known){char pct[8];snprintf(pct,sizeof pct,"%d%%",gain);sh_text_right(c,b.x+b.w-12,b.y+(b.h-SH_CAP_SMALL)/2,pct,SH_SMALL,ink);}
-  }else sh_text_center(c,b.x+b.w/2,b.y+(b.h-SH_CAP_SMALL)/2,stem_name[stem],SH_SMALL,ink);
+   if(why&&b.w-24-sh_text_width(c,stem_name[stem],SH_TEXT)>=sh_text_width(c,why,SH_SMALL)+12)
+    sh_text_right(c,b.x+b.w-12,b.y+(b.h-SH_CAP_SMALL)/2,why,SH_SMALL,0xb4b4b4);
+   else if(gain_known&&!why){char pct[8];snprintf(pct,sizeof pct,"%d%%",gain);sh_text_right(c,b.x+b.w-12,b.y+(b.h-SH_CAP_SMALL)/2,pct,SH_SMALL,ink);}
+  }else{
+   sh_text_center(c,b.x+b.w/2,b.y+(b.h-SH_CAP_SMALL)/2,stem_name[stem],SH_SMALL,ink);
+   if(why&&(b.w-sh_text_width(c,stem_name[stem],SH_SMALL))/2>=sh_text_width(c,why,SH_SMALL)+16)
+    sh_text_right(c,b.x+b.w-8,b.y+(b.h-SH_CAP_SMALL)/2,why,SH_SMALL,0xb4b4b4);
+  }
  }
  render_bypass(c,row_button(u,m,deck,3),by,full);
+ {struct xz_shell_rect a=row_button(u,m,deck,0),b=row_button(u,m,deck,2);live_whole(c,d,a.x,b.x+b.w,row.y+row.h-2);}
 }
 static void render_pad_row(const struct xz_shell *u, const struct xz_shell_model *m, struct xz_canvas c, int deck) {
  const struct xz_shell_deck *d=&m->deck[deck];
@@ -1256,11 +1372,12 @@ static void render_pad_row(const struct xz_shell *u, const struct xz_shell_model
  xz_rect(c,r.x,r.y,r.w,r.h,SH_BLACK);
  int ty=r.y+(r.h-SH_CAP_SMALL)/2;
  if(pad_row(m)&&stem_buttons(m,deck)){
-  int by=bypassed(u,m,deck);
+  int by=bypassed(u,m,deck),behind=live_behind(d);
   if(!bypass_shown(u,m,deck))sh_text(c,r.x+8,ty,"MUTE",SH_SMALL,d->stem_muted&7?SH_RED:SH_DIM);
   for(int slot=0;slot<3;slot++){
    int stem=stem_at(m,slot),muted=by||((d->stem_muted>>stem)&1);
    uint32_t rgb=stem_rgb(m,stem);
+   if(behind)rgb=xz_blend(0,rgb,LIVE_BEHIND_DIM);
    struct xz_shell_rect b=pad_button(u,m,deck,slot);
    if(muted){
     xz_rect(c,b.x,b.y,b.w,b.h,0x101010);
@@ -1273,6 +1390,18 @@ static void render_pad_row(const struct xz_shell *u, const struct xz_shell_model
    }
   }
   render_bypass(c,pad_button(u,m,deck,3),by,0);
+  {struct xz_shell_rect a=pad_button(u,m,deck,0),b=pad_button(u,m,deck,2);live_whole(c,d,a.x,b.x+b.w,a.y+a.h+1);}
+  if(behind){
+   /* Just right of the buttons, clear of the hot-cue lamps. */
+   struct xz_shell_rect last=pad_button(u,m,deck,bypass_shown(u,m,deck)?3:2);
+   char word[16];live_behind_word(d,word,sizeof word);
+   int wx=last.x+last.w+10,lamps=r.x+r.w-8-8*LAMP_W-7*LAMP_GAP;
+   if(wx+sh_text_width(c,word,SH_SMALL)<=lamps-10)sh_text(c,wx,ty,word,SH_SMALL,0xb4b4b4);
+  }
+ }else if(pad_row(m)&&live_note_level(d)){
+  /* Live stems on their way: words, bar and time where the stem buttons will appear, left of the lamps. */
+  int room=r.w-16-8*LAMP_W-7*LAMP_GAP-10;
+  live_slot(m,c,r.x+8,r.y,room,r.h,d,0);
  }
  /* Hot-cue lamps A-H, as the pads show them. */
  int lx=r.x+r.w-8-8*LAMP_W-7*LAMP_GAP,ly=r.y+(r.h-LAMP_W)/2;

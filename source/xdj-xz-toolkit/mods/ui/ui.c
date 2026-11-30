@@ -52,6 +52,14 @@ void xz_ui_render_native_buttons(uint16_t *pixels,size_t stride,int theme,int st
  xz_top_bar_marks(c,xz_ui_top_button(c,XZ_TOP_STEMS_X,XZ_TOP_STEMS_W,"STEMS",stems!=XZ_STEM_LAYOUT_HIDDEN),stems);
  if(vj_visible)xz_ui_top_button(c,XZ_TOP_VJ_X,XZ_TOP_VJ_W,vj_active?"EXIT VJ":"VJ.TOOLS",vj_active);
 }
+void xz_ui_render_live_dot(uint16_t *pixels,size_t stride,int theme,int state){
+ if(!pixels||stride<800||state<1||state>4)return;
+ struct xz_canvas c=xz_top_bar_canvas(pixels,stride,theme);const struct xz_theme_palette *p=xz_theme_palette(theme);
+ int cx=XZ_TOP_STEMS_X+XZ_TOP_STEMS_W-8,cy=XZ_TOP_BAR_H/2;
+ if(state==1){xz_disc(c,cx,cy,3,p->bg);xz_ring(c,cx,cy,3,1,xz_blend(p->bg,p->ink,170));}
+ else if(state==4){xz_disc(c,cx,cy,3,p->bg);xz_ring(c,cx,cy,3,1,p->alarm);} /* heard, not answering: a red ring */
+ else xz_disc(c,cx,cy,3,state==2?p->ink:p->alarm);
+}
 void xz_ui_render_ram_debug(uint16_t *pixels,size_t stride,int theme,int enabled,int valid,uint32_t free_mib){
  if(!enabled||!pixels||stride<800)return;
  struct xz_canvas c=xz_top_bar_canvas(pixels,stride,theme);const struct xz_theme_palette *p=xz_theme_palette(theme);

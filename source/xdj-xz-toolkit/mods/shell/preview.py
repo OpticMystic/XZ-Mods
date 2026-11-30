@@ -13,14 +13,20 @@ p.add_argument('--zig', required=True)
 p.add_argument('--output', type=Path, required=True)
 a = p.parse_args()
 root = Path(__file__).resolve().parent
+# Previews that draw with code outside the shell: the live STEMS waveform fixture analyses with audio/stem_wave.c.
+EXTRA = {'preview_live_wave.c': ['../audio/stem_wave.c']}
+# Programs named preview_* that are tools with their own arguments, not fixture previews.
+TOOLS = {'preview_stem_compare.c'}
 a.output.mkdir(parents=True, exist_ok=False)
 with tempfile.TemporaryDirectory(prefix='xz-shell-preview-') as temporary:
     # preview.c and every preview_*.c are separate programs writing PPMs into the same folder. MODS itself is the
     # panel (../ui), previewed by ../ui's own tools.
     for program in [root / 'preview.c', *sorted(root.glob('preview_*.c'))]:
+        if program.name in TOOLS:
+            continue
         exe = Path(temporary) / (program.stem + '.exe')
         subprocess.run([str(Path(a.zig).resolve()), 'cc', '-O2', '-std=c11', '-Wall', '-Wextra', '-Werror',
-                        *(str(root / name) for name in SHELL_SOURCES),
+                        *(str(root / name) for name in SHELL_SOURCES), *(str(root / name) for name in EXTRA.get(program.name, ())),
                         str(program), '-o', str(exe)], check=True)
         subprocess.run([str(exe), str(a.output.resolve())], check=True)
 for path in sorted(a.output.glob('*.ppm')):

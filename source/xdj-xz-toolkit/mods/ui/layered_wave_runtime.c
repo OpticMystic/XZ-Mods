@@ -5,6 +5,7 @@
 #include "layered_wave_source.h"
 #include "../runtime.h"
 #include "../audio/native_reader.h"
+#include "../audio/stem_wave.h"
 #include "../ram/runtime.h"
 extern int xz_ram_retained_source(unsigned,struct xz126_deck_source *) __attribute__((weak));
 #include "../pc_control/stems.h"
@@ -29,7 +30,7 @@ typedef void (XZ_WAVE_ABI *native_column_fn)(unsigned,unsigned,unsigned,unsigned
 static native_column_fn stock_column;
 /* Columns the player drew with waveform data for each native deck this frame (xz_layered_wave_native_columns). */
 static _Thread_local unsigned native_columns[2];
-struct prepared {uint32_t player,file_frames;int mode,pc;unsigned physical,slot;uint32_t epoch,serial;char path[XZ126_READER_PATH_MAX];struct xz_wave_load load;struct xz_layered_data data;};
+struct prepared {uint32_t player,file_frames;int mode,pc;unsigned physical,slot;uint32_t epoch,serial;char path[XZ126_READER_PATH_MAX];struct xz_wave_load load,fallback;struct xz_layered_data data,fallback_data;uint8_t *block_done;uint32_t blocks,live_version;int live_complete;};
 /* Published read-only to the draw thread; the worker is the only writer. A replaced copy
  * is freed only after RETIRE_MS, so a frame that picked it up always finishes with it.
  * No lock on the draw path: a missed lock used to cost a whole stock frame (a flicker). */
@@ -42,6 +43,11 @@ static struct {long last_valid,retry_at;char failed[XZ126_READER_PATH_MAX];} tra
 static struct {unsigned slot;uint32_t epoch,serial,count;int mode;long retry_at;} pc_track[2];
 static int started,mode;
 extern int xz_shell_runtime_owns(void) __attribute__((weak));
+/* audio/runtime.h: the stem waveform of a deck whose stems come live (audio/stem_wave.h). */
+extern int xz_audio_live_stem_wave(int deck, const char *path, uint8_t **bands, uint32_t *count) __attribute__((weak));
+extern int xz_audio_live_stem_wave_snapshot(int deck, const char *path, uint32_t *version, uint8_t **bands, uint32_t *count,
+                                            uint8_t **block_done, uint32_t *blocks, uint32_t *done_blocks, int *complete) __attribute__((weak));
+static int live_pending[2]; /* worker: the deck's live stems are on their way, their waveform not all in yet */
 extern int xz_ui_runtime_native_wave_visible(void) __attribute__((weak));
 static int native_visible(void){
  return xz_ui_runtime_native_wave_visible?xz_ui_runtime_native_wave_visible():!(xz_shell_runtime_owns&&xz_shell_runtime_owns());
@@ -49,7 +55,7 @@ static int native_visible(void){
 static uint16_t colors[3]={0x2cbf,0xf9c6,0x368b};
 static _Thread_local struct {int active;uint16_t *pixels;const struct prepared *deck[2];uint32_t flags[2];int direct[2];} frame;
 /* What this thread drew in the current frame; it outlives the lock for the theme pass. */
-static _Thread_local struct {struct xz_layered_data look[2];struct xz_layered_col col[2][WIDTH];int any;} drawn;
+static _Thread_local struct {struct xz_layered_data look[2],fallback_look[2];struct xz_layered_col col[2][WIDTH],fb_col[2][WIDTH];int any;} drawn;
 static _Thread_local uint8_t keep[2][WIDTH][(2*EXTENT+7)/8];
 /* [0] version, [1] loads, [2] columns drawn, [3] columns rejected, [4] failed loads, [5] mode, [6] last load ms,
  * [7] frames timed, [8] summed lock-to-unlock us, [9] worst us (stock drawing included, any mode),
@@ -93,7 +99,7 @@ static int still_current(const struct prepared *p){
  return !memcmp(path,p->path,n);
 }
 static long now_ms(void){struct timeval t;gettimeofday(&t,NULL);return t.tv_sec*1000L+t.tv_usec/1000;}
-static void prepared_free(struct prepared *p){if(p){xz_wave_load_free(&p->load);free(p);}}
+static void prepared_free(struct prepared *p){if(p){xz_wave_load_free(&p->load);xz_wave_load_free(&p->fallback);free(p->block_done);free(p);}}
 static void sweep(long now){
  for(unsigned i=0;i<RETIRE_SLOTS;i++)if(retired[i].p&&now-retired[i].at>=RETIRE_MS){prepared_free(retired[i].p);retired[i].p=NULL;}
 }
@@ -106,18 +112,65 @@ static void publish(unsigned deck,struct prepared *next){
   struct timespec wait={0,100000000};nanosleep(&wait,NULL);
  }
 }
-static int load(struct prepared *p,unsigned deck,int stems){
+static int clone_fallback(struct prepared *dst,const struct xz_wave_load *src){
+ if(!src||!src->bands||!src->count)return -1;
+ size_t bytes=(size_t)src->count*3;
+ uint8_t *copy=malloc(bytes);if(!copy)return -1;
+ memcpy(copy,src->bands,bytes);
+ dst->fallback=(struct xz_wave_load){copy,src->count,src->normalization,src->kind};
+ dst->fallback_data=(struct xz_layered_data){copy,src->count,src->normalization,src->kind,{0,0,0}};
+ return 0;
+}
+static int load(struct prepared *p,unsigned deck,int stems,const struct prepared *cur,int same){
  long begun=now_ms();
  int rc=-1;
- if(stems)rc=xz_wave_load_stems(p->path,&p->load);
+ live_pending[deck]=0;
+ if(stems&&!(same&&cur&&cur->live_version))rc=xz_wave_load_stems(p->path,&p->load);
+ /* No prepared stems: progressive live stems waveform (analysed blocks draw STEMS, rest 3-band). */
+ if(rc&&stems&&xz_audio_live_stem_wave_snapshot){
+  uint8_t *bands=NULL,*block_done=NULL;uint32_t count=0,blocks=0,done_blocks=0;
+  uint32_t version=(same&&cur&&cur->load.kind==XZ_LAYERED_STEMS)?cur->live_version:0;
+  int complete=0;
+  int live_rc=xz_audio_live_stem_wave_snapshot((int)deck,p->path,&version,&bands,&count,&block_done,&blocks,&done_blocks,&complete);
+  if(live_rc==1){
+   p->load.bands=bands;p->load.count=count;p->load.kind=XZ_LAYERED_STEMS;
+   p->load.normalization=complete?xz_wave_normalization(bands,count,XZ_LAYERED_STEMS)
+    :xz_wave_normalization_masked(bands,count,XZ_LAYERED_STEMS,block_done,blocks,XZ_STEM_WAVE_BLOCK);
+   p->live_version=version;p->live_complete=complete;
+   if(!complete){
+    p->block_done=block_done;p->blocks=blocks;live_pending[deck]=1;
+    if(same&&cur&&cur->fallback.bands)clone_fallback(p,&cur->fallback);
+    else if(same&&cur&&cur->load.kind==XZ_LAYERED_THREE_BAND&&cur->load.bands)clone_fallback(p,&cur->load);
+    else if(!xz_wave_load_three_band(p->path,&p->fallback))
+     p->fallback_data=(struct xz_layered_data){p->fallback.bands,p->fallback.count,p->fallback.normalization,p->fallback.kind,{0,0,0}};
+   }else{
+    free(block_done);
+   }
+   rc=0;
+  }else if(live_rc==2){
+   live_pending[deck]=!complete;
+   return 1; /* unchanged version */
+  }else live_pending[deck]=live_rc==0;
+ }else if(rc&&stems&&xz_audio_live_stem_wave){
+  uint8_t *bands=NULL;uint32_t count=0;
+  int live_rc=xz_audio_live_stem_wave((int)deck,p->path,&bands,&count);
+  if(live_rc==1){
+   p->load.bands=bands;p->load.count=count;p->load.kind=XZ_LAYERED_STEMS;
+   p->load.normalization=xz_wave_normalization(bands,count,XZ_LAYERED_STEMS);p->live_complete=1;rc=0;
+  }else live_pending[deck]=live_rc==0;
+ }
  if(rc)rc=xz_wave_load_three_band(p->path,&p->load);
  if(rc){__atomic_fetch_add(&xz_layered_wave_proof_v1[4],1,__ATOMIC_RELAXED);return -1;}
  p->data=(struct xz_layered_data){p->load.bands,p->load.count,p->load.normalization,p->load.kind,{0,0,0}};
  long took=now_ms()-begun;__atomic_store_n(&xz_layered_wave_proof_v1[6],(uint32_t)took,__ATOMIC_RELAXED);
- char line[160];
- snprintf(line,sizeof(line),"LAYERED_WAVE: deck=%u %s samples=%u norm=%u load_ms=%ld",deck+1,
-  p->load.kind==XZ_LAYERED_STEMS?"stems":"3-band",p->load.count,p->load.normalization,took);
- xz_log(line);__atomic_fetch_add(&xz_layered_wave_proof_v1[1],1,__ATOMIC_RELAXED);
+ if(!same||!cur||cur->load.kind!=p->load.kind||p->live_complete){
+  char line[160];
+  snprintf(line,sizeof(line),"LAYERED_WAVE: deck=%u %s samples=%u norm=%u load_ms=%ld%s",deck+1,
+   p->load.kind==XZ_LAYERED_STEMS?"stems":"3-band",p->load.count,p->load.normalization,took,
+   p->block_done?" partial":"");
+  xz_log(line);
+ }
+ __atomic_fetch_add(&xz_layered_wave_proof_v1[1],1,__ATOMIC_RELAXED);
  return 0;
 }
 static void pc_deck_tick(unsigned i,int wanted,long now,const struct xz_pc_stem_source *source){
@@ -160,22 +213,78 @@ static void deck_tick(unsigned i,int wanted,long now){
  if(current_source(i,&s)){if(cur&&now-track[i].last_valid>5000)publish(i,NULL);return;}
  track[i].last_valid=now;
  int same=cur&&cur->file_frames==s.file_frames&&!strcmp(cur->path,s.path);
- int retry=wanted==XZ_WAVE_STEMS&&same&&cur->mode==wanted&&cur->load.kind!=XZ_LAYERED_STEMS;
+ int retry=wanted==XZ_WAVE_STEMS&&same&&cur->mode==wanted&&(cur->load.kind!=XZ_LAYERED_STEMS||(cur->block_done&&!cur->live_complete));
  if(same&&cur->mode==wanted&&!retry)return;
  if(now<track[i].retry_at&&!strcmp(track[i].failed,s.path))return;
+ /* Retrying STEMS on an already-loaded track: check only the in-RAM live stem waveform snapshot so we never
+  * re-hash 50-100 MB track files via xz_wave_load_stems() or re-read ANLZ0000.2EX from USB every 500 ms. */
+ if(retry){
+  if(xz_audio_live_stem_wave_snapshot){
+   uint8_t *bands=NULL,*block_done=NULL;uint32_t count=0,blocks=0,done_blocks=0;
+   uint32_t version=cur->load.kind==XZ_LAYERED_STEMS?cur->live_version:0;
+   int complete=0;
+   int live_rc=xz_audio_live_stem_wave_snapshot((int)i,s.path,&version,&bands,&count,&block_done,&blocks,&done_blocks,&complete);
+   if(live_rc!=1){
+    free(bands);free(block_done);
+    live_pending[i]=live_rc==0||(live_rc==2&&!complete);
+    track[i].retry_at=now+(live_pending[i]?500:1000);
+    memcpy(track[i].failed,s.path,sizeof(track[i].failed));
+    return;
+   }
+   struct prepared *next=calloc(1,sizeof(*next));
+   if(!next){free(bands);free(block_done);return;}
+   long begun=now_ms();
+   next->physical=i;next->player=s.player;next->file_frames=s.file_frames;next->mode=wanted;memcpy(next->path,s.path,sizeof(next->path));
+   next->load.bands=bands;next->load.count=count;next->load.kind=XZ_LAYERED_STEMS;
+   next->load.normalization=complete?xz_wave_normalization(bands,count,XZ_LAYERED_STEMS)
+    :xz_wave_normalization_masked(bands,count,XZ_LAYERED_STEMS,block_done,blocks,XZ_STEM_WAVE_BLOCK);
+   next->live_version=version;next->live_complete=complete;
+   if(!complete){
+    next->block_done=block_done;next->blocks=blocks;live_pending[i]=1;
+    if(cur->fallback.bands)clone_fallback(next,&cur->fallback);
+    else if(cur->load.kind==XZ_LAYERED_THREE_BAND&&cur->load.bands)clone_fallback(next,&cur->load);
+   }else{
+    free(block_done);live_pending[i]=0;
+   }
+   next->data=(struct xz_layered_data){next->load.bands,next->load.count,next->load.normalization,next->load.kind,{0,0,0}};
+   struct xz126_deck_source after;
+   if(!current_source(i,&after)&&(after.file_frames!=s.file_frames||strcmp(after.path,s.path))){prepared_free(next);return;}
+   long took=now_ms()-begun;__atomic_store_n(&xz_layered_wave_proof_v1[6],(uint32_t)took,__ATOMIC_RELAXED);
+   if(cur->load.kind!=XZ_LAYERED_STEMS||next->live_complete){
+    char line[160];
+    snprintf(line,sizeof(line),"LAYERED_WAVE: deck=%u stems samples=%u norm=%u load_ms=%ld%s",i+1,
+     next->load.count,next->load.normalization,took,next->block_done?" partial":"");
+    xz_log(line);
+   }
+   __atomic_fetch_add(&xz_layered_wave_proof_v1[1],1,__ATOMIC_RELAXED);
+   track[i].retry_at=live_pending[i]?now+500:0;
+   if(live_pending[i])memcpy(track[i].failed,s.path,sizeof(track[i].failed));
+   publish(i,next);
+   return;
+  }
+  if(live_pending[i]&&xz_audio_live_stem_wave){
+   uint8_t *bands=NULL;uint32_t count=0;int live_rc=xz_audio_live_stem_wave((int)i,s.path,&bands,&count);free(bands);
+   if(live_rc==0){track[i].retry_at=now+1000;memcpy(track[i].failed,s.path,sizeof(track[i].failed));return;}
+   if(live_rc<0)live_pending[i]=0;
+  }
+ }
  struct prepared *next=calloc(1,sizeof(*next));if(!next)return;
  next->physical=i;next->player=s.player;next->file_frames=s.file_frames;next->mode=wanted;memcpy(next->path,s.path,sizeof(next->path));
  /* The current copy stays on screen while the next one loads, so a mode switch or a
   * stems retry never blanks the waveform. */
- if(load(next,i,wanted==XZ_WAVE_STEMS)||(retry&&next->load.kind!=XZ_LAYERED_STEMS)){
+ int lrc=load(next,i,wanted==XZ_WAVE_STEMS,cur,same);
+ if(lrc!=0||(retry&&next->load.kind!=XZ_LAYERED_STEMS)){
   prepared_free(next);
-  track[i].retry_at=now+(retry?10000:3000);memcpy(track[i].failed,s.path,sizeof(track[i].failed));
+  track[i].retry_at=now+(live_pending[i]?500:retry?10000:3000);memcpy(track[i].failed,s.path,sizeof(track[i].failed));
   if(!same&&cur)publish(i,NULL);
   return;
  }
  struct xz126_deck_source after;
  if(!current_source(i,&after)&&(after.file_frames!=s.file_frames||strcmp(after.path,s.path))){prepared_free(next);return;}
- track[i].retry_at=0;publish(i,next);
+ int wait_more=wanted==XZ_WAVE_STEMS&&(live_pending[i]||next->load.kind!=XZ_LAYERED_STEMS);
+ track[i].retry_at=wait_more?now+(live_pending[i]?500:1000):0;
+ if(wait_more)memcpy(track[i].failed,s.path,sizeof(track[i].failed));
+ publish(i,next);
 }
 static void worker_step(long now){
  int wanted=__atomic_load_n(&mode,__ATOMIC_ACQUIRE);
@@ -220,11 +329,21 @@ const struct xz_layered_col *xz_layered_wave_drawn(unsigned deck,struct xz_layer
  if(look)*look=drawn.look[deck];
  return drawn.col[deck];
 }
+static int block_ready(const struct prepared *p,uint32_t first,uint32_t end){
+ if(!p->block_done||!p->blocks)return 1;
+ uint32_t b0=first/XZ_STEM_WAVE_BLOCK;
+ uint32_t last=end>first?end-1:first;
+ uint32_t b1=last/XZ_STEM_WAVE_BLOCK;
+ if(b0>=p->blocks)return 0;
+ if(b1>=p->blocks)b1=p->blocks-1;
+ for(uint32_t b=b0;b<=b1;b++)if(!p->block_done[b])return 0;
+ return 1;
+}
 void xz_layered_wave_begin(uint16_t *pixels){
  xz_layered_wave_end();
  native_columns[0]=native_columns[1]=0;
  if(xz_layered_wave_enabled())frame_began=now_us();
- drawn.any=0;memset(drawn.col,0,sizeof(drawn.col));
+ drawn.any=0;memset(drawn.col,0,sizeof(drawn.col));memset(drawn.fb_col,0,sizeof(drawn.fb_col));
  if(!xz_layered_wave_active()||!pixels)return;
  frame.active=1;frame.pixels=pixels;
  int wanted=__atomic_load_n(&mode,__ATOMIC_ACQUIRE);
@@ -242,6 +361,8 @@ void xz_layered_wave_begin(uint16_t *pixels){
    drawn.look[i]=p->data;drawn.look[i].bands=NULL;
    if(p->data.kind==XZ_LAYERED_THREE_BAND)xz_layered_band_colors(drawn.look[i].colors);
    else for(unsigned k=0;k<3;k++)drawn.look[i].colors[k]=__atomic_load_n(&colors[k],__ATOMIC_RELAXED);
+   drawn.fallback_look[i]=p->fallback_data;drawn.fallback_look[i].bands=NULL;
+   xz_layered_band_colors(drawn.fallback_look[i].colors);
   }
  }
 }
@@ -262,10 +383,17 @@ static void XZ_WAVE_ABI column(unsigned deck,unsigned x,unsigned first,unsigned 
  uint8_t flags;
  if(frame.direct[deck])flags=((const volatile uint8_t *)(uintptr_t)frame.flags[deck])[first*16+12];
  else if(xz_read_memory(frame.flags[deck]+first*16+12,&flags,1))return;
- struct xz_layered_data look=p->data;memcpy(look.colors,drawn.look[deck].colors,sizeof(look.colors));
- if(xz_layered_column(frame.pixels,WIDTH,WIDTH,268,x,CENTER(deck),EXTENT,&look,first,end,flags,bg==1,&drawn.col[deck][x])){
-  drawn.any=1;__atomic_fetch_add(&xz_layered_wave_proof_v1[2],1,__ATOMIC_RELAXED);
- }else __atomic_fetch_add(&xz_layered_wave_proof_v1[3],1,__ATOMIC_RELAXED);
+ if(block_ready(p,first,end)){
+  struct xz_layered_data look=p->data;memcpy(look.colors,drawn.look[deck].colors,sizeof(look.colors));
+  if(xz_layered_column(frame.pixels,WIDTH,WIDTH,268,x,CENTER(deck),EXTENT,&look,first,end,flags,bg==1,&drawn.col[deck][x])){
+   drawn.any=1;__atomic_fetch_add(&xz_layered_wave_proof_v1[2],1,__ATOMIC_RELAXED);
+  }else __atomic_fetch_add(&xz_layered_wave_proof_v1[3],1,__ATOMIC_RELAXED);
+ }else if(p->fallback.bands&&first<p->fallback_data.count){
+  struct xz_layered_data look=p->fallback_data;memcpy(look.colors,drawn.fallback_look[deck].colors,sizeof(look.colors));
+  if(xz_layered_column(frame.pixels,WIDTH,WIDTH,268,x,CENTER(deck),EXTENT,&look,first,end,flags,bg==1,&drawn.fb_col[deck][x])){
+   drawn.any=1;__atomic_fetch_add(&xz_layered_wave_proof_v1[2],1,__ATOMIC_RELAXED);
+  }else __atomic_fetch_add(&xz_layered_wave_proof_v1[3],1,__ATOMIC_RELAXED);
+ }
 }
 /* Rows d above the centre line, then their mirror below it. */
 static unsigned row_of(unsigned deck,unsigned r){return r<EXTENT?CENTER(deck)-r:CENTER(deck)+1+(r-EXTENT);}
@@ -274,9 +402,12 @@ void xz_layered_wave_protect_decks(const uint16_t *pixels,unsigned decks){
  memset(keep,0,sizeof(keep));
  if(!drawn.any||!pixels)return;
  for(unsigned deck=0;deck<2;deck++)if(decks&(1u<<deck))for(unsigned x=0;x<WIDTH;x++){
-  const struct xz_layered_col *c=&drawn.col[deck][x];if(!c->valid)continue;
+  int pri=drawn.col[deck][x].valid;
+  const struct xz_layered_col *c=pri?&drawn.col[deck][x]:&drawn.fb_col[deck][x];
+  if(!c->valid)continue;
+  const struct xz_layered_data *look=pri?&drawn.look[deck]:&drawn.fallback_look[deck];
   for(unsigned r=0;r<2*EXTENT;r++){
-   int want=xz_layered_pixel(&drawn.look[deck],c,r%EXTENT);
+   int want=xz_layered_pixel(look,c,r%EXTENT);
    if(want>=0&&pixels[row_of(deck,r)*WIDTH+x]==(uint16_t)want)keep[deck][x][r/8]|=(uint8_t)(1u<<(r%8));
   }
  }
@@ -284,14 +415,17 @@ void xz_layered_wave_protect_decks(const uint16_t *pixels,unsigned decks){
 void xz_layered_wave_restore(uint16_t *pixels){
  if(!drawn.any||!pixels)return;
  for(unsigned deck=0;deck<2;deck++)for(unsigned x=0;x<WIDTH;x++){
-  const struct xz_layered_col *c=&drawn.col[deck][x];if(!c->valid)continue;
+  int pri=drawn.col[deck][x].valid;
+  const struct xz_layered_col *c=pri?&drawn.col[deck][x]:&drawn.fb_col[deck][x];
+  if(!c->valid)continue;
+  const struct xz_layered_data *look=pri?&drawn.look[deck]:&drawn.fallback_look[deck];
   for(unsigned r=0;r<2*EXTENT;r++)if(keep[deck][x][r/8]&(1u<<(r%8)))
-   pixels[row_of(deck,r)*WIDTH+x]=(uint16_t)xz_layered_pixel(&drawn.look[deck],c,r%EXTENT);
+   pixels[row_of(deck,r)*WIDTH+x]=(uint16_t)xz_layered_pixel(look,c,r%EXTENT);
  }
 }
 #define OVERVIEW_W 300
 #define OVERVIEW_H 34
-static _Thread_local struct {int any;struct xz_layered_data look;struct xz_layered_col col[OVERVIEW_W];} overview;
+static _Thread_local struct {int any;struct xz_layered_data look,fallback_look;struct xz_layered_col col[OVERVIEW_W],fb_col[OVERVIEW_W];} overview;
 /* Stock cue marks are full-height 0xf800 columns with black borders; keep them and their borders. */
 static int cue_column(const uint16_t *p,unsigned x){
  if(x>=OVERVIEW_W)return 0;
@@ -307,16 +441,28 @@ int xz_layered_overview(uint16_t *pixels,unsigned deck){
   overview.look=p->data;
   if(p->data.kind==XZ_LAYERED_THREE_BAND)xz_layered_band_colors(overview.look.colors);
   else for(unsigned k=0;k<3;k++)overview.look.colors[k]=__atomic_load_n(&colors[k],__ATOMIC_RELAXED);
+  overview.fallback_look=p->fallback_data;overview.fallback_look.bands=NULL;
+  xz_layered_band_colors(overview.fallback_look.colors);
   for(unsigned x=0;x<OVERVIEW_W;x++){
-   struct xz_layered_col *c=&overview.col[x];c->valid=0;
+   struct xz_layered_col *c=&overview.col[x],*fc=&overview.fb_col[x];c->valid=0;fc->valid=0;
    if(cue_column(pixels,x)||cue_column(pixels,x+1)||(x&&cue_column(pixels,x-1)))continue;
    uint32_t first=(uint32_t)((uint64_t)x*p->data.count/OVERVIEW_W),end=(uint32_t)((uint64_t)(x+1)*p->data.count/OVERVIEW_W);
-   if(!xz_layered_heights(&p->data,first,end,OVERVIEW_H,c))continue;
-   for(unsigned d=0;d<OVERVIEW_H;d++){
-    int layer=xz_layered_pixel(&overview.look,c,d);
-    pixels[(OVERVIEW_H-1-d)*OVERVIEW_W+x]=layer<0?0:(uint16_t)layer;
+   if(block_ready(p,first,end)){
+    if(!xz_layered_heights(&p->data,first,end,OVERVIEW_H,c))continue;
+    for(unsigned d=0;d<OVERVIEW_H;d++){
+     int layer=xz_layered_pixel(&overview.look,c,d);
+     pixels[(OVERVIEW_H-1-d)*OVERVIEW_W+x]=layer<0?0:(uint16_t)layer;
+    }
+    overview.any=1;
+   }else if(p->fallback.bands&&p->fallback_data.count){
+    uint32_t ff=(uint32_t)((uint64_t)x*p->fallback_data.count/OVERVIEW_W),fe=(uint32_t)((uint64_t)(x+1)*p->fallback_data.count/OVERVIEW_W);
+    if(!xz_layered_heights(&p->fallback_data,ff,fe,OVERVIEW_H,fc))continue;
+    for(unsigned d=0;d<OVERVIEW_H;d++){
+     int layer=xz_layered_pixel(&overview.fallback_look,fc,d);
+     pixels[(OVERVIEW_H-1-d)*OVERVIEW_W+x]=layer<0?0:(uint16_t)layer;
+    }
+    overview.any=1;
    }
-   overview.any=1;
   }
   overview.look.bands=NULL;
   if(overview.any)__atomic_fetch_add(&xz_layered_wave_proof_v1[11],1,__ATOMIC_RELAXED);
@@ -326,9 +472,12 @@ int xz_layered_overview(uint16_t *pixels,unsigned deck){
 void xz_layered_overview_restore(uint16_t *pixels){
  if(!overview.any||!pixels)return;
  for(unsigned x=0;x<OVERVIEW_W;x++){
-  const struct xz_layered_col *c=&overview.col[x];if(!c->valid)continue;
+  int pri=overview.col[x].valid;
+  const struct xz_layered_col *c=pri?&overview.col[x]:&overview.fb_col[x];
+  if(!c->valid)continue;
+  const struct xz_layered_data *look=pri?&overview.look:&overview.fallback_look;
   for(unsigned d=0;d<OVERVIEW_H;d++){
-   int layer=xz_layered_pixel(&overview.look,c,d);
+   int layer=xz_layered_pixel(look,c,d);
    if(layer>=0)pixels[(OVERVIEW_H-1-d)*OVERVIEW_W+x]=(uint16_t)layer;
   }
  }

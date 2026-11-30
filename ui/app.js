@@ -27,17 +27,17 @@ let repairInspection=null,repairDiscovery=null;
 // unsaved dropdown and checkbox state. USB writes read only the saved choice, through selectedVersionRequest().
 let modInventory=null,modDraft=null,modLoadError='',modImportFolder='',modImportedId=null;
 const modChannels={preview:'Preview',public:'Public release',release:'Public release',released:'Released',development:'Development build',dev:'Development build',imported:'Imported'};
-const titles={setup:'USB',stems:'Stems','dj-profile':'DJ Profile',updates:'App updates',advanced:'XZ Mods version','device-updates':'Network updates',tools:'Tools','library-repair':'Repair library',games:'Game downloads','live-stream':'XZ Screen',manual:'Manual',licenses:'About'};
+const titles={setup:'USB',stems:'Stems','dj-profile':'DJ Profile',updates:'App updates',advanced:'XZ Mods version','device-updates':'Network updates',tools:'Tools','library-repair':'Repair library',games:'Game downloads','live-stream':'XZ Screen','live-stems':'Live stems',manual:'Manual',licenses:'About'};
 // The section of each page that is not a section itself. Tools pages show a back link to Tools; the three Updates
 // pages are listed in the side list. Every other page is its own section.
-const pageSection={'library-repair':'tools',games:'tools','live-stream':'tools',updates:'updates',advanced:'updates','device-updates':'updates'};
+const pageSection={'library-repair':'tools',games:'tools','live-stream':'tools','live-stems':'tools',updates:'updates',advanced:'updates','device-updates':'updates'};
 // The single job panel moves next to the control that started the work. feedbackHome is that control;
 // feedbackLive is true while a visible job runs. Library reads report in the library and leave the panel alone.
 const jobPanel=$('job-panel'),quietMethods=['discover_usbs','discover_stem_usbs','browse_stem_library','plan_engine_setup','list_mod_versions','inspect_mod_settings'];
 const feedbackGroups='p,label,.actions,.path-row,.st-foot,.section-heading,.columns';
 let feedbackHome=null,feedbackLive=false;
 const pageShown={setup:()=>window.setupWizard?.shown(),stems:()=>startStemLibrary(),'dj-profile':()=>window.djProfilePage?.show(),
-  'library-repair':()=>{if(!repairDiscovery)repairDiscovery=discoverRepairDrives();},'device-updates':()=>$('ota-detect').click(),manual:()=>window.manualPage?.shown()};
+  'library-repair':()=>{if(!repairDiscovery)repairDiscovery=discoverRepairDrives();},'device-updates':()=>$('ota-detect').click(),manual:()=>window.manualPage?.shown(),'live-stems':()=>window.liveStemsPage?.shown()};
 // The side list beside the page holds what a section has inside it: its panel in <aside id="ctx">. Sections without
 // one give the page the full width. Above 900 px the toggle folds the list away and the choice is kept; below it the
 // list is a drawer that closes when a page is picked.
@@ -157,6 +157,9 @@ async function run(request,title,origin,watch){
       const state=await invoke('job_status',{id:activeJob});
       if(quiet){watch?.(state);if(!state.running)return state;await new Promise(resolve=>setTimeout(resolve,350));continue;}
       $('job-message').textContent=state.message||state.error||(state.ok?XZText('Completed'):'Working…');
+      // A stage that reports how far it is (pct) fills the bar; others keep it indeterminate.
+      if(state.running&&Number.isFinite(state.pct)){$('job-progress').max=100;$('job-progress').value=Math.min(100,Math.max(0,state.pct));}
+      else $('job-progress').removeAttribute('value');
       if(!state.running){
         const cancelled=Boolean(state.cancelled||state.result?.cancelled===true);
         $('job-title').textContent=state.ok?XZText('Completed'):cancelled?XZText('Cancelled'):XZText('Operation not completed');

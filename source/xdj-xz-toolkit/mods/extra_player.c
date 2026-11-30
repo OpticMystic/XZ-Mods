@@ -32,12 +32,16 @@ extern struct xz_late_trail xz_extra_late_trail[];
 #include "sync_native.h"
 #include <pthread.h>
 #include "xz_mutex.h"
+#include "xz_wake.h"
 #include <math.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#if defined(__linux__)
+#include <sys/prctl.h>
+#endif
 #ifdef XZ_XP_SERVICE_PROOF
 #include "xp_service_proof.h"
 #endif
@@ -85,6 +89,9 @@ struct xz_extra_order *xz_extra_order_create(int source,uint64_t media_generatio
 }
 void xz_extra_order_retain(struct xz_extra_order *o){if(o)atomic_fetch_add(&o->refs,1);}
 void xz_extra_order_release(struct xz_extra_order *o){if(o&&atomic_fetch_sub(&o->refs,1)==1){free(o);atomic_fetch_sub(&order_live,1);}}
+uint32_t xz_extra_order_count(const struct xz_extra_order *o){return o?o->count:0;}
+uint32_t xz_extra_order_id(const struct xz_extra_order *o,uint32_t row){return o&&row<o->count?o->id[row]:0;}
+uint64_t xz_extra_order_generation(const struct xz_extra_order *o){return o?o->media_generation:0;}
 int xz_extra_order_matches(const struct xz_extra_order *o,int source,uint64_t generation,uint32_t row,uint32_t id){
  return o&&o->source==source&&o->media_generation==generation&&row<o->count&&o->id[row]&&o->id[row]==id;
 }
@@ -203,6 +210,8 @@ static unsigned release_bit(const struct xz_extra_deck_event *e) {
         e->kind==XZ_EXTRA_IN_LOOP_4_8?1u<<(6u+XZ_EXTRA_HOT_CUES):
         e->kind==XZ_EXTRA_IN_MASTER_TEMPO?1u<<(7u+XZ_EXTRA_HOT_CUES):0u;
 }
+/* Both SEARCH buttons' release bits. */
+#define SEARCH_BITS (3u<<(4u+XZ_EXTRA_HOT_CUES))
 static unsigned release_count(unsigned mask) {
  unsigned count=0;for(;mask;mask&=mask-1)count++;return count;
 }
@@ -231,12 +240,16 @@ struct deck {
  uint64_t cue;
  struct hot hot[XZ_EXTRA_HOT_CUES];
  struct hot saved_hot[XZ_EXTRA_HOT_CUES];unsigned called_hot;
- struct { int armed; uint64_t in,out; } active_loop;
+ struct { int armed, engaged; uint64_t in,out; } active_loop;
  struct { int down,extend;uint32_t at;uint64_t in; } auto_button;
  struct { int active;unsigned head,count,start,length,read;uint64_t after;
   float pcm[EMERGENCY_FRAMES*2]; } emergency;
  int32_t tempo_x100;
  int32_t tempo_position;
+ /* Where the hand left the TEMPO slider, from every fader report (also those pickup or SYNC hold back); 0 = the
+    centre, deck_select's assumption before the first report. A load after SYNC off plays at it (p.64). */
+ int32_t slider_position; float slider_fader; int slider_fader_known;
+ float tempo_fader; int tempo_fader_known; /* the hardware fader's -1..1 value behind tempo_position, when known */
  int tempo_range, tempo_reset, vinyl, master_tempo;
  uint32_t tempo_revision;
  struct xz_stretch stretch;
@@ -272,6 +285,11 @@ struct deck {
  int quantize;
  int remain, auto_cue;
  int search;                        /* SEARCH held during playback: +1 forward, -1 back */
+ /* Super Fast Search: the jog turned while SEARCH is held (p.41). ticks decay over XZ_XP_FAST_SEARCH_WINDOW_MS. */
+ struct { int active; double ticks, rate, excess; uint32_t at, leap_at; } fast_search;
+ /* Super Fast Track Search: TRACK SEARCH held, the jog steps target through the saved order (p.41). */
+ struct { int held, pending; int32_t ticks; uint32_t target, at; } track_search;
+ int ended_playing;                 /* reached the track end while playing forward: AUTO PLAY MODE may go on */
  int loop_pad;                      /* hot cue pad whose loop is playing; its edges follow edits (p.53) */
  uint64_t auto_cue_at;              /* where the track cued at load: TRACK SEARCH back returns here */
  uint32_t track_prev_at; int track_prev_known;
@@ -287,9 +305,17 @@ struct deck {
  struct { unsigned held; int latched,latest; uint64_t at; } gate;
  unsigned control_down; /* Physical pad/REV edges, including superseded and inert holds. */
  int reverse, slip, slip_reverse;
+ int slip_scratch;   /* p.59 Slip Scratch Play: this platter hold began SLIP's background */
+ /* DIRECTION REV with QUANTIZE (p.42): the turn waits for the next beat in the playing direction (stock
+    ReverseQuantize::setReverse reserves it). at: that beat, in source frames; slip: a slip reverse. */
+ struct { int active, slip; uint64_t at; double period; } rev_rsv;
+ /* A loop hot cue pressed mid-beat with QUANTIZE (p.116): its loop starts on the next beat (stock
+    LoopQuantize::playHotLoop -> startPlayQuantize). pad: the hot cue; at: that beat. */
+ struct { int active, pad; uint64_t at; double period; } hot_rsv;
  struct { int active; uint64_t anchor; uint32_t at; double rate; uint32_t reverse_ms; } slip_bg;
  _Atomic int32_t vinyl_level; /* Physical side setting, independent of route/load ownership. */
- struct { int active, stopping; double from; uint32_t at, ms; } ramp;
+ _Atomic int vinyl_level_physical; /* 1 once a physical 0x4123 report has arrived for this side */
+ struct { int active, stopping, scratch_brake; double from; uint32_t at, ms; } ramp;
  uint32_t epoch, generation; int need_flush;
  uint64_t submitted;                /* output frames accepted in this generation */
  uint64_t completed;
@@ -326,6 +352,8 @@ struct deck {
  uint64_t sync_last_wire;
  uint64_t sync_slave_underrun,underrun;
  uint64_t sync_wire_submitted;
+ uint64_t lead_wire_completed;      /* wire_completed_frames of the same observation as sync_wire_submitted */
+ uint32_t lead_observed_ms;          /* when that observation was published (wire_observed_at_us), 0 unknown */
  int32_t sync_legacy_bpm;
  uint32_t sync_native_identity,sync_native_source_revision;
  int sync_native_deck;
@@ -350,6 +378,41 @@ struct deck {
  struct analysis *analysis;
  struct { struct analysis *a; uint32_t at; } retired[XZ_XP_RETIRE_SLOTS];
  unsigned retired_count;
+ uint32_t load_seq;
+};
+
+#define LOADER_DISPOSE_CAP 8u
+struct load_request {
+ uint32_t seq;
+ struct xz_extra_deck_event event;
+ int next, auto_play, doubles, doubles_peer, was_playing;
+ uint32_t doubles_source_rev;
+ int auto_cue, auto_cue_db, auto_cue_memory_fallback, hot_cue_auto_load_mode;
+};
+struct prepared_load {
+ uint32_t seq;
+ struct xz_extra_deck_event event;
+ int ok, next, auto_play, doubles, doubles_peer, was_playing, saved_cues_invalid;
+ uint32_t doubles_source_rev;
+ char notice[64];
+ struct xz_extra_track track;
+ struct xz_stem_media *media;
+ uint32_t rate;
+ uint64_t frames;
+ struct analysis *analysis;
+ struct hot hot[XZ_EXTRA_HOT_CUES], saved_hot[XZ_EXTRA_HOT_CUES];
+ struct memory_point memory[XZ_SHELL_MEMORY_CUES];
+ int memory_count;
+ struct { int armed; uint64_t in, out; } active_loop;
+ uint64_t cue, auto_cue_at;
+ int cached;
+ uint64_t cache_begin;
+ float cache_pcm[(CACHE + 1) * 2];
+#ifdef XZ_XP_SERVICE_PROOF
+ unsigned sp_resolver_n;
+ int sp_resolver_rc[2];
+ uint32_t sp_resolver_begin[2], sp_resolver_end[2];
+#endif
 };
 
 struct xz_xp_players {
@@ -384,6 +447,10 @@ struct xz_xp_players {
  uint32_t master_admitted,admitted_operator,operator_floor,intent_operator,acknowledged_intent; /* publish_lock */
  atomic_uint sync_requests;
  atomic_uint sync_choice_epoch, sync_grid;
+ atomic_int auto_play; /* UTILITY AUTO PLAY MODE (manual p.120); OFF, the stock default, until published */
+ atomic_int hot_cue_auto_load; /* UTILITY HOT CUE AUTO LOAD, stored +1 so zero (unset) means the stock default */
+ atomic_int auto_cue_level; /* UTILITY AUTO CUE LEVEL getter value +1: 1..8 = -78..-36 dB, 9 MEMORY; 0 unread = MEMORY */
+ atomic_int vinyl_speed_mode; /* UTILITY VINYL SPEED ADJUST: 0 TOUCH & RELEASE, 1 TOUCH (pre-poll default), 2 RELEASE */
  int (*native_sync_clock)(struct xz_sync_native_snapshot *);
  xz_cue_read_fn cue_read;xz_cue_write_fn cue_write;
  struct sync_clock clock[XZ_EXTRA_DECKS]; /* copies only, protected by publish_lock */
@@ -394,6 +461,23 @@ struct xz_xp_players {
     clock) after the transport published it, so the earliest observation per wire frame is the
     estimate. publish_lock. */
  double wire_origin_ms; uint64_t wire_origin_seen; uint32_t wire_origin_route,wire_origin_at; int wire_origin_valid;
+ /* Dedicated normal-priority background loader (active while xz_xp_start threads run). Keeps blocking
+    resolver/open/analysis/cue/pre-warm I/O off the RR 59 deck workers so loads never stall playback. */
+ pthread_mutex_t loader_lock;
+ struct xz_wake loader_wake, loader_done_wake;
+ pthread_t loader_thread;
+ int loader_running;
+ atomic_uint loader_ready[XZ_EXTRA_DECKS];
+ atomic_uint loader_cancel[XZ_EXTRA_DECKS];
+ struct load_request loader_req[XZ_EXTRA_DECKS];
+ int loader_has_req[XZ_EXTRA_DECKS];
+ int loader_busy[XZ_EXTRA_DECKS];
+ int loader_disposing;
+ struct prepared_load *loader_done[XZ_EXTRA_DECKS];
+ struct xz_stem_media *loader_dispose[LOADER_DISPOSE_CAP];
+ unsigned loader_dispose_count;
+ struct prepared_load *loader_free_res[LOADER_DISPOSE_CAP];
+ unsigned loader_free_res_count;
 };
 #ifdef XZ_XP_SERVICE_PROOF
 #include "xp_service_proof.inc"
@@ -427,6 +511,112 @@ void xz_xp_set_quantize_grid(struct xz_xp_players *p,unsigned denominator,int kn
   if(atomic_compare_exchange_weak_explicit(&p->sync_grid,&previous,next,memory_order_acq_rel,memory_order_acquire))return;
  }
 }
+void xz_xp_set_hot_cue_auto_load(struct xz_xp_players *p,int mode){
+ if(p&&mode>=XZ_XP_HOT_CUE_AUTO_LOAD_OFF&&mode<=XZ_XP_HOT_CUE_AUTO_LOAD_LIBRARY)
+  atomic_store_explicit(&p->hot_cue_auto_load,mode+1,memory_order_release);
+}
+void xz_xp_set_auto_cue_level(struct xz_xp_players *p,int raw){
+ if(p&&raw>=0&&raw<=8)atomic_store_explicit(&p->auto_cue_level,raw+1,memory_order_release);
+}
+void xz_xp_set_vinyl_speed_mode(struct xz_xp_players *p,int mode){
+ if(p&&mode>=XZ_XP_VINYL_SPEED_TOUCH_RELEASE&&mode<=XZ_XP_VINYL_SPEED_RELEASE)
+  atomic_store_explicit(&p->vinyl_speed_mode,mode,memory_order_release);
+}
+void xz_xp_seed_vinyl_level(struct xz_xp_players *p,int deck,int32_t level){
+ if(!p||(unsigned)deck>=XZ_EXTRA_DECKS)return;
+ struct deck *d=&p->deck[deck];
+ if(atomic_load_explicit(&d->vinyl_level_physical,memory_order_acquire))return;
+ int32_t clamped=level>XZ_EXTRA_TEMPO_SPAN?XZ_EXTRA_TEMPO_SPAN:level<-XZ_EXTRA_TEMPO_SPAN?-XZ_EXTRA_TEMPO_SPAN:level;
+ atomic_store_explicit(&d->vinyl_level,clamped,memory_order_relaxed);
+}
+static int vinyl_mode_touch(const struct xz_xp_players *p){
+ return atomic_load_explicit(&p->vinyl_speed_mode,memory_order_acquire)!=XZ_XP_VINYL_SPEED_RELEASE;
+}
+static int vinyl_mode_release(const struct xz_xp_players *p){
+ return atomic_load_explicit(&p->vinyl_speed_mode,memory_order_acquire)!=XZ_XP_VINYL_SPEED_TOUCH;
+}
+/* Stock playengine::VinylSpeedAdjust::INV_TIME_TBL_ (firmware 1.26, 0x3d2810): 256 knob steps from
+   fully counterclockwise (0..11 = 0 ms instant) through center (127/128 = 320/330 ms) to fully clockwise
+   (255 = 5540 ms). Linear speed ramp rate = 1 / ms. */
+static uint32_t vinyl_ramp_ms(int32_t level){
+ static const uint16_t stock_ms[256]={
+  0,0,0,0,0,0,0,0,0,0,0,0,10,10,10,10,
+  10,10,10,10,10,10,10,10,10,10,20,20,20,20,20,20,
+  20,20,20,20,30,30,30,30,30,30,30,30,40,40,40,40,
+  40,40,40,50,50,50,50,50,50,50,60,60,60,60,60,60,
+  60,70,70,70,80,80,80,80,90,90,90,90,100,100,100,110,
+  110,110,110,120,120,120,120,130,130,130,140,140,140,140,150,150,
+  150,160,170,170,180,180,190,190,200,200,210,210,220,230,230,240,
+  240,250,250,260,260,270,270,280,280,290,300,300,310,310,320,320,
+  330,340,360,370,380,390,400,410,420,430,440,450,460,480,490,500,
+  510,520,530,540,550,560,570,580,590,610,620,630,640,650,660,670,
+  690,710,740,760,780,800,820,850,870,890,910,930,950,980,1000,1020,
+  1040,1060,1080,1110,1130,1150,1170,1190,1210,1240,1260,1280,1300,1320,1350,1370,
+  1410,1450,1500,1540,1580,1630,1670,1720,1760,1800,1850,1890,1930,1980,2020,2060,
+  2110,2150,2190,2240,2280,2320,2370,2410,2450,2500,2540,2590,2630,2670,2720,2760,
+  2850,2930,3020,3110,3190,3280,3370,3460,3540,3630,3720,3800,3890,3980,4060,4150,
+  4240,4330,4410,4500,4590,4670,4760,4850,4930,5020,5110,5200,5280,5370,5460,5540
+ };
+ if(level<=-XZ_EXTRA_TEMPO_SPAN)return stock_ms[0];
+ if(level>=XZ_EXTRA_TEMPO_SPAN)return stock_ms[255];
+ int64_t idx=((int64_t)level+XZ_EXTRA_TEMPO_SPAN)*255+XZ_EXTRA_TEMPO_SPAN;
+ idx/=(2*XZ_EXTRA_TEMPO_SPAN);
+ if(idx<0)idx=0;
+ if(idx>255)idx=255;
+ return stock_ms[idx];
+}
+static uint32_t deck_vinyl_ramp_ms(const struct deck *d){
+ return vinyl_ramp_ms(atomic_load_explicit(&d->vinyl_level,memory_order_relaxed));
+}
+/* Speed multiplier of a running vinyl ramp: 1 at full speed, 0 stopped. */
+static double ramp_factor(const struct deck *d,uint32_t now){
+ if(!d->ramp.active)return 1.0;
+ double moved=d->ramp.ms?(double)(uint32_t)(now-d->ramp.at)/(double)d->ramp.ms:1.0;
+ double f=d->ramp.stopping?d->ramp.from-moved:d->ramp.from+moved;
+ return f<0.0?0.0:f>1.0?1.0:f;
+}
+/* Per-block ramp speed multiplier: evaluates at the block midpoint (plus queued lookahead on start ramps
+   so the initial prefill blocks accelerate smoothly from rest instead of repeating speed 0). */
+static double ramp_render_factor(const struct deck *d,uint32_t now,uint64_t queued_frames){
+ if(!d->ramp.active)return 1.0;
+ double ahead_ms=(!d->ramp.stopping&&d->ramp.ms)?(double)queued_frames*1000.0/(double)XZ_USB_RATE:0.0;
+ double half_block_ms=(double)XZ_USB_BLOCK_FRAMES*500.0/(double)XZ_USB_RATE;
+ double moved=d->ramp.ms?((double)(uint32_t)(now-d->ramp.at)+ahead_ms+half_block_ms)/(double)d->ramp.ms:1.0;
+ double f=d->ramp.stopping?d->ramp.from-moved:d->ramp.from+moved;
+ return f<0.0?0.0:f>1.0?1.0:f;
+}
+static void ramp_from(struct deck *d,int stopping,int scratch_brake,double from,uint32_t now){
+ uint32_t ms=deck_vinyl_ramp_ms(d);
+ if(!ms){d->ramp.active=0;d->ramp.scratch_brake=0;return;}
+ d->ramp.active=1;d->ramp.stopping=stopping;d->ramp.scratch_brake=scratch_brake;
+ d->ramp.from=from<0.0?0.0:from>1.0?1.0:from;
+ d->ramp.at=now;d->ramp.ms=ms;
+ xz_stretch_reset(&d->stretch);
+}
+/* AUTO CUE LEVEL (manual p.117): the threshold in dB for -78..-36 dB, or 0 for MEMORY (also while unread). */
+static int auto_cue_db(struct xz_xp_players *p){
+ int stored=atomic_load_explicit(&p->auto_cue_level,memory_order_acquire);
+ return stored>=1&&stored<=8?-78+6*(stored-1):0;
+}
+/* The first frame whose sample reaches db (dBFS, either channel) in the first minute, by decoding from the start.
+   Runs inside load(), which drops the worker to normal priority for the whole load. -1 = none found or unreadable. */
+int64_t xz_xp_first_sound(struct xz_stem_media *m,uint64_t frames,uint32_t rate,int db){
+ float pcm[1024*2];double threshold=pow(10.0,db/20.0);
+ uint64_t limit=(uint64_t)rate*60u;if(limit>frames)limit=frames;
+ for(uint64_t at=0;at<limit;at+=1024){
+  size_t n=limit-at<1024?(size_t)(limit-at):1024;
+  if(xz_stem_media_read(m,(int64_t)at,n,pcm))return -1;
+  for(size_t i=0;i<n*2;i++)if(fabs(pcm[i])>=threshold)return (int64_t)(at+i/2);
+ }
+ return -1;
+}
+static int hot_cue_auto_load(struct xz_xp_players *p){
+ int stored=atomic_load_explicit(&p->hot_cue_auto_load,memory_order_acquire);
+ return stored?stored-1:XZ_XP_HOT_CUE_AUTO_LOAD_LIBRARY;
+}
+void xz_xp_set_auto_play(struct xz_xp_players *p,int on){
+ if(p)atomic_store_explicit(&p->auto_play,!!on,memory_order_release);
+}
 void xz_xp_set_master_observer(struct xz_xp_players *p,xz_master_observer observer){
  if(p&&!p->threads)p->master_observer=observer;
 }
@@ -459,11 +649,33 @@ unsigned xz_xp_release_source(struct xz_xp_players *p,int slot,uint32_t stop){
  }
  return asked;
 }
+static void prefault_pages(void *base, size_t bytes) {
+ volatile unsigned char *p = (volatile unsigned char *)base;
+ for (size_t off = 0; off < bytes; off += 4096u) p[off] = 0;
+ if (bytes) p[bytes - 1u] = 0;
+}
+static __attribute__((noinline)) void prefault_stack(void) {
+ unsigned char touch[65536];
+ prefault_pages(touch, sizeof touch);
+}
+static void loader_dispose_media(struct xz_xp_players *p, struct xz_stem_media *media) {
+ if (!media) return;
+ if (!p->loader_running) { xz_stem_media_close(media); return; }
+ int queued = 0;
+ pthread_mutex_lock(&p->loader_lock);
+ if (p->loader_dispose_count < LOADER_DISPOSE_CAP) {
+  p->loader_dispose[p->loader_dispose_count++] = media;
+  queued = 1;
+ }
+ pthread_mutex_unlock(&p->loader_lock);
+ if (queued) xz_wake_set(&p->loader_wake);
+ else xz_stem_media_close(media);
+}
 static void retire_reader(struct xz_xp_players *p,struct deck *d){
  struct xz_stem_media *media=d->r->media;d->r->media=NULL;d->r->cached=0;
  if(!media)return;
  if(p->ram.retire)p->ram.retire(p->ram.context,(unsigned)d->index,media);
- else xz_stem_media_close(media);
+ else loader_dispose_media(p,media);
 }
 void xz_xp_set_cue_store(struct xz_xp_players *p,xz_cue_read_fn read,xz_cue_write_fn write){
  if(p&&!p->threads){p->cue_read=read;p->cue_write=write;}
@@ -651,20 +863,29 @@ static double trim_release(const struct deck *d,uint32_t now){
  if(d->sync_trim_out==0||since>=XZ_XP_SYNC_TRIM_RELEASE_MS)return 0;
  return d->sync_trim_out*(double)(XZ_XP_SYNC_TRIM_RELEASE_MS-since)/(double)XZ_XP_SYNC_TRIM_RELEASE_MS;
 }
-static float bend_now(const struct deck *d, uint32_t now) {
+/* d->bend is the side ring's platter speed in normal speeds (signed in the direction the audio moves),
+   fading out after the last count; the bend is the stock law of that speed (extra_player.h). */
+static float bend_speed_now(const struct deck *d, uint32_t now) {
  uint32_t since = now - d->bend_at;
  if (d->bend == 0.0f || since >= XZ_XP_BEND_DECAY_MS) return 0.0f;
  return d->bend * (float)(XZ_XP_BEND_DECAY_MS - since) / (float)XZ_XP_BEND_DECAY_MS;
 }
+static float bend_now(const struct deck *d, uint32_t now) {
+ float v = bend_speed_now(d, now), over = fabsf(v) - XZ_XP_BEND_DEAD_SPEED;
+ if (over <= 0.0f) return 0.0f;
+ float b = over * XZ_XP_BEND_GAIN;
+ if (b > XZ_XP_BEND_MAX) b = XZ_XP_BEND_MAX;
+ return v < 0.0f ? -b : b;
+}
 /* Playback direction: DIRECTION REV, inverted while SEARCH back is held. */
 static int reversed(const struct deck *d) { return d->reverse ^ (d->search < 0); }
 static double speed(const struct deck *d, uint32_t now) {
- if(d->state==XZ_XP_SCRATCHING){
+ if(d->state==XZ_XP_SCRATCHING&&!(d->ramp.active&&d->ramp.scratch_brake)){
   if(!d->scratch.count)return 0;
   return d->scratch.count>d->scratch.group_count?d->scratch.segment[d->scratch.head].rate:d->scratch.rate;
  }
- if(d->search)return XZ_XP_SCAN_RATE;
- double s = (d->sync_rate_active?d->sync_rate:nominal(d)) + d->sync_trim + trim_release(d,now) + bend_now(d, now);
+ if(d->search)return d->fast_search.active?d->fast_search.rate:XZ_XP_SCAN_RATE;
+ double s =(d->sync_rate_active?d->sync_rate:nominal(d)) + d->sync_trim + trim_release(d,now) + bend_now(d, now);
  return s < 0.0 ? 0.0 : s;
 }
 static uint64_t loop_frame(const struct deck *d, uint64_t frame) {
@@ -846,7 +1067,7 @@ static int render_source(struct deck *d, double rate) {
   if(frame>=d->active_loop.in&&frame<d->active_loop.out){
    d->loop.in=d->active_loop.in;d->loop.out=d->active_loop.out;
    d->loop.has_in=d->loop.valid=d->loop.active=1;d->loop.edit=0;
-   d->active_loop.armed=0;xz_stretch_reset(&d->stretch);
+   d->active_loop.armed=0;d->active_loop.engaged=1;xz_stretch_reset(&d->stretch);
   }else if(frame<d->active_loop.in&&rate>0){
    double step=(double)r->rate/XZ_USB_RATE*rate;
    unsigned left=(unsigned)fmin((double)limit,ceil(((double)d->active_loop.in-(double)d->pos/ONE)/step));
@@ -869,7 +1090,7 @@ static int render_source(struct deck *d, double rate) {
   d->pending_nominal_bps=nominal(d)*grid_bpm(d,d->pos>>32)/6000.;
  }
  d->block_start = d->pos;
- if(d->state==XZ_XP_SCRATCHING){
+ if(d->state==XZ_XP_SCRATCHING&&!(d->ramp.active&&d->ramp.scratch_brake)){
   unsigned available=d->scratch.count-d->scratch.group_count,retired=0;
   double offset=d->scratch.offset,carry=d->scratch.carry;
   scratch_advance(d,available,&retired,&offset,&carry);
@@ -895,7 +1116,14 @@ static int render_source(struct deck *d, double rate) {
   d->output.pending.tempo_step=tempo<=0||tempo==rate?step:(uint64_t)((double)r->rate/XZ_USB_RATE*tempo*(double)ONE);
   if(d->loop.active){d->output.pending.loop_in=d->loop.in<<32;d->output.pending.loop_out=d->loop.out<<32;}
  }
- if (!step) { d->pending = 0; return 1; }
+ if (!step) {
+  if (d->ramp.active) {
+   memset(d->pcm, 0, limit * 2u * sizeof(float));
+   d->pending = limit; d->pending_after = d->pos >> 32;
+   return 1;
+  }
+  d->pending = 0; return 1;
+ }
  if (reversed(d)) {
   /* DIRECTION REV (p.42): the same rate toward the track start; a loop wraps from IN back to OUT.
      Pitch is not preserved in reverse or while a vinyl ramp changes speed. */
@@ -1058,7 +1286,7 @@ static uint64_t heard_now(const struct deck *d, uint32_t now) {
 static void jump(struct deck *d, uint64_t frame, uint32_t now) {
  if(!d->emergency.active)d->emergency.count=0;
  if (frame > d->r->frames) frame = d->r->frames;
- d->scratch.releasing=0;d->ramp.active=0;
+ d->scratch.releasing=0;d->ramp.active=0;d->ramp.scratch_brake=0;
  d->pos = frame << 32; d->need_flush = 1; d->pending = 0; d->submitted = d->completed = 0;
  d->segment_count=0;d->motion_head=d->motion_count=0;output_reset(&d->output);key_history_reset(d);
  d->heard = frame; d->heard_at = now;
@@ -1072,6 +1300,32 @@ static void jump(struct deck *d, uint64_t frame, uint32_t now) {
  }
  xz_stretch_reset(&d->stretch);
 }
+/* Where a playing deck will be when a jump made now starts to sound. The frames already submitted to the wire
+   cannot be recalled, and the new audio starts one pump turn after them (sync_landing_delay aims a SYNC snap
+   the same way). A jump aimed from heard_now landed that much late, about 30 ms on the unit: the deck fell
+   off its beat at every BEAT JUMP, hot cue recall and loop exit, and SYNC then trimmed at 1 % for seconds or
+   jumped a second time. Both counts come from the same transport observation (stream). Where the heard
+   position is not running (right after another jump, paused, scratching) this is heard_now, as before. */
+static double landing_seconds(const struct deck *d,uint32_t now){
+ if(d->state!=XZ_XP_PLAYING||!d->timeline_valid||d->need_flush||!d->r->rate)return 0;
+ uint64_t submitted=d->sync_wire_submitted,completed=d->lead_wire_completed;
+ if(!submitted||submitted<completed)return 0;
+ /* The pump publishes its submitted count up to ~10 ms before that audio is committed (the same reason the SYNC
+    snap adds sync_landing_delay): the age of the observation plus one pump turn, as there. With 1.5 ms alone the
+    unit still landed 9-11 ms late (r93, run_unit.py jump rows). */
+ uint32_t age=now-d->lead_observed_ms;
+ double delay=d->lead_observed_ms&&age<=50u?((double)age+1.5)/1000.:.0015;
+ double seconds=(double)(submitted-completed)/XZ_USB_RATE+delay;
+ return seconds>.25?0:seconds;   /* not a plausible queue: keep the old aim */
+}
+static uint64_t landing_now(const struct deck *d,uint32_t now){
+ uint64_t heard=heard_now(d,now);
+ double lead=landing_seconds(d,now)*speed(d,now)*d->r->rate;
+ if(lead==0)return heard;
+ double at=(double)heard+(reversed(d)?-lead:lead);
+ if(at<0)at=0;
+ return loop_frame(d,(uint64_t)llround(at));
+}
 static void pause_at_heard(struct deck *d, uint32_t now) {
  int scratched=d->state==XZ_XP_SCRATCHING;
  jump(d, d->scratch.releasing?d->heard:heard_now(d,now), now);
@@ -1083,16 +1337,20 @@ static void start(struct deck *d, uint32_t now) {
  d->timeline_valid=0;
  d->state = XZ_XP_PLAYING;
 }
-static void scratch_release(struct deck *d,uint32_t now){
+static void sync_reacquire(struct deck *d,uint32_t now);
+static void scratch_release(struct xz_xp_players *p,struct deck *d,uint32_t now,int allow_ramp){
  if(d->state!=XZ_XP_SCRATCHING)return;
  enum xz_xp_state resume=d->scratch.resume;
  /* A release tail retires only verified completed motion, including on timeout. A platter that
     came to rest on its own is the exception: its resting place is known, so play resumes there even
     when the tail behind it was cut short. */
  uint64_t at=loop_frame(d,d->scratch.rested?d->scratch.target>>32:d->scratch.releasing?d->heard:heard_now(d,now));
+ d->slip_scratch=0;
  jump(d,at,now);
  d->state=resume;
  d->scratch.contact=d->scratch.coasting=d->scratch.platter_known=d->scratch.platter_moving=d->scratch.rested=0;
+ if(allow_ramp&&resume==XZ_XP_PLAYING&&d->vinyl&&vinyl_mode_release(p)&&deck_vinyl_ramp_ms(d)>0)
+  ramp_from(d,0,0,0.0,now);
 }
 /* Once a qualified stop (or a legacy unknown-speed release) begins draining,
    return after completion or the existing fixed drain deadline. */
@@ -1102,18 +1360,18 @@ static int scratch_tail_done(struct xz_xp_players *p,struct deck *d,uint32_t now
  int capped=d->submitted>=d->scratch.release_end&&!d->pending&&d->completed>=d->submitted;
  if(!finished&&!capped&&(uint32_t)(now-d->scratch.released_at)<SCRATCH_RELEASE_MS)return 0;
  int rested=d->scratch.rested;
- scratch_release(d,now);
+ scratch_release(p,d,now,1);
  if(!finished&&!rested)xz_xp_notice(p,"SCRATCH RELEASE TRUNCATED");
  return 1;
 }
 /* play_out: a platter that came to rest on its own also lets submitted, unheard motion play, so
    play resumes where the platter stopped instead of one output queue short of it. */
-static void scratch_finish(struct deck *d,uint32_t now,int play_out){
+static void scratch_finish(struct xz_xp_players *p,struct deck *d,uint32_t now,int play_out){
  if(d->state!=XZ_XP_SCRATCHING||d->scratch.releasing)return;
  d->scratch.coasting=0;d->scratch.rested=play_out;scratch_seal(d);
  /* Already-rendered motion keeps the established release-at-heard behavior.
     Defer only when release would erase motion the worker has not submitted. */
- if(!d->scratch.count&&!d->pending&&(!play_out||d->completed>=d->submitted)){scratch_release(d,now);return;}
+ if(!d->scratch.count&&!d->pending&&(!play_out||d->completed>=d->submitted)){scratch_release(p,d,now,1);return;}
  d->scratch.releasing=1;d->scratch.released_at=now;
  d->scratch.release_end=d->completed+SCRATCH_RELEASE_FRAMES;
  if(d->scratch.release_end<d->submitted)d->scratch.release_end=d->submitted;
@@ -1125,31 +1383,69 @@ static int coast_counting(const struct deck *d,uint32_t now){
  return d->scratch.moved_at&&(uint32_t)(now-d->scratch.moved_at)<XZ_XP_COAST_QUIET_MS;
 }
 /* Once per worker pass: a released platter whose counts have stopped is at rest. */
-static void coast_step(struct deck *d,uint32_t now){
- if(d->state==XZ_XP_SCRATCHING&&d->scratch.coasting&&!coast_counting(d,now))scratch_finish(d,now,1);
+static void coast_step(struct xz_xp_players *p,struct deck *d,uint32_t now){
+ if(d->state==XZ_XP_SCRATCHING&&d->scratch.coasting&&!coast_counting(d,now))scratch_finish(p,d,now,1);
 }
-static void scratch_touch(struct deck *d,int pressed,uint32_t now){
+static void slip_begin(struct deck *d, uint64_t at, uint32_t now);
+static void slip_return(struct deck *d, uint32_t now);
+static void scratch_touch(struct xz_xp_players *p,struct deck *d,int pressed,uint32_t now){
  if(!pressed)d->scratch.contact=0;
  if(!d->vinyl)return;
  if(!pressed){
   if(d->state!=XZ_XP_SCRATCHING||d->scratch.releasing)return;
+  /* p.59 Slip Scratch Play: releasing the top, playback starts from the position reached in the background, at once
+     (a coasting platter does not delay it; stock stops VinylSpeedAdjust with no release ramp). */
+  if(d->slip_scratch&&d->slip_bg.active&&d->scratch.resume==XZ_XP_PLAYING){
+   d->slip_scratch=0;d->ramp.active=0;d->ramp.scratch_brake=0;d->state=XZ_XP_PLAYING;
+   d->scratch.contact=d->scratch.coasting=d->scratch.platter_known=d->scratch.platter_moving=d->scratch.rested=0;
+   slip_return(d,now);return;
+  }
+  /* Released mid-touch-brake: continue smoothly without flushing. In RELEASE/TOUCH&RELEASE mode accelerate
+     back from the current factor to 1.0; in TOUCH-only mode snap back to full speed immediately. */
+  if(d->ramp.active&&d->ramp.scratch_brake){
+   double f=ramp_factor(d,now);
+   enum xz_xp_state resume=d->scratch.resume;
+   d->slip_scratch=0;
+   d->scratch.contact=d->scratch.coasting=d->scratch.platter_known=d->scratch.platter_moving=d->scratch.rested=0;
+   if(resume!=XZ_XP_PLAYING){pause_at_heard(d,now);return;}
+   d->state=XZ_XP_PLAYING;
+   if(vinyl_mode_release(p)&&deck_vinyl_ramp_ms(d)>0&&f<1.0)ramp_from(d,0,0,f,now);
+   else{jump(d,heard_now(d,now),now);if(d->sync.requested)sync_reacquire(d,now);}
+   return;
+  }
   /* Hardware JOG packets carry a qualified finite speed. TOP-up transfers a
      known-moving gesture to coast ownership. Legacy/unknown-speed producers
      retain the old bounded release behavior instead of guessing motion. */
   if(d->scratch.platter_known&&(d->scratch.platter_moving||coast_counting(d,now))){d->scratch.coasting=1;return;}
-  scratch_finish(d,now,0);return;
+  scratch_finish(p,d,now,0);return;
  }
+ int was_slip_scratch=d->slip_scratch;
  if(d->state==XZ_XP_SCRATCHING){
   if(d->scratch.contact)return;
   /* A new TOP contact starts a fresh gesture. Old coast/drain work cannot
      overwrite its generation or inherit its arrival grouping. */
-  scratch_release(d,now);
+  scratch_release(p,d,now,0);
  }
- enum xz_xp_state resume=streaming(d->state)?d->state:XZ_XP_CUED;
+ int play_braking=d->state==XZ_XP_PLAYING&&d->ramp.active&&d->ramp.stopping&&!d->ramp.scratch_brake;
+ enum xz_xp_state resume=play_braking?XZ_XP_CUED:streaming(d->state)?d->state:XZ_XP_CUED;
+ /* p.59: with SLIP on, normal playback continues in the background during scratch play. */
+ int slip_scratch=d->slip&&d->state==XZ_XP_PLAYING&&!play_braking&&(was_slip_scratch||!d->slip_bg.active);
+ if(slip_scratch)slip_begin(d,heard_now(d,now),now);   /* no-op when a coasting hold's background still runs */
+ /* VINYL SPEED ADJUST touch brake (stock touchJog_core): in TOUCH or TOUCH&RELEASE mode with a non-zero knob
+    setting, touching the platter top while playing decelerates smoothly to a stop before holding still. Any
+    jog turn cancels the brake immediately so scratching has zero lag. */
+ double prior_f=d->ramp.active?ramp_factor(d,now):1.0;
+ if(resume==XZ_XP_PLAYING&&vinyl_mode_touch(p)&&deck_vinyl_ramp_ms(d)>0&&prior_f>0.0){
+  memset(&d->scratch,0,sizeof d->scratch);
+  d->scratch.resume=resume;d->scratch.target=d->pos;d->scratch.interval=16;d->scratch.contact=1;
+  d->state=XZ_XP_SCRATCHING;d->slip_scratch=slip_scratch;
+  ramp_from(d,1,1,prior_f,now);
+  return;
+ }
  jump(d,heard_now(d,now),now);
  memset(&d->scratch,0,sizeof d->scratch);
  d->scratch.resume=resume;d->scratch.target=d->pos;d->scratch.interval=16;d->scratch.contact=1;
- d->state=XZ_XP_SCRATCHING;
+ d->state=XZ_XP_SCRATCHING;d->slip_scratch=slip_scratch;
 }
 
 static void flush(struct xz_xp_players *p, struct deck *d) {
@@ -1177,7 +1473,7 @@ static void flush(struct xz_xp_players *p, struct deck *d) {
   xz_usb_position position;
   if (SP_POSITION(p,d,&position) == XZ_USB_OK && position.requested_generation[d->index])
    d->generation = position.requested_generation[d->index];
-  if(d->scratch.releasing){scratch_release(d,p->env.now_ms());xz_xp_notice(p,"SCRATCH RELEASE TRUNCATED");}
+  if(d->scratch.releasing){scratch_release(p,d,p->env.now_ms(),0);xz_xp_notice(p,"SCRATCH RELEASE TRUNCATED");}
  }
 }
 
@@ -1186,9 +1482,10 @@ static void prepare_flush(struct xz_xp_players *p,struct deck *d,uint32_t now,ui
  if (d->need_flush && streaming(d->state) && link && !d->pending &&
      (d->state == XZ_XP_SCRATCHING || d->pos >> 32 < d->r->frames)) {
   d->render_tempo_rate=nominal(d);
-  if (!render(d, speed(d, now))) {
+  if (!render(d, speed(d, now) * ramp_render_factor(d, now, 0))) {
    pause_at_heard(d, now); xz_xp_notice(p, "TRACK CANNOT BE READ");
   }
+  if (d->state == XZ_XP_SCRATCHING && d->ramp.active && d->ramp.scratch_brake) d->scratch.target = d->pos;
  }
  flush(p, d);
 }
@@ -1213,6 +1510,17 @@ static void collect(struct deck *d, uint32_t now) {
 }
 
 static double wrapped_beat(double phase){phase=fmod(phase,1.);return phase<0?phase+1:phase;}
+/* SYNC lines up beat positions (manual p.64: "synchronized to the tempo (BPM) and beat positions"), whatever
+   MY SETTINGS QUANTIZE BEAT VALUE says: that value sets where QUANTIZE puts hot cues, loops and jumps, not the
+   SYNC phase. Aligning SYNC to the quantize sub-beat (as before) left a deck a half, quarter or eighth beat off
+   while the SYNC lamp showed lock. */
+#define SYNC_QUANTUM 1u
+/* MP3 with a LAME/Xing gapless header: the stock player (and rekordbox's analysis, its beat grid, cues and AUTO CUE
+   points) counts time from the decoder's first sample; dr_mp3 by default drops the header's encoder delay plus the
+   529-sample decoder delay (about 1105 samples, 25 ms) from the start. Trimmed, a DECK 3/4 played such a file 25 ms
+   ahead of its own grid: SYNC lined the grids up and the beats sounded 25 ms apart. Files without the header are
+   the same either way. */
+#define XZ_XP_MP3_UNTRIMMED XZ_STEM_MEDIA_STOCK_GRID
 static double quantized_delta(double phase,unsigned denominator){
  return (wrapped_beat(phase*denominator+.5)-.5)/denominator;
 }
@@ -1253,8 +1561,8 @@ static int aligned_loop(const struct deck *d){
 static struct sync_clock sync_clock(const struct deck *d,uint32_t now){
  struct sync_clock c={.route=d->epoch,.load=d->load_revision,.generation=d->generation,
   .at_ms=d->heard_at,.wire_frame=d->timeline_sink_frame,.playing=d->state==XZ_XP_PLAYING,
-  .loop_aligned=aligned_loop(d),.manual=d->state==XZ_XP_SCRATCHING||bend_now(d,now)!=0,.underrun=d->underrun,.loaded=loaded(d->state),
-  .bending=d->state!=XZ_XP_SCRATCHING&&bend_now(d,now)!=0};
+  .loop_aligned=aligned_loop(d),.manual=d->state==XZ_XP_SCRATCHING||d->ramp.active||bend_now(d,now)!=0,.underrun=d->underrun,.loaded=loaded(d->state),
+  .bending=d->state!=XZ_XP_SCRATCHING&&!d->ramp.active&&bend_now(d,now)!=0};
  if(!c.playing)c.at_ms=now;
  c.tempo_bps=nominal(d)*(double)d->track.track_bpm_x100/6000.;
  if(!grid_phase(d,d->heard,&c.phase,&c.period_frames))return c;
@@ -1324,6 +1632,8 @@ static void publish(struct xz_xp_players *p, struct deck *d, uint32_t now) {
   for (int i = 0; i < XZ_EXTRA_HOT_CUES; ++i)
    if (d->hot[i].set) v.hot_cue[i] = (struct xz_extra_cue){1, to_ms(d, d->hot[i].at), d->hot[i].rgb,
                                                            d->hot[i].loop ? to_ms(d, d->hot[i].end) : 0};
+  for (int i = 0; i < XZ_EXTRA_HOT_CUES; ++i) v.stored_cue[i] = saved_hot(d, &d->saved_hot[i]);
+  v.hot_called = d->called_hot;
   v.memory_count=(unsigned)d->memory_count;
   for(unsigned i=0;i<v.memory_count;i++)v.memory_cue[i]=(struct xz_extra_cue){1,d->memory[i].saved_ms,d->memory[i].rgb,d->memory[i].loop?d->memory[i].saved_end_ms:0};
   v.known|=XZ_EXTRA_KNOWN(XZ_EXTRA_F_MEMORY_CUES);
@@ -1465,6 +1775,7 @@ static struct analysis *load_analysis(const char *dir, struct xz_anlz_extra *ext
  return a;
 }
 
+static void set_tempo(struct deck *d);
 static int load_inner(struct xz_xp_players *p, struct deck *d, const struct xz_extra_deck_event *e, uint32_t now, int next) {
  if(p->ram.invalidate)p->ram.invalidate(p->ram.context,(unsigned)d->index);
  struct xz_extra_track t;
@@ -1484,7 +1795,7 @@ static int load_inner(struct xz_xp_players *p, struct deck *d, const struct xz_e
  t.artist[sizeof t.artist - 1] = t.key[sizeof t.key - 1] = 0;
  struct xz_stem_media *prepared=NULL;
  if(next){
-  prepared=xz_stem_media_open(t.path,0);
+  prepared=xz_stem_media_open(t.path,XZ_XP_MP3_UNTRIMMED);
   if(!prepared){xz_xp_notice(p,"NEXT TRACK CANNOT BE READ");return 0;}
   float first[XZ_USB_BLOCK_FRAMES*2];
   if(!xz_stem_media_frames(prepared)||xz_stem_media_read(prepared,0,XZ_USB_BLOCK_FRAMES,first)){
@@ -1516,10 +1827,17 @@ static int load_inner(struct xz_xp_players *p, struct deck *d, const struct xz_e
  d->active_pad = d->slip_pad = d->loop_pad = -1; d->slip_bg.active = d->slip_reverse = 0; d->ramp.active = 0;
  d->track_prev_known=0;
  d->slip = 0; d->slip_pause = 0; d->search = 0;   /* p.60: loading a track cancels SLIP */
+ d->fast_search.active = 0; d->track_search.pending = 0;
+ /* p.64: after SYNC off the synced tempo stays until the slider is moved or the track is reloaded: a load plays at
+    the slider's tempo. Before, the synced rate stayed on every later track. */
+ if (!d->sync.requested && d->sync_rate_active) {
+  d->tempo_position = d->slider_position; d->tempo_fader = d->slider_fader; d->tempo_fader_known = d->slider_fader_known;
+  set_tempo(d); d->tempo_revision++;
+ }
  publish(p, d, now);
  retire_reader(p,d);
  retire(d, now);
- struct xz_stem_media *media = prepared?prepared:xz_stem_media_open(t.path, 0);
+ struct xz_stem_media *media = prepared?prepared:xz_stem_media_open(t.path, XZ_XP_MP3_UNTRIMMED);
  if (!media) { xz_extra_order_release(d->order);d->order=NULL;d->state = XZ_XP_ERROR; xz_xp_notice(p, "TRACK CANNOT BE READ"); return 0; }
  d->r->media = media; d->r->rate = xz_stem_media_rate(media); d->r->frames = xz_stem_media_frames(media);
  struct xz_anlz_extra extra;
@@ -1533,7 +1851,7 @@ static int load_inner(struct xz_xp_players *p, struct deck *d, const struct xz_e
  xz_anlz_extra_free(&extra);
  d->called_hot=0;
  if(d->pad_mode==XZ_EXTRA_PAD_CALL)d->pad_mode=XZ_EXTRA_PAD_HOT_CUE;
- d->active_loop.armed=0;
+ d->active_loop.armed=d->active_loop.engaged=0;d->rev_rsv.active=d->hot_rsv.active=0;
  struct xz_shana_cue active={0};
  if(xz_shana_active_loop(t.anlz_dir,&active)&&stored_loop_end(d,active.ms,active.end_ms,&d->active_loop.out)){
   d->active_loop.in=to_frames(d,active.ms);d->active_loop.armed=1;
@@ -1573,7 +1891,31 @@ static int load_inner(struct xz_xp_players *p, struct deck *d, const struct xz_e
    d->cue=d->auto_cue&&d->memory_count?d->memory[0].at:0;d->auto_cue_at=d->cue;
   }else if(found<0)xz_xp_notice(p,"SAVED CUES INVALID / USING EXPORT");
  }
+ /* AUTO CUE LEVEL set to a dB level: cue at the beginning of the sound, as stock finds it; MEMORY keeps the memory cue. */
+ /* Measured on the unit against a stock deck (2026-11-25, five tracks at -60 and -36 dB): stock cues a constant
+    XZ_XP_AUTO_CUE_LAG_MS after the first sample at the level, and in MEMORY a track without a memory cue cues as
+    at -60 dB. */
+ {int db=auto_cue_db(p);
+  if(d->auto_cue&&!db&&!d->memory_count&&atomic_load_explicit(&p->auto_cue_level,memory_order_acquire)==9)db=-60; /* MEMORY as read from stock */
+  if(d->auto_cue&&db){
+   int64_t at=xz_xp_first_sound(d->r->media,d->r->frames,d->r->rate,db);
+   /* The lag was fitted (native r121, five tagged MP3s, all within 3 ms of stock's cue) on a timeline without the
+      Xing/Info frame in front that timing's stock grid adds (983271e2, heard SYNC). Count the cue from where the
+      sound is without that frame so both measurements hold: cue numbers as r121, audio as r132. */
+   uint32_t lead=xz_stem_media_lead(d->r->media);
+   if(at>=(int64_t)lead)at-=lead;
+   uint64_t lag=(uint64_t)d->r->rate*XZ_XP_AUTO_CUE_LAG_MS/1000u;
+   d->cue=at<0?0:(uint64_t)at+lag<d->r->frames?(uint64_t)at+lag:(uint64_t)at;d->auto_cue_at=d->cue;
+  }}
  memcpy(d->saved_hot,d->hot,sizeof d->hot);
+ /* HOT CUE AUTO LOAD (p.55), as decks 1/2 follow it: the stored hot cues stay callable (HOT CUE CALL) and reach
+    the pads at load only when the setting says so. A track search (next) never calls them up in rekordbox
+    SETTING. */
+ {
+  int mode=hot_cue_auto_load(p);
+  int up=mode==XZ_XP_HOT_CUE_AUTO_LOAD_ON||(mode==XZ_XP_HOT_CUE_AUTO_LOAD_LIBRARY&&t.autoload_hot_cues&&!next);
+  if(!up)memset(d->hot,0,sizeof d->hot);
+ }
  jump(d, d->cue, now);
  /* The deck starts at its cue point, often far from the head of the file. Read the first buffer there now, at
     load priority: otherwise PLAY's first read asks the stick on the real-time thread (cold tracks started
@@ -1581,6 +1923,7 @@ static int load_inner(struct xz_xp_players *p, struct deck *d, const struct xz_e
     (ram/extra.c, "Leading"), the head of the file, until after that read. A failure here is met again, and
     reported, by the first render. */
  (void)fill_cache(d->r, d->cue);
+ xz_stem_media_warm(d->r->media, d->cue, 4u);
  d->state = XZ_XP_CUED;
  d->load_revision++;d->media_generation=e->load.media_generation;
  if(p->ram.bind){
@@ -1614,6 +1957,456 @@ static int load(struct xz_xp_players *p, struct deck *d, const struct xz_extra_d
  return result;
 }
 
+static int32_t to_ms_rate(uint32_t rate, uint64_t frames) {
+ uint64_t ms = rate ? frames * 1000u / rate : 0;
+ return ms > INT32_MAX ? INT32_MAX : (int32_t)ms;
+}
+static uint64_t to_frames_rate(uint32_t rate, uint64_t total_frames, int32_t ms) {
+ uint64_t f = ms > 0 ? (uint64_t)ms * rate / 1000u : 0;
+ return f > total_frames ? total_frames : f;
+}
+static int stored_loop_end_rate(uint32_t rate, uint64_t total_frames, int32_t ms, int32_t end_ms, uint64_t *end) {
+ if (ms < 0 || end_ms <= ms) return 0;
+ uint64_t first = (uint64_t)ms * rate / 1000u;
+ uint64_t last = (uint64_t)end_ms * rate / 1000u;
+ if (first >= total_frames || last <= first || last > total_frames) return 0;
+ *end = last; return 1;
+}
+static void free_prepared_load(struct prepared_load *res) {
+ if (!res) return;
+ if (res->media) xz_stem_media_close(res->media);
+ if (res->analysis) free_analysis(res->analysis);
+ xz_extra_order_release(res->event.load.order);
+ free(res);
+}
+static void loader_recycle_res(struct xz_xp_players *p, struct prepared_load *res) {
+ if (!res) return;
+ if (!p->loader_running) { free_prepared_load(res); return; }
+ int queued = 0;
+ pthread_mutex_lock(&p->loader_lock);
+ if (p->loader_free_res_count < LOADER_DISPOSE_CAP) {
+  p->loader_free_res[p->loader_free_res_count++] = res;
+  queued = 1;
+ }
+ pthread_mutex_unlock(&p->loader_lock);
+ if (queued) xz_wake_set(&p->loader_wake);
+ else free_prepared_load(res);
+}
+static int loader_cancelled(struct xz_xp_players *p, int deck_index, uint32_t seq) {
+ return atomic_load_explicit(&p->quit, memory_order_acquire) ||
+        atomic_load_explicit(&p->loader_cancel[deck_index], memory_order_acquire) != seq;
+}
+static void set_notice_text(char out[64], const char *text) {
+ snprintf(out, 64, "%s", text);
+}
+/* Off-RT load preparation: resolves track metadata, opens & pre-faults media, parses analysis/cues,
+   computes AUTO CUE, and pre-warms initial PCM tiles at cue while the playing deck keeps streaming at RR 59. */
+static void prepare_load(struct xz_xp_players *p, int deck_index, const struct load_request *req, struct prepared_load *res) {
+ const struct xz_extra_deck_event *e = &req->event;
+ unsigned mask = e->load.source == 1 ? 1u : e->load.source == 2 ? 2u : 3u;
+ if (xz_diary_busy_begin) xz_diary_busy_begin(mask);
+ if (e->load.route_epoch && e->load.route_epoch != p->env.sink.link(p->env.sink.ctx)) {
+  set_notice_text(res->notice, "ROUTE CHANGED / LOAD REFUSED");
+  goto done;
+ }
+ struct xz_extra_track t;
+ memset(&t, 0, sizeof t);
+ int resolved;
+#ifdef XZ_XP_SERVICE_PROOF
+ uint32_t sp_begin = p->env.now_ms();
+#endif
+ if (e->load.media_generation)
+  resolved = p->env.resolve_checked ? p->env.resolve_checked(e->load.source, e->load.track_id, e->load.media_generation, &t) : -1;
+ else resolved = p->env.resolve ? p->env.resolve(e->load.source, e->load.track_id, &t) : -1;
+#ifdef XZ_XP_SERVICE_PROOF
+ res->sp_resolver_rc[0] = resolved; res->sp_resolver_begin[0] = sp_begin;
+ res->sp_resolver_end[0] = p->env.now_ms(); res->sp_resolver_n = 1;
+#endif
+ if (resolved) {
+  set_notice_text(res->notice, e->load.media_generation ? "SOURCE CHANGED / LOAD REFUSED" : "TRACK NOT FOUND");
+  goto done;
+ }
+ if (loader_cancelled(p, deck_index, req->seq)) goto done;
+ if (e->load.route_epoch && e->load.route_epoch != p->env.sink.link(p->env.sink.ctx)) {
+  set_notice_text(res->notice, "ROUTE CHANGED / LOAD REFUSED");
+  goto done;
+ }
+ t.path[sizeof t.path - 1] = t.anlz_dir[sizeof t.anlz_dir - 1] = t.title[sizeof t.title - 1] = 0;
+ t.artist[sizeof t.artist - 1] = t.key[sizeof t.key - 1] = 0;
+ struct xz_stem_media *media = xz_stem_media_open(t.path, XZ_XP_MP3_UNTRIMMED);
+ if (!media) {
+  set_notice_text(res->notice, req->next ? "NEXT TRACK CANNOT BE READ" : "TRACK CANNOT BE READ");
+  goto done;
+ }
+ if (req->next) {
+  float first[XZ_USB_BLOCK_FRAMES * 2];
+  if (!xz_stem_media_frames(media) || xz_stem_media_read(media, 0, XZ_USB_BLOCK_FRAMES, first)) {
+   xz_stem_media_close(media);
+   set_notice_text(res->notice, "NEXT TRACK CANNOT BE READ");
+   goto done;
+  }
+  struct xz_extra_track verify;
+#ifdef XZ_XP_SERVICE_PROOF
+  uint32_t sp_vbegin = p->env.now_ms();
+#endif
+  int stale = !p->env.resolve_checked || p->env.resolve_checked(e->load.source, e->load.track_id, e->load.media_generation, &verify);
+#ifdef XZ_XP_SERVICE_PROOF
+  res->sp_resolver_rc[1] = stale; res->sp_resolver_begin[1] = sp_vbegin;
+  res->sp_resolver_end[1] = p->env.now_ms(); res->sp_resolver_n = 2;
+#endif
+  if (stale || e->load.route_epoch != p->env.sink.link(p->env.sink.ctx)) {
+   xz_stem_media_close(media);
+   set_notice_text(res->notice, stale ? "SOURCE CHANGED / NEXT REFUSED" : "ROUTE CHANGED / NEXT REFUSED");
+   goto done;
+  }
+ }
+ if (loader_cancelled(p, deck_index, req->seq)) { xz_stem_media_close(media); goto done; }
+ res->media = media;
+ res->rate = xz_stem_media_rate(media);
+ res->frames = xz_stem_media_frames(media);
+ res->track = t;
+ struct xz_anlz_extra extra;
+ res->analysis = load_analysis(t.anlz_dir, &extra);
+ if (res->track.track_bpm_x100 <= 0) res->track.track_bpm_x100 = extra.grid_bpm_x100;
+ for (int i = 0; i < XZ_EXTRA_HOT_CUES; ++i)
+  if (extra.hot_cue[i].set) {
+   res->hot[i] = (struct hot){1, to_frames_rate(res->rate, res->frames, extra.hot_cue[i].ms), extra.hot_cue[i].rgb, 0, 0};
+   res->hot[i].loop = stored_loop_end_rate(res->rate, res->frames, extra.hot_cue[i].ms, extra.hot_cue[i].end_ms, &res->hot[i].end);
+  }
+ xz_anlz_extra_free(&extra);
+ struct xz_shana_cue active = {0};
+ if (xz_shana_active_loop(t.anlz_dir, &active) &&
+     stored_loop_end_rate(res->rate, res->frames, active.ms, active.end_ms, &res->active_loop.out)) {
+  res->active_loop.in = to_frames_rate(res->rate, res->frames, active.ms);
+  res->active_loop.armed = 1;
+ }
+ struct xz_shell_cue memory[XZ_SHELL_MEMORY_CUES];
+ res->cue = req->auto_cue && t.anlz_dir[0] && xz_shana_memory_cues(t.anlz_dir, memory) > 0
+  ? to_frames_rate(res->rate, res->frames, memory[0].ms) : 0;
+ res->auto_cue_at = res->cue;
+ res->memory_count = 0;
+ if (t.anlz_dir[0]) {
+  struct xz_shana_cue list[XZ_SHELL_MEMORY_CUES];
+  int n = xz_shana_cue_list(t.anlz_dir, list, XZ_SHELL_MEMORY_CUES);
+  for (int i = 0; i < n; ++i) {
+   struct memory_point *m = &res->memory[res->memory_count];
+   m->at = to_frames_rate(res->rate, res->frames, list[i].ms); m->end = 0;
+   m->rgb = list[i].rgb; m->saved_ms = list[i].ms;
+   m->loop = list[i].loop && stored_loop_end_rate(res->rate, res->frames, list[i].ms, list[i].end_ms, &m->end);
+   m->saved_end_ms = m->loop ? list[i].end_ms : 0;
+   res->memory_count++;
+  }
+ }
+ if (p->cue_read) {
+  struct xz_saved_cues saved = {0};
+  int found = p->cue_read(&t, e->load.media_generation, to_ms_rate(res->rate, res->frames), &saved);
+  if (found > 0 && saved.memory_count <= XZ_CUE_MEMORY) {
+   memset(res->hot, 0, sizeof res->hot);
+   for (unsigned i = 0; i < 8; i++) if (saved.hot[i].set) {
+    res->hot[i] = (struct hot){1, to_frames_rate(res->rate, res->frames, saved.hot[i].ms), saved.hot[i].rgb, 0, 0};
+    res->hot[i].loop = stored_loop_end_rate(res->rate, res->frames, saved.hot[i].ms, saved.hot[i].end_ms, &res->hot[i].end);
+   }
+   res->memory_count = (int)saved.memory_count; int loop_active = 0;
+   for (unsigned i = 0; i < saved.memory_count; i++) {
+    struct memory_point *m = &res->memory[i];
+    m->at = to_frames_rate(res->rate, res->frames, saved.memory[i].ms); m->end = 0;
+    m->rgb = saved.memory[i].rgb; m->saved_ms = saved.memory[i].ms;
+    m->loop = stored_loop_end_rate(res->rate, res->frames, saved.memory[i].ms, saved.memory[i].end_ms, &m->end);
+    m->saved_end_ms = m->loop ? saved.memory[i].end_ms : 0;
+    loop_active |= m->loop && m->at == res->active_loop.in && m->end == res->active_loop.out;
+   }
+   if (!loop_active) res->active_loop.armed = 0;
+   res->cue = req->auto_cue && res->memory_count ? res->memory[0].at : 0;
+   res->auto_cue_at = res->cue;
+  } else if (found < 0) res->saved_cues_invalid = 1;
+ }
+ if (loader_cancelled(p, deck_index, req->seq)) goto done;
+ {
+  int db = req->auto_cue_db;
+  if (req->auto_cue && !db && !res->memory_count && req->auto_cue_memory_fallback) db = -60;
+  if (req->auto_cue && db) {
+   int64_t at = xz_xp_first_sound(media, res->frames, res->rate, db);
+   uint32_t lead = xz_stem_media_lead(media);
+   if (at >= (int64_t)lead) at -= lead;
+   uint64_t lag = (uint64_t)res->rate * XZ_XP_AUTO_CUE_LAG_MS / 1000u;
+   res->cue = at < 0 ? 0 : (uint64_t)at + lag < res->frames ? (uint64_t)at + lag : (uint64_t)at;
+   res->auto_cue_at = res->cue;
+  }
+ }
+ memcpy(res->saved_hot, res->hot, sizeof res->hot);
+ {
+  int mode = req->hot_cue_auto_load_mode;
+  int up = mode == XZ_XP_HOT_CUE_AUTO_LOAD_ON || (mode == XZ_XP_HOT_CUE_AUTO_LOAD_LIBRARY && t.autoload_hot_cues && !req->next);
+  if (!up) memset(res->hot, 0, sizeof res->hot);
+ }
+ if (loader_cancelled(p, deck_index, req->seq)) goto done;
+ {
+  uint64_t begin = res->cue / CACHE * CACHE;
+  if (!xz_stem_media_read(media, (int64_t)begin, CACHE + 1, res->cache_pcm)) {
+   res->cached = 1; res->cache_begin = begin;
+  }
+  xz_stem_media_warm(media, res->cue, 4u);
+ }
+ res->ok = 1;
+done:
+ if (xz_diary_busy_end) xz_diary_busy_end(mask);
+}
+static void submit_async_load(struct xz_xp_players *p, struct deck *d, const struct xz_extra_deck_event *e,
+                              int next, int auto_play, int doubles, int doubles_peer, uint32_t doubles_source_rev,
+                              int was_playing) {
+ d->load_seq++;
+ if (!d->load_seq) d->load_seq = 1;
+ uint32_t seq = d->load_seq;
+ atomic_store_explicit(&p->loader_cancel[d->index], seq, memory_order_release);
+ struct load_request req = {
+  .seq = seq, .event = *e, .next = next, .auto_play = auto_play,
+  .doubles = doubles, .doubles_peer = doubles_peer, .was_playing = was_playing,
+  .doubles_source_rev = doubles_source_rev,
+  .auto_cue = d->auto_cue, .auto_cue_db = auto_cue_db(p),
+  .auto_cue_memory_fallback = atomic_load_explicit(&p->auto_cue_level, memory_order_acquire) == 9,
+  .hot_cue_auto_load_mode = hot_cue_auto_load(p)
+ };
+ xz_extra_order_retain(req.event.load.order);
+ struct xz_extra_order *old_order = NULL;
+ struct prepared_load *old_done = NULL;
+ pthread_mutex_lock(&p->loader_lock);
+ if (p->loader_has_req[d->index]) old_order = p->loader_req[d->index].event.load.order;
+ p->loader_req[d->index] = req;
+ p->loader_has_req[d->index] = 1;
+ old_done = p->loader_done[d->index];
+ p->loader_done[d->index] = NULL;
+ atomic_store_explicit(&p->loader_ready[d->index], 0, memory_order_release);
+ if (old_done && p->loader_free_res_count < LOADER_DISPOSE_CAP) {
+  p->loader_free_res[p->loader_free_res_count++] = old_done;
+  old_done = NULL;
+ }
+ pthread_mutex_unlock(&p->loader_lock);
+ xz_wake_set(&p->loader_wake);
+ if (old_order) xz_extra_order_release(old_order);
+ if (old_done) free_prepared_load(old_done);
+}
+static void commit_async_load(struct xz_xp_players *p, struct deck *d, uint32_t now) {
+ if (!atomic_load_explicit(&p->loader_ready[d->index], memory_order_acquire)) return;
+ if (d->retired_count >= XZ_XP_RETIRE_SLOTS) return;
+ struct prepared_load *res = NULL;
+ pthread_mutex_lock(&p->loader_lock);
+ res = p->loader_done[d->index];
+ p->loader_done[d->index] = NULL;
+ atomic_store_explicit(&p->loader_ready[d->index], 0, memory_order_release);
+ pthread_mutex_unlock(&p->loader_lock);
+ if (!res) return;
+#ifdef XZ_XP_SERVICE_PROOF
+ for (unsigned i = 0; i < res->sp_resolver_n; ++i)
+  sp_service(&d->sp, XP_SP_RESOLVER, res->sp_resolver_rc[i], res->sp_resolver_begin[i], res->sp_resolver_end[i]);
+#endif
+ if (res->seq != d->load_seq) { loader_recycle_res(p, res); return; }
+ if (res->event.load.route_epoch && res->event.load.route_epoch != d->epoch) {
+  if (res->ok) xz_xp_notice(p, res->next ? "ROUTE CHANGED / NEXT REFUSED" : "ROUTE CHANGED / LOAD REFUSED");
+  loader_recycle_res(p, res);
+  return;
+ }
+ if (!res->ok) {
+  if (res->notice[0]) xz_xp_notice(p, res->notice);
+  loader_recycle_res(p, res);
+  return;
+ }
+ int was_master = current_master(p, d);
+ int playing = d->state == XZ_XP_PLAYING || d->state == XZ_XP_SAMPLING ||
+               (d->state == XZ_XP_SCRATCHING && streaming(d->scratch.resume));
+ if (p->ram.invalidate) p->ram.invalidate(p->ram.context, (unsigned)d->index);
+ if (d->r->media && !res->next) { jump(d, 0, now); flush(p, d); }
+ if (d->key.engaged) d->master_tempo = d->key.mt_before;
+ atomic_fetch_and(&p->key_active, ~(1u << d->index));
+ memset(&d->render_load, 0, sizeof d->render_load);
+ memset(&d->key, 0, sizeof d->key); d->key.target = -1; key_history_reset(d);
+ d->jog_load_pending = 1;
+ d->state = XZ_XP_LOADING; d->track = res->track;
+ d->emergency.active = 0; d->emergency.count = 0;
+ memset(&d->gate, 0, sizeof d->gate);
+ memset(&d->loop, 0, sizeof d->loop);
+ memset(d->hot, 0, sizeof d->hot);
+ if (d->slip_reverse) d->reverse = 0;
+ d->pad_hold = PAD_HOLD_NONE;
+ d->active_pad = d->slip_pad = d->loop_pad = -1; d->slip_bg.active = d->slip_reverse = 0; d->ramp.active = 0;
+ d->track_prev_known = 0;
+ d->slip = 0; d->slip_pause = 0; d->search = 0;
+ d->fast_search.active = 0; d->track_search.pending = 0;
+ if (!d->sync.requested && d->sync_rate_active) {
+  d->tempo_position = d->slider_position; d->tempo_fader = d->slider_fader; d->tempo_fader_known = d->slider_fader_known;
+  set_tempo(d); d->tempo_revision++;
+ }
+ publish(p, d, now);
+ retire_reader(p, d);
+ retire(d, now);
+ d->r->media = res->media; res->media = NULL;
+ d->r->rate = res->rate; d->r->frames = res->frames;
+ d->r->cached = res->cached; d->r->begin = res->cache_begin;
+ if (res->cached) memcpy(d->r->pcm, res->cache_pcm, sizeof d->r->pcm);
+ d->analysis = res->analysis; res->analysis = NULL;
+ memcpy(d->hot, res->hot, sizeof d->hot);
+ memcpy(d->saved_hot, res->saved_hot, sizeof d->saved_hot);
+ d->called_hot = 0;
+ if (d->pad_mode == XZ_EXTRA_PAD_CALL) d->pad_mode = XZ_EXTRA_PAD_HOT_CUE;
+ d->active_loop.armed = res->active_loop.armed; d->active_loop.engaged = 0;
+ d->active_loop.in = res->active_loop.in; d->active_loop.out = res->active_loop.out;
+ d->rev_rsv.active = d->hot_rsv.active = 0;
+ d->memory_count = res->memory_count;
+ if (d->memory_count > 0) memcpy(d->memory, res->memory, (size_t)d->memory_count * sizeof d->memory[0]);
+ d->cue = res->cue; d->auto_cue_at = res->auto_cue_at;
+ if (res->saved_cues_invalid) xz_xp_notice(p, "SAVED CUES INVALID / USING EXPORT");
+ jump(d, d->cue, now);
+ d->state = XZ_XP_CUED;
+ d->load_revision++; d->media_generation = res->event.load.media_generation;
+ if (p->ram.bind) {
+  unsigned assets = XZ_RAM_CUES;
+  if (d->analysis && d->analysis->columns) assets |= XZ_RAM_WAVE;
+  if (d->analysis && d->analysis->grid_count) assets |= XZ_RAM_GRID;
+  p->ram.bind(p->ram.context, (unsigned)d->index, d->r->media, (unsigned)res->event.load.source,
+              res->event.load.track_id, d->media_generation, d->track.path, assets);
+ }
+ SP_ONLY(sp_newsession(d, now));
+ struct xz_extra_order *order = xz_extra_order_matches(res->event.load.order, res->event.load.source,
+  res->event.load.media_generation, res->event.load.order_index, res->event.load.track_id) ? res->event.load.order : NULL;
+ xz_extra_order_retain(order); xz_extra_order_release(d->order); d->order = order;
+ d->order_index = res->event.load.order_index; d->order_epoch = res->event.load.route_epoch;
+ if (res->doubles) {
+  int peer = res->doubles_peer;
+  pthread_mutex_lock(&p->publish_lock);
+  struct xz_extra_deck_event current = p->duplicate_source[peer];
+  struct xz_extra_deck source_view = p->view[peer];
+  double source_rate = p->duplicate_rate[peer];
+  uint64_t loop_in = p->duplicate_loop_in[peer], loop_out = p->duplicate_loop_out[peer];
+  int same = source_view.loaded && source_view.timeline.load_revision == res->doubles_source_rev &&
+   current.load.source == res->event.load.source && current.load.track_id == res->event.load.track_id &&
+   current.load.media_generation == res->event.load.media_generation && current.load.route_epoch == res->event.load.route_epoch;
+  pthread_mutex_unlock(&p->publish_lock);
+  if (!same) {
+   xz_xp_notice(p, "DOUBLES SOURCE CHANGED");
+  } else {
+   double at = source_view.elapsed_ms;
+   if ((uint32_t)(p->env.now_ms() - source_view.timeline.at_ms) <= 150u)
+    xz_extra_project_ms_limit(&source_view, p->env.now_ms(), 150u, &at);
+   d->tempo_range = source_view.tempo_range; d->tempo_x100 = source_view.tempo_x100; d->tempo_revision++;
+   d->tempo_position = (int32_t)((int64_t)d->tempo_x100 * XZ_EXTRA_TEMPO_SPAN / (d->tempo_range * 100));
+   d->tempo_reset = 0; d->tempo_fader_known = 0;
+   d->reverse = source_view.reverse; d->sync_rate = source_rate; d->sync_rate_active = 1;
+   if (source_view.loop.active && loop_out > loop_in && loop_out <= d->r->frames) {
+    d->loop.in = loop_in; d->loop.out = loop_out; d->loop.has_in = d->loop.valid = d->loop.active = 1;
+   }
+   jump(d, at > 0 ? (uint64_t)(at * d->r->rate / 1000.) : 0, now);
+   if (source_view.playing || source_view.held_playing) start(d, now);
+  }
+ } else if (res->auto_play) {
+  if (d->cue) { d->cue = d->auto_cue_at = 0; jump(d, 0, now); d->state = XZ_XP_CUED; }
+  start(d, now);
+ } else if ((playing || res->was_playing) && !d->auto_cue) {
+  start(d, now);
+ }
+ if (was_master) d->master_load_handoff = 1;
+ loader_recycle_res(p, res);
+}
+/* Wait at normal priority until the background loader holds no files for this deck (USB STOP / shutdown). */
+static void cancel_and_drain_loader(struct xz_xp_players *p, struct deck *d) {
+ if (!p->loader_running) return;
+ d->load_seq++;
+ if (!d->load_seq) d->load_seq = 1;
+ atomic_store_explicit(&p->loader_cancel[d->index], d->load_seq, memory_order_release);
+ struct xz_extra_order *drop_order = NULL;
+ struct prepared_load *drop_done = NULL;
+ pthread_mutex_lock(&p->loader_lock);
+ if (p->loader_has_req[d->index]) {
+  drop_order = p->loader_req[d->index].event.load.order;
+  p->loader_has_req[d->index] = 0;
+ }
+ drop_done = p->loader_done[d->index];
+ p->loader_done[d->index] = NULL;
+ atomic_store_explicit(&p->loader_ready[d->index], 0, memory_order_release);
+ pthread_mutex_unlock(&p->loader_lock);
+ if (drop_order) xz_extra_order_release(drop_order);
+ if (drop_done) free_prepared_load(drop_done);
+ xz_wake_set(&p->loader_wake);
+ pthread_mutex_lock(&p->loader_lock);
+ while (p->loader_busy[d->index] || p->loader_dispose_count || p->loader_free_res_count || p->loader_disposing) {
+  xz_wake_set(&p->loader_wake);
+  xz_wake_wait_locked(&p->loader_done_wake, &p->loader_lock, 20);
+ }
+ pthread_mutex_unlock(&p->loader_lock);
+}
+static void *loader_worker(void *arg) {
+ struct xz_xp_players *p = arg;
+#if defined(__linux__)
+ prctl(PR_SET_NAME, "xz-deck-load", 0, 0, 0);
+#endif
+ unsigned rr = 0;
+ for (;;) {
+  struct xz_stem_media *dispose_media[LOADER_DISPOSE_CAP]; unsigned dispose_n = 0;
+  struct prepared_load *free_res[LOADER_DISPOSE_CAP]; unsigned free_n = 0;
+  struct load_request req = {0}; int have_req = 0, req_deck = -1;
+  pthread_mutex_lock(&p->loader_lock);
+  while (p->loader_dispose_count) dispose_media[dispose_n++] = p->loader_dispose[--p->loader_dispose_count];
+  while (p->loader_free_res_count) free_res[free_n++] = p->loader_free_res[--p->loader_free_res_count];
+  if (dispose_n || free_n) p->loader_disposing = 1;
+  if (!atomic_load_explicit(&p->quit, memory_order_acquire)) {
+   for (unsigned k = 0; k < XZ_EXTRA_DECKS; ++k) {
+    int i = (int)((rr + k) % XZ_EXTRA_DECKS);
+    if (p->loader_has_req[i]) {
+     req = p->loader_req[i]; p->loader_has_req[i] = 0;
+     p->loader_busy[i] = 1; have_req = 1; req_deck = i; rr = (unsigned)(i + 1);
+     break;
+    }
+   }
+  }
+  if (!dispose_n && !free_n && !have_req) {
+   if (atomic_load_explicit(&p->quit, memory_order_acquire)) {
+    pthread_mutex_unlock(&p->loader_lock);
+    break;
+   }
+   xz_wake_wait_locked(&p->loader_wake, &p->loader_lock, 250);
+   pthread_mutex_unlock(&p->loader_lock);
+   continue;
+  }
+  pthread_mutex_unlock(&p->loader_lock);
+  if (dispose_n || free_n) {
+   for (unsigned i = 0; i < dispose_n; ++i) xz_stem_media_close(dispose_media[i]);
+   for (unsigned i = 0; i < free_n; ++i) free_prepared_load(free_res[i]);
+   pthread_mutex_lock(&p->loader_lock);
+   p->loader_disposing = 0;
+   pthread_mutex_unlock(&p->loader_lock);
+   xz_wake_set(&p->loader_done_wake);
+  }
+  if (have_req) {
+   struct prepared_load *res = calloc(1, sizeof *res);
+   if (res) {
+    res->seq = req.seq; res->event = req.event;
+    res->next = req.next; res->auto_play = req.auto_play;
+    res->doubles = req.doubles; res->doubles_peer = req.doubles_peer;
+    res->doubles_source_rev = req.doubles_source_rev; res->was_playing = req.was_playing;
+    prepare_load(p, req_deck, &req, res);
+   } else {
+    xz_extra_order_release(req.event.load.order);
+   }
+   struct prepared_load *drop = NULL;
+   pthread_mutex_lock(&p->loader_lock);
+   if (res) {
+    if (!loader_cancelled(p, req_deck, req.seq)) {
+     drop = p->loader_done[req_deck];
+     p->loader_done[req_deck] = res;
+     atomic_store_explicit(&p->loader_ready[req_deck], 1, memory_order_release);
+    } else {
+     drop = res;
+    }
+   }
+   pthread_mutex_unlock(&p->loader_lock);
+   if (drop) free_prepared_load(drop);
+   pthread_mutex_lock(&p->loader_lock);
+   p->loader_busy[req_deck] = 0;
+   pthread_mutex_unlock(&p->loader_lock);
+   xz_wake_set(&p->loader_done_wake);
+  }
+ }
+ return NULL;
+}
+
 /* QUANTIZE (manual, Quantize): with it on, cue, loop and hot cue points land on the nearest beat of the
    track's grid, and a hot cue played mid-beat keeps the beat position. One-beat resolution: the
    QUANTIZE BEAT VALUE setting is not readable here. Without a grid or with QUANTIZE off, points stay where
@@ -1643,9 +2436,9 @@ static uint64_t quantize_floor(const struct deck *d, uint64_t at) {
  if (start < 0) start += period;
  return start >= (double)d->r->frames ? at : (uint64_t)llround(start);
 }
-static void cue_button(struct deck *d, int pressed, uint32_t now) {
+static void cue_button(struct xz_xp_players *p, struct deck *d, int pressed, uint32_t now) {
  if(d->state==XZ_XP_SCRATCHING&&(pressed||d->scratch.resume==XZ_XP_SAMPLING))
-  scratch_release(d,now);
+  scratch_release(p,d,now,0);
  if (pressed) {
   memset(&d->gate,0,sizeof d->gate);d->search=0;
   if(d->slip_reverse)d->reverse=0;
@@ -1665,6 +2458,7 @@ static void cue_button(struct deck *d, int pressed, uint32_t now) {
 
 static void hot_cue(struct deck *d, const struct xz_extra_deck_event *e, uint32_t now) {
  if (!e->pressed || e->hot_cue < 0 || e->hot_cue >= XZ_EXTRA_HOT_CUES) return;
+ d->hot_rsv.active = 0;   /* a new pad press replaces a loop still waiting for its beat */
  struct hot *h = &d->hot[e->hot_cue];
  if (e->shift) { memset(h, 0, sizeof *h); return; }
  uint64_t at = heard_now(d, now);
@@ -1675,6 +2469,16 @@ static void hot_cue(struct deck *d, const struct xz_extra_deck_event *e, uint32_
   return;
  }
  if (h->loop) {
+  /* QUANTIZE (p.116: hot cues "without breaking the beat"): playing forward between beats, the loop starts on the
+     next beat, from its IN. Before, it jumped to IN at the press, putting the beat where the press was. */
+  double beat, period;
+  if (d->state == XZ_XP_PLAYING && !reversed(d) && !d->search && !d->emergency.active && !d->loop.active) {
+   uint64_t land = landing_now(d, now);
+   if (beat_start(d, land, &beat, &period) && (double)land - beat > 1. && beat + period < (double)d->r->frames) {
+    d->hot_rsv.active = 1; d->hot_rsv.pad = e->hot_cue; d->hot_rsv.at = (uint64_t)llround(beat + period); d->hot_rsv.period = period;
+    return;
+   }
+  }
   d->loop.in = h->at; d->loop.out = h->end; d->loop.valid = d->loop.active = d->loop.has_in = 1; d->loop.edit = 0;
   d->active_pad = -1; d->loop_pad = e->hot_cue;
   jump(d, h->at, now); start(d, now);
@@ -1683,8 +2487,9 @@ static void hot_cue(struct deck *d, const struct xz_extra_deck_event *e, uint32_
  d->loop.active = 0; d->loop.edit = 0; d->active_pad = -1; d->loop_pad = -1;
  uint64_t to = h->at;
  if (d->state == XZ_XP_PLAYING) {
-  uint64_t start = quantize_floor(d, at);
-  if (start != at) { to += at - start; if (to >= d->r->frames) to = h->at; }
+  /* QUANTIZE keeps the beat phase of where the jump lands, not of where the press was heard. */
+  uint64_t land = landing_now(d, now), start = quantize_floor(d, land);
+  if (start != land) { to += land - start; if (to >= d->r->frames) to = h->at; }
  }
  jump(d, to, now);
  start(d, now);
@@ -1733,9 +2538,112 @@ static void loop_adjust_move(struct deck *d, int64_t frames, uint32_t now) {
  d->loop.edit_at = now;
  if (loop_edge_cuts_queue(d, heard)) jump(d, loop_frame(d, heard), now);
 }
+/* TRACK SEARCH works through the saved track order of the list the deck loaded from (p.40). NULL: it can,
+   otherwise the notice that says why not. */
+static const char *order_refusal(struct xz_xp_players *p,const struct deck *d){
+ if(!d->order)return "NO SAVED TRACK ORDER / NEXT UNAVAILABLE";
+ if(!d->order_epoch||d->order_epoch!=p->env.sink.link(p->env.sink.ctx))return "ROUTE CHANGED / NEXT REFUSED";
+ if(d->retired_count>=XZ_XP_RETIRE_SLOTS)return "PLAYER BUSY / NEXT REFUSED";
+ return NULL;
+}
+/* Loads one row of the saved order; a playing deck keeps playing unless AUTO CUE holds it at the cue (p.40). */
+static void load_order_row(struct xz_xp_players *p,struct deck *d,uint32_t row,uint32_t now){
+ struct xz_extra_deck_event next={.kind=XZ_EXTRA_IN_LOAD,.deck=d->index};
+ next.load.source=d->order->source;next.load.media_generation=d->order->media_generation;
+ next.load.route_epoch=d->order_epoch;next.load.track_id=d->order->id[row];next.load.order=d->order;next.load.order_index=row;
+ int playing=d->state==XZ_XP_PLAYING||d->state==XZ_XP_SAMPLING||(d->state==XZ_XP_SCRATCHING&&streaming(d->scratch.resume));
+ if(p->loader_running){submit_async_load(p,d,&next,1,0,0,0,0,playing);return;}
+ if(load(p,d,&next,now,1)&&playing&&!d->auto_cue)start(d,now);
+}
+/* Super Fast Track Search (p.41): with TRACK SEARCH held, the jog moves through the tracks of the saved order
+   in its own direction, one track per XZ_XP_TRACK_SEARCH_STEP_TICKS; the deck loads the track it stops on
+   (track_search_step), never each one it passes, so a fast turn costs one load. */
+static void track_search_turn(struct xz_xp_players *p,struct deck *d,int32_t delta,uint32_t arrived){
+ const char *refused=order_refusal(p,d);
+ if(refused){xz_xp_notice(p,refused);return;}
+ d->track_search.ticks+=delta;
+ int32_t steps=d->track_search.ticks/(int32_t)XZ_XP_TRACK_SEARCH_STEP_TICKS;
+ if(!steps)return;
+ d->track_search.ticks-=steps*(int32_t)XZ_XP_TRACK_SEARCH_STEP_TICKS;
+ uint32_t row=d->track_search.pending?d->track_search.target:d->order_index,count=d->order->count,moved=row;
+ for(;steps>0;steps--){uint32_t r=moved+1;while(r<count&&!d->order->id[r])r++;if(r>=count)break;moved=r;}
+ for(;steps<0;steps++){uint32_t r=moved;while(r>0&&!d->order->id[r-1])r--;if(!r)break;moved=r-1;}
+ if(moved==row){xz_xp_notice(p,delta>0?"END OF TRACK LIST":"START OF TRACK LIST");return;}
+ d->track_search.target=moved;d->track_search.pending=moved!=d->order_index;d->track_search.at=arrived;
+ char text[40];snprintf(text,sizeof text,"TRACK %u OF %u",(unsigned)moved+1u,(unsigned)count);xz_xp_notice(p,text);
+}
+/* Once per worker pass: the jog has rested, so the track it stopped on loads. */
+static void track_search_step(struct xz_xp_players *p,struct deck *d,uint32_t now){
+ if(!d->track_search.pending||(int32_t)(now-d->track_search.at)<(int32_t)XZ_XP_TRACK_SEARCH_SETTLE_MS)return;
+ d->track_search.pending=0;d->track_search.ticks=0;
+ if(order_refusal(p,d)||d->track_search.target>=d->order->count||!d->order->id[d->track_search.target])return;
+ load_order_row(p,d,d->track_search.target,now);
+}
+/* Once per worker pass: AUTO PLAY MODE (pp.40, 120). A track that played to its end loads the next track of the
+   order it was browsed in and plays it from its start (A. CUE does not apply in this mode); after the last
+   track, or with AUTO PLAY MODE off, the deck stays at the end as stock does. */
+static void auto_play_step(struct xz_xp_players *p,struct deck *d,uint32_t now){
+ if(d->state!=XZ_XP_ENDED){d->ended_playing=0;return;}
+ if(!d->ended_playing)return;
+ d->ended_playing=0;
+ if(!atomic_load_explicit(&p->auto_play,memory_order_acquire)||order_refusal(p,d))return;
+ uint32_t row=d->order_index+1;
+ while(row<d->order->count&&!d->order->id[row])row++;
+ if(row>=d->order->count)return;
+ struct xz_extra_deck_event next={.kind=XZ_EXTRA_IN_LOAD,.deck=d->index};
+ next.load.source=d->order->source;next.load.media_generation=d->order->media_generation;
+ next.load.route_epoch=d->order_epoch;next.load.track_id=d->order->id[row];next.load.order=d->order;next.load.order_index=row;
+ if(p->loader_running){submit_async_load(p,d,&next,1,1,0,0,0,1);return;}
+ if(!load(p,d,&next,now,1))return;
+ if(d->cue){d->cue=d->auto_cue_at=0;jump(d,0,now);d->state=XZ_XP_CUED;}
+ start(d,now);
+}
+/* Super Fast Search (p.41): with SEARCH held during playback, the jog scans in its own direction at a speed that
+   follows how fast it turns. */
+static void fast_search_turn(struct deck *d,int32_t delta,float speed,int speed_known,uint32_t arrived,uint32_t now){
+ uint32_t at=arrived?arrived:now;
+ double elapsed=d->fast_search.active?(double)(uint32_t)(at-d->fast_search.at):(double)XZ_XP_FAST_SEARCH_WINDOW_MS;
+ double keep=elapsed>=XZ_XP_FAST_SEARCH_WINDOW_MS?0.:1.-elapsed/XZ_XP_FAST_SEARCH_WINDOW_MS;
+ d->fast_search.ticks=d->fast_search.ticks*keep+fabs((double)delta);
+ double turns=d->fast_search.ticks/(double)XZ_XP_JOG_TICKS_PER_REV*1000./XZ_XP_FAST_SEARCH_WINDOW_MS;
+ double rate=turns*XZ_XP_FAST_SEARCH_RATE_PER_REV_S;
+ /* The packet's speed value, when the jog sends one, sets the speed as it does on a stock deck. */
+ int stock_speed=speed_known&&isfinite(speed)&&speed!=0.f;
+ if(stock_speed){
+  rate=XZ_XP_FAST_SEARCH_STOCK_BASE+XZ_XP_FAST_SEARCH_STOCK_PER_SPEED*fabs((double)speed);
+  if(rate>XZ_XP_FAST_SEARCH_STOCK_MAX)rate=XZ_XP_FAST_SEARCH_STOCK_MAX;
+ }
+ d->fast_search.rate=rate<XZ_XP_SCAN_RATE?XZ_XP_SCAN_RATE:rate>XZ_XP_SCRATCH_RATE_MAX?XZ_XP_SCRATCH_RATE_MAX:rate;
+ d->fast_search.excess=stock_speed&&rate>XZ_XP_SCRATCH_RATE_MAX?rate-XZ_XP_SCRATCH_RATE_MAX:0.;
+ if(!d->fast_search.active)d->fast_search.leap_at=at;
+ d->fast_search.active=1;d->fast_search.at=at;
+ int dir=delta>0?1:-1;
+ /* A new direction drops what was queued for the old one, as a SEARCH press does. */
+ if(d->search!=dir){d->search=dir;jump(d,heard_now(d,now),now);}
+}
+/* Once per worker pass: the jog has stopped, so normal playback resumes (p.41); SEARCH still held scans again
+   on the next turn, and its release ends the function. */
+static void fast_search_step(struct deck *d,uint32_t now){
+ if(!d->fast_search.active)return;
+ if(!d->search||d->state!=XZ_XP_PLAYING){d->fast_search.active=0;d->fast_search.ticks=0;return;}
+ if((int32_t)(now-d->fast_search.at)<(int32_t)XZ_XP_FAST_SEARCH_QUIET_MS){
+  /* Faster than the renderer plays: leap the rest of the distance in short steps, as a stock skip search sounds. */
+  if(d->fast_search.excess>0&&(int32_t)(now-d->fast_search.leap_at)>=(int32_t)XZ_XP_FAST_SEARCH_LEAP_MS){
+   double ms=(double)(uint32_t)(now-d->fast_search.leap_at);d->fast_search.leap_at=now;
+   double step=d->fast_search.excess*ms*(double)d->r->rate/1000.;
+   double from=(double)heard_now(d,now),to=from+(d->search>0?step:-step);
+   if(to<0)to=0;
+   if(to>(double)d->r->frames-1)to=(double)d->r->frames-1;
+   jump(d,(uint64_t)to,now);
+  }
+  return;
+ }
+ d->fast_search.active=0;d->fast_search.ticks=0;d->fast_search.excess=0;d->search=0;jump(d,heard_now(d,now),now);
+}
 static void jog(struct xz_xp_players *p,struct deck *d,int32_t delta,float platter_speed,
                 int speed_known,uint32_t now,uint32_t arrived) {
  int qualified_speed=speed_known&&isfinite(platter_speed);
+ if(d->track_search.held&&delta&&d->state!=XZ_XP_SCRATCHING){track_search_turn(p,d,delta,arrived);return;}
  if (d->loop.edit && d->loop.active) {
   if(!delta)return;
   loop_adjust_move(d, (int64_t)delta * d->r->rate / 150, now);
@@ -1748,9 +2656,11 @@ static void jog(struct xz_xp_players *p,struct deck *d,int32_t delta,float platt
   if(delta){d->scratch.platter_moving=1;d->scratch.moved_at=arrived?arrived:1u;}
   else if(qualified_speed)d->scratch.platter_moving=platter_speed!=0.f;
   if(!delta){
-   if(d->scratch.coasting&&qualified_speed&&platter_speed==0.f&&!coast_counting(d,arrived))scratch_finish(d,now,1);
+   if(d->scratch.coasting&&qualified_speed&&platter_speed==0.f&&!coast_counting(d,arrived))scratch_finish(p,d,now,1);
    return;
   }
+  /* Any jog motion cancels a platter-touch brake immediately (stock controlScratch_core -> VSA::stop). */
+  if(d->ramp.active&&d->ramp.scratch_brake)jump(d,heard_now(d,now),now);
   if(d->scratch.overflow)return;
   if(!d->scratch.group_open||d->scratch.at!=arrived){
    scratch_seal(d);
@@ -1803,9 +2713,11 @@ static void jog(struct xz_xp_players *p,struct deck *d,int32_t delta,float platt
   return;
  }
  if(!delta)return;
+ if(d->state==XZ_XP_PLAYING&&(d->control_down&SEARCH_BITS)){fast_search_turn(d,delta,platter_speed,qualified_speed,arrived,now);return;}
  if (streaming(d->state)) {
-  float b = bend_now(d, arrived) + (float)delta * XZ_XP_BEND_PER_TICK;
-  d->bend = b > XZ_XP_BEND_MAX ? XZ_XP_BEND_MAX : b < -XZ_XP_BEND_MAX ? -XZ_XP_BEND_MAX : b;
+  /* Playing in reverse, a forward turn pushes the audio forward: it slows the reverse (stock negates the bend). */
+  float v = bend_speed_now(d, arrived) + (float)(reversed(d) ? -delta : delta) * XZ_XP_BEND_SPEED_PER_TICK;
+  d->bend = v > XZ_XP_BEND_SPEED_MAX ? XZ_XP_BEND_SPEED_MAX : v < -XZ_XP_BEND_SPEED_MAX ? -XZ_XP_BEND_SPEED_MAX : v;
   d->bend_at = arrived;
   return;
  }
@@ -1841,7 +2753,7 @@ static int sync_base(struct deck *d,double rate){
  if(!sync_rate_supported(rate))return 0;
  int32_t tempo=(int32_t)llround((rate-1)*10000);
  if(tempo!=d->tempo_x100){d->tempo_x100=tempo;d->tempo_revision++;}
- d->tempo_reset=0;d->tempo_position=(int32_t)((int64_t)tempo*XZ_EXTRA_TEMPO_SPAN/(d->tempo_range*100));
+ d->tempo_reset=0;d->tempo_position=(int32_t)((int64_t)tempo*XZ_EXTRA_TEMPO_SPAN/(d->tempo_range*100));d->tempo_fader_known=0;
  d->sync_rate=rate;d->sync_rate_active=1;return 1;
 }
 static void sync_set_trim(struct deck *d,double trim){
@@ -1983,7 +2895,7 @@ static void sync_stationary(struct xz_xp_players *p,struct deck *d,int selected,
   if(!phase_known){d->sync.reason=XZ_EXTRA_SYNC_NATIVE_PHASE_UNAVAILABLE;return;}
   if(!grid_phase(d,d->heard,&phase,&period)){d->sync.reason=XZ_EXTRA_SYNC_NO_GRID;return;}
   if(!aligned_loop(d)){d->sync.reason=XZ_EXTRA_SYNC_LOOP_UNALIGNED;return;}
-  double delta=quantized_delta(phase-master_phase,d->sync_grid_den);
+  double delta=quantized_delta(phase-master_phase,SYNC_QUANTUM);
   double to=(double)d->heard-delta*period;
   if(d->loop.active){double span=d->loop.out-d->loop.in;to=d->loop.in+fmod(to-d->loop.in+span,span);}
   else {if(to<0)to+=period;if(to>=d->r->frames)to-=period;}
@@ -2107,9 +3019,9 @@ static void sync_update(struct xz_xp_players *p,struct deck *d,const xz_usb_posi
    if(tempo_applied<0)d->sync.source=XZ_EXTRA_SYNC_SOURCE_CLOCK_LOST;
    return;}
   if(p->native_sync_clock)d->tempo_native_bpm=native.bpm;
-  if(native.manual||d->state==XZ_XP_SCRATCHING||bend_now(d,now)!=0){
+  if(native.manual||d->state==XZ_XP_SCRATCHING||d->ramp.active||bend_now(d,now)!=0){
    if(native.manual)d->native_phase.have=d->native_phase.ready=0;
-   int scratch=d->state==XZ_XP_SCRATCHING,platter=native.manual&&!native.playing;
+   int scratch=d->state==XZ_XP_SCRATCHING||d->ramp.active,platter=native.manual&&!native.playing;
    if(d->quantize&&scratch)d->sync_initial=SYNC_INITIAL_EXPLICIT;
    /* A side nudge on this deck or on the master (playing, manual) is an alignment offset on stock (S4,
       S8): once it ends the measured offset is kept, not trimmed away or re-snapped. A hold on the native
@@ -2223,10 +3135,10 @@ static void sync_update(struct xz_xp_players *p,struct deck *d,const xz_usb_posi
   }
   if(fabs(dt_sec)>.25){d->sync.reason=XZ_EXTRA_SYNC_WAIT_ANCHOR;return;}
   double target_phase=wrapped_beat((double)native.bar_phase+dt_sec*master_bps);
-  double error=quantized_delta(slave.phase-target_phase,grid);
+  double error=quantized_delta(slave.phase-target_phase,SYNC_QUANTUM);
   if(d->sync_offset_adopt)sync_offset_take(d,error,error/master_bps);
   /* The trim holds the kept offset (zero unless a nudge made one), never closes it (S4, S7). */
-  error=quantized_delta(error-d->sync_offset,grid);
+  error=quantized_delta(error-d->sync_offset,SYNC_QUANTUM);
   double error_seconds=error/master_bps;
   d->sync.phase_error_us=(int32_t)llround(error_seconds*1000000.);
   d->sync_master_clock=(struct sync_clock){.route=d->epoch,.load=d->load_revision,.generation=d->generation};
@@ -2235,7 +3147,7 @@ static void sync_update(struct xz_xp_players *p,struct deck *d,const xz_usb_posi
    uint64_t wire=position->wire_submitted_frames>slave.wire_frame?position->wire_submitted_frames:slave.wire_frame;
    double horizon_sec=(double)(wire-slave.wire_frame)/(double)XZ_USB_RATE+sync_landing_delay(position,now);
    double desired=wrapped_beat(target_phase+horizon_sec*master_bps);
-   double delta=quantized_delta(slave.phase-desired,grid);
+   double delta=quantized_delta(slave.phase-desired,SYNC_QUANTUM);
    double to=(double)d->heard-delta*slave.period_frames;
    if(d->loop.active){
     double span=(double)(d->loop.out-d->loop.in),relative=fmod(to-d->loop.in,span);
@@ -2306,10 +3218,10 @@ static void sync_update(struct xz_xp_players *p,struct deck *d,const xz_usb_posi
   if(applied<0)d->sync.source=XZ_EXTRA_SYNC_SOURCE_CLOCK_LOST;
   return;}
  if(master.manual||slave.manual){
-  /* A platter-top scratch (here or on the master) moves the beat: find it again after. A side nudge
-     becomes a kept offset once it ends (S4, S8). */
-  int scratch=d->state==XZ_XP_SCRATCHING||(master.manual&&!master.bending);
-  if(d->state==XZ_XP_SCRATCHING&&d->quantize)d->sync_initial=SYNC_INITIAL_EXPLICIT;
+  /* A platter-top scratch or vinyl ramp (here or on the master) moves the beat: find it again after. A side
+     nudge becomes a kept offset once it ends (S4, S8). */
+  int scratch=d->state==XZ_XP_SCRATCHING||d->ramp.active||(master.manual&&!master.bending);
+  if((d->state==XZ_XP_SCRATCHING||d->ramp.active)&&d->quantize)d->sync_initial=SYNC_INITIAL_EXPLICIT;
   if(scratch)d->sync_offset_adopt=0;else if(d->sync_have_master)d->sync_offset_adopt=1;
   d->sync_hold=1;d->sync_hold_reason=XZ_EXTRA_SYNC_MANUAL;d->sync.reason=XZ_EXTRA_SYNC_MANUAL;return;
  }
@@ -2340,9 +3252,9 @@ static void sync_update(struct xz_xp_players *p,struct deck *d,const xz_usb_posi
  if(!segment_at_wire(&master,slave.wire_frame,&target_phase,&master_step,NULL,NULL)){
   d->sync.reason=XZ_EXTRA_SYNC_WAIT_ANCHOR;return;
  }
- double error=quantized_delta(slave.phase-target_phase,grid);
+ double error=quantized_delta(slave.phase-target_phase,SYNC_QUANTUM);
  if(d->sync_offset_adopt)sync_offset_take(d,error,error/(master_step*XZ_USB_RATE));
- error=quantized_delta(error-d->sync_offset,grid);
+ error=quantized_delta(error-d->sync_offset,SYNC_QUANTUM);
  double error_seconds=error/(master_step*XZ_USB_RATE);
  d->sync.phase_error_us=(int32_t)llround(error_seconds*1000000.);
  d->sync_master_clock=master;d->sync_have_master=1;d->sync_master_id=selected;d->sync_slave_underrun=d->underrun;d->sync_choice_seen=choice;
@@ -2353,7 +3265,7 @@ static void sync_update(struct xz_xp_players *p,struct deck *d,const xz_usb_posi
   if(!segment_at_wire(&master,wire,&desired,&forecast_step,NULL,NULL)){
    d->sync.reason=XZ_EXTRA_SYNC_WAIT_ANCHOR;return;
   }
-  double delta=quantized_delta(slave.phase-desired,grid);
+  double delta=quantized_delta(slave.phase-desired,SYNC_QUANTUM);
   double to=(double)d->heard-delta*slave.period_frames;
   if(d->loop.active){
    double span=(double)(d->loop.out-d->loop.in),relative=fmod(to-d->loop.in,span);
@@ -2399,10 +3311,21 @@ static void slip_return(struct deck *d, uint32_t now);
 static double beat_frames(const struct deck *d, uint64_t at);
 static void set_tempo(struct deck *d) {
  d->sync_rate_active=0;
+ /* Stock playengine::Tempo::setSliderPosition (firmware 1.26, 0x74bf0; STEP_TBL 6/2, 10/5, 16/5, 100/50): the fader
+    times the range, in whole steps truncated toward zero. Rounding to the nearest step instead (as before) put a
+    deck 3/4 one step (0.02 % at +-6, 0.05 % at +-10/16) faster or slower than a stock deck at the same fader for
+    half of all fader positions. With the hardware fader's own value the arithmetic is stock's, operation for
+    operation (float fader x range, double x scale x 100, truncated); otherwise the position stands in for it. */
  int32_t step = d->tempo_range <= 6 ? 2 : d->tempo_range <= 16 ? 5 : 50;
- int64_t raw = (int64_t)d->tempo_position * d->tempo_range * 100;
- int64_t steps = (raw >= 0 ? raw + (int64_t)step * XZ_EXTRA_TEMPO_SPAN / 2 : raw - (int64_t)step * XZ_EXTRA_TEMPO_SPAN / 2) /
-                 ((int64_t)step * XZ_EXTRA_TEMPO_SPAN);
+ int64_t steps;
+ if (d->tempo_fader_known) {
+  double scale = d->tempo_range <= 6 ? .5 : d->tempo_range <= 16 ? .2 : .02;
+  double units = (double)(d->tempo_fader * (float)d->tempo_range) * scale * 100.;
+  steps = (int64_t)units;
+ } else {
+  int64_t raw = (int64_t)d->tempo_position * d->tempo_range * 100;
+  steps = raw / ((int64_t)step * XZ_EXTRA_TEMPO_SPAN);
+ }
  d->tempo_x100 = d->tempo_reset ? 0 : (int32_t)(steps * step);
 }
 /* A loop called from a hot cue pad keeps that pad's loop in step with edits (p.53). */
@@ -2436,6 +3359,17 @@ static void memory_call(struct xz_xp_players *p, struct deck *d, int forward, ui
  jump(d, m->at, now);
  d->state = XZ_XP_CUED;
 }
+/* Loop Cutter / Loop Double (p.49) on the active loop, from IN; at is where the deck is heard. */
+static void loop_resize(struct xz_xp_players *p, struct deck *d, int half, uint64_t at, uint32_t now) {
+ uint64_t length = d->loop.out - d->loop.in;
+ if (half) length = length > 1 ? length / 2 : 1;
+ else if (length <= (d->r->frames - d->loop.in) / 2) length *= 2;
+ else length = d->r->frames - d->loop.in;
+ d->loop.out = d->loop.in + length;
+ d->loop.edit = 0; jump(d, loop_frame(d, at), now);
+ loop_pad_store(p,d);
+ xz_xp_notice(p,half?"LOOP HALF":"LOOP DOUBLE");
+}
 static void loop_button(struct xz_xp_players *p, struct deck *d, const struct xz_extra_deck_event *e, uint32_t now) {
  if (!e->pressed) {
   if(e->kind==XZ_EXTRA_IN_LOOP_IN){d->loop.held=0;d->loop.in_down=0;}
@@ -2449,7 +3383,9 @@ static void loop_button(struct xz_xp_players *p, struct deck *d, const struct xz
   if(d->loop.held||!d->loop.in_down||d->loop.in_shift||now-d->loop.in_at<1000u||
      !streaming(d->state)||d->state==XZ_XP_SCRATCHING)return;
   d->loop.held = 1;
-  int stay = !d->loop.has_in;   /* from the press: already inside the loop, keep playing */
+  /* p.49: the 4-beat loop runs "from the point where you press the button"; the press set IN. A second later
+     the deck is still inside those four beats and plays on: the loop wraps when OUT is reached. Before, the press
+     having set IN always read as "not inside", so the hold jumped back to IN and the last second repeated. */
   d->loop.in = d->loop.has_in ? d->loop.in : quantize_floor(d, at);
   uint64_t length = (uint64_t)llround(4.0 * beat_frames(d, d->loop.in));
   d->loop.out = length > d->r->frames - d->loop.in ? d->r->frames : d->loop.in + length;
@@ -2457,7 +3393,9 @@ static void loop_button(struct xz_xp_players *p, struct deck *d, const struct xz
   d->loop.active = d->loop.valid; d->loop.edit = 0; d->loop.has_in = 1;
   if (d->loop.active) {
    if (d->slip) slip_begin(d, at, now);
-   if (!stay) { jump(d, d->loop.in, now); start(d, now); }
+   /* Outside the four beats (a slow track held long): land where the loop would be, keeping the beat. */
+   if (at < d->loop.in) { jump(d, d->loop.in, now); start(d, now); }
+   else if (at >= d->loop.out) { uint64_t land = landing_now(d, now); jump(d, loop_frame(d, land), now); start(d, now); }
    xz_xp_notice(p,"4 BEAT LOOP");
   }
   return;
@@ -2482,32 +3420,35 @@ static void loop_button(struct xz_xp_players *p, struct deck *d, const struct xz
   uint64_t out = quantize_point(d, at);
   if (out <= d->loop.in) { xz_xp_notice(p, "LOOP OUT MUST FOLLOW LOOP IN"); return; }
   if (d->slip && out - d->loop.in > 8u * (uint64_t)d->r->rate) { xz_xp_notice(p, "LOOP OVER 8 SECONDS"); return; }
+  /* p.47 and p.116 ("a slight delay due to quantization"): playing forward, the loop begins where OUT is, not at
+     the press. OUT snapped ahead: play on and wrap there (re-rendered only when the queue already holds audio past
+     OUT). OUT behind (snapped back, or QUANTIZE off and the press already heard): land where the loop is by now,
+     so the beat is kept. Before, every press jumped to IN at once: up to half a beat early or late. */
+  int forward = d->state == XZ_XP_PLAYING && !reversed(d) && !d->search && !d->emergency.active;
+  uint64_t land = forward ? landing_now(d, now) : 0;
   d->loop.out = out; d->loop.valid = d->loop.active = d->loop.has_in = 1; d->loop.edit = 0;
   if (d->slip) slip_begin(d, at, now);
-  jump(d, d->loop.in, now); start(d, now);
+  if (!forward) { jump(d, d->loop.in, now); start(d, now); }
+  else if (land >= out) jump(d, loop_frame(d, land), now);
+  else if ((d->pos >> 32) > out) jump(d, land, now);
   xz_xp_notice(p,"LOOP ON");
  } else if (e->kind == XZ_EXTRA_IN_RELOOP) {
   d->loop.edit = 0;
   if (d->loop.active) {
+   uint64_t land = landing_now(d, now);   /* before the loop goes: the in-flight audio still wraps */
    d->loop.active = 0; d->active_pad = -1;
-   if (d->slip_bg.active) slip_return(d, now); else jump(d, at, now);
+   if (d->slip_bg.active) slip_return(d, now); else jump(d, land, now);
    xz_xp_notice(p,"LOOP EXIT");
   } else if (d->loop.valid) {
+   /* p.58, p.61: with SLIP on, RELOOP is loop playback like any other: normal playback goes on in the background
+      and EXIT returns to it. */
+   if (d->slip) slip_begin(d, heard_now(d, now), now);
    d->loop.active = 1; jump(d, d->loop.in, now); start(d, now); xz_xp_notice(p,"RELOOP");
   } else xz_xp_notice(p, "SET A LOOP FIRST");
  } else if (!d->loop.active || !streaming(d->state)) {
   memory_call(p, d, e->kind == XZ_EXTRA_IN_LOOP_DOUBLE, now);
   return;
- } else if (d->loop.active) {
-  uint64_t length = d->loop.out - d->loop.in;
-  if (e->kind == XZ_EXTRA_IN_LOOP_HALF) length = length > 1 ? length / 2 : 1;
-  else if (length <= (d->r->frames - d->loop.in) / 2) length *= 2;
-  else length = d->r->frames - d->loop.in;
-  d->loop.out = d->loop.in + length;
-  d->loop.edit = 0; jump(d, loop_frame(d, at), now);
-  loop_pad_store(p,d);
-  xz_xp_notice(p,e->kind==XZ_EXTRA_IN_LOOP_HALF?"LOOP HALF":"LOOP DOUBLE");
- }
+ } else if (d->loop.active) loop_resize(p, d, e->kind == XZ_EXTRA_IN_LOOP_HALF, at, now);
  if (d->loop.active) loop_pad_store(p,d); else d->loop_pad = -1;
 }
 
@@ -2519,33 +3460,25 @@ static double beat_frames(const struct deck *d, uint64_t at) {
  uint32_t bpm = d->track.track_bpm_x100 > 0 ? (uint32_t)d->track.track_bpm_x100 : 12000u;
  return (double)d->r->rate * 6000.0 / bpm;
 }
-/* p.45: counterclockwise is faster, clockwise slower. Exponential between the two ends, so the knob
-   centre (level 0) is their geometric mean. */
-static uint32_t vinyl_ramp_ms(int32_t level) {
- double t = ((double)level + XZ_EXTRA_TEMPO_SPAN) / (2.0 * XZ_EXTRA_TEMPO_SPAN);
- if (t < 0) t = 0;
- if (t > 1) t = 1;
- return (uint32_t)lround(XZ_XP_RAMP_FAST_MS * pow((double)XZ_XP_RAMP_SLOW_MS / XZ_XP_RAMP_FAST_MS, t));
-}
-/* Speed multiplier of a running vinyl ramp: 1 at full speed, 0 stopped. */
-static double ramp_factor(const struct deck *d, uint32_t now) {
- if (!d->ramp.active) return 1.0;
- double moved = d->ramp.ms ? (double)(uint32_t)(now - d->ramp.at) / d->ramp.ms : 1.0;
- double f = d->ramp.stopping ? d->ramp.from - moved : d->ramp.from + moved;
- return f < 0 ? 0 : f > 1 ? 1 : f;
-}
-static void ramp_from(struct deck *d, int stopping, double from, uint32_t now) {
- d->ramp.active = 1; d->ramp.stopping = stopping; d->ramp.from = from; d->ramp.at = now;
- d->ramp.ms = vinyl_ramp_ms(d->vinyl_level);
-}
-/* Once per worker pass: a finished brake pauses where the platter stopped; a finished start returns to
-   ordinary (Master Tempo) rendering. */
+/* Once per worker pass: a finished touch brake holds still at heard_now; a finished PAUSE brake pauses where
+   the platter stopped; a finished start returns to ordinary (Master Tempo) rendering and reacquires SYNC. */
 static void ramp_step(struct deck *d, uint32_t now) {
  if (!d->ramp.active) return;
+ if (d->ramp.scratch_brake) {
+  if (d->state != XZ_XP_SCRATCHING) { d->ramp.active = 0; d->ramp.scratch_brake = 0; xz_stretch_reset(&d->stretch); return; }
+  if (ramp_factor(d, now) <= 0.0) {
+   d->ramp.active = 0; d->ramp.scratch_brake = 0;
+   jump(d, heard_now(d, now), now);
+  }
+  return;
+ }
  if (d->state != XZ_XP_PLAYING) { d->ramp.active = 0; xz_stretch_reset(&d->stretch); return; }
  double f = ramp_factor(d, now);
- if (d->ramp.stopping && f <= 0) pause_at_heard(d, now);
- else if (!d->ramp.stopping && f >= 1) { d->ramp.active = 0; xz_stretch_reset(&d->stretch); }
+ if (d->ramp.stopping && f <= 0.0) pause_at_heard(d, now);
+ else if (!d->ramp.stopping && f >= 1.0) {
+  d->ramp.active = 0; xz_stretch_reset(&d->stretch);
+  if (d->sync.requested && d->sync.master_deck != d->index + XZ_EXTRA_FIRST_DECK) sync_reacquire(d, now);
+ }
 }
 /* SLIP (pp.58-62): from at, playback continues silently at the playing speed and direction. */
 static void slip_begin(struct deck *d, uint64_t at, uint32_t now) {
@@ -2557,13 +3490,15 @@ static void slip_begin(struct deck *d, uint64_t at, uint32_t now) {
 static void slip_return(struct deck *d, uint32_t now) {
  if (!d->slip_bg.active) return;
  d->slip_bg.active = 0; d->slip_pad = -1; d->pad_hold=PAD_HOLD_NONE;
- double at = (double)d->slip_bg.anchor + (double)(uint32_t)(now - d->slip_bg.at) * d->slip_bg.rate * d->r->rate / 1000.0;
+ /* The background as it will be when the return's audio starts (landing_now). */
+ double at = (double)d->slip_bg.anchor + ((double)(uint32_t)(now - d->slip_bg.at) / 1000.0 + landing_seconds(d,now)) * d->slip_bg.rate * d->r->rate;
  if (at < 0) at = 0;
  if (at > (double)d->r->frames) at = (double)d->r->frames;
  jump(d, (uint64_t)at, now);
 }
 static void loop_off(struct deck *d, uint32_t now) {
- uint64_t at = heard_now(d, now);
+ /* Play on from where the loop will be when the new audio starts; the in-flight loop audio still sounds. */
+ uint64_t at = landing_now(d, now);
  d->loop.active = 0; d->loop.edit = 0; d->active_pad = -1;
  d->pad_hold=PAD_HOLD_NONE;d->slip_pad=-1;
  if (d->slip_bg.active) slip_return(d, now); else jump(d, at, now);
@@ -2616,7 +3551,9 @@ static int jump_target(const struct deck *d,uint64_t at,int beats,double *target
  *target=(double)at+beats*(double)d->r->rate*6000/bpm;return isfinite(*target);
 }
 static void pad_jump_beats(struct xz_xp_players *p,struct deck *d,int beats,uint32_t now){
- uint64_t at=heard_now(d,now);double to;
+ /* Aim from where the deck will be when the jump's audio starts, so the beat it lands on is the one it
+    would have played N beats later (stock BEAT JUMP keeps the beat). */
+ uint64_t at=landing_now(d,now);double to;
  if(!jump_target(d,at,beats,&to)){xz_xp_notice(p,"JUMP UNAVAILABLE: NO BEAT GRID OR BPM");return;}
  double delta=to-(double)at;
  if(d->loop.active){
@@ -2677,27 +3614,88 @@ static void pad(struct xz_xp_players *p, struct deck *d, const struct xz_extra_d
 }
 /* DIRECTION REV (p.42) toggles reverse playback. With SLIP on it is held (p.59): reverse while down,
    then the background position on release or after eight beats. */
+/* The direction change itself: a slip reverse from at (its background starts at at), else a toggle; the audio
+   continues from target. */
+static void reverse_now(struct deck *d, uint64_t at, uint64_t target, int slip, uint32_t now) {
+ if (slip) {
+  slip_begin(d, at, now);
+  double rate = fabs(d->slip_bg.rate) > 0.01 ? fabs(d->slip_bg.rate) : 1.0;
+  d->slip_bg.reverse_ms = (uint32_t)llround(8.0 * beat_frames(d, at) * 1000.0 / d->r->rate / rate);
+  d->slip_reverse = 1; d->reverse = 1; jump(d, target, now);
+  return;
+ }
+ d->reverse = !d->reverse;
+ if (d->state == XZ_XP_PLAYING || d->state == XZ_XP_SAMPLING) jump(d, target, now);
+}
 static void reverse_button(struct deck *d, int pressed, uint32_t now) {
  if (!pressed) {
+  if (d->rev_rsv.active && d->rev_rsv.slip) d->rev_rsv.active = 0;   /* released before its beat: nothing */
   if (d->slip_reverse) { d->slip_reverse = 0; d->reverse = 0; slip_return(d, now); }
   return;
  }
+ /* A second press before the reserved beat takes the reservation back (the direction never changed). */
+ if (d->rev_rsv.active) { d->rev_rsv.active = 0; return; }
  uint64_t at = heard_now(d, now);
  if(d->pad_hold==PAD_HOLD_LOOP){d->loop.active=0;d->loop.edit=0;d->active_pad=-1;}
  d->pad_hold=PAD_HOLD_NONE;d->slip_pad=-1;
  if(!d->slip)d->slip_bg.active=0;
- if (d->slip && !d->reverse && d->state == XZ_XP_PLAYING) {
-  slip_begin(d, at, now);
-  double rate = fabs(d->slip_bg.rate) > 0.01 ? fabs(d->slip_bg.rate) : 1.0;
-  d->slip_bg.reverse_ms = (uint32_t)llround(8.0 * beat_frames(d, at) * 1000.0 / d->r->rate / rate);
-  d->slip_reverse = 1; d->reverse = 1; jump(d, at, now);
-  return;
+ int slip = d->slip && !d->reverse && d->state == XZ_XP_PLAYING;
+ /* QUANTIZE (p.42 "a slight delay due to quantization", p.116 "reverse playback ... without breaking the beat"):
+    playing with a grid and no loop, the turn is reserved for the next beat in the playing direction. */
+ double start, period;
+ if (d->state == XZ_XP_PLAYING && !d->search && !d->loop.active && !d->emergency.active &&
+     beat_start(d, at, &start, &period)) {
+  double beat = d->reverse ? start : start + period;
+  if (beat >= 0 && beat <= (double)d->r->frames) {
+   d->rev_rsv.active = 1; d->rev_rsv.slip = slip; d->rev_rsv.at = (uint64_t)llround(beat); d->rev_rsv.period = period;
+   return;
+  }
  }
- d->reverse = !d->reverse;
- if (d->state == XZ_XP_PLAYING || d->state == XZ_XP_SAMPLING) jump(d, at, now);
+ reverse_now(d, at, at, slip, now);
+}
+/* Once per worker pass while a reserved turn waits: when the audio about to be sent reaches the beat, turn there.
+   Found a little past it (one pass late), the audio continues the mirror of that overshoot, so the beat the reverse
+   plays lands when the forward one would have. A jump away (a seek, a hot cue) or a pause drops the reservation. */
+static void reverse_reserve_step(struct deck *d, uint32_t now) {
+ if (!d->rev_rsv.active) return;
+ if (d->state != XZ_XP_PLAYING || d->search || d->loop.active || d->emergency.active) { d->rev_rsv.active = 0; return; }
+ int forward = !d->reverse;
+ double land = (double)landing_now(d, now), x = (double)d->rev_rsv.at, period = d->rev_rsv.period;
+ double past = forward ? land - x : x - land;
+ if (past < -1.5 * period || past > .5 * period) { d->rev_rsv.active = 0; return; }
+ if (past < 0) return;
+ int slip = d->rev_rsv.slip; d->rev_rsv.active = 0;
+ double target = forward ? x - past : x + past;
+ if (target < 0) target = 0;
+ if (target > (double)d->r->frames) target = (double)d->r->frames;
+ reverse_now(d, heard_now(d, now), (uint64_t)llround(target), slip, now);
 }
 /* Worker pass: slip reverse ends after eight beats; reverse playback stops at the track start. */
+/* Once per worker pass while a loop hot cue waits for its beat: when the audio about to be sent reaches it, the loop
+   starts from IN, a pass's overshoot into it so the beat lands on time. Pause, reverse, search or a jump away drop
+   it. */
+static void hot_reserve_step(struct deck *d, uint32_t now) {
+ if (!d->hot_rsv.active) return;
+ const struct hot *h = &d->hot[d->hot_rsv.pad];
+ if (d->state != XZ_XP_PLAYING || reversed(d) || d->search || d->emergency.active || d->loop.active ||
+     !h->set || !h->loop || h->end <= h->at) { d->hot_rsv.active = 0; return; }
+ double land = (double)landing_now(d, now), past = land - (double)d->hot_rsv.at, period = d->hot_rsv.period;
+ if (past < -1.5 * period || past > .5 * period) { d->hot_rsv.active = 0; return; }
+ if (past < 0) return;
+ d->hot_rsv.active = 0;
+ d->loop.in = h->at; d->loop.out = h->end; d->loop.valid = d->loop.active = d->loop.has_in = 1; d->loop.edit = 0;
+ d->active_pad = -1; d->loop_pad = d->hot_rsv.pad;
+ jump(d, loop_frame(d, h->at + (uint64_t)llround(past)), now);
+}
 static void direction_step(struct deck *d, uint32_t now) {
+ reverse_reserve_step(d, now);
+ hot_reserve_step(d, now);
+ /* A rekordbox active loop engaged by the renderer (p.61): with SLIP on its background starts where the deck is
+    heard, which is still the straight run into the loop. One flag test per pass. */
+ if (d->active_loop.engaged) {
+  d->active_loop.engaged = 0;
+  if (d->slip && d->loop.active) slip_begin(d, heard_now(d, now), now);
+ }
  /* Slip Hot Cue (p.59): four beats after it began, playback continues from the background position. */
  if (d->pad_hold == PAD_HOLD_CUE && d->slip_bg.active && d->slip_bg.reverse_ms &&
      (uint32_t)(now - d->slip_bg.at) >= d->slip_bg.reverse_ms) {
@@ -2959,8 +3957,9 @@ static void command(struct xz_xp_players *p, struct deck *d, const struct xz_ext
    if(d->auto_button.down)return;
    d->auto_button.down=1;d->auto_button.at=arrived;d->auto_button.extend=!d->loop.active;
    if(d->loop.active){
-    struct xz_extra_deck_event resize={.kind=e->shift?XZ_EXTRA_IN_LOOP_DOUBLE:XZ_EXTRA_IN_LOOP_HALF,.pressed=1};
-    loop_button(p,d,&resize,now);return;
+    /* p.49: 4/8BEAT cuts the loop (SHIFT doubles it), playing or paused inside it. It is not a CALL button: before,
+       a paused deck went through CUE/LOOP CALL's rule and called a memory point (jump, loop dropped, cue moved). */
+    loop_resize(p,d,!e->shift,heard_now(d,now),now);return;
    }
    d->auto_button.in=quantize_floor(d,heard_now(d,now));
   }
@@ -2971,10 +3970,14 @@ static void command(struct xz_xp_players *p, struct deck *d, const struct xz_ext
   if(end<=in)return;
   d->loop.in=in;d->loop.out=end;d->loop.has_in=d->loop.valid=d->loop.active=1;d->loop.edit=0;
   if(d->slip&&!d->slip_bg.active)slip_begin(d,at,now);
-  if(d->state==XZ_XP_SCRATCHING)scratch_release(d,now);
+  if(d->state==XZ_XP_SCRATCHING)scratch_release(p,d,now,0);
   jump(d,loop_frame(d,at),now);start(d,now);return;
  }
  if(e->pressed&&(e->kind==XZ_EXTRA_IN_LOAD||e->kind==XZ_EXTRA_IN_CUE||e->kind==XZ_EXTRA_IN_SEEK||e->kind==XZ_EXTRA_IN_HOT_CUE))d->auto_button.down=0;
+ /* A loop hot cue still waiting for its beat gives way to any later transport press. */
+ if(e->pressed&&!e->held&&(e->kind==XZ_EXTRA_IN_LOAD||e->kind==XZ_EXTRA_IN_CUE||e->kind==XZ_EXTRA_IN_SEEK||
+    e->kind==XZ_EXTRA_IN_PLAY||e->kind==XZ_EXTRA_IN_LOOP_IN||e->kind==XZ_EXTRA_IN_LOOP_OUT||e->kind==XZ_EXTRA_IN_RELOOP||
+    e->kind==XZ_EXTRA_IN_TRACK_NEXT||e->kind==XZ_EXTRA_IN_TRACK_PREV||e->kind==XZ_EXTRA_IN_REVERSE))d->hot_rsv.active=0;
  if(e->kind==XZ_EXTRA_IN_INSTANT_DOUBLES){
   if(!e->pressed)return;
   int peer=1-d->index;struct xz_extra_deck_event source;struct xz_extra_deck source_view;
@@ -2982,6 +3985,7 @@ static void command(struct xz_xp_players *p, struct deck *d, const struct xz_ext
   if(!source.load.track_id||!source_view.loaded){xz_xp_notice(p,"LOAD OTHER SOFTWARE DECK FIRST");return;}
   uint32_t source_revision=source_view.timeline.load_revision;
   source.deck=d->index;
+  if(p->loader_running){submit_async_load(p,d,&source,source.load.media_generation!=0,0,1,peer,source_revision,0);return;}
   if(!load(p,d,&source,now,source.load.media_generation!=0))return;
   pthread_mutex_lock(&p->publish_lock);
   struct xz_extra_deck_event current=p->duplicate_source[peer];source_view=p->view[peer];
@@ -2996,7 +4000,7 @@ static void command(struct xz_xp_players *p, struct deck *d, const struct xz_ext
   if((uint32_t)(p->env.now_ms()-source_view.timeline.at_ms)<=150u)
    xz_extra_project_ms_limit(&source_view,p->env.now_ms(),150u,&at);
   d->tempo_range=source_view.tempo_range;d->tempo_x100=source_view.tempo_x100;d->tempo_revision++;
-  d->tempo_position=(int32_t)((int64_t)d->tempo_x100*XZ_EXTRA_TEMPO_SPAN/(d->tempo_range*100));d->tempo_reset=0;
+  d->tempo_position=(int32_t)((int64_t)d->tempo_x100*XZ_EXTRA_TEMPO_SPAN/(d->tempo_range*100));d->tempo_reset=0;d->tempo_fader_known=0;
   d->reverse=source_view.reverse;d->sync_rate=source_rate;d->sync_rate_active=1;
   if(source_view.loop.active&&loop_out>loop_in&&loop_out<=d->r->frames){
    d->loop.in=loop_in;d->loop.out=loop_out;d->loop.has_in=d->loop.valid=d->loop.active=1;
@@ -3048,6 +4052,13 @@ static void command(struct xz_xp_players *p, struct deck *d, const struct xz_ext
   if(e->pressed){if(e->held||(d->control_down&bit))return;d->control_down|=bit;}
   else{
    d->control_down&=~bit;
+   /* Super Fast Search ends when SEARCH is released (p.41), whichever way the jog last turned. */
+   if(d->fast_search.active){
+    if(d->control_down&SEARCH_BITS)return;
+    d->fast_search.active=0;d->fast_search.ticks=0;
+    if(d->search){d->search=0;jump(d,heard_now(d,now),now);}
+    return;
+   }
    if(d->search==(e->hot_cue?-1:1)){d->search=0;jump(d,heard_now(d,now),now);}
    return;
   }
@@ -3055,7 +4066,9 @@ static void command(struct xz_xp_players *p, struct deck *d, const struct xz_ext
  if(e->kind==XZ_EXTRA_IN_HOT_CUE&&d->pad_mode==XZ_EXTRA_PAD_NONE)return;
  int superseded_release=d->scratch.releasing||
   (d->state==XZ_XP_SCRATCHING&&!d->scratch.contact);
- int later_transport=e->kind==XZ_EXTRA_IN_LOAD||e->kind==XZ_EXTRA_IN_SEEK||
+ /* p.63 (NEEDLE LOCK: "while the jog wheel is being pressed with the mode set to [VINYL]") and p.43: a needle search
+    under a held platter moves the position and the deck stays held; it plays from there when the hand lets go. */
+ int later_transport=e->kind==XZ_EXTRA_IN_LOAD||(e->kind==XZ_EXTRA_IN_SEEK&&!d->scratch.contact)||
     (e->kind==XZ_EXTRA_IN_CUE&&(e->pressed||d->scratch.resume==XZ_XP_SAMPLING))||
     (e->pressed&&(e->kind==XZ_EXTRA_IN_HOT_CUE||e->kind==XZ_EXTRA_IN_VINYL||
      e->kind==XZ_EXTRA_IN_MASTER_TEMPO||e->kind==XZ_EXTRA_IN_TRACK_NEXT||
@@ -3072,9 +4085,10 @@ static void command(struct xz_xp_players *p, struct deck *d, const struct xz_ext
      e->kind==XZ_EXTRA_IN_LOOP_IN||e->kind==XZ_EXTRA_IN_LOOP_OUT||
       e->kind==XZ_EXTRA_IN_RELOOP||e->kind==XZ_EXTRA_IN_LOOP_HALF||e->kind==XZ_EXTRA_IN_LOOP_DOUBLE))))||
     (d->state==XZ_XP_SCRATCHING&&(later_transport||unheld_play)))
-  scratch_release(d,now);
+  scratch_release(p,d,now,0);
  if (e->kind == XZ_EXTRA_IN_LOAD) {
   int playing = d->state == XZ_XP_PLAYING || d->state == XZ_XP_SAMPLING;
+  if (p->loader_running) { submit_async_load(p, d, e, 0, 0, 0, 0, 0, playing); return; }
   if (load(p, d, e, now, 0) && playing && !d->auto_cue) start(d, now);
   return;
  }
@@ -3096,19 +4110,23 @@ static void command(struct xz_xp_players *p, struct deck *d, const struct xz_ext
   }
   return;
  }
+ if(e->kind==XZ_EXTRA_IN_TRACK_NEXT||e->kind==XZ_EXTRA_IN_TRACK_PREV){
+  /* Super Fast Track Search (p.41): while TRACK SEARCH is held the jog steps through the tracks. Its release
+     loads the track the jog reached at once, without waiting for the jog to rest. */
+  if(!e->pressed){
+   d->track_search.held=0;d->track_search.ticks=0;
+   if(d->track_search.pending){d->track_search.at=now-XZ_XP_TRACK_SEARCH_SETTLE_MS;track_search_step(p,d,now);}
+   return;
+  }
+  if(!e->held){d->track_search.held=1;d->track_search.ticks=0;d->track_search.pending=0;}
+ }
  if(e->kind==XZ_EXTRA_IN_TRACK_NEXT){
-  if(!e->pressed)return;
-  if(!d->order){xz_xp_notice(p,"NO SAVED TRACK ORDER / NEXT UNAVAILABLE");return;}
-  if(!d->order_epoch||d->order_epoch!=p->env.sink.link(p->env.sink.ctx)){xz_xp_notice(p,"ROUTE CHANGED / NEXT REFUSED");return;}
-  if(d->retired_count>=XZ_XP_RETIRE_SLOTS){xz_xp_notice(p,"PLAYER BUSY / NEXT REFUSED");return;}
+  const char *refused=order_refusal(p,d);
+  if(refused){xz_xp_notice(p,refused);return;}
   uint32_t row=d->order_index+1;
   while(row<d->order->count&&!d->order->id[row])row++;
   if(row>=d->order->count){xz_xp_notice(p,"END OF TRACK LIST");return;}
-  struct xz_extra_deck_event next={.kind=XZ_EXTRA_IN_LOAD,.deck=d->index};
-  next.load.source=d->order->source;next.load.media_generation=d->order->media_generation;
-  next.load.route_epoch=d->order_epoch;next.load.track_id=d->order->id[row];next.load.order=d->order;next.load.order_index=row;
-  int playing=d->state==XZ_XP_PLAYING||d->state==XZ_XP_SAMPLING||(d->state==XZ_XP_SCRATCHING&&streaming(d->scratch.resume));
-  if(load(p,d,&next,now,1)&&playing&&!d->auto_cue)start(d,now);
+  load_order_row(p,d,row,now);
   return;
  }
  if(e->kind==XZ_EXTRA_IN_TRACK_PREV){
@@ -3126,6 +4144,7 @@ static void command(struct xz_xp_players *p, struct deck *d, const struct xz_ext
     prev.load.source=d->order->source;prev.load.media_generation=d->order->media_generation;
     prev.load.route_epoch=d->order_epoch;prev.load.track_id=d->order->id[row-1];prev.load.order=d->order;prev.load.order_index=row-1;
     d->track_prev_known=0;
+    if(p->loader_running){submit_async_load(p,d,&prev,1,0,0,0,0,playing);return;}
     if(load(p,d,&prev,now,1)&&playing&&!d->auto_cue)start(d,now);
     return;
    }
@@ -3133,19 +4152,26 @@ static void command(struct xz_xp_players *p, struct deck *d, const struct xz_ext
   /* p.40: the beginning of the current track, the point it cued to at load. */
   if(d->slip_reverse)d->reverse=0;
   d->slip_reverse=0;d->slip_bg.active=0;d->slip_pad=-1;d->pad_hold=PAD_HOLD_NONE;d->search=0;
-  if(d->state==XZ_XP_SCRATCHING)scratch_release(d,now);
+  if(d->state==XZ_XP_SCRATCHING)scratch_release(p,d,now,0);
   d->loop.active=0;d->loop.edit=0;d->active_pad=d->loop_pad=-1;
   d->cue=d->auto_cue_at;jump(d,d->cue,now);
   if(!streaming(d->state))d->state=XZ_XP_CUED;
   return;
  }
  if (e->kind == XZ_EXTRA_IN_TEMPO) {
-  /* A synced deck takes its tempo from the master (stock): the fader is ignored until SYNC is off. */
-  if(d->sync.requested&&!current_master(p,d))return;
   int32_t at = e->tempo_position;
   if (at > XZ_EXTRA_TEMPO_SPAN) at = XZ_EXTRA_TEMPO_SPAN;
   if (at < -XZ_EXTRA_TEMPO_SPAN) at = -XZ_EXTRA_TEMPO_SPAN;
-  d->tempo_position = at; set_tempo(d);
+  d->slider_position = at;
+  d->slider_fader_known = e->tempo_fader_known && isfinite(e->tempo_fader);
+  d->slider_fader = d->slider_fader_known ? (e->tempo_fader > 1.f ? 1.f : e->tempo_fader < -1.f ? -1.f : e->tempo_fader) : 0.f;
+  if (e->held) return;   /* a report of the hand only (deck_select slider_report) */
+  /* A synced deck takes its tempo from the master (stock): the fader is ignored until SYNC is off. */
+  if(d->sync.requested&&!current_master(p,d))return;
+  d->tempo_position = at;
+  d->tempo_fader_known = e->tempo_fader_known && isfinite(e->tempo_fader);
+  d->tempo_fader = d->tempo_fader_known ? (e->tempo_fader > 1.f ? 1.f : e->tempo_fader < -1.f ? -1.f : e->tempo_fader) : 0.f;
+  set_tempo(d);
   return;
  }
  if (e->kind == XZ_EXTRA_IN_TEMPO_RANGE) {
@@ -3154,22 +4180,38 @@ static void command(struct xz_xp_players *p, struct deck *d, const struct xz_ext
    d->tempo_range = d->tempo_range == 6 ? 10 : d->tempo_range == 10 ? 16 : d->tempo_range == 16 ? 100 : 6;
    if(d->sync_rate_active){
     /* RANGE remaps pickup while the exact matched rate remains held. */
-    d->tempo_position=(int32_t)((int64_t)d->tempo_x100*XZ_EXTRA_TEMPO_SPAN/(d->tempo_range*100));
+    d->tempo_position=(int32_t)((int64_t)d->tempo_x100*XZ_EXTRA_TEMPO_SPAN/(d->tempo_range*100));d->tempo_fader_known=0;
     d->tempo_revision++;
    }else set_tempo(d);
   }
   return;
  }
  if (e->kind == XZ_EXTRA_IN_TEMPO_RESET) {
-  if(d->sync.requested&&!current_master(p,d))return;
-  if (e->pressed) {
-   d->tempo_reset = !d->tempo_reset; set_tempo(d);
-   xz_xp_notice(p,d->tempo_reset?"TEMPO RESET ON":"TEMPO RESET OFF");
+  if (!e->pressed) return;
+  /* Stock PlayEngine::setTempoReset (firmware 1.26, 0x499dc): turning TEMPO RESET on for a deck that follows SYNC
+     (not the master) first turns its SYNC off (SyncMgr::setSyncEnable(deck, 0)), then resets: the track plays at its
+     own speed (p.35). Turning it off under SYNC only clears the setting; SYNC keeps the tempo. Before, the press was
+     ignored on a synced deck. */
+  if (d->sync.requested && !current_master(p,d)) {
+   if (d->tempo_reset) { d->tempo_reset = 0; xz_xp_notice(p,"TEMPO RESET OFF"); return; }
+   sync_request(p,d,0,now);
   }
+  d->tempo_reset = !d->tempo_reset; set_tempo(d);
+  xz_xp_notice(p,d->tempo_reset?"TEMPO RESET ON":"TEMPO RESET OFF");
   return;
  }
  if (e->kind == XZ_EXTRA_IN_VINYL) {
-  if(e->pressed){scratch_release(d,now);d->vinyl=!d->vinyl;}
+  if (e->pressed) {
+   scratch_release(p, d, now, 0);
+   d->vinyl = !d->vinyl;
+   if (!d->vinyl && d->ramp.active) {
+    if (d->ramp.stopping) pause_at_heard(d, now);
+    else {
+     jump(d, heard_now(d, now), now);
+     if (d->sync.requested) sync_reacquire(d, now);
+    }
+   }
+  }
   return;
  }
  if (e->kind == XZ_EXTRA_IN_PAD_MODE) {
@@ -3218,7 +4260,10 @@ static void command(struct xz_xp_players *p, struct deck *d, const struct xz_ext
  }
  if (e->kind == XZ_EXTRA_IN_VINYL_SPEED) {
   int32_t at = e->tempo_position;
-  d->vinyl_level = at > XZ_EXTRA_TEMPO_SPAN ? XZ_EXTRA_TEMPO_SPAN : at < -XZ_EXTRA_TEMPO_SPAN ? -XZ_EXTRA_TEMPO_SPAN : at;
+  atomic_store_explicit(&d->vinyl_level,
+   at > XZ_EXTRA_TEMPO_SPAN ? XZ_EXTRA_TEMPO_SPAN : at < -XZ_EXTRA_TEMPO_SPAN ? -XZ_EXTRA_TEMPO_SPAN : at,
+   memory_order_relaxed);
+  atomic_store_explicit(&d->vinyl_level_physical, 1, memory_order_release);
   return;
  }
  if (e->kind == XZ_EXTRA_IN_REVERSE && !loaded(d->state)) { if (e->pressed) d->reverse = !d->reverse; return; }
@@ -3246,29 +4291,39 @@ static void command(struct xz_xp_players *p, struct deck *d, const struct xz_ext
    d->scratch.resume=d->scratch.resume==XZ_XP_PLAYING?XZ_XP_CUED:XZ_XP_PLAYING;
    break;
   }
-  /* VINYL mode (p.45): PAUSE brakes to a stop at the VINYL SPEED ADJUST rate. PLAY starts at once, as the
-     native decks do (owner, 2026-10-22); PLAY during a brake returns to full speed at once. */
+  /* VINYL mode (manual pp.45, 120; stock playengine::VinylSpeedAdjust):
+     TOUCH & RELEASE decelerates on PAUSE and accelerates on PLAY; TOUCH decelerates on PAUSE only;
+     RELEASE accelerates on PLAY only. Knob 0..11 (fully CCW) is 0 ms instant in every mode. */
   if (d->vinyl && d->state == XZ_XP_PLAYING && !superseded_release) {
    if (d->ramp.active && d->ramp.stopping) {
-    d->ramp.active = 0; xz_stretch_reset(&d->stretch);
-    if (d->slip_pause) { d->slip_pause = 0; slip_return(d, now); }
-    /* The brake left the master's beat behind: as after any pause, a synced deck finds it again. */
-    else if (d->sync.requested) sync_reacquire(d, now);
+    if (d->slip_pause) {
+     d->ramp.active = 0; d->ramp.scratch_brake = 0; xz_stretch_reset(&d->stretch);
+     d->slip_pause = 0; slip_return(d, now);
+    } else if (vinyl_mode_release(p) && deck_vinyl_ramp_ms(d) > 0) {
+     ramp_from(d, 0, 0, ramp_factor(d, now), now);
+    } else {
+     jump(d, heard_now(d, now), now);
+     if (d->sync.requested) sync_reacquire(d, now);
+    }
    } else {
     if (d->slip && !d->slip_bg.active) { slip_begin(d, heard_now(d, now), now); d->slip_pause = 1; }
-    if (d->vinyl_level <= -XZ_EXTRA_TEMPO_SPAN + 100) pause_at_heard(d, now);
-    else ramp_from(d, 1, ramp_factor(d, now), now);
+    if (!vinyl_mode_touch(p) || deck_vinyl_ramp_ms(d) == 0) pause_at_heard(d, now);
+    else ramp_from(d, 1, 0, ramp_factor(d, now), now);
    }
    break;
   }
   if (d->state == XZ_XP_CUED && d->slip_pause && d->slip_bg.active) {
    /* p.59: PLAY cancels the slip pause from the position reached in the background. */
    d->slip_pause = 0; slip_return(d, now); start(d, now);
-  } else if (d->state == XZ_XP_CUED) start(d, now);
+  } else if (d->state == XZ_XP_CUED) {
+   start(d, now);
+   if (d->vinyl && !superseded_release && vinyl_mode_release(p) && deck_vinyl_ramp_ms(d) > 0)
+    ramp_from(d, 0, 0, 0.0, now);
+  }
   else if (d->state == XZ_XP_PLAYING) pause_at_heard(d, now);
   else if (d->state == XZ_XP_SAMPLING) d->state = XZ_XP_PLAYING;
   break;
- case XZ_EXTRA_IN_CUE: cue_button(d, e->pressed, now); break;
+ case XZ_EXTRA_IN_CUE: cue_button(p, d, e->pressed, now); break;
  case XZ_EXTRA_IN_HOT_CUE: pad(p, d, e, now); break;
  case XZ_EXTRA_IN_REVERSE: reverse_button(d, e->pressed, now); break;
  case XZ_EXTRA_IN_SEARCH: {
@@ -3287,11 +4342,11 @@ static void command(struct xz_xp_players *p, struct deck *d, const struct xz_ext
    jump(d, to, now); d->state = to >= d->r->frames ? XZ_XP_ENDED : XZ_XP_CUED;
    break;
   }
-  if (d->state == XZ_XP_PLAYING || d->state == XZ_XP_SAMPLING) { d->search = dir; jump(d, heard_now(d, now), now); }
+  if (d->state == XZ_XP_PLAYING || d->state == XZ_XP_SAMPLING) { d->fast_search.active = 0; d->search = dir; jump(d, heard_now(d, now), now); }
   break;
  }
  case XZ_EXTRA_IN_JOG_TURN: jog(p,d,e->jog.delta,e->jog.speed,e->jog.speed_known,now,arrived); break;
- case XZ_EXTRA_IN_JOG_TOUCH: if(e->pressed&&d->vinyl)d->search=0;scratch_touch(d,e->pressed,now); break;
+ case XZ_EXTRA_IN_JOG_TOUCH: if(e->pressed&&d->vinyl)d->search=0;scratch_touch(p,d,e->pressed,now); break;
  case XZ_EXTRA_IN_SYNC: {
   int on=e->hot_cue==XZ_EXTRA_SYNC_SET_ON?1:e->hot_cue==XZ_EXTRA_SYNC_SET_OFF?0:!d->sync.requested;
   if (e->pressed&&on!=d->sync.requested) sync_request(p,d,on,now);
@@ -3480,7 +4535,8 @@ static void stream(struct xz_xp_players *p, struct deck *d, uint32_t now) {
  SP_ONLY(if(observed)sp_position_result(d,&position,observation_at));
  if (observed) {
   const xz_usb_deck_position *q = &position.deck[d->index];
-  d->sync_wire_submitted=position.wire_submitted_frames;
+  d->sync_wire_submitted=position.wire_submitted_frames;d->lead_wire_completed=position.wire_completed_frames;
+  d->lead_observed_ms=position.wire_observed_at_us?(uint32_t)(position.wire_observed_at_us/1000u):0;
   applied = q->applied_generation == d->generation;
   if(!applied){d->output.key_valid=0;d->timeline_valid=d->timeline_anchor_valid=0;d->heard_rate=0;}
   if (applied) {
@@ -3497,6 +4553,7 @@ static void stream(struct xz_xp_players *p, struct deck *d, uint32_t now) {
     if(q->completed_frames>d->completed)d->completed=q->completed_frames;
    }
    if (d->state!=XZ_XP_SCRATCHING && !d->loop.active && !d->pending && d->pos >> 32 >= d->r->frames && q->completed_frames >= d->submitted) {
+    d->ended_playing = d->state == XZ_XP_PLAYING && !reversed(d);
     d->state = XZ_XP_ENDED; d->pos = d->r->frames << 32; d->heard = d->r->frames;
     return;
    }
@@ -3525,7 +4582,7 @@ static void stream(struct xz_xp_players *p, struct deck *d, uint32_t now) {
   if (!d->pending) {
    if ((d->state!=XZ_XP_SCRATCHING&&d->pos >> 32 >= d->r->frames) ||
        d->submitted - (applied ? staged : 0) >= XZ_XP_AHEAD_FRAMES) return;
-   if(d->sync.requested&&d->sync.tempo_matched&&!d->emergency.active&&d->sync_have_master&&!sync_snap_ready(d,now)&&!d->sync_hold&&d->timeline_anchor_valid&&
+   if(d->sync.requested&&d->sync.tempo_matched&&!d->emergency.active&&!d->ramp.active&&d->sync_have_master&&!sync_snap_ready(d,now)&&!d->sync_hold&&d->timeline_anchor_valid&&
       d->sync.master_scope==XZ_EXTRA_MASTER_SCOPE_SOFTWARE&&d->state==XZ_XP_PLAYING){
     struct sync_clock master;
     pthread_mutex_lock(&p->publish_lock);master=p->clock[d->sync_master_id];pthread_mutex_unlock(&p->publish_lock);
@@ -3563,7 +4620,7 @@ static void stream(struct xz_xp_players *p, struct deck *d, uint32_t now) {
      d->sync_trim=0;d->sync.correction_ppm=0;goto render_ready;
     }
     d->render_limit=remaining>XZ_USB_BLOCK_FRAMES?XZ_USB_BLOCK_FRAMES:(unsigned)remaining;
-   }else if(d->sync.requested&&d->sync.tempo_matched&&!d->emergency.active&&d->sync_have_master&&!sync_snap_ready(d,now)&&!d->sync_hold&&d->timeline_anchor_valid&&
+   }else if(d->sync.requested&&d->sync.tempo_matched&&!d->emergency.active&&!d->ramp.active&&d->sync_have_master&&!sync_snap_ready(d,now)&&!d->sync_hold&&d->timeline_anchor_valid&&
             d->sync.master_scope==XZ_EXTRA_MASTER_SCOPE_NATIVE&&d->state==XZ_XP_PLAYING&&d->sync_native_bpm>0){
     double own_phase,period;
     if(!grid_phase(d,d->pos>>32,&own_phase,&period)){
@@ -3583,12 +4640,17 @@ static void stream(struct xz_xp_players *p, struct deck *d, uint32_t now) {
    }
 render_ready:
    d->render_tempo_rate=nominal(d);
-   d->trace_rate=speed(d, now) * ramp_factor(d, now);d->trace_render=1;
+   {
+    uint64_t queued = d->submitted > (applied ? staged : 0) ? d->submitted - (applied ? staged : 0) : 0;
+    d->trace_rate = speed(d, now) * ramp_render_factor(d, now, queued);
+   }
+   d->trace_render=1;
    if (!render(d, d->trace_rate)) {
     if(emergency_loop(p,d,now))return;
     pause_at_heard(d, now); xz_xp_notice(p, "TRACK CANNOT BE READ");
     return;
    }
+   if (d->state == XZ_XP_SCRATCHING && d->ramp.active && d->ramp.scratch_brake) d->scratch.target = d->pos;
    d->trace_render=d->pending?3:2;
    if (!d->pending) return;
   }
@@ -3601,7 +4663,7 @@ render_ready:
   SP_ONLY(sp_service(&d->sp,XP_SP_SUBMIT,r,sp_begin,p->env.now_ms()));
   if (r == XZ_USB_OK) { accepted_segment(d);accepted_scratch(d);d->submitted += d->pending; d->pending = 0; continue; }
   if (r == XZ_USB_STALE) {
-   if(d->scratch.releasing){scratch_release(d,now);xz_xp_notice(p,"SCRATCH RELEASE TRUNCATED");}
+   if(d->scratch.releasing){scratch_release(p,d,now,0);xz_xp_notice(p,"SCRATCH RELEASE TRUNCATED");}
    else {d->pos=d->block_start;d->pending=0;d->need_flush=1;key_history_reset(d);}
   }
   else if (r != XZ_USB_AGAIN && r != XZ_USB_BUSY) { d->pos = d->block_start; d->pending = 0; key_history_reset(d); }
@@ -3649,6 +4711,7 @@ static void unload_track(struct xz_xp_players *p,struct deck *d,uint32_t now){
 static void source_gone(struct xz_xp_players *p,struct deck *d,const struct queued_control *q,uint32_t now){
  int scheduling[2]={0,0};
  if(xz_extra_thread_load_priority)xz_extra_thread_load_priority(1,scheduling);
+ cancel_and_drain_loader(p,d);
  for(int slot=1;slot<=2;slot++){
   if(!(q->gone&(1u<<(slot-1))))continue;
   enum xz_xp_release what=XZ_XP_RELEASE_NOTHING;
@@ -3699,8 +4762,12 @@ void xz_xp_step(struct xz_xp_players *p, int index) {
   if(d->pad_hold==PAD_HOLD_LOOP){d->loop.active=0;d->loop.edit=0;d->active_pad=-1;}
   if(d->slip_reverse)d->reverse=0;
   memset(&d->gate,0,sizeof d->gate);
-  d->auto_button.down=0;d->track_prev_known=0;d->search=0;d->control_down=0;d->pad_hold=PAD_HOLD_NONE;d->slip_pad=-1;d->slip_bg.active=d->slip_reverse=0;
+  d->auto_button.down=0;d->track_prev_known=0;d->search=0;d->control_down=0;d->pad_hold=PAD_HOLD_NONE;d->slip_pad=-1;d->slip_bg.active=d->slip_reverse=0;d->rev_rsv.active=d->hot_rsv.active=0;
+  memset(&d->fast_search,0,sizeof d->fast_search);memset(&d->track_search,0,sizeof d->track_search);
+  d->load_seq++;if(!d->load_seq)d->load_seq=1;
+  atomic_store_explicit(&p->loader_cancel[d->index],d->load_seq,memory_order_release);
  }
+ commit_async_load(p,d,now);
  XP_PART(0);
  (void)sync_grid_refresh(p,d);
  uint32_t operator_epoch=observe_operator(p);
@@ -3724,9 +4791,10 @@ void xz_xp_step(struct xz_xp_players *p, int index) {
   }
   if(q.event.kind==XZ_EXTRA_IN_LOAD)xz_extra_order_release(q.event.load.order);
  }
+ commit_async_load(p,d,now);
  XP_PART(1);
  if(d->state==XZ_XP_SCRATCHING&&d->scratch.group_open&&(int32_t)(now-d->scratch.at)>0)scratch_seal(d);
- coast_step(d,now);
+ coast_step(p,d,now);fast_search_step(d,now);track_search_step(p,d,now);auto_play_step(p,d,now);
  d->sync_capture=atomic_load(&p->sync_requests)!=0;
  ramp_step(d,now);direction_step(d,now);master_handoff(p,d,now);
  if(!streaming(d->state)&&d->sync.requested){xz_usb_position none={0};sync_update(p,d,&none,now);}
@@ -3797,6 +4865,7 @@ int xz_xp_input(struct xz_xp_players *p, const struct xz_extra_deck_event *e) {
   int32_t at=e->tempo_position;
   atomic_store_explicit(&p->deck[e->deck].vinyl_level,
    at>XZ_EXTRA_TEMPO_SPAN?XZ_EXTRA_TEMPO_SPAN:at< -XZ_EXTRA_TEMPO_SPAN? -XZ_EXTRA_TEMPO_SPAN:at,memory_order_relaxed);
+  atomic_store_explicit(&p->deck[e->deck].vinyl_level_physical,1,memory_order_release);
   return 1;
  }
  uint32_t epoch=p->env.sink.link(p->env.sink.ctx);
@@ -3962,6 +5031,8 @@ struct xz_xp_players *xz_xp_create(const struct xz_xp_env *env) {
  if (!env || !env->sink.link || !env->sink.submit || !env->sink.flush || !env->sink.position || !env->sink.transition || !env->now_ms) return NULL;
  struct xz_xp_players *p = calloc(1, sizeof *p);
  if (!p) return NULL;
+ /* Pre-fault all anonymous mmap pages (including emergency PCM buffers) so RT deck workers never fault behind mmap_sem. */
+ prefault_pages(p, sizeof *p);
  p->env = *env;
 #ifdef XZ_XP_SERVICE_PROOF
  uint32_t sp_id=atomic_fetch_add(&sp_instance,1)+1;
@@ -3969,6 +5040,11 @@ struct xz_xp_players *xz_xp_create(const struct xz_xp_env *env) {
 #endif
  int mutexes = 0;
  if (xz_mutex_init(&p->publish_lock)) { free(p); return NULL; }
+ if (xz_mutex_init(&p->loader_lock)) { pthread_mutex_destroy(&p->publish_lock); free(p); return NULL; }
+ for (int i = 0; i < XZ_EXTRA_DECKS; ++i) {
+  atomic_init(&p->loader_ready[i], 0);
+  atomic_init(&p->loader_cancel[i], 0);
+ }
  for (; mutexes < XZ_EXTRA_DECKS; ++mutexes) {
   struct deck *d = &p->deck[mutexes];
   d->settings=(struct xz_performance_settings){.revision=1,.jump=xz_jump_defaults()};
@@ -3982,10 +5058,13 @@ struct xz_xp_players *xz_xp_create(const struct xz_xp_env *env) {
   xz_stretch_reset(&d->stretch);key_history_reset(d);
   atomic_init(&d->published_state, XZ_XP_EMPTY);
   atomic_init(&d->vinyl_level,0);
+  atomic_init(&d->vinyl_level_physical,0);
   if (!(d->r = calloc(1, sizeof *d->r)) || xz_mutex_init(&d->queue_lock)) { free(d->r); break; }
+  prefault_pages(d->r, sizeof *d->r);
  }
  if (mutexes < XZ_EXTRA_DECKS) {
   while (mutexes--) { pthread_mutex_destroy(&p->deck[mutexes].queue_lock); free(p->deck[mutexes].r); }
+  pthread_mutex_destroy(&p->loader_lock);
   pthread_mutex_destroy(&p->publish_lock); free(p); return NULL;
  }
 #ifdef XZ_XP_SERVICE_PROOF
@@ -4009,6 +5088,9 @@ struct xz_xp_players *xz_xp_create(const struct xz_xp_env *env) {
  atomic_init(&p->revision,0);
  atomic_init(&p->sync_master,-1);atomic_init(&p->sync_requests,0);
  atomic_init(&p->sync_choice_epoch,1);atomic_init(&p->sync_grid,0);
+ /* Default TOUCH preserves instant PLAY start + default VINYL PAUSE brake before stock UTILITY is polled.
+    On hardware, extra_decks.c stock_vinyl_poll() immediately reads stock PlayEngine's live UTILITY mode. */
+ atomic_init(&p->vinyl_speed_mode,XZ_XP_VINYL_SPEED_TOUCH);
  atomic_init(&p->native_intent,XZ_MASTER_NONE);atomic_init(&p->explicit_intent,0);p->master_admitted=1;
  for(int i=0;i<XZ_EXTRA_DECKS;i++)p->view[i].jog_content_epoch=advance_jog_content_epoch(i);
  return p;
@@ -4021,6 +5103,7 @@ struct xz_turn_trail xz_extra_turn_trail[XZ_EXTRA_DECKS];
 static void *worker(void *arg) {
  const struct worker *w = arg;
  struct xz_late_trail *late = &xz_extra_late_trail[w->index];
+ prefault_stack();
  if (w->p->env.worker_enter) w->p->env.worker_enter(w->index);
  while (!atomic_load(&w->p->quit)) {
   struct deck *turn_deck = &w->p->deck[w->index];
@@ -4047,9 +5130,15 @@ static void *worker(void *arg) {
 }
 
 int xz_xp_start(struct xz_xp_players *p) {
- if (!p || p->threads) return -1;
+ if (!p || p->threads || p->loader_running) return -1;
  SP_ONLY(for(unsigned i=0;i<2;i++)atomic_fetch_add(&xz_mods_xp_service_proof_v1.deck[i].counter[XP_SP_COUNTER_START_REQUESTS],1));
  atomic_store(&p->quit, 0);
+ /* Start the normal-priority background loader before the RT deck workers so loads never block audio. */
+ p->loader_running = 1;
+ if (pthread_create(&p->loader_thread, NULL, loader_worker, p)) {
+  p->loader_running = 0;
+  return -1;
+ }
  for (; p->threads < XZ_EXTRA_DECKS; ++p->threads)
 {
   p->worker[p->threads] = (struct worker){p, p->threads};
@@ -4062,7 +5151,24 @@ void xz_xp_stop(struct xz_xp_players *p) {
  if (!p) return;
  SP_ONLY(for(unsigned i=0;i<2;i++)atomic_fetch_add(&xz_mods_xp_service_proof_v1.deck[i].counter[XP_SP_COUNTER_STOP_REQUESTS],1));
  atomic_store(&p->quit, 1);
+ xz_wake_set(&p->loader_wake);
  while (p->threads) pthread_join(p->thread[--p->threads], NULL);
+ if (p->loader_running) {
+  xz_wake_set(&p->loader_wake);
+  pthread_join(p->loader_thread, NULL);
+  p->loader_running = 0;
+ }
+ for (int i = 0; i < XZ_EXTRA_DECKS; ++i) {
+  if (p->loader_has_req[i]) {
+   xz_extra_order_release(p->loader_req[i].event.load.order);
+   p->loader_has_req[i] = 0;
+  }
+  free_prepared_load(p->loader_done[i]);
+  p->loader_done[i] = NULL;
+  atomic_store_explicit(&p->loader_ready[i], 0, memory_order_release);
+ }
+ while (p->loader_dispose_count) xz_stem_media_close(p->loader_dispose[--p->loader_dispose_count]);
+ while (p->loader_free_res_count) free_prepared_load(p->loader_free_res[--p->loader_free_res_count]);
  if(p->ram.retire)for(unsigned i=0;i<XZ_EXTRA_DECKS;i++){
   struct deck *d=&p->deck[i];retire_reader(p,d);d->state=XZ_XP_EMPTY;
   publish(p,d,p->env.now_ms());
@@ -4091,6 +5197,7 @@ void xz_xp_destroy(struct xz_xp_players *p) {
 #ifdef XZ_XP_SERVICE_PROOF
  if(p->sp_enabled)atomic_store(&sp_owner,0);
 #endif
+ pthread_mutex_destroy(&p->loader_lock);
  pthread_mutex_destroy(&p->publish_lock);
  free(p);
 }

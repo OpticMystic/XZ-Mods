@@ -10,6 +10,8 @@
 #define XZ_LED_MAX_RECORDS 256u
 
 enum xz_led_color_mode { XZ_LED_STOCK=0, XZ_LED_REPLACE=1, XZ_LED_HUE=2 };
+/* A colour function's enabled value for a pad that flashes (HOT CUE CALL, p.54); 1 lit, 0 dark. */
+#define XZ_LED_PAD_FLASH 2
 enum xz_led_id {
  XZ_LED_ID_CUE=1,
  XZ_LED_ID_PLAY_PAUSE=2,
@@ -70,9 +72,19 @@ static inline int xz_stem_pad_led(int role,const int stem_colors[3],unsigned mut
 /* Existing records only. REPLACE sets rgb and brightness; HUE changes only RGB, scaled by native intensity; on/off/blink stay native. */
 size_t xz_native_led_apply(void *records,size_t bytes,unsigned count,
                            unsigned channel,xz_led_color_fn color);
+/* The same with the packet's clock: a pad the colour function marks XZ_LED_PAD_FLASH blinks at 250 ms, as the other
+   software-deck lamps do (xz_native_led_apply shows it lit). */
+size_t xz_native_led_apply_at(void *records,size_t bytes,unsigned count,
+                              unsigned channel,xz_led_color_fn color,uint32_t now_ms);
 /* The lamp a software deck shows on one LED record id, per the XDJ-XZ manual (DRI1625B pp.40-64)
    and the owner's stock-deck observations; -1 leaves the native record alone. Pure. */
 int xz_extra_lamp(const struct xz_extra_deck *deck, uint32_t id);
+/* UTILITY HOT CUE COLOR for the software decks' hot cue pads: 0 OFF (green cues, orange loops, p.54), 1 ON
+   (each hot cue's own colour), -1 unread (own colours). Any thread. */
+void xz_native_led_set_hot_cue_color(int on);
+/* UTILITY SLIP FLASHING for the software decks' SLIP lamp: 1 ON (default; flashes while the background plays),
+   0 OFF (stays lit). Any thread. */
+void xz_native_led_set_slip_flashing(int on);
 /* How a lamp state is written to a record's +0x10 word. Flashing is written only once a native
    flashing record has been captured (XZ_LED_BLINK_QUALIFIED); until then a flash is written OFF, so
    a lamp never claims a state the deck is not in. */

@@ -108,7 +108,7 @@ elif (runtime/'doom1.wad').is_file():
     'ota_runtime_smoke_sha256':digest(runtime/'xz-runtime-smoke') if (runtime/'xz-runtime-smoke').is_file() else None,
     'vjtools_connection':True,'vjtools_required':False},indent=2)+'\n')
 copy(a.runtime_bundle/'bootstrap.sh' if a.runtime_bundle else TOOLKIT/'vendor/tools/xz_runtime/orchestrator.sh',resources/'bootstrap.sh')
-for name in ('inference.py','overcue_roles.py','overcue_flac_pack.py','grouped_stems.py','resample_source.py','stem_align.py','stem_waveforms.py','models.json'):copy(TOOLKIT/'builder'/name,resources/'inference'/name)
+for name in ('inference.py','overcue_roles.py','overcue_flac_pack.py','grouped_stems.py','resample_source.py','stem_align.py','stem_waveforms.py','live_stems_worker.py','models.json'):copy(TOOLKIT/'builder'/name,resources/'inference'/name)
 licenses=resources/'licenses';licenses.mkdir(exist_ok=True)
 copy(APP/'LICENSE',licenses/'XZ-Mods-MIT.txt')
 copy(TOOLKIT/'mods/key/LICENSE-MPL-2.0',licenses/'Mozilla-MPL-2.0.txt')
@@ -130,7 +130,7 @@ if not openssl_notice.exists():
 registry=json.loads((TOOLKIT/'builder/models.json').read_text())
 for name,record in registry['licenses'].items():(licenses/(name+'.txt')).write_text(record['text'],encoding='utf8')
 # Source obligations are carried with the exact dependencies used by this build.
-for distribution in ('pycdlib','cryptography','cffi','pyinstaller'):
+for distribution in ('pycdlib','cryptography','cffi','pyinstaller','certifi','truststore'):
     dist=importlib.metadata.distribution(distribution)
     for entry in dist.files or []:
         if any(token in entry.name.lower() for token in ('license','copying','notice')):
@@ -139,6 +139,10 @@ for distribution in ('pycdlib','cryptography','cffi','pyinstaller'):
     if distribution=='pycdlib':
         for entry in dist.files or []:
             if str(entry).startswith('pycdlib/') and entry.suffix=='.py':copy(dist.locate_file(entry),licenses/'source'/entry)
+    if distribution=='certifi':
+        # MPL-2.0: the exact root bundle the backend verifies downloads with.
+        for entry in dist.files or []:
+            if str(entry).startswith('certifi/') and entry.suffix in ('.py','.pem'):copy(dist.locate_file(entry),licenses/'source'/entry)
 source=resources/'source'/'xdj-xz-toolkit';source.mkdir(parents=True,exist_ok=True)
 for entry in ('runtime.c','runtime.h','ui_runtime.c','ui_runtime.h','settings.c','settings.h','runtime_smoke.c','build.py','xz-relocations.ld'):
     copy(RUNTIME_SOURCE/'mods'/entry,source/'mods'/entry)

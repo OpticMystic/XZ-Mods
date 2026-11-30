@@ -73,6 +73,15 @@ def _tables(data):
     return size, tables
 
 
+def _heap_end(size, offsets):
+    """Where a page's row heap ends. The row index grows down from the page end in groups of 16 rows: a full group
+    takes 36 bytes (16 offsets and two masks), the partial last group only its 4 mask bytes and 2 per row, and
+    rekordbox fills the heap into the rest (GitHub #8: a 136-slot page's index starts at 3788, not 3772). A
+    whole-group bound cut the last row of such a page and called a healthy export damaged."""
+    full, part = divmod(offsets, 16)
+    return size - full * 36 - (part * 2 + 4 if part else 0)
+
+
 def _page(data, size, number, kind):
     _require(0 < number < len(data) // size, f'Table {kind} points outside the database.')
     page = data[number * size:(number + 1) * size]
@@ -83,7 +92,7 @@ def _page(data, size, number, kind):
     _require(page[27] in (0x24, 0x34, 0x64), 'Unsupported database page flags.')
     if not page[27] & 0x40:
         offsets = int.from_bytes(page[24:27], 'little') & 8191
-        heap_end = size - ((offsets + 15) // 16) * 36
+        heap_end = _heap_end(size, offsets)
         _require(heap_end >= 40, 'Database row index exceeds its page.')
         for row in pdb._row_positions(page, offsets):
             _require(40 <= row < heap_end, 'Database row points outside its heap.')
@@ -123,7 +132,7 @@ def _history_candidate(data, size, tables, broken):
             _require(bool(page[27] & 0x40) == (pos == 0), 'Unexpected history index pages.')
             if pos:
                 offsets = int.from_bytes(page[24:27], 'little') & 8191
-                heap_end = size - ((offsets + 15) // 16) * 36
+                heap_end = _heap_end(size, offsets)
                 for row in pdb._row_positions(page, offsets):
                     _require(row + (5 if kind == 11 else 12) <= heap_end, 'Damaged history row.')
                     if kind == 11:

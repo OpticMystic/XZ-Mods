@@ -19,7 +19,7 @@ enum phase { EMPTY, READY, RUNNING, FINISHED };
 static struct {
  pthread_mutex_t lock;pthread_t thread;int started,listener;
  unsigned stop,completion;enum phase phase;
- uint32_t mask;uint64_t deadline;
+ uint64_t mask;uint64_t deadline;
  struct xz_bench_request request,last_request;
  struct xz_bench_reply reply,last_reply;
  struct xz_bench_result completed;
@@ -72,7 +72,7 @@ static void serve(int fd){
  if(trailing>0)reply.status=XZ_BENCH_MALFORMED;
  else if(req.version!=XZ_BENCH_VERSION||!req.request_id)reply.status=XZ_BENCH_BAD_VERSION;
  else if(req.expected_pid!=(uint32_t)getpid())reply.status=XZ_BENCH_WRONG_PID;
- else if(req.op<1||req.op>31||!(control.mask&(1u<<req.op))||req.deck>4)reply.status=XZ_BENCH_BAD_OP;
+ else if(req.op<1||req.op>63||!(control.mask&(1ull<<req.op))||req.deck>4)reply.status=XZ_BENCH_BAD_OP;
  else {
   pthread_mutex_lock(&control.lock);
   if(control.cached&&req.request_id==control.last_request.request_id){
@@ -116,7 +116,7 @@ static void cleanup_path(void){
  struct stat st;
  if(!lstat(XZ_BENCH_SOCKET_PATH,&st)&&S_ISSOCK(st.st_mode)&&st.st_uid==geteuid()&&st.st_dev==control.dev&&st.st_ino==control.ino)(void)unlink(XZ_BENCH_SOCKET_PATH);
 }
-int xz_bench_control_start(int enabled,uint32_t op_mask){
+int xz_bench_control_start(int enabled,uint64_t op_mask){
  if(!enabled)return 0;
  if(control.started){errno=EALREADY;return -1;}
  struct stat st;if(!lstat(XZ_BENCH_SOCKET_PATH,&st)){errno=EEXIST;return -1;}if(errno!=ENOENT)return -1;

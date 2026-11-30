@@ -38,6 +38,11 @@ void xz_shell_model_set_wave(struct xz_shell_model_storage *storage, int deck,
    XZ_SHELL_HAS_STEM_WAVE; a new track clears it with the other waves. */
 void xz_shell_model_set_stems(struct xz_shell_model_storage *storage, int deck,
                               const struct xz_shell_column *stems, size_t count, uint32_t span_ms);
+/* Partial live stem layer: same as xz_shell_model_set_stems with a validity bitset ((count + 7) / 8 bytes,
+   bit i = column i analysed). valid == NULL marks all columns valid (complete waveform). */
+void xz_shell_model_set_stems_partial(struct xz_shell_model_storage *storage, int deck,
+                                      const struct xz_shell_column *stems, const uint8_t *valid,
+                                      size_t count, uint32_t span_ms);
 int xz_shell_model_has_stems(const struct xz_shell_model_storage *storage, int deck);
 
 /* Legacy raw browse caution ID for diagnostics. Visibility is owned by stock_dialog.c live-window reads. */

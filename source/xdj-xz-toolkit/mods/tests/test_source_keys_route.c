@@ -7,7 +7,12 @@
 #ifdef NDEBUG
 #error Source key route tests require assertions
 #endif
+/* The test's usb[].lib is a browse fixture cast to struct xz_shlib: only its address is used. Since
+   fix/060-controls 02793046 the runtime reads the browse stick's MY TAGs from it; the fixture has none. */
+#define xz_shlib_tag_count skr_fixture_tag_count
 #include "../shell_runtime.c"
+#undef xz_shlib_tag_count
+uint32_t skr_fixture_tag_count(const struct xz_shlib *lib){(void)lib;return 0;}
 #include "../shell/shell_internal.h"
 #include "../shell/browse_fixtures.h"
 #include "../shell/four_deck_fixtures.h"

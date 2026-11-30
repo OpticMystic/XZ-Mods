@@ -14,7 +14,7 @@ def test(name,payload,peer='127.0.0.1'):
         proc=subprocess.Popen([str(binary),str(len(data)),'127.0.0.1','127.0.0.1'],stdout=output)
         deadline=time.monotonic()+3
         while True:
-            try:sock=socket.create_connection(('127.0.0.1',50009),timeout=.2,source_address=(peer,0));break
+            try:sock=socket.create_connection(('127.0.0.1',46709),timeout=.2,source_address=(peer,0));break
             except OSError:
                 if time.monotonic()>deadline:proc.kill();raise
                 time.sleep(.05)

@@ -31,9 +31,11 @@ Existing native routing remains in use when that side selects deck 1 or 2.
 | TEMPO RESET | Toggle original speed; retain the fader setting for release from reset. |
 | SYNC | As on stock decks 1/2 (owner-observed, `stock-sync-spec.md` S1-S8). A press takes the master's tempo at once and the lamp lights steady; with QUANTIZE on it also snaps to the nearest beat and holds it. A side nudge on this deck, or on the master, leaves a beat offset that SYNC keeps: the tempo stays matched, the trim holds the offset instead of closing it, master tempo changes keep it, and the SYNC lamp (and jog SYNC indicator) flash while it lasts (S4, S7, S8). A nudge on a master bends only its own playback; followers, and what a DECK 3/4 master publishes to native followers, keep the tempo setting (S8). SYNC off keeps the phase and the synced tempo; the trim fades out over 250 ms, and the tempo fader picks up from there (S2). SYNC on again snaps to the nearest beat (S3, S5). A pause, jump, load, master change, clock gap, platter-top scratch here or hold on the master's platter top finds the beat again on its own (re-snapping at most once a second) and ends a kept offset; stock behaviour for these is unobserved. The follower's tempo fader is locked while synced. A press toggles once; held 1 s (stock's hold notification) it also runs Instant Doubles. |
 | MASTER | Make this deck the master; it takes master at once and the MASTER lamps show it when it commits (no pending notice, M1). Stock confirming its own master is not a DJ choice and does not cancel the request. With no master yet, the first deck to play an analysed track becomes master, DECK 3/4 included (p.64). When the master pauses, master passes at once to the next playing deck: a playing deck with SYNC on first, then in order (from 3: 4, then the native decks; from 4: native, then 3) (M2). In VINYL mode it passes at the pause press, while the deck brakes. A paused native master hands over to a playing DECK 3/4 at once, unless the other native deck plays: then the firmware's own 1/2 handoff gets 300 ms to act. Holding the master's platter top (VINYL, native or DECK 3/4) for 300 ms hands master to the other synced, playing deck (M4). Loading a track on the master (a DECK 3/4, or a native master whose track changes) hands master to the other playing deck; the loader keeps SYNC and follows at the shared tempo (M5). A handoff never changes the tempo: while a loaded DECK 3/4 stays the chosen master (a seek, beat jump, reload, VINYL pause or hold renewing its lease), the engine names no master meanwhile instead of the old native one (M6). A LINK (external) master is never taken. Channel-fader-down handoff (M3) needs fader positions this runtime cannot read yet. Native decks 1/2 cannot follow a software master. |
-| SEARCH | Paused: each press moves the position half a frame (CUE then sets it, p.45). During LOOP IN/OUT adjust: each press moves that edge half a frame (pp.47-48). Playing: held, scans forward or back at 4x (provisional; the manual gives no speed). |
+| SEARCH | Paused: each press moves the position half a frame (CUE then sets it, p.45). During LOOP IN/OUT adjust: each press moves that edge half a frame (pp.47-48). Playing: held, scans forward or back at 4x (provisional; the manual gives no speed). Held while the jog turns (Super Fast Search, p.41): scans in the jog's direction at 4x to 8x by how fast it turns (8x per turn a second, provisional); a jog still for 150 ms returns to normal play; the release ends it. |
 | CUE/LOOP CALL | During loop playback: loop 1/2X and 2X. Otherwise: call the track's stored memory point before or after the position; the deck pauses there, and a memory loop is set so PLAY loops (p.51). |
-| TRACK SEARCH | Back: the point the track cued to at load, play state kept; twice within 500 ms (provisional): the previous track in the browsed order (p.40). Forward: the next track, at its load cue. |
+| TRACK SEARCH | Back: the point the track cued to at load, play state kept; twice within 500 ms (provisional): the previous track in the browsed order (p.40). Forward: the next track, at its load cue. Held while the jog turns (Super Fast Track Search, p.41): one track per eighth of a turn through the browsed order; the deck loads the track it stops on after 400 ms still, or at once when TRACK SEARCH is released (step size and wait provisional). |
+| HOT CUE AUTO LOAD | UTILITY HOT CUE AUTO LOAD, read as on the stock decks (p.55; rekordbox SETTING, the stock default, until a value is read): rekordbox SETTING loads a track's hot cues only when rekordbox flagged it, and not on a track search; ON on every load and track search; OFF never. Hot cues not loaded stay in the HOT CUE CALL bank. |
+| AUTO PLAY MODE | UTILITY AUTO PLAY MODE, as read while MODERN runs (CLASSIC keeps the last value read): ON, a track played to its end loads the next track of the browsed order and plays it from its start (p.120); OFF, after the last track, or a jog to the end, the deck stays at the end. |
 | TIME MODE / AUTO CUE | A short press switches elapsed/remaining time for every deck, held 1 s it switches AUTO CUE; with SHIFT only the side's deck. Stock still gets the key for the native decks. AUTO CUE off: a load lands at the track start, and loading while playing keeps playing. |
 | QUANTIZE | DECK QUANTIZE switches quantize for every deck, the native decks through stock as before; SHIFT + DECK QUANTIZE switches only the deck of that side (manual, Quantize). With QUANTIZE off, SYNC follows tempo only. With QUANTIZE on, cue, LOOP IN/OUT, hot cue and beat/slip loop points land on the beat grid (1-beat value; QUANTIZE BEAT VALUE is not readable), and a hot cue played mid-beat keeps the beat position. |
 | MASTER TEMPO | Preserve pitch while changing playback speed using stereo WSOLA. |
@@ -56,19 +58,23 @@ for RELOOP.
 Vinyl hold submits no new audio until the jog moves. Forward and reverse motion
 produce actual PCM; release restores the preceding playing or paused state.
 Direction changes flush once to the heard position. One platter revolution moves
-1.8 seconds of audio; the hardware build assumes 6600 counts per revolution
-(`build.py --jog-counts-per-rev`, provisional) and host fixtures use 360.
+1.8 seconds of audio; the hardware build uses 6480 counts per revolution, the
+stock deck's own scale (`playengine::JogPulse`: 1.8 s per rotation at 12.25
+samples per pulse, `JOG_MAX_COUNT` 6480; `build.py --jog-counts-per-rev`) and
+host fixtures use 360.
 
 A platter released while turning (a backspin) keeps control until its counts
 stop for `XZ_XP_COAST_QUIET_MS`, then play resumes where it came to rest. Speed
 samples do not end the spin while counts still arrive. When playback falls behind
 the platter (faster than `XZ_XP_SCRATCH_RATE_MAX`, or a stalled worker pass), a
 full motion ring extends its newest same-direction leg instead of dropping the
-rest of the gesture. The side nudge is set per revolution, not per count:
-`XZ_XP_BEND_PER_REV_PER_S` (provisional 0.2) is the bend at a steady turn of one
-revolution per second. `tests/verify_jog_feel.py` checks both through the
-production decoder. Platter calibration, the bend gain and scratch latency need
-physical acceptance.
+rest of the gesture. The side nudge follows the stock deck's law (firmware 1.26,
+`Player::controlPitchbend`): with the platter speed v in normal speeds (one turn
+per 1.8 s), the bend is 0.12 x (|v| - 0.5) above half a normal speed and nothing
+below, held within 42 %, and a turn against reverse playback slows it. The speed
+is estimated from the counts, per revolution, not per count.
+`tests/verify_jog_feel.py` checks both through the production decoder. Scratch
+latency still needs physical acceptance.
 
 ## Additional stock controls
 

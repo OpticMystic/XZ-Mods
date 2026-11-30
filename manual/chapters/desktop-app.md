@@ -422,6 +422,16 @@ The free games.
 
 **Doom shareware**, **Chex Quest** and **Freedoom Phase 2** each have their own download. Put your own compatible WADs in a `WADS` folder on either USB, then choose a base game and an optional add-on in the XZ's USB WAD loader. Downloading games does not change the XZ loader.
 
+### Live stems {experimental}
+
+**Live stems** separates a track while the XZ plays it, for a track that has no stems on its USB, and sends the stems to the XZ. The XZ asks for them when its MODS setting **LIVE STEMS** is on (see [Live stems from a computer](stems#live-stems-from-a-computer)).
+
+1. Open **Tools**, then **Live stems**.
+2. Without the stems engine on this computer, choose **Set up the stems engine**. It is a one-time download of about 3.8 GB, and nothing is downloaded until you confirm it in the setup.
+3. Choose **Turn on**. Leave **XZ address** empty to find the XZ on the DJ network, or type the address the XZ shows.
+
+It stays on while the app is open, and it is off each time the app starts. A track separated to its end is kept on this computer, so it is ready at once the next time; **Remove kept stems** frees that space. Separating stems needs a Windows PC or an Apple Silicon Mac: on an Intel Mac the page says so and cannot be turned on.
+
 ### XZ Screen {experimental}
 
 XZ Screen shows the XDJ-XZ screen on this computer over the network, so you can add it to an OBS scene. It sends the picture only, no audio, and the XZ keeps all its controls.
@@ -439,7 +449,7 @@ Before the first connection.
 The connection guide.
 1 @ 402,241 Look again | Searches the network for the XZ again.
 2 @ 362,283 XZ address | Found by itself, or type the address the XZ shows.
-3 @ 402,352 Network details | The ports a firewall must allow, UDP 50006 and TCP 50010.
+3 @ 402,352 Network details | The ports a firewall must allow, UDP 46706 and TCP 46710.
 4 @ 437,517 Open USB setup | Older USB loaders have no screen service. Update the loader on the USB page.
 5 @ 495,663 Status | Found your XZ, still looking, or what stopped it.
 6 @ 457,710 Connect and Close | The first picture from the XZ confirms the connection.

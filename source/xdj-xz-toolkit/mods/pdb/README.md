@@ -61,9 +61,12 @@ pages, including page zero for invalid chain references, and I/O errors.
 
 Parsed tables: tracks 0, genres 1, artists 2, albums 3, labels 4, keys 5,
 colours 6, playlist tree 7, playlist entries 8, history playlists 11,
-history entries 12 and artwork 13. Unknown tables are ignored. History sync
-table 19, `exportExt.pdb`, My Tags, analysis files, audio and artwork bytes are
-not parsed. Database pages must be a power of two from 512 to 65,536 bytes.
+history entries 12 and artwork 13. Unknown tables are ignored. `pdb_open_ext` reads
+an `exportExt.pdb`: MY TAG categories and tags (table 3, `pdb_each_tag`) and tag-track
+links (table 4, `pdb_each_tag_track`), Crate Digger's `tag_row` / `tag_track_row`. History
+sync table 19, analysis files, audio and artwork bytes are not parsed. Database pages
+must be a power of two from 512 to 65,536 bytes. A page's row heap ends at its partial
+last row-index group (4 bytes plus 2 per row), where rekordbox lets it run.
 
 Format facts follow [Deep Symmetry's analysis](https://djl-analysis.deepsymmetry.org/rekordbox-export-analysis/exports.html)
 and [schema](https://github.com/Deep-Symmetry/crate-digger/blob/master/src/main/kaitai/rekordbox_pdb.ksy).

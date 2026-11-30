@@ -20,6 +20,7 @@ void xz_wave_decode_bands(uint8_t *bands,uint32_t count);
 int xz_anlz_section(const uint8_t *file,size_t n,const char tag[4],uint32_t entry_size,size_t *entries,uint32_t *count);
 int xz_anlz_track_path(const uint8_t *file,size_t n,char *out,size_t capacity);
 uint32_t xz_wave_normalization(const uint8_t *bands,uint32_t count,unsigned kind);
+uint32_t xz_wave_normalization_masked(const uint8_t *bands,uint32_t count,unsigned kind,const uint8_t *block_done,uint32_t blocks,uint32_t block_cols);
 /* Forget the cached USBANLZ index (tests, or after a USB is removed). */
 void xz_wave_index_reset(void);
 #endif

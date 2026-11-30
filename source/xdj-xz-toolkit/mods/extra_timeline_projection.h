@@ -35,18 +35,22 @@ static inline int xz_extra_timeline_heard_us(const struct xz_extra_timeline *t,u
  *captured_us=cap_us-lag_us;
  return 1;
 }
-static inline int xz_extra_project_ms_limit(const struct xz_extra_deck *d,uint32_t now,uint32_t horizon,double *out){
+/* The anchor moved on by age_ms (at most horizon ms) at its signed rate, wrapped in an active loop it started in,
+   clamped to the track. 0 without a fresh anchor (older than 250 ms). */
+static inline int xz_extra_project_age(const struct xz_extra_deck *d,double age_ms,uint32_t horizon,double *out){
  const struct xz_extra_timeline *t=&d->timeline;
- uint32_t age=now-t->at_ms;
- if(!(t->flags&XZ_EXTRA_TIMELINE_ANCHOR)||!t->source_rate||!t->at_ms||age>250u||
+ if(!(t->flags&XZ_EXTRA_TIMELINE_ANCHOR)||!t->source_rate||!t->at_ms||!(age_ms<=250.)||
     t->source_frame>(uint64_t)INT32_MAX*t->source_rate/1000u)return 0;
  double base=(double)t->source_frame*1000./t->source_rate,p=base;
  int moving=t->flags&XZ_EXTRA_TIMELINE_MOTION?t->moving:
   ((d->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_PLAYING))&&d->playing);
  if(moving&&(t->flags&XZ_EXTRA_TIMELINE_RATE)){
-  if(age>horizon)age=horizon;
-  p=xz_extra_project_frames((double)t->source_frame,t->source_rate,t->rate_ppm/1000000.,
-    age,t->sink_frame,t->observed_wire_frame,t->flags&XZ_EXTRA_TIMELINE_SINK_FRAME)*1000./t->source_rate;
+  if(age_ms<0)age_ms=0;
+  if(age_ms>horizon)age_ms=horizon;
+  double ms=age_ms;
+  if((t->flags&XZ_EXTRA_TIMELINE_SINK_FRAME)&&t->sink_frame&&t->observed_wire_frame>=t->sink_frame)
+   ms+=(double)(t->observed_wire_frame-t->sink_frame)*1000./44100.;
+  p=base+ms*(t->rate_ppm/1000000.);
   if((d->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_LOOP))&&d->loop.active&&d->loop.out_ms>d->loop.in_ms&&
      base>=d->loop.in_ms&&base<d->loop.out_ms&&(p<d->loop.in_ms||p>=d->loop.out_ms)){
    double span=(double)d->loop.out_ms-d->loop.in_ms;
@@ -57,6 +61,24 @@ static inline int xz_extra_project_ms_limit(const struct xz_extra_deck *d,uint32
  if(p>INT32_MAX)p=INT32_MAX;
  if((d->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_TOTAL))&&d->total_ms>0&&p>d->total_ms)p=d->total_ms;
  *out=p;return 1;
+}
+static inline int xz_extra_project_ms_limit(const struct xz_extra_deck *d,uint32_t now,uint32_t horizon,double *out){
+ uint32_t age=now-d->timeline.at_ms;
+ if(age>250u)return 0;
+ return xz_extra_project_age(d,(double)age,horizon,out);
+}
+/* The drawing side (every view that draws DECK 3/4): the position at the frame's own time, now_us on the monotonic
+   clock at_ms counts in. The publisher stamps each completed USB block (every 8-16 ms) and a frame is drawn up to
+   a refresh plus a presenter period after the stamp it holds, so the projection may run this far; past it a stale
+   stamp holds still instead of running on (a stalled publisher, a pause not yet published). */
+#define XZ_EXTRA_DISPLAY_HORIZON_MS 120u
+static inline int xz_extra_project_display_us(const struct xz_extra_deck *d,uint64_t now_us,double *out){
+ const struct xz_extra_timeline *t=&d->timeline;
+ if(!t->at_ms)return 0;
+ /* at_ms is the stamp's millisecond, truncated: its middle is the best estimate. */
+ int64_t age_us=(int64_t)(int32_t)((uint32_t)(now_us/1000u)-t->at_ms)*1000+(int64_t)(now_us%1000u)-500;
+ if(age_us< -250000)return 0;
+ return xz_extra_project_age(d,(double)age_us/1000.,XZ_EXTRA_DISPLAY_HORIZON_MS,out);
 }
 static inline int xz_extra_project_ms_precise(const struct xz_extra_deck *d,uint32_t now,double *out){
  return xz_extra_project_ms_limit(d,now,50u,out);

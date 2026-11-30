@@ -44,8 +44,18 @@ size_t xz_native_led_keysync(void *records,size_t bytes,unsigned count,unsigned 
  return changed;
 }
 
+static size_t led_apply(void *records,size_t bytes,unsigned count,unsigned channel,xz_led_color_fn color,
+                        int clocked,uint32_t now_ms);
 size_t xz_native_led_apply(void *records,size_t bytes,unsigned count,
                            unsigned channel,xz_led_color_fn color) {
+ return led_apply(records,bytes,count,channel,color,0,0);
+}
+size_t xz_native_led_apply_at(void *records,size_t bytes,unsigned count,
+                              unsigned channel,xz_led_color_fn color,uint32_t now_ms) {
+ return led_apply(records,bytes,count,channel,color,1,now_ms);
+}
+static size_t led_apply(void *records,size_t bytes,unsigned count,unsigned channel,xz_led_color_fn color,
+                        int clocked,uint32_t now_ms) {
  unsigned char *p=records;size_t changed=0;
  if(!p||!color||channel<1||channel>2||count>XZ_LED_MAX_RECORDS||
     bytes<(size_t)count*XZ_LED_RECORD_BYTES)return 0;
@@ -61,6 +71,7 @@ size_t xz_native_led_apply(void *records,size_t bytes,unsigned count,
    for(unsigned k=0;k<3;k++)p[0x28+k]=(unsigned char)((((rgb>>(16-8*k))&255u)*peak+127u)/255u);
    changed++;continue;
   }
+  if(enabled==XZ_LED_PAD_FLASH)enabled=!clocked||((now_ms/250u)&1u);
   put(p+8,0);put(p+0xc,0);
   put(p+0x10,1);put(p+0x14,enabled?0:1);
   put(p+0x1c,0);put(p+0x20,0);put(p+0x24,0);
@@ -73,6 +84,13 @@ size_t xz_native_led_apply(void *records,size_t bytes,unsigned count,
  return changed;
 }
 
+/* UTILITY HOT CUE COLOR (manual pp.54, 123): -1 unread, 0 OFF (the stock default: cue hot cues green, loops
+   orange), 1 ON (the colour each hot cue was given). */
+static int hot_cue_color=-1;
+/* UTILITY SLIP FLASHING (manual p.123): 1 ON (the stock default, and until read), 0 OFF. */
+static int slip_flashing=1;
+void xz_native_led_set_slip_flashing(int on){__atomic_store_n(&slip_flashing,on!=0,__ATOMIC_RELAXED);}
+void xz_native_led_set_hot_cue_color(int on){__atomic_store_n(&hot_cue_color,on<0?-1:!!on,__ATOMIC_RELAXED);}
 int xz_extra_pad_led(const struct xz_extra_deck *deck,int pad,uint32_t *rgb,int *enabled){
  if(!deck||!rgb||!enabled||pad<0||pad>=XZ_EXTRA_HOT_CUES)return XZ_LED_STOCK;
  *enabled=0;*rgb=0;
@@ -81,8 +99,20 @@ int xz_extra_pad_led(const struct xz_extra_deck *deck,int pad,uint32_t *rgb,int 
   case XZ_EXTRA_PAD_HOT_CUE:case XZ_EXTRA_PAD_CALL:{
    const struct xz_extra_cue *cue=&deck->hot_cue[pad];
    int lit=(deck->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_HOT_CUES))&&cue->set;
+   /* p.54 HOT CUE CALL: "the Performance Pads where Hot Cues are stored flash"; a called pad lights. Before, CALL
+      showed the playing bank: steady pads, or none after HOT CUE AUTO LOAD left the bank empty. */
+   int flash=0;
+   /* Until a pad is called it flashes, also when HOT CUE AUTO LOAD put its cue in the playing bank: leaving CALL turns
+      every pad not called off (extra_player.c). */
+   if(deck->pad_mode==XZ_EXTRA_PAD_CALL&&!(deck->hot_called&(1u<<pad))&&(deck->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_HOT_CUES))){
+    lit=flash=deck->stored_cue[pad].set;
+    if(lit)cue=&deck->stored_cue[pad];
+   }
    uint32_t color=cue->rgb&0xffffffu;
-   *enabled=lit;*rgb=!lit?0:color?color:cue->end_ms>cue->ms?XZ_EXTRA_PAD_LOOP_DEFAULT_RGB:XZ_EXTRA_PAD_DEFAULT_RGB;
+   /* HOT CUE COLOR OFF: green for a cue, orange for a loop, whatever colour rekordbox gave them (p.54). Unread
+      (CLASSIC never reads UTILITY): the colours as before. */
+   if(__atomic_load_n(&hot_cue_color,__ATOMIC_RELAXED)==0)color=0;
+   *enabled=flash?XZ_LED_PAD_FLASH:lit;*rgb=!lit?0:color?color:cue->end_ms>cue->ms?XZ_EXTRA_PAD_LOOP_DEFAULT_RGB:XZ_EXTRA_PAD_DEFAULT_RGB;
    break;
   }
   /* Every pad is available; the pad whose loop runs is marked (manual p.56: it flashes). */
@@ -260,7 +290,8 @@ int xz_extra_lamp(const struct xz_extra_deck *d,uint32_t id){
   case XZ_LED_ID_RELOOP_EXIT:return d->loaded&&(d->loop.active||d->loop.stored)?on:off;
   case XZ_LED_ID_REVERSE:return d->loaded&&d->reverse?on:off;            /* p.42 */
   /* p.58: SLIP lights while on and flashes while playback continues in the background. */
-  case XZ_LED_ID_SLIP:return !d->slip?off:d->slip_active?flash:on;
+  /* UTILITY SLIP FLASHING OFF (p.123): the lamp stays lit instead. */
+  case XZ_LED_ID_SLIP:return !d->slip?off:d->slip_active&&__atomic_load_n(&slip_flashing,__ATOMIC_RELAXED)?flash:on;
   case XZ_LED_ID_VINYL:return d->vinyl?on:off;                            /* p.43 */
   /* p.64: SYNC on. It flashes while the deck keeps a beat offset made with a side nudge (stock S4). */
   case XZ_LED_ID_BEAT_SYNC:return d->loaded&&d->sync.requested?(d->sync.offset?flash:on):off;
@@ -369,8 +400,8 @@ static void led_hook(void *player,void *packet) {
                                      channel,&extra.deck[extra_side]);
   }
  }
- changed+=xz_native_led_apply((void*)(uintptr_t)pointer,(size_t)count*XZ_LED_RECORD_BYTES,
-                      count,channel,color);
+ changed+=xz_native_led_apply_at((void*)(uintptr_t)pointer,(size_t)count*XZ_LED_RECORD_BYTES,
+                      count,channel,color,now_ms);
  __atomic_fetch_add(&xz_mods_led_trace_v1[10],(uint32_t)changed,__ATOMIC_RELAXED);
 }
 

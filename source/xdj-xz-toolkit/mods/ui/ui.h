@@ -43,7 +43,8 @@ enum xz_ui_cap {
     XZ_UI_GROOVE=16u, XZ_UI_SAMPLE=32u, XZ_UI_THEME=64u, XZ_UI_SERVER=128u,
     XZ_UI_KEY=256u, XZ_UI_HYBRID=512u, XZ_UI_HOTCUE=1024u,
     XZ_UI_VJ_CONNECTION=2048u, XZ_UI_VJ_DISCOVERY=4096u, XZ_UI_KEYSYNC=8192u,
-    XZ_UI_TRACKLIST=16384u /* PLAY > RECORDING TRACKLIST, an ENABLE row (settings recording_tracklist) */
+    XZ_UI_TRACKLIST=16384u, /* PLAY > RECORDING TRACKLIST, an ENABLE row (settings recording_tracklist) */
+    XZ_UI_LIVE_STEMS=32768u /* STEMS > LIVE STEMS, an ENABLE row (settings live_stems), experimental */
 };
 enum xz_ui_action_kind {
     XZ_UI_NONE, XZ_UI_PANEL, XZ_UI_DECK, XZ_UI_CLOSE, XZ_UI_UNAVAILABLE,
@@ -237,6 +238,14 @@ struct xz_ui_deck {
     const char *stem_format; /* short set name for setup, e.g. "OVERCUE 3"; NULL when none */
     const char *stem_error;  /* why a stem set found on the USB can't play, one actionable line; NULL when none */
     enum xz_ui_usb_reason usb_reason; /* runtime verdict for USB stems; UNKNOWN = not reported */
+    /* Live stems on their way (live_stems.h xz_live_stems_note): a few words for the stem row's trailing slot
+       ("WAIT D1", "SPLITTING", "ARRIVING", "FAILED"); live_level 1 a stage, 2 a failure, 0 none. live: the way
+       toward usable stems (live_progress.h): stage, moving (amount unknown), fill per mille toward usable (never
+       down within a job), whole per mille of the track built, eta_s seconds left when measured (-1 none). While
+       live_level is set the deck's three stem slots are the bar; once usable they are the stem buttons again. */
+    char live_brief[24];
+    int live_level;
+    struct xz_ui_live { unsigned char stage, moving; unsigned short fill, whole; int eta_s; } live;
     unsigned char groove_stem[8];
     const unsigned char *wave_peaks;
     size_t wave_count;
@@ -294,6 +303,14 @@ struct xz_ui_model {
     struct xz_ui_deck deck[4];
     uint32_t enabled;
     int theme, server_auto; /* theme: the look drawn now, xz_settings_look(ui_interface, classic_theme) */
+    /* LIVE STEMS' stems server (live_stems.h xz_live_stems_server): 0 off, 1 searching, 2 connected, 3 gone; the
+       address and name the helper reported (the last one's while gone). The STEMS top button's dot and the STEMS
+       page's line. */
+    int live_server;
+    int live_sign; /* the STEMS top button's dot: live_server, but 0 until a stems server was heard (xz_live_stems_sign) */
+    unsigned char live_server_ip[4];
+    char live_server_name[21];
+    unsigned char live_server_flags; /* 1 reached by the broadcast fallback, 2 another stems server is heard too */
     int ui_interface, classic_theme, modern_theme; /* enum xz_interface and its theme lists (settings.h) */
     const char *server_address;
     unsigned blink;
@@ -542,6 +559,9 @@ void xz_ui_render_stems_button(uint16_t *pixels,size_t stride,int layout);
 void xz_ui_render_vj_button(uint16_t *pixels,size_t stride,int takeover_active);
 void xz_ui_render_ram_debug(uint16_t *pixels,size_t stride,int theme,int enabled,int valid,uint32_t free_mib);
 void xz_ui_render_native_buttons(uint16_t *pixels,size_t stride,int theme,int stems,int vj_visible,int vj_active);
+/* LIVE STEMS' connected sign on the STEMS top button, after xz_ui_render_native_buttons: state as live_server (0
+   draws nothing; 1 a grey ring, 2 a solid dot in the label's ink, 3 a red dot). Steady. */
+void xz_ui_render_live_dot(uint16_t *pixels,size_t stride,int theme,int state);
 /* Native Shortcut screen WAVEFORM COLOR group as BLUE | RGB | 3BAND | STEMS (segments 0-3).
  * hit returns the segment under a screen point or -1; selected is the segment drawn on. */
 int xz_ui_shortcut_wave_hit(int x,int y);

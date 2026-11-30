@@ -31,7 +31,7 @@ int xz_recorder_last_result(void);   /* 0 when none since start */
  * since the current file began. -1 (both 0) when not recording, not known, or the ring could not be read. */
 int xz_recorder_backlog(uint32_t *now_frames, uint32_t *max_frames);
 
-/* The recorder as one JSON object for the runtime's status reply (TCP 50010, ui_runtime.c). Polls once. No track
+/* The recorder as one JSON object for the runtime's status reply (TCP 46710, ui_runtime.c). Polls once. No track
  * names; the file is given as its base name RECnnn.WAV only. Returns the length, 0 when it does not fit. */
 size_t xz_recorder_status_json(char *out, size_t capacity);
 

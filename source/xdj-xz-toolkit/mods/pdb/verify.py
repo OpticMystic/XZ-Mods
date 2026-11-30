@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 sys.dont_write_bytecode = True
-from make_fixture import make
+from make_fixture import make, make_packed, make_edges, make_ext
 from cross_check import check, DEFAULT_REFERENCE
 
 ROOT = Path(__file__).resolve().parent
@@ -73,6 +73,22 @@ def main():
     saturated = build / "saturated-cache.pdb"
     saturated.write_bytes(make(metadata_stress=True))
     run([binary, saturated])
+    packed = build / "packed.pdb"
+    packed.write_bytes(make_packed())
+    run([binary, packed, "packed"])
+    edges = build / "edges.pdb"
+    edges.write_bytes(make_edges())
+    run([binary, edges, "edges"])
+    # GitHub #8: an 8,000-track export of a large library's shape (9,065 names, past the old cache's 6,144);
+    # the name cache is sized from it.
+    from make_large_export import make_shaped, shape
+    large_export = build / "shaped-8000.pdb"
+    large_export.write_bytes(make_shaped(8000))
+    s19 = shape(8000)
+    run([binary, large_export, "names", sum(s19[k] for k in ("genres", "artists", "albums", "labels", "keys", "artwork")) + 8])
+    ext = build / "exportExt.pdb"
+    ext.write_bytes(make_ext())
+    run([binary, ext, "ext", clean])
     negative = subprocess.run(list(map(str, common + ["-DNDEBUG", "-c", ROOT / "test_pdb.c", "-o", build / "ndebug.o"])),
                               capture_output=True, text=True)
     assert negative.returncode and "PDB acceptance requires active assertions" in negative.stderr
@@ -112,6 +128,9 @@ def main():
         run(common + ["-UNDEBUG", "-DPDB_BOUNDS_CHECK", ROOT / "pdb.c", ROOT / "test_pdb.c", "-o", checked])
         run([checked, clean, "fuzz"])
         run([checked, corrupt, "corrupt", "fuzz"])
+        run([checked, packed, "packed"])
+        run([checked, edges, "edges"])
+        run([checked, ext, "ext", clean])
         print("PASS manual file/page/string bounds, arena guards, UTF-8 validation + 2000 corrupt-fixture mutations", flush=True)
 
     target = ["-target", "arm-linux-gnueabi.2.13", "-mcpu=cortex_a9"]

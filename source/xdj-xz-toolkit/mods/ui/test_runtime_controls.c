@@ -181,6 +181,31 @@ static void generation_pad_consistency(void){
     }
     puts("PASS first stem pad after track generation change stays visible and audible on both decks");
 }
+/* Stem pads take HOT CUE A-D only while the loaded track has stems: on a track without stems the pads are the
+   player's own hot cues (pressed to stock, lit by stock), as on a stock XZ (manual pp.52-55). */
+static void hot_cues_without_stems(void){
+    started=audio_available=requested_stems=1;model.enabled=XZ_UI_STEM;model.pad_feedback=1;
+    model.jump.enabled=0;model.stem_page=0;model.stem_bank=0;model.shift_pages=0;
+    memset(&pads,0,sizeof(pads));pads.bank=0;
+    for(int deck=0;deck<2;deck++){fixture_pc_source[deck]=(struct xz_pc_stem_source){.slot=-1,.epoch=100};fixture_pc_valid[deck]=1;fixture_stem_count[deck]=3;}
+    for(int deck=0;deck<2;deck++){
+        unsigned flags,rgb;int lit;
+        fixture_prepared=0;refresh();
+        xz_ui_runtime_pad_native_page(deck,0);
+        struct xz_cue_event event={.deck=deck,.pad=0,.pad_page=0,.mode_button=-1,.hotcue_mode=1};
+        unsigned muted=model.deck[deck].muted;
+        assert(!xz_ui_runtime_pad(&event,&flags));event.operation=2;assert(!xz_ui_runtime_pad(&event,&flags));
+        assert(model.deck[deck].muted==muted);
+        for(int pad=0;pad<4;pad++)assert(!xz_ui_runtime_pad_color(deck,pad,&rgb,&lit));
+        /* The track changes to one with stems between refreshes: the press itself sees it. */
+        fixture_prepared=1;
+        event.operation=0;assert(xz_ui_runtime_pad(&event,&flags));event.operation=2;assert(xz_ui_runtime_pad(&event,&flags));
+        refresh();assert(xz_ui_runtime_pad_color(deck,0,&rgb,&lit));
+        event.operation=0;assert(xz_ui_runtime_pad(&event,&flags));event.operation=2;assert(xz_ui_runtime_pad(&event,&flags));
+    }
+    fixture_prepared=1;refresh();
+    puts("PASS HOT CUE pads A-D stay stock hot cues on a track without stems, stem pads on a track with stems");
+}
 
 int main(void){
     unsigned char self[32]={0};started=audio_available=requested_stems=1;model.enabled=XZ_UI_STEM;model.stems_overlay=1;
@@ -338,6 +363,24 @@ int main(void){
         assert(xz_ui_runtime_pad_color(deck,bank*4+1,&rgb,&lit)&&!lit);
         xz_ui_runtime_pad_native_page(deck,(page+1)%4);assert(!xz_ui_runtime_pad_color(deck,bank*4,&rgb,&lit));
     }
+    /* ui_mutex busy (a UI refresh holds it): the LED hook gets the pad's last answer for the same page, not stock's
+       colour (owner 2026-11-28: a stem pad flickered); a page changed since gets stock; the LED thread's page report
+       never waits for the lock (the test holds it on this thread: a wait would deadlock). */
+    {
+        model.theme=0;model.stem_bank=0;model.stem_page=1;model.pad_feedback=1;model.deck[0].muted=4;model.deck[0].bypass=0;
+        for(int stem=0;stem<3;stem++)model.deck[0].levels[stem]=1;
+        xz_ui_runtime_pad_native_page(0,1);
+        unsigned want_rgb=0;int want_lit=-1;int want=xz_ui_runtime_pad_color(0,0,&want_rgb,&want_lit);assert(want);
+        uint32_t stock0=xz_mods_ui_lock_proof_v1.pad_busy_stock,cached0=xz_mods_ui_lock_proof_v1.pad_busy_cached;
+        pthread_mutex_lock(&ui_mutex);
+        rgb=0;lit=-1;assert(xz_ui_runtime_pad_color(0,0,&rgb,&lit)==want&&rgb==want_rgb&&lit==want_lit);
+        xz_ui_runtime_pad_native_page(0,2);
+        assert(!xz_ui_runtime_pad_color(0,0,&rgb,&lit));
+        pthread_mutex_unlock(&ui_mutex);
+        assert(xz_mods_ui_lock_proof_v1.pad_busy_cached==cached0+1&&xz_mods_ui_lock_proof_v1.pad_busy_stock==stock0+1);
+        assert((xz_mods_ui_lock_proof_v1.pad_ring[(xz_mods_ui_lock_proof_v1.pad_ring_head-1u)%XZ_UI_LOCK_RING]&1u)==1u);
+        xz_ui_runtime_pad_native_page(0,1);model.deck[0].muted=0;
+    }
     /* Drive the actual size chips and runtime apply path for every assignment. */
     ui.page=XZ_UI_BEAT_JUMP;model.jump=xz_jump_defaults();settings_readonly=1;
     for(int theme=0;theme<XZ_THEME_COUNT;theme++)for(int page=0;page<2;page++)for(int pair=0;pair<4;pair++){
@@ -489,6 +532,7 @@ int main(void){
     snprintf(persist_path,sizeof(persist_path),"%s/VJ.Tools/XZ-Mods.cfg",persist_root);assert(!unlink(persist_path));
     snprintf(persist_path,sizeof(persist_path),"%s/VJ.Tools",persist_root);assert(!rmdir(persist_path));assert(!rmdir(persist_root));
     generation_pad_consistency();
+    hot_cues_without_stems();
     stem_layout_runtime_check();
     usb_stem_reason_runtime_check();
     rekordbox_runtime_check();

@@ -29,7 +29,8 @@
     59,
     60,
     61,
-    62
+    62,
+    63
   ],
   "fields": [
     {
@@ -1631,6 +1632,26 @@
       "max": 1,
       "kind": "boolean",
       "readonly": false
+    },
+    {
+      "key": "live_stems",
+      "label": "LIVE STEMS (EXPERIMENTAL)",
+      "group": "advanced",
+      "default": 1,
+      "min": 0,
+      "max": 2,
+      "kind": "choice",
+      "readonly": false,
+      "choices": [
+        {
+          "value": 1,
+          "label": "ON"
+        },
+        {
+          "value": 2,
+          "label": "OFF"
+        }
+      ]
     }
   ],
   "wire_order": [
@@ -1695,7 +1716,8 @@
     "network_dhcp",
     "pro_dj_link_decks",
     "ableton_link",
-    "recording_tracklist"
+    "recording_tracklist",
+    "live_stems"
   ],
   "retired_fields": {
     "jump_shift_page": {

@@ -1,5 +1,5 @@
 {
- "capture_inputs_sha256": "007d8d374d7c26f8bd38486034ec2bd2be578e86d5d3c654738ea07fc794fc5b",
+ "capture_inputs_sha256": "398f14bd5d571386796173f5049f47010bcda1f299eec09905553b30de35e1ac",
  "compositor_sha256": "6e1982915100c029ae4c8f1a2479e4b427224b976fa0d99ca355d1e254b09ccb",
  "controls": "out-v2",
  "crf": 30,
@@ -628,14 +628,14 @@
    "poster": "assets/manual/nav/b-stem-setup.webp",
    "seconds": 5.632,
    "sha256": {
-    "capture": "5de79c411bda0505fac9efe1a3825a4fa54141516ef7126145a4de0157b51400",
+    "capture": "7ff80dcf7cf278284102658cb1662ddc2942a5a6c3dd296756d3e469bf0a72d7",
     "clips": {
      "menu": "28710d18d60d322d0f4549689517a6c5433f1af0c79f47833ef04d0a8616453c",
      "touch-screen": "31d17966443b362d6d1df050aec08ad30e45d4cc5ab2fb78ee6c2009f1e524d7"
     },
     "poster": "adc3ec959731a715b17e0ba898255c3da4d92789d31f2eb06acee55d8d8e869e",
     "script": "af50575c7006fa9864cedbb6c79d47edafbc116294edb30db286fef3f4503d12",
-    "video": "6c8fd9653ed574b9cf1e6348ce39a8a273a64b2d589f79b5f70c258c7d4efa5c"
+    "video": "a642280b5bdd83f2fee8ef907aa674829a8598aceef8597df07abe951833e1e9"
    },
    "steps": [
     {
@@ -2256,7 +2256,7 @@
    "poster": "assets/manual/nav/mods-stems.webp",
    "seconds": 3.632,
    "sha256": {
-    "capture": "b345c8f78f038e8726de9fe7f42cdefdeb462e540ca288558c10258bcadcce2e",
+    "capture": "7fd130ceeeb65a6ac0e8a877295d19298fc03b5dcfe04f12b8661de205cc6bc0",
     "clips": {
      "back": "43c62a9237d47d6868cbdb573fce2dc39d867658233bf69c63fce1843bc6ad13",
      "menu": "28710d18d60d322d0f4549689517a6c5433f1af0c79f47833ef04d0a8616453c",
@@ -2265,7 +2265,7 @@
     },
     "poster": "32ada32f96ad13bfbf5b71a1be3d5638539ea690d9ebbe3966ba931805307390",
     "script": "7149ade30a3c5365aa1b8e948e276469cc4a696a127238d3daa0cbf5252ba48e",
-    "video": "ec1ac77b2a8ccbf50bdccf705cfce12c6f7cc73438b36e667a74765aa0d415ba"
+    "video": "91094c514d7721637f6b6f3ffabb6e75bba17b8b75ad469009a5b50b99bbcc72"
    },
    "steps": [
     {
@@ -2297,16 +2297,16 @@
    "h": 480,
    "interface": "modern",
    "poster": "assets/manual/nav/mods-stems-values-all.webp",
-   "seconds": 6.692,
+   "seconds": 7.212,
    "sha256": {
-    "capture": "4b31f29665fe490a8adb49bbe7150a8a0be124d5f42988dc2794b5fc3940db67",
+    "capture": "4bf3e61d7c9efd492d4ec887093aecfb5dfd588ce230cef6fd95983397029eb3",
     "clips": {
      "menu": "28710d18d60d322d0f4549689517a6c5433f1af0c79f47833ef04d0a8616453c",
      "touch-screen": "31d17966443b362d6d1df050aec08ad30e45d4cc5ab2fb78ee6c2009f1e524d7"
     },
-    "poster": "d1269c16159a0d3a5eb362198f9c5e2908a995659593666bb09624634f3862d3",
+    "poster": "c8b1256927b4ba95b7f0e447497d365e5c7a623004e7dab6b3e8ad09e4883a02",
     "script": "764ca320bdd1d575421666b2d0ee2d9ac463e342865d6fdf96d05e56e4ba3a22",
-    "video": "19b18028690f91bc890d059b561e3addc2f15cbde92e9b2c876e28f91ffd175a"
+    "video": "c10d8620550ceca512d19de45c5415eed129a09560055bc7c6b25484d8d88347"
    },
    "steps": [
     {
@@ -2348,6 +2348,10 @@
     {
      "t_ms": 5160,
      "text": "Tap **BYPASS BUTTON**"
+    },
+    {
+     "t_ms": 5680,
+     "text": "Tap **LIVE STEMS**"
     }
    ],
    "unclipped": [],
@@ -3562,14 +3566,14 @@
    "poster": "assets/manual/nav/nav-a-stem-toggle.webp",
    "seconds": 4.092,
    "sha256": {
-    "capture": "7fc64f4640e9e9ddd37f094a36741b2d1db866b9eeb4bcb216f070094196fdaf",
+    "capture": "ea0a6626bc53f7d4e8e30c0d25952432dcc8b0b94243162e864f31feeb5691df",
     "clips": {
      "menu": "28710d18d60d322d0f4549689517a6c5433f1af0c79f47833ef04d0a8616453c",
      "touch-screen": "31d17966443b362d6d1df050aec08ad30e45d4cc5ab2fb78ee6c2009f1e524d7"
     },
     "poster": "066ed082cdbc0dc51d5d26269aee760e1d829675428807f3c9c00c6e92652805",
     "script": "da07ed0168744395b0578a670cea905bee96dc42b1d52a2a2efc593f1de0cd22",
-    "video": "dafb01eefc2935cc5a9d75f6f2a9aec338e220c315dead65151652809315f6ad"
+    "video": "6de1d4d8b12f76e4820ae0a9a17305c4fa64d63f077b617691ce28bbfe07dffb"
    },
    "steps": [
     {
@@ -3607,14 +3611,14 @@
    "poster": "assets/manual/nav/nav-a-usb-setup.webp",
    "seconds": 6.452,
    "sha256": {
-    "capture": "45bb205ecf28553953a1fbefa784d394b479bf365958fa2f9c9b81a5f72762e1",
+    "capture": "7c43d20e4781dffced8a2b6cb27c609688e8c2b562b8586af40e35f819ebb094",
     "clips": {
      "menu": "28710d18d60d322d0f4549689517a6c5433f1af0c79f47833ef04d0a8616453c",
      "touch-screen": "31d17966443b362d6d1df050aec08ad30e45d4cc5ab2fb78ee6c2009f1e524d7"
     },
     "poster": "e5d88b1c7c40bef2e3ac951fc98f87134c67d8ecc2a564386324848b37bbbaf6",
     "script": "67cb1684fdf427798ba6880714c3db8941929d0deb448b9e9c6b9a37ec56f06e",
-    "video": "f496c136b6b5dfb7c1f0fe332ed2283e19e4fa557ac595fb9135110edc86f304"
+    "video": "403a83729b50ab23b397ef52d9b06628bde65afdd7393a67457e0d79bdbc3882"
    },
    "steps": [
     {
@@ -3842,7 +3846,7 @@
    "poster": "assets/manual/nav/pc-stems.webp",
    "seconds": 3.452,
    "sha256": {
-    "capture": "7936b310d99bcb37c5ce88bb6592dc2e9c2ac11a5cf70ebf2de892be961d9164",
+    "capture": "8043fef40f72653d8d8d1d0ff8711372bd3f421c7e4a839da60afd47ec803628",
     "clips": {
      "menu": "28710d18d60d322d0f4549689517a6c5433f1af0c79f47833ef04d0a8616453c",
      "rotary-selector": "9f1373a5ff93ce3cb40f7e5f808f9e792fb99225aea9138ef1e829ca0954829e",
@@ -3850,7 +3854,7 @@
     },
     "poster": "844ba7b957195bff586de29ce5f392b8e8331bac43fad8ad77b5346c43ea4559",
     "script": "df8f96214ffbb1366b4039c506e2faa529733325bb34f2d4db234f5c93ef58d0",
-    "video": "771f6d78a094dbd1e4fed9e2d7ffc22654f80f2d6abd8a909f287e8f0a097126"
+    "video": "0250b3fdb55dfec5e9609ecf7c6c340ec2aafee75210cdb8a4d514801d106bcc"
    },
    "steps": [
     {
@@ -4727,7 +4731,7 @@
    "poster": "assets/manual/nav/stem-colours.webp",
    "seconds": 3.452,
    "sha256": {
-    "capture": "252761ccf8f0caee29d4a8122074748fe44ad100b282ece48c1fb35a5d4ca22c",
+    "capture": "1bfebc98c5f139501c15dfb5f38b87a308abbed52263807fcccba6a254d67e5c",
     "clips": {
      "menu": "28710d18d60d322d0f4549689517a6c5433f1af0c79f47833ef04d0a8616453c",
      "rotary-selector": "9f1373a5ff93ce3cb40f7e5f808f9e792fb99225aea9138ef1e829ca0954829e",
@@ -4735,7 +4739,7 @@
     },
     "poster": "54bb809e2314ee97d81b08833d58da38120f3f46eb475e06997c60eacbb4963b",
     "script": "fadceb3abfa7f726df60ef9abab1b760134b52e584530c739c49d19383709e55",
-    "video": "575ea0037ce8c60df66886b0bba6c7a34dd6281237b44c813b77aaa832df372c"
+    "video": "a878f225374352727d8fcb1b2e4e65938f5f0964c531e2f11db270f4d4a9e987"
    },
    "steps": [
     {
@@ -4804,14 +4808,14 @@
    "poster": "assets/manual/nav/stem-pads-values.webp",
    "seconds": 7.732,
    "sha256": {
-    "capture": "369f02ea8f0f8fa66d48125aadc589dd39bc1dbd2ae1bece474a3f909c45cfdf",
+    "capture": "d878237d64491dbf3a6c40097e49e78fb4e91172a93c8e32f964db76ab8f3d61",
     "clips": {
      "menu": "28710d18d60d322d0f4549689517a6c5433f1af0c79f47833ef04d0a8616453c",
      "touch-screen": "31d17966443b362d6d1df050aec08ad30e45d4cc5ab2fb78ee6c2009f1e524d7"
     },
     "poster": "f38c68afaa9fb006caff760a3afd709176a5b382e8f282bb4913a8b9f8d25b30",
     "script": "3bdd15c38afca165f0ed5081995a8053579c4786e24dc88639da108d6b4d1d1b",
-    "video": "e5a0cdefef908393990af505c3639ac420bd834697d1dcd19159a926e7ab1ff5"
+    "video": "0a235702c2ccfa06c119c333ece4b3213988938b3bde5d31471bef4b1eb35f57"
    },
    "steps": [
     {

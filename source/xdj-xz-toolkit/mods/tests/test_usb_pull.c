@@ -29,6 +29,8 @@ static int fixture_open(const char *path,size_t arena,struct xz_shlib **out) {
 #undef xz_shmedia_refresh
 #undef gettimeofday
 void xz_log(const char *message){(void)message;}
+/* No player memory on the host: every stock-code check reads as absent. */
+int xz_read_memory(uint32_t address,void *out,size_t length){(void)address;(void)out;(void)length;return -1;}
 /* usb_release.h's gate as the stock USB STOP sets it: this mount id is being stopped. */
 static unsigned long long hidden_dev; /* both fixture slots share a root path and a mount id; the device differs */
 int xz_usb_release_hidden(const char *point,unsigned long mount_id,unsigned long long dev){
@@ -57,6 +59,15 @@ int main(int argc,char **argv) {
  other_request.device_kind=1;assert(wave_expected_path(&other_request,other_path,sizeof other_path)<0);
  mounted[0]=original;mounted[0].mount_id++;fail_opens=1;clock_ms+=1000;
  scan_usb();assert(!usb[0].lib&&usb[0].status==USB_ERROR&&opens==3);
+ /* A stick whose library MODERN cannot read says so and its USB key opens stock's own browser for it (stock
+    may read it), not "USB1 IS NOT CONNECTED". */
+ {
+  pthread_mutex_lock(&mutex);
+  const char *why=usb_stock_reason_locked(0);
+  assert(why&&!strcmp(why,"usb_unreadable")&&!usb_stock_reason_locked(1)&&"UNREADABLE_STICK_HANDED_TO_STOCK");
+  pthread_mutex_unlock(&mutex);
+  puts("PASS a stick MODERN cannot read: its USB key hands the screen to stock's browser, the other slot does not");
+ }
  uint32_t reinserted=usb[0].generation;assert(reinserted&&reinserted!=first);
  struct wave_request request={.track_id=101,.device_kind=2,.media=usb[0].media};
  char expected[1024];assert(wave_expected_path(&request,expected,sizeof expected)<0);

@@ -60,7 +60,7 @@ fn target(host: &str) -> Result<SocketAddr, String> {
     if ip.is_unspecified() || ip.is_multicast() || ip.is_broadcast() || ip.is_loopback() {
         return Err("Choose the XZ's LAN address".into());
     }
-    Ok(SocketAddr::from((ip, 50010)))
+    Ok(SocketAddr::from((ip, crate::xz_ports::SCREEN)))
 }
 #[tauri::command]
 pub fn live_stream_start(
@@ -120,7 +120,7 @@ pub async fn live_stream_detect() -> Result<Vec<String>, String> {
         socket
             .set_read_timeout(Some(Duration::from_millis(200)))
             .map_err(|e| e.to_string())?;
-        for address in ["255.255.255.255:50006", "169.254.255.255:50006"] {
+        for address in crate::xz_ports::DISCOVERY_TARGETS {
             let _ = socket.send_to(b"VJDISCOVER", address);
         }
         let until = Instant::now() + Duration::from_secs(2);

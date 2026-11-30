@@ -15,9 +15,14 @@ void xz_ram_return(struct xz_ram_ticket *);
 void xz_ram_usage(struct xz_ram_usage *);
 /* Diagnostic: the bytes the ledger counts as available now. Reads /proc/meminfo: never from a real-time thread. */
 uint64_t xz_ram_available_now(void);
+/* Pure parser for /proc/meminfo text: clean, reclaimable file cache in bytes. Exposed for host tests. */
+uint64_t xz_ram_droppable_from_meminfo(const char *text);
 /* Serializes original-file materialization, never held by a playback/UI worker. */
 void xz_ram_copy_lock(int manual);
 void xz_ram_copy_unlock(void);
+/* Marks the active original-file copy paused (e.g. standing back under remote_fetch_hold()): while paused
+ * no RAM copy reads USB, so xz_ram_track_load_busy() reflects the track-load window alone. */
+void xz_ram_copy_pause(int paused);
 /* Test injection, installed before consumers start. NULL restores sysinfo. */
 void xz_ram_free_sampler(uint64_t (*)(void));
 /* Existing prepared-stream ABI. Each input is page-rounded by the pin owner. */
@@ -38,6 +43,10 @@ int xz_ram_track_load_busy(void);
  * because a deck plays from the USB until that copy is done and must not share the stick with a 100 MB stem
  * copy. The original-file copy itself asks window(), the track-load part alone. */
 int xz_ram_track_load_window(void);
+/* A stems server reads a deck's track from this unit now (live_stems.c, about every refresh): RAM copies wait as in a
+   load window for 2 s after the last call, at most 90 s per fetch (budget.c). */
+void xz_ram_remote_fetch_seen(void);
+int xz_ram_remote_fetch_hold(void);
 /* The two worker cores have an order too. Workers that copy a track's own file run at this nice value, above
  * stem workers (nice 10, audio/overcue_stream.c) and below the system's helpers. They used to run at
  * SCHED_IDLE, which never ran at all while a stem worker was busy on the same core. */

@@ -17,6 +17,7 @@
 #include <sys/syscall.h>
 #include <netinet/tcp.h>
 #include "xz_screen_codec.h"
+#include "../../../mods/network/ports.h"
 
 static int xz_screen_started;
 static uint32_t xz_screen_time_us(void) {
@@ -74,11 +75,6 @@ static void xz_screen_client(int client) {
     setsockopt(client,IPPROTO_TCP,TCP_NODELAY,&one,sizeof(one));
     setsockopt(client,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout));
     setsockopt(client,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof(timeout));
-    fb = open("/dev/fb0",O_RDONLY);
-    if (fb < 0 || ioctl(fb,FBIOGET_FSCREENINFO,&f) < 0 || ioctl(fb,FBIOGET_VSCREENINFO,&v) < 0 ||
-        !xz_screen_mode(&v,&f) || f.smem_len > 16u*1024u*1024u) goto done;
-    map = mmap(NULL,f.smem_len,PROT_READ,MAP_SHARED,fb,0);
-    if (map == MAP_FAILED) goto done;
     for (;;) {
         if(streaming){
             while(sequence-acknowledged>=2u){
@@ -96,6 +92,14 @@ static void xz_screen_client(int client) {
         int rgb332=!memcmp(request,"XZSC\3\0\0\0",8);
         int fast=rgb332||!memcmp(request,"XZSC\2\0\0\0",8);
         if (!fast && memcmp(request,"XZSC\1\0\0\0",8)) break;
+        /* Open and map /dev/fb0 only for actual frame requests, so XZSD status polls never take lock_fb_info. */
+        if (fb < 0) {
+            fb = open("/dev/fb0",O_RDONLY);
+            if (fb < 0 || ioctl(fb,FBIOGET_FSCREENINFO,&f) < 0 || ioctl(fb,FBIOGET_VSCREENINFO,&v) < 0 ||
+                !xz_screen_mode(&v,&f) || f.smem_len > 16u*1024u*1024u) goto done;
+            map = mmap(NULL,f.smem_len,PROT_READ,MAP_SHARED,fb,0);
+            if (map == MAP_FAILED) goto done;
+        }
         if(fast&&!streaming){if(sequence)break;streaming=rgb332?3:2;}
         if(!pixels){pixels=malloc(rgb332?384000u:768000u);if(!pixels)break;}
         if(fast && !rgb332 && !previous){previous=malloc(768000);encoded=malloc(768000);if(!previous||!encoded)break;}
@@ -156,9 +160,9 @@ static void *xz_screen_listener(void *unused) {
     if (server < 0) return NULL;
     setsockopt(server,SOL_SOCKET,SO_REUSEADDR,&one,sizeof(one));
     memset(&address,0,sizeof(address)); address.sin_family=AF_INET;
-    address.sin_addr.s_addr=htonl(INADDR_ANY); address.sin_port=htons(50010);
+    address.sin_addr.s_addr=htonl(INADDR_ANY); address.sin_port=htons(XZ_PORT_SCREEN);
     if (bind(server,(struct sockaddr *)&address,sizeof(address)) < 0 || listen(server,2) < 0) {close(server);return NULL;}
-    log_line("XZ_SCREEN_LISTENING port=50010 read_only=1 v1_fps=2 v2_target_fps=30 v3_rgb332_target_fps=30");
+    log_line("XZ_SCREEN_LISTENING port=46710 read_only=1 v1_fps=2 v2_target_fps=30 v3_rgb332_target_fps=30");
     for (;;) {
         int client = accept(server,NULL,NULL);
         if (client < 0) {if (errno == EINTR) continue;break;}

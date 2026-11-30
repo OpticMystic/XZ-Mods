@@ -25,7 +25,7 @@ static void mfx_model(struct xz_ui_model *m) {
  }
  m->deck[0].ram=(struct xz_ui_ram){.state=XZ_UI_RAM_LOADING,.copied=3u<<20,.bytes=9u<<20};
  m->enabled=XZ_UI_STEM|XZ_UI_GATE;
- m->connection=(struct xz_ui_connection){1,1,1,1,1,1,1,"192.168.1.40","VJFS / VJVP / VJTE + VJXZ","CONNECTION SERVICE CONFIGURED BY THE MOD LOADER",50005,29.97f};
+ m->connection=(struct xz_ui_connection){1,1,1,1,1,1,1,"192.168.1.40","VJFS / VJVP / VJTE + VJXZ","CONNECTION SERVICE CONFIGURED BY THE MOD LOADER",46705,29.97f};
  m->takeover_assign=2;m->stems_overlay=1;m->pad_feedback=1;m->stem_page=1;m->stem_order=0;
  m->stem_colors[0]=1;m->rekordbox_assign[0]=XZ_UI_RB_INTERFACE;m->rekordbox_assign[1]=XZ_UI_RB_STOCK;
  m->jump=xz_jump_defaults();m->jump_encoder=1;m->jump_page[0]=m->jump_page[1]=m->jump_page[2]=m->jump_page[3]=0;m->key_feedback=1;m->browse_traffic=1;m->key_format=2;

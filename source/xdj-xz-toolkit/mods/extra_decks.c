@@ -48,6 +48,12 @@ extern void xz_usb_release_answer(int,int,uint32_t) __attribute__((weak));
 #pragma weak xz_extra_native_sync_clock
 extern void xz_xp_native_master_selected(struct xz_xp_players *,unsigned) __attribute__((weak));
 extern void xz_xp_set_quantize_grid(struct xz_xp_players *,unsigned,int) __attribute__((weak));
+extern void xz_xp_set_auto_play(struct xz_xp_players *,int) __attribute__((weak));
+extern void xz_xp_set_hot_cue_auto_load(struct xz_xp_players *,int) __attribute__((weak));
+extern void xz_xp_set_auto_cue_level(struct xz_xp_players *,int) __attribute__((weak));
+extern void xz_xp_set_vinyl_speed_mode(struct xz_xp_players *,int) __attribute__((weak));
+extern void xz_xp_seed_vinyl_level(struct xz_xp_players *,int,int32_t) __attribute__((weak));
+#pragma weak xz_read_memory
 extern void xz_xp_set_master_observer(struct xz_xp_players *,xz_master_observer) __attribute__((weak));
 extern void xz_jog_display_runtime_publish(const struct xz_extra_decks *decks,uint32_t now_ms) __attribute__((weak));
 extern void xz_jog_display_runtime_service_assets(void) __attribute__((weak));
@@ -308,6 +314,83 @@ int xz_extra_decks_jump_snapshot(int deck,struct xz_jump_snapshot *out){
 void xz_extra_decks_set_quantize_grid(unsigned denominator,int known){
  struct xz_xp_players *p=__atomic_load_n(&players,__ATOMIC_ACQUIRE);
  if(p&&xz_xp_set_quantize_grid)xz_xp_set_quantize_grid(p,denominator,known);
+}
+void xz_extra_decks_set_auto_play(int on){
+ struct xz_xp_players *p=__atomic_load_n(&players,__ATOMIC_ACQUIRE);
+ if(p&&xz_xp_set_auto_play)xz_xp_set_auto_play(p,on);
+}
+void xz_extra_decks_set_auto_cue_level(int raw){
+ struct xz_xp_players *p=__atomic_load_n(&players,__ATOMIC_ACQUIRE);
+ if(p&&xz_xp_set_auto_cue_level)xz_xp_set_auto_cue_level(p,raw);
+}
+void xz_extra_decks_set_hot_cue_auto_load(int mode){
+ struct xz_xp_players *p=__atomic_load_n(&players,__ATOMIC_ACQUIRE);
+ if(p&&xz_xp_set_hot_cue_auto_load)xz_xp_set_hot_cue_auto_load(p,mode);
+}
+void xz_extra_decks_set_vinyl_speed_mode(int mode){
+ struct xz_xp_players *p=__atomic_load_n(&players,__ATOMIC_ACQUIRE);
+ if(p&&xz_xp_set_vinyl_speed_mode)xz_xp_set_vinyl_speed_mode(p,mode);
+}
+/* Lock-free guarded reader for stock PlayEngine's VINYL SPEED ADJUST mode (TOUCH & RELEASE / TOUCH / RELEASE)
+   and boot-time physical knob values (0..255). Uses xz_read_memory only (never invokes stock C++ code or
+   touches UI caches), verified against firmware 1.26 code prologues before dereferencing any pointer. */
+static void stock_vinyl_poll(void){
+#if defined(__linux__) && defined(__arm__) && !defined(XZ_PLACEMENT_CONNECTOR_TEST)
+ struct xz_xp_players *p=__atomic_load_n(&players,__ATOMIC_ACQUIRE);
+ if(!p||!xz_read_memory)return;
+ static int checked,ok;
+ static uint32_t engine_slot;
+ if(!checked){
+  checked=1;
+  static const unsigned char g_touch[36]={
+   0xf8,0x40,0x2d,0xe9,0x01,0x50,0xa0,0xe1,0x90,0x40,0x9f,0xe5,0x00,0x00,0x94,0xe5,
+   0x00,0x00,0x50,0xe3,0x02,0x00,0x00,0x0a,0x05,0x10,0xa0,0xe1,0xf8,0x40,0xbd,0xe8,
+   0x95,0x20,0x00,0xea};
+  static const unsigned char g_release[36]={
+   0xf8,0x40,0x2d,0xe9,0x01,0x50,0xa0,0xe1,0x90,0x40,0x9f,0xe5,0x00,0x00,0x94,0xe5,
+   0x00,0x00,0x50,0xe3,0x02,0x00,0x00,0x0a,0x05,0x10,0xa0,0xe1,0xf8,0x40,0xbd,0xe8,
+   0x74,0x20,0x00,0xea};
+  static const unsigned char g_val[36]={
+   0xf8,0x40,0x2d,0xe9,0x01,0x50,0xa0,0xe1,0x90,0x40,0x9f,0xe5,0x00,0x00,0x94,0xe5,
+   0x00,0x00,0x50,0xe3,0x02,0x00,0x00,0x0a,0x05,0x10,0xa0,0xe1,0xf8,0x40,0xbd,0xe8,
+   0x34,0x20,0x00,0xea};
+  static const unsigned char p_touch[12]={0xd0,0x3e,0x90,0xe5,0x1e,0x00,0xd3,0xe5,0x1e,0xff,0x2f,0xe1};
+  static const unsigned char p_release[12]={0xd0,0x3e,0x90,0xe5,0x1f,0x00,0xd3,0xe5,0x1e,0xff,0x2f,0xe1};
+  static const unsigned char p_val[12]={0xd0,0x3e,0x90,0xe5,0x14,0x00,0x93,0xe5,0x1e,0xff,0x2f,0xe1};
+  unsigned char buf[36];uint32_t slot=0;
+  if(!xz_read_memory(0x41f98u,buf,36)&&!memcmp(buf,g_touch,36)&&
+     !xz_read_memory(0x42048u,buf,36)&&!memcmp(buf,g_release,36)&&
+     !xz_read_memory(0x421b0u,buf,36)&&!memcmp(buf,g_val,36)&&
+     !xz_read_memory(0x62b24u,buf,12)&&!memcmp(buf,p_touch,12)&&
+     !xz_read_memory(0x62b30u,buf,12)&&!memcmp(buf,p_release,12)&&
+     !xz_read_memory(0x62b4cu,buf,12)&&!memcmp(buf,p_val,12)&&
+     !xz_read_memory(0x42038u,&slot,4)&&slot==0x10e9688u){
+   engine_slot=slot;ok=1;
+  }
+ }
+ if(!ok)return;
+ uint32_t engine=0,vec[2]={0,0};
+ if(xz_read_memory(engine_slot,&engine,4)||!engine)return;
+ if(xz_read_memory(engine+0x0cu,vec,8)||vec[1]<vec[0]||vec[1]-vec[0]<8u)return;
+ for(unsigned ch=0;ch<2u;ch++){
+  uint32_t player=0,vsa=0;unsigned char data[12];
+  if(xz_read_memory(vec[0]+ch*4u,&player,4)||!player)continue;
+  if(xz_read_memory(player+0xed0u,&vsa,4)||!vsa)continue;
+  if(xz_read_memory(vsa+0x14u,data,12))continue;
+  uint32_t raw_val=0;memcpy(&raw_val,data,4);
+  if(ch==0u&&xz_xp_set_vinyl_speed_mode){
+   int touch=data[0x1e - 0x14]!=0,rel=data[0x1f - 0x14]!=0;
+   if(touch||rel){
+    int mode=touch&&rel?XZ_XP_VINYL_SPEED_TOUCH_RELEASE:touch?XZ_XP_VINYL_SPEED_TOUCH:XZ_XP_VINYL_SPEED_RELEASE;
+    xz_xp_set_vinyl_speed_mode(p,mode);
+   }
+  }
+  if(raw_val<=255u&&xz_xp_seed_vinyl_level){
+   int32_t level=(int32_t)(((int64_t)raw_val*2*XZ_EXTRA_TEMPO_SPAN+127)/255-XZ_EXTRA_TEMPO_SPAN);
+   xz_xp_seed_vinyl_level(p,(int)ch,level);
+  }
+ }
+#endif
 }
 
 /* ---- the sink the players submit into; never waits on the connector ---- */
@@ -837,7 +920,9 @@ static void *connector(void *unused) {
   if(p.state==XZ_USB_RUNNING)route_faults=0;
   route_check_status(1,XZ_USB_OK,attempted);
   if (p.state == XZ_USB_RUNNING) {
-   if(rank_tick++%20u==0u)rank=connector_rank_read();
+   if(rank_tick%20u==0u)rank=connector_rank_read();
+   if(rank_tick%5u==0u)stock_vinyl_poll();
+   rank_tick++;
    connector_priority(rank);
    CONNECTOR_PART(0);
    struct xz_extra_decks snap;struct xz_extra_analysis_hold hold={0};

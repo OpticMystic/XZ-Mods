@@ -10,6 +10,7 @@
 #pragma weak xz_extra_decks_route_status
 #pragma weak xz_extra_decks_rescan
 #include "network/runtime.h"
+#include "network/ports.h"
 #include "ui/ui_network.h"
 #include "ui/ui_support.h"
 #include "metrics_runtime.h"
@@ -27,6 +28,14 @@
 #pragma weak xz_tracklist_set_enabled
 #pragma weak xz_tracklist_status_json
 #pragma weak xz_recorder_status_json
+extern size_t xz_live_stems_status_json(char *,size_t) __attribute__((weak));
+extern int xz_live_stems_set_enabled(int) __attribute__((weak));
+extern int xz_live_stems_note(int,char *,size_t,char *,size_t) __attribute__((weak));
+#include "live_stems.h"
+#include "live_progress.h"
+#pragma weak xz_live_stems_progress
+#pragma weak xz_live_stems_server
+#pragma weak xz_live_stems_sign
 #pragma weak xz_link_runtime_status
 #pragma weak xz_metrics_start
 #pragma weak xz_metrics_stop
@@ -158,6 +167,7 @@ static uint32_t ram_debug_sample_ms;
 #pragma weak xz_shell_runtime_take_ui_action
 #pragma weak xz_shell_runtime_rekordbox_action
 #pragma weak xz_shell_runtime_take_stock_key
+#pragma weak xz_shell_runtime_track_search
 #pragma weak xz_shell_runtime_stock_key_ran
 #pragma weak xz_shell_runtime_show_utility
 #pragma weak xz_shell_runtime_stock_play
@@ -188,6 +198,7 @@ extern int xz_settings_internal_save(const struct xz_settings *) __attribute__((
 #include "xz_thread.h"
 #include "xz_mutex.h"
 #include "xz_wake.h"
+#include "clock_compat.h" /* after xz_wake.h: it declares syscall for strict C builds */
 #include <stdio.h>
 #include <string.h>
 #include "stock_dialog.h"
@@ -202,6 +213,7 @@ static int stock_counter_classic=1;
 static unsigned stock_counter_mask(uint32_t ids[2]){return xz_stock_counter_ids?xz_stock_counter_ids(ids):0;}
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <unistd.h>
 #include <math.h>
 
@@ -329,7 +341,28 @@ static int link_hold_step(struct link_hold *h,int raw,uint32_t now){
 }
 static struct xz_stem_pads pads;
 static struct xz_jump_state jump_state;
-static int deck_page[2] = {-1,-1};
+static int deck_page[2] = {-1,-1}; /* stock's pad page per deck: atomic (the LED hook's thread stores it) */
+/* Who holds ui_mutex for long, and what the stem pads showed meanwhile (wavejump, 2026-11-28). Counters since start
+   and two rings of CLOCK_MONOTONIC microseconds (low 32 bits), read by tools through /proc/<pid>/mem; nothing reads
+   them here. pad_*: xz_ui_runtime_pad_color found the lock busy (cached: it gave its last answer again; stock: no
+   answer for that page yet, stock's colour showed), ring stamps with bit 0 set = stock. refresh_*: UI refreshes
+   (owner tick or the presenter's fallback in render_mods_frame_mode), those over XZ_UI_SLOW_REFRESH_US, the
+   longest; slow ring: end stamp, duration, where (1 owner tick, 2 presenter). */
+#define XZ_UI_LOCK_RING 32u
+#define XZ_UI_SLOW_REFRESH_US 4000u
+struct xz_ui_lock_proof {
+    uint32_t version,size;
+    uint32_t pad_calls,pad_busy_cached,pad_busy_stock,pad_ring_head;
+    uint32_t refresh_owner,refresh_frame,refresh_slow,refresh_max_us,slow_ring_head;
+    uint32_t pad_ring[XZ_UI_LOCK_RING];
+    uint32_t slow_at[XZ_UI_LOCK_RING],slow_us[XZ_UI_LOCK_RING],slow_where[XZ_UI_LOCK_RING];
+};
+__attribute__((visibility("default"),used)) struct xz_ui_lock_proof xz_mods_ui_lock_proof_v1={.version=1,.size=sizeof(struct xz_ui_lock_proof)};
+static uint32_t ui_lock_mono_us(void) {
+    struct timespec t;
+    if (xz_clock_gettime_compat(CLOCK_MONOTONIC, &t)) return 0; /* no librt: the raw clock, as clock_compat.h */
+    return (uint32_t)((uint64_t)t.tv_sec * 1000000u + (uint64_t)t.tv_nsec / 1000u);
+}
 static unsigned sync_down, sync_owned;
 static unsigned master_tempo_down, master_tempo_owned;
 /* Wakes the settings writer (normal priority). Interface actions and the stock list-text hook (RR 24) signal it:
@@ -383,8 +416,11 @@ static int stem_json_string(char *out,size_t capacity,const char *text){
 /* The screen observer can inspect readiness without a shell or any control action. */
 extern size_t xz_shell_browser_status_json_v1(char *,size_t) __attribute__((weak));
 static void tracklist_apply_locked(int on);
+static void appearance_changed(void);
+static void shell_follow_interface_locked(void);
 /* Private bench (bench_adapter.h op 13): a NETWORK page option as its row sets it, not saved to the profile.
-   3 is RECORDING TRACKLIST (MODS > PLAY), the same way; out[0] then reports it. */
+   3 is RECORDING TRACKLIST (MODS > PLAY), the same way; out[0] then reports it.
+   4 is INTERFACE (0 CLASSIC, 1 MODERN), unsaved; out[0] reports MODERN (controls and native both use it). */
 int xz_ui_runtime_bench_link_option(int which,int value,int out[2]){
     pthread_mutex_lock(&ui_mutex);
     if(which==0){
@@ -395,10 +431,28 @@ int xz_ui_runtime_bench_link_option(int which,int value,int out[2]){
         if(xz_link_runtime_set_enabled)xz_link_runtime_set_enabled(model.ableton_link);
     }else if(which==3){
         tracklist_apply_locked(value!=0);
+    }else if(which==4){
+        /* Test only: MODERN (1) or CLASSIC (0) as the SCREEN page sets it, unsaved. */
+        model.ui_interface=value?XZ_UI_INTERFACE_MODERN:XZ_UI_INTERFACE_CLASSIC;
+        appearance_changed();
+        shell_follow_interface_locked();
     }
-    out[0]=which==3?!!(model.enabled&XZ_UI_TRACKLIST):model.pro_dj_link_decks;out[1]=model.ableton_link;
+    out[0]=which==3?!!(model.enabled&XZ_UI_TRACKLIST):which==4?model.ui_interface==XZ_UI_INTERFACE_MODERN:model.pro_dj_link_decks;out[1]=model.ableton_link;
     pthread_mutex_unlock(&ui_mutex);
     return 0;
+}
+/* The build's label for the status reply and the log: build.py --diary-version, "0.6.1+r90" shown as "0.6.1 r90"
+   (test builds carry the shared r-number after the "+"; a release has none). */
+#ifndef XZ_DIARY_VERSION
+#define XZ_DIARY_VERSION "unknown"
+#endif
+const char *xz_ui_runtime_build_label(void){
+    static char label[48];
+    if(!label[0]){
+        snprintf(label,sizeof label,"%s",XZ_DIARY_VERSION);
+        for(char *c=label;*c;c++)if(*c=='+'||*c=='"'||*c=='\\')*c=' ';
+    }
+    return label;
 }
 __attribute__((visibility("default"))) size_t xz_mods_stem_status_json_v1(char *out,size_t capacity){
     struct xz_audio_status state[2]={{0}};int available,on,layout,metrics,slot,owner_usb,owner_matches,target_empty;
@@ -418,28 +472,29 @@ __attribute__((visibility("default"))) size_t xz_mods_stem_status_json_v1(char *
     if(available)for(int i=0;i<2;i++)if(xz_audio_get_status(i,&state[i]))return 0;
     char browser[1024];size_t browser_size=xz_shell_browser_status_json_v1?xz_shell_browser_status_json_v1(browser,sizeof browser):0;
     if(!browser_size)strcpy(browser,"{\"available\":false}");
-    int n=snprintf(out,capacity,"{\"version\":1,\"runtime_pid\":%ld,\"boot_runtime\":%s,\"ovpgz004\":true,\"engine\":%s,\"enabled\":%s,\"layout\":%d,\"layout_revision\":%u,\"layout_origin\":\"%s\",\"layout_control_count\":%u,\"profile_apply_count\":%u,\"profile_usb\":%d,\"profile_owner_usb\":%d,\"profile_owner_matches_target\":%s,\"profile_target_empty\":%s,\"metrics_enabled\":%s,\"input\":%s,\"browser\":%s,\"decks\":[",(long)getpid(),boot_json,available?"true":"false",on?"true":"false",layout,revision,origin,actions,profiles,slot<0?0:slot+1,owner_usb,owner_matches?"true":"false",target_empty?"true":"false",metrics?"true":"false",input_json,browser);
+    int n=snprintf(out,capacity,"{\"version\":1,\"build\":\"%s\",\"runtime_pid\":%ld,\"boot_runtime\":%s,\"ovpgz004\":true,\"engine\":%s,\"enabled\":%s,\"layout\":%d,\"layout_revision\":%u,\"layout_origin\":\"%s\",\"layout_control_count\":%u,\"profile_apply_count\":%u,\"profile_usb\":%d,\"profile_owner_usb\":%d,\"profile_owner_matches_target\":%s,\"profile_target_empty\":%s,\"metrics_enabled\":%s,\"input\":%s,\"browser\":%s,\"decks\":[",xz_ui_runtime_build_label(),(long)getpid(),boot_json,available?"true":"false",on?"true":"false",layout,revision,origin,actions,profiles,slot<0?0:slot+1,owner_usb,owner_matches?"true":"false",target_empty?"true":"false",metrics?"true":"false",input_json,browser);
     if(n<0||(size_t)n>=capacity)return 0;size_t used=(size_t)n;
     for(int i=0;i<2;i++){
         char path[sizeof(state[i].path)*6+3],error[sizeof(state[i].error)*6+3],format[sizeof(state[i].format_name)*6+3];
         if(!stem_json_string(path,sizeof(path),state[i].path)||!stem_json_string(error,sizeof(error),state[i].error)||
            !stem_json_string(format,sizeof(format),state[i].format_name))return 0;
-        n=snprintf(out+used,capacity-used,"%s{\"deck\":%d,\"state\":%d,\"status\":\"%s\",\"prepared\":%s,\"generation\":%u,\"reader_rate\":%u,\"mixed_blocks\":%u,\"skipped_blocks\":%u,\"moved_blocks\":%u,\"cue_blocks\":%u,\"miss_blocks\":%u,\"unproven_blocks\":%u,\"identity_blocks\":%u,\"stream_miss_blocks\":%u,\"alignment_frames\":%d,\"alignment_correlation\":%.6f,\"path\":%s,\"error\":%s,\"format\":%s,\"flat\":[%u,%u,%u],\"store\":{\"held\":%u,\"grant\":%u,\"need\":%u,\"class\":%u,\"lead_ms\":%u,\"behind_ms\":%u},\"stems_ram\":%llu,\"wait_ram\":%s}",
+        n=snprintf(out+used,capacity-used,"%s{\"deck\":%d,\"state\":%d,\"status\":\"%s\",\"prepared\":%s,\"generation\":%u,\"reader_rate\":%u,\"mixed_blocks\":%u,\"skipped_blocks\":%u,\"moved_blocks\":%u,\"cue_blocks\":%u,\"miss_blocks\":%u,\"unproven_blocks\":%u,\"identity_blocks\":%u,\"stream_miss_blocks\":%u,\"alignment_frames\":%d,\"alignment_correlation\":%.6f,\"path\":%s,\"error\":%s,\"format\":%s,\"flat\":[%u,%u,%u],\"store\":{\"held\":%u,\"grant\":%u,\"need\":%u,\"class\":%u,\"lead_ms\":%u,\"behind_ms\":%u},\"stems_ram\":%llu,\"wait_ram\":%s,\"align\":[%d,%d,%d]}",
             i?",":"",i+1,state[i].state,xz_audio_state_name(state[i].state),state[i].prepared?"true":"false",state[i].generation,
             state[i].reader_rate,state[i].mixed_blocks,state[i].skipped_blocks,state[i].moved_blocks,state[i].cue_blocks,
             state[i].miss_blocks,state[i].unproven_blocks,state[i].identity_blocks,state[i].stream_miss_blocks,state[i].alignment_frames,(double)state[i].alignment_correlation,path,error,format,
             state[i].flat_built,state[i].flat_chunks,state[i].flat_ms,state[i].store_held,state[i].store_grant,state[i].store_need,
             state[i].store_class,state[i].store_lead_ms,state[i].store_behind_ms,(unsigned long long)state[i].retained_stems_bytes,
-            state[i].stems_wait_ram?"true":"false");
+            state[i].stems_wait_ram?"true":"false",state[i].aligned_from,(int)state[i].aligned_milli,(int)state[i].checked_milli);
         if(n<0||(size_t)n>=capacity-used)return 0;used+=(size_t)n;
     }
     if(used+2>capacity)return 0;out[used++]=']';out[used]=0;
     /* The MASTER REC recorder and the recording tracklist (recorder_state.h, tracklist_runtime.h): counters and
        state only, no track text. null when this runtime has neither. */
     {
-        static const char *const names[2]={",\"recorder\":",",\"tracklist\":"};
-        size_t (*const parts[2])(char *,size_t)={xz_recorder_status_json,xz_tracklist_status_json};
-        for(int i=0;i<2;i++){
+        /* "live": live stems (live_stems.h): the helper, the provider and each deck's session. */
+        static const char *const names[3]={",\"recorder\":",",\"tracklist\":",",\"live\":"};
+        size_t (*const parts[3])(char *,size_t)={xz_recorder_status_json,xz_tracklist_status_json,xz_live_stems_status_json};
+        for(int i=0;i<3;i++){
             size_t head=strlen(names[i]);
             if(used+head+5>capacity)return 0;
             memcpy(out+used,names[i],head);used+=head;
@@ -634,8 +689,21 @@ static void tracklist_apply_locked(int on) {
     if (on) model.enabled |= XZ_UI_TRACKLIST; else model.enabled &= ~(uint32_t)XZ_UI_TRACKLIST;
     if (xz_tracklist_set_enabled) xz_tracklist_set_enabled(!!on);
 }
+/* LIVE STEMS (experimental) lives in model.enabled too (XZ_UI_LIVE_STEMS, an ENABLE row on STEMS). Starting the
+   service creates one thread; stopping only tells it to leave (live_stems.h), so the UI never waits here. */
+static void live_stems_apply_locked(int on) {
+    if (on) model.enabled |= XZ_UI_LIVE_STEMS; else model.enabled &= ~(uint32_t)XZ_UI_LIVE_STEMS;
+    if (xz_live_stems_set_enabled) (void)xz_live_stems_set_enabled(!!on);
+}
+/* Boot, before any remembered settings: LIVE STEMS is on by default (settings.h XZ_LIVE_STEMS_*). Only the bit, so a
+   remembered OFF never starts the service first; the service follows the bit once the restores are done. */
+static void live_stems_default_locked(void) {
+    struct xz_settings defaults; xz_settings_default(&defaults);
+    if (xz_live_stems_setting_on(defaults.live_stems)) model.enabled |= XZ_UI_LIVE_STEMS;
+    else model.enabled &= ~(uint32_t)XZ_UI_LIVE_STEMS;
+}
 static struct xz_settings settings_snapshot(void) {
-    return (struct xz_settings){.recording_tracklist=!!(model.enabled & XZ_UI_TRACKLIST),.ableton_link=model.ableton_link,.pro_dj_link_decks=model.pro_dj_link_decks,.network_dhcp=saved_network_dhcp,.stems=requested_stems,
+    return (struct xz_settings){.recording_tracklist=!!(model.enabled & XZ_UI_TRACKLIST),.live_stems=model.enabled & XZ_UI_LIVE_STEMS ? XZ_LIVE_STEMS_ON : XZ_LIVE_STEMS_OFF,.ableton_link=model.ableton_link,.pro_dj_link_decks=model.pro_dj_link_decks,.network_dhcp=saved_network_dhcp,.stems=requested_stems,
         .gate=!!(model.enabled & XZ_UI_GATE), .smart=!!(model.enabled & XZ_UI_SMART), .theme=model.theme,
         .ui_interface=model.ui_interface, .classic_theme=model.classic_theme, .modern_theme=model.modern_theme,
         .stem_page=model.stem_page, .shift_pages=model.shift_pages, .pad_feedback=model.pad_feedback, .shift_keysync=model.shift_keysync,
@@ -1138,6 +1206,7 @@ static struct xz_key_strip_deck key_strip[2];
 static _Thread_local struct xz_key_frame_cache key_frame_cache;
 static _Thread_local struct {
     int valid,theme,layout,vj,takeover,shortcut,selected,ram_debug,ram_valid;
+    int live; /* LIVE STEMS' connected sign (model.live_server) */
     uint32_t ram_free_mib;
     int metrics_enabled;struct xz_metrics_sample metrics;
     uint32_t scene,colors[3];
@@ -1449,12 +1518,8 @@ static void sdk_stop(void) {
     pthread_mutex_unlock(&ui_mutex);
 }
 
-static void ram_refresh(int deck) {
-    struct xz_ram_status s;memset(&s,0,sizeof(s));
-    /* This runs for every frame: never wait for a RAM worker. A busy lock keeps the previous model. */
-    if(xz_ram_deck_status_try){if(!xz_ram_deck_status_try((unsigned)deck,&s))return;}
-    else if(xz_ram_deck_status)xz_ram_deck_status((unsigned)deck,&s);
-    else if(deck<2)xz_ram_status(deck,&s);
+static void ram_apply_locked(int deck,const struct xz_ram_status *src,const struct xz_audio_status *audio) {
+    struct xz_ram_status s=*src;
     struct xz_ui_ram *r=&model.deck[deck].ram;
     switch(s.state){
     case XZ_RAM_EMPTY:r->state=XZ_UI_RAM_EMPTY;break;
@@ -1469,11 +1534,21 @@ static void ram_refresh(int deck) {
     r->retained_assets=s.retained_assets;r->software=deck>=2;
     s.message[sizeof(s.message)-1]=0;snprintf(r->message,sizeof(r->message),"%s",s.message);
     if(deck<2&&(s.state==XZ_RAM_READY||s.state==XZ_RAM_DETACHED)){
-        struct xz_audio_status audio={0};xz_audio_get_status(deck,&audio);
+        struct xz_audio_status local={0};
+        const struct xz_audio_status *a=audio;
+        if(!a){xz_audio_get_status(deck,&local);a=&local;}
         /* A store holding part of a track still builds from the stick: only stems that need it no more count here. */
-        r->retained_stems_bytes=audio.stems_whole?audio.retained_stems_bytes:0;
+        r->retained_stems_bytes=a->stems_whole?a->retained_stems_bytes:0;
         snprintf(r->message,sizeof(r->message),"ORIGINAL IN RAM / %s",r->retained_stems_bytes?"PREPARED STEMS IN RAM":"STEMS STILL NEED USB");
     }
+}
+static void ram_refresh(int deck) {
+    struct xz_ram_status s;memset(&s,0,sizeof(s));
+    /* This runs for every frame: never wait for a RAM worker. A busy lock keeps the previous model. */
+    if(xz_ram_deck_status_try){if(!xz_ram_deck_status_try((unsigned)deck,&s))return;}
+    else if(xz_ram_deck_status)xz_ram_deck_status((unsigned)deck,&s);
+    else if(deck<2)xz_ram_status(deck,&s);
+    ram_apply_locked(deck,&s,NULL);
 }
 
 /* The worker copies asynchronously; these only start, stop or free it and report the next step. */
@@ -1495,16 +1570,6 @@ static void ram_action(const struct xz_ui_action *a) {
 }
 
 static uint64_t network_request_id;
-static void network_refresh(void) {
-    struct xz_net_view fresh;
-    enum xz_net_result result=xz_net_runtime_read?xz_net_runtime_read(&fresh):XZ_NET_NEEDS_BACKEND;
-    if(result==XZ_NET_OK)model.network=fresh;
-    else if(result==XZ_NET_NEEDS_BACKEND){model.network.result=result;model.network.phase=XZ_NET_NEEDS_SETUP;snprintf(model.network.detail,sizeof model.network.detail,"Start the network worker in this RAM loader, then detect again");}
-    struct xz_djlink_status djlink;
-    if(xz_djlink_runtime_status&&xz_djlink_runtime_status(&djlink))model.djlink=djlink;
-    struct xz_link_status ablink;
-    if(xz_link_runtime_status&&xz_link_runtime_status(&ablink))model.ablink=ablink;
-}
 static void network_apply(const struct xz_ui_action *a) {
     if(a->phase!=XZ_UI_PRESS)return;
     struct xz_net_command command={.request_id=++network_request_id};
@@ -1799,6 +1864,7 @@ static void apply(void *context, const struct xz_ui_action *actions, size_t coun
             break;
         case XZ_UI_ENABLE:
             if (a->index == XZ_UI_TRACKLIST) { tracklist_apply_locked(a->value != 0); break; }
+            if (a->index == XZ_UI_LIVE_STEMS) { live_stems_apply_locked(a->value != 0); break; }
             if (a->index == XZ_UI_GATE || a->index == XZ_UI_SMART ||
                 (a->index == XZ_UI_STEM && audio_available)) {
                 uint32_t next = a->value != 0 ? model.enabled | (uint32_t)a->index : model.enabled & ~(uint32_t)a->index;
@@ -2310,6 +2376,11 @@ static void menu_back_key_hook(void *self,const void *input){
         return;
     }
     if(deck_key)return;
+    /* TRACK SEARCH (and its jog) on DECK 1/2 over MODERN's list, for a track MODERN loaded from a list. */
+    if(input&&channel>=1&&channel<=2&&(key==0x4212||key==0x4213||key==0x4305)&&xz_shell_runtime_track_search){
+        int32_t delta=0;if(key==0x4305)memcpy(&delta,(const unsigned char *)input+12,4);
+        if(xz_shell_runtime_track_search(key,channel,operation,delta))return;
+    }
     /* REKORDBOX: decided once, here at the press (SHIFT read now), for both the shell and the handler hook. */
     int rekordbox_press=input&&key==REKORDBOX_KEY_CODE&&operation==0&&__atomic_load_n(&started,__ATOMIC_ACQUIRE);
     if(rekordbox_press){
@@ -2742,6 +2813,27 @@ static void refresh_local(void) {
             if (xz_audio_get_status(deck, &audio_status[deck]) == 0) {
                 struct xz_audio_status *s = &audio_status[deck];
                 model.deck[deck].usb_reason = usb_stem_reason(s);
+                {
+                    char line[64];
+                    model.deck[deck].live_level = xz_live_stems_note
+                        ? xz_live_stems_note(deck, line, sizeof line, model.deck[deck].live_brief, sizeof model.deck[deck].live_brief) : 0;
+                    if (!model.deck[deck].live_level) model.deck[deck].live_brief[0] = 0;
+                    struct xz_live_progress p;
+                    memset(&model.deck[deck].live, 0, sizeof model.deck[deck].live);
+                    model.deck[deck].live.eta_s = -1;
+                    if (xz_live_stems_progress && xz_live_stems_progress(deck, &p))
+                        model.deck[deck].live = (struct xz_ui_live){p.stage, p.indeterminate, p.fill, p.whole, p.eta_s};
+                    if (deck == 0) {
+                        struct xz_live_server server;
+                        model.live_server = xz_live_stems_server ? xz_live_stems_server(&server) : 0;
+                        model.live_sign = xz_live_stems_sign ? xz_live_stems_sign() : model.live_server;
+                        if (model.live_server) {
+                            memcpy(model.live_server_ip, server.ip, 4);
+                            memcpy(model.live_server_name, server.name, sizeof model.live_server_name);
+                            model.live_server_flags = (unsigned char)((server.broadcast ? 1 : 0) | (server.several ? 2 : 0));
+                        }
+                    }
+                }
                 stem_generation_sync_locked(deck,s);
                 model.deck[deck].stem_format=s->format_name[0]?s->format_name:NULL;
                 model.deck[deck].stem_error=s->error[0]?s->error:NULL;
@@ -2832,32 +2924,726 @@ static void refresh_local(void) {
     __atomic_add_fetch(&xz_prepared_proof_v1.sequence,1,__ATOMIC_SEQ_CST);
     __atomic_add_fetch(&xz_mods_key_proof_v1.sequence,1,__ATOMIC_SEQ_CST);
 }
-static void ram_debug_refresh(void){
-    if(!model.ram_debug)return;
-    uint32_t now=xz_game_milliseconds();
-    if(xz_mods_ram_debug_v1.samples&&(uint32_t)(now-ram_debug_sample_ms)<1000)return;
-    struct sysinfo info;model.ram_debug_valid=sysinfo(&info)==0;ram_debug_sample_ms=now;
-    if(model.ram_debug_valid)model.ram_free_mib=(uint32_t)(((uint64_t)info.freeram*info.mem_unit)>>20);
-    __atomic_store_n(&xz_mods_ram_debug_v1.free_mib,model.ram_free_mib,__ATOMIC_RELAXED);
-    __atomic_store_n(&xz_mods_ram_debug_v1.valid,model.ram_debug_valid,__ATOMIC_RELAXED);
-    __atomic_add_fetch(&xz_mods_ram_debug_v1.samples,1,__ATOMIC_RELAXED);
+/* ---- Gather-outside-ui_mutex refresh for owner_tick (and shared commit path) ----
+   On the XDJ-XZ, xz_ui_runtime_owner_tick() runs on gui_task (RR 24 on CPU 1), while the display presenter
+   xz-present runs at FIFO 26 on the same core. Holding ui_mutex across ~1.5 ms of external provider reads
+   (native memory reads, audio/live-stems/extra-decks mutexes, support/update/doom syscalls, overview scans)
+   meant ~9% of owner ticks were preempted mid-hold by xz-present for its 8-14 ms copy+prepare burst, leaving
+   ui_mutex held 7-18 ms. Gathering all external snapshots outside ui_mutex shrinks the critical section to a
+   pure in-memory model commit (~20-40 us) and flushes external notifications/logs after unlock. */
+struct ui_refresh_cfg {
+    int touch_visible, sdk_started, audio_available, key_available, dj_present;
+    int ram_debug, metrics_enabled, wad_offset, shell_background;
+    int key_format, key_feedback, browse_traffic;
+    int need_ram_debug_sample, need_aux;
+    uint32_t now_ms;
+};
+struct ui_refresh_snap {
+    uint32_t now_ms;
+    int shell_background;
+    int key_format_used, proj_format_used;
+    enum xz_net_result net_result;
+    struct xz_net_view net_view;
+    int has_djlink, has_ablink;
+    struct xz_djlink_status djlink;
+    struct xz_link_status ablink;
+    int sdk_ran, sdk_fresh;
+    struct xz_sdk_snapshot sdk_read;
+    unsigned pc_available_roles;
+    int pc_link, pc_valid[2];
+    struct xz_pc_stem_source pc_src[2];
+    int has_modern_look;
+    struct xz_ui_modern_look modern_look;
+    int extra_jump_page[2];
+    struct xz_extra_route_status route;
+    int has_stock_window, hub_calm;
+    char stock_window[XZ_STOCK_WINDOW_TEXT];
+    int doom_running, has_aux, doom_ready, has_support;
+    struct xz_doom_browser doom;
+    struct xz_update_model update;
+    struct xz_support_model support;
+    const char *theme_status, *key_browser_status;
+    uint32_t list_generation;
+    int native_play_visible, native_focus;
+    int ram_ok[4];
+    struct xz_ram_status ram[4];
+    char ram_msg[4][sizeof(model.deck[0].ram.message)];
+    uint64_t ram_retained_stems[4];
+    int audio_ok[2];
+    struct xz_audio_status audio[2];
+    int live_level[2];
+    char live_brief[2][64];
+    int has_live_progress[2];
+    struct xz_live_progress live_progress[2];
+    int live_server, live_sign;
+    struct xz_live_server live_srv;
+    int overview_ran[2], overview_ok[2];
+    unsigned char overview[2][192];
+    int dj_usb[2];
+    int key_valid[2], desired_cents[2], applied_cents[2], applied_ok[2], has_applied[2];
+    int key_semitones[2], playing_valid[2], key_moved[2];
+    struct xz_key_snapshot key_snap[2];
+    struct xz_playing_key playing[2];
+    char key_readout[2][sizeof(model.deck[0].key_readout)];
+    char key_orig_str[2][8], key_eff_str[2][8];
+    int extra_ok;
+    struct xz_extra_decks extra;
+    char extra_key_readout[2][sizeof(model.deck[2].key_readout)];
+    struct xz_master_observation authority;
+    int ram_debug_sampled, ram_debug_valid;
+    struct sysinfo sys_info;
+    int has_metrics;
+    struct xz_metrics_sample metrics;
+};
+struct ui_refresh_post {
+    int hub_calm_changed, hub_calm;
+    int has_ram_only;
+    unsigned ram_only;
+    int key_line_set[2];
+    char key_line[2][32];
+    int have_master, master_format;
+    struct xz_playing_key master_key;
+    int browse_columns[3], browse_key_prefix, browse_traffic, key_format;
+    unsigned log_count;
+    char logs[4][192];
+};
+static struct ui_refresh_snap owner_snap, locked_snap;
+static struct ui_refresh_post owner_post;
+/* Lock-free 4-state handoff between gui_task (RR 24) and xz-present (FIFO 26):
+   0 = IDLE, 1 = GATHERING (gui_task writes owner_snap), 2 = READY_TO_COMMIT (xz-present commits owner_snap
+   under ui_mutex and writes owner_post), 3 = READY_TO_FLUSH (gui_task flushes owner_post outside ui_mutex). */
+enum { OWNER_IDLE = 0, OWNER_GATHERING = 1, OWNER_READY_COMMIT = 2, OWNER_READY_FLUSH = 3 };
+static int owner_handoff;
+static uint32_t aux_poll_ms;
+static uint64_t (*ui_next_present_us)(void);
+static uint64_t ui_wall_us(void){
+    struct timeval tv;gettimeofday(&tv,NULL);
+    return (uint64_t)tv.tv_sec*1000000u+(uint64_t)tv.tv_usec;
 }
-static void refresh(void){network_refresh();sdk_refresh();pc_refresh_locked();refresh_local();ram_debug_refresh();if(model.metrics_enabled&&xz_metrics_snapshot)xz_metrics_snapshot(&model.metrics);}
+/* True when the FIFO 26 presenter is due to wake within margin_us, so RR 24 gui_task must not take ui_mutex. */
+static int ui_vblank_imminent(uint32_t margin_us){
+    if(!ui_next_present_us)return 0;
+    uint64_t next=ui_next_present_us();
+    if(!next)return 0;
+    uint64_t now=ui_wall_us();
+    return next<=now||(next-now)<=(uint64_t)margin_us;
+}
+static void ui_post_log(struct ui_refresh_post *post,const char *line){
+    if(post->log_count<4){snprintf(post->logs[post->log_count],sizeof post->logs[0],"%s",line);post->log_count++;}
+}
+static struct ui_refresh_cfg ui_refresh_cfg_locked(uint32_t now,int shell_background,int allow_aux){
+    struct ui_refresh_cfg cfg={0};
+    cfg.touch_visible=touch.visible;
+    cfg.sdk_started=sdk_started;
+    cfg.audio_available=audio_available;
+    cfg.key_available=key_available;
+    cfg.dj_present=model.dj!=NULL;
+    cfg.ram_debug=model.ram_debug;
+    cfg.metrics_enabled=model.metrics_enabled;
+    cfg.wad_offset=ui.wad_offset;
+    cfg.shell_background=shell_background&&!touch.visible;
+    cfg.key_format=model.key_format;
+    cfg.key_feedback=model.key_feedback;
+    cfg.browse_traffic=model.browse_traffic;
+    cfg.now_ms=now;
+    cfg.need_ram_debug_sample=model.ram_debug&&(!xz_mods_ram_debug_v1.samples||(uint32_t)(now-ram_debug_sample_ms)>=1000u);
+    cfg.need_aux=allow_aux&&(!cfg.shell_background||!aux_poll_ms||(uint32_t)(now-aux_poll_ms)>=2000u);
+    return cfg;
+}
+static void ui_refresh_gather(struct ui_refresh_snap *s,const struct ui_refresh_cfg *cfg){
+    memset(s,0,sizeof *s);
+    s->now_ms=cfg->now_ms;
+    s->shell_background=cfg->shell_background;
+    s->key_format_used=cfg->key_format;
+    s->net_result=xz_net_runtime_read?xz_net_runtime_read(&s->net_view):XZ_NET_NEEDS_BACKEND;
+    s->has_djlink=xz_djlink_runtime_status&&xz_djlink_runtime_status(&s->djlink);
+    s->has_ablink=xz_link_runtime_status&&xz_link_runtime_status(&s->ablink);
+    if(cfg->sdk_started){
+        s->sdk_ran=1;
+        s->sdk_fresh=xz_sdk_host_read&&xz_sdk_host_read(&s->sdk_read)==0;
+    }
+    s->pc_available_roles=xz_pc_wave_available_roles();
+    s->pc_link=xz_pc_stems_native_ready();
+    for(unsigned d=0;d<2;d++)s->pc_valid[d]=pc_source(d,&s->pc_src[d]);
+    s->has_modern_look=xz_shell_runtime_look&&xz_shell_runtime_look(&s->modern_look);
+    for(int d=2;d<4;d++)s->extra_jump_page[d-2]=extra_jump_page(d);
+    if(xz_extra_decks_route_status)s->route=xz_extra_decks_route_status();
+    s->has_stock_window=xz_stock_window_text&&xz_stock_window_text(s->stock_window);
+    s->hub_calm=xz_stock_usb_hub_text&&xz_stock_usb_hub_text()!=NULL;
+    s->doom_running=xz_doom_running();
+    if(cfg->need_aux){
+        s->has_aux=1;
+        s->doom_ready=xz_doom_ready();
+        xz_doom_browser_read(cfg->wad_offset,&s->doom);
+        xz_update_read(&s->update);
+        if(xz_support_read){xz_support_read(&s->support,0);s->has_support=1;}
+    }
+    s->theme_status=xz_native_skin_status();
+    s->key_browser_status=xz_key_browser_status();
+    s->list_generation=xz_key_browser_list_generation();
+    s->native_play_visible=xz_native_play_visible();
+    s->native_focus=xz_native_focus_deck();
+    for(int d=0;d<4;d++){
+        if(xz_ram_deck_status_try)s->ram_ok[d]=xz_ram_deck_status_try((unsigned)d,&s->ram[d]);
+        else if(xz_ram_deck_status){xz_ram_deck_status((unsigned)d,&s->ram[d]);s->ram_ok[d]=1;}
+        else if(d<2){xz_ram_status(d,&s->ram[d]);s->ram_ok[d]=1;}
+    }
+    s->dj_usb[0]=s->dj_usb[1]=-1;
+    int any_local_audio=0;
+    for(int d=0;d<2;d++){
+        int local=s->pc_valid[d]&&!s->pc_src[d].pc;
+        if(!local)continue;
+        s->key_valid[d]=xz_key_native_snapshot((unsigned)d,&s->key_snap[d]);
+        if(cfg->key_available&&s->key_valid[d]){
+            xz_key_get_desired_cents(d,s->key_snap[d].epoch,&s->desired_cents[d]);
+            s->key_semitones[d]=(int)round(s->desired_cents[d]*.01);
+            s->applied_ok[d]=xz_key_get_applied_cents(d,s->key_snap[d].epoch,&s->applied_cents[d])==0;
+            s->has_applied[d]=xz_key_has_applied&&xz_key_has_applied(d,s->key_snap[d].epoch);
+        }
+        /* Pre-format key readout and strip strings outside ui_mutex. */
+        struct xz_key_snapshot shown=s->key_snap[d];
+        if(cfg->key_format==1)shown.format=XZ_KEY_CLASSIC;else if(cfg->key_format==2)shown.format=XZ_KEY_CAMELOT;
+        xz_key_readout(s->key_valid[d]?&shown:NULL,s->applied_cents[d],s->key_readout[d],sizeof s->key_readout[d]);
+        s->playing_valid[d]=s->key_valid[d]&&xz_key_playing(&s->key_snap[d],s->applied_cents[d],&s->playing[d]);
+        if(s->playing_valid[d]){
+            xz_music_key_format(s->key_snap[d].original,shown.format,s->key_orig_str[d]);
+            xz_music_key_format(s->playing[d].key,shown.format,s->key_eff_str[d]);
+            s->key_moved[d]=s->playing[d].key.root!=s->key_snap[d].original.root||s->playing[d].key.minor!=s->key_snap[d].original.minor;
+        }
+        int need_audio=cfg->audio_available||(s->ram_ok[d]&&(s->ram[d].state==XZ_RAM_READY||s->ram[d].state==XZ_RAM_DETACHED));
+        if(need_audio&&xz_audio_get_status(d,&s->audio[d])==0){
+            s->audio_ok[d]=1;
+            if(cfg->audio_available){
+                any_local_audio=1;
+                char tmp_line[64];
+                s->live_level[d]=xz_live_stems_note
+                    ?xz_live_stems_note(d,tmp_line,sizeof tmp_line,s->live_brief[d],sizeof s->live_brief[d]):0;
+                if(!s->live_level[d])s->live_brief[d][0]=0;
+                s->has_live_progress[d]=xz_live_stems_progress&&xz_live_stems_progress(d,&s->live_progress[d]);
+                if(!cfg->shell_background){
+                    s->overview_ran[d]=1;
+                    s->overview_ok[d]=xz_audio_waveform(d,2,s->overview[d],sizeof s->overview[d],NULL);
+                }
+            }
+            if(cfg->dj_present&&xz_dj_runtime_usb_of)s->dj_usb[d]=xz_dj_runtime_usb_of(s->audio[d].path);
+        }
+    }
+    /* Pre-format RAM status strings outside ui_mutex. */
+    for(int d=0;d<4;d++){
+        if(!s->ram_ok[d])continue;
+        s->ram[d].message[sizeof(s->ram[d].message)-1]=0;
+        size_t mlen=strnlen(s->ram[d].message,sizeof s->ram_msg[d]-1);
+        memcpy(s->ram_msg[d],s->ram[d].message,mlen);s->ram_msg[d][mlen]=0;
+        if(d<2&&(s->ram[d].state==XZ_RAM_READY||s->ram[d].state==XZ_RAM_DETACHED)){
+            struct xz_audio_status local={0};
+            const struct xz_audio_status *a=s->audio_ok[d]?&s->audio[d]:NULL;
+            if(!a){xz_audio_get_status(d,&local);a=&local;}
+            s->ram_retained_stems[d]=a->stems_whole?a->retained_stems_bytes:0;
+            snprintf(s->ram_msg[d],sizeof s->ram_msg[d],"ORIGINAL IN RAM / %s",
+                s->ram_retained_stems[d]?"PREPARED STEMS IN RAM":"STEMS STILL NEED USB");
+        }
+    }
+    if(cfg->audio_available&&any_local_audio){
+        s->live_server=xz_live_stems_server?xz_live_stems_server(&s->live_srv):0;
+        s->live_sign=xz_live_stems_sign?xz_live_stems_sign():s->live_server;
+    }
+    s->extra_ok=xz_extra_decks_snapshot&&xz_extra_decks_snapshot(&s->extra);
+    s->proj_format_used=cfg->key_format==2?XZ_KEY_CAMELOT:cfg->key_format==1?XZ_KEY_CLASSIC:
+        s->key_valid[0]?s->key_snap[0].format:s->key_valid[1]?s->key_snap[1].format:XZ_KEY_CLASSIC;
+    /* Pre-format DECK 3/4 key readouts outside ui_mutex. */
+    for(int d=2;d<4;d++){
+        struct xz_deck_key k={0};
+        if(s->extra_ok){
+            const struct xz_extra_deck *ed=&s->extra.deck[d-2];
+            if(ed->loaded&&(ed->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_KEY_STATE))&&ed->key_state.engine_ready)k=ed->key_state;
+        }
+        char original[8],playing_str[8];
+        xz_music_key_format(k.original,s->proj_format_used,original);
+        xz_music_key_format(k.playing.key,s->proj_format_used,playing_str);
+        if(!k.metadata_valid)snprintf(s->extra_key_readout[d-2],sizeof s->extra_key_readout[d-2],"KEY --");
+        else if(k.playing_valid&&k.request_revision!=k.applied_revision)
+            snprintf(s->extra_key_readout[d-2],sizeof s->extra_key_readout[d-2],"%s > %s %+dc / REQ %+dc",original,playing_str,k.playing.cents,k.desired_cents);
+        else if(k.playing_valid)snprintf(s->extra_key_readout[d-2],sizeof s->extra_key_readout[d-2],"%s > %s %+dc",original,playing_str,k.playing.cents);
+        else snprintf(s->extra_key_readout[d-2],sizeof s->extra_key_readout[d-2],"TRACK %s / REQUEST %+dc",original,k.desired_cents);
+    }
+    s->authority=(struct xz_master_observation){.deck=XZ_MASTER_UNKNOWN};
+    if(xz_sync_link_runtime_master_observe){
+        if(!xz_sync_link_runtime_master_observe(&s->authority)||!s->authority.revision||!s->authority.operator_epoch||
+           (uint32_t)(cfg->now_ms-s->authority.observed_ms)>XZ_MASTER_MAX_AGE_MS)
+            s->authority=(struct xz_master_observation){.deck=XZ_MASTER_UNKNOWN};
+    }else if(!(xz_extra_decks_route&&xz_extra_decks_route().available)){
+        for(int d=0;d<2;d++){
+            if(s->key_valid[d]&&s->key_snap[d].master){
+                if(s->authority.deck>=0){s->authority=(struct xz_master_observation){.deck=XZ_MASTER_UNKNOWN};break;}
+                s->authority.deck=d;s->authority.revision=s->key_snap[d].epoch;s->authority.operator_epoch=1;
+            }
+        }
+    }
+    if(cfg->need_ram_debug_sample){
+        s->ram_debug_sampled=1;
+        s->ram_debug_valid=sysinfo(&s->sys_info)==0;
+    }
+    if(cfg->metrics_enabled&&xz_metrics_snapshot){
+        xz_metrics_snapshot(&s->metrics);
+        s->has_metrics=1;
+    }
+}
+static void ui_refresh_commit_locked(const struct ui_refresh_snap *s,struct ui_refresh_post *post){
+    memset(post,0,sizeof *post);
+    /* Network */
+    if(s->net_result==XZ_NET_OK)model.network=s->net_view;
+    else if(s->net_result==XZ_NET_NEEDS_BACKEND){
+        model.network.result=s->net_result;model.network.phase=XZ_NET_NEEDS_SETUP;
+        snprintf(model.network.detail,sizeof model.network.detail,"Start the network worker in this RAM loader, then detect again");
+    }
+    if(s->has_djlink)model.djlink=s->djlink;
+    if(s->has_ablink)model.ablink=s->ablink;
+    /* SDK */
+    if(s->sdk_ran&&sdk_started){
+        if(s->sdk_fresh)sdk_read=s->sdk_read;
+        xz_sdk_ui_model_read(&model.sdk,s->sdk_fresh?&sdk_read:NULL,sdk_display_busy());
+        struct xz_sdk_ui_change change=xz_sdk_ui_session_step(&sdk_session,model.sdk.foreground,model.fb_takeover);
+        sdk_takeover(change);
+        if(change.close_panel&&touch.visible){xz_native_touch_visible(&touch,0);__atomic_store_n(&visible,0,__ATOMIC_RELEASE);}
+    }
+    /* PC stems commit (no native memory reads under ui_mutex) */
+    pc_available_roles=s->pc_available_roles;
+    {
+        int connected[4]={0};uint32_t epochs[4]={0};
+        pthread_mutex_lock(&pc_mutex);
+        if(pc_last_link&&!s->pc_link){memset(pc_map_confirmed,0,sizeof(pc_map_confirmed));pc_link_epoch++;}
+        pc_last_link=s->pc_link;
+        for(unsigned d=0;d<2;d++){
+            if(s->pc_valid[d]&&s->pc_src[d].pc&&s->pc_src[d].slot>=0){
+                unsigned target=(unsigned)s->pc_src[d].slot;
+                epochs[target]=s->pc_src[d].epoch;
+                connected[target]=s->pc_link&&pc_observing&&s->pc_src[d].linked&&s->pc_src[d].rekordbox&&s->pc_src[d].loaded;
+            }
+        }
+        for(unsigned target=0;target<4;target++){
+            xz_pc_stems_session(&pc_stems,target,connected[target],((uint64_t)pc_link_epoch<<32)|epochs[target]);
+            if(connected[target]&&pc_map_confirmed[target])xz_pc_stems_verify(&pc_stems,target);
+        }
+        xz_pc_stems_tick(&pc_stems,s->now_ms);
+        pc_present=0;
+        for(unsigned d=0;d<2;d++){
+            int kind=s->pc_valid[d]?(s->pc_src[d].pc?XZ_UI_SOURCE_PC:XZ_UI_SOURCE_LOCAL):XZ_UI_SOURCE_UNKNOWN;
+            int target=s->pc_valid[d]?s->pc_src[d].slot:-1;
+            uint32_t epoch=s->pc_valid[d]?s->pc_src[d].epoch:0;
+            if(pc_previous_source[d]!=kind||pc_previous_target[d]!=target||pc_previous_epoch[d]!=epoch){
+                struct xz_ui_action cancelled[XZ_UI_ACTIONS];
+                if(inline_contact&&inline_contact_deck==(int)d){xz_ui_cancel(&inline_ui,cancelled);inline_cancelled=1;}
+                if(ui.deck==(int)d){xz_ui_cancel(&ui,cancelled);if(touch.capture)touch.opening_contact=1;}
+                pc_test[d].valid=0;
+                pc_previous_source[d]=kind;pc_previous_target[d]=target;pc_previous_epoch[d]=epoch;
+                if(kind!=XZ_UI_SOURCE_LOCAL)pc_setup_step[d]=XZ_UI_PC_STEP_DETECT;
+            }
+            struct xz_ui_pc_stems *out=&model.deck[d].pc_stems;
+            *out=(struct xz_ui_pc_stems){.source=kind,.target=target,.epoch=epoch,.available=pc_available_roles,.setup_step=pc_setup_step[d]};
+            if(kind!=XZ_UI_SOURCE_LOCAL)pc_present=1;
+            if(target>=0&&target<4){
+                struct xz_pc_stem_state *state=&pc_stems.deck[target];
+                out->connected=state->connected;out->verified=state->verified;out->caps=state->caps;
+                out->known=state->known;out->active=state->active;out->pending=state->pending;
+            }
+            if(!s->pc_valid[d])out->reason="PLAYER SOURCE IS NOT READABLE";
+            else if(kind==XZ_UI_SOURCE_PC&&!pc_observing)out->reason="PC SOURCE OBSERVER IS UNAVAILABLE";
+            else if(kind==XZ_UI_SOURCE_PC&&!s->pc_src[d].linked)out->reason="RECONNECT THE COMPUTER BY USB";
+            else if(kind==XZ_UI_SOURCE_PC&&!s->pc_src[d].rekordbox)out->reason="OPEN THE DJ SOFTWARE IN PERFORMANCE MODE";
+            else if(kind==XZ_UI_SOURCE_PC&&!s->pc_src[d].loaded)out->reason="LOAD AN ANALYZED TRACK IN THE DJ SOFTWARE";
+            else if(kind==XZ_UI_SOURCE_PC&&!out->verified)out->reason="IMPORT THE XZ STEMS MAP AND RUN THE LIVE TEST";
+        }
+        pthread_mutex_unlock(&pc_mutex);
+    }
+    /* Deck status */
+    deck_view_follow_locked();
+    if(s->has_modern_look)model.modern_look=s->modern_look;
+    else memset(&model.modern_look,0,sizeof model.modern_look);
+    for(int d=0;d<4;d++)model.jump_page[d]=d<2?jump_state.page[d]:s->extra_jump_page[d-2];
+    model.route.state=(int)s->route.state;model.route.fail_part=(int)s->route.fail_part;
+    memcpy(model.route.reason,s->route.reason,sizeof model.route.reason);
+    model.route.reason[sizeof model.route.reason-1]=0;
+    model.route.checked_at_ms=s->route.checked_at_ms;model.route.revision=s->route.revision;
+    model.route.ready_revision=s->route.ready_revision;
+    if(s->has_stock_window){memcpy(stock_window_copy,s->stock_window,sizeof stock_window_copy);model.stock_window=stock_window_copy;}
+    else model.stock_window=NULL;
+    if(s->hub_calm!=hub_calm_shown){
+        hub_calm_shown=s->hub_calm;
+        post->hub_calm_changed=1;post->hub_calm=s->hub_calm;
+    }
+    model.settings_flash=settings_flash_at&&(uint32_t)(s->now_ms-settings_flash_at)<3000u;
+    if(s->has_aux){
+        aux_poll_ms=s->now_ms?s->now_ms:1u;
+        model.doom_ready=s->doom_ready;
+        model.doom=s->doom;ui.wad_offset=model.doom.offset;
+        model.update=s->update;
+        if(s->has_support)model.support=s->support;
+    }
+    if(!doom_phase&&s->doom_running){
+        doom_previous_takeover=model.fb_takeover;doom_phase=2;model.fb_takeover=1;
+        __atomic_store_n(&fb_takeover_active,1,__ATOMIC_RELEASE);
+    }
+    if(doom_phase){
+        if(s->doom_running)doom_phase=2;
+        if(!s->doom_running&&(doom_phase==2||(uint32_t)(s->now_ms-doom_launched_at)>5000u)){
+            doom_phase=0;model.fb_takeover=doom_previous_takeover;
+            __atomic_store_n(&fb_takeover_active,model.fb_takeover,__ATOMIC_RELEASE);
+        }
+    }
+    model.theme_status=s->theme_status;
+    model.key_browser_status=s->key_browser_status;
+    if(model.dj&&xz_dj_runtime_current){
+        int master=-1,playing=-1;
+        for(int deck=0;deck<2;deck++){
+            int usb=s->dj_usb[deck];
+            if(usb<0)continue;
+            if(s->key_valid[deck]&&s->key_snap[deck].master)master=usb;
+            else if(playing<0)playing=usb;
+        }
+        xz_dj_runtime_current(master,playing,xz_ui_runtime_profile_selected());
+        if(touch.visible&&(ui.page==XZ_UI_PROFILE_SETUP||ui.page==XZ_UI_PROFILE_EDIT)&&xz_dj_runtime_detail){
+            int shown=xz_ui_profile_shown(&ui,&model);
+            if(shown>=0)xz_dj_runtime_detail(shown);
+        }
+        int logo=xz_ui_profile_autopick(&ui,&model);
+        if(logo>=0&&xz_dj_runtime_preview)xz_dj_runtime_preview(logo);
+    }
+    if(s->native_play_visible)play_list_generation=s->list_generation;
+    if(!s->shell_background||__atomic_load_n(&inline_requested,__ATOMIC_ACQUIRE)!=XZ_STEM_LAYOUT_HIDDEN||
+       (xz_native_four_detail&&xz_native_four_detail()>=0)||
+       (xz_classic_mixer_runtime_visible&&xz_classic_mixer_runtime_visible()))
+        inline_layout_publish();
+    __atomic_add_fetch(&xz_prepared_proof_v1.sequence,1,__ATOMIC_SEQ_CST);
+    __atomic_add_fetch(&xz_mods_key_proof_v1.sequence,1,__ATOMIC_SEQ_CST);
+    for(int deck=0;deck<4;deck++){
+        if(!s->ram_ok[deck])continue;
+        const struct xz_ram_status *rs=&s->ram[deck];
+        struct xz_ui_ram *r=&model.deck[deck].ram;
+        switch(rs->state){
+        case XZ_RAM_EMPTY:r->state=XZ_UI_RAM_EMPTY;break;
+        case XZ_RAM_LOADING:r->state=XZ_UI_RAM_LOADING;break;
+        case XZ_RAM_READY:r->state=XZ_UI_RAM_READY;break;
+        case XZ_RAM_ERROR:r->state=XZ_UI_RAM_ERROR;break;
+        case XZ_RAM_DETACHED:r->state=XZ_UI_RAM_DETACHED;break;
+        default:r->state=XZ_UI_RAM_UNAVAILABLE;break;}
+        r->copied=rs->copied;r->bytes=rs->bytes;r->retained_stems_bytes=s->ram_retained_stems[deck];
+        r->reason=rs->reason;r->phase=rs->phase;r->key=rs->key;r->supported=rs->supported;
+        r->route_up=rs->route_up;r->source_current=rs->source_current;r->can_request=rs->can_request;r->can_release=rs->can_release;
+        r->retained_assets=rs->retained_assets;r->software=deck>=2;
+        memcpy(r->message,s->ram_msg[deck],sizeof r->message);
+    }
+    if(xz_native_ram_notice_set){
+        unsigned ram_only=0;
+        for(int deck=0;deck<4;deck++)if(model.deck[deck].ram.state==XZ_UI_RAM_DETACHED)ram_only|=1u<<deck;
+        post->has_ram_only=1;post->ram_only=ram_only;
+    }
+    struct xz_deck_key views[4];memset(views,0,sizeof views);
+    for(int deck=0;deck<2;deck++){
+        if(model.deck[deck].pc_stems.source!=XZ_UI_SOURCE_LOCAL){key_valid[deck]=0;continue;}
+        model.deck[deck].ready=XZ_UI_GATE|XZ_UI_SMART|XZ_UI_THEME;
+        model.deck[deck].usb_reason=XZ_UI_USB_WHY_ENGINE;
+        key_valid[deck]=s->key_valid[deck];
+        if(key_valid[deck])key_snapshot[deck]=s->key_snap[deck];
+        int cents=s->desired_cents[deck],applied_cents=s->applied_cents[deck];
+        int applied_ok=s->applied_ok[deck],has_applied=s->has_applied[deck];
+        int key_recompute=(model.key_format!=s->key_format_used);
+        if(key_sync[deck].valid&&key_valid[deck]&&key_snapshot[deck].epoch!=key_sync[deck].epoch){
+            /* The new epoch already resets audio cents; never reset a new track's request. */
+            if(key_sync_end(deck,key_player(deck),0)&&key_valid[deck]){
+                key_valid[deck]=xz_key_native_snapshot((unsigned)deck,&key_snapshot[deck]);
+                key_recompute=1;
+                if(key_available&&key_valid[deck]){
+                    cents=applied_cents=0;
+                    xz_key_get_desired_cents(deck,key_snapshot[deck].epoch,&cents);
+                    applied_ok=xz_key_get_applied_cents(deck,key_snapshot[deck].epoch,&applied_cents)==0;
+                    has_applied=xz_key_has_applied&&xz_key_has_applied(deck,key_snapshot[deck].epoch);
+                }
+            }
+        }
+        if(key_available&&key_valid[deck]){
+            model.deck[deck].ready|=XZ_UI_KEY;
+            model.deck[deck].key_semitones=key_recompute?(int)round(cents*.01):s->key_semitones[deck];
+        }else{cents=applied_cents=0;applied_ok=0;has_applied=0;}
+        struct xz_playing_key playing={0};int valid=0;
+        if(!key_recompute){
+            memcpy(model.deck[deck].key_readout,s->key_readout[deck],sizeof model.deck[deck].key_readout);
+            valid=s->playing_valid[deck];playing=s->playing[deck];
+        }else{
+            struct xz_key_snapshot shown=key_snapshot[deck];
+            if(model.key_format==1)shown.format=XZ_KEY_CLASSIC;else if(model.key_format==2)shown.format=XZ_KEY_CAMELOT;
+            xz_key_readout(key_valid[deck]?&shown:NULL,applied_cents,model.deck[deck].key_readout,sizeof(model.deck[deck].key_readout));
+            valid=key_valid[deck]&&xz_key_playing(&key_snapshot[deck],applied_cents,&playing);
+        }
+        if(key_sync[deck].valid&&valid&&key_snapshot[deck].epoch==key_sync[deck].epoch&&cents!=key_sync[deck].cents)
+            key_sync_end(deck,key_player(deck),0);
+        if(key_sync[deck].valid)__atomic_fetch_or(&key_sync_led_mask,1u<<deck,__ATOMIC_RELEASE);
+        else __atomic_fetch_and(&key_sync_led_mask,~(1u<<deck),__ATOMIC_RELEASE);
+        model.deck[deck].key_synced=key_sync[deck].valid;
+        post->key_line_set[deck]=1;post->key_line[deck][0]=0;
+        if(valid&&(playing.shift_cents||key_sync[deck].valid)){
+            char now_k[8];xz_music_key_format(playing.key,key_snapshot[deck].format,now_k);int n=0;
+            if(playing.key.root!=key_snapshot[deck].original.root)n=snprintf(post->key_line[deck],sizeof(post->key_line[deck]),"> %s",now_k);
+            if(playing.cents&&n>=0&&(size_t)n<sizeof(post->key_line[deck]))n+=snprintf(post->key_line[deck]+n,sizeof(post->key_line[deck])-(size_t)n,"%s%+dc",n?" ":"",playing.cents);
+            if(key_sync[deck].valid&&n>=0&&(size_t)n<sizeof(post->key_line[deck]))snprintf(post->key_line[deck]+n,sizeof(post->key_line[deck])-(size_t)n,"%sKEY SYNC",n?"  ":"");
+        }
+        {
+            struct xz_key_strip_deck *ks=&key_strip[deck];memset(ks,0,sizeof(*ks));
+            ks->valid=valid;ks->synced=key_sync[deck].valid;
+            if(valid){
+                if(!key_recompute){
+                    memcpy(ks->original,s->key_orig_str[deck],sizeof ks->original);
+                    memcpy(ks->effective,s->key_eff_str[deck],sizeof ks->effective);
+                    ks->moved=s->key_moved[deck];
+                }else{
+                    struct xz_key_snapshot shown=key_snapshot[deck];
+                    if(model.key_format==1)shown.format=XZ_KEY_CLASSIC;else if(model.key_format==2)shown.format=XZ_KEY_CAMELOT;
+                    xz_music_key_format(key_snapshot[deck].original,shown.format,ks->original);
+                    xz_music_key_format(playing.key,shown.format,ks->effective);
+                    ks->moved=playing.key.root!=key_snapshot[deck].original.root||playing.key.minor!=key_snapshot[deck].original.minor;
+                }
+                ks->cents=playing.cents;
+            }
+            if(strip_error_until[deck]&&(int32_t)(s->now_ms-strip_error_until[deck])<0)
+                memcpy(ks->error,strip_error[deck],sizeof(ks->error));
+            else strip_error_until[deck]=0;
+        }
+        xz_mods_key_proof_v1.deck[deck]=(struct xz_key_ui_deck_proof){valid,key_snapshot[deck].epoch,
+            valid?(uint32_t)key_snapshot[deck].original.root:UINT32_MAX,valid?(uint32_t)key_snapshot[deck].original.minor:0,
+            valid?(uint32_t)playing.key.root:UINT32_MAX,valid?(uint32_t)key_snapshot[deck].master:0,
+            valid?(uint32_t)key_snapshot[deck].master_tempo:0,valid?playing.cents:0,cents};
+        model.deck[deck].key_color=key_valid[deck]&&key_snapshot[deck].master?0x52d794:0xa8b2bf;
+        if(key_valid[deck]){
+            struct xz_deck_key *v=&views[deck];
+            v->owner.native_epoch=key_snapshot[deck].epoch;v->original=key_snapshot[deck].original;v->metadata_valid=1;
+            v->engine_ready=key_available;v->master_tempo=key_snapshot[deck].master_tempo;
+            v->engaged=key_sync[deck].valid;v->target_deck=key_sync[deck].target_deck;
+            v->desired_cents=cents;v->applied_cents=applied_cents;
+            v->playing_valid=applied_ok&&valid;v->playing=playing;
+            v->audio_state=v->playing_valid&&has_applied?XZ_KEY_AUDIO_APPLIED:XZ_KEY_AUDIO_PREPARED;
+            if(v->audio_state==XZ_KEY_AUDIO_PREPARED&&v->desired_cents)v->playing_valid=0;
+        }
+        if(audio_available){
+            model.deck[deck].ready|=XZ_UI_STEM;
+            if(s->audio_ok[deck]){
+                audio_status[deck]=s->audio[deck];
+                struct xz_audio_status *as=&audio_status[deck];
+                model.deck[deck].usb_reason=usb_stem_reason(as);
+                model.deck[deck].live_level=s->live_level[deck];
+                memcpy(model.deck[deck].live_brief,s->live_brief[deck],sizeof model.deck[deck].live_brief);
+                memset(&model.deck[deck].live,0,sizeof model.deck[deck].live);
+                model.deck[deck].live.eta_s=-1;
+                if(s->has_live_progress[deck]){
+                    const struct xz_live_progress *p=&s->live_progress[deck];
+                    model.deck[deck].live=(struct xz_ui_live){p->stage,p->indeterminate,p->fill,p->whole,p->eta_s};
+                }
+                if(deck==0){
+                    model.live_server=s->live_server;
+                    model.live_sign=s->live_sign;
+                    if(model.live_server){
+                        memcpy(model.live_server_ip,s->live_srv.ip,4);
+                        memcpy(model.live_server_name,s->live_srv.name,sizeof model.live_server_name);
+                        model.live_server_flags=(unsigned char)((s->live_srv.broadcast?1:0)|(s->live_srv.several?2:0));
+                    }
+                }
+                stem_generation_sync_locked(deck,as);
+                model.deck[deck].stem_format=as->format_name[0]?as->format_name:NULL;
+                model.deck[deck].stem_error=as->error[0]?as->error:NULL;
+                if(as->state!=XZ_AUDIO_EXPERIMENTAL_READY&&as->state!=XZ_AUDIO_PREPARED_ALIGNING&&as->state!=XZ_AUDIO_PREPARED_BUFFERING)
+                    model.deck[deck].ready&=~XZ_UI_STEM;
+                xz_prepared_proof_v1.deck[deck]=(struct prepared_proof_deck){as->state,as->reader_rate,as->reader_frames,as->mixed_blocks,as->skipped_blocks,as->alignment_frames,as->alignment_correlation};
+                if(as->prepared&&as->state==XZ_AUDIO_EXPERIMENTAL_READY&&reported_generation[deck]!=as->generation){
+                    char line[160];snprintf(line,sizeof(line),"PREPARED_STEMS_READY: deck=%d rate=%u frames=%u lag=%d correlation=%.6f",deck+1,as->reader_rate,as->reader_frames,as->alignment_frames,as->alignment_correlation);
+                    ui_post_log(post,line);reported_generation[deck]=as->generation;
+                }
+                {
+                    static uint32_t generation[2],runs[2],last[2],mode[2],logged_at[2];
+                    if(generation[deck]!=as->generation){generation[deck]=as->generation;runs[deck]=last[deck]=mode[deck]=0;}
+                    if(as->starve_runs&&(runs[deck]!=as->starve_runs||mode[deck]!=as->starvation||
+                        (last[deck]!=as->starve_last_frames&&(uint32_t)(s->now_ms-logged_at[deck])>=250u))){
+                        char line[192];snprintf(line,sizeof(line),"STEM_STARVE: deck=%d runs=%u last_ms=%u max_ms=%u last_frames=%u max_frames=%u fallback=%s",
+                            deck+1,as->starve_runs,as->starve_last_ms,as->starve_max_ms,as->starve_last_frames,as->starve_max_frames,
+                            as->starve_fallback==XZ_OC_STARVE_UNITY?"unity":"held");
+                        ui_post_log(post,line);runs[deck]=as->starve_runs;last[deck]=as->starve_last_frames;mode[deck]=as->starvation;logged_at[deck]=s->now_ms;
+                    }
+                }
+                const char *path=audio_status[deck].path;
+                const char *name=strrchr(path,'/');
+                model.deck[deck].track=path[0]?(name?name+1:path):"NO TRACK CAPTURED";
+                model.deck[deck].status=xz_audio_state_name(audio_status[deck].state);
+                model.deck[deck].stem_loading=as->state==XZ_AUDIO_PREPARED_ALIGNING||as->state==XZ_AUDIO_PREPARED_BUFFERING;
+                if(s->overview_ran[deck]){
+                    model.deck[deck].wave_peaks=NULL;model.deck[deck].wave_count=0;
+                    if(s->overview_ok[deck]){
+                        for(unsigned i=0;i<sizeof(overview[deck]);i++)overview[deck][i]=(unsigned char)(s->overview[deck][i]*255/31);
+                        model.deck[deck].wave_peaks=overview[deck];model.deck[deck].wave_count=sizeof(overview[deck]);
+                    }
+                }
+            }
+        }
+    }
+    if(s->extra_ok){
+        for(int d=2;d<4;d++){
+            const struct xz_extra_deck *ed=&s->extra.deck[d-2];
+            if(ed->loaded&&(ed->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_KEY_STATE))&&ed->key_state.engine_ready)
+                views[d]=ed->key_state;
+        }
+    }
+    struct xz_master_observation authority=s->authority;
+    int have_master=authority.deck>=0&&authority.deck<4&&views[authority.deck].playing_valid;
+    pthread_mutex_lock(&key_projection_mutex);
+    key_projection.master=have_master?views[authority.deck]:(struct xz_deck_key){0};key_projection.deck=authority.deck;
+    key_projection.format=model.key_format==2?XZ_KEY_CAMELOT:model.key_format==1?XZ_KEY_CLASSIC:
+        key_valid[0]?key_snapshot[0].format:key_valid[1]?key_snapshot[1].format:XZ_KEY_CLASSIC;key_projection.feedback=model.key_feedback;
+    key_projection.traffic=model.browse_traffic;key_projection.at=s->now_ms;
+    int proj_format=key_projection.format;
+    pthread_mutex_unlock(&key_projection_mutex);
+    for(int d=0;d<4;d++){
+        struct xz_ui_deck *u=&model.deck[d];const struct xz_deck_key *k=&views[d];
+        if(d>=2){
+            u->ready&=~(XZ_UI_KEY|XZ_UI_KEYSYNC);u->key_synced=k->engaged;u->key_semitones=(int)round(k->desired_cents*.01);
+            if(k->engine_ready&&k->metadata_valid&&k->audio_state!=XZ_KEY_AUDIO_EMERGENCY)u->ready|=XZ_UI_KEY;
+            if(proj_format==s->proj_format_used){
+                memcpy(u->key_readout,s->extra_key_readout[d-2],sizeof u->key_readout);
+            }else{
+                char original[8],playing_str[8];
+                xz_music_key_format(k->original,proj_format,original);xz_music_key_format(k->playing.key,proj_format,playing_str);
+                if(!k->metadata_valid)snprintf(u->key_readout,sizeof u->key_readout,"KEY --");
+                else if(k->playing_valid&&k->request_revision!=k->applied_revision)
+                    snprintf(u->key_readout,sizeof u->key_readout,"%s > %s %+dc / REQ %+dc",original,playing_str,k->playing.cents,k->desired_cents);
+                else if(k->playing_valid)snprintf(u->key_readout,sizeof u->key_readout,"%s > %s %+dc",original,playing_str,k->playing.cents);
+                else snprintf(u->key_readout,sizeof u->key_readout,"TRACK %s / REQUEST %+dc",original,k->desired_cents);
+            }
+        }
+        u->ready&=~XZ_UI_KEYSYNC;u->key_master=have_master&&authority.deck==d;
+        if(k->engine_ready&&(k->engaged||(have_master&&authority.deck!=d&&k->metadata_valid))&&
+            (d>=2||native_master_tempo_on))u->ready|=XZ_UI_KEYSYNC;
+        u->key_color=0xa8b2bf;
+        if(have_master&&d!=authority.deck&&k->playing_valid){
+            enum xz_key_match match=xz_key_match(k->playing,views[authority.deck].playing);
+            u->key_color=match==XZ_KEY_COMPATIBLE?0x52d794:match==XZ_KEY_DETUNED?0xffbd59:0xa8b2bf;
+        }
+    }
+    for(int d=0;d<2;d++){
+        key_strip[d].sync_master=have_master&&authority.deck==d;
+        key_strip[d].match_color=model.browse_traffic?model.deck[d].key_color:0;
+    }
+    post->have_master=have_master;
+    if(have_master)post->master_key=views[authority.deck].playing;
+    post->master_format=model.key_format==2?XZ_KEY_CAMELOT:XZ_KEY_CLASSIC;
+    memcpy(post->browse_columns,model.browse_columns,sizeof post->browse_columns);
+    post->browse_key_prefix=model.browse_key_prefix;
+    post->browse_traffic=model.browse_traffic;
+    post->key_format=model.key_format;
+    if(s->native_focus!=native_focus){native_focus=s->native_focus;followed_generation=0;}
+    int pc_contact=inline_contact&&model.deck[inline_contact_deck].pc_stems.source==XZ_UI_SOURCE_PC;
+    if(!pc_contact&&s->native_focus>=0&&s->native_focus<2&&model.deck[s->native_focus].pc_stems.source==XZ_UI_SOURCE_LOCAL&&
+       audio_status[s->native_focus].prepared&&audio_status[s->native_focus].generation!=followed_generation){
+        followed_generation=audio_status[s->native_focus].generation;
+        if(inline_ui.deck!=s->native_focus){
+            struct xz_ui_action cancelled[XZ_UI_ACTIONS];xz_ui_cancel(&inline_ui,cancelled);
+            inline_cancelled=inline_contact;inline_ui.deck=s->native_focus;
+            if(!touch.visible)ui.deck=s->native_focus;
+        }
+    }
+    __atomic_add_fetch(&xz_prepared_proof_v1.sequence,1,__ATOMIC_SEQ_CST);
+    __atomic_add_fetch(&xz_mods_key_proof_v1.sequence,1,__ATOMIC_SEQ_CST);
+    /* RAM debug & Metrics */
+    if(s->ram_debug_sampled&&model.ram_debug){
+        model.ram_debug_valid=s->ram_debug_valid;ram_debug_sample_ms=s->now_ms;
+        if(model.ram_debug_valid)model.ram_free_mib=(uint32_t)(((uint64_t)s->sys_info.freeram*s->sys_info.mem_unit)>>20);
+        __atomic_store_n(&xz_mods_ram_debug_v1.free_mib,model.ram_free_mib,__ATOMIC_RELAXED);
+        __atomic_store_n(&xz_mods_ram_debug_v1.valid,model.ram_debug_valid,__ATOMIC_RELAXED);
+        __atomic_add_fetch(&xz_mods_ram_debug_v1.samples,1,__ATOMIC_RELAXED);
+    }
+    if(s->has_metrics&&model.metrics_enabled)model.metrics=s->metrics;
+}
+static void ui_refresh_post_flush(const struct ui_refresh_post *post){
+    if(post->hub_calm_changed){
+        if(xz_native_raw_skin_hub_calm)xz_native_raw_skin_hub_calm(post->hub_calm);
+        xz_native_skin_request_repaint();
+    }
+    if(post->has_ram_only&&xz_native_ram_notice_set)xz_native_ram_notice_set(post->ram_only);
+    for(int d=0;d<2;d++)if(post->key_line_set[d])xz_key_line_publish(d,post->key_line[d]);
+    xz_key_browser_master(post->have_master?&post->master_key:NULL,post->master_format);
+    xz_key_traffic_master(post->have_master?&post->master_key:NULL);
+    xz_key_browser_configure(post->browse_columns,post->browse_key_prefix,post->browse_traffic,post->key_format);
+    for(unsigned i=0;i<post->log_count;i++)xz_log(post->logs[i]);
+}
+static void ui_lock_proof_note(uint32_t where,uint32_t t0,uint32_t t1,int count_refresh){
+    uint32_t us=t1-t0;
+    struct xz_ui_lock_proof *p=&xz_mods_ui_lock_proof_v1;
+    if(count_refresh){if(where==1)p->refresh_owner++;else p->refresh_frame++;}
+    if(us>p->refresh_max_us)p->refresh_max_us=us;
+    if(us>=XZ_UI_SLOW_REFRESH_US){
+        uint32_t i=p->slow_ring_head++%XZ_UI_LOCK_RING;
+        p->slow_at[i]=t1;p->slow_us[i]=us;p->slow_where[i]=where;p->refresh_slow++;
+    }
+}
+static void refresh_mode_locked(int shell_background,int allow_aux){
+    struct ui_refresh_cfg cfg=ui_refresh_cfg_locked(xz_game_milliseconds(),shell_background,allow_aux);
+    struct ui_refresh_post post;
+    ui_refresh_gather(&locked_snap,&cfg);
+    ui_refresh_commit_locked(&locked_snap,&post);
+    ui_refresh_post_flush(&post);
+}
+static void refresh(void){refresh_mode_locked(0,1);}
+/* refresh() with its time kept in xz_mods_ui_lock_proof_v1 (caller holds ui_mutex). where: 1 owner tick, 2 presenter. */
+static void refresh_timed(uint32_t where,int shell_background){
+    uint32_t t0=ui_lock_mono_us();refresh_mode_locked(shell_background,!shell_background);ui_lock_proof_note(where,t0,ui_lock_mono_us(),1);
+}
 
 /* Native event owner only, after the shell owner command pass has released its mutex.
-   Coalesce display requests and never wait behind a UI action. 200 ms is the existing
-   maximum model age; the display keeps that synchronous fallback if this hook stalls. */
+   Coalesce display requests and never wait behind a UI action. External provider reads and string
+   formatting run outside ui_mutex; if the FIFO 26 presenter's vblank is imminent or ui_mutex is busy,
+   owner_snap hands off lock-free (OWNER_READY_COMMIT) so xz-present commits it in ~20 us without
+   ever preempting gui_task mid-lock or discarding the gathered snapshot. */
 void xz_ui_runtime_owner_tick(void){
     if(!__atomic_load_n(&started,__ATOMIC_ACQUIRE))return;
     uint32_t now=xz_game_milliseconds();
     __atomic_store_n(&shell_ui_owner_ms,now,__ATOMIC_RELEASE);
     __atomic_store_n(&shell_ui_owner_seen,1,__ATOMIC_RELEASE);
-    if(!__atomic_load_n(&shell_ui_refresh_pending,__ATOMIC_ACQUIRE)||pthread_mutex_trylock(&ui_mutex))return;
-    if(__atomic_load_n(&started,__ATOMIC_ACQUIRE)&&shell_owns_locked()){
-        refresh();shell_ui_refreshed_ms=now?now:1;
+    if(__atomic_load_n(&owner_handoff,__ATOMIC_ACQUIRE)==OWNER_READY_FLUSH){
+        ui_refresh_post_flush(&owner_post);
+        __atomic_store_n(&owner_handoff,OWNER_IDLE,__ATOMIC_RELEASE);
     }
-    __atomic_store_n(&shell_ui_refresh_pending,0,__ATOMIC_RELEASE);
+    if(!__atomic_load_n(&shell_ui_refresh_pending,__ATOMIC_ACQUIRE))return;
+    if(ui_vblank_imminent(600u))return;
+    int expected=OWNER_IDLE;
+    if(!__atomic_compare_exchange_n(&owner_handoff,&expected,OWNER_GATHERING,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return;
+    if(pthread_mutex_trylock(&ui_mutex)){
+        __atomic_store_n(&owner_handoff,OWNER_IDLE,__ATOMIC_RELEASE);
+        return;
+    }
+    uint32_t t0=ui_lock_mono_us();
+    int eligible=__atomic_load_n(&started,__ATOMIC_ACQUIRE)&&shell_owns_locked();
+    struct ui_refresh_cfg cfg={0};
+    if(eligible)cfg=ui_refresh_cfg_locked(now,1,1);
+    else __atomic_store_n(&shell_ui_refresh_pending,0,__ATOMIC_RELEASE);
+    ui_lock_proof_note(1,t0,ui_lock_mono_us(),0);
     pthread_mutex_unlock(&ui_mutex);
+    if(!eligible){
+        __atomic_store_n(&owner_handoff,OWNER_IDLE,__ATOMIC_RELEASE);
+        return;
+    }
+    ui_refresh_gather(&owner_snap,&cfg);
+    if(!ui_vblank_imminent(1500u)&&!pthread_mutex_trylock(&ui_mutex)){
+        int committed=0;
+        uint32_t c0=ui_lock_mono_us();
+        if(__atomic_load_n(&started,__ATOMIC_ACQUIRE)&&shell_owns_locked()){
+            ui_refresh_commit_locked(&owner_snap,&owner_post);
+            uint32_t cnow=xz_game_milliseconds();
+            shell_ui_refreshed_ms=cnow?cnow:1;
+            committed=1;
+        }
+        __atomic_store_n(&shell_ui_refresh_pending,0,__ATOMIC_RELEASE);
+        ui_lock_proof_note(1,c0,ui_lock_mono_us(),committed);
+        pthread_mutex_unlock(&ui_mutex);
+        if(committed)ui_refresh_post_flush(&owner_post);
+        __atomic_store_n(&owner_handoff,OWNER_IDLE,__ATOMIC_RELEASE);
+    }else{
+        /* Hand off the already-gathered snapshot so xz-present commits it on the imminent frame (~20 us). */
+        __atomic_store_n(&owner_handoff,OWNER_READY_COMMIT,__ATOMIC_RELEASE);
+    }
 }
 static int inline_enabled(void) { return __atomic_load_n(&started,__ATOMIC_ACQUIRE)?__atomic_load_n(&inline_requested,__ATOMIC_ACQUIRE):XZ_STEM_LAYOUT_HIDDEN; }
 static int render_inline(void *context,uint16_t *pixels,size_t count,size_t stride,int width,int height) {
@@ -2875,6 +3661,7 @@ static int render_inline(void *context,uint16_t *pixels,size_t count,size_t stri
     if(model.deck[0].pc_stems.source!=XZ_UI_SOURCE_PC||model.deck[1].pc_stems.source!=XZ_UI_SOURCE_PC)refresh_local();
     struct xz_wave_layout geometry;
     if (!xz_wave_layout_get(model.stems_overlay,&geometry)||height!=(int)geometry.control_height*2||touch.visible || (!requested_stems && !pc_present) || !model.stems_overlay) { pthread_mutex_unlock(&ui_mutex); return 0; }
+    model.clock_ms=xz_game_milliseconds(); /* live stems' moving bar */
     int result=xz_ui_inline_render(&inline_ui,&model,pixels,count,stride,width,height);
     struct xz_ui_widget widgets[XZ_UI_WIDGETS];
     size_t widget_count=xz_ui_inline_layout(&inline_ui,&model,width,height,widgets);
@@ -2905,8 +3692,15 @@ static int render_inline(void *context,uint16_t *pixels,size_t count,size_t stri
     pthread_mutex_unlock(&ui_mutex);return result;
 }
 
+/* The track on this deck has stems: being loaded, decoded or ready to play (audio/runtime.h). A track without
+   stems (or whose stems cannot play) keeps the player's own pads, so stock hot cues A-D set, play and light as
+   on a stock XZ (manual pp.52-55) instead of becoming stem pads that mute nothing. */
+static int stems_on_track(enum xz_audio_state s) {
+    return s==XZ_AUDIO_LOADING_TRACK||s==XZ_AUDIO_DECODING||s==XZ_AUDIO_EXPERIMENTAL_READY||
+           s==XZ_AUDIO_PREPARED_ALIGNING||s==XZ_AUDIO_PREPARED_BUFFERING;
+}
 static int stem_controls_active(int deck) {
-    return deck>=0 && deck<2 && audio_available && (model.enabled & XZ_UI_STEM);
+    return deck>=0 && deck<2 && audio_available && (model.enabled & XZ_UI_STEM) && stems_on_track(audio_status[deck].state);
 }
 
 int xz_ui_runtime_pad(const struct xz_cue_event *event,unsigned *trace_flags) {
@@ -2919,9 +3713,10 @@ int xz_ui_runtime_pad(const struct xz_cue_event *event,unsigned *trace_flags) {
     }
     if(audio_available&&event->deck>=0&&event->deck<2){
         struct xz_audio_status status;
-        if(!xz_audio_get_status(event->deck,&status))stem_generation_sync_locked(event->deck,&status);
+        /* The press decides stem pad or hot cue on the track loaded now, not the last 10 Hz refresh. */
+        if(!xz_audio_get_status(event->deck,&status)){stem_generation_sync_locked(event->deck,&status);audio_status[event->deck].state=status.state;}
     }
-    if (event->deck >= 0 && event->deck < 2) deck_page[event->deck] = event->pad_page;
+    if (event->deck >= 0 && event->deck < 2) __atomic_store_n(&deck_page[event->deck],event->pad_page,__ATOMIC_RELEASE);
     if (event->sync && event->deck >= 0 && event->deck < 2) {
         unsigned bit = 1u << event->deck;
         int owned = !!(sync_owned & bit);
@@ -2992,13 +3787,37 @@ int xz_ui_runtime_pad(const struct xz_cue_event *event,unsigned *trace_flags) {
     return consumed||jump_consumed;
 }
 
+/* The pad colour the LED hook asked for last, per pad, with the pad page it was worked out for. When ui_mutex is
+   busy (a UI refresh holds it, on the owner tick or on the presenter), the hook gets this answer again instead of 0:
+   0 handed the pad back to stock's own colour for that LED packet, and a stem pad blinked to its hot cue colour
+   (owner 2026-11-28: "one of the stems buttons on the performance pads flickers" at the moment the waveforms
+   tore). Only the LED hook's thread asks (ui/native_led.c), so the cache is that thread's alone; a page change
+   since the answer drops it. */
+static struct { int page, answer, lit, valid; unsigned rgb; } pad_answer[2][8];
+static int pad_color_locked(int deck,int pad,int page,unsigned *rgb,int *lit);
 int xz_ui_runtime_pad_color(int deck,int pad,unsigned *rgb,int *lit) {
     if (!__atomic_load_n(&started,__ATOMIC_ACQUIRE) || deck < 0 || deck > 1 || pad < 0 || pad > 7) return 0;
-    if (pthread_mutex_trylock(&ui_mutex)) return 0;
-    if(xz_rhythm_lab_pad(deck,pad,rgb,lit)) {pthread_mutex_unlock(&ui_mutex);return 1;}
-    if(xz_wave_rider_pad(deck,pad,rgb,lit)) {
-        pthread_mutex_unlock(&ui_mutex);return 1;
+    struct xz_ui_lock_proof *proof=&xz_mods_ui_lock_proof_v1;
+    __atomic_add_fetch(&proof->pad_calls,1u,__ATOMIC_RELAXED);
+    int page=__atomic_load_n(&deck_page[deck],__ATOMIC_ACQUIRE);
+    if (pthread_mutex_trylock(&ui_mutex)) {
+        int cached=pad_answer[deck][pad].valid&&pad_answer[deck][pad].page==page;
+        __atomic_add_fetch(cached?&proof->pad_busy_cached:&proof->pad_busy_stock,1u,__ATOMIC_RELAXED);
+        uint32_t at=proof->pad_ring_head++%XZ_UI_LOCK_RING;
+        proof->pad_ring[at]=(ui_lock_mono_us()&~1u)|(cached?0u:1u);
+        if(!cached)return 0;
+        *rgb=pad_answer[deck][pad].rgb;*lit=pad_answer[deck][pad].lit;return pad_answer[deck][pad].answer;
     }
+    unsigned r=0;int l=0;
+    int answer=pad_color_locked(deck,pad,page,&r,&l);
+    pthread_mutex_unlock(&ui_mutex);
+    pad_answer[deck][pad].page=page;pad_answer[deck][pad].answer=answer;pad_answer[deck][pad].rgb=r;
+    pad_answer[deck][pad].lit=l;pad_answer[deck][pad].valid=1;
+    *rgb=r;*lit=l;return answer;
+}
+static int pad_color_locked(int deck,int pad,int page,unsigned *rgb,int *lit) {
+    if(xz_rhythm_lab_pad(deck,pad,rgb,lit))return 1;
+    if(xz_wave_rider_pad(deck,pad,rgb,lit))return 1;
     if(arcade_present) {
         *rgb=pad==3?0xd992f2:pad==7?0xffb95c:deck?0xffb95c:0x54ebed;
         unsigned cost=pad==1?3:pad==2?4:pad==3?6:0;
@@ -3008,25 +3827,27 @@ int xz_ui_runtime_pad_color(int deck,int pad,unsigned *rgb,int *lit) {
         if(pad==3&&arcade.drop_pending)*lit=beat_phase<.5;
         if(pad==3&&arcade.drop_visual_until>arcade.beat)*lit=1;
         if(pad==7){*rgb=arcade.phase_aligned?0x54ebed:0xffb95c;*lit=beat_phase<.24;}
-        pthread_mutex_unlock(&ui_mutex);return 1;
+        return 1;
     }
     struct xz_pc_stem_source pad_source;
-    if(!pc_source((unsigned)deck,&pad_source)||pad_source.pc){pthread_mutex_unlock(&ui_mutex);return 0;}
-    if(jump_state.page[deck]==1&&deck_page[deck]==3){
+    if(!pc_source((unsigned)deck,&pad_source)||pad_source.pc)return 0;
+    if(jump_state.page[deck]==1&&page==3){
         *rgb=xz_jump_page2_color(pad);*lit=1;
-        pthread_mutex_unlock(&ui_mutex);return XZ_LED_HUE;
+        return XZ_LED_HUE;
     }
     int slot=pad-(model.stem_bank==1?4:0);
-    int active = !((model.jump.enabled||jump_state.page[deck])&&deck_page[deck]==3) && slot>=0&&slot<4&&stem_controls_active(deck) && model.pad_feedback && deck_page[deck] == model.stem_page;
+    int active = !((model.jump.enabled||jump_state.page[deck])&&page==3) && slot>=0&&slot<4&&stem_controls_active(deck) && model.pad_feedback && page == model.stem_page;
     if (active) {
         int stem=xz_stem_pad_role(model.stem_order,model.deck[deck].stem_count,slot);
         xz_stem_pad_led(stem,model.stem_colors,model.deck[deck].muted,model.deck[deck].levels,model.deck[deck].bypass,rgb,lit);
     }
-    pthread_mutex_unlock(&ui_mutex); return active;
+    return active;
 }
+/* The LED hook's thread (stock's, real-time) reports the pad page with every LED packet: one atomic store, never
+   a wait for ui_mutex (it used to block here behind a whole UI refresh). */
 void xz_ui_runtime_pad_native_page(int deck,int page) {
     if (deck < 0 || deck > 1) return;
-    pthread_mutex_lock(&ui_mutex); deck_page[deck] = page; pthread_mutex_unlock(&ui_mutex);
+    __atomic_store_n(&deck_page[deck],page,__ATOMIC_RELEASE);
 }
 
 static int shortcut_touch(void *self, const struct xz_touch_status *status, const void *mode, int previous_down);
@@ -3741,6 +4562,8 @@ static void badge(uint16_t *pixels, uint32_t stride) {
     xz_ui_notice_restore(&notice_pixels,pixels,stride);
     xz_ui_render_native_buttons(pixels,stride,model.theme,xz_classic_stems_lamp(model.stems_overlay,xz_deck_layout_get()!=XZ_LAYOUT_TWO),
         model.connection.enabled&&model.connection.connected&&(shown||play),shown);
+    xz_ui_render_live_dot(pixels,stride,model.theme,model.live_sign);
+    badge_frame_cache.live=model.live_sign;
     badge_frame_cache.notice=async_notice;
     if(!shown)xz_ui_notice_badge(pixels,stride,model.theme,&async_notice,xz_game_milliseconds(),&notice_pixels);
     xz_metrics_draw(pixels,stride,model.theme,model.metrics_enabled,&model.metrics,xz_game_milliseconds());
@@ -3826,6 +4649,7 @@ static void profile_apply_locked(const struct xz_settings *saved,const char *ori
     xz_runtime_set_cues(saved->gate, saved->smart);
     model.enabled = xz_runtime_cue_flags();performance_publish_locked();
     tracklist_apply_locked(saved->recording_tracklist);
+    live_stems_apply_locked(xz_live_stems_setting_on(saved->live_stems));
     if (audio_available) { xz_audio_set_enabled(saved->stems); if (saved->stems) model.enabled |= XZ_UI_STEM; }
     model.fb_takeover=xz_sdk_ui_session_profile(&sdk_session,saved->fb_takeover);
     __atomic_store_n(&fb_takeover_active,model.fb_takeover,__ATOMIC_RELEASE);
@@ -3907,6 +4731,7 @@ static int render_mods_frame_mode(uint16_t *pixels, uint32_t width,
                 xz_ui_notice_restore(&notice_pixels,pixels,stride);
                 xz_ui_render_native_buttons(pixels,stride,badge_frame_cache.theme,badge_frame_cache.layout,
                     badge_frame_cache.vj,badge_frame_cache.takeover);
+                xz_ui_render_live_dot(pixels,stride,badge_frame_cache.theme,badge_frame_cache.live);
                 xz_ui_notice_badge(pixels,stride,badge_frame_cache.theme,&badge_frame_cache.notice,xz_game_milliseconds(),&notice_pixels);
                 xz_metrics_draw(pixels,stride,badge_frame_cache.theme,badge_frame_cache.metrics_enabled,&badge_frame_cache.metrics,xz_game_milliseconds());
                 if(play_notice_cache.text[0]&&xz_game_milliseconds()-play_notice_cache.at<250u)
@@ -3939,6 +4764,20 @@ static int render_mods_frame_mode(uint16_t *pixels, uint32_t width,
     /* Between shell frames there is nothing to refresh or draw; the receiver keeps the last frame. */
     int shell_path=xz_shell_runtime_frame&&shell_owns_locked();
     if(full_only&&(!shell_path||play_key.open||touch.visible||takeover_on_screen())){pthread_mutex_unlock(&ui_mutex);return 0;}
+    /* Commit a snapshot handed off by owner_tick right here at FIFO 26 (~20 us, zero provider calls). */
+    if(__atomic_load_n(&owner_handoff,__ATOMIC_ACQUIRE)==OWNER_READY_COMMIT){
+        uint32_t c0=ui_lock_mono_us();
+        int committed=0;
+        if(shell_path){
+            ui_refresh_commit_locked(&owner_snap,&owner_post);
+            uint32_t cnow=xz_game_milliseconds();
+            shell_ui_refreshed_ms=cnow?cnow:1;
+            committed=1;
+        }
+        __atomic_store_n(&shell_ui_refresh_pending,0,__ATOMIC_RELEASE);
+        ui_lock_proof_note(1,c0,ui_lock_mono_us(),committed);
+        __atomic_store_n(&owner_handoff,committed?OWNER_READY_FLUSH:OWNER_IDLE,__ATOMIC_RELEASE);
+    }
     if(!play_key_source_valid_locked()){
         play_key.open=0;play_key_dirty=1;__atomic_store_n(&play_key_visible,0,__ATOMIC_RELEASE);
     }
@@ -3952,9 +4791,9 @@ static int render_mods_frame_mode(uint16_t *pixels, uint32_t width,
         int owner_stale=!__atomic_load_n(&shell_ui_owner_seen,__ATOMIC_ACQUIRE)||now-owner>=200u;
         int fallback_due=age>=100u&&!(xz_shell_runtime_will_refresh&&xz_shell_runtime_will_refresh());
         if(!shell_path||!shell_ui_refreshed_ms||age>=200u||(owner_stale&&fallback_due)){
-            refresh();shell_ui_refreshed_ms=now?now:1;
+            refresh_timed(2,shell_path);shell_ui_refreshed_ms=now?now:1;
             __atomic_store_n(&shell_ui_refresh_pending,0,__ATOMIC_RELEASE);
-        }else if(age>=100u)__atomic_store_n(&shell_ui_refresh_pending,1,__ATOMIC_RELEASE);
+        }else if(age>=75u)__atomic_store_n(&shell_ui_refresh_pending,1,__ATOMIC_RELEASE);
     }
     if (connection && connection->version == 1 && connection->size == sizeof(*connection)) {
         memcpy(device_ip, connection->ipv4, sizeof(device_ip)); device_ip[15] = 0;
@@ -3965,7 +4804,7 @@ static int render_mods_frame_mode(uint16_t *pixels, uint32_t width,
         __atomic_store_n(&network_connected, model.connection.connected, __ATOMIC_RELEASE);
         model.connection.discoverable = connection->discovery != 0;
         model.connection.device_ip = device_ip;
-        model.connection.port = 50005;
+        model.connection.port = XZ_PORT_RECEIVER;
         model.connection.protocol = "VJFS / VJVP / VJTE + VJXZ";
         model.connection.stats_valid = connection->stats_valid != 0;
         model.connection.frame_hz = connection->frame_hz_milli / 1000.0f;
@@ -4158,6 +4997,8 @@ int xz_ui_runtime_start(int audio_ready, int key_ready, int stems_enabled) {
     __atomic_store_n(&fb_takeover_active, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&network_enabled, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&network_connected, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&owner_handoff, OWNER_IDLE, __ATOMIC_RELEASE);
+    ui_next_present_us = (uint64_t(*)(void))dlsym(RTLD_DEFAULT, "xz_receiver_next_present_us_v1");
     memset(&link_hold, 0, sizeof(link_hold));
     requested_stems = !!stems_enabled;
     model.settings_status = xz_settings_internal_save ? "SETTINGS SAVE ON THIS XZ" : "SETTINGS NOT SAVED: START FROM USB";
@@ -4170,6 +5011,7 @@ int xz_ui_runtime_start(int audio_ready, int key_ready, int stems_enabled) {
     model.enabled = xz_runtime_cue_flags();
     if (audio_ready && stems_enabled) model.enabled |= XZ_UI_STEM;
     tracklist_apply_locked(XZ_RECORDING_TRACKLIST_DEFAULT);
+    live_stems_default_locked();
     int restored = 0;
     if (xz_settings_internal_load) {
         struct xz_settings remembered, merged = settings_snapshot(); unsigned present = 0;
@@ -4185,6 +5027,7 @@ int xz_ui_runtime_start(int audio_ready, int key_ready, int stems_enabled) {
     if(xz_net_runtime_set_dhcp)xz_net_runtime_set_dhcp(saved_network_dhcp);
     if(xz_djlink_runtime_set_enabled)xz_djlink_runtime_set_enabled(model.pro_dj_link_decks);
     if(xz_link_runtime_set_enabled)xz_link_runtime_set_enabled(model.ableton_link);
+    live_stems_apply_locked(!!(model.enabled & XZ_UI_LIVE_STEMS)); /* the default or what a restore applied */
     settings_readonly = !xz_mods_may_write();
     if (settings_readonly) model.settings_status = "CHANGES LAST UNTIL REBOOT";
     performance_publish_locked();wave_configure();
@@ -4271,6 +5114,8 @@ void xz_ui_runtime_stop(void) {
     __atomic_store_n(&started, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&shell_ui_owner_seen,0,__ATOMIC_RELEASE);
     __atomic_store_n(&shell_ui_refresh_pending,0,__ATOMIC_RELEASE);
+    __atomic_store_n(&owner_handoff,OWNER_IDLE,__ATOMIC_RELEASE);
+    aux_poll_ms=0;
     __atomic_store_n(&visible, 0, __ATOMIC_RELEASE);
     if(xz_classic_mixer_runtime_stop)xz_classic_mixer_runtime_stop();
     pthread_mutex_lock(&ui_mutex);

@@ -218,7 +218,7 @@ assert listener.index('listen(server, 1)') < listener.index('&vj_listener_ready,
 assert listener.index('&vj_listener_ready, 0u') < listener.rindex('close(server)')
 discovery=extract('static void *vj_discovery_listener(')
 assert discovery.index('bind(fd,') < discovery.index('&vj_discovery_ready, 1u')
-assert '"VJXZ 1 %s 50005"' in discovery
+assert '"VJXZ 1 %s %d", ip, XZ_PORT_RECEIVER' in discovery
 assert 'mods_owns_native_touch()' in extract('ssize_t read(')
 assert '!mods_owns_native_touch()' in extract('static DFBResult hooked_input_get_event(')
 print('PASS source: bind-based readiness, discovery wire unchanged, duplicate raw touch paths gated')

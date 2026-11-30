@@ -11,6 +11,7 @@ static uint32_t probe_generation_add(uint32_t *,uint32_t,int);
 #include "../runtime.c"
 #undef __atomic_add_fetch
 #include <sys/mman.h>
+#include "../../ram/budget.h"
 /* Stock common::PcmReader layout, firmware 1.26, from the disassembly, for this test's
  * stock model (jump-skip report). Kept apart from the hook's own constants so the model
  * does not check the hook against itself. */
@@ -531,7 +532,96 @@ static void jump_ring_test(void)
     puts("PASS stock ring at a jump: moved window and cue buffers mixed; zero-fill, reset and stale base left as stock");
 }
 
+static int test_live_enabled;
+static int test_live_offers, test_live_deck, test_live_candidate;
+static uint32_t test_live_gen;
+int xz_live_stems_on(void) { return test_live_enabled; }
+void xz_live_stems_track(int deck, uint32_t gen, int candidate) {
+    ++test_live_offers; test_live_deck = deck; test_live_gen = gen; test_live_candidate = candidate;
+}
+int xz_live_stems_listed(int deck, uint32_t gen, struct xz_oc_live *out) { (void)deck; (void)gen; (void)out; return 0; }
+
+/* Regression: prepare_deck must offer live stems immediately when copy_demand != 0 (e.g. a RAM original-file
+ * copier paused for up to 90 s under remote_fetch_hold()) and the stick has no prepared stems root, while still
+ * recognizing prepared roots (CDJMODS/index.json, STEMS/, RX3_STEMS/). */
+static void live_offer_under_copy_demand_test(void)
+{
+    char root[] = "/tmp/xz-prep-XXXXXX";
+    assert(mkdtemp(root) != NULL);
+    char contents[512], track[600], probe[600];
+    snprintf(contents, sizeof(contents), "%s/Contents", root);
+    assert(mkdir(contents, 0700) == 0);
+    snprintf(track, sizeof(track), "%s/track.mp3", contents);
+    assert(!has_prepared_stems_root(track));
+
+    setup();
+    strcpy((char *)test_memory + 0x1300, track);
+    struct xz126_deck_source src;
+    assert(!xz126_deck_source_read(read_worker, NULL, 0x10000, 0, &src));
+    decks[0].generation = 77;
+    running = 1; enabled = 1;
+    test_live_enabled = 1; test_live_offers = 0; test_live_deck = -1; test_live_gen = 0; test_live_candidate = 0;
+
+    /* Hold the RAM copier lock (copy_demand = 1) with no active track-load window. */
+    assert(!xz_ram_track_load_window());
+    xz_ram_copy_lock(0);
+    assert(xz_ram_track_load_busy());
+    prepare_deck(0, src, 77);
+    xz_ram_copy_unlock();
+
+    assert(test_live_offers == 1 && test_live_deck == 0 && test_live_gen == 77 && test_live_candidate == 1);
+    assert(decks[0].live_generation == 77);
+    test_live_enabled = 0;
+    running = 0; enabled = 0; memset(decks, 0, sizeof(decks));
+
+    /* Verify prepared stems roots are detected cleanly by metadata only, AND when CDJMODS/index.json exists
+     * but does not list this track, a paused RAM copier (copy_pause(1) under remote_fetch_hold()) never
+     * deadlocks prepare_deck(). */
+    snprintf(probe, sizeof(probe), "%s/CDJMODS", root);
+    assert(mkdir(probe, 0700) == 0);
+    assert(!has_prepared_stems_root(track));
+    snprintf(probe, sizeof(probe), "%s/CDJMODS/index.json", root);
+    FILE *f = fopen(probe, "wb"); assert(f);
+    fputs("{\"schema\":\"overcue-index/1\",\"tracks\":{\"9\":{\"file_path\":\"/Contents/other.mp3\",\"bundle\":\"0123456789abcdef\",\"source_sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"source_size\":12345}}}", f);
+    fclose(f);
+    assert(has_prepared_stems_root(track));
+    f = fopen(track, "wb"); assert(f); fputs("live-track-bytes", f); fclose(f);
+    setup();
+    strcpy((char *)test_memory + 0x1300, track);
+    assert(!xz126_deck_source_read(read_worker, NULL, 0x10000, 0, &src));
+    decks[0].generation = 78;
+    running = 1; enabled = 1;
+    test_live_enabled = 1; test_live_offers = 0; test_live_deck = -1; test_live_gen = 0; test_live_candidate = 0;
+    xz_ram_copy_lock(0);
+    xz_ram_copy_pause(1);
+    assert(!xz_ram_track_load_busy());
+    prepare_deck(0, src, 78);
+    xz_ram_copy_unlock();
+    assert(test_live_offers == 1 && test_live_deck == 0 && test_live_gen == 78 && test_live_candidate == 1);
+    test_live_enabled = 0;
+    running = 0; enabled = 0; memset(decks, 0, sizeof(decks));
+    assert(unlink(track) == 0);
+    assert(unlink(probe) == 0);
+    snprintf(probe, sizeof(probe), "%s/CDJMODS", root);
+    assert(rmdir(probe) == 0);
+    assert(!has_prepared_stems_root(track));
+
+    snprintf(probe, sizeof(probe), "%s/STEMS", root);
+    assert(mkdir(probe, 0700) == 0);
+    assert(has_prepared_stems_root(track));
+    assert(rmdir(probe) == 0);
+
+    snprintf(probe, sizeof(probe), "%s/RX3_STEMS", root);
+    assert(mkdir(probe, 0700) == 0);
+    assert(has_prepared_stems_root(track));
+    assert(rmdir(probe) == 0);
+
+    assert(rmdir(contents) == 0 && rmdir(root) == 0);
+    puts("PASS prepare_deck offers live stems without blocking on copy_demand and detects prepared roots");
+}
+
 int main(void) {
+ live_offer_under_copy_demand_test();
  {struct xz_oc_open_diagnostics d={1,{"STEM WINDOW ALLOCATION FAILED: window=0 role=1 bytes=1536000 errno=12"}};
  struct cancel_context c={&decks[1],decks[1].generation};
  int old_enabled=enabled,old_running=running;enabled=running=1;

@@ -142,12 +142,17 @@ static void test_navigation(void) {
  open_source(&u,&m);
  struct xz_shell_view before=u.stack[1];
  assert(tap(&u,&m,xz_shell_source_rect(XZ_SHELL_SOURCE_BAR),out)==0&&!memcmp(&before,&u.stack[1],sizeof before));
- /* An unreadable stick: not selectable either. */
+ /* A stick whose library MODERN cannot read: selectable, and selecting it opens stock's browser for it (stock may
+    read it), as a stick without an export does. */
  sm.device[1].status=XZ_SHELL_DEVICE_UNREADABLE;
  open_source(&u,&m);
- assert(turn(&u,&m,1,out)==0&&u.stack[1].cursor==3);
- assert(tap(&u,&m,xz_shell_source_rect(1),out)==0&&tap(&u,&m,xz_shell_source_rect(1),out)==0&&u.stack[1].cursor==3);
- puts("PASS cable port and unreadable stick are skipped by encoder and touch; LINK still opens");
+ assert(turn(&u,&m,1,out)==0&&u.stack[1].cursor==2);
+ assert(push(&u,&m,out)==1&&out[0].kind==(enum xz_shell_action_kind)XZ_SHELL_ACT_SET_SOURCE&&out[0].id==XZ_SHELL_SRC_USB2&&
+  xz_shell_screen(&u)==XZ_SHELL_SOURCE);
+ open_source(&u,&m);
+ assert(tap(&u,&m,xz_shell_source_rect(1),out)==0&&u.stack[1].cursor==2);
+ assert(tap(&u,&m,xz_shell_source_rect(1),out)==1&&out[0].id==XZ_SHELL_SRC_USB2);
+ puts("PASS cable port is skipped by encoder and touch; LINK still opens; an unreadable stick opens stock's browser");
 }
 
 static void test_render(void) {

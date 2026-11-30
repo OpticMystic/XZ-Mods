@@ -14,8 +14,36 @@
 #define XZ_OC_DECODER_AREA (1024u * 1024u)
 #define XZ_OC_WINDOW_FRAMES (XZ_OC_RATE * 2u)
 struct xz_oc_page { uint64_t offset; uint32_t compressed, bytes; unsigned char sha[32]; };
+/* Where the pages of a live stem file come from (live_stems.h): no file on a stick, pages that appear over
+ * time. Worker threads only; never the audio thread. context is the stream's for as long as it is open. */
+struct xz_oc_page_source {
+    /* Fills one page's table entry and its compressed bytes. 0 there; 1 not published yet, ask again later;
+     * -1 the source is over for this track. */
+    int (*page)(void *context, unsigned role, uint32_t index, struct xz_oc_page *entry, unsigned char *compressed, uint32_t capacity);
+    /* 1 when pages [first, first + count) of a role are published. No waiting: a look at a bitmap. */
+    int (*have)(void *context, unsigned role, uint32_t first, uint32_t count);
+    /* The stream's worker says where it is, about every pass: the stem page under the playhead (UINT32_MAX
+     * before the timeline is aligned), the store's chunks and how many are built. May be NULL. */
+    void (*report)(void *context, uint32_t playhead_page, uint32_t chunks, uint32_t built);
+    /* The stream closed. May be NULL. */
+    void (*release)(void *context);
+    /* The stream's worker, every pass after report: 1 when the store covers the playhead XZ_OC_LIVE_LEAD_S ahead
+     * (or holds the whole track), so the deck plays its stems there; 0 otherwise. May be NULL. */
+    void (*coverage)(void *context, int covered);
+    /* The stream's worker, every pass after coverage: lined up (the store builds); the deck's position moved in the
+     * last half second; not lined up yet but being lined up (from the track file, or the playing deck); and, lined
+     * up, the chunks still to build before the store covers the playhead XZ_OC_LIVE_LEAD_S ahead. May be NULL. */
+    void (*state)(void *context, int aligned, int moving, int lining, uint32_t need);
+    /* The stream's worker, every pass after coverage: how far its store is built without a gap ahead of
+     * the playhead (0 when it does not cover the playhead; UINT32_MAX when it is built to the end of the track) and
+     * whether a store builds that is not whole yet. 1: the store builds nothing on the next pass, another deck has
+     * the stems server first (live_priority.h); 0: it builds. May be NULL (the stream then yields only while it is
+     * covered 30 s ahead and another live deck is short). */
+    int (*hold)(void *context, uint32_t lead_ms, int building);
+};
 struct xz_oc_file {
     FILE *file;
+    const struct xz_oc_page_source *live; void *live_context; unsigned live_role; /* a live file: file is NULL */
     struct xz_oc_page *pages;
     uint32_t page_count, cached_page[XZ_OC_PAGE_SLOTS], age[XZ_OC_PAGE_SLOTS], clock;
     uint64_t bytes;
@@ -53,7 +81,19 @@ void xz_oc_assets_release_audio(struct xz_oc_assets *);
 /* Worker-only bundle lookup. A missing exact path falls back to the complete
  * source SHA-256; no stem audio is decoded. Conflicting identities are refused. */
 int xz_oc_bundle(const char *source, char *folder, size_t capacity);
+/* 0 the frames; -1 the file cannot be read. A live file can also answer 1: a page is not published yet, the
+ * frames are not written, ask again later. */
 int xz_oc_read(struct xz_oc_file *, int64_t first, size_t frames, int16_t *stereo);
+/* A live bundle: the four files of a track as a provider describes them (live_stems.h). Role 0 drums,
+ * 1 harmonics, 2 vocal, 3 full mix. codec 1 zlib pages, 3 FLAC pages at 96 kHz, 4 FLAC pages at 44.1 kHz. */
+struct xz_oc_live {
+    uint64_t frames;
+    unsigned codec;
+    uint32_t page_count;
+    const struct xz_oc_page_source *source;
+    void *context;
+    uint64_t deck_frames; /* the stock reader's frames of the track, 0 unknown: checked against the file's decode */
+};
 /* Worker/desktop verification: checks every page and the complete indexed PCM hash. */
 int xz_oc_verify(struct xz_oc_file *);
 int xz_oc_verify_role(const char *path, uint64_t frames, const char *table_sha, const char *pcm_sha);
@@ -84,8 +124,24 @@ struct xz_oc_status {
     int stems_whole;
     /* The compressed files did not fit in RAM yet: stems stay off for this deck and nothing is read from the USB. */
     int waiting_ram;
+    /* How the timeline was lined up (live streams): enum xz_oc_aligned_from; the offset used (deck frames) and the
+       one the playing deck measured to check a track file's (0 until checked). */
+    int aligned_from;
+    float aligned_offset, checked_offset;
 };
+/* A live stream lines its stems up with the deck's own audio: from the playing deck, or (a deck cued and paused)
+   from the track file decoded on the stems worker as the stock player decodes it, then checked once the deck plays. */
+enum xz_oc_aligned_from { XZ_OC_ALIGNED_NOT, XZ_OC_ALIGNED_PLAYING, XZ_OC_ALIGNED_FILE, XZ_OC_ALIGNED_FILE_CHECKED,
+                          XZ_OC_ALIGNED_FILE_CORRECTED };
 struct xz_oc_stream *xz_oc_stream_open(const char *source, uint32_t rate, char *error, size_t capacity);
+/* A stream whose stems come from a live source. It has a store and nothing else: no windows, no RAM copy, no
+ * file on a stick. Where the store is not built the deck plays the full mix; the audio thread never waits for
+ * a page and none is fetched for the block being played. source is the track's path, for the log. On failure
+ * the source's release was called. */
+struct xz_oc_stream *xz_oc_stream_open_live(const struct xz_oc_live *, uint32_t rate, const char *source, char *error, size_t capacity);
+/* Seconds of built store ahead of the playhead before a live stream's stems switch in. Prepared stems use one
+ * second; a provider slower than playback would otherwise switch them in and out several times a second. */
+#define XZ_OC_LIVE_LEAD_S 4u
 struct xz_oc_open_diagnostics { unsigned failures; char failure[3][160]; };
 /* Preparation worker only; at most 3 attempts for ENOMEM/EAGAIN setup failures.
  * Cancellation is checked before/after each attempt and throughout backoff. */
@@ -131,4 +187,11 @@ int xz_oc_stream_has_wave(const struct xz_oc_stream *, unsigned role);
 int xz_oc_stream_neutral(const struct xz_oc_stream *);
 size_t xz_oc_stream_ram_bytes(const struct xz_oc_stream *);
 void xz_oc_stream_position(struct xz_oc_stream *,int32_t);
+/* The store, for the stem waveform drawn from it (stem_wave.h). Worker threads only, never the audio thread.
+ * info: 0 with the deck rate, the deck frames held and whether the stems come live; -1 no store yet.
+ * copy: deck frames [first, first + frames) of single 0-2 as 16-bit stereo, zeros outside the track; 1 copied,
+ * 0 not all built yet (nothing to use), -1 no store. Holds the store's reader count only for the copy. */
+int xz_oc_stream_store_info(struct xz_oc_stream *,uint32_t *rate,uint64_t *frames,int *live);
+int xz_oc_stream_store_copy(struct xz_oc_stream *,unsigned single,int64_t first,size_t frames,int16_t *stereo);
+int64_t xz_oc_stream_playhead(const struct xz_oc_stream *);
 #endif

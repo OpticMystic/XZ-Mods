@@ -30,7 +30,7 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
     report = {'host': str(args.host), 'observation_only': True, 'frames': []}
-    with socket.create_connection((str(args.host), 50010), timeout=3) as sock:
+    with socket.create_connection((str(args.host), 46710), timeout=3) as sock:
         sock.settimeout(5)
         for i in range(args.frames):
             start = time.monotonic()

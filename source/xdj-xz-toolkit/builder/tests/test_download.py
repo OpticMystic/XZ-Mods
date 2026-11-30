@@ -86,7 +86,7 @@ class DownloadTests(unittest.TestCase):
 
     def test_persistent_network_failure_has_a_bounded_retry(self):
         with patch.object(engines.urllib.request, 'urlopen', side_effect=URLError('offline')) as opened:
-            with self.assertRaises(URLError):
+            with self.assertRaisesRegex(engines.DownloadError, 'could not download artifact.zip from example.test.*open https://example.test/artifact.zip in a web browser'):
                 engines.download(self.record, self.folder, self.job)
         self.assertEqual(opened.call_count, 3)
         self.assertEqual(list(self.folder.iterdir()), [])
@@ -101,9 +101,21 @@ class DownloadTests(unittest.TestCase):
     def test_permanent_http_error_is_not_retried(self):
         error = HTTPError(self.record['url'], 404, 'Not found', {}, None)
         with patch.object(engines.urllib.request, 'urlopen', side_effect=error) as opened:
-            with self.assertRaises(HTTPError):
+            with self.assertRaisesRegex(engines.DownloadError, '404 Not found.*save the file as artifact.zip'):
                 engines.download(self.record, self.folder, self.job)
         self.assertEqual(opened.call_count, 1)
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_untrusted_certificate_is_not_retried_and_says_what_to_do(self):
+        import ssl
+        failure = URLError(ssl.SSLCertVerificationError(1, 'certificate verify failed: unable to get local issuer certificate'))
+        with patch.object(engines.urllib.request, 'urlopen', side_effect=failure) as opened:
+            with self.assertRaisesRegex(engines.DownloadError, 'could not verify the secure connection to example.test.*never skips this check.*save the file as artifact.zip'):
+                engines.download(self.record, self.folder, self.job)
+        # One attempt per verifier (operating system, then bundled roots); never a third, unverified one.
+        self.assertEqual(opened.call_count, len(engines.tls.contexts()))
+        for call in opened.call_args_list:
+            self.assertEqual(call.kwargs['context'].verify_mode, ssl.CERT_REQUIRED)
         self.assertEqual(list(self.folder.iterdir()), [])
 
     def test_http_redirect_is_refused(self):

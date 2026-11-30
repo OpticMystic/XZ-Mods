@@ -13,7 +13,7 @@ loader and notices. It contains no firmware application or keys.
 The loader was tested on the physical XZ in an isolated RAM directory. It staged
 the correct receiver, preserved an existing preload value, and added its own
 path only once. This did not restart the DJ application. The receiver protocol
-remains TCP 50005 and UDP discovery 50006.
+is TCP 46705 and UDP discovery 46706 (`network/ports.h`; 50005 and 50006 before 0.6.1).
 
 ## Port status
 

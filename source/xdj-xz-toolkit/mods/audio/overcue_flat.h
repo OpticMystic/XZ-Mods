@@ -48,14 +48,21 @@
 #endif
 #define XZ_OC_FLAT_ANCHORS 12u
 #define XZ_OC_FLAT_ANCHOR_TAIL_S 3u /* an anchor this close to its segment's end also wants the next segment */
+/* Forward lead built across held segments in the playing direction before back-filling behind the playhead. */
+#define XZ_OC_FLAT_AHEAD_S 30u
 /* Readers still inside after this long: the segment stays held and is tried again on a later pass. */
 #define XZ_OC_FLAT_QUIET_MS 200u
 /* A grant below this is no store at all, unless it holds the whole track: one segment cannot hold both sides of a
  * playhead near an edge, and the stream would flap between store and windows. */
 #define XZ_OC_FLAT_MIN_GRANT 2u
 
-/* Fills stem frames [first, first + frames) of one single; frames outside the file are zero. 0 on success. */
+/* Fills stem frames [first, first + frames) of one single; frames outside the file are zero. 0 on success, below 0
+ * when the single cannot be read. A live source may answer above 0: the frames are not there yet; the chunk is
+ * left for a later pass and nothing is counted as failed. */
 typedef int (*xz_oc_flat_reader)(void *context, unsigned single, int64_t first, size_t frames, int16_t *stereo);
+/* A live source's cheap test, asked before a chunk is tried: are stem frames [first, first + frames) of every
+ * single there? No waiting. NULL for stems from files, which are always there. */
+typedef int (*xz_oc_flat_have)(void *context, int64_t first, size_t frames);
 
 struct xz_oc_flat {
     uint32_t deck_rate, stem_rate, phases, taps;
@@ -75,7 +82,10 @@ struct xz_oc_flat {
     uint32_t *rank, *place;     /* worker scratch: segments most wanted first, and each segment's place in that list */
     int16_t *scratch;
     size_t scratch_frames;
+    float *work;                /* NEON builds: the scratch as float, 16-byte aligned (work_block holds it) */
+    void *work_block;
     xz_oc_flat_reader read;
+    xz_oc_flat_have have;       /* live sources only; set by the stream before the store is published */
     void *context;
 };
 
@@ -131,7 +141,8 @@ static inline void xz_oc_flat_destroy(struct xz_oc_flat *f) {
         if (f->seg) for (uint32_t s = 0; s < f->segments; s++) xz_oc_flat_drop(f, s);
         xz_stem_pool_leave(f->holder);
     }
-    free(f->kernel); free(f->phase_base); free(f->seg); free(f->ready); free(f->rank); free(f->place); free(f->scratch); free(f);
+    free(f->kernel); free(f->phase_base); free(f->seg); free(f->ready); free(f->rank); free(f->place); free(f->scratch);
+    free(f->work_block); free(f);
 }
 
 /* Deck frames a track of this length needs, 0 when it cannot be described. */
@@ -195,6 +206,13 @@ static inline struct xz_oc_flat *xz_oc_flat_create(uint32_t deck_rate, uint32_t 
     }
     f->scratch_frames = (size_t)ceil(XZ_OC_FLAT_CHUNK * ratio) + f->taps + 16;
     f->scratch = malloc(f->scratch_frames * 2 * sizeof(int16_t));
+#if defined(__ARM_NEON)
+    if (!f->direct) {
+        f->work_block = malloc(f->scratch_frames * 2 * sizeof(float) + 16);
+        if (!f->work_block) { xz_oc_flat_destroy(f); return NULL; }
+        f->work = (float *)(((uintptr_t)f->work_block + 15u) & ~(uintptr_t)15u);
+    }
+#endif
     f->ready = calloc(f->chunks, 1);
     f->seg = calloc(f->segments, sizeof(*f->seg));
     f->rank = malloc(f->segments * sizeof(*f->rank));
@@ -215,26 +233,82 @@ static inline int16_t xz_oc_flat_round(float value) {
     return value >= 32767.f ? 32767 : value <= -32768.f ? -32768 : (int16_t)(int32_t)(value + (value >= 0 ? 0.5f : -0.5f));
 }
 
-/* Worker: writes chunk `chunk` into its segment's extent `extent`, then marks it ready. */
+/* The stem frames [*low, *low + *count) a chunk is built from. */
+static inline void xz_oc_flat_chunk_span(const struct xz_oc_flat *f, uint32_t chunk, int64_t *low, size_t *count) {
+    uint64_t begin = (uint64_t)chunk * XZ_OC_FLAT_CHUNK, end = begin + XZ_OC_FLAT_CHUNK;
+    if (end > f->frames) end = f->frames;
+    if (f->direct) { *low = (int64_t)begin + f->direct_shift; *count = (size_t)(end - begin); return; }
+    *low = (int64_t)(begin * f->stem_rate / f->deck_rate) + f->base_low - (int64_t)(f->taps / 2) + 1;
+    *count = (size_t)((int64_t)((end - 1) * f->stem_rate / f->deck_rate) + f->base_high + (int64_t)(f->taps / 2) + 1 - *low);
+}
+
+/* Worker: writes chunk `chunk` into its segment's extent `extent`, then marks it ready. 0 built; 1 its stem frames
+ * are not there yet (live sources only; the chunk stays unbuilt); -1 the reader failed. */
 static inline int xz_oc_flat_build(struct xz_oc_flat *f, uint32_t chunk, int16_t *extent) {
     uint64_t begin = (uint64_t)chunk * XZ_OC_FLAT_CHUNK, end = begin + XZ_OC_FLAT_CHUNK;
     if (end > f->frames) end = f->frames;
     int16_t *base = extent + (size_t)(chunk % XZ_OC_FLAT_SEGMENT) * XZ_OC_FLAT_MAX_SINGLES * XZ_OC_FLAT_SINGLE;
     for (unsigned r = 0; r < f->singles; r++) {
         int16_t *out = base + (size_t)r * XZ_OC_FLAT_SINGLE;
+        int got;
         if (f->direct) {
-            if (f->read(f->context, r, (int64_t)begin + f->direct_shift, (size_t)(end - begin), out)) return -1;
+            if ((got = f->read(f->context, r, (int64_t)begin + f->direct_shift, (size_t)(end - begin), out))) return got < 0 ? -1 : 1;
             continue;
         }
         int64_t low = (int64_t)(begin * f->stem_rate / f->deck_rate) + f->base_low - (int64_t)(f->taps / 2) + 1;
         int64_t high = (int64_t)((end - 1) * f->stem_rate / f->deck_rate) + f->base_high + (int64_t)(f->taps / 2) + 1;
         if (high - low > (int64_t)f->scratch_frames) return -1;
-        if (f->read(f->context, r, low, (size_t)(high - low), f->scratch)) return -1;
+        if ((got = f->read(f->context, r, low, (size_t)(high - low), f->scratch))) return got < 0 ? -1 : 1;
         /* Stem frame of deck frame i is floor(i * stem_rate / deck_rate): carried by addition, exactly. */
         uint32_t phase = (uint32_t)(begin % f->phases), rest = (uint32_t)(begin * f->stem_rate % f->deck_rate);
         uint32_t step = f->stem_rate / f->deck_rate, step_rest = f->stem_rate % f->deck_rate;
         int32_t whole = (int32_t)((int64_t)(begin * f->stem_rate / f->deck_rate) - (int64_t)(f->taps / 2) + 1 - low);
-        for (uint64_t i = begin; i < end; i++) {
+        uint64_t i = begin;
+#if defined(__ARM_NEON)
+        /* The scratch as float once (exact), then four output frames per pass, each its own accumulator, so the
+           multiply-adds of one frame do not wait on each other's latency. Each frame's sum is the same sequence of
+           operations as the one-frame loop below: the store is bit for bit what it was. Before (r145, unit,
+           96 kHz -> 44.1 kHz): every tap converted its sample again, about 35 times per sample, 89 ms of a chunk's
+           131 ms (zig, no NEON at all) or 61 of 101 (GCC). */
+        if (f->work) {
+            size_t samples = (size_t)(high - low) * 2, at = 0;
+            for (; at + 8 <= samples; at += 8) {
+                int16x8_t v = vld1q_s16(f->scratch + at);
+                vst1q_f32(f->work + at, vcvtq_f32_s32(vmovl_s16(vget_low_s16(v))));
+                vst1q_f32(f->work + at + 4, vcvtq_f32_s32(vmovl_s16(vget_high_s16(v))));
+            }
+            for (; at < samples; at++) f->work[at] = (float)f->scratch[at];
+            const uint32_t span = f->taps * 2;
+            for (; i + 4 <= end; i += 4) {
+                const float *in[4], *k[4];
+                for (unsigned j = 0; j < 4; j++) {
+                    in[j] = f->work + 2 * (whole + f->phase_base[phase]);
+                    k[j] = f->kernel + (size_t)phase * span;
+                    whole += (int32_t)step; rest += step_rest;
+                    if (rest >= f->deck_rate) { rest -= f->deck_rate; whole++; }
+                    if (++phase == f->phases) phase = 0;
+                }
+                float32x4_t s0 = vdupq_n_f32(0), s1 = s0, s2 = s0, s3 = s0;
+                /* The next four frames' kernel rows, two cache lines per step: the table is 89 KB at 96 -> 44.1 kHz,
+                   larger than the A9's L1, and the A9 fetches nothing ahead by itself (unit: resampler 23.1 -> 18.8
+                   CPU-s for 180 s; all four rows at once before the loop made it slower, 26.1). */
+                const char *next = phase + 4 <= f->phases ? (const char *)(f->kernel + (size_t)phase * span) : NULL;
+                for (uint32_t t = 0; t < span; t += 4) {
+                    if (next) { __builtin_prefetch(next + t * 16); __builtin_prefetch(next + t * 16 + 32); }
+                    s0 = vmlaq_f32(s0, vld1q_f32(in[0] + t), vld1q_f32(k[0] + t));
+                    s1 = vmlaq_f32(s1, vld1q_f32(in[1] + t), vld1q_f32(k[1] + t));
+                    s2 = vmlaq_f32(s2, vld1q_f32(in[2] + t), vld1q_f32(k[2] + t));
+                    s3 = vmlaq_f32(s3, vld1q_f32(in[3] + t), vld1q_f32(k[3] + t));
+                }
+                int16_t *o = out + (i - begin) * 2;
+                o[0] = xz_oc_flat_round(vgetq_lane_f32(s0, 0) + vgetq_lane_f32(s0, 2)); o[1] = xz_oc_flat_round(vgetq_lane_f32(s0, 1) + vgetq_lane_f32(s0, 3));
+                o[2] = xz_oc_flat_round(vgetq_lane_f32(s1, 0) + vgetq_lane_f32(s1, 2)); o[3] = xz_oc_flat_round(vgetq_lane_f32(s1, 1) + vgetq_lane_f32(s1, 3));
+                o[4] = xz_oc_flat_round(vgetq_lane_f32(s2, 0) + vgetq_lane_f32(s2, 2)); o[5] = xz_oc_flat_round(vgetq_lane_f32(s2, 1) + vgetq_lane_f32(s2, 3));
+                o[6] = xz_oc_flat_round(vgetq_lane_f32(s3, 0) + vgetq_lane_f32(s3, 2)); o[7] = xz_oc_flat_round(vgetq_lane_f32(s3, 1) + vgetq_lane_f32(s3, 3));
+            }
+        }
+#endif
+        for (; i < end; i++) {
             const int16_t *in = f->scratch + 2 * (whole + f->phase_base[phase]);
             const float *k = f->kernel + (size_t)phase * f->taps * 2;
             float left, right;
@@ -332,21 +406,52 @@ static inline void xz_oc_flat_slide(struct xz_oc_flat *f, unsigned grant, int ke
     }
 }
 
-/* Worker: builds one missing chunk: the best-ranked held segment first, inside it the chunk nearest the playhead
- * (at the playhead, then ahead in the playing direction, then behind). 1 built one, 0 nothing to build, -1 the
- * reader failed. */
+/* Worker: one chunk. 1 built; 0 not now: a live source does not have its stem frames yet, so the caller goes on
+ * to the next chunk in its order; -1 the reader failed. With stems from files the answer is 1 or -1, as before
+ * live sources existed. */
+static inline int xz_oc_flat_try(struct xz_oc_flat *f, uint32_t chunk, int16_t *extent) {
+    if (f->have) {
+        int64_t low; size_t count;
+        xz_oc_flat_chunk_span(f, chunk, &low, &count);
+        if (!f->have(f->context, low, count)) return 0;
+    }
+    int built = xz_oc_flat_build(f, chunk, extent);
+    return built < 0 ? -1 : built ? 0 : 1;
+}
+
+/* Worker: builds one missing chunk. First builds ahead across held segments from the playhead in the playing
+ * direction up to XZ_OC_FLAT_AHEAD_S (30 s) so a playhead near the end of a 6 MiB segment never waits behind
+ * up to 31 backward-fill chunks; once the forward lead window is built (or unavailable on a live source),
+ * fills remaining chunks by segment rank, playhead-nearest first. 1 built one, 0 nothing to build (or, with a
+ * live source, nothing that is there yet), -1 the reader failed. */
 static inline int xz_oc_flat_build_next(struct xz_oc_flat *f, int64_t near, int reverse) {
     uint32_t pc = near <= 0 ? 0 : (uint64_t)near / XZ_OC_FLAT_CHUNK >= f->chunks ? f->chunks - 1 : (uint32_t)((uint64_t)near / XZ_OC_FLAT_CHUNK);
+    uint32_t ahead = (uint32_t)(((uint64_t)XZ_OC_FLAT_AHEAD_S * f->deck_rate + XZ_OC_FLAT_CHUNK - 1) / XZ_OC_FLAT_CHUNK);
+    if (!ahead) ahead = 1;
+    int tried;
+    if (!reverse) {
+        uint32_t limit = f->chunks - pc < ahead ? f->chunks : pc + ahead;
+        for (uint32_t c = pc; c < limit; c++) {
+            int16_t *extent = f->seg[c / XZ_OC_FLAT_SEGMENT];
+            if (extent && !f->ready[c] && (tried = xz_oc_flat_try(f, c, extent))) return tried;
+        }
+    } else {
+        uint32_t low = pc + 1 > ahead ? pc + 1 - ahead : 0;
+        for (uint32_t c = pc + 1; c-- > low;) {
+            int16_t *extent = f->seg[c / XZ_OC_FLAT_SEGMENT];
+            if (extent && !f->ready[c] && (tried = xz_oc_flat_try(f, c, extent))) return tried;
+        }
+    }
     for (uint32_t n = 0; n < f->segments; n++) {
         uint32_t s = f->rank[n];
         int16_t *extent = f->seg[s];
         if (!extent) continue;
         uint32_t first = s * XZ_OC_FLAT_SEGMENT, end = first + XZ_OC_FLAT_SEGMENT < f->chunks ? first + XZ_OC_FLAT_SEGMENT : f->chunks;
         uint32_t start = pc < first ? first : pc >= end ? end - 1 : pc;
-        if (!f->ready[start]) return xz_oc_flat_build(f, start, extent) ? -1 : 1;
-        if (reverse) for (uint32_t c = start; c-- > first;) if (!f->ready[c]) return xz_oc_flat_build(f, c, extent) ? -1 : 1;
-        for (uint32_t c = start; c < end; c++) if (!f->ready[c]) return xz_oc_flat_build(f, c, extent) ? -1 : 1;
-        for (uint32_t c = start; c-- > first;) if (!f->ready[c]) return xz_oc_flat_build(f, c, extent) ? -1 : 1;
+        if (!f->ready[start] && (tried = xz_oc_flat_try(f, start, extent))) return tried;
+        if (reverse) for (uint32_t c = start; c-- > first;) if (!f->ready[c] && (tried = xz_oc_flat_try(f, c, extent))) return tried;
+        for (uint32_t c = start; c < end; c++) if (!f->ready[c] && (tried = xz_oc_flat_try(f, c, extent))) return tried;
+        for (uint32_t c = start; c-- > first;) if (!f->ready[c] && (tried = xz_oc_flat_try(f, c, extent))) return tried;
     }
     return 0;
 }

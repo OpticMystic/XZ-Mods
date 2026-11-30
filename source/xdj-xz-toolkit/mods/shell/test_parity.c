@@ -65,11 +65,14 @@ static void test_tag_list(void) {
  open_list(&u,&m,XZ_SHELL_KEY_BROWSE,XZ_SHELL_BROWSE);
  const struct xz_shell_browse_row *r=xz_shell_browse_highlight(&u,&m);
  assert(r&&r->id==1000);
- /* TAG TRACK short adds the highlighted track, or removes it when it is on the list (XZ manual p.86). */
+ /* TAG TRACK pressed adds the highlighted track (XZ manual p.86); a track already on the list stays: only the
+    button held 1 s removes it (p.88, "When the cursor is set to a track registered in the tag list"). */
  assert(key(&u,&m,XZ_SHELL_KEY_TAG_TRACK)==1&&out[0].kind==XZ_SHELL_ACT_TAG_LIST&&out[0].id==XZ_SHELL_TAG_ADD&&out[0].value==1000);
  lib.tracks[0].tagged=1;
- assert(key(&u,&m,XZ_SHELL_KEY_TAG_TRACK)==1&&out[0].id==XZ_SHELL_TAG_REMOVE&&out[0].value==1000);
- /* Held, away from the TAG LIST, it asks nothing. */
+ assert(key(&u,&m,XZ_SHELL_KEY_TAG_TRACK)==0);
+ assert(key(&u,&m,XZ_SHELL_KEY_TAG_TRACK_HOLD)==1&&out[0].id==XZ_SHELL_TAG_REMOVE&&out[0].value==1000);
+ lib.tracks[0].tagged=0;
+ /* Held on a track that is not on the list, it asks nothing. */
  assert(key(&u,&m,XZ_SHELL_KEY_TAG_TRACK_HOLD)==0);
  /* The membership mark: the tagged row carries an amber check. */
  struct xz_shell_rect row=xz_shell_browse_rect(&u,&m,XZ_SHELL_BR_ROW,1);
@@ -91,7 +94,7 @@ static void test_tag_list(void) {
  bx_tracks(&b,&lib,XZ_SHELL_TAG_LIST);b.total=12;b.window_count=12;
  open_list(&u,&m,XZ_SHELL_KEY_TAG_LIST,XZ_SHELL_TAG_LIST);
  assert(key(&u,&m,XZ_SHELL_KEY_TAG_TRACK_HOLD)==1&&out[0].id==XZ_SHELL_TAG_REMOVE&&out[0].value==1000);
- assert(key(&u,&m,XZ_SHELL_KEY_TAG_TRACK)==1&&out[0].id==XZ_SHELL_TAG_REMOVE);
+ assert(key(&u,&m,XZ_SHELL_KEY_TAG_TRACK)==0); /* a short press removes nothing (p.88 step 4: 1 s) */
  key(&u,&m,XZ_SHELL_KEY_MENU);
  assert(push(&u,&m)==1&&out[0].id==XZ_SHELL_TAG_REMOVE);   /* REMOVE FROM TAG LIST first */
  /* to the TAG LIST group: CREATE PLAYLIST names it, SAVE asks for the playlist */

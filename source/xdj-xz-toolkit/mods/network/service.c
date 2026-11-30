@@ -18,6 +18,8 @@ extern void xz_djlink_runtime_service(void) __attribute__((weak));
 /* Ableton Link (link_runtime.h) rides it too. While on it asks for a 40 ms wake; the network work below keeps
    its own 100 ms pace. */
 extern unsigned xz_link_runtime_service(void) __attribute__((weak));
+/* crash_record.c: re-arm the fatal-signal recorder after stock rbp installs its own handlers (about once a second). */
+extern void xz_crash_record_service(void) __attribute__((weak));
 
 struct xz_net_service {
     pthread_mutex_t mutex;
@@ -29,8 +31,9 @@ struct xz_net_service {
     struct xz_net_command command;
     struct xz_net_view view;
     int queued, active, stopping, done, cancel;
-    int auto_dhcp, disable_dhcp;
-    uint64_t retry_at, auto_id;
+    int auto_dhcp, disable_dhcp, follow_dirty;
+    unsigned crash_tick;
+    uint64_t retry_at, auto_id, follow_at;
     unsigned retry_ms;
     unsigned stop_attempts;
     enum xz_net_result stop_result;
@@ -75,6 +78,7 @@ static void *worker(void *p) {
             if(idle<100&&!s->disable_dhcp&&!s->queued&&!s->stopping)continue;
             idle=0;
             if(xz_djlink_runtime_service){pthread_mutex_unlock(&s->mutex);xz_djlink_runtime_service();pthread_mutex_lock(&s->mutex);}
+            if(xz_crash_record_service&&++s->crash_tick>=10){s->crash_tick=0;pthread_mutex_unlock(&s->mutex);xz_crash_record_service();pthread_mutex_lock(&s->mutex);}
             if(s->disable_dhcp&&!s->queued&&!s->stopping){
                 s->disable_dhcp=0;
                 if(ticket&&v.applied_known){
@@ -83,7 +87,18 @@ static void *worker(void *p) {
                     }
                 }
             }
-            if(!ticket&&!s->queued&&!s->stopping&&s->auto_dhcp&&now(s)>=s->retry_at){
+            /* MODS DHCP at startup follows the stock player's address (follow.h): one address on eth0, the link
+               moves to a lease only when stock is on link-local, and back when the lease goes. Switching it off
+               undoes it (follow_dirty until settled). Not while a manual NETWORK trial owns the adapter. */
+            if(s->backend.follow&&!ticket&&!s->queued&&!s->stopping&&(s->auto_dhcp||s->follow_dirty)&&now(s)>=s->follow_at){
+                int enabled=s->auto_dhcp;pthread_mutex_unlock(&s->mutex);
+                struct xz_net_control fc=control(s,1500,0);struct xz_net_view fv=v;
+                enum xz_net_result fr=s->backend.follow(s->backend.context,enabled,&fc,&fv);
+                v=fv;publish(s,&v);pthread_mutex_lock(&s->mutex);
+                s->follow_at=now(s)+(fr==XZ_NET_PENDING?200:1000);
+                s->follow_dirty=enabled||fr!=XZ_NET_OK;
+            }
+            if(!s->backend.follow&&!ticket&&!s->queued&&!s->stopping&&s->auto_dhcp&&now(s)>=s->retry_at){
                 pthread_mutex_unlock(&s->mutex);
                 struct xz_net_snapshot snapshot={0};struct xz_net_error error={0};
                 struct xz_net_control detection=control(s,2000,0);
@@ -112,7 +127,9 @@ static void *worker(void *p) {
             }
         }
         if(s->stopping){
-            pthread_mutex_unlock(&s->mutex);enum xz_net_result stopped=ticket?restore(s,ticket,&v):XZ_NET_OK;
+            pthread_mutex_unlock(&s->mutex);
+            if(s->backend.follow)for(unsigned k=0;k<5;k++){struct xz_net_control fc=control(s,1500,0);if(s->backend.follow(s->backend.context,0,&fc,&v)==XZ_NET_OK)break;}
+            enum xz_net_result stopped=ticket?restore(s,ticket,&v):XZ_NET_OK;
             if(stopped==XZ_NET_OK){if(ticket)s->backend.release(s->backend.context,ticket);ticket=NULL;break;}
             pthread_mutex_lock(&s->mutex);s->stop_result=stopped;s->stop_attempts++;s->stopping=0;__atomic_store_n(&s->cancel,0,__ATOMIC_RELEASE);pthread_cond_broadcast(&s->changed);pthread_mutex_unlock(&s->mutex);continue;
         }
@@ -173,7 +190,7 @@ enum xz_net_result xz_net_service_start(struct xz_net_service **out,const struct
 }
 void xz_net_service_set_dhcp(struct xz_net_service *s,int enabled){
     if(!s)return;pthread_mutex_lock(&s->mutex);
-    if(s->auto_dhcp!=!!enabled){s->auto_dhcp=!!enabled;s->disable_dhcp=!enabled;
+    if(s->auto_dhcp!=!!enabled){s->auto_dhcp=!!enabled;s->disable_dhcp=!enabled;s->follow_dirty=1;s->follow_at=0;
         if(!enabled&&s->active&&(s->command.request_id&(UINT64_C(1)<<63)))__atomic_store_n(&s->cancel,1,__ATOMIC_RELEASE);
         s->retry_at=0;s->retry_ms=0;xz_wake_set(&s->wake);}
     pthread_mutex_unlock(&s->mutex);

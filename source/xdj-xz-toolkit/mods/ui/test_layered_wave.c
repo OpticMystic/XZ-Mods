@@ -89,6 +89,17 @@ int main(void){
  assert(xz_layered_pixel(&tb,&col,0)==0xffff&&xz_layered_pixel(&tb,&col,7)==(int)(((242>>3)<<11)|((170>>2)<<5)|(60>>3)));
  assert(xz_layered_pixel(&tb,&col,15)==(int)(((32>>3)<<11)|((83>>2)<<5)|(217>>3))&&px[(201-15)*536]==(uint16_t)xz_layered_pixel(&tb,&col,15));
  assert(xz_layered_pixel(&tb,&col,30)<0);
+ /* Masked normalization ignores unanalysed blocks and matches full normalization when all blocks are done. */
+ {
+  uint8_t mb[1800*3];memset(mb,0,sizeof mb);
+  for(unsigned i=600;i<1200;i++){mb[i*3]=30;mb[i*3+1]=40;mb[i*3+2]=50;} /* block 1 = sum 120; blocks 0 & 2 unanalysed (0) */
+  uint8_t done1[3]={0,1,0},done_all[3]={1,1,1};
+  assert(xz_wave_normalization_masked(mb,1800,XZ_LAYERED_STEMS,done1,3,600)==120);
+  /* Unmasked over all 3 blocks sees 2/3 zeros; masked over all 3 equals unmasked. */
+  assert(xz_wave_normalization_masked(mb,1800,XZ_LAYERED_STEMS,done_all,3,600)==xz_wave_normalization(mb,1800,XZ_LAYERED_STEMS));
+  uint8_t done0[3]={0,0,0};
+  assert(xz_wave_normalization_masked(mb,1800,XZ_LAYERED_STEMS,done0,3,600)==1);
+ }
  /* Out-of-range samples leave the stock column. */
  assert(!xz_layered_column(px,536,536,268,0,201,52,&tb,1,2,0,0,&col)&&!col.valid);
  printf("PASS layered waveform: ANLZ index/PPTH, PWV7 header offset, stems bundle, stacked layers, 3-band colours, bounds\n");

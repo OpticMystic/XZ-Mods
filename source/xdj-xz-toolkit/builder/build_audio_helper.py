@@ -3,6 +3,7 @@ import argparse
 from pathlib import Path
 import os
 import subprocess
+import tempfile
 
 
 def main():
@@ -16,7 +17,12 @@ def main():
                "-I", str(args.dr_libs), "-o", str(args.output)]
     if os.name == "nt":
         command.append("-lshell32")
-    subprocess.run(command, check=True)
+        # Version resource and manifest: antivirus models score unlabelled executables worse (GitHub #2).
+        from windows_resource import write
+        with tempfile.TemporaryDirectory() as folder:
+            subprocess.run([*command, str(write(folder, args.output, "XZ Mods audio helper"))], check=True)
+    else:
+        subprocess.run(command, check=True)
 
 
 if __name__ == "__main__":

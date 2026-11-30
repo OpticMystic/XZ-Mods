@@ -113,8 +113,9 @@ int xz_extra_lane_position_ms(const struct xz_extra_deck *d,uint32_t now_ms,int3
  int have=(d->known&K(ELAPSED))!=0;
  int64_t p=have?d->elapsed_ms:0;
  if(d->known&K(TIMELINE)){
-  int32_t projected;
-  if(xz_extra_project_ms(d,now_ms,&projected)){p=projected;have=1;}
+  /* The frame's own instant, with the drawing horizon (ledger 1e): the 50 ms one stopped the lanes short. */
+  double projected;
+  if(xz_extra_project_display_us(d,(uint64_t)now_ms*1000u+500u,&projected)){p=(int64_t)projected;have=1;}
  }else if((d->known&K(PLAYING))&&d->playing&&d->elapsed_at_ms){
   int32_t age=(int32_t)(now_ms-d->elapsed_at_ms);
   if(age<0)age=0;else if(age>1000)age=1000;

@@ -4,6 +4,8 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import re
+import time
 import unittest
 
 
@@ -13,6 +15,9 @@ BASH = shutil.which('bash') if os.name != 'nt' else r'C:\Program Files\Git\bin\b
 
 
 class ColdplugTest(unittest.TestCase):
+    SHELL = [BASH]
+    PATH = None
+
     def run_worker(self, mounts='', fds=('usb1', 'usb2'), on_sleep='', repeats=1,
                    missing_slot=None, blocked_slot=None):
         with tempfile.TemporaryDirectory(prefix='usb-coldplug-') as temp:
@@ -47,7 +52,9 @@ sleep() {
 ''' + '\n'.join('usb_coldplug_watch 42 "$fixture/proc" "$fixture/ram" 4 0'
                  for _ in range(repeats)), newline='\n')
             env = {**os.environ, 'fixture': root.as_posix()}
-            result = subprocess.run([BASH, script.as_posix()], env=env, text=True,
+            if self.PATH:
+                env['PATH'] = self.PATH
+            result = subprocess.run([*self.SHELL, script.as_posix()], env=env, text=True,
                                     capture_output=True, timeout=15)
             self.assertEqual(result.returncode, 0, result.stderr)
             notices = {slot: (proc / ('udev_' + slot)).read_text()
@@ -126,6 +133,32 @@ sleep() {
         self.assertEqual(notices['usb1'], 'mount /media/usb1/sda')
         self.assertEqual(notices['usb2'], '')
 
+    def test_mount_after_the_player_reads_is_left_to_the_stock_notice(self):
+        # GitHub #6, USB 2 at boot: the second stick's chain ran after the restart. Its own notice reaches the new
+        # player; a replay would be a second "mount" on the node.
+        log, notices = self.run_worker('/dev/sda1 /media/usb1/sda1 vfat rw 0 0\n', on_sleep='''
+    if [ "$ticks" = 1 ]; then
+        echo '/dev/sdb1 /media/usb2/sdb1 fuseblk rw 0 0' >> "$fixture/proc/mounts"
+    fi
+''')
+        self.assertIn('dev=sda1 action=mount slot=usb1 result=notified', log)
+        self.assertIn('dev=sdb1 action=none slot=usb2 result=left-to-stock-notice', log)
+        self.assertEqual(log.count('left-to-stock-notice'), 1)
+        self.assertEqual(notices['usb1'], 'mount /media/usb1/sda1')
+        self.assertEqual(notices['usb2'], '')
+
+    def test_no_regex_whole_line_grep(self):
+        # The unit's busybox 1.20 grep -x (regex) matched nothing where grep -xF matched (2026-11-25): the
+        # relaunched player came up without its stick. Whole-line matches in the loader use -F.
+        import re as _re
+        code = '\n'.join(l for l in LOADER.read_text().splitlines() if not l.lstrip().startswith('#'))
+        self.assertFalse(_re.search(r'grep -q?x(?!F)[a-zA-Z]* ', code))
+
+    def test_early_boot_verifier_does_not_hold_the_udev_chain(self):
+        source = LOADER.read_text()
+        delayed = source.split('A delayed verifier is armed."', 1)[1].split('Live insertion:', 1)[0]
+        self.assertIn(') </dev/null >/dev/null 2>&1 &', delayed)
+
     def test_loader_arms_launch_and_existing_startup_paths(self):
         source = LOADER.read_text()
         launch = source.split('launch_runtime_rbp() {', 1)[1].split('stage_optional_assets()', 1)[0]
@@ -133,6 +166,153 @@ sleep() {
         self.assertIn('usb_coldplug_start "$CURRENT_PID"', source)
         self.assertIn('usb_coldplug_start "$DELAYED_PID"', source)
         subprocess.run([BASH, '-n', LOADER.as_posix()], check=True)
+
+
+READER = r'''
+import os, re, select, sys, time
+root = sys.argv[1]
+fds = {}
+for slot in ('usb1', 'usb2'):
+    path = os.path.join(root, 'proc', 'udev_' + slot)
+    fds[slot] = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    os.open(path, os.O_WRONLY)  # held, so the node never reads EOF
+open(os.path.join(root, 'reader.ready'), 'w').close()
+seen = []
+def read_one():
+    # rbp read_sf_rbp: poll both nodes, read usb1 if readable, else usb2; one read() of up to 4095 bytes;
+    # "mount", skip white space, the rest of the buffer is the path (strcpy).
+    poll = select.poll()
+    for f in fds.values():
+        poll.register(f, select.POLLIN)
+    ready = {f for f, ev in poll.poll(200) if ev & select.POLLIN}
+    for slot in ('usb1', 'usb2'):
+        if fds[slot] in ready:
+            data = os.read(fds[slot], 4095)
+            # Measured on the unit (2026-11-25, node probe): /proc/udev_usbN keeps a notice written while nobody
+            # reads and returns pending notices one per read. A FIFO merges them, so split at each "mount" to
+            # give the reader what the real node gives it: one message each.
+            for message in re.split(rb'(?=mount)', data):
+                if message.startswith(b'mount'):
+                    seen.append((slot, message[5:].lstrip(b' \t\r\n\v\f').decode()))
+            return True
+    return False
+deadline = time.time() + 20
+while not seen and time.time() < deadline:       # the first notice (usb1)
+    read_one()
+# The player handles that mount (database load) and reads nothing until the watcher has finished.
+while not os.path.exists(os.path.join(root, 'worker.done')) and time.time() < deadline:
+    time.sleep(0.05)
+while read_one():
+    pass
+with open(os.path.join(root, 'seen.txt'), 'w') as f:
+    f.write('\n'.join('%s %s' % s for s in seen))
+'''
+
+
+@unittest.skipIf(os.name == 'nt', 'FIFO model of the stock proc nodes needs Linux')
+class StockReaderModelTest(unittest.TestCase):
+    SHELL = ['bash']
+    PATH = None
+
+    """GitHub #6, USB 2 dead after boot, against a model of the stock reader.
+
+    Stick 1 (the loader's) is mounted before the restart; stick 2's udev chain runs after it: the stock chain writes
+    stick 2's notice itself and the watcher sees the new mount. The model gives the reader what the real node gives
+    rbp (unit, 2026-11-25): notices kept until read, one per read. An earlier version of this test let a FIFO merge
+    the two notices into one bad path; the unit showed the node does not merge, so that was not the cause."""
+
+    def run_model(self, loader_text):
+        with tempfile.TemporaryDirectory(prefix='usb-coldplug-model-') as temp:
+            root = Path(temp)
+            proc, ram = root / 'proc', root / 'ram'
+            (proc / '42/fd').mkdir(parents=True)
+            ram.mkdir()
+            (proc / '42/stat').write_text('42 (rbp) S ' + '0 ' * 18 + '123 0\n')
+            (proc / 'mounts').write_text('/dev/sda1 /media/usb1/sda1 vfat rw 0 0\n')
+            (proc / 'uptime').write_text('100.00 0\n')
+            for number, slot in enumerate(('usb1', 'usb2')):
+                (proc / f'42/fd/{number}').write_text('/proc/udev_' + slot)
+                os.mkfifo(proc / ('udev_' + slot))
+            reader = subprocess.Popen(['python3', '-c', READER, str(root)])
+            for _ in range(100):
+                if (root / 'reader.ready').exists():
+                    break
+                time.sleep(0.05)
+            source = loader_text.split('# USB_COLDPLUG_BEGIN\n', 1)[1].split('# USB_COLDPLUG_END', 1)[0]
+            script = root / 'run.sh'
+            script.write_text(source + '''
+ls() {
+    for fd in "$2/"*; do
+        [ -f "$fd" ] && printf 'fd -> %s\n' "$(cat "$fd")"
+    done
+}
+ticks=0
+sleep() {
+    ticks=$((ticks + 1))
+    echo "$((100 + ticks)).00 0" > "$fixture/proc/uptime"
+    if [ "$ticks" = 2 ]; then
+        # stock chain for stick 2: mount, write_serialnum.sh, decrypt_autoexec.sh, then the notice (no newline)
+        echo '/dev/sdb1 /media/usb2/sdb1 fuseblk rw 0 0' >> "$fixture/proc/mounts"
+        printf 'mount %s' /media/usb2/sdb1 > "$fixture/proc/udev_usb2"
+    fi
+}
+usb_coldplug_watch 42 "$fixture/proc" "$fixture/ram" 5 0
+: > "$fixture/worker.done"
+''', newline='\n')
+            env = {**os.environ, 'fixture': str(root)}
+            if self.PATH:
+                env['PATH'] = self.PATH
+            result = subprocess.run([*self.SHELL, script.as_posix()], env=env,
+                                    text=True, capture_output=True, timeout=30)
+            reader.wait(timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            seen = [line.split(' ', 1) for line in (root / 'seen.txt').read_text().splitlines()]
+            return result.stdout, seen
+
+    @staticmethod
+    def valid(slot, path):
+        return re.fullmatch('/media/%s/sd[a-z][0-9]*' % slot, path) is not None
+
+    def test_late_mount_one_notice_per_message(self):
+        # The 0.6.0 loader: XZ_RELEASED_LOADER=<file>, or git (a worktree made on Windows has no usable git in WSL).
+        if os.environ.get('XZ_RELEASED_LOADER'):
+            released = Path(os.environ['XZ_RELEASED_LOADER']).read_text()
+        else:
+            got = subprocess.run(['git', '-C', str(ROOT), 'show', '7235e9c0:' + LOADER.relative_to(ROOT).as_posix()],
+                                 capture_output=True, text=True)
+            if got.returncode:
+                self.skipTest('set XZ_RELEASED_LOADER to the 0.6.0 orchestrator.sh')
+            released = got.stdout
+        # A late USB 2 mount: the stock chain's notice and, with the 0.6.0 worker, a replay of it. On the real node
+        # they arrive as two separate messages (measured), and a duplicate notice is harmless to the player
+        # (measured, unit_issue2_dup.py); the branch worker sends none.
+        log, seen = self.run_model(released)
+        usb2 = [p for s, p in seen if s == 'usb2']
+        self.assertEqual(usb2, ['/media/usb2/sdb1', '/media/usb2/sdb1'], seen)
+        log, seen = self.run_model(LOADER.read_text())
+        self.assertEqual([s for s, _ in seen], ['usb1', 'usb2'], seen)
+        self.assertTrue(all(self.valid(s, p) for s, p in seen), seen)
+        self.assertIn('result=left-to-stock-notice', log)
+
+
+# The unit's busybox version (1.20.2: its grep -x without -F matched nothing, which made the watcher skip every
+# replay on the unit) when its host build is there: XZ_BUSYBOX_120_DIR=<dir with sh, grep, awk, ... links>.
+BB120 = os.environ.get('XZ_BUSYBOX_120_DIR')
+
+
+@unittest.skipUnless(BB120 and os.name != 'nt', 'set XZ_BUSYBOX_120_DIR to a busybox 1.20.2 applet directory')
+class ColdplugBusybox120Test(ColdplugTest):
+    SHELL = [os.path.join(BB120 or '', 'sh')]
+    PATH = (BB120 or '') + ':/usr/sbin:/usr/bin:/sbin:/bin'
+
+    def test_loader_arms_launch_and_existing_startup_paths(self):
+        pass  # static checks and bash -n: covered by the bash class
+
+
+@unittest.skipUnless(BB120 and os.name != 'nt', 'set XZ_BUSYBOX_120_DIR to a busybox 1.20.2 applet directory')
+class StockReaderModelBusybox120Test(StockReaderModelTest):
+    SHELL = [os.path.join(BB120 or '', 'sh')]
+    PATH = (BB120 or '') + ':/usr/sbin:/usr/bin:/sbin:/bin'
 
 
 if __name__ == '__main__':

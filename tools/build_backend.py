@@ -41,6 +41,10 @@ for entry in distribution.files or []:
             target.parent.mkdir(parents=True,exist_ok=True)
             shutil.copyfile(path,target)
 
+# Downloads are verified by the operating system's verifier (truststore) and by bundled Mozilla roots (certifi);
+# a backend without them fails on PCs whose Windows store lacks a download host's root (GitHub #7).
+for module in ('truststore','certifi'):importlib.import_module(module)
+
 def windows_identity(temporary):
     """Version resource and app icon for the service exe. Antivirus heuristics weigh a PyInstaller
     bootloader with no publisher metadata and the stock PyInstaller icon heavily."""
@@ -61,6 +65,7 @@ with tempfile.TemporaryDirectory(prefix='xz-backend-package-') as temporary:
     pin.write_text(args.quad_profile_sha256 if quad else '')
     identity=windows_identity(temporary) if os.name=='nt' else []
     subprocess.run([sys.executable,'-m','PyInstaller','--noconfirm','--clean','--onedir','--debug=noarchive','--noupx',*identity,
+        '--hidden-import','truststore','--hidden-import','certifi','--collect-data','certifi',
         '--name','xz-mods-service','--distpath',temporary+'/dist','--workpath',temporary+'/work','--specpath',temporary,
         '--add-data',str(pin)+':builder','--paths',str(toolkit),'--add-data',str(toolkit/'builder/models.json')+':builder',
         str(toolkit/'builder/entry.py')],check=True,env={**os.environ,'PYINSTALLER_CONFIG_DIR':temporary+'/cache'})

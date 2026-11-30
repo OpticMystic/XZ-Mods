@@ -1,6 +1,6 @@
 ---
 interface: both
-settings: stems, stems_overlay, modern_stems, stem_order, stem_drums_color, stem_harmonics_color, stem_vocals_color
+settings: stems, stems_overlay, modern_stems, stem_order, stem_drums_color, stem_harmonics_color, stem_vocals_color, live_stems
 ---
 
 Stems split a track into its parts so you can mute them live. XZ Mods plays three stems per track: **VOCALS**, **HARMONICS** (everything melodic that is not a voice) and **DRUMS**. You mute them from the pads or from buttons on the screen, change their levels by sliding, and switch back to the whole track with **BYPASS**. Stems work on decks 1 and 2. Decks 3 and 4 have no stems.
@@ -37,6 +37,19 @@ When you load a track with prepared stems on deck 1 or 2, the player copies the 
 
 If you press **USB STOP** for the stick a deck plays from, stems whose whole track is already in memory keep working. Otherwise that deck's stems end and it plays the normal track.
 
+## Live stems from a computer
+
+**Experimental.** A computer on the same Pro DJ Link network can prepare stems while a track is loaded, so a track without prepared stems on the USB gets stems too. Two programs can do it: OverCue Desktop on its Live Stems page (version 2.2.70 or later on Windows, 2.2.69 on Mac), or the XZ Mods app itself (**Tools**, **Live stems**; see [The XZ Mods app](desktop-app)).
+
+1. Connect the computer to the same network as the XZ, so that both are on its Pro DJ Link.
+2. On the computer, start Live Stems in OverCue Desktop, or turn on **Live stems** in the XZ Mods app.
+3. On the XZ there is nothing to turn on: **LIVE STEMS** (MODS, **STEMS** on the section rail) is on by default. Until a computer serves live stems on the network, nothing about it shows on the play screen. Turn it off there if you do not want the XZ to ask.
+4. Load a track that has no prepared stems on deck 1 or 2. The deck asks the computer for its stems by itself.
+
+The deck plays the normal track until its stems are in the player's memory, then the stem buttons work as with prepared stems. Stems never play from the network: only what is already in memory plays, so a beat jump into a part that has not arrived yet plays the normal track there. If the computer goes away, the stems already in memory keep playing and the rest of the track plays normally.
+
+If both programs serve live stems on the network, the XZ uses the XZ Mods app. Both decks can ask at once, and both get their stems. The computer prepares one track at a time, the one asked for last first, so the other deck's stems take a little longer. Prepared stems on the USB always come first: a track that has them never asks the computer.
+
 ## Turn stems on
 
 Open MODS, choose **STEMS** on the section rail, and turn **USB STEMS** on. It is on by default. With it off, every pad keeps its normal job and the stem buttons say **STEMS ARE OFF** or **STEMS OFF**.
@@ -52,6 +65,7 @@ The STEMS page with USB stems on.
 4 @ 400,287 Stem buttons on screen | Where the stem buttons sit on the play screen. The outlined tile is the current layout.
 5 @ 400,350 STEM COLOURS | The colour of each stem. See [Stem colours](#stem-colours).
 6 @ 725,425 WORKS ON | The decks this page applies to. Decks 3 and 4 have no stems.
+7 @ 300,412 LIVE STEMS | Experimental, on by default. Stems that a computer on the Link prepares while the track is loaded. See [Live stems from a computer](#live-stems-from-a-computer).
 ```
 
 ## Stem buttons on the play screen

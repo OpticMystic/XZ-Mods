@@ -219,6 +219,39 @@ class LibraryRepairTests(unittest.TestCase):
                 repair.mutate(request, Job())
         self.assertEqual(self.pdb.read_bytes(), self.original)
 
+    def test_page_filled_into_the_partial_row_group_is_healthy(self):
+        """GitHub #8: rekordbox fills a page's heap into the unused tail of its last, partial row-index group. A healthy
+        export with such a page reads healthy (0.6.0: not_repairable, 'Database row points outside its heap')."""
+        path = fixture.write_export(self.root / repair.PDB, {7: '/Contents/test.wav'}, artists={1: 'a'})
+        data = bytearray(path.read_bytes())
+        # 17 artist rows: one full group and one row; the 17th starts exactly at the whole-group bound (4024).
+        def sized(ident, length):
+            return next(r for r in (fixture._artist_row(ident, 'x' * k) for k in range(400)) if len(r) == length)
+        rows = [sized(1 + i, 248) for i in range(15)] + [sized(16, 264), fixture._artist_row(17, 'tail')]
+        page = bytearray(4096)
+        heap = fixture.HEAP
+        for slot, row in enumerate(rows):
+            group, bit = divmod(slot, 16)
+            struct.pack_into('<H', page, 4096 - group * 36 - 6 - 2 * bit, heap - fixture.HEAP)
+            page[heap:heap + len(row)] = row
+            heap += len(row)
+        struct.pack_into('<H', page, 4096 - 4, 0xffff)
+        struct.pack_into('<H', page, 4096 - 36 - 4, 1)
+        page[:fixture.HEAP] = fixture._page_header(4, struct.unpack_from('<I', data, 4 * 4096 + 12)[0], len(rows),
+                                                   fixture.DATA_FLAGS, 4096 - 36 - 6 - heap, heap - fixture.HEAP,
+                                                   fixture.ARTISTS) + bytes(8)
+        last = fixture.HEAP + struct.unpack_from('<H', page, 4096 - 36 - 6)[0]
+        self.assertEqual(last, 4096 - 2 * 36)
+        self.assertLessEqual(last + len(rows[-1]), 4096 - 36 - (4 + 2))
+        data[4 * 4096:5 * 4096] = page
+        path.write_bytes(data)
+        self.assertEqual(repair._heap_end(4096, 136), 3788)
+        self.assertEqual(repair._heap_end(4096, 17), 4054)
+        self.assertEqual(repair._heap_end(4096, 16), 4060)
+        check = repair.inspect(self.root)
+        self.assertEqual(check['verdict'], 'healthy', check['findings'])
+        self.assertIsNone(check['repair'])
+
     def test_partial_page_or_non_history_damage_is_not_repaired(self):
         for damaged in (self.original[:-1], bytes(4096) + self.original[4096:]):
             self.pdb.write_bytes(damaged)

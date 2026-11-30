@@ -5,6 +5,8 @@
 #include <time.h>
 /* ram/budget.h; absent in the pure tests of this file. */
 extern int xz_ram_track_load_window(void) __attribute__((weak));
+extern int xz_ram_remote_fetch_hold(void) __attribute__((weak));
+extern void xz_ram_copy_pause(int) __attribute__((weak));
 
 int xz_ram_budget(uint64_t bytes, uint64_t allocated, uint64_t free_ram)
 {
@@ -31,21 +33,25 @@ int xz_ram_copy_all(unsigned char *destination, uint32_t bytes,
     unsigned char have[XZ_RAM_TRACK_LIMIT / XZ_RAM_COPY_PIECE / 8u];
     memset(have, 0, sizeof(have));
     uint32_t pieces = bytes / XZ_RAM_COPY_PIECE + (bytes % XZ_RAM_COPY_PIECE != 0), next = 0, copied = 0;
+    int paused = 0;
     for (uint32_t done = 0; done < pieces;) {
-        if (copy->cancelled(copy->context)) return -2;
+        if (copy->cancelled(copy->context)) { if (paused && xz_ram_copy_pause) xz_ram_copy_pause(0); return -2; }
         uint32_t at = copy->wanted ? copy->wanted(copy->context) : UINT32_MAX;
         int placed = at != UINT32_MAX && at < bytes;
         uint32_t piece = missing_from(have, pieces, placed ? at / XZ_RAM_COPY_PIECE : next);
         /* A track that is loading has the USB to itself, but for the pieces a playing consumer is about to
            read: those it would otherwise fetch itself, behind the same loading track, and wait for them.
            Wait in short steps so a cancel, and the consumer moving on, are still seen. */
-        if (xz_ram_track_load_window && xz_ram_track_load_window()) {
+        /* Also while a stems server reads a deck's track from this unit (round 6, ram/budget.c). */
+        if ((xz_ram_track_load_window && xz_ram_track_load_window()) || (xz_ram_remote_fetch_hold && xz_ram_remote_fetch_hold())) {
             uint32_t lead = placed && copy->lead ? copy->lead(copy->context) : 0;
             uint64_t start = (uint64_t)piece * XZ_RAM_COPY_PIECE;
             if (!lead || piece < at / XZ_RAM_COPY_PIECE || start >= (uint64_t)at + lead) {
+                if (!paused && xz_ram_copy_pause) { xz_ram_copy_pause(1); paused = 1; }
                 struct timespec wait = {0, 20000000}; nanosleep(&wait, NULL); continue;
             }
         }
+        if (paused && xz_ram_copy_pause) { xz_ram_copy_pause(0); paused = 0; }
         uint32_t offset = piece * XZ_RAM_COPY_PIECE, end = bytes - offset > XZ_RAM_COPY_PIECE ? offset + XZ_RAM_COPY_PIECE : bytes;
         while (offset < end) {
             int read = copy->read(copy->context, offset, destination + offset, end - offset);
@@ -57,6 +63,7 @@ int xz_ram_copy_all(unsigned char *destination, uint32_t bytes,
         have[piece >> 3] |= (unsigned char)(1u << (piece & 7u));
         ++done; next = piece + 1u < pieces ? piece + 1u : 0;
     }
+    if (paused && xz_ram_copy_pause) xz_ram_copy_pause(0);
     return copy->cancelled(copy->context) ? -2 : 0;
 }
 

@@ -319,8 +319,11 @@ static void test_tempo_pickup(void) {
  extra.deck[0].known=XZ_EXTRA_KNOWN(XZ_EXTRA_F_TEMPO)|XZ_EXTRA_KNOWN(XZ_EXTRA_F_TEMPO_RANGE);
  extra.deck[0].tempo_range=10;extra.deck[0].tempo_x100=500;extra.deck[0].tempo_revision=1;
  xz_deck_select_feedback(&d,&extra);
- assert(fader(LEFT,.2f).verdict==XZ_DS_SWALLOW);
- assert(fader(LEFT,.51f).verdict==XZ_DS_DELIVER);
+ {struct xz_ds_outcome held=fader(LEFT,.2f);
+  /* decks34 D3: held back by pickup, the move still reports where the hand is (a TEMPO marked held). */
+  assert(held.verdict==XZ_DS_SWALLOW&&held.slider_report&&held.event.kind==XZ_EXTRA_IN_TEMPO&&held.event.held&&
+         held.event.tempo_position==XZ_EXTRA_TEMPO_SPAN/5);}
+ assert(fader(LEFT,.51f).verdict==XZ_DS_DELIVER&&!fader(LEFT,.52f).slider_report);
  /* A late snapshot with the same revision must not undo a newer physical move. */
  xz_deck_select_feedback(&d,&extra);
  assert(fader(LEFT,.6f).verdict==XZ_DS_DELIVER);
@@ -534,20 +537,22 @@ static void test_global_track_restart(void) {
   assert(o.verdict==XZ_DS_DELIVER&&o.event.deck==side&&o.event.kind==XZ_EXTRA_IN_TRACK_PREV);
   assert(xz_deck_select_global_key(&d,side+1,0x4213,0,now).verdict==XZ_DS_SWALLOW);
   assert(xz_deck_select_global_key(&d,side+1,0x4213,1,now).verdict==XZ_DS_SWALLOW);
-  assert(xz_deck_select_global_key(&d,side+1,0x4213,2,now).verdict==XZ_DS_SWALLOW);
+  /* The release reaches the software deck (TRACK SEARCH held + jog, manual p.41). */
+  o=xz_deck_select_global_key(&d,side+1,0x4213,2,now);
+  assert(o.verdict==XZ_DS_DELIVER&&o.event.deck==side&&o.event.kind==XZ_EXTRA_IN_TRACK_PREV&&!o.event.pressed);
   o=xz_deck_select_global_key(&d,side+1,0x4212,0,now);
   assert(o.verdict==XZ_DS_DELIVER&&o.event.kind==XZ_EXTRA_IN_TRACK_NEXT&&o.event.deck==side&&o.event.pressed);
   assert(xz_deck_select_global_key(&d,side+1,0x4212,0,now).verdict==XZ_DS_SWALLOW);
   xz_deck_select_global_key(&d,side+1,0x4212,2,now);
   assert(xz_deck_select_global_key(&d,side+1,0x4213,0,now).verdict==XZ_DS_DELIVER);
   xz_deck_select_toggle(&d,side,NULL);
-  assert(xz_deck_select_global_key(&d,side+1,0x4213,2,now).verdict==XZ_DS_SWALLOW);
+  assert(xz_deck_select_global_key(&d,side+1,0x4213,2,now).verdict==XZ_DS_DELIVER);
   assert(xz_deck_select_global_key(&d,side+1,0x4213,0,now).verdict==XZ_DS_PASS);
   xz_deck_select_toggle(&d,side,NULL);
   assert(xz_deck_select_global_key(&d,side+1,0x4213,2,now).verdict==XZ_DS_PASS);
   assert(xz_deck_select_global_key(&d,side+1,0x4213,0,now).verdict==XZ_DS_DELIVER);
   xz_deck_select_route(&d,0);
-  assert(xz_deck_select_global_key(&d,side+1,0x4213,2,now).verdict==XZ_DS_SWALLOW);
+  assert(xz_deck_select_global_key(&d,side+1,0x4213,2,now).verdict==XZ_DS_DELIVER);
  }
 }
 
@@ -564,8 +569,24 @@ static void test_shift_sync_owner(void){
   k.op=2;assert(xz_deck_select_key(&d,&k,now).verdict==XZ_DS_SWALLOW);
  }
 }
+/* decks34 E3 (manual p.129): SHIFT + another key, then SHIFT within the window, is not the double press: a browse
+   key (channel 0, reported through xz_deck_select_other_key), TRACK SEARCH and LOAD on a stock deck. */
+static void gshift(unsigned op){(void)xz_deck_select_global_key(&d,1,XZ_DS_KEY_SHIFT,op,now);now+=60;}
+static void test_shift_combination_breaks_double(void){
+ for(int which=0;which<4;which++){
+  reset(1);gshift(0);
+  if(which==1){xz_deck_select_other_key(&d,0);}
+  if(which==2){(void)xz_deck_select_global_key(&d,1,0x4212,0,now);(void)xz_deck_select_global_key(&d,1,0x4212,2,now);}
+  if(which==3){(void)xz_deck_select_global_key(&d,1,XZ_DS_KEY_LOAD,0,now);(void)xz_deck_select_global_key(&d,1,XZ_DS_KEY_LOAD,2,now);}
+  gshift(2);gshift(0);gshift(2);
+  assert(away(LEFT)==(which==0));
+ }
+ reset(1);gshift(0);xz_deck_select_other_key(&d,2);gshift(2);gshift(0);gshift(2);assert(away(LEFT)); /* the other side's key */
+ puts("PASS decks34 E3: SHIFT + browse key, TRACK SEARCH or LOAD then SHIFT is no double press");
+}
 int main(void) {
  test_shift_sync_owner();
+ test_shift_combination_breaks_double();
  for(int side=0;side<2;side++){
   reset(1);
   for(int end=0;end<3;end++){

@@ -9,6 +9,7 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
+#include "network/ports.h"
 
 /* One bounded transfer between explicit USB-link addresses. The invoking shell
  * chooses stdin/stdout; the network peer can never supply a path or command. */
@@ -21,7 +22,7 @@ int main(int argc, char **argv) {
     struct sockaddr_in local = {0}, peer = {0};
     struct in_addr expected;
     if (inet_pton(AF_INET, argv[3], &local.sin_addr) != 1 || inet_pton(AF_INET, argv[4], &expected) != 1) return 2;
-    local.sin_family = AF_INET; local.sin_port = htons(50008);
+    local.sin_family = AF_INET; local.sin_port = htons(XZ_PORT_TRANSFER);
     int listener = socket(AF_INET, SOCK_STREAM, 0), one = 1;
     if (listener < 0) return 1;
     setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));

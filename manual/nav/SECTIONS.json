@@ -66,7 +66,7 @@
       "title": "Filter {modern}",
       "level": 3,
       "chapter": "browse.md",
-      "sha256": "918df63eb09d52a799f67e4bca6b170932cfdcc027b324d1e99e346dd7f20c0f",
+      "sha256": "718598f20371271c2ca45aad0d1f1adad15b6eea1b6b3f90bb1b97b5c842b43a",
       "flows": [
         "filter"
       ],
@@ -138,6 +138,16 @@
       "flows": null,
       "reason": "closed_stock_firmware",
       "detail": "The closed stock firmware owns this screen or operation."
+    },
+    {
+      "section": "browse#filter-by-my-tag",
+      "title": "Filter by MY TAG {classic}",
+      "level": 3,
+      "chapter": "browse.md",
+      "sha256": "e622096acf58cfda4825391c5a578fbaeb863120a0296715cccc1de20fcfe0de",
+      "flows": null,
+      "reason": "informational",
+      "detail": "Explains what the player shows or does; no separate navigation procedure is scripted for it."
     },
     {
       "section": "browse#browse-settings",
@@ -387,7 +397,7 @@
       "title": "XZ Screen {experimental}",
       "level": 3,
       "chapter": "desktop-app.md",
-      "sha256": "2ad9423fb8bebcab47c8aab862fc529b90fbb9202840c3548231ec4c81531046",
+      "sha256": "b6225b80812019c0e5070eb6eb08587412027c9dd40e6817fc9fcde751b24b30",
       "flows": null,
       "reason": "desktop_platform",
       "detail": "Desktop app actions require a separate desktop capture task."
@@ -468,6 +478,16 @@
       "level": 3,
       "chapter": "desktop-app.md",
       "sha256": "e8bc9e2c6f925bb5ef527ac3284708dcc259e6b75d33bd8e0d364b425a3efcbb",
+      "flows": null,
+      "reason": "desktop_platform",
+      "detail": "Desktop app actions require a separate desktop capture task."
+    },
+    {
+      "section": "desktop-app#live-stems",
+      "title": "Live stems {experimental}",
+      "level": 3,
+      "chapter": "desktop-app.md",
+      "sha256": "d8a487da910a4644e05c4bdf56c584f775e64bc80330443ca158325e36cc6651",
       "flows": null,
       "reason": "desktop_platform",
       "detail": "Desktop app actions require a separate desktop capture task."
@@ -954,7 +974,7 @@
       "title": "SYNC on decks 3 and 4 {experimental}",
       "level": 3,
       "chapter": "four-decks.md",
-      "sha256": "2fa00dc9a9dec29578ec329d9ed35b62b2491d6c0825c1d8fa07efe8011baed0",
+      "sha256": "9a065c2d1384a1853895dec8188a5de4465e2800bb8a6dffd49249905fab599b",
       "flows": [
         "nav-c-player-3",
         "nav-c-player-4"
@@ -1253,7 +1273,7 @@
       "title": "STEMS",
       "level": 2,
       "chapter": "mods-menu.md",
-      "sha256": "702be55f4a14952af2e28764ed8d239df46ed68b32be634552d7f999e14fdbb2",
+      "sha256": "48b98aca96b1e1b6b81e4764366ab2ec92577fae91c8a8c9a3100f7db12d5447",
       "flows": [
         "mods-stems",
         "mods-stems-values",
@@ -1910,11 +1930,21 @@
       "detail": "Explains what the player shows or does; no separate navigation procedure is scripted for it."
     },
     {
+      "section": "stems#live-stems-from-a-computer",
+      "title": "Live stems from a computer",
+      "level": 2,
+      "chapter": "stems.md",
+      "sha256": "ca395f268e2dd5858cd3a67d3bc7b4fa3f730c50ede38d7b859039917b20dce0",
+      "flows": null,
+      "reason": "informational",
+      "detail": "Explains what the player shows or does; no separate navigation procedure is scripted for it."
+    },
+    {
       "section": "stems#turn-stems-on",
       "title": "Turn stems on",
       "level": 2,
       "chapter": "stems.md",
-      "sha256": "c93df8e9c7d3fd1f6d77f16b1810f68a635010b493dce311bb7b51d928720648",
+      "sha256": "08f83b116120a69bf7c69dc58a876eaf9397f7e75cb9301597dcc501b81470ec",
       "flows": [
         "nav-a-stem-toggle"
       ],

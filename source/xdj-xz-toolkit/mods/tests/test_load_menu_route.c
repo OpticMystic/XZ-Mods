@@ -5,7 +5,12 @@
 #ifdef NDEBUG
 #error LOAD menu route tests require assertions
 #endif
+/* usb[0].lib below is the browse fixture's library cast to struct xz_shlib: only its address is used. Since
+   fix/060-controls 02793046 the runtime reads the browse stick's MY TAGs from it; the fixture has none. */
+#define xz_shlib_tag_count lmr_fixture_tag_count
 #include "../shell_runtime.c"
+#undef xz_shlib_tag_count
+uint32_t lmr_fixture_tag_count(const struct xz_shlib *lib){(void)lib;return 0;}
 #include "../shell/shell_internal.h"
 #include "../shell/browse_fixtures.h"
 #include <assert.h>
@@ -46,6 +51,9 @@ static void start(int mixer,int focus,int decks){
  __atomic_store_n(&enabled,1,__ATOMIC_RELEASE);__atomic_store_n(&interface_modern,1,__ATOMIC_RELEASE);
  refreshed=1;memset(&handoff,0,sizeof handoff);memset(&contacts,0,sizeof contacts);memset(&touch_state,0,sizeof touch_state);
  memset(&push_state,0,sizeof push_state);
+ /* LOAD twice within 500 ms on DECK 1/2 outside the LOAD menu is stock's Instant Doubles (fix/060-controls
+    a0687bf7); every case starts from a first press, though the cases run within 500 ms of each other. */
+ memset(&load_taps,0,sizeof load_taps);
  fx_model_full(&model,&fixture_track);
  bx_tracks(&browse,&library,XZ_SHELL_BROWSE);browse.media_generation=7;browse.source_name="USB1";
  model.browse=&browse;model.deck_count=decks;model.wave_order=mixer;model.clock_ms=1000;

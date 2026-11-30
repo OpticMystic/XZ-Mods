@@ -42,7 +42,7 @@ def main():
     # A higher accepted floor cannot be replaced by an older signed manifest.
     seq=struct.unpack_from('<I',original,12)[0];digest=hashlib.sha256(original[:512]).hexdigest()
     floor=f'{seq+1:08x} {digest} N\n'.encode();stage(r+'/usb/VJTOOLS/ota/accepted',floor)
-    downgrade=command(host,f'{r}/xz-updater-final check {r}/usb http://169.254.168.58:50009; echo DOWNGRADE_STATUS=$?')
+    downgrade=command(host,f'{r}/xz-updater-final check {r}/usb http://169.254.168.58:46709; echo DOWNGRADE_STATUS=$?')
     assert 'DOWNGRADE_STATUS=1' in downgrade,downgrade
     record={'remote':r,'apply':applied,'accept_other_runtime_rejected':accept,'rollback':rejected,'failed_slot_suppressed':suppressed,'base_recovery':rollback,'malformed_signed_manifests':vectors,'downgrade':downgrade,'pid_unchanged':'4495','real_usb_written':False,'live_runtime_replaced':False}
     a.evidence.parent.mkdir(parents=True,exist_ok=True);a.evidence.write_text(json.dumps(record,indent=2)+'\n');print(json.dumps(record,indent=2))

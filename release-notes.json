@@ -1,6 +1,72 @@
 {
   "releases": [
     {
+      "version": "0.6.2",
+      "date": "2026-11-29",
+      "title": "Big rekordbox libraries open in MODERN in seconds, decks 3 and 4 loop, slip, quantize and sync as the player does, MODERN finds every USB drive, MY TAG filter, other players can browse the XZ's USB again, and live stems from a computer (experimental)",
+      "features": [
+        "MODERN's FILTER panel filters by MY TAG: tick the tags you gave tracks in your DJ software, then ALL TAGS (tracks with every tag) or ANY TAG (tracks with at least one). TRACK FILTER works as on the player: press it to turn the filter on or off, hold it for a second for the conditions. The conditions are kept for each USB.",
+        "Live stems from a computer (experimental, on by default; switch them off in MODS > STEMS > LIVE STEMS). A track without prepared stems on the USB gets stems from OverCue Desktop's Live Stems or from the XZ Mods app on the same Pro DJ Link network, on deck 1 or 2, whenever one of them is on the network; without one, nothing changes on the XZ. With OverCue Desktop, both decks asking at once got their stems in 10 of 10 tests, listed 3 to 13 seconds after the ask. The deck plays the normal track until the stems are in memory; stems never play from the network.",
+        "Live stems on two decks at once: the deck you hear (playing, with its channel on air) now gets its stems first, and the other deck's stems wait until the first deck is well ahead. In a test with OverCue Desktop and two tracks started together, the deck on air had its stems 58 to 60 seconds after PLAY instead of 225 to 277, and after swapping the faders the newly audible deck played the full track over its muted stems for 13 to 16 seconds instead of 44 to 47. A waiting deck shows WAITING FOR DECK 1 (or 2) on PLAY, and stem buttons are dimmed while the stems cannot act yet.",
+        "Live stem waveforms draw as the stems arrive, starting at the playhead and filling outward in both directions. Sections that are ready draw in STEMS colours while the rest stays in 3BAND until analyzed, and the placeholder notice clears as soon as the first stem blocks appear. Before, a track had to finish arriving before any stem waveform appeared; on the XZ, the first stem blocks now appear about 4 seconds after stems become usable, with STEMS waveforms drawing at 15% built."
+      ],
+      "fixes": [
+        "Big rekordbox libraries open in MODERN in seconds. A 19,500-track library had not finished opening after 10 minutes on the XZ and now opens in about 8 seconds; 40,000 tracks in about 17 seconds. Lists, search and playlists of such a library build from what the open already read: on a computer, the first track list of 19,500 tracks took 236 seconds before and under a quarter of a second now (GitHub #8).",
+        "While one USB's library opens, the other USB can be browsed and loaded from, and pulling out or putting in a stick is noticed within a second. Before, the other USB read NOT CONNECTED until the open had finished, and a stick change went unnoticed meanwhile (GitHub #8).",
+        "Tracks without an artist, album or genre show none in MODERN's lists, INFO and deck panels. Before, they showed the title of the library's first track (all 47 such tracks on one 1,559-track USB) (GitHub #8).",
+        "Repair library in the app no longer calls a healthy library damaged. A healthy 1,559-track USB was reported as not repairable (\"Database row points outside its heap\"); it now reads healthy. Nothing was ever written on that verdict (GitHub #8).",
+        "Scrolling waveforms on PLAY stay smooth at the screen's full 61.5 Hz refresh rate without brief pauses. A crystal-locked VSYNC flywheel now bridges intermittent kernel VSYNC interrupt misses inside vertical blanking, and UI status refreshes gather data outside the screen lock: in our two-deck live-stems and browsing tests, frame pauses of 30 ms or more dropped from 48.8 a minute to 0.3 to 0.7 a minute, uncopied frame drops fell from 211 to 0, and UI lock holds over 4 ms fell from 37.3 a minute (up to 33 ms) to 0, with zero torn lane refreshes.",
+        "Decks 3 and 4: loading a track onto deck 3 or 4 while other decks play no longer causes load-time audio dropouts. Track opening, parsing, and MP3 decode cache pre-faulting now run off the real-time audio workers on a background loader thread: across 15-minute four-deck soaks, real-time worker minor page faults during loads fell by 99% (129 before, 0 to 1 per run after) and peak synchronous load stalls dropped from 293 ms to under 11 ms.",
+        "Decks 3 and 4: VINYL SPEED ADJUST now matches the player's own touch brake and release start ramps (up to 5.5 seconds across the full knob curve) and follows live UTILITY > VINYL SPEED ADJUST mode changes (TOUCH & RELEASE, TOUCH, and RELEASE) for PLAY, PAUSE, and platter touch and release.",
+        "Decks 3 and 4: MP3 files tagged with lowercase Lame3.100 encoder headers now align to the same beat-grid timeline as decks 1 and 2 (correcting a 25 ms early offset to 0.0 ms on hardware). MODERN's rekordbox database parser also handles third-party exporter edge cases (high-byte Latin-1 strings, odd UTF-16 lengths, ratings over 5, and alternate track subtypes) without dropping pages.",
+        "Reloading a track whose live stems are already cached on the server now brings the stems back within a second, even while the other deck is separating a new track, instead of waiting behind it. Removing repeated USB track hashing during live-stem loads also cut alignment start times across 15-minute two-deck soaks from 36 to 43 seconds median to 24 seconds, with reloads starting from 0.0 seconds in 3 of 4 repeats (was 40 to 47 seconds).",
+        "Longer tracks keep their full live stems in memory without unnecessary refusals. The memory budget now counts a conservative share of clean, unmapped USB file cache while keeping its 64 MB safety reserve intact: in our two-deck 96 kHz test, a 6:47 track now holds all 35 of 35 segments with 0 memory refusals (before, it was refused and capped at 21 to 26 segments). Live stems also build up to 30 seconds ahead of the playhead across segments before filling behind it.",
+        "Two devices reading the XZ's USB over Pro DJ Link at the same time (other players, rekordbox, a stems computer) no longer stop the XZ's player. Before, two readers stopped it within 9 to 41 seconds; with the fix two readers ran 10 of 10 five-minute tests and three readers 3 of 3.",
+        "A stems computer reading tracks from the XZ while a deck plays no longer has its reads refused halfway (about 7 refusals a minute before, none after). OverCue Desktop's requests while decks played went from 0 of 6 to 20 of 20.",
+        "MODERN finds every USB drive the player itself mounts: portable SSDs and hard drives, sticks behind a hub or card reader, and drives with two partitions. Before, MODERN missed 7 of 12 such layouts that CLASSIC read.",
+        "MODERN reads the whole rekordbox library. Before, part of the library was skipped: on one 1559-track USB, 848 tracks showed no artwork, 168 no album and 441 no genre in MODERN. Now none are missing.",
+        "Very large libraries open in MODERN. With 60,000 tracks, 8 of 9 lists stayed at LIST NOT READ YET; now every list opens.",
+        "A USB whose library MODERN cannot read opens in the player's own browser instead of a dead end.",
+        "Loading a track to deck 2 from MODERN while deck 1 plays loads it paused at the start, as the player's own LOAD does. Before, it started playing at deck 1's position (3 of 3 tests).",
+        "Pressing LOAD twice in MODERN makes Instant Doubles: the deck takes the other deck's track at its position, as on the player.",
+        "TRACK SEARCH (and holding it with the jog) on decks 1 and 2 moves through the MODERN list the track came from. Before, it did nothing after a MODERN load (0 of 4 tests; 4 of 4 now).",
+        "NEEDLE SEARCH on the waveform overview works on decks 1 and 2 in MODERN, with NEEDLE LOCK as on the player (8 of 8 cases match the player; before 2 of 8).",
+        "TAG TRACK: a press adds a track to the TAG LIST and only holding the button removes it, as on the player. Before, a press on a listed track removed it.",
+        "A track turns green (played) after about a minute of play, as on the player, not as soon as it loads.",
+        "ON AIR shows on decks 1 and 2 in MODERN, following UTILITY > ON AIR DISPLAY.",
+        "Decks 3 and 4: holding LOOP IN for a second keeps playing into its 4-beat loop instead of jumping back about 2 beats.",
+        "Decks 3 and 4: with SLIP on, leaving a loop and releasing a scratch go back to where the track would have been (was up to 6.8 seconds behind); Slip Scratch Play works.",
+        "Decks 3 and 4: REVERSE with QUANTIZE on turns on the next beat (was up to 180 ms off the beat).",
+        "Decks 3 and 4: 4/8 BEAT on a paused loop halves or doubles the loop instead of calling a memory point.",
+        "Decks 3 and 4: a needle search while the platter is held keeps the deck held until you let go (it started playing at once).",
+        "Decks 3 and 4: in HOT CUE CALL the stored pads flash, as on the player.",
+        "Decks 3 and 4: SHIFT with TRACK SEARCH followed by SHIFT no longer switches the side to deck 3 or 4 by mistake.",
+        "Decks 3 and 4: beat jumps land on time. Before, every jump landed about 43 ms late; now within 5 ms.",
+        "Decks 3 and 4: nudging the jog forward while the deck plays in reverse slows it down, as on the player (it sped it up).",
+        "Other players on Pro DJ Link (CDJs, XDJs) can browse the XZ's USB again. Since the XZ Mods loader restarts the player at start-up, the XZ's track database stayed registered on a port where nothing answered, so other players froze on the device menu. The loader now clears that registration before it starts the player; on the XZ the database answered again within 1.5 seconds (GitHub #6).",
+        "With the XZ Mods stick in USB 1 and another stick in USB 2 at power-on, USB 2 no longer stays unusable until you pull it out and put it back. The loader no longer sends the player a second, garbled mount notice for a stick that mounts late (GitHub #6).",
+        "Decks 3 and 4 follow the TEMPO slider in exactly the player's own steps. Before, about half of the slider positions were one step off, so decks 3 and 4 drifted against decks 1 and 2 at the same displayed tempo, by up to 0.05% at +-10% (GitHub #5).",
+        "Decks 3 and 4 use the player's own jog scale: one platter turn moves the same amount of audio as on decks 1 and 2 (was 1.8% less), so backspins and scratches travel as far (GitHub #5).",
+        "Nudging the outer jog on decks 3 and 4 bends the speed as the player does on decks 1 and 2: nothing for a very slow touch, and at most 42%. Before, a normal nudge bent about twice as much (GitHub #5).",
+        "In MODERN, the BEAT FX readout shows REVERB and PITCH values within -100 to 100, as the player's own screen does.",
+        "In MODERN, the stem pads keep their stem colours. Before, a pad showed the player's own colour for an instant whenever the XZ was busy updating its own screen data, which in a four-deck test happened about 800 times a minute across the pads; now never.",
+        "On the play screen, a picture that is finished late is shown whole one refresh later instead of being copied in while the screen is already being drawn. That copy could show one deck's waveform a frame behind the other for one refresh; in our tests it happened about once every few minutes before and not at all with the fix.",
+        "Write to USB in the app no longer fails with a certificate error (CERTIFICATE_VERIFY_FAILED) on computers that lack the certificates the firmware download needs. The app now checks downloads with the computer's own certificate check and with certificates it brings along. If a download still fails, it says which file to save from the browser and where (GitHub #7).",
+        "Writing a USB no longer stops when the app cannot use its private storage (seen on a Mac). The loader is written; only the report identity is left out (GitHub #4).",
+        "While stems are written to the USB, the app shows how far it is: megabytes written, percent and time left.",
+        "A stem file the app cannot read, such as M4A (AAC or Apple Lossless), is refused by name with what to do instead (export WAV, AIFF, FLAC, OGG or MP3), also inside a ZIP. Before, it ended in a decoder error (GitHub #1).",
+        "The app's two helper programs carry a version and publisher record, which removes the static reasons antivirus scanners had to flag them (GitHub #2)."
+      ],
+      "changes": [
+        "XZ Mods' own network ports moved out of the Pro DJ Link range (the XZ Screen and status service now use TCP 46710, discovery UDP 46706). The app still finds XZs on older versions."
+      ],
+      "requirements": [
+        "Experimental. For the XDJ-XZ on version 1.26 only.",
+        "Update every XZ Mods stick after updating the app: plug it in and choose Back up and update loader on the USB page. The Pro DJ Link and USB 2 fixes are in the loader, so they need the updated stick, and they take effect from the next power-on.",
+        "Live stems are experimental and on by default: they act only while a computer serves live stems on the network, and MODS > STEMS > LIVE STEMS switches them off. Avoid loading tracks from the XZ's USB on two other linked devices at the very same moment."
+      ]
+    },
+    {
       "version": "0.6.0",
       "date": "2026-11-17",
       "title": "Steadier four-deck audio, stems held in memory and ready in seconds, and beat-locked SYNC on decks 3 and 4",

@@ -389,6 +389,24 @@ runs that row's own action, saving included, and the control shows the number
 of other apps in the session from the Link runtime's published glance
 (`xz_link_runtime_glance`, one atomic word).
 
+`live_stems` is field 63, appended alone, experimental, **on by default** (owner, 2026-11-28; `XZ_LIVE_STEMS_*` in
+`settings.h`). 0 and 1 both mean on: test builds before 0.6.1 r162 wrote 0 for "never touched", so 0 cannot mean
+off. 2 means off and is written only when the user switches LIVE STEMS off in MODS; on is written as 1, which every
+earlier 0.6.1 build also reads as on. A record without the field (0.6.0) keeps the default, on. On starts the live
+stems service (`live_stems.h`): with a stems server on the Link (OverCue Desktop 2.2.70 or later, or the XZ Mods
+app's own), decks 1 and 2 ask for every track that has no prepared stems, and play the stems once they are in RAM;
+until then the deck plays its own audio. With no stems server on the Link the play screens show nothing of it. It is
+the STEMS page's LIVE STEMS row. `XZ_MODS_LIVE_STEMS` in the environment, when set, wins over the field (benches and
+tests).
+
+Older runtimes and a record that says 2: the parser refuses a whole record with any value it does not know, and a
+refused record means defaults (`usb_profile.c`, `settings_internal.c`), never a partial read. 0.6.0 already refuses
+every 0.6.1 record (it has no field 63), and a 0.6.1 build before r162 refuses a record with `live_stems=2`, so on
+such a build a user who switched LIVE STEMS off starts from defaults ("INVALID USB SETTINGS: KEPT CURRENT"). That
+build never writes the refused USB file (a refused record is no save target); the XZ's own remembered copy starts
+over at its next change. The app's mod version switch (`builder/mod_versions.py`) resets an out-of-range value to
+the older schema's default and keeps the rest.
+
 `recording_tracklist` is field 62, appended alone, 0 by default
 (`XZ_RECORDING_TRACKLIST_DEFAULT` in `settings.h`). 1 writes `RECnnn.TXT` (and
 `RECnnn.CUE` when the file ends normally) beside each MASTER REC file on the USB 2

@@ -50,7 +50,7 @@ static void open(){
     if(!__atomic_compare_exchange_n(&input->owner,&empty,owner,0,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED))I_FatalError("Another XZ game owns the controls");
     __atomic_store_n(&input->heartbeat,now(),__ATOMIC_RELEASE);
     for(int i=0;i<2;i++){__atomic_store_n(&input->buttons[i],0,__ATOMIC_RELAXED);__atomic_store_n(&input->jog_time[i],0,__ATOMIC_RELAXED);}
-    sockaddr_in address={};address.sin_family=AF_INET;address.sin_port=htons(50005);address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    sockaddr_in address={};address.sin_family=AF_INET;address.sin_port=htons(46705)/* XZ_PORT_RECEIVER, mods/network/ports.h */;address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
     socket_fd=socket(AF_INET,SOCK_STREAM,0);timeval timeout={2,0};
     if(socket_fd<0 || setsockopt(socket_fd,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof(timeout)) || connect(socket_fd,reinterpret_cast<sockaddr *>(&address),sizeof(address)))I_FatalError("XZ display receiver unavailable");
     std::atexit(close);

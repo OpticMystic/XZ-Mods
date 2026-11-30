@@ -19,14 +19,21 @@ static uint32_t lead_bytes;
 /* The rule of ram/budget.h as the copy sees it. This test owns it: the window closes once the copy has stood
    back five times in a row. */
 int xz_ram_track_load_window(void) { return (int)window; }
+/* Round 6: a stems server reads a track from the unit (ram/budget.c): the copy stands back the same way. */
+static uint32_t remote;
+static int copy_paused_now, copy_pause_seen;
+int xz_ram_remote_fetch_hold(void) { return (int)remote; }
+void xz_ram_copy_pause(int paused) { copy_paused_now = paused ? 1 : 0; if (paused) ++copy_pause_seen; }
 static int cancelled(void *context) {
     (void)context;
     ++iterations;
     if (window && iterations - read_iteration > 5) window = 0;
+    if (remote && iterations - read_iteration > 5) remote = 0;
     return cancel_at && iterations >= cancel_at;
 }
 static int read_at(void *context, uint32_t offset, void *out, uint32_t count) {
     (void)context;
+    assert(!copy_paused_now);
     assert(offset < BYTES && count && count <= BYTES - offset && count <= PIECE);
     if (!(offset % PIECE)) { assert(pieces_read < PIECES); order[pieces_read] = offset / PIECE; window_at[pieces_read++] = window; }
     if (most && count > most) count = most;
@@ -81,13 +88,19 @@ int main(void) {
        4: the reader stands five bytes into piece 2) are read during the load, the rest after it. */
     assert(!run(in_piece_two, 2 * PIECE, 1, 0, 0)); whole(from_two);
     assert(window_at[0] && window_at[1] && window_at[2] && !window_at[3] && !window_at[4] && !window_at[5]);
+    /* A stems server's fetch from the unit holds the copy as a load does, the playing reader's lead excepted. */
+    copy_pause_seen = 0; copy_paused_now = 0;
+    remote = 1; assert(!run(in_piece_two, 0, 0, 0, 0)); whole(from_two); assert(iterations > PIECES + 5);
+    assert(copy_pause_seen > 0 && !copy_paused_now);
+    remote = 1; assert(!run(in_piece_two, 2 * PIECE, 0, 0, 0)); whole(from_two); assert(!copy_paused_now);
+    remote = 0;
     /* Cancelled while it stands back, and cancelled between two parts of one piece. */
-    assert(run(in_piece_two, 0, 1, 0, 3) == -2 && !pieces_read);
-    assert(run(NULL, 0, 0, 10000, 2) == -2 && reads == 1);
+    assert(run(in_piece_two, 0, 1, 0, 3) == -2 && !pieces_read && !copy_paused_now);
+    assert(run(NULL, 0, 0, 10000, 2) == -2 && reads == 1 && !copy_paused_now);
     /* The limits are still checked first. */
     struct xz_ram_copy copy = {NULL, read_at, cancelled, progress, NULL, NULL};
     assert(xz_ram_copy_all(copied, 0, &copy) == -1 && xz_ram_copy_all(NULL, BYTES, &copy) == -1);
     assert(xz_ram_copy_all(copied, XZ_RAM_TRACK_LIMIT + 1u, &copy) == -1);
-    puts("PASS RAM copy order: start to end without a reader; the reader's piece first, wrapping; follows a jump; stands back for a load except inside a playing reader's lead; cancel; limits");
+    puts("PASS RAM copy order: start to end without a reader; the reader's piece first, wrapping; follows a jump; stands back for a load or a stems server's fetch except inside a playing reader's lead; cancel; limits");
     return 0;
 }

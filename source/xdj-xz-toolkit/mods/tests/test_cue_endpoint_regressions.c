@@ -11,7 +11,9 @@ static uint32_t track_id;
 #define CHECK(x) do { checks++; if (!(x)) { failures++; printf("FAIL line=%d %s\n", __LINE__, #x); } } while (0)
 static int resolved(int source,uint32_t id,struct xz_extra_track *out) {
  int rc=resolve(source,id,out);
- if(!rc) { snprintf(out->anlz_dir,sizeof out->anlz_dir,"%s",anlz_dir);out->track_bpm_x100=12000; }
+ /* Flagged for Hot Cue Auto Load: under the stock default (rekordbox SETTING) only flagged tracks load their hot
+    cues, and these cases test the saved cues reaching the pads. */
+ if(!rc) { snprintf(out->anlz_dir,sizeof out->anlz_dir,"%s",anlz_dir);out->track_bpm_x100=12000;out->autoload_hot_cues=1; }
  return rc;
 }
 static int checked_resolve(int source,uint32_t id,uint64_t gen,struct xz_extra_track *out) {

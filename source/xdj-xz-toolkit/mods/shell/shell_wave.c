@@ -288,8 +288,30 @@ static void stem_column_centered(const struct span_canvas *s, int x, int cy, int
   vspan(s,x,cy+lo,cy+hi+1,k->stroke[layer]);
  }
 }
+static inline int stem_col_valid(const uint8_t *valid, uint32_t i) {
+ return !valid||((valid[i>>3]>>(i&7u))&1u);
+}
+static const struct xz_shell_column *stem_pick_valid(const struct xz_shell_wave *w, const uint8_t *valid, uint32_t from, uint32_t to, int detail) {
+ if(!valid)return stem_pick(w,from,to,detail);
+ if(to<=from)to=from+1;
+ if(to>w->count)to=w->count;
+ uint32_t step=!detail&&to-from>16?(to-from)/16:1;
+ const struct xz_shell_column *best=NULL;int loudest=-1;
+ uint32_t checked=0,ok=0;
+ for(uint32_t i=from;i<to;i+=step){
+  checked++;
+  if(!stem_col_valid(valid,i))continue;
+  ok++;
+  const struct xz_shell_column *q=&w->columns[i];
+  int sum=q->low+q->mid+q->high;
+  if(sum>loudest){loudest=sum;best=q;}
+ }
+ if(detail)return ok==checked?best:NULL;
+ return (ok&&ok*2>=checked)?best:NULL;
+}
 static void stem_lane(const struct xz_shell_model *m, const struct xz_shell_deck *d, struct xz_canvas c, struct xz_shell_rect r, int amp, int64_t first_px, struct sh_wave_axis axis) {
  const struct xz_shell_wave *w=&d->stems;
+ const uint8_t *valid=d->stems_valid;
  struct span_canvas s;
  if(axis.pps<=0||!clip(c,r.x,r.y,r.w,r.h,&s))return;
  struct stem_ink k;stem_inks(m,d,0,&k);
@@ -298,12 +320,25 @@ static void stem_lane(const struct xz_shell_model *m, const struct xz_shell_deck
  int64_t source_start=sh_axis_px(axis,0),start=first_px+s.x0-r.x;
  if(start<source_start)start=source_start;
  struct lane_sampler sampler=lane_sampler(w,axis,start);
+ int have_fb=valid&&sh_has(d,XZ_SHELL_F_WAVE)&&d->wave.columns&&d->wave.count&&d->wave.span_ms;
+ struct lane_sampler fb_sampler;
+ if(have_fb)fb_sampler=lane_sampler(&d->wave,axis,start);
  for(int x=s.x0;x<s.x1;x++){
   int64_t p=first_px+(x-r.x);
   if(p<source_start)continue;
   uint64_t from,to;lane_range(&sampler,&from,&to);
+  uint64_t fb_from=0,fb_to=0;
+  if(have_fb)lane_range(&fb_sampler,&fb_from,&fb_to);
   if(from>=w->count)break;
-  const struct xz_shell_column *q=stem_pick(w,(uint32_t)from,(uint32_t)to,1);
+  const struct xz_shell_column *q=stem_pick_valid(w,valid,(uint32_t)from,(uint32_t)to,1);
+  if(!q){
+   prev[0]=prev[1]=prev[2]=-1;
+   if(have_fb&&fb_from<d->wave.count){
+    int band[3];band_max(&d->wave,(uint32_t)fb_from,(uint32_t)fb_to,band);
+    column_centered(&s,x,cy,scale,band,XZ_SHELL_WAVE_3BAND);
+   }
+   continue;
+  }
   if(!q->low&&!q->mid&&!q->high){prev[0]=prev[1]=prev[2]=-1;continue;}
   int core,inner,total;stem_heights(q,scale,&core,&inner,&total);
   stem_column_centered(&s,x,cy,core,inner,total,&k,prev);
@@ -315,17 +350,32 @@ static void stem_lane(const struct xz_shell_model *m, const struct xz_shell_deck
 /* The overview rises from the bottom: three fill spans and a one-pixel outline on each layer's top. */
 static void stem_overview(const struct xz_shell_model *m, const struct xz_shell_deck *d, struct xz_canvas c, struct xz_shell_rect r, int played_x) {
  const struct xz_shell_wave *w=&d->stems;
+ const uint8_t *valid=d->stems_valid;
  struct span_canvas s;
  if(r.w<=0||!clip(c,r.x,r.y,r.w,r.h,&s))return;
  struct stem_ink k[2];stem_inks(m,d,0,&k[0]);stem_inks(m,d,1,&k[1]);
  int16_t scale[256];scale_table(scale,r.h);
  uint64_t cpp=((uint64_t)w->count<<16)/(uint64_t)r.w;
  if(!cpp)cpp=1;
+ int have_fb=valid&&sh_has(d,XZ_SHELL_F_OVERVIEW)&&d->overview.columns&&d->overview.count;
+ uint64_t fb_cpp=0;
+ if(have_fb){fb_cpp=((uint64_t)d->overview.count<<16)/(uint64_t)r.w;if(!fb_cpp)fb_cpp=1;}
  int base=r.y+r.h,prev[3]={-1,-1,-1};
  for(int x=s.x0;x<s.x1;x++){
   uint64_t from=((uint64_t)(x-r.x)*cpp)>>16,to=((uint64_t)(x-r.x+1)*cpp)>>16;
   if(from>=w->count)break;
-  const struct xz_shell_column *q=stem_pick(w,(uint32_t)from,(uint32_t)to,0);
+  const struct xz_shell_column *q=stem_pick_valid(w,valid,(uint32_t)from,(uint32_t)to,0);
+  if(!q){
+   prev[0]=prev[1]=prev[2]=-1;
+   if(have_fb){
+    uint64_t fb_from=((uint64_t)(x-r.x)*fb_cpp)>>16,fb_to=((uint64_t)(x-r.x+1)*fb_cpp)>>16;
+    if(fb_from<d->overview.count){
+     int band[3];band_max(&d->overview,(uint32_t)fb_from,(uint32_t)fb_to,band);
+     column_bottom(&s,x,base,scale,band,XZ_SHELL_WAVE_3BAND,x<played_x);
+    }
+   }
+   continue;
+  }
   int core,inner,total;stem_heights(q,scale,&core,&inner,&total);
   const struct stem_ink *ink=&k[x<played_x];
   const int bound[4]={total,inner,core,0};

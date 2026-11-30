@@ -22,7 +22,7 @@ def transfer(mode, remote, count, data=None):
         deadline = time.monotonic() + 5
         while True:
             try:
-                connection = socket.create_connection((HOST, 50008), timeout=0.5, source_address=(CLIENT, 0))
+                connection = socket.create_connection((HOST, 46708), timeout=0.5, source_address=(CLIENT, 0))
                 break
             except OSError:
                 if time.monotonic() >= deadline:

@@ -308,6 +308,7 @@ static const char *body(const struct xz_ui *u,const struct xz_ui_model *m,const 
   if(k==XZ_UI_GATE)return "Hot cue pads play only while you hold them and jump back to the hot cue when you let go. Use it to stab hot cues like samples.";
   if(k==XZ_UI_SMART)return "Pressing a hot cue also moves the CUE point there, so CUE takes you back to the last hot cue you used.";
   if(k==XZ_UI_TRACKLIST)return "When a MASTER REC recording ends, writes the tracks that were on air, with their times, to a text file beside it. Nothing is written while it records.";
+  if(k==XZ_UI_LIVE_STEMS)return "Experimental. A stems server on the Link separates tracks without prepared stems on deck 1 or 2. The dot on STEMS: white connected, red gone. A bar fills where the stem buttons will be.";
   return "Turns this feature on or off.";
  case XZ_UI_FOUR_WAVE_ORDER:return "Four-deck waveforms: numeric 1 2 3 4 or physical mixer 3 1 2 4. Shared across interfaces until reboot.";
  case XZ_UI_STEMS_OVERLAY:return "Push to cycle where the stem mute row sits on the play screen.";

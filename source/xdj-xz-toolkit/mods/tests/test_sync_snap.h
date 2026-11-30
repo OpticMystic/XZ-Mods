@@ -41,7 +41,8 @@ static double snap_expected(int d,int master,unsigned den){
   target=(at/44100.-.1)*2.;
  }
  double phase=(heard/44100.-.1)*2.;
- return heard-snap_delta(phase-target,den)*22050.;
+ /* SYNC aligns whole beats whatever QUANTIZE BEAT VALUE (den) is (manual p.64; extra_player.c SYNC_QUANTUM). */
+ (void)den;return heard-snap_delta(phase-target,1)*22050.;
 }
 static void snap_check_block(int d,unsigned first,double expected,unsigned den){
  assert(f.write[d]>first);
@@ -91,7 +92,7 @@ static void snap_stationary(void){
   for(int repeat=0;repeat<2;repeat++){
    int ms=large?805:605;seek(d,ms);
    uint64_t before=debug(d).position;
-   double expected=600.+floor((ms-600.)/(500./den)+.5)*(500./den);
+   double expected=600.+floor((ms-600.)/500.+.5)*500.; /* the nearest whole beat, whatever den is */
    press(d,XZ_EXTRA_IN_SYNC);
    uint64_t target=q?(uint64_t)llround(expected*debug(d).source_rate/1000.):before;
    if(!near_frames(debug(d).position,target,1))fprintf(stderr,"stationary d=%d m=%d q=%d den=%u large=%d repeat=%d at=%llu target=%llu\n",d,master,q,den,large,repeat,(unsigned long long)debug(d).position,(unsigned long long)target);
@@ -123,7 +124,7 @@ static void snap_manual(void){
  for(int d=0;d<2;d++)for(int master=0;master<3;master++)for(int q=0;q<2;q++)
  for(unsigned den=1;den<=8;den*=2)for(int press_again=0;press_again<2;press_again++){
   snap_begin(d,master,q,den,1);press(d,XZ_EXTRA_IN_SYNC);advance(60);
-  jog(d,8);step();assert(view.deck[d].sync.reason==XZ_EXTRA_SYNC_MANUAL);
+  jog(d,40);step();assert(view.deck[d].sync.reason==XZ_EXTRA_SYNC_MANUAL);
   unsigned before=f.flushes[d];int snapped=0;
   /* An off/on press during the gesture also remains pending until the hand releases control. */
   if(press_again){press(d,XZ_EXTRA_IN_SYNC);press(d,XZ_EXTRA_IN_SYNC);}
@@ -174,6 +175,24 @@ static void snap_paused_software(void){
  }
  puts("PASS pending software phase: unknown quantum restored, stationary once, paused-then-play alignment");
 }
+/* QUANTIZE BEAT VALUE 1/2, 1/4, 1/8: a playing deck exactly that much of a beat off the master, then SYNC. Stock
+   lines up beat positions (manual p.64), so the beats must coincide, not just the sub-beats. */
+static void snap_whole_beat(void){
+ unsigned cases=0;
+ for(int d=0;d<2;d++)for(int master=0;master<3;master+=2)for(unsigned den=2;den<=8;den*=2){
+  snap_begin(d,master,1,den,1);
+  press(d,XZ_EXTRA_IN_SYNC);advance(60);press(d,XZ_EXTRA_IN_SYNC);
+  seek(d,(int32_t)llround(snap_expected(d,master,1)/44.1+500./den));advance(40);
+  press(d,XZ_EXTRA_IN_SYNC);advance(3000);
+  double error=master<2?actual_native_sync_error(d):actual_sync_error(1-d,d),beats=error*2.;
+  beats-=floor(beats+.5);
+  fprintf(stderr,"WHOLE-BEAT deck=%d master=%d quantize=1/%u start_off=%.3f beat error_after_sync=%+.4f beat locked=%d reason=%d\n",
+         d+3,master,den,1./den,beats,view.deck[d].sync.locked,view.deck[d].sync.reason);
+  assert(fabs(beats)<=.002&&view.deck[d].sync.requested);
+  engine_end();cases++;
+ }
+ printf("PASS whole-beat SYNC: %u cases, decks 3/4, native and software masters, quantize 1/2..1/8\n",cases);
+}
 static void explicit_snap(void){
- snap_stationary();snap_running();snap_late_phase();snap_manual();snap_source_fences();snap_paused_software();
+ snap_stationary();snap_running();snap_late_phase();snap_manual();snap_source_fences();snap_paused_software();snap_whole_beat();
 }

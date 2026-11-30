@@ -423,6 +423,34 @@
   {
    "glob": "modern:deckview-06-two-decks-ready-notice",
    "why": "MODERN no longer raises this hint (451ae5f): with two decks on screen it switches to 4 DECKS and opens the picker instead (cable-02, shown in four-decks.md). The host preview still draws the old hint; four-decks.md names the CLASSIC hint in text."
+  },
+  {
+   "glob": "modern:modern-row-[0-9][0-9]*",
+   "why": "Live stems (experimental, on by default): the PLAY screen's live stems line and progress bar of decks 1 and 2 in each stage (asking, separating, part in, all in, server lost), in every play layout. The stems chapter (Live stems from a computer) describes them in words; they change while the feature is experimental."
+  },
+  {
+   "glob": "modern:modern-rowfull-[0-9][0-9]*",
+   "why": "Live stems (experimental, on by default): the PLAY screen's live stems line and progress bar of decks 1 and 2 in each stage (asking, separating, part in, all in, server lost), in every play layout. The stems chapter (Live stems from a computer) describes them in words; they change while the feature is experimental."
+  },
+  {
+   "glob": "modern:modern-four-[0-9][0-9]*",
+   "why": "Live stems (experimental, on by default): the PLAY screen's live stems line and progress bar of decks 1 and 2 in each stage (asking, separating, part in, all in, server lost), in every play layout. The stems chapter (Live stems from a computer) describes them in words; they change while the feature is experimental."
+  },
+  {
+   "glob": "modern:modern-four-hidden-[0-9][0-9]*",
+   "why": "Live stems (experimental, on by default): the PLAY screen's live stems line and progress bar of decks 1 and 2 in each stage (asking, separating, part in, all in, server lost), in every play layout. The stems chapter (Live stems from a computer) describes them in words; they change while the feature is experimental."
+  },
+  {
+   "glob": "modern:modern-hidden-[0-9][0-9]*",
+   "why": "Live stems (experimental, on by default): the PLAY screen's live stems line and progress bar of decks 1 and 2 in each stage (asking, separating, part in, all in, server lost), in every play layout. The stems chapter (Live stems from a computer) describes them in words; they change while the feature is experimental."
+  },
+  {
+   "glob": "modern:modern-pads-[0-9][0-9]*",
+   "why": "Live stems (experimental, on by default): the PLAY screen's live stems line and progress bar of decks 1 and 2 in each stage (asking, separating, part in, all in, server lost), in every play layout. The stems chapter (Live stems from a computer) describes them in words; they change while the feature is experimental."
+  },
+  {
+   "glob": "modern:wave-modern-*",
+   "why": "Live stems (experimental, on by default): the PLAY screen's live stems line and progress bar of decks 1 and 2 in each stage (asking, separating, part in, all in, server lost), in every play layout. The stems chapter (Live stems from a computer) describes them in words; they change while the feature is experimental."
   }
  ],
  "settings_not_documented": [

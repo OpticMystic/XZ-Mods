@@ -25,22 +25,22 @@ static void stick(const char *disk,const char *port,const char *root) {
 }
 static void mounts(int first,int second,unsigned id) {
  FILE *f=fopen(mountinfo,"w");assert(f);
- if(first)fprintf(f,"41 1 8:1 / %s/usb2/sda1 rw - fuseblk /dev/sda1 rw\n",media);
- if(second)fprintf(f,"%u 1 8:17 / %s/usb1/sdb1 rw - fuseblk /dev/sdb1 rw\n",id,media);
+ if(first)fprintf(f,"41 1 8:1 / %s/usb1/sda1 rw - fuseblk /dev/sda1 rw\n",media);
+ if(second)fprintf(f,"%u 1 8:17 / %s/usb2/sdb1 rw - fuseblk /dev/sdb1 rw\n",id,media);
  assert(!fclose(f));
 }
 int main(void) {
  char temp[]="/tmp/xz-shell-media-XXXXXX";char *created=mkdtemp(temp);assert(created);
  snprintf(base,sizeof base,"%s",created);snprintf(media,sizeof media,"%s/media",base);
  snprintf(sysblock,sizeof sysblock,"%s/sys/block",base);snprintf(mountinfo,sizeof mountinfo,"%s/mountinfo",base);
- char one[1600],two[1600];snprintf(one,sizeof one,"%s/usb2/sda1",media);snprintf(two,sizeof two,"%s/usb1/sdb1",media);
+ char one[1600],two[1600];snprintf(one,sizeof one,"%s/usb1/sda1",media);snprintf(two,sizeof two,"%s/usb2/sdb1",media);
  stick("sda","2-1.2",one);stick("sdb","2-1.1",two);
  snprintf(mountsfile,sizeof mountsfile,"%s/mounts",base);
  struct xz_shmedia_paths paths={mountinfo,media,sysblock,mountsfile};struct xz_shmedia a,b,held,now;
  mounts(0,1,42);
  assert(!xz_shmedia_discover(&paths,0,&a));assert(xz_shmedia_discover(&paths,1,&b));
  assert(!strcmp(b.root,two));held=b;
- puts("PASS physical USB2-only follows source topology despite usb1 mount namespace");
+ puts("PASS a stick stock mounted as usb2 is USB2 only");
  mounts(1,1,42);assert(xz_shmedia_discover(&paths,0,&a));assert(xz_shmedia_discover(&paths,1,&b));
  mounts(0,1,42);assert(!xz_shmedia_discover(&paths,0,&a));assert(xz_shmedia_discover(&paths,1,&b));assert(xz_shmedia_same(&held,&b));
  puts("PASS two sticks/remove USB1 retains physical USB2 unchanged");
@@ -50,8 +50,12 @@ int main(void) {
  assert(!xz_shmedia_same_mount(&held,&now));assert(xz_shmedia_same_file(&held.file,&now.file));
  puts("PASS reinsert same device/path/export stat changes mount identity and rejects in-flight old result");
  char export[2048];snprintf(export,sizeof export,"%s/PIONEER/rekordbox/export.pdb",two);assert(!unlink(export));
- assert(!xz_shmedia_discover(&paths,1,&b));file(export,"same bytes\n");
- assert(xz_shmedia_discover(&paths,1,&b));
+ assert(!xz_shmedia_discover(&paths,1,&b));
+ /* Without its export the stick is still a mounted stick (stock browses its folders); the other slot is empty. */
+ assert(xz_shmedia_mounted(&paths,1)&&!xz_shmedia_mounted(&paths,0));
+ puts("PASS a stick without a rekordbox export is seen as mounted (folders only)");
+ file(export,"same bytes\n");
+ assert(xz_shmedia_discover(&paths,1,&b));assert(xz_shmedia_mounted(&paths,1));
  struct stat changed=b.file;changed.st_mtim.tv_nsec=(changed.st_mtim.tv_nsec+1)%1000000000L;
  assert(!xz_shmedia_same_file(&b.file,&changed));
  char away[1800];snprintf(away,sizeof away,"%s-away",two);assert(!rename(two,away));
@@ -78,10 +82,14 @@ int main(void) {
  assert(!unlink(mountsfile));assert(!xz_shmedia_discover(&paths,1,&b));assert(b.probe_error);
  assert(!xz_shmedia_refresh(&paths,1,&guard,&b));assert(b.probe_error&&guard.bound.mount_id);
  puts("PASS empty mountinfo uses proven mounts fallback, attachment generation invalidates reuse, dual failure is explicit");
- assert(!xz_shmedia_mountpoint(media,media));assert(xz_shmedia_port("/other/usb2/2-1/2-1.1.2/2-1.1.2:1.0/")==-1);
+ assert(xz_shmedia_slot_of(media,media)==-1);assert(xz_shmedia_slot_of(one,media)==0);assert(xz_shmedia_slot_of(two,media)==1);
+ {char odd[1400];snprintf(odd,sizeof odd,"%s/usb3/sdb1",media);assert(xz_shmedia_slot_of(odd,media)==-1);
+  snprintf(odd,sizeof odd,"%s/usb2/sd\\040b1",media);assert(xz_shmedia_slot_of(odd,media)==-1);
+  snprintf(odd,sizeof odd,"%s/usb2/../usb1",media);assert(xz_shmedia_slot_of(odd,media)==-1);}
+ /* A drive that reports itself fixed is still the stick stock mounted (portable SSDs, many USB 3 sticks). */
  mounts(0,1,44);char removable[1800];snprintf(removable,sizeof removable,"%s/sdb/removable",sysblock);file(removable,"0\n");
- assert(!xz_shmedia_discover(&paths,1,&b));
- puts("PASS foreign ancestry/nonremovable storage cannot impersonate native source slots");
+ assert(xz_shmedia_discover(&paths,1,&b));
+ puts("PASS the slot is stock's mount directory only; a fixed (removable 0) drive is a stick");
  /* Function address only: never probe the host's actual mount table in tests. */
  (void)&xz_shmedia_system;
  puts("PASS all offline shell media identity regressions");return 0;

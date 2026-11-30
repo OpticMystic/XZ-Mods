@@ -231,6 +231,13 @@ static enum xz_net_result address_message(int add,const struct xz_net_identity *
     msg.a.ifa_family=AF_INET;msg.a.ifa_prefixlen=ip->prefix;msg.a.ifa_index=id->ifindex;
     msg.a.ifa_scope=ip->ip.octet[0]==169&&ip->ip.octet[1]==254?RT_SCOPE_LINK:RT_SCOPE_UNIVERSE;
     if(attribute(&msg.n,sizeof msg,IFA_LOCAL,ip->ip.octet,4)||attribute(&msg.n,sizeof msg,IFA_ADDRESS,ip->ip.octet,4))return XZ_NET_INVALID;
+    /* The subnet broadcast, as stock's udhcpc script (ifconfig ... broadcast) and ifconfig set it; without it
+       eth0 showed Bcast:0.0.0.0 after MODS DHCP followed a lease (unit, 2026-11-25). */
+    if(add&&ip->prefix>0&&ip->prefix<31){
+        uint32_t host=~0u>>ip->prefix;uint8_t b[4];
+        for(unsigned i=0;i<4;i++)b[i]=(uint8_t)(ip->ip.octet[i]|(uint8_t)(host>>(24-8*i)));
+        if(attribute(&msg.n,sizeof msg,IFA_BROADCAST,b,4))return XZ_NET_INVALID;
+    }
     return netlink(&msg.n,c);
 }
 static enum xz_net_result address(void *p,int add,const struct xz_net_identity *id,const struct xz_net_address *ip,const struct xz_net_control *c){

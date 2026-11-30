@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include "vendor/monocypher-ed25519.h"
 #include "trusted_key.h"
+#include "../network/ports.h"
 #include "../audio/vendor/sha256/sha256.h"
 #include <arpa/inet.h>
 #include <dirent.h>
@@ -146,7 +147,7 @@ static int http_get(const char *url,const char *resource,size_t maximum,size_t *
 static int discover(char url[320]) {
     int fd=socket(AF_INET,SOCK_DGRAM,0),one=1;if(fd<0)return -1;
     setsockopt(fd,SOL_SOCKET,SO_BROADCAST,&one,sizeof(one));struct timeval timeout={2,0};setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout));
-    struct sockaddr_in address={.sin_family=AF_INET,.sin_port=htons(50009),.sin_addr={.s_addr=INADDR_BROADCAST}};
+    struct sockaddr_in address={.sin_family=AF_INET,.sin_port=htons(XZ_PORT_UPDATE),.sin_addr={.s_addr=INADDR_BROADCAST}};
     struct ifreq interface={0};snprintf(interface.ifr_name,sizeof(interface.ifr_name),"eth0");
     if(ioctl(fd,SIOCGIFBRDADDR,&interface)==0)address.sin_addr=((struct sockaddr_in *)&interface.ifr_broadaddr)->sin_addr;
     const char *request="XZOTA_DISCOVER_1";sendto(fd,request,strlen(request),0,(struct sockaddr *)&address,sizeof(address));

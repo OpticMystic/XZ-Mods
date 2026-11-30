@@ -22,7 +22,7 @@ def linux(path):
 def main():
  parser=argparse.ArgumentParser(description=__doc__)
  parser.add_argument('--out',required=True,type=Path)
- parser.add_argument('--counts',type=int,default=6600,help='platter counts per revolution (build.py hardware estimate)')
+ parser.add_argument('--counts',type=int,default=6480,help='platter counts per revolution (build.py, stock JogPulse)')
  args=parser.parse_args()
  out=args.out.resolve();out.mkdir(parents=True,exist_ok=False)
  spec=importlib.util.spec_from_file_location('feel_fixtures',MODS/'extra_player_fixtures.py')

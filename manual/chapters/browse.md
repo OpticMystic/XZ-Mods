@@ -128,7 +128,7 @@ modern:parity-history-menu HISTORY: ADD ALL TO TAG LIST, DELETE HISTORY and DELE
 
 ### Filter {modern}
 
-Tap **FILTER** to narrow the list without leaving it. The filters stay on while you move between categories, and a chip in the header says which are on.
+Tap **FILTER**, or hold [[TRACK FILTER]] for a second, to set the filters and narrow the list without leaving it. Press [[TRACK FILTER]] to turn the filter off and on again: the filters you set stay. Each USB keeps its own filters while it stays in. The filters stay on while you move between categories, and a chip in the header says which are on.
 
 ```nav filter Filter {modern}
 ```
@@ -139,7 +139,7 @@ Tap **FILTER** to narrow the list without leaving it. The filters stay on while 
 | MATCH MASTER KEY | Tracks whose key mixes with the master deck's key |
 | AT LEAST | Tracks rated at least that many stars |
 | COLOR | Tracks with any of the colours you tick |
-| MY TAG | Not available yet |
+| MY TAG | Tracks with the MY TAGs you tick. **ALL TAGS** keeps tracks that carry every one, **ANY TAG** tracks that carry at least one. The tags come from your DJ software: tag tracks there and export again |
 
 **CLEAR ALL FILTERS** in the panel, or a tap on the chip, turns every filter off. Filters that compare with the master deck need one. Without it you see **NO MASTER DECK: BPM FILTER OFF** or **NO MASTER KEY: KEY FILTER OFF**.
 
@@ -320,6 +320,18 @@ CLASSIC keeps the player's own browse screens: the same lists, keys and menus th
 The table header names what the player's own [[MENU]] click changes: **SORT** over the title column and **COLUMN** over the right-hand column. The STEMS and MODS buttons stay at the top right.
 
 These additions only use tracks on a USB with an exported library. A track XZ Mods cannot match in the export keeps the player's own row, and a field the export does not have is left out.
+
+### Filter by MY TAG {classic}
+
+In MODERN, MY TAG is a row of the FILTER panel: see [Filter](browse#filter). In CLASSIC, the player's own TRACK FILTER lists only the tracks that carry a MY TAG:
+
+1. Switch to CLASSIC with the button above [[LINK]]. See [Choose MODERN or CLASSIC](getting-started#choose-modern-or-classic).
+2. Open a track list from the library exported to your USB.
+3. Hold [[TRACK FILTER]] for a second. The conditions screen opens.
+4. Choose the MY TAG entries you want, and any BPM, key, rating or colour conditions.
+5. Press [[TRACK FILTER]] to turn the filter on or off.
+
+You can also set the conditions in your DJ software before you export. The player keeps them on each USB. MY TAG entries come from your DJ software: tracks you tag there show up here after you export them again.
 
 ## Browse settings
 

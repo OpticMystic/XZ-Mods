@@ -2,6 +2,8 @@
 #define _FILE_OFFSET_BITS 64
 #include "cue/native.h"
 #include "runtime.h"
+#include "network/fns_guard.h"
+#include "crash_record.h"
 #include "diary/diary.h"
 #pragma weak xz_diary_start
 #pragma weak xz_diary_stop
@@ -28,6 +30,7 @@ extern int xz_shell_runtime_bench_gate(int) __attribute__((weak));
 extern void xz_extra_decks_native_master_selected(unsigned native_deck);
 #include "jog_display_runtime.h"
 #include "kernel_guard.h"
+#include "live_stems.h"
 #include "tracklist_runtime.h"
 #pragma weak xz_tracklist_start
 #pragma weak xz_tracklist_stop
@@ -36,6 +39,7 @@ extern void xz_shell_runtime_notice(const char *text) __attribute__((weak));
 extern int xz_shell_runtime_owns(void) __attribute__((weak));
 extern void xz_shell_runtime_native_input(int side,uint32_t monotonic_ms) __attribute__((weak));
 extern void xz_shell_runtime_native_contact(int side,uint32_t monotonic_ms,int pressed) __attribute__((weak));
+extern const char *xz_ui_runtime_build_label(void) __attribute__((weak)); /* ui_runtime.c: "0.6.1 r90" */
 /* classic_load.c: arms a one-shot divert of stock's next load for that side to DECK 3 / 4. 1 when armed. */
 extern int xz_classic_load_divert_arm(int side) __attribute__((weak));
 static int kart_display_ready(void) { return xz_sdk_host_foreground() && xz_mods_takeover_v1(); }
@@ -334,6 +338,15 @@ int xz_hook_arm(uint32_t address, const unsigned char expected[8],
     };
     for(unsigned i=0;i<sizeof(four_deck_runtime_guards)/sizeof(four_deck_runtime_guards[0]);i++)
         if(address==four_deck_runtime_guards[i].address)guard=four_deck_runtime_guards[i].guard;
+    /* FNS_tkfRpcIncomingData (stock Link file service, network/fns_guard.c): push {r4-r8,lr}; sub sp,sp,#8. */
+    static const unsigned char fns_rpc_guard[8]={0xf0,0x41,0x2d,0xe9,0x08,0xd0,0x4d,0xe2};
+    if(address==0x3286c0)guard=fns_rpc_guard;
+    /* FNS_tkfMountProcedureUmnt: push {r4-r8,sl,lr}; sub sp,sp,#0xc. FNS_tkfMountProcedureUmntAll: push {r3-r7,lr};
+       mov r6,r0. No PC-relative operand, no branch into either pair (network/fns_guard.c keeps a client's mount). */
+    static const unsigned char fns_umnt_guard[8]={0xf0,0x45,0x2d,0xe9,0x0c,0xd0,0x4d,0xe2};
+    static const unsigned char fns_umntall_guard[8]={0xf8,0x40,0x2d,0xe9,0x00,0x60,0xa0,0xe1};
+    if(address==0x334398)guard=fns_umnt_guard;
+    if(address==0x3344ec)guard=fns_umntall_guard;
     if(!guard)guard=xz_ram_hook_guard(address);
     if (!application_verified || !guard || !expected || !replacement || !original ||
         code_hook_count >= sizeof(code_hooks)/sizeof(code_hooks[0]) || memcmp(expected, guard, 8) != 0) return -1;
@@ -441,6 +454,8 @@ static int deck_outcome(const struct xz_ds_outcome *outcome, int left, int right
         snprintf(line, sizeof(line), "Deck select: unknown key 0x%04x swallowed on a side driving DECK 3/4", code);
         xz_log(line);
     }
+    /* A fader move held back from a software deck still tells it where the slider is (deck_select.h). */
+    if (outcome->slider_report && outcome->verdict == XZ_DS_SWALLOW) (void)xz_extra_deck_input(&outcome->event);
     if (outcome->verdict == XZ_DS_DELIVER && !xz_extra_deck_input(&outcome->event)) {
         /* The physical brake knob still belongs to native when its software copy is unavailable. */
         return !(outcome->also_stock && outcome->event.kind == XZ_EXTRA_IN_VINYL_SPEED);
@@ -478,7 +493,16 @@ static int deck_route(void *self, const void *input) {
 }
 
 int xz_runtime_deck_global_key(uint16_t code, unsigned channel, unsigned operation) {
-    if (!installed || observer || (channel != 1 && channel != 2)) return 0;
+    if (!installed || observer) return 0;
+    /* A press of a key outside deck_select's table (the browse section, channel 0) still breaks a pending SHIFT
+       double press (decks34 E3): SHIFT + REKORDBOX, then SHIFT, is not the DECK 3/4 switch. */
+    if (code != XZ_DS_KEY_SHIFT && operation == 0 && !xz_ds_row_for(code, NULL)) {
+        pthread_mutex_lock(&deck_mutex);
+        xz_deck_select_other_key(&deck_select, channel);
+        pthread_mutex_unlock(&deck_mutex);
+        return 0;
+    }
+    if (channel != 1 && channel != 2) return 0;
     {
         struct xz_ds_key seen={.side=(int)channel-1,.code=code,.op=operation};
         xz_deck_input_codes_write(&xz_mods_deck_input_codes_v1,&seen,XZ_DECK_TRACE_GLOBAL_KEY,0,
@@ -685,6 +709,11 @@ unsigned xz_runtime_cue_flags(void) {
 __attribute__((constructor)) static void start(void) {
     if (!enabled("XZ_MODS_ENABLE") || !known_application()) return;
     application_verified = 1;
+    if (xz_ui_runtime_build_label) {
+        char line[80];
+        snprintf(line, sizeof line, "XZ_MODS_BUILD %s", xz_ui_runtime_build_label());
+        xz_log(line);
+    }
     memory_fd = open("/proc/self/mem", O_RDONLY | O_CLOEXEC);
     read_pipes_open();
     int protection = range_protection((uintptr_t)key_slot, sizeof(*key_slot));
@@ -729,8 +758,12 @@ __attribute__((constructor)) static void start(void) {
         xz_log(line);
     }
     if (xz_kernel_guard_start()) xz_log("KERNEL_GUARD unavailable");
+    /* Before main starts the stock file-service threads: serialise their request handling (network/fns_guard.c),
+       and record any fatal signal or exit() the player takes (crash_record.c). */
+    (void)xz_fns_guard_install();
+    xz_crash_record_start();
     if(xz_bench_control_start&&xz_shell_runtime_bench_gate){
-     int bench=xz_bench_control_start(enabled("XZ_MODS_TEST_CONTROL"),4194302u|(3u<<24)|(1u<<26)); /* ops 1..21; 14..21 bench_keys.h; 24..25 bench_lights.h; 26 bench_keys.h USB STOP */
+     int bench=xz_bench_control_start(enabled("XZ_MODS_TEST_CONTROL"),4194302ull|(1ull<<22)|(1ull<<23)|(3ull<<24)|(1ull<<26)|(31ull<<27)|(7ull<<32)); /* ops 1..21; 14..21 bench_keys.h; 22 UTILITY item; 23 live_stems.h; 24..25 bench_lights.h; 26 bench_keys.h USB STOP; 27 RAW KEY (deck 4) / stock jog (decks 1-2), 28 LOAD KIND, 29 STOCK DECK READ (decks 1-2) / PLAY active deck (deck 4), 30 SHELL ACTION, 31 SHOWN LIST, 32 shell key, 33 AUTO CUE, 34 deck key (test only) */
      if(bench<0)xz_log("Local benchmark control unavailable");
      else if(bench>0)xz_shell_runtime_bench_gate(1);
     }
@@ -754,6 +787,8 @@ __attribute__((constructor)) static void start(void) {
        processing leaves audio unchanged until a performance action sets cents. */
     xz_key_runtime_observe(0);
     int key_ready = audio_ready && xz_key_runtime_start()==0;
+    /* Off unless the MODS setting LIVE STEMS (or XZ_MODS_LIVE_STEMS) asks: then nothing is created (live_stems.h). */
+    if (audio_ready && xz_live_stems_start()) xz_log("Live stems unavailable");
     if (enabled("XZ_MODS_UI")) {
       /* Root hash-verifies the exact FD9 payload before runtime construction. */
       const struct xz_net_linux_config network_config={
@@ -790,6 +825,7 @@ __attribute__((destructor)) static void stop(void) {
     if(bench_quiet&&xz_bench_control_stop)xz_bench_control_stop();
     if(XZ_GAMES_ON())xz_kart_runtime_stop();
     xz_key_runtime_stop();
+    xz_live_stems_stop(); /* before the stem engine: a live stream's page source answers "over" from here on */
     xz_audio_stop();
     xz_ram_stop();
     read_pipes_close();

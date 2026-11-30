@@ -36,6 +36,12 @@ static int send_key_value(void *c, unsigned code, unsigned op, unsigned ch, int3
  if (!rc) key_values[f.nkeys - 1] = value;
  return rc;
 }
+static uint32_t key_fbits[32];
+static int send_key_full(void *c, unsigned code, unsigned op, unsigned ch, int32_t value, uint32_t fbits) {
+ int rc = send_key_value(c, code, op, ch, value);
+ if (!rc) key_fbits[f.nkeys - 1] = fbits;
+ return rc;
+}
 static int post_jump(void *c, int deck, int beats, uint32_t job) {
  (void)c;
  if (f.jump_rc) return f.jump_rc;
@@ -71,7 +77,8 @@ static void reset(void) {
  f.rec = (struct xz_bk_rec_view){.known = 1, .recording = 0, .generation = 3};
  struct xz_bk_env env = {.now_ms = now_ms, .available = available, .send_key = send_key, .post_jump = post_jump,
   .stock_loop = stock_loop, .stock_pad_mode = stock_pad_mode, .side_deck = side_deck, .extra_view = extra_view,
-  .extra_input = extra_input, .recorder = recorder, .entropy = entropy, .send_key_value = send_key_value};
+  .extra_input = extra_input, .recorder = recorder, .entropy = entropy, .send_key_value = send_key_value,
+  .send_key_full = send_key_full};
  memset(key_values, 0, sizeof key_values);
  xz_bk_init(&bk, &env);
 }
@@ -376,7 +383,7 @@ static void test_browse_keys(void) {
  reset(); f.avail |= XZ_BK_AV_BROWSE_KEYS;
  struct xz_bench_result r;
  r = run(XZ_BK_OP_BROWSE_KEY, 0, 1, 0, 0, 0, NULL); assert(r.status == -EINVAL && !f.nkeys);   /* deck 4 only */
- r = run(XZ_BK_OP_BROWSE_KEY, 4, 5, 0, 0, 0, NULL); assert(r.status == -EINVAL && !f.nkeys);   /* not on the list */
+ r = run(XZ_BK_OP_BROWSE_KEY, 4, XZ_BK_BROWSE_TAG_LIST + 1, 0, 0, 0, NULL); assert(r.status == -EINVAL && !f.nkeys);   /* not on the list */
  r = run(XZ_BK_OP_BROWSE_KEY, 4, 1, -1, 0, 0, NULL); assert(r.status == -EINVAL && !f.nkeys);
  r = run(XZ_BK_OP_BROWSE_KEY, 4, 1, XZ_BK_HOLD_MAX_MS + 1, 0, 0, NULL); assert(r.status == -EINVAL && !f.nkeys);
  /* Tap: press and release back to back. */
@@ -482,6 +489,45 @@ static void test_usb_stop(void) {
  puts("PASS usb stop: slot, hold and magic checks, guards, key 0x8002 on the slot's channel, timed release, one held key, release on stop, counters");
 }
 
+/* Op 27: a stock jog turn, one packet per tick until due, the held key pressed first and released at the end. */
+static void test_jog(void) {
+ reset();
+ struct xz_bench_result r = run(XZ_BK_OP_JOG, 2, 8, 0, 100, 0, NULL); assert(r.status == -EINVAL);      /* stock decks only */
+ r = run(XZ_BK_OP_JOG, 0, 0, 0, 100, 0, NULL); assert(r.status == -EINVAL);                             /* no delta */
+ r = run(XZ_BK_OP_JOG, 0, 8, 0, 100, 0x4100, NULL); assert(r.status == -EINVAL);                        /* not a search key */
+ r = run(XZ_BK_OP_JOG, 0, 8, 0x3f800000, 100, 0x4212, NULL); assert(r.status == 0 && r.args[0] == 1);
+ assert(f.nkeys == 1 && f.keys[0].code == 0x4212 && f.keys[0].op == XZ_BK_OP_PRESS && f.keys[0].channel == 1);
+ r = run(XZ_BK_OP_JOG, 1, 8, 0, 100, 0, NULL); assert(r.status == -EBUSY);                              /* one at a time */
+ for (int i = 0; i < 5; i++) { f.clock += 10; xz_bk_tick(&bk); }
+ assert(f.nkeys == 6);
+ for (unsigned i = 1; i < 6; i++)
+  assert(f.keys[i].code == XZ_BK_KEY_JOG && f.keys[i].op == XZ_BK_OP_JOG_TURN && f.keys[i].channel == 1 &&
+         key_values[i] == 8 && key_fbits[i] == 0x3f800000);
+ f.clock += 100; xz_bk_tick(&bk);
+ assert(f.nkeys == 7 && f.keys[6].code == 0x4212 && f.keys[6].op == XZ_BK_OP_RELEASE);
+ xz_bk_tick(&bk); assert(f.nkeys == 7);
+ r = run(XZ_BK_OP_JOG, 1, -4, 0, 1000, 0x4121, NULL); assert(r.status == 0);
+ xz_bk_flush(&bk); assert(f.keys[f.nkeys - 1].code == 0x4121 && f.keys[f.nkeys - 1].op == XZ_BK_OP_RELEASE);
+ bk.env.send_key_full = NULL; r = run(XZ_BK_OP_JOG, 0, 8, 0, 100, 0, NULL); assert(r.status == -EOPNOTSUPP);
+ puts("PASS jog: stock decks only, held search key, one packet per tick, release at the end and on stop");
+ reset();
+ r = run(XZ_BK_OP_AUTO_CUE, 4, 0, 0, 0, 0, NULL); assert(r.status == -EINVAL);
+ r = run(XZ_BK_OP_AUTO_CUE, 1, 0, 0, 0, 0, NULL); assert(r.status == 0 && r.args[0] == 3 && f.nkeys == 3);
+ assert(f.keys[0].code == XZ_BK_KEY_TIME_MODE && f.keys[0].op == XZ_BK_OP_PRESS && f.keys[0].channel == 2);
+ assert(f.keys[1].op == XZ_BK_OP_HELD && f.keys[2].op == XZ_BK_OP_RELEASE);
+ puts("PASS auto cue: TIME MODE press, held, release on the side");
+ reset();
+ r = run(XZ_BK_OP_DECK_KEY, 0, 0x4101, 0, 0, 0, NULL); assert(r.status == -EINVAL && !f.nkeys);   /* PLAY is not on the list */
+ /* decks34: DECK 3/4 events need the callback (absent here: refused); deck 4 reads the sides and sends the E3 keys. */
+ r = run(XZ_BK_OP_DECK_KEY, 2, 13, 1, 0, 0, NULL); assert(r.status == -EOPNOTSUPP && !f.nkeys);
+ r = run(XZ_BK_OP_DECK_KEY, 4, 0, 0, 0, 0, NULL); assert(r.status == 0 && r.args[0] == 1 && r.args[1] == 2 && !f.nkeys);
+ r = run(XZ_BK_OP_DECK_KEY, 4, XZ_BK_E3_MAGIC, 0x4101, 0, 0, NULL); assert(r.status == -EINVAL && !f.nkeys);
+ r = run(XZ_BK_OP_DECK_KEY, 4, XZ_BK_E3_MAGIC, 0x4208, 0, 0, NULL); assert(r.status == 0 && r.args[2] == 6 && f.nkeys == 6);
+ reset();
+ r = run(XZ_BK_OP_DECK_KEY, 0, 0x4119, 1, 0, 0, NULL); assert(r.status == 0 && f.nkeys == 4);
+ assert(f.keys[0].code == 0x4103 && f.keys[0].op == XZ_BK_OP_PRESS && f.keys[1].code == 0x4119 && f.keys[2].op == XZ_BK_OP_RELEASE && f.keys[3].code == 0x4103);
+ puts("PASS deck key: allow-list, SHIFT around the key, releases");
+}
 int main(void) {
  test_decode();
  test_guards();
@@ -493,6 +539,7 @@ int main(void) {
  test_handoff();
  test_browse_keys();
  test_usb_stop();
+ test_jog();
  puts("PASS bench keys");
  return 0;
 }

@@ -19,7 +19,10 @@ frame=block(s,'int xz_shell_runtime_frame(')
 frame=frame[:frame.index(' set_owns(1);')+len(' set_owns(1);')]+'\n result=-1;last_drawn_ms=now;dirty_flag=0;\ndone:\n roll_second(now);pthread_mutex_unlock(&mutex);return result;\n}\n'
 owner=block(s,'void xz_shell_runtime_owner_tick(')
 owner=owner[:owner.index('  if(debug){')]+'  }\n}\n'
-wave=s[s.index(' for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++){\n  uint32_t id=loaded[d].known?'):s.index(' /* Playhead. The position comes')]
+# The wave identity loop, from its header (the last deck loop before the identity line) to the playhead comment.
+# Anchored on the identity line, not the loop's first statement, so a comment or guard at the loop's top keeps it.
+wave_id=s.index('  uint32_t id=loaded[d].known?loaded[d].id:0;')
+wave=s[s.rindex(' for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++){\n',0,wave_id):s.index(' /* Playhead. The position comes',wave_id)]
 follow=block(s,'int xz_shell_runtime_follow_interface(')
 wave_struct=s[s.index('struct wave_request {'):s.index('static struct {\n uint32_t gen; unsigned parts;')]
 prefix=r'''#define _GNU_SOURCE
@@ -45,7 +48,7 @@ static int model_read(uintptr_t a,void *o,size_t n){return fixture_memory_read(N
 int xz_shell_model_quantize_grid(xz_shell_read_fn read,unsigned *den){(void)read;*den=1;return 1;}
 extern void xz_extra_decks_set_quantize_grid(unsigned,int);
 static pthread_mutex_t mutex=PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t wake=PTHREAD_COND_INITIALIZER;
+static struct xz_wake wake; /* xz_wake.h since the real-time lock inversion fix; no worker waits on it here */
 static int enabled,owns_flag,refreshed,dirty_flag;
 static int interface_modern=1,key_setup_browser;
 int xz_shell_runtime_owns(void){return __atomic_load_n(&owns_flag,__ATOMIC_ACQUIRE);}
@@ -58,7 +61,7 @@ static struct xz_shell shell;
 enum xz_shell_screen xz_shell_screen(const struct xz_shell *s){(void)s;return XZ_SHELL_PLAY;}
 static struct xz_shrt_handoff handoff;
 static struct xz_shrt_queue queue;
-static struct {int pending,deck,tries;uint32_t id,before,at;uint8_t device_kind;} load_check;
+LOAD_CHECK_DECLARATIONS
 static const char *lock_holder="fixture";
 static struct {uint32_t busy,lock_waits,calls,ui_cached,flips,skipped,tick_busy,ticks,pump;} sec;
 FIXTURE_PROOF_DECLARATION
@@ -91,27 +94,71 @@ static int apply_display_input(const struct xz_shell_runtime_frame_input *in){(v
 static void extra_source_look_locked(void){}
 uint32_t xz_band_palette_color(unsigned id,uint32_t fallback){(void)id;return fallback;}
 uint32_t xz_shell_motion_ms(const struct xz_shell *a,const struct xz_shell_model *b){(void)a;(void)b;return 0;}
+/* Added to the frame and owner schedulers since: the jog-position publication (shell_pipeline.h; no position
+   request is ever pending here), the deck 3/4 UTILITY mirrors, the private bench gate (never open here). */
+struct xp_publication {int unused;};
+static struct {uint32_t token,epoch;uint64_t target_wall;} xp_request;
+static uint32_t xp_active,xp_epoch;
+static int xp_steady_locked(void){return 1;}
+static void xp_apply_locked(void){}
+static int util_auto_play,util_hot_cue_color=-1,util_hot_cue_auto_load=-1,util_slip_flashing=-1;
+extern void xz_native_led_set_hot_cue_color(int on) __attribute__((weak));
+extern void xz_native_led_set_slip_flashing(int on) __attribute__((weak));
+static uint32_t bench_gate,bench_active;
+extern int xz_bench_control_tick(void (*)(const struct xz_bench_request *,struct xz_bench_result *,void *),void *) __attribute__((weak));
+extern void xz_bench_keys_tick(void) __attribute__((weak));
+static void bench_apply(const struct xz_bench_request *q,struct xz_bench_result *r,void *o){(void)q;(void)r;(void)o;}
+/* Owner-tick housekeeping outside this oracle: swallowed-key holds, the loopback cable's sides, RAM-only stems,
+   and the jog-position fence a wave reset bumps. */
+static void hold_tick_locked(uint32_t now,int owns){(void)now;(void)owns;}
+static int cable_tick_locked(uint32_t now){(void)now;return 0;}
+static void cable_sides(int back){(void)back;}
+static void ram_only_locked(void){}
+static void xp_reset_position(unsigned d){(void)d;}
+/* Second merge: controls' stock double LOAD (dup_wait/dup_count, queue_command), the input mask of the frame path and
+   stems-server's live stems note in the owner tick: outside this oracle. */
+static struct { int armed; uint32_t at; } dup_wait[2];
+static uint32_t dup_count[2][3];
+static unsigned native_input_mask(void){return 0;}
+static void live_note_locked(void){}
+struct xz_shrt_command;
+static void queue_command(const struct xz_shrt_command *c){(void)c;}
+/* controls' TRACK SEARCH over MODERN's list, its CUE/LOOP LIST seek and the gated stock edits: outside this oracle. */
+static void ts_tick_locked(uint32_t now){(void)now;}
+static void ts_play_step(uint32_t now){(void)now;}
+static void cue_seek_step(uint32_t now){(void)now;}
+struct xz_shrt_command;
+static int run_stock_edit(const struct xz_shrt_command *c){(void)c;return -1;}
+#pragma weak xz_extra_decks_set_auto_play
+#pragma weak xz_extra_decks_set_hot_cue_auto_load
 
 '''
+def line_of(text,needle):
+ at=text.index(needle);return text[text.rindex('\n',0,at)+1:text.index('\n',at)]
+# The LOAD check and LOAD-again records, as production declares them (per deck since the 0.6.0 load retry).
+prefix=prefix.replace('LOAD_CHECK_DECLARATIONS',line_of(s,'} load_check[')+'\n'+line_of(s,'} load_again['))
+prefix=prefix.replace('#include "sync_observation.h"\n','#include "sync_observation.h"\n#include "xz_wake.h"\n#include "xz_mutex.h"\n#include "xz_bench_control.h"\n'+
+                      line_of((src/'settings.h').read_text(),'#define XZ_HIDE_FOUR_STEMS ')+'\n',1)
 prefix=prefix.replace('FIXTURE_PROOF_DECLARATION',block(s,'struct xz_shell_proof {')+';\nstatic struct xz_shell_proof xz_mods_shell_proof_v1;')
 prefix+='#include "arcade/native_clock.h"\n#include "shell_utility_table.h"\n#include <stdio.h>\n'
 prefix+=r'''
 static int fixture_run_rc,fixture_run_calls,fixture_code_ok=1,fixture_guard_token_change;
 static void (*fixture_execute_hook)(void);
 static int fixture_native_load(int deck,void *id,int mode){
- (void)deck;(void)id;assert(mode==3);fixture_run_calls++;
+ (void)deck;(void)id;assert(mode==2);fixture_run_calls++; /* kind 2: a plain LOAD, not Instant Doubles (3) */
  if(fixture_execute_hook)fixture_execute_hook();
  return fixture_run_rc==0;
 }
 static int xz_read_memory(uint32_t address,void *out,size_t n);
+#define xz_stock_needle_search ((int(*)(int,float))0)
 static void lock_as(const char *name){(void)name;pthread_mutex_lock(&mutex);}
 static struct {int pending,slot;uint32_t id;uint64_t posted_us;struct xz_shmedia media;} hint[2];
 static struct {unsigned set_fails,sets;int poll_now;} util;
 static void notice_locked(uint32_t now,const char *text){(void)now;(void)text;}
 '''
 prefix=prefix.replace('static int fixture_run_rc,',s[s.index('#define TOTAL_WK '):s.index('\n',s.index('#define TOTAL_WK '))]+'\nstatic int fixture_run_rc,')
-for name in ('set_time_mode_code','set_quantize_code','load_code','music_id_code'):
- at=s.index('static const unsigned char '+name+'[');prefix+=s[at:s.index('\n',at)]+'\n'
+for name in ('set_time_mode_code','set_quantize_code','load_code','music_id_code','duplicate_code'):  # duplicate_code: controls' double LOAD (run_command)
+ at=s.index('static const unsigned char '+name+'[');prefix+=s[at:s.index('\n',s.index(';',at))]+'\n'  # to the declaration's end (duplicate_code spans two lines)
 prefix+=block(s,'static int word(')+'\n'+block(s,'static int code_is(')+'\n'
 prefix+=r'''
 static int xz_read_memory(uint32_t address,void *out,size_t n){
@@ -132,11 +179,16 @@ static int xz_read_memory(uint32_t address,void *out,size_t n){
 at=s.index('enum { LOAD_OK=');prefix+=s[at:s.index('\n',at)]+'\n'
 prefix+=block(s,'static int load_refused(')+'\n'
 command=block(s,'static int run_command(')
-native='((int(*)(int,void *,int))(uintptr_t)0x135728)(c->deck,id,3)'
+native='((int(*)(int,void *,int))(uintptr_t)0x135728)(c->deck,id,2)'
 assert command.count(native)==1
-command=command.replace(native,'fixture_native_load(c->deck,id,3)')
+command=command.replace(native,'fixture_native_load(c->deck,id,2)')
 prefix+=block(s,'static int settled(')+'\n'+wave_struct+'\n'
 prefix+=block(s,'static int candidate(')+'\n'+block(s,'static int owns_now(')+'\n'
+# native's AUTO CUE LEVEL (fix/060-native) reads the UTILITY value in an extracted block: a stand-in, unread (-1).
+if 'util_auto_cue_level' in s and 'util_auto_cue_level' not in prefix:
+    prefix+='static int util_auto_cue_level=-1;\n'
+if 'xz_extra_decks_set_auto_cue_level' in s and 'xz_extra_decks_set_auto_cue_level(int' not in prefix:
+    prefix+='void xz_extra_decks_set_auto_cue_level(int raw){(void)raw;}\n'
 prefix+=cache+'\n'+command+'\n'
 prefix+='static void refresh_locked(uint32_t now,const struct xz_shell_runtime_frame_input *in){\n (void)in;fixture_refreshes++;for(int d=0;d<2;d++)loaded[d]=read_loaded(d);unsigned changed=0;\n'+wave+'\nrefreshed=1;last_refresh_ms=now;}\n'
 prefix+=frame+'\n'+owner+'\n'
@@ -201,6 +253,11 @@ prefix=prefix.replace('native_master_requests++;return 1;','native_master_reques
 prefix=prefix.replace('memset(out,0,sizeof *out);return 0;','return fixture_snapshot(out);')
 prefix=prefix.replace('(void)left;(void)right;','fixture_sides(left,right);')
 prefix=prefix.replace('return test_clock++;','return fixture_now_ms();')
+# integration.c routes these to the real player; the jog runtime test's own stand-ins (added there since) must go.
+for stand_in in ('uint32_t xz_extra_decks_epoch(void){return route_live?1u:0u;}\n',
+                 'uint32_t xz_extra_decks_control_revision(void){return 0;}\n',
+                 'void xz_extra_decks_native_master_selected(unsigned side){assert(side<2);native_master_requests++;}\n'):
+ prefix=prefix.replace(stand_in,'')
 put(out/'runtime_adapter.c',prefix+"""
 void fixture_runtime_reset(void){installed=1;observer=0;route_live=1;game_owner=0;delivered=0;native_master_requests=0;test_clock=1000;xz_deck_select_init(&deck_select);xz_deck_select_route(&deck_select,1);}
 int fixture_global_key(unsigned code,unsigned channel,unsigned op){return xz_runtime_deck_global_key(code,channel,op);}

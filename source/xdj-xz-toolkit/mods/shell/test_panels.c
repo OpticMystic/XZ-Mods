@@ -168,6 +168,26 @@ static void test_stick_keys(void) {
  struct xz_shell_model bare=m;bare.source=NULL;
  xz_shell_init(&u);
  assert(press(&u,&bare,XZ_SHELL_KEY_SOURCE_USB1)==1&&out[0].kind==XZ_SHELL_ACT_HAND_OFF&&out[0].id==XZ_SHELL_SOURCE&&u.depth==1);
+ /* A stick without a rekordbox export (stock browses its folders): the first USB press shows its tile, the
+    second opens the deck's own browser, as LINK does. */
+ {
+  struct xz_shell_device was=sources.device[1];
+  sources.device[1].known=1u<<XZ_SHELL_D_STATUS;sources.device[1].status=XZ_SHELL_DEVICE_STOCK;
+  xz_shell_init(&u);
+  assert(press(&u,&m,XZ_SHELL_KEY_SOURCE_USB2)==0&&xz_shell_screen(&u)==XZ_SHELL_SOURCE&&u.stack[1].cursor==XZ_SHELL_SRC_USB2);
+  render_checked(&u,&m,buffer_a);
+  assert(press(&u,&m,XZ_SHELL_KEY_SOURCE_USB2)==1&&out[0].kind==XZ_SHELL_ACT_HAND_OFF&&out[0].id==XZ_SHELL_SOURCE);
+  /* A stick whose library MODERN cannot read: the same way to stock's browser, which may read it. */
+  sources.device[1].status=XZ_SHELL_DEVICE_UNREADABLE;
+  xz_shell_init(&u);
+  assert(press(&u,&m,XZ_SHELL_KEY_SOURCE_USB2)==0&&xz_shell_screen(&u)==XZ_SHELL_SOURCE&&u.stack[1].cursor==XZ_SHELL_SRC_USB2);
+  render_checked(&u,&m,buffer_a);
+  assert(press(&u,&m,XZ_SHELL_KEY_SOURCE_USB2)==1&&out[0].kind==XZ_SHELL_ACT_HAND_OFF&&out[0].id==XZ_SHELL_SOURCE);
+  xz_shell_init(&u);
+  assert(press(&u,&m,XZ_SHELL_KEY_SOURCE_USB2)==0&&xz_shell_screen(&u)==XZ_SHELL_SOURCE);
+  assert(push(&u,&m)==1&&out[0].kind==XZ_SHELL_ACT_SET_SOURCE&&out[0].id==XZ_SHELL_SRC_USB2);
+  sources.device[1]=was;
+ }
  /* The list of a stick known to be gone shows no stale rows, one line and the way to the picker. */
  two_sticks(1);sources.current=XZ_SHELL_SRC_USB2;sources.device[1].status=XZ_SHELL_DEVICE_NOT_CONNECTED;
  xz_shell_init(&u);xz_shell_browse_reset();press(&u,&m,XZ_SHELL_KEY_BROWSE);
@@ -343,6 +363,15 @@ static void test_filter(void) {
  render_checked(&u,&m,buffer_a);
  /* The chip appears beside the tiles, amber; one touch clears everything and says so. */
  press(&u,&m,XZ_SHELL_KEY_BACK);assert(u.panel.kind==XZ_SHELL_PANEL_NONE);
+ /* TRACK FILTER as stock's (XZ manual p.79): pressed with conditions set, the filter goes off and on again with
+    them kept; held 1 s, the conditions. */
+ {struct xz_shell_filter kept=u.filter;
+  assert(press(&u,&m,XZ_SHELL_KEY_TRACK_FILTER)==1&&is_op(&out[0],XZ_SHELL_BROWSE_FILTER)&&out[0].value==0&&u.filter.off);
+  assert(u.panel.kind==XZ_SHELL_PANEL_NONE&&xz_shell_browse_rect(&u,&m,XZ_SHELL_BR_FILTER_CHIP,0).w==0);
+  assert(u.filter.rating_min==kept.rating_min&&u.filter.colors==kept.colors&&u.filter.bpm==kept.bpm);
+  assert(press(&u,&m,XZ_SHELL_KEY_TRACK_FILTER)==1&&out[0].value==1&&!u.filter.off);
+  assert(press(&u,&m,XZ_SHELL_KEY_TRACK_FILTER_HOLD)==0&&u.panel.kind==XZ_SHELL_PANEL_FILTER);
+  press(&u,&m,XZ_SHELL_KEY_BACK);assert(u.panel.kind==XZ_SHELL_PANEL_NONE);}
  struct xz_shell_rect chip=xz_shell_browse_rect(&u,&m,XZ_SHELL_BR_FILTER_CHIP,0);
  assert(chip.w>60&&chip.x+chip.w<=xz_shell_browse_rect(&u,&m,XZ_SHELL_BR_FILTER,0).x);
  render_checked(&u,&m,buffer_a);
@@ -350,7 +379,19 @@ static void test_filter(void) {
  assert(tap(&u,&m,chip)==1&&is_op(&out[0],XZ_SHELL_BROWSE_FILTER)&&out[0].value==0);
  struct xz_shell_filter zero;memset(&zero,0,sizeof zero);
  assert(!memcmp(&u.filter,&zero,sizeof zero)&&xz_shell_browse_rect(&u,&m,XZ_SHELL_BR_FILTER_CHIP,0).w==0);
- /* MY TAG rows come from the model; without the capability the FILTER tile is gone. */
+ /* MY TAG: the stick's tags as rows, then how they combine (ALL TAGS / ANY TAG); a tag chosen turns the filter on. */
+ {static const struct xz_shell_my_tag tags[3]={{0x7a000101,"House"},{0x7a000201,"Vocal"},{0x7a000301,"Peak Time"}};
+  b.my_tags=tags;b.my_tag_count=3;b.known|=1u<<XZ_SHELL_BF_MY_TAGS;
+  assert(press(&u,&m,XZ_SHELL_KEY_TRACK_FILTER_HOLD)==0&&u.panel.kind==XZ_SHELL_PANEL_FILTER);
+  turn(&u,&m,100);                                   /* the last row: how the tags combine */
+  assert(push(&u,&m)==1&&is_op(&out[0],XZ_SHELL_BROWSE_FILTER)&&out[0].value==0&&u.filter.my_tags_any==1);
+  turn(&u,&m,-1);assert(push(&u,&m)==1&&out[0].value==1&&u.filter.my_tags==1u<<2); /* Peak Time */
+  turn(&u,&m,-1);assert(push(&u,&m)==1&&u.filter.my_tags==(1u<<2|1u<<1));
+  render_checked(&u,&m,buffer_a);
+  press(&u,&m,XZ_SHELL_KEY_BACK);
+  assert(xz_shell_browse_rect(&u,&m,XZ_SHELL_BR_FILTER_CHIP,0).w>0);
+  memset(&u.filter,0,sizeof u.filter);b.my_tags=NULL;b.my_tag_count=0;b.known&=~(1u<<XZ_SHELL_BF_MY_TAGS);}
+ /* Without the capability the FILTER tile is gone. */
  m.capabilities&=~(uint32_t)XZ_SHELL_CAP_FILTER;
  assert(xz_shell_browse_rect(&u,&m,XZ_SHELL_BR_FILTER,0).w==0);
  render_checked(&u,&m,buffer_a);

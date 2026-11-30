@@ -61,7 +61,7 @@ enum nav_kind { NAV_NONE, NAV_OPEN, NAV_PUSH, NAV_POP, NAV_HOME, NAV_HAND_OFF, N
 #define MODS NAV(NAV_MODS,0)
 /* ROW re-scans its arguments so LISTS can stand for the five list keys. */
 #define ROW(...) ROW_(__VA_ARGS__)
-#define ROW_(browse,taglist,playlist,search,source,info,shortcut,utility,menu,back) {  [XZ_SHELL_KEY_BACK]=back, [XZ_SHELL_KEY_BACK_HOLD]=HOME, [XZ_SHELL_KEY_BROWSE]=browse,  [XZ_SHELL_KEY_TAG_LIST]=taglist, [XZ_SHELL_KEY_PLAYLIST]=playlist, [XZ_SHELL_KEY_SEARCH]=search,  [XZ_SHELL_KEY_MENU]=menu, [XZ_SHELL_KEY_MENU_HOLD]=utility, [XZ_SHELL_KEY_SHORTCUT]=shortcut,  [XZ_SHELL_KEY_INFO]=info, [XZ_SHELL_KEY_SOURCE]=source, [XZ_SHELL_KEY_TAG_TRACK]=NAV(NAV_TAG,0), [XZ_SHELL_KEY_TAG_TRACK_HOLD]=NAV(NAV_TAG,1),  [XZ_SHELL_KEY_TIME_MODE]=NAV(NAV_SETTING,XZ_SHELL_SET_TIME_MODE), [XZ_SHELL_KEY_QUANTIZE]=NAV(NAV_SETTING,XZ_SHELL_SET_QUANTIZE),  [XZ_SHELL_KEY_SOURCE_USB1]=NAV(NAV_STICK,XZ_SHELL_SRC_USB1), [XZ_SHELL_KEY_SOURCE_USB2]=NAV(NAV_STICK,XZ_SHELL_SRC_USB2),  [XZ_SHELL_KEY_TRACK_FILTER]=NAV(NAV_FILTER,0), [XZ_SHELL_KEY_SOURCE_LINK]=NAV(NAV_STICK,XZ_SHELL_SRC_LINK),  [XZ_SHELL_KEY_SOURCE_COMPUTER]=NAV(NAV_STICK,XZ_SHELL_SRC_COMPUTER) }
+#define ROW_(browse,taglist,playlist,search,source,info,shortcut,utility,menu,back) {  [XZ_SHELL_KEY_BACK]=back, [XZ_SHELL_KEY_BACK_HOLD]=HOME, [XZ_SHELL_KEY_BROWSE]=browse,  [XZ_SHELL_KEY_TAG_LIST]=taglist, [XZ_SHELL_KEY_PLAYLIST]=playlist, [XZ_SHELL_KEY_SEARCH]=search,  [XZ_SHELL_KEY_MENU]=menu, [XZ_SHELL_KEY_MENU_HOLD]=utility, [XZ_SHELL_KEY_SHORTCUT]=shortcut,  [XZ_SHELL_KEY_INFO]=info, [XZ_SHELL_KEY_SOURCE]=source, [XZ_SHELL_KEY_TAG_TRACK]=NAV(NAV_TAG,0), [XZ_SHELL_KEY_TAG_TRACK_HOLD]=NAV(NAV_TAG,1),  [XZ_SHELL_KEY_TIME_MODE]=NAV(NAV_SETTING,XZ_SHELL_SET_TIME_MODE), [XZ_SHELL_KEY_QUANTIZE]=NAV(NAV_SETTING,XZ_SHELL_SET_QUANTIZE),  [XZ_SHELL_KEY_SOURCE_USB1]=NAV(NAV_STICK,XZ_SHELL_SRC_USB1), [XZ_SHELL_KEY_SOURCE_USB2]=NAV(NAV_STICK,XZ_SHELL_SRC_USB2),  [XZ_SHELL_KEY_TRACK_FILTER]=NAV(NAV_FILTER,0), [XZ_SHELL_KEY_TRACK_FILTER_HOLD]=NAV(NAV_FILTER,1), [XZ_SHELL_KEY_SOURCE_LINK]=NAV(NAV_STICK,XZ_SHELL_SRC_LINK),  [XZ_SHELL_KEY_SOURCE_COMPUTER]=NAV(NAV_STICK,XZ_SHELL_SRC_COMPUTER) }
 #define LISTS OPEN(XZ_SHELL_BROWSE),OPEN(XZ_SHELL_TAG_LIST),OPEN(XZ_SHELL_PLAYLIST),OPEN(XZ_SHELL_SEARCH),OPEN(XZ_SHELL_SOURCE)
 static const uint16_t nav[XZ_SHELL_SCREEN_COUNT][XZ_SHELL_KEY_COUNT]={
  /*                     browse                 taglist                 playlist                search                 source                 info                shortcut                utility                 menu      back */
@@ -135,6 +135,14 @@ enum xz_shell_action_kind sh_header_hit(int x, int y) {
  /* The 2 px gap between the buttons splits between them. */
  return x<XZ_SHELL_MODS_X-1?XZ_SHELL_ACT_TOGGLE_STEMS:XZ_SHELL_ACT_OPEN_MODS;
 }
+/* LIVE STEMS' connected sign, right of the STEMS label: a grey ring while it searches, a solid dot while a stems
+   server is connected, red when the server has gone. LIVE STEMS off: nothing. Steady, never blinking. */
+void sh_live_dot(struct xz_canvas c, int cx, int cy, int state) {
+ if(state==1){xz_disc(c,cx,cy,3,0x2a2a2a);xz_ring(c,cx,cy,3,1,0xb4b4b4);}
+ else if(state==2)xz_disc(c,cx,cy,3,SH_WHITE);
+ else if(state==3)xz_disc(c,cx,cy,3,SH_RED);
+ else if(state==4){xz_disc(c,cx,cy,3,0x2a2a2a);xz_ring(c,cx,cy,3,1,SH_RED);} /* heard, not answering: a red ring */
+}
 static void header_button(struct xz_canvas c, int x, int w, const char *label, int lit) {
  int h=XZ_SHELL_HEADER_BUTTON_H;
  xz_rect(c,x,0,w,h,lit?SH_BLUE:XZ_FLAGSHIP_TILE);
@@ -168,6 +176,7 @@ void sh_header_buttons(const struct xz_shell *u,const struct xz_shell_model *m, 
  /* Four lanes: STEMS shows or hides the stem buttons, so it is lit while they show and has no layout marks. */
  int four=sh_play_four(u,m);
  header_button(c,XZ_SHELL_STEMS_X,XZ_SHELL_STEMS_W,"STEMS",m->stems_known&&(four?!m->four_stems_hidden:m->stems_on));
+ sh_live_dot(c,XZ_SHELL_STEMS_X+XZ_SHELL_STEMS_W-9,XZ_SHELL_HEADER_BUTTON_H/2-1,m->live_server);
  /* One mark under STEMS per layout, in the order the button steps them, as the classic STEMS button shows its
     choice. */
  if(!four&&m->stem_layout_known&&(unsigned)m->stem_layout<XZ_SHELL_STEM_LAYOUTS){
@@ -179,6 +188,7 @@ void sh_header_buttons(const struct xz_shell *u,const struct xz_shell_model *m, 
  header_button(c,XZ_SHELL_MODS_X,XZ_SHELL_MODS_W,"MODS",0);
 }
 enum xz_shell_screen xz_shell_screen(const struct xz_shell *u) { return u->stack[u->depth-1].screen; }
+int xz_shell_play_active_deck(const struct xz_shell *u, const struct xz_shell_model *m) { return sh_play_active_deck(u,m); }
 
 static void push(struct xz_shell *u, enum xz_shell_screen s) {
  if(u->depth>=XZ_SHELL_STACK)return;
@@ -192,6 +202,14 @@ static void open_screen(struct xz_shell *u, const struct xz_shell_model *m, enum
  u->depth=1;close_panels(u);
  if(source_rooted(s)&&available(m,XZ_SHELL_SOURCE))push(u,XZ_SHELL_SOURCE);
  push(u,s);
+}
+static int device_stock(const struct xz_shell_model *m, int slot) {
+ const struct xz_shell_source_model *sm=m->source;
+ if(!sm||slot<XZ_SHELL_SRC_USB1||slot>XZ_SHELL_SRC_COMPUTER)return 0;
+ const struct xz_shell_device *d=&sm->device[slot-1];
+ /* A stick whose library MODERN cannot read goes to stock's browser too: stock may read it. */
+ return ((d->known>>XZ_SHELL_D_STATUS)&1)&&(d->status==XZ_SHELL_DEVICE_STOCK||
+  ((slot==XZ_SHELL_SRC_USB1||slot==XZ_SHELL_SRC_USB2)&&d->status==XZ_SHELL_DEVICE_UNREADABLE));
 }
 static int device_ready(const struct xz_shell_model *m, int slot) {
  const struct xz_shell_source_model *sm=m->source;
@@ -240,9 +258,10 @@ static size_t stick(struct xz_shell *u, const struct xz_shell_model *m, int slot
   return emit(out,n,(struct xz_shell_action){XZ_SHELL_ACT_BROWSE,-1,0,XZ_SHELL_BROWSE_TOP});
  }
  if(!available(m,XZ_SHELL_SOURCE))return emit(out,n,(struct xz_shell_action){XZ_SHELL_ACT_HAND_OFF,-1,0,XZ_SHELL_SOURCE});
- /* LINK and REKORDBOX are browsed in the deck's own screen: the first press shows their tile here, the same
-    key pressed with that tile already shown opens the deck's screen (a visible hand-off). */
- if((slot==XZ_SHELL_SRC_LINK||slot==XZ_SHELL_SRC_COMPUTER)&&xz_shell_screen(u)==XZ_SHELL_SOURCE&&
+ /* LINK and REKORDBOX are browsed in the deck's own screen, and so is a USB stick without a rekordbox export
+    (stock browses its folders): the first press shows their tile here, the same key pressed with that tile
+    already shown opens the deck's screen (a visible hand-off). */
+ if((slot==XZ_SHELL_SRC_LINK||slot==XZ_SHELL_SRC_COMPUTER||device_stock(m,slot))&&xz_shell_screen(u)==XZ_SHELL_SOURCE&&
     u->stack[u->depth-1].cursor==slot&&u->stack[u->depth-1].scroll==0)
   return emit(out,n,(struct xz_shell_action){XZ_SHELL_ACT_HAND_OFF,-1,0,XZ_SHELL_SOURCE});
  u->depth=1;close_panels(u);push(u,XZ_SHELL_SOURCE);
@@ -252,13 +271,19 @@ static size_t stick(struct xz_shell *u, const struct xz_shell_model *m, int slot
 /* A key that cannot act here says why instead of dying silently. */
 static void say(struct xz_shell *u, const struct xz_shell_model *m, const char *text) { u->notice=text;u->notice_at_ms=m->clock_ms; }
 static int list_screen_of(enum xz_shell_screen s) { return s>=XZ_SHELL_BROWSE&&s<=XZ_SHELL_SEARCH; }
-/* TRACK FILTER: the FILTER panel on a list, or BROWSE with it open; the stock browser without the capability. */
-static size_t track_filter(struct xz_shell *u, const struct xz_shell_model *m, struct xz_shell_action out[XZ_SHELL_ACTIONS]) {
+/* TRACK FILTER as stock's (XZ manual p.79): pressed, the filter on or off with the conditions set; held 1 s, the
+   conditions (the FILTER panel), which is also where a press with no condition set goes. Over BROWSE when
+   another screen is up; the stock browser without the capability. */
+static size_t track_filter(struct xz_shell *u, const struct xz_shell_model *m, int hold, struct xz_shell_action out[XZ_SHELL_ACTIONS]) {
  if(!(m->capabilities&XZ_SHELL_CAP_FILTER)||!available(m,XZ_SHELL_BROWSE)){
   say(u,m,"TRACK FILTER OPENS IN THE DECK'S OWN BROWSER");
   return emit(out,0,(struct xz_shell_action){XZ_SHELL_ACT_HAND_OFF,-1,0,XZ_SHELL_BROWSE});
  }
  if(!list_screen_of(xz_shell_screen(u)))open_screen(u,m,XZ_SHELL_BROWSE);
+ if(!hold&&xz_shell_filter_conditions(&u->filter)){
+  u->filter.off=!u->filter.off;
+  return emit(out,0,(struct xz_shell_action){XZ_SHELL_ACT_BROWSE,-1,!u->filter.off,(int)XZ_SHELL_BROWSE_FILTER});
+ }
  enum xz_shell_panel_kind was=u->panel.kind;
  close_panels(u);
  if(was!=XZ_SHELL_PANEL_FILTER)u->panel.kind=XZ_SHELL_PANEL_FILTER;
@@ -354,7 +379,7 @@ size_t sh_key(struct xz_shell *u, const struct xz_shell_model *m, enum xz_shell_
  case NAV_STICK:return stick(u,m,(int)(packed>>4),out);
  case NAV_PANEL:toggle_panel(u,m,(enum xz_shell_panel_kind)(packed>>4));break;
  case NAV_MODS:close_panels(u);return open_mods(n,out);
- case NAV_FILTER:return track_filter(u,m,out);
+ case NAV_FILTER:return track_filter(u,m,(int)(packed>>4),out);
  case NAV_HAND_OFF:return emit(out,n,(struct xz_shell_action){XZ_SHELL_ACT_HAND_OFF,-1,0,XZ_SHELL_HAND_OFF_MENU});
  case NAV_SETTING:
   if(!sh_writable(m,t.setting)||!(sh_deck_caps(m,deck)&XZ_SHELL_CAP_SET_SETTING))break;
@@ -367,16 +392,17 @@ size_t sh_key(struct xz_shell *u, const struct xz_shell_model *m, enum xz_shell_
   }
   break;
  case NAV_TAG:{
-  /* On a list with tag editing the key acts on the highlighted track: added, or removed when it is
-     already on the TAG LIST; held on the TAG LIST it removes (XZ manual pp.86, 88). */
+  /* On a list with tag editing the key acts on the highlighted track as stock's does: pressed, it adds a
+     track that is not on the TAG LIST; held 1 s, it removes one that is (XZ manual pp.86, 88). A press on a
+     track already on the list, or on the TAG LIST itself, removes nothing. */
   int hold=(int)(packed>>4);
   enum xz_shell_screen here=xz_shell_screen(u);
   if((m->capabilities&XZ_SHELL_CAP_TAG_EDIT)&&list_screen_of(here)){
    const struct xz_shell_browse_row *r=xz_shell_browse_highlight(u,m);
    if(r&&r->kind==XZ_SHELL_ROW_TRACK&&((r->known>>XZ_SHELL_RF_TAGGED)&1)){
-    if(hold&&here!=XZ_SHELL_TAG_LIST)break;
-    int remove=r->tagged||here==XZ_SHELL_TAG_LIST;
-    return emit(out,n,(struct xz_shell_action){XZ_SHELL_ACT_TAG_LIST,-1,(int32_t)r->id,remove?XZ_SHELL_TAG_REMOVE:XZ_SHELL_TAG_ADD});
+    int listed=r->tagged||here==XZ_SHELL_TAG_LIST;
+    if(hold!=listed)break;
+    return emit(out,n,(struct xz_shell_action){XZ_SHELL_ACT_TAG_LIST,-1,(int32_t)r->id,listed?XZ_SHELL_TAG_REMOVE:XZ_SHELL_TAG_ADD});
    }
   }
   if(hold)break;

@@ -6,6 +6,7 @@
 #include <assert.h>
 #include <stdalign.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 struct source { const unsigned char *bytes; size_t length, calls; int fail; };
@@ -76,6 +77,8 @@ static int expected_track(void *user, const pdb_track *t) {
     assert(equal(t->analysis_path,"/PIONEER/USBANLZ/P001/00000001/ANLZ0000.DAT"));
     assert(t->bitrate == 320 && t->track_number == ctx->count && t->sample_rate == 48000);
     assert(equal(t->date_added, "2026-10-18") && equal(t->label, "Independent"));
+    /* Hot Cue Auto Load: string 7, "ON" on the one track rekordbox flagged, empty on the others. */
+    assert(equal(t->autoload_hot_cues, t->id == 101 ? "ON" : ""));
     if (t->id == 101) {
         assert(equal(t->title, "Alpha Night") && equal(t->artist, "Night Artist"));
         assert(equal(t->album, "First Album") && equal(t->genre, "House") && equal(t->key, "8A"));
@@ -245,7 +248,7 @@ static void corruptions(struct source *s) {
         case 0: p[24] = 0xff; p[25] = 0x1f; break; /* oversized row index */
         case 1: p[page_size - 6] = 0xff; p[page_size - 5] = 0xff; break;
         case 2: p[40 + 0x5e + 17 * 2] = 1; p[40 + 0x5e + 17 * 2 + 1] = 0; break;
-        case 3: p[40 + 0x59] = 6; break; /* rating cannot escape 0..5 */
+        case 3: p[40 + 0x5e + 20 * 2] = 0xff; p[40 + 0x5e + 20 * 2 + 1] = 0xff; break; /* file path offset past row end */
         case 4: put32(p + 8, 13); break; /* wrong table */
         case 5: put32(p + 4, data_page + 1); break; /* wrong page number */
         case 6: { /* valid long header, body extends beyond this row */
@@ -287,12 +290,148 @@ static void fuzz(struct source *s) {
     }
     puts("PASS fuzz: 2000 deterministic random mutations/truncations; file bounds + arena guards + UTF-8 assertions");
 }
+/* make_fixture.make_packed(): every table page filled as rekordbox fills one, its last row running into the
+   unused rest of the last row-index group. All 15 tracks and every name they point at must be read. */
+static int packed_track(void *user, const pdb_track *t) {
+    unsigned *n = user;
+    assert(t->id == 5001 + *n);
+    assert(t->title.len > 7 && !memcmp(t->title.data, "Packed ", 7));
+    assert(t->genre.len > 6 && !memcmp(t->genre.data, "Genre ", 6));
+    assert(t->album.len > 6 && !memcmp(t->album.data, "Album ", 6));
+    assert(t->artwork_path.len > 17 && !memcmp(t->artwork_path.data, "/PIONEER/Artwork/", 17));
+    ++*n;
+    return 0;
+}
+static void packed(struct source *s) {
+    pdb *d;
+    guards();
+    assert(pdb_open(&d, read_memory, s, s->length, memory.arena, sizeof(memory.arena)) == PDB_OK);
+    unsigned n = 0;
+    assert(pdb_each_track(d, packed_track, &n) == PDB_OK);
+    printf("packed pages: %u of 15 tracks with genre, album and artwork; corrupt pages %llu\n",
+           n, (unsigned long long)pdb_get_stats(d).corrupt_pages);
+    assert(n == 15 && pdb_get_stats(d).corrupt_pages == 0);
+    puts("PASS pages whose heap fills the last row-index group's free tail (rekordbox's full pages) are read");
+}
+/* make_fixture.make_ext(): exportExt.pdb with 3 categories, 6 tags and 9 tag-track links. */
+struct ext_seen { unsigned categories, tags, links; uint32_t house_tracks; };
+static int ext_tag(void *user, const pdb_tag *t) {
+    struct ext_seen *s = user;
+    if (t->is_category) { assert(!t->category && t->position == s->categories && t->id == s->categories + 1); s->categories++; }
+    else {
+        assert(t->category >= 1 && t->category <= 3 && t->name.len);
+        if (t->id == 0x7a000101) assert(t->name.len == 5 && !memcmp(t->name.data, "House", 5) && t->category == 1 && !t->position);
+        if (t->id == 0x7a000301) assert(t->name.len == 9 && !memcmp(t->name.data, "Peak Time", 9) && t->category == 3);
+        s->tags++;
+    }
+    return 0;
+}
+static int ext_link(void *user, const pdb_tag_track *l) {
+    struct ext_seen *s = user;
+    assert(l->track_id == 101 || l->track_id == 202 || l->track_id == 303 || l->track_id == 404);
+    if (l->tag_id == 0x7a000101) s->house_tracks += l->track_id;
+    s->links++;
+    return 0;
+}
+static void ext(struct source *s, const char *plain) {
+    pdb *d;
+    guards();
+    assert(pdb_open_ext(&d, read_memory, s, s->length, memory.arena, sizeof(memory.arena)) == PDB_OK);
+    struct ext_seen seen = {0};
+    assert(pdb_each_tag(d, ext_tag, &seen) == PDB_OK && pdb_each_tag_track(d, ext_link, &seen) == PDB_OK);
+    printf("exportExt: %u categories, %u tags, %u links, corrupt pages %llu\n", seen.categories, seen.tags, seen.links,
+           (unsigned long long)pdb_get_stats(d).corrupt_pages);
+    assert(seen.categories == 3 && seen.tags == 6 && seen.links == 9 && seen.house_tracks == 101 + 303);
+    assert(!pdb_get_stats(d).corrupt_pages);
+    /* An exportExt.pdb is no export.pdb, and the other way round. */
+    struct track_context ctx = {d, 0};
+    assert(pdb_each_track(d, expected_track, &ctx) == PDB_EINVAL && pdb_each_playlist(d, inspect_playlist, &ctx) == PDB_EINVAL);
+    pdb_index index; assert(pdb_build_index(d, PDB_TRACK, &index) == PDB_EINVAL);
+    FILE *f = fopen(plain, "rb"); assert(f);
+    static unsigned char other[1 << 20]; size_t n = fread(other, 1, sizeof other, f); fclose(f);
+    struct source export_source = {other, n, 0, 0};
+    pdb *e; assert(pdb_open(&e, read_memory, &export_source, n, lookup_memory.arena, sizeof lookup_memory.arena) == PDB_OK);
+    assert(pdb_each_tag(e, ext_tag, &seen) == PDB_EINVAL && pdb_each_tag_track(e, ext_link, &seen) == PDB_EINVAL);
+    puts("PASS exportExt.pdb: MY TAG categories, tags with names and places, tag-track links; each file refuses the other's calls");
+}
+/* make_fixture.make_edges(): third-party exporter quirks on a single shared page must not drop the page. */
+static int edge_track(void *user, const pdb_track *t) {
+    unsigned *mask = user;
+    size_t dummy = 0;
+    inspect_track(&dummy, t);
+    switch (t->id) {
+    case 7001: assert(equal(t->title, "Sibling Track") && t->rating == 4); *mask |= 1u << 0; break;
+    case 7002: assert(equal(t->title, "Caf\xc3\xa9") && t->rating == 2); *mask |= 1u << 1; break;
+    case 7003: assert(equal(t->title, "Hi") && t->rating == 1); *mask |= 1u << 2; break;
+    case 7004: assert(equal(t->title, "Overrated") && t->rating == 5); *mask |= 1u << 3; break;
+    case 7005: assert(equal(t->title, "Alt Subtype") && t->rating == 5); *mask |= 1u << 4; break;
+    case 7006: assert(equal(t->title, "Na\xc3\xafve") && t->rating == 5); *mask |= 1u << 5; break;
+    default: assert(0);
+    }
+    return 0;
+}
+static void edges(struct source *s) {
+    pdb *d;
+    guards();
+    assert(pdb_open(&d, read_memory, s, s->length, memory.arena, sizeof(memory.arena)) == PDB_OK);
+    unsigned mask = 0;
+    assert(pdb_each_track(d, edge_track, &mask) == PDB_OK);
+    assert(mask == 0x3fu && pdb_get_stats(d).corrupt_pages == 0);
+    const uint32_t expected_cafe[] = {7002};
+    search(d, "CAF\xc3\x89", expected_cafe, 1);
+    const uint32_t expected_naive[] = {7006};
+    search(d, "NA\xc3\x8fVE", expected_naive, 1);
+    pdb_index by_rating;
+    assert(pdb_build_index(d, PDB_RATING, &by_rating) == PDB_OK && by_rating.count == 6);
+    for (size_t i = 0; i < by_rating.count; ++i) assert(by_rating.entries[i].group_id <= 5);
+    check_guards();
+    puts("PASS exporter edges: short/long Latin-1 (>127), odd UTF-16 length, rating >5 clamped, track subtype !=0x24 all read with 0 corrupt pages");
+}
+/* GitHub #8: a name cache sized from the export holds every name, so a track walk misses once per name table
+ * (its preload) and never walks a table again; the old fixed 256 KiB (6,144 names) misses for every name past
+ * those on a large export. argv: a make_large_export.py export and its name-row count. */
+static int count_track(void *user, const pdb_track *t) { (void)t; ++*(size_t *)user; return 0; }
+static void names(const char *path, size_t expected) {
+    FILE *f = fopen(path, "rb"); assert(f);
+    assert(!fseek(f, 0, SEEK_END)); long size = ftell(f); assert(size > 0 && !fseek(f, 0, SEEK_SET));
+    unsigned char *bytes = malloc((size_t)size); assert(bytes && fread(bytes, 1, (size_t)size, f) == (size_t)size);
+    fclose(f);
+    struct source s = {bytes, (size_t)size, 0, 0};
+    size_t arena_size = 1u << 20; void *arena = malloc(arena_size); assert(arena);
+    pdb *d; size_t rows = 0;
+    assert(pdb_open(&d, read_memory, &s, s.length, arena, arena_size) == PDB_OK);
+    assert(pdb_name_rows(d, &rows) == PDB_OK);
+    printf("name rows %zu (expected %zu)\n", rows, expected);
+    assert(rows == expected);
+    size_t bytes_needed = pdb_lookup_cache_bytes(rows, (size_t)8 << 20);
+    assert(bytes_needed && pdb_lookup_cache_bytes(rows, bytes_needed - 1) == 0);
+    assert(pdb_lookup_cache_bytes(0, 1 << 20) && pdb_lookup_cache_bytes(1u << 30, 8u << 20) == 0);
+    size_t sizes[2] = {256u * 1024u, bytes_needed}; uint64_t misses[2]; size_t tracks[2];
+    for (int i = 0; i < 2; ++i) {
+        assert(pdb_open(&d, read_memory, &s, s.length, arena, arena_size) == PDB_OK);
+        void *cache = malloc(sizes[i]); assert(cache);
+        assert(pdb_set_lookup_cache(d, cache, sizes[i]) == PDB_OK);
+        tracks[i] = 0;
+        assert(pdb_each_track(d, count_track, &tracks[i]) == PDB_OK);
+        misses[i] = pdb_get_stats(d).cache_misses;
+        printf("cache %zu bytes: %zu tracks, %llu misses\n", sizes[i], tracks[i], (unsigned long long)misses[i]);
+        free(cache);
+    }
+    assert(tracks[0] == tracks[1] && misses[1] <= 7);
+    if (rows > 6144) assert(misses[0] > 1000);
+    free(arena); free(bytes);
+    puts("PASS the name cache sized from the export holds every name: one miss per name table");
+}
 int main(int argc, char **argv) {
+    if (argc == 4 && !strcmp(argv[2], "names")) { names(argv[1], (size_t)strtoull(argv[3], NULL, 10)); return 0; }
     if (argc < 2 || argc > 4) return 2;
     FILE *f = fopen(argv[1], "rb"); assert(f);
     size_t length = fread(original, 1, sizeof(original), f);
     assert(!ferror(f) && feof(f)); fclose(f);
     struct source input = {original, length, 0, 0};
+    if (argc == 3 && !strcmp(argv[2], "packed")) { packed(&input); return 0; }
+    if (argc == 3 && !strcmp(argv[2], "edges")) { edges(&input); return 0; }
+    if (argc == 4 && !strcmp(argv[2], "ext")) { ext(&input, argv[3]); return 0; }
     int is_corrupt = argc >= 3 && !strcmp(argv[2], "corrupt");
     acceptance(&input, is_corrupt);
     extended_cache=1;acceptance(&input,is_corrupt);

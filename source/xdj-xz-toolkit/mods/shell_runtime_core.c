@@ -22,14 +22,16 @@ static const struct xz_shrt_key_map keys[]={
  /* 0x203 USB1, 0x204 USB2: BrowseUiIfDpl::onKey sends 0x204 to kind 2 (UiKey_Usb2, 0x2aacb0). */
  {0x203,0,XZ_SHRT_ON_PRESS,XZ_SHELL_KEY_SOURCE_USB1,-1,-1},
  {0x204,0,XZ_SHRT_ON_PRESS,XZ_SHELL_KEY_SOURCE_USB2,-1,-1},
- {0x420d,0,XZ_SHRT_ON_PRESS,XZ_SHELL_KEY_TRACK_FILTER,-1,-1},
+ /* TRACK FILTER: pressed, the filter on or off; held 1 s, its conditions (XZ manual p.79). */
+ {0x420d,0,XZ_SHRT_ON_RELEASE,XZ_SHELL_KEY_TRACK_FILTER,XZ_SHELL_KEY_TRACK_FILTER_HOLD,-1},
  /* LINK: MODERN's SOURCE screen with the LINK tile highlighted (what the rear USB port holds, the linked
     players and DJ software ways in). Pressed again there (or the tile pushed), stock's media and connection
     screen opens (linked players' media, CONTROL MODE for LOAD 1/2) with a visible hand-off: the shell's
     stick() hands off when SOURCE already shows LINK. REKORDBOX does what MODS > CONTROLS > BUTTONS assigns
     (xz_shrt_rekordbox_verdict); its stock action hands off. */
  {0x205,0,XZ_SHRT_ON_PRESS,XZ_SHELL_KEY_SOURCE_LINK,-1,-1},{0x202,0,XZ_SHRT_ASSIGNED,-1,-1,-1},
- {0x420c,0,XZ_SHRT_ON_PRESS,XZ_SHELL_KEY_TAG_TRACK,-1,-1},
+ /* TAG TRACK/REMOVE: the press adds, stock's hold (1 s, XZ manual p.88) removes. */
+ {0x420c,0,XZ_SHRT_ON_PRESS,XZ_SHELL_KEY_TAG_TRACK,XZ_SHELL_KEY_TAG_TRACK_HOLD,-1},
  {0x4208,0,XZ_SHRT_ON_RELEASE,XZ_SHELL_KEY_BACK,XZ_SHELL_KEY_BACK_HOLD,-1},
  {0x430f,1,XZ_SHRT_ON_PRESS,XZ_SHELL_KEY_LOAD,-1,0},{0x430f,2,XZ_SHRT_ON_PRESS,XZ_SHELL_KEY_LOAD,-1,1},
  /* TIME MODE and QUANTIZE change deck state the shell reads back. */
@@ -81,7 +83,10 @@ enum xz_shrt_verdict xz_shrt_key_verdict(const struct xz_shell *u, const struct 
     there with a visible hand-off. On a list stock would tag its own hidden cursor row: swallowed, and the
     runtime says why. */
  if(k->key==XZ_SHELL_KEY_TAG_TRACK&&!a.effect)
-  return u->depth==1&&xz_shell_screen(u)==XZ_SHELL_PLAY&&u->popup.kind==XZ_SHELL_POPUP_NONE?XZ_SHRT_PASS_HAND_OFF:XZ_SHRT_SWALLOW;
+  return u->depth==1&&xz_shell_screen(u)==XZ_SHELL_PLAY&&u->popup.kind==XZ_SHELL_POPUP_NONE&&
+         xz_shell_play_active_deck(u,m)<XZ_SHELL_NATIVE_DECKS?XZ_SHRT_PASS_HAND_OFF:XZ_SHRT_SWALLOW;
+ /* With DECK 3 or 4 active, stock would tag its own active deck's track, not the one shown: swallowed (the
+    runtime says why) until DECK 3/4 tracks can reach stock's TAG LIST (docs/STOCK-PARITY.md section 9). */
  if(!a.effect&&!b.effect)return XZ_SHRT_SWALLOW;
  if((a.hands_off||!a.effect)&&(b.hands_off||!b.effect))return XZ_SHRT_PASS_HAND_OFF;
  return XZ_SHRT_SWALLOW;
@@ -101,7 +106,8 @@ enum xz_shrt_verdict xz_shrt_rekordbox_verdict(int action, enum xz_shrt_rb_effec
 }
 int xz_shrt_key_for_phase(const struct xz_shrt_key_map *k, enum xz_shrt_phase p, int held) {
  if(!k||k->rule==XZ_SHRT_STOCK||k->rule==XZ_SHRT_HAND_OFF||k->rule==XZ_SHRT_ASSIGNED)return -1;
- if(k->rule==XZ_SHRT_ON_PRESS)return p==XZ_SHRT_PRESS?k->key:-1;
+ /* ON_PRESS acts on the press; a key with a hold action also takes stock's hold once (TAG TRACK). */
+ if(k->rule==XZ_SHRT_ON_PRESS)return p==XZ_SHRT_PRESS?k->key:p==XZ_SHRT_HOLD&&!held?k->hold:-1;
  if(p==XZ_SHRT_HOLD)return held?-1:k->hold;
  if(p==XZ_SHRT_RELEASE)return held?-1:k->key;
  return -1;
@@ -117,13 +123,14 @@ void xz_shrt_contact_press(struct xz_shrt_contacts *c, uint16_t code, unsigned c
  c->c[slot].code=code;c->c[slot].channel=(uint8_t)channel;c->c[slot].used=1;
  c->c[slot].swallow=(uint8_t)!!swallow;c->c[slot].held=0;c->c[slot].at=now;
 }
-uint32_t xz_shrt_hold_ms(uint16_t code) { return code==0x209||code==0x20b?330u:code==0x4208?500u:0u; }
+/* TAG TRACK/REMOVE: removal is "1 second or more" (XZ manual p.88); TRACK FILTER's conditions screen too (p.79). */
+uint32_t xz_shrt_hold_ms(uint16_t code) { return code==0x209||code==0x20b?330u:code==0x4208?500u:code==0x420c||code==0x420d?1000u:0u; }
 const struct xz_shrt_key_map *xz_shrt_contact_due(struct xz_shrt_contacts *c, uint32_t now) {
  for(int i=0;i<XZ_SHRT_CONTACTS;i++){
   if(!c->c[i].used||!c->c[i].swallow||c->c[i].held)continue;
   uint32_t hold=xz_shrt_hold_ms(c->c[i].code);
   const struct xz_shrt_key_map *k=xz_shrt_key_lookup(c->c[i].code,c->c[i].channel);
-  if(!hold||!k||k->rule!=XZ_SHRT_ON_RELEASE||k->hold<0||(uint32_t)(now-c->c[i].at)<hold)continue;
+  if(!hold||!k||(k->rule!=XZ_SHRT_ON_RELEASE&&k->rule!=XZ_SHRT_ON_PRESS)||k->hold<0||(uint32_t)(now-c->c[i].at)<hold)continue;
   c->c[i].held=1;
   return k;
  }
@@ -133,6 +140,69 @@ int xz_shrt_load_duplicate(const struct xz_shrt_contacts *c,const struct xz_shrt
  if(!c||!map||map->key!=XZ_SHELL_KEY_LOAD||phase!=XZ_SHRT_PRESS)return -1;
  for(unsigned i=0;i<XZ_SHRT_CONTACTS;i++)if(c->c[i].used&&c->c[i].code==map->code&&c->c[i].channel==map->channel)return c->c[i].swallow;
  return -1;
+}
+static int ts_next_row(const struct xz_shrt_ts_list *l, uint32_t from, uint32_t *row) {
+ for(uint32_t r=from+1;r<l->count;r++)if(l->id(l->ctx,r)){*row=r;return 1;}
+ return 0;
+}
+static int ts_prev_row(const struct xz_shrt_ts_list *l, uint32_t from, uint32_t *row) {
+ for(uint32_t r=from<l->count?from:l->count;r>0;r--)if(l->id(l->ctx,r-1)){*row=r-1;return 1;}
+ return 0;
+}
+static int ts_list_ok(const struct xz_shrt_ts_list *l) { return l&&l->known&&l->id&&l->count&&l->index<l->count; }
+struct xz_shrt_ts_out xz_shrt_ts_key(struct xz_shrt_ts_deck *d, const struct xz_shrt_ts_list *l, int next, int pressed, uint32_t now) {
+ struct xz_shrt_ts_out o={0,XZ_SHRT_TS_NONE,0};
+ if(!d)return o;
+ if(!pressed){
+  /* The release follows its press; a jog-chosen row loads at once. */
+  o.swallow=d->swallowed;d->held=0;d->ticks=0;d->swallowed=0;
+  if(d->pending){d->pending=0;o.act=XZ_SHRT_TS_LOAD;o.row=d->target;}
+  return o;
+ }
+ d->held=0;d->pending=0;d->ticks=0;d->swallowed=0;
+ if(!ts_list_ok(l))return o;                     /* not MODERN's track: stock's own TRACK SEARCH */
+ d->held=1;
+ uint32_t row;
+ if(next){
+  d->swallowed=o.swallow=1;
+  if(ts_next_row(l,l->index,&row)){o.act=XZ_SHRT_TS_LOAD;o.row=row;}else o.act=XZ_SHRT_TS_END;
+  return o;
+ }
+ int twice=d->prev_known&&(uint32_t)(now-d->prev_at)<XZ_SHRT_TS_PREV_MS;
+ d->prev_known=1;d->prev_at=now;
+ if(twice&&ts_prev_row(l,l->index,&row)){d->prev_known=0;d->swallowed=o.swallow=1;o.act=XZ_SHRT_TS_LOAD;o.row=row;}
+ return o;                                       /* once: stock returns to the start of the current track */
+}
+struct xz_shrt_ts_out xz_shrt_ts_jog(struct xz_shrt_ts_deck *d, const struct xz_shrt_ts_list *l, int32_t delta, int32_t step_ticks, uint32_t now) {
+ struct xz_shrt_ts_out o={0,XZ_SHRT_TS_NONE,0};
+ if(!d||!d->held||!ts_list_ok(l)||step_ticks<=0)return o;
+ o.swallow=1;                                    /* held over the list: the jog picks tracks, it does not scratch */
+ d->ticks+=delta;
+ int32_t steps=d->ticks/step_ticks;
+ if(!steps)return o;
+ d->ticks-=steps*step_ticks;
+ uint32_t from=d->pending?d->target:l->index,moved=from,row;
+ for(;steps>0&&ts_next_row(l,moved,&row);steps--)moved=row;
+ for(;steps<0&&ts_prev_row(l,moved,&row);steps++)moved=row;
+ if(moved==from){o.act=delta>0?XZ_SHRT_TS_END:XZ_SHRT_TS_START;return o;}
+ d->target=moved;d->pending=moved!=l->index;d->at=now;o.act=XZ_SHRT_TS_STEP;o.row=moved;
+ return o;
+}
+struct xz_shrt_ts_out xz_shrt_ts_tick(struct xz_shrt_ts_deck *d, uint32_t now) {
+ struct xz_shrt_ts_out o={0,XZ_SHRT_TS_NONE,0};
+ if(!d||!d->pending||(uint32_t)(now-d->at)<XZ_SHRT_TS_SETTLE_MS)return o;
+ d->pending=0;d->ticks=0;o.act=XZ_SHRT_TS_LOAD;o.row=d->target;
+ return o;
+}
+int xz_shrt_on_air(uint32_t state, int deck, int display) {
+ if(display<0||deck<0||deck>1)return -1;
+ if(!display)return 0;
+ return ((state>>(deck?16:24))&0xffu)==1u;
+}
+int xz_shrt_load_double_tap(struct xz_shrt_load_taps *t, int deck, uint32_t now) {
+ if(!t||deck<0||deck>1)return 0;
+ if(t->armed[deck]&&(uint32_t)(now-t->at[deck])<XZ_SHRT_DOUBLE_TAP_MS){t->armed[deck]=0;return 1;}
+ t->armed[deck]=1;t->at[deck]=now;return 0;
 }
 int xz_shrt_contact_follow(struct xz_shrt_contacts *c, uint16_t code, unsigned channel, enum xz_shrt_phase p, int *held) {
  if(held)*held=0;
@@ -229,7 +299,8 @@ int xz_shrt_queue_push(struct xz_shrt_queue *q, const struct xz_shrt_command *c)
  if(c->kind==XZ_SHRT_CMD_LOAD&&(!c->media_generation||(c->device_kind!=2&&c->device_kind!=3))){q->dropped++;return 0;}
  for(unsigned i=0;i<q->count;i++){
   struct xz_shrt_command *e=&q->c[(q->head+i)%XZ_SHRT_QUEUE];
-  if(e->kind==c->kind&&e->deck==c->deck&&c->kind!=XZ_SHRT_CMD_LOAD){*e=*c;q->coalesced++;return 1;}
+  /* LOAD and GRID keep every request (a GRID turn is a delta: replacing one would lose it). */
+  if(e->kind==c->kind&&e->deck==c->deck&&c->kind!=XZ_SHRT_CMD_LOAD&&c->kind!=XZ_SHRT_CMD_GRID){*e=*c;q->coalesced++;return 1;}
  }
  if(q->count>=XZ_SHRT_QUEUE){q->dropped++;return 0;}
  q->c[(q->head+q->count)%XZ_SHRT_QUEUE]=*c;q->count++;
@@ -283,6 +354,15 @@ int xz_shrt_setting_command(const struct xz_shell_action *a, uint32_t now, struc
 }
 
 uint32_t xz_shrt_frame_period_ms(enum xz_shell_screen s, int any_moving) { return s==XZ_SHELL_PLAY&&any_moving?XZ_SHRT_FRAME_LIVE_MS:XZ_SHRT_FRAME_IDLE_MS; }
+uint32_t xz_shrt_drawn_anchor_ms(uint64_t began_us, uint64_t next_present_us) {
+ uint64_t anchor=began_us;
+ if(next_present_us>began_us&&next_present_us-began_us<100000u){
+  uint64_t lead=(uint64_t)XZ_SHRT_PRESENT_LEAD_MS*1000u;
+  uint64_t slot=next_present_us>lead?next_present_us-lead:0u;
+  if(slot<anchor)anchor=slot;
+ }
+ return (uint32_t)(anchor/1000u);
+}
 struct xz_shell_ableton xz_shrt_ableton(const struct xz_link_glance *g) {
  struct xz_shell_ableton a={0};
  if(!g)return a;
@@ -585,17 +665,18 @@ void xz_shrt_extra_map(struct xz_shell_model *m, const struct xz_extra_decks *s,
  m->sides_extra=(uint8_t)((s->left_on_3?1u:0u)|(s->right_on_4?2u:0u));
  map_master(m,s,mono_now);
 }
-uint32_t xz_shrt_extra_caps(struct xz_shell_model *m, uint32_t caps, int native_load, int extra_load, int deck_select) {
+uint32_t xz_shrt_extra_caps(struct xz_shell_model *m, uint32_t caps, int native_load, int extra_load, int deck_select, int native_seek) {
  caps&=~(uint32_t)(XZ_SHELL_CAP_LOAD|XZ_SHELL_CAP_SEEK|XZ_SHELL_CAP_DECK_SELECT);
  for(int d=0;d<XZ_SHELL_DECKS;d++)m->deck[d].caps_off=0;
  if(m->deck_count!=XZ_SHELL_NATIVE_DECKS+XZ_EXTRA_DECKS){
   if(native_load)caps|=XZ_SHELL_CAP_LOAD;
+  if(native_seek)caps|=XZ_SHELL_CAP_SEEK;
   return m->capabilities=caps;
  }
  caps|=XZ_SHELL_CAP_SEEK;
  if(native_load||extra_load)caps|=XZ_SHELL_CAP_LOAD;
  if(deck_select)caps|=XZ_SHELL_CAP_DECK_SELECT;
- for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++)m->deck[d].caps_off=XZ_SHELL_CAP_SEEK|(native_load?0u:(uint32_t)XZ_SHELL_CAP_LOAD);
+ for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++)m->deck[d].caps_off=(native_seek?0u:(uint32_t)XZ_SHELL_CAP_SEEK)|(native_load?0u:(uint32_t)XZ_SHELL_CAP_LOAD);
  for(int i=0;i<XZ_EXTRA_DECKS;i++)
   m->deck[XZ_EXTRA_FIRST_DECK+i].caps_off=(XZ_SHRT_DECK_CAPS&~(uint32_t)XZ_SHRT_EXTRA_CAPS)|(extra_load?0u:(uint32_t)XZ_SHELL_CAP_LOAD);
  return m->capabilities=caps;
@@ -617,10 +698,12 @@ enum xz_shrt_extra_route xz_shrt_extra_action(const struct xz_shell_model *m, co
   e->kind=XZ_EXTRA_IN_LOAD;e->load.source=browse_slot+1;e->load.track_id=(uint32_t)a->id;
   return XZ_SHRT_EXTRA_INPUT;
  }
- /* NEEDLE LOCK (stock default LOCK, manual p.63): touching the waveform moves a software deck only while it
-    is paused or held on the platter in VINYL mode (the player reports neither as playing). */
+ /* NEEDLE LOCK (manual p.63, read from UTILITY; LOCK, the stock default, while unread): with LOCK, touching the
+    waveform moves a software deck only while it is paused or held on the platter in VINYL mode (the player
+    reports neither as playing); with UNLOCK, in every state. */
  if(a->kind==XZ_SHELL_ACT_SEEK&&(caps&XZ_SHELL_CAP_SEEK)&&a->value>=0){
-  if(m->deck[a->deck].needle_locked||m->deck[a->deck].playing)return XZ_SHRT_EXTRA_REFUSE;
+  int lock=!m->settings.needle_lock_known||m->settings.needle_lock;
+  if(lock&&(m->deck[a->deck].needle_locked||m->deck[a->deck].playing))return XZ_SHRT_EXTRA_REFUSE;
   e->kind=XZ_EXTRA_IN_SEEK;e->seek_ms=a->value;return XZ_SHRT_EXTRA_INPUT;
  }
  return XZ_SHRT_EXTRA_REFUSE;
@@ -680,6 +763,26 @@ uint32_t xz_shrt_band_peak(const uint8_t *bands, uint32_t count) {
  for(unsigned v=0;v<256;v++){seen+=histogram[v];if(seen>=target)return v?v:1;}
  return 255;
 }
+uint32_t xz_shrt_band_peak_masked(const uint8_t *bands, uint32_t count, const uint8_t *block_done, uint32_t blocks, uint32_t block_cols) {
+ if(!block_done||!blocks||!block_cols)return xz_shrt_band_peak(bands,count);
+ uint32_t histogram[256]={0};
+ uint32_t valid=0;
+ for(uint32_t b=0;b<blocks;b++){
+  if(!block_done[b])continue;
+  uint32_t first=b*block_cols;
+  if(first>=count)break;
+  uint32_t end=first+block_cols;
+  if(end>count)end=count;
+  for(uint32_t i=first;i<end;i++){
+   unsigned m=bands[i*3];if(bands[i*3+1]>m)m=bands[i*3+1];if(bands[i*3+2]>m)m=bands[i*3+2];
+   histogram[m]++;valid++;
+  }
+ }
+ if(!valid)return 1;
+ uint64_t target=((uint64_t)valid*995+999)/1000,seen=0;
+ for(unsigned v=0;v<256;v++){seen+=histogram[v];if(seen>=target)return v?v:1;}
+ return 255;
+}
 uint32_t xz_shrt_bin_columns(const uint8_t *bands, uint32_t count, uint32_t peak, struct xz_shell_column *out, uint32_t bins) {
  uint32_t n=count<bins?count:bins;
  if(!peak)peak=1;
@@ -692,4 +795,45 @@ uint32_t xz_shrt_bin_columns(const uint8_t *bands, uint32_t count, uint32_t peak
   out[i]=(struct xz_shell_column){(uint8_t)s[0],(uint8_t)s[1],(uint8_t)s[2]};
  }
  return n;
+}
+uint32_t xz_shrt_bin_columns_masked(const uint8_t *bands, uint32_t count, const uint8_t *block_done, uint32_t blocks, uint32_t block_cols,
+                                    uint32_t peak, struct xz_shell_column *out, uint8_t *valid_out, uint32_t bins) {
+ uint32_t n=count<bins?count:bins;
+ if(valid_out&&n)memset(valid_out,0,(n+7u)/8u);
+ if(!block_done||!blocks||!block_cols){
+  uint32_t m=xz_shrt_bin_columns(bands,count,peak,out,bins);
+  if(valid_out)for(uint32_t i=0;i<m;i++)valid_out[i>>3]|=(uint8_t)(1u<<(i&7u));
+  return m;
+ }
+ if(!peak)peak=1;
+ for(uint32_t i=0;i<n;i++){
+  uint32_t first=(uint32_t)((uint64_t)i*count/n),end=(uint32_t)((uint64_t)(i+1)*count/n);
+  if(end<=first)end=first+1;
+  if(end>count)end=count;
+  int all_valid=1;
+  unsigned v[3]={0,0,0};
+  for(uint32_t j=first;j<end;j++){
+   uint32_t blk=j/block_cols;
+   if(blk>=blocks||!block_done[blk]){all_valid=0;continue;}
+   for(int b=0;b<3;b++)if(bands[j*3+b]>v[b])v[b]=bands[j*3+b];
+  }
+  if(all_valid){
+   unsigned s[3];
+   for(int b=0;b<3;b++){s[b]=v[b]*255u/peak;if(s[b]>255)s[b]=255;}
+   out[i]=(struct xz_shell_column){(uint8_t)s[0],(uint8_t)s[1],(uint8_t)s[2]};
+   if(valid_out)valid_out[i>>3]|=(uint8_t)(1u<<(i&7u));
+  }else{
+   out[i]=(struct xz_shell_column){0,0,0};
+  }
+ }
+ return n;
+}
+int xz_shrt_history_step(struct xz_shrt_history *h, int playing, int source, uint32_t track_id, uint32_t now_ms) {
+ if(source<1||source>2||!track_id){*h=(struct xz_shrt_history){0};return 0;}
+ if(h->source!=source||h->track_id!=track_id)*h=(struct xz_shrt_history){.source=source,.track_id=track_id};
+ if(h->registered)return 0;
+ if(!playing){h->running=0;return 0;}
+ if(!h->running){h->running=1;h->since_ms=now_ms;return 0;}
+ if((uint32_t)(now_ms-h->since_ms)<XZ_SHRT_HISTORY_MS)return 0;
+ h->registered=1;h->running=0;return 1;
 }
