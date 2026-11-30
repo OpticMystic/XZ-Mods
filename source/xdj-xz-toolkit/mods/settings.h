@@ -81,9 +81,18 @@ struct xz_settings {
     int ableton_link; /* field 61, enum xz_ableton_link, default off (link_runtime.h) */
     int recording_tracklist; /* field 62, default XZ_RECORDING_TRACKLIST_DEFAULT: a TXT/CUE list beside each MASTER REC
                                 file, written when the file closes (tracklist_runtime.h) */
+    int live_stems; /* field 63, XZ_LIVE_STEMS_*, on by default, experimental: stems that a computer on the Link
+                       separates while the track is loaded (live_stems.h); on, decks 1 and 2 ask for every track
+                       without prepared stems */
 };
 /* RECORDING TRACKLIST when no record names it: 0 off, 1 on. One constant, so the default is one edit. */
 #define XZ_RECORDING_TRACKLIST_DEFAULT 0
+/* LIVE STEMS (field 63). On by default (owner, 2026-11-28): 0 and 1 both read as on, because test builds before r162
+   wrote 0 for "never touched"; only 2, written when the user switches LIVE STEMS off in MODS, is off. On is written
+   as 1, which every earlier 0.6.1 build also reads as on. A record without the field (0.6.0) keeps the default. */
+#define XZ_LIVE_STEMS_ON 1
+#define XZ_LIVE_STEMS_OFF 2
+static inline int xz_live_stems_setting_on(int value) { return value != XZ_LIVE_STEMS_OFF; }
 /* hidden_parts bit 4: MODERN's 4 DECKS view hides its stem buttons. The STEMS button sets and clears it there
    (ui/wave_viewport.h xz_stems_press); the 2 DECKS layout, modern_stems, stays as it is. */
 #define XZ_HIDE_FOUR_STEMS 16

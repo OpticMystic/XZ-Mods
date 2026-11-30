@@ -22,6 +22,8 @@ static void test_recovery_pcm(void) {
    press(side,XZ_EXTRA_IN_VINYL);assert(!view.deck[side].vinyl);
    press(side,XZ_EXTRA_IN_VINYL);assert(view.deck[side].vinyl);
    assert(!view.deck[1-side].vinyl||side==1);
+   /* Measure exact simultaneous TOP scratch PCM from debug().position without touch-brake pre-render. */
+   {struct xz_extra_deck_event k=event(side,XZ_EXTRA_IN_VINYL_SPEED,0);k.tempo_position=-XZ_EXTRA_TEMPO_SPAN;assert(input(k));step();}
   }
   for(int playing=0;playing<2;playing++){
    for(int side=0;side<2;side++){

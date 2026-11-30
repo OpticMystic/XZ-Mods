@@ -7,7 +7,7 @@
  "provenance": {
   "kind": "provisional",
   "from": "navigation captures",
-  "captures": "nav-capture",
+  "captures": "nav",
   "flows": 167,
   "generator": "tools/build_menu_tree.py"
  },
@@ -18,6 +18,7 @@
   "source/xdj-xz-toolkit/mods/shell/browse_fixtures.h": "0f343f86bec67a46d5088351c3bfa7b8da9d5837272ef2129b559692307c3a7a",
   "source/xdj-xz-toolkit/mods/shell/fixtures.h": "313d3fd05488490dcb09cf01af4d04b8236ca9a05dc4d5976402dc53ff092e72",
   "source/xdj-xz-toolkit/mods/shell/four_deck_fixtures.h": "c6d6794244391e01fb23cf4936494d8f38ca7124694fa0e4a277fbaf2e27d9d1",
+  "source/xdj-xz-toolkit/mods/shell/live_wave_fixture.h": "45d56138d9ec7fe2e4d5bdca7c8aca90e5f73e9161cf13002590f3b54cfe55fc",
   "source/xdj-xz-toolkit/mods/shell/nav_adapter_classic.h": "632c63ac06ea21ef8f14b60e3627677039481a749065915b9515711a39227b97",
   "source/xdj-xz-toolkit/mods/shell/nav_adapter_matrix.h": "bec1435a624312754c9b4abd15e32d41a4326017a1beee938449ef6464e66ab0",
   "source/xdj-xz-toolkit/mods/shell/nav_adapter_perf.h": "8ab56d75b03e761e0a0a4fbb5860209053df31ce7affb925241d7f2e919b611c",
@@ -28,10 +29,10 @@
   "source/xdj-xz-toolkit/mods/shell/nav_runtime.c": "57084df5dc73ee2f1e7ba301b04fbd47e934ed7572d2397746b1aadacfc91ca8",
   "source/xdj-xz-toolkit/mods/shell/nav_wave_source.c": "00543f2599c81c369f1395af4b8126e1ec4b84d1555758c71159cee8e3afd79a",
   "source/xdj-xz-toolkit/mods/shell/settings_fixtures.h": "cd560f782d13d64c85737c98c5698aa00e16fc12a8ec1fb58c6d3604fe1e9c33",
-  "source/xdj-xz-toolkit/mods/shell/shell.c": "b7f95f1220aed02c05cc0016ae29360410a2108cf83a7821338cff1365a1b001",
-  "source/xdj-xz-toolkit/mods/shell/shell.h": "a7d7d13d3c6e37453e02069adebd00e4368cae15bf86fb41d20cf3af77a1ac24",
+  "source/xdj-xz-toolkit/mods/shell/shell.c": "3050428a180d8f97734e3d0b81b1e1888b593f2134c7e5ab85e16da5c91f55aa",
+  "source/xdj-xz-toolkit/mods/shell/shell.h": "98e6fe682db4b8556fe2adce2f06a93d13f683438de2b83e3ff906f2fdf66026",
   "source/xdj-xz-toolkit/mods/shell/shell_axis.h": "6a064aa1cccc6cf34744b77d64cff42879c9b20618f02fc64a65f26b7d1b12a6",
-  "source/xdj-xz-toolkit/mods/shell/shell_browse.h": "44e7f9673ba09118acaa59e4d38e11e5ba23993ae0b6b9cb2286f77138de33e0",
+  "source/xdj-xz-toolkit/mods/shell/shell_browse.h": "4fb689defab226437de9ce7fae1dd138f2c2d0839e4de9ec9fc3857d92b2ca9d",
   "source/xdj-xz-toolkit/mods/shell/shell_draw.c": "7d363ab00cbc802a4228bc272b1364285ac00cbd32009c1e630d52825036220b",
   "source/xdj-xz-toolkit/mods/shell/shell_font.h": "9f951ef38fcc385603c5faaf28313aa2c99b56d6e78b0b2deb5159d3996d4e24",
   "source/xdj-xz-toolkit/mods/shell/shell_help.h": "54f8f9ea11af210734c49c99056f74a90e27d9b87cc94bbe9404af423ec53b54",
@@ -39,12 +40,12 @@
   "source/xdj-xz-toolkit/mods/shell/shell_info.h": "3da1a8837775821fc326cc0ec4c9291ff7e64580f4e41643a5bf9effbc037fcc",
   "source/xdj-xz-toolkit/mods/shell/shell_info_chrome.h": "acfb029c4800ec620cd0a0896a8fd169138a717e64a9eea8fdcfa0dfb43b1df8",
   "source/xdj-xz-toolkit/mods/shell/shell_info_fixtures.h": "92d76b11f884ba93561edd0311991556ec4929ccc3ee37fc4cadacea081a11f5",
-  "source/xdj-xz-toolkit/mods/shell/shell_internal.h": "c9677d58cd457a0e20e328e77441e09ac9ce98b54cd2e67e5c75c0c0718212b0",
-  "source/xdj-xz-toolkit/mods/shell/shell_play.c": "d30ddbf818c6887902d6bca4fe3932308fed82de2d2ef7a663009c67ab41c51f",
+  "source/xdj-xz-toolkit/mods/shell/shell_internal.h": "86a781077111c4d62a8486f15be68c2fe8e2b3671b39a04bb091a26f0e54d119",
+  "source/xdj-xz-toolkit/mods/shell/shell_play.c": "19305faff2c396da802d514c560020d3c11dcad7cb4eee5a752586206c31adb2",
   "source/xdj-xz-toolkit/mods/shell/shell_settings.c": "e647b6ee2dbe13304004de7c7788fc2c90ca4807acde236a8a7e69f2e4c90633",
   "source/xdj-xz-toolkit/mods/shell/shell_settings.h": "9106819f6435ef3111c261d4a383f5be30e7caeae3d7dce46977633e6088c6e0",
-  "source/xdj-xz-toolkit/mods/shell/shell_source.c": "81a5a553610a72d3a0910af67902b53ed5ae8cde597ed61ea25dcb8d21e8f57d",
-  "source/xdj-xz-toolkit/mods/shell/shell_source.h": "70520b6eabe0f6ddb5f1c5dba61b9d99da93866f50616a2168bfb999ceb27022",
+  "source/xdj-xz-toolkit/mods/shell/shell_source.c": "cef712499bd64bd14523d97190f6866ecfcbb7c5e07a88754aafaa0042d7e9f8",
+  "source/xdj-xz-toolkit/mods/shell/shell_source.h": "08975e9f95537c7e4069bc6486df261854323d9e87768b8d6097af23d648901e",
   "source/xdj-xz-toolkit/mods/shell/shell_wave.c": "cbbf2ba1a86957e7c777521e3a0052b3e95c728e938bad454a7be41c9ff9e313",
   "source/xdj-xz-toolkit/mods/ui/about_assets.h": "2aaa89a956e2571eb7643b17af4439ba2610ada769b0a0947a735a5235b98d1e",
   "source/xdj-xz-toolkit/mods/ui/band_colors.h": "77a37e5bacff64a423269adb77e328b383d3f693e7510b67bc862d620d2366c6",
@@ -65,7 +66,7 @@
   "source/xdj-xz-toolkit/mods/ui/deck_view.h": "133ec0c11c2b7de2855aca65c8a4ec31bf74e6cfca4304cf062eac68c40893a1",
   "source/xdj-xz-toolkit/mods/ui/extra_detail.c": "695f9eb95ae3a6ad974a2005478ac43c0f8c3000663cebb365483d016529b8e7",
   "source/xdj-xz-toolkit/mods/ui/extra_detail.h": "26e782fe69915703671ac484c5cf7a877583bce333ba0a1e786f94336e20b272",
-  "source/xdj-xz-toolkit/mods/ui/extra_lane.c": "7c20400fa4f8005ada6b465448a549f04c053031ad5190661365ad63825834c6",
+  "source/xdj-xz-toolkit/mods/ui/extra_lane.c": "5ca132536a92eabb1fad6bbcb96a69eadcf46970c32b477cc0003d5abf2033f5",
   "source/xdj-xz-toolkit/mods/ui/extra_lane.h": "3757c609ce94d8114358a6e7757a76c4b20a222b691725903a05758f50e5fbf2",
   "source/xdj-xz-toolkit/mods/ui/font_atlas.h": "dad406ad8891de975640fa7136976f10fd95081b65b8f761e57f85c63dc9637a",
   "source/xdj-xz-toolkit/mods/ui/key_frame_cache.h": "b9798518aef1d0672c151dba795566c8ef3f96ff6adf5210f97e86dc581d3805",
@@ -87,7 +88,7 @@
   "source/xdj-xz-toolkit/mods/ui/metrics.c": "ca599da1988c4c17d7aa4f5eaf846baa1edaadbb9d0e948e31ed7df8a371f51d",
   "source/xdj-xz-toolkit/mods/ui/metrics.h": "cb5d2aeed7be5fc8120f973d9b8663e8b004bf645674d46d349ea07441ddba4d",
   "source/xdj-xz-toolkit/mods/ui/metrics_draw.c": "6ca9785a68b810f993e360df87385104aab2b8dcb4504967f77e632bb48a5c05",
-  "source/xdj-xz-toolkit/mods/ui/mods_fixtures.h": "e80bfb6d12eb6322cbebc0ec537802b3f5f6ed85d9b6bcb39d25740f4a906807",
+  "source/xdj-xz-toolkit/mods/ui/mods_fixtures.h": "eece44a99805ab77bdcc620f3edc972d9bdd4ab1bbb176903efafe3c46a80c0c",
   "source/xdj-xz-toolkit/mods/ui/native_asset_roles.h": "4beec1915c0157dd2f44d48ddfacd89bd7542d868044c51c1a5eeba2d18a1db8",
   "source/xdj-xz-toolkit/mods/ui/native_asset_theme.h": "f6743e9f7ed2beab74fcb703de247a8478ca22bd4a0262b59e528b3220ba33a0",
   "source/xdj-xz-toolkit/mods/ui/native_asset_view.h": "84f9ca53cda4fba30426476373d003748f35f86ea23255a3603601747de917e7",
@@ -96,7 +97,7 @@
   "source/xdj-xz-toolkit/mods/ui/native_glass_theme.h": "29fd474e93cf8b6f76a1084d18be1c05d0c314da6c323a4735193eeeb3a95026",
   "source/xdj-xz-toolkit/mods/ui/native_lcars_assets.h": "c2a04eaf925f97e0f37c1d2175f7a6eb161d935de508c5a167ad66a76189ce11",
   "source/xdj-xz-toolkit/mods/ui/native_lcars_wave.h": "04049b68fb4835b6c86b66ecc1a8fa48e6d32c2d5269e53b2cf0ef5edf866bfa",
-  "source/xdj-xz-toolkit/mods/ui/native_led.h": "bb4be75a8bf178fb0a4aa70363b33146c8c72c7f775f129f31f085d648c9d960",
+  "source/xdj-xz-toolkit/mods/ui/native_led.h": "9f6bae8422cdbdc3b1ad789053b0c735aac4e2e7bdb4a404f9412068f578d1e3",
   "source/xdj-xz-toolkit/mods/ui/native_main_theme.h": "13a6201de5a3be2108e59abbf10d6e66d56d000e2e3db30d5b96f39562e6e5ae",
   "source/xdj-xz-toolkit/mods/ui/native_palette.h": "0da2a907b5df7992f111a73597a9d83748eb4240b598b2d6159c16479e417d75",
   "source/xdj-xz-toolkit/mods/ui/native_pixel_glyph.h": "762267640902440ad8d3597ca5abc539962e4a238e8c0daef4ae8222cf5c49a1",
@@ -137,7 +138,7 @@
   "source/xdj-xz-toolkit/mods/ui/stem_colors.h": "530f179f55474b1f66a02cff401120657568bdae556dd2d83b1041da58e83e3c",
   "source/xdj-xz-toolkit/mods/ui/stem_pads.c": "a823c604ea031782395e6a0ed401fab0ddd780be6d6a6c5b07012a29f3d226b6",
   "source/xdj-xz-toolkit/mods/ui/stem_pads.h": "ce7dfb3cd34261645bc1fac3f0dd43559f3203c3c589499c8cd6ea38a95cdfcc",
-  "source/xdj-xz-toolkit/mods/ui/stem_rows.c": "849f45649ae15d3eb810da74b3242ae476cddb2e985a2593de4271b55881ff70",
+  "source/xdj-xz-toolkit/mods/ui/stem_rows.c": "b6abda02dfe7392d1bd2119b598bf19356bcac283842ee89b2fc2536adb6bb31",
   "source/xdj-xz-toolkit/mods/ui/tempo_text.h": "d3dc6bae2762aa74c0d1f602ad84923ace28002d25f5cf8a0dcc8b8de0fa7adf",
   "source/xdj-xz-toolkit/mods/ui/theme_analog.h": "52c36b1211c8bf9efed58a80f1eb4ff4d237e30f4a4951f570762f3103ed5be3",
   "source/xdj-xz-toolkit/mods/ui/theme_draw.h": "fb5dd9b9c197ead98faec9d349fc8d78ad1278e3e1b8f9cfcd5250ef1715a85a",
@@ -147,18 +148,18 @@
   "source/xdj-xz-toolkit/mods/ui/themes.h": "5706aaa775f90e4f59c36232e2b737a251ae656d0f888aa27c0aab70fb2ec5ae",
   "source/xdj-xz-toolkit/mods/ui/top_bar.h": "5b5822a7d2bf39fabc7ef4d95a677a8f878d592ca6032d844e56f96680b4360a",
   "source/xdj-xz-toolkit/mods/ui/transient_notice.h": "06b9b8df73d09b1f63f147f15c5bb2a248ca485d641f2bb6b18369df4b71e7e3",
-  "source/xdj-xz-toolkit/mods/ui/ui.c": "c7cfb5266843a57b3d46144425a44559f44b8c2980a74dbd0c673c6eeebc77af",
-  "source/xdj-xz-toolkit/mods/ui/ui.h": "f2c33926ef5475c6b206155ff34a43e58c7b95a4a02de3200cc0ea118e3f6ca5",
+  "source/xdj-xz-toolkit/mods/ui/ui.c": "9ef35dca5f0a3fd740eeac4475555af65f5be77ed95e70b5547e0d0d0d001e9e",
+  "source/xdj-xz-toolkit/mods/ui/ui.h": "d37d5a0dca1e7b30177f2bc42eb34dc1223f13d997cfad7e1d9d972af7daea43",
   "source/xdj-xz-toolkit/mods/ui/ui_about.c": "880d9d6430d498524cda35f0f1865e433fb94cc9ee3b3552500169d3e1d5ee67",
   "source/xdj-xz-toolkit/mods/ui/ui_about.h": "990ad3fba51f43075849962307f73224986c46935fcef9434066d838a8f3a823",
   "source/xdj-xz-toolkit/mods/ui/ui_chrome.c": "44d0356dbaea53d6ac02678e13c97400c776bb7a32d10a8d32805e51dc1c27f7",
   "source/xdj-xz-toolkit/mods/ui/ui_draw.c": "c3a667adb737bb535ff06dd4390b6c3dbcb4bdbd2e36edfd1ab64295976f12a9",
-  "source/xdj-xz-toolkit/mods/ui/ui_focus.c": "5df571fd6545b51ba7769bc023fe34ff2162662e7a092549dcfa42c2223961c2",
+  "source/xdj-xz-toolkit/mods/ui/ui_focus.c": "dc135b187615909253b2ecb299070157ce54253b4064852da25ed6adc34be1d6",
   "source/xdj-xz-toolkit/mods/ui/ui_layout.c": "c830e2d80d3de29b43c7103ae02a6efcf24b6aa603e0e2cadb59347543408663",
   "source/xdj-xz-toolkit/mods/ui/ui_network.c": "f8eca12d453cf80c142f67958985f0f676e06f81604fab29a434f0f1c52588fb",
   "source/xdj-xz-toolkit/mods/ui/ui_network.h": "cf3d86d57b996250893004db7ccffa4a6a743d1ebe6086a3770bc9cda89bfc83",
   "source/xdj-xz-toolkit/mods/ui/ui_profile.c": "c1eaa2d71da1a5d5f0e2d4abcd9f6668cdc4c911398e6863a64abb833dbc0c92",
-  "source/xdj-xz-toolkit/mods/ui/ui_sections.c": "dee4a9ced17874e121fe7df5db8ecbfa112b477713bed2f72fc05fd963221067",
+  "source/xdj-xz-toolkit/mods/ui/ui_sections.c": "282ded19476a12ead9cc9259c024d99593d6dbb02203e4673c743ec31aa3b15e",
   "source/xdj-xz-toolkit/mods/ui/ui_sections.h": "26854ec13bb5c2b9d8c25ef199fd5293e90bc4ee9f39275f2f652e051705662d",
   "source/xdj-xz-toolkit/mods/ui/ui_skin.h": "0537fa384ee5ba0cf7dd549c3d5342ae9f97a4d2b78c3bdb88890d5f522ff6fc",
   "source/xdj-xz-toolkit/mods/ui/ui_support.c": "c837c8a645ea963bcc951fe528d2c58e6a14784c50c1b88022c186565b5479d7",
@@ -13048,117 +13049,12 @@
    ]
   },
   {
-   "id": "m-0055031fd218",
+   "id": "m-30844abfc1f1",
    "interface": "modern",
    "title": "STEMS",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/m-0055031fd218.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [],
-   "chapter": "mods-menu#stems",
-   "path": [
-    "MODS",
-    "STEMS"
-   ]
-  },
-  {
-   "id": "m-0151058120e9",
-   "interface": "modern",
-   "title": "STEMS",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-0151058120e9.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [],
-   "chapter": "mods-menu#stems",
-   "path": [
-    "MODS",
-    "STEMS"
-   ]
-  },
-  {
-   "id": "m-03d8bdd62642",
-   "interface": "modern",
-   "title": "STEMS",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-03d8bdd62642.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "BYPASS BUTTON",
-     "rect": null
-    }
-   ],
-   "chapter": "mods-menu#stems",
-   "path": [
-    "MODS",
-    "STEMS"
-   ]
-  },
-  {
-   "id": "m-062c8d398ea0",
-   "interface": "modern",
-   "title": "STEMS",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-062c8d398ea0.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "BELOW / FULL",
-     "rect": null
-    }
-   ],
-   "chapter": "mods-menu#stems",
-   "path": [
-    "MODS",
-    "STEMS"
-   ]
-  },
-  {
-   "id": "m-16727ecabeff",
-   "interface": "modern",
-   "title": "STEMS",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-16727ecabeff.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "HIDDEN",
-     "rect": null
-    }
-   ],
-   "chapter": "mods-menu#stems",
-   "path": [
-    "MODS",
-    "STEMS"
-   ]
-  },
-  {
-   "id": "m-4e275424f88a",
-   "interface": "modern",
-   "title": "STEMS",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-4e275424f88a.webp",
+   "image": "nodes/m-30844abfc1f1.webp",
    "size": [
     800,
     480
@@ -13180,12 +13076,35 @@
    ]
   },
   {
-   "id": "m-4f41d972e332",
+   "id": "m-4c0f422d7911",
    "interface": "modern",
    "title": "STEMS",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/m-4f41d972e332.webp",
+   "image": "nodes/m-4c0f422d7911.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "SET UP USB STEMS",
+     "rect": null
+    }
+   ],
+   "chapter": "mods-menu#stems",
+   "path": [
+    "MODS",
+    "STEMS"
+   ]
+  },
+  {
+   "id": "m-527c287d624e",
+   "interface": "modern",
+   "title": "STEMS",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-527c287d624e.webp",
    "size": [
     800,
     480
@@ -13198,17 +13117,22 @@
    ]
   },
   {
-   "id": "m-58f327540230",
+   "id": "m-634622fb68a4",
    "interface": "modern",
    "title": "STEMS",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/m-58f327540230.webp",
+   "image": "nodes/m-634622fb68a4.webp",
    "size": [
     800,
     480
    ],
-   "focusables": [],
+   "focusables": [
+    {
+     "label": "LIVE STEMS",
+     "rect": null
+    }
+   ],
    "chapter": "mods-menu#stems",
    "path": [
     "MODS",
@@ -13216,12 +13140,12 @@
    ]
   },
   {
-   "id": "m-76488f3f3236",
+   "id": "m-6bc3cc124a19",
    "interface": "modern",
    "title": "STEMS",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/m-76488f3f3236.webp",
+   "image": "nodes/m-6bc3cc124a19.webp",
    "size": [
     800,
     480
@@ -13251,112 +13175,12 @@
    ]
   },
   {
-   "id": "m-7c4ec548b1c2",
+   "id": "m-79973d0a9caa",
    "interface": "modern",
    "title": "STEMS",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/m-7c4ec548b1c2.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [],
-   "chapter": "mods-menu#stems",
-   "path": [
-    "MODS",
-    "STEMS"
-   ]
-  },
-  {
-   "id": "m-80a7a0d68a04",
-   "interface": "modern",
-   "title": "STEMS",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-80a7a0d68a04.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "OUTER / HALF",
-     "rect": null
-    }
-   ],
-   "chapter": "mods-menu#stems",
-   "path": [
-    "MODS",
-    "STEMS"
-   ]
-  },
-  {
-   "id": "m-898c1972489a",
-   "interface": "modern",
-   "title": "STEMS",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-898c1972489a.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [],
-   "chapter": "troubleshooting#stems-on-the-usb",
-   "path": [
-    "MODS",
-    "STEMS"
-   ]
-  },
-  {
-   "id": "m-89af5cea9e1e",
-   "interface": "modern",
-   "title": "STEMS",
-   "kind": "page",
-   "image": "nodes/m-89af5cea9e1e.webp",
-   "focusables": [
-    {
-     "label": "CLOSE",
-     "rect": null
-    }
-   ],
-   "chapter": "stems#turn-stems-on",
-   "path": [
-    "MODS",
-    "STEMS"
-   ]
-  },
-  {
-   "id": "m-dfb7769658fb",
-   "interface": "modern",
-   "title": "STEMS",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-dfb7769658fb.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "OUTER / FULL",
-     "rect": null
-    }
-   ],
-   "chapter": "mods-menu#stems",
-   "path": [
-    "MODS",
-    "STEMS"
-   ]
-  },
-  {
-   "id": "m-e680806a8654",
-   "interface": "modern",
-   "title": "STEMS",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-e680806a8654.webp",
+   "image": "nodes/m-79973d0a9caa.webp",
    "size": [
     800,
     480
@@ -13374,19 +13198,219 @@
    ]
   },
   {
-   "id": "m-f1a8058fa135",
+   "id": "m-8724b5006e0c",
    "interface": "modern",
    "title": "STEMS",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/m-f1a8058fa135.webp",
+   "image": "nodes/m-8724b5006e0c.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [],
+   "chapter": "troubleshooting#stems-on-the-usb",
+   "path": [
+    "MODS",
+    "STEMS"
+   ]
+  },
+  {
+   "id": "m-94dc6dd091a0",
+   "interface": "modern",
+   "title": "STEMS",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-94dc6dd091a0.webp",
    "size": [
     800,
     480
    ],
    "focusables": [
     {
-     "label": "SET UP USB STEMS",
+     "label": "OUTER / HALF",
+     "rect": null
+    }
+   ],
+   "chapter": "mods-menu#stems",
+   "path": [
+    "MODS",
+    "STEMS"
+   ]
+  },
+  {
+   "id": "m-a1110e4ca5f6",
+   "interface": "modern",
+   "title": "STEMS",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-a1110e4ca5f6.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "HIDDEN",
+     "rect": null
+    }
+   ],
+   "chapter": "mods-menu#stems",
+   "path": [
+    "MODS",
+    "STEMS"
+   ]
+  },
+  {
+   "id": "m-a4b7bbd3eea0",
+   "interface": "modern",
+   "title": "STEMS",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-a4b7bbd3eea0.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [],
+   "chapter": "mods-menu#stems",
+   "path": [
+    "MODS",
+    "STEMS"
+   ]
+  },
+  {
+   "id": "m-b0e1c9fca777",
+   "interface": "modern",
+   "title": "STEMS",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-b0e1c9fca777.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [],
+   "chapter": "mods-menu#stems",
+   "path": [
+    "MODS",
+    "STEMS"
+   ]
+  },
+  {
+   "id": "m-c1e13ed06672",
+   "interface": "modern",
+   "title": "STEMS",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-c1e13ed06672.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "BELOW / FULL",
+     "rect": null
+    }
+   ],
+   "chapter": "mods-menu#stems",
+   "path": [
+    "MODS",
+    "STEMS"
+   ]
+  },
+  {
+   "id": "m-c945872759cc",
+   "interface": "modern",
+   "title": "STEMS",
+   "kind": "page",
+   "image": "nodes/m-c945872759cc.webp",
+   "focusables": [
+    {
+     "label": "CLOSE",
+     "rect": null
+    }
+   ],
+   "chapter": "stems#turn-stems-on",
+   "path": [
+    "MODS",
+    "STEMS"
+   ]
+  },
+  {
+   "id": "m-d22a63bf40e7",
+   "interface": "modern",
+   "title": "STEMS",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-d22a63bf40e7.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [],
+   "chapter": "mods-menu#stems",
+   "path": [
+    "MODS",
+    "STEMS"
+   ]
+  },
+  {
+   "id": "m-e3e8f226bdd4",
+   "interface": "modern",
+   "title": "STEMS",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-e3e8f226bdd4.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [],
+   "chapter": "mods-menu#stems",
+   "path": [
+    "MODS",
+    "STEMS"
+   ]
+  },
+  {
+   "id": "m-e8d7bae6a915",
+   "interface": "modern",
+   "title": "STEMS",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-e8d7bae6a915.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "BYPASS BUTTON",
+     "rect": null
+    }
+   ],
+   "chapter": "mods-menu#stems",
+   "path": [
+    "MODS",
+    "STEMS"
+   ]
+  },
+  {
+   "id": "m-eec3d058d47d",
+   "interface": "modern",
+   "title": "STEMS",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-eec3d058d47d.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "OUTER / FULL",
      "rect": null
     }
    ],
@@ -18571,14 +18595,6 @@
    ]
   },
   {
-   "from": "m-0055031fd218",
-   "to": "m-58f327540230",
-   "control": "ROTARY SELECTOR",
-   "action": "turn+",
-   "target": null,
-   "rect": null
-  },
-  {
    "from": "m-00c2e369601c",
    "to": "m-d0cf53c502c7",
    "control": "touch",
@@ -18591,14 +18607,6 @@
    "to": "m-1bbc53ed410e",
    "control": "ROTARY SELECTOR",
    "action": "turn+",
-   "target": null,
-   "rect": null
-  },
-  {
-   "from": "m-0151058120e9",
-   "to": "m-e8033d13706f",
-   "control": "BACK",
-   "action": "press",
    "target": null,
    "rect": null
   },
@@ -18627,14 +18635,6 @@
    "rect": null
   },
   {
-   "from": "m-03d8bdd62642",
-   "to": "m-7c4ec548b1c2",
-   "control": "touch",
-   "action": "tap",
-   "target": "BYPASS BUTTON",
-   "rect": null
-  },
-  {
    "from": "m-0421f559acad",
    "to": "m-86394cc35e08",
    "control": "ROTARY SELECTOR",
@@ -18656,14 +18656,6 @@
    "control": "CUE",
    "action": "input",
    "target": "left deck",
-   "rect": null
-  },
-  {
-   "from": "m-062c8d398ea0",
-   "to": "m-e680806a8654",
-   "control": "touch",
-   "action": "tap",
-   "target": "BELOW / FULL",
    "rect": null
   },
   {
@@ -18994,14 +18986,6 @@
    "control": "touch",
    "action": "tap",
    "target": "KEY BEFORE TITLE",
-   "rect": null
-  },
-  {
-   "from": "m-16727ecabeff",
-   "to": "m-03d8bdd62642",
-   "control": "touch",
-   "action": "tap",
-   "target": "HIDDEN",
    "rect": null
   },
   {
@@ -19613,6 +19597,22 @@
    "rect": null
   },
   {
+   "from": "m-30844abfc1f1",
+   "to": "m-c1e13ed06672",
+   "control": "touch",
+   "action": "tap",
+   "target": "BY THE CUES",
+   "rect": null
+  },
+  {
+   "from": "m-30844abfc1f1",
+   "to": "m-c945872759cc",
+   "control": "touch",
+   "action": "tap",
+   "target": "USB STEMS",
+   "rect": null
+  },
+  {
    "from": "m-310fed97f779",
    "to": "m-02aaa2267f7b",
    "control": "touch",
@@ -20109,7 +20109,7 @@
   },
   {
    "from": "m-3ff3bcb28903",
-   "to": "m-898c1972489a",
+   "to": "m-8724b5006e0c",
    "control": "touch",
    "action": "tap",
    "target": "STEMS",
@@ -20380,6 +20380,22 @@
    "rect": null
   },
   {
+   "from": "m-4c0f422d7911",
+   "to": "m-65514a1b4fb3",
+   "control": "touch",
+   "action": "tap",
+   "target": "SET UP USB STEMS",
+   "rect": null
+  },
+  {
+   "from": "m-4c0f422d7911",
+   "to": "m-ada78c2976ff",
+   "control": "touch",
+   "action": "tap",
+   "target": "SET UP USB STEMS",
+   "rect": null
+  },
+  {
    "from": "m-4c8141a988b4",
    "to": "m-2882193ac15c",
    "control": "touch",
@@ -20425,22 +20441,6 @@
    "control": "touch",
    "action": "tap",
    "target": "ARTIST",
-   "rect": null
-  },
-  {
-   "from": "m-4e275424f88a",
-   "to": "m-062c8d398ea0",
-   "control": "touch",
-   "action": "tap",
-   "target": "BY THE CUES",
-   "rect": null
-  },
-  {
-   "from": "m-4e275424f88a",
-   "to": "m-89af5cea9e1e",
-   "control": "touch",
-   "action": "tap",
-   "target": "USB STEMS",
    "rect": null
   },
   {
@@ -20789,14 +20789,6 @@
    "control": "touch",
    "action": "tap",
    "target": "2 FOLDERS",
-   "rect": null
-  },
-  {
-   "from": "m-58f327540230",
-   "to": "m-0151058120e9",
-   "control": "ROTARY SELECTOR",
-   "action": "turn+",
-   "target": null,
    "rect": null
   },
   {
@@ -21172,6 +21164,14 @@
    "rect": null
   },
   {
+   "from": "m-634622fb68a4",
+   "to": "m-e3e8f226bdd4",
+   "control": "touch",
+   "action": "tap",
+   "target": "LIVE STEMS",
+   "rect": null
+  },
+  {
    "from": "m-6402b3a41aec",
    "to": "m-6b92b15ad591",
    "control": "touch",
@@ -21455,6 +21455,46 @@
    "rect": null
   },
   {
+   "from": "m-6bc3cc124a19",
+   "to": "m-30844abfc1f1",
+   "control": "touch",
+   "action": "tap",
+   "target": "USB STEMS",
+   "rect": null
+  },
+  {
+   "from": "m-6bc3cc124a19",
+   "to": "m-4d5eda01f68b",
+   "control": "touch",
+   "action": "tap",
+   "target": "STEM PADS",
+   "rect": null
+  },
+  {
+   "from": "m-6bc3cc124a19",
+   "to": "m-a4b7bbd3eea0",
+   "control": "ROTARY SELECTOR",
+   "action": "turn+",
+   "target": null,
+   "rect": null
+  },
+  {
+   "from": "m-6bc3cc124a19",
+   "to": "m-cb144ba089ee",
+   "control": "touch",
+   "action": "tap",
+   "target": "STEM COLOURS",
+   "rect": null
+  },
+  {
+   "from": "m-6bc3cc124a19",
+   "to": "m-d16b0e0fd3b3",
+   "control": "touch",
+   "action": "tap",
+   "target": "STEMS IN DJ SOFTWARE",
+   "rect": null
+  },
+  {
    "from": "m-6c66e6c98254",
    "to": "m-6468748fcdf6",
    "control": "ROTARY SELECTOR",
@@ -21681,46 +21721,6 @@
    "rect": null
   },
   {
-   "from": "m-76488f3f3236",
-   "to": "m-0055031fd218",
-   "control": "ROTARY SELECTOR",
-   "action": "turn+",
-   "target": null,
-   "rect": null
-  },
-  {
-   "from": "m-76488f3f3236",
-   "to": "m-4d5eda01f68b",
-   "control": "touch",
-   "action": "tap",
-   "target": "STEM PADS",
-   "rect": null
-  },
-  {
-   "from": "m-76488f3f3236",
-   "to": "m-4e275424f88a",
-   "control": "touch",
-   "action": "tap",
-   "target": "USB STEMS",
-   "rect": null
-  },
-  {
-   "from": "m-76488f3f3236",
-   "to": "m-cb144ba089ee",
-   "control": "touch",
-   "action": "tap",
-   "target": "STEM COLOURS",
-   "rect": null
-  },
-  {
-   "from": "m-76488f3f3236",
-   "to": "m-d16b0e0fd3b3",
-   "control": "touch",
-   "action": "tap",
-   "target": "STEMS IN DJ SOFTWARE",
-   "rect": null
-  },
-  {
    "from": "m-7655e0d125dc",
    "to": "m-6940ed703508",
    "control": "touch",
@@ -21779,6 +21779,14 @@
    "control": "LOAD",
    "action": "press",
    "target": null,
+   "rect": null
+  },
+  {
+   "from": "m-79973d0a9caa",
+   "to": "m-eec3d058d47d",
+   "control": "touch",
+   "action": "tap",
+   "target": "BELOW / HALF",
    "rect": null
   },
   {
@@ -21978,14 +21986,6 @@
    ]
   },
   {
-   "from": "m-80a7a0d68a04",
-   "to": "m-16727ecabeff",
-   "control": "touch",
-   "action": "tap",
-   "target": "OUTER / HALF",
-   "rect": null
-  },
-  {
    "from": "m-81592e6dcfe2",
    "to": "m-61cf237134f3",
    "control": "ROTARY SELECTOR",
@@ -22078,6 +22078,14 @@
    "to": "m-e8033d13706f",
    "control": "BACK",
    "action": "press",
+   "target": null,
+   "rect": null
+  },
+  {
+   "from": "m-8724b5006e0c",
+   "to": "m-527c287d624e",
+   "control": "ROTARY SELECTOR",
+   "action": "turn+",
    "target": null,
    "rect": null
   },
@@ -22211,26 +22219,10 @@
   },
   {
    "from": "m-8988d81a6d20",
-   "to": "m-f1a8058fa135",
+   "to": "m-4c0f422d7911",
    "control": "touch",
    "action": "tap",
    "target": "STEMS",
-   "rect": null
-  },
-  {
-   "from": "m-898c1972489a",
-   "to": "m-4f41d972e332",
-   "control": "ROTARY SELECTOR",
-   "action": "turn+",
-   "target": null,
-   "rect": null
-  },
-  {
-   "from": "m-89af5cea9e1e",
-   "to": "m-e9c6efa3531c",
-   "control": "touch",
-   "action": "tap",
-   "target": "CLOSE",
    "rect": null
   },
   {
@@ -22456,7 +22448,7 @@
   },
   {
    "from": "m-8edc1ccc29ef",
-   "to": "m-76488f3f3236",
+   "to": "m-6bc3cc124a19",
    "control": "touch",
    "action": "tap",
    "target": "STEMS",
@@ -22636,6 +22628,14 @@
    "control": "touch",
    "action": "tap",
    "target": "LOAD DECK 3",
+   "rect": null
+  },
+  {
+   "from": "m-94dc6dd091a0",
+   "to": "m-a1110e4ca5f6",
+   "control": "touch",
+   "action": "tap",
+   "target": "OUTER / HALF",
    "rect": null
   },
   {
@@ -22876,6 +22876,14 @@
    "rect": null
   },
   {
+   "from": "m-a1110e4ca5f6",
+   "to": "m-e8d7bae6a915",
+   "control": "touch",
+   "action": "tap",
+   "target": "HIDDEN",
+   "rect": null
+  },
+  {
    "from": "m-a11830df07ef",
    "to": "m-7e57350ae90b",
    "control": "touch",
@@ -22957,6 +22965,14 @@
    "to": "m-e9c6efa3531c",
    "control": "BACK",
    "action": "press",
+   "target": null,
+   "rect": null
+  },
+  {
+   "from": "m-a4b7bbd3eea0",
+   "to": "m-b0e1c9fca777",
+   "control": "ROTARY SELECTOR",
+   "action": "turn+",
    "target": null,
    "rect": null
   },
@@ -23205,6 +23221,14 @@
    "to": "m-b2f5f58bbc36",
    "control": "BACK",
    "action": "press",
+   "target": null,
+   "rect": null
+  },
+  {
+   "from": "m-b0e1c9fca777",
+   "to": "m-d22a63bf40e7",
+   "control": "ROTARY SELECTOR",
+   "action": "turn+",
    "target": null,
    "rect": null
   },
@@ -23670,6 +23694,14 @@
    "rect": null
   },
   {
+   "from": "m-c1e13ed06672",
+   "to": "m-79973d0a9caa",
+   "control": "touch",
+   "action": "tap",
+   "target": "BELOW / FULL",
+   "rect": null
+  },
+  {
    "from": "m-c210b7ed48e3",
    "to": "m-d8cf3a9ebdb2",
    "control": "ROTARY SELECTOR",
@@ -23811,6 +23843,14 @@
    "control": "BACK",
    "action": "press",
    "target": null,
+   "rect": null
+  },
+  {
+   "from": "m-c945872759cc",
+   "to": "m-e9c6efa3531c",
+   "control": "touch",
+   "action": "tap",
+   "target": "CLOSE",
    "rect": null
   },
   {
@@ -24195,6 +24235,14 @@
    "rect": null
   },
   {
+   "from": "m-d22a63bf40e7",
+   "to": "m-e8033d13706f",
+   "control": "BACK",
+   "action": "press",
+   "target": null,
+   "rect": null
+  },
+  {
    "from": "m-d3443d8c5842",
    "to": "m-a11830df07ef",
    "control": "touch",
@@ -24509,14 +24557,6 @@
    "rect": null
   },
   {
-   "from": "m-dfb7769658fb",
-   "to": "m-80a7a0d68a04",
-   "control": "touch",
-   "action": "tap",
-   "target": "OUTER / FULL",
-   "rect": null
-  },
-  {
    "from": "m-dfc2d290c965",
    "to": "m-0c757b0b3535",
    "control": "ROTARY SELECTOR",
@@ -24698,14 +24738,6 @@
    "rect": null
   },
   {
-   "from": "m-e680806a8654",
-   "to": "m-dfb7769658fb",
-   "control": "touch",
-   "action": "tap",
-   "target": "BELOW / HALF",
-   "rect": null
-  },
-  {
    "from": "m-e6a8b37b6f2c",
    "to": "m-de1ea48456d1",
    "control": "touch",
@@ -24831,6 +24863,14 @@
    "control": "performance pad E",
    "action": "press",
    "target": "left deck",
+   "rect": null
+  },
+  {
+   "from": "m-e8d7bae6a915",
+   "to": "m-634622fb68a4",
+   "control": "touch",
+   "action": "tap",
+   "target": "BYPASS BUTTON",
    "rect": null
   },
   {
@@ -25185,6 +25225,14 @@
    "rect": null
   },
   {
+   "from": "m-eec3d058d47d",
+   "to": "m-94dc6dd091a0",
+   "control": "touch",
+   "action": "tap",
+   "target": "OUTER / FULL",
+   "rect": null
+  },
+  {
    "from": "m-eed26a817318",
    "to": "m-2922ff000f3d",
    "control": "ROTARY SELECTOR",
@@ -25254,22 +25302,6 @@
    "control": "ROTARY SELECTOR",
    "action": "turn+",
    "target": null,
-   "rect": null
-  },
-  {
-   "from": "m-f1a8058fa135",
-   "to": "m-65514a1b4fb3",
-   "control": "touch",
-   "action": "tap",
-   "target": "SET UP USB STEMS",
-   "rect": null
-  },
-  {
-   "from": "m-f1a8058fa135",
-   "to": "m-ada78c2976ff",
-   "control": "touch",
-   "action": "tap",
-   "target": "SET UP USB STEMS",
    "rect": null
   },
   {

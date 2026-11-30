@@ -48,6 +48,8 @@ struct deck_storage {
     int32_t identity_total;
     struct xz_shell_model_input input;
     struct xz_shell_column scroll[SCROLL_CAP], overview[OVERVIEW_CAP], stems[SCROLL_CAP];
+    uint8_t stems_valid[(SCROLL_CAP + 7) / 8];
+    int stems_partial;
     uint32_t scroll_count, scroll_span, overview_count, overview_span, stems_count, stems_span;
     int hot_out_known;int32_t hot_out[XZ_SHELL_HOT_CUES];
     /* Last complete native snapshot (before runtime inputs), for HOLD_MS. */
@@ -264,7 +266,7 @@ void xz_shell_model_set_input(struct xz_shell_model_storage *s,int deck,const st
     if(!input){v->deck.known=0;return;}
     /* Stage before overwriting to permit a previous model deck as input. */
     struct xz_shell_deck d=*input;
-    d.known&=K(LOADED)|K(PLAYING)|K(KEY)|K(KEY_SHIFT)|K(KEY_ORIGINAL)|K(KEY_SYNC)|K(KEY_PROOF)|K(GRID)|K(BAR_PHASE)|K(SOURCE)|K(ARTIST)|K(MEMORY_CUES)|K(SOURCE_LOOK);
+    d.known&=K(LOADED)|K(PLAYING)|K(KEY)|K(KEY_SHIFT)|K(KEY_ORIGINAL)|K(KEY_SYNC)|K(KEY_PROOF)|K(GRID)|K(BAR_PHASE)|K(SOURCE)|K(ARTIST)|K(MEMORY_CUES)|K(SOURCE_LOOK)|K(ON_AIR);
     if(d.known&K(ARTIST)){
         size_t n=0;if(d.artist)while(n<TITLE_BYTES&&d.artist[n])++n;
         if(!n||n>=TITLE_BYTES)d.known&=~K(ARTIST);
@@ -311,6 +313,7 @@ static void input_fields(struct xz_shell_deck *d,struct xz_shell_model_input *v)
     if(i->known&K(SOURCE))d->source=i->source;
     if(i->known&K(ARTIST))d->artist=i->artist;
     if(i->known&K(SOURCE_LOOK))d->look=i->look;
+    if(i->known&K(ON_AIR))d->on_air=!!i->on_air;
     if(i->known&K(MEMORY_CUES)){memcpy(d->memory_cue,i->memory_cue,sizeof(d->memory_cue));d->memory_count=i->memory_count;}
     d->known|=i->known;v->deck.known=0;
 }
@@ -370,11 +373,13 @@ static void fx_fields(struct xz_shell_fx *f,struct xz_shell_model_storage *s,xz_
     f->tap=a[6]!=0;f->known|=1u<<XZ_SHELL_FX_F_TAP;
     {unsigned bpm=u16(a+10);if(bpm>=200&&bpm<=9990){f->bpm_x10=(int32_t)bpm;f->known|=1u<<XZ_SHELL_FX_F_BPM;}}
     if(effect<14){f->name=fx_names[effect];f->known|=1u<<XZ_SHELL_FX_F_NAME;}
-    /* REVERB and PITCH show a dashed beat and a percent parameter in stock: beat and time stay blank. */
+    /* REVERB and PITCH show a dashed beat and a percent parameter in stock: beat and time stay blank, and the
+       same signed +8 field is their percent (stock selects IMG_PARAMETER_PERCENT for these two and renders the
+       integer as it is; contracts.md "Beats and parameter units"). */
     if(effect<14&&effect!=4&&effect!=9){
         if(beat>=1&&beat<=12){f->beat_num=fx_beats[beat-1][0];f->beat_den=fx_beats[beat-1][1];f->known|=1u<<XZ_SHELL_FX_F_BEAT;}
         f->time_ms=(int16_t)u16(a+8);f->known|=1u<<XZ_SHELL_FX_F_TIME;
-    }
+    }else if(effect==4||effect==9){f->percent=(int16_t)u16(a+8);f->known|=1u<<XZ_SHELL_FX_F_PERCENT;}
 }
 uint32_t xz_shell_model_fx_failures(const struct xz_shell_model_storage *s){return s?s->fx_failures:0;}
 uint32_t xz_shell_model_holds(const struct xz_shell_model_storage *s){return s?s->holds:0;}
@@ -498,14 +503,14 @@ unsigned xz_shell_model_refresh(struct xz_shell_model *m,struct xz_shell_model_s
                xz_stock_counter_alert(u32(ids+deck*4),&d->alert))d->known|=K(ALERT);
             else{d->known&=~K(ALERT);memset(&d->alert,0,sizeof d->alert);}
         }
-        if(identity(d,v)){changed|=1u<<deck;v->scroll_count=v->overview_count=v->stems_count=0;}
+        if(identity(d,v)){changed|=1u<<deck;v->scroll_count=v->overview_count=v->stems_count=0;v->stems_partial=0;}
         /* Hide old data while identity is unreadable, without declaring a new
          * track on a transient failed/torn read. */
         int current=v->identity_valid&&v->identity_loaded&&(d->known&(K(LOADED)|K(TITLE)|K(TOTAL)))==(K(LOADED)|K(TITLE)|K(TOTAL))&&d->loaded;
         if(current&&v->scroll_count){d->wave=(struct xz_shell_wave){v->scroll,v->scroll_count,v->scroll_span};d->known|=K(WAVE);}
         if(current&&v->overview_count){d->overview=(struct xz_shell_wave){v->overview,v->overview_count,v->overview_span};d->known|=K(OVERVIEW);}
 #ifdef XZ_SHELL_HAS_STEM_WAVE
-        if(current&&v->stems_count){d->stems=(struct xz_shell_wave){v->stems,v->stems_count,v->stems_span};d->known|=K(STEM_WAVE);}
+        if(current&&v->stems_count){d->stems=(struct xz_shell_wave){v->stems,v->stems_count,v->stems_span};d->stems_valid=v->stems_partial?v->stems_valid:NULL;d->known|=K(STEM_WAVE);}
 #endif
     }
     if((m->deck[0].known&K(TIME_MODE))&&(m->deck[1].known&K(TIME_MODE))&&m->deck[0].time_mode==m->deck[1].time_mode){
@@ -539,10 +544,28 @@ void xz_shell_model_set_wave(struct xz_shell_model_storage *s,int deck,const str
     d->scroll_count=copy_wave(d->scroll,SCROLL_CAP,scroll,scroll_count,scroll_span_ms);d->scroll_span=scroll_span_ms;
     d->overview_count=copy_wave(d->overview,OVERVIEW_CAP,overview,overview_count,overview_span_ms);d->overview_span=overview_span_ms;
 }
-void xz_shell_model_set_stems(struct xz_shell_model_storage *s,int deck,const struct xz_shell_column *stems,size_t count,uint32_t span_ms){
+void xz_shell_model_set_stems_partial(struct xz_shell_model_storage *s,int deck,const struct xz_shell_column *stems,const uint8_t *valid,size_t count,uint32_t span_ms){
     if(!s||deck<0||deck>=XZ_SHELL_NATIVE_DECKS)return;
     struct deck_storage *d=s->deck+deck;
     d->stems_count=copy_wave(d->stems,SCROLL_CAP,stems,count,span_ms);d->stems_span=span_ms;
+    if(!d->stems_count||!valid){d->stems_partial=0;return;}
+    size_t bytes=(d->stems_count+7u)/8u;
+    if(count<=SCROLL_CAP){
+        memmove(d->stems_valid,valid,bytes);
+    }else{
+        memset(d->stems_valid,0,bytes);
+        for(size_t i=0;i<d->stems_count;i++){
+            size_t first=(size_t)((uint64_t)i*count/d->stems_count),end=(size_t)((uint64_t)(i+1)*count/d->stems_count);
+            if(end<=first)end=first+1;
+            int all=1;
+            for(size_t j=first;j<end&&j<count;j++)if(!((valid[j>>3]>>(j&7u))&1u)){all=0;break;}
+            if(all)d->stems_valid[i>>3]|=(uint8_t)(1u<<(i&7u));
+        }
+    }
+    d->stems_partial=1;
+}
+void xz_shell_model_set_stems(struct xz_shell_model_storage *s,int deck,const struct xz_shell_column *stems,size_t count,uint32_t span_ms){
+    xz_shell_model_set_stems_partial(s,deck,stems,NULL,count,span_ms);
 }
 int xz_shell_model_has_stems(const struct xz_shell_model_storage *s,int deck){
     return s&&deck>=0&&deck<XZ_SHELL_NATIVE_DECKS&&s->deck[deck].stems_count;

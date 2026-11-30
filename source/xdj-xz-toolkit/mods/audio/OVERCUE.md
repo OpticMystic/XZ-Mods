@@ -134,6 +134,27 @@ its exact caller, scene, dimensions, pitch, and lifecycle on hardware before
 claiming the inline screen works. `xz_inline_proof_v1` and
 `xz_prepared_proof_v1` expose bounded read-only diagnostic counters.
 
+## Live stems (off by default, not in a release)
+
+With `XZ_MODS_LIVE_STEMS=1` (or `auto`) a track that has no prepared set on its stick can get stems from a
+computer on the Link that separates it while it plays: the XZ Mods app's live stems server, or any provider that
+speaks the same protocol and lists `XDJ-XZ`. The `xz-livestems` helper (`helpers/livestems`) does all network
+work; `mods/live_stems.c` is the player's half and `mods/live_stems.h` describes its threads. For the stem engine
+a live track is a stream whose four stem files have no file behind them: a page comes from a page source
+(`struct xz_oc_page_source`), which may answer "not published yet". Such a stream is store only: no windows and
+no RAM copy. Where the store does not cover the block the deck plays its own audio, and stems switch in only
+with `XZ_OC_LIVE_LEAD_S` seconds built ahead. A prepared set on the stick always wins: live stems are offered a
+track only after no prepared set was found for it. With the switch unset nothing of this exists at run time.
+
+```sh
+python3 helpers/livestems/build.py --zig /path/to/zig            # the helper: host checks, ARM build, qemu
+python3 mods/audio/tests/verify_live_stems.py --cc gcc --sanitizer address --chain helpers/livestems/out/xz-livestems-asan
+python3 mods/audio/tests/live_served.py helpers/livestems/out/xz-livestems-asan --app <the app's xdj-xz-toolkit>
+```
+
+Bench operation 23 asks, cancels and reads a deck's live session (`mods/bench_adapter.h`); the stem status
+document has a `live` object.
+
 ## Verification
 
 ```powershell

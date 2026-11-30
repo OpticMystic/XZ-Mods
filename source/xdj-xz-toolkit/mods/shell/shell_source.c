@@ -63,8 +63,10 @@ static int status_is(const struct xz_shell_source_model *sm, int i, enum xz_shel
 static int connected(const struct xz_shell_source_model *sm, int i) {
  return status_is(sm,i,XZ_SHELL_DEVICE_LOADING)||status_is(sm,i,XZ_SHELL_DEVICE_READY);
 }
-/* A slot that opens in the stock screen. */
-static int stock(const struct xz_shell_source_model *sm, int i) { return status_is(sm,i,XZ_SHELL_DEVICE_STOCK); }
+/* A slot that opens in the stock screen: STOCK, or a stick whose library MODERN cannot read (stock may). */
+static int stock(const struct xz_shell_source_model *sm, int i) {
+ return status_is(sm,i,XZ_SHELL_DEVICE_STOCK)||(i<2&&status_is(sm,i,XZ_SHELL_DEVICE_UNREADABLE));
+}
 /* A tile the cursor can rest on and a push or second touch can select. */
 static int selectable(const struct xz_shell_source_model *sm, int i) { return connected(sm,i)||stock(sm,i); }
 static int ready(const struct xz_shell_source_model *sm, int i) { return status_is(sm,i,XZ_SHELL_DEVICE_READY); }
@@ -147,6 +149,7 @@ static void render_stock_parts(const struct xz_shell_model *m, struct xz_canvas 
  const char *lan=i==XZ_SHELL_SRC_LINK-1?T("LINKED PLAYERS"):T("REKORDBOX OVER LAN");
  const char *usb=i==XZ_SHELL_SRC_LINK-1?T("DJ SOFTWARE"):T("REKORDBOX OVER USB");
  sh_text_fit(c,r.x+PAD,y,r.w-2*PAD,T("DECK'S OWN SCREEN"),SH_TEXT,SH_WHITE);
+ if(i<2)return; /* a USB stick without a rekordbox export: stock browses its folders */
  y+=32;
  mark(c,r.x+PAD,y,0);
  sh_text_fit(c,x,y,w,lan,SH_SMALL,SH_WHITE);
@@ -184,7 +187,7 @@ static void render_tile(const struct xz_shell_model *m, struct xz_canvas c, int 
  xz_rect(c,r.x,ny,r.w,NAME_H,highlighted?SH_BLUE:SH_RAIL);
  sh_text(c,r.x+PAD,ny+13,slot==XZ_SHELL_SRC_COMPUTER?"REKORDBOX":si_source_name(slot),SH_TEXT,live||cable||unreadable?SH_WHITE:SH_DIM);
  int y=ny+NAME_H+10;
- if(stock(sm,i)){render_stock_parts(m,c,r,i,y);return;}
+ if(status_is(sm,i,XZ_SHELL_DEVICE_STOCK)){render_stock_parts(m,c,r,i,y);return;}
  /* status */
  const char *word="--";uint32_t word_ink=SH_DIM;
  if(status_known)switch(d->status){
@@ -203,6 +206,8 @@ static void render_tile(const struct xz_shell_model *m, struct xz_canvas c, int 
  if(cable||unreadable){
   si_text_wrap2(c,r.x+PAD,y,r.w-2*PAD,18,cable?T("The loopback cable for decks 3 and 4 is in this port."):
    T("Its rekordbox library could not be read."),SH_SMALL,SH_DIM);
+  /* Stock's own browser may read it: a push opens the deck's own screen for this stick. */
+  if(unreadable&&i<2)sh_text_fit(c,r.x+PAD,y+44,r.w-2*PAD,T("DECK'S OWN SCREEN"),SH_TEXT,SH_WHITE);
   return;
  }
  if(!live){

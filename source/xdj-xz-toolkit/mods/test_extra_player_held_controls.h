@@ -21,12 +21,12 @@ static xz_usb_result hc_transition(void *ctx,uint32_t epoch,int d,uint32_t expec
 }
 static void hc_setup(int d,int playing){
  hc_cases++;hc_side=d;hc_capture=hc_frames=0;clock_ms=1000;
- wire_horizon=0;position_interval=position_noise=position_blocked=0;threaded_clock=0;hold_flush=0;
+ wire_horizon=0;pump_turn_frames=66;position_interval=position_noise=position_blocked=0;threaded_clock=0;hold_flush=0;
  struct xz_xp_env env={{NULL,fake_link,hc_submit,fake_flush,fake_position,hc_transition},now_ms,resolve,master_bpm,NULL,NULL,0,0};
  p=xz_xp_create(&env);assert(p);fake_route(3000+hc_cases);step();load(d,d?2:1);load(1-d,d?1:2);seek(d,700);seek(1-d,1000);
  if(playing)press(d,XZ_EXTRA_IN_PLAY);
 }
-static void hc_close(void){xz_xp_destroy(p);p=NULL;}
+static void hc_close(void){xz_xp_destroy(p);p=NULL;pump_turn_frames=0;}
 static struct xz_extra_deck_event hc_pad(int d,int pad,int down){
  struct xz_extra_deck_event e=event(d,XZ_EXTRA_IN_HOT_CUE,down);e.hot_cue=pad;return e;
 }
@@ -39,6 +39,9 @@ static void hc_begin(int d,int pad,int hot){
  if(hot){press(d,XZ_EXTRA_IN_SLIP);mode(d,XZ_EXTRA_PAD_HOT_CUE,0);}else mode(d,XZ_EXTRA_PAD_SLIP_LOOP,0);
  pad_key(d,pad,1);
 }
+/* A SLIP return lands one pump turn after the published count (the unit; sync_landing_delay): the background has
+   run on by that much when it starts to sound. */
+static uint64_t hc_return_at(int d,int32_t ms){return ms_frames(d,ms)+(uint64_t)llround((double)pump_turn_frames*debug(d).source_rate/XZ_USB_RATE);}
 static void hc_pcm_forward(int d,uint64_t origin){
  HC(hc_frames>=32);double error=0,rate=debug(d).source_rate;
  for(unsigned n=0;n<hc_frames;n++)for(unsigned ch=0;ch<2;ch++)
@@ -56,7 +59,7 @@ static void hc_modes(void){
   HC(!view.deck[d].slip_active);if(!hot)HC(!debug(d).loop_active&&view.deck[d].active_pad==-1);
   HC(debug(d).state==((playing||hot)?XZ_XP_PLAYING:XZ_XP_CUED));
   HC(debug(1-d).generation==other_gen&&f.flushes[1-d]==other_flush);
-  if(playing){HC(f.flushes[d]==before+1);hc_pcm_forward(d,ms_frames(d,800));advance(60);HC(completed_tag(d)>=ms_frames(d,800));}
+  if(playing){HC(f.flushes[d]==before+1);hc_pcm_forward(d,hc_return_at(d,800));advance(60);HC(completed_tag(d)>=ms_frames(d,800));}
   else if(hot)HC(f.flushes[d]==before);else HC(f.submits[d]==submits);
   hc_close();
  }
@@ -71,7 +74,7 @@ static void hc_queue(void){
   hc_setup(d,1);press(d,XZ_EXTRA_IN_SLIP);hold(d,XZ_EXTRA_IN_REVERSE,1);assert(view.deck[d].reverse&&view.deck[d].slip_active);
   advance(100);uint64_t reverse_tag=completed_tag(d);HC(reverse_tag<ms_frames(d,700));hc_fill(d);
   hc_capture=1;hc_frames=0;HC(input(event(d,XZ_EXTRA_IN_REVERSE,0)));step();
-  HC(!view.deck[d].reverse&&!view.deck[d].slip_active);hc_pcm_forward(d,ms_frames(d,800));hc_close();
+  HC(!view.deck[d].reverse&&!view.deck[d].slip_active);hc_pcm_forward(d,hc_return_at(d,800));hc_close();
  }
  /* Every distinct hold may be accepted together. Exactly 64 ordinary + 12 owed ups fit. */
  for(int d=0;d<2;d++)for(int rotation=0;rotation<12;rotation++){

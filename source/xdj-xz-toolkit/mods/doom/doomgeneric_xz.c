@@ -112,7 +112,7 @@ void DG_Init(void) {
     } else { fprintf(stderr,"XZ_DOOM_INPUT native bridge absent; touchscreen only\n"); }
     /* This never connects to the laptop. XZ Mods owns the actual screen/input. */
     struct sockaddr_in address={0};
-    address.sin_family=AF_INET; address.sin_port=htons(50005);
+    address.sin_family=AF_INET; address.sin_port=htons(46705); /* XZ_PORT_RECEIVER, mods/network/ports.h */
     address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
     display=socket(AF_INET,SOCK_STREAM,0);
     struct timeval timeout={2,0};

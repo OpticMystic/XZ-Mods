@@ -55,6 +55,8 @@ void xz_shell_runtime_stop(void);
 /* The shell runs only in the MODERN interface: starts it (thread, USB scan) on MODERN, stops it on
    CLASSIC. The stop happens off the caller's thread; drawing ends at once. Safe under the UI lock. */
 int xz_shell_runtime_follow_interface(int modern);
+/* ui_runtime.c's key hook: TRACK SEARCH 0x4212/0x4213 and the jog 0x4305 of a side driving DECK 1/2. 1 = taken. */
+int xz_shell_runtime_track_search(uint16_t code, unsigned channel, unsigned op, int32_t delta);
 /* Lock-free: the shell owns the screen now. */
 int xz_shell_runtime_owns(void);
 int xz_shell_pipeline_allowed(void);
@@ -199,6 +201,40 @@ void xz_shrt_contact_press(struct xz_shrt_contacts *, uint16_t code, unsigned ch
 /* LOAD-only duplicate PRESS: -1 new/non-LOAD, 0 repeats a passed contact,
  * 1 repeats a swallowed contact. Never changes contact or hold state. */
 int xz_shrt_load_duplicate(const struct xz_shrt_contacts *,const struct xz_shrt_key_map *,enum xz_shrt_phase);
+/* LOAD 1 / LOAD 2 pressed twice (manual p.65, Instant Doubles). Stock's key manager turns LOAD's second press
+   within KeyInput::getDoubleTapTime (500 ms, firmware 1.26 0x2ee6b4) into operation 1, and ui::Player then asks
+   for the duplicate; MODERN takes LOAD before that, so it times the second press itself. Returns 1 when this
+   press is the second of a pair (the pair is then used up), 0 when it starts one. */
+#define XZ_SHRT_DOUBLE_TAP_MS 500u
+struct xz_shrt_load_taps { uint32_t at[2]; uint8_t armed[2]; };
+int xz_shrt_load_double_tap(struct xz_shrt_load_taps *, int deck, uint32_t now);
+/* The played (green) mark of DECK 1/2's loaded track, as stock registers its history (firmware 1.26
+   ui::HistoryRegisterer::notifyPlayStat 0x2c9cb8, timerCallback 0x2c9c14): a 60,000 ms timer runs while the
+   loaded track plays, stops when it pauses (the next play starts it again from 60 s), restarts for a new track,
+   and on expiry registers the track once (DbProxy::reqRegHistory). Manual p.83: "Tracks that have been played
+   for approximately 1 minute are stored on the playing history list ... displayed in green". Returns 1 at the
+   step the track becomes played. The rule is xz_shrt_history_step below (shared with decks 3/4). */
+/* ON AIR on DECK 1/2 as stock shows it (CmnFunc_CmnInfo_IsDispMixerOnAir 0x139304): UTILITY ON AIR DISPLAY on, and
+   the mixer's on-air state for the channel is 1 (UiGetMixerOnAir 0xc8728 reads ui::MixerCpuCom::getOnairState, the
+   word at +0x194: byte 3 is channel 1, byte 2 channel 2). 1 on air, 0 not, -1 unknown (display setting unread). */
+int xz_shrt_on_air(uint32_t state, int deck, int display);
+/* TRACK SEARCH on DECK 1/2 over MODERN's list (manual pp.40-41), for a track MODERN loaded from a list: stock has no
+   list for a load by id (its track count comes from its database for a list load only). Forward loads the next
+   row; back goes to stock (the start of the current track) and pressed twice within XZ_SHRT_TS_PREV_MS loads the
+   previous row; held, the jog moves one row per step_ticks and the row it rests on (XZ_SHRT_TS_SETTLE_MS) or the
+   one reached at the release loads. Rows with id 0 are skipped, as on decks 3/4. */
+#define XZ_SHRT_TS_PREV_MS 500u
+#define XZ_SHRT_TS_SETTLE_MS 400u
+struct xz_shrt_ts_list { int known; uint32_t index, count; uint32_t (*id)(const void *ctx, uint32_t row); const void *ctx; };
+struct xz_shrt_ts_deck { int held, swallowed, pending, prev_known; int32_t ticks; uint32_t target, at, prev_at; };
+enum xz_shrt_ts_do { XZ_SHRT_TS_NONE, XZ_SHRT_TS_LOAD, XZ_SHRT_TS_END, XZ_SHRT_TS_START, XZ_SHRT_TS_STEP };
+struct xz_shrt_ts_out { int swallow; enum xz_shrt_ts_do act; uint32_t row; };
+/* A TRACK SEARCH press or release (next: forward key). */
+struct xz_shrt_ts_out xz_shrt_ts_key(struct xz_shrt_ts_deck *, const struct xz_shrt_ts_list *, int next, int pressed, uint32_t now);
+/* A jog turn on that side (signed ticks): swallowed while TRACK SEARCH is held over a known list. */
+struct xz_shrt_ts_out xz_shrt_ts_jog(struct xz_shrt_ts_deck *, const struct xz_shrt_ts_list *, int32_t delta, int32_t step_ticks, uint32_t now);
+/* The owner tick: the row the jog rested on loads. */
+struct xz_shrt_ts_out xz_shrt_ts_tick(struct xz_shrt_ts_deck *, uint32_t now);
 /* Hold/release follow the press. Returns the press decision (1 swallow, 0 pass)
    or -1 when no press was seen; *held says whether a hold came before. A
    release forgets the contact; a hold marks it. */
@@ -265,7 +301,14 @@ int xz_shrt_handoff_yields(const struct xz_shrt_handoff *);
 /* UTILITY: one stock UTILITY item (shell_utility.h); deck = its row in the generated table, so sets of one
    item coalesce and different items do not; value = the setter argument. */
 enum xz_shrt_command_kind { XZ_SHRT_CMD_NONE, XZ_SHRT_CMD_TIME_MODE, XZ_SHRT_CMD_QUANTIZE_BEAT, XZ_SHRT_CMD_LOAD, XZ_SHRT_CMD_STOCK_MENU,
- XZ_SHRT_CMD_UTILITY };
+ XZ_SHRT_CMD_UTILITY,
+ XZ_SHRT_CMD_NEEDLE, /* DECK 1/2 overview touch: value = position in millionths of the track, for stock's NEEDLE SEARCH */
+ XZ_SHRT_CMD_DUPLICATE, /* LOAD pressed twice on DECK 1/2: stock's Instant Doubles (db::DbIF::request_DuplicateLoad) */
+ /* Stock edits on DECK 1/2 through stock's own UI functions (XZ_MODS_STOCK_EDITS=1 until the unit has verified them):
+    RATING value = stars 0..5; GRID track_id = enum xz_shrt_grid_op, value = encoder delta (ADJUST);
+    CUE_SEEK value = ms: the memory point a track menu CUE/LOOP LIST load moves to once the track is in. */
+ XZ_SHRT_CMD_RATING, XZ_SHRT_CMD_GRID, XZ_SHRT_CMD_CUE_SEEK };
+enum xz_shrt_grid_op { XZ_SHRT_GRID_ADJUST, XZ_SHRT_GRID_RESET, XZ_SHRT_GRID_SNAP_CUE, XZ_SHRT_GRID_SHIFT };
 struct xz_shrt_command {
  enum xz_shrt_command_kind kind;
  int deck;            /* 0/1, or -1 for both decks (TIME_MODE) */
@@ -306,6 +349,9 @@ int xz_shrt_quantize_index(int quantize_den);
    after it was drawn (present-then-prepare, 61.6 Hz measured on the deck). */
 #define XZ_SHRT_PRESENT_LEAD_MS 16u
 uint32_t xz_shrt_frame_period_ms(enum xz_shell_screen, int any_moving);
+/* Anchor last_drawn_ms to the frame's vblank slot (next_present - one period, capped at began_us) so a
+   late-starting frame does not push last_drawn_ms forward and make the next 60 Hz vblank look idle. */
+uint32_t xz_shrt_drawn_anchor_ms(uint64_t began_us, uint64_t next_present_us);
 unsigned xz_shrt_moving_decks(const struct xz_shell_model *);
 /* PLAY's ABLETON LINK control from the Link runtime's glance (link_runtime.h xz_link_runtime_glance, one atomic
    word): ENABLED and NO_MASTER are ON (in the session), NO_HELPER and FAILED are FAILED. NULL (no Link runtime in
@@ -374,7 +420,8 @@ void xz_shrt_extra_map(struct xz_shell_model *, const struct xz_extra_decks *s, 
    without LOAD; native_load / extra_load: LOAD works for the native decks / the players; deck_select: the
    runtime can switch the sides (XZ_SHELL_ACT_DECK_SELECT). Two decks: caps (with LOAD when native_load) and
    no caps_off. Returns the capabilities, also stored in the model. */
-uint32_t xz_shrt_extra_caps(struct xz_shell_model *, uint32_t caps, int native_load, int extra_load, int deck_select);
+/* native_seek: stock's NEEDLE SEARCH can take MODERN's overview touch on DECK 1/2 (bench_keys.h xz_stock_needle_search). */
+uint32_t xz_shrt_extra_caps(struct xz_shell_model *, uint32_t caps, int native_load, int extra_load, int deck_select, int native_seek);
 /* A shell action for DECK 3 or 4. INPUT: *event is the player input (LOAD from the browse stick
    browse_slot 0/1, SEEK); REFUSE: a per-deck action no player takes, or one the deck's capabilities do not
    allow; NONE: not a player's action, the native path runs it. */
@@ -412,9 +459,24 @@ int xz_shrt_extra_track(struct xz_extra_track *out, int source, uint32_t track_i
                         const char *title, const char *artist, const char *key, uint32_t bpm_x100);
 /* Three-band columns (low, mid, high bytes per column) for the lanes: band_peak is the 99.5th percentile of
    each column's loudest band; bin_columns writes up to bins columns, each band's peak over its bin scaled so
-   that peak is full height, and returns how many. */
+   that peak is full height, and returns how many. The masked variants skip unanalysed blocks of a progressive
+   live stem waveform (block_done[b] != 0 for analysed block b of block_cols raw columns) and write a validity
+   bitset valid_out[(n + 7) / 8] (bit i set when every raw column in bin i is analysed). */
 uint32_t xz_shrt_band_peak(const uint8_t *bands, uint32_t count);
 uint32_t xz_shrt_bin_columns(const uint8_t *bands, uint32_t count, uint32_t peak, struct xz_shell_column *out, uint32_t bins);
+uint32_t xz_shrt_band_peak_masked(const uint8_t *bands, uint32_t count, const uint8_t *block_done, uint32_t blocks, uint32_t block_cols);
+uint32_t xz_shrt_bin_columns_masked(const uint8_t *bands, uint32_t count, const uint8_t *block_done, uint32_t blocks, uint32_t block_cols,
+                                    uint32_t peak, struct xz_shell_column *out, uint8_t *valid_out, uint32_t bins);
+
+/* HISTORY for decks 3/4 and DECK 1/2's played mark, the stock rule (ui::HistoryRegisterer::notifyPlayStat, 1.26 rbp 0x2c9cb8): a deck that
+   plays a track for XZ_SHRT_HISTORY_MS without a pause registers it once; a pause restarts the minute, a new
+   track (source or id) starts over, the same track loaded again is not registered twice. One step per deck per
+   owner tick: playing, source (1 USB1, 2 USB2; 0 nothing loaded), the export.pdb track id, monotonic now_ms.
+   Returns 1 exactly once, at the step the minute is complete: the caller then posts the track to stock's own
+   history (DbProxy::reqRegHistory). */
+#define XZ_SHRT_HISTORY_MS 60000u
+struct xz_shrt_history { int source, running, registered; uint32_t track_id, since_ms; };
+int xz_shrt_history_step(struct xz_shrt_history *, int playing, int source, uint32_t track_id, uint32_t now_ms);
 
 /* Presented-frame statistics in microseconds: frames, the largest gap between two frames and the gaps
    longer than XZ_SHRT_LATE_US (a missed 60 Hz slot). Gaps of a second or more (idle screens) are ignored. */

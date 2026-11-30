@@ -60,11 +60,13 @@ static void pickup(void){
 }
 static void pitch_lock(void){
  for(int d=0;d<2;d++)for(int reset=0;reset<2;reset++){
-  begin(d,0,reset?"synced-tempo-reset-cannot-disable-sync":"synced-range-cannot-change-rate");
+  /* TEMPO RESET on a synced deck: stock PlayEngine::setTempoReset (0x499dc) turns SYNC off, then resets (decks34 D5). */
+  begin(d,0,reset?"synced-tempo-reset-drops-sync-and-resets":"synced-range-cannot-change-rate");
   press(d,XZ_EXTRA_IN_SYNC);advance(200);CHECK(view.deck[d].tempo_x100==500);
   unsigned gen=debug(d).generation;int range=view.deck[d].tempo_range;
   physical(reset?0x4109:0x4107,0,0);physical(reset?0x4109:0x4107,2,0);
-  CHECK(view.deck[d].sync.requested);CHECK(view.deck[d].tempo_x100==500);
+  if(reset){CHECK(!view.deck[d].sync.requested);CHECK(view.deck[d].tempo_reset);CHECK(view.deck[d].tempo_x100==0);}
+  else{CHECK(view.deck[d].sync.requested);CHECK(view.deck[d].tempo_x100==500);}
   CHECK(debug(d).generation==gen);if(!reset)CHECK(view.deck[d].tempo_range==range);
   end();
  }
@@ -119,7 +121,7 @@ static void subdivisions(void){
   seek(1-d,600);seek(d,805);press(1-d,XZ_EXTRA_IN_MASTER);grid_setting(den,known);
   press(d,XZ_EXTRA_IN_SYNC);advance(100);
   CHECK(view.deck[d].tempo_x100==500);
-  double quantum=500./den;
+  double quantum=500.; /* SYNC lines up whole beats whatever QUANTIZE BEAT VALUE (den) says (fix/060-timing 5624efc2) */
   double expected=known?600.+floor((805.-600.)/quantum+.5)*quantum:805.;
   CHECK(near_frames(debug(d).position,(uint64_t)llround(expected*debug(d).source_rate/1000.),1));
   CHECK(!view.deck[d].sync.locked);

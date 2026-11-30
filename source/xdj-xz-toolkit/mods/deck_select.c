@@ -212,6 +212,11 @@ static void other_key(struct xz_ds_side *s) {
  if(s->phase == XZ_DS_DOWN_ONCE) s->phase = XZ_DS_MODIFIER;
  else if(s->phase == XZ_DS_RELEASED) s->phase = XZ_DS_IDLE;
 }
+void xz_deck_select_other_key(struct xz_deck_select *d, unsigned channel) {
+ if(!d) return;
+ if(channel == 1 || channel == 2) { other_key(&d->side[channel - 1]); return; }
+ other_key(&d->side[0]); other_key(&d->side[1]);
+}
 
 static void player_activity(struct xz_ds_side *s,const struct xz_ds_key *k) {
  /* Idle speed updates do not mean the platter was used with SHIFT. */
@@ -240,18 +245,29 @@ static int32_t fader_position(float value) {
 }
 
 /* The native hook reports the fader in -1..1 with the minus end (physical up by default) negative. */
+static void slider_report(int side, int32_t position, const struct xz_ds_key *k, struct xz_ds_outcome *out) {
+ deliver(out, side, XZ_EXTRA_IN_TEMPO, k);
+ out->verdict = XZ_DS_SWALLOW; out->slider_report = 1; out->event.held = 1;
+ out->event.tempo_position = position;
+ out->event.tempo_fader = k->value > 1.f ? 1.f : k->value < -1.f ? -1.f : k->value;
+ out->event.tempo_fader_known = 1;
+}
 static void tempo(struct xz_ds_side *s, int side, const struct xz_ds_key *k, struct xz_ds_outcome *out) {
  int away = s->target == XZ_DS_EXTRA;
  if(!isfinite(k->value)) { out->verdict = away ? XZ_DS_SWALLOW : XZ_DS_PASS; return; }
  int32_t position = fader_position(k->value);
  s->physical_known = 1; s->physical = position;
- if(away&&s->extra_following){out->verdict=XZ_DS_SWALLOW;return;}
- if(!xz_ds_pickup_feed(&s->pickup, position)) { out->verdict = XZ_DS_SWALLOW; return; }
+ /* Held back from the software deck (SYNC follows the master, or the fader has not picked up yet): the deck still
+    learns where the hand is, for a reload after SYNC off (manual p.64, decks34 D3). */
+ if(away&&s->extra_following){slider_report(side,position,k,out);return;}
+ if(!xz_ds_pickup_feed(&s->pickup, position)) { if(away)slider_report(side,position,k,out);else out->verdict = XZ_DS_SWALLOW; return; }
  s->fresh_pickup[s->target]=0;
  s->held_known[s->target] = 1; s->held[s->target] = position;
  if(!away) return;
  deliver(out, side, XZ_EXTRA_IN_TEMPO, k);
  out->event.tempo_position = position;
+ out->event.tempo_fader = k->value > 1.f ? 1.f : k->value < -1.f ? -1.f : k->value;
+ out->event.tempo_fader_known = 1;
 }
 
 static void button(struct xz_ds_side *s, int side, const struct xz_ds_row *row, unsigned slot,
@@ -402,8 +418,17 @@ struct xz_ds_outcome xz_deck_select_global_key(struct xz_deck_select *d, unsigne
   uint64_t bit=(uint64_t)1<<slot;
   int release=op==2||op==3;
   if(s->owner[XZ_DS_NATIVE]&bit){if(release)s->owner[XZ_DS_NATIVE]&=~bit;return out;}
-  if(s->owner[XZ_DS_EXTRA]&bit){if(release)s->owner[XZ_DS_EXTRA]&=~bit;out.verdict=XZ_DS_SWALLOW;return out;}
-  if(s->target==XZ_DS_NATIVE){if(op==0)s->owner[XZ_DS_NATIVE]|=bit;return out;}
+  /* The release reaches the software deck: TRACK SEARCH held turns its jog into track steps (manual p.41). */
+  if(s->owner[XZ_DS_EXTRA]&bit){
+   out.verdict=XZ_DS_SWALLOW;
+   if(release){
+    s->owner[XZ_DS_EXTRA]&=~bit;out.verdict=XZ_DS_DELIVER;out.event.deck=side;out.event.pressed=0;
+    out.event.kind=code==0x4213?XZ_EXTRA_IN_TRACK_PREV:XZ_EXTRA_IN_TRACK_NEXT;
+   }
+   return out;
+  }
+  /* SHIFT + TRACK SEARCH on a stock deck is a SHIFT combination too: it breaks a pending double press. */
+  if(s->target==XZ_DS_NATIVE){if(op==0){s->owner[XZ_DS_NATIVE]|=bit;other_key(s);}return out;}
   int shift=s->phase==XZ_DS_DOWN_ONCE||s->phase==XZ_DS_DOWN_TWICE||s->phase==XZ_DS_MODIFIER;
   other_key(s);out.verdict=XZ_DS_SWALLOW;
   if(op==0){
@@ -474,8 +499,8 @@ struct xz_ds_outcome xz_deck_select_global_key(struct xz_deck_select *d, unsigne
    if(s->load_down){out.verdict=XZ_DS_SWALLOW;return out;}
    s->load_down = s->target == XZ_DS_EXTRA;
    s->load = XZ_DS_LOAD_SWALLOW;
+   other_key(s);   /* on a stock deck too: SHIFT + LOAD then SHIFT is not a double press */
    if(!s->load_down) return out;
-   other_key(s);
    if(s->load_previous&&(uint32_t)(now-s->load_at)<500u){
     s->load_previous=0;out.verdict=XZ_DS_DELIVER;out.event.deck=side;
     out.event.kind=XZ_EXTRA_IN_INSTANT_DOUBLES;out.event.pressed=1;return out;

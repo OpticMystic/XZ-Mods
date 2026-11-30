@@ -46,9 +46,15 @@ _Static_assert(sizeof(struct urb) == 44 && sizeof(struct control) == 16, "ARM us
 #endif
 
 struct block { uint32_t generation, frames; uint64_t source_after; uint8_t pcm[XZ_USB_BLOCK_FRAMES * 6]; };
+/* A jump on a playing deck (a new generation while the old one sounds) fades over this many frames from the old
+   audio that would have come next into the new audio, instead of a hard cut (a click). 64 frames = 1.45 ms. */
+#define FADE_FRAMES 64u
 struct deck_queue {
     atomic_uint write, read, generation, producer;
     uint32_t offset; /* consumer only, within the read block */
+    /* consumer only: the generation of the last frames sent, and the old audio kept for the fade */
+    uint32_t sent_generation, fade_frames, fade_at;
+    uint8_t fade_pcm[FADE_FRAMES * 6];
     struct block block[BLOCKS];
 };
 struct contribution { uint32_t generation, frames, source_valid, source_frames; uint64_t source_after, source_wire_frame; };
@@ -79,6 +85,7 @@ struct xz_usb_transport {
     atomic_uint capture_filled;
     unsigned capture_capacity;
     unsigned packet_index;
+    unsigned fade_limit;                 /* frames of jump fade (FADE_FRAMES; 0 in tests of queue identity) */
     uint64_t out_sequence, completed_sequence, last_input, last_output, last_completion, last_publish;
     uint64_t tick, pause_window_at; uint32_t pause_window_us, pause_before_us; /* diagnostic: late_trail.h */
 };
@@ -224,6 +231,21 @@ static void apply_generation(xz_usb_transport *t, unsigned d, unsigned generatio
     p->applied_generation = generation;
     p->prior_audio_through_wire_frame = t->live.wire_submitted_frames;
 }
+static int32_t fade_unpack(const uint8_t *p) {
+    uint32_t value = p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16;
+    return (int32_t)(value ^ 0x800000u) - 0x800000;
+}
+/* The first frames of a new generation, mixed with the old audio kept when its blocks were skipped: a linear
+   fade, bounded arithmetic only (no call, lock or system call). */
+static void fade_copy(struct deck_queue *q, uint8_t *to, const uint8_t *from) {
+    int32_t w = (int32_t)(q->fade_at + 1), span = (int32_t)(q->fade_frames + 1);
+    for (unsigned ch = 0; ch < 2; ++ch) {
+        int64_t old = fade_unpack(q->fade_pcm + q->fade_at * 6 + ch * 3), now = fade_unpack(from + ch * 3);
+        int32_t v = (int32_t)((old * (span - w) + now * w) / span);
+        to[ch * 3] = (uint8_t)v; to[ch * 3 + 1] = (uint8_t)(v >> 8); to[ch * 3 + 2] = (uint8_t)(v >> 16);
+    }
+    if (++q->fade_at >= q->fade_frames) q->fade_frames = q->fade_at = 0;
+}
 static void take_frames(xz_usb_transport *t, unsigned d, struct contribution *c, uint8_t *out, unsigned frames, uint64_t wire_start) {
     struct deck_queue *q = &t->queue[d];
     unsigned filled = 0, scanned = 0;
@@ -233,12 +255,23 @@ static void take_frames(xz_usb_transport *t, unsigned d, struct contribution *c,
         struct block *b = &q->block[read % BLOCKS];
         if (b->generation > c->generation) break;
         if (b->generation < c->generation) {
+            /* Skipping audio of the generation that was just sounding: keep what would have come next. */
+            if (b->generation == q->sent_generation && q->fade_at == 0 && q->fade_frames < t->fade_limit) {
+                unsigned keep = b->frames - q->offset;
+                if (keep > t->fade_limit - q->fade_frames) keep = t->fade_limit - q->fade_frames;
+                memcpy(q->fade_pcm + q->fade_frames * 6, b->pcm + q->offset * 6, keep * 6);
+                q->fade_frames += keep;
+            }
             q->offset = 0; store32(&q->read, read + 1); ++scanned; continue;
         }
         unsigned count = b->frames - q->offset;
         if (count > frames - filled) count = frames - filled;
-        for (unsigned n = 0; n < count; ++n)
-            memcpy(out + (filled + n) * OUT_BYTES + (4 + 2*d) * 3, b->pcm + (q->offset + n) * 6, 6);
+        for (unsigned n = 0; n < count; ++n) {
+            uint8_t *to = out + (filled + n) * OUT_BYTES + (4 + 2*d) * 3;
+            const uint8_t *from = b->pcm + (q->offset + n) * 6;
+            if (q->fade_frames) fade_copy(q, to, from); else memcpy(to, from, 6);
+        }
+        if (count) q->sent_generation = b->generation;
         filled += count; c->frames += count; q->offset += count;
         if (q->offset == b->frames) {
             c->source_after = b->source_after; c->source_valid = 1;
@@ -246,6 +279,8 @@ static void take_frames(xz_usb_transport *t, unsigned d, struct contribution *c,
             q->offset = 0; store32(&q->read, read + 1); ++scanned;
         }
     }
+    /* The new audio did not follow in this packet (a pause, or not yet queued): silence came between, no fade. */
+    if (q->fade_frames && !q->fade_at && filled < frames) q->fade_frames = 0;
 }
 static void prepare(xz_usb_transport *t, struct slot *s, int input, int consume) {
     memset(&s->u, 0, sizeof(s->u)); memset(s->iso, 0, sizeof(s->iso));
@@ -412,6 +447,15 @@ static int service(xz_usb_transport *t) {
     if (tick - t->last_publish >= 10000) publish(t, 0);
     return 1;
 }
+static void prefault_pages(void *base, size_t bytes) {
+    volatile unsigned char *p = (volatile unsigned char *)base;
+    for (size_t off = 0; off < bytes; off += 4096u) p[off] = 0;
+    if (bytes) p[bytes - 1u] = 0;
+}
+static __attribute__((noinline)) void prefault_stack(void) {
+    unsigned char touch[32768];
+    prefault_pages(touch, sizeof(touch));
+}
 /* The transport's late turns, quoted by the DECK 3/4 dropout line (late_trail.h). One turn is one service
    call: a wait of at most 5 ms for a completed packet group, then its refill. */
 struct xz_late_trail xz_usb_late_trail;
@@ -420,6 +464,7 @@ static void *worker(void *arg) {
 #if defined(__linux__)
     prctl(PR_SET_NAME, "xz-usb-pump", 0, 0, 0);
 #endif
+    prefault_stack();
     for (;;) {
         if (load32(&t->stop)) break;
         xz_late_woke(&xz_usb_late_trail, 0);
@@ -435,7 +480,9 @@ static void *worker(void *arg) {
 static xz_usb_transport *allocate_transport(const struct io_ops *io) {
     xz_usb_transport *t = calloc(1, sizeof(*t));
     if (!t) return NULL;
-    t->io = io; t->fd = -1;
+    /* Touch every anonymous mmap page before the RT pump starts so it never faults behind mmap_sem. */
+    prefault_pages(t, sizeof(*t));
+    t->io = io; t->fd = -1; t->fade_limit = FADE_FRAMES;
     if (pthread_mutex_init(&t->snapshot_lock, NULL)) { free(t); return NULL; }
     atomic_init(&t->state, XZ_USB_STARTING); atomic_init(&t->stop, 0); atomic_init(&t->fault, XZ_USB_OK);
     atomic_init(&t->system_errno, 0); atomic_init(&t->cleanup_errno, 0);

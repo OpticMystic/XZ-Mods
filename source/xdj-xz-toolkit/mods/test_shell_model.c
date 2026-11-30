@@ -161,6 +161,12 @@ static void test_valid_and_input(void){
   assert(m.deck[1].memory_count==2&&m.deck[1].memory_cue[1].ms==5000&&m.deck[1].memory_cue[1].is_loop);
   in2.memory_count=99;xz_shell_model_set_input(s.storage,1,&in2,0);xz_shell_model_refresh(&m,s.storage,read_memory,130);
   assert(!(m.deck[1].known&K(MEMORY_CUES)));}
+ /* ON AIR comes in as an input (the runtime reads stock's mixer state): on, then off, each known. */
+ {struct xz_shell_deck in3={0};in3.known=K(ON_AIR);in3.on_air=1;
+  xz_shell_model_set_input(s.storage,0,&in3,0);xz_shell_model_refresh(&m,s.storage,read_memory,131);
+  assert((m.deck[0].known&K(ON_AIR))&&m.deck[0].on_air);
+  in3.on_air=0;xz_shell_model_set_input(s.storage,0,&in3,0);xz_shell_model_refresh(&m,s.storage,read_memory,132);
+  assert((m.deck[0].known&K(ON_AIR))&&!m.deck[0].on_air);}
  xz_shell_model_set_input(s.storage,0,NULL,0);release(&s);
  puts("PASS native fields, every supported known bit, UTF-16, copied/consumed input, source mapping, artist, memory cues");
 }
@@ -336,10 +342,12 @@ static void test_fx(void){
  assert(xz_shell_model_fx_failures(s.storage)==1);
  *at(0x3300198+3,1)=0x11;*at(0x3300198+7,1)=5;*at(0x3300198+2,1)=1;xz_shell_model_refresh(&m,s.storage,read_memory,2);
  assert(m.fx.known==known&&m.fx.on&&!strcmp(m.fx.name,"ECHO")&&m.fx.beat_num==3&&m.fx.beat_den==4);
- /* REVERB and PITCH: percent parameter and a dashed beat, so only ON and the name. */
- *at(0x3300198+2,1)=4;xz_shell_model_refresh(&m,s.storage,read_memory,3);
- assert(m.fx.known==(base|(1u<<XZ_SHELL_FX_F_NAME))&&!strcmp(m.fx.name,"REVERB"));
- *at(0x3300198+2,1)=9;xz_shell_model_refresh(&m,s.storage,read_memory,4);assert(!strcmp(m.fx.name,"PITCH")&&!(m.fx.known&(1u<<XZ_SHELL_FX_F_TIME)));
+ /* REVERB and PITCH: a dashed beat and the signed +8 parameter in percent, no beat or time. */
+ *at(0x3300198+2,1)=4;put16(0x3300198+8,40);xz_shell_model_refresh(&m,s.storage,read_memory,3);
+ assert(m.fx.known==(base|(1u<<XZ_SHELL_FX_F_NAME)|(1u<<XZ_SHELL_FX_F_PERCENT))&&!strcmp(m.fx.name,"REVERB")&&m.fx.percent==40);
+ *at(0x3300198+2,1)=9;put16(0x3300198+8,0xffe7);xz_shell_model_refresh(&m,s.storage,read_memory,4);
+ assert(!strcmp(m.fx.name,"PITCH")&&!(m.fx.known&(1u<<XZ_SHELL_FX_F_TIME))&&(m.fx.known&(1u<<XZ_SHELL_FX_F_PERCENT))&&m.fx.percent==-25);
+ put16(0x3300198+8,500);
  *at(0x3300198+2,1)=14;*at(0x3300198+6,1)=1;xz_shell_model_refresh(&m,s.storage,read_memory,5);assert(m.fx.known==base&&m.fx.tap);
  put16(0x3300198+10,0);xz_shell_model_refresh(&m,s.storage,read_memory,5);assert(!(m.fx.known&(1u<<XZ_SHELL_FX_F_BPM)));put16(0x3300198+10,1022);
  *at(0x3300198+2,1)=13;*at(0x3300198+7,1)=13;xz_shell_model_refresh(&m,s.storage,read_memory,6);

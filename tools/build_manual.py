@@ -507,7 +507,10 @@ def settings_table(schema, explained):
     rows = ['| Setting | Values | Default | Explained in |', '|---|---|---|---|']
     for field in schema['fields']:
         if field.get('readonly'): continue
+        labels = {c['value']: c['label'] for c in field.get('choices', [])}
         if field['kind'] == 'boolean': values, default = 'Off / On', 'On' if field['default'] else 'Off'
+        elif sorted(labels.values()) == ['OFF', 'ON']:  # a switch stored as a choice (live_stems: 1 on, 2 off)
+            values, default = 'Off / On', 'On' if labels.get(field['default']) == 'ON' else 'Off'
         else: values, default = f"{field['min']} to {field['max']}", str(field['default'])
         chapter = explained.get(field['key'])
         where = f"[{chapter['title']}]({chapter['slug']})" if chapter else 'Not shown in the menu'

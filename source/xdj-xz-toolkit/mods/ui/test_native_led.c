@@ -105,6 +105,38 @@ int main(void) {
  assert(word(packet+0x14)==1);
  uint32_t rgb=1;int lit=1;
  assert(xz_extra_pad_led(&extra,8,&rgb,&lit)==XZ_LED_STOCK&&xz_extra_pad_led(NULL,0,&rgb,&lit)==XZ_LED_STOCK);
+ /* UTILITY HOT CUE COLOR (p.54): OFF lights a coloured cue green and a coloured loop orange; ON and unread keep
+    the hot cue's own colour. */
+ {
+  struct xz_extra_deck c;memset(&c,0,sizeof c);c.loaded=1;c.pad_mode=XZ_EXTRA_PAD_HOT_CUE;
+  c.known=XZ_EXTRA_KNOWN(XZ_EXTRA_F_HOT_CUES);
+  c.hot_cue[0]=(struct xz_extra_cue){.set=1,.ms=100,.rgb=0x3050ff};
+  c.hot_cue[1]=(struct xz_extra_cue){.set=1,.ms=100,.end_ms=600,.rgb=0xff00aa};
+  for(int setting=-1;setting<=1;setting++){
+   xz_native_led_set_hot_cue_color(setting);
+   assert(xz_extra_pad_led(&c,0,&rgb,&lit)==XZ_LED_REPLACE&&lit&&rgb==(setting?0x3050ffu:XZ_EXTRA_PAD_DEFAULT_RGB));
+   assert(xz_extra_pad_led(&c,1,&rgb,&lit)==XZ_LED_REPLACE&&lit&&rgb==(setting?0xff00aau:XZ_EXTRA_PAD_LOOP_DEFAULT_RGB));
+  }
+  xz_native_led_set_hot_cue_color(-1);
+  /* decks34 D6, HOT CUE CALL (p.54): stored pads not yet called flash in their colour; a called pad lights; the
+     clocked apply blinks a flashing pad at 250 ms. */
+  c.pad_mode=XZ_EXTRA_PAD_CALL;memset(c.hot_cue,0,sizeof c.hot_cue);
+  c.stored_cue[0]=(struct xz_extra_cue){.set=1,.ms=100,.rgb=0x3050ff};c.stored_cue[3]=(struct xz_extra_cue){.set=1,.ms=200,.end_ms=700};
+  c.hot_cue[3]=c.stored_cue[3];c.hot_called=1u<<3;
+  c.hot_cue[0]=c.stored_cue[0];   /* auto-loaded but not called: still flashes */
+  assert(xz_extra_pad_led(&c,0,&rgb,&lit)==XZ_LED_REPLACE&&lit==XZ_LED_PAD_FLASH&&rgb==0x3050ffu);
+  assert(xz_extra_pad_led(&c,3,&rgb,&lit)==XZ_LED_REPLACE&&lit==1&&rgb==XZ_EXTRA_PAD_LOOP_DEFAULT_RGB);
+  assert(xz_extra_pad_led(&c,1,&rgb,&lit)==XZ_LED_REPLACE&&!lit);
+  c.pad_mode=XZ_EXTRA_PAD_HOT_CUE;c.hot_cue[0].set=0;assert(xz_extra_pad_led(&c,0,&rgb,&lit)==XZ_LED_REPLACE&&!lit);
+  struct xz_extra_deck keep=extra;memcpy(&extra,&c,sizeof c);extra.pad_mode=XZ_EXTRA_PAD_CALL;
+  for(uint32_t at=0;at<=250;at+=250){
+   unsigned char one[8*XZ_LED_RECORD_BYTES]={0};
+   for(unsigned i=0;i<8;i++){put(one+i*XZ_LED_RECORD_BYTES,0x12+i);put(one+i*XZ_LED_RECORD_BYTES+4,1);}
+   assert(xz_native_led_apply_at(one,sizeof one,8,1,extra_color,at)==8);
+   assert(word(one+0x14)==(at?0u:1u)&&word(one+3*XZ_LED_RECORD_BYTES+0x14)==0);
+  }
+  extra=keep;
+ }
  /* Hypothetical status id and encoding only, never a device mapping. */
  unsigned char status[3*XZ_LED_RECORD_BYTES]={0},before[sizeof status];
  for(unsigned i=0;i<3;i++){put(status+i*XZ_LED_RECORD_BYTES,0x70);put(status+i*XZ_LED_RECORD_BYTES+4,i==1?2:1);}
@@ -199,6 +231,9 @@ int main(void) {
   d.reverse=1;assert(xz_extra_lamp(&d,XZ_LED_ID_REVERSE)==XZ_LED_STATE_ON);
   d.slip=1;assert(xz_extra_lamp(&d,XZ_LED_ID_SLIP)==XZ_LED_STATE_ON);
   d.slip_active=1;assert(xz_extra_lamp(&d,XZ_LED_ID_SLIP)==XZ_LED_STATE_BLINK);
+  /* UTILITY SLIP FLASHING OFF (p.123): lit, not flashing; ON again: flashing. */
+  xz_native_led_set_slip_flashing(0);assert(xz_extra_lamp(&d,XZ_LED_ID_SLIP)==XZ_LED_STATE_ON);
+  xz_native_led_set_slip_flashing(1);assert(xz_extra_lamp(&d,XZ_LED_ID_SLIP)==XZ_LED_STATE_BLINK);
   d.vinyl=1;assert(xz_extra_lamp(&d,XZ_LED_ID_VINYL)==XZ_LED_STATE_ON);
   d.pad_mode=XZ_EXTRA_PAD_SLIP_LOOP;
   assert(xz_extra_lamp(&d,XZ_LED_ID_PAD_SLIP_LOOP)==XZ_LED_STATE_ON&&xz_extra_lamp(&d,XZ_LED_ID_PAD_HOT_CUE)==XZ_LED_STATE_OFF);

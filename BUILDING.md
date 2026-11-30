@@ -160,7 +160,7 @@ Silicon for generation; grouped stem import works on both architectures.
 Install Rust, Node 22 and Python 3.13, then install the build dependencies:
 
 ```sh
-python3 -m pip install pyinstaller==6.22.2 pycdlib==1.20.0 cryptography==48.0.0 inflate64==1.0.4 pyelftools==0.33 pillow==12.3.0 certifi==2026.2.25
+python3 -m pip install pyinstaller==6.22.2 pycdlib==1.20.0 cryptography==48.0.0 inflate64==1.0.4 pyelftools==0.33 pillow==12.3.0 certifi==2026.2.25 truststore==0.10.5
 ```
 
 Place the paired runtime bundle and its signed `ota-release` directory beside

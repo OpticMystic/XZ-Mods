@@ -68,7 +68,7 @@ if __name__=='__main__':
     p.add_argument('--label',default='local-runtime')
     p.add_argument('--serve',action='store_true')
     p.add_argument('--host',default='169.254.168.58')
-    p.add_argument('--port',type=int,default=50009)
+    p.add_argument('--port',type=int,default=46709)
     a=p.parse_args()
     if a.bundle:build(a.bundle,a.output,a.key,a.sequence,a.label)
     if a.serve:serve(a.output.resolve(),a.host,a.port)

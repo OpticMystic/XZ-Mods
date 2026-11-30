@@ -22,7 +22,7 @@ This build reads `OVPGZ001` zlib, `OVPGZ003` 96 kHz FLAC and `OVPGZ004` 44.1 kHz
 
 # Development verification
 
-The read-only observer uses TCP 50010; discovery uses the existing UDP 50006 receiver protocol. No shell connection is required. The screen worker does not enter audio or drawing callbacks.
+The read-only observer uses TCP 46710; discovery uses the existing receiver protocol on UDP 46706. XZ Mods before 0.6.1 used TCP 50010 and UDP 50006; the app still asks those for a deck that has not been updated. Every port is listed in `source/xdj-xz-toolkit/mods/network/ports.h`. No shell connection is required. The screen worker does not enter audio or drawing callbacks.
 
 `tools/capture_xz_screen.py --host <XZ address> --output <new evidence folder> --frames 3` captures frames and the runtime's stem readiness snapshot. Add `--expect-prepared-deck 1` to fail if the loaded first deck has no active prepared set. The tool sends only observation requests and never changes controller state.
 

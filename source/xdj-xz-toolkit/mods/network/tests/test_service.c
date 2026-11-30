@@ -144,27 +144,45 @@ static void validation(void){
     struct xz_net_identity id={.name="-bad",.ifindex=1,.identity_epoch=1};assert(xz_net_validate_identity(&id));strcpy(id.name,"a;reboot");assert(xz_net_validate_identity(&id));
     struct xz_net_lease l={.kind=XZ_NET_LEASE_BOUND,.interface="fixture0",.address={.ip={{192,0,2,55}},.prefix=24},.seconds=100};unsigned char wire[64];assert(!xz_net_lease_encode(&l,wire));struct xz_net_lease b;assert(!xz_net_lease_decode(wire,&b));wire[63]=1;assert(xz_net_lease_decode(wire,&b));
 }
+/* MODS DHCP at startup follows the stock player's address (follow.h): wait until the view says so, moving the
+   fake clock (the worker paces following by it). */
+static struct xz_net_view wait_follow(struct xz_net_service *s,struct fake *f,const char *mode){
+    struct xz_net_view v;for(unsigned i=0;i<3000;i++){
+        if(xz_net_service_try_read(s,&v)==XZ_NET_OK&&v.following&&strstr(v.detail,mode))return v;
+        __atomic_add_fetch(&f->ms,250,__ATOMIC_RELEASE);struct timespec t={0,1000000};nanosleep(&t,NULL);
+    }assert(!"following did not settle");memset(&v,0,sizeof v);return v;
+}
 static void automatic(void){
     struct fake f;init(&f);f.no_lease=1;test_interface="eth0";strcpy(f.state.adapter[0].id.name,test_interface);
     struct xz_net_linux_io io={&f,clock_ms,inventory,address,route,route_present,start,poll_client,stop};
     struct xz_net_linux *linux;struct xz_net_backend backend;assert(!xz_net_linux_create(&linux,&backend,&io));
     struct xz_net_service *service;assert(!xz_net_service_start(&service,&backend));
+    /* Stock's own DHCP holds a routable address: nothing to follow, no client, nothing added. */
     xz_net_service_set_dhcp(service,1);
-    struct xz_net_view v=wait_request(service,(UINT64_C(1)<<63)+1);
-    assert(!v.applied_known&&!f.adds&&f.starts==1&&f.stops==1&&f.state.adapter[0].address_count==1);
-    /* No server leaves baseline intact, then backoff retries through the same transaction. */
-    f.no_lease=0;f.polls=0;__atomic_add_fetch(&f.ms,61000,__ATOMIC_RELEASE);
-    v=wait_request(service,(UINT64_C(1)<<63)+2);
-    assert(v.applied_known&&f.adds==1&&f.starts==2&&f.state.adapter[0].address_count==2);
-    xz_net_service_set_dhcp(service,0);v=wait_request(service,(UINT64_C(1)<<63)+3);
-    assert(!v.applied_known&&f.stops==2&&f.deletes==1&&f.state.adapter[0].address_count==1);
-    __atomic_store_n(&f.hold,1,__ATOMIC_RELEASE);xz_net_service_set_dhcp(service,1);
-    for(unsigned i=0;i<2000;i++){if(!xz_net_service_try_read(service,&v)&&v.phase==XZ_NET_APPLYING)break;struct timespec pause={0,1000000};nanosleep(&pause,NULL);}
-    assert(v.phase==XZ_NET_APPLYING);xz_net_service_set_dhcp(service,0);
-    v=wait_request(service,(UINT64_C(1)<<63)+4);assert(!v.applied_known);
-    __atomic_store_n(&f.hold,0,__ATOMIC_RELEASE);f.polls=0;xz_net_service_set_dhcp(service,1);
-    v=wait_request(service,(UINT64_C(1)<<63)+5);assert(v.applied_known);
-    xz_net_service_set_dhcp(service,0);v=wait_request(service,(UINT64_C(1)<<63)+6);assert(!v.applied_known);
-    assert(!xz_net_service_stop(service,clock_ms(&f)+10000));xz_net_linux_destroy(linux);test_interface="fixture0";
+    struct xz_net_view v=wait_follow(service,&f,"LINK STOCK ADDRESS 192.0.2.10");
+    assert(!f.adds&&!f.deletes&&!f.starts&&f.state.adapter[0].address_count==1);
+    char ip[16],adapter[16];(void)ip;(void)adapter;assert(v.advertised_known&&v.advertised.ip.octet[3]==10);
+    /* No DHCP at link-up: stock's link-local address. A client looks for a server; nothing is added meanwhile. */
+    assert(!xz_net_parse_ipv4("169.254.168.58",&f.state.adapter[0].address[0].ip));f.state.adapter[0].address[0].prefix=16;
+    v=wait_follow(service,&f,"LINK LINK-LOCAL 169.254.168.58");
+    assert(f.starts==1&&!f.adds&&f.state.adapter[0].address_count==1);
+    /* A server appears: the lease becomes eth0's only address (stock follows it); the view advertises it. */
+    f.no_lease=0;f.polls=0;
+    v=wait_follow(service,&f,"LINK DHCP (FOLLOWED) 192.0.2.80");
+    assert(f.adds==1&&f.deletes==1&&f.state.adapter[0].address_count==1&&f.state.adapter[0].address[0].ip.octet[3]==80);
+    assert(v.advertised_known&&v.advertised.ip.octet[0]==192&&v.advertised.ip.octet[3]==80);
+    /* MODS DHCP off: stock's link-local address back first, then the lease away, client stopped. */
+    xz_net_service_set_dhcp(service,0);
+    v=wait_follow(service,&f,"MODS DHCP OFF");
+    for(unsigned i=0;i<3000&&(f.state.adapter[0].address_count!=1||f.state.adapter[0].address[0].ip.octet[0]!=169||f.child);i++){
+        __atomic_add_fetch(&f.ms,250,__ATOMIC_RELEASE);struct timespec t={0,1000000};nanosleep(&t,NULL);}
+    assert(f.state.adapter[0].address_count==1&&f.state.adapter[0].address[0].ip.octet[0]==169&&!f.child&&f.stops==1);
+    assert(f.adds==2&&f.deletes==2);
+    /* On again and a lease: adopted again; stopping the service gives the link back to stock's address. */
+    f.polls=0;xz_net_service_set_dhcp(service,1);
+    v=wait_follow(service,&f,"LINK DHCP (FOLLOWED) 192.0.2.80");
+    assert(!xz_net_service_stop(service,clock_ms(&f)+10000));
+    assert(f.state.adapter[0].address_count==1&&f.state.adapter[0].address[0].ip.octet[0]==169);
+    xz_net_linux_destroy(linux);test_interface="fixture0";
 }
-int main(void){automatic();validation();for(unsigned i=0;i<15;i++)scenario(i);puts("PASS real service/Linux backend: additive apply, priority advertisement, native preservation/conflict, conditional rollback failure/retry, lost ACK retained truthfully, DHCP lease/renewal/timeout/missing client, periodic stale-state invalidation, a late periodic check keeps the lease and an expired lease is given up, failed live VERIFY/DETECT cleanup, reserved cancellation, monotonic waits, strict boundaries");}
+int main(void){automatic();validation();for(unsigned i=0;i<15;i++)scenario(i);puts("PASS real service/Linux backend: MODS DHCP follows the stock address (stock DHCP left alone, link-local looks, a lease replaces link-local, off and stop give it back), additive apply, priority advertisement, native preservation/conflict, conditional rollback failure/retry, lost ACK retained truthfully, DHCP lease/renewal/timeout/missing client, periodic stale-state invalidation, a late periodic check keeps the lease and an expired lease is given up, failed live VERIFY/DETECT cleanup, reserved cancellation, monotonic waits, strict boundaries");}

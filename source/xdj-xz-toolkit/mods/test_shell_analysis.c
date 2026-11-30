@@ -193,6 +193,25 @@ int main(void){
   assert(xz_shana_memory_cues(cue_dir,cues)==-1);
   assert(xz_shana_memory_cues("shell-analysis-fixture/none",cues)==-1);
   puts("PASS memory cues: PCOB memory list only, loops, hot cue entries skipped, time order");
+  {
+   /* A memory point stored, then one deleted, while the track is loaded: stock rewrites the DAT (and EXT). The
+      signature changes each time and the list read again follows; an unchanged file keeps its signature. */
+   snprintf(cue_dir,sizeof cue_dir,"%s/PIONEER/USBANLZ/P001/0000AAAA",root);
+   uint64_t before=xz_shana_cue_signature(cue_dir);assert(before&&before==xz_shana_cue_signature(cue_dir));
+   static uint8_t o[4096];size_t m=dat(o,"/Contents/One.mp3"),list=m;
+   memcpy(o+m,"PCOB",4);be(o+m+4,24);be(o+m+12,0);memset(o+m+16,0,8);m+=24;
+   m+=pcpt(o+m,0,2,9000,13000);m+=pcpt(o+m,0,1,2500,0xffffffffu);m+=pcpt(o+m,0,1,30000,0xffffffffu);
+   be(o+list+8,(uint32_t)(m-list));be(o+8,(uint32_t)m);put(cue_file,o,m);
+   uint64_t stored=xz_shana_cue_signature(cue_dir);assert(stored&&stored!=before);
+   assert(xz_shana_memory_cues(cue_dir,cues)==3&&cues[2].ms==30000);
+   m=dat(o,"/Contents/One.mp3");list=m;
+   memcpy(o+m,"PCOB",4);be(o+m+4,24);be(o+m+12,0);memset(o+m+16,0,8);m+=24;m+=pcpt(o+m,0,1,30000,0xffffffffu);
+   be(o+list+8,(uint32_t)(m-list));be(o+8,(uint32_t)m);put(cue_file,o,m);
+   assert(xz_shana_cue_signature(cue_dir)!=stored&&xz_shana_memory_cues(cue_dir,cues)==1&&cues[0].ms==30000);
+   assert(!xz_shana_cue_signature("shell-analysis-fixture/none"));
+   cue_dat(cue_file,"/Contents/One.mp3"); /* back to the fixture the later checks expect */
+   puts("PASS memory cue signature: a stored and a deleted point change it, the list read again follows");
+  }
   /* CUE/LOOP LIST: from the DAT without comments, then from the EXT with comment and colour. */
   struct xz_shana_cue list[8];
   snprintf(cue_dir,sizeof cue_dir,"%s/PIONEER/USBANLZ/P001/0000AAAA",root);

@@ -1,15 +1,19 @@
 # SPDX-License-Identifier: MIT
-"""Builds the two network helpers for a release and lays out what the payload needs, with hashes.
+"""Builds the network helpers for a release and lays out what the payload needs, with hashes.
 
     python helpers/build_release.py --out <dir> [--mirror <dir with tools/ and third_party/link>] [--zig <zig.exe>]
 
 Runs djlink/build.py (wire core tests on host and ARM, the static musl helper) and linkpeer/build.py (Ableton
-Link 4.1.1 at its pinned commit, the static musl helper, licence check, source bundle), then writes:
+Link 4.1.1 at its pinned commit, the static musl helper, licence check, source bundle) and livestems/build.py (wire
+core tests on host and ARM, the helper against a stand-in provider, the static musl helper), then writes:
 
   <out>/runtime/quad/xz-djlink                 static ARM (musl) Pro DJ Link helper        -> USB tools/xz-djlink
   <out>/runtime/quad/xz-link-peer              static ARM (musl) Ableton Link helper       -> USB tools/xz-link-peer
+  <out>/runtime/quad/xz-livestems              static ARM (musl) live stems helper         -> USB tools/xz-livestems
+                                               (with tools/xz-livestems.md5; the loader stages it in /dev/shm/xz-livestems)
   <out>/licenses/xz-djlink/...                 notices for what is linked into xz-djlink
   <out>/licenses/xz-link-peer/...              GPL v2 text, Link, asio, musl, libc++ (3), compiler-rt, LICENSING.md
+  <out>/licenses/xz-livestems/...              XZ Mods (MIT), jsmn (MIT), musl, compiler-rt: all permissive, no source bundle
   <out>/licenses/source/xz-link-peer-source.tar.gz   complete corresponding source (GPL v2 section 3(a))
   <out>/helpers-manifest.json                  bytes, sha256 and md5 of every file above, and the build inputs
 
@@ -55,6 +59,10 @@ def main() -> int:
     if a.mirror:
         lp += ["--mirror", str(a.mirror)]
     subprocess.run(lp, check=True)
+    ls = [sys.executable, str(HERE / "livestems" / "build.py")]
+    if a.zig:
+        ls += ["--zig", a.zig]
+    subprocess.run(ls, check=True)
 
     files = {
         "runtime/quad/xz-djlink": HERE / "djlink" / "out" / "xz-djlink-arm",
@@ -66,6 +74,11 @@ def main() -> int:
     for p in sorted((HERE / "djlink" / "licenses").iterdir()):
         files["licenses/xz-djlink/" + p.name] = p
     files["licenses/xz-djlink/XZ-Mods-MIT.txt"] = HERE.parent / "LICENSE"
+    files["runtime/quad/xz-livestems"] = HERE / "livestems" / "out" / "xz-livestems-arm"
+    files["licenses/xz-livestems/XZ-Mods-MIT.txt"] = HERE.parent / "LICENSE"
+    files["licenses/xz-livestems/jsmn-LICENSE"] = HERE.parent / "mods" / "audio" / "vendor" / "jsmn" / "LICENSE"
+    for p in sorted((HERE / "djlink" / "licenses").iterdir()):  # the same static musl and compiler-rt
+        files["licenses/xz-livestems/" + p.name] = p
     manifest = {"files": {}, "inputs": json.loads((HERE / "linkpeer" / "out" / "build-info.json").read_text())}
     manifest["inputs"].pop("binaries", None)
     manifest["inputs"]["source_commit"] = subprocess.run(["git", "-C", str(HERE), "rev-parse", "HEAD"], check=True,
@@ -83,7 +96,7 @@ def main() -> int:
     if drift and not a.allow_new:
         print(f"FAIL: differs from the unit-tested build: {drift} (pass --allow-new after a source change)")
         return 1
-    print("PASS: both helpers built; " + ("identical to the unit-tested builds" if not drift else "NEW builds (--allow-new)"))
+    print("PASS: the helpers built; " + ("identical to the unit-tested builds" if not drift else "NEW builds (--allow-new)"))
     return 0
 
 

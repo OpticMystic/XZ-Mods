@@ -224,6 +224,7 @@ static inline uint32_t sh_stem_bright(const struct xz_shell_model *m, int stem) 
  if(stem<0||stem>2)return SH_DIM;
  return m->stem_rgb_known&&((m->stem_rgb_custom>>stem)&1)?m->stem_rgb[stem]&0xffffff:fallback[stem];
 }
+void sh_live_dot(struct xz_canvas c, int cx, int cy, int state);
 static inline uint32_t sh_stem_dark(uint32_t bright) {
  uint32_t r=(bright>>16)&255,g=(bright>>8)&255,b=bright&255;
  return ((r*3>>4)<<16)|((g*3>>4)<<8)|(b*3>>4);

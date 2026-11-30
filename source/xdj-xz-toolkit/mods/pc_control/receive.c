@@ -7,6 +7,7 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
+#include "../network/ports.h"
 
 /* One bounded RAM packet from an explicit peer. The caller supplies stdout;
  * the network peer cannot choose a path, command, or second transfer. */
@@ -16,7 +17,7 @@ int main(int argc,char **argv){
  if(*end||remaining<96||remaining>96u+540000u*5u)return 2;
  struct sockaddr_in local={0},peer={0};struct in_addr expected;
  if(inet_pton(AF_INET,argv[2],&local.sin_addr)!=1||inet_pton(AF_INET,argv[3],&expected)!=1)return 2;
- local.sin_family=AF_INET;local.sin_port=htons(50009);
+ local.sin_family=AF_INET;local.sin_port=htons(XZ_PORT_UPDATE);
  int listener=socket(AF_INET,SOCK_STREAM,0),one=1;
  if(listener<0)return 1;
  setsockopt(listener,SOL_SOCKET,SO_REUSEADDR,&one,sizeof(one));

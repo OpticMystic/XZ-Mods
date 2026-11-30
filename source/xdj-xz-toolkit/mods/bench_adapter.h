@@ -2,6 +2,7 @@
    Catalog identity, media generation and native load refusals remain authoritative. */
 extern int xz_runtime_bench_transport(int,int,int32_t) __attribute__((weak));
 extern int xz_ui_runtime_bench_link_option(int,int,int[2]) __attribute__((weak));
+extern int xz_live_stems_bench(int,int,int32_t[4]) __attribute__((weak));
 #include "bench_keys.h"
 #pragma weak xz_bench_keys_apply
 #include "bench_lights.h"
@@ -72,19 +73,116 @@ static void bench_apply(const struct xz_bench_request *q,struct xz_bench_result 
   xz_deck_layout_load(q->args[0]);dirty_flag=1;r->status=0;
  }else if(q->op==8&&d==4&&q->args[0]>=0&&q->args[0]<=XZ_SHELL_ZOOM_MAX){
   shell.zoom=q->args[0];dirty_flag=1;r->status=0;
- }else if(q->op==13&&d==4&&q->args[0]>=0&&q->args[0]<=3&&q->args[1]>=0&&q->args[1]<=1){
-  /* Private diagnostic: PRO DJ LINK DECKS 3/4 (0) or ABLETON LINK (1) as the NETWORK page sets it, unsaved; 2 reads. */
+ }else if(q->op==31&&d<2&&q->args[0]==-3){
+  /* Test only, parity page (fb1125 controls, B2/C1/C2): a0 ON AIR as MODERN's deck has it (1/0, -1 unknown), a1 its
+     memory points (-1 unknown), a2 the loaded track's played mark | history running << 1 | registered << 2 |
+     UTILITY ON AIR DISPLAY on << 3, a3 stock's raw on-air word (MixerCpuCom +0x194; 0 when unreadable). */
+  const struct xz_shell_deck *md=&model.deck[d];
+  r->args[0]=(md->known&K(ON_AIR))?!!md->on_air:-1;
+  r->args[1]=(md->known&K(MEMORY_CUES))?md->memory_count:-1;
+  r->args[2]=(int32_t)((played_has(loaded[d].device_kind,loaded[d].id)?1u:0u)|(history[d].running?2u:0u)|
+   (history[d].registered?4u:0u)|(util_on_air_display==1?8u:0u));
+  uint32_t root=0,mixer=0,state=0;
+  if(has(G_ON_AIR)&&word(ON_AIR_ROOT,&root)&&pointer(root,0x54)&&word(root+0x50,&mixer)&&pointer(mixer,0x198))word(mixer+0x194,&state);
+  r->args[3]=(int32_t)state;r->status=0;
+ }else if(q->op==31&&d==4&&q->args[0]==-4){
+  /* Test only, B1 / MY TAG page: a0 the highlighted row's track id (0 none), a1 its TAG LIST mark (bit 0 known,
+     bit 1 listed), a2 the filter: off | conditions << 1 | my_tags_any << 2 | chosen MY TAG bits << 8, a3 the
+     browse stick's MY TAGs offered. */
+  const struct xz_shell_browse_row *row=xz_shell_browse_highlight(&shell,&model);
+  int track=row&&row->kind==XZ_SHELL_ROW_TRACK;
+  r->args[0]=track?(int32_t)row->id:0;
+  r->args[1]=track?(int32_t)(((row->known>>XZ_SHELL_RF_TAGGED)&1u)|(row->tagged?2u:0u)):0;
+  r->args[2]=(int32_t)((shell.filter.off?1u:0u)|(xz_shell_filter_conditions(&shell.filter)?2u:0u)|
+   (shell.filter.my_tags_any?4u:0u)|(shell.filter.my_tags&0xffffffu)<<8);
+  r->args[3]=pub_tag_count;r->status=0;
+ }else if(q->op==31&&d<2){
+  /* Test only, deck page: a0 stock's registered hot cues (DjEngineIF::isRegisteredHotCue(channel, cue) for cue
+     0..15, a bit each; the facade 0x4343c is called only with the PlayEngine in place, as runtime.c's transport),
+     a1 TRACK SEARCH keys | jog turns seen << 16, a2 jog turns used | loads asked << 16, a3 the list is the deck's. */
+  static const unsigned char hot_code[32]={0xf0,0x41,0x2d,0xe9,0x01,0x50,0xa0,0xe1,0x98,0x60,0x9f,0xe5,0x02,0x40,0xa0,0xe1,
+   0x00,0x00,0x96,0xe5,0x00,0x00,0x50,0xe3,0x03,0x00,0x00,0x0a,0x05,0x10,0xa0,0xe1};
+  uint32_t engine=0,mask=0;
+  if(code_is(0x4343cu,hot_code,32)&&word(0x10e9688u,&engine)&&engine)
+   for(int t=0;t<16;t++)if(((int(*)(void *,int,int))(uintptr_t)0x4343cu)(NULL,d,t))mask|=1u<<t;
+  r->args[0]=(int32_t)mask;
+  r->args[1]=(int32_t)((ts_count[d][0]&0xffffu)|ts_count[d][1]<<16);
+  r->args[2]=(int32_t)((ts_count[d][2]&0xffffu)|ts_count[d][3]<<16);
+  r->args[3]=(int32_t)((ts_list[d].valid?1u:0u)|(ts_list[d].order?2u:0u)|(ts_deck[d].held?4u:0u)|
+   (dup_count[d][0]&255u)<<8|(dup_count[d][1]&255u)<<16|(dup_count[d][2]&255u)<<24);r->status=0;
+ }else if(q->op==31&&d==4&&q->args[0]==-2){
+  /* Test only: the highlighted row's memory points as MODERN's CUE/LOOP LIST has them. Reply a0 the track id the cues
+     belong to (0 = none read), a1 their count, a2 the first one's ms (-1 none), a3 owns the screen. */
+  int known=model.browse&&((model.browse->known>>XZ_SHELL_BF_CUES)&1u);
+  r->args[0]=known?(int32_t)model.browse->cue_track:0;r->args[1]=known?model.browse->cue_count:0;
+  r->args[2]=known&&model.browse->cue_count>0&&model.browse->cues?model.browse->cues[0].ms:-1;
+  r->args[3]=(int32_t)__atomic_load_n(&owns_flag,__ATOMIC_ACQUIRE);r->status=0;
+ }else if(q->op==31&&d==4&&q->args[0]>=0){
+  /* Test only, read: MODERN's shown list. Reply a0 rows (0 when no list is built), a1 the track id of row a0
+     (0 = not a track), a2 browse slot (-1 none), a3 the shell screen (enum xz_shell_screen). */
+  struct list_slot *ls=&lists[shown_list(NULL)];
+  const struct xz_extra_order *o=ls->built==ls->wanted?ls->order:NULL;
+  r->args[0]=(int32_t)xz_extra_order_count(o);r->args[1]=(int32_t)xz_extra_order_id(o,(uint32_t)q->args[0]);
+  r->args[2]=browse_source;r->args[3]=(int32_t)xz_shell_screen(&shell);r->status=0;
+ }else if(q->op==30&&d<=4&&q->args[0]>0&&q->args[0]<1000){
+  /* Test only: one MODERN action as a touch or the encoder would make it (overview SEEK, a UTILITY setting),
+     run through the shell's own action path. a0 action kind (shell.h), a1 value, a2 id; deck 4 = -1.
+     Reply a0 commands refused so far, a1 NEEDLE LOCK known | lock<<1 as the shell reads UTILITY. */
+  struct xz_shell_action act={(enum xz_shell_action_kind)q->args[0],d==4?-1:d,q->args[1],q->args[2]};
+  execute_locked(&act,1,now_ms());
+  r->args[0]=(int32_t)xz_mods_shell_proof_v1.commands_refused;
+  r->args[1]=(model.settings.needle_lock_known?1:0)|(model.settings.needle_lock?2:0);
+  /* a2 HOT CUE AUTO LOAD as stock's setter takes it (0 OFF, 2 rekordbox SETTING, 1 ON), -1 unread. */
+  {int u=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_HOT_CUE_AUTO_LOAD);r->args[2]=u>=0&&util.known[u]?util.raw[u]:-1;}
+  r->status=0;
+ }else if(q->op==29&&d<2&&q->args[0]==1){
+  /* Page 1: stock's GRID ADJUST offset of the deck (CmnFunc_CmnInfo_GetGridAdjust_Offset's halfword at 0x222b11c +
+     deck*0x50 + 0x3140, signed) and the INFO deck stock's rating edit uses (getInfoSelDeck, 0x224e5f4 + 0x54). */
+  uint32_t v=0,sel=0;
+  if(word(0x222b11cu+(uint32_t)d*0x50u+0x3140u,&v)&&word(0x224e5f4u+0x54u,&sel)){r->args[0]=(int16_t)(v&0xffffu);r->args[1]=(int32_t)sel;r->status=0;}
+  else r->status=-EIO;
+ }else if(q->op==29&&d<2){
+  /* Test only, plain memory reads of stock's deck records (firmware 1.26 CmnFunc_CmnInfo getters 0x139d24,
+     0x139d5c, 0x139de8 read 0x222b11c + deck*0x50 + 0x310c / 0x3128 / 0x3134; stTotalWk + deck*0x60 +
+     0x1610 load state, 0x1614 sub-state, 0x166c the 0x40e duplicate flag (kind 3/4)).
+     Reply a0 track number, a1 track count, a2 play status, a3 load state | sub-state<<8 | duplicate<<16. */
+  uint32_t v[6]={0};uint32_t base=0x222b11cu+(uint32_t)d*0x50u,wk=TOTAL_WK+(uint32_t)d*0x60u;
+  if(word(base+0x310cu,&v[0])&&word(base+0x3128u,&v[1])&&word(base+0x3134u,&v[2])&&word(wk+0x1610u,&v[3])&&
+     word(wk+0x1614u,&v[4])&&word(wk+0x166cu,&v[5])){
+   r->args[0]=(int32_t)v[0];r->args[1]=(int32_t)v[1];r->args[2]=(int32_t)v[2];
+   r->args[3]=(int32_t)((v[3]&255u)|(v[4]&255u)<<8|(v[5]&255u)<<16);r->status=0;
+  }else r->status=-EIO;
+ }else if(q->op==28&&d<2&&q->args[0]>0&&q->args[1]>=1&&q->args[1]<=2&&q->args[2]>=1&&q->args[2]<=4){
+  /* Test only: post stock's load-by-id message (0x40e) with a chosen kind, to compare the kinds on the unit.
+     a0 track id, a1 slot (1 USB1, 2 USB2), a2 kind. Reply a0 1 when posted. */
+  int slot=q->args[1]-1;
+  if(code_is(0x135728,load_code,16)&&usb[slot].lib&&xz_shlib_track(usb[slot].lib,(uint32_t)q->args[0])){
+   unsigned char id[8]={0,(unsigned char)(slot+2),1,0};uint32_t t=(uint32_t)q->args[0];memcpy(id+4,&t,4);
+   pthread_mutex_unlock(&mutex);
+   r->args[0]=((int(*)(int,void *,int))(uintptr_t)0x135728)(d,id,q->args[2]);r->status=0;return;
+  }
+  r->status=-ESTALE;
+ }else if(q->op==13&&d==4&&q->args[0]>=0&&q->args[0]<=4&&q->args[1]>=0&&q->args[1]<=1){
+  /* Private diagnostic: PRO DJ LINK DECKS 3/4 (0) or ABLETON LINK (1) as the NETWORK page sets it, unsaved; 2 reads;
+     3 RECORDING TRACKLIST; 4 INTERFACE (0 CLASSIC, 1 MODERN), unsaved. */
   pthread_mutex_unlock(&mutex);
   int now[2]={0,0};
   r->status=xz_ui_runtime_bench_link_option?xz_ui_runtime_bench_link_option(q->args[0],q->args[1],now):-ENOSYS;
   r->args[0]=now[0];r->args[1]=now[1];return;
+ }else if(q->op==23&&(d<2||d==4)&&q->args[0]>=0&&q->args[0]<=2){
+  /* Live stems (live_stems.h). DECK 1 or 2: args[0] 0 read, 1 ask, 2 cancel; reply: state, pages published,
+     pages in all, pages fetched. deck 4: args[0] 0; reply: bits (1 on, 2 helper alive, 4 provider present,
+     8 auto), provider IPv4, RPC timeouts, helper starts. Nothing of the shell's is needed. */
+  pthread_mutex_unlock(&mutex);
+  r->status=xz_live_stems_bench?xz_live_stems_bench(d,q->args[0],r->args):-ENOSYS;
+  return;
  }else if(q->op>=XZ_BL_OP_FIRST&&q->op<=XZ_BL_OP_LAST){
   /* bench_lights.h: MASTER / BEAT SYNC lights and the master state behind them; MASTER, SYNC, deck-select
      presses. Nothing of the shell's is needed, and the keys come back through hooks that take the lock. */
   pthread_mutex_unlock(&mutex);
   if(xz_bench_lights_apply)xz_bench_lights_apply(q,r);else r->status=-ENOSYS;
   return;
- }else if((q->op>=XZ_BK_OP_FIRST&&q->op<=XZ_BK_OP_LAST)||q->op==XZ_BK_OP_USB_STOP){
+ }else if((q->op>=XZ_BK_OP_FIRST&&q->op<=XZ_BK_OP_LAST)||q->op==XZ_BK_OP_USB_STOP||q->op==XZ_BK_OP_RAW_KEY||q->op==XZ_BK_OP_AUTO_CUE||q->op==XZ_BK_OP_DECK_KEY){
   /* bench_keys.h: loops, beat jumps, hot cues, MASTER REC / TRACK MARK. The shell's identity of a stock deck is
      copied under the lock, which is then released: the keys come back through hooks that take it. */
   struct xz_bk_native_deck native={0,0,0};
@@ -92,6 +190,28 @@ static void bench_apply(const struct xz_bench_request *q,struct xz_bench_result 
   pthread_mutex_unlock(&mutex);
   if(xz_bench_keys_apply)xz_bench_keys_apply(q,r,&native);else r->status=-ENOSYS;
   return;
+ }else if(q->op==29&&d==4&&q->args[0]>=0&&q->args[0]<XZ_SHELL_NATIVE_DECKS+XZ_EXTRA_DECKS){
+  /* Private: the PLAY screen's active deck (what a touch on DECK n selects). Reply a0 the active deck PLAY now edits. */
+  shell.deck=q->args[0];dirty_flag=1;r->args[0]=xz_shell_play_active_deck(&shell,&model);r->status=0;
+ }else if(q->op==32&&d==4&&q->args[0]>0&&q->args[0]<0x10000&&q->args[1]>=0&&q->args[1]<=2){
+  /* Private (op 32; native's op 23 before the second merge): one panel key (a0 code, a1 channel) pressed and released through the shell's own key entry, as the
+     panel hook delivers it (bench op 21 goes through stock's sendKey, past the shell). Reply a0/a1 the verdicts. */
+  int eligible=last_input.eligible,theme=last_input.theme;
+  pthread_mutex_unlock(&mutex);
+  r->args[0]=xz_shell_runtime_key(eligible,theme,(uint16_t)q->args[0],(unsigned)q->args[1],0);
+  r->args[1]=xz_shell_runtime_key(eligible,theme,(uint16_t)q->args[0],(unsigned)q->args[1],2);
+  r->status=0;return;
+ }else if(q->op==22&&d==4&&q->args[0]>=0&&q->args[0]<XZ_SHUT_DEFS){
+  /* Private: one stock UTILITY item as the shell polls it, in either interface. args[1] -1 reads; otherwise
+     the value is queued for stock's own setter on the owner tick, as MODERN's UTILITY page does.
+     Reply: [0] known, [1] last polled raw value, [2] polls so far, [3] MODERN | owns screen<<1. */
+  int i=q->args[0];r->status=0;
+  if(q->args[1]!=-1){
+   struct xz_shrt_command c={XZ_SHRT_CMD_UTILITY,i,q->args[1],0,0,now_ms(),0};
+   r->status=xz_shrt_queue_push(&queue,&c)?0:-EBUSY;
+  }
+  r->args[0]=util.known[i];r->args[1]=util.raw[i];r->args[2]=(int32_t)util.polls;
+  r->args[3]=__atomic_load_n(&interface_modern,__ATOMIC_ACQUIRE)|(owns_flag?2:0);
  }else if(q->op==6&&d==4&&q->args[0]>=0&&q->args[0]<=1){
   pthread_mutex_unlock(&mutex);xz_audio_set_enabled(q->args[0]);r->status=0;return;
  }else if(q->op==7&&d<2&&q->args[0]>0&&settled(&current)&&current.id==(uint32_t)q->args[0]&&

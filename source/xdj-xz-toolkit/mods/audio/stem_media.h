@@ -6,11 +6,22 @@
 struct xz_stem_media;
 /* Worker-only seekable stereo decoder. Reads are normalized float PCM with
  * zero padding outside the file. MP3 untrimmed selects the RX3 decoder grid. */
+/* untrimmed 2 (XZ_STEM_MEDIA_STOCK_GRID): the stock player's MP3 timeline, untrimmed with a Xing/Info frame's samples
+ * (silence) in front, as the stock decks and rekordbox's grid count them. */
+#define XZ_STEM_MEDIA_STOCK_GRID 2
 struct xz_stem_media *xz_stem_media_open(const char *path, int untrimmed);
+/* untrimmed 3: an MP3's tag delay is never trimmed, whoever wrote the tag, and no lead (the stock decks 1/2 reader,
+ * as measured by the live stems alignment). It was 2 on feat/060-stems-server, which is STOCK_GRID here. */
+#define XZ_STEM_MEDIA_UNTRIMMED_ALL 3
 void xz_stem_media_close(struct xz_stem_media *);
 uint32_t xz_stem_media_rate(const struct xz_stem_media *);
 uint64_t xz_stem_media_frames(const struct xz_stem_media *);
+/* Frames of silence read in front of the file (STOCK_GRID: a Xing/Info frame); 0 otherwise. */
+uint32_t xz_stem_media_lead(const struct xz_stem_media *);
 int xz_stem_media_read(struct xz_stem_media *, int64_t first, size_t frames, float *stereo);
+/* Pre-decode up to tiles MP3 PCM cache tiles starting at logical frame first. Off-RT loader path only;
+ * no-op for formats without an internal PCM tile cache. */
+void xz_stem_media_warm(struct xz_stem_media *, uint64_t first, unsigned tiles);
 /* Where the decoder's last read of its source file ended, plus one; 0 before the first read. Owner's thread. */
 uint64_t xz_stem_media_source_offset(const struct xz_stem_media *);
 /* Stable file ownership, called only between decoder reads by its owner. */

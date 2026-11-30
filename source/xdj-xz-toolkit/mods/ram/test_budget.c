@@ -58,5 +58,77 @@ int main(void) {
     for(unsigned i=0;i<5;i++)assert(!pthread_create(workers+i,NULL,contend,t+i));
     for(unsigned i=0;i<5;i++)assert(!pthread_join(workers[i],NULL));
     empty(); xz_ram_free_sampler(NULL);
-    puts("PASS shared original/assets ledger: boundaries, page rounding, 24 deck orders, pending/held and concurrent admission");
+    /* Reclaimable clean Active(file) cache parsing on real XZ 3.0.101 /proc/meminfo layouts and edge cases. */
+    assert(xz_ram_droppable_from_meminfo(NULL) == 0);
+    assert(xz_ram_droppable_from_meminfo("") == 0);
+    /* Real XZ snapshot g4_r161_before (empty decks after soaks): 290,788 kB Active(file), 29,012 kB Inactive(file),
+     * 7,792 kB Mapped, 156,048 kB Shmem -> inactive 29,012 + (290,788 - 7,792)/2 = 170,510 kB (~166.5 MiB). */
+    const char *xz_idle =
+        "MemTotal:        1017092 kB\n"
+        "MemFree:          147544 kB\n"
+        "Buffers:          169032 kB\n"
+        "Cached:           306816 kB\n"
+        "Active(file):     290788 kB\n"
+        "Inactive(file):    29012 kB\n"
+        "Dirty:                 0 kB\n"
+        "Writeback:             0 kB\n"
+        "Mapped:             7792 kB\n"
+        "Shmem:            156048 kB\n";
+    assert(xz_ram_droppable_from_meminfo(xz_idle) == (29012ull + (290788ull - 7792ull) / 2ull) * 1024ull);
+    /* Real XZ snapshot with two live stem stores mapped: Shmem (393,428 kB) inflates Mapped (217,740 kB) above
+     * Active(file) (103,320 kB); code guard caps at 32 MiB (32,768 kB) so clean USB cache still counts. */
+    const char *xz_two_stores =
+        "MemFree:            9436 kB\n"
+        "Active(file):     103320 kB\n"
+        "Inactive(file):    99580 kB\n"
+        "Dirty:                 0 kB\n"
+        "Writeback:             0 kB\n"
+        "Mapped:           217740 kB\n"
+        "Shmem:            393428 kB\n";
+    assert(xz_ram_droppable_from_meminfo(xz_two_stores) == (99580ull + (103320ull - 32768ull) / 2ull) * 1024ull);
+    /* Real non-Shmem mapped files (Mapped > Shmem) stay fully protected out of Active(file). */
+    const char *heavy_file_mmap =
+        "Active(file):     220000 kB\n"
+        "Inactive(file):    10000 kB\n"
+        "Dirty:                 0 kB\n"
+        "Writeback:             0 kB\n"
+        "Mapped:           200000 kB\n"
+        "Shmem:             10000 kB\n";
+    assert(xz_ram_droppable_from_meminfo(heavy_file_mmap) == (10000ull + (220000ull - 190000ull) / 2ull) * 1024ull);
+    /* Dirty + Writeback subtracted from both active and inactive; low Active(file) below Mapped adds 0. */
+    const char *dirty_write =
+        "Active(file):      80000 kB\n"
+        "Inactive(file):    30000 kB\n"
+        "Dirty:             10000 kB\n"
+        "Writeback:          5000 kB\n"
+        "Mapped:            20000 kB\n"
+        "Shmem:                 0 kB\n";
+    assert(xz_ram_droppable_from_meminfo(dirty_write) == (15000ull + (80000ull - 35000ull) / 2ull) * 1024ull);
+    const char *low_active =
+        "Active(file):      20000 kB\n"
+        "Inactive(file):    12000 kB\n"
+        "Mapped:            25000 kB\n"
+        "Shmem:                 0 kB\n";
+    assert(xz_ram_droppable_from_meminfo(low_active) == 12000ull * 1024ull);
+    /* Substring keys must not match mid-line or confuse Inactive(file) with Active(file). */
+    const char *only_inactive = "Inactive(file):    40000 kB\n";
+    assert(xz_ram_droppable_from_meminfo(only_inactive) == 40000ull * 1024ull);
+    /* Paused RAM copier (e.g. under remote_fetch_hold()) must not hold xz_ram_track_load_busy() true. */
+    assert(!xz_ram_track_load_busy());
+    xz_ram_copy_lock(0);
+    assert(xz_ram_track_load_busy());
+    xz_ram_copy_pause(1);
+    assert(!xz_ram_track_load_busy());
+    xz_ram_copy_pause(0);
+    assert(xz_ram_track_load_busy());
+    xz_ram_copy_pause(1);
+    assert(!xz_ram_track_load_busy());
+    xz_ram_copy_unlock();
+    assert(!xz_ram_track_load_busy());
+    /* Unlock clears copy_paused so the next copier starts unpaused. */
+    xz_ram_copy_lock(0);
+    assert(xz_ram_track_load_busy());
+    xz_ram_copy_unlock();
+    assert(!xz_ram_track_load_busy());
+    puts("PASS shared original/assets ledger: boundaries, page rounding, 24 deck orders, pending/held, concurrent admission, reclaimable Active(file), copy_pause");
 }

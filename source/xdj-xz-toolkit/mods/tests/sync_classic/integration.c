@@ -37,6 +37,9 @@ int xz_runtime_deck_global_key(uint16_t,unsigned,unsigned);
 static int shell_eligible_locked(void){assert(0);return 0;}
 int xz_shell_runtime_extra_load_key(int a,int b,int c){(void)a;(void)b;(void)c;assert(0);return 0;}
 static int stock_dialog_up(void){return 0;}
+/* REKORDBOX windows (ui_runtime.c): none is open in this fixture, so no contact begins over one. */
+static int rekordbox_window_contact;
+static int rekordbox_over_window(const void *input){(void)input;return 0;}
 static void (*stock_global_key)(void *,const void *);
 uint32_t xz_extra_decks_epoch(void){return fake_link(NULL);}
 void xz_extra_decks_native_master_selected(unsigned d){xz_xp_native_master_selected(p,d);}

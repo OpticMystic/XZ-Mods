@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT. Transaction logic; all OS calls use the injected boundary. */
 #include "linux.h"
+#include "follow.h"
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -8,6 +9,7 @@ struct xz_net_linux {
     struct xz_net_linux_io io;
     struct xz_net_snapshot last;
     uint64_t epoch,generation;
+    struct xz_net_follow follow; /* stock-following DHCP (follow.h), MODS DHCP at startup */
 };
 struct xz_net_backend_ticket {
     struct xz_net_trial trial;
@@ -233,10 +235,57 @@ static enum xz_net_result maintain(void *p,struct xz_net_backend_ticket *t,const
     if(r!=XZ_NET_PENDING){snprintf(v->detail,sizeof v->detail,"Owned DHCP client exited or sent an invalid report");return r;}
     if(os_now(l)>=t->expires){snprintf(v->detail,sizeof v->detail,"Owned DHCP lease expired; revert this trial");return XZ_NET_TIMEOUT;}return XZ_NET_PENDING;
 }
+/* Stock-following DHCP (follow.h): one pass, at most four steps. enabled=0 undoes what following did. */
+static const char *follow_mode_text(enum xz_net_follow_mode m){
+    switch(m){case XZ_NET_FOLLOW_STOCK:return "STOCK ADDRESS";case XZ_NET_FOLLOW_LINK_LOCAL:return "LINK-LOCAL";
+    case XZ_NET_FOLLOW_ADOPTED:return "DHCP (FOLLOWED)";case XZ_NET_FOLLOW_GAVE_UP:return "LINK-LOCAL (STOCK)";default:return "WAITING";}
+}
+static enum xz_net_result follow(void *p,int enabled,const struct xz_net_control *c,struct xz_net_view *v){
+    struct xz_net_linux *l=p;struct xz_net_follow *f=&l->follow;struct xz_net_error e={0};
+    if(f->client_running){
+        struct xz_net_lease lease={0};enum xz_net_result r=l->io.client_poll(l->io.context,f->client_token,&lease,0,c);
+        if(r==XZ_NET_OK){
+            if(lease.kind==XZ_NET_LEASE_BOUND||lease.kind==XZ_NET_LEASE_RENEW){
+                f->lease_valid=1;f->lease=lease.address;f->lease_expires_ms=os_now(l)+(uint64_t)lease.seconds*1000;
+            }else f->lease_valid=0;
+        }else if(r!=XZ_NET_PENDING){f->client_running=0;f->lease_valid=0;f->next_client_ms=os_now(l)+XZ_NET_FOLLOW_RETRY_MS;}
+    }
+    struct xz_net_snapshot s;enum xz_net_result r=XZ_NET_OK;unsigned applied=0;
+    for(unsigned n=0;n<4;n++){
+        r=detect(l,c,&s,&e);if(r)break;  /* a busy unit: look again next pass */
+        struct xz_net_adapter *a=NULL;for(unsigned i=0;i<s.count;i++)if(!strcmp(s.adapter[i].id.name,"eth0"))a=&s.adapter[i];
+        struct xz_net_follow_step st=xz_net_follow_decide(a,f,enabled,os_now(l));
+        if(st.action==XZ_NET_FOLLOW_IDLE){f->mode=st.mode;snprintf(e.detail,sizeof e.detail,"%s",st.why);break;}
+        if(!a){r=XZ_NET_NO_ADAPTER;break;}
+        if(st.action==XZ_NET_FOLLOW_START_CLIENT){
+            r=l->io.client_start(l->io.context,&a->id,&f->client_token,c);
+            if(r){f->next_client_ms=os_now(l)+XZ_NET_FOLLOW_RETRY_MS;snprintf(e.detail,sizeof e.detail,"DHCP client did not start; retrying");break;}
+        }else if(st.action==XZ_NET_FOLLOW_STOP_CLIENT){
+            l->io.client_stop(l->io.context,f->client_token,c);
+        }else{
+            struct xz_net_address x=st.address;
+            r=l->io.address(l->io.context,st.action==XZ_NET_FOLLOW_ADD,&a->id,&x,c);
+            if(r){snprintf(e.detail,sizeof e.detail,"Address change not acknowledged; looking again");break;}
+        }
+        xz_net_follow_applied(f,&st);applied++;snprintf(e.detail,sizeof e.detail,"%s",st.why);
+    }
+    if(v){
+        v->following=1;v->phase=XZ_NET_IDLE;v->result=r?r:XZ_NET_OK;if(!r)v->actual=s;
+        v->advertised_known=0;
+        for(unsigned i=0;!r&&i<s.count;i++)if(!strcmp(s.adapter[i].id.name,"eth0")&&s.adapter[i].address_count){
+            v->advertised_known=1;v->advertised_adapter=s.adapter[i].id;v->advertised=s.adapter[i].address[0];
+            for(unsigned k=0;k<s.adapter[i].address_count;k++)  /* the address the link uses: routable first */
+                if(!xz_net_follow_is_link_local(s.adapter[i].address[k])){v->advertised=s.adapter[i].address[k];break;}
+        }
+        char ip[16]="none";if(v->advertised_known)xz_net_ipv4_text(v->advertised.ip,ip);
+        snprintf(v->detail,sizeof v->detail,"LINK %s %s; MODS DHCP %s: %.60s",follow_mode_text(f->mode),ip,enabled?"ON":"OFF",e.detail);
+    }
+    return r?r:(applied?XZ_NET_PENDING:XZ_NET_OK);
+}
 static void release(void *p,struct xz_net_backend_ticket *t){(void)p;free(t);}
 enum xz_net_result xz_net_linux_create(struct xz_net_linux **out,struct xz_net_backend *b,const struct xz_net_linux_io *io){
     if(!out||!b||!io||!io->now_ms||!io->inventory||!io->address||!io->route||!io->route_present||!io->client_start||!io->client_poll||!io->client_stop)return XZ_NET_INVALID;
     struct xz_net_linux *l=calloc(1,sizeof *l);if(!l)return XZ_NET_NEEDS_BACKEND;l->io=*io;
-    *b=(struct xz_net_backend){.context=l,.now_ms=os_now,.detect=detect,.prepare=prepare,.apply=apply,.verify=verify,.restore=restore,.maintain=maintain,.describe=describe,.release=release};*out=l;return XZ_NET_OK;
+    *b=(struct xz_net_backend){.context=l,.now_ms=os_now,.detect=detect,.prepare=prepare,.apply=apply,.verify=verify,.restore=restore,.maintain=maintain,.describe=describe,.release=release,.follow=follow};*out=l;return XZ_NET_OK;
 }
 void xz_net_linux_destroy(struct xz_net_linux *l){free(l);}

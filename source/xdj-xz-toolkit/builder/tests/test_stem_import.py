@@ -74,6 +74,19 @@ class ZipTests(Environment):
             self.assertEqual(stem_import.extract_zip(path, QuietJob()), first)
         self.assertTrue(path.is_file())
 
+    def test_m4a_stems_are_named_not_skipped_or_passed_to_the_decoder(self):
+        """GitHub #1: an M4A stem used to reach libsndfile ("Format not recognised") or vanish from a ZIP."""
+        loose = self.root / 'Song (Vocals).m4a'
+        loose.write_bytes(b'x')
+        with self.assertRaisesRegex(ValueError, r'Song \(Vocals\)\.m4a cannot be imported: stems can be WAV, AIFF, FLAC, OGG or MP3 files, not M4A \(AAC or Apple Lossless\)'):
+            stem_import.stem_files({'files': [str(loose)]}, QuietJob())
+        archive = self.write_zip('Song stems.zip', {'Song (Drums).wav': b'd', 'Song (Bass).m4a': b'b'})
+        with self.assertRaisesRegex(ValueError, r'Song \(Bass\)\.m4a cannot be imported'):
+            stem_import.extract_zip(archive, QuietJob())
+        self.assertIsNone(stem_import.unreadable_stem('Song (Drums).FLAC'))
+        self.assertIn('not XYZ files', stem_import.unreadable_stem('a.xyz'))
+        self.assertTrue(stem_import.unreadable_stem(r'C:\x\y\Song.m4a').startswith('Song.m4a cannot'))
+
     def test_rejects_zip_slip_and_links(self):
         link = zipfile.ZipInfo('link.wav')
         link.external_attr = 0o120777 << 16

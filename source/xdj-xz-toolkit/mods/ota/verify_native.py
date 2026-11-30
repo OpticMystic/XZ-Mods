@@ -14,7 +14,7 @@ sys.path.insert(0,str(ROOT.parent));sys.path.insert(0,str(ROOT.parent/'doom'))
 from device_smoke import command,upload
 from device_verify import transfer
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--build',type=Path,required=True);p.add_argument('--zig',type=Path,required=True);p.add_argument('--release',type=Path,required=True);p.add_argument('--evidence',type=Path,required=True);p.add_argument('--url',default='http://169.254.168.58:50009');a=p.parse_args()
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--build',type=Path,required=True);p.add_argument('--zig',type=Path,required=True);p.add_argument('--release',type=Path,required=True);p.add_argument('--evidence',type=Path,required=True);p.add_argument('--url',default='http://169.254.168.58:46709');a=p.parse_args()
     host='169.254.168.59';client='169.254.168.58';helper='/dev/shm/xz-doom-09b693fb2467/transfer'
     pid=command(host,'pidof rbp').strip();remote='/dev/shm/xz-wad-ota-'+uuid.uuid4().hex[:12]
     assert 'created=0' in command(host,f'mkdir {remote}; mkdir {remote}/usb {remote}/wads {remote}/wads/maps; echo created=$?')

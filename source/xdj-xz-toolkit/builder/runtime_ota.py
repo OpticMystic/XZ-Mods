@@ -40,6 +40,16 @@ def network_addresses():
         addresses={item[4][0] for item in socket.getaddrinfo(socket.gethostname(),None,socket.AF_INET)}
     return sorted((ip for ip in addresses if not ip.startswith('127.')),key=lambda ip:(ip!='169.254.168.58',ip))
 
+# mods/network/ports.h XZ_PORT_UPDATE; the 5000x port is what decks on XZ Mods before 0.6.1 ask on.
+UPDATE_PORT=46709
+LEGACY_UPDATE_PORT=50009
+
+def discovery_listener(port:int)->socket.socket:
+    listener=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+    try:listener.bind(('0.0.0.0',port));listener.setblocking(False)
+    except OSError:listener.close();raise
+    return listener
+
 def serve(resources:Path,address:str,job):
     status=readiness(resources)
     if not status['ready']:raise ValueError(status['reason'])
@@ -56,15 +66,24 @@ def serve(resources:Path,address:str,job):
             try:self.wfile.write(data)
             except (BrokenPipeError,ConnectionResetError):pass
         def log_message(self,*args):pass
-    server=ThreadingHTTPServer((address,50009),Handler);server.timeout=.25
-    discovery=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);discovery.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+    server=ThreadingHTTPServer((address,UPDATE_PORT),Handler);server.timeout=.25
+    url=f'http://{address}:{UPDATE_PORT}'
+    listeners=[]
     try:
-        discovery.bind(('0.0.0.0',50009));discovery.setblocking(False)
-        job.progress('serving','XZ network updates are ready. On the XZ, open MODS > Extras > Network updates.',url=f'http://{address}:50009',version=record['label'],sequence=record['sequence'],public_published=False)
+        try:listeners.append(discovery_listener(UPDATE_PORT))
+        except OSError as error:raise ValueError(f'Another program on this computer is using UDP port {UPDATE_PORT}. Close it, then serve updates again.') from error
+        # A deck on an XZ Mods before 0.6.1 asks on the old port. Answer it only while updates are being served,
+        # and only if that port is free: Pro DJ Link programs on this computer come first.
+        try:listeners.append(discovery_listener(LEGACY_UPDATE_PORT))
+        except OSError:pass
+        job.progress('serving','XZ network updates are ready. On the XZ, open MODS > Extras > Network updates.',url=url,version=record['label'],sequence=record['sequence'],public_published=False)
         while True:
-            job.check();readable,_,_=select.select([server,discovery],[],[],.25)
+            job.check();readable,_,_=select.select([server,*listeners],[],[],.25)
             if server in readable:server.handle_request()
-            if discovery in readable:
-                data,peer=discovery.recvfrom(128)
-                if data==b'XZOTA_DISCOVER_1':discovery.sendto(f'XZOTA1 http://{address}:50009'.encode(),peer)
-    finally:discovery.close();server.server_close()
+            for discovery in listeners:
+                if discovery in readable:
+                    data,peer=discovery.recvfrom(128)
+                    if data==b'XZOTA_DISCOVER_1':discovery.sendto(f'XZOTA1 {url}'.encode(),peer)
+    finally:
+        for discovery in listeners:discovery.close()
+        server.server_close()

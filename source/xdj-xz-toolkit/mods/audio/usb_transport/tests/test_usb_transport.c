@@ -91,6 +91,7 @@ static const struct io_ops fake_io = {fake_open, fake_request, fake_wait, fake_c
 static xz_usb_transport *fixture(void) {
     memset(&f, 0, sizeof(f)); f.time = 1000000;
     xz_usb_transport *t = allocate_transport(&fake_io); assert(t);
+    t->fade_limit = 0; /* these tests check queue and generation identity, sample for sample; test_jump_fade turns it on */
     return t;
 }
 static void dispose(xz_usb_transport *t) {
@@ -253,7 +254,7 @@ static void *racing_producer(void *arg) {
 static void test_concurrent_seek(void) {
     memset(&f, 0, sizeof(f)); f.time = 1000000; f.verify_generation = 1;
     xz_usb_transport *t = NULL;
-    assert(open_with_io("fake", &t, &fake_io) == XZ_USB_OK);
+    assert(open_with_io("fake", &t, &fake_io) == XZ_USB_OK); t->fade_limit = 0;
     store32(&producer_done, 0); pthread_t producer;
     assert(!pthread_create(&producer, NULL, racing_producer, t));
     uint32_t generation = 1;
@@ -271,7 +272,7 @@ static void test_close_timeout_retains_worker(void) {
     memset(&f, 0, sizeof(f)); f.time = 1000000;
     store32(&hang_reap, 1); store32(&entered_reap, 0);
     xz_usb_transport *t = NULL;
-    assert(open_with_io("fake", &t, &fake_io) == XZ_USB_OK);
+    assert(open_with_io("fake", &t, &fake_io) == XZ_USB_OK); t->fade_limit = 0;
     uint64_t deadline = monotonic_us() + 3000000;
     while (!load32(&entered_reap) && monotonic_us() < deadline) sched_yield();
     assert(load32(&entered_reap));
@@ -361,7 +362,7 @@ void test_atomic_completed_prefix_and_other_deck(void) {
 }
 void test_atomic_concurrent_transitions(void) {
  memset(&f,0,sizeof f);f.time=1000000;f.verify_generation=1;xz_usb_transport *t=NULL;
- assert(open_with_io("fake",&t,&fake_io)==XZ_USB_OK);
+ assert(open_with_io("fake",&t,&fake_io)==XZ_USB_OK);t->fade_limit=0;
  store32(&producer_done,0);pthread_t producer;assert(!pthread_create(&producer,NULL,racing_producer,t));
  uint32_t generation=1;unsigned again=0,busy=0;
  for(unsigned i=0;i<2000;) {
@@ -406,8 +407,69 @@ static void test_exact_source_coordinates(void){
  dispose(t);
  puts("PASS exact source-tag wire/output coordinates: variable packets, partial block, both decks, underrun and generation reset");
 }
+/* A jump on a playing deck: generation 1 sounds (a 1 kHz sine), the deck flushes and queues generation 2 (the same
+   sine half a period on, the worst cut). The largest sample step across the switch against the sine's own largest
+   step; with the fade the switch adds none, and 64 frames later the new audio is exact. Also the pump's cost. */
+static void sine(float *pcm, unsigned frames, double phase) {
+    for (unsigned i = 0; i < frames; ++i) pcm[2 * i] = pcm[2 * i + 1] = (float)(.5 * sin(phase + 6.283185307179586 * 1000. * i / 44100.));
+}
+static double jump_step(int *exact_after, unsigned fade) {
+    xz_usb_transport *t = fixture(); store32(&t->state, XZ_USB_RUNNING); t->fade_limit = fade;
+    float a[512], b[512]; sine(a, 256, 0.); sine(b, 256, 3.141592653589793 + 6.283185307179586 * 1000. * 100. / 44100.);
+    assert(xz_usb_transport_submit(t, XZ_USB_DECK_3, 1, a, 256, 256) == XZ_USB_OK);
+    static uint8_t wire[OUT_BYTES * 512]; memset(wire, 0, sizeof wire);
+    struct contribution c1 = {.generation = 1}; take_frames(t, 0, &c1, wire, 100, 0); assert(c1.frames == 100);
+    uint32_t gen; assert(xz_usb_transport_flush(t, XZ_USB_DECK_3, &gen) == XZ_USB_OK && gen == 2);
+    assert(xz_usb_transport_submit(t, XZ_USB_DECK_3, 2, b, 256, 512) == XZ_USB_OK);
+    struct contribution c2 = {.generation = 2}; take_frames(t, 0, &c2, wire + 100 * OUT_BYTES, 200, 100); assert(c2.frames == 200);
+    double worst = 0, normal = 0; int32_t prev = unpack(wire + 12);
+    for (unsigned i = 1; i < 300; ++i) {
+        int32_t v = unpack(wire + i * OUT_BYTES + 12); double step = fabs((double)v - prev) / 8388608.; prev = v;
+        if (i >= 98 && i <= 102) { if (step > worst) worst = step; } else if (step > normal) normal = step;
+    }
+    *exact_after = 1;
+    for (unsigned i = 100 + 64; i < 300; ++i) {
+        int32_t want = (int32_t)lrintf(b[2 * (i - 100)] * 8388607.f), got = unpack(wire + i * OUT_BYTES + 12);
+        if (abs(want - got) > 1) *exact_after = 0;
+    }
+    dispose(t);
+    return worst / normal;
+}
+static void test_jump_fade(void) {
+    int exact, cut_exact; double cut = jump_step(&cut_exact, 0), ratio = jump_step(&exact, FADE_FRAMES);
+    printf("JUMP-FADE hard cut: step_at_switch/normal_step=%.2f (%+.1f dB)\n", cut, 20 * log10(cut));
+    printf("JUMP-FADE %u-frame fade: step_at_switch/normal_step=%.2f (%+.1f dB) new_audio_exact_after_fade=%d\n", FADE_FRAMES, ratio, 20 * log10(ratio), exact);
+    fflush(stdout);
+    assert(ratio <= 1.2 && exact);
+    /* Cost on the pump: 8 packets of 11 frames, with and without a fade at the switch. */
+    xz_usb_transport *t = fixture(); store32(&t->state, XZ_USB_RUNNING);
+    t->fade_limit = FADE_FRAMES;
+    float a[512]; sine(a, 256, 0.); static uint8_t wire[OUT_BYTES * 512];
+    struct timespec t0, t1; double plain = 0, faded = 0; unsigned runs = 20000;
+    for (unsigned r = 0; r < runs; ++r) {
+        uint32_t gen = load32(&t->queue[0].generation);
+        assert(xz_usb_transport_submit(t, XZ_USB_DECK_3, gen, a, 256, 256) == XZ_USB_OK);
+        struct contribution c1 = {.generation = gen};
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        for (unsigned p = 0; p < 8; ++p) take_frames(t, 0, &c1, wire, 11, 0);   /* a steady slot */
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        plain += (t1.tv_sec - t0.tv_sec) * 1e9 + (t1.tv_nsec - t0.tv_nsec);
+        uint32_t next; assert(xz_usb_transport_flush(t, XZ_USB_DECK_3, &next) == XZ_USB_OK);
+        assert(xz_usb_transport_submit(t, XZ_USB_DECK_3, next, a, 256, 512) == XZ_USB_OK);
+        struct contribution c2 = {.generation = next};
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        for (unsigned p = 0; p < 8; ++p) take_frames(t, 0, &c2, wire, 11, 0);   /* the slot after a jump: the fade */
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        faded += (t1.tv_sec - t0.tv_sec) * 1e9 + (t1.tv_nsec - t0.tv_nsec);
+        take_frames(t, 0, &c2, wire, 256, 0);
+    }
+    printf("JUMP-FADE cost (host): a steady slot %.0f ns, the slot after a jump (fade) %.0f ns\n", plain / runs, faded / runs);
+    dispose(t);
+    puts("PASS jump fade: no step at a generation switch while the old audio sounds, exact new audio after 64 frames");
+}
 int main(void) {
-    atomic_init(&hang_reap, 0); atomic_init(&entered_reap, 0); atomic_init(&producer_done, 0);
+    atomic_init(&hang_reap, 0);
+    test_jump_fade(); atomic_init(&entered_reap, 0); atomic_init(&producer_done, 0);
     test_exact_source_coordinates();
     test_packing_and_backpressure(); test_flush_and_future_generation(); test_cursor_wrap();
     test_setup_rollback(); test_clock_position_and_failure(); test_threaded_stream();

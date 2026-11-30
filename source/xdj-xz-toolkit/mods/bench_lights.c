@@ -194,15 +194,17 @@ static int list_meta(uint32_t stat,struct list_meta *m){
  if(c>128u||!sane(rec,128u*0x2cu)||dims[0]!=XZ_ML_STAT_IDS||dims[1]!=XZ_ML_STAT_SLOTS||!sane(idx,XZ_ML_STAT_IDS*4u))return -1;
  m->count=c;m->ids=dims[0];m->slots=dims[1];m->records=rec;m->index=idx;return 0;
 }
-static int read_lamps(struct xz_bl_lamp lamp[4]){
- static const unsigned id[4]={XZ_ML_ID_MASTER,XZ_ML_ID_BEAT_SYNC,XZ_ML_ID_MASTER,XZ_ML_ID_BEAT_SYNC},ch[4]={1,1,2,2};
+/* n lamps (LED id, channel) as the panel is sent them, read consistently (the list is read twice). */
+static int read_lamp_set(unsigned n,const unsigned *id,const unsigned *ch,struct xz_bl_lamp *lamp){
  uint32_t manager,leds;
  if(word(UI_OBJ_MANAGER_CELL,&manager)||!sane(manager,0x6c)||word(manager+0x68,&leds)||!sane(leds,0x80))return -1;
  for(int attempt=0;attempt<3;attempt++){
   struct list_meta a,b;struct xz_bl_lamp got[4];int bad=0;
+  if(n>4)return -1;
   memset(got,0,sizeof got);
   if(list_meta(leds+LED_ACTIVE,&a))continue;
-  for(unsigned i=0;i<4&&!bad;i++){
+  for(unsigned i=0;i<n&&!bad;i++){
+   if(!id[i]||id[i]>=a.ids||!ch[i]||ch[i]>a.slots){bad=1;break;}
    uint16_t n;unsigned char r[0x2c];
    if(xz_read_memory(a.index+(id[i]*a.slots+ch[i]-1)*2u,&n,2)){bad=1;break;}
    if(!n)continue;
@@ -215,9 +217,13 @@ static int read_lamps(struct xz_bl_lamp lamp[4]){
    got[i].rgb=(uint32_t)r[0x28]<<16|(uint32_t)r[0x29]<<8|r[0x2a];
   }
   if(bad||list_meta(leds+LED_ACTIVE,&b)||memcmp(&a,&b,sizeof a))continue;
-  memcpy(lamp,got,sizeof got);return 0;
+  memcpy(lamp,got,n*sizeof got[0]);return 0;
  }
  return -1;
+}
+static int read_lamps(struct xz_bl_lamp lamp[4]){
+ static const unsigned id[4]={XZ_ML_ID_MASTER,XZ_ML_ID_BEAT_SYNC,XZ_ML_ID_MASTER,XZ_ML_ID_BEAT_SYNC},ch[4]={1,1,2,2};
+ return read_lamp_set(4,id,ch,lamp);
 }
 static int read_ui_master(int32_t *out){
  uint32_t object,vptr;
@@ -291,6 +297,15 @@ static void read_view(struct xz_bl_view *v){
 void xz_bench_lights_apply(const struct xz_bench_request *q,struct xz_bench_result *r){
  r->status=-EINVAL;
  if(q->op==XZ_BL_OP_LIGHTS&&q->deck==4){
+  if(q->args[0]==100){
+   /* Page 100: any lamp, LED id a1 and channel a2 (1 left, 2 right), in the page 1..4 format. Lets a unit check
+      read pad colours (HOT CUE COLOR) and SLIP (SLIP FLASHING) as the panel is sent them. */
+   struct xz_bl_lamp l;memset(&l,0,sizeof l);unsigned id=(unsigned)q->args[1],ch=(unsigned)q->args[2];
+   memset(r->args,0,sizeof r->args);
+   if(!(guards()&G_READ)||read_lamp_set(1,&id,&ch,&l)){r->status=-EAGAIN;return;}
+   r->args[0]=(int32_t)l.state;r->args[1]=(int32_t)l.brightness;r->args[2]=(int32_t)l.period;
+   r->args[3]=(int32_t)((l.rgb&0xffffffu)|(l.forced?1u<<24:0u)|(l.present?1u<<28:0u)|1u<<30);r->status=0;return;
+  }
   struct xz_bl_view v;read_view(&v);
   xz_bl_encode(&v,q->args[0],r);
  }else if(q->op==XZ_BL_OP_PRESS){

@@ -84,6 +84,8 @@ static void tr_setup(int side,int rate,int playing,int ms){
  tr.arrival_valid=0;tr.fault_left=0;tr.hash=1469598103934665603ULL;tr.cases++;
  struct xz_xp_env env={{NULL,tr_clock_link,tr_submit,fake_flush,fake_position,tr_transition},now_ms,resolve,master_bpm,NULL,NULL,0,0};
  clock_ms=1000;p=xz_xp_create(&env);assert(p);fake_route(1900);step();load(side,rate==44100?4:2);seek(side,ms);
+ /* Measure exact sample-by-sample scratch trajectory without touch-brake deceleration. */
+ {struct xz_extra_deck_event k=event(side,XZ_EXTRA_IN_VINYL_SPEED,0);k.tempo_position=-XZ_EXTRA_TEMPO_SPAN;assert(input(k));step();}
  press(side,XZ_EXTRA_IN_VINYL);if(playing)press(side,XZ_EXTRA_IN_PLAY);
  hold(side,XZ_EXTRA_IN_JOG_TOUCH,1);tr.at=tr.target=(double)debug(side).position;tr.trace=1;
 }
@@ -328,6 +330,8 @@ static void dt_setup(int side,int rate,int sign,int playing){
  memset(&dt,0,sizeof dt);dt.side=side;dt.rate=rate;dt.sign=sign;
  struct xz_xp_env env={{NULL,fake_link,dt_submit,fake_flush,fake_position,dt_transition},now_ms,resolve,master_bpm,NULL,NULL,0,0};
  clock_ms=1000;p=xz_xp_create(&env);assert(p);fake_route(1977);step();load(side,rate==44100?4:2);seek(side,700);
+ /* Measure exact 24s scratch PCM trajectory from dt.origin without touch-brake pre-render. */
+ {struct xz_extra_deck_event k=event(side,XZ_EXTRA_IN_VINYL_SPEED,0);k.tempo_position=-XZ_EXTRA_TEMPO_SPAN;assert(input(k));step();}
  press(side,XZ_EXTRA_IN_VINYL);if(playing)press(side,XZ_EXTRA_IN_PLAY);
  hold(side,XZ_EXTRA_IN_JOG_TOUCH,1);dt.origin=debug(side).position;
 }

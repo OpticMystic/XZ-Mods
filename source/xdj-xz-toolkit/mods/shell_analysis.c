@@ -475,6 +475,19 @@ int xz_shana_cue_list(const char *dir, struct xz_shana_cue *out, int cap) {
  for(int i=1;i<count;i++){struct xz_shana_cue c=out[i];int j=i-1;while(j>=0&&out[j].ms>c.ms){out[j+1]=out[j];j--;}out[j+1]=c;}
  return count;
 }
+uint64_t xz_shana_cue_signature(const char *dir) {
+ static const char *const ext[2]={"DAT","EXT"};uint64_t h=0;int any=0;
+ for(int i=0;i<2;i++){
+  char path[PATH_CAP];struct stat st;
+  if(analysis_file(path,sizeof path,dir,ext[i])||stat(path,&st)){h=mix(h,(uint64_t)i+1);continue;}
+  any=1;h=mix(h,(uint64_t)st.st_ino);h=mix(h,(uint64_t)st.st_size);
+  h=mix(h,(uint64_t)st.st_mtime);h=mix(h,(uint64_t)st.st_ctime);
+#ifdef __linux__ /* the player; the Windows host build has whole seconds only */
+  h=mix(h,(uint64_t)st.st_mtim.tv_nsec);h=mix(h,(uint64_t)st.st_ctim.tv_nsec);
+#endif
+ }
+ return any?(h?h:1):0;
+}
 int xz_shana_memory_cues(const char *dir, struct xz_shell_cue out[XZ_SHELL_MEMORY_CUES]) {
  char path[PATH_CAP];size_t n=0;
  if(analysis_file(path,sizeof path,dir,"DAT"))return -1;

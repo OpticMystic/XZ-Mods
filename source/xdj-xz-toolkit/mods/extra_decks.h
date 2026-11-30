@@ -147,6 +147,9 @@ struct xz_extra_deck {
  char playing_key[8];                  /* formatted processed endpoint, original metadata stays above */
  int32_t cue_ms;
  struct xz_extra_cue hot_cue[XZ_EXTRA_HOT_CUES];
+ /* The track's stored hot cues, the bank HOT CUE CALL calls from (p.54); hot_cue is the bank the pads play. */
+ struct xz_extra_cue stored_cue[XZ_EXTRA_HOT_CUES];
+ unsigned hot_called;                 /* HOT CUE CALL: bit n, pad n was called since CALL was entered */
  struct xz_extra_cue memory_cue[XZ_EXTRA_MEMORY_CUES];unsigned memory_count;
  /* stored: a loop RELOOP can return to; edit: 0 none, 1 LOOP IN adjust, 2 LOOP OUT adjust. */
  struct { int active; int32_t in_ms, out_ms; int stored, edit; } loop;
@@ -206,6 +209,15 @@ struct xz_performance_settings;struct xz_jump_snapshot;
 void xz_extra_decks_set_performance_settings(const struct xz_performance_settings *);
 int xz_extra_decks_jump_snapshot(int deck,struct xz_jump_snapshot *);
 void xz_extra_decks_set_quantize_grid(unsigned denominator,int known);
+/* UTILITY AUTO PLAY MODE for decks 3 and 4 (manual p.120), as the shell reads it; lock-free. */
+void xz_extra_decks_set_auto_play(int on);
+/* UTILITY HOT CUE AUTO LOAD for decks 3 and 4 (manual p.55), the stock getter's value: 0 OFF, 1 ON, 2 rekordbox
+   SETTING (the stock default, used until a value is published); lock-free. */
+void xz_extra_decks_set_hot_cue_auto_load(int mode);
+/* UTILITY AUTO CUE LEVEL for decks 3 and 4: the stock getter value (0..7 = -78..-36 dB, 8 MEMORY); lock-free. */
+void xz_extra_decks_set_auto_cue_level(int raw);
+/* UTILITY VINYL SPEED ADJUST mode for decks 3 and 4: 0 TOUCH & RELEASE (default), 1 TOUCH, 2 RELEASE; lock-free. */
+void xz_extra_decks_set_vinyl_speed_mode(int mode);
 /* Diagnostic: record what the mixer sends back over the loopback USB link. action 1: start a capture of ms
    milliseconds (at most 4000); 2: progress; 3: write the finished capture to /dev/shm/xz-usb-capture.bin
    (16-byte header: 'XZUC', version 1, frames, bytes per frame; then the frames). out: frames filled, frames
@@ -248,7 +260,7 @@ void xz_extra_decks_publish_sides(int left_on_3, int right_on_4);
 /* Worker-built immutable displayed order. At most 8 live orders of 65536 rows (2 MiB IDs).
    Zero IDs represent non-track rows. UI code only retains/releases pointers; no list copy. */
 #define XZ_EXTRA_ORDER_ROWS 65536u
-#define XZ_EXTRA_ORDER_SLOTS 8u
+#define XZ_EXTRA_ORDER_SLOTS 12u /* 4 lists, decks 3/4 with a retiring order each, DECK 1/2 TRACK SEARCH lists */
 struct xz_extra_order;
 struct xz_extra_order *xz_extra_order_create(int source, uint64_t media_generation,
  const uint32_t *ids, const uint8_t *kinds, uint32_t count, uint8_t track_kind);
@@ -257,6 +269,11 @@ void xz_extra_order_release(struct xz_extra_order *);
 int xz_extra_order_matches(const struct xz_extra_order *, int source, uint64_t media_generation,
  uint32_t row, uint32_t track_id);
 unsigned xz_extra_order_live(void); /* live allocation count, for bounded-ownership tests */
+/* Reads of an order (MODERN's TRACK SEARCH on DECK 1/2 keeps the list its track came from): rows, a row's track id
+   (0 for a row that is not a track or out of range), the media generation it was built for. */
+uint32_t xz_extra_order_count(const struct xz_extra_order *);
+uint32_t xz_extra_order_id(const struct xz_extra_order *, uint32_t row);
+uint64_t xz_extra_order_generation(const struct xz_extra_order *);
 enum xz_extra_input {
  XZ_EXTRA_IN_PLAY, XZ_EXTRA_IN_CUE, XZ_EXTRA_IN_JOG_TURN, XZ_EXTRA_IN_JOG_TOUCH, XZ_EXTRA_IN_TEMPO,
  XZ_EXTRA_IN_SYNC, XZ_EXTRA_IN_MASTER_TEMPO, XZ_EXTRA_IN_HOT_CUE, XZ_EXTRA_IN_LOAD,
@@ -300,8 +317,10 @@ struct xz_extra_deck_event {
   /* Jog ticks, clockwise positive. speed is the platter speed when the producer reports one. */
   struct { int32_t delta; float speed; int speed_known; } jog;
   /* Fader position, -XZ_EXTRA_TEMPO_SPAN at the minus end to +XZ_EXTRA_TEMPO_SPAN at the plus end;
-     the player applies its own tempo range. Already past pickup when it arrives. */
-  int32_t tempo_position;
+     the player applies its own tempo range. Already past pickup when it arrives. TEMPO from the hardware
+     fader also carries the fader's own -1..1 value (tempo_fader_known), which the player steps exactly as
+     the stock deck does; other producers leave it unknown. */
+  struct { int32_t tempo_position; float tempo_fader; int tempo_fader_known; };
   int hot_cue;                      /* 0..7, pads A..H; the deck's pad mode decides what a pad does.
                                        SYNC: enum xz_extra_sync_set (0 toggles, as the button does) */
   /* Caller keeps its reference; accepted queue and loaded deck each retain their own. */
@@ -322,6 +341,7 @@ struct xz_extra_track {
  char anlz_dir[512];                   /* the track's ANLZ folder, "" when the stick has none */
  char title[XZ_EXTRA_TEXT], artist[XZ_EXTRA_TEXT], key[8];
  int32_t track_bpm_x100;               /* 0 when the library has none */
+ int autoload_hot_cues;                /* rekordbox Hot Cue Auto Load is set for this track (HOT CUE AUTO LOAD) */
 };
 /* Track id to file, implemented once (shell_runtime.c) for every producer of LOAD, FLAGSHIP and classic
    alike. Called only on the players' worker. 0 on success. Weak: without it every LOAD is refused. */

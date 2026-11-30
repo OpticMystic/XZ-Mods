@@ -2,7 +2,7 @@
 #ifndef XZ_SHELL_MEDIA_H
 #define XZ_SHELL_MEDIA_H
 /* XDJ-XZ 1.26 worker-side media identity. Native USB1/USB2 routing remains
- * slots 0/1; Linux mount directory ordinals are not a source identity. */
+ * slots 0/1, taken from stock's own mount directory (/media/usb1, /media/usb2). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,28 +38,29 @@ static int xz_shmedia_same_mount(const struct xz_shmedia *a,const struct xz_shme
 static int xz_shmedia_same(const struct xz_shmedia *a,const struct xz_shmedia *b) {
  return xz_shmedia_same_mount(a,b)&&!strcmp(a->database,b->database)&&xz_shmedia_same_file(&a->file,&b->file);
 }
-/* Mountinfo escapes cannot denote supported device/mount paths. Reject instead
- * of interpreting arbitrary whitespace, aliases, submounts or traversal. */
-static int xz_shmedia_mountpoint(const char *point,const char *media) {
+/* The slot of a stock mount point: 0 for /media/usb1[/<name>], 1 for /media/usb2[/<name>], else -1.
+ * Stock's udev rule (12-usb-memory-auto-mount.rules) picks usb1 or usb2 from the physical port (1-1* and
+ * 2-1.2* are usb1, 2-1.1* is usb2, any hub, interface or partition below them included), mounts the
+ * partition at /media/<slot>/<kernel name> and writes that path to /proc/udev_<slot>: the directory is the
+ * slot stock itself shows the stick in and loads it from, so MODERN takes the same one. Mountinfo escapes
+ * cannot denote supported device/mount paths. Reject instead of interpreting arbitrary whitespace, aliases,
+ * submounts or traversal. */
+static int xz_shmedia_slot_of(const char *point,const char *media) {
  size_t n=strlen(media);
  if(strncmp(point,media,n)||strncmp(point+n,"/usb",4)||
-    (point[n+4]!='1'&&point[n+4]!='2'))return 0;
+    (point[n+4]!='1'&&point[n+4]!='2'))return -1;
+ int slot=point[n+4]-'1';
  const char *s=point+n+5;
- if(!*s)return 1;
- if(*s++!='/'||!*s)return 0;
- for(;*s;s++)if(!((*s>='a'&&*s<='z')||(*s>='A'&&*s<='Z')||(*s>='0'&&*s<='9')||*s=='_'||*s=='-'))return 0;
- return 1;
+ if(!*s)return slot;
+ if(*s++!='/'||!*s)return -1;
+ for(;*s;s++)if(!((*s>='a'&&*s<='z')||(*s>='A'&&*s<='Z')||(*s>='0'&&*s<='9')||*s=='_'||*s=='-'))return -1;
+ return slot;
 }
-/* Exact platform topology from retained XZ identity evidence: host usb2,
- * hub 2-1, physical top USB1=2-1.2, physical top USB2=2-1.1. Nested hubs
- * and other controllers are deliberately not relabelled as those slots. */
-static int xz_shmedia_port(const char *path) {
- if(strstr(path,"/usb2/2-1/2-1.2/2-1.2:1.0/"))return 0;
- if(strstr(path,"/usb2/2-1/2-1.1/2-1.1:1.0/"))return 1;
- return -1;
-}
-static int xz_shmedia_attachment(const struct xz_shmedia_paths *paths,const char *source,
-                                int slot,struct stat *identity) {
+/* The mounted partition's block device as attached now (its sysfs node), for the stale-mount guard below:
+ * a pulled stick's node is gone even while a FUSE mount of it is still listed. Neither its removable flag
+ * (portable SSDs and many USB 3 sticks report fixed) nor its port path (hubs, card readers, interface 1,
+ * the other controller) decides anything: stock's rule already put the mount in its slot. */
+static int xz_shmedia_attachment(const struct xz_shmedia_paths *paths,const char *source,struct stat *identity) {
  if(strncmp(source,"/dev/sd",7))return 0;
  const char *s=source+7;while(*s>='a'&&*s<='z')s++;
  if(s==source+7)return 0;
@@ -68,32 +69,36 @@ static int xz_shmedia_attachment(const struct xz_shmedia_paths *paths,const char
  char disk[64],node[2048],resolved[4096];size_t n=(size_t)(partition-(source+5));
  if(n>=sizeof disk)return 0;
  memcpy(disk,source+5,n);disk[n]=0;
- if(snprintf(node,sizeof node,"%s/%s/removable",paths->sysblock,disk)>=(int)sizeof node)return 0;
- FILE *f=fopen(node,"r");if(!f)return 0;int c=fgetc(f);fclose(f);if(c!='1')return 0;
  int length=s==partition?snprintf(node,sizeof node,"%s/%s",paths->sysblock,disk):
                          snprintf(node,sizeof node,"%s/%s/%s",paths->sysblock,disk,source+5);
  if(length<0||length>=(int)sizeof node)return 0;
- if(!realpath(node,resolved)||xz_shmedia_port(resolved)!=slot||stat(resolved,identity))return 0;
+ if(!realpath(node,resolved)||stat(resolved,identity))return 0;
  return 1;
 }
-/* Returns only an export on an actual mounted removable partition belonging
- * to the requested physical slot. No directory scan, no unreadable-proc trust.
- * Duplicate candidates for one physical port fail closed. */
+/* Stock's library check (UsbMountManager::hasDbFile, firmware 1.26): either folder, PIONEER first. */
+static const char *const xz_shmedia_export_paths[2]={"/PIONEER/rekordbox/export.pdb","/.PIONEER/rekordbox/export.pdb"};
+/* A mounted partition of the requested slot, with its export when need_export. No directory scan, no
+ * unreadable-proc trust. */
 static int xz_shmedia_candidate(const struct xz_shmedia_paths *paths,int slot,unsigned long id,
-                                const char *point,const char *device,struct xz_shmedia *out) {
- if(!xz_shmedia_mountpoint(point,paths->media)||strlen(device)>=sizeof out->source)return 0;
+                                const char *point,const char *device,struct xz_shmedia *out,int need_export) {
+ if(xz_shmedia_slot_of(point,paths->media)!=slot||strlen(device)>=sizeof out->source)return 0;
  struct stat attachment,root,file;
- if(!xz_shmedia_attachment(paths,device,slot,&attachment)||lstat(point,&root)||!S_ISDIR(root.st_mode))return 0;
+ if(!xz_shmedia_attachment(paths,device,&attachment)||lstat(point,&root)||!S_ISDIR(root.st_mode))return 0;
  struct xz_shmedia candidate;memset(&candidate,0,sizeof candidate);
- if(snprintf(candidate.database,sizeof candidate.database,"%s/PIONEER/rekordbox/export.pdb",point)>=(int)sizeof candidate.database)return 0;
- if(lstat(candidate.database,&file)||!S_ISREG(file.st_mode)||file.st_dev!=root.st_dev)return 0;
+ int have=0;
+ for(int k=0;k<2&&!have;k++){
+  if(snprintf(candidate.database,sizeof candidate.database,"%s%s",point,xz_shmedia_export_paths[k])>=(int)sizeof candidate.database)return 0;
+  have=!lstat(candidate.database,&file)&&S_ISREG(file.st_mode)&&file.st_dev==root.st_dev;
+ }
+ if(need_export&&!have)return 0;
+ if(!need_export){memset(&file,0,sizeof file);candidate.database[0]=0;}
  candidate.mount_id=id;candidate.attachment_inode=attachment.st_ino;candidate.attachment_device=attachment.st_dev;
  candidate.root_inode=root.st_ino;candidate.root_device=root.st_dev;
  snprintf(candidate.root,sizeof candidate.root,"%s",point);
  snprintf(candidate.source,sizeof candidate.source,"%s",device);candidate.file=file;
  *out=candidate;return 1;
 }
-static int xz_shmedia_discover(const struct xz_shmedia_paths *paths,int slot,struct xz_shmedia *out) {
+static int xz_shmedia_discover_any(const struct xz_shmedia_paths *paths,int slot,struct xz_shmedia *out,int need_export) {
  memset(out,0,sizeof *out);if(slot<0||slot>1)return 0;
  /* Some qualified XZ kernels expose empty mountinfo. /proc/mounts is the
   * proven fallback; neither directory presence nor an unreadable table grants
@@ -101,7 +106,10 @@ static int xz_shmedia_discover(const struct xz_shmedia_paths *paths,int slot,str
  for(int fallback=0;fallback<2;fallback++){
   const char *input=fallback?paths->mounts:paths->mountinfo;
   FILE *f=input?fopen(input,"r"):NULL;if(!f)continue;
-  char line[4096];int found=0,records=0,ambiguous=0;
+  /* Several partitions or cards on one slot: the first mounted that qualifies, as stock's PathDecider takes
+     the first partition of the slot holding a library (else the first partition). Mount order is the
+     order stock's rule mounted and announced them. */
+  char line[4096];int found=0,records=0;
   while(fgets(line,sizeof line,f)) {
    char *fields[64],*save=NULL;int count=0,sep=-1;
    for(char *s=strtok_r(line," \n",&save);s&&count<64;s=strtok_r(NULL," \n",&save)){
@@ -116,19 +124,28 @@ static int xz_shmedia_discover(const struct xz_shmedia_paths *paths,int slot,str
     device=fields[sep+2];point=fields[4];
    }
    records++;
+   if(found)continue; /* keep reading: a read error later in the table still voids it */
    struct xz_shmedia candidate;
-   if(!xz_shmedia_candidate(paths,slot,id,point,device,&candidate))continue;
-   if(found){ambiguous=1;break;}
+   if(!xz_shmedia_candidate(paths,slot,id,point,device,&candidate,need_export))continue;
    *out=candidate;found=1;
   }
   int failed=ferror(f);fclose(f);
   if(!failed&&records){
-   if(ambiguous||!found){memset(out,0,sizeof *out);out->probe_error=ambiguous;return 0;}
+   if(!found){memset(out,0,sizeof *out);return 0;}
    return 1;
   }
   memset(out,0,sizeof *out);
  }
  out->probe_error=1;return 0;
+}
+static int xz_shmedia_discover(const struct xz_shmedia_paths *paths,int slot,struct xz_shmedia *out) {
+ return xz_shmedia_discover_any(paths,slot,out,1);
+}
+/* A stick mounted on the slot whatever it holds: 1 when any partition of the slot is mounted (the mods' own
+ * stick has two). A stick without a rekordbox export (folders only) is one stock browses by folder and MODERN
+ * cannot list. */
+static int xz_shmedia_mounted(const struct xz_shmedia_paths *paths,int slot) {
+ struct xz_shmedia any;return xz_shmedia_discover_any(paths,slot,&any,0);
 }
 struct xz_shmedia_guard { struct xz_shmedia bound; };
 /* Serialised by the worker-side caller. A stale fuse mount must not be rebound

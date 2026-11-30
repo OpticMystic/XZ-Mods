@@ -42,6 +42,10 @@ struct xz_audio_status {
     uint32_t store_held, store_grant, store_need, store_class, store_lead_ms, store_behind_ms;
     int stems_whole; /* the stems need nothing more from the stick */
     int stems_wait_ram; /* stems held back until their files fit in RAM; nothing is read from the USB */
+    /* Live stems: how the timeline was lined up (enum xz_oc_aligned_from), its offset and the playing deck's check, in
+       1/1000 deck frames (0 until known). */
+    int aligned_from;
+    int32_t aligned_milli, checked_milli;
     enum xz_oc_starvation starvation, starve_fallback;
     char format_name[32], error[160];
 };
@@ -58,6 +62,24 @@ int xz_audio_set_levels4_for_generation(int deck,uint32_t generation,const float
 int xz_audio_set_anchors(int deck,uint32_t generation,const uint32_t *ms,unsigned count);
 int xz_audio_get_status(int deck, struct xz_audio_status *out);
 int xz_audio_waveform(int deck, unsigned role, unsigned char *bins, size_t count, float *progress);
+/* The live STEMS waveform of a deck whose stems come live (stem_wave.h), for the screen drawing `path`. 1: a copy of
+   the whole track's columns (150 a second; drums, harmonics, vocal heights; *bands malloc'd, the caller frees);
+   0: this track's live stems are on their way and the waveform is not all in yet (ask again); -1: none for this
+   track (no live stems, another track, prepared stems). Any thread but the audio and deck threads. */
+int xz_audio_live_stem_wave(int deck, const char *path, uint8_t **bands, uint32_t *count);
+/* Progressive live STEMS waveform snapshot (stem_wave.h): delivers analysed blocks as they finish, even before the
+   whole track is complete (or when RAM caps keep only a window). *version is in/out (0 for none; updated on return 1).
+   Returns: 1 newer snapshot copied (*bands: *count x 3 malloc'd; *block_done: *blocks malloc'd if non-NULL;
+   *complete = 1 when all blocks are done); 2 unchanged version (no allocation); 0 live stems active, 0 blocks yet;
+   -1 none for this track. Marks WAVEFORMS_READY only when *complete == 1. Any thread but the audio and deck threads. */
+int xz_audio_live_stem_wave_snapshot(int deck, const char *path, uint32_t *version,
+                                     uint8_t **bands, uint32_t *count,
+                                     uint8_t **block_done, uint32_t *blocks,
+                                     uint32_t *done_blocks, int *complete);
+/* The generation whose complete live stem waveform a screen took (WAVEFORMS_READY); 0 none. */
+uint32_t xz_audio_live_stem_wave_delivered(int deck);
+/* 1 when the live STEMS waveform is switched on (XZ_MODS_LIVE_STEM_WAVE, else the build's default); read at start. */
+int xz_audio_live_stem_wave_wanted(void);
 /* Audio-thread lookup for a manager captured by the successful load snapshot.
  * Atomic 32-bit reads only. The returned generation changes only for a true
  * stream discontinuity: load, unload, or runtime stop. Stem enable/disable does

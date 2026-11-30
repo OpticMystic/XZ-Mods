@@ -19,6 +19,7 @@ import re
 import shutil
 import struct
 import tempfile
+import time
 import zlib
 import subprocess
 from . import cache, overcue_index_v2
@@ -510,6 +511,59 @@ def _write_json(path, value, compact=False, limit=MAX_JSON):
         os.fsync(output.fileno())
 
 
+def _left(seconds):
+    if seconds < 60:
+        return 'under a minute left'
+    minutes = round(seconds / 60)
+    return f'about {minutes} min left'
+
+
+class WriteProgress:
+    """Bytes written to the USB, of the total, with time left from the rate so far.
+
+    Reported as stage "pack" with pct, bytes, total and eta_seconds; at most every 4 MiB or half a second."""
+
+    STEP_BYTES, STEP_SECONDS = 4 * 1024 * 1024, 0.5
+
+    def __init__(self, job, total, clock=time.monotonic):
+        self.job, self.total, self.clock = job, max(1, total), clock
+        self.done, self.started = 0, clock()
+        self.reported_bytes, self.reported_at = 0, self.started
+        self.report(force=True)
+
+    def add(self, count):
+        self.done += count
+        self.report(force=self.done >= self.total)
+
+    def report(self, force=False):
+        now = self.clock()
+        if not force and self.done - self.reported_bytes < self.STEP_BYTES and now - self.reported_at < self.STEP_SECONDS:
+            return
+        self.reported_bytes, self.reported_at = self.done, now
+        elapsed = now - self.started
+        eta = (self.total - self.done) * elapsed / self.done if self.done and elapsed > 0 else None
+        mb = lambda value: f'{value / 1e6:.0f}' if value >= 1e7 else f'{value / 1e6:.1f}'
+        message = f'Writing stems to the USB: {mb(self.done)} of {mb(self.total)} MB'
+        if eta is not None and self.done < self.total:
+            message += ', ' + _left(eta)
+        self.job.progress('pack', message, pct=round(100 * self.done / self.total, 1), bytes=self.done, total=self.total,
+                          eta_seconds=None if eta is None else round(eta))
+
+
+def copy_with_progress(pairs, job, block=1024 * 1024):
+    """Copy (source, target) files in blocks, reporting progress and honouring cancellation."""
+    progress = WriteProgress(job, sum(Path(source).stat().st_size for source, _ in pairs))
+    for source, target in pairs:
+        with open(source, 'rb') as reader, open(target, 'xb') as writer:
+            while True:
+                job.check()
+                data = reader.read(block)
+                if not data:
+                    break
+                writer.write(data)
+                progress.add(len(data))
+
+
 def publish(usb_root, file_path, track_id, source_sha256, source_codec, roles_dir, separation, version, job, page_python=None,
             source=None):
     """``source`` describes the original file's timeline: ``{'sample_rate': int, 'mp3': helper mp3 object or None}``.
@@ -575,15 +629,17 @@ def _publish(usb_root, file_path, track_id, source_sha256, source_codec, roles_d
             staging = Path(tempfile.mkdtemp(prefix=STAGING, dir=stems))
             try:
                 if packed:
-                    for role in ROLES:
-                        job.check();shutil.copyfile(packed / role_file(role), staging / role_file(role))
+                    copy_with_progress([(packed / role_file(role), staging / role_file(role)) for role in ROLES], job)
                 else:
                     with ThreadPoolExecutor(max_workers=min(len(ROLES), os.cpu_count() or 1)) as pool:
                         records = dict(zip(ROLES, pool.map(lambda role: pack_role(files[role], staging / role_file(role), job.check), ROLES)))
                     if any(records[role]["sha256"] != pcm[role] for role in ROLES):
                         raise ValueError("Rendered role changed while packing")
-                job.progress("verify", "Reading back every stem page")
-                tables = {role: verify_role(staging / role_file(role), pcm[role], frames, rate) for role in ROLES}
+                tables = {}
+                for number, role in enumerate(ROLES):
+                    job.progress("verify", f"Reading back every stem page: part {number + 1} of {len(ROLES)}",
+                                 pct=round(100 * number / len(ROLES), 1))
+                    tables[role] = verify_role(staging / role_file(role), pcm[role], frames, rate)
                 if waveforms:
                     try:
                         _copy_waveforms(waves, staging, waveforms, frames, rate)

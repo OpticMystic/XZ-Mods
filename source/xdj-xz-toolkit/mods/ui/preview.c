@@ -62,7 +62,7 @@ int main(int argc,char **argv){
   d->bpm=deck<2?128:0;
  }
  model.connection.ready=1;model.connection.enabled=1;
- model.connection.device_ip="169.254.0.2";model.connection.port=50005;
+ model.connection.device_ip="169.254.0.2";model.connection.port=46705;
  model.connection.protocol="VJFS / VJVP / VJTE + VJXZ";
  model.connection.status="WAITING FOR VJ.Tools";
  snprintf(model.support.loader_id,sizeof model.support.loader_id,"L-4F7K-2M9Q");model.support.loader_state=1;

@@ -13,6 +13,18 @@ import zipfile
 from . import cache,engines,usb,overcue_writer,stem_estimate,stem_roles_map
 
 AUDIO_SUFFIXES=('.wav','.flac','.aif','.aiff','.ogg','.mp3')
+# Audio people export stems in that the import cannot read: named, never silently skipped (GitHub #1).
+UNREADABLE_SUFFIXES={'.m4a':'M4A (AAC or Apple Lossless)','.mp4':'MP4 audio','.aac':'AAC','.alac':'Apple Lossless',
+    '.wma':'WMA','.opus':'Opus','.caf':'CAF','.webm':'WebM audio'}
+
+def unreadable_stem(name):
+    """The plain reason a stem file cannot be imported, or None when its type is one the import reads."""
+    name=PurePosixPath(str(name).replace('\\','/')).name  # a Windows path or a ZIP member
+    suffix=PurePosixPath(name).suffix.lower()
+    if suffix in AUDIO_SUFFIXES:return None
+    kind=UNREADABLE_SUFFIXES.get(suffix) or (suffix.lstrip('.').upper()+' files' if suffix else 'files without a type')
+    return (f'{name} cannot be imported: stems can be WAV, AIFF, FLAC, OGG or MP3 files, not {kind}. '
+            'Export the stems again in one of those formats from your stem tool or DAW; WAV keeps the full quality.')
 MAX_FILES=128
 ZIP_LIMIT=4*1024**3
 EXTRACT_TTL=2*24*3600
@@ -33,7 +45,9 @@ def _members(archive):
         name=info.filename.replace('\\','/');parts=PurePosixPath(name).parts
         if name.startswith('/') or ':' in name or not parts or any(part in ('.','..') for part in parts):raise ValueError(UNSAFE_ZIP)
         if stat.S_ISLNK(info.external_attr>>16):raise ValueError(UNSAFE_ZIP)
-        if info.is_dir() or parts[0]=='__MACOSX' or parts[-1].startswith('.') or PurePosixPath(name).suffix.lower() not in AUDIO_SUFFIXES:continue
+        if info.is_dir() or parts[0]=='__MACOSX' or parts[-1].startswith('.'):continue
+        if PurePosixPath(name).suffix.lower() in UNREADABLE_SUFFIXES:raise ValueError(unreadable_stem(name))
+        if PurePosixPath(name).suffix.lower() not in AUDIO_SUFFIXES:continue
         total+=info.file_size
         if total>ZIP_LIMIT:raise ValueError('This ZIP holds more than 4 GB of audio. Extract the stems you need and add them.')
         members.append((info,parts))
@@ -82,7 +96,9 @@ def stem_files(request,job,titles=()):
         if path.lower().endswith('.zip'):
             archive=cache._regular(path);archives.append(archive.stem)
             entries.extend({'path':member,'group':None,'archive':archive.name} for member in extract_zip(archive,job))
-        else:entries.append({'path':cache._regular(path),'group':group,'archive':None})
+        else:
+            if problem:=unreadable_stem(path):raise ValueError(problem)
+            entries.append({'path':cache._regular(path),'group':group,'archive':None})
     if len(entries)>MAX_FILES:raise ValueError('Choose between 1 and 128 stem files')
     seen=set()
     for entry in entries:

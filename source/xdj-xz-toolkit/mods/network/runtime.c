@@ -30,7 +30,8 @@ enum xz_net_result xz_net_runtime_submit(const struct xz_net_command *c){
 enum xz_net_result xz_net_runtime_advertised(char ip[16],char adapter[16]){
     if(!ip||!adapter)return XZ_NET_INVALID;
     struct xz_net_view v;enum xz_net_result r=xz_net_runtime_read(&v);if(r)return r;
-    if(!v.applied_known||!v.advertised_known||v.phase!=XZ_NET_TRIAL_READY)return XZ_NET_NEEDS_DETECT;
+    /* A verified manual trial, or the address the link uses while MODS DHCP follows the stock player. */
+    if(!v.advertised_known||!(v.following||(v.applied_known&&v.phase==XZ_NET_TRIAL_READY)))return XZ_NET_NEEDS_DETECT;
     xz_net_ipv4_text(v.advertised.ip,ip);memcpy(adapter,v.advertised_adapter.name,16);return XZ_NET_OK;
 }
 int xz_mods_network_address_v1(char out[16]){

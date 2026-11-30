@@ -17,10 +17,15 @@ def main():
  # second gate requires updating this audited inventory instead of slipping in.
  switches={f['key'] for f in schema['fields'] if f['kind']=='boolean' and not f['readonly']}
  # Appended later, each its own behaviour (SETTINGS.md): network_dhcp (field 59, MODS DHCP at startup),
- # pro_dj_link_decks (field 60, DECK 3/4 announced on Pro DJ Link), recording_tracklist (field 62, 8def72f).
+ # pro_dj_link_decks (field 60, DECK 3/4 announced on Pro DJ Link), recording_tracklist (field 62, 8def72f),
+ # live_stems (field 63, experimental live stems service, live_stems.h) is a choice since it is on by default:
+ # 1 on (0 also reads as on), 2 off (settings.h XZ_LIVE_STEMS_*).
  assert switches=={'stems','gate','smart','pad_feedback',
    'fb_takeover','jump_enabled','browse_key_prefix','browse_traffic','key_feedback',
    'network_dhcp','pro_dj_link_decks','recording_tracklist'}
+ live=next(f for f in schema['fields'] if f['key']=='live_stems')
+ assert (live['kind'],live['default'],live['min'],live['max'])==('choice',1,0,2)
+ assert [c['value'] for c in live['choices']]==[1,2]
  # rekordbox_menu is derived from the REKORDBOX button's press choice, written for older runtimes.
  assert 'rekordbox_menu' in schema['derived_fields']
 

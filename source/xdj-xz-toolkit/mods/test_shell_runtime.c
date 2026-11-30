@@ -18,6 +18,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+struct ts_ctx { const uint32_t *ids; };
+static uint32_t ts_test_id(const void *c,uint32_t row){return ((const struct ts_ctx *)c)->ids[row];}
 
 static struct fx_track track;
 static struct xz_shell_browse_model browse_slot;
@@ -28,7 +30,7 @@ static void key_table(void) {
   {0x209,0,XZ_SHRT_ON_RELEASE,XZ_SHELL_KEY_BROWSE,XZ_SHELL_KEY_BROWSE_HOLD},{0x20a,0,XZ_SHRT_ON_PRESS,XZ_SHELL_KEY_TAG_LIST,-1},
   {0x206,0,XZ_SHRT_ON_PRESS,XZ_SHELL_KEY_INFO,-1},{0x20b,0,XZ_SHRT_ON_RELEASE,XZ_SHELL_KEY_MENU,XZ_SHELL_KEY_MENU_HOLD},
   {0x20e,0,XZ_SHRT_ON_PRESS,XZ_SHELL_KEY_SHORTCUT,-1},{0x203,0,XZ_SHRT_ON_PRESS,XZ_SHELL_KEY_SOURCE_USB1,-1},
-  {0x204,0,XZ_SHRT_ON_PRESS,XZ_SHELL_KEY_SOURCE_USB2,-1},{0x420c,0,XZ_SHRT_ON_PRESS,XZ_SHELL_KEY_TAG_TRACK,-1},
+  {0x204,0,XZ_SHRT_ON_PRESS,XZ_SHELL_KEY_SOURCE_USB2,-1},{0x420c,0,XZ_SHRT_ON_PRESS,XZ_SHELL_KEY_TAG_TRACK,XZ_SHELL_KEY_TAG_TRACK_HOLD},
   {0x4208,0,XZ_SHRT_ON_RELEASE,XZ_SHELL_KEY_BACK,XZ_SHELL_KEY_BACK_HOLD},
   {0x430f,1,XZ_SHRT_ON_PRESS,XZ_SHELL_KEY_LOAD,-1},{0x430f,2,XZ_SHRT_ON_PRESS,XZ_SHELL_KEY_LOAD,-1},{0x430b,1,XZ_SHRT_STOCK,-1,-1},{0x430c,2,XZ_SHRT_STOCK,-1,-1},
  };
@@ -38,13 +40,22 @@ static void key_table(void) {
  }
  /* Deck keys and the jog are not in the table; LOAD on a third channel is not either. */
  assert(!xz_shrt_key_lookup(0x4305,1)&&!xz_shrt_key_lookup(0x4101,1));
- /* USB1/USB2 (0x204 is UiKey_Usb2 in the binary) and TRACK FILTER: shell keys on press. */
- for(unsigned i=0;i<3;i++){
-  static const uint16_t codes[3]={0x203,0x204,0x420d};
-  static const int expect[3]={XZ_SHELL_KEY_SOURCE_USB1,XZ_SHELL_KEY_SOURCE_USB2,XZ_SHELL_KEY_TRACK_FILTER};
+ /* USB1/USB2 (0x204 is UiKey_Usb2 in the binary): shell keys on press. */
+ for(unsigned i=0;i<2;i++){
+  static const uint16_t codes[2]={0x203,0x204};
+  static const int expect[2]={XZ_SHELL_KEY_SOURCE_USB1,XZ_SHELL_KEY_SOURCE_USB2};
   const struct xz_shrt_key_map *k=xz_shrt_key_lookup(codes[i],0);
   assert(k&&k->rule==XZ_SHRT_ON_PRESS&&xz_shrt_key_for_phase(k,XZ_SHRT_PRESS,0)==expect[i]);
  }
+ /* TRACK FILTER (XZ manual p.79): released before 1 s, the filter on or off; held 1 s, the conditions. */
+ {const struct xz_shrt_key_map *t=xz_shrt_key_lookup(0x420d,0);
+  assert(t&&t->rule==XZ_SHRT_ON_RELEASE&&xz_shrt_key_for_phase(t,XZ_SHRT_PRESS,0)==-1);
+  assert(xz_shrt_key_for_phase(t,XZ_SHRT_RELEASE,0)==XZ_SHELL_KEY_TRACK_FILTER&&xz_shrt_key_for_phase(t,XZ_SHRT_HOLD,0)==XZ_SHELL_KEY_TRACK_FILTER_HOLD);
+  assert(xz_shrt_key_for_phase(t,XZ_SHRT_RELEASE,1)==-1&&xz_shrt_hold_ms(0x420d)==1000);}
+ /* TAG TRACK: added on the press, removed by stock's own hold (op 1, about 1 s: XZ manual p.88); one hold only. */
+ {const struct xz_shrt_key_map *t=xz_shrt_key_lookup(0x420c,0);
+  assert(xz_shrt_key_for_phase(t,XZ_SHRT_PRESS,0)==XZ_SHELL_KEY_TAG_TRACK&&xz_shrt_key_for_phase(t,XZ_SHRT_HOLD,0)==XZ_SHELL_KEY_TAG_TRACK_HOLD);
+  assert(xz_shrt_key_for_phase(t,XZ_SHRT_HOLD,1)==-1&&xz_shrt_key_for_phase(t,XZ_SHRT_RELEASE,0)==-1);}
  /* LINK opens SOURCE on its tile (the shell hands off to stock's LINK screen when pressed there again);
     REKORDBOX does what it is assigned and delivers no table key in any phase. */
  const struct xz_shrt_key_map *link=xz_shrt_key_lookup(0x205,0),*rekordbox=xz_shrt_key_lookup(0x202,0);
@@ -101,6 +112,15 @@ static void verdicts(void) {
  /* Inert keys are swallowed, never passed to the hidden stock screen: stock would act on its own
     browse cursor or deck state behind the shell. */
  assert(xz_shrt_key_verdict(&u,&m,tag)==XZ_SHRT_PASS_HAND_OFF); /* TAG TRACK on PLAY: stock tags the loaded track */
+ {
+  /* With DECK 3 or 4 active, stock would tag its own deck's track: swallowed instead. */
+  struct xz_shell_model four=m;four.deck_count=4;four.play_view_count=4;
+  for(int deck=0;deck<4;deck++){
+   u.deck=deck;assert(xz_shell_play_active_deck(&u,&four)==deck);
+   assert(xz_shrt_key_verdict(&u,&four,tag)==(deck<2?XZ_SHRT_PASS_HAND_OFF:XZ_SHRT_SWALLOW));
+  }
+  u.deck=0;
+ }
  /* TRACK FILTER opens the shell's FILTER panel: never stock's. */
  assert(xz_shrt_key_verdict(&u,&m,xz_shrt_key_lookup(0x420d,0))!=XZ_SHRT_PASS);
  assert(xz_shrt_key_verdict(&u,&m,back)==XZ_SHRT_SWALLOW); /* BACK on the bare PLAY screen */
@@ -285,12 +305,49 @@ static void timed_holds(void) {
  k=xz_shrt_contact_due(&c,4330);assert(k&&k->code==0x20b&&!xz_shrt_contact_due(&c,4499));
  k=xz_shrt_contact_due(&c,4500);assert(k&&k->code==0x4208&&k->hold==XZ_SHELL_KEY_BACK_HOLD);
  assert(xz_shrt_contact_follow(&c,0x4208,0,XZ_SHRT_HOLD,&held)==1&&held&&xz_shrt_key_for_phase(k,XZ_SHRT_HOLD,held)==-1);
+ /* TAG TRACK/REMOVE (ON_PRESS, the short key went at the press): its removing hold at 1 s, once; the release after it
+    delivers nothing (XZ manual p.88: 1 second or more). */
+ memset(&c,0,sizeof c);xz_shrt_contact_press(&c,0x420c,0,1,6000);
+ assert(xz_shrt_hold_ms(0x420c)==1000&&!xz_shrt_contact_due(&c,6999));
+ k=xz_shrt_contact_due(&c,7000);assert(k&&k->code==0x420c&&k->hold==XZ_SHELL_KEY_TAG_TRACK_HOLD&&!xz_shrt_contact_due(&c,9000));
+ assert(xz_shrt_contact_follow(&c,0x420c,0,XZ_SHRT_RELEASE,&held)==1&&held&&xz_shrt_key_for_phase(k,XZ_SHRT_RELEASE,held)==-1);
  /* The clock wraps. */
  memset(&c,0,sizeof c);xz_shrt_contact_press(&c,0x209,0,1,UINT32_MAX-100);
  assert(!xz_shrt_contact_due(&c,100)&&xz_shrt_contact_due(&c,229));
- puts("PASS timed holds: BROWSE/MENU 330 ms, BACK 500 ms, once, while down; the release after a hold is not a short press");
+ puts("PASS timed holds: BROWSE/MENU 330 ms, BACK 500 ms, TAG TRACK 1 s, once, while down; the release after a hold is not a short press");
 }
 
+/* Played (green) marks as stock's HistoryRegisterer gives them (manual p.83): a minute of play, not the load. */
+static void history_rule(void) {
+ struct xz_shrt_history h;memset(&h,0,sizeof h);
+ /* Loaded and paused: never played. */
+ for(uint32_t t=0;t<200000;t+=1000)assert(!xz_shrt_history_step(&h,0,1,101,t));
+ /* Plays from 200 s: played at 260 s, once. */
+ assert(!xz_shrt_history_step(&h,1,1,101,200000)&&!xz_shrt_history_step(&h,1,1,101,259999));
+ assert(xz_shrt_history_step(&h,1,1,101,260000)&&!xz_shrt_history_step(&h,1,1,101,400000));
+ /* A pause stops the minute: 40 s, pause, 40 s is not played; 60 s straight after the pause is. */
+ memset(&h,0,sizeof h);
+ assert(!xz_shrt_history_step(&h,1,2,202,0)&&!xz_shrt_history_step(&h,1,2,202,40000));
+ assert(!xz_shrt_history_step(&h,0,2,202,41000));
+ assert(!xz_shrt_history_step(&h,1,2,202,42000)&&!xz_shrt_history_step(&h,1,2,202,82000));
+ assert(!xz_shrt_history_step(&h,1,2,202,101999)&&xz_shrt_history_step(&h,1,2,202,102000));
+ /* A new track (or the same id from the other stick) starts over; no track clears it. */
+ assert(!xz_shrt_history_step(&h,1,1,202,103000)&&!xz_shrt_history_step(&h,1,1,202,162999)&&xz_shrt_history_step(&h,1,1,202,163000));
+ assert(!xz_shrt_history_step(&h,1,1,0,170000)&&!h.track_id);
+ /* The clock wraps. */
+ memset(&h,0,sizeof h);assert(!xz_shrt_history_step(&h,1,1,5,UINT32_MAX-1000)&&xz_shrt_history_step(&h,1,1,5,59000));
+ puts("PASS played marks: 60 s of play without a pause, once per load, new track starts over (HistoryRegisterer)");
+}
+/* ON AIR on DECK 1/2 (manual p.70), stock's CmnFunc_CmnInfo_IsDispMixerOnAir: display setting on and the
+   channel's byte of the mixer's on-air word (byte 3 channel 1, byte 2 channel 2) equal to 1. */
+static void on_air_rule(void) {
+ assert(xz_shrt_on_air(0x01000000u,0,1)==1&&xz_shrt_on_air(0x01000000u,1,1)==0);
+ assert(xz_shrt_on_air(0x00010000u,1,1)==1&&xz_shrt_on_air(0x00010000u,0,1)==0);
+ assert(xz_shrt_on_air(0x01010000u,0,0)==0&&xz_shrt_on_air(0x01010000u,1,0)==0); /* ON AIR DISPLAY OFF */
+ assert(xz_shrt_on_air(0x02000000u,0,1)==0&&xz_shrt_on_air(0x000000ffu,0,1)==0);   /* other values, other bytes */
+ assert(xz_shrt_on_air(0x01010000u,0,-1)==-1&&xz_shrt_on_air(0x01010000u,2,1)==-1); /* setting unread, no channel */
+ puts("PASS ON AIR: display setting and the channel's on-air byte, as stock's IsDispMixerOnAir");
+}
 static void hand_off(void) {
  struct xz_shrt_handoff h;memset(&h,0,sizeof h);
  assert(!xz_shrt_handoff_yields(&h));
@@ -447,9 +504,30 @@ static void commands(void) {
  for(int i=0;i<XZ_SHRT_QUEUE;i++){c=(struct xz_shrt_command){XZ_SHRT_CMD_LOAD,0,0,(uint32_t)i,2,0,1};assert(xz_shrt_queue_push(&q,&c));}
  assert(!xz_shrt_queue_push(&q,&c)&&q.dropped==1);
  for(int i=0;i<XZ_SHRT_QUEUE;i++){assert(xz_shrt_queue_pop(&q,&out)&&out.track_id==(uint32_t)i);}
+ /* GRID turns are deltas: two turns are two commands, never one replacing the other. A rating replaces its last. */
+ c=(struct xz_shrt_command){XZ_SHRT_CMD_GRID,0,3,XZ_SHRT_GRID_ADJUST,0,1,0};assert(xz_shrt_queue_push(&q,&c));
+ c.value=-1;assert(xz_shrt_queue_push(&q,&c)&&q.count==2);
+ assert(xz_shrt_queue_pop(&q,&out)&&out.value==3&&xz_shrt_queue_pop(&q,&out)&&out.value==-1&&!xz_shrt_queue_pop(&q,&out));
+ {unsigned co=q.coalesced;c=(struct xz_shrt_command){XZ_SHRT_CMD_RATING,1,2,77,0,1,0};assert(xz_shrt_queue_push(&q,&c));
+  c.value=4;assert(xz_shrt_queue_push(&q,&c)&&q.count==1&&q.coalesced==co+1);
+  assert(xz_shrt_queue_pop(&q,&out)&&out.value==4&&!xz_shrt_queue_pop(&q,&out));}
  assert(xz_shrt_frame_period_ms(XZ_SHELL_PLAY,1)==12&&xz_shrt_frame_period_ms(XZ_SHELL_PLAY,0)==100&&xz_shrt_frame_period_ms(XZ_SHELL_BROWSE,1)==100);
  /* A 60 Hz caller with 2 ms of jitter is due on every tick at the live period. */
  assert(XZ_SHRT_FRAME_LIVE_MS<=16-2&&XZ_SHRT_FRAME_LIVE_MS>1000/90);
+ /* A late-starting frame anchors last_drawn_ms to its vblank slot (next_present - 16 ms), so the next
+    61.6 Hz refresh (16.24 ms later, starting promptly after its copy) is never falsely skipped as idle. */
+ {
+  uint64_t blank0=1000000u, blank1=blank0+16240u, late_began=blank0+7500u;
+  uint32_t anchored=xz_shrt_drawn_anchor_ms(late_began,blank1);
+  assert(anchored==(uint32_t)((blank1-XZ_SHRT_PRESENT_LEAD_MS*1000u)/1000u));
+  assert((uint32_t)((blank1+2200u)/1000u)-anchored>=XZ_SHRT_FRAME_LIVE_MS);
+  /* A duplicate call inside the same vblank remains idle. */
+  assert((uint32_t)((blank0+9500u)/1000u)-anchored<XZ_SHRT_FRAME_LIVE_MS);
+  /* No receiver clock or out-of-range target falls back to began_us. */
+  assert(xz_shrt_drawn_anchor_ms(late_began,0)==(uint32_t)(late_began/1000u));
+  assert(xz_shrt_drawn_anchor_ms(late_began,blank0+32480u)==(uint32_t)(late_began/1000u));
+  assert(xz_shrt_drawn_anchor_ms(late_began,late_began+200000u)==(uint32_t)(late_began/1000u));
+ }
  puts("PASS commands: C3 setting mapping, refusals, coalescing queue, overflow, frame periods");
 }
 
@@ -493,6 +571,58 @@ static struct xz_shlib_list *build(struct xz_shlib *L, enum xz_shell_screen s, e
  assert(!xz_shlib_build(L,&r,&l)&&l);
  return l;
 }
+/* MY TAG (exportExt.pdb beside the export, pdb/make_fixture.py make_ext): the filtered TRACK list equals the set
+   computed straight from the exportExt.pdb links with the reader, for every combination below (AND and OR). */
+#include "pdb/pdb.h"
+struct ext_links { uint32_t track[64], tag[64]; unsigned n; };
+static int collect_link(void *user, const pdb_tag_track *l) {
+ struct ext_links *e=user;assert(e->n<64);e->track[e->n]=l->track_id;e->tag[e->n]=l->tag_id;e->n++;return 0;
+}
+static int ext_read(void *user, uint64_t at, void *out, size_t n) {
+ FILE *f=user;return fseek(f,(long)at,SEEK_SET)||fread(out,1,n,f)!=n?-1:0;
+}
+static void my_tags(const char *export_path) {
+ struct xz_shlib *L=NULL;assert(!xz_shlib_open(export_path,1u<<20,&L)&&L);
+ /* Tags in rekordbox's order: category place, then place; only tags, with their track counts. */
+ assert(xz_shlib_tag_count(L)==6);
+ static const char *const order[6]={"House","Techno","Vocal","Synth","Peak Time","Warm Up"};
+ static const uint32_t counts[6]={2,2,2,1,2,0};
+ for(uint32_t i=0;i<6;i++){const struct xz_shlib_tag *t=xz_shlib_tag_at(L,i);
+  assert(t&&!strcmp(xz_shlib_text(L,t->name),order[i])&&t->tracks==counts[i]);}
+ /* The links straight from the file. */
+ char ext[1200];snprintf(ext,sizeof ext,"%s",export_path);char *slash=strrchr(ext,'/');if(!slash)slash=strrchr(ext,'\\');
+ snprintf(slash?slash+1:ext,sizeof ext-(size_t)(slash?slash+1-ext:0),"exportExt.pdb");
+ FILE *f=fopen(ext,"rb");assert(f);fseek(f,0,SEEK_END);long size=ftell(f);
+ static unsigned char arena[256*1024];pdb *db;struct ext_links e={{0},{0},0};
+ assert(!pdb_open_ext(&db,ext_read,f,(uint64_t)size,arena,sizeof arena)&&!pdb_each_tag_track(db,collect_link,&e));fclose(f);
+ static const struct { int n, any; uint32_t ids[3]; } combos[]={
+  {1,0,{0x7a000101}},                       /* House */
+  {2,0,{0x7a000101,0x7a000201}},            /* House AND Vocal */
+  {2,1,{0x7a000201,0x7a000301}},            /* Vocal OR Peak Time */
+  {2,0,{0x7a000102,0x7a000301}},            /* Techno AND Peak Time */
+  {3,1,{0x7a000202,0x7a000302,0x7a000102}}, /* Synth OR Warm Up OR Techno */
+  {1,0,{0x7a000302}},                       /* Warm Up: no track */
+ };
+ for(size_t c=0;c<sizeof combos/sizeof *combos;c++){
+  /* Expected: the export's tracks whose links satisfy the combination, from the reader's rows. */
+  uint32_t want[8];int wants=0;
+  for(uint32_t i=0;i<xz_shlib_track_count(L);i++){
+   uint32_t id=xz_shlib_track_at(L,i)->id;int hits=0;
+   for(int k=0;k<combos[c].n;k++)for(unsigned j=0;j<e.n;j++)if(e.track[j]==id&&e.tag[j]==combos[c].ids[k]){hits++;break;}
+   if(combos[c].any?hits>0:hits==combos[c].n)want[wants++]=id;
+  }
+  struct xz_shlib_request r;memset(&r,0,sizeof r);r.screen=XZ_SHELL_BROWSE;r.category=XZ_SHELL_CAT_TRACK;
+  r.filter.on=1;r.filter.my_tag_count=combos[c].n;r.filter.my_tags_any=combos[c].any;
+  memcpy(r.filter.my_tags,combos[c].ids,sizeof combos[c].ids);
+  struct xz_shlib_list *l=NULL;assert(!xz_shlib_build(L,&r,&l)&&l);
+  assert(l->total==wants);
+  for(int i=0;i<wants;i++){int found=0;for(int j=0;j<l->total;j++)found|=l->id[j]==want[i];assert(found);}
+  printf("  MY TAG combination %zu (%s of %d): %d tracks, equal to the exportExt.pdb links\n",c+1,combos[c].any?"any":"all",combos[c].n,wants);
+  xz_shlib_list_free(l);
+ }
+ xz_shlib_free(L);
+ puts("PASS MY TAG: tags in rekordbox order with counts; filtered lists equal the exportExt.pdb links (6 AND/OR combinations)");
+}
 static void library(const char *path) {
  struct xz_shlib *L=NULL;
  assert(xz_shlib_open("no-such-file.pdb",1u<<20,&L)&&!L);
@@ -503,6 +633,14 @@ static void library(const char *path) {
  assert(t->bpm_x100==12800&&t->duration_ms==240000&&t->rating==5&&t->color_id==1&&!strcmp(xz_shlib_text(L,t->file_name),"Alpha Night.mp3"));
  assert(!strcmp(xz_shlib_text(L,t->file_path),"/Contents/Alpha Night.mp3")); /* the wave prefetch resolves by it */
  assert(!strcmp(xz_shlib_text(L,t->artist),"Night Artist")&&!strcmp(xz_shlib_text(L,t->key),"8A"));
+ /* GitHub #8: track 404 has no artist (an id the export lacks), album or genre. They read empty in BROWSE
+    rows and INFO, not the first track's title ("Alpha Night", once at text offset 0). */
+ {const struct xz_shlib_track *blank=xz_shlib_track(L,404);
+  assert(blank&&!*xz_shlib_text(L,blank->artist)&&!*xz_shlib_text(L,blank->album)&&!*xz_shlib_text(L,blank->genre)&&
+         !*xz_shlib_text(L,blank->key)&&!strcmp(title_of(L,404),"Straße"));
+  struct xz_shell_info_track info;
+  assert(xz_shlib_info(L,404,XZ_SHELL_SRC_USB1,&info)&&!*info.artist&&!*info.album&&!*info.genre&&!strcmp(info.label,"Independent"));
+  assert(xz_shlib_info(L,101,XZ_SHELL_SRC_USB1,&info)&&!strcmp(info.artist,"Night Artist")&&!strcmp(info.album,"First Album"));}
  /* TRACK: every track, title order, with an alphabet index; window rows carry the readouts. */
  struct xz_shlib_list *l=build(L,XZ_SHELL_BROWSE,XZ_SHELL_CAT_TRACK,0,NULL,NULL);
  assert(l->total==4&&!l->folders&&l->depth==0&&!strcmp(l->names+l->level_name,"TRACK")&&l->sort_column==XZ_SHELL_COL_TITLE);
@@ -886,24 +1024,38 @@ static void extra_decks(void) {
  }
  /* Capabilities. Two decks: LOAD when the native decks load, nothing off. */
  fx_model_full(&m,&track);m.deck_count=2;
- assert(xz_shrt_extra_caps(&m,XZ_SHELL_CAP_BROWSE|XZ_SHELL_CAP_SEEK,1,1,1)==(XZ_SHELL_CAP_BROWSE|XZ_SHELL_CAP_LOAD));
+ assert(xz_shrt_extra_caps(&m,XZ_SHELL_CAP_BROWSE|XZ_SHELL_CAP_SEEK,1,1,1,0)==(XZ_SHELL_CAP_BROWSE|XZ_SHELL_CAP_LOAD));
  for(int d=0;d<4;d++)assert(!m.deck[d].caps_off);
- assert(xz_shrt_extra_caps(&m,XZ_SHELL_CAP_BROWSE,0,1,1)==XZ_SHELL_CAP_BROWSE);
+ assert(xz_shrt_extra_caps(&m,XZ_SHELL_CAP_BROWSE,0,1,1,0)==XZ_SHELL_CAP_BROWSE);
  extra_snapshot(&s);xz_shrt_extra_map(&m,&s,parts,500000,10000);
- uint32_t caps=xz_shrt_extra_caps(&m,XZ_SHELL_CAP_BROWSE|XZ_SHELL_CAP_GRID|XZ_SHELL_CAP_STEM_MUTE|XZ_SHELL_CAP_STEM_BYPASS|XZ_SHELL_CAP_SET_SETTING,1,1,1);
+ uint32_t caps=xz_shrt_extra_caps(&m,XZ_SHELL_CAP_BROWSE|XZ_SHELL_CAP_GRID|XZ_SHELL_CAP_STEM_MUTE|XZ_SHELL_CAP_STEM_BYPASS|XZ_SHELL_CAP_SET_SETTING,1,1,1,0);
  assert(caps&XZ_SHELL_CAP_SEEK&&caps&XZ_SHELL_CAP_LOAD&&caps&XZ_SHELL_CAP_DECK_SELECT&&m.capabilities==caps);
  assert(m.deck[0].caps_off==XZ_SHELL_CAP_SEEK&&m.deck[1].caps_off==XZ_SHELL_CAP_SEEK);
  for(int d=2;d<4;d++){
   uint32_t on=caps&~m.deck[d].caps_off;
   assert(on&XZ_SHELL_CAP_LOAD&&on&XZ_SHELL_CAP_SEEK&&!(on&(XZ_SHRT_DECK_CAPS&~(uint32_t)XZ_SHRT_EXTRA_CAPS))&&on&XZ_SHELL_CAP_BROWSE);
  }
- caps=xz_shrt_extra_caps(&m,XZ_SHELL_CAP_BROWSE,0,1,0);
+ caps=xz_shrt_extra_caps(&m,XZ_SHELL_CAP_BROWSE,0,1,0,0);
  assert(caps&XZ_SHELL_CAP_LOAD&&!(caps&XZ_SHELL_CAP_DECK_SELECT)&&m.deck[0].caps_off&XZ_SHELL_CAP_LOAD&&!(m.deck[2].caps_off&XZ_SHELL_CAP_LOAD));
- caps=xz_shrt_extra_caps(&m,XZ_SHELL_CAP_BROWSE,1,0,1);
+ caps=xz_shrt_extra_caps(&m,XZ_SHELL_CAP_BROWSE,1,0,1,0);
  assert(caps&XZ_SHELL_CAP_LOAD&&m.deck[3].caps_off&XZ_SHELL_CAP_LOAD&&!(m.deck[1].caps_off&XZ_SHELL_CAP_LOAD));
- caps=xz_shrt_extra_caps(&m,XZ_SHELL_CAP_BROWSE,0,0,1);assert(!(caps&XZ_SHELL_CAP_LOAD));
+ caps=xz_shrt_extra_caps(&m,XZ_SHELL_CAP_BROWSE,0,0,1,0);assert(!(caps&XZ_SHELL_CAP_LOAD));
+ /* NEEDLE SEARCH on DECK 1/2 (fb1125/controls issue 3): with stock's needle key path, SEEK is on for decks 1/2 in
+    the four-deck model and in the two-deck model; without it, decks 1/2 keep it off as before. */
+ caps=xz_shrt_extra_caps(&m,XZ_SHELL_CAP_BROWSE,1,1,1,1);
+ assert(caps&XZ_SHELL_CAP_SEEK&&!(m.deck[0].caps_off&XZ_SHELL_CAP_SEEK)&&!(m.deck[1].caps_off&XZ_SHELL_CAP_SEEK));
+ {
+  struct xz_shell_model two=m;two.deck_count=2;
+  assert(xz_shrt_extra_caps(&two,XZ_SHELL_CAP_BROWSE,1,1,1,1)==(XZ_SHELL_CAP_BROWSE|XZ_SHELL_CAP_LOAD|XZ_SHELL_CAP_SEEK));
+  assert(!(xz_shrt_extra_caps(&two,XZ_SHELL_CAP_BROWSE,1,1,1,0)&XZ_SHELL_CAP_SEEK));
+ }
+ /* xz_shrt_extra_action leaves a DECK 1/2 SEEK to the runtime (stock's key), in every lock state. */
+ {
+  struct xz_shell_action seek1={XZ_SHELL_ACT_SEEK,0,1000,0};
+  assert(xz_shrt_extra_action(&m,&seek1,0,&e)==XZ_SHRT_EXTRA_NONE);
+ }
  /* Actions. */
- xz_shrt_extra_caps(&m,XZ_SHELL_CAP_BROWSE|XZ_SHELL_CAP_GRID|XZ_SHELL_CAP_STEM_MUTE|XZ_SHELL_CAP_SET_SETTING,1,1,1);
+ xz_shrt_extra_caps(&m,XZ_SHELL_CAP_BROWSE|XZ_SHELL_CAP_GRID|XZ_SHELL_CAP_STEM_MUTE|XZ_SHELL_CAP_SET_SETTING,1,1,1,0);
  struct xz_shell_action a={XZ_SHELL_ACT_LOAD,2,0,77};
  assert(xz_shrt_extra_action(&m,&a,1,&e)==XZ_SHRT_EXTRA_INPUT&&e.deck==0&&e.kind==XZ_EXTRA_IN_LOAD&&e.pressed&&e.load.source==2&&e.load.track_id==77);
  assert(xz_shrt_extra_action(&m,&a,-1,&e)==XZ_SHRT_EXTRA_REFUSE);
@@ -914,6 +1066,18 @@ static void extra_decks(void) {
  int was_playing=m.deck[3].playing;
  int was_locked=m.deck[3].needle_locked;
  m.deck[3].playing=1;assert(xz_shrt_extra_action(&m,&a,0,&e)==XZ_SHRT_EXTRA_REFUSE);
+ /* UTILITY NEEDLE LOCK read: LOCK refuses a playing deck, UNLOCK searches in every state (manual p.63). */
+ {
+  int known=m.settings.needle_lock_known,lock=m.settings.needle_lock;
+  m.settings.needle_lock_known=1;m.settings.needle_lock=1;
+  assert(xz_shrt_extra_action(&m,&a,0,&e)==XZ_SHRT_EXTRA_REFUSE);
+  m.settings.needle_lock=0;
+  assert(xz_shrt_extra_action(&m,&a,0,&e)==XZ_SHRT_EXTRA_INPUT&&e.kind==XZ_EXTRA_IN_SEEK&&e.seek_ms==123456);
+  m.deck[3].needle_locked=1;
+  assert(xz_shrt_extra_action(&m,&a,0,&e)==XZ_SHRT_EXTRA_INPUT&&e.kind==XZ_EXTRA_IN_SEEK);
+  m.deck[3].needle_locked=was_locked;
+  m.settings.needle_lock_known=known;m.settings.needle_lock=lock;
+ }
  m.deck[3].playing=0;m.deck[3].needle_locked=0;
  assert(xz_shrt_extra_action(&m,&a,0,&e)==XZ_SHRT_EXTRA_INPUT&&e.deck==1&&e.kind==XZ_EXTRA_IN_SEEK&&e.seek_ms==123456);
  m.deck[3].playing=was_playing;m.deck[3].needle_locked=was_locked;
@@ -929,15 +1093,15 @@ static void extra_decks(void) {
  static const enum xz_shell_action_kind other[]={XZ_SHELL_ACT_ZOOM,XZ_SHELL_ACT_ACTIVE_DECK,XZ_SHELL_ACT_INFO_JUMP,XZ_SHELL_ACT_DECK_SELECT,XZ_SHELL_ACT_BROWSE};
  for(size_t i=0;i<sizeof other/sizeof *other;i++){a=(struct xz_shell_action){other[i],2,0,0};assert(xz_shrt_extra_action(&m,&a,0,&e)==XZ_SHRT_EXTRA_NONE);}
  /* LOAD switched off for the players, or a two-deck model: refused. */
- xz_shrt_extra_caps(&m,XZ_SHELL_CAP_BROWSE,1,0,1);
+ xz_shrt_extra_caps(&m,XZ_SHELL_CAP_BROWSE,1,0,1,0);
  a=(struct xz_shell_action){XZ_SHELL_ACT_LOAD,2,0,77};assert(xz_shrt_extra_action(&m,&a,0,&e)==XZ_SHRT_EXTRA_REFUSE);
- m.deck_count=2;xz_shrt_extra_caps(&m,XZ_SHELL_CAP_BROWSE,1,1,1);assert(xz_shrt_extra_action(&m,&a,0,&e)==XZ_SHRT_EXTRA_REFUSE);
+ m.deck_count=2;xz_shrt_extra_caps(&m,XZ_SHELL_CAP_BROWSE,1,1,1,0);assert(xz_shrt_extra_action(&m,&a,0,&e)==XZ_SHRT_EXTRA_REFUSE);
  /* End to end through the shell: the mapped model's needle search on DECK 4 becomes a player SEEK, DECK 1's
     overview stays dark, and LOAD from a list reaches DECK 3. */
  extra_snapshot(&s);
  for(int i=0;i<XZ_EXTRA_DECKS;i++)parts[i]=(struct xz_shrt_extra_parts){extra_scroll,extra_overview,300,64,2000,extra_grid,16};
  xz_shrt_extra_map(&m,&s,parts,500000,10000);
- xz_shrt_extra_caps(&m,XZ_SHELL_CAP_BROWSE,1,1,1);
+ xz_shrt_extra_caps(&m,XZ_SHELL_CAP_BROWSE,1,1,1,0);
  {
   struct xz_shell u;struct xz_shell_action out[XZ_SHELL_ACTIONS];xz_shell_init(&u);
   for(int d=0;d<4;d++){
@@ -958,6 +1122,77 @@ static void extra_decks(void) {
   static uint16_t pixels[XZ_SHELL_WIDTH*XZ_SHELL_HEIGHT];
   assert(xz_shell_render(&u,&m,pixels,XZ_SHELL_WIDTH));
  }
+ /* With stock's needle key path: DECK 1/2's overview emits SEEK too (the runtime hands it to stock's NEEDLE SEARCH),
+    paused or playing with UNLOCK; with LOCK on a playing deck the shell shows the lock instead, as stock refuses. */
+ xz_shrt_extra_caps(&m,XZ_SHELL_CAP_BROWSE,1,1,1,1);
+ for(int d=0;d<2;d++){
+  struct xz_shell u;struct xz_shell_action out[XZ_SHELL_ACTIONS];xz_shell_init(&u);
+  struct xz_shell_rect ov=xz_shell_play_rect(&m,XZ_SHELL_R_OVERVIEW,d);
+  struct xz_shell_event down={XZ_SHELL_TOUCH_DOWN,ov.x+ov.w/2,ov.y+ov.h/2,0,0,-1};
+  int was_playing=m.deck[d].playing,known=m.settings.needle_lock_known,lock=m.settings.needle_lock;
+  m.settings.needle_lock_known=1;
+  for(int state=0;state<4;state++){
+   m.settings.needle_lock=state&1;m.deck[d].playing=state>>1&1;
+   xz_shell_init(&u);
+   size_t n=xz_shell_input(&u,&m,&down,out);
+   int stock_searches=!(m.settings.needle_lock&&m.deck[d].playing);
+   if(stock_searches)assert(n==1&&out[0].kind==XZ_SHELL_ACT_SEEK&&out[0].deck==d&&out[0].value>0);
+   else assert(n==0);
+  }
+  m.deck[d].playing=was_playing;m.settings.needle_lock_known=known;m.settings.needle_lock=lock;
+ }
+ puts("PASS DECK 1/2 overview touch reaches stock's NEEDLE SEARCH in the states stock searches");
+ /* LOAD twice (Instant Doubles): the second press within stock's 500 ms double-tap time, per deck. */
+ {
+  struct xz_shrt_load_taps t;memset(&t,0,sizeof t);
+  assert(!xz_shrt_load_double_tap(&t,0,1000));
+  assert(xz_shrt_load_double_tap(&t,0,1000+XZ_SHRT_DOUBLE_TAP_MS-1));      /* second press: Instant Doubles */
+  assert(!xz_shrt_load_double_tap(&t,0,1600));                            /* a third press starts a new pair */
+  assert(!xz_shrt_load_double_tap(&t,0,1600+XZ_SHRT_DOUBLE_TAP_MS));      /* too slow: two plain loads */
+  assert(!xz_shrt_load_double_tap(&t,1,2200));                            /* the other deck counts apart */
+  assert(xz_shrt_load_double_tap(&t,0,2200)&&xz_shrt_load_double_tap(&t,1,2300));
+  assert(!xz_shrt_load_double_tap(&t,2,2300)&&!xz_shrt_load_double_tap(&t,2,2301)); /* not a stock deck */
+  assert(!xz_shrt_load_double_tap(&t,0,UINT32_MAX-100)&&xz_shrt_load_double_tap(&t,0,200)); /* clock wrap */
+ }
+ puts("PASS LOAD twice on DECK 1/2 within stock's double-tap time asks for Instant Doubles");
+ /* TRACK SEARCH over MODERN's list (pp.40-41): rows 0..5, row 3 not loadable (id 0); the deck is on row 1. */
+ {
+  static const uint32_t ids[6]={11,12,13,0,15,16};
+  struct ts_ctx ctx={ids};
+  uint32_t (*id)(const void *,uint32_t)=ts_test_id;
+  struct xz_shrt_ts_list l={1,1,6,id,&ctx};
+  struct xz_shrt_ts_deck d;memset(&d,0,sizeof d);struct xz_shrt_ts_out o;
+  /* Forward: the next row, the press and its release swallowed. */
+  o=xz_shrt_ts_key(&d,&l,1,1,1000);assert(o.swallow&&o.act==XZ_SHRT_TS_LOAD&&o.row==2);
+  o=xz_shrt_ts_key(&d,&l,1,0,1100);assert(o.swallow&&o.act==XZ_SHRT_TS_NONE);
+  l.index=2;o=xz_shrt_ts_key(&d,&l,1,1,1200);assert(o.act==XZ_SHRT_TS_LOAD&&o.row==4);xz_shrt_ts_key(&d,&l,1,0,1250); /* skips id 0 */
+  l.index=5;o=xz_shrt_ts_key(&d,&l,1,1,1300);assert(o.swallow&&o.act==XZ_SHRT_TS_END);xz_shrt_ts_key(&d,&l,1,0,1350);
+  /* Back once: stock (start of the track); twice quickly: the previous row; slow twice: stock both times. */
+  l.index=4;o=xz_shrt_ts_key(&d,&l,0,1,2000);assert(!o.swallow&&o.act==XZ_SHRT_TS_NONE);
+  o=xz_shrt_ts_key(&d,&l,0,0,2050);assert(!o.swallow);
+  o=xz_shrt_ts_key(&d,&l,0,1,2000+XZ_SHRT_TS_PREV_MS-1);assert(o.swallow&&o.act==XZ_SHRT_TS_LOAD&&o.row==2);
+  o=xz_shrt_ts_key(&d,&l,0,0,2600);assert(o.swallow);
+  o=xz_shrt_ts_key(&d,&l,0,1,4000);assert(!o.swallow);xz_shrt_ts_key(&d,&l,0,0,4050);
+  o=xz_shrt_ts_key(&d,&l,0,1,4000+XZ_SHRT_TS_PREV_MS);assert(!o.swallow&&o.act==XZ_SHRT_TS_NONE);xz_shrt_ts_key(&d,&l,0,0,4600);
+  l.index=0;o=xz_shrt_ts_key(&d,&l,0,1,5000);o=xz_shrt_ts_key(&d,&l,0,0,5010);
+  o=xz_shrt_ts_key(&d,&l,0,1,5100);assert(!o.swallow&&o.act==XZ_SHRT_TS_NONE);xz_shrt_ts_key(&d,&l,0,0,5110); /* no row before */
+  /* Held + jog: one row per step, rests 400 ms then loads; the release loads at once; jog swallowed while held. */
+  l.index=1;memset(&d,0,sizeof d);
+  o=xz_shrt_ts_jog(&d,&l,100,100,6000);assert(!o.swallow);        /* not held: stock's jog */
+  o=xz_shrt_ts_key(&d,&l,0,1,6000);assert(!o.swallow);             /* TRACK SEARCH back held (once: stock) */
+  o=xz_shrt_ts_jog(&d,&l,50,100,6010);assert(o.swallow&&o.act==XZ_SHRT_TS_NONE);
+  o=xz_shrt_ts_jog(&d,&l,250,100,6020);assert(o.act==XZ_SHRT_TS_STEP&&o.row==5);  /* 3 steps: 2, 4 (3 has no id), 5 */
+  assert(!xz_shrt_ts_tick(&d,6020+XZ_SHRT_TS_SETTLE_MS-1).act);
+  o=xz_shrt_ts_tick(&d,6020+XZ_SHRT_TS_SETTLE_MS);assert(o.act==XZ_SHRT_TS_LOAD&&o.row==5);
+  o=xz_shrt_ts_jog(&d,&l,-200,100,7000);assert(o.act==XZ_SHRT_TS_STEP&&o.row==0);
+  o=xz_shrt_ts_jog(&d,&l,-100,100,7010);assert(o.act==XZ_SHRT_TS_START);
+  o=xz_shrt_ts_key(&d,&l,0,0,7020);assert(o.act==XZ_SHRT_TS_LOAD&&o.row==0&&!o.swallow);
+  o=xz_shrt_ts_jog(&d,&l,500,100,7030);assert(!o.swallow);         /* released: stock's jog again */
+  /* Not MODERN's track (list unknown): stock's own TRACK SEARCH for every press and the jog. */
+  l.known=0;o=xz_shrt_ts_key(&d,&l,1,1,8000);assert(!o.swallow&&o.act==XZ_SHRT_TS_NONE);
+  o=xz_shrt_ts_jog(&d,&l,500,100,8010);assert(!o.swallow);xz_shrt_ts_key(&d,&l,1,0,8020);
+ }
+ puts("PASS TRACK SEARCH on DECK 1/2 over MODERN's list: next, back once/twice, held jog steps, rest and release loads");
  /* Notices: once per notice_seq, only while fresh, never empty. */
  uint32_t seen=0;memset(&s,0,sizeof s);
  assert(!xz_shrt_extra_notice(&seen,&s,5000));
@@ -1005,13 +1240,30 @@ static void extra_decks(void) {
  assert(cols[6].low==255&&cols[0].mid==10*255/99&&cols[32].high==255&&cols[1].high==0);
  assert(xz_shrt_bin_columns(bands,10,0,cols,64)==10&&cols[9].low==255);
  assert(xz_shrt_band_peak(bands,0)==1);
+ /* Masked peak/binning for progressive live stem waveforms: ignores unanalysed blocks and sets validity bits. */
+ {
+  static uint8_t mbands[1800*3];
+  memset(mbands,0,sizeof mbands);
+  for(int i=600;i<1200;i++){mbands[i*3]=100;mbands[i*3+1]=50;mbands[i*3+2]=25;}
+  uint8_t done1[3]={0,1,0},done_all[3]={1,1,1},done0[3]={0,0,0};
+  assert(xz_shrt_band_peak_masked(mbands,1800,done1,3,600)==100);
+  assert(xz_shrt_band_peak_masked(mbands,1800,done0,3,600)==1);
+  assert(xz_shrt_band_peak_masked(mbands,1800,done_all,3,600)==xz_shrt_band_peak(mbands,1800));
+  struct xz_shell_column mcols[18];uint8_t valid[(18+7)/8];
+  assert(xz_shrt_bin_columns_masked(mbands,1800,done1,3,600,100,mcols,valid,18)==18);
+  for(int i=0;i<18;i++){
+   int bit=(valid[i>>3]>>(i&7))&1;
+   if(i>=6&&i<12)assert(bit==1&&mcols[i].low==255&&mcols[i].mid==50*255/100);
+   else assert(bit==0&&mcols[i].low==0&&mcols[i].mid==0&&mcols[i].high==0);
+  }
+ }
  puts("PASS four decks: snapshot mapping, route flips, capabilities, LOAD/SEEK routing, refusals, notices, active deck, row copy, columns");
 }
 
 int main(int argc, char **argv) {
  assert(argc==2);
  fx_track_build(&track,1);
- key_table();verdicts();load_verdicts();contacts();touches();pushes();timed_holds();hand_off();playhead();commands();writable_settings();extra_decks();library(argv[1]);
+ key_table();verdicts();load_verdicts();contacts();touches();pushes();timed_holds();history_rule();on_air_rule();hand_off();playhead();commands();writable_settings();extra_decks();library(argv[1]);my_tags(argv[1]);
  puts("PASS shell runtime");
  return 0;
 }

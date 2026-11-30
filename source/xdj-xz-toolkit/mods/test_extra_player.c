@@ -202,6 +202,7 @@ static int resolve(int source, uint32_t id, struct xz_extra_track *out) {
   snprintf(out->anlz_dir, sizeof out->anlz_dir, "%s", anlz_dir);
   snprintf(out->title, sizeof out->title, "Track A"); snprintf(out->artist, sizeof out->artist, "Artist A");
   snprintf(out->key, sizeof out->key, "Fm"); out->track_bpm_x100 = 12000;
+  out->autoload_hot_cues = 1; /* flagged in rekordbox: its hot cues load under the stock default (p.55) */
   return 0;
  case 2:
   snprintf(out->path, sizeof out->path, "%s/48000.wav", fixtures);
@@ -347,6 +348,12 @@ static void load(int d, uint32_t id) {
  assert(input(e)); step();
 }
 static void seek(int d, int32_t ms) { struct xz_extra_deck_event e = event(d, XZ_EXTRA_IN_SEEK, 1); e.seek_ms = ms; assert(input(e)); step(); }
+/* The stock side-ring bend (firmware 1.26, extra_player.h) of a platter speed in normal speeds. */
+static double stock_bend(double v) {
+ double over = fabs(v) - .5, b = over > 0 ? .12 * over : 0;
+ if (b > .42) b = .42;
+ return v < 0 ? -b : b;
+}
 static void jog(int d, int32_t delta) { struct xz_extra_deck_event e = event(d, XZ_EXTRA_IN_JOG_TURN, 1); e.jog.delta = delta; assert(input(e)); }
 static void tempo(int d, int32_t at) { struct xz_extra_deck_event e = event(d, XZ_EXTRA_IN_TEMPO, 1); e.tempo_position = at; assert(input(e)); step(); }
 static uint64_t ms_frames(int d, int32_t ms) { return (uint64_t)ms * debug(d).source_rate / 1000u; }
@@ -482,11 +489,12 @@ static void test_players(void) {
  assert(view.deck[0].tempo_x100 == -500 && view.deck[0].bpm_x100 == 11400);
  tempo(0, 0);
 
- /* playing jog: a bend proportional to the ticks, gone 150 ms after the last */
+ /* playing jog: the stock bend of the platter speed the ticks give, gone 150 ms after the last */
  jog(0, 25); step();
- assert(fabs(debug(0).speed - (1.0 + 25 * XZ_XP_BEND_PER_TICK)) < 1e-6);
+ assert(fabs(debug(0).speed - (1.0 + stock_bend(25 * XZ_XP_BEND_SPEED_PER_TICK))) < 1e-6);
+ assert(debug(0).speed > 1.0);
  clock_ms += 75;
- assert(fabs(debug(0).speed - (1.0 + 12.5 * XZ_XP_BEND_PER_TICK)) < 1e-3);
+ assert(fabs(debug(0).speed - (1.0 + stock_bend(12.5 * XZ_XP_BEND_SPEED_PER_TICK))) < 1e-3);
  clock_ms += 75;
  assert(debug(0).speed == 1.0);
  jog(0, 10000); step();
@@ -935,6 +943,8 @@ static void test_vinyl(void) {
   assert(fabs(f.captured[0][n*2+ch]-.5*sin(6.283185307179586*440*(ms_frames(0,500)+n)/44100.0))<.001);
  hold(0,XZ_EXTRA_IN_PLAY,1);hold(0,XZ_EXTRA_IN_MASTER_TEMPO,1);tempo(0,0);seek(0,500);
  hold(0,XZ_EXTRA_IN_VINYL,1);assert(view.deck[0].vinyl);
+ /* Measure raw instant platter hold/scratch PCM exactness with knob at 0 ms first, then restore center for brake check. */
+ {struct xz_extra_deck_event k=event(0,XZ_EXTRA_IN_VINYL_SPEED,0);k.tempo_position=-XZ_EXTRA_TEMPO_SPAN;assert(input(k));step();}
  hold(0,XZ_EXTRA_IN_PLAY,1);hold(1,XZ_EXTRA_IN_PLAY,1);advance(200);
  hold(0,XZ_EXTRA_IN_JOG_TOUCH,1);
  assert(debug(0).state==XZ_XP_SCRATCHING&&!view.deck[0].playing);
@@ -965,6 +975,7 @@ static void test_vinyl(void) {
  assert(debug(0).position==at&&f.submits[0]==submits);
  hold(0,XZ_EXTRA_IN_JOG_TOUCH,0);advance(100);
  assert(debug(0).state==XZ_XP_PLAYING&&debug(0).position>at&&view.deck[0].playing);
+ {struct xz_extra_deck_event k=event(0,XZ_EXTRA_IN_VINYL_SPEED,0);k.tempo_position=0;assert(input(k));step();}
  hold(0,XZ_EXTRA_IN_PLAY,1);
  assert(debug(0).state==XZ_XP_PLAYING);advance(400);assert(debug(0).state==XZ_XP_CUED);
  hold(0,XZ_EXTRA_IN_JOG_TOUCH,1);at=debug(0).position;
@@ -1377,7 +1388,7 @@ static void test_sync_coordinator(void){
      beat again by itself (stock: no second SYNC press). */
   seek(master_deck,750);advance(50);assert(view.deck[slave].sync.requested&&!view.deck[slave].sync.locked);
   advance(2000);assert(view.deck[slave].sync.requested&&view.deck[slave].sync.locked);
-  jog(slave,8);step();assert(view.deck[slave].sync.requested&&!view.deck[slave].sync.locked);
+  jog(slave,40);step();assert(view.deck[slave].sync.requested&&!view.deck[slave].sync.locked);
   for(unsigned elapsed=0;elapsed<2000;elapsed+=10){advance(10);sync_trace("manual_bend_recovery",master_deck,slave);}
   fprintf(stderr,"manual recovery locked=%d reason=%d error_us=%g underrun=%llu/%llu\n",view.deck[slave].sync.locked,view.deck[slave].sync.reason,actual_sync_error(master_deck,slave)*1000000,(unsigned long long)f.position.deck[master_deck].underrun_frames,(unsigned long long)f.position.deck[slave].underrun_frames);
   /* S4 (stock-sync-spec.md): a side nudge on the follower is kept as a beat offset (sync.offset, the SYNC lamp
@@ -1558,6 +1569,8 @@ static void test_quantize_parity(void){
  assert(input(held));step();jumps=f.flushes[0];held.held=1;advance(1000);assert(input(held));step();
  /* The press at ~720 ms set IN on the beat at 600 ms; the hold makes it a 4-beat loop from there. */
  assert(debug(0).loop_active&&debug(0).loop_in==ms_frames(0,600)&&debug(0).loop_out==ms_frames(0,2000));
+ /* decks34 A1: still inside the four beats a second later, so no jump back to IN (p.49). */
+ assert(f.flushes[0]==jumps&&completed_tag(0)>ms_frames(0,1600));
  hold(0,XZ_EXTRA_IN_LOOP_IN,0);hold(0,XZ_EXTRA_IN_RELOOP,1);hold(0,XZ_EXTRA_IN_RELOOP,0);
  /* LOOP OUT without LOOP IN uses the current cue point as IN (p.47). */
  hold(0,XZ_EXTRA_IN_PLAY,1);hold(0,XZ_EXTRA_IN_PLAY,0);
@@ -1565,6 +1578,9 @@ static void test_quantize_parity(void){
  hold(0,XZ_EXTRA_IN_PLAY,1);hold(0,XZ_EXTRA_IN_PLAY,0);advance(20);seek(0,1580);
  hold(0,XZ_EXTRA_IN_LOOP_OUT,1);hold(0,XZ_EXTRA_IN_LOOP_OUT,0);
  assert(debug(0).loop_active&&debug(0).loop_in==ms_frames(0,600)&&debug(0).loop_out==ms_frames(0,1600));
+ /* decks34 A2: OUT snapped ahead to 1600 ms, so the deck plays on to it and only then wraps (p.47, p.116). */
+ xz_xp_read(p,&view);assert(view.deck[0].elapsed_ms>=1570);
+ advance(10);assert(view.deck[0].elapsed_ms>=1580);advance(50);assert(view.deck[0].elapsed_ms<700);
  hold(0,XZ_EXTRA_IN_RELOOP,1);hold(0,XZ_EXTRA_IN_RELOOP,0);
  /* Beat loop pad starts on the beat at or before the press. */
  mode(0,XZ_EXTRA_PAD_BEAT_LOOP,0);seek(0,1320);advance(20);pad_key(0,2,1);pad_key(0,2,0);
@@ -1587,11 +1603,11 @@ static void test_quantize_parity(void){
  uint64_t paused=debug(0).position;advance(300);
  hold(0,XZ_EXTRA_IN_PLAY,1);hold(0,XZ_EXTRA_IN_PLAY,0);
  assert(debug(0).state==XZ_XP_PLAYING&&!view.deck[0].slip_active&&debug(0).position>paused+ms_frames(0,500));
- /* Tempo moves in the stock steps: 0.02 % at +-6, 0.05 % at +-10/16, 0.5 % at WIDE. */
+ /* Tempo moves in the stock steps, truncated toward zero: 0.02 % at +-6, 0.05 % at +-10/16, 0.5 % at WIDE. */
  tempo(1,1234);assert(view.deck[1].tempo_x100%5==0);                       /* +-10 */
  hold(1,XZ_EXTRA_IN_TEMPO_RANGE,1);hold(1,XZ_EXTRA_IN_TEMPO_RANGE,0);      /* +-16 */
  hold(1,XZ_EXTRA_IN_TEMPO_RANGE,1);hold(1,XZ_EXTRA_IN_TEMPO_RANGE,0);      /* WIDE */
- tempo(1,1234);assert(view.deck[1].tempo_x100%50==0&&view.deck[1].tempo_x100==1250);
+ tempo(1,1234);assert(view.deck[1].tempo_x100%50==0&&view.deck[1].tempo_x100==1200);
  hold(1,XZ_EXTRA_IN_TEMPO_RANGE,1);hold(1,XZ_EXTRA_IN_TEMPO_RANGE,0);      /* +-6 */
  tempo(1,1234);assert(view.deck[1].tempo_x100%2==0&&view.deck[1].tempo_x100==74);
  tempo(1,-1234);assert(view.deck[1].tempo_x100==-74);
@@ -1717,8 +1733,187 @@ static void test_completed_timeline(void){
  puts("PASS completed PCM timeline signed bend/scratch, queued motion, pauses, discontinuity and route anchors");
 }
 static int order_stale;
+/* Super Fast Search (manual p.41): SEARCH held + jog scans in the jog's direction at a speed that follows the
+   turn, between the SEARCH scan rate and the platter-top maximum; a still jog returns to normal playback while
+   SEARCH stays held; releasing SEARCH ends it. */
+/* The fixture tracks last two seconds: at_ms >= 0 seeks there before each pass so a long turn never reaches the end. */
+static void turn_for(int d,int32_t ticks,unsigned passes,int32_t at_ms){for(unsigned i=0;i<passes;i++){if(at_ms>=0)seek(d,at_ms);jog(d,ticks);advance(10);}}
+static void test_super_fast_search(void){
+ wire_horizon=0;position_interval=position_noise=position_blocked=0;threaded_clock=0;
+ struct xz_xp_env env={{NULL,fake_link,fake_submit,fake_flush,fake_position,fake_transition},now_ms,resolve,master_bpm,NULL,NULL,0,0};
+ p=xz_xp_create(&env);assert(p);fake_route(1700);step();load(0,1);
+ seek(0,200);hold(0,XZ_EXTRA_IN_PLAY,1);hold(0,XZ_EXTRA_IN_PLAY,0);advance(20);
+ /* Without SEARCH the jog still bends (p.44). */
+ jog(0,30);step();assert(debug(0).speed>1.0&&debug(0).speed<1.0+XZ_XP_BEND_MAX+1e-9);
+ advance(XZ_XP_BEND_DECAY_MS+10);assert(debug(0).speed==1.0);
+ struct xz_extra_deck_event s=event(0,XZ_EXTRA_IN_SEARCH,1);
+ assert(input(s));step();assert(debug(0).speed==XZ_XP_SCAN_RATE);
+ /* A slow turn (under half a turn a second) keeps the scan rate. */
+ turn_for(0,1,40,200);assert(debug(0).speed==XZ_XP_SCAN_RATE);
+ /* About 0.83 turns a second: about 6.7x. */
+ turn_for(0,3,40,200);
+ double medium=3.0*1000.0/(10.0*XZ_XP_JOG_TICKS_PER_REV)*XZ_XP_FAST_SEARCH_RATE_PER_REV_S;
+ assert(fabs(debug(0).speed-medium)<0.2*medium);
+ /* A fast turn is held at the platter-top maximum. */
+ turn_for(0,XZ_XP_JOG_TICKS_PER_REV/10,10,200);assert(debug(0).speed==XZ_XP_SCRATCH_RATE_MAX);
+ uint64_t from=completed_tag(0);turn_for(0,XZ_XP_JOG_TICKS_PER_REV/10,5,-1);
+ assert(completed_tag(0)>from+ms_frames(0,200));            /* well over 4x for 50 ms */
+ /* With the packet's speed value the speed is stock's measured one (1.0 -> about 30x): 8x rendered, the rest leapt. */
+ {
+  seek(0,0);advance(20);
+  uint64_t at0=debug(0).position;
+  for(int i=0;i<4;i++){struct xz_extra_deck_event e=event(0,XZ_EXTRA_IN_JOG_TURN,1);e.jog.delta=8;e.jog.speed=1.0f;e.jog.speed_known=1;
+   assert(input(e));advance(10);}
+  double want=(XZ_XP_FAST_SEARCH_STOCK_BASE+XZ_XP_FAST_SEARCH_STOCK_PER_SPEED)*40.0;  /* ms of track in 40 ms */
+  double got=(double)(debug(0).position-at0)*1000.0/(double)ms_frames(0,1000);
+  fprintf(stderr,"STOCK FAST SEARCH: %.0f ms of track in 40 ms (stock curve %.0f), speed %.1f\n",got,want,debug(0).speed);
+  seek(0,200);advance(XZ_XP_FAST_SEARCH_QUIET_MS+20);
+  if(debug(0).state!=XZ_XP_PLAYING){hold(0,XZ_EXTRA_IN_PLAY,1);hold(0,XZ_EXTRA_IN_PLAY,0);advance(20);}
+  assert(debug(0).state==XZ_XP_PLAYING);
+  assert(got>0.5*want&&got<1.5*want&&"STOCK_FAST_SEARCH_SPEED");
+ }
+ /* The jog turned back scans backwards, although SEARCH forward is held. */
+ turn_for(0,-XZ_XP_JOG_TICKS_PER_REV/10,10,1500);
+ from=completed_tag(0);turn_for(0,-XZ_XP_JOG_TICKS_PER_REV/10,5,-1);assert(completed_tag(0)<from);
+ assert(!view.deck[0].reverse);
+ /* The jog stops: normal playback resumes with SEARCH still held (p.41). */
+ advance(XZ_XP_FAST_SEARCH_QUIET_MS+20);assert(debug(0).speed==1.0&&debug(0).state==XZ_XP_PLAYING);
+ from=completed_tag(0);advance(100);assert(completed_tag(0)>from&&completed_tag(0)<from+ms_frames(0,150));
+ /* Turned again: fast again; SEARCH released: normal playback. */
+ turn_for(0,XZ_XP_JOG_TICKS_PER_REV/10,10,200);assert(debug(0).speed==XZ_XP_SCRATCH_RATE_MAX);
+ s.pressed=0;assert(input(s));step();assert(debug(0).speed==1.0);
+ from=completed_tag(0);advance(100);assert(completed_tag(0)>from&&completed_tag(0)<from+ms_frames(0,150));
+ /* SEARCH back held and released during a forward Super Fast Search ends it on the last release only. */
+ s.pressed=1;s.hot_cue=0;assert(input(s));step();
+ struct xz_extra_deck_event b=event(0,XZ_EXTRA_IN_SEARCH,1);b.hot_cue=1;assert(input(b));step();
+ turn_for(0,XZ_XP_JOG_TICKS_PER_REV/10,10,200);
+ b.pressed=0;assert(input(b));step();assert(debug(0).speed==XZ_XP_SCRATCH_RATE_MAX);
+ s.pressed=0;assert(input(s));step();assert(debug(0).speed==1.0);
+ /* Paused, SEARCH held: the jog still moves the position by frames (p.44), no scan. */
+ hold(0,XZ_EXTRA_IN_PLAY,1);hold(0,XZ_EXTRA_IN_PLAY,0);seek(0,100);
+ s.pressed=1;assert(input(s));step();uint64_t at=debug(0).position;
+ jog(0,XZ_XP_JOG_TICKS_PER_REV/2);jog(0,XZ_XP_JOG_TICKS_PER_REV/2);step();
+ assert(debug(0).state==XZ_XP_CUED&&debug(0).position==at+(uint64_t)44100*XZ_XP_SEARCH_MS_PER_REV/1000);
+ s.pressed=0;assert(input(s));step();
+ xz_xp_destroy(p);p=NULL;
+ puts("PASS Super Fast Search: SEARCH held + jog scans by the jog's direction and speed, rests to normal play, ends on release");
+}
 static int order_resolve(int source,uint32_t id,uint64_t generation,struct xz_extra_track *out){
  return order_stale?-1:checked_counted(source,id,generation,out);
+}
+/* Super Fast Track Search (manual p.41): TRACK SEARCH held + jog moves through the saved order's tracks, one
+   per XZ_XP_TRACK_SEARCH_STEP_TICKS, and loads only the track the jog stops on (or the one reached when
+   TRACK SEARCH is released). */
+static void test_super_fast_track_search(void){
+ uint32_t ids[]={1,2,4,1,2};uint8_t kinds[]={1,1,1,1,1};
+ struct xz_xp_env env={{NULL,fake_link,fake_submit,fake_flush,fake_position,fake_transition},now_ms,resolve,master_bpm,NULL,order_resolve,0,0};
+ p=xz_xp_create(&env);assert(p);fake_route(520);step();
+ struct xz_extra_order *order=xz_extra_order_create(1,42,ids,kinds,5,1);assert(order);
+ struct xz_extra_deck_event e=event(0,XZ_EXTRA_IN_LOAD,1);e.load.source=1;e.load.track_id=1;
+ e.load.media_generation=42;e.load.route_epoch=520;e.load.order=order;e.load.order_index=0;
+ assert(input(e));xz_extra_order_release(order);step();assert(!strcmp(view.deck[0].title,"Track A"));
+ struct xz_extra_deck_event next=event(0,XZ_EXTRA_IN_TRACK_NEXT,1);
+ assert(input(next));step();assert(!strcmp(view.deck[0].title,"Track B")); /* the press itself: next track */
+ unsigned flushes_before=f.flushes[0];
+ jog(0,XZ_XP_TRACK_SEARCH_STEP_TICKS/2);step();assert(!strcmp(view.deck[0].title,"Track B"));
+ jog(0,XZ_XP_TRACK_SEARCH_STEP_TICKS-XZ_XP_TRACK_SEARCH_STEP_TICKS/2);step();
+ assert(!strcmp(view.deck[0].title,"Track B")&&!strcmp(view.notice,"TRACK 3 OF 5")); /* stepped, not loaded */
+ assert(f.flushes[0]==flushes_before&&debug(0).state==XZ_XP_CUED);
+ advance(XZ_XP_TRACK_SEARCH_SETTLE_MS+20);assert(!strcmp(view.deck[0].title,"AIFF")); /* the jog rested */
+ /* Still held: two steps back, then release loads the track reached at once. */
+ jog(0,-2*(int32_t)XZ_XP_TRACK_SEARCH_STEP_TICKS);step();
+ assert(!strcmp(view.deck[0].title,"AIFF")&&!strcmp(view.notice,"TRACK 1 OF 5"));
+ next.pressed=0;assert(input(next));step();assert(!strcmp(view.deck[0].title,"Track A"));
+ /* Released: the jog is an ordinary paused jog again (p.44). */
+ uint64_t at=debug(0).position;jog(0,XZ_XP_JOG_TICKS_PER_REV);step();
+ assert(!strcmp(view.deck[0].title,"Track A")&&debug(0).position>at);
+ /* The list's ends: a step past them changes nothing. */
+ next.pressed=1;assert(input(next));step();assert(!strcmp(view.deck[0].title,"Track B"));
+ jog(0,-10*(int32_t)XZ_XP_TRACK_SEARCH_STEP_TICKS);step();assert(!strcmp(view.notice,"TRACK 1 OF 5"));
+ jog(0,-(int32_t)XZ_XP_TRACK_SEARCH_STEP_TICKS);step();assert(!strcmp(view.notice,"START OF TRACK LIST"));
+ jog(0,(int32_t)XZ_XP_TRACK_SEARCH_STEP_TICKS);step();assert(!strcmp(view.notice,"TRACK 2 OF 5"));
+ /* Back on the loaded row: nothing to load. */
+ next.pressed=0;assert(input(next));step();assert(!strcmp(view.deck[0].title,"Track B"));
+ advance(XZ_XP_TRACK_SEARCH_SETTLE_MS+20);assert(!strcmp(view.deck[0].title,"Track B"));
+ xz_xp_destroy(p);p=NULL;assert(!xz_extra_order_live());
+ /* No saved order: held + jog says so and moves nothing. */
+ p=xz_xp_create(&env);assert(p);fake_route(521);step();load(0,1);
+ next.pressed=1;assert(input(next));step();
+ jog(0,XZ_XP_TRACK_SEARCH_STEP_TICKS);step();assert(!strcmp(view.notice,"NO SAVED TRACK ORDER / NEXT UNAVAILABLE"));
+ assert(!strcmp(view.deck[0].title,"Track A"));
+ next.pressed=0;assert(input(next));step();
+ xz_xp_destroy(p);p=NULL;
+ puts("PASS Super Fast Track Search: TRACK SEARCH held + jog steps the saved order and loads where the jog stops");
+}
+/* HOT CUE AUTO LOAD (manual p.55) as decks 1/2 follow it. The fixture's track 1 has rekordbox hot cues at pads A
+   and H. Flagged in rekordbox, its cues load under rekordbox SETTING (the stock default, also before any value is
+   published) except by track search; unflagged, only ON loads them; OFF loads none. HOT CUE CALL still reaches
+   the stored cues when the pads load empty. */
+static int flag_track_1=1;
+static int autoload_resolve(int source,uint32_t id,uint64_t generation,struct xz_extra_track *out){
+ int rc=order_resolve(source,id,generation,out);if(!rc&&id==1)out->autoload_hot_cues=flag_track_1;return rc;
+}
+static void test_hot_cue_auto_load(void){
+ uint32_t ids[]={2,1};uint8_t kinds[]={1,1};
+ for(int mode=-1;mode<=XZ_XP_HOT_CUE_AUTO_LOAD_LIBRARY;mode++)for(int flagged=0;flagged<2;flagged++)for(int search=0;search<2;search++){
+  struct xz_xp_env env={{NULL,fake_link,fake_submit,fake_flush,fake_position,fake_transition},now_ms,resolve,master_bpm,NULL,autoload_resolve,0,0};
+  p=xz_xp_create(&env);assert(p);fake_route(540);step();
+  if(mode>=0)xz_xp_set_hot_cue_auto_load(p,mode);
+  flag_track_1=flagged;
+  struct xz_extra_order *order=xz_extra_order_create(1,42,ids,kinds,2,1);assert(order);
+  struct xz_extra_deck_event e=event(0,XZ_EXTRA_IN_LOAD,1);e.load.source=1;e.load.media_generation=42;e.load.route_epoch=540;
+  e.load.order=order;e.load.order_index=search?0:1;e.load.track_id=search?2:1;
+  assert(input(e));xz_extra_order_release(order);step();
+  if(search)press(0,XZ_EXTRA_IN_TRACK_NEXT); /* track 1 arrives by TRACK SEARCH */
+  assert(!strcmp(view.deck[0].title,"Track A"));
+  int effective=mode<0?XZ_XP_HOT_CUE_AUTO_LOAD_LIBRARY:mode;
+  int up=effective==XZ_XP_HOT_CUE_AUTO_LOAD_ON||(effective==XZ_XP_HOT_CUE_AUTO_LOAD_LIBRARY&&flagged&&!search);
+  assert(view.deck[0].hot_cue[0].set==up&&view.deck[0].hot_cue[7].set==up);
+  if(!up){
+   /* HOT CUE CALL (p.54): the stored cues are there to call up; pad A chosen, H left out. */
+   assert(view.deck[0].pad_mode==XZ_EXTRA_PAD_HOT_CUE);
+   struct xz_extra_deck_event mode_key=event(0,XZ_EXTRA_IN_PAD_MODE,1);mode_key.hot_cue=XZ_EXTRA_PAD_HOT_CUE;
+   assert(input(mode_key));mode_key.pressed=0;assert(input(mode_key));step();
+   assert(view.deck[0].pad_mode==XZ_EXTRA_PAD_CALL);
+   struct xz_extra_deck_event pad=event(0,XZ_EXTRA_IN_HOT_CUE,1);pad.hot_cue=0;assert(input(pad));pad.pressed=0;assert(input(pad));step();
+   mode_key.pressed=1;assert(input(mode_key));mode_key.pressed=0;assert(input(mode_key));step();
+   assert(view.deck[0].pad_mode==XZ_EXTRA_PAD_HOT_CUE);
+   assert(view.deck[0].hot_cue[0].set&&view.deck[0].hot_cue[0].ms==300&&!view.deck[0].hot_cue[7].set);
+  }
+  xz_xp_destroy(p);p=NULL;assert(!xz_extra_order_live());
+ }
+ flag_track_1=1;
+ puts("PASS HOT CUE AUTO LOAD: OFF, ON and rekordbox SETTING (default) by track flag and track search; CALL reaches stored cues");
+}
+/* AUTO PLAY MODE (manual pp.40, 120): on, a track played to its end loads the next track of the browsed order
+   and plays it from its start; off, or after the last track, the deck stays at the end. */
+static void test_auto_play(void){
+ uint32_t ids[]={1,2};uint8_t kinds[]={1,1};
+ for(int on=0;on<2;on++){
+  struct xz_xp_env env={{NULL,fake_link,fake_submit,fake_flush,fake_position,fake_transition},now_ms,resolve,master_bpm,NULL,order_resolve,0,0};
+  p=xz_xp_create(&env);assert(p);fake_route(530+on);step();xz_xp_set_auto_play(p,on);
+  struct xz_extra_order *order=xz_extra_order_create(1,42,ids,kinds,2,1);assert(order);
+  struct xz_extra_deck_event e=event(0,XZ_EXTRA_IN_LOAD,1);e.load.source=1;e.load.track_id=1;
+  e.load.media_generation=42;e.load.route_epoch=530+on;e.load.order=order;e.load.order_index=0;
+  assert(input(e));xz_extra_order_release(order);step();assert(!strcmp(view.deck[0].title,"Track A"));
+  press(0,XZ_EXTRA_IN_PLAY);
+  for(int t=0;t<400&&debug(0).state==XZ_XP_PLAYING&&!strcmp(view.deck[0].title,"Track A");t++)advance(10);
+  advance(30);
+  if(!on){assert(!strcmp(view.deck[0].title,"Track A")&&debug(0).state==XZ_XP_ENDED);}
+  else{
+   assert(!strcmp(view.deck[0].title,"Track B")&&debug(0).state==XZ_XP_PLAYING&&debug(0).cue==0);
+   uint64_t at=debug(0).position;advance(100);assert(debug(0).position>at);
+   /* The last track of the order ends and stays ended. */
+   for(int t=0;t<400&&debug(0).state==XZ_XP_PLAYING;t++)advance(10);
+   advance(30);assert(!strcmp(view.deck[0].title,"Track B")&&debug(0).state==XZ_XP_ENDED);
+   /* A paused jog to the end is not a track played to its end. */
+   e.load.route_epoch=530+on;order=xz_extra_order_create(1,42,ids,kinds,2,1);assert(order);e.load.order=order;
+   assert(input(e));xz_extra_order_release(order);step();assert(!strcmp(view.deck[0].title,"Track A"));
+   jog(0,1000000);step();assert(debug(0).state==XZ_XP_ENDED);advance(50);assert(!strcmp(view.deck[0].title,"Track A"));
+  }
+  xz_xp_destroy(p);p=NULL;assert(!xz_extra_order_live());
+ }
+ puts("PASS AUTO PLAY MODE: next track of the browsed order plays from its start; off, last track or a jog to the end stays");
 }
 static void test_ordered_next(void){
  uint32_t ids[]={1,2,2,3};uint8_t kinds[]={1,1,1,1};
@@ -1945,6 +2140,119 @@ static void test_mods_cue(void){
  xz_xp_destroy(p);p=NULL;puts("PASS MODS Gate/Smart Cue: both software decks, release return, overlapping pads, PLAY latch, recall-only follow, queued policy and load reset");
 }
 
+#include "audio/stem_media.h"
+/* AUTO CUE LEVEL (manual p.117): 0.5 s silence, 0.5 s at -54 dBFS, then -30 dBFS. The first sound is found at each
+   level's threshold: -78/-60 dB at 0.5 s, -48/-36 dB at 1 s; a level above all sound finds none. */
+static void test_auto_cue_level(void){
+ char path[600];snprintf(path,sizeof path,"%s/autocue.wav",fixtures);
+ FILE *w=fopen(path,"wb");assert(w);
+ const uint32_t rate=44100,frames=rate*2;
+ uint32_t data=frames*4,riff=36+data,fmt=16,byte_rate=rate*4;uint16_t pcm=1,ch=2,align=4,bits=16;
+ fwrite("RIFF",1,4,w);fwrite(&riff,4,1,w);fwrite("WAVEfmt ",1,8,w);fwrite(&fmt,4,1,w);fwrite(&pcm,2,1,w);fwrite(&ch,2,1,w);
+ fwrite(&rate,4,1,w);fwrite(&byte_rate,4,1,w);fwrite(&align,2,1,w);fwrite(&bits,2,1,w);fwrite("data",1,4,w);fwrite(&data,4,1,w);
+ for(uint32_t i=0;i<frames;i++){
+  double a=i<rate/2?0:i<rate?pow(10,-54/20.0):pow(10,-30/20.0);
+  int16_t s=(int16_t)lrint(32767*a*(i%2?1:-1));fwrite(&s,2,1,w);fwrite(&s,2,1,w);
+ }
+ fclose(w);
+ struct xz_stem_media *m=xz_stem_media_open(path,0);assert(m);
+ uint64_t n=xz_stem_media_frames(m);assert(n==frames);
+ int64_t at78=xz_xp_first_sound(m,n,rate,-78),at60=xz_xp_first_sound(m,n,rate,-60),at48=xz_xp_first_sound(m,n,rate,-48),
+         at36=xz_xp_first_sound(m,n,rate,-36),none=xz_xp_first_sound(m,n,rate,-6);
+ xz_stem_media_close(m);
+ assert(at78==rate/2&&at60==rate/2&&"AUTO_CUE_LEVEL_LOW");
+ assert(at48==rate&&at36==rate&&"AUTO_CUE_LEVEL_HIGH");
+ assert(none==-1&&"AUTO_CUE_LEVEL_NONE");
+ printf("PASS AUTO CUE LEVEL: -78/-60 dB at %lld, -48/-36 dB at %lld frames, -6 dB none\n",(long long)at60,(long long)at48);
+}
+/* decks34 stream (fb1125/decks34): stock-parity fixes of decks 3/4 that show on the 2 s fixture. Track 1: beats at
+   100/600/1100/1600 ms. The measurements with numbers are fb1125/decks34/host/probe34.c. */
+static int32_t heard34(void){xz_xp_read(p,&view);return view.deck[0].elapsed_ms;}
+static void until34(int32_t ms){for(int i=0;i<400&&heard34()<ms;i++)advance(10);assert(heard34()>=ms);}
+static void test_decks34(void){
+ wire_horizon=0;position_interval=position_noise=position_blocked=pump_turn_frames=0;threaded_clock=0;
+ struct xz_xp_env env={{NULL,fake_link,fake_submit,fake_flush,fake_position,fake_transition},now_ms,resolve,master_bpm,NULL,NULL,0,0};
+ p=xz_xp_create(&env);assert(p);fake_route(1);step();master=0;
+ /* A3: SLIP on, RELOOP plays the loop over a running background; EXIT returns to it (p.58, p.61). */
+ load(0,1);seek(0,250);press(0,XZ_EXTRA_IN_PLAY);until34(300);
+ press(0,XZ_EXTRA_IN_LOOP_IN);until34(600);press(0,XZ_EXTRA_IN_LOOP_OUT);
+ press(0,XZ_EXTRA_IN_RELOOP);press(0,XZ_EXTRA_IN_SLIP);
+ until34(700);
+ int32_t from=heard34();press(0,XZ_EXTRA_IN_RELOOP);assert(view.deck[0].loop.active&&view.deck[0].slip_active);
+ advance(300);press(0,XZ_EXTRA_IN_RELOOP);advance(20);
+ assert(!view.deck[0].loop.active&&abs(heard34()-(from+320))<=40);
+ press(0,XZ_EXTRA_IN_SLIP);press(0,XZ_EXTRA_IN_PLAY);
+ /* A4: QUANTIZE on, REV turns at the next beat (1100 ms), not at the press (p.42, p.116); a second press before
+    it takes the turn back. */
+ press(0,XZ_EXTRA_IN_QUANTIZE);assert(view.deck[0].quantize);
+ seek(0,650);press(0,XZ_EXTRA_IN_PLAY);advance(100);
+ press(0,XZ_EXTRA_IN_REVERSE);assert(!view.deck[0].reverse);
+ int32_t top=0;while(!view.deck[0].reverse&&heard34()<1300){if(heard34()>top)top=heard34();advance(10);}
+ if(heard34()>top)top=heard34();
+ assert(view.deck[0].reverse&&top>=1070&&top<=1110);
+ advance(100);assert(heard34()<1100&&heard34()>950);
+ press(0,XZ_EXTRA_IN_REVERSE);press(0,XZ_EXTRA_IN_REVERSE);advance(600);   /* reserved, then taken back */
+ assert(view.deck[0].reverse);
+ press(0,XZ_EXTRA_IN_PLAY);press(0,XZ_EXTRA_IN_QUANTIZE);press(0,XZ_EXTRA_IN_REVERSE);assert(!view.deck[0].reverse);
+ /* A9: paused inside a loop, 4/8BEAT halves the loop and SHIFT + 4/8BEAT doubles it; no memory point is called
+    (track 1 has one at 500 ms), the position and the cue stay (p.49). */
+ load(0,1);seek(0,1000);press(0,XZ_EXTRA_IN_PLAY);until34(1100);
+ press(0,XZ_EXTRA_IN_LOOP_IN);until34(1900);press(0,XZ_EXTRA_IN_LOOP_OUT);
+ advance(200);press(0,XZ_EXTRA_IN_PLAY);assert(!view.deck[0].playing&&view.deck[0].loop.active);
+ int32_t pos=heard34(),cue=view.deck[0].cue_ms,in=view.deck[0].loop.in_ms,length=view.deck[0].loop.out_ms-in;
+ press(0,XZ_EXTRA_IN_LOOP_4_8);
+ assert(view.deck[0].loop.active&&view.deck[0].loop.in_ms==in&&abs(view.deck[0].loop.out_ms-in-length/2)<=1);
+ assert(view.deck[0].cue_ms==cue&&!view.deck[0].playing&&(heard34()==pos||heard34()<in+length/2));
+ {struct xz_extra_deck_event e=event(0,XZ_EXTRA_IN_LOOP_4_8,1);e.shift=1;assert(input(e));e.pressed=0;assert(input(e));step();}
+ assert(view.deck[0].loop.active&&abs(view.deck[0].loop.out_ms-in-length)<=1&&view.deck[0].cue_ms==cue);
+ /* D1: VINYL + SLIP, the platter held still 300 ms: on release playback goes on from the background (p.59). */
+ load(0,1);press(0,XZ_EXTRA_IN_VINYL);press(0,XZ_EXTRA_IN_SLIP);seek(0,200);press(0,XZ_EXTRA_IN_PLAY);until34(400);
+ int32_t touch=heard34();uint32_t touched=clock_ms;
+ hold(0,XZ_EXTRA_IN_JOG_TOUCH,1);assert(view.deck[0].slip_active);advance(300);
+ hold(0,XZ_EXTRA_IN_JOG_TOUCH,0);advance(20);
+ assert(view.deck[0].playing&&!view.deck[0].slip_active&&abs(heard34()-(touch+(int32_t)(clock_ms-touched)))<=30);
+ press(0,XZ_EXTRA_IN_PLAY);advance(400);press(0,XZ_EXTRA_IN_SLIP);
+ /* D2: VINYL, playing, platter held: a needle search moves the position and the deck stays held (p.63, p.43). */
+ seek(0,300);press(0,XZ_EXTRA_IN_PLAY);until34(400);hold(0,XZ_EXTRA_IN_JOG_TOUCH,1);advance(30);
+ seek(0,1500);advance(50);
+ assert(debug(0).state==XZ_XP_SCRATCHING&&abs(to_ms_test(0,debug(0).position)-1500)<=10);
+ hold(0,XZ_EXTRA_IN_JOG_TOUCH,0);advance(60);
+ assert(view.deck[0].playing&&heard34()>=1500&&heard34()<1600);
+ press(0,XZ_EXTRA_IN_PLAY);press(0,XZ_EXTRA_IN_VINYL);
+ /* D3: synced to 126 BPM, the hand moves the held-back slider to +2 %; SYNC off keeps +5 %, a reload plays at +2 %
+    (p.64). */
+ load(0,1);press(0,XZ_EXTRA_IN_PLAY);master=12600;press(0,XZ_EXTRA_IN_SYNC);advance(30);
+ assert(view.deck[0].sync.requested&&view.deck[0].tempo_x100==500);
+ {struct xz_extra_deck_event slider=event(0,XZ_EXTRA_IN_TEMPO,1);slider.held=1;slider.tempo_position=XZ_EXTRA_TEMPO_SPAN/5;
+  assert(input(slider));step();}
+ advance(20);assert(view.deck[0].tempo_x100==500);
+ press(0,XZ_EXTRA_IN_SYNC);advance(20);assert(!view.deck[0].sync.requested&&view.deck[0].tempo_x100==500);
+ load(0,1);advance(20);assert(view.deck[0].tempo_x100==200&&fabs(debug(0).speed-1.02)<1e-9);
+ master=0;press(0,XZ_EXTRA_IN_PLAY);
+ /* D4: QUANTIZE on, a loop hot cue (600..1100 on pad C) pressed half a beat after 1100: it starts on the next beat
+    (1600), from IN (p.116), not at the press. */
+ load(0,1);press(0,XZ_EXTRA_IN_QUANTIZE);assert(view.deck[0].quantize);
+ seek(0,550);press(0,XZ_EXTRA_IN_PLAY);until34(620);press(0,XZ_EXTRA_IN_LOOP_IN);until34(1080);press(0,XZ_EXTRA_IN_LOOP_OUT);
+ assert(view.deck[0].loop.active&&view.deck[0].loop.in_ms==600&&view.deck[0].loop.out_ms==1100);
+ {struct xz_extra_deck_event e=event(0,XZ_EXTRA_IN_HOT_CUE,1);e.hot_cue=2;assert(input(e));step();e.pressed=0;assert(input(e));step();}
+ assert(view.deck[0].hot_cue[2].set&&view.deck[0].hot_cue[2].end_ms==1100);
+ press(0,XZ_EXTRA_IN_RELOOP);seek(0,1300);advance(50);
+ {struct xz_extra_deck_event e=event(0,XZ_EXTRA_IN_HOT_CUE,1);e.hot_cue=2;assert(input(e));step();e.pressed=0;assert(input(e));step();}
+ assert(!view.deck[0].loop.active&&heard34()>1300);
+ int32_t last=heard34();for(int i=0;i<40&&!view.deck[0].loop.active;i++){last=heard34();advance(10);}
+ assert(view.deck[0].loop.active&&last>=1570&&last<=1600&&heard34()>=600&&heard34()<640);
+ press(0,XZ_EXTRA_IN_PLAY);press(0,XZ_EXTRA_IN_QUANTIZE);
+ /* D5: TEMPO RESET on a synced deck turns SYNC off and plays at the track's own speed (p.35, stock setTempoReset). */
+ load(0,1);press(0,XZ_EXTRA_IN_PLAY);master=12600;press(0,XZ_EXTRA_IN_SYNC);advance(30);
+ assert(view.deck[0].sync.requested&&view.deck[0].tempo_x100==500);
+ press(0,XZ_EXTRA_IN_TEMPO_RESET);advance(20);
+ assert(!view.deck[0].sync.requested&&view.deck[0].tempo_reset&&view.deck[0].tempo_x100==0&&fabs(debug(0).speed-1)<1e-9);
+ press(0,XZ_EXTRA_IN_TEMPO_RESET);assert(!view.deck[0].tempo_reset);
+ master=0;press(0,XZ_EXTRA_IN_PLAY);
+ xz_xp_destroy(p);p=NULL;
+ puts("PASS decks34: RELOOP with SLIP; REV on the beat with QUANTIZE; 4/8BEAT in a paused loop; slip scratch; needle under a held platter; reload after SYNC off; loop hot cue on the beat; TEMPO RESET under SYNC");
+}
+
 int main(int argc, char **argv) {
  assert(argc == 2 || argc == 3);
  assert(!pthread_mutex_init(&f.lock, NULL));
@@ -1983,8 +2291,14 @@ int main(int argc, char **argv) {
  test_native_master_handoff();
  test_quantize_parity();
  test_stock_parity_b();
+ test_super_fast_search();
+ test_super_fast_track_search();
+ test_auto_play();
+ test_hot_cue_auto_load();
+ test_auto_cue_level();
  test_completed_rate();
  test_mods_cue();
+ test_decks34();
  printf("PASS anlz parsers; load/CUED, play/pause at heard, CUE set/sampler/back cue, hot cue store/jump/clear, "
         "tempo rate, jog bend decay and search, SYNC, MASTER TEMPO, SEEK, EOF, 44.1/48 kHz, load while playing, "
         "retire grace, resolver and read failures, route down, full queue, threaded snapshots (%lu)\n", snapshots);

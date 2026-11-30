@@ -47,6 +47,8 @@ static void start_deck(int side,int vinyl){
  struct xz_xp_env env={{NULL,fake_link,fake_submit,fake_flush,fake_position,fake_transition},now_ms,feel_resolve,master_bpm,NULL,NULL,0,0};
  p=xz_xp_create(&env);assert(p);clock_ms=1000;fake_route(++epoch);step();
  load(side,LONG_ID);seek(side,20000);
+ /* Isolate pure backspin/platter travel from VINYL SPEED ADJUST ramps (tested separately in test_vinyl_speed_adjust). */
+ {struct xz_extra_deck_event k=event(side,XZ_EXTRA_IN_VINYL_SPEED,0);k.tempo_position=-XZ_EXTRA_TEMPO_SPAN;assert(input(k));step();}
  if(vinyl)press(side,XZ_EXTRA_IN_VINYL);
  press(side,XZ_EXTRA_IN_PLAY);tick(200);
  xz_deck_select_init(&selector);xz_deck_select_route(&selector,1);
@@ -97,6 +99,12 @@ static void backspin(int side,double peak,unsigned push_ms,unsigned coast_ms,uns
  char name[200];
  snprintf(name,sizeof name,"backspin %.1frev/s %ums coast, %ums packets, %ums worker, %s speed rewinds the platter's travel",peak,coast_ms,cadence,worker,speed_name[samples]);
  check(name,fabs(moved-expect)<=5.+(cadence>worker?cadence:worker));
+ /* Against the stock deck: playengine::JogPulse moves 12.25 samples per platter count (1.8 s per rotation,
+    JOG_MAX_COUNT 6480, firmware 1.26). The same counts must move the same audio here. */
+ double stock=sent/6480.*1800.;
+ printf("STOCK-TRAVEL side=%d peak=%.1frev/s counts=%.0f heard=%.0fms stock=%.0fms ratio=%.4f\n",side,peak,sent,moved,stock,moved/stock);
+ snprintf(name,sizeof name,"backspin %.1frev/s travels as far as the stock deck for the same counts",peak);
+ check(name,fabs(moved-stock)<=.002*fabs(stock)+5.+(cadence>worker?cadence:worker));
  snprintf(name,sizeof name,"backspin %.1frev/s %ums coast, %ums packets, %ums worker, %s speed resumes play",peak,coast_ms,cadence,worker,speed_name[samples]);
  check(name,resumed&&(uint32_t)(resumed_at-rest_at)<=XZ_XP_COAST_QUIET_MS+70u+worker);
  xz_xp_destroy(p);p=NULL;
@@ -135,16 +143,19 @@ int main(int argc,char **argv){
    backspin(side,4.,80,1500,cadences[c],3,SPEED_SILENT);
   }
  }
- /* Side nudge: the bend is set by platter speed. Expected steady bend per rev/s is the configured
-    gain; it must not depend on how many counts the encoder reports per turn. */
+ /* Side nudge: the bend is the stock deck's (firmware 1.26: Player::controlPitchbend 0x5f818, Tempo::setPitchbend
+    0x75198) of the platter speed v in normal speeds (one turn per 1.8 s): 0.12 * (|v| - 0.5) above half a normal
+    speed, nothing below, held within 0.42. It must not depend on how many counts the encoder reports per turn.
+    The tolerance allows the count-based speed estimate 10 %. */
  for(int side=0;side<2;side++){
-  const double speeds[]={.1,.25,.5,1.,2.};
-  for(unsigned i=0;i<5;i++){
+  const double speeds[]={.1,.25,.5,1.,2.,4.};
+  for(unsigned i=0;i<6;i++){
    double bend=nudge(side,speeds[i],400,4),reverse=nudge(side,-speeds[i],400,4);
-   double expect=speeds[i]*XZ_XP_BEND_PER_REV_PER_S;if(expect>XZ_XP_BEND_MAX)expect=XZ_XP_BEND_MAX;
-   printf("NUDGE side=%d rev/s=%.2f bend=%+.4f reverse=%+.4f expect=%.4f\n",side,speeds[i],bend,reverse,expect);
-   char name[120];snprintf(name,sizeof name,"nudge %.2f rev/s bends by the configured gain",speeds[i]);
-   check(name,fabs(bend-expect)<=.1*expect+.002&&fabs(reverse+expect)<=.1*expect+.002);
+   double v=speeds[i]*XZ_XP_SEARCH_MS_PER_REV/1000.,expect=v>.5?.12*(v-.5):0;if(expect>.42)expect=.42;
+   double tolerance=.012*v+.002;
+   printf("NUDGE side=%d rev/s=%.2f v=%.2f bend=%+.4f reverse=%+.4f stock=%.4f\n",side,speeds[i],v,bend,reverse,expect);
+   char name[120];snprintf(name,sizeof name,"nudge %.2f rev/s bends as the stock deck",speeds[i]);
+   check(name,fabs(bend-expect)<=tolerance&&fabs(reverse+expect)<=tolerance);
   }
  }
  printf("RESULT jog-feel counts=%d checks=%u failures=%u physical_feel=unverified\n",XZ_XP_JOG_TICKS_PER_REV,checks,failures);

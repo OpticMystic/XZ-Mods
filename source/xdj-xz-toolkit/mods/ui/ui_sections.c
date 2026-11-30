@@ -100,6 +100,7 @@ size_t xz_ui_section_controls(const struct xz_ui *u, const struct xz_ui_model *m
    for(i=0;i<count;i++)add(w,&n,XZ_UI_STEMS_OVERLAY,1+order[i],0,stem_layout_label(m,order[i]));}
   add(w,&n,XZ_UI_FEATURE_LINK,XZ_UI_STEM_COLORS,0,xz_l10n_authored("STEM COLOURS"));
   if(xz_ui_modern_menu(m))look_switch(w,&n,XZ_UI_LOOK_BYPASS,xz_l10n_authored("BYPASS BUTTON"));
+  add(w,&n,XZ_UI_ENABLE,XZ_UI_LIVE_STEMS,0,xz_l10n_authored("LIVE STEMS"));
   break;
  case XZ_UI_SCREEN:
   add(w,&n,XZ_UI_SET_INTERFACE,XZ_UI_INTERFACE_CLASSIC,0,xz_l10n_authored("CLASSIC"));
@@ -228,7 +229,8 @@ void xz_ui_section_place(const struct xz_ui *u, const struct xz_ui_model *m, str
    else if(a->kind==XZ_UI_ENABLE&&k==XZ_UI_TRACKLIST)left(a,304);
    break;
   case XZ_UI_STEM_SECTION:
-   if(a->kind==XZ_UI_ENABLE||a->kind==XZ_UI_LOCAL_STEM_SETUP_OPEN)left(a,64);
+   if(a->kind==XZ_UI_ENABLE&&k==XZ_UI_LIVE_STEMS)left(a,360);
+   else if(a->kind==XZ_UI_ENABLE||a->kind==XZ_UI_LOCAL_STEM_SETUP_OPEN)left(a,64);
    else if(a->kind==XZ_UI_FEATURE_LINK&&k==XZ_UI_PC_STEMS)right(a,64);
    else if(a->kind==XZ_UI_FEATURE_LINK&&k==XZ_UI_STEM_PADS)full(a,128);
    else if(a->kind==XZ_UI_STEMS_OVERLAY){
@@ -585,6 +587,33 @@ static void stem_layouts(const struct xz_ui_scene *sc, const struct xz_pic_style
   xz_pic_text_center(sc->c,a->x+a->w/2,a->y+a->h-17,a->label,12,sel?s->ink:s->dim);
  }
 }
+/* STEMS: beside LIVE STEMS, while it is on, what the XZ talks to: the stems server's state, then its name and
+   address (the last one's while it is gone). The same dot as the STEMS top button. */
+static void live_server_line(const struct xz_ui_scene *sc,const struct xz_pic_style *s){
+ const struct xz_ui_model *m=sc->m;
+ if(!(m->enabled&XZ_UI_LIVE_STEMS)||m->live_server<1||m->live_server>4)return;
+ struct xz_canvas c=sc->c;
+ int x=X0+HALF+8,y=362,state=m->live_server;
+ if(state==1){xz_disc(c,x+5,y+7,4,s->bg);xz_ring(c,x+5,y+7,4,1,s->dim);}
+ else if(state==4){xz_disc(c,x+5,y+7,4,s->bg);xz_ring(c,x+5,y+7,4,1,s->alarm);}
+ else xz_disc(c,x+5,y+7,4,state==2?s->ink:s->alarm);
+ int tw=xz_pic_text(c,x+16,y,xz_l10n_authored("STEMS SERVER"),12,s->dim);
+ const char *word=state==2?(m->live_server_flags&1?xz_l10n_authored("CONNECTED BY BROADCAST"):xz_l10n_authored("CONNECTED")):
+                  state==3?xz_l10n_authored("GONE"):state==4?xz_l10n_authored("FOUND, NOT ANSWERING"):xz_l10n_authored("SEARCHING THE LINK");
+ xz_pic_text(c,x+16+tw+8,y,word,12,state==3||state==4?s->alarm:state==2?s->ink:s->dim);
+ char who[64],name[21];
+ size_t n=0;
+ for(;n+1<sizeof name&&m->live_server_name[n];n++){char ch=m->live_server_name[n];name[n]=ch>='a'&&ch<='z'?(char)(ch-32):ch;}
+ name[n]=0;
+ const unsigned char *ip=m->live_server_ip;
+ if(state==1)snprintf(who,sizeof who,"%s",xz_l10n_authored("NONE FOUND YET"));
+ /* Not answering: the likely cause in place of the name (the page has room for two lines). */
+ else if(state==4&&(m->live_server_flags&2))snprintf(who,sizeof who,"%s",xz_l10n_authored("MORE THAN ONE STEMS SERVER ON THE LINK"));
+ else if(state==4)snprintf(who,sizeof who,"%s %u.%u.%u.%u %s",xz_l10n_authored("ANOTHER PROGRAM AT"),ip[0],ip[1],ip[2],ip[3],xz_l10n_authored("MAY HOLD ITS PORTS"));
+ else if(name[0])snprintf(who,sizeof who,"%s \xc2\xb7 %u.%u.%u.%u",name,ip[0],ip[1],ip[2],ip[3]);
+ else snprintf(who,sizeof who,"%u.%u.%u.%u",ip[0],ip[1],ip[2],ip[3]);
+ xz_pic_text(c,x+16,y+18,who,12,state==2?s->ink:s->dim);
+}
 void xz_ui_section_render(const struct xz_ui_scene *sc){
  const struct xz_ui *u=sc->u;const struct xz_ui_model *m=sc->m;struct xz_canvas c=sc->c;
  struct xz_pic_style s=xz_pic_style_classic(m->theme);
@@ -596,7 +625,8 @@ void xz_ui_section_render(const struct xz_ui_scene *sc){
   list_values(sc,&s);break;
  case XZ_UI_STEM_SECTION:
   caption(c,&s,X0,48,CW,xz_l10n_authored("STEM AUDIO"));caption(c,&s,X0,112,CW,xz_l10n_authored("PADS"));caption(c,&s,X0,176,CW,xz_l10n_authored("STEM BUTTONS ON SCREEN"));
-  list_values(sc,&s);stem_layouts(sc,&s);break;
+  caption(c,&s,X0,344,CW,xz_l10n_authored("STEMS FROM A COMPUTER (EXPERIMENTAL)"));
+  list_values(sc,&s);stem_layouts(sc,&s);live_server_line(sc,&s);break;
  case XZ_UI_SCREEN:screen(sc,&s);break;
  case XZ_UI_FOUR_DECKS:four_decks(sc,&s);break;
  case XZ_UI_STEM_PADS:{

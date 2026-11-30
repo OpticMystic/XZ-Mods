@@ -19,7 +19,7 @@ def main():
         flags += ['-fsanitize=' + ('address,undefined' if args.sanitizer == 'address' else 'thread'), '-fno-sanitize-recover=all']
     with tempfile.TemporaryDirectory(prefix='xz-seek-') as folder:
         binary = Path(folder) / 'seek.exe'
-        subprocess.run(compiler + flags + [str(HERE/'test_overcue_starved.c'), '-pthread', '-lm', '-o', str(binary)], check=True)
+        subprocess.run(compiler + flags + [str(HERE/'test_overcue_starved.c'), *[str(HERE.parent / n) for n in ('stem_media.c', 'stem_mp3.c', 'stem_decode.c', 'vendor/miniz/miniz_tinfl.c')], '-pthread', '-lm', '-o', str(binary)], check=True)
         subprocess.run([str(binary)], check=True, timeout=30)
 
 if __name__ == '__main__':

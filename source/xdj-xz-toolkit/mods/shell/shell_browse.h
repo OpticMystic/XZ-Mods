@@ -100,6 +100,8 @@ struct xz_shell_cue_entry {
 };
 /* A playlist ADD TO PLAYLIST can put the highlighted track in (merged: stick playlists with sidecar edits). */
 struct xz_shell_playlist_ref { uint32_t id; const char *name; int32_t tracks; };
+/* 1 when any TRACK FILTER condition is set (on or switched off with TRACK FILTER). */
+int xz_shell_filter_conditions(const struct xz_shell_filter *f);
 /* A MY TAG the FILTER panel offers. */
 struct xz_shell_my_tag { uint32_t id; const char *name; };
 /* What the shown list lets the shell edit (BF_EDIT). */

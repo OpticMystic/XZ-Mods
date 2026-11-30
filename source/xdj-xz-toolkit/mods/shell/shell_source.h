@@ -15,7 +15,8 @@
    COMPUTER: export mode playback, a laptop's or phone's library over the network). Selecting it emits
    SET_SOURCE {id = the slot, value 0} and nothing else: the runtime hands the screen to stock and runs the
    stock key for that slot, so stock opens it at once.
-   UNREADABLE: a stick whose rekordbox library could not be read (not selectable).
+   UNREADABLE: a stick whose rekordbox library MODERN could not read. It says so, and selecting it does what
+   selecting STOCK does: stock's own browser, which may read it, opens for that stick.
    LOOPBACK: this top USB port holds the DECK 3/4 loopback cable (not selectable). The runtime sets it only when it
    knows: the route is READY and the other top port holds the music (the helper refuses music on the cable's port). */
 enum xz_shell_device_status { XZ_SHELL_DEVICE_NOT_CONNECTED, XZ_SHELL_DEVICE_LOADING, XZ_SHELL_DEVICE_READY,

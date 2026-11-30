@@ -26,7 +26,7 @@ def resources():
     if not configured:raise ValueError('Builder resources are not configured')
     return Path(configured).resolve()
 
-VERSION='0.6.0'
+VERSION='0.6.2'
 SOURCE_FORMATS=['WAV','AIFF','FLAC','MP3']
 # 96 kHz roles are capped at 4096 pages; resample_poly(320/147) output is ceil(frames*320/147).
 MAX_SOURCE_FRAMES=overcue_writer.MAX_FRAMES*147//320
@@ -337,6 +337,12 @@ def _dispatch(request,job,loader_resources=None,settings_change=None,loader_iden
             return {'preset':request['preset'],'frames':frames,'device':engines.planned_device(request['preset']),
                 'seconds':engines.estimate_separation_seconds(request['preset'],frames)}
         return engines.setup(request,job,resources()) if method=='setup_engine' else engines.separate(request,job,resources())
+    if method in ('live_stems_serve','live_stems_plan','live_stems_clear_cache'):
+        # The XZ Mods app's own live stems server (live_stems_service.py). 'serve' runs until the job is cancelled.
+        from . import live_stems_service
+        if method=='live_stems_serve':return live_stems_service.serve(request,job,resources())
+        if method=='live_stems_plan':return live_stems_service.plan(request,job,resources())
+        return live_stems_service.clear_cache(request,job,resources())
     raise ValueError('Unknown builder operation')
 
 def main():

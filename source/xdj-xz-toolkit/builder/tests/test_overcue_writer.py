@@ -15,7 +15,7 @@ class QuietJob:
     def check(self):
         pass
 
-    def progress(self, stage, message):
+    def progress(self, stage, message, **details):
         pass
 
 
@@ -427,6 +427,59 @@ class PublishTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Links and junctions"):
             self.publish("roles")
         self.assertEqual(list(outside.iterdir()), [])
+
+
+class WriteProgressTests(unittest.TestCase):
+    """Writing stems to the USB reports bytes, total, percent and time left."""
+
+    class Recorder:
+        def __init__(self):
+            self.events = []
+
+        def progress(self, stage, message, **details):
+            self.events.append((stage, message, details))
+
+        def check(self):
+            pass
+
+    def test_reports_bytes_percent_and_time_left_throttled(self):
+        job, now = self.Recorder(), [0.0]
+        progress = writer.WriteProgress(job, 40 * 1024 * 1024, clock=lambda: now[0])
+        for _ in range(40):
+            now[0] += 0.1
+            progress.add(1024 * 1024)
+        stage, message, first = job.events[0]
+        self.assertEqual((stage, first['pct'], first['bytes'], first['eta_seconds']), ('pack', 0.0, 0, None))
+        # Every 4 MiB or half a second, not every block; the last block always reports.
+        self.assertLess(len(job.events), 15)
+        middle = job.events[len(job.events) // 2][2]
+        self.assertEqual(middle['total'], 40 * 1024 * 1024)
+        self.assertAlmostEqual(middle['eta_seconds'], (middle['total'] - middle['bytes']) / (1024 * 1024) * 0.1, delta=1)
+        stage, message, last = job.events[-1]
+        self.assertEqual((last['pct'], last['bytes']), (100.0, 40 * 1024 * 1024))
+        self.assertEqual(message, 'Writing stems to the USB: 42 of 42 MB')
+
+    def test_time_left_in_minutes(self):
+        job, now = self.Recorder(), [0.0]
+        progress = writer.WriteProgress(job, 100, clock=lambda: now[0])
+        now[0] = 60
+        progress.add(10)
+        progress.report(force=True)
+        self.assertTrue(job.events[-1][1].endswith('about 9 min left'), job.events[-1][1])
+
+    def test_copy_with_progress_copies_exact_bytes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            pairs = []
+            for index in range(3):
+                source = root / f'in{index}'
+                source.write_bytes(os.urandom(300000 + index))
+                pairs.append((source, root / f'out{index}'))
+            job = self.Recorder()
+            writer.copy_with_progress(pairs, job, block=65536)
+            for source, target in pairs:
+                self.assertEqual(source.read_bytes(), target.read_bytes())
+            self.assertEqual(job.events[-1][2]['bytes'], sum(source.stat().st_size for source, _ in pairs))
 
 
 if __name__ == "__main__":

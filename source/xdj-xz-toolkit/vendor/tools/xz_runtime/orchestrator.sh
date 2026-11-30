@@ -51,6 +51,7 @@ GUI_IP_PATCH_RAM="/dev/shm/xz-gui-ip-patch"
 NETWORK_TOOLS_RAM="/dev/shm"
 DJLINK_RAM="/dev/shm/xz-djlink"
 LINK_RAM="/dev/shm/xz-link"
+LIVESTEMS_RAM="/dev/shm/xz-livestems"
 APPLYING_FLAG="/tmp/xz_mod_applying"
 APPLIED_FLAG="/tmp/xz_mod_applied"
 LOADER_LOCK="/tmp/xz_mod_loader_lock"
@@ -82,22 +83,19 @@ network_snapshot() {
 }
 
 configure_vj_network() {
+    # The address belongs to the stock player, as on a stock unit: on each Ethernet connect rbp runs udhcpc once
+    # (Autoip::run -> get_dhcp) and, without a lease, picks 169.254.<MAC[4]>.<MAC[5]> with ARP conflict probing
+    # (get_ipaddr, autoip_set_addr_next); its Pro DJ Link and NFS export follow eth0's address. The loader used to
+    # give an address-less eth0 a fixed 169.254.168.59/16 here: every modded unit got the same address, and
+    # rbp's get_dhcp took any non-zero address for a lease, so the unit never asked the router (link stuck on
+    # 169.254 while computers on the router's subnet could not reach it). Only observe now.
     CURRENT_IP=$(ifconfig eth0 2>/dev/null | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p' | head -1)
     if [ -n "$CURRENT_IP" ]; then
         echo "$CURRENT_IP" > /tmp/xz_vj_ip
+        log "VJ_NETWORK_READY: interface=eth0 address=$CURRENT_IP receiver=tcp46705 source=stock"
     else
-        # A cached address alone has no valid mask/gateway contract.
-        # Keep the known link-local fallback; NETWORK applies an explicit plan.
-        CURRENT_IP="169.254.168.59"
-        if ! ifconfig eth0 "$CURRENT_IP" netmask 255.255.0.0 up >> "$LOG" 2>&1; then
-            log "FAILED: Could not restore VJ.Tools network address $CURRENT_IP."
-            return 1
-        fi
+        log "VJ_NETWORK_READY: interface=eth0 address=none-yet receiver=tcp46705 source=stock (the player assigns it)"
     fi
-    case "$CURRENT_IP" in
-        169.254.*) route add -net 169.254.0.0 netmask 255.255.0.0 dev eth0 >> "$LOG" 2>&1 || true ;;
-    esac
-    log "VJ_NETWORK_READY: interface=eth0 address=$CURRENT_IP receiver=tcp50005 source=detected-or-restored"
 }
 
 usb_gadget_snapshot() {
@@ -145,6 +143,10 @@ pin_own_payload() {
             if mount -o ro "$PAYLOAD_LOOP" "$PAYLOAD_ROOT" >>"$LOG" 2>&1; then
                 PAYLOAD_MOUNTED=1
                 log "PAYLOAD_PINNED: image=$USB/autoexec.bin mount=$PAYLOAD_ROOT loop=$PAYLOAD_LOOP read_only=1"
+                # Test images carry their shared build number ("0.6.1 r90") in build-label; releases have none.
+                if [ -f "$PAYLOAD_ROOT/build-label" ]; then
+                    log "XZ_MODS_BUILD: $(head -c 40 "$PAYLOAD_ROOT/build-label" | tr -cd '0-9A-Za-z. +-')"
+                fi
                 return 0
             fi
             losetup -d "$PAYLOAD_LOOP" 2>>"$LOG"
@@ -284,7 +286,7 @@ verify_running_rbp() {
     log "SUCCESS: Patched rbp survived and its executable hash matches the payload."
     if [ -f "$HOOK_RAM" ]; then
         if grep -F "$HOOK_RAM" "/proc/$VERIFY_PID/maps" >/dev/null 2>&1; then
-            log "HOOK_RUNTIME_PROOF: PID=$VERIFY_PID loaded=$HOOK_RAM tcp=50005"
+            log "HOOK_RUNTIME_PROOF: PID=$VERIFY_PID loaded=$HOOK_RAM tcp=46705"
         else
             log "FAILED: VJ.Tools DirectFB hook is staged but not mapped into rbp."
             return 1
@@ -347,7 +349,19 @@ usb_coldplug_watch() (
             $NF == "/proc/udev_usb2" {printf "usb2 "}')
         echo "USB_COLDPLUG: pid=$cp_pid attempt=$cp_attempt ready=[$cp_ready] elapsed_ms=$cp_elapsed"
         # Snapshot once per pass. Validate both names before any proc write.
-        sort -u "$cp_proc/mounts" | while read -r cp_source cp_mount cp_type cp_options cp_dump cp_pass; do
+        cp_mounts=$(sort -u "$cp_proc/mounts")
+        # Replay only what the player missed: the mounts present when it first reads a slot. A mount that appears
+        # later gets the stock chain's own notice (mount, serial, decrypt, then the notice), so a replay would be a
+        # second "mount" on the node. Stock rbp reads a node with one read() and takes everything after "mount" as
+        # the path; the notices have no newline, so two pending at once become one bad path and the slot stays
+        # dead until the stick is re-inserted (GitHub #6: USB 2 at boot, when its chain ran after the restart).
+        for cp_slot in $cp_ready; do
+            [ ! -f "$cp_state/initial-$cp_slot" ] || continue
+            printf '%s\n' "$cp_mounts" | awk -v s="/media/$cp_slot/" \
+                '$1 ~ /^\/dev\/sd/ {d = substr($1, 6); if ($2 == s d) print d}' > "$cp_state/initial-$cp_slot"
+            echo "USB_COLDPLUG: pid=$cp_pid slot=$cp_slot first-ready attempt=$cp_attempt missed=[$(tr '\n' ' ' < "$cp_state/initial-$cp_slot")]"
+        done
+        printf '%s\n' "$cp_mounts" | while read -r cp_source cp_mount cp_type cp_options cp_dump cp_pass; do
             cp_dev=${cp_source#/dev/}
             case "$cp_source" in /dev/sd*) ;; *) continue;; esac
             case "$cp_dev" in *[!a-z0-9]*) continue;; esac
@@ -359,6 +373,13 @@ usb_coldplug_watch() (
             case " $cp_ready " in *" $cp_slot "*) ;; *) continue;; esac
             cp_notice="$cp_state/$cp_slot-$cp_dev"
             [ ! -f "$cp_notice" ] || continue
+            # -F: the unit's busybox 1.20 grep -x without -F matched nothing (measured 2026-11-25: every missed mount
+            # was skipped, the relaunched player came up without its stick)
+            if ! grep -qxF "$cp_dev" "$cp_state/initial-$cp_slot" 2>/dev/null; then
+                : > "$cp_notice"
+                echo "USB_COLDPLUG: dev=$cp_dev action=none slot=$cp_slot result=left-to-stock-notice mounted_after_ms=$cp_elapsed attempt=$cp_attempt"
+                continue
+            fi
             # Redirection must never create a substitute for a missing proc node.
             [ -e "$cp_proc/udev_$cp_slot" ] || continue
             if printf 'mount %s' "$cp_mount" > "$cp_proc/udev_$cp_slot"; then
@@ -379,8 +400,74 @@ usb_coldplug_start() {
 }
 # USB_COLDPLUG_END
 
+# EDB_REGISTRY_BEGIN
+# Pro DJ Link browsing (GitHub #6): stock rbp registers its database server as "RemoteDBServer" with the
+# eXtremeDB registry daemon on TCP 12523. rbp starts that daemon once (fork, or exec of $EDB_BIN/edb_streamd),
+# and it outlives rbp. The daemon answers a second registration under a name it already holds with the old port
+# (edb_demon_main), so a player started after the first was killed never gets a database server: the registry
+# keeps pointing at the dead player's port and other players freeze when they browse this unit's USB. Stock rbp
+# stops the daemon itself on link-down ($EDB_BIN/kill_daemon); a killed rbp cannot. Before starting a player,
+# stop a registry the dead one left behind; the new player starts its own.
+edb_registry_pids() ( # [proc root] [port]: PIDs holding a listening TCP socket on the port
+    er_proc=${1:-/proc}
+    er_port=:$(printf '%04X' "${2:-12523}")
+    er_inodes=$(awk -v p="$er_port" 'NR > 1 && $4 == "0A" && substr($2, length($2) - 4) == p {print $10}' \
+        "$er_proc/net/tcp" 2>/dev/null)
+    [ -n "$er_inodes" ] || exit 0
+    for er_fd in "$er_proc"/[0-9]*/fd; do
+        er_links=$(ls -l "$er_fd" 2>/dev/null) || continue
+        for er_inode in $er_inodes; do
+            case "$er_links" in
+                *"socket:[$er_inode]"*) er_pid=${er_fd%/fd}; echo "${er_pid##*/}"; break;;
+            esac
+        done
+    done
+)
+
+live_player() { # a running rbp, not a zombie a dead one leaves until its parent reaps it (busybox pidof lists those)
+    for lp_pid in $(pidof rbp 2>/dev/null); do
+        [ "$(sed 's/.*) //' "/proc/$lp_pid/stat" 2>/dev/null | cut -d' ' -f1)" = Z ] || return 0
+    done
+    return 1
+}
+
+stop_stale_edb_registry() { # [proc root] [port]
+    # Called right after killall -9 rbp: a killed player takes more than a second to go (measured on the unit,
+    # 2026-11-25: still listed 1 s after the kill, so the first version of this left the stale registry alone).
+    er_wait=0
+    while live_player && [ "$er_wait" -lt "${XZ_EDB_PLAYER_WAIT:-10}" ]; do
+        sleep 1
+        er_wait=$((er_wait + 1))
+    done
+    if live_player; then
+        log "EDB_REGISTRY: a player is running; its registry is left alone."
+        return 0
+    fi
+    er_pids=$(edb_registry_pids "$@")
+    if [ -z "$er_pids" ]; then
+        log "EDB_REGISTRY: no registry left behind."
+        return 0
+    fi
+    kill -TERM $er_pids 2>/dev/null
+    er_left=$er_pids
+    er_wait=0
+    while [ -n "$er_left" ] && [ "$er_wait" -lt 3 ]; do
+        sleep 1
+        er_wait=$((er_wait + 1))
+        er_next=""
+        for er_pid in $er_left; do
+            [ -d "${1:-/proc}/$er_pid" ] && er_next="$er_next $er_pid"
+        done
+        er_left=$er_next
+    done
+    [ -z "$er_left" ] || kill -KILL $er_left 2>/dev/null
+    log "EDB_REGISTRY: stopped the registry the previous player left (PID(s)$(printf ' %s' $er_pids), TCP ${2:-12523})."
+}
+# EDB_REGISTRY_END
+
 launch_runtime_rbp() {
     collect_rbp_options
+    stop_stale_edb_registry
     cd /root/pdj || return 1
     if [ -f "$HOOK_RAM" ]; then
         if [ -n "$MODS_MODE" ]; then
@@ -394,7 +481,7 @@ launch_runtime_rbp() {
             LD_PRELOAD="$HOOK_RAM" ./rbp $tsc_option $joglcd_option $nfs_options >/tmp/xz_rbp.log 2>&1 &
         fi
         RBP_LAUNCH_PID=$!
-        log "Launched hooked rbp PID=$RBP_LAUNCH_PID flags=[$tsc_option $joglcd_option $nfs_options] receiver=tcp50005."
+        log "Launched hooked rbp PID=$RBP_LAUNCH_PID flags=[$tsc_option $joglcd_option $nfs_options] receiver=tcp46705."
     else
         ./rbp $tsc_option $joglcd_option $nfs_options >/tmp/xz_rbp.log 2>&1 &
         RBP_LAUNCH_PID=$!
@@ -476,10 +563,37 @@ stage_link_helper() {
     log "ABLETON_LINK_STAGED: md5=$LINK_EXPECTED; it starts only with ABLETON LINK enabled."
 }
 
+# Optional live stems helper (mods/live_stems.h). The player starts it only while the MODS setting LIVE STEMS
+# (experimental, on by default) is on. A missing or mismatching member leaves the setting showing "helper missing";
+# it never stops the load.
+stage_livestems_helper() {
+    LIVESTEMS_SOURCE="$PAYLOAD_ROOT/tools/xz-livestems"
+    [ -f "$LIVESTEMS_SOURCE" ] || return 0
+    LIVESTEMS_EXPECTED=$(awk 'NR == 1 {print $1}' "$LIVESTEMS_SOURCE.md5" 2>/dev/null)
+    if [ -z "$LIVESTEMS_EXPECTED" ] || [ "$(file_md5 "$LIVESTEMS_SOURCE")" != "$LIVESTEMS_EXPECTED" ]; then
+        log "LIVE STEMS: helper hash does not match its manifest; not staged."
+        return 0
+    fi
+    if [ -L "$LIVESTEMS_RAM" ] || ! mkdir -p "$LIVESTEMS_RAM" || [ "$(cd -P "$LIVESTEMS_RAM" && pwd -P)" != "$LIVESTEMS_RAM" ]; then
+        log "LIVE STEMS: $LIVESTEMS_RAM is not a plain directory; not staged."
+        return 0
+    fi
+    if ! cp "$LIVESTEMS_SOURCE" "$LIVESTEMS_RAM/xz-livestems.next" ||
+       [ "$(file_md5 "$LIVESTEMS_RAM/xz-livestems.next")" != "$LIVESTEMS_EXPECTED" ] ||
+       ! chmod 700 "$LIVESTEMS_RAM/xz-livestems.next" ||
+       ! mv -f "$LIVESTEMS_RAM/xz-livestems.next" "$LIVESTEMS_RAM/xz-livestems"; then
+        rm -f "$LIVESTEMS_RAM/xz-livestems.next"
+        log "LIVE STEMS: helper copy failed its check; not staged."
+        return 0
+    fi
+    log "LIVESTEMS_STAGED: md5=$LIVESTEMS_EXPECTED; it starts only with LIVE STEMS on."
+}
+
 stage_optional_assets() {
     stage_network_tools || return 1
     stage_djlink_helper
     stage_link_helper
+    stage_livestems_helper
     if [ -f "$SOURCE_FB_TOOL" ]; then
         if cp "$SOURCE_FB_TOOL" "$FB_TOOL_RAM" 2>>"$LOG"; then
             chmod 755 "$FB_TOOL_RAM"
@@ -637,6 +751,8 @@ if ! pin_own_payload; then
     exit 1
 fi
 acquire_loader_lock || exit 1
+# Test images carry their build number (owner rule 2026-11-25: "0.6.1 rNN"); release images have no such member.
+[ -f "$PAYLOAD_ROOT/build-label" ] && log "BUILD: $(head -c 40 "$PAYLOAD_ROOT/build-label" | tr -cd 'A-Za-z0-9 .+-')"
 stage_auto_bridge || { log "AUTO_BRIDGE: RAM staging failed; native runtime untouched."; exit 1; }
 configure_vj_network
 network_snapshot
@@ -775,7 +891,10 @@ if [ -z "$OLD_PID" ]; then
         finish_ota_trial "$DELAYED_PID"
         network_snapshot
         sync
-    ) &
+    ) </dev/null >/dev/null 2>&1 &
+    # Detached stdio (everything above logs to $LOG): the boot stick's udev RUN chain must end when this script
+    # exits, not 35 s later with this verifier, or the other USB slot's chain (mount and notice) waits behind it
+    # and lands after the player restart (GitHub #6, USB 2 at boot).
 
     sync
     exit 0

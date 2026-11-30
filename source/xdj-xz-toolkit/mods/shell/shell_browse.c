@@ -868,7 +868,7 @@ enum { PANEL_X=W-INFO_W, PANEL_HEAD=36, PANEL_ROW=34, PANEL_ROWS=(STRIP_Y-HEAD_H
 enum { PAGE_MAIN, PAGE_ADD, PAGE_NEW, PAGE_RENAME, PAGE_TAG_PLAYLIST, PAGE_CUES };
 enum pk {
  PK_HEAD, PK_SORT, PK_COLUMN, PK_FILTER_OPEN, PK_NEW, PK_RENAME, PK_DELETE, PK_ADD_OPEN, PK_REMOVE, PK_MOVE, PK_ADD_TO, PK_SAVE,
- PK_F_BPM, PK_F_FROM, PK_F_TO, PK_F_KEY, PK_F_RATING, PK_F_COLOR, PK_F_TAG, PK_F_CLEAR, PK_NOTE, PK_SEARCH,
+ PK_F_BPM, PK_F_FROM, PK_F_TO, PK_F_KEY, PK_F_RATING, PK_F_COLOR, PK_F_TAG, PK_F_TAG_MATCH, PK_F_CLEAR, PK_NOTE, PK_SEARCH,
  PK_MY_LOAD, PK_MY_SAVE, PK_PROFILE, PK_PROFILE_SAVE, PK_MY_OWN, PK_MY_WAVE, PK_MY_STORED,
  PK_TAG_TOGGLE, PK_TAG_ALL, PK_TAG_CLEAR, PK_TAG_PLAYLIST, PK_PLAYED, PK_HISTORY_DELETE, PK_HISTORY_ALL,
  PK_CUES_OPEN, PK_CUE, PK_CUE_DECK, PK_MY_STATE
@@ -884,9 +884,11 @@ static const struct { const char *name; uint32_t rgb; } tag_colors[XZ_SHELL_TAG_
  {"GREEN",0x42c84a},{"AQUA",0x36c8d8},{"BLUE",0x2a6cf0},{"PURPLE",0x9a54e0}
 };
 static const int bpm_spreads[]={2,4,6,10};
-static int filter_active(const struct xz_shell_filter *f) {
+int xz_shell_filter_conditions(const struct xz_shell_filter *f) {
  return f->bpm!=XZ_SHELL_FILTER_BPM_OFF||f->key_compatible||f->rating_min>0||f->colors||f->my_tags;
 }
+/* On: a condition is set and TRACK FILTER has not switched it off. */
+static int filter_active(const struct xz_shell_filter *f) { return !f->off&&xz_shell_filter_conditions(f); }
 /* The active-filter chip's words, most telling first. */
 static void filter_summary(const struct xz_shell_filter *f, char *out, size_t cap) {
  size_t used=0;out[0]=0;
@@ -1069,8 +1071,10 @@ static int filter_items(const struct xz_shell *u, const struct xz_shell_model *m
    n=add(out,n,PK_F_TAG,i,b->my_tags[i].name?b->my_tags[i].name:"---");
    out[n-1].on=(f->my_tags>>i)&1;
   }
+  /* How chosen tags combine: a track with every one (AND) or with any one (OR). */
+  n=add(out,n,PK_F_TAG_MATCH,0,f->my_tags_any?xz_l10n_authored("ANY TAG"):xz_l10n_authored("ALL TAGS"));
  }
- if(filter_active(f))n=add(out,n,PK_F_CLEAR,0,xz_l10n_authored("CLEAR ALL FILTERS"));
+ if(xz_shell_filter_conditions(f))n=add(out,n,PK_F_CLEAR,0,xz_l10n_authored("CLEAR ALL FILTERS"));
  return n;
 }
 /* ---- MY SETTINGS (shell_settings.h): the stick's settings, its DJ profiles, and the waveform look ---- */
@@ -1349,7 +1353,9 @@ static size_t emit_playlist(struct xz_shell *u, enum xz_shell_playlist_op o, uin
  else u->edit.name[0]=0;
  return emit(out,n,(struct xz_shell_action){XZ_SHELL_ACT_PLAYLIST,-1,(int32_t)playlist,(int)o});
 }
+/* A condition changed in the panel: the filter is on again with it, as stock's conditions screen leaves it. */
 static size_t apply_filter(struct xz_shell *u, struct xz_shell_action out[XZ_SHELL_ACTIONS], size_t n) {
+ u->filter.off=0;
  return op(out,n,XZ_SHELL_BROWSE_FILTER,filter_active(&u->filter));
 }
 static int32_t master_bpm_x100(const struct xz_shell_model *m) {
@@ -1518,6 +1524,7 @@ static size_t activate_item(struct xz_shell *u, const struct xz_shell_model *m, 
  case PK_F_RATING:f->rating_min=(f->rating_min+1)%6;return apply_filter(u,out,n);
  case PK_F_COLOR:f->colors^=1u<<it->value;return apply_filter(u,out,n);
  case PK_F_TAG:f->my_tags^=1u<<it->value;return apply_filter(u,out,n);
+ case PK_F_TAG_MATCH:f->my_tags_any=!f->my_tags_any;return apply_filter(u,out,n);
  case PK_F_CLEAR:memset(f,0,sizeof *f);return apply_filter(u,out,n);
  default:return my_activate(u,m,it,was_armed,out,n);
  }

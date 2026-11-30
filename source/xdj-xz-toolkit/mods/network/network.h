@@ -114,6 +114,7 @@ struct xz_net_view {
     struct xz_net_identity advertised_adapter;
     struct xz_net_address advertised;
     char detail[XZ_NET_DETAIL];
+    uint8_t following; /* filled by backend.follow: advertised is the address the link uses */
 };
 struct xz_net_error { enum xz_net_result code; char detail[XZ_NET_DETAIL]; };
 
@@ -158,6 +159,8 @@ struct xz_net_backend {
     enum xz_net_result (*maintain)(void *, struct xz_net_backend_ticket *, const struct xz_net_control *, struct xz_net_view *);
     void (*describe)(void *, struct xz_net_backend_ticket *, struct xz_net_view *);
     void (*release)(void *, struct xz_net_backend_ticket *);
+    /* Stock-following DHCP (follow.h); optional. enabled=0 undoes it. Normal-priority worker only. */
+    enum xz_net_result (*follow)(void *, int enabled, const struct xz_net_control *, struct xz_net_view *);
 };
 struct xz_net_service;
 /* start owns one worker. submit copies one immutable command; never performs I/O.

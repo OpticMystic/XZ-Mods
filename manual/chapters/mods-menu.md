@@ -101,6 +101,7 @@ STEMS mutes vocals, harmonics and drums from the pads or the screen.
 3 @ 128,235 Stem buttons on screen | Where the stem buttons sit on the play screen. Each picture is one layout.
 4 @ 128,316 STEM COLOURS | The colours of drums, harmonics and vocals.
 5 @ 722,425 WORKS ON | Only decks 1 and 2 are lit. The amber line under it says decks 3 and 4 have no stems.
+6 @ 128,380 LIVE STEMS | Experimental, on by default. Stems that a computer on the Link prepares while the track is loaded.
 ```
 
 STEMS IN DJ SOFTWARE sets up stems for a computer playing through the player. MODERN adds a **BYPASS BUTTON** switch beside STEM COLOURS. [Stems](stems) explains every item on this page.

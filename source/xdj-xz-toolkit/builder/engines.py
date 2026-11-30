@@ -12,7 +12,7 @@ import tempfile
 import time
 import urllib.request
 import urllib.error
-from . import cache
+from . import cache,tls
 from .host import executable, detect_accelerator, detect_nvidia, torch_install, torch_download_bytes
 from .jobs import exclusive_lock
 
@@ -36,12 +36,31 @@ class _DownloadVerificationError(ValueError):
     pass
 
 
+class DownloadError(ValueError):
+    """A download that could not complete, with what the user can do instead."""
+
+
+def _download_failure(record,folder,exc):
+    host=record['url'].split('/')[2]
+    if isinstance(exc,tls.CertificateError):
+        problem=(f'XZ Mods could not verify the secure connection to {host} ({exc.reason}). This PC does not trust the '
+            'certificate the site presented; security software or a network that inspects secure connections can cause '
+            'this. XZ Mods never skips this check.')
+    elif isinstance(exc,urllib.error.HTTPError):
+        problem=f'{host} answered "{exc.code} {exc.reason}" for {record["filename"]}.'
+    else:
+        problem=f'XZ Mods could not download {record["filename"]} from {host} ({getattr(exc,"reason",exc)}). Check the internet connection.'
+    return DownloadError(f'{problem} To continue without this download, open {record["url"]} in a web browser, save the '
+        f'file as {record["filename"]} in {folder}, and try again. XZ Mods checks the SHA-256 fingerprint of the file before '
+        'using it. This download is needed once; later writes use the saved copy.')
+
+
 def _download_attempt(record,temporary,job,attempt):
     headers={'User-Agent':'XZMods/0.2','Accept-Encoding':'identity'}
     if attempt>1:headers['Cache-Control']='no-cache'
     request=urllib.request.Request(record['url'],headers=headers)
     digest=hashlib.sha256();received=0;last_report=0
-    with urllib.request.urlopen(request,timeout=15) as response,temporary.open('wb') as output:
+    with tls.urlopen(request,timeout=15) as response,temporary.open('wb') as output:
         if not response.geturl().startswith('https://'):raise ValueError('Artifact download redirected away from HTTPS')
         while True:
             job.check();block=response.read(1024*1024)
@@ -71,14 +90,16 @@ def download(record,folder,job):
             try:
                 _download_attempt(record,temporary,job,attempt)
                 break
+            except tls.CertificateError as exc:
+                raise _download_failure(record,folder,exc) from exc
             except urllib.error.HTTPError as exc:
                 exc.close()
-                if exc.code not in (408,429,500,502,503,504) or attempt==3:raise
+                if exc.code not in (408,429,500,502,503,504) or attempt==3:raise _download_failure(record,folder,exc) from exc
             except _DownloadVerificationError as exc:
                 if attempt==3:
                     raise ValueError(f'{exc} after 3 attempts. No unverified file was saved. Check your connection and try again; if it continues, report this error.') from exc
-            except (urllib.error.URLError,TimeoutError,ConnectionError,IncompleteRead):
-                if attempt==3:raise
+            except (urllib.error.URLError,TimeoutError,ConnectionError,IncompleteRead) as exc:
+                if attempt==3:raise _download_failure(record,folder,exc) from exc
             job.progress('download',f'{name}: download interrupted or verification failed. Retrying ({attempt+1}/3).',pct=0,bytes=0,total=record['bytes'])
             for _ in range(attempt*10):
                 job.check();time.sleep(.1)

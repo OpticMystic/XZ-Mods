@@ -6,7 +6,19 @@ import subprocess
 from pathlib import Path
 
 
-def repack(source, bundle, roles=None, rate=96000):
+def ffmpeg_flac(raw, rate):
+    payload = bytearray(subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-f', 's16le',
+                        '-ar', str(rate), '-ac', '2', '-i', 'pipe:0', '-c:a', 'flac', '-blocksize', '4096',
+                        '-f', 'flac', 'pipe:1'], input=raw, capture_output=True, check=True).stdout)
+    # Pipe encoding leaves STREAMINFO's total unknown; the container requires the exact count.
+    value = int.from_bytes(payload[18:26], 'big')
+    payload[18:26] = ((value & ~((1 << 36) - 1)) | (len(raw) // 4)).to_bytes(8, 'big')
+    return bytes(payload)
+
+
+def repack(source, bundle, roles=None, rate=96000, encode=ffmpeg_flac):
+    """encode(page bytes, rate) -> one FLAC stream. The default is FFmpeg's encoder; make_libsndfile_fixture.py
+    passes libsndfile's, which is what the XZ Mods app writes."""
     assert rate in (44100, 96000)
     manifest_path = bundle / 'overcue-manifest.json'
     manifest = json.loads(manifest_path.read_text())
@@ -29,16 +41,7 @@ def repack(source, bundle, roles=None, rate=96000):
             assert len(raw) == expanded
             raw_pages.append(raw)
         if roles is None or role in roles:
-            encoded = [subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-f', 's16le',
-                       '-ar', str(rate), '-ac', '2', '-i', 'pipe:0', '-c:a', 'flac', '-blocksize', '4096',
-                       '-f', 'flac', 'pipe:1'], input=raw, capture_output=True, check=True).stdout for raw in raw_pages]
-            # Pipe encoding leaves STREAMINFO's total unknown; the container requires the exact count.
-            fixed = []
-            for raw, payload in zip(raw_pages, encoded):
-                payload = bytearray(payload)
-                value = int.from_bytes(payload[18:26], 'big')
-                payload[18:26] = ((value & ~((1 << 36) - 1)) | (len(raw) // 4)).to_bytes(8, 'big')
-                fixed.append(bytes(payload))
+            fixed = [encode(raw, rate) for raw in raw_pages]
             offset = 24 + count * 48
             table = (b'OVPGZ004' if rate == 44100 else b'OVPGZ003') + struct.pack('>IIQ', 131072, count, sum(map(len, raw_pages)))
             for raw, payload in zip(raw_pages, fixed):

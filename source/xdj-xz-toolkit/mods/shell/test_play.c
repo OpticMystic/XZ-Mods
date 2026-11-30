@@ -144,7 +144,16 @@ static void test_fx_readout(void) {
  render_checked(&u,&m,buffer_a);
  for(int y=r.y;y<r.y+r.h;y++)assert(at(frame(buffer_a),r.x-1,y)==rgb565(SH_CHROME)&&at(frame(buffer_a),r.x+r.w,y)==rgb565(SH_CHROME));
  fx_beat_fx(&m.fx,1,"REVERB",0,0,-1);render_checked(&u,&m,buffer_a);
- puts("PASS FX readout: unknown blanks, NULL name, loud ON, bounds");
+ /* REVERB shows its percent parameter (XZ manual p.104): the strip changes with the value. */
+ fx_beat_fx(&m.fx,0,"REVERB",0,0,-1);render_checked(&u,&m,buffer_b);
+ m.fx.known|=1u<<XZ_SHELL_FX_F_PERCENT;m.fx.percent=40;render_checked(&u,&m,buffer_a);
+ assert(memcmp(buffer_a,buffer_b,sizeof buffer_a));
+ m.fx.percent=-25;render_checked(&u,&m,buffer_b);assert(memcmp(buffer_a,buffer_b,sizeof buffer_a));
+ /* Held to -100..100 as stock prints it: 100 and 250 read the same, -100 and -300 too, 99 does not. */
+ m.fx.percent=100;render_checked(&u,&m,buffer_a);m.fx.percent=250;render_checked(&u,&m,buffer_b);assert(!memcmp(buffer_a,buffer_b,sizeof buffer_a));
+ m.fx.percent=99;render_checked(&u,&m,buffer_b);assert(memcmp(buffer_a,buffer_b,sizeof buffer_a));
+ m.fx.percent=-100;render_checked(&u,&m,buffer_a);m.fx.percent=-300;render_checked(&u,&m,buffer_b);assert(!memcmp(buffer_a,buffer_b,sizeof buffer_a));
+ puts("PASS FX readout: unknown blanks, NULL name, loud ON, bounds, REVERB/PITCH percent");
 }
 static void test_extrapolation(void) {
  struct xz_shell_model m;fx_model_full(&m,&track);
@@ -455,6 +464,38 @@ static void test_stem_wave(void) {
   uint16_t p=at(f,x,y);stem+=p==rgb565(sh_stem_wave_fill(drums))||p==rgb565(drums)||p==rgb565(sh_stem_wave_fill(harmonics))||p==rgb565(harmonics);amber+=p==rgb565(SH_WAVE_MID);
  }
  assert(stem>200&&amber==0);
+ /* Partial progressive live stems: valid columns draw STEMS, unanalysed columns fall back to 3BAND in both
+    lane and overview, and the "NO STEM WAVE YET" hint drops once any stem blocks are present. */
+ {
+  static uint8_t partial[(FX_LANE_COLUMNS+7)/8];
+  memset(partial,0,sizeof partial);
+  /* Mark a quarter-track window starting at elapsed_ms analysed on deck 0: left of the playhead in the lane
+     and the unplayed tail of the overview stay 3BAND, while right of the playhead draws STEMS in both. */
+  uint32_t split_col=(uint32_t)((uint64_t)m.deck[0].elapsed_ms*FX_LANE_COLUMNS/FX_TOTAL_MS);
+  uint32_t end_col=split_col+FX_LANE_COLUMNS/4;
+  if(end_col>FX_LANE_COLUMNS)end_col=FX_LANE_COLUMNS;
+  for(uint32_t i=split_col;i<end_col;i++)partial[i>>3]|=(uint8_t)(1u<<(i&7u));
+  struct xz_shell_model prog=m;
+  prog.deck[0].stems_valid=partial;
+  prog.deck[1].stems_valid=partial;
+  render_checked(&u,&prog,buffer_a);
+  const uint16_t *pf=frame(buffer_a);
+  /* Both STEMS colours and 3BAND fallback coexist on deck 0's lane and overview! */
+  assert(lane_count(pf,0,sh_stem_wave_fill(drums))>80&&lane_count(pf,0,SH_WAVE_MID)>80);
+  /* No "NO STEM WAVE YET" hint once progressive stem blocks are drawing (same dim pixel count as full stems). */
+  assert(lane_count(pf,1,SH_DIM)<=dim_with+10);
+  int ov_stem=0,ov_amber=0;
+  for(int y=ov.y;y<ov.y+ov.h;y++)for(int x=ov.x;x<ov.x+ov.w;x++){
+   uint16_t p=at(pf,x,y);
+   ov_stem+=p==rgb565(sh_stem_wave_fill(drums))||p==rgb565(drums)||p==rgb565(sh_stem_wave_fill(harmonics))||p==rgb565(harmonics);
+   ov_amber+=p==rgb565(SH_WAVE_MID);
+  }
+  assert(ov_stem>40&&ov_amber>40);
+  /* Marking every column valid eliminates the 3BAND fallback completely. */
+  memset(partial,0xff,sizeof partial);
+  render_checked(&u,&prog,buffer_b);
+  assert(lane_count(frame(buffer_b),0,SH_WAVE_MID)==0&&lane_count(frame(buffer_b),0,sh_stem_wave_fill(drums))>200);
+ }
  /* Wild stem data is tolerated: huge counts with a short span, all-zero columns, a one-column track. */
  static struct xz_shell_column silent[3],loud[1]={{255,255,255}};
  m.deck[0].stems=(struct xz_shell_wave){silent,3,FX_TOTAL_MS};m.deck[1].stems=(struct xz_shell_wave){loud,1,1};

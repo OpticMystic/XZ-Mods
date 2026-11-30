@@ -167,10 +167,26 @@ impl Drop for ScreenSession {
     }
 }
 
+/// The screen service of a current XZ Mods, else the legacy port a deck on XZ Mods before 0.6.1 listens on.
+fn connect_screen(address: SocketAddr) -> std::io::Result<TcpStream> {
+    let error = match TcpStream::connect_timeout(&address, Duration::from_secs(2)) {
+        Ok(socket) => return Ok(socket),
+        Err(error) => error,
+    };
+    if address.port() != crate::xz_ports::SCREEN {
+        return Err(error);
+    }
+    let legacy = SocketAddr::new(address.ip(), crate::xz_ports::LEGACY_SCREEN);
+    TcpStream::connect_timeout(&legacy, Duration::from_secs(1)).map_err(|_| error)
+}
+fn receiver_online(ip: std::net::IpAddr) -> bool {
+    [crate::xz_ports::RECEIVER, crate::xz_ports::LEGACY_RECEIVER].into_iter().any(|port| {
+        TcpStream::connect_timeout(&SocketAddr::new(ip, port), Duration::from_millis(400)).is_ok()
+    })
+}
 fn screen_socket(address: SocketAddr) -> Result<TcpStream, CaptureError> {
-    let socket=TcpStream::connect_timeout(&address,Duration::from_secs(2)).map_err(|error|{
-        let receiver=SocketAddr::new(address.ip(),50005);
-        if TcpStream::connect_timeout(&receiver,Duration::from_millis(400)).is_ok(){
+    let socket=connect_screen(address).map_err(|error|{
+        if receiver_online(address.ip()){
             CaptureError{reason:"loader",message:"The XZ is online, but its screen service is unavailable. Update its USB loader, then power cycle with both decks stopped.".into(),legacy_fallback:false}
         }else{CaptureError{reason:"network",message:format!("Cannot reach the XZ screen. Check its network connection and address. {error}"),legacy_fallback:false}}
     })?;

@@ -13,8 +13,12 @@ extern void xz_ram_file_unpin(struct xz_ram_file_pin *) __attribute__((weak));
 extern void xz_ram_pin_set_poll(int (*)(void *),void *) __attribute__((weak));
 extern int xz_ram_track_load_busy(void) __attribute__((weak));
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#if defined(__GLIBC__)
+#include "../xz_mutex.h"
+#endif
 /* The bytes of a stem page just read from the stick are decoded and not read again in a store build. Left in
    the kernel's file cache they are a second copy of the whole stem set, evicted only under pressure, in the
    middle of the next track load. Whole cache pages only: the last, partial one holds the next stem page's
@@ -53,11 +57,86 @@ static int digest_matches(const unsigned char digest[32], const char *hexstr) {
     return 1;
 }
 static void hash(const void *data,size_t n,unsigned char out[32]) { SHA256_CTX c;sha256_init(&c);sha256_update(&c,data,n);sha256_final(&c,out); }
+#if defined(__linux__)
+/* Cache SHA-256 of regular source files >= 256 KiB keyed by (path, dev, ino, size, mtime, ctime) so a track
+ * loaded on a stick with CDJMODS/index.json is hashed at most once across xz_oc_open, xz_oc_bundle, UI
+ * waveform checks, and same-session reloads (instead of 4-5 full 50-100 MB USB reads per load). Small
+ * synthetic fixtures (< 256 KiB) always hash fresh. Worker threads only. */
+#define XZ_OC_HASH_CACHE_CAP 16u
+#define XZ_OC_HASH_CACHE_MIN_BYTES 262144
+struct hash_cache_entry {
+    int valid;
+    dev_t dev;
+    ino_t ino;
+    off_t size;
+    time_t mtime_s, ctime_s;
+    long mtime_ns, ctime_ns;
+    uint64_t used;
+    unsigned char sum[32];
+    char path[4096];
+};
+static struct hash_cache_entry hash_cache[XZ_OC_HASH_CACHE_CAP];
+static uint64_t hash_cache_clock;
+#if defined(__GLIBC__)
+static pthread_mutex_t hash_cache_lock = XZ_MUTEX_INITIALIZER;
+#define HASH_CACHE_LOCK() pthread_mutex_lock(&hash_cache_lock)
+#define HASH_CACHE_UNLOCK() pthread_mutex_unlock(&hash_cache_lock)
+#else
+#define HASH_CACHE_LOCK() ((void)0)
+#define HASH_CACHE_UNLOCK() ((void)0)
+#endif
+static int hash_cache_lookup(const char *path, const struct stat *st, unsigned char sum[32]) {
+    if (!path || strlen(path) >= sizeof(hash_cache[0].path)) return 0;
+    int hit = 0;
+    HASH_CACHE_LOCK();
+    for (unsigned i = 0; i < XZ_OC_HASH_CACHE_CAP; i++) {
+        struct hash_cache_entry *e = &hash_cache[i];
+        if (e->valid && e->dev == st->st_dev && e->ino == st->st_ino && e->size == st->st_size &&
+            e->mtime_s == st->st_mtim.tv_sec && e->mtime_ns == st->st_mtim.tv_nsec &&
+            e->ctime_s == st->st_ctim.tv_sec && e->ctime_ns == st->st_ctim.tv_nsec &&
+            !strcmp(e->path, path)) {
+            memcpy(sum, e->sum, 32);
+            e->used = ++hash_cache_clock;
+            hit = 1;
+            break;
+        }
+    }
+    HASH_CACHE_UNLOCK();
+    return hit;
+}
+static void hash_cache_store(const char *path, const struct stat *st, const unsigned char sum[32]) {
+    if (!path || strlen(path) >= sizeof(hash_cache[0].path)) return;
+    HASH_CACHE_LOCK();
+    unsigned slot = 0;
+    for (unsigned i = 0; i < XZ_OC_HASH_CACHE_CAP; i++) {
+        if (!hash_cache[i].valid || !strcmp(hash_cache[i].path, path)) { slot = i; break; }
+        if (hash_cache[i].used < hash_cache[slot].used) slot = i;
+    }
+    struct hash_cache_entry *e = &hash_cache[slot];
+    e->valid = 1;
+    e->dev = st->st_dev; e->ino = st->st_ino; e->size = st->st_size;
+    e->mtime_s = st->st_mtim.tv_sec; e->mtime_ns = st->st_mtim.tv_nsec;
+    e->ctime_s = st->st_ctim.tv_sec; e->ctime_ns = st->st_ctim.tv_nsec;
+    e->used = ++hash_cache_clock;
+    memcpy(e->sum, sum, 32);
+    strcpy(e->path, path);
+    HASH_CACHE_UNLOCK();
+}
+#endif
 static int file_hash(const char *path,unsigned char sum[32]) {
+#if defined(__linux__)
+    struct stat st;
+    int cacheable = stat(path, &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= XZ_OC_HASH_CACHE_MIN_BYTES;
+    if (cacheable && hash_cache_lookup(path, &st, sum)) return 1;
+#endif
     FILE *f=fopen(path,"rb"); if(!f)return 0;
     SHA256_CTX c;sha256_init(&c);unsigned char data[32768];size_t n;uint64_t total=0;
     while((n=fread(data,1,sizeof(data),f))){sha256_update(&c,data,n);total+=n;if(total>UINT64_C(2147483648)){fclose(f);return 0;}usb_stand_back();}
-    int ok=!ferror(f);fclose(f);sha256_final(&c,sum);return ok;
+    int ok=!ferror(f);fclose(f);sha256_final(&c,sum);
+#if defined(__linux__)
+    if (ok && cacheable) hash_cache_store(path, &st, sum);
+#endif
+    return ok;
 }
 static int file_hash_matches(const char *path,const char *expected) {
     unsigned char sum[32];return file_hash(path,sum)&&digest_matches(sum,expected);
@@ -173,8 +252,21 @@ static int page_read(struct xz_oc_file *f,uint32_t index){
     f->cached_page[slot]=UINT32_MAX;
     unsigned char *raw=f->raw+(size_t)slot*XZ_OC_PAGE;
     struct xz_oc_page *p=f->pages+index;unsigned char sum[32];
+    if(f->live){
+        /* A live file: the page and its table entry come from the source. The entry is held to what a stick's
+           entry is held to (open_pgz); the decoded page is checked against its SHA-256 below, as always. */
+        struct xz_oc_page entry;
+        int got=f->live->page(f->live_context,f->live_role,index,&entry,f->compressed,XZ_OC_COMPRESSED_MAX);
+        if(got>0)return -2;
+        if(got<0)return -1;
+        uint32_t whole=index+1<f->page_count?XZ_OC_PAGE:(uint32_t)(f->bytes-(uint64_t)index*XZ_OC_PAGE);
+        uint32_t limit=f->codec>=3?entry.bytes+65536u:XZ_OC_COMPRESSED_MAX;
+        if(!entry.compressed||entry.compressed>limit||entry.compressed>XZ_OC_COMPRESSED_MAX||entry.bytes!=whole||entry.bytes%4)return -1;
+        *p=entry;
+    }else{
     if(p->offset>LONG_MAX||fseek(f->file,(long)p->offset,SEEK_SET)||fread(f->compressed,1,p->compressed,f->file)!=p->compressed)return -1;
     if(!f->ram.mapping)cache_release(f->file,p->offset,p->compressed); /* a RAM copy has no second copy */
+    }
     size_t n;
     if(f->codec>=3){
         if(p->compressed<42||memcmp(f->compressed,"fLaC",4)||(f->compressed[4]&127)!=0||
@@ -211,7 +303,7 @@ int xz_oc_read(struct xz_oc_file *f,int64_t first,size_t count,int16_t *out){
         int64_t at=first+(int64_t)done;
         if(at<0||((uint64_t)at)>=f->bytes/4){out[done*2]=out[done*2+1]=0;done++;continue;}
         uint64_t byte=(uint64_t)at*4;uint32_t page=(uint32_t)(byte/XZ_OC_PAGE);size_t offset=(size_t)(byte%XZ_OC_PAGE);
-        int slot=page_read(f,page);if(slot<0)return -1;
+        int slot=page_read(f,page);if(slot<0)return slot==-2?1:-1;
         size_t n=(f->pages[page].bytes-offset)/4;if(n>count-done)n=count-done;
         for(size_t i=0;i<n*2;i++){unsigned char *p=f->raw+(size_t)slot*XZ_OC_PAGE+offset+i*2;out[done*2+i]=(int16_t)((unsigned)p[0]|(unsigned)p[1]<<8);}done+=n;
     }return 0;
@@ -329,9 +421,44 @@ static int find_entry(const struct document *d,const char *track,const unsigned 
         }
     }return found;
 }
+/* 1 when index.json contains at least one entry with source_sha256 whose optional source_size does not rule
+ * out `source` (missing source_size stays eligible). Avoids hashing 50-100 MB audio files when no indexed
+ * entry can possibly match by content hash. */
+static int index_may_match_hash(const struct document *d, const char *source) {
+    const char *maps[] = {"tracks", "tracks_onelibrary"};
+    int have_size = 0;
+    double file_size = 0;
+#if defined(__linux__)
+    struct stat st;
+    if (source && stat(source, &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= 0) {
+        have_size = 1;
+        file_size = (double)st.st_size;
+    }
+#else
+    (void)source;
+#endif
+    for (unsigned m = 0; m < 2; m++) {
+        int map = field(d, 0, maps[m]);
+        if (map < 0) continue;
+        if (d->token[map].type != JSMN_OBJECT) return 1;
+        for (int key = map + 1; key < d->count && d->token[key].start < d->token[map].end;) {
+            int entry = key + 1;
+            if (entry >= d->count) return 1;
+            if (field(d, entry, "source_sha256") >= 0) {
+                int sz = field(d, entry, "source_size");
+                if (!have_size || sz < 0) return 1;
+                double declared = number(d, sz);
+                if (declared < 0 || declared == file_size) return 1;
+            }
+            key = next(d, entry);
+        }
+    }
+    return 0;
+}
 static int source_entry(const struct document *d,const char *track,const char *source,char bundle[17]){
     int entry=find_entry(d,track,NULL,bundle);
     if(entry!=-1)return entry;
+    if(!index_may_match_hash(d,source))return -1;
     /* Exporters can assign another ID/path to an identical source. Resolve only
      * by its complete bytes, on the worker, without trusting names or metadata. */
     unsigned char sum[32];

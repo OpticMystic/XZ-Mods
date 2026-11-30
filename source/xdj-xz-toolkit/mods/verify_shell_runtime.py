@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / 'shell'))
 sys.path.insert(0, str(ROOT / 'pdb'))
 from shell_sources import SHELL_SOURCES  # noqa: E402
-from make_fixture import make  # noqa: E402
+from make_fixture import make, make_ext  # noqa: E402
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--zig', required=True)
@@ -27,6 +27,7 @@ with tempfile.TemporaryDirectory(prefix='xz-shell-runtime-') as folder:
     folder = Path(folder)
     fixture = folder / 'fixture.pdb'
     fixture.write_bytes(make())
+    (folder / 'exportExt.pdb').write_bytes(make_ext())  # MY TAG beside the export
     binary = folder / 'test-shell-runtime.exe'
     subprocess.run(common + ['-UNDEBUG'] + [str(p) for p in sources] + ['-o', str(binary)], check=True)
     subprocess.run([str(binary), str(fixture)], check=True, cwd=folder)

@@ -100,6 +100,9 @@ struct xz_ds_outcome {
  int toggled;                         /* this event switched its side */
  int unknown_first;                   /* first sighting of an unknown code on a switched side: log it */
  int also_stock;                      /* DELIVER and pass the key on to stock as well */
+ /* SWALLOW of a TEMPO fader move held back from a software deck (pickup, or SYNC following): event is a TEMPO
+    with held=1 that reports only where the hand left the fader; the deck applies it on a load after SYNC off. */
+ int slider_report;
 };
 
 /* Where a key reaches the runtime. PLAYER keys arrive at onPhysicalKey; GLOBAL keys only at the
@@ -131,6 +134,10 @@ struct xz_ds_outcome xz_deck_select_key(struct xz_deck_select *, const struct xz
 struct xz_ds_outcome xz_deck_select_global_key(struct xz_deck_select *, unsigned channel, uint16_t code,
  unsigned op, uint32_t now_ms);
 void xz_deck_select_load_route(struct xz_deck_select *, int side, enum xz_ds_load_route);
+/* A press of a key deck_select has no row for (the browse section's REKORDBOX, BACK, TAG TRACK, ...): it breaks a
+   pending SHIFT double press like any other key (manual p.129: SHIFT pressed twice). channel 1/2 is that side,
+   anything else (the browse section reports 0) both sides. */
+void xz_deck_select_other_key(struct xz_deck_select *, unsigned channel);
 /* SHORTCUT DECK SELECT: the same switch as SHIFT pressed twice, with the same notice while the route is down. */
 void xz_deck_select_toggle(struct xz_deck_select *, int side, struct xz_ds_outcome *);
 #endif

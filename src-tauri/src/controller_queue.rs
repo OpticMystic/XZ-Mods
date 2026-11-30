@@ -38,13 +38,26 @@ fn backend_at(resources:&Path,data:&Path,request:&Value)->Result<Value,String> {
 pub(crate) fn backend(app:&tauri::AppHandle,request:&Value)->Result<Value,String> {
     backend_at(&crate::resource_root(app)?,&app.path().app_local_data_dir().map_err(|_|"App data unavailable")?,request)
 }
-pub(crate) fn prepare_loader(app:&tauri::AppHandle,request:&mut Value)->Result<(),String> {
-    prepare_loader_at(&crate::resource_root(app)?,&app.path().app_local_data_dir().map_err(|_|"App data unavailable")?,&support::root(app)?,request)
+// The loader identity serves reports and the controller queue only. A write to USB never fails over it
+// (GitHub #4): when it cannot be staged or recorded, the loader is written without one and the reason is
+// returned as a note for the job result.
+const LOADER_IDENTITY_KEYS:[&str;3]=["_loader_identity","_previous_loader_identity","_loader_volume_identity"];
+pub(crate) fn prepare_loader(app:&tauri::AppHandle,request:&mut Value)->Option<String> {
+    let staged=(||prepare_loader_at(&crate::resource_root(app)?,&app.path().app_local_data_dir().map_err(|_|"App data unavailable")?,&support::root(app)?,request))();
+    without_identity_on_error(staged,request)
+}
+fn without_identity_on_error(staged:Result<(),String>,request:&mut Value)->Option<String> {
+    let error=staged.err()?;
+    if let Some(fields)=request.as_object_mut(){for key in LOADER_IDENTITY_KEYS{fields.remove(key);}}
+    Some(error)
 }
 // Path-based so the Mac end-to-end test below runs the same steps without a window.
 fn prepare_loader_at(resources:&Path,data:&Path,root:&Path,request:&mut Value)->Result<(),String> {
     let volume=request["volume"].as_str().ok_or("Choose a loader destination")?;
     let observed=backend_at(resources,data,&json!({"method":"controller_identity","volume":volume}))?;
+    stage_loader_at(root,&observed,request)
+}
+fn stage_loader_at(root:&Path,observed:&Value,request:&mut Value)->Result<(),String> {
     let previous=if observed["loader_identity"].is_null(){None}else{Some(serde_json::from_value::<identity::LoaderIdentity>(observed["loader_identity"].clone()).map_err(|_|"Invalid loader identity")?)};
     let _lock=identity::lock(root)?;let mut install=identity::load(root)?;
     let candidate=install.stage(previous.as_ref())?;
@@ -54,9 +67,11 @@ fn prepare_loader_at(resources:&Path,data:&Path,root:&Path,request:&mut Value)->
     request["_loader_volume_identity"]=observed["identity"].clone();
     Ok(())
 }
-pub(crate) fn finish_loader(app:&tauri::AppHandle,request:&Value,event:&Value)->Result<(),String> {
-    if event["ok"]!=true || request["_loader_identity"].is_null(){return Ok(());}
-    finish_loader_at(&support::root(app)?,request,event)?;wake(app.clone());Ok(())
+pub(crate) fn finish_loader(app:&tauri::AppHandle,request:&Value,event:&Value)->Option<String> {
+    if event["ok"]!=true || request["_loader_identity"].is_null(){return None;}
+    let recorded=support::root(app).and_then(|root|finish_loader_at(&root,request,event));
+    if recorded.is_ok(){wake(app.clone());}
+    recorded.err()
 }
 fn finish_loader_at(root:&Path,request:&Value,event:&Value)->Result<(),String> {
     let candidate:identity::LoaderIdentity=serde_json::from_value(request["_loader_identity"].clone()).map_err(|_|"Invalid loader identity")?;
@@ -314,6 +329,59 @@ fn enqueue_completion(root:&Path,id:&str,comments:Option<&str>)->Result<(),Strin
 
 #[cfg(test)] mod tests {
     use super::*;
+    // GitHub #4: private storage that cannot be opened (here a file where its folder should be) must not stop
+    // a write. Staging fails, the request loses every identity field, and the backend then writes the loader
+    // without one (prepare_loader_request returns None for a request without _loader_identity).
+    #[test] fn unavailable_private_storage_never_stops_a_write() {
+        let base=store::tests::temp("identity-unavailable");let root=base.join("support-reports");
+        std::fs::write(&root,b"not a folder").unwrap();
+        let mut request=json!({"method":"prepare_usb","volume":"X:/","experimental":true});
+        let staged=stage_loader_at(&root,&json!({"loader_identity":null,"identity":{"volume":"X:/"}}),&mut request);
+        assert!(staged.is_err(),"the storage failure is real: {staged:?}");
+        let note=without_identity_on_error(staged,&mut request);
+        assert!(note.is_some());
+        for key in LOADER_IDENTITY_KEYS{assert!(request.get(key).is_none(),"{key} left in the request");}
+        assert_eq!(request,json!({"method":"prepare_usb","volume":"X:/","experimental":true}),"the write request is otherwise unchanged");
+        let mut staged_ok=json!({"_loader_identity":{}});
+        assert!(without_identity_on_error(Ok(()),&mut staged_ok).is_none());assert!(staged_ok.get("_loader_identity").is_some());
+    }
+    // GitHub #4 end to end, with a packaged backend and private storage that cannot be opened:
+    // XZ_E2E_RESOURCES=<app resources> [XZ_E2E_SEED=<app data folder with local-firmware and boot-support>]
+    //   cargo test write_without_private_storage -- --ignored --nocapture
+    // 0.6.0 stopped at the staging step with the printed reason; the loader must now be written without an identity.
+    #[test] #[ignore="needs a packaged backend in XZ_E2E_RESOURCES"]
+    fn write_without_private_storage_still_writes_the_loader() {
+        let resources=PathBuf::from(std::env::var_os("XZ_E2E_RESOURCES").expect("XZ_E2E_RESOURCES"));
+        let base=store::tests::temp("loader-no-storage");let data=base.join("data");let root=data.join("support-reports");
+        let folder=base.join("usb");std::fs::create_dir_all(&folder).unwrap();std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(&root,b"not a folder").unwrap();
+        if let Some(seed)=std::env::var_os("XZ_E2E_SEED").map(PathBuf::from) {
+            for part in ["local-firmware/XDJXZ_v126.zip","boot-support/aes256.key"] {
+                std::fs::create_dir_all(data.join(part).parent().unwrap()).unwrap();std::fs::copy(seed.join(part),data.join(part)).unwrap();
+            }
+        }
+        let volume=folder.to_string_lossy().into_owned();
+        // A fresh data folder unpacks the included build on the first listing, which can outlast the reader's limit.
+        let versions=backend_at(&resources,&data,&json!({"method":"list_mod_versions"})).or_else(|_|backend_at(&resources,&data,&json!({"method":"list_mod_versions"}))).unwrap();
+        let version=versions["selected"]["id"].as_str().expect("selected mod version").to_string();
+        let mut request=json!({"method":"prepare_usb","volume":volume,"experimental":true,"games":[],"mod_version_id":version,"pin_mod_version":versions["selected"]["pinned"]!=false});
+        let note=without_identity_on_error(prepare_loader_at(&resources,&data,&root,&mut request),&mut request);
+        println!("0.6.0 would have stopped here with: {note:?}");
+        assert!(note.is_some(),"private storage should be unavailable in this test");
+        let cancel=base.join("job.cancel");
+        let mut child=crate::host::backend_command(&resources)
+            .env("XZ_BUILDER_RESOURCES",&resources).env("XZ_BUILDER_CANCEL_FILE",&cancel).env("XZ_BUILDER_DATA",&data)
+            .env("XZ_AUDIO_HELPER",resources.join(crate::host::executable("xz-audio-helper")))
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(&serde_json::to_vec(&request).unwrap()).unwrap();
+        let mut out=String::new();child.stdout.take().unwrap().read_to_string(&mut out).unwrap();assert!(child.wait().unwrap().success());
+        let event=out.lines().filter_map(|l|serde_json::from_str::<Value>(l).ok()).find(|v|v["event"]=="result").expect("backend result");
+        assert_eq!(event["ok"],true,"{event}");
+        assert!(event["result"]["loader_identity"].is_null(),"no identity is written without private storage");
+        assert!(folder.join("autoexec.bin").is_file(),"the loader is on the target");
+        let mut files:Vec<_>=std::fs::read_dir(&folder).unwrap().flatten().map(|e|e.file_name().to_string_lossy().into_owned()).collect();files.sort();
+        println!("loader written without private storage to {} : {files:?}",folder.display());
+    }
     // End to end with a packaged backend: the steps Write to USB takes, into a folder.
     // XZ_E2E_RESOURCES=<XZ Mods.app>/Contents/Resources/resources cargo test loader_written -- --ignored
     #[test] #[ignore="needs a packaged backend in XZ_E2E_RESOURCES"]

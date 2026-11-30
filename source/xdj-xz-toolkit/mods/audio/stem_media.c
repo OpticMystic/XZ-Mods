@@ -48,6 +48,8 @@ struct xz_stem_media {
     uint64_t cache_first[MP3_CACHE_TILES];
     size_t cache_frames[MP3_CACHE_TILES];
     unsigned cache_next, cache_attempted;
+    /* XZ_STEM_MEDIA_STOCK_GRID: silent frames before the decoded audio (an MP3 Xing/Info frame's samples). */
+    uint32_t lead;
 };
 
 static size_t media_read(void *f, void *out, size_t bytes) { return fread(out, 1, bytes, f); }
@@ -148,6 +150,35 @@ void xz_stem_media_close(struct xz_stem_media *m) {
     free(m);
 }
 
+/* Which encoder wrote an MP3's Xing/Info tag extension: drmp3_init reports the tag (from "Xing"/"Info") during the
+   open, on the opening thread. */
+static __thread int mp3_tag_encoder_lame;
+static void prefault_pages(void *base, size_t bytes) {
+    volatile unsigned char *p = (volatile unsigned char *)base;
+    for (size_t off = 0; off < bytes; off += 4096u) p[off] = 0;
+    if (bytes) p[bytes - 1u] = 0;
+}
+
+static int ascii_ieq4(const unsigned char *p, const char *lit) {
+    for (int i = 0; i < 4; i++) {
+        unsigned c = p[i];
+        if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+        if (c != (unsigned char)lit[i]) return 0;
+    }
+    return 1;
+}
+static void mp3_tag_meta(void *user, const drmp3_metadata *md) {
+    (void)user;
+    /* dr_mp3 reports an "Info" (CBR) tag as DRMP3_METADATA_TYPE_VBRI and a "Xing" tag as XING: check the bytes. */
+    if ((md->type != DRMP3_METADATA_TYPE_XING && md->type != DRMP3_METADATA_TYPE_VBRI) || !md->pRawData) return;
+    const unsigned char *p = md->pRawData; size_t n = md->rawDataSize;
+    if (n < 8 || (memcmp(p, "Info", 4) && memcmp(p, "Xing", 4))) return;
+    unsigned flags = p[7];
+    size_t at = 8 + ((flags & 1) ? 4 : 0) + ((flags & 2) ? 4 : 0) + ((flags & 4) ? 100 : 0) + ((flags & 8) ? 4 : 0);
+    /* Match "LAME" case-insensitively: LAME 3.100 writes "Lame3.100" while older versions wrote "LAME3.98r",
+       and stock keeps both untrimmed on decks 1/2. */
+    mp3_tag_encoder_lame = n >= at + 4 && ascii_ieq4(p + at, "lame");
+}
 struct xz_stem_media *xz_stem_media_open(const char *path, int untrimmed) {
     unsigned char magic[4];
     FILE *f = fopen(path, XZ_FOPEN_READ_CLOEXEC); /* a helper the player starts must not hold the stick */
@@ -182,8 +213,21 @@ struct xz_stem_media *xz_stem_media_open(const char *path, int untrimmed) {
         m->frames = m->decoder.aiff.frames;
     } else if (!memcmp(magic, "ID3", 3) || (magic[0] == 255 && (magic[1] & 224) == 224)) {
         m->kind = MEDIA_MP3;
-        if (!drmp3_init(&m->decoder.mp3, media_read, mp3_seek, mp3_tell, NULL, f, NULL)) { fclose(f); free(m); return NULL; }
-        if (untrimmed) m->decoder.mp3.delayInPCMFrames = m->decoder.mp3.paddingInPCMFrames = 0;
+        mp3_tag_encoder_lame = 0;
+        if (!drmp3_init(&m->decoder.mp3, media_read, mp3_seek, mp3_tell, mp3_tag_meta, f, NULL)) { fclose(f); free(m); return NULL; }
+        if (untrimmed) {
+            /* Stock's timeline, measured on the unit (AUTO CUE 2026-11-25, live stems r146/r148 2026-11-27):
+               the encoder delay of a Xing/Info tag written by LAME ("LAME3.98r", "Lame3.100", case-insensitive)
+               is not trimmed, while the same delay field written by another encoder (track 46, "Lavc58.18": 576)
+               is trimmed. XZ_STEM_MEDIA_UNTRIMMED_ALL (3) keeps every tag's delay untrimmed (live stems decks 1/2). */
+            if (mp3_tag_encoder_lame || untrimmed == XZ_STEM_MEDIA_UNTRIMMED_ALL) m->decoder.mp3.delayInPCMFrames = 0;
+            m->decoder.mp3.paddingInPCMFrames = 0;
+        }
+        /* The stock player decodes a Xing/Info tag frame as a frame of audio (silence); dr_mp3 drops that frame.
+           Measured on the unit (2026-11-25, timing LEDGER 1f): a LAME file played on stock's grid only with the
+           delay kept and that frame's samples in front. */
+        if (untrimmed == XZ_STEM_MEDIA_STOCK_GRID && (m->decoder.mp3.isVBR || m->decoder.mp3.isCBR))
+            m->lead = m->decoder.mp3.sampleRate >= 32000 ? 1152u : 576u;
         m->rate = m->decoder.mp3.sampleRate; channels = m->decoder.mp3.channels;
         m->frames = drmp3_get_pcm_frame_count(&m->decoder.mp3);
         uint64_t desired = m->frames / (m->rate / 10u);
@@ -193,6 +237,15 @@ struct xz_stem_media *xz_stem_media_open(const char *path, int untrimmed) {
             drmp3_bind_seek_table(&m->decoder.mp3, count, m->seek_points);
         else { free(m->seek_points); m->seek_points = NULL; }
         if (!drmp3_seek_to_pcm_frame(&m->decoder.mp3, 0)) { xz_stem_media_close(m); return NULL; }
+        /* Allocate and pre-fault the 512 KiB MP3 PCM tile cache here on the loader thread. Doing this
+           lazily inside xz_stem_media_read() left 128 demand-zero mmap pages that faulted on the RT deck
+           worker (8 faults per new 32 KiB tile) and blocked up to 400 ms behind mmap_sem writers. */
+        m->cache_attempted = 1;
+        {
+            size_t cache_bytes = MP3_CACHE_TILES * MP3_CACHE_FRAMES * 2u * sizeof(float);
+            m->pcm_cache = malloc(cache_bytes);
+            if (m->pcm_cache) prefault_pages(m->pcm_cache, cache_bytes);
+        }
     } else { fclose(f); free(m); return NULL; }
     if (channels != 2 || m->rate < 32000 || m->rate > 96000 || !m->frames || m->frames > UINT32_MAX) {
         xz_stem_media_close(m); return NULL;
@@ -201,7 +254,8 @@ struct xz_stem_media *xz_stem_media_open(const char *path, int untrimmed) {
 }
 
 uint32_t xz_stem_media_rate(const struct xz_stem_media *m) { return m ? m->rate : 0; }
-uint64_t xz_stem_media_frames(const struct xz_stem_media *m) { return m ? m->frames : 0; }
+uint64_t xz_stem_media_frames(const struct xz_stem_media *m) { return m ? m->frames + m->lead : 0; }
+uint32_t xz_stem_media_lead(const struct xz_stem_media *m) { return m ? m->lead : 0; }
 uint64_t xz_stem_media_source_offset(const struct xz_stem_media *m) { return m ? m->source_at : 0; }
 
 static int media_read_uncached(struct xz_stem_media *m, int64_t first, size_t frames, float *out) {
@@ -266,6 +320,7 @@ static int media_read_uncached(struct xz_stem_media *m, int64_t first, size_t fr
 
 int xz_stem_media_read(struct xz_stem_media *m, int64_t first, size_t frames, float *out) {
     if (!m || !out || frames > 262144) return -1;
+    first -= (int64_t)m->lead;   /* the lead reads as silence: the negative part is zero-filled below */
     if (m->kind == MEDIA_MP3 && !m->cache_attempted) {
         m->cache_attempted = 1;
         m->pcm_cache = malloc(MP3_CACHE_TILES * MP3_CACHE_FRAMES * 2u * sizeof(float));
@@ -303,4 +358,25 @@ int xz_stem_media_read(struct xz_stem_media *m, int64_t first, size_t frames, fl
         first += (int64_t)count; frames -= count; out += count * 2u;
     }
     return 0;
+}
+
+void xz_stem_media_warm(struct xz_stem_media *m, uint64_t first, unsigned tiles) {
+    if (!m || !m->pcm_cache || m->kind != MEDIA_MP3 || !tiles) return;
+    if (tiles > MP3_CACHE_TILES) tiles = MP3_CACHE_TILES;
+    uint64_t pos = first > m->lead ? first - m->lead : 0;
+    uint64_t tile = pos / MP3_CACHE_FRAMES * MP3_CACHE_FRAMES;
+    for (unsigned i = 0; i < tiles && tile < m->frames; ++i, tile += MP3_CACHE_FRAMES) {
+        unsigned slot;
+        for (slot = 0; slot < MP3_CACHE_TILES; ++slot)
+            if (m->cache_frames[slot] && m->cache_first[slot] == tile) break;
+        if (slot < MP3_CACHE_TILES) continue;
+        slot = m->cache_next;
+        m->cache_next = (m->cache_next + 1u) % MP3_CACHE_TILES;
+        m->cache_frames[slot] = 0;
+        size_t count = (size_t)(m->frames - tile);
+        if (count > MP3_CACHE_FRAMES) count = MP3_CACHE_FRAMES;
+        if (media_read_uncached(m, (int64_t)tile, count, m->pcm_cache + slot * MP3_CACHE_FRAMES * 2u)) break;
+        m->cache_first[slot] = tile;
+        m->cache_frames[slot] = count;
+    }
 }

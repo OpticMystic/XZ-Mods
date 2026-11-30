@@ -94,7 +94,65 @@ static void kernel(void) {
     xz_oc_flat_destroy(f);
     /* No length limit any more: a track longer than the pool holds gets a bubble. Twenty minutes need 101 segments. */
     assert(xz_oc_flat_need(44100, 96000, (uint64_t)96000 * 60 * 20, 0) == 101 && xz_oc_flat_need(44100, 96000, (uint64_t)96000 * 60 * 4, 0) == 21);
-    puts("PASS stem store: resampling accuracy, alias rejection, exact copy, playhead-first order, any length");
+    /* Multi-segment build order: playhead near the end of segment 0 (chunk 30) builds ahead across held segments
+       for XZ_OC_FLAT_AHEAD_S (30 s = 81 chunks at 44.1 kHz: chunks 30..110 across segments 0..3) BEFORE filling
+       chunk 29 behind the playhead inside segment 0. */
+    {
+        struct tone long_t = {440, 9000, 44100, (uint64_t)XZ_OC_FLAT_SEGMENT_FRAMES * 5};
+        f = xz_oc_flat_create(44100, 44100, long_t.frames, 0, 3, tone_read, &long_t);
+        assert(f && f->segments == 5 && f->chunks == 160);
+        xz_oc_flat_want(f, XZ_STEM_ENGAGED, 1);
+        int64_t near_end = (int64_t)30 * XZ_OC_FLAT_CHUNK + 100;
+        /* Slide in all 5 segments first, then watch the exact build order. */
+        xz_oc_flat_rank(f, near_end, 0, NULL, 0, f->rank, f->place);
+        for (unsigned i = 0; i < 5; i++) xz_oc_flat_slide(f, 5, 0);
+        assert(f->held == 5);
+        uint32_t ahead = (uint32_t)(((uint64_t)XZ_OC_FLAT_AHEAD_S * 44100u + XZ_OC_FLAT_CHUNK - 1) / XZ_OC_FLAT_CHUNK);
+        assert(ahead == 81u);
+        for (uint32_t k = 0; k < ahead; k++) {
+            assert(xz_oc_flat_build_next(f, near_end, 0) == 1);
+            assert(f->ready[30 + k] && !f->ready[29]);
+        }
+        /* Once the 30 s forward lead (chunks 30..110) is built, behind-playhead chunk 29 in segment 0 builds next. */
+        assert(xz_oc_flat_build_next(f, near_end, 0) == 1 && f->ready[29]);
+        xz_oc_flat_destroy(f);
+    }
+    /* Reverse play near the start of segment 1 (chunk 33): crosses into segment 0 (33, 32, 31, ..., 0) BEFORE chunk 34. */
+    {
+        struct tone long_t = {440, 9000, 44100, (uint64_t)XZ_OC_FLAT_SEGMENT_FRAMES * 3};
+        f = xz_oc_flat_create(44100, 44100, long_t.frames, 0, 3, tone_read, &long_t);
+        assert(f && f->segments == 3);
+        xz_oc_flat_want(f, XZ_STEM_ENGAGED, 1);
+        int64_t near_start = (int64_t)33 * XZ_OC_FLAT_CHUNK + 100;
+        xz_oc_flat_rank(f, near_start, 1, NULL, 0, f->rank, f->place);
+        for (unsigned i = 0; i < 3; i++) xz_oc_flat_slide(f, 3, 0);
+        for (uint32_t k = 0; k <= 33; k++) {
+            assert(xz_oc_flat_build_next(f, near_start, 1) == 1);
+            assert(f->ready[33 - k] && !f->ready[34]);
+        }
+        assert(xz_oc_flat_build_next(f, near_start, 1) == 1 && f->ready[34]);
+        xz_oc_flat_destroy(f);
+    }
+    /* Unheld future segments are skipped cleanly, and unavailable live chunks ahead fall through to available chunks behind. */
+    {
+        struct tone long_t = {440, 9000, 44100, (uint64_t)XZ_OC_FLAT_SEGMENT_FRAMES * 4};
+        f = xz_oc_flat_create(44100, 44100, long_t.frames, 0, 3, tone_read, &long_t);
+        assert(f && f->segments == 4);
+        xz_oc_flat_want(f, XZ_STEM_ENGAGED, 1);
+        int64_t near_end = (int64_t)30 * XZ_OC_FLAT_CHUNK + 100;
+        xz_oc_flat_rank(f, near_end, 0, NULL, 0, f->rank, f->place);
+        /* Only hold segments 0 and 1 (bubble of 2). */
+        for (unsigned i = 0; i < 2; i++) xz_oc_flat_slide(f, 2, 0);
+        assert(f->held == 2 && f->seg[0] && f->seg[1] && !f->seg[2]);
+        /* Chunks 30..63 (all held chunks ahead) build before 29. */
+        for (uint32_t c = 30; c < 64; c++) {
+            assert(xz_oc_flat_build_next(f, near_end, 0) == 1 && f->ready[c] && !f->ready[29]);
+        }
+        /* Next builds chunk 29 in segment 0 cleanly. */
+        assert(xz_oc_flat_build_next(f, near_end, 0) == 1 && f->ready[29]);
+        xz_oc_flat_destroy(f);
+    }
+    puts("PASS stem store: resampling accuracy, alias rejection, exact copy, playhead-first ahead-across-segments order, any length");
 }
 static double lag = 29.4;
 /* Stands in for the RAM ledger's count of refused track loads (ram/budget.h): the pool watches it (tracks first). */

@@ -19,6 +19,8 @@ struct pdb {
     void *user;
     uint64_t file_size;
     unsigned char *arena, *page[2], *seen[2], *bad;
+    unsigned char *good;   /* pages that passed page_valid: the file is immutable, so they are not checked again */
+    unsigned char *starts; /* page_valid's row-offset bitmap (page_size bits) */
     size_t size, used, floor, scratch, bits;
     uint32_t page_size, pages, loaded[2];
     struct table tables[TABLES];
@@ -28,6 +30,7 @@ struct pdb {
     uint32_t lookup_complete, lookup_attempted;
     pdb_stats stats;
     int busy;
+    int ext; /* exportExt.pdb (pdb_open_ext): tables 3 tags, 4 tag-track links */
 };
 static const pdb_text empty = {"", 0};
 #ifdef PDB_BOUNDS_CHECK
@@ -94,8 +97,9 @@ static int load(pdb *d, unsigned which, uint32_t n) {
     return rc;
 }
 
-/* Decode one validated scalar; ASCII strings reject high bytes, UTF-16 rejects
- * odd lengths and unpaired surrogates. Output size is computed before writing. */
+/* Decode one validated scalar: non-wide strings map bytes 0x80..0xff as ISO-8859-1 so third-party exporters
+ * do not drop a whole page, odd UTF-16 lengths bounds-check the declared span then drop the trailing stray byte,
+ * and unpaired UTF-16 surrogates are rejected. Output size is computed before writing. */
 static int string_bytes(const unsigned char *p, size_t n, size_t *head, size_t *bytes, int *wide) {
     if (!n) return PDB_EFORMAT;
     CHECK_READ(p, n);
@@ -109,13 +113,14 @@ static int string_bytes(const unsigned char *p, size_t n, size_t *head, size_t *
         if (total < 4) return PDB_EFORMAT;
         *head = 4; *bytes = total - 4; *wide = p[0] == 0x90;
     }
-    if (*head > n || *bytes > n - *head || (*wide && (*bytes & 1u))) return PDB_EFORMAT;
+    if (*head > n || *bytes > n - *head) return PDB_EFORMAT;
+    if (*wide) *bytes &= ~(size_t)1u;
     return PDB_OK;
 }
 static int scalar(const unsigned char *p, size_t n, size_t *at, int wide, uint32_t *ch) {
     CHECK_READ(p, n);
     if (*at >= n) return PDB_EFORMAT;
-    if (!wide) { *ch = p[(*at)++]; return *ch <= 127 ? 0 : PDB_EFORMAT; }
+    if (!wide) { *ch = p[(*at)++]; return PDB_OK; }
     if (n - *at < 2) return PDB_EFORMAT;
     *ch = u16(p + *at); *at += 2;
     if (*ch >= 0xd800 && *ch <= 0xdbff) {
@@ -159,6 +164,15 @@ static int decode(pdb *d, const unsigned char *p, size_t n, pdb_text *out) {
     return PDB_OK;
 }
 static size_t slots(const unsigned char *p) { return u32(p + 24) & 0x1fffu; }
+/* Where the row heap ends: the row index grows down from the page end in groups of 16 rows, a full group
+ * taking 36 bytes (16 offsets, present mask, transaction mask) and a partial last group only its 4 mask
+ * bytes and 2 per row. rekordbox fills the heap into the unused rest of that last group (measured on a
+ * rekordbox export: heap end 3856 on a 4096-byte page with 106 rows), so a whole-group bound would cut the
+ * last row of a well-filled page short and reject the page. */
+static size_t heap_end(const pdb *d, size_t count) {
+    size_t full = count / 16, part = count % 16;
+    return d->page_size - full * 36 - (part ? 4 + part * 2 : 0);
+}
 static int present(const pdb *d, const unsigned char *p, size_t slot) {
     size_t end = d->page_size - slot / 16 * 36;
     return (u16(p + end - 4) >> (slot % 16)) & 1;
@@ -168,7 +182,7 @@ static size_t start(const pdb *d, const unsigned char *p, size_t slot) {
     return HEAP + u16(p + end - 6 - slot % 16 * 2);
 }
 static size_t row_end(const pdb *d, const unsigned char *p, size_t at) {
-    size_t count = slots(p), end = d->page_size - (count + 15) / 16 * 36;
+    size_t count = slots(p), end = heap_end(d, count);
     for (size_t i = 0; i < count; ++i) if (present(d, p, i)) {
         size_t next = start(d, p, i);
         if (next > at && next < end) end = next;
@@ -199,9 +213,21 @@ static int name_location(uint32_t type, const unsigned char *r, size_t n, uint32
     }
     return *at < minimum || *at >= n ? PDB_EFORMAT : PDB_OK;
 }
-static int validate_row(const unsigned char *r, size_t n, uint32_t type) {
+/* exportExt.pdb tag row (Crate Digger tag_row): subtype 0x0680 (0x0684: a two-byte name offset at +0x1e),
+ * category +0x0c, category position +0x10, id +0x14, nonzero +0x18 = a category, name offset byte +0x1d. */
+static int tag_name_location(const unsigned char *r, size_t n, size_t *at) {
+    if (n < 0x20) return PDB_EFORMAT;
+    *at = (u16(r) & 4) ? u16(r + 0x1e) : r[0x1d];
+    return *at < 0x1f || *at >= n ? PDB_EFORMAT : PDB_OK;
+}
+static int validate_row(const pdb *d, const unsigned char *r, size_t n, uint32_t type) {
+    if (d->ext) {
+        size_t at;
+        if (type == 3) return tag_name_location(r, n, &at) || decode(NULL, r + at, n - at, NULL) ? PDB_EFORMAT : PDB_OK;
+        return type == 4 && n < 16 ? PDB_EFORMAT : PDB_OK;
+    }
     if (type == 0) {
-        if (n < 0x88 || u16(r) != 0x24 || r[0x59] > 5) return PDB_EFORMAT;
+        if (n < 0x88) return PDB_EFORMAT;
         const unsigned fields[] = {10, 14, 17, 20};
         for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i) {
             size_t at = u16(r + 0x5e + fields[i] * 2);
@@ -215,17 +241,24 @@ static int validate_row(const unsigned char *r, size_t n, uint32_t type) {
     }
     return PDB_OK;
 }
+/* Two present rows may not start at the same offset. A bitmap of offsets finds that in one pass (GitHub #8: the
+ * pairwise check cost 39,000 comparisons on each 280-row playlist-entry page, seconds a playlist on the player). */
 static int page_valid(pdb *d, const unsigned char *p, uint32_t number, uint32_t type) {
     if (u32(p + 4) != number || u32(p + 8) != type) return 0;
     if (p[27] & 0x40) return 1;
     size_t count = slots(p), groups = (count + 15) / 16;
     if (groups * 36 > d->page_size - HEAP) return 0;
-    size_t end = d->page_size - groups * 36;
+    size_t end = heap_end(d, count);
+    memset(d->starts, 0, d->page_size / 8);
     for (size_t i = 0; i < count; ++i) if (present(d, p, i)) {
         size_t at = start(d, p, i);
         if (at >= end) return 0;
-        for (size_t j = 0; j < i; ++j) if (present(d, p, j) && start(d, p, j) == at) return 0;
-        if (validate_row(p + at, row_end(d, p, at) - at, type)) return 0;
+        if (bit_get(d->starts, (uint32_t)at)) return 0;
+        bit_set(d->starts, (uint32_t)at);
+    }
+    for (size_t i = 0; i < count; ++i) if (present(d, p, i)) {
+        size_t at = start(d, p, i);
+        if (validate_row(d, p + at, row_end(d, p, at) - at, type)) return 0;
     }
     return 1;
 }
@@ -242,7 +275,9 @@ static int walk(pdb *d, uint32_t type, unsigned which, row_fn fn, void *user) {
         if (load(d, which, number)) { corrupt(d, number); break; }
         const unsigned char *p = d->page[which];
         uint32_t next = u32(p + 12);
-        if (!page_valid(d, p, number, type)) corrupt(d, number);
+        int valid = bit_get(d->good, number) || page_valid(d, p, number, type);
+        if (valid) bit_set(d->good, number);
+        if (!valid) corrupt(d, number);
         else if (!(p[27] & 0x40)) {
             for (size_t i = 0; i < slots(p); ++i) if (present(d, p, i)) {
                 size_t at = start(d, p, i), end = row_end(d, p, at);
@@ -286,8 +321,11 @@ int pdb_open(pdb **out, pdb_read_fn read, void *user, uint64_t file_size, void *
         if (!d->page[i] || !d->seen[i]) return PDB_ENOMEM;
     }
     d->bad = alloc(d, d->bits);
-    if (!d->bad) return PDB_ENOMEM;
+    d->good = alloc(d, d->bits);
+    d->starts = alloc(d, length / 8);
+    if (!d->bad || !d->good || !d->starts) return PDB_ENOMEM;
     memset(d->bad, 0, d->bits);
+    memset(d->good, 0, d->bits);
     for (uint32_t i = 0; i < tables; ++i) {
         unsigned char p[16];
         rc = read_at(d, 28u + (uint64_t)i * 16u, p, sizeof(p));
@@ -299,6 +337,43 @@ int pdb_open(pdb **out, pdb_read_fn read, void *user, uint64_t file_size, void *
     }
     d->floor = d->used; *out = d;
     return PDB_OK;
+}
+static int enter(pdb *d);
+static int leave(pdb *d, int rc);
+int pdb_open_ext(pdb **out, pdb_read_fn read, void *user, uint64_t file_size, void *arena, size_t arena_size) {
+    int rc = pdb_open(out, read, user, file_size, arena, arena_size);
+    if (rc == PDB_OK) (*out)->ext = 1;
+    return rc;
+}
+struct tag_walk { pdb_tag_fn tag; pdb_tag_track_fn link; void *user; };
+static int tag_row(pdb *d, const unsigned char *r, size_t n, uint32_t page, size_t at, void *user) {
+    (void)page; (void)at;
+    struct tag_walk *w = user; pdb_tag t; size_t name;
+    memset(&t, 0, sizeof t);
+    if (tag_name_location(r, n, &name)) return PDB_OK; /* validated with its page: not reached */
+    t.category = u32(r + 0x0c); t.position = u32(r + 0x10); t.id = u32(r + 0x14); t.is_category = u32(r + 0x18) != 0;
+    int rc = decode(d, r + name, n - name, &t.name);
+    return rc ? rc : w->tag(w->user, &t) ? PDB_STOP : PDB_OK;
+}
+static int tag_track_row(pdb *d, const unsigned char *r, size_t n, uint32_t page, size_t at, void *user) {
+    (void)d; (void)n; (void)page; (void)at;
+    struct tag_walk *w = user;
+    pdb_tag_track t = {u32(r + 4), u32(r + 8)};
+    return w->link(w->user, &t) ? PDB_STOP : PDB_OK;
+}
+int pdb_each_tag(pdb *d, pdb_tag_fn fn, void *user) {
+    if (!fn) return PDB_EINVAL;
+    int rc = enter(d); if (rc) return rc;
+    if (!d->ext) return leave(d, PDB_EINVAL);
+    struct tag_walk w = {fn, NULL, user};
+    return leave(d, walk(d, 3, 0, tag_row, &w));
+}
+int pdb_each_tag_track(pdb *d, pdb_tag_track_fn fn, void *user) {
+    if (!fn) return PDB_EINVAL;
+    int rc = enter(d); if (rc) return rc;
+    if (!d->ext) return leave(d, PDB_EINVAL);
+    struct tag_walk w = {NULL, fn, user};
+    return leave(d, walk(d, 4, 0, tag_track_row, &w));
 }
 int pdb_set_lookup_cache(pdb *d, void *storage, size_t bytes) {
     if (!d || (!storage && bytes)) return PDB_EINVAL;
@@ -317,6 +392,63 @@ int pdb_set_lookup_cache(pdb *d, void *storage, size_t bytes) {
     d->lookup_used = 0; d->lookup_complete = 0; d->lookup_attempted = 0;
     return PDB_OK;
 }
+/* Preload and lookup stop filling at 3/4 of the slots; a cache of this size never reaches that with names
+ * names in it. pdb_set_lookup_cache takes the largest power of two of entries that fits the bytes. */
+size_t pdb_lookup_cache_bytes(size_t names, size_t max_bytes) {
+    size_t slots = CACHE;
+    while (slots / 4 * 3 <= names) {
+        if (slots > max_bytes / sizeof(struct cache) / 2) return 0;
+        slots *= 2;
+    }
+    return slots * sizeof(struct cache) > max_bytes ? 0 : slots * sizeof(struct cache);
+}
+int pdb_name_rows(pdb *d, size_t *rows) {
+    if (!rows) return PDB_EINVAL;
+    *rows = 0;
+    int rc = enter(d); if (rc) return rc;
+    if (d->ext) return leave(d, PDB_EINVAL);
+    static const uint32_t types[] = {1, 2, 3, 4, 5, 6, 13};
+    size_t total = 0;
+    for (size_t t = 0; t < sizeof types / sizeof *types; ++t) {
+        uint32_t type = types[t];
+        if (!d->tables[type].present) continue;
+        memset(d->seen[1], 0, d->bits);
+        uint32_t number = d->tables[type].first, last = d->tables[type].last;
+        while (number && number < d->pages && !bit_get(d->seen[1], number)) {
+            bit_set(d->seen[1], number);
+            if (load(d, 1, number)) break;
+            const unsigned char *p = d->page[1];
+            if (u32(p + 4) != number || u32(p + 8) != type) break;
+            if (!(p[27] & 0x40)) total += slots(p);
+            if (number == last) break;
+            number = u32(p + 12);
+        }
+    }
+    *rows = total;
+    return leave(d, PDB_OK);
+}
+int pdb_table_pages(pdb *d, uint32_t type, uint32_t *pages, size_t capacity, size_t *count) {
+    if (!count || (capacity && !pages) || type >= TABLES) return PDB_EINVAL;
+    *count = 0;
+    int rc = enter(d); if (rc) return rc;
+    if (!d->tables[type].present) return leave(d, PDB_OK);
+    memset(d->seen[1], 0, d->bits);
+    uint32_t number = d->tables[type].first, last = d->tables[type].last;
+    size_t n = 0;
+    /* The same chain walk follows: stop at the last page, a loop, a page of another table or a bad link. */
+    while (number && number < d->pages && !bit_get(d->seen[1], number)) {
+        bit_set(d->seen[1], number);
+        if (load(d, 1, number)) break;
+        const unsigned char *p = d->page[1];
+        if (n < capacity) pages[n] = number;
+        n++;
+        if (number == last || u32(p + 4) != number || u32(p + 8) != type) break;
+        number = u32(p + 12);
+    }
+    *count = n;
+    return leave(d, PDB_OK);
+}
+uint32_t pdb_page_size(const pdb *d) { return d ? d->page_size : 0; }
 static struct cache *cached_name(pdb *d, uint32_t type, uint32_t id) {
     uint32_t hash = (id * 2654435761u) ^ type;
     if (!d->lookup_cache) return &d->cache[hash % CACHE];
@@ -396,13 +528,18 @@ static int track_row(pdb *d, const unsigned char *r, size_t n, uint32_t page, si
     t.genre_id = u32(r + 0x3c); t.key_id = u32(r + 0x20); t.label_id = u32(r + 0x28);
     t.artwork_id = u32(r + 0x1c); t.bpm_x100 = u32(r + 0x38);
     t.track_number = u32(r + 0x34); t.bitrate = u32(r + 0x30); t.sample_rate = u32(r + 8);
-    t.duration_seconds = u16(r + 0x54); t.color_id = r[0x58]; t.rating = r[0x59];
+    t.duration_seconds = u16(r + 0x54); t.color_id = r[0x58]; t.rating = r[0x59] > 5 ? 5 : r[0x59];
     const unsigned fields[] = {17, 20, 10, 14};
     pdb_text *texts[] = {&t.title, &t.file_path, &t.date_added, &t.analysis_path};
     for (size_t i = 0; i < 4; ++i) {
         size_t offset = u16(r + 0x5e + fields[i] * 2);
         int rc = decode(d, r + offset, n - offset, texts[i]);
         if (rc) return rc;
+    }
+    /* Hot Cue Auto Load (string 7) is optional: one that cannot be read leaves it unset, never the track out. */
+    {
+        size_t offset = u16(r + 0x5e + 7 * 2);
+        if (offset >= n || decode(d, r + offset, n - offset, &t.autoload_hot_cues)) t.autoload_hot_cues = empty;
     }
     const uint32_t types[] = {2, 3, 1, 5, 4, 6, 13};
     const uint32_t ids[] = {t.artist_id, t.album_id, t.genre_id, t.key_id, t.label_id, t.color_id, t.artwork_id};
@@ -414,6 +551,7 @@ static int track_row(pdb *d, const unsigned char *r, size_t n, uint32_t page, si
     return ctx->fn(ctx->user, &t) ? PDB_STOP : PDB_OK;
 }
 static int tracks(pdb *d, pdb_track_fn fn, void *user) {
+    if (d->ext) return PDB_EINVAL; /* an exportExt.pdb has no tracks */
     struct tracks ctx = {fn, user};
     return walk(d, 0, 0, track_row, &ctx);
 }
@@ -446,6 +584,7 @@ static int playlist_row(pdb *d, const unsigned char *r, size_t n, uint32_t page,
 static int each_playlist(pdb *d, pdb_playlist_fn fn, void *user, int history) {
     if (!fn) return PDB_EINVAL;
     int rc = enter(d); if (rc) return rc;
+    if (d->ext) return leave(d, PDB_EINVAL);
     struct playlists ctx = {fn, user, history};
     return leave(d, walk(d, history ? 11u : 7u, 0, playlist_row, &ctx));
 }
@@ -488,10 +627,25 @@ static int entry_row(pdb *d, const unsigned char *r, size_t n, uint32_t page, si
     ctx->count++;
     return PDB_OK;
 }
+struct every_entry { int history; pdb_entry_fn fn; void *user; };
+static int every_entry_row(pdb *d, const unsigned char *r, size_t n, uint32_t page, size_t at, void *user) {
+    (void)d; (void)n; (void)page; (void)at;
+    struct every_entry *e = user;
+    uint32_t playlist = u32(r + (e->history ? 4u : 8u)), track = u32(r + (e->history ? 0u : 4u));
+    return e->fn(e->user, playlist, track) ? PDB_STOP : PDB_OK;
+}
+int pdb_each_entry(pdb *d, int history, pdb_entry_fn fn, void *user) {
+    if (!fn) return PDB_EINVAL;
+    int rc = enter(d); if (rc) return rc;
+    if (d->ext) return leave(d, PDB_EINVAL);
+    struct every_entry e = {history != 0, fn, user};
+    return leave(d, walk(d, history ? 12u : 8u, 0, every_entry_row, &e));
+}
 int pdb_playlist_entries(pdb *d, uint32_t id, int history, const pdb_entry **out, size_t *count) {
     if (!out || !count) return PDB_EINVAL;
     *out = NULL; *count = 0;
     int rc = enter(d); if (rc) return rc;
+    if (d->ext) return leave(d, PDB_EINVAL);
     size_t mark = d->used;
     struct entries ctx = {id, history != 0, NULL, 0, 0};
     uint32_t type = history ? 12u : 8u;
@@ -532,6 +686,9 @@ static int folded_next(struct folded *f, uint32_t *c) {
     if (f->next < f->count) { *c = f->pending[f->next++]; return 1; }
     int rc = next_utf8(f->text, &f->at, c);
     if (rc <= 0) return rc;
+    /* ASCII folds only A-Z (the table's first 26 entries): no table search for most of a title's characters
+     * (sorting a 19,500-track list compares about 600,000 pairs). */
+    if (*c < 0x80) { if (*c >= 'A' && *c <= 'Z') *c += 32; f->count = 0; f->next = 0; return 1; }
     size_t lo = 0, hi = sizeof(fold_table) / sizeof(fold_table[0]);
     while (lo < hi) { size_t mid = lo + (hi - lo) / 2; if (fold_table[mid].from < *c) lo = mid + 1; else hi = mid; }
     if (lo < sizeof(fold_table) / sizeof(fold_table[0]) && fold_table[lo].from == *c) {
@@ -598,6 +755,7 @@ int pdb_build_index(pdb *d, pdb_category category, pdb_index *out) {
     if (!out || category < PDB_ARTIST || category > PDB_COLOR) return PDB_EINVAL;
     *out = (pdb_index){NULL, 0};
     int rc = enter(d); if (rc) return rc;
+    if (d->ext) return leave(d, PDB_EINVAL);
     size_t mark = d->used;
     struct index_context ctx = {d, category, NULL, 0, 0, 0};
     rc = tracks(d, index_track, &ctx);
@@ -679,6 +837,24 @@ int pdb_search(pdb *d, pdb_text query, const uint32_t **ids, size_t *count) {
     if (s.error) rc = s.error;
     if (!rc) { *ids = s.ids; *count = s.count; } else d->used = mark;
     return leave(d, rc);
+}
+void pdb_sort_index(pdb_index_entry *entries, size_t count, pdb_category category) {
+    if (entries && count > 1) sort(entries, count, sizeof(pdb_index_entry), category >= PDB_BPM ? numeric_compare : index_compare);
+}
+int pdb_index_compare(const pdb_index_entry *a, const pdb_index_entry *b, pdb_category category) {
+    return category >= PDB_BPM ? numeric_compare(a, b) : index_compare(a, b);
+}
+int pdb_query_valid(pdb_text query) {
+    if (!query.data && query.len) return 0;
+    size_t at = 0; uint32_t c;
+    while (at < query.len) if (next_utf8(query, &at, &c) < 0) return 0;
+    return 1;
+}
+int pdb_track_matches(pdb_text title, pdb_text artist, pdb_text album, pdb_text query) {
+    pdb_track t;
+    memset(&t, 0, sizeof t);
+    t.title = title; t.artist = artist; t.album = album;
+    return matches(&t, query);
 }
 size_t pdb_mark(const pdb *d) { return d ? d->used : 0; }
 int pdb_reset(pdb *d, size_t mark) {

@@ -1,17 +1,30 @@
 /* SPDX-License-Identifier: MIT */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE /* ram/lowzone.h: nanosleep, MAP_ANONYMOUS (standalone builds with -std=c11) */
+#endif
 #include "shell_library.h"
 #include "xz_cloexec.h"
 #include "pdb/pdb.h"
+#include "ram/lowzone.h"
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-struct node { uint32_t id, parent, sort, name; int folder; };
+struct node { uint32_t id, parent, sort, name; int folder; int32_t entries; /* tracks in it, -1 unknown */ };
 struct xz_shlib {
- FILE *file; uint64_t size; unsigned char *image;
- void *arena, *lookup_cache; pdb *db; size_t mark;
+ FILE *file; uint64_t size; unsigned char *image; size_t image_bytes;
+ /* After open: page 0 and the playlist/history entry pages, all a list build still reads (held_pages sorted). */
+ unsigned char *held; uint32_t *held_pages, held_count, page_size;
+ const int *cancel; /* during xz_shlib_open_cancellable only */
+ void *arena, *lookup_cache; pdb *db; size_t mark, arena_size, lookup_bytes;
+ int arena_short; /* the last list's reader call ran out of arena (PDB_ENOMEM): xz_shlib_build grows it */
+ struct xz_shlib_tag *tags; uint32_t tag_count, tag_cap;
+ struct link { uint32_t tag, track; } *links; uint32_t link_count, link_cap;
  struct xz_shlib_track *tracks; uint32_t count, cap;
+ uint32_t *walk; uint32_t walk_count, walk_cap; /* track ids in the export's order (SEARCH lists in that order) */
+ pdb_index_entry *index; /* one list build's index, freed when the build ends (worker only) */
+ uint32_t *title_order; /* track indexes in TRACK order (pdb_build_index's), made on the first list that needs it */
  char *text; size_t text_used, text_cap;
  struct node *playlists, *history; uint32_t playlist_count, playlist_cap, history_count, history_cap;
  int failed;
@@ -20,13 +33,24 @@ struct xz_shlib {
     by other threads and must not move). track_dir: per track index, its folder id. */
  struct dir { uint32_t parent, name; } *dirs; uint32_t dir_count, dir_cap, *track_dir;
  char *dir_names; size_t dir_names_used, dir_names_cap; int dirs_state; /* 0 not built, 1 built, -1 failed */
+ uint32_t *dir_hash, dir_hash_cap; /* folder ids by (parent, name), open addressing; 0 = empty */
 };
 
 static int read_file(void *user, uint64_t offset, void *bytes, size_t length) {
  struct xz_shlib *L=user;
+ if(L->cancel&&__atomic_load_n(L->cancel,__ATOMIC_ACQUIRE))return -1;
  if(offset>L->size||length>L->size-offset)return -1;
  if(L->image){memcpy(bytes,L->image+(size_t)offset,length);return 0;}
+ if(L->held){
+  uint64_t page=offset/L->page_size;
+  if(!length||(offset+length-1)/L->page_size!=page)return -1;
+  uint32_t lo=0,hi=L->held_count;
+  while(lo<hi){uint32_t mid=lo+(hi-lo)/2;if(L->held_pages[mid]<page)lo=mid+1;else hi=mid;}
+  if(lo>=L->held_count||L->held_pages[lo]!=page)return -1;
+  memcpy(bytes,L->held+(size_t)lo*L->page_size+(size_t)(offset%L->page_size),length);return 0;
+ }
  FILE *f=L->file;
+ if(!f)return -1;
  if(offset>(uint64_t)LONG_MAX||fseek(f,(long)offset,SEEK_SET))return -1;
  return fread(bytes,1,length,f)==length?0:-1;
 }
@@ -37,9 +61,11 @@ static int grow(void **p, uint32_t *cap, uint32_t need, size_t size) {
  void *q=realloc(*p,(size_t)next*size);if(!q)return -1;
  *p=q;*cap=next;return 0;
 }
-/* Text pool: offset 0 is the empty string. */
+/* Text pool: offset 0 is the empty string, stored by the first call (xz_shlib_open's text_add(L,"",0)).
+   It used to return 0 without storing it, so the first track's title landed at offset 0 and every track
+   without an artist, album or genre showed that title (GitHub #8). */
 static uint32_t text_add(struct xz_shlib *L, const char *s, size_t n) {
- if(!n)return 0;
+ if(!n&&L->text_used)return 0;
  if(L->text_used+n+1>L->text_cap){
   size_t next=L->text_cap?L->text_cap:65536;
   while(next<L->text_used+n+1){if(next>(size_t)UINT32_MAX/2){L->failed=1;return 0;}next*=2;}
@@ -47,21 +73,25 @@ static uint32_t text_add(struct xz_shlib *L, const char *s, size_t n) {
   L->text=q;L->text_cap=next;
  }
  uint32_t at=(uint32_t)L->text_used;
- memcpy(L->text+at,s,n);L->text[at+n]=0;L->text_used+=n+1;
+ if(n)memcpy(L->text+at,s,n);
+ L->text[at+n]=0;L->text_used+=n+1;
  return at;
 }
 static uint32_t text_of(struct xz_shlib *L, pdb_text t) { return text_add(L,t.data,t.data?t.len:0); }
 static int on_track(void *user, const pdb_track *t) {
  struct xz_shlib *L=user;
- if(grow((void **)&L->tracks,&L->cap,L->count+1,sizeof *L->tracks)){L->failed=1;return 1;}
+ if(grow((void **)&L->tracks,&L->cap,L->count+1,sizeof *L->tracks)||
+    grow((void **)&L->walk,&L->walk_cap,L->walk_count+1,sizeof *L->walk)){L->failed=1;return 1;}
+ L->walk[L->walk_count++]=t->id;
  struct xz_shlib_track *r=&L->tracks[L->count++];
  memset(r,0,sizeof *r);
  r->id=t->id;r->artist_id=t->artist_id;r->album_id=t->album_id;r->genre_id=t->genre_id;r->key_id=t->key_id;
  r->bpm_x100=t->bpm_x100;r->duration_ms=(uint32_t)t->duration_seconds*1000u;r->bitrate=t->bitrate;
  r->rating=t->rating>5?5:t->rating;r->color_id=t->color_id<=8?t->color_id:0;
+ r->autoload_hot_cues=t->autoload_hot_cues.len==2&&(t->autoload_hot_cues.data[0]|32)=='o'&&(t->autoload_hot_cues.data[1]|32)=='n';
  r->title=text_of(L,t->title);r->artist=text_of(L,t->artist);r->album=text_of(L,t->album);
  r->genre=text_of(L,t->genre);r->label=text_of(L,t->label);r->key=text_of(L,t->key);
- r->date_added=text_of(L,t->date_added);r->analysis_path=text_of(L,t->analysis_path);
+ r->date_added=text_of(L,t->date_added);r->analysis_path=text_of(L,t->analysis_path);r->color=text_of(L,t->color);
  const char *path=t->file_path.data;size_t n=path?t->file_path.len:0,base=0;
  for(size_t i=0;i<n;i++)if(path[i]=='/')base=i+1;
  r->file_name=text_add(L,path?path+base:NULL,n-base);
@@ -70,53 +100,239 @@ static int on_track(void *user, const pdb_track *t) {
 }
 static int add_node(struct xz_shlib *L, struct node **nodes, uint32_t *count, uint32_t *cap, const pdb_playlist *p) {
  if(grow((void **)nodes,cap,*count+1,sizeof **nodes)){L->failed=1;return 1;}
- (*nodes)[(*count)++]=(struct node){p->id,p->parent_id,p->sort_order,text_of(L,p->name),p->is_folder};
+ (*nodes)[(*count)++]=(struct node){p->id,p->parent_id,p->sort_order,text_of(L,p->name),p->is_folder,-1};
  return L->failed;
 }
 static int on_playlist(void *user, const pdb_playlist *p) { struct xz_shlib *L=user;return add_node(L,&L->playlists,&L->playlist_count,&L->playlist_cap,p); }
 static int on_history(void *user, const pdb_playlist *p) { struct xz_shlib *L=user;return add_node(L,&L->history,&L->history_count,&L->history_cap,p); }
+/* Each playlist's track count, from one walk of the entry table at open (GitHub #8: ADD TO PLAYLIST's list walked
+   the whole table once per playlist, inside the worker: 600 playlists of a 19,500-track export, about half a
+   minute on the host under ASan). by_node_id orders indexes into L->playlists by id. */
+static const struct node *count_nodes;
+static int by_node_id(const void *a, const void *b) {
+ uint32_t x=count_nodes[*(const uint32_t *)a].id,y=count_nodes[*(const uint32_t *)b].id;
+ return x<y?-1:x>y;
+}
+struct counting { struct xz_shlib *L; const uint32_t *order; };
+static int count_entry(void *user, uint32_t playlist, uint32_t track) {
+ (void)track;struct counting *c=user;struct xz_shlib *L=c->L;
+ uint32_t lo=0,hi=L->playlist_count;
+ while(lo<hi){uint32_t mid=lo+(hi-lo)/2;if(L->playlists[c->order[mid]].id<playlist)lo=mid+1;else hi=mid;}
+ if(lo<L->playlist_count&&L->playlists[c->order[lo]].id==playlist)L->playlists[c->order[lo]].entries++;
+ return 0;
+}
+static void count_entries(struct xz_shlib *L) {
+ if(!L->playlist_count)return;
+ uint32_t *order=malloc((size_t)L->playlist_count*sizeof *order);
+ if(!order)return;
+ for(uint32_t i=0;i<L->playlist_count;i++){order[i]=i;L->playlists[i].entries=0;}
+ count_nodes=L->playlists;qsort(order,L->playlist_count,sizeof *order,by_node_id);
+ struct counting c={L,order};
+ if(pdb_each_entry(L->db,0,count_entry,&c)!=PDB_OK)for(uint32_t i=0;i<L->playlist_count;i++)L->playlists[i].entries=-1;
+ free(order);
+}
+/* A list's reader call; notes when its result did not fit the arena. */
+static int reader_ok(struct xz_shlib *L, int rc) { if(rc==PDB_ENOMEM)L->arena_short=1;return rc==PDB_OK; }
+/* A large library's index needs more arena than the size it was opened with (one entry per track: about 70
+   bytes a track on the player, so 3 MiB ends near 40,000 tracks): a new reader on twice the arena, up to
+   XZ_SHLIB_ARENA_MAX. The reader holds nothing a list keeps, so it is replaced whole. Worker only. */
+#define XZ_SHLIB_ARENA_MAX ((size_t)48u<<20)
+/* The name lookup cache's bound: 8 MiB = 349,525 names, past any export a player can browse. */
+#define XZ_SHLIB_LOOKUP_MAX ((size_t)8u<<20)
+#define XZ_SHLIB_LOOKUP_SIZED 1
+static int grow_reader(struct xz_shlib *L) {
+ if(L->arena_size>=XZ_SHLIB_ARENA_MAX)return -1;
+ size_t next=L->arena_size*2>XZ_SHLIB_ARENA_MAX?XZ_SHLIB_ARENA_MAX:L->arena_size*2;
+ void *arena=malloc(next);pdb *db=NULL;
+ if(!arena||pdb_open(&db,read_file,L,L->size,arena,next)!=PDB_OK){free(arena);return -1;}
+ if(L->lookup_cache&&pdb_set_lookup_cache(db,L->lookup_cache,L->lookup_bytes)!=PDB_OK){free(L->lookup_cache);L->lookup_cache=NULL;}
+ free(L->arena);L->arena=arena;L->db=db;L->arena_size=next;L->mark=pdb_mark(db);
+ return 0;
+}
 static int by_id(const void *a, const void *b) {
  uint32_t x=((const struct xz_shlib_track *)a)->id,y=((const struct xz_shlib_track *)b)->id;
  return x<y?-1:x>y;
 }
+/* ---- MY TAG (exportExt.pdb) ---- */
+struct ext_file { const unsigned char *bytes; size_t size; };
+static int read_ext(void *user, uint64_t offset, void *bytes, size_t length) {
+ const struct ext_file *e=user;
+ if(offset>e->size||length>e->size-offset)return -1;
+ memcpy(bytes,e->bytes+(size_t)offset,length);return 0;
+}
+struct tag_load { struct xz_shlib *L; struct xz_shlib_tag *cats; uint32_t cat_count, cat_cap; int failed; };
+static int on_tag(void *user, const pdb_tag *t) {
+ struct tag_load *g=user;struct xz_shlib *L=g->L;
+ if(t->is_category){
+  if(grow((void **)&g->cats,&g->cat_cap,g->cat_count+1,sizeof *g->cats)){g->failed=1;return 1;}
+  g->cats[g->cat_count++]=(struct xz_shlib_tag){t->id,0,t->position,0,0,0};return 0;
+ }
+ if(!t->id)return 0;
+ if(grow((void **)&L->tags,&L->tag_cap,L->tag_count+1,sizeof *L->tags)){g->failed=1;return 1;}
+ L->tags[L->tag_count++]=(struct xz_shlib_tag){t->id,t->category,UINT32_MAX,t->position,text_of(L,t->name),0};
+ return L->failed;
+}
+static int on_tag_track(void *user, const pdb_tag_track *l) {
+ struct tag_load *g=user;struct xz_shlib *L=g->L;
+ if(!xz_shlib_track(L,l->track_id))return 0; /* only tracks of this export */
+ if(grow((void **)&L->links,&L->link_cap,L->link_count+1,sizeof *L->links)){g->failed=1;return 1;}
+ L->links[L->link_count++]=(struct link){l->tag_id,l->track_id};
+ return 0;
+}
+static int by_link(const void *a, const void *b) {
+ const struct link *x=a,*y=b;
+ return x->tag<y->tag?-1:x->tag>y->tag?1:x->track<y->track?-1:x->track>y->track;
+}
+static int by_place(const void *a, const void *b) {
+ const struct xz_shlib_tag *x=a,*y=b;
+ if(x->category_position!=y->category_position)return x->category_position<y->category_position?-1:1;
+ if(x->position!=y->position)return x->position<y->position?-1:1;
+ return x->id<y->id?-1:x->id>y->id;
+}
+/* The export's sibling exportExt.pdb, read whole (it is small: a tag row each and 16 bytes a link). */
+static void load_tags(struct xz_shlib *L, const char *export_path) {
+ char ext[1100];const char *slash=strrchr(export_path,'/');
+ size_t dir=slash?(size_t)(slash-export_path)+1:0;
+ if(dir+sizeof "exportExt.pdb">sizeof ext)return;
+ memcpy(ext,export_path,dir);memcpy(ext+dir,"exportExt.pdb",sizeof "exportExt.pdb");
+ FILE *f=fopen(ext,XZ_FOPEN_READ_CLOEXEC);if(!f)return;
+ long size=-1;if(!fseek(f,0,SEEK_END))size=ftell(f);
+ unsigned char *bytes=size>0&&size<=16*1024*1024?malloc((size_t)size):NULL;
+ int ok=bytes&&!fseek(f,0,SEEK_SET)&&fread(bytes,1,(size_t)size,f)==(size_t)size;
+ fclose(f);
+ enum { EXT_ARENA=256u*1024u };
+ void *arena=ok?malloc(EXT_ARENA):NULL;pdb *db=NULL;
+ struct ext_file file={bytes,(size_t)(size>0?size:0)};
+ struct tag_load g={L,NULL,0,0,0};
+ if(arena&&pdb_open_ext(&db,read_ext,&file,file.size,arena,EXT_ARENA)==PDB_OK&&
+    pdb_each_tag(db,on_tag,&g)==PDB_OK&&!g.failed&&pdb_each_tag_track(db,on_tag_track,&g)==PDB_OK&&!g.failed){
+  for(uint32_t i=0;i<L->tag_count;i++)for(uint32_t c=0;c<g.cat_count;c++)
+   if(g.cats[c].id==L->tags[i].category){L->tags[i].category_position=g.cats[c].category_position;break;}
+  if(L->link_count)qsort(L->links,L->link_count,sizeof *L->links,by_link);
+  for(uint32_t i=0;i<L->tag_count;i++){
+   uint32_t lo=0,hi=L->link_count,id=L->tags[i].id;
+   while(lo<hi){uint32_t mid=lo+(hi-lo)/2;if(L->links[mid].tag<id)lo=mid+1;else hi=mid;}
+   uint32_t n=0;while(lo+n<L->link_count&&L->links[lo+n].tag==id)n++;
+   L->tags[i].tracks=n;
+  }
+  if(L->tag_count)qsort(L->tags,L->tag_count,sizeof *L->tags,by_place);
+ }else{L->tag_count=0;L->link_count=0;}
+ free(g.cats);free(arena);free(bytes);
+}
+uint32_t xz_shlib_tag_count(const struct xz_shlib *L) { return L?L->tag_count:0; }
+const struct xz_shlib_tag *xz_shlib_tag_at(const struct xz_shlib *L, uint32_t i) { return L&&i<L->tag_count?&L->tags[i]:NULL; }
+int xz_shlib_track_has_tag(const struct xz_shlib *L, uint32_t track_id, uint32_t tag_id) {
+ if(!L)return 0;
+ uint32_t lo=0,hi=L->link_count;struct link want={tag_id,track_id};
+ while(lo<hi){uint32_t mid=lo+(hi-lo)/2;int c=by_link(&L->links[mid],&want);if(!c)return 1;if(c<0)lo=mid+1;else hi=mid;}
+ return 0;
+}
+/* The whole export is read once at open (GitHub #8): a large library's export passes 16 MiB (40,000 tracks: about
+   23 MiB), and parsing it through the stick's file reread a name page for most joins. Bounded; a larger export
+   keeps the file-backed reader. The image is placed in the low zone (ram/lowzone.h: the player's own mapping
+   region is the one that runs out) and given back in pieces once the open is done. */
+#define XZ_SHLIB_IMAGE_MAX ((size_t)64u<<20)
+#define XZ_SHLIB_HELD_PAGES 1
+static void image_free(struct xz_shlib *L) {
+ if(!L->image)return;
+#if defined(__arm__)&&defined(__linux__)
+ xz_lowzone_release(L->image,L->image_bytes);
+#else
+ free(L->image);
+#endif
+ L->image=NULL;L->image_bytes=0;
+}
+static int image_read(struct xz_shlib *L, size_t size) {
+#if defined(__arm__)&&defined(__linux__)
+ L->image=xz_lowzone_alloc(size);
+#else
+ L->image=malloc(size);
+#endif
+ if(!L->image)return 0; /* the file-backed reader instead */
+ L->image_bytes=size;
+ if(fseek(L->file,0,SEEK_SET))return -1;
+ for(size_t at=0;at<size;){
+  size_t n=size-at<((size_t)1u<<20)?size-at:((size_t)1u<<20);
+  if((L->cancel&&__atomic_load_n(L->cancel,__ATOMIC_ACQUIRE))||fread(L->image+at,1,n,L->file)!=n)return -1;
+  at+=n;
+ }
+ return 0;
+}
+/* After open only the playlist and history entries (and page 0's table directory, for a reader on a larger arena)
+   are read again: keep those pages, give the whole image back. 19,500 tracks: 11 MiB -> about 0.5 MiB. */
+static void keep_entry_pages(struct xz_shlib *L) {
+ if(!L->image)return;
+ uint32_t ps=pdb_page_size(L->db);size_t n8=0,n12=0;
+ if(!ps||pdb_table_pages(L->db,8,NULL,0,&n8)||pdb_table_pages(L->db,12,NULL,0,&n12))return;
+ size_t n=1+n8+n12;
+ uint32_t *pages=malloc(n*sizeof *pages);
+ if(!pages)return;
+ pages[0]=0;size_t got8=0,got12=0;
+ if(pdb_table_pages(L->db,8,pages+1,n8,&got8)||pdb_table_pages(L->db,12,pages+1+n8,n12,&got12)||got8!=n8||got12!=n12){free(pages);return;}
+ /* Sorted and unique, for read_file's search. */
+ for(size_t i=1;i<n;i++){uint32_t v=pages[i];size_t j=i;while(j&&pages[j-1]>v){pages[j]=pages[j-1];j--;}pages[j]=v;}
+ size_t u=0;for(size_t i=0;i<n;i++)if(!u||pages[u-1]!=pages[i])pages[u++]=pages[i];
+ unsigned char *held=malloc(u*ps);
+ if(!held){free(pages);return;}
+ for(size_t i=0;i<u;i++)memcpy(held+i*ps,L->image+(size_t)pages[i]*ps,ps);
+ L->held=held;L->held_pages=pages;L->held_count=(uint32_t)u;L->page_size=ps;
+ image_free(L);
+}
 int xz_shlib_open(const char *path, size_t arena_size, struct xz_shlib **out) {
+ return xz_shlib_open_cancellable(path,arena_size,NULL,out);
+}
+int xz_shlib_open_cancellable(const char *path, size_t arena_size, const int *cancel, struct xz_shlib **out) {
  if(!out)return -1;
  *out=NULL;
  struct xz_shlib *L=calloc(1,sizeof *L);
  if(!L)return -1;
+ L->cancel=cancel;
  L->file=fopen(path,XZ_FOPEN_READ_CLOEXEC); /* no helper the player starts inherits the stick */
  long size=-1;
  if(L->file&&!fseek(L->file,0,SEEK_END))size=ftell(L->file);
  L->size=size>0?(uint64_t)size:0;
- /* Small exports are repeatedly scanned for metadata joins. Bound the snapshot
-  * and retain the file-backed path for larger exports. */
- if(size>0&&size<=16*1024*1024){
-  L->image=malloc((size_t)size);
-  if(L->image&&(fseek(L->file,0,SEEK_SET)||fread(L->image,1,(size_t)size,L->file)!=(size_t)size)){xz_shlib_free(L);return -1;}
- }
+ if(size>0&&(uint64_t)size<=XZ_SHLIB_IMAGE_MAX&&image_read(L,(size_t)size)){xz_shlib_free(L);return -1;}
  /* read_file serves a held image from memory: the stick's file is not kept open (USB STOP must unmount it). */
  if(L->image){fclose(L->file);L->file=NULL;}
  L->arena=malloc(arena_size);
  if(size<=0||!L->arena||text_add(L,"",0)!=0||
     pdb_open(&L->db,read_file,L,(uint64_t)size,L->arena,arena_size)!=PDB_OK){xz_shlib_free(L);return -1;}
- L->size=(uint64_t)size;
- /* Metadata joins otherwise rescan name tables for each track and list build. */
- L->lookup_cache=malloc(256u*1024u);
- if(L->lookup_cache&&pdb_set_lookup_cache(L->db,L->lookup_cache,256u*1024u)!=PDB_OK){free(L->lookup_cache);L->lookup_cache=NULL;}
+ L->size=(uint64_t)size;L->arena_size=arena_size;
+ /* Metadata joins otherwise rescan name tables for each track and list build. The cache holds every name
+    the export has (GitHub #8: a fixed 256 KiB held 6,144, and a 19,500-track export has about 20,000, so
+    each name past those walked its whole table again: minutes on the player). Sized from the name tables'
+    page headers, bounded by XZ_SHLIB_LOOKUP_MAX; an export past that keeps the bound. */
+ size_t names=0;
+ L->lookup_bytes=pdb_name_rows(L->db,&names)==PDB_OK?pdb_lookup_cache_bytes(names,XZ_SHLIB_LOOKUP_MAX):0;
+ if(!L->lookup_bytes)L->lookup_bytes=XZ_SHLIB_LOOKUP_MAX;
+ L->lookup_cache=malloc(L->lookup_bytes);
+ if(L->lookup_cache&&pdb_set_lookup_cache(L->db,L->lookup_cache,L->lookup_bytes)!=PDB_OK){free(L->lookup_cache);L->lookup_cache=NULL;}
  /* Missing playlist or history tables are empty lists, not failures. */
  int rc=pdb_each_track(L->db,on_track,L);
  if(rc==PDB_OK)rc=pdb_each_playlist(L->db,on_playlist,L);
  if(rc==PDB_OK)rc=pdb_each_history(L->db,on_history,L);
  if(rc!=PDB_OK||L->failed){xz_shlib_free(L);return -1;}
+ count_entries(L);
  if(L->count)qsort(L->tracks,L->count,sizeof *L->tracks,by_id);
+ load_tags(L,path);
+ /* A reader that failed on a cancelled read skipped pages: never hand out such a library. */
+ if(cancel&&__atomic_load_n(cancel,__ATOMIC_ACQUIRE)){xz_shlib_free(L);return -1;}
+ L->cancel=NULL;
+ /* Lists come from the track table: no name is looked up after open. Give back what only the open needed, and
+    the unused tails of the tables (nothing has seen them yet, so they may still move). */
+ if(L->lookup_cache&&pdb_set_lookup_cache(L->db,NULL,0)==PDB_OK){free(L->lookup_cache);L->lookup_cache=NULL;}
+ keep_entry_pages(L);
+ if(L->text_cap>L->text_used){char *q=realloc(L->text,L->text_used);if(q){L->text=q;L->text_cap=L->text_used;}}
+ if(L->cap>L->count&&L->count){void *q=realloc(L->tracks,(size_t)L->count*sizeof *L->tracks);if(q){L->tracks=q;L->cap=L->count;}}
+ if(L->walk_cap>L->walk_count&&L->walk_count){void *q=realloc(L->walk,(size_t)L->walk_count*sizeof *L->walk);if(q){L->walk=q;L->walk_cap=L->walk_count;}}
  L->mark=pdb_mark(L->db);
  *out=L;return 0;
 }
 void xz_shlib_free(struct xz_shlib *L) {
  if(!L)return;
  if(L->file)fclose(L->file);
- free(L->image);free(L->lookup_cache);free(L->arena);free(L->tracks);free(L->text);free(L->playlists);free(L->history);
- free(L->dirs);free(L->track_dir);free(L->dir_names);free(L);
+ image_free(L);free(L->held);free(L->held_pages);free(L->lookup_cache);free(L->arena);free(L->tracks);free(L->text);free(L->playlists);free(L->history);
+ free(L->dirs);free(L->dir_hash);free(L->track_dir);free(L->dir_names);free(L->tags);free(L->links);free(L->walk);free(L->index);free(L->title_order);free(L);
 }
 uint32_t xz_shlib_track_count(const struct xz_shlib *L) { return L?L->count:0; }
 const struct xz_shlib_track *xz_shlib_track(const struct xz_shlib *L, uint32_t id) {
@@ -183,12 +399,52 @@ static pdb_text group_name(char *buf, size_t size, enum xz_shell_browse_category
  else snprintf(buf,size,c==XZ_SHELL_CAT_COLOR?"NO COLOR":"(UNKNOWN)");
  return (pdb_text){buf,strlen(buf)};
 }
+/* A category's index from the track table read at open, in pdb_build_index's order (GitHub #8: building it from
+   the export walked every track page twice and joined seven names per track for each list, seconds a list on
+   the player with a large library). The names are the open's own copies; an id the export lacks reads empty,
+   as the reader's lookup gives it. Freed by xz_shlib_build when the list is done. */
+static pdb_category index_category; /* qsort has no context argument; builds run on one thread */
+static int by_index(const void *a, const void *b) { return pdb_index_compare(a,b,index_category); }
+static int memory_index(struct xz_shlib *L, pdb_category c, pdb_index *out) {
+ *out=(pdb_index){NULL,0};
+ free(L->index);L->index=NULL;
+ if(!L->count)return 0;
+ pdb_index_entry *e=malloc((size_t)L->count*sizeof *e);
+ if(!e)return -1;
+ /* TRACK order serves TRACK, FOLDER, MATCHING and every column sort's start: sorted once, then kept. */
+ int titled=c==PDB_TRACK&&L->title_order;
+ for(uint32_t k=0;k<L->count;k++){
+  uint32_t i=titled?L->title_order[k]:k;
+  const struct xz_shlib_track *t=&L->tracks[i];uint32_t name=0,group=0;
+  switch(c){
+  case PDB_ARTIST:name=t->artist;group=t->artist_id;break;
+  case PDB_ALBUM:name=t->album;group=t->album_id;break;
+  case PDB_TRACK:name=t->title;group=t->id;break;
+  case PDB_GENRE:name=t->genre;group=t->genre_id;break;
+  case PDB_KEY:name=t->key;group=t->key_id;break;
+  case PDB_BPM:group=t->bpm_x100;break;
+  case PDB_RATING:group=t->rating;break;
+  case PDB_COLOR:name=t->color;group=t->color_id;break;
+  }
+  const char *n=xz_shlib_text(L,name),*title=xz_shlib_text(L,t->title);
+  e[k]=(pdb_index_entry){i,group,{n,strlen(n)},{title,strlen(title)}};
+ }
+ /* qsort (glibc: a merge sort) makes about half the comparisons of the reader's heapsort. While sorting, an
+    entry holds its row index in place of the track id: rows are in track id order, so the comparison's last
+    key orders them exactly as the ids would. */
+ if(!titled){index_category=c;qsort(e,L->count,sizeof *e,by_index);}
+ if(c==PDB_TRACK&&!L->title_order&&(L->title_order=malloc((size_t)L->count*sizeof *L->title_order)))
+  for(uint32_t k=0;k<L->count;k++)L->title_order[k]=e[k].track_id;
+ for(uint32_t k=0;k<L->count;k++)e[k].track_id=L->tracks[e[k].track_id].id;
+ L->index=e;*out=(pdb_index){e,L->count};
+ return 0;
+}
 static int build_index(struct xz_shlib *L, const struct xz_shlib_request *r, struct xz_shlib_list *l, uint32_t *cap) {
  static const pdb_category map[XZ_SHELL_CAT_COUNT]={
   [XZ_SHELL_CAT_ARTIST]=PDB_ARTIST,[XZ_SHELL_CAT_ALBUM]=PDB_ALBUM,[XZ_SHELL_CAT_TRACK]=PDB_TRACK,[XZ_SHELL_CAT_KEY]=PDB_KEY,
   [XZ_SHELL_CAT_BPM]=PDB_BPM,[XZ_SHELL_CAT_GENRE]=PDB_GENRE,[XZ_SHELL_CAT_RATING]=PDB_RATING,[XZ_SHELL_CAT_COLOR]=PDB_COLOR};
  pdb_index index;
- if(pdb_build_index(L->db,map[r->category],&index)!=PDB_OK)return -1;
+ if(memory_index(L,map[r->category],&index))return -1;
  char buf[32];pdb_text name;
  if(r->category==XZ_SHELL_CAT_TRACK){
   if(r->depth)return -1;
@@ -233,15 +489,43 @@ static uint32_t dir_name_add(struct xz_shlib *L, const char *s, size_t n) {
 static const char *dir_name(const struct xz_shlib *L, uint32_t id) {
  return id&&id<=L->dir_count?L->dir_names+L->dirs[id-1].name:"";
 }
-/* The child folder of parent called s[0..n), made when missing. 0 on failure (0 is never a child). */
+static uint32_t dir_hash_of(uint32_t parent, const char *s, size_t n) {
+ uint32_t h=(2166136261u^parent)*16777619u;
+ for(size_t i=0;i<n;i++){h^=(unsigned char)s[i];h*=16777619u;}
+ return h;
+}
+/* Room for one more folder at half load, rehashing every folder when the table doubles. */
+static int dir_hash_room(struct xz_shlib *L) {
+ if((L->dir_count+1u)*2u<=L->dir_hash_cap)return 0;
+ uint32_t cap=L->dir_hash_cap?L->dir_hash_cap*2u:1024u;
+ if(cap<=L->dir_hash_cap)return -1;
+ uint32_t *table=calloc(cap,sizeof *table);
+ if(!table)return -1;
+ for(uint32_t id=1;id<=L->dir_count;id++){
+  const char *name=L->dir_names+L->dirs[id-1].name;
+  uint32_t at=dir_hash_of(L->dirs[id-1].parent,name,strlen(name))&(cap-1u);
+  while(table[at])at=(at+1u)&(cap-1u);
+  table[at]=id;
+ }
+ free(L->dir_hash);L->dir_hash=table;L->dir_hash_cap=cap;
+ return 0;
+}
+/* The child folder of parent called s[0..n), made when missing. 0 on failure (0 is never a child). A large
+   library has thousands of folders (/Contents/<artist>/<album>): the linear search this replaced made the
+   first FOLDER list quadratic (19,500 tracks: 0.7 s, 40,000: 4.2 s on x86, ten times that on the player). */
 static uint32_t dir_child(struct xz_shlib *L, uint32_t parent, const char *s, size_t n) {
- for(uint32_t i=0;i<L->dir_count;i++)
-  if(L->dirs[i].parent==parent&&!strncmp(L->dir_names+L->dirs[i].name,s,n)&&!L->dir_names[L->dirs[i].name+n])return i+1;
+ if(dir_hash_room(L))return 0;
+ uint32_t at=dir_hash_of(parent,s,n)&(L->dir_hash_cap-1u);
+ for(uint32_t id;(id=L->dir_hash[at]);at=(at+1u)&(L->dir_hash_cap-1u)){
+  const struct dir *d=&L->dirs[id-1];
+  if(d->parent==parent&&!strncmp(L->dir_names+d->name,s,n)&&!L->dir_names[d->name+n])return id;
+ }
  if(grow((void **)&L->dirs,&L->dir_cap,L->dir_count+1,sizeof *L->dirs))return 0;
  uint32_t name=dir_name_add(L,s,n);
  if(name==UINT32_MAX)return 0;
  L->dirs[L->dir_count]=(struct dir){parent,name};
- return ++L->dir_count;
+ L->dir_hash[at]=++L->dir_count;
+ return L->dir_count;
 }
 static int build_dirs(struct xz_shlib *L) {
  if(L->dirs_state)return L->dirs_state>0?0:-1;
@@ -283,7 +567,7 @@ static int build_folder(struct xz_shlib *L, const struct xz_shlib_request *r, st
  if(n)l->folders=1;
  /* The folder's tracks in TRACK order (by title). */
  pdb_index index;
- if(pdb_build_index(L->db,PDB_TRACK,&index)!=PDB_OK)return -1;
+ if(memory_index(L,PDB_TRACK,&index))return -1;
  for(size_t i=0;i<index.count;i++){
   const struct xz_shlib_track *t=xz_shlib_track(L,index.entries[i].track_id);
   if(t&&L->track_dir[t-L->tracks]==parent&&row_add(l,cap,XZ_SHELL_ROW_TRACK,t->id,NULL,0))return -1;
@@ -296,7 +580,7 @@ static int build_matching(struct xz_shlib *L, const struct xz_shlib_request *r, 
  if(r->depth)return -1;
  if(!r->matching.on)return 0;
  pdb_index index;
- if(pdb_build_index(L->db,PDB_TRACK,&index)!=PDB_OK)return -1;
+ if(memory_index(L,PDB_TRACK,&index))return -1;
  for(size_t i=0;i<index.count;i++)
   if(keep(L,index.entries[i].track_id,&r->matching)&&row_add(l,cap,XZ_SHELL_ROW_TRACK,index.entries[i].track_id,NULL,0))return -1;
  return 0;
@@ -331,7 +615,7 @@ static int build_tree(struct xz_shlib *L, const struct xz_shlib_request *r, stru
    return 0;
   }
   const pdb_entry *entries;size_t n;
-  if(pdb_playlist_entries(L->db,open->id,history,&entries,&n)!=PDB_OK)return -1;
+  if(!reader_ok(L,pdb_playlist_entries(L->db,open->id,history,&entries,&n)))return -1;
   for(size_t i=0;i<n;i++)if(row_add(l,cap,XZ_SHELL_ROW_TRACK,entries[i].track_id,NULL,0))return -1;
   return 0;
  }
@@ -359,7 +643,7 @@ static int build_tree(struct xz_shlib *L, const struct xz_shlib_request *r, stru
 
 /* Sorting a track list by a column. qsort has no context argument; builds run on one thread. */
 static const struct xz_shlib *sort_library;
-static const struct xz_shlib_list *sort_list;
+static const struct xz_shlib_track *const *sort_tracks; /* per list row, found once before the sort */
 static int sort_column, sort_descending;
 static int fold_compare(const char *a, const char *b);
 static int by_dir_name(const void *a, const void *b) {
@@ -377,7 +661,7 @@ static int fold_compare(const char *a, const char *b) {
 }
 static int by_column(const void *a, const void *b) {
  uint32_t i=*(const uint32_t *)a,j=*(const uint32_t *)b;
- const struct xz_shlib_track *x=xz_shlib_track(sort_library,sort_list->id[i]),*y=xz_shlib_track(sort_library,sort_list->id[j]);
+ const struct xz_shlib_track *x=sort_tracks[i],*y=sort_tracks[j];
  int c=0;
  if(x&&y)switch(sort_column){
  case XZ_SHELL_COL_TITLE:c=fold_compare(xz_shlib_text(sort_library,x->title),xz_shlib_text(sort_library,y->title));break;
@@ -399,13 +683,18 @@ static int by_column(const void *a, const void *b) {
 static int sort_rows(const struct xz_shlib *L, struct xz_shlib_list *l, int column, int descending) {
  if(l->total<2||(column==XZ_SHELL_COL_NUMBER&&!descending))return 0;
  uint32_t n=(uint32_t)l->total,*order=malloc((size_t)n*4),*ids=malloc((size_t)n*4);
- if(!order||!ids){free(order);free(ids);return -1;}
+ const struct xz_shlib_track **tracks=column==XZ_SHELL_COL_NUMBER?NULL:malloc((size_t)n*sizeof *tracks);
+ if(!order||!ids||(column!=XZ_SHELL_COL_NUMBER&&!tracks)){free(order);free(ids);free(tracks);return -1;}
  for(uint32_t i=0;i<n;i++)order[i]=i;
  if(column==XZ_SHELL_COL_NUMBER){for(uint32_t i=0;i<n;i++)order[i]=n-1-i;}
- else{sort_library=L;sort_list=l;sort_column=column;sort_descending=descending;qsort(order,n,4,by_column);}
+ else{
+  /* Each row's track found once, not twice per comparison (a 19,500-row sort makes about 280,000). */
+  for(uint32_t i=0;i<n;i++)tracks[i]=xz_shlib_track(L,l->id[i]);
+  sort_library=L;sort_tracks=tracks;sort_column=column;sort_descending=descending;qsort(order,n,4,by_column);
+ }
  for(uint32_t i=0;i<n;i++)ids[i]=l->id[order[i]];
  memcpy(l->id,ids,(size_t)n*4);
- free(order);free(ids);return 0;
+ free(order);free(ids);free(tracks);return 0;
 }
 static char letter_of(const char *s) {
  char c=s&&*s?*s:'#';
@@ -431,6 +720,11 @@ static int keep(const struct xz_shlib *L, uint32_t id, const struct xz_shlib_fil
  if(!t)return 0;
  if((f->bpm_min_x100||f->bpm_max_x100)&&((int32_t)t->bpm_x100<f->bpm_min_x100||(f->bpm_max_x100&&(int32_t)t->bpm_x100>f->bpm_max_x100)))return 0;
  if(f->rating_min&&t->rating<f->rating_min)return 0;
+ if(f->my_tag_count>0){
+  int hits=0,n=f->my_tag_count>XZ_SHLIB_FILTER_TAGS?XZ_SHLIB_FILTER_TAGS:f->my_tag_count;
+  for(int i=0;i<n;i++)hits+=xz_shlib_track_has_tag(L,id,f->my_tags[i]);
+  if(f->my_tags_any?!hits:hits<n)return 0;
+ }
  if(f->colors&&(!t->color_id||!((f->colors>>(t->color_id-1u))&1u)))return 0;
  if(f->master_key[0]){
   enum xz_shell_key_match m=xz_shell_key_match(xz_shlib_text(L,t->key),f->master_key);
@@ -445,7 +739,17 @@ static void filter_rows(const struct xz_shlib *L, struct xz_shlib_list *l, const
  }
  l->total=n;
 }
+static int build_once(struct xz_shlib *L, const struct xz_shlib_request *r, struct xz_shlib_list **out);
 int xz_shlib_build(struct xz_shlib *L, const struct xz_shlib_request *r, struct xz_shlib_list **out) {
+ for(;;){
+  if(L)L->arena_short=0;
+  int rc=build_once(L,r,out);
+  if(L){free(L->index);L->index=NULL;}
+  if(!rc||!L||!L->arena_short||grow_reader(L))return rc;
+ }
+}
+size_t xz_shlib_arena_size(const struct xz_shlib *L) { return L?L->arena_size:0; }
+static int build_once(struct xz_shlib *L, const struct xz_shlib_request *r, struct xz_shlib_list **out) {
  if(!out)return -1;
  *out=NULL;
  if(!L||!r||r->depth<0||r->depth>XZ_SHLIB_PATH_DEPTH||(unsigned)r->category>=XZ_SHELL_CAT_COUNT)return -1;
@@ -464,11 +768,15 @@ int xz_shlib_build(struct xz_shlib *L, const struct xz_shlib_request *r, struct 
   ordered=1;
  }else if(r->screen==XZ_SHELL_SEARCH){
   l->category=r->category;
-  size_t n=strlen(r->query);const uint32_t *ids;size_t count=0;
-  rc=0;
-  if(n){
-   if(pdb_search(L->db,(pdb_text){r->query,n},&ids,&count)!=PDB_OK)rc=-1;
-   for(size_t i=0;!rc&&i<count;i++)if(xz_shlib_track(L,ids[i]))rc=row_add(l,&cap,XZ_SHELL_ROW_TRACK,ids[i],NULL,0);
+  /* pdb_search's match and order (the export's), over the track table read at open. */
+  pdb_text query={r->query,strlen(r->query)};
+  rc=query.len&&!pdb_query_valid(query)?-1:0;
+  for(uint32_t i=0;!rc&&query.len&&i<L->walk_count;i++){
+   const struct xz_shlib_track *t=xz_shlib_track(L,L->walk[i]);
+   if(!t)continue;
+   const char *a=xz_shlib_text(L,t->title),*b=xz_shlib_text(L,t->artist),*c=xz_shlib_text(L,t->album);
+   if(pdb_track_matches((pdb_text){a,strlen(a)},(pdb_text){b,strlen(b)},(pdb_text){c,strlen(c)},query))
+    rc=row_add(l,&cap,XZ_SHELL_ROW_TRACK,L->walk[i],NULL,0);
   }
   if(!rc&&(l->level_name=name_add(l,"SEARCH",6))==UINT32_MAX)rc=-1;
  }else{
@@ -553,6 +861,7 @@ int xz_shlib_playlist_refs(struct xz_shlib *L, const struct xz_shpl_set *edits, 
   if(e&&e->deleted)continue;
   out[n].id=p->id;snprintf(out[n].name,sizeof out[n].name,"%s",e&&e->renamed?e->name:xz_shlib_text(L,p->name));
   if(e&&e->has_tracks)out[n].tracks=(int32_t)e->count;
+  else if(p->entries>=0)out[n].tracks=p->entries;
   else{uint32_t *t;uint32_t c;out[n].tracks=xz_shlib_playlist_tracks(L,p->id,&t,&c)?-1:(int32_t)c;free(t);}
   n++;
  }

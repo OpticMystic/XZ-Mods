@@ -53,6 +53,39 @@ enum { XZ_BK_OP_LOOP = 14, XZ_BK_OP_LOOP_STATE, XZ_BK_OP_JUMP, XZ_BK_OP_HOT_CUE,
 #define XZ_BK_OP_MASK ((((1u << (XZ_BK_OP_LAST + 1u)) - 1u)) & ~((1u << XZ_BK_OP_FIRST) - 1u))
 #define XZ_BK_OP_USB_STOP 26u /* outside 14..21: 24..25 are bench_lights.h */
 #define XZ_BK_OP_USB_STOP_MASK (1u << XZ_BK_OP_USB_STOP)
+/* 27 RAW KEY (deck 4, test only): any stock key through the same sendKey path, for unit checks of stock deck
+   behaviour (LOAD 0x430f, TRACK SEARCH 0x4212/0x4213, NEEDLE SEARCH 0x4128, jog 0x4305, ...).
+   a0 code 1..0xffff; a1 XZ_BK_RAW_*; a2 channel; a3 value (rotate) or hold ms (XZ_BK_RAW_HOLD, shares op 21's
+   one held key). Reply as op 21. */
+#define XZ_BK_OP_RAW_KEY 27u
+#define XZ_BK_OP_RAW_KEY_MASK (1u << XZ_BK_OP_RAW_KEY)
+enum { XZ_BK_RAW_PRESS = 0, XZ_BK_RAW_RELEASE = 2, XZ_BK_RAW_ROTATE = 4, XZ_BK_RAW_TAP = 0x10, XZ_BK_RAW_HOLD = 0x20 };
+/* Op 27, deck 0/1 (stock decks; deck 4 is RAW KEY above): a jog turn as JogCpuCom sends it (key 0x4305, operation 4, value = delta, the
+   float = speed) once per bench tick for a0 delta, a1 speed (float bits), a2 milliseconds (1..5000), a3 a key
+   held for the whole turn: 0 none, 0x4121/0x4122 SEARCH, 0x4212/0x4213 TRACK SEARCH. Reply a0 1 started.
+   One stream at a time; the held key is released when the turn ends or the bench stops. */
+#define XZ_BK_OP_JOG 27u
+/* Op 33 (was native's 28; 28 is LOAD KIND), deck 0/1 (side): TIME MODE (AUTO CUE) as the panel sends a one-second hold: press, held, release.
+   Stock toggles AUTO CUE (both decks of the unit; decks 3/4 follow through deck_select). Reply a0 keys sent. */
+#define XZ_BK_OP_AUTO_CUE 33u
+/* Op 34 (was native's 30; 30 is SHELL ACTION), deck 0/1 (channel 1/2): one deck key through stock's key path, a0 the code (pads 0x4119..0x4120, HOT CUE
+   0x4114, MEMORY 0x4127, DELETE 0x4126, CALL 0x4324/0x4325), a1 1 = SHIFT held around it. For capturing stock's own
+   cue saves and deletes. Reply a0 keys sent.
+   Deck 2/3 (DECK 3/4, decks34 stream): one software-deck event into the player's own queue, as the panel's keys reach
+   it through deck_select: a0 the enum xz_extra_input kind (no LOAD, KEY, INSTANT DOUBLES or bench-only kinds),
+   a1 flags (1 pressed, 2 held: the one hold notification, or for TEMPO a slider report; 4 SHIFT), a2 the payload
+   (pad / pad mode / SYNC set / SEARCH direction / mode: hot_cue; TEMPO: position; SEEK: ms; JOG TURN: delta).
+   Reply a0 1 queued.
+   Deck 4 (global, decks34 E3): a0 0 reads, XZ_BK_E3_MAGIC also first sends, through stock's key path back to back:
+   SHIFT press on channel 1, the key a1 (0 none, BACK 0x4208 on channel 0, TRACK SEARCH 0x4212 on channel 1) pressed
+   and released, SHIFT release, SHIFT press, SHIFT release. Reply a0, a1 the deck sides 1 and 2 drive (1..4) before
+   the keys; read again after a moment to see whether the second SHIFT switched the side. */
+#define XZ_BK_OP_DECK_KEY 34u
+#define XZ_BK_E3_MAGIC 0x45335348 /* "E3SH" */
+#define XZ_BK_KEY_TIME_MODE 0x430bu
+#define XZ_BK_OP_HELD 1u
+#define XZ_BK_KEY_JOG 0x4305u
+#define XZ_BK_OP_JOG_TURN 4u
 
 enum xz_bk_loop_action { XZ_BK_LOOP_BEAT = 1, XZ_BK_LOOP_IN, XZ_BK_LOOP_OUT, XZ_BK_LOOP_EXIT, XZ_BK_LOOP_RELOOP,
                          XZ_BK_LOOP_HALVE, XZ_BK_LOOP_DOUBLE };
@@ -76,6 +109,7 @@ enum xz_bk_rec_button { XZ_BK_REC_MASTER = 1, XZ_BK_REC_TRACK_MARK = 2 };
 #define XZ_BK_AV_REC_STATE 32u /* xz_recorder_state() knows the recorder now */
 #define XZ_BK_AV_BROWSE_KEYS 64u /* browse key path (BROWSE, BACK, selector) matches */
 #define XZ_BK_AV_USB_STOP 128u   /* USB STOP key path (panel key, hold time, storage manager) matches */
+#define XZ_BK_AV_NEEDLE 256u     /* stock's NEEDLE SEARCH key handler and the UiMain job path match */
 
 /* Stock key codes, firmware 1.26 (evidence in bench-keys/REPORT.md). */
 #define XZ_BK_KEY_LOOP_IN 0x410du
@@ -90,7 +124,10 @@ enum xz_bk_rec_button { XZ_BK_REC_MASTER = 1, XZ_BK_REC_TRACK_MARK = 2 };
 #define XZ_BK_OP_PRESS 0u
 #define XZ_BK_OP_RELEASE 2u
 /* Op 21's keys (evidence in browse-encoder/REPORT.md): MixerCpuCom::disassemble sends them. */
-enum xz_bk_browse_key { XZ_BK_BROWSE_READ = 0, XZ_BK_BROWSE_BROWSE, XZ_BK_BROWSE_BACK, XZ_BK_BROWSE_PUSH, XZ_BK_BROWSE_TURN };
+enum xz_bk_browse_key { XZ_BK_BROWSE_READ = 0, XZ_BK_BROWSE_BROWSE, XZ_BK_BROWSE_BACK, XZ_BK_BROWSE_PUSH, XZ_BK_BROWSE_TURN,
+                       XZ_BK_BROWSE_TAG_TRACK, XZ_BK_BROWSE_TAG_LIST };
+#define XZ_BK_KEY_TAG_TRACK 0x420cu /* TAG TRACK/REMOVE (shell_runtime_core.c key map) */
+#define XZ_BK_KEY_TAG_LIST 0x20au
 #define XZ_BK_KEY_BROWSE 0x209u
 #define XZ_BK_KEY_BACK 0x4208u
 #define XZ_BK_KEY_SELECTOR 0x4207u
@@ -133,6 +170,10 @@ struct xz_bk_env {
  int (*send_key_value)(void *ctx, unsigned code, unsigned operation, unsigned channel, int32_t value);
  /* usb_release.h counters for op 26's read: stops begun, unmounted, busy, loops. NULL refuses the read. */
  int (*usb_release)(void *ctx, int32_t out[4]);
+ /* sendKey with value and float (bits): op 27's jog packets; NULL refuses op 27. */
+ int (*send_key_full)(void *ctx, unsigned code, unsigned operation, unsigned channel, int32_t value, uint32_t fbits);
+ /* Op 30 on DECK 3/4: one player event (kind, flags, payload as documented there); NULL refuses. 1 queued. */
+ int (*extra_event)(void *ctx, int deck, int kind, unsigned flags, int32_t value);
 };
 
 struct xz_bk {
@@ -142,6 +183,7 @@ struct xz_bk {
  struct { uint32_t since, mark_at, generation; int seen; } rec; /* when this bench saw the current recording begin */
  uint32_t token_counter;
  struct { uint32_t due; uint16_t code; uint8_t channel; uint8_t active; } held; /* op 21's key held down */
+ struct { uint32_t due, speed_bits, ticks; int32_t delta; uint16_t hold; uint8_t channel; uint8_t active; } jog; /* op 27 */
 };
 
 void xz_bk_init(struct xz_bk *, const struct xz_bk_env *);
@@ -162,6 +204,10 @@ void xz_bench_keys_apply(const struct xz_bench_request *, struct xz_bench_result
 /* Releases op 21's held key at once, then waits up to timeout_ms for posted UiMain jobs to finish. 1 when none is
    outstanding. */
 int xz_bench_keys_quiesce(unsigned timeout_ms);
+/* Not a bench operation: MODERN's overview touch on DECK 1/2 (shell_runtime.c). Posts one NEEDLE SEARCH touch and
+   its release at position (0..1 of the track) to stock's own key handler on UiMain, which applies NEEDLE LOCK.
+   0 posted; -EOPNOTSUPP when the stock code differs from firmware 1.26, -EAGAIN/-EBUSY to try again. */
+int xz_stock_needle_search(int deck, float position);
 /* The bench's tick (shell_runtime.c owner tick, with the bench gate on): op 21's release when due. */
 void xz_bench_keys_tick(void);
 #endif

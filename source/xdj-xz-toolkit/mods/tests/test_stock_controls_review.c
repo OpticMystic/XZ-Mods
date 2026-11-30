@@ -161,7 +161,7 @@ static void route_matrix(void){
 }
 static int needle(int d){
  struct xz_shell_model m={0};struct xz_shrt_extra_parts parts[2]={{0},{0}};view.route_up=1;
- xz_shrt_extra_map(&m,&view,parts,clock_ms,clock_ms);xz_shrt_extra_caps(&m,0,0,1,1);
+ xz_shrt_extra_map(&m,&view,parts,clock_ms,clock_ms);xz_shrt_extra_caps(&m,0,0,1,1,0);
  struct xz_shell_action a={.kind=XZ_SHELL_ACT_SEEK,.deck=d+XZ_EXTRA_FIRST_DECK,.value=900};struct xz_extra_deck_event e;
  return xz_shrt_extra_action(&m,&a,0,&e);
 }

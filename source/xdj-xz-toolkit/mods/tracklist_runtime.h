@@ -18,7 +18,7 @@
 int xz_tracklist_start(void);
 void xz_tracklist_set_enabled(int on);
 void xz_tracklist_stop(void);
-/* The tracklist's state as one JSON object for the runtime's status reply (TCP 50010, ui_runtime.c). Counters and
+/* The tracklist's state as one JSON object for the runtime's status reply (TCP 46710, ui_runtime.c). Counters and
    modes only: no titles, artists or paths. Returns the length, 0 when it does not fit. */
 size_t xz_tracklist_status_json(char *out, size_t capacity);
 

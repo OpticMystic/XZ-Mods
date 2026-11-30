@@ -21,9 +21,9 @@ enum xz_bench_state { XZ_BENCH_NOT_STARTED, XZ_BENCH_EXECUTED, XZ_BENCH_CANCELLE
    enum/argument domains before performing a bounded native operation. */
 typedef void (*xz_bench_callback)(const struct xz_bench_request *, struct xz_bench_result *, void *);
 /* start/stop are serialized lifecycle calls, with no concurrent tick. enabled=0
-   creates nothing. op_mask admits op 1..31; deck is constrained to 0..4. Startup
+   creates nothing. op_mask admits op 1..63; deck is constrained to 0..4. Startup
    refuses ALL existing paths, including stale sockets; never takes them over. */
-int xz_bench_control_start(int enabled, uint32_t op_mask);
+int xz_bench_control_start(int enabled, uint64_t op_mask);
 void xz_bench_control_stop(void);
 /* Nonblocking trylock, clock read, bounded callback; no I/O, allocation or wait.
    Returns 1 iff callback began, otherwise 0. Call only from one owner/UI thread. */

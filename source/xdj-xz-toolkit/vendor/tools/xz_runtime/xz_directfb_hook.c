@@ -28,6 +28,7 @@
 #include "xz_display_reports.h"
 #include "xz_frame_copy.h"
 #include "../../../mods/network/receiver_address.h"
+#include "../../../mods/network/ports.h"
 #include "../../../mods/ui/pixel_font.h"
 
 typedef DFBResult (*DirectFBCreateFn)(IDirectFB **ret_interface);
@@ -119,11 +120,10 @@ static volatile uint32_t present_timer_ticks;    /* presenter ticks paced by the
 static volatile uint32_t present_missed_vsync;   /* blanks that passed between two presents beyond the first */
 static volatile uint32_t present_skipped;        /* ticks with the overlay up but no new frame prepared */
 /* A frame that finishes shortly after its blank is still copied for that refresh instead of waiting a whole
- * period for the next one. The copy moves down the panel six times faster than the beam, so it overtakes the
- * beam within a few dozen rows and every row below shows the frame on time. 0 restores the old wait. */
-#ifndef XZ_PRESENT_LATE_DEFAULT_US
-#define XZ_PRESENT_LATE_DEFAULT_US 6000u
-#endif
+ * period for the next one, but only while the beam will overtake the copy above the PLAY lanes: rows above the
+ * crossing show the previous frame for that refresh (xz_present_admit.h, the panel model and the bound). 0 restores
+ * the old wait. */
+#include "xz_present_admit.h"
 static uint32_t present_late_limit_us = XZ_PRESENT_LATE_DEFAULT_US;
 static volatile uint32_t present_late_admitted;  /* frames copied after their blank in the window */
 static volatile uint32_t present_late_admit_max_us;
@@ -206,7 +206,7 @@ static uint32_t vj_discovery_ready;
 static uint32_t vj_received_image_count;
 static pthread_mutex_t mods_status_mutex = XZ_MUTEX_INITIALIZER;
 
-#define VJFS_PORT 50005
+#define VJFS_PORT XZ_PORT_RECEIVER
 #define VJFS_MAX_WIDTH 800
 #define VJFS_MAX_HEIGHT 480
 #define VJFS_MAX_BYTES (VJFS_MAX_WIDTH * VJFS_MAX_HEIGHT * 2)
@@ -407,8 +407,19 @@ static void log_line(const char *line) {
     close(fd);
 }
 
+static uint32_t overlay_file_enabled;
+/* Read-only vsync timing diagnostic (lock-free, no I/O): separates nanosleep overshoot from
+   ioctl(MXCFB_WAIT_FOR_VSYNC) / lock_fb_info stalls, counts other /dev/fb0 ioctls, and tracks
+   crystal-phase flywheel bridges ([16]=flywheel_ticks, [17]=dup_absorbed, [18]=max_run, [19]=period_q8). */
+enum { XZ_VD_HDR = 20, XZ_VD_WORDS = 8, XZ_VD_CAP = 32 };
+__attribute__((visibility("default"))) uint32_t xz_vsync_diag_v1[XZ_VD_HDR + XZ_VD_WORDS * XZ_VD_CAP] = {
+    1u, XZ_VD_HDR, XZ_VD_WORDS, XZ_VD_CAP
+};
+static volatile int vsync_fb_fd = -1;
+
 static void display_report_tick(void) {
     __atomic_store_n(&dp_requested,access("/dev/shm/xz-display-force-serial",F_OK)!=0,__ATOMIC_RELEASE);
+    __atomic_store_n(&overlay_file_enabled, access("/tmp/xz_overlay_enabled", F_OK) == 0, __ATOMIC_RELEASE);
     xz_frame_copy_control_tick();
     present_late_control_tick();
     stock_frame_control_tick();
@@ -435,6 +446,8 @@ static void capture_touch_fd(const char *path, int fd) {
     } else if (strstr(path, "hidg")) {
         hidg_fd = fd;
         log_line("HIDG_HOOKED");
+    } else if (strcmp(path, "/dev/fb0") == 0 && vsync_fb_fd >= 0 && fd != vsync_fb_fd) {
+        __atomic_add_fetch(&xz_vsync_diag_v1[10], 1u, __ATOMIC_RELAXED);
     }
 }
 
@@ -599,6 +612,9 @@ int ioctl(int fd, unsigned long request, ...) {
             log_line(line);
         }
     }
+    if (vsync_fb_fd >= 0 && fd != vsync_fb_fd && ((request >> 8) & 0xfful) == (unsigned long)'F') {
+        __atomic_add_fetch(&xz_vsync_diag_v1[11], 1u, __ATOMIC_RELAXED);
+    }
     return original_ioctl(fd, request, argument);
 }
 
@@ -726,7 +742,7 @@ static int vj_overlay_is_active(void) {
     uint32_t last;
     uint32_t now;
     if (mods_takeover && !mods_takeover()) return 0;
-    if (access("/tmp/xz_overlay_enabled", F_OK) == 0) return 1;
+    if (__atomic_load_n(&overlay_file_enabled, __ATOMIC_ACQUIRE)) return 1;
     last = last_activity_ms;
     if (last == 0u) return 0;
     now = wallclock_ms();
@@ -1060,6 +1076,7 @@ static pthread_cond_t vsync_cond = PTHREAD_COND_INITIALIZER;
 static volatile uint32_t vsync_sequence;
 static uint64_t vsync_last_mono_us; /* diagnostic event observation, not hardware scanout time */
 static uint64_t vsync_last_us, vsync_period_us = 16240u; /* under vsync_mutex; period: moving average */
+static uint32_t vsync_period_q8 = 16240u << 8;           /* under vsync_mutex; Q8 sub-microsecond period */
 static uint64_t timer_next_us;                           /* presenter thread: the timer's next tick */
 
 static uint64_t monotonic_us(void) {
@@ -1087,9 +1104,10 @@ static void display_home(int *cpu, int *priority) {
 #define XZ_VSYNC_LOCK_WINDOW_US 4000u
 static void *vsync_waiter(void *argument) {
     int fd = (int)(intptr_t)argument;
+    vsync_fb_fd = fd;
     syscall(SYS_prctl, PR_SET_NAME, "xz-vsync", 0, 0, 0);
     int good = 0, failures = 0, instant = 0;
-    uint64_t last = 0;
+    uint64_t last = 0, last_mono = 0;
     {
         int home_cpu, home_priority;
         display_home(&home_cpu, &home_priority);
@@ -1113,6 +1131,8 @@ static void *vsync_waiter(void *argument) {
          * the ioctl until shortly before the next blank is due: the lock is free for most of every frame, and
          * the blank is still observed by the ioctl itself, so its timing is unchanged. A late wake-up only
          * costs one observation; the presenter's timer covers it. */
+        uint64_t m_pre_sleep = xz_pt_mono();
+        uint32_t rest_asked = 0;
         if (last) {
             pthread_mutex_lock(&vsync_mutex);
             uint64_t period = vsync_period_us;
@@ -1120,21 +1140,49 @@ static void *vsync_waiter(void *argument) {
             uint64_t due = last + period, at_us = monotonic_us();
             if (period >= 12000u && period <= 22000u && at_us >= last && at_us + XZ_VSYNC_LOCK_WINDOW_US < due) {
                 uint64_t rest = due - XZ_VSYNC_LOCK_WINDOW_US - at_us;
+                rest_asked = (uint32_t)rest;
                 struct timespec pause = { 0, (long)rest * 1000L };
-                nanosleep(&pause, NULL);
+                if (nanosleep(&pause, NULL) < 0 && errno == EINTR)
+                    __atomic_add_fetch(&xz_vsync_diag_v1[9], 1u, __ATOMIC_RELAXED);
             }
         }
+        uint64_t m_post_sleep = xz_pt_mono();
         uint32_t zero = 0;
         int result = ioctl(fd, MXCFB_WAIT_FOR_VSYNC, &zero);
+        int saved_errno = result < 0 ? errno : 0;
         uint64_t now = monotonic_us();
-        uint64_t observed_mono = (__atomic_load_n(&dp_render_owned,__ATOMIC_ACQUIRE)||__atomic_load_n(&xz_present_timing_control_v1[2], __ATOMIC_ACQUIRE)) ? xz_pt_mono() : 0;
+        uint64_t m_post_ioctl = xz_pt_mono();
+        uint64_t observed_mono = (__atomic_load_n(&dp_render_owned,__ATOMIC_ACQUIRE)||__atomic_load_n(&xz_present_timing_control_v1[2], __ATOMIC_ACQUIRE)) ? m_post_ioctl : 0;
+        if (last_mono && m_post_ioctl >= last_mono) {
+            uint32_t pre_s = (uint32_t)(m_pre_sleep >= last_mono ? m_pre_sleep - last_mono : 0);
+            uint32_t post_s = (uint32_t)(m_post_sleep >= last_mono ? m_post_sleep - last_mono : 0);
+            uint32_t post_i = (uint32_t)(m_post_ioctl - last_mono);
+            uint32_t sleep_dur = (uint32_t)(m_post_sleep >= m_pre_sleep ? m_post_sleep - m_pre_sleep : 0);
+            uint32_t ioctl_dur = (uint32_t)(m_post_ioctl >= m_post_sleep ? m_post_ioctl - m_post_sleep : 0);
+            if (sleep_dur > xz_vsync_diag_v1[12]) xz_vsync_diag_v1[12] = sleep_dur;
+            if (ioctl_dur > xz_vsync_diag_v1[13]) xz_vsync_diag_v1[13] = ioctl_dur;
+            if (post_i > xz_vsync_diag_v1[14]) xz_vsync_diag_v1[14] = post_i;
+            if (result < 0 || post_i >= 20000u) {
+                if (post_i >= 20000u) xz_vsync_diag_v1[5]++;
+                if (post_i >= 40000u) xz_vsync_diag_v1[6]++;
+                uint32_t slot = xz_vsync_diag_v1[15]++ % XZ_VD_CAP;
+                uint32_t *e = xz_vsync_diag_v1 + XZ_VD_HDR + slot * XZ_VD_WORDS;
+                e[0] = (uint32_t)last_mono; e[1] = pre_s; e[2] = post_s; e[3] = post_i;
+                e[4] = rest_asked; e[5] = (uint32_t)result; e[6] = (uint32_t)saved_errno;
+                e[7] = __atomic_load_n(&xz_vsync_diag_v1[11], __ATOMIC_RELAXED);
+            }
+        }
         if (result < 0) {
-            if (errno == EINTR) continue;
+            if (saved_errno == EINTR) { xz_vsync_diag_v1[7]++; continue; }
+            xz_vsync_diag_v1[8]++;
             if (++failures >= 5) break;
             good = 0;
             last = 0;
+            last_mono = 0;
             continue;
         }
+        xz_vsync_diag_v1[4]++;
+        last_mono = m_post_ioctl;
         failures = 0;
         if (last) {
             uint64_t interval = now - last;
@@ -1152,8 +1200,11 @@ static void *vsync_waiter(void *argument) {
             }
         }
         pthread_mutex_lock(&vsync_mutex);
-        if (last && now - last >= 12000u && now - last <= 22000u)
-            vsync_period_us = (vsync_period_us * 15u + (now - last)) / 16u;
+        if (last && now >= last) {
+            vsync_period_q8 = xz_vsync_period_step_q8(vsync_period_q8, now - last);
+            vsync_period_us = xz_vsync_period_from_q8(vsync_period_q8);
+            xz_vsync_diag_v1[19] = vsync_period_q8;
+        }
         vsync_last_us = now;
         vsync_last_mono_us = observed_mono;
         last = now;
@@ -1203,6 +1254,9 @@ __attribute__((visibility("default"))) uint64_t xz_receiver_next_present_us_v1(v
 /* Returns at the next vertical blank when the blank is proven, else on a fixed 60 Hz timeline that
  * does not drift with the work done in each tick. */
 static uint32_t presenter_admitted_sequence; /* the blank this thread last returned for; presenter only */
+static uint64_t presenter_last_blank_us;     /* presenter only: wall timestamp of last presented logical blank */
+static uint64_t presenter_last_blank_mono_us;/* presenter only: mono timestamp of last presented logical blank */
+static uint32_t presenter_flywheel_run;      /* presenter only: consecutive missed-IRQ flywheel bridges */
 static int dp_state;
 static void presenter_wait(uint64_t *deadline_us) {
     dp_blank.valid=0;
@@ -1214,41 +1268,126 @@ static void presenter_wait(uint64_t *deadline_us) {
         int woke = 0;
         pthread_mutex_lock(&vsync_mutex);
         seen = vsync_sequence;
+        uint64_t period = vsync_period_us >= 12000u && vsync_period_us <= 22000u ? vsync_period_us : 16240u;
         uint32_t late_limit = dp_state ? 0u : __atomic_load_n(&present_late_limit_us, __ATOMIC_ACQUIRE);
+        uint64_t now_us = monotonic_us();
+        /* If a hardware IRQ arrived late for the same refresh the flywheel already presented (< period/2
+         * after presenter_last_blank_us), absorb its sequence and re-anchor phase without presenting twice. */
+        if (seen != presenter_admitted_sequence && presenter_flywheel_run && vsync_last_us &&
+            xz_vsync_blank_already_presented(vsync_last_us, presenter_last_blank_us, period)) {
+            presenter_admitted_sequence = seen;
+            presenter_last_blank_us = vsync_last_us;
+            presenter_last_blank_mono_us = vsync_last_mono_us;
+            presenter_flywheel_run = 0;
+            __atomic_add_fetch(&xz_vsync_diag_v1[17], 1u, __ATOMIC_RELAXED);
+        }
         /* Both readings come from monotonic_us(), which is gettimeofday here. vsync_last_mono_us is another
          * clock and is zero unless tracing, so it cannot date the blank. A wall-clock step only skips one admission. */
-        uint64_t blank_age = monotonic_us() - vsync_last_us;
-        if (late_limit && seen != presenter_admitted_sequence && vsync_last_us && blank_age <= late_limit) {
+        uint64_t blank_age = now_us - vsync_last_us;
+        if (seen != presenter_admitted_sequence && vsync_last_us && xz_present_admit_late(blank_age, late_limit)) {
             /* This blank has not been presented and the beam is still near the top of the panel. */
-            xz_pt_wait_register(seen - 1u, vsync_last_us, vsync_last_mono_us, (uint32_t)vsync_period_us);
+            xz_pt_wait_register(seen - 1u, vsync_last_us, vsync_last_mono_us, (uint32_t)period);
             presenter_admitted_sequence = seen;
-            dp_blank.tick=seen;dp_blank.period=(uint32_t)vsync_period_us;dp_blank.wall=vsync_last_us;dp_blank.mono=vsync_last_mono_us;dp_blank.valid=1;
+            presenter_last_blank_us = vsync_last_us;
+            presenter_last_blank_mono_us = vsync_last_mono_us;
+            presenter_flywheel_run = 0;
+            dp_blank.tick=seen;dp_blank.period=(uint32_t)period;dp_blank.wall=vsync_last_us;dp_blank.mono=vsync_last_mono_us;dp_blank.valid=1;
             xz_pt_wait_observed(seen, vsync_last_us, vsync_last_mono_us, 1);
             pthread_mutex_unlock(&vsync_mutex);
             present_late_admitted += 1;
             if (blank_age > present_late_admit_max_us) present_late_admit_max_us = (uint32_t)blank_age;
-            *deadline_us = monotonic_us() + 16667u;
+            *deadline_us = vsync_last_us + period;
             xz_pt_wait_exit(0);
             return;
         }
-        xz_pt_wait_register(seen, vsync_last_us, vsync_last_mono_us, (uint32_t)vsync_period_us);
-        gettimeofday(&now, NULL);
-        long ns = now.tv_usec * 1000L + 40000000L;
-        until.tv_sec = now.tv_sec + ns / 1000000000L;
-        until.tv_nsec = ns % 1000000000L;
+        if ((!presenter_flywheel_run || seen != presenter_admitted_sequence) && vsync_last_us) {
+            presenter_admitted_sequence = seen;
+            presenter_last_blank_us = vsync_last_us;
+            presenter_last_blank_mono_us = vsync_last_mono_us;
+            presenter_flywheel_run = 0;
+        }
+        int flywheel_ok = !dp_state && presenter_last_blank_us && presenter_flywheel_run < XZ_VSYNC_FLYWHEEL_MAX;
+        int flywheel_admit_now = 0;
+        uint64_t expected_blank_us = flywheel_ok
+            ? xz_vsync_flywheel_plan(presenter_last_blank_us, period, now_us, late_limit, XZ_VSYNC_FLYWHEEL_GRACE_US, &flywheel_admit_now)
+            : 0u;
+        xz_pt_wait_register(seen, presenter_last_blank_us ? presenter_last_blank_us : vsync_last_us,
+                            presenter_last_blank_mono_us ? presenter_last_blank_mono_us : vsync_last_mono_us, (uint32_t)period);
+        if (flywheel_admit_now && expected_blank_us) {
+            uint64_t step_blanks = (expected_blank_us - presenter_last_blank_us + period / 2u) / period;
+            presenter_last_blank_us = expected_blank_us;
+            if (presenter_last_blank_mono_us) presenter_last_blank_mono_us += step_blanks * period;
+            presenter_flywheel_run++;
+            __atomic_add_fetch(&xz_vsync_diag_v1[16], 1u, __ATOMIC_RELAXED);
+            if (presenter_flywheel_run > xz_vsync_diag_v1[18]) xz_vsync_diag_v1[18] = presenter_flywheel_run;
+            uint64_t obs_mono = presenter_last_blank_mono_us;
+            if (!obs_mono) {
+                uint64_t m = xz_pt_mono(), lag = now_us > expected_blank_us ? now_us - expected_blank_us : 0u;
+                obs_mono = m > lag ? m - lag : m;
+            }
+            xz_pt_wait_observed(seen, expected_blank_us, obs_mono, 1);
+            pthread_mutex_unlock(&vsync_mutex);
+            present_timer_ticks += 1;
+            *deadline_us = expected_blank_us + period;
+            timer_next_us = *deadline_us;
+            xz_pt_wait_exit(1);
+            return;
+        }
+        if (expected_blank_us) {
+            uint64_t wake_us = expected_blank_us + XZ_VSYNC_FLYWHEEL_GRACE_US;
+            until.tv_sec = (time_t)(wake_us / 1000000u);
+            until.tv_nsec = (long)(wake_us % 1000000u) * 1000L;
+        } else {
+            gettimeofday(&now, NULL);
+            long ns = now.tv_usec * 1000L + 55000000L;
+            until.tv_sec = now.tv_sec + ns / 1000000000L;
+            until.tv_nsec = ns % 1000000000L;
+        }
         while (vsync_sequence == seen) {
             if (pthread_cond_timedwait(&vsync_cond, &vsync_mutex, &until) != 0) break;
         }
         woke = vsync_sequence != seen;
-        if (woke) presenter_admitted_sequence = vsync_sequence;
-        if(woke){dp_blank.tick=vsync_sequence;dp_blank.period=(uint32_t)vsync_period_us;dp_blank.wall=vsync_last_us;dp_blank.mono=vsync_last_mono_us;dp_blank.valid=1;}
-        xz_pt_wait_observed(vsync_sequence, vsync_last_us, vsync_last_mono_us, woke);
-        pthread_mutex_unlock(&vsync_mutex);
         if (woke) {
-            *deadline_us = monotonic_us() + 16667u;
+            presenter_admitted_sequence = vsync_sequence;
+            presenter_last_blank_us = vsync_last_us;
+            presenter_last_blank_mono_us = vsync_last_mono_us;
+            presenter_flywheel_run = 0;
+            dp_blank.tick=vsync_sequence;dp_blank.period=(uint32_t)vsync_period_us;dp_blank.wall=vsync_last_us;dp_blank.mono=vsync_last_mono_us;dp_blank.valid=1;
+            xz_pt_wait_observed(vsync_sequence, vsync_last_us, vsync_last_mono_us, 1);
+            pthread_mutex_unlock(&vsync_mutex);
+            *deadline_us = vsync_last_us + period;
             xz_pt_wait_exit(0);
             return;
         }
+        if (expected_blank_us) {
+            /* Hardware IRQ missed: bridge this blank tear-free at expected_blank + 450 us (inside 1392 us blanking). */
+            uint64_t step_blanks = (expected_blank_us - presenter_last_blank_us + period / 2u) / period;
+            presenter_last_blank_us = expected_blank_us;
+            if (presenter_last_blank_mono_us) presenter_last_blank_mono_us += step_blanks * period;
+            presenter_flywheel_run++;
+            __atomic_add_fetch(&xz_vsync_diag_v1[16], 1u, __ATOMIC_RELAXED);
+            if (presenter_flywheel_run > xz_vsync_diag_v1[18]) xz_vsync_diag_v1[18] = presenter_flywheel_run;
+            uint64_t obs_mono = presenter_last_blank_mono_us;
+            if (!obs_mono) {
+                uint64_t nw = monotonic_us(), m = xz_pt_mono(), lag = nw > expected_blank_us ? nw - expected_blank_us : 0u;
+                obs_mono = m > lag ? m - lag : m;
+            }
+            xz_pt_wait_observed(seen, expected_blank_us, obs_mono, 1);
+            pthread_mutex_unlock(&vsync_mutex);
+            present_timer_ticks += 1;
+            *deadline_us = expected_blank_us + period;
+            timer_next_us = *deadline_us;
+            xz_pt_wait_exit(1);
+            return;
+        }
+        xz_pt_wait_observed(vsync_sequence, vsync_last_us, vsync_last_mono_us, 0);
+        pthread_mutex_unlock(&vsync_mutex);
+        /* Flywheel capped (> 12 consecutive missed IRQs) or dp_state: do not sleep an extra 16.67 ms on top. */
+        present_timer_ticks += 1;
+        *deadline_us = monotonic_us() + 16667u;
+        timer_next_us = *deadline_us;
+        xz_pt_wait_exit(1);
+        return;
     }
     present_timer_ticks += 1;
     uint64_t now = monotonic_us();
@@ -1307,6 +1446,7 @@ static void *framebuffer_presenter(void *unused) {
         return NULL;
     }
     log_line("FRAMEBUFFER_BG_SCANOUT_PRESENTER_STARTED target_hz=60 mode=800x480x1");
+    __atomic_store_n(&overlay_file_enabled, access("/tmp/xz_overlay_enabled", F_OK) == 0, __ATOMIC_RELEASE);
     if (xz_frame_copy_initialize()) log_line("FRAME_COPY_LIBC_READY aligned RGB565 buffer");
     if (!xz_display_reports_start(write_display_report, display_report_tick)) log_line("DISPLAY_REPORT_WORKER_UNAVAILABLE reports will be dropped");
     dp_start();
@@ -1902,7 +2042,7 @@ static void *vjfs_listener(void *unused) {
 #ifdef XZ_MODS_BRIDGE_V1
     __atomic_store_n(&vj_listener_ready, 1u, __ATOMIC_RELEASE);
 #endif
-    log_line("VJFS_LISTENING port=50005");
+    log_line("VJFS_LISTENING port=46705");
     for (;;) {
         struct sockaddr_in client_address;
         socklen_t client_length=sizeof(client_address);
@@ -1953,14 +2093,14 @@ static void *vj_discovery_listener(void *unused) {
     memset(&address, 0, sizeof(address));
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(INADDR_ANY);
-    address.sin_port = htons(50006);
+    address.sin_port = htons(XZ_PORT_DISCOVERY);
     if (bind(fd, (struct sockaddr *)&address, sizeof(address)) < 0) {
         close(fd);
         log_line("ERROR VJ discovery bind failed");
         return NULL;
     }
     __atomic_store_n(&vj_discovery_ready, 1u, __ATOMIC_RELEASE);
-    log_line("VJ_DISCOVERY_LISTENING udp=50006");
+    log_line("VJ_DISCOVERY_LISTENING udp=46706");
     for (;;) {
         char request[64];
         struct sockaddr_in peer;
@@ -1972,7 +2112,7 @@ static void *vj_discovery_listener(void *unused) {
             char response[96], ip[16];
             if (!xz_receiver_network_ipv4(fd, mods_network_address, ip))
                 memcpy(ip, "0.0.0.0", 8);
-            snprintf(response, sizeof(response), "VJXZ 1 %s 50005", ip);
+            snprintf(response, sizeof(response), "VJXZ 1 %s %d", ip, XZ_PORT_RECEIVER);
             sendto(fd, response, strlen(response), 0, (struct sockaddr *)&peer, peer_length);
         }
     }
