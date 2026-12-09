@@ -6,6 +6,7 @@
 /* ram/budget.h; absent in the pure tests of this file. */
 extern int xz_ram_track_load_window(void) __attribute__((weak));
 extern int xz_ram_remote_fetch_hold(void) __attribute__((weak));
+extern int xz_oc_stems_urgent(void) __attribute__((weak));
 extern void xz_ram_copy_pause(int) __attribute__((weak));
 
 int xz_ram_budget(uint64_t bytes, uint64_t allocated, uint64_t free_ram)
@@ -43,7 +44,7 @@ int xz_ram_copy_all(unsigned char *destination, uint32_t bytes,
            read: those it would otherwise fetch itself, behind the same loading track, and wait for them.
            Wait in short steps so a cancel, and the consumer moving on, are still seen. */
         /* Also while a stems server reads a deck's track from this unit (round 6, ram/budget.c). */
-        if ((xz_ram_track_load_window && xz_ram_track_load_window()) || (xz_ram_remote_fetch_hold && xz_ram_remote_fetch_hold())) {
+        if ((xz_ram_track_load_window && xz_ram_track_load_window()) || (xz_ram_remote_fetch_hold && xz_ram_remote_fetch_hold()) || (xz_oc_stems_urgent && xz_oc_stems_urgent())) {
             uint32_t lead = placed && copy->lead ? copy->lead(copy->context) : 0;
             uint64_t start = (uint64_t)piece * XZ_RAM_COPY_PIECE;
             if (!lead || piece < at / XZ_RAM_COPY_PIECE || start >= (uint64_t)at + lead) {

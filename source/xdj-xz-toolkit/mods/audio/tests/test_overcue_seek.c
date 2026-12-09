@@ -6,6 +6,7 @@ static struct xz_oc_assets *mock_assets;
 static int16_t reference_sample(int64_t n,unsigned c){uint32_t x=(uint32_t)n*2654435761u+c*2246822519u;x^=x>>16;x*=2246822519u;x^=x>>13;return (int16_t)((int)(x%40001)-20000);}
 float xz_oc_mix_gain(const struct xz_oc_assets *a,unsigned m){(void)a;(void)m;return 1;}
 static uint64_t single_frames_read;
+uint32_t xz_oc_usb_waiting;
 static int test_hold_loop,test_loop_parked;
 struct xz_oc_file *xz_oc_mix_file(struct xz_oc_assets *a,unsigned m){assert(m==1||m==2);return &a->role[m==1?0:1];}
 /* Drums and harmonics each carry half of the selected mix. */
@@ -51,15 +52,15 @@ static int overlapping_b(void){struct xz_oc_stream s;init(&s);float pcm[BLOCK*2]
  int wraps=0;for(int64_t at=60000;at<190000;at+=1024){block(&s,at,pcm,t);for(unsigned i=0;i<BLOCK;i++)for(unsigned c=0;c<2;c++){float expected=(float)(((at+i-w->first)/1024)%17+1)/32;assert(pcm[i*2+c]==expected);}wraps++;}
  printf("B overlapping old window: %d L2 positions use correct absolute sample offsets; selected_slot=%u\n",wraps,t[4]);cleanup(&s);puts("PASS B overlap: old window identity does not imply old audio position");return 0;}
 static void delay(void){struct timespec t={0,1000000};nanosleep(&t,NULL);}
-static int worker_b(void){struct xz_oc_stream s;init(&s);s.capture_state=2;s.capture_count=2048;s.capture_position=20000;s.previous_position=10000;s.confirmations=1;for(unsigned i=0;i<2048;i++)for(unsigned c=0;c<2;c++)s.capture[i*2+c]=reference_sample(20000+i,c)/32768.0f;s.request_masks=1|2<<4;s.desired=20000;s.loop_start=20000;s.running=1;assert(!pthread_create(&s.worker,NULL,stream_worker,&s));float pcm[BLOCK*2];uint32_t t[16];
+static int worker_b(void){struct xz_oc_stream s;init(&s);s.capture_state=2;capture_whole(&s.capture,20000,2048);s.previous_position=10000;s.confirmations=1;for(unsigned i=0;i<2048;i++)for(unsigned c=0;c<2;c++)s.capture.pcm[i*2+c]=reference_sample(20000+i,c)/32768.0f;s.request_masks=1|2<<4;s.desired=20000;s.loop_start=20000;s.running=1;assert(!pthread_create(&s.worker,NULL,stream_worker,&s));float pcm[BLOCK*2];uint32_t t[16];
  for(int i=0;i<2000;i++){delay();struct xz_oc_plan p;stream_plan(&s,levels,&p);struct window *w=find_window(&s,&p,20000,63,0);if(w){window_release(w);break;}}
  block(&s,20000,pcm,t);assert(uniform(pcm,.125f));xz_oc_stream_loop_start(&s,-1);xz_oc_stream_position(&s,1000000);xz_oc_stream_loop_start(&s,1000000);
  int ready=0;for(int i=0;i<2000;i++){delay();struct xz_oc_plan p;stream_plan(&s,levels,&p);struct window *w=find_window(&s,&p,1000000,63,0);if(w){window_release(w);ready=1;break;}}
  assert(ready);for(int i=0;i<20;i++){block(&s,1001000,pcm,t);assert(uniform(pcm,.375f));block(&s,1000000,pcm,t);assert(uniform(pcm,.375f));}
  __atomic_store_n(&s.running,0,__ATOMIC_RELEASE);pthread_join(s.worker,NULL);printf("B real worker: new_hint=%d loop_first=%lld slot=%d sample=%.3f\n",s.loop_start,(long long)s.window[s.loop_published].first,s.loop_published,pcm[0]);cleanup(&s);puts("PASS B worker: re-pins L2 and renders L2 after exit/re-entry");return 0;}
 static int start_worker(struct xz_oc_stream *s,int64_t at){
- init(s);s->capture_state=2;s->capture_count=2048;s->capture_position=at;s->previous_position=at-10000;s->confirmations=1;
- for(unsigned i=0;i<2048;i++)for(unsigned c=0;c<2;c++)s->capture[i*2+c]=reference_sample(at+i,c)/32768.0f;
+ init(s);s->capture_state=2;capture_whole(&s->capture,at,2048);s->previous_position=at-10000;s->confirmations=1;
+ for(unsigned i=0;i<2048;i++)for(unsigned c=0;c<2;c++)s->capture.pcm[i*2+c]=reference_sample(at+i,c)/32768.0f;
  s->desired=at;s->running=1;return pthread_create(&s->worker,NULL,stream_worker,s);}
 static int reverse_playback(void){struct xz_oc_stream s;assert(!start_worker(&s,400000));float pcm[BLOCK*2];uint32_t t[16];
  const float drums_only[3]={1,0,0};int64_t at=400000;
