@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from .host import executable
 import re
-from . import cache, engines, managed_usb, overcue_writer, rekordbox_pdb, stem_library
+from . import cache, engines, managed_usb, overcue_writer, rekordbox_pdb, stem_library, stick_library
 from .jobs import Cancelled
 
 FORMAT = 'xz-stem-batch/1'
@@ -36,7 +36,7 @@ def _selected(request, root):
         if number > 0xffffffff or number in normalized:
             raise ValueError('Selected track IDs must be unique unsigned 32-bit IDs')
         normalized.append(number)
-    tracks = rekordbox_pdb.library_tracks(cache._regular(root.joinpath(*rekordbox_pdb.EXPORT_PDB)))
+    tracks = stick_library.tracks(root)
     by_id = {track['id']: track for track in tracks}
     if any(number not in by_id for number in normalized):
         raise ValueError('A selected track is no longer in this USB library. Refresh and select it again.')
@@ -155,7 +155,7 @@ def generate(request, job, resources):
                 child.progress('inspect', f'Checking track {track["id"]}')
                 try:
                     # Re-read the export and index for each track; earlier publications change the index.
-                    current_tracks = rekordbox_pdb.library_tracks(cache._regular(root.joinpath(*rekordbox_pdb.EXPORT_PDB)))
+                    current_tracks = stick_library.tracks(root)
                     if not any(t['id'] == track['id'] and t['file_path'] == track['file_path'] for t in current_tracks):
                         raise ValueError('Track identity changed in the exported library. Refresh the library.')
                     index, _ = overcue_writer.read_index(root / 'CDJMODS')

@@ -722,8 +722,13 @@ static void render_info_pane(const struct xz_shell *u, const struct xz_shell_mod
  xz_rect(c,x0+1,y0+56,INFO_W-1,1,SH_BLACK);
  if(r->kind==XZ_SHELL_ROW_FOLDER)return;
  static const char *const labels[]={"BPM","KEY","TIME","RATING","COLOR","PLAYED","ON DECK"};
+ /* A file of a stick listed by folder has no BPM, key, time, rating or colour: those lines are left out. */
+ static const int fields[7]={XZ_SHELL_RF_BPM,XZ_SHELL_RF_KEY,XZ_SHELL_RF_DURATION,XZ_SHELL_RF_RATING,XZ_SHELL_RF_COLOR,
+  XZ_SHELL_RF_PLAYED,XZ_SHELL_RF_ON_DECK};
+ int by_folder=m->browse&&m->browse->by_folder,line=0;
  for(int i=0;i<7;i++){
-  int y=y0+66+i*36;
+  if(by_folder&&!rknown(r,fields[i]))continue;
+  int y=y0+66+line++*36;
   sh_text(c,x,y+5,labels[i],SH_SMALL,SH_DIM);
   int right=x0+INFO_W-14,known=1;
   uint32_t ink=SH_WHITE;
@@ -841,10 +846,19 @@ static void render_list(const struct xz_shell *u, const struct xz_shell_model *m
   if(r&&r->kind==XZ_SHELL_ROW_TRACK)render_load_chip(u,m,c);
  }
  int32_t limit=row_limit(b,s);
- if(!matches(b,s)||(!bknown(b,XZ_SHELL_BF_TOTAL)&&limit==0))
+ /* A stick listed by folder says what an empty list means there: a folder not read yet, a folder without music, a
+    search over file names, and TRACK or SEARCH while the rest of the stick is still being read. */
+ int folders=matches(b,s)&&b->by_folder;
+ if(folders&&b->folder_unread)
+  sh_text_center(c,list_x(s)+list_w(s)/2,LIST_Y+ROW_H+12,xz_l10n_authored("READING THIS FOLDER"),SH_SMALL,SH_DIM);
+ else if(!matches(b,s)||(!bknown(b,XZ_SHELL_BF_TOTAL)&&limit==0))
   sh_text_center(c,list_x(s)+list_w(s)/2,LIST_Y+ROW_H+12,"LIST NOT READ YET",SH_SMALL,SH_DIM);
- else if(bknown(b,XZ_SHELL_BF_TOTAL)&&limit==0)
-  sh_text_center(c,list_x(s)+list_w(s)/2,LIST_Y+ROW_H+12,s==XZ_SHELL_SEARCH&&!st.query[0]?"TYPE TO SEARCH THE LIBRARY":"NO ITEMS",SH_SMALL,SH_DIM);
+ else if(bknown(b,XZ_SHELL_BF_TOTAL)&&limit==0){
+  const char *empty=s==XZ_SHELL_SEARCH&&!st.query[0]?(folders?xz_l10n_authored("TYPE TO SEARCH FILE NAMES"):"TYPE TO SEARCH THE LIBRARY"):"NO ITEMS";
+  if(folders&&b->stick_reading&&!(s==XZ_SHELL_SEARCH&&!st.query[0])&&b->category!=XZ_SHELL_CAT_FOLDER)empty=xz_l10n_authored("STILL READING THE STICK");
+  else if(folders&&s!=XZ_SHELL_SEARCH&&b->category==XZ_SHELL_CAT_FOLDER)empty=xz_l10n_authored("NO MUSIC FILES IN THIS FOLDER");
+  sh_text_center(c,list_x(s)+list_w(s)/2,LIST_Y+ROW_H+12,empty,SH_SMALL,SH_DIM);
+ }
  /* Thin scrollbar at the list's right edge when there is more than a page. */
  if(limit>rows){
   int track=rows*ROW_H-8,thumb=sh_max(12,(int)((int64_t)track*rows/limit));
@@ -869,6 +883,7 @@ enum { PAGE_MAIN, PAGE_ADD, PAGE_NEW, PAGE_RENAME, PAGE_TAG_PLAYLIST, PAGE_CUES 
 enum pk {
  PK_HEAD, PK_SORT, PK_COLUMN, PK_FILTER_OPEN, PK_NEW, PK_RENAME, PK_DELETE, PK_ADD_OPEN, PK_REMOVE, PK_MOVE, PK_ADD_TO, PK_SAVE,
  PK_F_BPM, PK_F_FROM, PK_F_TO, PK_F_KEY, PK_F_RATING, PK_F_COLOR, PK_F_TAG, PK_F_TAG_MATCH, PK_F_CLEAR, PK_NOTE, PK_SEARCH,
+ PK_CLASSIC, /* a stick listed by folder: open it in the CLASSIC browser */
  PK_MY_LOAD, PK_MY_SAVE, PK_PROFILE, PK_PROFILE_SAVE, PK_MY_OWN, PK_MY_WAVE, PK_MY_STORED,
  PK_TAG_TOGGLE, PK_TAG_ALL, PK_TAG_CLEAR, PK_TAG_PLAYLIST, PK_PLAYED, PK_HISTORY_DELETE, PK_HISTORY_ALL,
  PK_CUES_OPEN, PK_CUE, PK_CUE_DECK, PK_MY_STATE
@@ -999,7 +1014,7 @@ static int menu_items(const struct xz_shell *u, const struct xz_shell_model *m, 
    out[n-1].on=bknown(b,XZ_SHELL_BF_SORT)&&(int)b->sort_column==k;
   }
  }
- if(bknown(b,XZ_SHELL_BF_COLUMN_CHOICES)&&b->column_choices){
+ if(bknown(b,XZ_SHELL_BF_COLUMN_CHOICES)&&(b->column_choices&~(1u<<XZ_SHELL_COL_TITLE))){
   n=add(out,n,PK_HEAD,0,xz_l10n_authored("COLUMNS"));
   for(int k=0;k<XZ_SHELL_COL_COUNT;k++)if(k!=XZ_SHELL_COL_TITLE&&((b->column_choices>>k)&1)){
    n=add(out,n,PK_COLUMN,k,sort_label[k]);
@@ -1028,6 +1043,11 @@ static int menu_items(const struct xz_shell *u, const struct xz_shell_model *m, 
   n=add(out,n,PK_HEAD,0,xz_l10n_authored("FIND"));
   if(m->capabilities&XZ_SHELL_CAP_FILTER){n=add(out,n,PK_FILTER_OPEN,0,xz_l10n_authored("TRACK FILTER"));out[n-1].on=filter_active(&u->filter);}
   if(s!=XZ_SHELL_SEARCH&&search_reachable(m))n=add(out,n,PK_SEARCH,0,xz_l10n_authored("SEARCH"));
+ }
+ /* What MODERN does not do on a stick without a library (tags, TAG LIST of its files) stays one push away. */
+ if(b->by_folder&&b->source_name&&n+2<=MAX_PITEMS){
+  n=add(out,n,PK_HEAD,0,xz_l10n_authored("OPEN THIS STICK IN"));
+  n=add(out,n,PK_CLASSIC,0,xz_l10n_authored("CLASSIC BROWSER"));
  }
  return n;
 }
@@ -1185,6 +1205,12 @@ static int my_items(const struct xz_shell *u, const struct xz_shell_model *m, st
    choice_text(&out[n-1],it);
    if(!it->writable||!s->writable)out[n-1].on=-1;
   }
+ }
+ /* MENU at a folder-listed stick's BROWSE top opens this panel: the CLASSIC browser is one push away here too. */
+ const struct xz_shell_browse_model *b=m->browse;
+ if(b&&b->by_folder&&b->source_name&&n+2<=MAX_PITEMS){
+  n=add(out,n,PK_HEAD,0,xz_l10n_authored("OPEN THIS STICK IN"));
+  n=add(out,n,PK_CLASSIC,0,xz_l10n_authored("CLASSIC BROWSER"));
  }
  return n;
 }
@@ -1432,6 +1458,11 @@ static size_t activate_item(struct xz_shell *u, const struct xz_shell_model *m, 
  }
  case PK_FILTER_OPEN:close_panel(u);u->panel.kind=XZ_SHELL_PANEL_FILTER;return n;
  case PK_SEARCH:close_panel(u);return n+sh_key(u,m,XZ_SHELL_KEY_SEARCH,-1,out+n);
+ case PK_CLASSIC:
+  /* The runtime runs the stick's own USB key (an encoder push), as a SOURCE tile that says CLASSIC BROWSER does. */
+  close_panel(u);
+  return emit(out,n,(struct xz_shell_action){XZ_SHELL_ACT_SET_SOURCE,-1,XZ_SHELL_SOURCE_CLASSIC,
+   b->source_name&&!strcmp(b->source_name,"USB2")?XZ_SHELL_SRC_USB2:XZ_SHELL_SRC_USB1});
  case PK_ADD_OPEN:u->panel.page=PAGE_ADD;u->panel.cursor=u->panel.scroll=0;return n;
  case PK_ADD_TO:
   if(!r||r->kind!=XZ_SHELL_ROW_TRACK)return n;

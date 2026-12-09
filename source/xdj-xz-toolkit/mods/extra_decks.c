@@ -605,29 +605,35 @@ static void rest(unsigned ms) {
 }
 #include "extra_route_events.h"
 int xz_extra_decks_usb_capture(int action,uint32_t ms,uint32_t out[3]) {
- static uint8_t *buffer;static uint32_t wanted;   /* allocated on first use, kept: the USB worker may hold it */
- enum { MOST_FRAMES=4u*XZ_USB_RATE };
+ /* Each allocated on its first use and kept: the USB worker may hold it. Action 1 keeps all 8 channels (4 s at most),
+    action 4 only the master pair, channels 4-5 (40 s at most: a whole transition to listen to). */
+ static uint8_t *buffer,*master,*active;static uint32_t wanted,width;
+ enum { MOST_FRAMES=4u*XZ_USB_RATE, MOST_MASTER_FRAMES=40u*XZ_USB_RATE, MASTER_FIRST=4u, MASTER_CHANNELS=2u };
  out[0]=out[1]=out[2]=0;
  if(pthread_rwlock_tryrdlock(&route.lock))return -EAGAIN;
  int result=-ENODEV;
  if(route.usb&&!route.closing){
   int done=0;uint32_t filled=xz_usb_transport_capture_filled(route.usb,&done);
-  if(action==1){
-   if(ms<50||ms>4000)result=-EINVAL;
+  if(action==1||action==4){
+   int whole=action==1;
+   if(ms<50||ms>(whole?4000u:40000u))result=-EINVAL;
    else{
-    if(!buffer)buffer=malloc((size_t)MOST_FRAMES*XZ_USB_CAPTURE_BYTES);
-    wanted=(uint32_t)((uint64_t)ms*XZ_USB_RATE/1000u);
-    xz_usb_result r=buffer?xz_usb_transport_capture(route.usb,buffer,wanted):XZ_USB_IO;
-    result=r==XZ_USB_OK?0:r==XZ_USB_BUSY?-EBUSY:-EIO;filled=0;done=0;
+    uint8_t **slot=whole?&buffer:&master;
+    if(!*slot)*slot=malloc(whole?(size_t)MOST_FRAMES*XZ_USB_CAPTURE_BYTES:(size_t)MOST_MASTER_FRAMES*MASTER_CHANNELS*3u);
+    uint32_t frames=(uint32_t)((uint64_t)ms*XZ_USB_RATE/1000u);
+    xz_usb_result r=!*slot?XZ_USB_IO:whole?xz_usb_transport_capture(route.usb,*slot,frames):
+     xz_usb_transport_capture_channels(route.usb,*slot,frames,MASTER_FIRST,MASTER_CHANNELS);
+    if(r==XZ_USB_OK){active=*slot;wanted=frames;width=whole?XZ_USB_CAPTURE_BYTES:MASTER_CHANNELS*3u;filled=0;done=0;}
+    result=r==XZ_USB_OK?0:r==XZ_USB_BUSY?-EBUSY:-EIO;
    }
-  }else if(action==2)result=buffer&&wanted?0:-ENOENT;
+  }else if(action==2)result=active&&wanted?0:-ENOENT;
   else if(action==3){
-   if(!buffer||!wanted||!done||!filled)result=-EAGAIN;
+   if(!active||!wanted||!done||!filled)result=-EAGAIN;
    else{
     int fd=open(XZ_EXTRA_SHM_DIR "/xz-usb-capture.bin",O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW|O_CLOEXEC,0600);
-    uint32_t header[4]={0x43555a58u,1u,filled,XZ_USB_CAPTURE_BYTES};   /* 'XZUC' */
-    size_t bytes=(size_t)filled*XZ_USB_CAPTURE_BYTES;
-    result=fd>=0&&write(fd,header,sizeof header)==(ssize_t)sizeof header&&write(fd,buffer,bytes)==(ssize_t)bytes?0:-EIO;
+    uint32_t header[4]={0x43555a58u,1u,filled,width};   /* 'XZUC', version, frames, bytes a frame (24: 8 channels, 6: master) */
+    size_t bytes=(size_t)filled*width;
+    result=fd>=0&&write(fd,header,sizeof header)==(ssize_t)sizeof header&&write(fd,active,bytes)==(ssize_t)bytes?0:-EIO;
     if(fd>=0)close(fd);
    }
   }else result=-EINVAL;

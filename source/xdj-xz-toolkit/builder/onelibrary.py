@@ -232,3 +232,32 @@ def tracks_with_comment_containing(connection: sqlite3.Connection, text: str) ->
     except sqlite3.Error as exc:
         raise OneLibraryError(DAMAGED.format(exc)) from None
     return list(tracks.values())
+
+
+def library_tracks(root: str | os.PathLike) -> list[dict]:
+    """Every content row as the Device Library reader gives its tracks (rekordbox_pdb.library_tracks): content id,
+    file path, title (the file's name when empty), artist, BPM, length in seconds and sample rate."""
+    with open_library(root) as connection:
+        try:
+            rows = connection.execute(
+                "SELECT c.content_id, c.path, c.title, a.name AS artist, c.bpmx100, c.length, c.samplingRate"
+                " FROM content c LEFT JOIN artist a ON a.artist_id = c.artist_id_artist ORDER BY c.content_id").fetchall()
+        except sqlite3.Error as exc:
+            raise OneLibraryError(DAMAGED.format(exc)) from None
+    return [{"id": row["content_id"], "file_path": row["path"], "title": row["title"] or Path(row["path"]).stem,
+             "artist": row["artist"] or "", "bpm": (row["bpmx100"] or 0) / 100, "duration": row["length"] or 0,
+             "sample_rate": row["samplingRate"] or 0} for row in rows if row["path"]]
+
+
+def track_path(database: bytes, wal: bytes, content_id: int) -> str | None:
+    """The file path of one content row, from the file's bytes (as fetched from a unit over the network)."""
+    connection = sqlite3.connect(":memory:")
+    try:
+        try:
+            connection.deserialize(decrypt(database, wal))
+            row = connection.execute("SELECT path FROM content WHERE content_id = ?", (content_id,)).fetchone()
+        except sqlite3.Error as exc:
+            raise OneLibraryError(DAMAGED.format(exc)) from None
+    finally:
+        connection.close()
+    return row[0] if row and row[0] else None

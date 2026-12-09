@@ -300,7 +300,7 @@ try {
   await view('flow', 'look');
   await check(bar('Next'), 'screen step: Back, then Next');
   await check(`txt('.wz-flow-count')==='Step 2 of 6'&&txt('.wz-flow-body h3')==='Choose the screen the XZ shows'&&document.querySelectorAll('.wz-look-card').length===2&&document.querySelector('.wz-look-card[data-look=new] input').checked&&!document.querySelector('.wz-look-card[data-look=standard] input').checked&&document.querySelector('.wz-look-step').dataset.choice==='new'&&Boolean(button('Cancel'))`, 'look step after the profile: the new interface is selected by default on a fresh USB');
-  await check(`txt('.wz-look-card[data-look=new] .wz-look-title')==='New interfaceBeta'&&txt('.wz-look-card[data-look=standard] .wz-look-title')==='Standard XDJ-XZ interface'`, 'cards: New interface (Beta) and Standard XDJ-XZ interface');
+  await check(`txt('.wz-look-card[data-look=new] .wz-look-title')==='MODERNBeta'&&txt('.wz-look-card[data-look=standard] .wz-look-title')==='CLASSIC'`, 'cards: MODERN (Beta) and CLASSIC, the names the XZ shows');
   await check(`(()=>{const v=document.querySelector('.wz-look-card[data-look=new] video');return Boolean(v)&&v.muted&&v.loop&&v.autoplay&&v.playsInline&&v.getAttribute('src')==='assets/wizard/new-interface.mp4'&&v.getAttribute('aria-label').length>40;})()&&document.querySelector('.wz-look-card[data-look=standard] img').alt.length>20`, 'the chosen card plays the new interface muted and looping in place; the other shows a still with alt text');
   await waitFor(`(()=>{const v=document.querySelector('.wz-look-card[data-look=new] video');return Boolean(v)&&v.readyState>=2&&v.videoWidth===800&&v.videoHeight===480;})()`, 'the new-interface video decodes under the app CSP');
   await check(`(()=>{const c=[...document.querySelectorAll('.wz-look-card')].map(e=>e.getBoundingClientRect().width);return c[0]>c[1]*1.4;})()`, 'the selected card is the large one');
@@ -330,7 +330,7 @@ try {
   // Four decks is no longer a step of the guide: the screen step leads straight to the checklist.
   await view('flow', 'review');
   // Games are off unless the DJ installs them: a fresh USB plans no games and the checklist says nothing about them.
-  await check(`plan().join('|')==='Add the XZ Mods loader (Fixture build)|Use the new interface on the XZ|Create the settings file'&&!plan().some(line=>/game/i.test(line))&&setupWizard.newGames().length===0&&txt('.wz-safe')==='Music, playlists and prepared stems are never touched.'&&txt('.wz-flow-count')==='Step 3 of 6'`, 'review: a plain checklist of what will happen, with no games on a fresh USB, then the reassurance line');
+  await check(`plan().join('|')==='Add the XZ Mods loader (Fixture build)|Use MODERN on the XZ|Create the settings file'&&!plan().some(line=>/game/i.test(line))&&setupWizard.newGames().length===0&&txt('.wz-safe')==='Music, playlists and prepared stems are never touched.'&&txt('.wz-flow-count')==='Step 3 of 6'`, 'review: a plain checklist of what will happen, with no games on a fresh USB, then the reassurance line');
   await check(bar('Write to USB'), 'review: Back, then Write to USB last in the bar');
   await check(`!document.querySelector('.wz-games-change .games')&&Boolean(button('Add free games'))&&!button('Change games')&&!button('Write to USB').disabled`, 'with no games chosen the folded games list is offered as Add free games');
   await shot('06-flow-review');
@@ -618,7 +618,7 @@ try {
   await evaluate(`document.querySelector('.wz-look-card[data-look=new] input').click()`);
   await click('Next');
   await view('flow', 'review');
-  await check(`plan().includes('Use the new interface on the XZ')`, 'switching an existing USB to the new interface is listed in the review');
+  await check(`plan().includes('Use MODERN on the XZ')`, 'switching an existing USB to the new interface is listed in the review');
   await evaluate(`window.__mark=fx.requests.length`);
   await click('Write to USB');
   await view('flow', 'done');
@@ -646,7 +646,7 @@ try {
   await evaluate(`document.querySelector('.wz-look-card[data-look=standard] input').click()`);
   await click('Next');
   await view('flow', 'review');
-  await check(`plan().includes('Use the standard XDJ-XZ interface on the XZ')&&!plan().includes('Create the settings file')`, 'a fresh USB with the standard interface: the review says so');
+  await check(`plan().includes('Use CLASSIC on the XZ')&&!plan().includes('Create the settings file')`, 'a fresh USB with the standard interface: the review says so');
   await click('Write to USB');
   await view('flow', 'done');
   await check(`fx.saved.values.interface===0&&fx.saved.values.classic_theme===0&&txt('.wz-done').includes('Settings saved to the USB and read back.')`, 'the standard interface on a fresh USB writes interface=0 with the default classic theme');

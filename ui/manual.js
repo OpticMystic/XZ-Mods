@@ -204,7 +204,7 @@
       ring(fraction(last.slug)), h('div', null, h('small', { text: XZText('Continue where you left off') }), h('b', { text: last.title + (lastSection ? ' · ' + lastSection[2] : '') }), h('span', { text: Math.round(fraction(last.slug) * 100) + XZText('% of this chapter read') })), icon('i-chevron')) : null;
     const pick = h('div', { class: 'm-pick', role: 'group', 'aria-label': 'Which interface do you play on?' },
       [['modern', 'MODERN', 'XZ Mods draws the whole play screen.', ['assets/wizard/new-interface-poster.webp']],
-        ['classic', 'CLASSIC', "The player's own play screen with MODS added.", ['assets/wizard/standard-interface.webp']],
+        ['classic', 'CLASSIC', "The XZ's normal play screen with MODS added.", ['assets/wizard/standard-interface.webp']],
         ['both', 'Both', 'Show every part of the manual, each marked with its interface.', ['assets/wizard/new-interface-poster.webp', 'assets/wizard/standard-interface.webp']]].map(([name, title, text, pictures]) =>
         h('button', { type: 'button', dataset: { iface: name }, 'aria-pressed': String(state.iface === name), onclick: () => setIface(name, true) },
           pictures.length > 1 ? h('span', { class: 'm-pick-both' }, pictures.map(src => h('img', { src, alt: '', loading: 'lazy' }))) : h('img', { src: pictures[0], alt: '', loading: 'lazy' }),

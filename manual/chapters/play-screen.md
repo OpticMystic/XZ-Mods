@@ -3,7 +3,7 @@ interface: both
 settings: wave_mode, wave_position, wave_zoom
 ---
 
-The play screen is where you spend the set. XZ Mods gives you two ways to draw it. MODERN replaces the whole screen with its own layout. CLASSIC keeps the player's own screen and adds a row of buttons, the playing key and the stem rows to it. You choose between them in MODS under **SCREEN** (see [Screen, interfaces and themes](screen-and-themes)).
+The play screen is where you spend the set. XZ Mods gives you two ways to draw it. MODERN replaces the whole screen with its own layout. CLASSIC keeps the XZ's normal screen and adds a row of buttons, the playing key and the stem rows to it. You choose between them in MODS under **SCREEN** (see [Screen, interfaces and themes](screen-and-themes)).
 
 ## The MODERN play screen {modern}
 
@@ -212,7 +212,7 @@ The SHORTCUT screen with quantize, waveform and time settings for both decks.
 3 @ 240,174 Choice buttons | Tap a value to change it. The lit button is the current value.
 4 @ 480,107 DECK 1 lamps | QUANTIZE (or Q1), SYNC, SLIP, MASTER and the time mode for deck 1. Tap QUANTIZE to switch it, tap REMAIN or TIME to change the time mode.
 5 @ 788,64 LINK lamp | Shows whether the player is linked to other players.
-6 @ 480,200 Jumps | TRACK, PLAYLIST and SEARCH open those lists. MATCHING opens matching tracks, or hands over to the player's own browser when XZ Mods cannot list them.
+6 @ 480,200 Jumps | TRACK, PLAYLIST and SEARCH open those lists. MATCHING opens matching tracks. Without a USB library MODERN can list, they open SOURCE.
 7 @ 200,280 DEVICE SETTINGS | Waveform colour, playhead position, key display format and waveform zoom. These change the MODERN screen at once.
 8 @ 600,295 MY SETTINGS | Time mode, play mode and auto cue for the decks.
 ```

@@ -46,6 +46,7 @@ struct xz_audio_status {
        1/1000 deck frames (0 until known). */
     int aligned_from;
     int32_t aligned_milli, checked_milli;
+    int32_t stem_diag[12]; /* xz_oc_stream_diag of a prepared stream */
     enum xz_oc_starvation starvation, starve_fallback;
     char format_name[32], error[160];
 };

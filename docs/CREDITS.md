@@ -43,6 +43,15 @@ credited by the bundled `cdj3k-mods-LICENSE-MIT` and
 distribution. Credits to a related project do not imply that all of its code
 is included in XZ Mods.
 
+**Dylan Jones and pyrekordbox; v1vendi and onelibrary.** XZ Mods reads
+rekordbox's Device Library Plus (`exportLibrary.db`) on the desktop and on the
+XDJ-XZ with the export key and page layout documented by
+[pyrekordbox](https://github.com/dylanljones/pyrekordbox) (MIT) and the
+community specification at [v1vendi/onelibrary](https://github.com/v1vendi/onelibrary)
+(MIT), whose rekordbox 7 sample is one of the test files. The XZ's reader
+(`mods/onelib`) and its SHA-512, HMAC, PBKDF2 and AES-256 code are XZ Mods' own,
+written from the published standards.
+
 ## Independent project
 
 XZ Mods is an independent community project. It is not affiliated with,

@@ -602,6 +602,21 @@ static uint32_t stream_hook(void *self, int32_t position, void *buffer, uint32_t
             __atomic_fetch_add(&deck->skipped, 1, __ATOMIC_RELAXED);
             __atomic_fetch_add(!current ? &deck->identity : proof == PROOF_MISS ? &deck->miss : &deck->unproven,
                                1, __ATOMIC_RELAXED);
+            /* Left as stock, but with every stem at one level the stems add nothing to the deck's own audio: that
+               level may go on any audio, silence too. The first blocks after PLAY from a position set while paused
+               (a seek, not CUE) are not proven (unit, r202: 15 blocks, 2.7 ms of the full mix at -42 dBFS with
+               every stem at 0). */
+            if (current && p->prepared) {
+                struct xz_stem_levels levels = get_levels(deck);
+                uint32_t bass_bits = __atomic_load_n(&deck->levels[3], __ATOMIC_RELAXED);
+                float bass; memcpy(&bass, &bass_bits, 4);
+                float level = levels.drums;
+                if (level != 1 && level >= 0 && level <= 1 && levels.harmonics == level && levels.vocals == level &&
+                    (xz_oc_stream_stem_count(p->prepared) < 4 || bass == level)) {
+                    float *pcm = (float *)buffer + span.skip * 2;
+                    for (uint32_t k = 0; k < span.frames * 2; ++k) pcm[k] *= level;
+                }
+            }
             if(native_started){
                 struct xz_audio_trace_context trace={.epoch=gen,.frames=frames,.position=position,.result=(int32_t)result,
                     .flags=0x1000u|(!same_ring(before,after)?0x2000u:0u)|(!ring_covers(after,span,p->reader_impl)?0x4000u:0u)|
@@ -826,7 +841,7 @@ static void prepare_deck(int index, struct xz126_deck_source source, uint32_t ge
             xz_oc_stream_source_gone(p->prepared, stick_prefix[stick - 1], stems_answer, (uint32_t)(stick - 1) << 1 | (uint32_t)index);
         if (cancelled(&context)) { free_publication(p); return; }
         log_preparation_recovery(index,gen,&diagnostics,p->prepared!=NULL,&context);
-        if (p->prepared) goto publish;
+        if (p->prepared) { xz_oc_stream_track_frames(p->prepared, source.reader_frames); goto publish; }
         pthread_mutex_lock(&control_mutex);
         if (!cancelled(&context)) snprintf(deck->status.error,sizeof(deck->status.error),"%s",prepared_error[0]?prepared_error:"Prepared stems open failed without diagnostic");
         pthread_mutex_unlock(&control_mutex);
@@ -1079,6 +1094,7 @@ int xz_audio_get_status(int index, struct xz_audio_status *out)
             out->alignment_correlation = status.correlation;
             out->skipped_blocks += status.misses;
             out->stream_miss_blocks = status.misses;
+            memcpy(out->stem_diag, status.diag, sizeof(out->stem_diag));
         }else out->retained_stems_bytes=p->decoded.pcm_bytes;
         release(&decks[index]);
     }

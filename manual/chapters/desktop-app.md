@@ -97,7 +97,7 @@ app:usb-choose-build No build chosen yet. Use the newest build picks the one tha
 Every step ends in the same bar. **Back** on the left returns to the step before; from the first step it returns to the dashboard. The way forward is on the right. **Esc** does the same as Back. **Cancel** at the top leaves the guide without writing anything and shows the USB list, so you can choose another USB or a folder. While the USB is written there is no Back, and the done screen has **Done** instead, because a write cannot be undone.
 
 1. **Your DJ profile.** Appears when the USB has no profile yet. Type your name and add a logo, or choose **Skip for now** and add it later.
-2. **Choose the screen the XZ shows.** New interface (MODERN) or Standard XDJ-XZ interface (CLASSIC). See [Getting started](getting-started#choose-modern-or-classic).
+2. **Choose the screen the XZ shows.** MODERN or CLASSIC. See [Getting started](getting-started#choose-modern-or-classic).
 3. **Ready to write.** A checklist of everything the write will do.
 4. **Writing.** The progress of each part. Underneath, the app explains four decks while you wait.
 5. **Done.** What was written, what to do on the XZ, and how four decks work.
@@ -113,9 +113,9 @@ app:install-profile Your DJ profile. Skip for now leaves it for later
 Choose the screen the XZ shows. The selected card plays a short clip of it.
 1 @ 791,41 Progress | Which step you are on.
 2 @ 1045,41 Cancel | Leaves the guide. Nothing is written.
-3 @ 501,466 New interface | MODERN. XZ Mods draws the whole player screen.
-4 @ 1040,342 Standard XDJ-XZ interface | CLASSIC. The player's own screen with MODS added. Classic themes can restyle it.
-5 @ 850,571 Switch later | How to change your mind on the player: the button above LINK first, then the menu, each with a video of the player.
+3 @ 501,489 MODERN | XZ Mods draws the whole screen.
+4 @ 1040,364 CLASSIC | The XZ's normal screen with MODS added. Classic themes can restyle it.
+5 @ 850,592 Switch later | How to change your mind on the player: the button above LINK first, then the menu, each with a video of the player.
 6 @ 364,717 Back | The step before. From the first step, the dashboard.
 7 @ 944,717 Next | The next step.
 ```
@@ -175,7 +175,7 @@ The Four decks section on the done screen.
 
 ## Stems
 
-Stems makes vocal, harmonic and drum stems for the tracks on your music USB and writes them beside each track. Plug in the USB your DJ software exports your music to. The app lists every track on it. Your tracks and the library your DJ software exported stay as they are.
+Stems makes vocal, harmonic and drum stems for the tracks on your music USB and writes them beside each track. Plug in the USB your DJ software exports your music to. The app lists every track on it, from both libraries your DJ software can export, the Device Library and Device Library Plus, each track once. Your tracks and the library your DJ software exported stay as they are.
 
 ```figure app:stems-list XZ Mods app · Stems
 Twelve tracks selected and the stem engine set up.
@@ -482,7 +482,7 @@ Four decks open in the Manual, at the video of how the sound of decks 3 and 4 re
 7 @ 1011,411 Video | An illustration of the XDJ-XZ shows how a feature works. It plays when it comes into view, and Play pauses it. A video in several steps also has arrows and numbered steps, and its caption follows the step.
 ```
 
-- **How-to videos.** Many sections show how to get there on the player: the player's screen, beside a picture of the key, rotary selector or pad you use, pressed in time with the screen. The steps under the video light up as it reaches them. Click a step to play from there. Where a section shows more than one way, the tabs above the steps switch between them.
+- **How-to videos.** Many sections show how to get there on the XZ: its screen, beside a picture of the key, rotary selector or pad you use, pressed in time with the screen. The steps under the video light up as it reaches them. Click a step to play from there. Where a section shows more than one way, the tabs above the steps switch between them.
 - **Numbers on pictures.** Point at a number, or tab to it and use the arrow keys, to light up that part of the picture and read what it is. **Play** steps through every number. The list under the picture says the same.
 - **Your interface.** Choose MODERN, CLASSIC or Both on the start page or at the foot of the chapter list. The manual then hides what does not apply to you. A MODS page drawn in both interfaces has a MODERN and CLASSIC switch on its picture.
 - **Where you stopped.** The manual remembers the chapter and section you read last. The start page offers **Continue where you left off**.

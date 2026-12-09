@@ -22,10 +22,12 @@ struct xz_shlib_track {
  uint32_t id, artist_id, album_id, genre_id, key_id, bpm_x100, duration_ms, bitrate;
  uint8_t rating, color_id;
  uint8_t autoload_hot_cues; /* rekordbox Hot Cue Auto Load is set for the track (export string 7 is "ON") */
+ uint8_t file_type;  /* a Plus-only row: rekordbox file type (1 MP3, 4 M4A, 5 FLAC, 11 WAV, 12 AIFF); 0 unknown */
  uint32_t title, artist, album, genre, label, key, file_name, date_added; /* offsets into the text pool */
  uint32_t analysis_path; /* database path of the track analysis file */
  uint32_t file_path;   /* the full path below the USB root, e.g. /Contents/Artist/Album/track.mp3 */
  uint32_t color;       /* the colour's name from the export (COLOR list group names) */
+ uint32_t file_size;   /* a Plus-only row: the file's size in bytes from Device Library Plus; 0 unknown */
 };
 /* The track filter, applied on the worker over the whole list (tracks only; folders stay). Zero = none. */
 #define XZ_SHLIB_FILTER_TAGS 32
@@ -80,11 +82,15 @@ struct xz_shlib_list {
  uint32_t level_name, parent_name;      /* offsets into names; parent_name only when has_parent */
  int has_parent;
  int sort_column, sort_descending;
+ uint32_t folder_id;                    /* FOLDER on a stick listed by folder: the folder this list shows (0 = the root) */
+ int folder_unread;                     /* ... and the walk has not read it yet: no rows yet (the runtime asks for it) */
  struct xz_shell_browse_letter letters[27];
  int letter_count;
 };
 /* Categories xz_shlib_build serves. */
 uint32_t xz_shlib_categories(void);
+/* The categories this library has data for: every one, or FOLDER and TRACK for a stick listed by folder. */
+uint32_t xz_shlib_categories_of(const struct xz_shlib *);
 /* 0 on success. A failure leaves *out NULL and the caller shows the list as unknown. A list whose index does not
    fit the reader's arena (a large library) is built again on a reader with twice the arena, up to 48 MiB. */
 int xz_shlib_build(struct xz_shlib *, const struct xz_shlib_request *, struct xz_shlib_list **out);
@@ -111,4 +117,42 @@ int xz_shlib_playlist_is_folder(const struct xz_shlib *, uint32_t id);
 /* Worker only: the playlists (not folders) merged with edits, for ADD TO PLAYLIST. Names are copied. */
 struct xz_shlib_playlist_ref { uint32_t id; char name[XZ_SHELL_NAME_MAX]; int32_t tracks; };
 int xz_shlib_playlist_refs(struct xz_shlib *, const struct xz_shpl_set *, struct xz_shlib_playlist_ref *out, int capacity);
+
+/* ---- Device Library Plus (PIONEER/rekordbox/exportLibrary.db, read by mods/onelib) ----
+   A stick can carry both rekordbox libraries, listing different tracks. One row per file: a track both list keeps its
+   export.pdb row whole; a track only in Plus is row XZ_SHLIB_PLUS_BASE + its content id (stock cannot load it on
+   decks 1/2: it has no export.pdb id; decks 3/4 load it by path). Playlists, HISTORY sessions and MY TAGs merge by
+   name. Read and merge on the library opener threads only. */
+#define XZ_SHLIB_PLUS_BASE 0x40000000u
+static inline int xz_shlib_is_plus_id(uint32_t id) { return id>=XZ_SHLIB_PLUS_BASE; }
+struct xz_shlib_plus;
+struct xz_shlib_plus_info { int code; uint32_t tracks, playlists, kdf_ms, pages_read; int key_cached; };
+/* The whole of Plus that a merge needs, in memory (its tracks' text, names, playlists, history, tags). 0 or an
+   XZ_OL_* code (onelib.h); info may be NULL. cancel as xz_shlib_open_cancellable. */
+int xz_shlib_plus_read(const char *path, const int *cancel, struct xz_shlib_plus **out, struct xz_shlib_plus_info *info);
+void xz_shlib_plus_free(struct xz_shlib_plus *);
+uint32_t xz_shlib_plus_tracks(const struct xz_shlib_plus *);
+/* Plus tracks whose file the library does not list (0: the export already lists every Plus track). */
+uint32_t xz_shlib_plus_missing(const struct xz_shlib *, const struct xz_shlib_plus *);
+/* The export's own files as sorted 64-bit hashes of their path keys (malloc'd), and the Plus tracks whose file is not
+   among them: the opener keeps the hashes after it has handed the library on, and checks Plus against them. */
+int xz_shlib_path_hashes(const struct xz_shlib *, uint64_t **out, uint32_t *count);
+uint32_t xz_shlib_plus_missing_hashes(const struct xz_shlib_plus *, const uint64_t *hashes, uint32_t count);
+/* Adds what Plus lists and the library lacks. Only on a library no other thread has seen. 0 on success; on failure
+   the library must be freed. */
+int xz_shlib_merge_plus(struct xz_shlib *, struct xz_shlib_plus *);
+/* A library from Plus alone (a stick without export.pdb). 0 on success. */
+int xz_shlib_open_plus(const char *path, const int *cancel, struct xz_shlib **out, struct xz_shlib_plus_info *info);
+/* An order-free digest of the export's own track paths: equal digests = the same files (the Plus verdict holds). */
+uint64_t xz_shlib_path_digest(const struct xz_shlib *);
+/* Rows the library has from Plus only. */
+uint32_t xz_shlib_plus_count(const struct xz_shlib *);
+/* ---- A USB stick without a rekordbox library, listed by folder (usb_folders.h) ----
+   A library made from the folder walk as it stands now; rows are music files (id XZ_SHLIB_PLUS_BASE + 1 + walk index,
+   titled by file name) in the walk's folders. library_unread: the stick has a library MODERN could not read (2 from
+   xz_shlib_by_folder), else it has none (1). Any thread may make one; the walk is only read. */
+struct xz_usbf;
+int xz_shlib_open_folders(const struct xz_usbf *, int library_unread, struct xz_shlib **out);
+int xz_shlib_by_folder(const struct xz_shlib *);        /* 0 a library, 1 listed by folder, 2 by folder: library not read */
+uint32_t xz_shlib_folders_unread(const struct xz_shlib *);
 #endif

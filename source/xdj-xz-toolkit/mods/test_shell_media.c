@@ -54,6 +54,19 @@ int main(void) {
  /* Without its export the stick is still a mounted stick (stock browses its folders); the other slot is empty. */
  assert(xz_shmedia_mounted(&paths,1)&&!xz_shmedia_mounted(&paths,0));
  puts("PASS a stick without a rekordbox export is seen as mounted (folders only)");
+ /* Device Library Plus alone is the stick's library; beside an export it is recorded, its WAL too. */
+ char plus[2100],plus_wal[2200];snprintf(plus,sizeof plus,"%s/PIONEER/rekordbox/exportLibrary.db",two);
+ snprintf(plus_wal,sizeof plus_wal,"%s-wal",plus);
+ file(plus,"plus bytes\n");
+ assert(xz_shmedia_discover(&paths,1,&b)&&!strcmp(b.database,plus)&&!strcmp(b.plus,plus)&&b.plus_file.st_size==11&&!b.plus_wal.st_ino);
+ file(export,"same bytes\n");
+ assert(xz_shmedia_discover(&paths,1,&b)&&!strcmp(b.database,export)&&!strcmp(b.plus,plus));held=b;
+ file(plus_wal,"wal bytes\n");
+ assert(xz_shmedia_discover(&paths,1,&now)&&now.plus_wal.st_size==10&&!xz_shmedia_same(&held,&now)&&xz_shmedia_same_mount(&held,&now));
+ assert(!unlink(plus_wal)&&!unlink(plus));
+ assert(xz_shmedia_discover(&paths,1,&b)&&!b.plus[0]&&!b.plus_file.st_ino);
+ puts("PASS Device Library Plus: alone it is the library; beside an export it and its WAL are part of the stick's identity");
+ assert(!unlink(export));
  file(export,"same bytes\n");
  assert(xz_shmedia_discover(&paths,1,&b));assert(xz_shmedia_mounted(&paths,1));
  struct stat changed=b.file;changed.st_mtim.tv_nsec=(changed.st_mtim.tv_nsec+1)%1000000000L;

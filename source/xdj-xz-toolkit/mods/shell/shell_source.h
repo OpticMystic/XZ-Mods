@@ -28,6 +28,9 @@ enum xz_shell_device_field {
 struct xz_shell_device {
  uint32_t known;                     /* bit per enum xz_shell_device_field */
  enum xz_shell_device_status status;
+ /* A READY USB stick without a rekordbox library, listed by folder: 1 it has none, 2 MODERN could not read the one it
+    has. reading: folders on it are still being read (its track count still grows). */
+ int by_folder, reading;
  const char *name;                   /* volume or host name; the slot name is drawn regardless */
  uint32_t color;                     /* 0xRRGGBB background colour the owner chose for this device */
  uint64_t free_bytes, total_bytes;

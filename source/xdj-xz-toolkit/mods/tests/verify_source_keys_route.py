@@ -1,4 +1,5 @@
-"""The physical source keys (USB 1, USB 2, LINK) in MODERN through the real shell runtime, on host, ARM and ASan.
+"""The physical source keys (USB 1, USB 2, LINK) in MODERN through the real shell runtime, on host, ARM and ASan;
+then the SOURCE tiles that open in the CLASSIC browser (test_source_tile_push.c), the same way.
 
 Usage: python mods/tests/verify_source_keys_route.py --out FOLDER [--arch host|arm|all]
 Needs WSL Ubuntu with gcc, arm-linux-gnueabi-gcc and qemu-arm on Windows. Nothing touches a device.
@@ -32,9 +33,10 @@ def run(command, check=True):
 
 sys.path.insert(0, str(root / 'shell'))
 from shell_sources import SHELL_SOURCES  # noqa: E402
-sources = [root / 'tests/test_source_keys_route.c', *(root / name for name in (
-    'shell_runtime_core.c', 'shell_library.c', 'shell_playlists.c', 'shell_mysettings.c', 'my_settings.c',
-    'shell_analysis.c', 'shell_utility.c', 'pdb/pdb.c', 'ui/layered_wave_source.c', 'ui/layered_wave.c')),
+tests = [root / 'tests/test_source_keys_route.c', root / 'tests/test_source_tile_push.c']
+sources = [None, *(root / name for name in (
+    'shell_runtime_core.c', 'shell_library.c', 'usb_folders.c', 'usb_file_info.c', 'shell_playlists.c', 'shell_mysettings.c', 'my_settings.c',
+    'shell_analysis.c', 'shell_utility.c', 'pdb/pdb.c', 'onelib/onelib.c', 'onelib/onelib_crypto.c', 'ui/layered_wave_source.c', 'ui/layered_wave.c')),
            *(root / 'shell' / path for path in SHELL_SOURCES)]
 builds = [('host', 'gcc', 'objcopy', [], []),
           ('arm', 'arm-linux-gnueabi-gcc', 'arm-linux-gnueabi-objcopy', ['qemu-arm', '-L', '/usr/arm-linux-gnueabi'], []),
@@ -44,15 +46,18 @@ if args.arch == 'host':
 elif args.arch == 'arm':
     builds = [b for b in builds if b[0] == 'arm']
 failed = 0
-for name, compiler, objcopy, runner, extra in builds:
-    common = [compiler, '-std=c11', '-O1', '-g', '-UNDEBUG', '-ffunction-sections', '-fdata-sections',
-              '-Wall', '-Wextra', '-Werror', '-Wno-misleading-indentation', '-Wno-format-truncation', *extra]
-    obj = linux(args.out / ('source-keys-' + name + '.o'))
-    binary = linux(args.out / ('source-keys-' + name))
-    run([*common, '-c', linux(sources[0]), '-o', obj])
-    run([objcopy, '--remove-section=.init_array', '--remove-section=.fini_array', obj])
-    run([*common, '-Wl,--gc-sections', obj, *map(linux, sources[1:]), '-pthread', '-ldl', '-lm', '-o', binary])
-    result = run([*runner, binary], check=False)
-    print(name + ': ' + (result.stdout + result.stderr).strip(), flush=True)
-    failed |= result.returncode != 0
+for test in tests:
+    sources[0] = test
+    stem = test.stem.replace('test_', '').replace('_', '-')
+    for name, compiler, objcopy, runner, extra in builds:
+        common = [compiler, '-std=c11', '-O1', '-g', '-UNDEBUG', '-ffunction-sections', '-fdata-sections',
+                  '-Wall', '-Wextra', '-Werror', '-Wno-misleading-indentation', '-Wno-format-truncation', *extra]
+        obj = linux(args.out / (stem + '-' + name + '.o'))
+        binary = linux(args.out / (stem + '-' + name))
+        run([*common, '-c', linux(sources[0]), '-o', obj])
+        run([objcopy, '--remove-section=.init_array', '--remove-section=.fini_array', obj])
+        run([*common, '-Wl,--gc-sections', obj, *map(linux, sources[1:]), '-pthread', '-ldl', '-lm', '-o', binary])
+        result = run([*runner, binary], check=False)
+        print(name + ': ' + (result.stdout + result.stderr).strip(), flush=True)
+        failed |= result.returncode != 0
 sys.exit(1 if failed else 0)

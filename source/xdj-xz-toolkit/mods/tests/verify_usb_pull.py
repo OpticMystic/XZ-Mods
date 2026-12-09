@@ -42,8 +42,8 @@ cc = 'gcc' if a.arch == 'host' else 'arm-linux-gnueabi-gcc'
 flags = ['-std=c11', '-O1', '-g', '-UNDEBUG', '-ffunction-sections', '-fdata-sections',
          '-Wall', '-Wextra', '-Werror', '-Wno-misleading-indentation', '-Wno-format-truncation']
 flags += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-fno-pie', '-no-pie'] if a.arch == 'host' else ['-march=armv7-a']
-units = ['tests/test_usb_pull.c', 'shell_runtime_core.c', 'shell_library.c', 'shell_playlists.c',
-         'shell_mysettings.c', 'my_settings.c', 'shell_analysis.c', 'shell_utility.c', 'pdb/pdb.c',
+units = ['tests/test_usb_pull.c', 'shell_runtime_core.c', 'shell_library.c', 'usb_folders.c', 'usb_file_info.c', 'shell_playlists.c',
+         'shell_mysettings.c', 'my_settings.c', 'shell_analysis.c', 'shell_utility.c', 'pdb/pdb.c', 'onelib/onelib.c', 'onelib/onelib_crypto.c',
          'ui/layered_wave_source.c', 'ui/layered_wave.c', 'shell/shell.c', 'shell/shell_info.c']
 sys.path.insert(0, str(root / 'shell'))
 from shell_sources import SHELL_SOURCES

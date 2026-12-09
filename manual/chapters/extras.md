@@ -350,7 +350,7 @@ The LANGUAGE page with English chosen.
 2 @ 464,240 Other languages | Each one in its own name and script.
 ```
 
-The translations are machine-made and still being reviewed. Some lines stay in English, and track names, the player's own screens and the printed button names never change. The XZ Mods app has its own language choice; see [Desktop language](desktop-app#desktop-language).
+The translations are machine-made and still being reviewed. Some lines stay in English, and track names, the XZ's normal screens and the printed button names never change. The XZ Mods app has its own language choice; see [Desktop language](desktop-app#desktop-language).
 
 ## About XZ Mods
 

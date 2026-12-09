@@ -146,7 +146,7 @@ def inspect(volume,resources):
     volume=_safe_path(volume);observed=identity(volume)
     manifest=json.loads((Path(resources)/'runtime/manifest.json').read_text())
     loader=revision(volume/'autoexec.bin')
-    from . import mod_versions,rekordbox_pdb,stem_library
+    from . import mod_versions,rekordbox_pdb,stem_library,stick_library
     try:space=shutil.disk_usage(volume);space={'free_bytes':space.free,'total_bytes':space.total}
     except OSError:space={'free_bytes':None,'total_bytes':None}
     try:recorded=mod_versions.lookup_loader(loader)
@@ -154,7 +154,7 @@ def inspect(volume,resources):
     return {'format':'xz-mods-usb/1','volume':str(volume),'identity':observed,'loader':loader,'recorded_mod_version':recorded,
             'installed_version':recorded.get('label') if recorded else None,'runtime_sha256':manifest['runtime_sha256'],'settings':read_settings(volume,mod_versions.settings_resources(volume,resources)),
             'backups':recoveries(volume),'games':games.installed(volume),'space':space,'stems':stem_library.stems_on_usb(volume),
-            'rekordbox':volume.joinpath(*rekordbox_pdb.EXPORT_PDB).is_file(),'dj_profiles':dj_profile.summary(volume),**usb.target_info(volume)}
+            'rekordbox':stick_library.has_library(volume),'dj_profiles':dj_profile.summary(volume),**usb.target_info(volume)}
 
 def _windows_volumes():
     """(root, label, drive type, filesystem, writable) for each lettered removable or fixed drive. filesystem and writable
@@ -179,7 +179,7 @@ def discover(resources):
     found=[]
     def describe(root,label,removable,filesystem=None,writable=None):
         loader=(root/'autoexec.bin').is_file();settings=(root/SETTINGS).is_file()
-        rekordbox=root.joinpath('PIONEER','rekordbox','export.pdb').is_file()
+        rekordbox=root.joinpath('PIONEER','rekordbox','export.pdb').is_file() or root.joinpath('PIONEER','rekordbox','exportLibrary.db').is_file()
         if not (removable or loader):return
         found.append({'volume':str(root),'label':label or str(root),'removable':removable,'loader':loader,'settings':settings,'rekordbox':rekordbox,
                       'filesystem':filesystem or None,'writable':writable,'games':sum(game['installed'] for game in games.installed(root))})

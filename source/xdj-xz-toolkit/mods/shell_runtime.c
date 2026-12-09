@@ -44,6 +44,16 @@ int xz_stock_needle_search(int deck, float position) __attribute__((weak)); /* b
 /* runtime.c: stock's play/pause facade, guarded (also the bench's op 1); TRACK SEARCH plays a playing deck's new track. */
 extern int xz_runtime_bench_transport(int,int,int32_t) __attribute__((weak));
 #include "shell_library.h"
+#include "usb_folders.h"
+#include "usb_file_info.h"
+#include "onelib/onelib.h"
+#include "plus_rows.h"
+#pragma weak xz_plus_seam_ready
+#pragma weak xz_plus_rows_put
+#pragma weak xz_plus_row_build
+#pragma weak xz_plus_rows_clear_slot
+#pragma weak xz_plus_counters
+int xz_plus_seam_ready(void);
 #include "shell_media.h"
 #include "shell_analysis.h"
 #include "shell_playlists.h"
@@ -81,6 +91,7 @@ extern int xz_runtime_bench_transport(int,int,int32_t) __attribute__((weak));
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/resource.h>
 #include <sys/statvfs.h>
 #include <sys/syscall.h>
 #include <sys/time.h>
@@ -201,6 +212,14 @@ static uint32_t usb_mounted_ms[2];   /* when this slot's current mount was first
 /* One-line feedback for actions the shell could not carry out (LOAD refused, not loaded, off). It is
    published to the renderer once shell.h has the notice fields (XZ_SHELL_NOTICE_MS), and logged. */
 static char notice_text[64];
+/* A track only in Device Library Plus (shell_library.h): stock loads decks 1/2 only by an export.pdb id. The row is
+   given to stock first (plus_rows.h); this notice stays for a row stock cannot be given (the database seam did not
+   arm, or a path longer than stock takes). */
+#define PLUS_ONLY_NOTICE "NOT IN DEVICE LIBRARY: LOAD ON DECK 3 OR 4"
+/* A file of a stick listed by folder that decks 1/2 cannot be given (its path is longer than stock takes, or the
+   database seam is not armed on this firmware): decks 3 and 4 load it by path. */
+#define FOLDER_FILE_NOTICE "DECKS 1/2 CANNOT LOAD THIS FILE: TRY DECK 3 OR 4"
+static int folder_reading(int slot);
 static uint32_t notice_at;
 static int notice_pending;     /* raised since the last frame: stamped with that frame's clock */
 static int menu_inert;         /* a short MENU asked for stock's menu popup and was kept inert (SHELL_KEY note) */
@@ -208,12 +227,14 @@ static uint32_t ui_requests_at;/* when header requests were raised; untaken afte
 static uint32_t load_actions; /* LOAD actions the shell input produced (queued or refused) */
 /* REKORDBOX: the action ui_runtime.c decided for the press now in the key path (enum xz_rekordbox_action). */
 static int rekordbox_action=XZ_REKORDBOX_STOCK;
-/* SOURCE LINK / EXPORT MODE: the stock key a select queued (0 LINK, 1 REKORDBOX, -1 none; under mutex), and
-   whether the input being delivered is an encoder push (the native key task, where it can run). */
+/* SOURCE tiles that open in the CLASSIC browser: the stock key a select queued (0 LINK, 1 REKORDBOX, 2 USB 1,
+   3 USB 2, -1 none; under mutex), and whether the input being delivered is an encoder push (the native key task,
+   where it can run). */
 static int stock_key_pending=-1;
 static int push_input;
-/* ui_runtime.c: the stock LINK (0) or REKORDBOX (1) key handler. run 0: 1 when it can be called; run 1: calls
-   it as a press and returns 0, or -1 when its hook is not armed. Weak: host fixtures have no ui_runtime.c. */
+/* ui_runtime.c: the stock LINK (0), REKORDBOX (1), USB 1 (2) or USB 2 (3) key handler. run 0: 1 when it can be
+   called; run 1: calls it as a press and returns 0, or -1 when it is not there. Weak: host fixtures have no
+   ui_runtime.c. */
 extern int xz_ui_runtime_stock_source_key(int which, int run) __attribute__((weak));
 extern void xz_link_runtime_glance(struct xz_link_glance *) __attribute__((weak));
 static struct xz_shell_ableton ableton_glance(void) {
@@ -416,14 +437,25 @@ static int usb_stop_scan; /* atomic: a stop began; the worker scans at once */
 void xz_shell_runtime_usb_stopping(int slot) {
  (void)slot;__atomic_store_n(&usb_stop_scan,1,__ATOMIC_RELEASE);xz_wake_set(&wake);
 }
+static int usb_as_folders_test(unsigned slot);
+/* The stick on the slot as mounted now: with its library (database = export.pdb, or Device Library Plus alone), or,
+   when none of its partitions has one, listed by folder (database "", xz_shmedia_by_folder). One generation per mount
+   either way: a LOAD, a DECK 3/4 resolve or a wave job of the stick that was there never applies to the next one. */
 static int current_media(int slot,struct xz_shmedia *out) {
  pthread_mutex_lock(&media_lock);
  int found=xz_shmedia_refresh(&xz_shmedia_system,slot,&media_guard[slot],out);
+ if(!found&&!out->probe_error)found=xz_shmedia_refresh_folders(&xz_shmedia_system,slot,&media_guard[slot],out);
+ /* The test switch: MODERN's view of this stick only, as one without a library; same mount, same generation. */
+ if(found&&usb_as_folders_test((unsigned)slot)&&out->database[0]){
+  out->database[0]=0;out->plus[0]=0;memset(&out->file,0,sizeof out->file);
+  memset(&out->plus_file,0,sizeof out->plus_file);memset(&out->plus_wal,0,sizeof out->plus_wal);
+ }
  if(found&&xz_usb_release_hidden&&xz_usb_release_hidden(out->root,out->mount_id,(unsigned long long)out->root_device)){
   memset(out,0,sizeof *out);found=0;
  }
  uint32_t generation=__atomic_load_n(&media_published[slot],__ATOMIC_RELAXED);
- if(found&&(!generation||!xz_shmedia_same_mount(&observed_media[slot],out))){
+ /* A new mount, or the same mount seen with its library and now without one (the test switch): a new generation. */
+ if(found&&(!generation||!xz_shmedia_same_mount(&observed_media[slot],out)||!observed_media[slot].database[0]!=!out->database[0])){
   if(media_counter[slot]==UINT32_MAX){found=0;out->probe_error=2;}
   else generation=++media_counter[slot];
  }
@@ -457,6 +489,32 @@ static void notice_locked(uint32_t now, const char *text);
 static void tag_extra_locked(uint32_t now,int d);
 static void matching_filter(struct xz_shlib_filter *f);
 static int browse_source=-1;
+/* A file of a stick listed by folder: its length, bitrate and size from its header (usb_file_info.h), read on the worker
+   (never under the mutex: a cold USB read takes up to ~100 ms). A deck 1/2 LOAD of a file not read yet waits for that
+   one read (a FLAC without a length in its row does not play on stock's decks: unit, r186); the highlighted row is
+   read ahead so the LOAD usually finds it. Under mutex. */
+#define FINFO_CACHE 16
+static struct finfo { int slot, state; uint32_t id, used; uint64_t generation; struct xz_usbfi info; } finfo[FINFO_CACHE];
+static struct { int pending, slot; uint32_t id; uint64_t generation; } finfo_want;
+static struct { int pending; struct xz_shell_action a; int slot; uint64_t generation; uint32_t at; } fload[XZ_SHELL_NATIVE_DECKS];
+static uint32_t finfo_clock;
+/* A LOAD that waits for its file's header longer than this says so on screen and is dropped: a header read takes up to
+   ~100 ms cold, so this means the stick or the worker is stuck (a DJ must never press LOAD and get nothing, unsaid). */
+#define FLOAD_GIVE_UP_MS 5000u
+static uint32_t fload_given_up;
+static void execute_locked(const struct xz_shell_action *out, size_t n, uint32_t now);
+static const struct finfo *finfo_find(int slot, uint32_t id) {
+ for(int i=0;i<FINFO_CACHE;i++)
+  if(finfo[i].state&&finfo[i].slot==slot&&finfo[i].id==id&&finfo[i].generation==usb[slot].generation){finfo[i].used=++finfo_clock;return &finfo[i];}
+ return NULL;
+}
+static int folder_file(int slot, uint32_t id) {
+ return slot>=0&&slot<2&&usb[slot].lib&&xz_shlib_by_folder(usb[slot].lib)&&xz_shlib_is_plus_id(id)&&xz_shlib_track(usb[slot].lib,id);
+}
+static void finfo_ask_locked(int slot, uint32_t id) {
+ if(finfo_find(slot,id)||(finfo_want.pending&&finfo_want.slot==slot&&finfo_want.id==id))return;
+ finfo_want.pending=1;finfo_want.slot=slot;finfo_want.id=id;finfo_want.generation=usb[slot].generation;xz_wake_set(&wake);
+}
 /* Mutex. A stick mounted on the slot without a rekordbox export (folders only): stock browses it, MODERN hands
    its USB key and tile to stock's browser (fb1125/controls issue 7). */
 static int usb_plain[2];
@@ -477,6 +535,7 @@ static struct list_slot {
  struct xz_shlib_list *result;
  struct xz_extra_order *order; /* worker-built; LOAD retains only this immutable snapshot */
  int32_t window_start;
+ int keep_shown;  /* a stick listed by folder got a newer library: result stays shown (its ids are in the new one) until rebuilt */
 } lists[L_COUNT];
 static const enum xz_shell_screen list_screen[L_COUNT]={XZ_SHELL_BROWSE,XZ_SHELL_PLAYLIST,XZ_SHELL_SEARCH,XZ_SHELL_TAG_LIST};
 static struct xz_shell_browse_row rows[XZ_SHELL_BROWSE_WINDOW];
@@ -764,7 +823,7 @@ static uint32_t open_folder(int slot) {
  }
  return 0;
 }
-static void list_rebuild(struct list_slot *ls) { ls->wanted++;ls->window_start=0;xz_wake_set(&wake); }
+static void list_rebuild(struct list_slot *ls) { ls->wanted++;ls->window_start=0;ls->keep_shown=0;xz_wake_set(&wake); }
 static void choose_source(void) {
  if(browse_source>=0&&usb[browse_source].lib)return;
  browse_source=usb[0].lib?0:usb[1].lib?1:-1;
@@ -859,18 +918,29 @@ static void fill_browse(struct xz_shlib *lib) {
  browse.known=BF(SOURCE)|BF(CATEGORY);
  browse.category_known=(1u<<XZ_SHELL_CAT_COUNT)-1u;
  browse.category_available=xz_shlib_categories();
+ /* A stick listed by folder: FOLDER and TRACK only (the rest is left out, not drawn dead); it opens on its folders. */
+ browse.by_folder=xz_shlib_by_folder(lib);
+ if(browse.by_folder){
+  browse.category_known=browse.category_available=xz_shlib_categories_of(lib);
+  if(ls->req.screen==XZ_SHELL_BROWSE&&!((browse.category_available>>ls->req.category)&1u)){
+   retire_list(ls->result);xz_extra_order_release(ls->order);ls->order=NULL;ls->result=NULL;ls->keep_shown=0;
+   ls->req.category=XZ_SHELL_CAT_FOLDER;ls->req.depth=0;list_rebuild(ls);
+  }
+  browse.stick_reading=browse_source>=0&&(folder_reading(browse_source)||xz_shlib_folders_unread(lib)>0);
+ }
  browse.category=ls->req.category;
  {static const struct xz_shlib *tags_of;static uint32_t tags_generation;
   if(tags_of!=lib||tags_generation!=browse.media_generation){tags_of=lib;tags_generation=(uint32_t)browse.media_generation;publish_tags_locked(lib);}
   browse.my_tags=pub_tags;browse.my_tag_count=pub_tag_count;browse.known|=BF(MY_TAGS);}
- const struct xz_shlib_list *l=ls->built==ls->wanted?ls->result:NULL;
+ const struct xz_shlib_list *l=ls->built==ls->wanted||ls->keep_shown?ls->result:NULL;
  if(!l)return; /* still building: rows draw blank under the right title */
+ browse.folder_unread=browse.by_folder&&l->folder_unread;
  browse.known|=BF(LEVEL)|BF(LIST)|BF(TOTAL)|BF(COLUMNS)|BF(SORT);
  browse.category=l->category;
  browse.level_name=l->names+l->level_name;browse.depth=l->depth;
  if(l->has_parent){browse.parent_name=l->names+l->parent_name;browse.known|=BF(PARENT);}
  browse.list_id=l->list_id;browse.total=l->total;
- if(l->folders){browse.columns[0]=XZ_SHELL_COL_TITLE;browse.column_count=1;}
+ if(l->folders||browse.by_folder){browse.columns[0]=XZ_SHELL_COL_TITLE;browse.column_count=1;}
  else{
   static const enum xz_shell_browse_column track_columns[5]={XZ_SHELL_COL_NUMBER,XZ_SHELL_COL_TITLE,XZ_SHELL_COL_ARTIST,XZ_SHELL_COL_BPM,XZ_SHELL_COL_KEY};
   memcpy(browse.columns,track_columns,sizeof track_columns);browse.column_count=5;
@@ -897,6 +967,8 @@ static void fill_browse(struct xz_shlib *lib) {
   int stems=track?browse_stems_available(browse_source,xz_shlib_text(lib,track->file_path)):-1;
   if(stems>=0){rows[i].stems_available=stems;rows[i].known|=1u<<XZ_SHELL_RF_STEMS;}
   rows[i].tagged=xz_shpl_list_has(e,XZ_SHPL_TAG_LIST,rows[i].id);rows[i].known|=1u<<XZ_SHELL_RF_TAGGED;
+  if(browse.by_folder){const struct finfo *fi=finfo_find(browse_source,rows[i].id);
+   if(fi&&fi->state>0&&fi->info.duration_ms){rows[i].duration_ms=(int32_t)fi->info.duration_ms;rows[i].known|=1u<<XZ_SHELL_RF_DURATION;}}
  }
  preview_want.slot=browse_source;preview_want.n=0;
  for(int i=0;model.browse_preview&&i<browse.window_count;i++)if(rows[i].kind==XZ_SHELL_ROW_TRACK){
@@ -908,6 +980,7 @@ static void fill_browse(struct xz_shlib *lib) {
  if(preview_want.n)xz_wake_set(&wake);
  /* The highlighted track's memory points. */
  {int cursor=view>=0?shell.stack[view].cursor:-1;
+  if(cursor>=0&&cursor<l->total&&l->kind[cursor]==XZ_SHELL_ROW_TRACK&&browse.by_folder)finfo_ask_locked(browse_source,l->id[cursor]);
   if(cursor>=0&&cursor<l->total&&l->kind[cursor]==XZ_SHELL_ROW_TRACK){
    uint32_t id=l->id[cursor];struct cue_cache *c=cue_find(browse_source,id);
    if(!c){if(!cue_want.pending||cue_want.id!=id||cue_want.slot!=browse_source){cue_want.pending=1;cue_want.slot=browse_source;cue_want.id=id;xz_wake_set(&wake);}}
@@ -921,8 +994,9 @@ static void fill_browse(struct xz_shlib *lib) {
   }}
  browse.rows=rows;
  /* Sort keys and column choices: every column the rows carry. Columns: the chosen mask in enum order. */
- browse.sort_keys=browse.column_choices=xz_shlib_sort_keys();browse.known|=BF(SORT_KEYS)|BF(COLUMN_CHOICES);
- if(column_mask&&!l->folders){
+ browse.sort_keys=browse.column_choices=browse.by_folder?1u<<XZ_SHELL_COL_TITLE:xz_shlib_sort_keys();
+ browse.known|=BF(SORT_KEYS)|BF(COLUMN_CHOICES);
+ if(column_mask&&!l->folders&&!browse.by_folder){
   browse.column_count=0;
   for(int c=0;c<XZ_SHELL_COL_COUNT&&browse.column_count<XZ_SHELL_BROWSE_COLUMNS;c++)
    if(((column_mask|(1u<<XZ_SHELL_COL_TITLE))>>c)&1u)browse.columns[browse.column_count++]=(enum xz_shell_browse_column)c;
@@ -993,9 +1067,13 @@ static void fill_source(void) {
   d->status=usb[i].lib?XZ_SHELL_DEVICE_READY:usb[i].status==USB_LOADING?XZ_SHELL_DEVICE_LOADING:
    usb[i].status==USB_ERROR?XZ_SHELL_DEVICE_UNREADABLE:usb_plain[i]?XZ_SHELL_DEVICE_STOCK:XZ_SHELL_DEVICE_NOT_CONNECTED;
   if(usb[i].lib){d->tracks=(int32_t)usb[i].tracks;d->known|=1u<<XZ_SHELL_D_TRACKS;}
+  if(usb[i].lib&&xz_shlib_by_folder(usb[i].lib)){
+   d->by_folder=xz_shlib_by_folder(usb[i].lib);
+   d->reading=folder_reading(i)||xz_shlib_folders_unread(usb[i].lib)>0;
+  }
   if(usb[i].space_known){d->free_bytes=usb[i].free_bytes;d->total_bytes=usb[i].total_bytes;d->known|=(1u<<XZ_SHELL_D_FREE)|(1u<<XZ_SHELL_D_TOTAL);}
  }
- /* LINK and COMPUTER are not browsed here: they open in the deck's own screen through the stock key, when
+ /* LINK and COMPUTER are not browsed here: they open in the CLASSIC browser through the stock key, when
     ui_runtime.c holds its handler (a push on the tile, or the LINK key pressed while SOURCE shows LINK). */
  for(int which=0;which<2;which++)if(xz_ui_runtime_stock_source_key&&xz_ui_runtime_stock_source_key(which,0)==1){
   struct xz_shell_device *d=&source_model.device[which?XZ_SHELL_SRC_COMPUTER-1:XZ_SHELL_SRC_LINK-1];
@@ -1060,8 +1138,11 @@ static void fill_slots_locked(void) {
  uint32_t caps=XZ_SHELL_CAP_SOURCE;
  if(has(G_TIME_MODE)||has(G_QUANTIZE)||util_writable_any())caps|=XZ_SHELL_CAP_SET_SETTING;
  if(lib)caps|=XZ_SHELL_CAP_BROWSE|XZ_SHELL_CAP_SEARCH;
- if(lib)caps|=XZ_SHELL_CAP_FILTER;
- if(lib&&!usb[browse_source].rdonly&&usb[browse_source].root[0])caps|=XZ_SHELL_CAP_PLAYLIST_EDIT|XZ_SHELL_CAP_TAG_EDIT|XZ_SHELL_CAP_HISTORY_EDIT;
+ /* A stick listed by folder: no TRACK FILTER (its files carry no BPM, key, rating or tag), and no playlist, TAG LIST or
+    HISTORY edits (MODERN writes nothing to a stick without a library). */
+ int folders=lib&&xz_shlib_by_folder(lib);
+ if(lib&&!folders)caps|=XZ_SHELL_CAP_FILTER;
+ if(lib&&!folders&&!usb[browse_source].rdonly&&usb[browse_source].root[0])caps|=XZ_SHELL_CAP_PLAYLIST_EDIT|XZ_SHELL_CAP_TAG_EDIT|XZ_SHELL_CAP_HISTORY_EDIT;
  if(last_input.stem_muted_known[0]||last_input.stem_muted_known[1])caps|=XZ_SHELL_CAP_STEM_MUTE|XZ_SHELL_CAP_STEM_GAIN|XZ_SHELL_CAP_STEM_BYPASS;
  if(stock_edit_ready(XZ_SHRT_CMD_GRID))caps|=XZ_SHELL_CAP_GRID|XZ_SHELL_CAP_GRID_EDIT;
  if(lib&&load_enabled&&has(G_LOAD)&&stock_edit_ready(XZ_SHRT_CMD_CUE_SEEK))caps|=XZ_SHELL_CAP_CUE_LIST;
@@ -1241,12 +1322,14 @@ static int read_grid(unsigned deck, struct xz_shell_beat **out, uint32_t *count)
 /* ---- analysis lookup (worker only) ----
    Per mounted USB (shell_analysis.c): the track -> analysis folder index and the track -> stem bundle map,
    built when the stick appears. They are rebuilt only when the stick's analysis signature changes (its
-   USBANLZ folders or stem index), never because export.pdb changed (the deck writes its history there)
-   and never on a plain miss: a miss checks the signature at most every SIGNATURE_CHECK_MS. */
+   USBANLZ folders or stem index), or when the library of the same stick gains tracks (Device Library Plus merged
+   after the export: the index is built from the library's analysis paths, so the Plus-only tracks were missing
+   from it), never because export.pdb was rewritten (the deck writes its history there) and never on a plain miss:
+   a miss checks the signature at most every SIGNATURE_CHECK_MS. */
 #define SIGNATURE_CHECK_MS 5000u
 static struct {
  struct xz_shana *index; struct xz_shana_stems *stems; char root[1024]; uint64_t signature;
- uint64_t built_us, build_us, stems_us, checked_us; uint32_t files, builds; int pending;
+ uint64_t built_us, build_us, stems_us, checked_us; uint32_t files, builds, tracks; int pending;
 } analysis[2];
 /* The worker is the only writer and reads without it; the DECK 3 / 4 resolver (another thread) reads index
    and root under it. Taken after mutex, never before. */
@@ -1260,15 +1343,35 @@ static int browse_stems_available(int slot,const char *track){
 static uint32_t browser_worker_stage;
 static uint32_t opening_ms(int slot), open_took_ms(int slot);
 static int opener_alive(int slot);
+static void plus_status(int slot, int *state, uint32_t *tracks, uint32_t *ms, uint32_t *kdf_ms);
+static void walk_status(int slot, uint32_t v[8]);
 __attribute__((visibility("default"))) size_t xz_shell_browser_status_json_v1(char *out,size_t capacity){
  if(!out||capacity<128||pthread_mutex_trylock(&mutex))return 0;
  unsigned stage=__atomic_load_n(&browser_worker_stage,__ATOMIC_RELAXED);
- int n=snprintf(out,capacity,"{\"available\":true,\"worker_stage\":%u,\"source\":%d,\"usb_status\":[%d,%d],\"tracks\":[%u,%u],\"library_errors\":%u,\"list_builds\":%u,\"list_errors\":%u,\"list_build_ms\":%u,\"track_list\":{\"requested\":%d,\"wanted\":%u,\"built\":%u},\"opening_ms\":[%u,%u],\"open_ms\":[%u,%u],\"openers\":[%d,%d]}",
+ int plus[2];uint32_t plus_n[2],plus_t[2],plus_k[2];
+ for(int i=0;i<2;i++)plus_status(i,&plus[i],&plus_n[i],&plus_t[i],&plus_k[i]);
+ const struct xz_plus_counters *pc=&xz_plus_counters;
+ uint32_t wk[2][8];walk_status(0,wk[0]);walk_status(1,wk[1]);
+ const struct xz_shlib_list *bl=lists[L_BROWSE].result;
+ int n=snprintf(out,capacity,"{\"available\":true,\"worker_stage\":%u,\"source\":%d,\"usb_status\":[%d,%d],\"tracks\":[%u,%u],\"library_errors\":%u,\"list_builds\":%u,\"list_errors\":%u,\"list_build_ms\":%u,\"track_list\":{\"requested\":%d,\"wanted\":%u,\"built\":%u},\"opening_ms\":[%u,%u],\"open_ms\":[%u,%u],\"openers\":[%d,%d],\"plus\":[%d,%d],\"plus_tracks\":[%u,%u],\"plus_ms\":[%u,%u],\"plus_kdf_ms\":[%u,%u],\"plus_decks\":[%d,%u,%u,%u,%u,%u,%u],\"by_folder\":[%d,%d],\"walk\":[[%u,%u,%u,%u,%u,%u,%u,%u],[%u,%u,%u,%u,%u,%u,%u,%u]],\"browse_list\":[%d,%d,%d,%u,%d],\"file_loads\":[%d,%u]}",
   stage,browse_source,usb[0].status,usb[1].status,usb[0].tracks,usb[1].tracks,
   __atomic_load_n(&xz_mods_shell_proof_v1.library_errors,__ATOMIC_RELAXED),xz_mods_shell_proof_v1.list_builds,
   xz_mods_shell_proof_v1.list_errors,xz_mods_shell_proof_v1.list_build_ms,
   lists[L_BROWSE].requested,lists[L_BROWSE].wanted,lists[L_BROWSE].built,opening_ms(0),opening_ms(1),
-  open_took_ms(0),open_took_ms(1),opener_alive(0),opener_alive(1));
+  open_took_ms(0),open_took_ms(1),opener_alive(0),opener_alive(1),plus[0],plus[1],plus_n[0],plus_n[1],plus_t[0],plus_t[1],plus_k[0],plus_k[1],
+  /* tracks only in Device Library Plus on decks 1/2: seam armed, rows put, answers, misses, HISTORY and TAG TRACK
+     writes kept off the export, answers where the drive could not be told */
+  xz_plus_seam_ready&&xz_plus_seam_ready(),pc?pc->put:0,pc?pc->answers:0,pc?pc->missed:0,pc?pc->history_skipped:0,
+  pc?pc->tag_refused:0,pc?pc->slot_unknown:0,
+  /* sticks listed by folder: 1 no library, 2 library not read; the walk per slot: state (1 walking, 2 done, 3 stopped),
+     files, folders, folders unread, first list ms, whole walk ms, libraries handed over, folders in the root; the BROWSE
+     list: category,
+     depth, rows, folder id, folder still being read */
+  xz_shlib_by_folder(usb[0].lib),xz_shlib_by_folder(usb[1].lib),
+  wk[0][0],wk[0][1],wk[0][2],wk[0][3],wk[0][4],wk[0][5],wk[0][6],wk[0][7],wk[1][0],wk[1][1],wk[1][2],wk[1][3],wk[1][4],wk[1][5],wk[1][6],wk[1][7],
+  bl?(int)bl->category:-1,bl?bl->depth:-1,bl?(int)bl->total:-1,bl?bl->folder_id:0u,bl?bl->folder_unread:0,
+  /* deck 1/2 LOADs of folder files: waiting for their header (deck bits), dropped with words on screen */
+  (fload[0].pending?1:0)|(fload[1].pending?2:0),fload_given_up);
  pthread_mutex_unlock(&mutex);return n>0&&(size_t)n<capacity?(size_t)n:0;
 }
 
@@ -1278,6 +1381,7 @@ static void analysis_build(int slot, const char *why) {
  uint64_t t=mono_us();struct xz_shana *next=NULL;struct xz_shana_stems *stems=NULL;uint32_t files=0;
  analysis[slot].signature=xz_shana_signature(analysis[slot].root);
  struct xz_shlib *lib=usb[slot].lib;uint32_t count=xz_shlib_track_count(lib);
+ analysis[slot].tracks=count;
  struct xz_shana_path *paths=count?malloc((size_t)count*sizeof *paths):NULL;
  if(!count||paths){
   for(uint32_t i=0;i<count;i++){const struct xz_shlib_track *row=xz_shlib_track_at(lib,i);
@@ -1301,6 +1405,30 @@ static void analysis_build(int slot, const char *why) {
   slot+1,why,analysis[slot].root,xz_shana_count(next),files,(unsigned)(analysis[slot].build_us/1000u),xz_shana_stems_count(stems),
   (unsigned)(analysis[slot].stems_us/1000u),analysis[slot].builds);xz_log(line);}
 }
+/* Worker. A stick listed by folder got a newer library (its walk read more folders): the analysis paths (where stock
+   looks for each file's rekordbox analysis) are indexed again at once, so a file found later shows its waveform and
+   grid like the rest; the stem map stays. Before the first index (pending) the first list's build does it. */
+static void folder_analysis(int slot) {
+ if(!analysis[slot].root[0]||analysis[slot].pending||!analysis[slot].index)return;
+ struct xz_shlib *lib=usb[slot].lib;uint32_t count=xz_shlib_track_count(lib);
+ struct xz_shana_path *paths=count?malloc((size_t)count*sizeof *paths):NULL;
+ struct xz_shana *next=NULL;uint64_t t=mono_us();
+ if(count&&!paths)return;
+ for(uint32_t i=0;i<count;i++){const struct xz_shlib_track *row=xz_shlib_track_at(lib,i);
+  paths[i]=(struct xz_shana_path){xz_shlib_text(lib,row->file_path),xz_shlib_text(lib,row->analysis_path)};}
+ if(xz_shana_build_paths(analysis[slot].root,paths,count,&next))next=NULL;
+ free(paths);
+ if(!next)return;
+ pthread_mutex_lock(&mutex);pthread_mutex_lock(&analysis_lock);
+ struct xz_shana *old=analysis[slot].index;analysis[slot].index=next;analysis[slot].tracks=count;
+ pthread_mutex_unlock(&analysis_lock);
+ if(refreshed)fill_slots_locked();dirty_flag=1;
+ pthread_mutex_unlock(&mutex);
+ xz_shana_free(old);
+ analysis[slot].build_us=mono_us()-t;analysis[slot].builds++;
+ if(debug){char line[160];snprintf(line,sizeof line,"SHELL_ANALYSIS: usb%d reason=folder_walk entries=%u build_ms=%u builds=%u",
+  slot+1,xz_shana_count(next),(unsigned)(analysis[slot].build_us/1000u),analysis[slot].builds);xz_log(line);}
+}
 /* Caller holds the shell mutex; the worker has sole write access to analysis. */
 static void analysis_drop(int slot) {
  pthread_mutex_lock(&analysis_lock);
@@ -1319,10 +1447,20 @@ static int analysis_slot(const char *root) {
  for(int i=0;i<2;i++)if(analysis[i].root[0]&&!strcmp(analysis[i].root,root))return i;
  return -1;
 }
+/* Worker. An absolute deck path as (the stick's root, the track's path below it): the root of a stick MODERN indexes when
+   the path is on it (a file of a stick listed by folder may lie anywhere, not only under /Contents/), else split at
+   /Contents/ as rekordbox lays a library out. */
+static int split_source(const char *source, char *root, size_t cap, const char **track) {
+ for(int i=0;source&&i<2;i++){
+  size_t n=strlen(analysis[i].root);
+  if(n&&n<cap&&!strncmp(source,analysis[i].root,n)&&source[n]=='/'){memcpy(root,source,n);root[n]=0;*track=source+n;return 0;}
+ }
+ return xz_shana_split(source,root,cap,track);
+}
 /* 0 and the 3-band data for an absolute track path. *built_ms: index build time spent in this call. */
 static int resolve_three_band(const char *source, struct xz_wave_load *w, uint32_t *built_ms, int *slot_out) {
  char root[1024],dir[1024];const char *track;*built_ms=0;*slot_out=-1;
- if(xz_shana_split(source,root,sizeof root,&track))return -1;
+ if(split_source(source,root,sizeof root,&track))return -1;
  int slot=analysis_slot(root);
  *slot_out=slot;
  if(slot<0)return xz_wave_load_three_band(source,w); /* not a mounted rekordbox USB we index: the old path */
@@ -1339,7 +1477,7 @@ static int resolve_three_band(const char *source, struct xz_wave_load *w, uint32
    split_ms: [0] bundle lookup, [1..3] drums, harmonics, vocal reads. */
 static int resolve_stems(const char *source, struct xz_wave_load *w, uint32_t split_ms[4]) {
  char root[1024],folder[1024];const char *track;memset(split_ms,0,4*sizeof *split_ms);
- if(xz_shana_split(source,root,sizeof root,&track))return -1;
+ if(split_source(source,root,sizeof root,&track))return -1;
  int slot=analysis_slot(root);
  if(slot<0){uint64_t t=mono_us();int rc=xz_wave_load_stems(source,w);split_ms[0]=(uint32_t)((mono_us()-t)/1000u);return rc;}
  if(!analysis[slot].index)analysis_build(slot,"first_use");
@@ -1518,7 +1656,7 @@ static int wave_step(int d, uint32_t gen, uint64_t requested_us, const struct wa
   /* Memory cues from the same analysis folder the 3-band wave came from. */
   char root[1024],dir[1024];const char *track;int slot,count=-1;struct xz_shell_cue cues[XZ_SHELL_MEMORY_CUES];
   memset(cues,0,sizeof cues);
-  if(!xz_shana_split(s.path,root,sizeof root,&track)&&(slot=analysis_slot(root))>=0&&analysis[slot].index&&
+  if(!split_source(s.path,root,sizeof root,&track)&&(slot=analysis_slot(root))>=0&&analysis[slot].index&&
      !xz_shana_find(analysis[slot].index,track,dir,sizeof dir)){
    uint64_t signature=xz_shana_cue_signature(dir);
    count=xz_shana_memory_cues(dir,cues);
@@ -1586,40 +1724,257 @@ enum { OPEN_IDLE, OPEN_POSTED, OPEN_RUNNING, OPEN_DONE };
 #define OPENER_STACK ((size_t)2u<<20)
 static pthread_mutex_t open_lock=XZ_MUTEX_INITIALIZER;
 static int openers_running;
+/* Device Library Plus (exportLibrary.db) after the export (libplus): the opener publishes the export's library first, so
+   READY comes at the export's own time, then reads Plus. When Plus lists no file the export lacks, nothing changes (the
+   same-tracks stick stays exactly the export). Otherwise it opens the export again, merges Plus and hands the merged
+   library over like a rewritten export (one list refresh). A "same files" or "does not read" verdict is kept per slot
+   for the Plus file as it is and the export's set of files, so the stick plugged again is not checked again (Plus's
+   tracks themselves are not kept). A stick with Plus alone opens Plus as its library. Plus never delays or replaces a working export listing:
+   any Plus failure leaves the export's library as it is. */
+enum { PLUS_NONE, PLUS_CHECKING, PLUS_SAME, PLUS_MERGED, PLUS_ALONE, PLUS_FAILED };
+struct plus_cache { char path[1024]; struct stat file, wal; uint64_t digest; int verdict; struct xz_shlib_plus *P; /* NULL: not kept */ };
 static struct opener {
  pthread_t thread; int created;
  struct xz_wake wake;
  int cancel;                 /* atomic: the reader of the running open stops at its next read */
+ int plus_cancel;            /* atomic: the Plus check after the open stops (another job, the stick changed or left) */
  int job;                    /* under open_lock: OPEN_* */
  struct xz_shmedia media;    /* the mount and export the job opens */
  struct xz_shlib *result; int ok;
  uint32_t began_ms, took_ms; /* atomic for the status document */
+ int plus_state, plus_code; uint32_t plus_tracks, plus_ms, plus_kdf_ms; /* atomic for the status document */
+ struct plus_cache cache;    /* opener thread only */
+ /* A stick without a library, listed by folder (usb_folders.h): the job is the walk itself, which goes on after the first
+    library is out. Every newer library made from it waits in snap (under open_lock) until the worker takes it. */
+ int library_unread;         /* under open_lock with the job: the stick has a library MODERN could not read */
+ struct xz_shlib *snap;      /* under open_lock */
+ uint32_t want_folder;       /* atomic: the folder the shown list waits for (walk folder id), UINT32_MAX none */
+ uint32_t walk_files, walk_folders, walk_unread, walk_first_ms, walk_ms, walk_snaps, walk_root; /* atomic, the status document */
+ int walk_state;             /* atomic: 0 none, 1 walking, 2 every folder read, 3 stopped */
 } opener[2];
+static void plus_status(int slot, int *state, uint32_t *tracks, uint32_t *ms, uint32_t *kdf_ms) {
+ struct opener *o=&opener[slot];
+ int st=__atomic_load_n(&o->plus_state,__ATOMIC_RELAXED);
+ *state=st==PLUS_FAILED?__atomic_load_n(&o->plus_code,__ATOMIC_RELAXED):st;
+ *tracks=__atomic_load_n(&o->plus_tracks,__ATOMIC_RELAXED);*ms=__atomic_load_n(&o->plus_ms,__ATOMIC_RELAXED);
+ *kdf_ms=__atomic_load_n(&o->plus_kdf_ms,__ATOMIC_RELAXED);
+}
+static void plus_set(struct opener *o, int state, int code, uint32_t tracks, uint32_t ms, uint32_t kdf_ms) {
+ __atomic_store_n(&o->plus_code,code,__ATOMIC_RELAXED);__atomic_store_n(&o->plus_tracks,tracks,__ATOMIC_RELAXED);
+ __atomic_store_n(&o->plus_ms,ms,__ATOMIC_RELAXED);__atomic_store_n(&o->plus_kdf_ms,kdf_ms,__ATOMIC_RELAXED);
+ __atomic_store_n(&o->plus_state,state,__ATOMIC_RELAXED);
+}
+static void plus_cache_drop(struct plus_cache *c) { xz_shlib_plus_free(c->P);memset(c,0,sizeof *c); }
+static int plus_cache_holds(const struct plus_cache *c, const struct xz_shmedia *m, uint64_t digest) {
+ return c->verdict&&!strcmp(c->path,m->plus)&&same_file(&c->file,&m->plus_file)&&same_file(&c->wal,&m->plus_wal)&&c->digest==digest;
+}
+static void plus_cache_keep(struct plus_cache *c, const struct xz_shmedia *m, uint64_t digest, int verdict, struct xz_shlib_plus *P) {
+ plus_cache_drop(c);
+ snprintf(c->path,sizeof c->path,"%s",m->plus);c->file=m->plus_file;c->wal=m->plus_wal;c->digest=digest;c->verdict=verdict;c->P=P;
+}
+/* The Plus file and its WAL are still the ones the job saw (a WAL the job did not see, or one that went, is a change). */
+static int plus_files_current(const struct xz_shmedia *m) {
+ struct stat a,b,none;char wal[sizeof m->plus+4];
+ if(!safe_file(m->plus,&a)||!same_file(&a,&m->plus_file))return 0;
+ snprintf(wal,sizeof wal,"%s-wal",m->plus);
+ if(safe_file(wal,&b))return same_file(&b,&m->plus_wal);
+ memset(&none,0,sizeof none);
+ return same_file(&none,&m->plus_wal);
+}
+static int plus_cancelled(struct opener *o) { return __atomic_load_n(&o->plus_cancel,__ATOMIC_ACQUIRE); }
+/* Opener thread, open_lock not held: Plus against the export just published (its file hashes and digest). */
+static void plus_check_body(struct opener *o, const struct xz_shmedia *media, const uint64_t *hashes, uint32_t count, uint64_t digest);
+static void plus_check(struct opener *o, const struct xz_shmedia *media, const uint64_t *hashes, uint32_t count, uint64_t digest) {
+ /* Below the worker that builds the lists (nice 10 on this thread only): the check (key derivation about 6 s on the
+    XZ) never slows browsing the export already listed. */
+ id_t self=(id_t)syscall(SYS_gettid);errno=0;int was=getpriority(PRIO_PROCESS,self);if(errno)was=0;
+ setpriority(PRIO_PROCESS,self,10);
+ plus_check_body(o,media,hashes,count,digest);
+ setpriority(PRIO_PROCESS,self,was);
+}
+static void plus_check_body(struct opener *o, const struct xz_shmedia *media, const uint64_t *hashes, uint32_t count, uint64_t digest) {
+ uint32_t began=now_ms();
+ plus_set(o,PLUS_CHECKING,0,0,0,0);
+ struct xz_shlib_plus *P=NULL;struct xz_shlib_plus_info info;
+ int rc=xz_shlib_plus_read(media->plus,&o->plus_cancel,&P,&info);
+ if(rc||plus_cancelled(o)){
+  xz_shlib_plus_free(P);
+  int stopped=plus_cancelled(o);
+  /* A Plus file that does not read is not read again until it changes. */
+  if(!stopped&&plus_files_current(media))plus_cache_keep(&o->cache,media,digest,PLUS_FAILED,NULL);
+  plus_set(o,stopped?PLUS_NONE:PLUS_FAILED,rc?rc:XZ_OL_CANCELLED,0,now_ms()-began,info.kdf_ms);
+  if(debug&&!stopped){char line[160];snprintf(line,sizeof line,"SHELL_PLUS: usb%d Device Library Plus not read (%s); the export's listing stays",
+   (int)(o-opener)+1,xz_onelib_error_text(rc));xz_log(line);}
+  return;
+ }
+ uint32_t missing=xz_shlib_plus_missing_hashes(P,hashes,count);
+ if(!missing){
+  xz_shlib_plus_free(P);
+  if(plus_files_current(media))plus_cache_keep(&o->cache,media,digest,PLUS_SAME,NULL);
+  plus_set(o,PLUS_SAME,0,0,now_ms()-began,info.kdf_ms);
+  return;
+ }
+ /* Plus lists files the export lacks: the export again, Plus merged into it, handed over like a rewritten export. */
+ struct xz_shlib *lib=NULL;struct stat after;
+ /* The export as it is now (stock may have rewritten it since the open): its file identity goes with the merged library,
+    so the worker takes it as the library of this mount. Plus must still be the file read above. */
+ struct xz_shmedia now=*media;struct stat before;
+ int ok=safe_file(media->database,&before)&&!xz_shlib_open_cancellable(media->database,LIBRARY_ARENA,&o->plus_cancel,&lib)&&
+        xz_shlib_path_digest(lib)==digest&&!xz_shlib_merge_plus(lib,P)&&safe_file(media->database,&after)&&same_file(&before,&after)&&
+        plus_files_current(media)&&!plus_cancelled(o);
+ if(ok)now.file=after;
+ if(!ok){
+  xz_shlib_free(lib);xz_shlib_plus_free(P);
+  plus_set(o,plus_cancelled(o)?PLUS_NONE:PLUS_FAILED,XZ_OL_DAMAGED,0,now_ms()-began,info.kdf_ms);
+  return;
+ }
+ uint32_t added=xz_shlib_plus_count(lib);
+ /* Plus's tracks are not kept (7 MiB at 20,000 tracks): the stick plugged again reads Plus again, with the key kept. */
+ xz_shlib_plus_free(P);plus_cache_drop(&o->cache);
+ pthread_mutex_lock(&open_lock);
+ int handed=0;struct xz_shlib *old=NULL;
+ if(openers_running&&!plus_cancelled(o)&&(o->job==OPEN_IDLE||o->job==OPEN_DONE)){
+  if(o->job==OPEN_DONE)old=o->result; /* the worker has not taken the export's library yet */
+  o->media=now;o->result=lib;o->ok=1;o->job=OPEN_DONE;handed=1;
+ }
+ pthread_mutex_unlock(&open_lock);
+ xz_shlib_free(old);
+ if(!handed)xz_shlib_free(lib);
+ plus_set(o,handed?PLUS_MERGED:PLUS_NONE,0,added,now_ms()-began,info.kdf_ms);
+ if(handed){__atomic_store_n(&usb_stop_scan,1,__ATOMIC_RELEASE);xz_wake_set(&wake);}
+}
+/* Opener thread, open_lock not held. A stick without a library, by folder (usb_folders.h): its root first (the first
+   library goes out as soon as the root is read), then the folder the shown list waits for whenever there is one, and
+   the rest of the stick breadth-first, so TRACK and SEARCH reach every file. Cold, the owner's stick (2,054 folders)
+   took 88 s to read whole on the XZ, its root 2 ms, a folder 20-100 ms: the background part runs at nice 10 and rests
+   as long as it read, so it never takes more than half of its core and gives way to the waveforms, lists and loads; a
+   wanted folder is read at once at the thread's own priority. A newer library goes to the worker when the wanted folder
+   is read, every 10 s while the walk finds files, and at the end; nothing is written. Abandoned at the next folder when
+   the stick leaves or is replaced (cancel). */
+#define WALK_PUBLISH_MS 10000u
+static void folder_publish(struct opener *o, struct xz_usbf *w, int unread) {
+ struct xz_shlib *lib=NULL;
+ if(xz_shlib_open_folders(w,unread,&lib))return;
+ struct xz_shlib *old=NULL;int handed=0;
+ pthread_mutex_lock(&open_lock);
+ if(openers_running&&o->job==OPEN_RUNNING&&!__atomic_load_n(&o->cancel,__ATOMIC_ACQUIRE)){old=o->snap;o->snap=lib;handed=1;}
+ pthread_mutex_unlock(&open_lock);
+ xz_shlib_free(old);
+ if(!handed){xz_shlib_free(lib);return;}
+ __atomic_add_fetch(&o->walk_snaps,1u,__ATOMIC_RELAXED);
+ __atomic_store_n(&usb_stop_scan,1,__ATOMIC_RELEASE);xz_wake_set(&wake);
+}
+static void folder_walk(struct opener *o, const struct xz_shmedia *media, int unread) {
+ struct xz_usbf *w=NULL;uint32_t began=now_ms();
+ __atomic_store_n(&o->walk_state,1,__ATOMIC_RELAXED);__atomic_store_n(&o->walk_first_ms,0u,__ATOMIC_RELAXED);
+ __atomic_store_n(&o->walk_snaps,0u,__ATOMIC_RELAXED);__atomic_store_n(&o->want_folder,UINT32_MAX,__ATOMIC_RELEASE);
+ __atomic_store_n(&o->walk_files,0u,__ATOMIC_RELAXED);__atomic_store_n(&o->walk_folders,0u,__ATOMIC_RELAXED);
+ if(xz_usbf_begin(media->root,&w)){__atomic_store_n(&o->walk_state,3,__ATOMIC_RELAXED);return;}
+ id_t self=(id_t)syscall(SYS_gettid);errno=0;int was=getpriority(PRIO_PROCESS,self);if(errno)was=0;int niced=0;
+ uint32_t published_at=0,published_files=UINT32_MAX;int rc;
+ for(;;){
+  uint32_t want=__atomic_exchange_n(&o->want_folder,UINT32_MAX,__ATOMIC_ACQ_REL);
+  /* A folder the shown list waits for: read next; one the walk read since the last library went out: that library now. */
+  if(want!=UINT32_MAX){
+   const struct xz_usbf_folder *f=xz_usbf_folder(w,want);
+   if(f&&f->state==XZ_USBF_UNREAD)xz_usbf_want(w,want);
+   else if(f){folder_publish(o,w,unread);published_at=now_ms();published_files=xz_usbf_file_count(w);}
+  }
+  int wanted=xz_usbf_wanted(w)!=UINT32_MAX,first=published_files==UINT32_MAX;
+  /* The root and a wanted folder at the thread's own priority; the rest of the walk below the worker. */
+  if(wanted||first){if(niced){setpriority(PRIO_PROCESS,self,was);niced=0;}}
+  else if(!niced){setpriority(PRIO_PROCESS,self,10);niced=1;}
+  uint32_t t0=now_ms();
+  rc=xz_usbf_step(w,&o->cancel);
+  uint32_t t1=now_ms();
+  if(rc<0)break;
+  __atomic_store_n(&o->walk_files,xz_usbf_file_count(w),__ATOMIC_RELAXED);
+  __atomic_store_n(&o->walk_folders,xz_usbf_folder_count(w),__ATOMIC_RELAXED);
+  __atomic_store_n(&o->walk_unread,xz_usbf_unread(w),__ATOMIC_RELAXED);
+  if(first||wanted||!rc||(t1-published_at>=WALK_PUBLISH_MS&&xz_usbf_file_count(w)!=published_files)){
+   folder_publish(o,w,unread);
+   published_at=now_ms();published_files=xz_usbf_file_count(w);
+   if(first){__atomic_store_n(&o->walk_first_ms,published_at-began,__ATOMIC_RELAXED);
+    __atomic_store_n(&o->walk_root,xz_usbf_folder_count(w)?xz_usbf_folder_count(w)-1u:0u,__ATOMIC_RELAXED);}
+  }
+  if(!rc)break;
+  /* Rest as long as the folder took (half the core at most), unless a folder is wanted meanwhile. */
+  if(!wanted&&t1!=t0){
+   uint32_t ticket=xz_wake_ticket(&o->wake);
+   if(__atomic_load_n(&o->want_folder,__ATOMIC_ACQUIRE)==UINT32_MAX&&!__atomic_load_n(&o->cancel,__ATOMIC_ACQUIRE))
+    xz_wake_wait(&o->wake,ticket,t1-t0>500u?500u:t1-t0);
+  }
+ }
+ if(niced)setpriority(PRIO_PROCESS,self,was);
+ __atomic_store_n(&o->walk_ms,now_ms()-began,__ATOMIC_RELAXED);
+ __atomic_store_n(&o->walk_state,rc<0?3:2,__ATOMIC_RELAXED);
+ xz_usbf_free(w);
+}
 static void *opener_run(void *argument) {
  struct opener *o=argument;
  pthread_mutex_lock(&open_lock);
  while(openers_running){
   if(o->job!=OPEN_POSTED){xz_wake_wait_locked(&o->wake,&open_lock,1000);continue;}
-  o->job=OPEN_RUNNING;
+  o->job=OPEN_RUNNING;__atomic_store_n(&o->plus_cancel,0,__ATOMIC_RELEASE);
   struct xz_shmedia media=o->media;
   pthread_mutex_unlock(&open_lock);
   uint32_t began=now_ms();__atomic_store_n(&o->began_ms,began|1u,__ATOMIC_RELAXED);
-  struct xz_shlib *lib=NULL;struct stat after;
-  int ok=!xz_shlib_open_cancellable(media.database,LIBRARY_ARENA,&o->cancel,&lib)&&
-         safe_file(media.database,&after)&&same_file(&media.file,&after);
-  if(!ok){xz_shlib_free(lib);lib=NULL;}
+  struct xz_shlib *lib=NULL;struct stat after;int ok;
+  if(xz_shmedia_by_folder(&media)){
+   int unread=o->library_unread;
+   folder_walk(o,&media,unread);
+   pthread_mutex_lock(&open_lock);
+   if(o->job==OPEN_RUNNING)o->job=OPEN_IDLE;
+   __atomic_store_n(&o->took_ms,now_ms()-began,__ATOMIC_RELAXED);__atomic_store_n(&o->began_ms,0u,__ATOMIC_RELAXED);
+   __atomic_store_n(&usb_stop_scan,1,__ATOMIC_RELEASE);xz_wake_set(&wake);
+   continue;
+  }
+  int plus_alone=media.plus[0]&&!strcmp(media.plus,media.database);
+  uint64_t *hashes=NULL,digest=0;uint32_t hash_count=0;int check=0;
+  if(plus_alone){
+   /* No export.pdb: Plus is the stick's library. */
+   struct xz_shlib_plus_info info;uint32_t t0=now_ms();
+   ok=!xz_shlib_open_plus(media.database,&o->cancel,&lib,&info)&&safe_file(media.database,&after)&&same_file(&media.file,&after);
+   plus_set(o,ok?PLUS_ALONE:PLUS_FAILED,ok?0:(info.code?info.code:XZ_OL_DAMAGED),ok?xz_shlib_plus_count(lib):0,now_ms()-t0,info.kdf_ms);
+  }else{
+   ok=!xz_shlib_open_cancellable(media.database,LIBRARY_ARENA,&o->cancel,&lib)&&
+      safe_file(media.database,&after)&&same_file(&media.file,&after);
+   if(!media.plus[0]){if(o->cache.verdict)plus_cache_drop(&o->cache);plus_set(o,PLUS_NONE,0,0,0,0);}
+   else if(ok){
+    digest=xz_shlib_path_digest(lib);
+    /* Known: the same files (nothing to do) or a Plus file that did not read (the export alone). */
+    if(plus_cache_holds(&o->cache,&media,digest))__atomic_store_n(&o->plus_state,o->cache.verdict,__ATOMIC_RELAXED);
+    else check=!xz_shlib_path_hashes(lib,&hashes,&hash_count);
+   }
+  }
+  if(!ok){xz_shlib_free(lib);lib=NULL;check=0;}
   __atomic_store_n(&o->took_ms,now_ms()-began,__ATOMIC_RELAXED);__atomic_store_n(&o->began_ms,0u,__ATOMIC_RELAXED);
   pthread_mutex_lock(&open_lock);
   if(__atomic_load_n(&o->cancel,__ATOMIC_ACQUIRE)||o->job!=OPEN_RUNNING){
-   o->job=OPEN_IDLE;pthread_mutex_unlock(&open_lock);xz_shlib_free(lib);pthread_mutex_lock(&open_lock);
+   o->job=OPEN_IDLE;pthread_mutex_unlock(&open_lock);xz_shlib_free(lib);pthread_mutex_lock(&open_lock);check=0;
   }else{o->result=lib;o->ok=ok;o->job=OPEN_DONE;}
   /* The worker scans at once: it installs the library, or posts the next job for a stick that waited. */
   __atomic_store_n(&usb_stop_scan,1,__ATOMIC_RELEASE);xz_wake_set(&wake);
+  if(check){
+   /* The export's library is out; Plus is read after it, on this thread. */
+   pthread_mutex_unlock(&open_lock);
+   plus_check(o,&media,hashes,hash_count,digest);
+   pthread_mutex_lock(&open_lock);
+  }
+  free(hashes);
  }
  pthread_mutex_unlock(&open_lock);
  return NULL;
 }
 static int opener_alive(int slot) { return __atomic_load_n(&opener[slot].created,__ATOMIC_RELAXED); }
+static int folder_reading(int slot) { return __atomic_load_n(&opener[slot].walk_state,__ATOMIC_RELAXED)==1; }
+static void walk_status(int slot, uint32_t v[8]) {
+ const struct opener *o=&opener[slot];
+ v[0]=(uint32_t)__atomic_load_n(&o->walk_state,__ATOMIC_RELAXED);v[1]=__atomic_load_n(&o->walk_files,__ATOMIC_RELAXED);
+ v[2]=__atomic_load_n(&o->walk_folders,__ATOMIC_RELAXED);v[3]=__atomic_load_n(&o->walk_unread,__ATOMIC_RELAXED);
+ v[4]=__atomic_load_n(&o->walk_first_ms,__ATOMIC_RELAXED);v[5]=__atomic_load_n(&o->walk_ms,__ATOMIC_RELAXED);
+ v[6]=__atomic_load_n(&o->walk_snaps,__ATOMIC_RELAXED);v[7]=__atomic_load_n(&o->walk_root,__ATOMIC_RELAXED);
+}
 static uint32_t open_took_ms(int slot) { return __atomic_load_n(&opener[slot].took_ms,__ATOMIC_RELAXED); }
 static uint32_t opening_ms(int slot) {
  uint32_t began=__atomic_load_n(&opener[slot].began_ms,__ATOMIC_RELAXED);
@@ -1651,10 +2006,10 @@ static void openers_start(void) {
 }
 static void openers_stop(void) {
  pthread_mutex_lock(&open_lock);openers_running=0;
- for(int i=0;i<2;i++)__atomic_store_n(&opener[i].cancel,1,__ATOMIC_RELEASE);
+ for(int i=0;i<2;i++){__atomic_store_n(&opener[i].cancel,1,__ATOMIC_RELEASE);__atomic_store_n(&opener[i].plus_cancel,1,__ATOMIC_RELEASE);}
  pthread_mutex_unlock(&open_lock);
  for(int i=0;i<2;i++){xz_wake_set(&opener[i].wake);if(opener[i].created){pthread_join(opener[i].thread,NULL);opener[i].created=0;}}
- for(int i=0;i<2;i++){xz_shlib_free(opener[i].result);opener[i].result=NULL;opener[i].job=OPEN_IDLE;}
+ for(int i=0;i<2;i++){xz_shlib_free(opener[i].result);opener[i].result=NULL;xz_shlib_free(opener[i].snap);opener[i].snap=NULL;opener[i].job=OPEN_IDLE;plus_cache_drop(&opener[i].cache);}
 }
 /* Worker. The slot's opener against the stick mounted now (media NULL: none). 1: its open of this very mount and
    export is done, *out its library (NULL when it failed); 2: still opening it; 3: an abandoned open has not ended
@@ -1665,34 +2020,85 @@ static int opener_poll(int slot, const struct xz_shmedia *media, struct xz_shlib
  *out=NULL;
  pthread_mutex_lock(&open_lock);
  int same=media&&o->job!=OPEN_IDLE&&xz_shmedia_same(&o->media,media)&&o->media.generation==media->generation;
+ /* The Plus check after an open runs while the job reads idle: it stops when the mount is not the one it opened. Not for
+    a rewritten export on that mount: stock rewrites export.pdb right after a stick mounts (unit, r177), which stopped
+    every check. */
+ if(!media||!xz_shmedia_same_mount(&o->media,media)||o->media.generation!=media->generation)__atomic_store_n(&o->plus_cancel,1,__ATOMIC_RELEASE);
  if(o->job!=OPEN_IDLE&&!same){
   __atomic_store_n(&o->cancel,1,__ATOMIC_RELEASE);
   if(o->job==OPEN_POSTED)o->job=OPEN_IDLE;
   else if(o->job==OPEN_DONE){stale=o->result;o->result=NULL;o->job=OPEN_IDLE;}
  }
  if(same&&o->job==OPEN_DONE){*out=o->result;o->result=NULL;o->job=OPEN_IDLE;state=1;}
+ else if(same&&o->snap){*out=o->snap;o->snap=NULL;state=1;} /* a stick listed by folder: the walk's newest library */
  else if(same)state=2;
  else state=o->job==OPEN_IDLE?0:3;
+ /* The walk's last library may wait after its job ended: it belongs to this very mount, or it goes. */
+ if(state!=1&&o->snap&&media&&o->job==OPEN_IDLE&&xz_shmedia_same(&o->media,media)&&o->media.generation==media->generation){
+  *out=o->snap;o->snap=NULL;state=1;
+ }
+ struct xz_shlib *stale_snap=NULL;
+ if(o->snap&&(!media||!xz_shmedia_same_mount(&o->media,media)||o->media.generation!=media->generation)){stale_snap=o->snap;o->snap=NULL;}
  pthread_mutex_unlock(&open_lock);
- xz_shlib_free(stale);
+ xz_shlib_free(stale);xz_shlib_free(stale_snap);
  return state;
 }
-/* Worker: open this stick's export on its slot's thread. 0 when posted, -1 when there is no thread. */
-static int opener_post(int slot, const struct xz_shmedia *media) {
+/* Worker: open this stick's export on its slot's thread (or, for a stick listed by folder, walk it there; unread: its
+   library could not be read). 0 when posted, -1 when there is no thread. */
+static int opener_post(int slot, const struct xz_shmedia *media, int unread) {
  struct opener *o=&opener[slot];int rc=-1;
  pthread_mutex_lock(&open_lock);
  if(o->created&&openers_running&&o->job==OPEN_IDLE){
+  __atomic_store_n(&o->plus_cancel,1,__ATOMIC_RELEASE);
+  xz_shlib_free(o->snap);o->snap=NULL;o->library_unread=unread;
   o->media=*media;o->result=NULL;o->ok=0;__atomic_store_n(&o->cancel,0,__ATOMIC_RELEASE);o->job=OPEN_POSTED;rc=0;
  }
  pthread_mutex_unlock(&open_lock);
  if(!rc)xz_wake_set(&o->wake);
  return rc;
 }
+/* Test switch, measured on a unit with no hands at it: with /dev/shm/xz-usb1-as-folders or /dev/shm/xz-usb2-as-folders
+   present, MODERN treats that slot's stick as one without a rekordbox library and lists it by folder (the partition the
+   library is on). MODERN's view only: the stock player still sees the stick and its library; nothing is mounted,
+   unmounted or written. Absent by default; read under media_lock (current_media) at most once a second. */
+static int usb_as_folders_test(unsigned slot) {
+ static uint32_t looked[2];static int on[2];
+ uint32_t now=now_ms();
+ if(!looked[slot]||now-looked[slot]>=1000u){
+  looked[slot]=now?now:1;
+  int was=on[slot];
+  on[slot]=access(slot?"/dev/shm/xz-usb2-as-folders":"/dev/shm/xz-usb1-as-folders",F_OK)==0;
+  if(on[slot]!=was){char line[96];snprintf(line,sizeof line,"SHELL_TEST: usb%u listed by folder, as a stick without a library: %s",slot+1,on[slot]?"on":"off");xz_log(line);}
+ }
+ return on[slot];
+}
+/* Worker. A stick whose library MODERN could not read is listed by folder while that library file stays
+   as it was (the export or Plus, on the mount it failed on). The library is tried again after a back-off (5 s, doubling
+   to 2 minutes), once the walk has read the whole stick, so a transient read error still recovers the library; a
+   library that reads replaces the folder listing. Without an opener thread (it could not be made) the stick stays
+   CAN'T READ and is retried as before. */
+#define FOLD_RETRY_MS 5000u
+#define FOLD_RETRY_MAX_MS 120000u
+static struct { int on; struct xz_shmedia media; uint32_t retry_at, backoff; } fold[2];
+static void folder_analysis(int slot);
 static void scan_usb(void) {
  static struct xz_shmedia seen[2];
  static uint32_t retry_at[2];
  for(unsigned slot=0;slot<2;slot++){
-  struct xz_shmedia media;int found=current_media((int)slot,&media);
+  struct xz_shmedia media;int found,unread=0;
+  found=current_media((int)slot,&media);
+  if(found&&!xz_shmedia_by_folder(&media)&&fold[slot].on){
+   int same=xz_shmedia_same(&fold[slot].media,&media)&&fold[slot].media.generation==media.generation;
+   int retry=same&&(int32_t)(now_ms()-fold[slot].retry_at)>=0&&__atomic_load_n(&opener[slot].walk_state,__ATOMIC_RELAXED)!=1;
+   if(same&&!retry){
+    media.database[0]=0;media.plus[0]=0;memset(&media.file,0,sizeof media.file);
+    memset(&media.plus_file,0,sizeof media.plus_file);memset(&media.plus_wal,0,sizeof media.plus_wal);unread=1;
+   }else{
+    fold[slot].on=0; /* the stick or its library changed, or it is time to try the library again */
+    if(!same)fold[slot].backoff=0;
+   }
+  }
+  if(!found){fold[slot].on=0;fold[slot].backoff=0;}
   {int plain=!found&&xz_shmedia_mounted(&xz_shmedia_system,(int)slot);
    pthread_mutex_lock(&mutex);if(usb_plain[slot]!=plain){usb_plain[slot]=plain;dirty_flag=1;}pthread_mutex_unlock(&mutex);}
   if(!found)own_forget((int)slot); /* the resolver's export.pdb copy goes with the stick, not on its next use */
@@ -1703,31 +2109,71 @@ static void scan_usb(void) {
   if(open_state==2)continue; /* this stick is opening on its own thread: LOADING */
   if(open_state==1)opened=1;
   else{
-   /* An unchanged export can recover from a transient USB read error. */
+   /* An unchanged export can recover from a transient USB read error. A stick listed by folder whose library is due to
+      be tried again (the media says library, the shown listing is by folder) goes on to the open. */
+   int retry_library=usb[slot].lib&&xz_shlib_by_folder(usb[slot].lib)&&!xz_shmedia_by_folder(&media);
    if(same_mount&&usb[slot].generation==xz_extra_source_generation((int)slot+1)&&
-      (usb[slot].lib||(usb[slot].status==USB_ERROR&&xz_shmedia_same(&seen[slot],&media)&&(int32_t)(now_ms()-retry_at[slot])<0)))continue;
+      ((usb[slot].lib&&!retry_library)||(usb[slot].status==USB_ERROR&&xz_shmedia_same(&seen[slot],&media)&&(int32_t)(now_ms()-retry_at[slot])<0)))continue;
    if(!found&&!seen[slot].mount_id)continue;
    if(found&&open_state==3)continue; /* an abandoned open of the stick before ends first (its next read) */
-   if(found&&!opener_post((int)slot,&media)){
+   if(found&&!opener_post((int)slot,&media,unread)){
     loading=1;
     /* A rewritten export on the same stick: the one read before serves until the new one is in. */
     if(same_mount&&usb[slot].lib&&usb[slot].generation==media.generation){
-     pthread_mutex_lock(&mutex);usb[slot].status=USB_LOADING;dirty_flag=1;pthread_mutex_unlock(&mutex);continue;
+     /* A folder listing shown while its library is tried again stays READY: the try may well fail again. */
+     if(!retry_library){pthread_mutex_lock(&mutex);usb[slot].status=USB_LOADING;dirty_flag=1;pthread_mutex_unlock(&mutex);}
+     continue;
     }
+   }else if(found&&xz_shmedia_by_folder(&media)){
+    /* No opener thread: a stick listed by folder is walked only there (it reads and publishes as it goes). */
+    opened=1;
    }else if(found){
     /* No opener thread: open here, as the worker always did. */
     pthread_mutex_lock(&mutex);usb[slot].status=USB_LOADING;dirty_flag=1;pthread_mutex_unlock(&mutex);
     __atomic_store_n(&browser_worker_stage,2,__ATOMIC_RELAXED);
-    if(xz_shlib_open(path,LIBRARY_ARENA,&next)){xz_shlib_free(next);next=NULL;}
+    if(media.plus[0]&&!strcmp(media.plus,path)?xz_shlib_open_plus(path,NULL,&next,NULL):xz_shlib_open(path,LIBRARY_ARENA,&next)){xz_shlib_free(next);next=NULL;}
     opened=1;
    }
   }
   uint64_t free_bytes=0,total_bytes=0;int space=0,rdonly=0;char root[1024]="";
   if(opened){
-   struct stat after;
-   if(!next||!safe_file(path,&after)||!same_file(&st,&after)||!media_still_current((int)slot,&media)){
+   struct stat after;int by_folder=xz_shmedia_by_folder(&media);
+   if(!next||(!by_folder&&(!safe_file(path,&after)||!same_file(&st,&after)))||!media_still_current((int)slot,&media)){
     xz_shlib_free(next);next=NULL;__atomic_add_fetch(&xz_mods_shell_proof_v1.library_errors,1,__ATOMIC_RELAXED);
+    /* A library MODERN cannot read: the stick is listed by folder instead (its tile says so), from the next scan; the
+       folder listing already shown (a retry that failed again) stays. */
+    if(found&&!by_folder&&opener_alive((int)slot)&&media_still_current((int)slot,&media)){
+     fold[slot].on=1;fold[slot].media=media;
+     fold[slot].backoff=fold[slot].backoff?(fold[slot].backoff*2u>FOLD_RETRY_MAX_MS?FOLD_RETRY_MAX_MS:fold[slot].backoff*2u):FOLD_RETRY_MS;
+     fold[slot].retry_at=now_ms()+fold[slot].backoff;
+     pthread_mutex_lock(&mutex);
+     if(!(usb[slot].lib&&xz_shlib_by_folder(usb[slot].lib)))usb[slot].status=USB_LOADING;else usb[slot].status=USB_READY;
+     scan_soon=1;dirty_flag=1;pthread_mutex_unlock(&mutex);
+     seen[slot]=media;
+     if(debug){char line[96];snprintf(line,sizeof line,"SHELL_LIBRARY: usb%u library not read: listed by folder",slot+1);xz_log(line);}
+     continue;
+    }
    }
+  }
+  /* The walk of a stick listed by folder went on: its newer library takes the older one's place without starting over
+     (same mount, same generation, ids kept): lists stay shown until rebuilt, queued loads and caches stay. */
+  if(opened&&next&&same_mount&&xz_shlib_by_folder(next)&&usb[slot].lib&&xz_shlib_by_folder(usb[slot].lib)&&
+     usb[slot].generation==media.generation&&xz_shmedia_same(&usb[slot].media,&media)){
+   pthread_mutex_lock(&mutex);
+   if(retired.libs<4)retired.lib[retired.libs++]=usb[slot].lib;
+   usb[slot].lib=next;usb[slot].status=USB_READY;usb[slot].tracks=xz_shlib_track_count(next);
+   xz_mods_shell_proof_v1.library_tracks[slot]=usb[slot].tracks;
+   for(int k=0;k<L_COUNT;k++)if(lists[k].source==(int)slot&&lists[k].requested){
+    if(lists[k].result&&lists[k].built==lists[k].wanted)lists[k].keep_shown=1;
+    lists[k].wanted++;xz_wake_set(&wake);
+   }
+   if(refreshed)fill_slots_locked();
+   dirty_flag=1;
+   pthread_mutex_unlock(&mutex);
+   drain_retired();
+   folder_analysis((int)slot);
+   seen[slot]=media;
+   continue;
   }
   if(found){
    snprintf(root,sizeof root,"%s",media.root); /* the mount point: the export may be in PIONEER or .PIONEER */
@@ -1745,6 +2191,8 @@ static void scan_usb(void) {
   usb[slot].lib=next;usb[slot].status=next?USB_READY:loading?USB_LOADING:found||media.probe_error?USB_ERROR:USB_NONE;
   usb[slot].media=media;
   usb[slot].generation=found?media.generation:0;
+  /* Rows given to stock for this slot belong to the stick that was mounted (plus_rows.h). */
+  if(!same_mount&&xz_plus_rows_clear_slot)xz_plus_rows_clear_slot((int)slot);
   xz_shrt_queue_drop_source(&queue,(uint8_t)(2+slot));
   if(shell.load_choice.mode&&!strcmp(shell.load_choice.source,slot?"USB2":"USB1")&&shell.load_choice.media_generation!=usb[slot].generation)shell.load_choice.mode=0;
   for(int i=0;i<PREVIEW_CACHE;i++)if(previews[i].slot==(int)slot)previews[i].state=0; /* ids belong to the old export */
@@ -1777,9 +2225,11 @@ static void scan_usb(void) {
      there): keep them while the same stick stays mounted with the same analysis, rebuild on a new
      mount or changed analysis, drop them when it is gone. */
   const char *why="unmounted";
-  if(next&&same_mount&&!strcmp(analysis[slot].root,root)&&analysis[slot].index&&xz_shana_signature(root)==analysis[slot].signature)why="kept";
+  if(next&&same_mount&&!strcmp(analysis[slot].root,root)&&analysis[slot].index&&xz_shana_signature(root)==analysis[slot].signature&&
+     analysis[slot].tracks==xz_shlib_track_count(next))why="kept";
   else if(next){
-   why=analysis[slot].root[0]&&!strcmp(analysis[slot].root,root)?"analysis_changed":"mounted";
+   why=!analysis[slot].root[0]||strcmp(analysis[slot].root,root)?"mounted":analysis[slot].index&&
+       analysis[slot].tracks!=xz_shlib_track_count(next)&&xz_shana_signature(root)==analysis[slot].signature?"library_grew":"analysis_changed";
    forget_root(analysis[slot].root);pthread_mutex_lock(&mutex);analysis_drop((int)slot);pthread_mutex_unlock(&mutex);
    pthread_mutex_lock(&analysis_lock);snprintf(analysis[slot].root,sizeof analysis[slot].root,"%s",root);pthread_mutex_unlock(&analysis_lock);
    analysis[slot].pending=1;
@@ -2088,6 +2538,69 @@ static void run_playlist_edit(int slot, const struct xz_shell_playlist_edit *e) 
 }
 
 /* ---- worker ---- */
+/* Mutex. A deck 1/2 LOAD that waits for its file's header and whose header is not read yet, or -1. These come before
+   the highlighted row's read-ahead (finfo_want): that one slot is overwritten by every newly highlighted row, and a LOAD
+   whose ask it lost used to wait for ever, silently (unit, r190: a deck 1 load never came). */
+static int fload_unread_locked(void) {
+ for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++)
+  if(fload[d].pending&&fload[d].slot>=0&&fload[d].slot<2&&fload[d].generation==usb[fload[d].slot].generation&&
+     !finfo_find(fload[d].slot,(uint32_t)fload[d].a.id))return d;
+ return -1;
+}
+/* Mutex (owner tick and worker). A waiting LOAD that can no longer happen, or waited too long, is dropped with words on
+   screen: never a LOAD that silently does nothing. */
+static void fload_drop_locked(int d, uint32_t now, const char *why) {
+ char text[48];
+ if(!why){snprintf(text,sizeof text,"DECK %d DID NOT LOAD THE TRACK",d+1);why=text;}
+ if(debug){char line[128];snprintf(line,sizeof line,"SHELL_FILE_LOAD: deck=%d id=%u dropped after %u ms: %s",d+1,(uint32_t)fload[d].a.id,
+  (uint32_t)(now-fload[d].at),why);xz_log(line);}
+ fload[d].pending=0;fload_given_up++;refuse();notice_locked(now,why);
+}
+static void fload_sweep_locked(uint32_t now) {
+ for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++){
+  if(!fload[d].pending)continue;
+  int slot=fload[d].slot;
+  if(slot<0||slot>1||!usb[slot].lib||usb[slot].generation!=fload[d].generation)fload_drop_locked(d,now,"USB SOURCE CHANGED: SELECT TRACK AGAIN");
+  else if(!folder_file(slot,(uint32_t)fload[d].a.id)||(uint32_t)(now-fload[d].at)>=FLOAD_GIVE_UP_MS)fload_drop_locked(d,now,NULL);
+ }
+}
+/* Worker, mutex held (released around the read): one header, a waiting LOAD's first, else the highlighted row's; then
+   the LOADs that waited for it. Returns 1 (it worked) or 0 (nothing to read). */
+static int finfo_job(void) {
+   int slot,waiting=fload_unread_locked();uint32_t id;uint64_t generation;
+   if(waiting>=0){slot=fload[waiting].slot;id=(uint32_t)fload[waiting].a.id;generation=fload[waiting].generation;}
+   else if(finfo_want.pending){slot=finfo_want.slot;id=finfo_want.id;generation=finfo_want.generation;finfo_want.pending=0;}
+   else return 0;
+   if(finfo_want.pending&&finfo_want.slot==slot&&finfo_want.id==id)finfo_want.pending=0;
+   struct xz_shlib *lib=slot>=0&&slot<2?usb[slot].lib:NULL;
+   const struct xz_shlib_track *t=lib&&usb[slot].generation==generation?xz_shlib_track(lib,id):NULL;
+   char path[2048];unsigned type=t?t->file_type:0;
+   if(t&&snprintf(path,sizeof path,"%s%s",usb[slot].root,xz_shlib_text(lib,t->file_path))>=(int)sizeof path)t=NULL;
+   if(!t){if(waiting>=0)fload_drop_locked(waiting,now_ms(),NULL);return 1;}
+   /* Only this thread frees libraries, so lib stays valid without the lock. */
+   pthread_mutex_unlock(&mutex);
+   struct xz_usbfi info;uint32_t began=now_ms();
+   int rc=xz_usbfi_read(path,type,&info);
+   uint32_t took=now_ms()-began;
+   lock_as("worker");
+   if(usb[slot].lib==lib&&usb[slot].generation==generation){
+    struct finfo *e=&finfo[0];
+    for(int i=0;i<FINFO_CACHE;i++){if(!finfo[i].state){e=&finfo[i];break;}if(finfo[i].used<e->used)e=&finfo[i];}
+    e->slot=slot;e->id=id;e->generation=generation;e->state=rc?-1:1;e->info=info;e->used=++finfo_clock;
+    if(debug){char line[160];snprintf(line,sizeof line,"SHELL_FILE: usb%d id=%u type=%u length_ms=%u kbps=%u read_ms=%u rc=%d for=%s",
+     slot+1,id,type,info.duration_ms,info.bitrate_kbps,took,rc,waiting>=0?"load":"highlight");xz_log(line);}
+    /* The LOADs that waited for it, as the LOAD action would have run them (a LOAD names the list being browsed). */
+    uint32_t now2=now_ms();
+    for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++){
+     if(!fload[d].pending||fload[d].slot!=slot||fload[d].a.id!=(int)id||fload[d].generation!=generation)continue;
+     if(browse_source!=slot){fload_drop_locked(d,now2,NULL);continue;}
+     fload[d].pending=0;
+     struct xz_shell_action a=fload[d].a;
+     execute_locked(&a,1,now2);
+    }
+   }
+   return 1;
+}
 static void *worker(void *unused) {
  (void)unused;
  uint32_t last_scan=0;int first=1;
@@ -2104,6 +2617,9 @@ static void *worker(void *unused) {
    last_scan=now;first=0;continue;
   }
   int worked=0;uint32_t wait_ms=250u;
+  /* A deck 1/2 LOAD waiting for its file's header comes first: the DJ waits for it, the read is one small header. */
+  fload_sweep_locked(now_ms());
+  if(fload_unread_locked()>=0)worked=finfo_job();
   /* First waves on either deck, then base-only LOAD prefetch, then optional
    * grid/cue/stem enrichment. An old deck's stem job cannot jump a new wave. */
   for(int base=1;base>=0&&!worked;base--){
@@ -2212,7 +2728,13 @@ static void *worker(void *unused) {
    if(!live)scan_soon=1;
    if(live&&gen==ls->wanted&&ls->source==slot&&usb[slot].lib==lib){
     retire_list(ls->result);xz_extra_order_release(ls->order);ls->order=order;order=NULL;
-    ls->result=result;ls->built=gen;result=NULL;
+    ls->result=result;ls->built=gen;result=NULL;ls->keep_shown=0;
+    /* A folder of a stick listed by folder that the walk has not read yet: its opener reads it next. A list that could
+       not be built (no result: LIST NOT READ YET) asks for nothing. */
+    if(ls->result&&ls->result->folder_unread){
+     uint32_t want=ls->result->folder_id;
+     if(__atomic_exchange_n(&opener[slot].want_folder,want,__ATOMIC_ACQ_REL)!=want)xz_wake_set(&opener[slot].wake);
+    }
     if(refreshed)fill_slots_locked();
     dirty_flag=1;
    }
@@ -2223,6 +2745,7 @@ static void *worker(void *unused) {
   for(int slot=0;slot<2&&!worked;slot++)if(analysis[slot].pending&&lists[L_BROWSE].source==slot&&lists[L_BROWSE].result&&lists[L_BROWSE].built==lists[L_BROWSE].wanted){
    pthread_mutex_unlock(&mutex);analysis_build(slot,"after_first_list");lock_as("worker");worked=1;
   }
+  if(!worked&&(finfo_want.pending||fload_unread_locked()>=0))worked=finfo_job();
   if(!worked&&cue_want.pending&&cue_want.slot>=0&&usb[cue_want.slot].lib){
    int slot=cue_want.slot;uint32_t id=cue_want.id;cue_want.pending=0;
    if(!cue_find(slot,id)){
@@ -2528,7 +3051,8 @@ static void browse_action(int32_t value, int op) {
  case XZ_SHELL_BROWSE_UP:if(r->depth>0)r->depth--;r->sort_set=0;break;
  case XZ_SHELL_BROWSE_TOP:r->depth=0;r->sort_set=0;break;
  case XZ_SHELL_BROWSE_CATEGORY:
-  if(value<0||value>=XZ_SHELL_CAT_COUNT||!((xz_shlib_categories()>>value)&1u)){refuse();return;}
+  /* Only what the stick offers (a stick listed by folder: FOLDER and TRACK). */
+  if(value<0||value>=XZ_SHELL_CAT_COUNT||!((xz_shlib_categories_of(browse_source>=0?usb[browse_source].lib:NULL)>>value)&1u)){refuse();return;}
   r->category=(enum xz_shell_browse_category)value;r->depth=0;r->sort_set=0;
   if(value==XZ_SHELL_CAT_MATCHING&&!master_deck(NULL))notice_locked(now_ms(),"MATCHING NEEDS A MASTER DECK");
   break;
@@ -2613,6 +3137,36 @@ static void extra_load_order_locked(const struct xz_shell_action *a,struct xz_ex
     xz_extra_order_matches(ls->order,player->load.source,player->load.media_generation,row,player->load.track_id)){
   player->load.order=ls->order;player->load.order_index=row;
  }
+}
+/* mutex held. A row only in Device Library Plus, about to be loaded on deck 1/2 from slot: its row goes to the
+   database seam first (plus_rows.h), so stock finds it by the id it is given. The rows of tracks on deck 1/2 stay.
+   0 given (load it), -1 not (the seam is not armed, or the row does not fit stock's limits). */
+static int plus_offer_locked(int slot, uint32_t id) {
+ if(!xz_plus_seam_ready||!xz_plus_rows_put||!xz_plus_row_build||!xz_plus_seam_ready())return -1;
+ if(slot<0||slot>1||!usb[slot].lib)return -1;
+ const struct xz_shlib *lib=usb[slot].lib;
+ const struct xz_shlib_track *t=xz_shlib_track(lib,id);
+ if(!t)return -1;
+ static struct xz_plus_row row; /* about 4 KiB: kept off the stack; only this thread fills it, under the mutex */
+ struct xz_plus_source s={.slot=slot,.id=id,.path=xz_shlib_text(lib,t->file_path),.title=xz_shlib_text(lib,t->title),
+  .date_added=xz_shlib_text(lib,t->date_added),.file_name=xz_shlib_text(lib,t->file_name),
+  .artist_id=t->artist_id,.album_id=t->album_id,.genre_id=t->genre_id,.key_id=t->key_id,
+  .artist=xz_shlib_text(lib,t->artist),.album=xz_shlib_text(lib,t->album),.genre=xz_shlib_text(lib,t->genre),
+  .key=xz_shlib_text(lib,t->key),.bpm_x100=t->bpm_x100,.duration_ms=t->duration_ms,.bitrate=t->bitrate,
+  .file_size=t->file_size,.file_type=t->file_type,.rating=t->rating,.color_id=t->color_id,
+  .autoload_hot_cues=t->autoload_hot_cues};
+ /* A file of a stick listed by folder: what its header says (read before, on the worker). */
+ const struct finfo *fi=xz_shlib_by_folder(lib)?finfo_find(slot,id):NULL;
+ if(fi&&fi->state>0){s.duration_ms=fi->info.duration_ms;s.bitrate=fi->info.bitrate_kbps;
+  s.file_size=fi->info.size>UINT32_MAX?UINT32_MAX:(uint32_t)fi->info.size;}
+ if(xz_plus_row_build(&row,&s))return -1;
+ uint32_t keep[XZ_SHELL_NATIVE_DECKS];int kept=0;
+ for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++)if(loaded[d].known&&xz_shlib_is_plus_id(loaded[d].id))keep[kept++]=loaded[d].id;
+ return xz_plus_rows_put(&row,keep,kept);
+}
+/* mutex held. Why decks 1/2 refused a row with no export id. */
+static const char *plus_refusal(int slot) {
+ return slot>=0&&slot<2&&usb[slot].lib&&xz_shlib_by_folder(usb[slot].lib)?FOLDER_FILE_NOTICE:PLUS_ONLY_NOTICE;
 }
 static void execute_locked(const struct xz_shell_action *out, size_t n, uint32_t now) {
  for(size_t i=0;i<n;i++){
@@ -2712,6 +3266,14 @@ static void execute_locked(const struct xz_shell_action *out, size_t n, uint32_t
      browse_source<0?"NO USB TRACK LIST TO LOAD FROM":"THIS ROW CANNOT BE LOADED");
     break;
    }
+   if(folder_file(browse_source,(uint32_t)a->id)&&!finfo_find(browse_source,(uint32_t)a->id)){
+    /* its header first (the worker reads it), then this LOAD */
+    fload[a->deck].pending=1;fload[a->deck].a=*a;fload[a->deck].slot=browse_source;
+    fload[a->deck].generation=usb[browse_source].generation;fload[a->deck].at=now;
+    finfo_ask_locked(browse_source,(uint32_t)a->id);break;
+   }
+   fload[a->deck].pending=0;
+   if(xz_shlib_is_plus_id((uint32_t)a->id)&&plus_offer_locked(browse_source,(uint32_t)a->id)){refuse();notice_locked(now,plus_refusal(browse_source));break;}
    c=(struct xz_shrt_command){XZ_SHRT_CMD_LOAD,a->deck,0,(uint32_t)a->id,(uint8_t)(2+browse_source),now,usb[browse_source].generation};
    queue_command(&c);ts_remember_locked(a->deck,a);break;
   case XZ_SHELL_ACT_HAND_OFF:
@@ -2736,8 +3298,22 @@ static void execute_locked(const struct xz_shell_action *out, size_t n, uint32_t
    if(a->id==XZ_SHELL_SRC_USB1||a->id==XZ_SHELL_SRC_USB2){
     int slot=a->id==XZ_SHELL_SRC_USB1?0:1;
     const char *stock_why=usb_stock_reason_locked(slot);
-    if(usb[slot].lib)browse_source=slot;
-    else if(stock_why)hand_off_locked(now,stock_why,(unsigned)a->id);
+    if(a->value==XZ_SHELL_SOURCE_CLASSIC&&usb[slot].lib&&xz_shlib_by_folder(usb[slot].lib)){
+     /* The list MENU's OPEN IN THE CLASSIC BROWSER: the stick's own USB key, as for a tile that says CLASSIC BROWSER. */
+     if(debug){char line[96];snprintf(line,sizeof line,"SHELL_SOURCE: usb%d by folder: classic %s",slot+1,push_input?"push":"touch");xz_log(line);}
+     if(push_input)stock_key_pending=2+slot;
+     else{refuse();notice_locked(now,"TOUCH CANNOT OPEN THIS YET: PUSH THE ENCODER");}
+    }
+    else if(usb[slot].lib)browse_source=slot;
+    else if(stock_why){
+     /* A stick MODERN does not list (no export, or CAN'T READ): its tile says it opens in the CLASSIC browser.
+        As LINK: stock's own USB key for the slot, queued for the native key task after this encoder push (the
+        same key the DJ would press again); a touch cannot run it there. Never a hand-off alone: that showed
+        the play screen and MODERN came back after the grace. */
+     if(debug){char line[96];snprintf(line,sizeof line,"SHELL_SOURCE: usb%d %s %s",slot+1,stock_why,push_input?"push":"touch");xz_log(line);}
+     if(push_input)stock_key_pending=2+slot;
+     else{refuse();notice_locked(now,"TOUCH CANNOT OPEN THIS YET: PUSH THE ENCODER");}
+    }
     else{refuse();notice_locked(now,slot?"USB2 IS NOT CONNECTED":"USB1 IS NOT CONNECTED");}
    }else if((a->id==XZ_SHELL_SRC_LINK||a->id==XZ_SHELL_SRC_COMPUTER)&&source_model.device[a->id-1].status==XZ_SHELL_DEVICE_STOCK&&
             ((source_model.device[a->id-1].known>>XZ_SHELL_D_STATUS)&1)){
@@ -2832,7 +3408,9 @@ static void execute_locked(const struct xz_shell_action *out, size_t n, uint32_t
    break;
   }
   case XZ_SHELL_ACT_SET_RATING:
+   /* A row only in Device Library Plus has no export row whose rating stock could change. */
    if(a->deck>=0&&a->deck<XZ_SHELL_NATIVE_DECKS&&stock_edit_ready(XZ_SHRT_CMD_RATING)&&a->value>=0&&a->value<=5&&
+      !xz_shlib_is_plus_id((uint32_t)a->id)&&
       settled(&loaded[a->deck])&&loaded[a->deck].id==(uint32_t)a->id){
     c=(struct xz_shrt_command){XZ_SHRT_CMD_RATING,a->deck,a->value,(uint32_t)a->id,0,now,0};queue_command(&c);
    }else refuse();
@@ -2848,6 +3426,7 @@ static void execute_locked(const struct xz_shell_action *out, size_t n, uint32_t
    /* CUE/LOOP LIST in the track menu: the track loads as LOAD does, then moves to the memory point. */
    if(a->deck>=0&&a->deck<XZ_SHELL_NATIVE_DECKS&&browse_source>=0&&usb[browse_source].lib&&stock_edit_ready(XZ_SHRT_CMD_CUE_SEEK)&&
       model.browse&&model.browse->cue_track==(uint32_t)a->id&&a->value>=0&&a->value<(int32_t)model.browse->cue_count){
+    if(xz_shlib_is_plus_id((uint32_t)a->id)&&plus_offer_locked(browse_source,(uint32_t)a->id)){refuse();notice_locked(now,plus_refusal(browse_source));break;}
     int32_t ms=model.browse->cues[a->value].ms;
     c=(struct xz_shrt_command){XZ_SHRT_CMD_LOAD,a->deck,0,(uint32_t)a->id,(uint8_t)(2+browse_source),now,usb[browse_source].generation};
     queue_command(&c);
@@ -4148,7 +4727,8 @@ int xz_shell_runtime_take_stock_key(void) {
  lock_as("stock_key");
  int which=stock_key_pending;stock_key_pending=-1;
  /* Step aside first, so the stock screen is what the DJ sees the moment stock opens it. */
- if(which>=0){hand_off_locked(now,"source_tile",which?0x202u:0x205u);xz_mods_shell_proof_v1.key_hand_offs++;}
+ static const unsigned key_code[4]={0x205u,0x202u,0x203u,0x204u};
+ if(which>=0&&which<4){hand_off_locked(now,"source_tile",key_code[which]);xz_mods_shell_proof_v1.key_hand_offs++;}
  pthread_mutex_unlock(&mutex);
  return which;
 }
@@ -4159,9 +4739,11 @@ void xz_shell_runtime_stock_key_ran(int which, int ran) {
  if(ran){
   /* No handler to call: come back and say so. */
   xz_shrt_handoff_end(&handoff);dirty_flag=1;refuse();
-  notice_locked(now,which?"EXPORT MODE DID NOT OPEN":"LINK DID NOT OPEN");
+  static const char *const failed[4]={"LINK DID NOT OPEN","REKORDBOX DID NOT OPEN","USB1 DID NOT OPEN","USB2 DID NOT OPEN"};
+  notice_locked(now,which>=0&&which<4?failed[which]:"LINK DID NOT OPEN");
  }
- if(debug){char line[96];snprintf(line,sizeof line,"SHELL_STOCK_KEY: %s ran=%d",which?"above-link":"link",ran);xz_log(line);}
+ static const char *const names[4]={"link","above-link","usb1","usb2"};
+ if(debug){char line[96];snprintf(line,sizeof line,"SHELL_STOCK_KEY: %s ran=%d",which>=0&&which<4?names[which]:"?",ran);xz_log(line);}
  pthread_mutex_unlock(&mutex);
 }
 unsigned xz_shell_runtime_take_ui_requests(void) { ui_requests_at=0;return __atomic_exchange_n(&ui_requests,0u,__ATOMIC_ACQ_REL); }
@@ -4458,6 +5040,10 @@ static void ts_tick_locked(uint32_t now) {
   if(!word(TOTAL_WK+0x1610u+(uint32_t)d*0x60u,&state)||state==7||state==9)continue;
   int slot=ts_post[d].slot;
   if(slot<0||slot>1||!usb[slot].generation){ts_post[d].pending=0;continue;}
+  /* A file of a stick listed by folder: its header first (the worker reads it), then the post. */
+  if(folder_file(slot,ts_post[d].id)&&!finfo_find(slot,ts_post[d].id)){finfo_ask_locked(slot,ts_post[d].id);continue;}
+  /* A row only in Device Library Plus goes to stock's database seam first, as MODERN's LOAD does. */
+  if(xz_shlib_is_plus_id(ts_post[d].id)&&plus_offer_locked(slot,ts_post[d].id)){ts_post[d].pending=0;notice_locked(now,plus_refusal(slot));continue;}
   struct xz_shrt_command c={XZ_SHRT_CMD_LOAD,d,0,ts_post[d].id,(uint8_t)(slot+2),now,usb[slot].generation};
   queue_command(&c);ts_count[d][3]++;
   ts_list[d].asked_ms=now;
@@ -4620,6 +5206,7 @@ void xz_shell_runtime_owner_tick(void) {
  hold_tick_locked(now,owns_now(last_input.eligible,last_input.theme));
  int cable_back=cable_tick_locked(now);
  ts_tick_locked(now);
+ fload_sweep_locked(now);
  for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++){
   uint32_t state=0;
   if(!dup_wait[d].armed||(uint32_t)(now-dup_wait[d].at)<600u)continue;

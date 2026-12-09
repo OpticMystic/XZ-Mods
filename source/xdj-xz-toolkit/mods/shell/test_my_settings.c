@@ -245,6 +245,25 @@ static void test_mods_title(void) {
  puts("PASS MODS title says which menu is open; long section names stay inside the rail");
 }
 
+/* A stick listed by folder: MENU at its BROWSE top is MY SETTINGS, which ends with the CLASSIC browser. */
+static void test_folder_stick_classic(void) {
+ struct xz_shell u;struct xz_shell_model m;model(&m);
+ at_root(&u,&m);
+ b.by_folder=1;b.source_name="USB1";
+ assert(key(&u,&m,XZ_SHELL_KEY_MENU)==0&&u.panel.kind==XZ_SHELL_PANEL_MY_SETTINGS);
+ render(&u,&m,pixels);
+ turn(&u,&m,200);
+ render(&u,&m,pixels);
+ size_t n=push(&u,&m);
+ assert(n==1&&out[0].kind==XZ_SHELL_ACT_SET_SOURCE&&out[0].value==XZ_SHELL_SOURCE_CLASSIC&&out[0].id==XZ_SHELL_SRC_USB1);
+ assert(u.panel.kind==XZ_SHELL_PANEL_NONE);
+ /* A stick with a library: the panel ends with its own settings, and the last row is not the CLASSIC browser. */
+ b.by_folder=0;b.source_name=NULL;
+ key(&u,&m,XZ_SHELL_KEY_MENU);turn(&u,&m,200);n=push(&u,&m);
+ for(size_t i=0;i<n;i++)assert(!(out[i].kind==XZ_SHELL_ACT_SET_SOURCE&&out[i].value==XZ_SHELL_SOURCE_CLASSIC));
+ xz_shell_init(&u);
+}
+
 int main(void) {
  fx_track_build(&track,7);bx_build(&lib);
  (void)bx_folders;(void)fxs_item;   /* shared fixtures this test does not need */
@@ -255,6 +274,7 @@ int main(void) {
  test_usb_colors();
  test_short_menu();
  test_mods_title();
+ test_folder_stick_classic();
  puts("PASS my settings");
  return 0;
 }

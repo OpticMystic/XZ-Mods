@@ -32,7 +32,7 @@ The SCREEN page with CLASSIC chosen. Under MODERN, the THEME row reads LAMPS AND
 |---|---|---|
 | INTERFACE | CLASSIC, MODERN | Who draws the play screen. See [MODERN and CLASSIC](#modern-and-classic) |
 | DECK VIEW | 2 DECKS, 4 DECKS in number order, 4 DECKS in mixer order | Which decks the play screen shows. Sound and controls do not change. Hidden on a player that cannot run decks 3 and 4 |
-| THEME (CLASSIC) | 24 classic themes | The look of the player's own screen and of MODS |
+| THEME (CLASSIC) | 24 classic themes | The look of the XZ's normal screen and of MODS |
 | LAMPS AND TITLES (MODERN) | A page of switches | Which parts of the MODERN play screen you see |
 | 3-BAND COLOURS | A page of colours | The colours of the lows, mids and highs in every 3-BAND waveform. See [3-band colours](#3-band-colours) |
 | WAVEFORM COLOURS | STOCK, 3-BAND, STEMS (MODERN adds RGB) | The colours of the scrolling waveforms |
@@ -64,7 +64,7 @@ physical-above-link | The button above LINK
 | Lamps and titles | Each part can be shown or hidden | Not available |
 | Playing key | Shown as the big key in each deck's column | Shown where the beat countdown sits |
 | Stem buttons | Six places, including small buttons beside the hot cues | Five places |
-| Browse | The XZ Mods browser with a sidebar. See [Browsing and loading](browse) | The player's own browser |
+| Browse | The XZ Mods browser with a sidebar. See [Browsing and loading](browse) | The XZ's normal browser |
 
 Each interface keeps its own theme. If you switch from CLASSIC to MODERN and back, your classic theme comes back with you.
 
@@ -81,7 +81,7 @@ The MODERN play screen with two decks, 3-BAND waveforms and the playing key show
 
 ## Classic themes {classic}
 
-A classic theme restyles the player's own play screen and the MODS menu: artwork, text, waveforms, cue marks and dialogs. Track positions, numbers and touch areas stay where the player puts them, so a theme never moves a control under your finger.
+A classic theme restyles the XZ's normal play screen and the MODS menu: artwork, text, waveforms, cue marks and dialogs. Track positions, numbers and touch areas stay where the player puts them, so a theme never moves a control under your finger.
 
 ```nav classic-themes Classic themes {classic}
 ```

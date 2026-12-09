@@ -48,8 +48,9 @@ ALLOW = [
     (r'\bPIONEER REC\b', "the stock recorder's fixed folder on the USB, which the recorder code must match. Folder "
      'structures and functions the stock player defines are not brand use (owner, 2026-11-16)'),
     (r'rekordbox over (?:a USB cable|LAN|USB)\b|\brekordbox USB\b|rekordbox is not available|Its rekordbox library could not be read|'
-     r'(?-i:^REKORDBOX$)|cable-in-rekordbox', "the stock player's own sources on the SOURCE screen (its link to the DJ "
-     'software over LAN or USB, and a USB that software exported), named as the unit names them, and a preview file '
+     r'(?-i:^REKORDBOX$)|(?-i:REKORDBOX DID NOT OPEN)|cable-in-rekordbox', "the stock player's own sources on the SOURCE screen (its link to the DJ "
+     'software over LAN or USB, a USB that software exported, and the notice when that source did not open), named as '
+     'the unit names them, and a preview file '
      'name. Stock functions are not brand use (owner, 2026-11-16)'),
 ]
 ALLOWED = re.compile('|'.join(f'(?:{a})' for a, _ in ALLOW), re.I | re.M)

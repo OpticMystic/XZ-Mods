@@ -33,6 +33,9 @@
 #define XZ_SHELL_BROWSE_QUERY 64    /* search buffer bytes, NUL included */
 #define XZ_SHELL_TAG_LIST_MAX 100
 
+/* SET_SOURCE {id = USB1 / USB2, value = XZ_SHELL_SOURCE_CLASSIC}: open that stick in the CLASSIC browser (the list MENU
+   of a stick listed by folder offers it; the runtime runs the stick's own USB key, which needs an encoder push). */
+#define XZ_SHELL_SOURCE_CLASSIC 0x7f00
 enum xz_shell_browse_op {
  XZ_SHELL_BROWSE_REQUEST_WINDOW=1, /* value = first row wanted; XZ_SHELL_BROWSE_WINDOW rows */
  XZ_SHELL_BROWSE_OPEN,             /* value = folder row id: enter it */
@@ -153,6 +156,10 @@ struct xz_shell_browse_model {
  uint32_t cue_track;                    /* BF_CUES: the track id the cues belong to */
  const struct xz_shell_cue_entry *cues;
  int cue_count;
+ /* The source is a USB stick without a rekordbox library, listed by folder (1; 2: its library could not be read). Rows
+    are music files by file name. folder_unread: the shown FOLDER level is still being read (no rows yet, not "empty");
+    stick_reading: other folders still are, so TRACK and SEARCH do not reach every file yet. */
+ int by_folder, folder_unread, stick_reading;
 };
 /* The list MENU panel, by list (newer players' context menus, XZ manual pp.83-89):
    any track row       ADD TO TAG LIST / REMOVE FROM TAG LIST (RF_TAGGED), CUE/LOOP LIST (BF_CUES for that

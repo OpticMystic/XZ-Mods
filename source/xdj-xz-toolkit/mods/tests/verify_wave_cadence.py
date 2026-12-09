@@ -37,8 +37,8 @@ else:
     flags+=['-march=armv7-a','-mfpu=vfpv3-d16','-mfloat-abi=softfp']
 units=['shell/shell.c','shell/shell_draw.c','shell/shell_play.c','shell/shell_wave.c','shell/shell_browse.c',
        'shell/shell_settings.c','shell/shell_info.c','shell/shell_source.c','ui/ui_draw.c','ui/pictures.c','ui/cable_anim.c','ui/ram_notice.c',
-       'shell_runtime_core.c','shell_library.c','shell_playlists.c','shell_mysettings.c','my_settings.c',
-       'shell_utility.c','pdb/pdb.c','ui/ui.c','key/native_browse.c',
+       'shell_runtime_core.c','shell_library.c','usb_folders.c', 'usb_file_info.c','shell_playlists.c','shell_mysettings.c','my_settings.c',
+       'shell_utility.c','pdb/pdb.c','onelib/onelib.c','onelib/onelib_crypto.c','ui/ui.c','key/native_browse.c',
        # The shell's MASTER REC mark reads the recorder through the shared poller (on the host, its stand-in state).
        'recorder_poll.c','recorder_state_stub.c']
 sys.path.insert(0,str(root/'shell'))

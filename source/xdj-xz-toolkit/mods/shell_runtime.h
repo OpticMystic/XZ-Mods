@@ -147,7 +147,9 @@ void xz_shell_runtime_notice(const char *text);
    rekordbox_action: the action of the press about to reach xz_shell_runtime_key, set under the UI lock on the
    same input thread just before it. */
 void xz_shell_runtime_rekordbox_action(int action);
-/* SOURCE screen LINK and EXPORT MODE tiles. A select queues the slot's stock key (0 LINK, 1 REKORDBOX); it
+/* SOURCE screen tiles that open in the CLASSIC browser: LINK, REKORDBOX, and USB 1 / USB 2 holding a stick MODERN
+   does not list (no export, or CAN'T READ). A select queues the slot's stock key (0 LINK, 1 REKORDBOX, 2 USB 1,
+   3 USB 2); it
    runs only on the native key task, where stock's own key handlers run: ui_runtime.c takes it right after
    the encoder push that selected it (UiKey_EncoderPush runs on Ui_EventTask) and calls the stock handler.
    A touch select cannot run it (the touch thread is not that task): the shell says so. Returns -1 when

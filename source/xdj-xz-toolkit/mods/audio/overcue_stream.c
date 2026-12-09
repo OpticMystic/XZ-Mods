@@ -45,6 +45,66 @@ int xz_oc_worker_schedule(void){
     return 0;
 }
 struct window { int64_t first; float *pcm[3]; unsigned masks; int access, valid; };
+/* The deck's own audio, as the audio thread sees it, for lining the stems up: blocks of the track at their source
+   positions. Without key lock the blocks follow each other. With MASTER TEMPO on, the stock time-stretcher reads the
+   track in its own pattern, and a capture that began again at every block that did not continue the last one never
+   held more than one block (unit, r199, both decks: 280 frames, never the 1024 an estimate needs, so prepared stems
+   never lined up while key lock was on, and the deck played its full mix as if the stem controls did nothing).
+   Blocks are kept by position instead: up to CAPTURE_RUNS runs, all within CAPTURE_SPAN frames, and the estimate
+   correlates each run at its own place. A block that continues the newest run extends it; one already held adds
+   nothing; one elsewhere in the span opens a run. Blocks outside the span are counted: CAPTURE_STRAY of them in a row
+   (the deck moved: a seek, a jump) and the capture begins again there. */
+#define CAPTURE_RUNS 32u
+#define CAPTURE_SPAN 22050
+#define CAPTURE_STRAY 8u
+struct capture_run { int64_t position; uint32_t at, count; };
+struct deck_capture {
+    size_t count;            /* frames held, all runs */
+    int64_t low, high;       /* the runs' span: [low, high) */
+    unsigned runs, stray;
+    struct capture_run run[CAPTURE_RUNS];
+    float pcm[CAPTURE*2];
+};
+/* The capture is one run of `frames` frames from `position`, already in pcm (the track file's decode). */
+static void capture_whole(struct deck_capture *c,int64_t position,size_t frames){
+    c->runs=1;c->stray=0;c->count=frames;c->low=position;c->high=position+(int64_t)frames;
+    c->run[0]=(struct capture_run){position,0,(uint32_t)frames};
+}
+/* Audio thread, holding the capture (its state 1): one block of the deck's track. */
+static void capture_add(struct deck_capture *c,const float *pcm,size_t frames,int64_t position){
+    if(!c->count)c->runs=0;
+    if(c->count>=CAPTURE||!frames)return;
+    int64_t end=position+(int64_t)frames;
+    if(c->runs){
+        struct capture_run *last=&c->run[c->runs-1];
+        int64_t last_end=last->position+(int64_t)last->count;
+        if(position>=last->position&&position<=last_end&&end>last_end&&last->at+last->count==c->count){
+            size_t skip=(size_t)(last_end-position),n=frames-skip;
+            if(n>CAPTURE-c->count)n=CAPTURE-c->count;
+            memcpy(c->pcm+c->count*2,pcm+skip*2,n*2*sizeof(float));
+            last->count+=(uint32_t)n;c->count+=n;
+            if(last_end+(int64_t)n>c->high)c->high=last_end+(int64_t)n;
+            c->stray=0;return;
+        }
+        for(unsigned k=0;k<c->runs;k++)
+            if(position>=c->run[k].position&&end<=c->run[k].position+(int64_t)c->run[k].count){c->stray=0;return;}
+        int64_t low=position<c->low?position:c->low,high=end>c->high?end:c->high;
+        if(high-low<=CAPTURE_SPAN){
+            if(c->runs>=CAPTURE_RUNS)return;
+            size_t n=frames;if(n>CAPTURE-c->count)n=CAPTURE-c->count;
+            memcpy(c->pcm+c->count*2,pcm,n*2*sizeof(float));
+            c->run[c->runs++]=(struct capture_run){position,(uint32_t)c->count,(uint32_t)n};
+            c->count+=n;c->low=low;
+            if(position+(int64_t)n>c->high)c->high=position+(int64_t)n;
+            c->stray=0;return;
+        }
+        if(++c->stray<CAPTURE_STRAY)return;
+    }
+    size_t n=frames<CAPTURE?frames:CAPTURE;
+    memcpy(c->pcm,pcm,n*2*sizeof(float));
+    c->run[0]=(struct capture_run){position,0,(uint32_t)n};
+    c->runs=1;c->count=n;c->low=position;c->high=position+(int64_t)n;c->stray=0;
+}
 #define MIX_CACHE_FRAMES 512u
 struct mix_frame {int64_t position,window_first;uint32_t epoch;float native[2],raw[2],mixed[2];};
 static int window_acquire(struct window *w){
@@ -62,9 +122,10 @@ struct xz_oc_stream {
     uint32_t rate;
     pthread_t worker;
     int running, published, state, capture_state;
-    int64_t desired, capture_position, previous_position;
-    size_t capture_count;
-    float capture[CAPTURE*2];
+    int64_t desired, previous_position;
+    struct deck_capture capture; /* audio thread while capture_state is 1, else the worker */
+    /* Audio thread writes, the worker's wait log reads (racy, diagnostics only): the last blocks seen. */
+    int64_t seen_position[8]; uint32_t seen_frames[8], seen_count;
     struct window window[4];
     void *window_block; size_t window_block_bytes; /* the unit: one mapping behind every window buffer */
     int loop_published;
@@ -106,6 +167,9 @@ struct xz_oc_stream {
     int files_closed; /* worker only */
     char gone_why[96]; /* worker only */
     char source[1024]; /* the track's path, for the stick it is on */
+    /* Worker writes, any thread reads (xz_oc_stream_diag): where the worker is, since when, and what the
+       alignment estimates gave. Diagnostics only. */
+    int diag_phase; uint32_t diag_since_ms, diag_said_ms, diag_estimates, diag_missing, diag_weak; float diag_best;
     /* A live stream (xz_oc_stream_open_live): the stems come from a page source, not from files. Store only. */
     int live;
     const struct xz_oc_page_source *live_source; void *live_context;
@@ -113,17 +177,21 @@ struct xz_oc_stream {
     /* A live stream lines up from the track file while the deck does not play (file_align, worker only): 0 not
        tried yet, 1 trying, 2 lined up from it, -1 not for this track (the playing deck lines it up). */
     int file_align; unsigned file_try; uint32_t file_at_ms; int64_t file_base;
+    /* A prepared stream lines up from the track file the same way, once the runtime has said how long the stock
+       reader's track is (xz_oc_stream_track_frames: atomic, set once). Never set (tests): the playing deck only. */
+    int file_ready;
     int64_t file_shift; /* deck frame f is file frame f - file_shift (the stock reader's length minus the file's) */
     struct xz_stem_media *media; uint64_t deck_frames;
     int aligned_from; /* enum xz_oc_aligned_from, worker writes */
     int32_t checked_milli; /* worker writes (atomic): the playing deck's offset in 1/1000 deck frames */
     /* The playing deck's check of a file's alignment: the audio thread fills verify[] while verify_wanted. */
     int verify_wanted, verify_state; /* atomics: verify_state 0 wanted, 1 the audio thread captures, 2 full */
-    int64_t verify_position; size_t verify_count;
-    float verify[CAPTURE*2];
+    struct deck_capture verify;
     unsigned verify_tries; int verify_differed; double verify_other; /* worker only */
     int64_t moved_at; uint32_t moved_ms; /* worker only: the deck's position last seen, and when it last changed */
     int short_flag, yield_next; /* worker only: counted in live_short; the next pass yields to a deck that is short */
+    int onair_flag; /* worker only: counted in onair_short */
+    uint32_t check_wait_ms; /* worker only: when a full check capture began to wait for the store (check_waits) */
     struct xz_oc_flat *retired; /* worker only: a store given up for a new alignment; freed at close (readers may hold it) */
     struct mix_frame mix_cache[MIX_CACHE_FRAMES];
 };
@@ -318,6 +386,13 @@ static uint32_t claims; /* pool claim order: a class that rises takes the next *
    150 s after its last page, once the first deck had built its whole track. */
 static int live_short;
 #define XZ_OC_LIVE_YIELD_LEAD_MS 30000u
+/* Prepared streams on air and short (atomic): playing, with less than XZ_OC_ONAIR_FLOOR_S of the store built ahead
+   and the track's end not built yet. Such a deck builds through another deck's track load, and prepared decks that are
+   paused or further ahead stand back for it. Unit, r202, 2026-12-04: every prepared worker stood back for a whole
+   track load (6 s and more, then the RAM copy of the new track's file), so a deck that had started with 4-6 s built
+   ran out: deck 1 played 1.75 s without its stems; in another run deck 2 came down to 0.13 s. */
+static int onair_short;
+#define XZ_OC_ONAIR_FLOOR_S 12u
 /* Worker, after alignment: the store asks the pool for room, slides its bubble after the playhead, builds a chunk. */
 static int flat_service(struct xz_oc_stream *s){
     if(!s->flat_policy||s->foreign||s->flat_failed)return 0;
@@ -503,46 +578,57 @@ static int gone_serve(struct xz_oc_stream *s){
     if(s->source_gone==1)keep_service(s);
     return s->source_gone!=0;
 }
-static double correlation(const float *native,const float *reference,size_t n,int lag,unsigned step,double *scale){
+/* reference[0] is deck frame capture->low - SEARCH: each run is compared at its own place. */
+static double correlation(const struct deck_capture *capture,const float *reference,int lag,unsigned step,double *scale){
     double cross=0,original=0,prepared=0;
-    const float *r=reference+(size_t)(SEARCH+lag)*2;
-    for(size_t i=0;i<n;i+=step)for(unsigned c=0;c<2;c++){
-        double a=native[i*2+c],b=r[i*2+c];cross+=a*b;original+=a*a;prepared+=b*b;
+    for(unsigned k=0;k<capture->runs;k++){
+        const struct capture_run *run=&capture->run[k];
+        const float *native=capture->pcm+(size_t)run->at*2;
+        const float *r=reference+(size_t)(run->position-capture->low+SEARCH+lag)*2;
+        for(size_t i=0;i<run->count;i+=step)for(unsigned c=0;c<2;c++){
+            double a=native[i*2+c],b=r[i*2+c];cross+=a*b;original+=a*a;prepared+=b*b;
+        }
     }
     if(original<0.00001||prepared<0.00001)return 0;
     if(scale)*scale=cross/prepared;
     return cross/sqrt(original*prepared);
 }
-static double fractional_correlation(const float *native,const float *reference,size_t n,double lag,double *scale){
+static double fractional_correlation(const struct deck_capture *capture,const float *reference,double lag,double *scale){
     int base=(int)floor(lag);double fraction=lag-base,cross=0,original=0,prepared=0;
-    const float *r=reference+(size_t)(SEARCH+base)*2;
-    for(size_t i=0;i<n;i++)for(unsigned c=0;c<2;c++){
-        double a=native[i*2+c],b=r[i*2+c]*(1-fraction)+r[(i+1)*2+c]*fraction;
-        cross+=a*b;original+=a*a;prepared+=b*b;
+    for(unsigned k=0;k<capture->runs;k++){
+        const struct capture_run *run=&capture->run[k];
+        const float *native=capture->pcm+(size_t)run->at*2;
+        const float *r=reference+(size_t)(run->position-capture->low+SEARCH+base)*2;
+        for(size_t i=0;i<run->count;i++)for(unsigned c=0;c<2;c++){
+            double a=native[i*2+c],b=r[i*2+c]*(1-fraction)+r[(i+1)*2+c]*fraction;
+            cross+=a*b;original+=a*a;prepared+=b*b;
+        }
     }
     if(original<0.00001||prepared<0.00001)return 0;
     if(scale)*scale=cross/prepared;return cross/sqrt(original*prepared);
 }
-/* One estimate of the offset from `count` deck frames captured at deck frame `position`: 1 with *offset_out, *scale_out
+/* One estimate of the offset from the deck frames captured (runs within [low, high)): 1 with *offset_out, *scale_out
    and *score_out; 0 not usable (no single clear peak), or with *missing set: the full mix there is not in yet (a live
    stream); -1 out of memory or unreadable. */
-static int align_estimate(struct xz_oc_stream *s,const float *capture,size_t count,int64_t position,double *offset_out,
+static int align_estimate(struct xz_oc_stream *s,const struct deck_capture *capture,double *offset_out,
                           double *scale_out,double *score_out,int *missing){
     *missing=0;
-    size_t native_count=count+SEARCH*2+2;
+    int64_t position=capture->low;
+    size_t native_count=(size_t)(capture->high-capture->low)+SEARCH*2+2;
     double first=(double)(position-SEARCH)*stem_rate(s)/s->rate;
     int64_t raw_first=(int64_t)floor(first);
     size_t raw_count=(size_t)ceil((double)native_count*stem_rate(s)/s->rate)+3;
     float *raw=malloc(raw_count*2*sizeof(float));float *reference=malloc(native_count*2*sizeof(float));
     if(!raw||!reference){free(raw);free(reference);return -1;}
     int read=prepared_read(s,0,raw_first,raw_count,raw);
-    if(read){free(raw);free(reference);if(read>0)*missing=1;return read<0?-1:0;} /* a live full mix that is not there yet: try again later */
+    __atomic_add_fetch(&s->diag_estimates,1,__ATOMIC_RELAXED);
+    if(read){free(raw);free(reference);if(read>0){*missing=1;__atomic_add_fetch(&s->diag_missing,1,__ATOMIC_RELAXED);}return read<0?-1:0;} /* a live full mix that is not there yet: try again later */
     for(size_t i=0;i<native_count;i++)for(unsigned c=0;c<2;c++)
         reference[i*2+c]=sample(raw,raw_count,first+(double)i*stem_rate(s)/s->rate-(double)raw_first,(int)c);
     double peaks[16];int locations[16];
     for(unsigned i=0;i<16;i++){peaks[i]=-1;locations[i]=-SEARCH*2;}
     for(int lag=-SEARCH+1;lag<SEARCH;lag++){
-        double score=correlation(capture,reference,count,lag,4,NULL);
+        double score=correlation(capture,reference,lag,4,NULL);
         int slot=0;
         for(int i=0;i<16;i++){
             if(abs(locations[i]-lag)<=3){slot=i;break;}
@@ -556,14 +642,15 @@ static int align_estimate(struct xz_oc_stream *s,const float *capture,size_t cou
         for(int part=-15;part<=15;part++){
             double candidate=locations[peak]+part*0.05;
             if(candidate<=-SEARCH||candidate>=SEARCH)continue;
-            double candidate_scale=1,score=fractional_correlation(capture,reference,count,candidate,&candidate_scale);
+            double candidate_scale=1,score=fractional_correlation(capture,reference,candidate,&candidate_scale);
             if(score>refined[peak]){refined[peak]=score;positions[peak]=candidate;}
             if(score>best_score){best_score=score;offset=candidate;scale=candidate_scale;}
         }
     }
     free(raw);free(reference);s->attempts++;
-    if(best_score<0.995||scale<0.1||scale>8)return 0;
-    for(unsigned peak=0;peak<16;peak++)if(fabs(positions[peak]-offset)>4&&refined[peak]>best_score-0.003)return 0;
+    s->diag_best=(float)best_score;
+    if(best_score<0.995||scale<0.1||scale>8){__atomic_add_fetch(&s->diag_weak,1,__ATOMIC_RELAXED);return 0;}
+    for(unsigned peak=0;peak<16;peak++)if(fabs(positions[peak]-offset)>4&&refined[peak]>best_score-0.003){__atomic_add_fetch(&s->diag_weak,1,__ATOMIC_RELAXED);return 0;}
     *offset_out=offset;*scale_out=scale;*score_out=best_score;
     return 1;
 }
@@ -579,9 +666,9 @@ static int confirm(struct xz_oc_stream *s,double offset,double scale,double best
 }
 static int align(struct xz_oc_stream *s){
     double offset=0,scale=1,best_score=0;int missing;
-    int got=align_estimate(s,s->capture,s->capture_count,s->capture_position,&offset,&scale,&best_score,&missing);
+    int got=align_estimate(s,&s->capture,&offset,&scale,&best_score,&missing);
     if(got<=0)return got;
-    return confirm(s,offset,scale,best_score,s->capture_position);
+    return confirm(s,offset,scale,best_score,s->capture.low);
 }
 /* ---- a live stream on a deck that does not play: line up from the track file ----
    The stream lines the stems up with what the deck plays by correlating the deck's audio with the full mix. A deck
@@ -595,7 +682,7 @@ static int align(struct xz_oc_stream *s){
 static const unsigned file_seconds[FILE_PLACES]={0,1,3,6,10,15,20,30,45,60};
 static void file_say(struct xz_oc_stream *s,const char *what){
     if(!xz_log)return;
-    char line[240];snprintf(line,sizeof line,"STEMS live: %s",what);xz_log(line);(void)s;
+    char line[240];snprintf(line,sizeof line,"STEMS %s: %s",s->live?"live":"prepared",what);xz_log(line);
 }
 static void file_close(struct xz_oc_stream *s){if(s->media){xz_stem_media_close(s->media);s->media=NULL;}}
 /* Worker, a live stream not aligned yet: one place tried. 1 aligned from the file; 0 not (yet); -1 unreadable. */
@@ -636,12 +723,13 @@ static int file_align_step(struct xz_oc_stream *s){
     int64_t at=s->file_base+(int64_t)file_seconds[s->file_try]*s->rate;
     int result=0;
     if((uint64_t)at+CAPTURE>=xz_stem_media_frames(s->media))s->file_try++;
-    else if(xz_stem_media_read(s->media,at-s->file_shift,CAPTURE,s->capture)){
+    else if(xz_stem_media_read(s->media,at-s->file_shift,CAPTURE,s->capture.pcm)){
         file_say(s,"the track file stopped reading; the deck's own audio will line it up once it plays");
         file_close(s);s->file_align=-1;
     }else{
         double offset=0,scale=1,score=0;int missing=0;
-        int got=align_estimate(s,s->capture,CAPTURE,at,&offset,&scale,&score,&missing);
+        capture_whole(&s->capture,at,CAPTURE);
+        int got=align_estimate(s,&s->capture,&offset,&scale,&score,&missing);
         if(got<0)result=-1;
         else if(!got&&missing){} /* that part of the full mix is not in yet: the same place again later */
         else{
@@ -653,7 +741,7 @@ static int file_align_step(struct xz_oc_stream *s){
             }
         }
     }
-    s->capture_count=0;
+    s->capture.count=0;
     __atomic_store_n(&s->capture_state,result>0?3:0,__ATOMIC_RELEASE);
     if(result>0){__atomic_store_n(&s->verify_state,0,__ATOMIC_RELEASE);__atomic_store_n(&s->verify_wanted,1,__ATOMIC_RELEASE);}
     return result;
@@ -682,7 +770,7 @@ static void flat_retire(struct xz_oc_stream *s){
 static int file_check(struct xz_oc_stream *s){
     if(!__atomic_load_n(&s->verify_wanted,__ATOMIC_ACQUIRE)||__atomic_load_n(&s->verify_state,__ATOMIC_ACQUIRE)!=2)return 0;
     double offset=0,scale=1,score=0;int missing=0;
-    int got=align_estimate(s,s->verify,s->verify_count,s->verify_position,&offset,&scale,&score,&missing);
+    int got=align_estimate(s,&s->verify,&offset,&scale,&score,&missing);
     char line[200];int again=0;
     if(got>0){
         double diff=offset-s->offset;
@@ -696,7 +784,7 @@ static int file_check(struct xz_oc_stream *s){
             __atomic_store_n(&s->verify_wanted,0,__ATOMIC_RELEASE);
             __atomic_store_n(&s->checked_milli,(int32_t)lround(offset*1000),__ATOMIC_RELAXED);__atomic_store_n(&s->aligned_from,XZ_OC_ALIGNED_FILE_CORRECTED,__ATOMIC_RELAXED);
             flat_retire(s);
-            s->confirmations=0;s->file_align=-1;s->capture_count=0;
+            s->confirmations=0;s->file_align=-1;s->capture.count=0;
             __atomic_store_n(&s->capture_state,0,__ATOMIC_RELEASE); /* the audio thread captures; align() takes over */
             again=1;
         }else{s->verify_differed=1;s->verify_other=offset;}
@@ -705,15 +793,67 @@ static int file_check(struct xz_oc_stream *s){
         file_say(s,"the playing deck gave no clear check of the track file's alignment in 40 tries; kept");
         __atomic_store_n(&s->verify_wanted,0,__ATOMIC_RELEASE);
     }
-    s->verify_count=0;__atomic_store_n(&s->verify_state,0,__ATOMIC_RELEASE);
+    s->verify.count=0;__atomic_store_n(&s->verify_state,0,__ATOMIC_RELEASE);
     return again;
+}
+/* Worker, prepared stream: 1 while the playing deck's check (file_check) should wait for the store. Its estimate
+   holds this worker for about a second, and just after PLAY the store is only a second or so ahead: the playhead
+   caught up with the build in that second (unit, r205: lead 0.95 s -> 0.09 s, then 7,820-10,700 one-frame blocks
+   without stems). The alignment it checks is already in use, so it waits until the store is 3 s ahead or up to
+   the track's end, at most 8 s from when its capture was full. No store: no wait. */
+static int check_waits(struct xz_oc_stream *s){
+    if(!__atomic_load_n(&s->verify_wanted,__ATOMIC_ACQUIRE)||__atomic_load_n(&s->verify_state,__ATOMIC_ACQUIRE)!=2){
+        s->check_wait_ms=0;return 0;
+    }
+    const struct xz_oc_flat *flat=!s->flat_failed&&!s->flat_released&&!s->flat_yielding?s->flat:NULL;
+    if(!flat)return 0;
+    uint32_t now=worker_ms();
+    if(!s->check_wait_ms)s->check_wait_ms=now?now:1u;
+    if((uint32_t)(now-s->check_wait_ms)>=8000u)return 0;
+    int64_t desired=__atomic_load_n(&s->desired,__ATOMIC_ACQUIRE);
+    if(desired<0)return 0;
+    int reverse=__atomic_load_n(&s->reverse,__ATOMIC_RELAXED);
+    uint64_t lead=0,behind=0;xz_oc_flat_reach(flat,desired,reverse,&lead,&behind);
+    int to_end=lead&&(reverse?(uint64_t)desired<=lead:(uint64_t)desired+lead>=flat->frames);
+    return !to_end&&lead<(uint64_t)s->rate*3u;
+}
+/* Worker: where it is (xz_oc_stream_diag). 1 the stick went, 2 live, 3 store first waits for the USB, 4 lining up,
+   5 waits for its RAM copy, 6 not lined up and nothing captured to try, 7 lined up. A stream that is still not
+   lined up says where it waits in the log every 15 s, so a deck whose stems never come is never silent. */
+extern uint32_t xz_oc_usb_waiting;
+static void diag_phase(struct xz_oc_stream *s,int phase){
+    if(__atomic_load_n(&s->diag_phase,__ATOMIC_RELAXED)==phase)return;
+    uint32_t now=worker_ms();__atomic_store_n(&s->diag_since_ms,now?now:1u,__ATOMIC_RELAXED);__atomic_store_n(&s->diag_phase,phase,__ATOMIC_RELAXED);
+}
+static void diag_say(struct xz_oc_stream *s,int aligned){
+    uint32_t now=worker_ms(),since=__atomic_load_n(&s->diag_since_ms,__ATOMIC_RELAXED);
+    if(aligned||!xz_log||!since||(uint32_t)(now-since)<10000u||(s->diag_said_ms&&(uint32_t)(now-s->diag_said_ms)<15000u))return;
+    s->diag_said_ms=now?now:1u;
+    char seen[160];size_t used=0;seen[0]=0;
+    uint32_t newest=__atomic_load_n(&s->seen_count,__ATOMIC_RELAXED);
+    for(uint32_t k=newest>6u?newest-6u:0u;k<newest&&used<sizeof seen;k++){
+        int n=snprintf(seen+used,sizeof seen-used," %lld+%u",(long long)s->seen_position[k%8u],(unsigned)s->seen_frames[k%8u]);
+        if(n<0)break;used+=(size_t)n;
+    }
+    char line[480];snprintf(line,sizeof line,"STEMS wait: phase %d for %u s; capture %d (%u frames in %u runs over %lld), last blocks%s; estimates %u (no full mix %u, no clear peak %u, best %.4f), "
+        "confirmations %d, store_first %d ram_only %d pinned %d pin_tried %d live %d gone %d, USB waiters %u, USB busy %d",
+        __atomic_load_n(&s->diag_phase,__ATOMIC_RELAXED),(unsigned)((uint32_t)(now-since)/1000u),__atomic_load_n(&s->capture_state,__ATOMIC_ACQUIRE),
+        (unsigned)s->capture.count,s->capture.runs,(long long)(s->capture.high-s->capture.low),seen,__atomic_load_n(&s->diag_estimates,__ATOMIC_RELAXED),__atomic_load_n(&s->diag_missing,__ATOMIC_RELAXED),
+        __atomic_load_n(&s->diag_weak,__ATOMIC_RELAXED),(double)s->diag_best,s->confirmations,s->store_first,s->ram_only,s->pinned,s->pin_tried,s->live,
+        s->source_gone,__atomic_load_n(&xz_oc_usb_waiting,__ATOMIC_RELAXED),xz_ram_track_load_busy?xz_ram_track_load_busy():-1);
+    xz_log(line);
 }
 static void *stream_worker(void *context){
     struct xz_oc_stream *s=context;int aligned=0;
     if(xz_oc_worker_schedule()){__atomic_store_n(&s->state,XZ_OC_ERROR,__ATOMIC_RELEASE);return NULL;}
     while(__atomic_load_n(&s->running,__ATOMIC_ACQUIRE)){
-        if(gone_serve(s)){struct timespec rest={0,20000000};nanosleep(&rest,NULL);continue;}
+        diag_say(s,aligned);
+        if(gone_serve(s)){
+            if(s->onair_flag){__atomic_sub_fetch(&onair_short,1,__ATOMIC_RELAXED);s->onair_flag=0;}
+            diag_phase(s,1);struct timespec rest={0,20000000};nanosleep(&rest,NULL);continue;
+        }
         if(s->live){
+            diag_phase(s,aligned?7:2);
             /* Store only. Alignment waits for the full-mix pages around the captured audio; then the store is fed
                page by page. Nothing here touches a window or a stick. */
             if(!aligned&&__atomic_load_n(&s->capture_state,__ATOMIC_ACQUIRE)==2){
@@ -724,7 +864,7 @@ static void *stream_worker(void *context){
                     if(s->aligned_from!=XZ_OC_ALIGNED_FILE_CORRECTED)__atomic_store_n(&s->aligned_from,XZ_OC_ALIGNED_PLAYING,__ATOMIC_RELAXED);
                     file_close(s);if(s->file_align>=0&&s->file_align!=2)s->file_align=-1;
                 }
-                else { s->capture_count=0; __atomic_store_n(&s->capture_state,0,__ATOMIC_RELEASE); }
+                else { s->capture.count=0; __atomic_store_n(&s->capture_state,0,__ATOMIC_RELEASE); }
             }
             /* Not playing (or not yet lined up while it plays): the track file lines it up. */
             if(!aligned){
@@ -794,18 +934,47 @@ static void *stream_worker(void *context){
             struct timespec pause={0,s->flat_released||s->yield_next?20000000:s->flat_stepped?1000000:20000000};nanosleep(&pause,NULL);continue;
         }
         int store_first=s->store_first&&!s->flat_failed&&!s->foreign;
+        /* On air and short: the deck plays (its position moved in the last half second) and its store holds less
+           than XZ_OC_ONAIR_FLOOR_S ahead, short of the track's end. */
+        int on_air_short=0;
+        {
+            int64_t desired=__atomic_load_n(&s->desired,__ATOMIC_ACQUIRE);uint32_t now=worker_ms();
+            if(desired!=s->moved_at){s->moved_at=desired;s->moved_ms=now?now:1u;}
+            const struct xz_oc_flat *flat=aligned&&!s->flat_failed&&!s->flat_released?s->flat:NULL;
+            if(flat&&desired>=0&&s->moved_ms&&(uint32_t)(now-s->moved_ms)<500u){
+                int reverse=__atomic_load_n(&s->reverse,__ATOMIC_RELAXED);
+                uint64_t lead=0,behind=0;xz_oc_flat_reach(flat,desired,reverse,&lead,&behind);
+                int to_end=lead&&(reverse?(uint64_t)desired<=lead:(uint64_t)desired+lead>=flat->frames);
+                on_air_short=!to_end&&lead<(uint64_t)s->rate*XZ_OC_ONAIR_FLOOR_S;
+            }
+            if(on_air_short!=s->onair_flag){__atomic_add_fetch(&onair_short,on_air_short?1:-1,__ATOMIC_RELAXED);s->onair_flag=on_air_short;}
+        }
         /* Store first reads the stem files on the stick. A loading track, and the RAM copy of a playing
-           track's own file, have the stick first (ram/budget.h). */
-        if(store_first&&!s->pinned&&!s->flat_released&&xz_ram_track_load_busy&&xz_ram_track_load_busy()){
-            struct timespec wait={0,20000000};nanosleep(&wait,NULL);continue;
+           track's own file, have the stick first (ram/budget.h); a deck on air and short goes on building. */
+        if(store_first&&!s->pinned&&!s->flat_released&&!on_air_short&&xz_ram_track_load_busy&&xz_ram_track_load_busy()){
+            diag_phase(s,3);struct timespec wait={0,20000000};nanosleep(&wait,NULL);continue;
         }
         /* Alignment reads the prepared full mix: with stems from a RAM copy, not before the copy is in RAM. */
         if(!aligned&&!(s->ram_only&&!s->pinned&&!store_first)&&__atomic_load_n(&s->capture_state,__ATOMIC_ACQUIRE)==2){
+            diag_phase(s,4);
             int result=align(s);
             if(result<0){__atomic_store_n(&s->state,XZ_OC_ERROR,__ATOMIC_RELEASE);break;}
-            if(result>0){aligned=1;__atomic_store_n(&s->capture_state,3,__ATOMIC_RELEASE);}
-            else { s->capture_count=0; __atomic_store_n(&s->capture_state,0,__ATOMIC_RELEASE); }
+            if(result>0){
+                aligned=1;__atomic_store_n(&s->capture_state,3,__ATOMIC_RELEASE);
+                if(s->aligned_from!=XZ_OC_ALIGNED_FILE_CORRECTED)__atomic_store_n(&s->aligned_from,XZ_OC_ALIGNED_PLAYING,__ATOMIC_RELAXED);
+                file_close(s);if(s->file_align==0||s->file_align==1)s->file_align=-1;
+            }
+            else { s->capture.count=0; __atomic_store_n(&s->capture_state,0,__ATOMIC_RELEASE); }
         }
+        /* Not playing (or not lined up yet while it plays): the track file lines it up, as for a live stream, so
+           levels set before PLAY apply from its first block; the playing deck's audio then checks it (file_check).
+           Before 2026-12-04 a cued prepared deck played its full mix until ~0.4-5 s of its audio had lined it up. */
+        if(!aligned&&!s->foreign&&!(s->ram_only&&!s->pinned&&!store_first)&&__atomic_load_n(&s->file_ready,__ATOMIC_ACQUIRE)){
+            if(s->file_align==0||s->file_align==1)diag_phase(s,4);
+            int result=file_align_step(s);
+            if(result<0){__atomic_store_n(&s->state,XZ_OC_ERROR,__ATOMIC_RELEASE);break;}
+            if(result>0)aligned=1;
+        }else if(aligned&&!check_waits(s)&&file_check(s))aligned=0;
         if(!store_first&&!s->foreign&&!s->pinned&&!s->flat_released&&xz_oc_assets_pin_supported()&&(s->ram_only||!s->pin_tried)){
             /* The track comes first: the copy of this deck's stem files to RAM starts here, on the stream's own
                worker, after the track load's quiet window and when no other deck is copying. Until it is done
@@ -821,9 +990,11 @@ static void *stream_worker(void *context){
                 if(pinned>0){s->pinned=1;ram_bytes_publish(s);}
             }
             __atomic_store_n(&s->waiting_ram,s->ram_only&&!s->pinned&&s->pin_tried,__ATOMIC_RELAXED);
-            if(s->ram_only&&!s->pinned){struct timespec wait={0,50000000};nanosleep(&wait,NULL);continue;}
+            if(s->ram_only&&!s->pinned){diag_phase(s,5);struct timespec wait={0,50000000};nanosleep(&wait,NULL);continue;}
         }
-        if(aligned&&flat_service(s)<0){__atomic_store_n(&s->state,XZ_OC_ERROR,__ATOMIC_RELEASE);break;}
+        /* Paused, or further ahead: the store stands back while another prepared deck is on air and short. */
+        int stand_back=!on_air_short&&__atomic_load_n(&onair_short,__ATOMIC_RELAXED)>0;
+        if(aligned&&!stand_back&&flat_service(s)<0){__atomic_store_n(&s->state,XZ_OC_ERROR,__ATOMIC_RELEASE);break;}
         const struct xz_oc_flat *flat=aligned&&!s->flat_failed&&!s->flat_yielding?s->flat:NULL;
         if(flat&&(s->flat_released||xz_oc_flat_covers_toward(flat,__atomic_load_n(&s->desired,__ATOMIC_ACQUIRE),s->rate*2u,
                                                                __atomic_load_n(&s->reverse,__ATOMIC_RELAXED)))){
@@ -876,9 +1047,11 @@ static void *stream_worker(void *context){
             }
             __atomic_store_n(&s->state,ready?XZ_OC_READY:XZ_OC_BUFFERING,__ATOMIC_RELEASE);
         }
+        diag_phase(s,aligned?7:6);
         struct timespec delay={0,5000000};nanosleep(&delay,NULL);
     }
     if(s->short_flag){__atomic_sub_fetch(&live_short,1,__ATOMIC_RELAXED);s->short_flag=0;}
+    if(s->onair_flag){__atomic_sub_fetch(&onair_short,1,__ATOMIC_RELAXED);s->onair_flag=0;}
     /* Stopped on an error: a stick that goes is still answered, by closing the files, until the stream closes. */
     while(__atomic_load_n(&s->running,__ATOMIC_ACQUIRE)){
         gone_serve(s);struct timespec rest={0,20000000};nanosleep(&rest,NULL);
@@ -1104,6 +1277,11 @@ static size_t flat_mix(struct xz_oc_stream *s,const struct xz_oc_flat *flat,cons
     __atomic_fetch_add(&s->blocks,1,__ATOMIC_RELAXED);
     return frames;
 }
+void xz_oc_stream_track_frames(struct xz_oc_stream *s,uint64_t deck_frames){
+    if(!s||s->live||!deck_frames||__atomic_load_n(&s->file_ready,__ATOMIC_ACQUIRE))return;
+    s->deck_frames=deck_frames;
+    __atomic_store_n(&s->file_ready,1,__ATOMIC_RELEASE);
+}
 size_t xz_oc_stream_mix4_trace(struct xz_oc_stream *s,float *pcm,size_t frames,int64_t position,const float levels[4],uint32_t out[16]){
     if(out){memset(out,0,64);out[4]=UINT32_MAX;}
     if(!s||!pcm||!frames||frames>65536||position<0)return 0;
@@ -1124,28 +1302,19 @@ size_t xz_oc_stream_mix4_trace(struct xz_oc_stream *s,float *pcm,size_t frames,i
     int live_wanted=s->live&&(plan_masks(&requested)||requested.source!=1);
     __atomic_store_n(&s->request_masks,plan_masks(&requested)|(live_wanted?1u<<12:0u),__ATOMIC_RELEASE);
     __atomic_store_n(&s->desired,position,__ATOMIC_RELEASE);
+    {uint32_t k=s->seen_count%8u;s->seen_position[k]=position;s->seen_frames[k]=(uint32_t)frames;__atomic_store_n(&s->seen_count,s->seen_count+1u,__ATOMIC_RELAXED);}
     int expected=0;
     if(__atomic_compare_exchange_n(&s->capture_state,&expected,1,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)){
-        int64_t end=s->capture_position+(int64_t)s->capture_count;
-        if(!s->capture_count||position>end||position+(int64_t)frames<=s->capture_position){s->capture_position=position;s->capture_count=0;end=position;}
-        if(position<=end&&position+(int64_t)frames>end){
-            size_t skip=(size_t)(end-position),n=frames-skip;if(n>CAPTURE-s->capture_count)n=CAPTURE-s->capture_count;
-            memcpy(s->capture+s->capture_count*2,pcm+skip*2,n*2*sizeof(float));s->capture_count+=n;
-        }
-        __atomic_store_n(&s->capture_state,s->capture_count>=1024?2:0,__ATOMIC_RELEASE);
+        capture_add(&s->capture,pcm,frames,position);
+        __atomic_store_n(&s->capture_state,s->capture.count>=1024?2:0,__ATOMIC_RELEASE);
     }
     /* Stems lined up from the track file: the deck's own audio, once it plays, checks them (file_check). The same
        copy as the capture above, into its own buffer, only until the check is done. */
     if(__atomic_load_n(&s->verify_wanted,__ATOMIC_ACQUIRE)){
         int idle=0;
         if(__atomic_compare_exchange_n(&s->verify_state,&idle,1,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)){
-            int64_t end=s->verify_position+(int64_t)s->verify_count;
-            if(!s->verify_count||position>end||position+(int64_t)frames<=s->verify_position){s->verify_position=position;s->verify_count=0;end=position;}
-            if(position<=end&&position+(int64_t)frames>end){
-                size_t skip=(size_t)(end-position),n=frames-skip;if(n>CAPTURE-s->verify_count)n=CAPTURE-s->verify_count;
-                memcpy(s->verify+s->verify_count*2,pcm+skip*2,n*2*sizeof(float));s->verify_count+=n;
-            }
-            __atomic_store_n(&s->verify_state,s->verify_count>=CAPTURE?2:0,__ATOMIC_RELEASE);
+            capture_add(&s->verify,pcm,frames,position);
+            __atomic_store_n(&s->verify_state,s->verify.count>=CAPTURE?2:0,__ATOMIC_RELEASE);
         }
     }
     int aligned=__atomic_load_n(&s->capture_state,__ATOMIC_ACQUIRE)==3;
@@ -1163,17 +1332,26 @@ size_t xz_oc_stream_mix4_trace(struct xz_oc_stream *s,float *pcm,size_t frames,i
     /* Move to the store when a second ahead is built, stay while this block is: no flapping at the edge of
        a store that is still being built. */
     int reversed=__atomic_load_n(&s->reverse,__ATOMIC_RELAXED);
-    int use_flat=flat&&xz_oc_flat_bases(flat,position,frames,bases)&&(s->flat_active||
+    int held=flat&&xz_oc_flat_bases(flat,position,frames,bases);
+    int use_flat=held&&(s->flat_active||
         xz_oc_flat_covers_toward(flat,reversed?position+(int64_t)frames-1:position,(size_t)s->rate*(s->live?XZ_OC_LIVE_LEAD_S:1u),reversed));
+    int switching=plan_masks(&requested)!=plan_masks(&old);
+    /* A live stream has no windows: what the store does not hold is played as the full mix, at once. */
+    struct window *w=NULL;
+    if(!use_flat&&!s->live){
+        w=find_window(s,&requested,at,span,switching);
+        /* Short of a second ahead, a prepared stream's store still mixes a block it holds when no window does,
+           rather than the full mix: just after a cue the windows are not decoded yet (unit, r204: PLAY a second
+           after a seek, 30,283 one-frame blocks without stems while the store held them). A live stream keeps
+           its lead rule: its stems must not come and go at the edge of what has arrived. */
+        if(!w&&held)use_flat=1;
+    }
     s->flat_active=use_flat;
     if(use_flat){
         size_t mixed=flat_mix(s,flat,bases,pcm,frames,position,requested,old,previous,applied,out);
         xz_oc_flat_leave(flat);return mixed;
     }
     if(flat)xz_oc_flat_leave(flat);
-    int switching=plan_masks(&requested)!=plan_masks(&old);
-    /* A live stream has no windows: what the store does not hold is played as the full mix, at once. */
-    struct window *w=s->live?NULL:find_window(s,&requested,at,span,switching);
     int error=__atomic_load_n(&s->state,__ATOMIC_ACQUIRE)==XZ_OC_ERROR;
     if(error&&w){window_release(w);w=NULL;}
     int starved=0,fallback=0;
@@ -1256,6 +1434,19 @@ size_t xz_oc_stream_mix4_trace(struct xz_oc_stream *s,float *pcm,size_t frames,i
     if(w)window_release(w);return frames;
 }
 
+void xz_oc_stream_diag(struct xz_oc_stream *s,int32_t out[12]){
+    memset(out,0,12*sizeof(int32_t));if(!s)return;
+    uint32_t since=__atomic_load_n(&s->diag_since_ms,__ATOMIC_RELAXED);
+    out[0]=__atomic_load_n(&s->diag_phase,__ATOMIC_RELAXED);out[1]=since?(int32_t)(worker_ms()-since):0;
+    out[2]=__atomic_load_n(&s->capture_state,__ATOMIC_ACQUIRE);out[3]=(int32_t)s->capture.count;
+    out[4]=(int32_t)__atomic_load_n(&s->diag_estimates,__ATOMIC_RELAXED);out[5]=s->confirmations;
+    out[6]=(int32_t)__atomic_load_n(&s->diag_missing,__ATOMIC_RELAXED);out[7]=(int32_t)__atomic_load_n(&s->diag_weak,__ATOMIC_RELAXED);
+    out[8]=(int32_t)lroundf(s->diag_best*1000000.0f);
+    out[9]=(s->store_first?1:0)|(s->ram_only?2:0)|(s->pinned?4:0)|(s->pin_tried?8:0)|(s->live?16:0)|(s->source_gone?32:0)|
+           (s->foreign?64:0)|(s->flat_failed?128:0)|(__atomic_load_n(&s->engaged,__ATOMIC_RELAXED)?256:0);
+    out[10]=(int32_t)__atomic_load_n(&xz_oc_usb_waiting,__ATOMIC_RELAXED);
+    out[11]=xz_ram_track_load_busy?xz_ram_track_load_busy():-1;
+}
 void xz_oc_stream_status(struct xz_oc_stream *s,struct xz_oc_status *out){
     memset(out,0,sizeof(*out));if(!s){out->state=XZ_OC_ERROR;return;}
     out->state=__atomic_load_n(&s->state,__ATOMIC_ACQUIRE);
@@ -1275,6 +1466,7 @@ void xz_oc_stream_status(struct xz_oc_stream *s,struct xz_oc_status *out){
     out->store_need=__atomic_load_n(&s->store_need,__ATOMIC_RELAXED);out->store_class=__atomic_load_n(&s->store_class,__ATOMIC_RELAXED);
     out->store_lead_ms=__atomic_load_n(&s->store_lead_ms,__ATOMIC_RELAXED);out->store_behind_ms=__atomic_load_n(&s->store_behind_ms,__ATOMIC_RELAXED);
     out->stems_whole=__atomic_load_n(&s->stems_whole,__ATOMIC_RELAXED);
+    xz_oc_stream_diag(s,out->diag);
     if(__atomic_load_n(&s->capture_state,__ATOMIC_ACQUIRE)==3){
         out->aligned_from=__atomic_load_n(&s->aligned_from,__ATOMIC_RELAXED);out->aligned_offset=(float)s->offset;
         out->checked_offset=(float)__atomic_load_n(&s->checked_milli,__ATOMIC_RELAXED)/1000.0f;

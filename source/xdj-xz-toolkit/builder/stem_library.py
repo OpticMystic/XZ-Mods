@@ -4,7 +4,7 @@ import ctypes
 import os
 import shutil
 import sys
-from . import cache,rekordbox_pdb,overcue_writer as writer,managed_usb,stem_estimate
+from . import cache,rekordbox_pdb,overcue_writer as writer,managed_usb,stem_estimate,stick_library
 
 PAGE_SIZE=40
 UNSUPPORTED_DETAIL=('XZ Mods prepares and imports stems for WAV, AIFF, FLAC and MP3 tracks. AAC (M4A) and other formats are not supported yet. '
@@ -19,14 +19,14 @@ def discover():
         for number in range(26):
             root=Path(chr(65+number)+':/')
             if not kernel.GetLogicalDrives()&(1<<number) or kernel.GetDriveTypeW(str(root)) not in (2,3):continue
-            if root.joinpath(*rekordbox_pdb.EXPORT_PDB).is_file():
+            if stick_library.has_library(root):
                 label=ctypes.create_unicode_buffer(261)
                 kernel.GetVolumeInformationW(str(root),label,261,None,None,None,None,0)
                 found.append({'volume':str(root),'label':label.value or str(root),'removable':kernel.GetDriveTypeW(str(root))==2})
     elif sys.platform=='darwin':
         from .host import mac_volume
         for root in Path('/Volumes').iterdir():
-            if root.is_symlink() or not root.is_dir() or not root.joinpath(*rekordbox_pdb.EXPORT_PDB).is_file():continue
+            if root.is_symlink() or not root.is_dir() or not stick_library.has_library(root):continue
             try:
                 info=mac_volume(root)
                 if Path(info['volume_root'])!=root:continue
@@ -98,8 +98,9 @@ def stem_status(root,track,index,index_error):
 def browse(request,job):
     root=cache._safe_path(request['volume'])
     pdb=root.joinpath(*rekordbox_pdb.EXPORT_PDB)
-    if not pdb.is_file():raise ValueError('No exported music library found. Export your music to this USB for the XDJ-XZ from your DJ software, then refresh.')
-    tracks=rekordbox_pdb.library_tracks(cache._regular(pdb))
+    if not pdb.is_file():pdb=root.joinpath('PIONEER','rekordbox','exportLibrary.db')
+    if not stick_library.has_library(root):raise ValueError('No exported music library found. Export your music to this USB for the XDJ-XZ from your DJ software, then refresh.')
+    tracks=stick_library.tracks(root)
     query=str(request.get('query','')).casefold()[:200]
     filtered=sorted((t for t in tracks if query in (t['title']+' '+t['artist']+' '+t['file_path']).casefold()),key=lambda t:(t['artist'].casefold(),t['title'].casefold(),t['id']))
     wanted=request.get('status')

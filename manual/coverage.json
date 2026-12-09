@@ -719,6 +719,11 @@
    "path": "src-tauri/src/controller_notify.rs",
    "chapter": "desktop-app",
    "why": "the Windows notification for a report from the XZ"
+  },
+  {
+   "path": "source/xdj-xz-toolkit/mods/shell_library.c",
+   "chapter": "browse",
+   "why": "Device Library Plus: both rekordbox libraries listed once per track, and which decks load a track only in Device Library Plus"
   }
  ]
 }

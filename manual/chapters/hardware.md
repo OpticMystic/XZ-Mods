@@ -39,7 +39,7 @@ The XDJ-XZ from above: the browse section with the touch screen at the top centr
 | [[PUSH]] Rotary selector, push | Opens or changes the highlighted item in MODS. |
 | [[BUTTON ABOVE LINK]] | Does what you chose in MODS > PLAY > BUTTON ABOVE LINK. The default is INTERFACE. |
 | [[SHIFT]] + [[BUTTON ABOVE LINK]] | Hold [[SHIFT]] on either deck and press it. Does the second choice on the same page. The default is ITS OWN JOB. |
-| [[LINK]] | In CLASSIC, its normal job. In MODERN, the first press opens SOURCE with the LINK tile highlighted, and a second press opens the player's own LINK screen. With the screen switch key set to LINK it also switches the VJ.Tools view on and off. |
+| [[LINK]] | In CLASSIC, its normal job. In MODERN, the first press opens SOURCE with the LINK tile highlighted, and a second press opens LINK in the CLASSIC browser. With the screen switch key set to LINK it also switches the VJ.Tools view on and off. |
 | [[SHORTCUT]] | Opens the SHORTCUT screen. In MODERN this is MODERN's own SHORTCUT screen. |
 | [[LOAD]] | Loads the highlighted track into the deck that side controls: deck 1 or 3, deck 2 or 4. |
 | [[TIME MODE]], [[DECK QUANTIZE]] | Their normal job on decks 1 and 2. For decks 3 and 4, see [Quantize](performance#quantize) and [Four decks](four-decks). |
@@ -69,7 +69,7 @@ Both slots at their defaults. A press switches the interface, and SHIFT + press 
 | Choice | What the button does |
 |---|---|
 | MODS MENU | Opens and closes MODS. MODS then works with the rotary selector and [[BACK]]. |
-| ITS OWN JOB | Its normal job: the screen for playing a computer's or phone's library. In MODERN the player's own screen for it takes over until you are back on the play screen. |
+| ITS OWN JOB | Its normal job: the screen for playing a computer's or phone's library. In MODERN the CLASSIC browser for it takes over until you are back on the play screen. |
 | INTERFACE | Switches between MODERN and CLASSIC, with the same notice as MODS > SCREEN. |
 | VJ.TOOLS SCREEN | Switches the VJ.Tools screen on and off. Without an enabled, connected VJ.Tools link it says so instead. |
 | STEMS | Does what the STEMS button on the screen does: steps the stem buttons through their places in 2 DECKS, and shows or hides them in MODERN's 4 DECKS. |
@@ -80,7 +80,7 @@ Both slots at their defaults. A press switches the interface, and SHIFT + press 
 
 ## LINK and the VJ.Tools view
 
-When VJ.Tools on a computer is connected, the player's screen can show the VJ.Tools view instead of the play screen. MODS > CONNECT > VJ.TOOLS has a SCREEN SWITCH KEY with two choices:
+When VJ.Tools on a computer is connected, the XZ's screen can show the VJ.Tools view instead of the play screen. MODS > CONNECT > VJ.TOOLS has a SCREEN SWITCH KEY with two choices:
 
 ```nav vj-tools LINK and the VJ.Tools view
 ```

@@ -62,9 +62,10 @@ static void bench_apply(const struct xz_bench_request *q,struct xz_bench_result 
      ((unsigned)k->sync.reason&255u)<<8|((unsigned)(k->sync.master_deck+1)&255u)<<16);
    r->args[1]=k->sync.phase_error_us;r->args[2]=k->sync.correction_ppm;r->args[3]=(int32_t)k->bpm_x100;r->status=0;
   }else r->status=-EAGAIN;
- }else if(q->op==12&&d==2&&q->args[0]>=1&&q->args[0]<=3){
+ }else if(q->op==12&&d==2&&q->args[0]>=1&&q->args[0]<=4){
   /* Private diagnostic: capture what the mixer sends back over the loopback USB link (extra_decks.h).
-     args[0] 1 start (args[1] ms), 2 progress, 3 write the file. Reply: frames filled, frames wanted, done. */
+     args[0] 1 start all 8 channels (args[1] ms, at most 4000), 4 start the master pair only (at most 40000),
+     2 progress, 3 write the file. Reply: frames filled, frames wanted, done. */
   uint32_t out[3];int rc=xz_extra_decks_usb_capture(q->args[0],(uint32_t)q->args[1],out);
   r->args[0]=(int32_t)out[0];r->args[1]=(int32_t)out[1];r->args[2]=(int32_t)out[2];r->status=rc;
  }else if(q->op==4&&d==4&&q->args[0]>=0&&q->args[0]<=XZ_SHELL_WAVE_STEMS){
@@ -96,6 +97,18 @@ static void bench_apply(const struct xz_bench_request *q,struct xz_bench_result 
   r->args[2]=(int32_t)((shell.filter.off?1u:0u)|(xz_shell_filter_conditions(&shell.filter)?2u:0u)|
    (shell.filter.my_tags_any?4u:0u)|(shell.filter.my_tags&0xffffffu)<<8);
   r->args[3]=pub_tag_count;r->status=0;
+ }else if(q->op==31&&d<2&&q->args[0]==-5){
+  /* Test only, beat page (plusmain): what the deck has from stock once a track loads. a0 stock's playing BPM x100,
+     a1 the track's BPM x100 as stock shows it, a2 bar phase from stock's own clock (1..4, 0 unknown: no grid) |
+     MODERN's grid beats << 4 (capped), a3 SYNC on | locked << 1 | MASTER << 2 | playing << 3 | QUANTIZE << 4 |
+     total ms << 8 (seconds). */
+  const struct xz_shell_deck *md=&model.deck[d];
+  r->args[0]=(md->known&K(BPM))?md->bpm_x100:-1;
+  r->args[1]=md->track_bpm_x100;
+  r->args[2]=(int32_t)(((md->known&K(BAR_PHASE))?(unsigned)md->bar_phase&15u:0u)|((md->known&K(GRID))?(md->grid_count>0xfffffffu?0xfffffffu:md->grid_count)<<4:0u));
+  r->args[3]=(int32_t)((md->sync?1u:0u)|(md->sync_status==XZ_SHELL_SYNC_LOCKED?2u:0u)|(md->master?4u:0u)|(md->playing?8u:0u)|
+   (md->quantize_on?16u:0u)|((unsigned)(md->total_ms>0?md->total_ms/1000:0)&0xffffffu)<<8);
+  r->status=0;
  }else if(q->op==31&&d<2){
   /* Test only, deck page: a0 stock's registered hot cues (DjEngineIF::isRegisteredHotCue(channel, cue) for cue
      0..15, a bit each; the facade 0x4343c is called only with the PlayEngine in place, as runtime.c's transport),

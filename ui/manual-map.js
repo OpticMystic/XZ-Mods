@@ -515,7 +515,7 @@
     m.panel.hidden = false; m.stage.classList.add('has-panel');
     const how = screen.how.get(node.id);
     // The big picture: the screen at full size, its focusable parts outlined, the places a tap leads from marked.
-    const shot = h('img', { class: 'mm-big-img', src: node.img, alt: screen.title + (screen.states.length > 1 ? ', state ' + (m.state + 1) : '') + ", on the player's screen", width: node.w, height: node.h, decoding: 'async' });
+    const shot = h('img', { class: 'mm-big-img', src: node.img, alt: screen.title + (screen.states.length > 1 ? ', state ' + (m.state + 1) : '') + ", on the XZ's screen", width: node.w, height: node.h, decoding: 'async' });
     const marks = h('div', { class: 'mm-marks' });
     for (const [label, rect] of node.f) {
       if (!rect) continue;

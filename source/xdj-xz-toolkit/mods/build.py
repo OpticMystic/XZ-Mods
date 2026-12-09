@@ -288,6 +288,8 @@ def main() -> None:
                              "12.25 samples per pulse (firmware 1.26; default: 6480)")
     parser.add_argument("--dbtap", action="store_true",
                         help="test builds only: record the local database pipe traffic (dbtap.c) to /dev/shm/xzn-dbtap.bin")
+    parser.add_argument("--plustrace", action="store_true",
+                        help="test builds only: trace stock's keyed database selects (plustrace.c) to /dev/shm/xzn-plustrace.txt")
     parser.add_argument("--host-checks-only", action="store_true",
                         help="Run standalone settings host checks without building or deploying the runtime")
     parser.add_argument("--diary-version", help="XZ Mods runtime version for the USB diary; defaults to release-source.json")
@@ -431,7 +433,7 @@ def main() -> None:
                str(ROOT / "sync_link_plan.c"), str(ROOT / "sync_link_runtime.c"), str(ROOT / "jog_display.c"), str(ROOT / "jog_display_wave.c"), str(ROOT / "jog_display_runtime.c"),
                str(ROOT / "djlink_facts.c"), str(ROOT / "djlink_runtime.c"),
                str(ROOT / "link_clock.c"), str(ROOT / "link_policy.c"), str(ROOT / "link_runtime.c"),
-               str(ROOT / "stockdb.c"), str(ROOT / "shell_library.c"), str(ROOT / "shell_analysis.c"), str(ROOT / "shell_playlists.c"), str(ROOT / "shell_utility.c"), str(ROOT / "shell_mysettings.c"), str(ROOT / "my_settings.c"), str(ROOT / "pdb/pdb.c"),
+               str(ROOT / "stockdb.c"), str(ROOT / "shell_library.c"), str(ROOT / "usb_folders.c"), str(ROOT / "usb_file_info.c"), str(ROOT / "shell_analysis.c"), str(ROOT / "shell_playlists.c"), str(ROOT / "shell_utility.c"), str(ROOT / "shell_mysettings.c"), str(ROOT / "my_settings.c"), str(ROOT / "pdb/pdb.c"), str(ROOT / "onelib/onelib.c"), str(ROOT / "onelib/onelib_crypto.c"), str(ROOT / "plus_rows.c"), str(ROOT / "plus_rows_hook.c"),
                str(ROOT / "settings.c"), str(ROOT / "settings_internal.c"), str(ROOT / "usb_profile.c"),
                str(ROOT / "dj_profile.c"), str(ROOT / "dj_runtime.c"), str(ROOT / "dj_profile_write.c"), str(ROOT / "dj_folders.c"),
                str(ROOT / "dj_json.c"), str(ROOT / "dj_name_key.c"),
@@ -455,6 +457,8 @@ def main() -> None:
         command.insert(2, "-DXZ_SYNC_OBSERVATION=1")
     if args.dbtap:
         command.insert(command.index("-o"), str(ROOT / "dbtap.c"))
+    if args.plustrace:
+        command.insert(command.index("-o"), str(ROOT / "plustrace.c"))
     command[2:2] = player_defines(args)
     link_at_low_base(command, destination)
     result = inspect(destination)
@@ -518,7 +522,7 @@ def main() -> None:
         "decode-test": ["-I" + str(ROOT / "audio"), str(ROOT / "audio/stem_decode.c"),
                         str(ROOT / "audio/tests/test_decode.c"), "-lm"],
         "shell-runtime-test": [*(str(ROOT / "shell" / name) for name in SHELL_SOURCES), str(ROOT / "shell_runtime_core.c"),
-                               str(ROOT / "shell_library.c"), str(ROOT / "shell_playlists.c"), str(ROOT / "pdb/pdb.c"), str(ROOT / "test_shell_runtime.c")],
+                               str(ROOT / "shell_library.c"), str(ROOT / "usb_folders.c"), str(ROOT / "usb_file_info.c"), str(ROOT / "shell_playlists.c"), str(ROOT / "pdb/pdb.c"), str(ROOT / "onelib/onelib.c"), str(ROOT / "onelib/onelib_crypto.c"), str(ROOT / "test_shell_runtime.c")],
         "sync-native-test": [str(ROOT / "arcade/native_clock.c"), str(ROOT / "sync_native.c"), str(ROOT / "tests/test_sync_native.c")],
         "sync-link-plan-test": [str(ROOT / "sync_link_plan.c"), str(ROOT / "tests/test_sync_link_plan.c"), "-lm"],
         "sync-link-runtime-test": ["-pthread", str(ROOT / "sync_link_plan.c"), str(ROOT / "sync_link_runtime.c"), str(ROOT / "tests/test_sync_link_runtime.c"), "-lm"],

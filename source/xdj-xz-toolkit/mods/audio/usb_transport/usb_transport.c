@@ -84,6 +84,7 @@ struct xz_usb_transport {
     _Atomic(uint8_t *) capture;          /* diagnostic: where the worker copies device-to-host frames; NULL = idle */
     atomic_uint capture_filled;
     unsigned capture_capacity;
+    unsigned capture_first, capture_width; /* bytes: where a kept frame starts in the device's, and its size */
     unsigned packet_index;
     unsigned fade_limit;                 /* frames of jump fade (FADE_FRAMES; 0 in tests of queue identity) */
     uint64_t out_sequence, completed_sequence, last_input, last_output, last_completion, last_publish;
@@ -408,7 +409,12 @@ static int service(xz_usb_transport *t) {
             unsigned filled = load32(&t->capture_filled);
             for (unsigned i = 0; i < PACKETS; ++i) {
                 if (filled + counts[i] > t->capture_capacity) { atomic_store_explicit(&t->capture, NULL, memory_order_release); break; }
-                memcpy(capture + (size_t)filled * IN_BYTES, s->data + i * 1024u, (size_t)counts[i] * IN_BYTES);
+                if (t->capture_width == IN_BYTES)
+                    memcpy(capture + (size_t)filled * IN_BYTES, s->data + i * 1024u, (size_t)counts[i] * IN_BYTES);
+                else
+                    for (unsigned f = 0; f < counts[i]; ++f)
+                        memcpy(capture + ((size_t)filled + f) * t->capture_width,
+                               s->data + i * 1024u + f * IN_BYTES + t->capture_first, t->capture_width);
                 filled += counts[i];
             }
             store32(&t->capture_filled, filled);
@@ -533,9 +539,14 @@ static xz_usb_result open_with_io(const char *path, xz_usb_transport **out, cons
 }
 xz_usb_result xz_usb_transport_open(const char *path, xz_usb_transport **out) { return open_with_io(path, out, &real_io); }
 xz_usb_result xz_usb_transport_capture(xz_usb_transport *t, uint8_t *buffer, uint32_t capacity_frames) {
-    if (!t || !buffer || capacity_frames < 64) return XZ_USB_INVALID;
+    return xz_usb_transport_capture_channels(t, buffer, capacity_frames, 0, 8);
+}
+xz_usb_result xz_usb_transport_capture_channels(xz_usb_transport *t, uint8_t *buffer, uint32_t capacity_frames,
+                                                unsigned first, unsigned channels) {
+    if (!t || !buffer || capacity_frames < 64 || !channels || first + channels > 8) return XZ_USB_INVALID;
     if (load32(&t->state) != XZ_USB_RUNNING) return XZ_USB_STOPPED;
     if (atomic_load_explicit(&t->capture, memory_order_acquire)) return XZ_USB_BUSY;
+    t->capture_first = first * 3u; t->capture_width = channels * 3u; /* published by the release store below */
     t->capture_capacity = capacity_frames; store32(&t->capture_filled, 0);
     atomic_store_explicit(&t->capture, buffer, memory_order_release);
     return XZ_USB_OK;

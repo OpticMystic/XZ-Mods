@@ -230,15 +230,24 @@ def replaceable(stems, bundle):
     return owned_by_xz_mods(stems, bundle)
 
 
+def index_slot(track_id):
+    """(map, key) of a track's entry: export.pdb ids in "tracks"; a track only in Device Library Plus (id
+    stick_library.PLUS_BASE + content id) in "tracks_onelibrary" under its content id, as OverCue keys them."""
+    track_id = int(track_id)
+    if track_id >= 0x40000000:
+        return "tracks_onelibrary", str(track_id - 0x40000000)
+    return "tracks", str(track_id)
+
+
 def conflicts(index, track_id, file_path, bundle=None):
     """Entries to remove so tracks[track_id] -> (bundle, file_path) is the only entry for this file.
 
     Readers require every entry for a file_path to agree, so duplicates under other ids are stale too.
     """
-    key, found = str(track_id), []
+    slot, found = index_slot(track_id), []
     for name in ("tracks", "tracks_onelibrary"):
         for entry_key, entry in index.get(name, {}).items():
-            current = (name, entry_key) == ("tracks", key)
+            current = (name, entry_key) == slot
             if current and (entry.get("bundle"), entry.get("file_path")) == (bundle, file_path):
                 continue
             if current or entry.get("file_path") == file_path:
@@ -255,14 +264,14 @@ def _require_replaceable(index, stale, file_path, replaceable):
 
 def merge(index, track_id, entry, replaceable):
     """Return (new index or None when already current, replaced_previous). Refuse foreign entries."""
-    key, stale = str(track_id), conflicts(index, track_id, entry["file_path"], entry["bundle"])
-    if not stale and key in index.get("tracks", {}):
+    (table, key), stale = index_slot(track_id), conflicts(index, track_id, entry["file_path"], entry["bundle"])
+    if not stale and key in index.get(table, {}):
         return None, False
     _require_replaceable(index, stale, entry["file_path"], replaceable)
     merged = copy.deepcopy(index)
     for name, entry_key in stale:
         del merged[name][entry_key]
-    merged.setdefault("tracks", {})[key] = entry
+    merged.setdefault(table, {})[key] = entry
     return merged, bool(stale)
 
 
@@ -712,7 +721,8 @@ def _publish(usb_root, file_path, track_id, source_sha256, source_codec, roles_d
                 if pending.exists():
                     pending.unlink()
         published, _ = read_index(mods)
-        if published.get("tracks", {}).get(str(track_id), {}).get("bundle") != bundle or conflicts(published, track_id, file_path, bundle):
+        table, key = index_slot(track_id)
+        if published.get(table, {}).get(key, {}).get("bundle") != bundle or conflicts(published, track_id, file_path, bundle):
             raise ValueError("CDJMODS/index.json did not read back as written")
         if prepared_v2 is not None:
             overcue_index_v2.mark_pending(mods)

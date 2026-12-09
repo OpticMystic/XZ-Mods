@@ -564,14 +564,14 @@ function lookAvailable(){
   return settingsEditable()&&Boolean(W.settings)&&'interface' in W.settings&&Boolean(W.inspection.settings.schema?.fields?.some(field=>field.key==='interface'));
 }
 const LOOKS=[
-  {value:LOOK_NEW,id:'new',title:XZText('New interface'),tag:'Beta',
+  {value:LOOK_NEW,id:'new',title:XZText('MODERN'),tag:'Beta',
     text:XZText('Replaces the whole screen: bigger waveforms, a browse sidebar and a stems row with mute buttons.'),
     deck:'MODERN',video:()=>WIZARD_MEDIA.newVideo,poster:()=>WIZARD_MEDIA.newPoster,
     alt:'The new interface running on the XZ: two scrolling stem waveforms, a DRUMS, VOCAL and INST mute row, then the browse screen with its sidebar and track list.'},
-  {value:LOOK_STANDARD,id:'standard',title:XZText('Standard XDJ-XZ interface'),
-    text:XZText('Keeps the deck\'s own screen layout, as it is now. Classic themes can still restyle it.'),
+  {value:LOOK_STANDARD,id:'standard',title:XZText('CLASSIC'),
+    text:XZText('The XZ\'s normal screen, with the MODS menu added. Classic themes can restyle it.'),
     deck:'CLASSIC',video:()=>WIZARD_MEDIA.standardVideo,poster:()=>WIZARD_MEDIA.standardPoster,
-    alt:'The XDJ-XZ\'s own player screen with a track on each deck, captured from the deck.'}
+    alt:'The XZ\'s CLASSIC screen with a track on each deck, captured from the XZ.'}
 ];
 function lookMedia(look,selected){
   const playing=selected&&look.video()&&!reducedMotion();
@@ -628,7 +628,7 @@ function chooseLook(value,root){
 function stepLook(){
   const choice=W.settings.interface===LOOK_STANDARD?LOOK_STANDARD:LOOK_NEW;
   return [el('h3',{text:XZText('Choose the screen the XZ shows')}),
-    el('p',{class:'wz-lead',text:XZText('XZ Mods can draw the whole player screen itself, or keep the deck\'s own screen.')}),
+    el('p',{class:'wz-lead',text:XZText('XZ Mods can draw the whole screen itself, or keep the XZ\'s normal screen and add MODS to it.')}),
     el('div',{class:'wz-look-step',dataset:{choice:choice===LOOK_NEW?'new':'standard'}},
       el('div',{class:'wz-look',role:'radiogroup','aria-label':'Screen the XZ shows'},...LOOKS.map(look=>lookCard(look,choice))),
       lookLater(choice))];
@@ -648,7 +648,7 @@ function planLines(){
   else if(profile?.problem)lines.push({icon:'alert',tone:'warn',text:XZText('DJ profile ')+profile.name+XZText(' will not be saved'),detail:profile.problem});
   const changes=settingsChanges(),creates=ins.settings?.revision?.exists===false&&(writesLoader()||settingsEditable());
   if(changes.includes('interface')||(creates&&W.flow?.steps.includes('look')))
-    lines.push({icon:'screen',text:W.settings.interface===LOOK_NEW?XZText('Use the new interface on the XZ'):XZText('Use the standard XDJ-XZ interface on the XZ'),
+    lines.push({icon:'screen',text:W.settings.interface===LOOK_NEW?XZText('Use MODERN on the XZ'):XZText('Use CLASSIC on the XZ'),
       detail:'Switch any time with the button above LINK, or in MODS → SCREEN → INTERFACE'});
   if(changes.includes('games_menu'))lines.push({icon:'gear',text:XZText('Change which games show in the GAMES menu')});
   if(creates&&!changes.length)lines.push({icon:'gear',text:XZText('Create the settings file')});

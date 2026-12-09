@@ -258,9 +258,9 @@ static size_t stick(struct xz_shell *u, const struct xz_shell_model *m, int slot
   return emit(out,n,(struct xz_shell_action){XZ_SHELL_ACT_BROWSE,-1,0,XZ_SHELL_BROWSE_TOP});
  }
  if(!available(m,XZ_SHELL_SOURCE))return emit(out,n,(struct xz_shell_action){XZ_SHELL_ACT_HAND_OFF,-1,0,XZ_SHELL_SOURCE});
- /* LINK and REKORDBOX are browsed in the deck's own screen, and so is a USB stick without a rekordbox export
+ /* LINK and REKORDBOX are browsed in the CLASSIC browser, and so is a USB stick without a rekordbox export
     (stock browses its folders): the first press shows their tile here, the same key pressed with that tile
-    already shown opens the deck's screen (a visible hand-off). */
+    already shown opens the CLASSIC browser (a visible hand-off; an encoder push on the tile does the same). */
  if((slot==XZ_SHELL_SRC_LINK||slot==XZ_SHELL_SRC_COMPUTER||device_stock(m,slot))&&xz_shell_screen(u)==XZ_SHELL_SOURCE&&
     u->stack[u->depth-1].cursor==slot&&u->stack[u->depth-1].scroll==0)
   return emit(out,n,(struct xz_shell_action){XZ_SHELL_ACT_HAND_OFF,-1,0,XZ_SHELL_SOURCE});
@@ -276,7 +276,7 @@ static int list_screen_of(enum xz_shell_screen s) { return s>=XZ_SHELL_BROWSE&&s
    another screen is up; the stock browser without the capability. */
 static size_t track_filter(struct xz_shell *u, const struct xz_shell_model *m, int hold, struct xz_shell_action out[XZ_SHELL_ACTIONS]) {
  if(!(m->capabilities&XZ_SHELL_CAP_FILTER)||!available(m,XZ_SHELL_BROWSE)){
-  say(u,m,"TRACK FILTER OPENS IN THE DECK'S OWN BROWSER");
+  say(u,m,"TRACK FILTER OPENS IN THE CLASSIC BROWSER");
   return emit(out,0,(struct xz_shell_action){XZ_SHELL_ACT_HAND_OFF,-1,0,XZ_SHELL_BROWSE});
  }
  if(!list_screen_of(xz_shell_screen(u)))open_screen(u,m,XZ_SHELL_BROWSE);
