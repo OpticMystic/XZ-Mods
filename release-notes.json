@@ -1,8 +1,8 @@
 {
   "releases": [
     {
-      "version": "0.6.2",
-      "date": "2026-11-29",
+      "version": "0.7.0",
+      "date": "2026-12-09",
       "title": "Big rekordbox libraries open in MODERN in seconds, decks 3 and 4 loop, slip, quantize and sync as the player does, MODERN finds every USB drive, MY TAG filter, other players can browse the XZ's USB again, and live stems from a computer (experimental)",
       "features": [
         "MODERN reads both libraries rekordbox can export to a USB, the Device Library and Device Library Plus, and lists each track once. On a USB whose Device Library holds 1,559 tracks and whose Device Library Plus holds 9,290, MODERN listed 1,559 before and lists 9,290 now. A USB with only Device Library Plus opens in BROWSE too, where before it read as a USB without a library. Tracks only in Device Library Plus load on decks 1 and 2 too, with their beat grid, waveform, hot cues and key: on that USB, decks 1 and 2 refused all 7,731 of them before; now 26 of 26 loads of MP3 and FLAC tracks only in Device Library Plus took 1.3 to 3.3 seconds (the Device Library's own tracks 2.1 to 2.8), played, synced, looped on whole beats and called their hot cues. Such a track is not added to the USB's HISTORY or TAG LIST, and its rating cannot be changed on the XZ.",

@@ -3,7 +3,7 @@
 What changed in each version of XZ Mods for the XDJ-XZ, newest first. XZ Mods is independent and experimental:
 test each build with your own tracks before a set, and keep a known working USB.
 
-## 0.6.2 - 2026-11-29
+## 0.7.0 - 2026-12-09
 
 Big rekordbox libraries open in MODERN in seconds, decks 3 and 4 loop, slip, quantize and sync as the player does, MODERN finds every USB drive, MY TAG filter, other players can browse the XZ's USB again, and live stems from a computer (experimental).
 
