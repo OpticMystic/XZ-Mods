@@ -385,25 +385,29 @@ static inline void xz_oc_flat_rank(const struct xz_oc_flat *f, int64_t near, int
  * keep_near: do not give up the playhead's segment or the next one (places 0 and 1). A grant of 2 or more never
  * asks for that; a smaller one takes the whole store, and the stream sets keep_near until its windows hold the
  * playhead, so the deck plays on from the windows instead of starving. */
-static inline void xz_oc_flat_slide(struct xz_oc_flat *f, unsigned grant, int keep_near) {
+static inline void xz_oc_flat_slide_limit(struct xz_oc_flat *f, unsigned grant, int keep_near, unsigned take_places) {
     uint32_t held = __atomic_load_n(&f->held, __ATOMIC_RELAXED), worst = UINT32_MAX, best_missing = UINT32_MAX;
     if (grant < XZ_OC_FLAT_MIN_GRANT && grant < f->segments) grant = 0;
     for (uint32_t s = 0; s < f->segments; s++) {
         if (f->seg[s]) { if (worst == UINT32_MAX || f->place[s] > f->place[worst]) worst = s; }
         else if (best_missing == UINT32_MAX || f->place[s] < f->place[best_missing]) best_missing = s;
     }
+    int can_take = !take_places || (best_missing != UINT32_MAX && f->place[best_missing] < take_places);
     if (held > grant) { if (!(keep_near && f->place[worst] < 2u) && xz_oc_flat_drop(f, worst)) held--; }
-    else if (best_missing != UINT32_MAX && f->place[best_missing] + 2 <= grant && worst != UINT32_MAX &&
+    else if (can_take && best_missing != UINT32_MAX && f->place[best_missing] + 2 <= grant && worst != UINT32_MAX &&
              f->place[worst] >= grant + (f->place[best_missing] ? 1u : 0u)) {
         if (xz_oc_flat_drop(f, worst)) held--;
     }
-    if (held < grant && best_missing != UINT32_MAX) {
+    if (can_take && held < grant && best_missing != UINT32_MAX) {
         int16_t *extent = xz_stem_pool_take(f->holder);
         if (extent) {
             __atomic_store_n(&f->seg[best_missing], extent, __ATOMIC_SEQ_CST);
             __atomic_add_fetch(&f->held, 1, __ATOMIC_RELEASE);
         }
     }
+}
+static inline void xz_oc_flat_slide(struct xz_oc_flat *f, unsigned grant, int keep_near) {
+    xz_oc_flat_slide_limit(f, grant, keep_near, 0);
 }
 
 /* Worker: one chunk. 1 built; 0 not now: a live source does not have its stem frames yet, so the caller goes on
@@ -456,12 +460,29 @@ static inline int xz_oc_flat_build_next(struct xz_oc_flat *f, int64_t near, int 
     return 0;
 }
 
+static inline void xz_oc_flat_reach(const struct xz_oc_flat *f, int64_t at, int reverse, uint64_t *lead, uint64_t *behind);
 /* Worker, each pass: rank, slide toward the pool's grant, build one chunk. As xz_oc_flat_build_next. keep_near as
- * xz_oc_flat_slide. */
+ * xz_oc_flat_slide. While priming (< 4 s lead ahead of `near`), defer far-away segment allocations (`take_places`)
+ * so synchronous pool extents (`posix_fallocate`) never delay the playhead's first chunks. */
 static inline int xz_oc_flat_pass_keep(struct xz_oc_flat *f, int64_t near, int reverse, const int32_t *anchors, unsigned count,
                                        int keep_near) {
     xz_oc_flat_rank(f, near, reverse, anchors, count, f->rank, f->place);
-    xz_oc_flat_slide(f, xz_stem_pool_grant(f->holder), keep_near);
+    unsigned take_places = 0;
+    if (near >= 0 && (uint64_t)near < f->frames && !(reverse && near == 0)) {
+        uint64_t lead = 0, behind = 0, want = (uint64_t)f->deck_rate * 4u;
+        xz_oc_flat_reach(f, near, reverse, &lead, &behind);
+        int to_end = lead && (reverse ? (uint64_t)near <= lead : (uint64_t)near + lead >= f->frames);
+        if (!to_end && lead < want) {
+            uint32_t p = xz_oc_flat_segment_of(f, near);
+            uint64_t seg_start = (uint64_t)p * XZ_OC_FLAT_SEGMENT_FRAMES;
+            uint64_t seg_end = seg_start + XZ_OC_FLAT_SEGMENT_FRAMES;
+            if (seg_end > f->frames) seg_end = f->frames;
+            uint64_t seg_rem = reverse ? ((uint64_t)near >= seg_start ? (uint64_t)near - seg_start + 1 : 0)
+                                       : ((uint64_t)near < seg_end ? seg_end - (uint64_t)near : 0);
+            take_places = seg_rem < want ? 2u : 1u;
+        }
+    }
+    xz_oc_flat_slide_limit(f, xz_stem_pool_grant(f->holder), keep_near, take_places);
     return xz_oc_flat_build_next(f, near, reverse);
 }
 static inline int xz_oc_flat_pass(struct xz_oc_flat *f, int64_t near, int reverse, const int32_t *anchors, unsigned count) {

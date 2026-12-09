@@ -160,6 +160,26 @@ void xz_audio_batch_end(struct xz_audio_batch *batch){
     if(batch->publication)release(batch->deck);
     batch->publication=NULL;
 }
+void xz_audio_hint_position(int index,int32_t frame){
+    if(index<0||index>=DECKS||frame<0||!__atomic_load_n(&running,__ATOMIC_ACQUIRE)||
+       !__atomic_load_n(&enabled,__ATOMIC_ACQUIRE))return;
+    struct deck_state *deck=&decks[index];
+    if(__atomic_load_n(&deck->source_work,__ATOMIC_ACQUIRE)&1u)return;
+    struct publication *p=acquire(deck);if(!p)return;
+    uint32_t gen=__atomic_load_n(&deck->generation,__ATOMIC_SEQ_CST);
+    if(p->generation==gen&&p->prepared&&(uint32_t)frame<p->reader_frames)
+        xz_oc_stream_position(p->prepared,frame);
+    release(deck);
+}
+void xz_audio_hint_paused(int index,int paused){
+    if(index<0||index>=DECKS||!__atomic_load_n(&running,__ATOMIC_ACQUIRE)||
+       !__atomic_load_n(&enabled,__ATOMIC_ACQUIRE))return;
+    struct deck_state *deck=&decks[index];
+    struct publication *p=acquire(deck);if(!p)return;
+    uint32_t gen=__atomic_load_n(&deck->generation,__ATOMIC_SEQ_CST);
+    if(p->generation==gen&&p->prepared)xz_oc_stream_paused(p->prepared,paused);
+    release(deck);
+}
 
 static void free_publication(struct publication *p)
 {

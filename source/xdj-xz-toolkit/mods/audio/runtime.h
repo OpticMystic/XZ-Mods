@@ -7,6 +7,8 @@
 struct xz_audio_batch {void *previous,*deck,*publication;uint32_t generation;};
 void xz_audio_batch_begin(int deck,int32_t position,struct xz_audio_batch *);
 void xz_audio_batch_end(struct xz_audio_batch *);
+void xz_audio_hint_position(int deck,int32_t frame);
+void xz_audio_hint_paused(int deck,int paused);
 
 enum xz_audio_state {
     XZ_AUDIO_STOPPED, XZ_AUDIO_WAITING_TRACK, XZ_AUDIO_LOADING_TRACK,

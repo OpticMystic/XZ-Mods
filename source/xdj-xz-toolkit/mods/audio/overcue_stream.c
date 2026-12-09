@@ -138,6 +138,7 @@ struct xz_oc_stream {
     int confirmations, attempts;
     int reverse, direction_run; /* audio-thread writer */
     int64_t last_position;
+    int deck_paused; /* engine writes (atomic): 1 while the deck is paused */
     float score;
     uint32_t blocks, misses;
     uint32_t previous_levels[4], request_masks;
@@ -191,6 +192,7 @@ struct xz_oc_stream {
     int64_t moved_at; uint32_t moved_ms; /* worker only: the deck's position last seen, and when it last changed */
     int short_flag, yield_next; /* worker only: counted in live_short; the next pass yields to a deck that is short */
     int onair_flag; /* worker only: counted in onair_short */
+    int urgent_flag; /* worker only: counted in stems_urgent */
     uint32_t check_wait_ms; /* worker only: when a full check capture began to wait for the store (check_waits) */
     struct xz_oc_flat *retired; /* worker only: a store given up for a new alignment; freed at close (readers may hold it) */
     struct mix_frame mix_cache[MIX_CACHE_FRAMES];
@@ -393,6 +395,10 @@ static int live_short;
    ran out: deck 1 played 1.75 s without its stems; in another run deck 2 came down to 0.13 s. */
 static int onair_short;
 #define XZ_OC_ONAIR_FLOOR_S 12u
+/* Prepared streams needing urgent USB priority to prime <3 s on air or <2 s at cue (atomic).
+   ram/cache.c pauses non-urgent bulk copy pieces while > 0, keeping playing consumer pieces flowing. */
+static int stems_urgent;
+int xz_oc_stems_urgent(void){return __atomic_load_n(&stems_urgent,__ATOMIC_RELAXED)>0;}
 /* Worker, after alignment: the store asks the pool for room, slides its bubble after the playhead, builds a chunk. */
 static int flat_service(struct xz_oc_stream *s){
     if(!s->flat_policy||s->foreign||s->flat_failed)return 0;
@@ -850,6 +856,7 @@ static void *stream_worker(void *context){
         diag_say(s,aligned);
         if(gone_serve(s)){
             if(s->onair_flag){__atomic_sub_fetch(&onair_short,1,__ATOMIC_RELAXED);s->onair_flag=0;}
+            if(s->urgent_flag){__atomic_sub_fetch(&stems_urgent,1,__ATOMIC_RELAXED);s->urgent_flag=0;}
             diag_phase(s,1);struct timespec rest={0,20000000};nanosleep(&rest,NULL);continue;
         }
         if(s->live){
@@ -949,9 +956,48 @@ static void *stream_worker(void *context){
             }
             if(on_air_short!=s->onair_flag){__atomic_add_fetch(&onair_short,on_air_short?1:-1,__ATOMIC_RELAXED);s->onair_flag=on_air_short;}
         }
+        int cue_short=0;
+        if(store_first&&!s->flat_failed&&!s->flat_released&&
+           !(xz_ram_track_load_window&&xz_ram_track_load_window())){
+            if(!aligned){
+                cue_short=__atomic_load_n(&s->capture_state,__ATOMIC_ACQUIRE)==2||
+                          (!s->foreign&&__atomic_load_n(&s->file_ready,__ATOMIC_ACQUIRE)&&s->file_align>=0&&s->file_align<2);
+            }else{
+                const struct xz_oc_flat *cf=s->flat;
+                int64_t cd=__atomic_load_n(&s->desired,__ATOMIC_ACQUIRE);
+                if(!cf)cue_short=1;
+                else if(cd>=0){
+                    int rev=__atomic_load_n(&s->reverse,__ATOMIC_RELAXED);
+                    uint64_t lead=0,behind=0;xz_oc_flat_reach(cf,cd,rev,&lead,&behind);
+                    int to_end=lead&&(rev?(uint64_t)cd<=lead:(uint64_t)cd+lead>=cf->frames);
+                    cue_short=!to_end&&lead<(uint64_t)s->rate*2u;
+                }
+            }
+        }
+        int urgent=0;
+        if(store_first&&!s->pinned&&!s->flat_failed&&!s->flat_released&&!s->flat_yielding&&
+           !(xz_ram_track_load_window&&xz_ram_track_load_window())){
+            const struct xz_oc_flat *uf=s->flat;
+            unsigned ugrant=uf?xz_stem_pool_grant(uf->holder):0;
+            int ugranted=!uf||ugrant>=XZ_OC_FLAT_MIN_GRANT||ugrant>=uf->segments;
+            if(ugranted){
+                if(cue_short)urgent=1;
+                else if(on_air_short&&uf){
+                    int64_t ud=__atomic_load_n(&s->desired,__ATOMIC_ACQUIRE);
+                    if(ud>=0){
+                        int rev=__atomic_load_n(&s->reverse,__ATOMIC_RELAXED);
+                        uint64_t lead=0,behind=0;xz_oc_flat_reach(uf,ud,rev,&lead,&behind);
+                        int to_end=lead&&(rev?(uint64_t)ud<=lead:(uint64_t)ud+lead>=uf->frames);
+                        urgent=!to_end&&lead<(uint64_t)s->rate*3u;
+                    }
+                }
+            }
+        }
+        if(urgent!=s->urgent_flag){__atomic_add_fetch(&stems_urgent,urgent?1:-1,__ATOMIC_RELAXED);s->urgent_flag=urgent;}
         /* Store first reads the stem files on the stick. A loading track, and the RAM copy of a playing
-           track's own file, have the stick first (ram/budget.h); a deck on air and short goes on building. */
-        if(store_first&&!s->pinned&&!s->flat_released&&!on_air_short&&xz_ram_track_load_busy&&xz_ram_track_load_busy()){
+           track's own file, have the stick first (ram/budget.h); outside a track-load window, an unaligned
+           stream able to align or an aligned deck still priming the first 2 s at its cue point goes on building. */
+        if(store_first&&!s->pinned&&!s->flat_released&&!on_air_short&&!cue_short&&xz_ram_track_load_busy&&xz_ram_track_load_busy()){
             diag_phase(s,3);struct timespec wait={0,20000000};nanosleep(&wait,NULL);continue;
         }
         /* Alignment reads the prepared full mix: with stems from a RAM copy, not before the copy is in RAM. */
@@ -996,12 +1042,17 @@ static void *stream_worker(void *context){
         int stand_back=!on_air_short&&__atomic_load_n(&onair_short,__ATOMIC_RELAXED)>0;
         if(aligned&&!stand_back&&flat_service(s)<0){__atomic_store_n(&s->state,XZ_OC_ERROR,__ATOMIC_RELEASE);break;}
         const struct xz_oc_flat *flat=aligned&&!s->flat_failed&&!s->flat_yielding?s->flat:NULL;
-        if(flat&&(s->flat_released||xz_oc_flat_covers_toward(flat,__atomic_load_n(&s->desired,__ATOMIC_ACQUIRE),s->rate*2u,
-                                                               __atomic_load_n(&s->reverse,__ATOMIC_RELAXED)))){
-            /* Two seconds ahead of the playhead are in the store: the windows have nothing to do. Short of
-               that they keep playing, so a build slower than playback never starves a muted stem. */
-            __atomic_store_n(&s->state,XZ_OC_READY,__ATOMIC_RELEASE);
-            struct timespec pause={0,s->flat_released?20000000:1000000};nanosleep(&pause,NULL);continue;
+        unsigned flat_grant=flat?xz_stem_pool_grant(flat->holder):0;
+        int flat_granted=flat&&(s->flat_released||flat_grant>=XZ_OC_FLAT_MIN_GRANT||flat_grant>=flat->segments);
+        int64_t flat_desired=__atomic_load_n(&s->desired,__ATOMIC_ACQUIRE);
+        if(flat&&(s->flat_released||flat_granted||stand_back||
+                  xz_oc_flat_covers_toward(flat,flat_desired,s->rate*2u,__atomic_load_n(&s->reverse,__ATOMIC_RELAXED)))){
+            /* When the store has pool capacity (or is standing back for another on-air deck), keep
+               service moving instead of stalling flat_service behind 2 s throwaway window decodes. */
+            unsigned req=__atomic_load_n(&s->request_masks,__ATOMIC_ACQUIRE);
+            int ready=s->flat_released||!req||(flat_desired>=0&&xz_oc_flat_covers(flat,flat_desired,1));
+            __atomic_store_n(&s->state,ready?XZ_OC_READY:XZ_OC_BUFFERING,__ATOMIC_RELEASE);
+            struct timespec pause={0,(s->flat_released||stand_back)?20000000:1000000};nanosleep(&pause,NULL);continue;
         }
         if(aligned){
             unsigned masks=__atomic_load_n(&s->request_masks,__ATOMIC_ACQUIRE);
@@ -1052,6 +1103,7 @@ static void *stream_worker(void *context){
     }
     if(s->short_flag){__atomic_sub_fetch(&live_short,1,__ATOMIC_RELAXED);s->short_flag=0;}
     if(s->onair_flag){__atomic_sub_fetch(&onair_short,1,__ATOMIC_RELAXED);s->onair_flag=0;}
+    if(s->urgent_flag){__atomic_sub_fetch(&stems_urgent,1,__ATOMIC_RELAXED);s->urgent_flag=0;}
     /* Stopped on an error: a stick that goes is still answered, by closing the files, until the stream closes. */
     while(__atomic_load_n(&s->running,__ATOMIC_ACQUIRE)){
         gone_serve(s);struct timespec rest={0,20000000};nanosleep(&rest,NULL);
@@ -1287,8 +1339,12 @@ size_t xz_oc_stream_mix4_trace(struct xz_oc_stream *s,float *pcm,size_t frames,i
     if(!s||!pcm||!frames||frames>65536||position<0)return 0;
     struct xz_oc_plan requested;
     if(stream_plan(s,levels,&requested))return 0;
+    int64_t prev_pos=s->last_position;
+    int64_t step=prev_pos>=0?position-prev_pos:0;
+    uint64_t dist=step<0?(uint64_t)(-step):(uint64_t)step;
+    int playing_step=prev_pos>=0&&dist>0&&dist<16384u;
     if(s->last_position>=0){
-        int64_t step=position-s->last_position;int backward=step<0&&step>-16384,forward=step>0&&step<16384;
+        int backward=step<0&&step>-16384,forward=step>0&&step<16384;
         int run=s->direction_run;
         run=backward?(run<0?run-1:-1):forward?(run>0?run+1:1):0;
         s->direction_run=run;
@@ -1354,16 +1410,18 @@ size_t xz_oc_stream_mix4_trace(struct xz_oc_stream *s,float *pcm,size_t frames,i
     if(flat)xz_oc_flat_leave(flat);
     int error=__atomic_load_n(&s->state,__ATOMIC_ACQUIRE)==XZ_OC_ERROR;
     if(error&&w){window_release(w);w=NULL;}
+    int paused_hold=!error&&__atomic_load_n(&s->deck_paused,__ATOMIC_ACQUIRE)&&!playing_step;
     int starved=0,fallback=0;
     if((plan_masks(&requested)||live_wanted)&&!w){
         fallback=1;
-        __atomic_fetch_add(&s->misses,1,__ATOMIC_RELAXED);
+        if(!paused_hold)__atomic_fetch_add(&s->misses,1,__ATOMIC_RELAXED);
         if(!error)__atomic_store_n(&s->state,XZ_OC_BUFFERING,__ATOMIC_RELEASE);
         if(!error&&!s->live)w=find_window(s,&old,at,span,0);
         requested=old;memcpy(applied,previous,sizeof(applied));
         if(out)out[3]|=2;
         if((plan_masks(&old)||s->live)&&!w){
-            starved=1;
+            if(paused_hold)requested=(struct xz_oc_plan){.source=old.source};
+            else starved=1;
         }
     }
     int was_starved=__atomic_load_n(&s->starved,__ATOMIC_RELAXED);
@@ -1373,7 +1431,8 @@ size_t xz_oc_stream_mix4_trace(struct xz_oc_stream *s,float *pcm,size_t frames,i
             s->starve_frames=0;s->held_source=old.source;
             __atomic_fetch_add(&s->starve_runs,1,__ATOMIC_RELAXED);
         }
-        s->starve_frames=frames>UINT32_MAX-s->starve_frames?UINT32_MAX:s->starve_frames+(uint32_t)frames;
+        uint32_t advance=(prev_pos>=0&&dist>0&&dist<frames)?(uint32_t)dist:(uint32_t)frames;
+        s->starve_frames=advance>UINT32_MAX-s->starve_frames?UINT32_MAX:s->starve_frames+advance;
         starved=error||s->live||(uint64_t)s->starve_frames*1000>=(uint64_t)s->rate*STARVE_UNITY_AFTER_MS?
             XZ_OC_STARVE_UNITY:XZ_OC_STARVE_HELD;
         requested=(struct xz_oc_plan){.source=starved==XZ_OC_STARVE_UNITY?1:s->held_source};
@@ -1481,6 +1540,9 @@ int xz_oc_stream_neutral(const struct xz_oc_stream *s){
 }
 void xz_oc_stream_position(struct xz_oc_stream *s,int32_t position){
     if(s&&position>=0)__atomic_store_n(&s->desired,(int64_t)position,__ATOMIC_RELEASE);
+}
+void xz_oc_stream_paused(struct xz_oc_stream *s,int paused){
+    if(s)__atomic_store_n(&s->deck_paused,paused?1:0,__ATOMIC_RELEASE);
 }
 size_t xz_oc_stream_mix_trace(struct xz_oc_stream *s,float *pcm,size_t frames,int64_t position,const float levels[3],uint32_t out[16]){
     if(!levels)return 0;float four[4]={levels[0],levels[1],levels[2],1};

@@ -254,6 +254,8 @@ static struct xz_shell_ableton ableton_glance(void) {
 #pragma weak xz_extra_decks_set_auto_cue_level
 extern void xz_native_led_set_hot_cue_color(int on) __attribute__((weak));
 extern void xz_native_led_set_slip_flashing(int on) __attribute__((weak));
+extern void xz_audio_hint_position(int,int32_t) __attribute__((weak));
+extern void xz_audio_hint_paused(int,int) __attribute__((weak));
 #pragma weak xz_extra_decks_route_status
 #pragma weak xz_extra_decks_rescan
 static struct { uint32_t second, lines, dropped; } key_log;
@@ -4175,6 +4177,13 @@ static void refresh_locked(uint32_t now, const struct xz_shell_runtime_frame_inp
    }
    if(follows)following|=1u<<d;
   }
+  if(settled(&loaded[d])&&xz_audio_hint_position){
+   int32_t hint_frame=engine[d].ok&&engine[d].position_frames<=(uint32_t)INT32_MAX?
+    (int32_t)engine[d].position_frames:
+    (k->elapsed_ms>=0?(int32_t)((int64_t)k->elapsed_ms*44100/1000):-1);
+   if(hint_frame>=0)xz_audio_hint_position(d,hint_frame);
+  }
+  if(xz_audio_hint_paused&&(k->known&K(PLAYING)))xz_audio_hint_paused(d,!k->playing);
   if(k->playing)moving|=1u<<d;
   if(debug&&k->playing&&now-sync_logged[d]>=1000u){
    sync_logged[d]=now;char line[220];

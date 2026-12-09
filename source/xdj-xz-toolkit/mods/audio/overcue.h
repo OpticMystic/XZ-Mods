@@ -194,6 +194,7 @@ int xz_oc_stream_has_wave(const struct xz_oc_stream *, unsigned role);
 int xz_oc_stream_neutral(const struct xz_oc_stream *);
 size_t xz_oc_stream_ram_bytes(const struct xz_oc_stream *);
 void xz_oc_stream_position(struct xz_oc_stream *,int32_t);
+void xz_oc_stream_paused(struct xz_oc_stream *,int paused);
 /* The store, for the stem waveform drawn from it (stem_wave.h). Worker threads only, never the audio thread.
  * info: 0 with the deck rate, the deck frames held and whether the stems come live; -1 no store yet.
  * copy: deck frames [first, first + frames) of single 0-2 as 16-bit stereo, zeros outside the track; 1 copied,
