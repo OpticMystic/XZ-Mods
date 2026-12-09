@@ -100,6 +100,10 @@ xz_usb_result xz_usb_transport_close(xz_usb_transport **io);
  * xz_usb_transport_capture_filled reports done, or the transport is closed. No effect on audio. */
 #define XZ_USB_CAPTURE_BYTES 24u
 xz_usb_result xz_usb_transport_capture(xz_usb_transport *, uint8_t *buffer, uint32_t capacity_frames);
+/* The same, keeping only `channels` channels from channel `first` (channels * 3 bytes a frame): a long capture of
+ * the master pair without the memory of the other six. */
+xz_usb_result xz_usb_transport_capture_channels(xz_usb_transport *, uint8_t *buffer, uint32_t capacity_frames,
+                                                unsigned first, unsigned channels);
 uint32_t xz_usb_transport_capture_filled(xz_usb_transport *, int *done);
 
 #ifdef __cplusplus

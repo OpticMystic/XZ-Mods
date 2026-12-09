@@ -123,7 +123,7 @@ VJ.Tools connected and sending frames. The player still shows its own play scree
 4 @ 214,210 PROTOCOL | What the link carries. You only need it when you report a problem.
 5 @ 320,243 RECEIVED FPS | Frames per second arriving from VJ.Tools. NOT REPORTED until frames arrive.
 6 @ 290,280 Screen in use | NATIVE PLAY SCREEN ACTIVE, or COMPUTER SCREEN ACTIVE while the VJ.Tools view is on and the computer is connected.
-7 @ 660,70 VJ.TOOLS VIEW | Shows the computer's VJ.Tools screen instead of the player screen.
+7 @ 660,70 VJ.TOOLS VIEW | Shows the computer's VJ.Tools screen instead of the play screen.
 8 @ 600,103 SCREEN SWITCH KEY | What switches the VJ.Tools view while you play: LINK or an ONSCREEN button.
 9 @ 700,206 VJ.TOOLS CONNECTION | Lets VJ.Tools on a computer connect to this player.
 10 @ 660,258 DISCOVERABLE | Announces this player so VJ.Tools finds it on the network.

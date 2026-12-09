@@ -9,7 +9,7 @@ import sys
 import tempfile
 import re
 from typing import NamedTuple
-from . import cache,overcue_writer,rekordbox_pdb,usb,runtime_ota,games
+from . import cache,overcue_writer,rekordbox_pdb,stick_library,usb,runtime_ota,games
 from .jobs import Job,Cancelled
 
 FIRMWARE_126={'filename':'XDJXZ_v126.zip',
@@ -71,7 +71,7 @@ def locate_track(source):
     at=parts.index('Contents',1) if 'Contents' in parts[1:-1] else 0
     if not at:raise ValueError('Choose the track inside the USB Contents folder that your DJ software exported.')
     root=Path(*parts[:at])
-    track_id,file_path=rekordbox_pdb.find_track(root,'/'+'/'.join(parts[at:]))
+    track_id,file_path=stick_library.find_track(root,'/'+'/'.join(parts[at:]))
     info=cache.inspect_audio(source)
     if info['frames']>MAX_SOURCE_FRAMES:raise ValueError('This track is longer than OverCue stems allow (about 23 minutes).')
     overcue_writer.check_writable(root,file_path,track_id)

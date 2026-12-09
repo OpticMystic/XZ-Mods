@@ -169,7 +169,7 @@ static void test_stick_keys(void) {
  xz_shell_init(&u);
  assert(press(&u,&bare,XZ_SHELL_KEY_SOURCE_USB1)==1&&out[0].kind==XZ_SHELL_ACT_HAND_OFF&&out[0].id==XZ_SHELL_SOURCE&&u.depth==1);
  /* A stick without a rekordbox export (stock browses its folders): the first USB press shows its tile, the
-    second opens the deck's own browser, as LINK does. */
+    second opens the CLASSIC browser, as LINK does. */
  {
   struct xz_shell_device was=sources.device[1];
   sources.device[1].known=1u<<XZ_SHELL_D_STATUS;sources.device[1].status=XZ_SHELL_DEVICE_STOCK;
@@ -196,7 +196,7 @@ static void test_stick_keys(void) {
  assert(count(frame(buffer_a),row0,SH_BLUE)==0);                 /* no highlighted stale row */
  assert(turn(&u,&m,3)==0&&push(&u,&m)==0);                        /* nothing to move or load */
  assert(tap(&u,&m,(struct xz_shell_rect){row0.x+row0.w/2-100,80+38*3,200,44})==0&&xz_shell_screen(&u)==XZ_SHELL_SOURCE);
- /* LINK and REKORDBOX open in the deck's own screen: the key shows its tile first; the same key with that tile
+ /* LINK and REKORDBOX open in the CLASSIC browser: the key shows its tile first; the same key with that tile
     shown hands the screen to stock. */
  two_sticks(1);
  for(int s=XZ_SHELL_SRC_LINK;s<=XZ_SHELL_SRC_COMPUTER;s++){sources.device[s-1].known=1u<<XZ_SHELL_D_STATUS;sources.device[s-1].status=XZ_SHELL_DEVICE_STOCK;}
@@ -211,7 +211,7 @@ static void test_stick_keys(void) {
   assert(press(&u,&m,stock_keys[i])==0&&u.stack[u.depth-1].cursor==slot);
  }
  puts("PASS USB buttons: ready stick opens its browser, missing stick pins the picker slot, absent list shows no rows; "
-      "LINK and REKORDBOX show their tile, then the deck's own screen");
+      "LINK and REKORDBOX show their tile, then the CLASSIC browser");
 }
 
 /* INFO and MENU are keys the runtime probes on a copy of the shell struct: the state they change must

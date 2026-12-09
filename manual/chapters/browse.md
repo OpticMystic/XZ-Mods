@@ -3,7 +3,7 @@ interface: both
 settings: browse_preview, browse_1, browse_2, browse_3, browse_key_prefix, browse_traffic, modern_browse_columns
 ---
 
-This chapter covers finding a track and putting it on a deck. MODERN has its own browse screens, built for touch and the rotary encoder. CLASSIC uses the player's own browse screens and adds the key, colours for compatible keys and a few labels to them.
+This chapter covers finding a track and putting it on a deck. MODERN has its own browse screens, built for touch and the rotary encoder. CLASSIC uses the XZ's normal browse screens and adds the key, colours for compatible keys and a few labels to them.
 
 ## Browsing in MODERN {modern}
 
@@ -232,26 +232,62 @@ SOURCE shows every place music can come from, one tile each, named as the player
 USB 1 is being browsed and plays on decks 1 and 2. USB 2 is still loading. No loopback cable is in, so the rear USB port is free for a computer.
 1 @ 95,68 BROWSING | The source BROWSE shows now.
 2 @ 100,226 Name and colour | The USB's name and the colour saved on it.
-3 @ 330,205 Status | READY, LOADING, CAN'T READ, DECK 3/4 CABLE or NO REKORDBOX USB. See the table below.
+3 @ 330,205 Status | READY, READY BY FOLDER, LOADING, CAN'T READ, DECK 3/4 CABLE or NO REKORDBOX USB. See the table below.
 4 @ 115,270 FREE | Free space on the USB, with a bar for how full it is.
 5 @ 110,330 DECK | The decks playing a track from this stick.
-6 @ 565,256 LINK | Linked players over the LAN port, and DJ software over the rear USB port. Opens the player's own screen.
-7 @ 760,285 REKORDBOX OVER LAN and OVER USB | A library shared from a computer or phone, over the LAN port or the rear USB port. Opens the player's own screen.
+6 @ 565,256 LINK | Linked players over the LAN port, and DJ software over the rear USB port. Opens in the CLASSIC browser.
+7 @ 760,285 REKORDBOX OVER LAN and OVER USB | A library shared from a computer or phone, over the LAN port or the rear USB port. Opens in the CLASSIC browser.
 8 @ 446,22 Hint | What opening the highlighted tile does, or why it cannot open.
 9 @ 160,374 REAR USB | What the rear USB port holds now, and what that means.
 ```
 
-Turn the encoder to pick a tile and push to open it. Touch a tile once to highlight it and again to open it. A USB stick opens its library in BROWSE. LINK and the library link open the player's own screen: push the encoder for those, because touch cannot open them yet. A tile that cannot open is skipped.
+Turn the encoder to pick a tile and push to open it. Touch a tile once to highlight it and again to open it. A USB stick opens in BROWSE: its library, or its folders when it has none. LINK and the library link open in the CLASSIC browser, and so does a stick that says CAN'T READ: push the encoder for those, because touch cannot open them yet. Your interface stays MODERN: it comes back by itself when you leave the CLASSIC browser, or at once when you hold [[BACK]] or press a source key. A tile that cannot open is skipped.
 
-The player's source keys answer in MODERN too. **USB 1** or **USB 2** opens that stick's library in BROWSE when it is ready, and SOURCE with that tile highlighted when it is not. [[LINK]] opens SOURCE with the LINK tile highlighted; press it again to open the player's own LINK screen. While the player's own screen is up, for example after that second press, USB 1, USB 2 or [[LINK]] brings MODERN back with that key's screen.
+The player's source keys answer in MODERN too. **USB 1** or **USB 2** opens that stick in BROWSE when it is ready, and SOURCE with that tile highlighted when it is not. [[LINK]] opens SOURCE with the LINK tile highlighted; press it again to open LINK in the CLASSIC browser. While the CLASSIC browser is up, for example after that second press, USB 1, USB 2 or [[LINK]] brings MODERN back with that key's screen. Holding [[BACK]] brings MODERN back too.
 
 | A USB tile says | What it means |
 |---|---|
 | READY | Its library is read. Open it to browse. |
+| READY BY FOLDER | The stick has music but no exported library. Open it to browse its folders and files. NO LIBRARY is written under it, or LIBRARY NOT READ when the stick has a library MODERN could not read. While the stick is still being read, the count says TRACKS SO FAR. |
 | LOADING | The player is still reading its library. |
-| CAN'T READ | The stick is in, but its library could not be read. Export the library to it again. |
+| CAN'T READ | The stick is in, but MODERN could not read it at all. Try the CLASSIC browser: push the encoder on the tile, or press its USB key again. |
 | DECK 3/4 CABLE | This top port holds the loopback cable for decks 3 and 4, not music. |
-| NO REKORDBOX USB | No stick with an exported library is in this port. A phone, or a stick without a library, shows this too. |
+| NO REKORDBOX USB | No USB stick is in this port. A phone shows this too. |
+
+Your DJ software can export two libraries to a USB: the Device Library and Device Library Plus, and the two can hold different tracks. MODERN lists the tracks of both, each track once, and a stick with only Device Library Plus opens in BROWSE too. The Device Library's tracks show as soon as the tile reads READY; tracks only in Device Library Plus join a few seconds later. Every track loads on every deck with its beat grid, waveform, hot cues and key. A track only in Device Library Plus is not added to the USB's HISTORY or TAG LIST, and its rating cannot be changed on the XZ.
+
+### A USB without a library {modern}
+
+A USB stick with music files and no exported library opens in BROWSE too, by folder, and so does a stick whose library MODERN could not read. Its tile says READY BY FOLDER. BROWSE then has two categories: **FOLDER**, the stick's folders and music files by name, and **TRACK**, every music file on the stick by name. SEARCH finds files by name. MODERN lists the files the XZ plays: MP3, AAC (.m4a, .aac, .mp4), WAV, AIFF and FLAC, down to the eighth folder level, and at most 10,000 in one folder.
+
+```figure modern:folders-06-browse-load-chip BROWSE · FOLDER {modern}
+A folder on a USB without a library, with a file touched.
+1 @ 30,24 Source | The USB you are browsing. Tap to open SOURCE.
+2 @ 30,110 FOLDER and TRACK | The two categories a USB without a library has.
+3 @ 160,24 Folder | The folder you are in, with the one above it.
+4 @ 120,100 Folder row | Push or tap to open it.
+5 @ 240,138 File | A music file, by its name. A number at the right edge shows the deck it is on.
+6 @ 700,213 LOAD | Load the touched file on the active deck, or on deck 1 or 2.
+```
+
+The stick opens as soon as its top folder is read, and each folder is read when you open it. The rest of the stick is read in the background: until it is done, TRACK and SEARCH show the files found so far and say STILL READING THE STICK when they find nothing yet. A large stick can take a few minutes.
+
+Every music file the XZ plays loads on decks 1 to 4; Apple Lossless and video files do not play, as in CLASSIC. A file your DJ software has analysed on this stick, even one it did not export, brings its beat grid, waveform and hot cues, so SYNC and QUANTIZE work as for a library track. A file that was never analysed plays without them; while it plays, the XZ works out its waveform and saves it on the stick, as it does in CLASSIC. The decks show the file name as the title. MODERN itself writes nothing to such a stick: no HISTORY, TAG LIST or playlists. For those, or to see the files with the tags the XZ reads from them, open the stick in the CLASSIC browser: in BROWSE press [[MENU]] and push the encoder on **CLASSIC BROWSER**.
+
+```gallery {modern}
+modern:folders-01-source-reading USB 2 without a library, still being read
+modern:folders-02-source-read USB 2 without a library, read
+modern:folders-03-source-library-not-read USB 2 with a library MODERN could not read
+modern:folders-04-browse-root The stick's top folder
+modern:folders-05-browse-folder A folder: files by name
+modern:folders-07-browse-info INFO of a file
+modern:folders-08-browse-menu MENU with CLASSIC BROWSER
+modern:folders-09-browse-folder-reading A folder being read
+modern:folders-10-browse-folder-no-music A folder without music files
+modern:folders-11-browse-track-reading TRACK while the stick is still being read
+modern:folders-12-browse-track-reading-empty TRACK before any file is found
+modern:folders-13-search-file-names SEARCH by file name
+```
 
 The **REAR USB** bar follows the loopback cable for [decks 3 and 4](four-decks):
 
@@ -272,8 +308,8 @@ modern:source-08-starting Decks 3 and 4 starting
 modern:source-09-failed Decks 3 and 4 could not start
 modern:source-11-unreadable A stick whose library cannot be read
 modern:source-none-connected Nothing connected
-modern:source-stock-link LINK handled by the player's own screen
-modern:source-stock-export The library link handled by the player's own screen
+modern:source-stock-link LINK opens in the CLASSIC browser
+modern:source-stock-export The library link opens in the CLASSIC browser
 modern:source-unknown Before the sources have been read
 modern:screen-source SOURCE opened before anything has been read
 modern:r5-source-via-back SOURCE reached with [[BACK]] from the top of BROWSE
@@ -311,7 +347,7 @@ modern:screen-info INFO opened before anything has been read
 
 ## Browsing in CLASSIC {classic}
 
-CLASSIC keeps the player's own browse screens: the same lists, keys and menus the XDJ-XZ operating instructions describe. XZ Mods adds three things to them.
+CLASSIC keeps the XZ's normal browse screens: the same lists, keys and menus the XDJ-XZ operating instructions describe. XZ Mods adds three things to them.
 
 - **The key in every row.** Each track row shows up to three fields from the library exported to your USB inside the title cell. The default is the title, then the key, then the BPM.
 - **Key before title.** With **KEY BEFORE TITLE** on, the key leads the row, so you can read keys down the list.
@@ -360,6 +396,8 @@ MODS has no control for the three CLASSIC row fields in this version. They keep 
 | LOAD LOCK: DECK 1 IS PLAYING (or another deck) | LOAD LOCK is on and that deck plays. Pause it, or turn LOAD LOCK off in UTILITY |
 | USB STARTING / DECK 1 LOADS WHEN READY (or DECK 2) | The stick went in a moment ago. Wait: the track loads by itself when the player is ready |
 | THAT DECK CANNOT LOAD THIS TRACK | Load it on another deck |
+| DECKS 1/2 CANNOT LOAD THIS FILE: TRY DECK 3 OR 4 | Decks 1 and 2 cannot take this file from a USB without a library, for example because its path on the stick is too long. Load it on deck 3 or 4 |
+| NOT IN DEVICE LIBRARY: LOAD ON DECK 3 OR 4 | Decks 1 and 2 cannot take this track from Device Library Plus, for example because its file path is too long. Load it on deck 3 or 4, or export it to the Device Library from your DJ software |
 | LOAD FROM THIS LIST IS OFF | Load from a track list instead |
 | LINK BROWSING IS NOT AVAILABLE YET or COMPUTER BROWSING IS NOT AVAILABLE YET | Switch to CLASSIC to browse that source |
 | TOUCH CANNOT OPEN THIS YET: PUSH THE ENCODER | Highlight the tile and push the encoder |

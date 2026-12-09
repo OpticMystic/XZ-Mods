@@ -7,6 +7,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+uint32_t xz_oc_usb_waiting; /* stem readers standing back for a track load or a RAM copy (diagnostics) */
 #if defined(__linux__)
 extern int xz_ram_files_pin(FILE *const[],struct xz_ram_file_pin[],size_t) __attribute__((weak));
 extern void xz_ram_file_unpin(struct xz_ram_file_pin *) __attribute__((weak));
@@ -29,7 +30,10 @@ static void cache_release(FILE *file,uint64_t offset,uint64_t bytes){
 }
 /* A track that is loading on any deck has the USB to itself (ram/budget.h). */
 static void usb_stand_back(void){
+    if(!(xz_ram_track_load_busy&&xz_ram_track_load_busy()))return;
+    __atomic_add_fetch(&xz_oc_usb_waiting,1,__ATOMIC_RELAXED);
     while(xz_ram_track_load_busy&&xz_ram_track_load_busy()){struct timespec wait={0,20000000};nanosleep(&wait,NULL);}
+    __atomic_sub_fetch(&xz_oc_usb_waiting,1,__ATOMIC_RELAXED);
 }
 #else
 #define xz_ram_file_unpin xz_ram_file_unpin_absent

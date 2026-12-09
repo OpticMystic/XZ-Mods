@@ -15,7 +15,8 @@ void xz_ui_runtime_stop(void);
    Its existing touch target opens the full message; no automatic panel takeover. */
 void xz_ui_runtime_notice(const char *text);
 void xz_ui_runtime_on_source_key(int source);
-/* The stock LINK (0) or REKORDBOX (1) key handler, through its hook's trampoline so no assignment runs.
+/* The stock LINK (0) or REKORDBOX (1) key handler, through its hook's trampoline so no assignment runs, or the
+   stock USB 1 (2) / USB 2 (3) key handler (not hooked; resolved only when its code matches firmware 1.26).
    run 0: 1 when the handler can be called. run 1: calls it with a press-phase entry ({flags 1, 0, state 2},
    as BrowseKeyProcessing passes it) and returns 0, or -1 when its hook is not armed. Call run 1 only on the
    native key task (Ui_EventTask, where stock's own key handlers run), with no lock held. */

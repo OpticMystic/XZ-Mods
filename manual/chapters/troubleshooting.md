@@ -94,7 +94,7 @@ modern:play-notice-long The longest notice takes two lines in the top bar
 | MATCHING NEEDS A MASTER DECK | Set a master deck, then use MATCHING |
 | NO MASTER DECK: BPM FILTER OFF, NO MASTER KEY: KEY FILTER OFF | The filter has nothing to compare with. Set a master deck |
 | COMPUTER BROWSING IS NOT AVAILABLE YET, LINK BROWSING IS NOT AVAILABLE YET | Browse a USB instead. These sources come in a later version |
-| LINK DID NOT OPEN, EXPORT MODE DID NOT OPEN | Try again. The player's own screen for LINK or the library link did not open |
+| LINK DID NOT OPEN, REKORDBOX DID NOT OPEN, USB1 DID NOT OPEN, USB2 DID NOT OPEN | Try again. The CLASSIC browser for that source did not open |
 | MODS DID NOT OPEN: PUSH AGAIN | Push again |
 | TOUCH CANNOT OPEN THIS YET: PUSH THE ENCODER | Use the encoder for this item |
 | THAT SETTING CANNOT CHANGE HERE | Change it in the player's own UTILITY. Hold [[MENU]] |

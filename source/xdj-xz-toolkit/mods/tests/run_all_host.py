@@ -2,7 +2,7 @@
 
     python run_all_host.py OUTDIR [--quick] [--only SUITE ...] [--zig ZIG] [--firmware RBP]
 
-The suites are mods/ui/verify_*.py, mods/ram/verify.py, mods/shell/verify.py, mods/tests/verify_*.py and
+The suites are mods/ui/verify_*.py, mods/ram/verify.py, mods/shell/verify.py, mods/onelib/verify.py, mods/tests/verify_*.py and
 mods/audio/tests/verify_*.py.
 Each line reads PASS, FAIL (with the first error), or SKIP (with what the suite needs and does not have), and the
 seconds it took. A suite says it is skipped by exiting with SKIP_EXIT (77) after printing a line that starts with
@@ -28,7 +28,7 @@ from pathlib import Path
 
 SKIP_EXIT = 77
 MODS = Path(__file__).resolve().parents[1]
-GROUPS = ('ui/verify_*.py', 'ram/verify.py', 'shell/verify.py', 'tests/verify_*.py', 'audio/tests/verify_*.py')
+GROUPS = ('ui/verify_*.py', 'ram/verify.py', 'shell/verify.py', 'onelib/verify.py', 'tests/verify_*.py', 'audio/tests/verify_*.py')
 
 # Runs of one suite: each entry is the argument list of one invocation. A suite not listed runs once without
 # extra arguments. Output folders, --zig, --arch where required and --firmware are added by the runner.

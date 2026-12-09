@@ -89,7 +89,7 @@ The rest of the play screen is in [The play screen](play-screen).
 
 ### CLASSIC on first start {classic}
 
-CLASSIC keeps the player's own play screen and adds MODS to it. Touch **MODS** at the top right, or press [[MENU]], to open the menu. A classic theme can restyle the screen. See [Screen, interfaces and themes](screen-and-themes).
+CLASSIC keeps the XZ's normal play screen and adds MODS to it. Touch **MODS** at the top right, or press [[MENU]], to open the menu. A classic theme can restyle the screen. See [Screen, interfaces and themes](screen-and-themes).
 
 ```nav physical-above-link CLASSIC on first start {classic}
 ```
@@ -101,14 +101,14 @@ The XZ starts in the interface saved on the USB. You choose it in the app before
 | Interface | What you see |
 |---|---|
 | MODERN | XZ Mods draws the whole screen: bigger waveforms, a browse sidebar and a stems row with mute buttons. Marked Beta in the app |
-| CLASSIC | The player's own play screen, with MODS added. Classic themes can restyle it |
+| CLASSIC | The XZ's normal play screen, with MODS added. Classic themes can restyle it |
 
-A new USB starts in MODERN unless you choose the standard interface in the app.
+A new USB starts in MODERN unless you choose CLASSIC in the app.
 
 ```figure app:install-screen XZ Mods app · Install XZ Mods
-Choose the screen the XZ shows. New interface is MODERN, Standard XDJ-XZ interface is CLASSIC.
-1 @ 501,466 New interface | MODERN.
-2 @ 1040,342 Standard XDJ-XZ interface | CLASSIC.
+Choose the screen the XZ shows: MODERN or CLASSIC.
+1 @ 501,489 MODERN | XZ Mods draws the whole screen.
+2 @ 1040,364 CLASSIC | The XZ's normal screen with MODS added.
 ```
 
 ### Switch on the player
@@ -125,7 +125,7 @@ interface-choice | MODS › SCREEN › INTERFACE
 ```figure classic:theme-{look}-screen MODS · SCREEN
 INTERFACE is the first choice on the SCREEN page.
 1 @ 200,53 INTERFACE | The interface the XZ shows. The change saves to the USB.
-2 @ 199,140 CLASSIC | The player's own screen with MODS.
+2 @ 199,140 CLASSIC | The XZ's normal screen with MODS.
 3 @ 329,140 MODERN | The full-screen XZ Mods layout.
 4 @ 360,164 THEME | The classic theme. See Screen, interfaces and themes.
 5 @ 165,425 Explanation | What the highlighted choice does.

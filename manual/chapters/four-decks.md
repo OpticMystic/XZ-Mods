@@ -188,7 +188,7 @@ Tap DECKS to open the picker. Tap a picture to choose it.
 A tap outside the picker, [[BACK]], or six seconds without input closes it. The encoder also turns and pushes inside the open picker. When the picker opened by itself for the loopback cable, it stays eight seconds, and a tap outside it also does what that tap does on the play screen.
 
 ```gallery
-modern:deckview-01-two-decks 2 DECKS. The player's own two-deck screen with the DECKS button at the top
+modern:deckview-01-two-decks 2 DECKS. The two-deck screen with the DECKS button at the top
 modern:deckview-03-four-1234-ready 4 DECKS in number order with decks 3 and 4 ready
 modern:deckview-04-four-3124-ready 4 DECKS in mixer order. Lanes 3 1 2 4 over channels 3 1 2 4
 modern:deckview-05-two-decks-pair-3-2 2 DECKS with the left side on deck 3. The screen shows decks 3 and 2
@@ -292,7 +292,7 @@ modern:play-4deck-stems-bypass BYPASS on deck 2
 
 ## The CLASSIC four-deck screen {classic}
 
-CLASSIC keeps the player's own look and adds what four decks need.
+CLASSIC keeps the XZ's normal look and adds what four decks need.
 
 ```nav nav-a-classic-four The CLASSIC four-deck screen {classic}
 ```
@@ -307,7 +307,7 @@ Tap a lane, side tag or channel title of deck 3 or 4 to open its detail panel. T
 
 ## Load tracks onto decks 3 and 4 {experimental}
 
-[[LOAD]] on a side loads the highlighted track into the deck that side controls, deck 3 or deck 4 included. In CLASSIC this goes through the player's own browser. In MODERN, tap a track to see a **LOAD** chip with one cell per deck, then tap the deck number. Or push the encoder on a track: the **LOAD TRACK** menu lists **LOAD TO DECK** for every deck. See [Browsing and loading](browse) for the rest.
+[[LOAD]] on a side loads the highlighted track into the deck that side controls, deck 3 or deck 4 included. In CLASSIC this goes through the XZ's normal browser. In MODERN, tap a track to see a **LOAD** chip with one cell per deck, then tap the deck number. Or push the encoder on a track: the **LOAD TRACK** menu lists **LOAD TO DECK** for every deck. See [Browsing and loading](browse) for the rest.
 
 The LOAD cells and the menu rows list the decks in the order of the lanes. In mixer order they read 3, 1, 2, 4, otherwise 1, 2, 3, 4. The menu keeps its order while it is open, even if you change DECK VIEW.
 

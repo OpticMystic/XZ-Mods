@@ -1205,7 +1205,11 @@ struct xz_shell_rect xz_shell_shortcut_jump(int jump) {
 /* A jump opens that list as the stock SHORTCUT does; MATCHING needs the runtime's matching list. */
 static size_t jump_to(struct xz_shell *u, const struct xz_shell_model *m, int jump, struct xz_shell_action out[XZ_SHELL_ACTIONS]) {
  switch(jump){
- case XZ_SHELL_JUMP_PLAYLIST:return sh_key(u,m,XZ_SHELL_KEY_PLAYLIST,-1,out);
+ /* No list MODERN can show (no USB library): the BROWSE key's way, SOURCE to pick one, never a hand-off that
+    opens nothing (the PLAYLIST key itself has no such rule). */
+ case XZ_SHELL_JUMP_PLAYLIST:
+  if(!m->browse||!(m->capabilities&XZ_SHELL_CAP_BROWSE))return sh_key(u,m,XZ_SHELL_KEY_BROWSE,-1,out);
+  return sh_key(u,m,XZ_SHELL_KEY_PLAYLIST,-1,out);
  case XZ_SHELL_JUMP_SEARCH:return sh_key(u,m,XZ_SHELL_KEY_SEARCH,-1,out);
  default:{
   enum xz_shell_browse_category k=jump==XZ_SHELL_JUMP_TRACK?XZ_SHELL_CAT_TRACK:XZ_SHELL_CAT_MATCHING;
@@ -1213,7 +1217,7 @@ static size_t jump_to(struct xz_shell *u, const struct xz_shell_model *m, int ju
   size_t n=sh_key(u,m,XZ_SHELL_KEY_BROWSE,-1,out);
   if(xz_shell_screen(u)!=XZ_SHELL_BROWSE)return n;
   if(!b||!((b->category_available>>k)&1)){
-   u->notice="MATCHING OPENS IN THE DECK'S OWN BROWSER";u->notice_at_ms=m->clock_ms;
+   u->notice="MATCHING OPENS IN THE CLASSIC BROWSER";u->notice_at_ms=m->clock_ms;
    return emit(out,n,(struct xz_shell_action){XZ_SHELL_ACT_HAND_OFF,-1,0,XZ_SHELL_BROWSE});
   }
   return emit(out,n,(struct xz_shell_action){XZ_SHELL_ACT_BROWSE,-1,(int32_t)k,XZ_SHELL_BROWSE_CATEGORY});

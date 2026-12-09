@@ -30,7 +30,7 @@ def linux(path):
     return '/mnt/' + s[0].lower() + s[2:] if os.name == 'nt' else s
 
 prefix = ['wsl', '-d', 'Ubuntu', '--exec'] if os.name == 'nt' else []
-units = [root / 'shell' / n for n in SHELL_SOURCES] + [a.library, root / 'shell_playlists.c', root / 'pdb' / 'pdb.c',
+units = [root / 'shell' / n for n in SHELL_SOURCES] + [a.library, root / 'usb_folders.c', root / 'usb_file_info.c', root / 'shell_playlists.c', root / 'pdb' / 'pdb.c', root / 'onelib' / 'onelib.c', root / 'onelib' / 'onelib_crypto.c',
                                                       root / 'tests' / 'test_library_large.c']
 binary = out / 'test-library-large'
 build = subprocess.run(prefix + ['gcc', '-std=gnu11', '-O2', '-UNDEBUG', '-I' + linux(root), *map(linux, units), '-lm',
@@ -53,8 +53,8 @@ shaped = out / 'shaped-19500.pdb'
 shaped.write_bytes(make_shaped(19500))
 parity = out / 'test-library-parity'
 build = subprocess.run(prefix + ['gcc', '-std=gnu11', '-O2', '-UNDEBUG', '-I' + linux(root),
-                                 *map(linux, [root / 'shell' / n for n in SHELL_SOURCES] + [a.library, root / 'shell_playlists.c',
-                                 root / 'pdb' / 'pdb.c', root / 'tests' / 'test_library_parity.c']), '-lm', '-o', linux(parity)],
+                                 *map(linux, [root / 'shell' / n for n in SHELL_SOURCES] + [a.library, root / 'usb_folders.c', root / 'usb_file_info.c',
+                                 root / 'shell_playlists.c', root / 'pdb' / 'pdb.c', root / 'onelib' / 'onelib.c', root / 'onelib' / 'onelib_crypto.c', root / 'tests' / 'test_library_parity.c']), '-lm', '-o', linux(parity)],
                        capture_output=True, text=True, encoding='utf-8', errors='replace')
 if build.returncode:
     print(build.stdout + build.stderr)

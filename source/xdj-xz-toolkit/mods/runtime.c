@@ -347,6 +347,21 @@ int xz_hook_arm(uint32_t address, const unsigned char expected[8],
     static const unsigned char fns_umntall_guard[8]={0xf8,0x40,0x2d,0xe9,0x00,0x60,0xa0,0xe1};
     if(address==0x334398)guard=fns_umnt_guard;
     if(address==0x3344ec)guard=fns_umntall_guard;
+    /* Stock's database layer (rbp 1.26): the keyed-select seam that answers a deck 1/2 load for a track only in
+       Device Library Plus (plus_rows.c), and the test-only trace (plustrace.c). Prologues push/sub or push/mov or
+       push/cmp: no PC-relative operand. */
+    static const struct {uint32_t address;unsigned char guard[8];} database_guards[]={
+        {0x373a7c,{0xf0,0x4f,0x2d,0xe9,0x4c,0xd0,0x4d,0xe2}},
+        {0x374390,{0xf0,0x41,0x2d,0xe9,0x20,0xd0,0x4d,0xe2}},
+        {0x374428,{0xf8,0x40,0x2d,0xe9,0x02,0x60,0xa0,0xe1}},
+        {0x37413c,{0xf0,0x40,0x2d,0xe9,0x1c,0xd0,0x4d,0xe2}},
+        {0x11648c,{0xf0,0x4f,0x2d,0xe9,0x03,0x00,0x52,0xe3}},
+        {0x36d064,{0x08,0x40,0x2d,0xe9,0x00,0x30,0xa0,0xe1}},
+        {0x10b35c,{0x30,0x40,0x2d,0xe9,0x24,0xd0,0x4d,0xe2}},
+        {0x12a130,{0xf0,0x4f,0x2d,0xe9,0x00,0x00,0x53,0xe3}}
+    };
+    for(unsigned i=0;i<sizeof(database_guards)/sizeof(database_guards[0]);i++)
+        if(address==database_guards[i].address)guard=database_guards[i].guard;
     if(!guard)guard=xz_ram_hook_guard(address);
     if (!application_verified || !guard || !expected || !replacement || !original ||
         code_hook_count >= sizeof(code_hooks)/sizeof(code_hooks[0]) || memcmp(expected, guard, 8) != 0) return -1;
@@ -803,6 +818,11 @@ __attribute__((constructor)) static void start(void) {
     if(xz_diary_start&&xz_diary_start())xz_log("USB diary worker unavailable");
     /* After the deck 3/4 players: the sampler reads their snapshot. Runs only when RECORDING TRACKLIST is on. */
     if(xz_tracklist_start&&xz_tracklist_start())xz_log("Recording tracklist unavailable");
+    /* Test builds with --plustrace trace stock's database selects instead of answering them (both use the same hooks). */
+    { extern int xz_plustrace_start(void) __attribute__((weak)); extern int xz_plus_seam_start(void) __attribute__((weak));
+      if (xz_plustrace_start) { if (xz_plustrace_start()) xz_log("plustrace: hooks refused"); }
+      else if (xz_plus_seam_start && xz_plus_seam_start())
+          xz_log("Device Library Plus on decks 1/2 unavailable: database guard or hook slot refused (MODERN refuses those loads)"); }
     { extern int xz_classic_load_start(void); if (xz_classic_load_start()) xz_log("Classic LOAD into DECK 3/4 unavailable: guard or hook slot refused"); }
 }
 

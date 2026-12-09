@@ -80,7 +80,8 @@ int xz_anlz_track_path(const uint8_t *file,size_t n,char *out,size_t cap){
     }
     if(!(o=put_utf8(out,o,cap,c)))return -1;
    }
-   out[o]=0;return strncmp(out,"/Contents/",10)?-1:0;
+   /* Any path below the stick root: rekordbox analyses files outside /Contents/ too (a stick listed by folder). */
+   out[o]=0;return out[0]=='/'?0:-1;
   }
   if((size_t)total>n-at)return -1;
   at+=total;

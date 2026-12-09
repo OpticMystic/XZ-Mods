@@ -34,7 +34,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import cache, live_stems_nfs as nfs, live_stems_proto as proto, live_stems_server as server, rekordbox_pdb
+from . import cache, live_stems_nfs as nfs, live_stems_proto as proto, live_stems_server as server, onelibrary, rekordbox_pdb, stick_library
 from .host import executable
 from .jobs import Cancelled, _spawn, _terminate
 
@@ -479,6 +479,33 @@ class Server:
         self.changed = True
         threading.Thread(target=self.prepare, args=(track,), daemon=True).start()
 
+    def plus_path(self, media, track: Track) -> str | None:
+        """A Device Library Plus track's file: exportLibrary.db (and its -wal when there is one) fetched once per
+        version, decrypted here (builder.onelibrary)."""
+        parts = {name: ("PIONEER", "rekordbox", name) for name in ("exportLibrary.db", "exportLibrary.db-wal")}
+        stamp = f"{track.unit.replace('.', '-')}-{track.slot}"
+        copies = {}
+        with self.library_lock:
+            for name, where in parts.items():
+                try:
+                    handle, attributes = media.find(track.slot, where, budget_s=None if name.endswith(".db") else 2.0)
+                except nfs.NfsError:
+                    if name.endswith(".db"):
+                        raise ValueError("The track is not in the library your DJ software exported to the stick.") from None
+                    continue
+                copy = self.work / f"plus-{stamp}-{name}-{attributes.size}-{attributes.modified}"
+                if not copy.is_file():
+                    with open(copy.with_suffix(".part"), "wb") as target:
+                        media.fetch(handle, attributes.size, target, onelibrary.MAX_DB_BYTES,
+                                    refresh=lambda where=where: media.find(track.slot, where)[0])
+                    os.replace(copy.with_suffix(".part"), copy)
+                copies[name] = copy.read_bytes()
+        try:
+            return onelibrary.track_path(copies["exportLibrary.db"], copies.get("exportLibrary.db-wal", b""),
+                                         stick_library.content_id(track.key))
+        except onelibrary.OneLibraryError as exc:
+            raise ValueError(str(exc)) from None
+
     def prepare(self, track: Track) -> None:
         """Track thread: the library, the file, the decode. Posts what the main loop needs to go on."""
         def check():
@@ -490,15 +517,19 @@ class Server:
                 media.mount_slot(track.slot)   # the first contact: a unit that does not answer fails here at once
                 # Paths the library names are looked up through the stock file service's passing refusals (stale
                 # handles, "not found" for a while after one): nfs.Media.find / recover, bounded by time.
-                library, attributes = media.find(track.slot, rekordbox_pdb.EXPORT_PDB)
-                pdb = self.work / f"library-{track.unit.replace('.', '-')}-{track.slot}-{attributes.size}-{attributes.modified}.pdb"
-                with self.library_lock:   # both decks may ask in the same moment: the library is fetched once
-                    if not pdb.is_file():
-                        with open(pdb.with_suffix(".part"), "wb") as target:
-                            media.fetch(library, attributes.size, target, rekordbox_pdb.MAX_PDB_BYTES,
-                                        refresh=lambda: media.find(track.slot, rekordbox_pdb.EXPORT_PDB)[0])
-                        os.replace(pdb.with_suffix(".part"), pdb)
-                path = rekordbox_pdb.track_paths(pdb).get(track.key)
+                if stick_library.is_plus_id(track.key):
+                    # The XZ lists a track only Device Library Plus names under PLUS_BASE + its content id.
+                    path = self.plus_path(media, track)
+                else:
+                    library, attributes = media.find(track.slot, rekordbox_pdb.EXPORT_PDB)
+                    pdb = self.work / f"library-{track.unit.replace('.', '-')}-{track.slot}-{attributes.size}-{attributes.modified}.pdb"
+                    with self.library_lock:   # both decks may ask in the same moment: the library is fetched once
+                        if not pdb.is_file():
+                            with open(pdb.with_suffix(".part"), "wb") as target:
+                                media.fetch(library, attributes.size, target, rekordbox_pdb.MAX_PDB_BYTES,
+                                            refresh=lambda: media.find(track.slot, rekordbox_pdb.EXPORT_PDB)[0])
+                            os.replace(pdb.with_suffix(".part"), pdb)
+                    path = rekordbox_pdb.track_paths(pdb).get(track.key)
                 if not path:
                     raise ValueError("The track is not in the library your DJ software exported to the stick.")
                 parts = [part for part in path.split("/") if part]

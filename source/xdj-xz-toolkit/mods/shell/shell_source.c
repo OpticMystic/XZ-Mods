@@ -142,13 +142,13 @@ static void fmt_bytes(char *value, size_t vcap, const char **unit, uint64_t byte
  else snprintf(value,vcap,"%llu.%llu",(unsigned long long)(tenths/10),(unsigned long long)(tenths%10));
  *unit=units[u];
 }
-/* LINK and REKORDBOX open the deck's own screen. Each lists its two ways in: one over the LAN, one through
+/* LINK and REKORDBOX open in the CLASSIC browser (the browse screen the XZ shows in CLASSIC). Each lists its two ways in: one over the LAN, one through
    the rear USB port; the second is marked while the DECK 3/4 cable holds that port (READY only). */
 static void render_stock_parts(const struct xz_shell_model *m, struct xz_canvas c, struct xz_shell_rect r, int i, int y) {
  int blocked=xz_shell_source_rear(m)==XZ_SHELL_REAR_CABLE,x=r.x+PAD+18,w=r.x+r.w-PAD-x;
  const char *lan=i==XZ_SHELL_SRC_LINK-1?T("LINKED PLAYERS"):T("REKORDBOX OVER LAN");
  const char *usb=i==XZ_SHELL_SRC_LINK-1?T("DJ SOFTWARE"):T("REKORDBOX OVER USB");
- sh_text_fit(c,r.x+PAD,y,r.w-2*PAD,T("DECK'S OWN SCREEN"),SH_TEXT,SH_WHITE);
+ sh_text_fit(c,r.x+PAD,y,r.w-2*PAD,T("CLASSIC BROWSER"),SH_TEXT,SH_WHITE);
  if(i<2)return; /* a USB stick without a rekordbox export: stock browses its folders */
  y+=32;
  mark(c,r.x+PAD,y,0);
@@ -198,6 +198,12 @@ static void render_tile(const struct xz_shell_model *m, struct xz_canvas c, int 
  default:word=i<2?T("NO REKORDBOX USB"):T("UNAVAILABLE");word_ink=SH_DIM;break;
  }
  sh_text_fit(c,r.x+PAD,y,r.w-2*PAD,word,SH_TEXT,word_ink);
+ /* A stick without a rekordbox library reads like any usable stick, and says how BROWSE shows it. */
+ int by_folder=status_known&&d->status==XZ_SHELL_DEVICE_READY&&i<2&&d->by_folder;
+ if(by_folder){
+  int x=r.x+PAD+sh_text_width(c,word,SH_TEXT)+8;
+  sh_text_fit(c,x,y+4,r.x+r.w-PAD-x,T("BY FOLDER"),SH_SMALL,SH_DIM);
+ }
  if(status_known&&d->status==XZ_SHELL_DEVICE_LOADING){
   int dots=(int)(m->clock_ms/400%4),x=r.x+PAD+sh_text_width(c,word,SH_TEXT)+4;
   for(int k=0;k<3;k++)xz_rect(c,x+k*7,y+11,3,3,k<dots?SH_WHITE:SH_RAIL);
@@ -206,8 +212,8 @@ static void render_tile(const struct xz_shell_model *m, struct xz_canvas c, int 
  if(cable||unreadable){
   si_text_wrap2(c,r.x+PAD,y,r.w-2*PAD,18,cable?T("The loopback cable for decks 3 and 4 is in this port."):
    T("Its rekordbox library could not be read."),SH_SMALL,SH_DIM);
-  /* Stock's own browser may read it: a push opens the deck's own screen for this stick. */
-  if(unreadable&&i<2)sh_text_fit(c,r.x+PAD,y+44,r.w-2*PAD,T("DECK'S OWN SCREEN"),SH_TEXT,SH_WHITE);
+  /* Stock's own browser may read it: the CLASSIC browser is the way to it for this stick. */
+  if(unreadable&&i<2)sh_text_fit(c,r.x+PAD,y+44,r.w-2*PAD,T("CLASSIC BROWSER"),SH_TEXT,SH_WHITE);
   return;
  }
  if(!live){
@@ -215,7 +221,9 @@ static void render_tile(const struct xz_shell_model *m, struct xz_canvas c, int 
   return;
  }
  const char *name=known(d,XZ_SHELL_D_NAME)?d->name:NULL;
- if(name)sh_text_fit(c,r.x+PAD,y,r.w-2*PAD,name,SH_SMALL,SH_DIM);
+ if(by_folder&&d->by_folder==2)sh_text_fit(c,r.x+PAD,y,r.w-2*PAD,T("LIBRARY NOT READ"),SH_SMALL,AMBER);
+ else if(name)sh_text_fit(c,r.x+PAD,y,r.w-2*PAD,name,SH_SMALL,SH_DIM);
+ else if(by_folder)sh_text_fit(c,r.x+PAD,y,r.w-2*PAD,T("NO LIBRARY"),SH_SMALL,SH_DIM);
  else sh_text(c,r.x+PAD,y,"--",SH_SMALL,SH_DIM);
  y+=18;
  xz_rect(c,r.x+PAD,y,r.w-2*PAD,1,SH_ROW_ALT);
@@ -244,7 +252,8 @@ static void render_tile(const struct xz_shell_model *m, struct xz_canvas c, int 
  if(known(d,XZ_SHELL_D_TRACKS))snprintf(text,sizeof text,"%d",(int)sh_max(0,d->tracks));
  else snprintf(text,sizeof text,"--");
  sh_text(c,r.x+PAD,y,text,SH_TEXT,known(d,XZ_SHELL_D_TRACKS)?SH_WHITE:SH_DIM);
- sh_text_fit(c,r.x+PAD+sh_text_width(c,text,SH_TEXT)+6,y+4,r.x+r.w-2*PAD-sh_text_width(c,text,SH_TEXT)-6,T("TRACKS"),SH_SMALL,SH_DIM);
+ sh_text_fit(c,r.x+PAD+sh_text_width(c,text,SH_TEXT)+6,y+4,r.x+r.w-2*PAD-sh_text_width(c,text,SH_TEXT)-6,
+             by_folder&&d->reading?T("TRACKS SO FAR"):T("TRACKS"),SH_SMALL,SH_DIM);
  /* decks playing from this device */
  int by=r.y+r.h-24;
  xz_rect(c,r.x+PAD,by-6,r.w-2*PAD,1,SH_ROW_ALT);
@@ -317,7 +326,9 @@ static void source_render(const struct xz_shell *u, const struct xz_shell_model 
  int highlighted=cursor_tile(u,m->source);
  int any_known=0;
  for(int i=0;i<XZ_SHELL_SOURCE_TILES;i++)any_known|=known(&m->source->device[i],XZ_SHELL_D_STATUS);
- const char *hint=highlighted>=0?(stock(m->source,highlighted)?T("OPENS IN THE DECK'S OWN SCREEN"):T("OPENS ITS LIBRARY IN BROWSE")):
+ const char *hint=highlighted>=0?(stock(m->source,highlighted)?T("OPENS IN THE CLASSIC BROWSER"):
+  highlighted<2&&m->source->device[highlighted].by_folder&&status_is(m->source,highlighted,XZ_SHELL_DEVICE_READY)?
+  T("OPENS ITS FOLDERS IN BROWSE"):T("OPENS ITS LIBRARY IN BROWSE")):
   any_known?T("NO DEVICE CONNECTED"):T("DEVICE STATUS NOT READ YET");
  int warn=highlighted>=0&&!selectable(m->source,highlighted);
  if(warn){

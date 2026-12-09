@@ -128,6 +128,9 @@ struct xz_oc_status {
        one the playing deck measured to check a track file's (0 until checked). */
     int aligned_from;
     float aligned_offset, checked_offset;
+    /* xz_oc_stream_diag: worker phase, ms in it, capture state, captured frames, estimates, confirmations, estimates
+       without the full mix, without a clear peak, best score x1e6, flags, USB waiters, USB busy. */
+    int32_t diag[12];
 };
 /* A live stream lines its stems up with the deck's own audio: from the playing deck, or (a deck cued and paused)
    from the track file decoded on the stems worker as the stock player decodes it, then checked once the deck plays. */
@@ -177,10 +180,14 @@ typedef void (*xz_oc_gone_done)(uint32_t token, int outcome, const char *why);
 void xz_oc_stream_source_gone(struct xz_oc_stream *, const char *prefix, xz_oc_gone_done done, uint32_t token);
 size_t xz_oc_stream_mix(struct xz_oc_stream *, float *stereo, size_t frames, int64_t position, const float levels[3]);
 void xz_oc_stream_status(struct xz_oc_stream *, struct xz_oc_status *);
+void xz_oc_stream_diag(struct xz_oc_stream *, int32_t out[12]);
 void xz_oc_stream_wave(struct xz_oc_stream *, unsigned role, unsigned char *bins, size_t count, float *progress);
 void xz_oc_stream_trace_state(struct xz_oc_stream *,uint32_t out[10]);
 size_t xz_oc_stream_mix_trace(struct xz_oc_stream *,float *,size_t,int64_t,const float[3],uint32_t out[16]);
 size_t xz_oc_stream_mix4_trace(struct xz_oc_stream *,float *,size_t,int64_t,const float[4],uint32_t out[16]);
+/* A prepared stream: the stock reader's track length in deck frames. From then on, while not lined up, the stream
+   lines up from the track file (as a live stream does), so stems apply before the deck has played. Once. */
+void xz_oc_stream_track_frames(struct xz_oc_stream *,uint64_t deck_frames);
 unsigned xz_oc_stream_stem_count(const struct xz_oc_stream *);
 const char *xz_oc_stream_format(const struct xz_oc_stream *);
 int xz_oc_stream_has_wave(const struct xz_oc_stream *, unsigned role);

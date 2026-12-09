@@ -19,6 +19,10 @@ struct xz_shmedia {
  uint32_t generation; /* Filled atomically with this identity by the runtime worker probe. */
  char root[1024], database[1024], source[256];
  struct stat file;
+ /* Device Library Plus beside it (PIONEER/rekordbox/exportLibrary.db and its -wal), "" when the stick has none. A stick
+    with Plus and no export.pdb has database = plus. */
+ char plus[1024];
+ struct stat plus_file, plus_wal;
 };
 struct xz_shmedia_paths { const char *mountinfo, *media, *sysblock, *mounts; };
 static const struct xz_shmedia_paths xz_shmedia_system={"/proc/self/mountinfo","/media","/sys/block","/proc/mounts"};
@@ -36,7 +40,8 @@ static int xz_shmedia_same_mount(const struct xz_shmedia *a,const struct xz_shme
  return xz_shmedia_same_location(a,b)&&a->attachment_inode==b->attachment_inode&&a->attachment_device==b->attachment_device;
 }
 static int xz_shmedia_same(const struct xz_shmedia *a,const struct xz_shmedia *b) {
- return xz_shmedia_same_mount(a,b)&&!strcmp(a->database,b->database)&&xz_shmedia_same_file(&a->file,&b->file);
+ return xz_shmedia_same_mount(a,b)&&!strcmp(a->database,b->database)&&xz_shmedia_same_file(&a->file,&b->file)&&
+        !strcmp(a->plus,b->plus)&&xz_shmedia_same_file(&a->plus_file,&b->plus_file)&&xz_shmedia_same_file(&a->plus_wal,&b->plus_wal);
 }
 /* The slot of a stock mount point: 0 for /media/usb1[/<name>], 1 for /media/usb2[/<name>], else -1.
  * Stock's udev rule (12-usb-memory-auto-mount.rules) picks usb1 or usb2 from the physical port (1-1* and
@@ -77,6 +82,8 @@ static int xz_shmedia_attachment(const struct xz_shmedia_paths *paths,const char
 }
 /* Stock's library check (UsbMountManager::hasDbFile, firmware 1.26): either folder, PIONEER first. */
 static const char *const xz_shmedia_export_paths[2]={"/PIONEER/rekordbox/export.pdb","/.PIONEER/rekordbox/export.pdb"};
+/* rekordbox's Device Library Plus, which stock 1.26 does not read: MODERN lists it beside export.pdb, or alone. */
+static const char *const xz_shmedia_plus_paths[2]={"/PIONEER/rekordbox/exportLibrary.db","/.PIONEER/rekordbox/exportLibrary.db"};
 /* A mounted partition of the requested slot, with its export when need_export. No directory scan, no
  * unreadable-proc trust. */
 static int xz_shmedia_candidate(const struct xz_shmedia_paths *paths,int slot,unsigned long id,
@@ -90,8 +97,21 @@ static int xz_shmedia_candidate(const struct xz_shmedia_paths *paths,int slot,un
   if(snprintf(candidate.database,sizeof candidate.database,"%s%s",point,xz_shmedia_export_paths[k])>=(int)sizeof candidate.database)return 0;
   have=!lstat(candidate.database,&file)&&S_ISREG(file.st_mode)&&file.st_dev==root.st_dev;
  }
+ /* Device Library Plus: beside the export (the same folder first), or the stick's only library. */
+ struct stat plus,wal;int have_plus=0;
+ memset(&plus,0,sizeof plus);memset(&wal,0,sizeof wal);
+ for(int k=0;k<2&&!have_plus&&need_export;k++){
+  if(snprintf(candidate.plus,sizeof candidate.plus,"%s%s",point,xz_shmedia_plus_paths[k])>=(int)sizeof candidate.plus-4)return 0;
+  have_plus=!lstat(candidate.plus,&plus)&&S_ISREG(plus.st_mode)&&plus.st_dev==root.st_dev;
+ }
+ if(have_plus){
+  char wal_path[sizeof candidate.plus+8];snprintf(wal_path,sizeof wal_path,"%s-wal",candidate.plus);
+  if(lstat(wal_path,&wal)||!S_ISREG(wal.st_mode)||wal.st_dev!=root.st_dev)memset(&wal,0,sizeof wal);
+  if(!have){snprintf(candidate.database,sizeof candidate.database,"%s",candidate.plus);file=plus;have=1;}
+ }else{candidate.plus[0]=0;memset(&plus,0,sizeof plus);}
  if(need_export&&!have)return 0;
- if(!need_export){memset(&file,0,sizeof file);candidate.database[0]=0;}
+ if(!need_export){memset(&file,0,sizeof file);candidate.database[0]=0;candidate.plus[0]=0;memset(&plus,0,sizeof plus);memset(&wal,0,sizeof wal);}
+ candidate.plus_file=plus;candidate.plus_wal=wal;
  candidate.mount_id=id;candidate.attachment_inode=attachment.st_ino;candidate.attachment_device=attachment.st_dev;
  candidate.root_inode=root.st_ino;candidate.root_device=root.st_dev;
  snprintf(candidate.root,sizeof candidate.root,"%s",point);
@@ -148,6 +168,22 @@ static int xz_shmedia_mounted(const struct xz_shmedia_paths *paths,int slot) {
  struct xz_shmedia any;return xz_shmedia_discover_any(paths,slot,&any,0);
 }
 struct xz_shmedia_guard { struct xz_shmedia bound; };
+/* A stick mounted on the slot with no rekordbox library (database and plus ""): the partition stock's PathDecider takes
+ * when none of the slot's partitions holds a library, the first mounted (MODERN lists it by folder).
+ * The same stale-mount guard as xz_shmedia_refresh. */
+static inline int xz_shmedia_refresh_folders(const struct xz_shmedia_paths *paths,int slot,
+                                      struct xz_shmedia_guard *guard,struct xz_shmedia *out) {
+ if(!xz_shmedia_discover_any(paths,slot,out,0)){
+  if(!out->probe_error)memset(&guard->bound,0,sizeof guard->bound);
+  return 0;
+ }
+ if(xz_shmedia_same_location(&guard->bound,out)&&!xz_shmedia_same_mount(&guard->bound,out)){
+  memset(out,0,sizeof *out);out->probe_error=2;return 0;
+ }
+ guard->bound=*out;return 1;
+}
+/* 1: the media is a stick listed by folder (no library file). */
+static inline int xz_shmedia_by_folder(const struct xz_shmedia *m) { return m&&m->mount_id&&!m->database[0]; }
 /* Serialised by the worker-side caller. A stale fuse mount must not be rebound
  * to a new attachment merely because /dev/sdX was reused. Require a different
  * mounted-root identity or an observed absence before admitting that binding.

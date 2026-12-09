@@ -470,7 +470,7 @@ __attribute__((visibility("default"))) size_t xz_mods_stem_status_json_v1(char *
 
     pthread_mutex_unlock(&ui_mutex);
     if(available)for(int i=0;i<2;i++)if(xz_audio_get_status(i,&state[i]))return 0;
-    char browser[1024];size_t browser_size=xz_shell_browser_status_json_v1?xz_shell_browser_status_json_v1(browser,sizeof browser):0;
+    char browser[1600];size_t browser_size=xz_shell_browser_status_json_v1?xz_shell_browser_status_json_v1(browser,sizeof browser):0;
     if(!browser_size)strcpy(browser,"{\"available\":false}");
     int n=snprintf(out,capacity,"{\"version\":1,\"build\":\"%s\",\"runtime_pid\":%ld,\"boot_runtime\":%s,\"ovpgz004\":true,\"engine\":%s,\"enabled\":%s,\"layout\":%d,\"layout_revision\":%u,\"layout_origin\":\"%s\",\"layout_control_count\":%u,\"profile_apply_count\":%u,\"profile_usb\":%d,\"profile_owner_usb\":%d,\"profile_owner_matches_target\":%s,\"profile_target_empty\":%s,\"metrics_enabled\":%s,\"input\":%s,\"browser\":%s,\"decks\":[",xz_ui_runtime_build_label(),(long)getpid(),boot_json,available?"true":"false",on?"true":"false",layout,revision,origin,actions,profiles,slot<0?0:slot+1,owner_usb,owner_matches?"true":"false",target_empty?"true":"false",metrics?"true":"false",input_json,browser);
     if(n<0||(size_t)n>=capacity)return 0;size_t used=(size_t)n;
@@ -478,13 +478,16 @@ __attribute__((visibility("default"))) size_t xz_mods_stem_status_json_v1(char *
         char path[sizeof(state[i].path)*6+3],error[sizeof(state[i].error)*6+3],format[sizeof(state[i].format_name)*6+3];
         if(!stem_json_string(path,sizeof(path),state[i].path)||!stem_json_string(error,sizeof(error),state[i].error)||
            !stem_json_string(format,sizeof(format),state[i].format_name))return 0;
-        n=snprintf(out+used,capacity-used,"%s{\"deck\":%d,\"state\":%d,\"status\":\"%s\",\"prepared\":%s,\"generation\":%u,\"reader_rate\":%u,\"mixed_blocks\":%u,\"skipped_blocks\":%u,\"moved_blocks\":%u,\"cue_blocks\":%u,\"miss_blocks\":%u,\"unproven_blocks\":%u,\"identity_blocks\":%u,\"stream_miss_blocks\":%u,\"alignment_frames\":%d,\"alignment_correlation\":%.6f,\"path\":%s,\"error\":%s,\"format\":%s,\"flat\":[%u,%u,%u],\"store\":{\"held\":%u,\"grant\":%u,\"need\":%u,\"class\":%u,\"lead_ms\":%u,\"behind_ms\":%u},\"stems_ram\":%llu,\"wait_ram\":%s,\"align\":[%d,%d,%d]}",
+        n=snprintf(out+used,capacity-used,"%s{\"deck\":%d,\"state\":%d,\"status\":\"%s\",\"prepared\":%s,\"generation\":%u,\"reader_rate\":%u,\"mixed_blocks\":%u,\"skipped_blocks\":%u,\"moved_blocks\":%u,\"cue_blocks\":%u,\"miss_blocks\":%u,\"unproven_blocks\":%u,\"identity_blocks\":%u,\"stream_miss_blocks\":%u,\"alignment_frames\":%d,\"alignment_correlation\":%.6f,\"path\":%s,\"error\":%s,\"format\":%s,\"flat\":[%u,%u,%u],\"store\":{\"held\":%u,\"grant\":%u,\"need\":%u,\"class\":%u,\"lead_ms\":%u,\"behind_ms\":%u},\"stems_ram\":%llu,\"wait_ram\":%s,\"align\":[%d,%d,%d],\"diag\":[%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d]}",
             i?",":"",i+1,state[i].state,xz_audio_state_name(state[i].state),state[i].prepared?"true":"false",state[i].generation,
             state[i].reader_rate,state[i].mixed_blocks,state[i].skipped_blocks,state[i].moved_blocks,state[i].cue_blocks,
             state[i].miss_blocks,state[i].unproven_blocks,state[i].identity_blocks,state[i].stream_miss_blocks,state[i].alignment_frames,(double)state[i].alignment_correlation,path,error,format,
             state[i].flat_built,state[i].flat_chunks,state[i].flat_ms,state[i].store_held,state[i].store_grant,state[i].store_need,
             state[i].store_class,state[i].store_lead_ms,state[i].store_behind_ms,(unsigned long long)state[i].retained_stems_bytes,
-            state[i].stems_wait_ram?"true":"false",state[i].aligned_from,(int)state[i].aligned_milli,(int)state[i].checked_milli);
+            state[i].stems_wait_ram?"true":"false",state[i].aligned_from,(int)state[i].aligned_milli,(int)state[i].checked_milli,
+            (int)state[i].stem_diag[0],(int)state[i].stem_diag[1],(int)state[i].stem_diag[2],(int)state[i].stem_diag[3],(int)state[i].stem_diag[4],
+            (int)state[i].stem_diag[5],(int)state[i].stem_diag[6],(int)state[i].stem_diag[7],(int)state[i].stem_diag[8],(int)state[i].stem_diag[9],
+            (int)state[i].stem_diag[10],(int)state[i].stem_diag[11]);
         if(n<0||(size_t)n>=capacity-used)return 0;used+=(size_t)n;
     }
     if(used+2>capacity)return 0;out[used++]=']';out[used]=0;
@@ -538,6 +541,9 @@ static int (*stock_uikey_link)(void *);
 /* UiKey handlers get their arguments in r0-r3; forwarding all four keeps the stock call exact. */
 static int (*stock_uikey_rekordbox)(void *,void *,void *,void *);
 static int uikey_rekordbox_hook(void *,void *,void *,void *);
+/* Stock's USB 1 and USB 2 key handlers (rbp 1.26 UiKey_Usb1 0xe09dc, UiKey_Usb2 0xe0968). Not hooked: called
+   only after their first 20 bytes match that firmware (xz_ui_runtime_stock_source_key). */
+static int (*stock_uikey_usb[2])(void *);
 static void *key_player(int deck);
 _Static_assert((int)XZ_UI_RB_MODS==(int)XZ_REKORDBOX_MODS&&(int)XZ_UI_RB_STOCK==(int)XZ_REKORDBOX_STOCK&&(int)XZ_UI_RB_INTERFACE==(int)XZ_REKORDBOX_INTERFACE&&
     (int)XZ_UI_RB_VJ_SCREEN==(int)XZ_REKORDBOX_VJ_SCREEN&&(int)XZ_UI_RB_STEMS==(int)XZ_REKORDBOX_STEMS&&(int)XZ_UI_RB_NOTHING==(int)XZ_REKORDBOX_NOTHING&&
@@ -670,13 +676,33 @@ static int uikey_link_hook(void *arg0) {
     return stock_uikey_link ? stock_uikey_link(arg0) : 0;
 }
 
+/* UiKey_Usb1 / UiKey_Usb2 as firmware 1.26 has them: push {r3,r4,r5,lr}; mov r5,r0; bl Ui_Cautoin_KeyDispOff;
+   mov r0,#3 (USB 1) or #2 (USB 2); bl ChangeBrowseDevice. The rest is UiKey_Link's shape (clear the 74 key states,
+   write the entry's state unless its flags are 1). */
+static void stock_uikey_usb_resolve(void) {
+    static const unsigned char want[2][20] = {
+        {0x38,0x40,0x2d,0xe9,0x00,0x50,0xa0,0xe1,0x27,0x06,0x00,0xeb,0x03,0x00,0xa0,0xe3,0xb3,0xad,0xff,0xeb},
+        {0x38,0x40,0x2d,0xe9,0x00,0x50,0xa0,0xe1,0x44,0x06,0x00,0xeb,0x02,0x00,0xa0,0xe3,0xd0,0xad,0xff,0xeb}};
+    static const uint32_t at[2] = {0xe09dcu, 0xe0968u};
+    for (int i = 0; i < 2; i++) {
+        unsigned char actual[20];
+        if (!xz_read_memory(at[i], actual, sizeof actual) && !memcmp(actual, want[i], sizeof actual))
+            stock_uikey_usb[i] = (int (*)(void *))(uintptr_t)at[i];
+        else xz_log(i ? "Source key USB 2 handler unavailable: firmware guard rejected" : "Source key USB 1 handler unavailable: firmware guard rejected");
+    }
+}
+
+/* which: 0 LINK, 1 REKORDBOX, 2 USB 1, 3 USB 2 (shell_runtime.h xz_shell_runtime_take_stock_key). */
 int xz_ui_runtime_stock_source_key(int which, int run) {
-    if (!run) return which ? stock_uikey_rekordbox != NULL : stock_uikey_link != NULL;
-    /* Both handlers read only the entry's flags word and may clear its state (rbp 1.26: UiKey_rekordbox
-       0xe0a50, UiKey_Link 0xdf994); r1-r3 are unused. */
-    uint32_t entry[4] = {1, 0, 2, which ? 0xe0a50u : 0xdf994u};
-    if (which) { if (!stock_uikey_rekordbox) return -1; stock_uikey_rekordbox(entry, NULL, NULL, NULL); }
-    else { if (!stock_uikey_link) return -1; stock_uikey_link(entry); }
+    if (which < 0 || which > 3) return run ? -1 : 0;
+    if (!run) return which == 1 ? stock_uikey_rekordbox != NULL : which == 0 ? stock_uikey_link != NULL : stock_uikey_usb[which - 2] != NULL;
+    /* Every handler reads only the entry's flags word and may clear its state (rbp 1.26: UiKey_rekordbox
+       0xe0a50, UiKey_Link 0xdf994, UiKey_Usb1 0xe09dc, UiKey_Usb2 0xe0968); r1-r3 are unused. */
+    static const uint32_t handler[4] = {0xdf994u, 0xe0a50u, 0xe09dcu, 0xe0968u};
+    uint32_t entry[4] = {1, 0, 2, handler[which]};
+    if (which == 1) { if (!stock_uikey_rekordbox) return -1; stock_uikey_rekordbox(entry, NULL, NULL, NULL); }
+    else if (which == 0) { if (!stock_uikey_link) return -1; stock_uikey_link(entry); }
+    else { if (!stock_uikey_usb[which - 2]) return -1; stock_uikey_usb[which - 2](entry); }
     return 0;
 }
 
@@ -2665,7 +2691,7 @@ static int encoder_push_hook(void *arg0,void *arg1,void *arg2,void *arg3) {
         if(shell)shell_ui_requests_locked();
         pthread_mutex_unlock(&ui_mutex);
         if(shell){
-            /* A SOURCE LINK / EXPORT MODE select: stock's key for it, here on the native key task (this
+            /* A SOURCE LINK / REKORDBOX / USB select that opens in the CLASSIC browser: stock's key for it, here on the native key task (this
                handler runs from BrowseKeyProcessing), with no lock held. */
             int which=xz_shell_runtime_take_stock_key?xz_shell_runtime_take_stock_key():-1;
             if(which>=0){int ran=xz_ui_runtime_stock_source_key(which,1);if(xz_shell_runtime_stock_key_ran)xz_shell_runtime_stock_key_ran(which,ran);}
@@ -5069,6 +5095,7 @@ int xz_ui_runtime_start(int audio_ready, int key_ready, int stems_enabled) {
         xz_log("Source key LINK hook unavailable");
     if (xz_hook_arm(0xe0a50, rekordbox_guard, (void *)uikey_rekordbox_hook, (void **)&stock_uikey_rekordbox) != 0)
         xz_log("Source key REKORDBOX hook unavailable");
+    stock_uikey_usb_resolve();
     settings_running = 1;
     if (XZ_WORKER_CREATE(&settings_thread,settings_writer,NULL)) {
         settings_running = 0; model.settings_status = "SETTINGS SAVE UNAVAILABLE";
