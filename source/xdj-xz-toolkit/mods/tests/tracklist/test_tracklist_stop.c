@@ -345,6 +345,10 @@ int main(int argc,char **argv){
  pthread_mutex_lock(&fake);fake_rec.known=1;pthread_mutex_unlock(&fake);
  xz_tracklist_set_enabled(1);
  CHECK(xz_tracklist_start()==0&&created&&holders_added==1&&stop_holder==0);
+ /* The player runs long before a recording starts. Let the sampler read the recorder once, idle, before phase A
+    starts one: a first reading in the recording's first millisecond sees no elapsed time yet ("not known") and no
+    idle sample before it, so the list would rightly open as continued after a restart. */
+ for(int i=0;i<4000;i++){pthread_mutex_lock(&fake);unsigned n=rec_reads;pthread_mutex_unlock(&fake);if(n)break;sleep_ms(1);}
  snprintf(busy_stat,sizeof busy_stat,"%s/busy-stat",root);
  {FILE *f=fopen(busy_stat,"w");if(f){fputs("   12 0 96 4 0 0 0 0 3 40 44\n",f);fclose(f);}}   /* field 9: 3 in flight */
  snprintf(idle_stat,sizeof idle_stat,"%s/idle-stat",root);
