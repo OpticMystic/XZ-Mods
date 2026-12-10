@@ -253,6 +253,7 @@ struct deck {
  int tempo_range, tempo_reset, vinyl, master_tempo;
  uint32_t tempo_revision;
  struct xz_stretch stretch;
+ uint64_t stretch_loop_in, stretch_loop_out; /* the loop the stretcher's cached source was read under */
  struct xz_render_load render_load;
  struct xz_key_shift key_probe;
  uint32_t rendered_key_us;
@@ -1067,7 +1068,7 @@ static int render_source(struct deck *d, double rate) {
   if(frame>=d->active_loop.in&&frame<d->active_loop.out){
    d->loop.in=d->active_loop.in;d->loop.out=d->active_loop.out;
    d->loop.has_in=d->loop.valid=d->loop.active=1;d->loop.edit=0;
-   d->active_loop.armed=0;d->active_loop.engaged=1;xz_stretch_reset(&d->stretch);
+   d->active_loop.armed=0;d->active_loop.engaged=1; /* Master Tempo carries on: the stretcher rereads below */
   }else if(frame<d->active_loop.in&&rate>0){
    double step=(double)r->rate/XZ_USB_RATE*rate;
    unsigned left=(unsigned)fmin((double)limit,ceil(((double)d->active_loop.in-(double)d->pos/ONE)/step));
@@ -1142,6 +1143,14 @@ static int render_source(struct deck *d, double rate) {
   return 1;
  }
  if(d->master_tempo&&!d->ramp.active&&!d->search){
+  /* A loop that engaged, moved or ended changes what stretch_read returns past OUT: the stretcher reads its source
+     again but keeps its grains, so the audio runs on into the loop instead of restarting (and skipping by up to the
+     search width). The loop's length lets it follow the wrap without losing its place. */
+  uint64_t loop_in=d->loop.active?d->loop.in:0,loop_out=d->loop.active?d->loop.out:0;
+  if(loop_in!=d->stretch_loop_in||loop_out!=d->stretch_loop_out){
+   xz_stretch_reread(&d->stretch);d->stretch_loop_in=loop_in;d->stretch_loop_out=loop_out;
+  }
+  d->stretch.period=loop_out>loop_in?(double)(loop_out-loop_in):0;
   uint64_t after=d->pos;
   while(n<limit&&after<end){after=advance_position(d,after,step);n++;}
   if(n&&!xz_stretch_render(&d->stretch,(double)d->pos/(double)ONE,(double)step/(double)ONE,
@@ -1283,6 +1292,16 @@ static uint64_t heard_now(const struct deck *d, uint32_t now) {
  return (uint64_t)at;
 }
 /* Every jump discards what the transport holds and starts a new generation before the next submit. */
+static void jump(struct deck *d, uint64_t frame, uint32_t now);
+/* A jump to where the heard audio already is (a loop exit, a landing inside a loop): with Master Tempo the stretcher
+   starts again from the content offset it had, so the audio carries on as it does without Master Tempo. Before, it
+   restarted on the nominal place and the audio skipped by up to 11.6 ms at every loop exit. */
+static void jump_keeping(struct deck *d, uint64_t frame, uint32_t now) {
+ double carry=0;
+ int keep=d->master_tempo&&xz_stretch_carry(&d->stretch,&carry);
+ jump(d,frame,now);
+ if(keep)xz_stretch_seed(&d->stretch,carry);
+}
 static void jump(struct deck *d, uint64_t frame, uint32_t now) {
  if(!d->emergency.active)d->emergency.count=0;
  if (frame > d->r->frames) frame = d->r->frames;
@@ -3395,7 +3414,7 @@ static void loop_button(struct xz_xp_players *p, struct deck *d, const struct xz
    if (d->slip) slip_begin(d, at, now);
    /* Outside the four beats (a slow track held long): land where the loop would be, keeping the beat. */
    if (at < d->loop.in) { jump(d, d->loop.in, now); start(d, now); }
-   else if (at >= d->loop.out) { uint64_t land = landing_now(d, now); jump(d, loop_frame(d, land), now); start(d, now); }
+   else if (at >= d->loop.out) { uint64_t land = landing_now(d, now); jump_keeping(d, loop_frame(d, land), now); start(d, now); }
    xz_xp_notice(p,"4 BEAT LOOP");
   }
   return;
@@ -3429,15 +3448,17 @@ static void loop_button(struct xz_xp_players *p, struct deck *d, const struct xz
   d->loop.out = out; d->loop.valid = d->loop.active = d->loop.has_in = 1; d->loop.edit = 0;
   if (d->slip) slip_begin(d, at, now);
   if (!forward) { jump(d, d->loop.in, now); start(d, now); }
-  else if (land >= out) jump(d, loop_frame(d, land), now);
-  else if ((d->pos >> 32) > out) jump(d, land, now);
+  else if (land >= out) jump_keeping(d, loop_frame(d, land), now);
+  /* With Master Tempo the stretcher's pending grain already reaches past the render position. */
+  else if ((d->pos >> 32) > out || (d->master_tempo && xz_stretch_horizon(&d->stretch) > (double)out))
+   jump_keeping(d, land, now);
   xz_xp_notice(p,"LOOP ON");
  } else if (e->kind == XZ_EXTRA_IN_RELOOP) {
   d->loop.edit = 0;
   if (d->loop.active) {
    uint64_t land = landing_now(d, now);   /* before the loop goes: the in-flight audio still wraps */
    d->loop.active = 0; d->active_pad = -1;
-   if (d->slip_bg.active) slip_return(d, now); else jump(d, land, now);
+   if (d->slip_bg.active) slip_return(d, now); else jump_keeping(d, land, now);
    xz_xp_notice(p,"LOOP EXIT");
   } else if (d->loop.valid) {
    /* p.58, p.61: with SLIP on, RELOOP is loop playback like any other: normal playback goes on in the background
@@ -3501,7 +3522,7 @@ static void loop_off(struct deck *d, uint32_t now) {
  uint64_t at = landing_now(d, now);
  d->loop.active = 0; d->loop.edit = 0; d->active_pad = -1;
  d->pad_hold=PAD_HOLD_NONE;d->slip_pad=-1;
- if (d->slip_bg.active) slip_return(d, now); else jump(d, at, now);
+ if (d->slip_bg.active) slip_return(d, now); else jump_keeping(d, at, now);
 }
 static const double beat_loop_beats[XZ_EXTRA_HOT_CUES] = {0.25, 0.5, 1, 2, 4, 8, 16, 32};               /* p.56 */
 static const double slip_loop_beats[XZ_EXTRA_HOT_CUES] = {1.0/16, 1.0/8, 0.25, 0.5, 1, 2, 1.0/3, 0.75}; /* p.62 */
