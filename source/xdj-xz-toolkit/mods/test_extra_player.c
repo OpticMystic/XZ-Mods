@@ -2070,6 +2070,20 @@ static void test_threads(void) {
   struct timespec t = {0, 40000000}; nanosleep(&t, NULL);
  }
  struct timespec settle = {0, 300000000}; nanosleep(&settle, NULL);
+ /* PLAY toggles and is ignored while a load is still reading, so whether a deck ends the sequence above playing
+    depends on when each load finishes against the presses. On a slow host (qemu-arm on a CI runner) a deck often never
+    plays at all: 0.7.0's code left one deck without a submit in 8 of 30 runs there, stale 0 in every run. Start each
+    deck that has not submitted and is not playing, and give both up to 20 s to submit; every stale submit counts. */
+ for (int w = 0; w < 100; ++w) {
+  pthread_mutex_lock(&f.lock); unsigned submitted[2] = {f.submits[0], f.submits[1]}; pthread_mutex_unlock(&f.lock);
+  if (submitted[0] && submitted[1]) break;
+  struct xz_extra_decks now_decks = {0}; xz_xp_read(p, &now_decks);
+  for (int d = 0; d < 2; ++d) if (!submitted[d] && !now_decks.deck[d].playing) {
+   struct xz_extra_deck_event play = event(d, XZ_EXTRA_IN_PLAY, 1), release = event(d, XZ_EXTRA_IN_PLAY, 0);
+   (void)xz_xp_input(p, &play); (void)xz_xp_input(p, &release);
+  }
+  struct timespec t = {0, 200000000}; nanosleep(&t, NULL);
+ }
  __atomic_store_n(&stop_readers, 1, __ATOMIC_RELEASE);
  for (int i = 0; i < 2; ++i) pthread_join(readers[i], NULL);
  __atomic_store_n(&stop_usb, 1, __ATOMIC_RELEASE);
