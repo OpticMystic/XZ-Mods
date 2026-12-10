@@ -71,7 +71,10 @@ static int beats_source(void *context,int64_t first,uint32_t count,float *out){
  }
  return 0;
 }
-static float beats_out[(size_t)44100*BEAT_SECONDS*2*2];
+/* 9.9 MB, so on the heap: verify_extra_arm.py starts the test through ld-linux.so.3, which qemu-arm maps at 0x400000,
+   and a BSS this size laid out from the executable's fixed base would cover the loader. */
+#define BEATS_OUT_FLOATS ((size_t)44100*BEAT_SECONDS*2*2)
+static float *beats_out;
 /* Where the kick nearest guess starts, in output frames: template match, coarse then fine, parabolic peak. */
 static float kick_shape[1400];
 static double kick_match(long at,int stride){
@@ -268,7 +271,9 @@ int main(void) {
  assert(!xz_stretch_render(&stretch,10000,1,44100,source,&silent,output,256));
  assert(!xz_stretch_render(&stretch,0,NAN,44100,source,&silent,output,256));
  double cpu=(double)(clock()-began)/CLOCKS_PER_SEC;
+ beats_out=malloc(BEATS_OUT_FLOATS*sizeof *beats_out);assert(beats_out);
  test_beats();test_steady_bass();
+ free(beats_out);beats_out=NULL;
  printf("PASS pitch-preserving stereo, duration tags, silence/reset, bounded reads=%u; host CPU %.3fs for 54s audio; beats even, loop wraps, restarts, steady bass\n",
         reads,cpu);
  return 0;
