@@ -3,6 +3,17 @@
 What changed in each version of XZ Mods for the XDJ-XZ, newest first. XZ Mods is independent and experimental:
 test each build with your own tracks before a set, and keep a known working USB.
 
+## 0.7.1 - 2026-12-10
+
+Decks 3 and 4 hold the beat with MASTER TEMPO on and leave loops without a skip.
+
+- Decks 3 and 4 keep a steady beat with MASTER TEMPO (key lock) on. Before, drum hits wandered up to 58 ms from where the tempo puts them and back, by a different amount from one beat to the next, so the track seemed to speed up and slow down. On the XZ at +6% and -6% the hits now land within 3 ms of their place (before, typically 14 ms).
+- Decks 3 and 4 with MASTER TEMPO on: setting, moving and leaving a loop keeps the audio continuous. Before, each of these could skip up to 12 ms.
+- Decks 3 and 4: leaving a loop with RELOOP/EXIT or the beat loop pad plays straight on from the loop's end. Before, the audio after the exit came up to 15 ms early, by a different amount each time; on the XZ, 6 of 8 exits were exact to within half a millisecond. An exit pressed in the last few hundredths of a second before the loop goes round still lands within about 10 ms.
+- Experimental. For the XDJ-XZ on version 1.26 only.
+- Update every XZ Mods stick after updating the app: plug it in and choose Back up and update loader on the USB page. These fixes are in the mods the stick loads, so they need the updated stick.
+- Everything else is as in 0.7.0.
+
 ## 0.7.0 - 2026-12-09
 
 Big rekordbox libraries open in MODERN in seconds, decks 3 and 4 loop, slip, quantize and sync as the player does, MODERN finds every USB drive, MY TAG filter, other players can browse the XZ's USB again, and live stems from a computer (experimental).
