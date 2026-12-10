@@ -4,6 +4,7 @@
       "version": "0.7.1",
       "date": "2026-12-10",
       "title": "Decks 3 and 4 hold the beat with MASTER TEMPO on and leave loops without a skip",
+      "features": [],
       "fixes": [
         "Decks 3 and 4 keep a steady beat with MASTER TEMPO (key lock) on. Before, drum hits wandered up to 58 ms from where the tempo puts them and back, by a different amount from one beat to the next, so the track seemed to speed up and slow down. On the XZ at +6% and -6% the hits now land within 3 ms of their place (before, typically 14 ms).",
         "Decks 3 and 4 with MASTER TEMPO on: setting, moving and leaving a loop keeps the audio continuous. Before, each of these could skip up to 12 ms.",
