@@ -1617,6 +1617,47 @@ static void test_quantize_parity(void){
       "slip hot cue 4-beat return, SLIP off on load, slip pause, stock tempo steps");
 }
 
+/* Leaving a loop while nothing rendered has gone round it plays on without a jump: no flush, and the audio after the
+   exit is the track's own continuation past OUT, with and without Master Tempo. With a wrap still queued the exit
+   jumps to the landing as before. (Unit, r213: the landing jump put the audio 0-13.5 ms ahead at every exit.) */
+static void loop_exit_case(int master_tempo){
+ wire_horizon=0;position_interval=position_noise=position_blocked=0;threaded_clock=0;
+ struct xz_xp_env env={{NULL,fake_link,fake_submit,fake_flush,fake_position,fake_transition},now_ms,resolve,master_bpm,NULL,NULL,0,0};
+ p=xz_xp_create(&env);assert(p);fake_route(1600);step();load(0,1);load(1,2);
+ if(master_tempo){tempo(0,6000);press(0,XZ_EXTRA_IN_MASTER_TEMPO);}
+ seek(0,300);hold(0,XZ_EXTRA_IN_PLAY,1);hold(0,XZ_EXTRA_IN_PLAY,0);advance(20);
+ hold(0,XZ_EXTRA_IN_LOOP_IN,1);hold(0,XZ_EXTRA_IN_LOOP_IN,0);advance(400);
+ hold(0,XZ_EXTRA_IN_LOOP_OUT,1);hold(0,XZ_EXTRA_IN_LOOP_OUT,0);
+ uint64_t in=debug(0).loop_in,out=debug(0).loop_out,length=out-in;assert(debug(0).loop_active&&length>ms_frames(0,200));
+ /* Into the next pass, the render position in the loop's first half: nothing queued has gone round. */
+ advance(100);
+ int i=0;
+ for(;i<300;i++){uint64_t at=debug(0).position,heard=completed_tag(0);
+  if(at>in+length/4&&at<in+length/2&&heard>in&&heard<at)break;advance(10);}
+ assert(i<300);
+ unsigned jumps=flushes(0);uint32_t generation=debug(0).generation;
+ press(0,XZ_EXTRA_IN_RELOOP);
+ assert(!debug(0).loop_active&&flushes(0)==jumps&&debug(0).generation==generation);
+ /* The audio goes on past OUT, every block where the one before it ended. */
+ uint64_t last=completed_tag(0);int passed=0;
+ for(int k=0;k<100;k++){advance(10);uint64_t now_at=completed_tag(0);
+  assert(now_at>=last&&now_at<=last+ms_frames(0,40));last=now_at;if(now_at>out+ms_frames(0,50)){passed=1;break;}}
+ assert(passed&&flushes(0)==jumps);
+ /* A wrap still in the queue: the render position has gone round, the pump has not. The exit jumps. */
+ press(0,XZ_EXTRA_IN_RELOOP);assert(debug(0).loop_active);
+ for(i=0;i<400;i++){uint64_t at=debug(0).position,heard=completed_tag(0);
+  if(heard>at&&heard<out&&at>=in)break;advance(10);step();step();}
+ assert(i<400);
+ jumps=flushes(0);press(0,XZ_EXTRA_IN_RELOOP);step();
+ assert(!debug(0).loop_active&&flushes(0)>jumps);
+ assert(f.stale==0);
+ xz_xp_destroy(p);p=NULL;
+}
+static void test_loop_exit_exact(void){
+ loop_exit_case(0);loop_exit_case(1);
+ puts("PASS loop exit: no jump when nothing queued went round the loop (Master Tempo off and on), the jump with a wrap queued");
+}
+
 /* Stock parity batch B (stock-audit.md #3-#5, #10, #12, #13, #20). Track 1 has one memory cue at 500 ms. */
 static void test_stock_parity_b(void){
  wire_horizon=0;position_interval=position_noise=position_blocked=0;threaded_clock=0;
@@ -2291,6 +2332,7 @@ int main(int argc, char **argv) {
  test_native_master_handoff();
  test_quantize_parity();
  test_stock_parity_b();
+ test_loop_exit_exact();
  test_super_fast_search();
  test_super_fast_track_search();
  test_auto_play();

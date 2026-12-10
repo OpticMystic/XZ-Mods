@@ -1345,6 +1345,24 @@ static uint64_t landing_now(const struct deck *d,uint32_t now){
  if(at<0)at=0;
  return loop_frame(d,(uint64_t)llround(at));
 }
+/* Leaving a loop while the audio already rendered has not gone round it: that audio is the track's own continuation,
+   so playback simply goes on from the render position and the exit is exact. Only a wrap still waiting in the deck's
+   queue (the render position is behind the place the pump has reached) or, with Master Tempo, a pending grain that
+   reaches past OUT (its tail came round from IN) needs the landing jump. Measured on the unit (r213, MASTER TEMPO off,
+   1-beat loops): the landing jump put the audio 0-13.5 ms ahead of where it was at every exit. */
+static int loop_exit_needs_jump(const struct deck *d,uint32_t now){
+ if(!d->loop.active||d->state!=XZ_XP_PLAYING||reversed(d)||d->search||d->ramp.active||d->need_flush||
+    d->emergency.active||d->submitted<d->completed)return 1;
+ double consumed;
+ if(!motion_position(d,(double)d->completed,&consumed))return 1;
+ double head=(double)d->pos/ONE;
+ if(head<consumed)return 1;
+ /* A loop no longer than what is in flight may have gone round whole between the two. */
+ double queued=(double)(d->submitted-d->completed+d->pending)*(double)d->r->rate/XZ_USB_RATE*fabs(speed(d,now));
+ if(queued+(double)XZ_USB_BLOCK_FRAMES>=(double)(d->loop.out-d->loop.in))return 1;
+ if(d->master_tempo&&xz_stretch_horizon(&d->stretch)>(double)d->loop.out)return 1;
+ return 0;
+}
 static void pause_at_heard(struct deck *d, uint32_t now) {
  int scratched=d->state==XZ_XP_SCRATCHING;
  jump(d, d->scratch.releasing?d->heard:heard_now(d,now), now);
@@ -3457,8 +3475,9 @@ static void loop_button(struct xz_xp_players *p, struct deck *d, const struct xz
   d->loop.edit = 0;
   if (d->loop.active) {
    uint64_t land = landing_now(d, now);   /* before the loop goes: the in-flight audio still wraps */
+   int jumps = loop_exit_needs_jump(d, now);
    d->loop.active = 0; d->active_pad = -1;
-   if (d->slip_bg.active) slip_return(d, now); else jump_keeping(d, land, now);
+   if (d->slip_bg.active) slip_return(d, now); else if (jumps) jump_keeping(d, land, now);
    xz_xp_notice(p,"LOOP EXIT");
   } else if (d->loop.valid) {
    /* p.58, p.61: with SLIP on, RELOOP is loop playback like any other: normal playback goes on in the background
@@ -3520,9 +3539,10 @@ static void slip_return(struct deck *d, uint32_t now) {
 static void loop_off(struct deck *d, uint32_t now) {
  /* Play on from where the loop will be when the new audio starts; the in-flight loop audio still sounds. */
  uint64_t at = landing_now(d, now);
+ int jumps = loop_exit_needs_jump(d, now);
  d->loop.active = 0; d->loop.edit = 0; d->active_pad = -1;
  d->pad_hold=PAD_HOLD_NONE;d->slip_pad=-1;
- if (d->slip_bg.active) slip_return(d, now); else jump_keeping(d, at, now);
+ if (d->slip_bg.active) slip_return(d, now); else if (jumps) jump_keeping(d, at, now);
 }
 static const double beat_loop_beats[XZ_EXTRA_HOT_CUES] = {0.25, 0.5, 1, 2, 4, 8, 16, 32};               /* p.56 */
 static const double slip_loop_beats[XZ_EXTRA_HOT_CUES] = {1.0/16, 1.0/8, 0.25, 0.5, 1, 2, 1.0/3, 0.75}; /* p.62 */
