@@ -200,7 +200,9 @@ static int xz_stretch_grain(struct xz_stretch *s,double position,double step,uin
   s->known[kept_onsets++]=s->known[j];
   if((!due&&!later)||at<q){
    q=at;n_star=star;n_tail=in_tail;
-   due=(n_star<n_tail?n_star:n_tail)<XZ_STRETCH_HOP;later=!due;
+   /* One due in the next hop's first frames (no room there to fade before it) is placed now, through this grain's
+      tail: the next hop then finds it on time and carries on. */
+   due=(n_star<n_tail?n_star:n_tail)<XZ_STRETCH_HOP+(have_tail?XZ_STRETCH_GUARD+32.0:0.0);later=!due;
   }
  }
  s->known_count=kept_onsets;

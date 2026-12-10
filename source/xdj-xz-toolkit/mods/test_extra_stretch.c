@@ -109,7 +109,9 @@ static void kick_timing(long frames,double tempo,double *step_ms,double *spread_
  }
  *step_ms=worst;*spread_ms=hi-lo;
 }
-static long render_beats(double tempo,double loop_frames){
+/* exit_at > 0: the loop ends there, at the first block whose position is in the loop's first half (the player then
+   plays on without a jump): the source is read again without the loop and the position goes on past OUT. */
+static long render_beats_exit(double tempo,double loop_frames,long exit_at){
  double step=(double)beat_rate/44100*tempo,position=0;
  long total=(long)(BEAT_SECONDS/tempo*44100*.97);
  if(total>44100L*BEAT_SECONDS*2)total=44100L*BEAT_SECONDS*2;
@@ -117,13 +119,18 @@ static long render_beats(double tempo,double loop_frames){
  xz_stretch_reset(&stretch);
  for(long done=0;done<total;){
   unsigned n=(unsigned)(total-done<256?total-done:256);
+  if(exit_at>0&&beat_period>0&&done>=exit_at&&position<loop_frames/2){
+   beat_period=0;stretch.period=0;xz_stretch_reread(&stretch);
+  }
   assert(xz_stretch_render(&stretch,position,step,beat_rate,beats_source,NULL,beats_out+done*2,n));
   position+=n*step;done+=n;
-  if(loop_frames>0&&position>=loop_frames)position-=loop_frames;   /* the player wraps its position at OUT */
+  if(beat_period>0&&position>=loop_frames)position-=loop_frames;   /* the player wraps its position at OUT */
  }
+ assert(exit_at<=0||beat_period==0);
  beat_period=0;stretch.period=0;
  return total;
 }
+static long render_beats(double tempo,double loop_frames){return render_beats_exit(tempo,loop_frames,0);}
 static void test_beats(void){
  const double tempos[]={.84,.94,.97,1,1.03,1.06,1.16};
  for(unsigned r=0;r<2;r++){
@@ -141,6 +148,13 @@ static void test_beats(void){
   double tempo=t==0?.94:t==1?1.06:1.16,step_ms,spread_ms;
   kick_timing(render_beats(tempo,4*60.0/128*44100),tempo,&step_ms,&spread_ms);
   printf("loop tempo=%.2f worst beat-to-beat %.2f ms spread %.2f ms\n",tempo,step_ms,spread_ms);
+  assert(step_ms<3&&spread_ms<4);
+ }
+ /* Leaving the loop mid-pass, as the player does when nothing in flight went round it: the beats go on in time. */
+ for(unsigned t=0;t<3;t++){
+  double tempo=t==0?.94:t==1?1.06:1.16,step_ms,spread_ms,loop=4*60.0/128*44100;
+  kick_timing(render_beats_exit(tempo,loop,(long)(2.2*loop/tempo)),tempo,&step_ms,&spread_ms);
+  printf("loop exit tempo=%.2f worst beat-to-beat %.2f ms spread %.2f ms\n",tempo,step_ms,spread_ms);
   assert(step_ms<3&&spread_ms<4);
  }
  /* A jump to where the audio already is (a loop exit) carries the content offset: no skip at the restart. Steady
