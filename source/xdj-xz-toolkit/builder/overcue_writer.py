@@ -266,7 +266,11 @@ def merge(index, track_id, entry, replaceable):
     """Return (new index or None when already current, replaced_previous). Refuse foreign entries."""
     (table, key), stale = index_slot(track_id), conflicts(index, track_id, entry["file_path"], entry["bundle"])
     if not stale and key in index.get(table, {}):
-        return None, False
+        # Same bundle and path. The entry is current when it also names this file's fingerprint: a retagged file
+        # keeps its audio, path and id but not its SHA-256, and the player refuses stems whose entry names the old
+        # one. Only an entry for our own bundle is rewritten; another writer's stays as it is.
+        if index[table][key].get("source_sha256") == entry.get("source_sha256") or not replaceable(entry["bundle"]):
+            return None, False
     _require_replaceable(index, stale, entry["file_path"], replaceable)
     merged = copy.deepcopy(index)
     for name, entry_key in stale:
@@ -722,7 +726,9 @@ def _publish(usb_root, file_path, track_id, source_sha256, source_codec, roles_d
                     pending.unlink()
         published, _ = read_index(mods)
         table, key = index_slot(track_id)
-        if published.get(table, {}).get(key, {}).get("bundle") != bundle or conflicts(published, track_id, file_path, bundle):
+        written = published.get(table, {}).get(key, {})
+        if (written.get("bundle") != bundle or conflicts(published, track_id, file_path, bundle)
+                or (merged is not None and written.get("source_sha256") != source_sha256)):
             raise ValueError("CDJMODS/index.json did not read back as written")
         if prepared_v2 is not None:
             overcue_index_v2.mark_pending(mods)

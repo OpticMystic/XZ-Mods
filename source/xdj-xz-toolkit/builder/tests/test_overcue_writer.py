@@ -168,6 +168,17 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(writer.merge(self.index(**{"12": dict(self.ENTRY, title="x")}), 12, self.ENTRY,
                                       lambda bundle: False), (None, False))
 
+    def test_changed_source_fingerprint_rewrites_our_entry_only(self):
+        # Same audio and path, new file bytes (retagged): the entry must name the new fingerprint, or the player
+        # refuses the stems. Another writer's entry is left as it is.
+        old, new = dict(self.ENTRY, source_sha256="a" * 64, title="x"), dict(self.ENTRY, source_sha256="b" * 64)
+        merged, replaced = writer.merge(self.index(**{"12": old}), 12, new, lambda bundle: bundle == self.ENTRY["bundle"])
+        self.assertFalse(replaced)
+        self.assertEqual(merged["tracks"], {"12": new})
+        self.assertEqual(writer.merge(self.index(**{"12": old}), 12, new, lambda bundle: False), (None, False))
+        self.assertEqual(writer.merge(self.index(**{"12": dict(new, title="x")}), 12, new,
+                                      lambda bundle: bundle == self.ENTRY["bundle"]), (None, False))
+
     def test_ownership_never_leaves_stems(self):
         with tempfile.TemporaryDirectory() as temp:
             stems = Path(temp) / "stems"
@@ -202,6 +213,40 @@ class PublishTests(unittest.TestCase):
         receipt = writer.publish(self.root, file_path, track_id, self.source_sha, codec, Path(self.temp.name) / name,
                                  "test-model", "0.0-test", QuietJob(), source=source)
         return roles, receipt
+
+    def test_retagged_source_updates_the_index(self):
+        # Changing a track's tags changes the file's SHA-256, not its audio, path or library id. Preparing it again
+        # rebuilt the bundle with the new fingerprint in its manifest but left the old one in index.json, and the
+        # player compares index.json with the file: "Overcue stems do not match this source file".
+        _, first = self.publish("first")
+        self.track.write_bytes(b"original track bytes + new ID3 tag")
+        self.source_sha = hashlib.sha256(self.track.read_bytes()).hexdigest()
+        _, second = self.publish("second")
+        self.assertEqual(second["bundle"], first["bundle"])
+        self.assertFalse(second["reused"])
+        mods = self.root / "CDJMODS"
+        index = json.loads((mods / "index.json").read_text())
+        manifest = json.loads((mods / "stems" / second["bundle"] / "overcue-manifest.json").read_text())
+        self.assertEqual(manifest["source"]["sha256"], self.source_sha)
+        self.assertEqual(index["tracks"]["12"]["source_sha256"], self.source_sha)
+        # Nothing else changed, and a third run with the same file is a plain reuse.
+        self.assertEqual(list(index["tracks"]), ["12"])
+        _, third = self.publish("third")
+        self.assertTrue(third["reused"])
+        self.assertEqual(json.loads((mods / "index.json").read_text()), index)
+
+    def test_retagged_source_updates_index_v2(self):
+        v2 = writer.overcue_index_v2
+        mods = self.root / "CDJMODS"
+        (mods / "index-v2").mkdir(parents=True)
+        self.publish("first")
+        self.track.write_bytes(b"original track bytes + new ID3 tag")
+        self.source_sha = hashlib.sha256(self.track.read_bytes()).hexdigest()
+        self.publish("second")
+        index = writer.read_index(mods)[0]
+        self.assertEqual(index["tracks"]["12"]["source_sha256"], self.source_sha)
+        self.assertEqual(v2.read(mods / "index-v2")[1, 12], v2.record(1, "12", index["tracks"]["12"]))
+        self.assertFalse((mods / "index-v2-pending").exists())
 
     def test_v2_absent_stays_absent(self):
         self.publish("legacy")
