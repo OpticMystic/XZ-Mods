@@ -235,6 +235,20 @@ class PublishTests(unittest.TestCase):
         self.assertTrue(third["reused"])
         self.assertEqual(json.loads((mods / "index.json").read_text()), index)
 
+    def test_usb_left_with_the_old_fingerprint_is_repaired(self):
+        # A USB the earlier writer left behind: the bundle's manifest names the retagged file, index.json the old one.
+        self.publish("first")
+        mods = self.root / "CDJMODS"
+        index = json.loads((mods / "index.json").read_text())
+        index["tracks"]["12"]["source_sha256"] = "0" * 64
+        (mods / "index.json").write_text(json.dumps(index))
+        pages = {p.name: p.read_bytes() for p in (mods / "stems" / index["tracks"]["12"]["bundle"]).iterdir()}
+        _, again = self.publish("again")
+        self.assertFalse(again["reused"])
+        self.assertEqual(json.loads((mods / "index.json").read_text())["tracks"]["12"]["source_sha256"], self.source_sha)
+        # The stems themselves are kept, not written again.
+        self.assertEqual(pages, {p.name: p.read_bytes() for p in (mods / "stems" / again["bundle"]).iterdir()})
+
     def test_retagged_source_updates_index_v2(self):
         v2 = writer.overcue_index_v2
         mods = self.root / "CDJMODS"
