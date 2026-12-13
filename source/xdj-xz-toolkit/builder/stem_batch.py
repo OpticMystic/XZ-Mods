@@ -121,7 +121,8 @@ class TrackJob:
         if 'overall' in details:
             self.item['overall'] = details['overall']
         eta = self.clock.seconds() if self.clock else None
-        self.parent.progress(stage, message, **details, eta_seconds=eta, batch=_report(self.items, eta=eta))
+        # The whole batch's time left replaces a stage's own: the write to the USB reports eta_seconds per track.
+        self.parent.progress(stage, message, **{**details, 'eta_seconds': eta, 'batch': _report(self.items, eta=eta)})
 
     def run(self, argv, **kwargs):
         self.check()

@@ -84,6 +84,30 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(originals, {p: p.read_bytes() for p in self.root.rglob('*') if p.is_file()})
         self.assertTrue(any(e['stage'] == 'separate' and e['batch']['items'][0]['state'] == 'running' for e in self.job.events))
 
+    def test_stage_eta_seconds_does_not_clash_with_batch_eta(self):
+        # The write to the USB reports its own eta_seconds per track (overcue_writer.WriteProgress); the batch
+        # reports the whole batch's. Passing both by keyword stopped every batch at its first write.
+        def prepare(request, job, resources):
+            job.progress('pack', 'Packing', pct=50.0, eta_seconds=7)
+            return {'reused': False}
+        result = self.generate(prepare)
+        self.assertEqual((result['prepared'], result['failed']), (3, 0))
+        pack = [e for e in self.job.events if e['stage'] == 'pack']
+        self.assertEqual(len(pack), 3)
+        self.assertTrue(all(e['eta_seconds'] == e['batch'].get('eta_seconds') for e in pack))
+
+    def test_write_progress_reports_through_a_batch_track(self):
+        # The real reporter, not a stand-in: it sends eta_seconds from its first report on.
+        from builder import overcue_writer
+        def prepare(request, job, resources):
+            progress = overcue_writer.WriteProgress(job, 8 * 1024 * 1024)
+            progress.add(8 * 1024 * 1024)
+            return {'reused': False}
+        result = self.generate(prepare)
+        self.assertEqual((result['prepared'], result['failed']), (3, 0))
+        pack = [e for e in self.job.events if e['stage'] == 'pack']
+        self.assertEqual([e['pct'] for e in pack], [0.0, 100.0] * 3)
+
     def test_cancel_mid_track_retains_prepared_and_unstarted_rows(self):
         def prepare(request, job, resources):
             if request['source'].endswith('Track 2.wav'):
