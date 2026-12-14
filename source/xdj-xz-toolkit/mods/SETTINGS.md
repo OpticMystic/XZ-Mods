@@ -274,16 +274,12 @@ partition because the second was remounted read-only after a FAT error.
 
 ## Feature switches and old files
 
-SHIFT + BEAT JUMP page 2, top-bar metrics and free-RAM information do not
-require enable switches. RAM appears in the metrics readout; the compact RAM
-box remains a fallback when a host does not draw metrics. Tap METRICS for
-setup and live verification. It no longer turns readings off.
+SHIFT + BEAT JUMP page 2 does not require an enable switch. Top-bar CPU/RAM/temperature metrics (`metrics_enabled`) and the compact free-RAM box (`ram_debug`) are opt-in and off (`0`) by default. Tap METRICS in the CLASSIC top bar or SCREEN > SYSTEM READOUT to turn the top-bar readout on or off and verify sensor setup; when metrics is enabled it takes priority over the compact free-RAM box.
 
 The active desktop schema omits `shift_pages`, `shift_keysync`,
-`jump_shift_page`, `ram_debug` and `metrics_enabled`. Their old version-1 wire slots remain in `wire_order` and
+`jump_shift_page` and `deck_view_button`. Their old version-1 wire slots remain in `wire_order` and
 `retired_fields` so positional files and older readers stay compatible.
-Disabled values are accepted and ignored by native parse and profile overlay.
-The desktop reader discards them, and its writer emits 1 in those slots.
+Disabled values for those retired switches are accepted and ignored by native parse and profile overlay, while `metrics_enabled` and `ram_debug` are active boolean switches (default `0`).
 Records still accept every historical field count. USB and internal CRC slots
 use that same parser. Options such as page-2 lengths remain editable.
 

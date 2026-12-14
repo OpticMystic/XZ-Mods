@@ -758,9 +758,9 @@ static void browse_settings(const struct xz_settings *saved) {
     model.browse_preview = !!saved->browse_preview;
     model.browse_key_prefix = !!saved->browse_key_prefix; model.browse_traffic = !!saved->browse_traffic;
     model.key_format = saved->key_format >= 0 && saved->key_format <= 2 ? saved->key_format : 0;
-    model.metrics_enabled=1;
+    model.metrics_enabled=!!saved->metrics_enabled;
     if(xz_metrics_enable)xz_metrics_enable(model.metrics_enabled);
-    model.ram_debug=1;
+    model.ram_debug=!!saved->ram_debug;
     __atomic_store_n(&xz_mods_ram_debug_v1.enabled,model.ram_debug,__ATOMIC_RELEASE);
     model.key_feedback = !!saved->key_feedback;
     __atomic_store_n(&xz_mods_key_feedback_proof_v1.enabled,model.key_feedback,__ATOMIC_RELEASE);
@@ -1712,9 +1712,10 @@ static void apply(void *context, const struct xz_ui_action *actions, size_t coun
             if(xz_dj_runtime_save)xz_dj_runtime_save(&ui);
             break;
         case XZ_UI_METRICS_TOGGLE:
-            model.metrics_enabled=1;
+            model.metrics_enabled=!model.metrics_enabled;
             memset(&model.metrics,0,sizeof(model.metrics));
             if(xz_metrics_enable)xz_metrics_enable(model.metrics_enabled);
+            xz_native_skin_request_repaint();
             break;
         case XZ_UI_METRICS_SETUP_OPEN:
             xz_ui_navigate(&ui,XZ_UI_METRICS_SETUP);ui.metrics_step=0;
@@ -2070,7 +2071,7 @@ static void apply(void *context, const struct xz_ui_action *actions, size_t coun
         case XZ_UI_BROWSE_TRAFFIC: model.browse_traffic = a->value != 0; break;
         case XZ_UI_KEY_FORMAT: if (a->index >= 0 && a->index <= 2){model.key_format = a->index;modern_display.key_display=a->index;} break;
         case XZ_UI_RAM_DEBUG:
-            model.ram_debug=1;
+            model.ram_debug=a->value!=0;
             __atomic_store_n(&xz_mods_ram_debug_v1.enabled,model.ram_debug,__ATOMIC_RELEASE);
             xz_native_skin_request_repaint();
             break;

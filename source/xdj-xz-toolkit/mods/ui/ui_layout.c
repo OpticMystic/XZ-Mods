@@ -120,7 +120,7 @@ void xz_ui_place(const struct xz_ui *u,const struct xz_ui_model *m,struct xz_ui_
    grid(a,2,k==XZ_UI_GATE||k==XZ_UI_PREVIEW?0:1,k==XZ_UI_GATE||k==XZ_UI_SMART?2:3,1);break;
   case XZ_UI_LOCAL_STEM_SETUP_OPEN:grid(a,2,0,0,1);break;
   case XZ_UI_FEATURE_SETUP_STEP:grid(a,1,0,6,1);break;
-  case XZ_UI_METRICS_TOGGLE:grid(a,2,0,5,1);break;
+  case XZ_UI_METRICS_TOGGLE:grid(a,2,0,page==XZ_UI_METRICS_SETUP?6:5,1);break;
   case XZ_UI_PANEL:place_panel(u,m,a);break;
   case XZ_UI_OPEN_UTILITY:rail_cell(m,a,-1);break;
   case XZ_UI_BACK:put(a,0,0,XZ_UI_RAIL_W,TOP);break;
@@ -173,7 +173,7 @@ void xz_ui_place(const struct xz_ui *u,const struct xz_ui_model *m,struct xz_ui_
   case XZ_UI_RAM_REQUEST:case XZ_UI_RAM_CANCEL:case XZ_UI_RAM_RELEASE:
   case XZ_UI_RAM_SETUP_OPEN:case XZ_UI_RAM_SETUP_STEP:case XZ_UI_RAM_CHOOSE:case XZ_UI_RAM_CONNECT:case XZ_UI_RAM_MANAGE:grid(a,1,0,5,1);break;
   case XZ_UI_LOCAL_STEM_SETUP_STEP:grid(a,1,0,6,1);break;
-  case XZ_UI_METRICS_CHECK:grid(a,1,0,6,1);break;
+  case XZ_UI_METRICS_CHECK:grid(a,2,1,6,1);break;
   /* GROOVE PADS and X-PAD */
   case XZ_UI_GROOVE_PAD:case XZ_UI_HOTCUE_PAD:put(a,X0+(k%4)*166,152+(k/4)*120,158,112);break;
   case XZ_UI_STRIP:put(a,X0,140,480,148);break;

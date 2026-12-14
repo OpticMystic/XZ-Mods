@@ -99,6 +99,15 @@ class CurrentSettingsTests(unittest.TestCase):
             for invalid in (-1,fields[k]['max']+1):
                 with self.subTest(key=k,value=invalid),self.assertRaises(ValueError):
                     usb_settings.serialize({**defaults,k:invalid},SCHEMA)
+
+    def test_metrics_and_ram_debug_opt_in_default_off(self):
+        defaults=usb_settings.defaults(SCHEMA)
+        self.assertEqual((defaults['metrics_enabled'],defaults['ram_debug']),(0,0))
+        for m in (0,1):
+            for r in (0,1):
+                chosen={**defaults,'metrics_enabled':m,'ram_debug':r}
+                wire=usb_settings.serialize(chosen,SCHEMA)
+                self.assertEqual(usb_settings.parse(wire,SCHEMA),chosen)
         # A runtime predating the append-only extension rejects it, preserving the original file.
         import copy
         old=copy.deepcopy(SCHEMA)

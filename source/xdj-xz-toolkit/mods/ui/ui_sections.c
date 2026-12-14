@@ -329,7 +329,7 @@ const char *xz_ui_section_value(const struct xz_ui_model *m, const struct xz_ui_
  case XZ_UI_PC_STEMS:{
   int done=m->deck[0].pc_stems.setup_step==XZ_UI_PC_STEP_DONE||m->deck[1].pc_stems.setup_step==XZ_UI_PC_STEP_DONE;
   return done?"READY":"SET UP";}
- case XZ_UI_METRICS_SETUP:return m->metrics.valid?"ON":"SET UP";
+ case XZ_UI_METRICS_SETUP:return !m->metrics_enabled?"OFF":m->metrics.valid?"ON":"SET UP";
  case XZ_UI_SCREEN_LOOK:{
   int hidden=0;for(int i=XZ_UI_LOOK_MODE_LAMPS;i<XZ_UI_LOOK_ITEMS;i++)hidden+=i!=XZ_UI_LOOK_BYPASS&&((m->modern_look.hidden>>i)&1u);
   if(!hidden)return "ALL SHOWN";

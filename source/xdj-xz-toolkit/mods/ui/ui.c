@@ -339,6 +339,7 @@ static size_t page_controls(const struct xz_ui *u,const struct xz_ui_model *m,st
  }else if(u->page==XZ_UI_METRICS_SETUP){
   static const char *steps[]={"DETECT METRICS","USE ON-DEVICE SENSORS","CONNECT READINGS","LIVE VERIFY"};
   int step=u->metrics_step>=0&&u->metrics_step<4?u->metrics_step:0;
+  add(w,&n,XZ_UI_METRICS_TOGGLE,0,0,xz_l10n_authored("TOP-BAR READOUT"));
   add(w,&n,XZ_UI_METRICS_CHECK,step,0,steps[step]);
  }else if(u->page==XZ_UI_STEMS){
   for(i=0;i<8;i++){
@@ -961,6 +962,7 @@ static size_t touch_widgets(struct xz_ui *u,const struct xz_ui_model *m,int x,in
   case XZ_UI_SHIFT_PAGES:value=m->shift_pages?0:1;break;
   case XZ_UI_PAD_FEEDBACK:value=a.index==1?1:a.index==2?0:m->pad_feedback?0:1;break;
   case XZ_UI_SHIFT_KEYSYNC:value=m->shift_keysync?0:1;break;
+  case XZ_UI_METRICS_TOGGLE:value=m->metrics_enabled?0:1;break;
   case XZ_UI_RAM_DEBUG:value=m->ram_debug?0:1;break;
   case XZ_UI_KEY_FEEDBACK:value=m->key_feedback?0:1;break;
   case XZ_UI_FOUR_WAVE_ORDER:value=m->four_wave_mixer?0:1;break;

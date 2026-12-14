@@ -16,21 +16,19 @@ source='''#include "settings.h"
 #include <stdlib.h>
 #include <string.h>
 '''+text[start:end]+'''
-/* Since 19e22067 ("Remove redundant feature gates and keep additive controls available") metrics is no longer a
-   preference: the top-bar readings fill added space and are always available. metrics_enabled keeps its version-1
-   wire slot (field 37) so old records still parse, but it defaults to 1 and every parsed or overlaid record reads 1,
-   whatever the record stored. */
+/* metrics_enabled and ram_debug are opt-in preferences (default 0). metrics_enabled keeps its version-1
+   wire slot (field 37) and preserves stored 0/1 values while older records without it stay 0. */
 int main(void){
- struct xz_settings a,b,c;char text[2048];unsigned present=0;xz_settings_default(&a);assert(a.metrics_enabled==1);
- for(int on=0;on<2;on++){a.metrics_enabled=on;assert(xz_settings_format(&a,text,sizeof(text))>0);assert(strstr(text,on?"metrics_enabled=1\\n":"metrics_enabled=0\\n"));
-  assert(!xz_settings_parse(text,&b));assert(b.metrics_enabled==1);a.metrics_enabled=1;assert(!memcmp(&a,&b,sizeof(a)));}
- a.metrics_enabled=0;assert(xz_settings_format(&a,text,sizeof(text))>0);assert(!xz_settings_parse_present(text,&b,&present)&&present>37);
- xz_settings_default(&c);c.metrics_enabled=0;b.metrics_enabled=0;assert(!xz_settings_overlay(&c,&b,present)&&c.metrics_enabled==1);
+ struct xz_settings a,b,c;char text[2048];unsigned present=0;xz_settings_default(&a);assert(a.metrics_enabled==0&&a.ram_debug==0);
+ for(int on=0;on<2;on++){a.metrics_enabled=on;a.ram_debug=on;assert(xz_settings_format(&a,text,sizeof(text))>0);assert(strstr(text,on?"metrics_enabled=1\\n":"metrics_enabled=0\\n"));
+  assert(!xz_settings_parse(text,&b));assert(b.metrics_enabled==on&&b.ram_debug==on&&!memcmp(&a,&b,sizeof(a)));}
+ a.metrics_enabled=1;assert(xz_settings_format(&a,text,sizeof(text))>0);assert(!xz_settings_parse_present(text,&b,&present)&&present>37);
+ xz_settings_default(&c);c.metrics_enabled=1;b.metrics_enabled=0;assert(!xz_settings_overlay(&c,&b,present)&&c.metrics_enabled==0);
  char *field=strstr(text,"metrics_enabled=");assert(field);*field=0;
- assert(!xz_settings_parse(text,&b)&&b.metrics_enabled==1);
+ assert(!xz_settings_parse(text,&b)&&b.metrics_enabled==0);
  a.metrics_enabled=2;assert(xz_settings_format(&a,text,sizeof(text))<0);
- assert(!xz_settings_parse("XZ_MODS_SETTINGS 1\\nstems=0\\ngate=0\\nsmart=0\\ntheme=0\\nstem_page=0\\nshift_pages=0\\npad_feedback=1\\nshift_keysync=0\\n",&b)&&b.metrics_enabled==1);
- puts("PASS metrics always on: default ON, a stored 0 or 1 parses and overlays as ON, field still written in its slot, records cut before it and old 8-field records read ON, invalid value 2 refused");return 0;
+ assert(!xz_settings_parse("XZ_MODS_SETTINGS 1\\nstems=0\\ngate=0\\nsmart=0\\ntheme=0\\nstem_page=0\\nshift_pages=0\\npad_feedback=1\\nshift_keysync=0\\n",&b)&&b.metrics_enabled==0&&b.ram_debug==0);
+ puts("PASS metrics opt-in: default OFF, stored 0 and 1 round-trip and overlay, slot preserved, truncated/8-field records read OFF, invalid value 2 refused");return 0;
 }
 '''
 (out/'settings-test.c').write_text(source)
@@ -38,10 +36,11 @@ binary=out/'settings-test.exe'
 subprocess.run([str(a.zig.resolve()),'cc','-O2','-std=c11','-UNDEBUG','-Wall','-Wextra','-Werror','-I',str(root),str(out/'settings-test.c'),str(root/'ui/beat_jump.c'),'-o',str(binary)],check=True)
 subprocess.run([str(binary)],check=True)
 schema=json.loads((root/'settings-schema.json').read_text())
-# 19e22067 moved metrics_enabled from the writable fields to retired_fields (read-only, default 1); its wire slot stays.
-assert 'metrics_enabled' not in [f['key'] for f in schema['fields']]
-retired=schema['retired_fields']['metrics_enabled'];assert (retired['default'],retired['readonly'])==(1,True)
+# metrics_enabled and ram_debug are active boolean switches (default 0) in their original wire slots.
+metrics_field=[f for f in schema['fields'] if f['key']=='metrics_enabled']
+assert len(metrics_field)==1 and (metrics_field[0]['default'],metrics_field[0]['readonly'])==(0,False)
+assert 'metrics_enabled' not in schema['retired_fields']
 wire=schema['wire_order'];assert wire.index('metrics_enabled')==36 and wire[37]=='stem_order'
 assert 38 in schema['accepted_field_counts'] and len(wire) in schema['accepted_field_counts']
 stem=[f for f in schema['fields'] if f['key']=='stem_order'][0];assert (stem['default'],stem['max'])==(0,5)
-print('PASS schema: metrics_enabled retired (read-only, default 1) in wire slot 37, stem_order after it, legacy 38-field and current',len(wire),'field records accepted')
+print('PASS schema: metrics_enabled opt-in (default 0) in wire slot 37, stem_order after it, legacy 38-field and current',len(wire),'field records accepted')

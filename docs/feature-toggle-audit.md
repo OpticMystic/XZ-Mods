@@ -38,8 +38,8 @@ The desktop `usbLoadout` tree inventories files; it does not enable features.
 | Effective-key feedback | S `key_feedback`, exposed on display and key-format pages | ALTERS STOCK BEHAVIOUR | MODS `key_feedback` | Replaces countdown text. Both controls already write the same value. |
 | Browse key prefix | S `browse_key_prefix` | ALTERS STOCK BEHAVIOUR | MODS `browse_key_prefix` | Changes existing track-title text rather than filling unused space. |
 | Browse compatible-key colors | S `browse_traffic` | ALTERS STOCK BEHAVIOUR | MODS `browse_traffic` | Changes stock key colors. Column order and key notation remain options. |
-| Metrics | S `metrics_enabled`; MODS switch; top-bar switch; setup writes same value | ADDITIVE | Always available; METRICS opens setup | Readings occupy the added top-bar area; do not alter playback or stock controls. Sampler failures still offer setup. |
-| Free-RAM information | S `ram_debug`; MODS display/RAM-page switches; hidden when metrics is shown | ADDITIVE | Always available within metrics; compact fallback retained | Empty-area information. Metrics already includes RAM, so avoid drawing both over each other. No independent saved enable gate. |
+| Metrics | S `metrics_enabled`; MODS switch | OPT-IN (DEFAULT OFF) | S `metrics_enabled` (default 0) | Readings occupy the CLASSIC top-bar area; hidden by default so the player bar stays uncluttered unless enabled. |
+| Free-RAM information | S `ram_debug`; hidden when metrics is shown | OPT-IN (DEFAULT OFF) | S `ram_debug` (default 0) | Compact top-bar fallback when `metrics_enabled` is off; off by default. |
 | Physical menu-key remap | S `rekordbox_menu` | ALTERS STOCK BEHAVIOUR | MODS `rekordbox_menu` | Reassigns a stock-meaningful button. Existing identifier retained for file compatibility. |
 | Remote framebuffer view | S `fb_takeover`; selected physical/onscreen toggle writes it; post-restore `XZ_MODS_NATIVE_VIEW`; connection readiness | ALTERS STOCK BEHAVIOUR | MODS `fb_takeover` | Replaces stock display. Remove boot override. Connection is real availability, not a second view preference. SDK session temporarily owns/restores the same view. |
 | Remote connection | Receiver-owned `connection.enabled`; MODS requests same receiver value | ALTERS STOCK BEHAVIOUR | Existing receiver-owned connection value | Opens remote service access. Model is reported receiver state, not a second stored flag; this build reports unavailable controls when host cannot mutate it. |
@@ -54,8 +54,8 @@ The desktop `usbLoadout` tree inventories files; it does not enable features.
 
 ## Counts and compatibility
 
-Removed **5 writable boolean settings**: `jump_shift_page`, `ram_debug`,
-`metrics_enabled`, `shift_pages`, `shift_keysync`. Kept **10 writable boolean settings**, all controlling the
+Retired **3 writable boolean settings** plus `deck_view_button`: `jump_shift_page`,
+`shift_pages`, `shift_keysync` (`metrics_enabled` and `ram_debug` remain opt-in switches, default `0`). Kept **12 writable boolean settings**, all controlling the
 same native/receiver value rather than an extra desktop gate. The reserved
 read-only EQ field is not counted. Choice settings with an off/stock value,
 session actions and external receiver/SDK values are listed separately above.
