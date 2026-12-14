@@ -8,8 +8,9 @@ import re
 import zipfile
 
 PIN_PATH = Path(__file__).with_name('quad-profile.sha256')
-PROFILE_SHA256 = PIN_PATH.read_text().strip() if PIN_PATH.is_file() else 'acf25f5f7f85857b282cca1a6d3ed78f928ba9dad1ecb22e5596fd0e228cc6cd'
-RETAINED_PROFILES = frozenset({'5dc8420832890e05bcd1caed7f11b75d8e4bceabe3d57edb9c2768b2243fb684',
+PROFILE_SHA256 = PIN_PATH.read_text().strip() if PIN_PATH.is_file() else '8150675c1d41300c764da10e8af0604febd66a1d4c5c36ec6b8609beb59cbc1d'
+RETAINED_PROFILES = frozenset({'acf25f5f7f85857b282cca1a6d3ed78f928ba9dad1ecb22e5596fd0e228cc6cd',
+    '5dc8420832890e05bcd1caed7f11b75d8e4bceabe3d57edb9c2768b2243fb684',
     '89146ef351a425105702ddd96be133803a1b0954398dfdb91617c2dfe8733bdd',
     '99b22b583acf456c58fd7702f84a6170d795bd5741c55241006bc031483a3462',
     '7483ff19664cf305a143a6b1b41580a979810e1cf5a7e3ff1dc4cd5282a80a9c',
