@@ -1,6 +1,22 @@
 {
   "releases": [
     {
+      "version": "0.7.2",
+      "date": "2026-12-13",
+      "title": "Preparing stems works again, and a retagged track gets its stems back",
+      "features": [],
+      "fixes": [
+        "Preparing stems on the Stems page works again. In 0.7.0 and 0.7.1 every selected track stopped with an error as soon as its stems were written to the USB (\"Job.progress() got multiple values for keyword argument 'eta_seconds'\"), so no stems reached the USB.",
+        "A track whose tags were changed after its stems were prepared gets its stems back. Changing a tag changes the file but not its audio, and the player then refused the stems (\"Overcue stems do not match this source file\"); preparing them again did not help. Preparing the track again now updates the USB, and stems that come out the same are kept."
+      ],
+      "requirements": [
+        "Experimental. For the XDJ-XZ on version 1.26 only.",
+        "Both fixes are in the app, so updating the app is enough for them. The mods the stick loads work as in 0.7.1.",
+        "For a retagged track the player already refuses: prepare its stems again with this version.",
+        "Everything else is as in 0.7.1."
+      ]
+    },
+    {
       "version": "0.7.1",
       "date": "2026-12-10",
       "title": "Decks 3 and 4 hold the beat with MASTER TEMPO on and leave loops without a skip",
