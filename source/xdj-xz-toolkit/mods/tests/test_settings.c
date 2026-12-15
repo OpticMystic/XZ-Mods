@@ -23,7 +23,7 @@ static void rekordbox_buttons(void) {
     { struct xz_settings w=a;w.rekordbox_press=XZ_REKORDBOX_ACTIONS;assert(xz_settings_format(&w,text,sizeof(text))<0);
       w=a;w.rekordbox_shift=-1;assert(xz_settings_format(&w,text,sizeof(text))<0); }
     assert(xz_settings_format(&a,text,sizeof(text))>0);
-    { char bad[1024];strcpy(bad,text);field(bad,"rekordbox_shift=",'7');assert(xz_settings_parse(bad,&b)<0);
+    { char bad[1024];strcpy(bad,text);field(bad,"rekordbox_shift=",'8');assert(xz_settings_parse(bad,&b)<0);
       /* The pair is all or nothing. */
       strcpy(bad,text);cut(bad,"rekordbox_shift=");assert(xz_settings_parse(bad,&b)<0); }
     /* modern_stems: MODERN's own stem layout, PADS by default; a record without it keeps PADS; 0..5 only. */
@@ -108,11 +108,14 @@ static void deck_view_block(void) {
       struct xz_settings w=a;w.deck_view=XZ_DECK_VIEW_FOUR;w.deck_view_button=1;assert(xz_settings_format(&w,text,sizeof(text))>0);
       assert(!xz_settings_parse_present(text,&record,&present)&&!xz_settings_overlay(&current,&record,present));
       assert(current.deck_view==XZ_DECK_VIEW_FOUR&&current.deck_view_button==1); }
-    /* DECK VIEW on the button next to LINK, alone and with SHIFT. */
+    /* DECK VIEW / MODS OFF on the button next to LINK, alone and with SHIFT. */
     { struct xz_settings w=a;w.rekordbox_press=XZ_REKORDBOX_DECK_VIEW;w.rekordbox_shift=XZ_REKORDBOX_DECK_VIEW;
       assert(xz_settings_format(&w,text,sizeof(text))>0&&strstr(text,"rekordbox_press=6\nrekordbox_shift=6\n"));
       assert(!xz_settings_parse(text,&b)&&b.rekordbox_press==XZ_REKORDBOX_DECK_VIEW&&b.rekordbox_shift==XZ_REKORDBOX_DECK_VIEW&&!b.rekordbox_menu);
-      strcpy(bad,text);field(bad,"rekordbox_press=",'7');assert(xz_settings_parse(bad,&b)<0); }
+      w.rekordbox_press=XZ_REKORDBOX_MODS_OFF;w.rekordbox_shift=XZ_REKORDBOX_MODS_OFF;
+      assert(xz_settings_format(&w,text,sizeof(text))>0&&strstr(text,"rekordbox_press=7\nrekordbox_shift=7\n"));
+      assert(!xz_settings_parse(text,&b)&&b.rekordbox_press==XZ_REKORDBOX_MODS_OFF&&b.rekordbox_shift==XZ_REKORDBOX_MODS_OFF&&!b.rekordbox_menu);
+      strcpy(bad,text);field(bad,"rekordbox_press=",'8');assert(xz_settings_parse(bad,&b)<0); }
     /* The retired 16 BARS jump ID (7, also 64 beats) still loads. */
     { struct xz_settings w=a;w.jump.sizes[3]=7;assert(xz_settings_format(&w,text,sizeof(text))>0);
       assert(!xz_settings_parse(text,&b)&&b.jump.sizes[3]==7&&xz_jump_beats(7)==64); }

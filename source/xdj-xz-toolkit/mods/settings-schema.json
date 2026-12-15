@@ -1183,7 +1183,7 @@
       "group": "advanced",
       "default": 2,
       "min": 0,
-      "max": 6,
+      "max": 7,
       "kind": "choice",
       "readonly": false,
       "choices": [
@@ -1210,6 +1210,10 @@
         {
           "value": 6,
           "label": "DECK VIEW"
+        },
+        {
+          "value": 7,
+          "label": "MODS OFF"
         },
         {
           "value": 5,
@@ -1223,7 +1227,7 @@
       "group": "advanced",
       "default": 1,
       "min": 0,
-      "max": 6,
+      "max": 7,
       "kind": "choice",
       "readonly": false,
       "choices": [
@@ -1250,6 +1254,10 @@
         {
           "value": 6,
           "label": "DECK VIEW"
+        },
+        {
+          "value": 7,
+          "label": "MODS OFF"
         },
         {
           "value": 5,

@@ -11,6 +11,12 @@
 #pragma weak xz_stock_usb_hub_at
 #pragma weak xz_hub_card_draw
 #pragma weak xz_log
+#ifndef _WIN32
+extern int xz_mods_is_off(void) __attribute__((weak));
+static inline int mods_is_off(void){return xz_mods_is_off&&xz_mods_is_off();}
+#else
+static inline int mods_is_off(void){return 0;}
+#endif
 #include <stdio.h>
 
 extern int xz_native_skin_on_owner_thread(void);
@@ -158,7 +164,7 @@ int xz_native_raw_skin_start(int (*lock)(void *,void **,int *),int (*unlock)(voi
 }
 void xz_native_raw_skin_locked(void *gr,void **pixels,int *pitch,uintptr_t caller,int result){
  unsigned height;int fresh,kind=classify(caller,&height,&fresh);
- if(!kind||!xz_native_skin_on_owner_thread()||repainting)return;
+ if(mods_is_off()||!kind||!xz_native_skin_on_owner_thread()||repainting)return;
  enter();struct descriptor d;
  if(result!=0||!pixels||!pitch||pending.kind||!read_descriptor((uintptr_t)gr,&d,1)||!pitch_valid(&d,*pitch,*pixels)||
     (kind==1&&(d.width!=8||d.height!=height))){count(&xz_native_raw_skin_v1.rejected);leave();return;}

@@ -24,7 +24,13 @@
 #include "../stock_dialog.h"
 #pragma weak xz_stock_dialog_active
 #pragma weak xz_stock_counter_ids
-static int stock_dialog_up(void){return xz_stock_dialog_active&&xz_stock_dialog_active();}
+#ifndef _WIN32
+extern int xz_mods_is_off(void) __attribute__((weak));
+static inline int mods_is_off(void){return xz_mods_is_off&&xz_mods_is_off();}
+#else
+static inline int mods_is_off(void){return 0;}
+#endif
+static int stock_dialog_up(void){return (xz_stock_dialog_active&&xz_stock_dialog_active())||mods_is_off();}
 #include <sys/syscall.h>
 #include "../clock_compat.h"
 #include <time.h>
@@ -112,7 +118,7 @@ static int play_scene(struct xz_native_wave_scene *s){
     return xz_native_wave_scene_valid(s);
 }
 /* DECK VIEW 4 DECKS draws four lanes whether or not decks 3 and 4 are up. */
-static int four_view(void){return xz_deck_layout_get()!=XZ_LAYOUT_TWO;}
+static int four_view(void){return !mods_is_off()&&xz_deck_layout_get()!=XZ_LAYOUT_TWO;}
 static int scene(struct xz_native_wave_scene *s){
  return ((requested&&requested())||xz_mods_native_style_v1()||xz_layered_wave_active()||
          __atomic_load_n(&route_up,__ATOMIC_ACQUIRE)||four_view()||
@@ -212,6 +218,7 @@ int xz_native_inline_active(void){
     return __atomic_load_n(&transformed,__ATOMIC_ACQUIRE)&&requested&&requested()==__atomic_load_n(&drawn_layout,__ATOMIC_ACQUIRE);
 }
 static int lock_hook(void *window,void **pixels,int *pitch){
+    if(mods_is_off())return stock_lock(window,pixels,pitch);
     uintptr_t caller=(uintptr_t)__builtin_return_address(0);
     int result=stock_lock(window,pixels,pitch);
     xz_native_raw_skin_locked(window,pixels,pitch,caller,result);
@@ -381,6 +388,9 @@ static int unlock_hook(void *window){
         memset(&footer,0,sizeof(footer));
     }
     if(pair.captured&&pair.scene.hw==(uintptr_t)window){
+      if(mods_is_off()){
+        xz_native_wave_reset(&pair);
+      }else{
         xz_layered_wave_end();
         struct xz_native_wave_scene current;int drawn=0;
         /* Four decks hide the stem rows; the saved layout returns on the first frame after. DECK VIEW alone
@@ -417,6 +427,7 @@ static int unlock_hook(void *window){
         __atomic_store_n(&transformed,drawn&&inline_rows,__ATOMIC_RELEASE);
         if(drawn)__atomic_fetch_add(&xz_inline_proof_v1.frames,1,__ATOMIC_RELAXED);
         else __atomic_fetch_add(&xz_inline_proof_v1.skipped,1,__ATOMIC_RELAXED);
+      }
     }
     if(extra_hold_window==(uintptr_t)window){
         xz_extra_decks_release_analysis(&extra,&extra_hold);extra_hold_window=0;

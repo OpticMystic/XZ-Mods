@@ -8,6 +8,12 @@
 #include "../audio/stem_wave.h"
 #include "../ram/runtime.h"
 extern int xz_ram_retained_source(unsigned,struct xz126_deck_source *) __attribute__((weak));
+#ifndef _WIN32
+extern int xz_mods_is_off(void) __attribute__((weak));
+static inline int mods_is_off(void){return xz_mods_is_off&&xz_mods_is_off();}
+#else
+static inline int mods_is_off(void){return 0;}
+#endif
 #include "../pc_control/stems.h"
 #include "../pc_control/wave.h"
 #include <pthread.h>
@@ -300,7 +306,7 @@ static void *worker(void *unused){
  return NULL;
 }
 int xz_layered_wave_enabled(void){return __atomic_load_n(&started,__ATOMIC_ACQUIRE);}
-int xz_layered_wave_active(void){return xz_layered_wave_enabled()&&native_visible()&&__atomic_load_n(&mode,__ATOMIC_ACQUIRE)!=XZ_WAVE_STOCK;}
+int xz_layered_wave_active(void){return xz_layered_wave_enabled()&&!mods_is_off()&&native_visible()&&__atomic_load_n(&mode,__ATOMIC_ACQUIRE)!=XZ_WAVE_STOCK;}
 static uint16_t rgb565(uint32_t rgb){return (uint16_t)(((rgb>>19)&31)<<11|((rgb>>10)&63)<<5|((rgb>>3)&31));}
 void xz_layered_wave_configure(int requested,const uint32_t stem_rgb[3]){
  if(requested<0||requested>=XZ_WAVE_MODE_COUNT)requested=XZ_WAVE_STOCK;

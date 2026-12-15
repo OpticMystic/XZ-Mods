@@ -33,7 +33,8 @@ enum xz_rekordbox_action {
     XZ_REKORDBOX_STEMS = 4,     /* shows or hides the stem rows */
     XZ_REKORDBOX_NOTHING = 5,
     XZ_REKORDBOX_DECK_VIEW = 6, /* steps DECK VIEW 2 -> 4 (1 2 3 4) -> 4 (3 1 2 4) -> 2 */
-    XZ_REKORDBOX_ACTIONS = 7
+    XZ_REKORDBOX_MODS_OFF = 7,  /* toggles MODS OFF for this session without saving to USB */
+    XZ_REKORDBOX_ACTIONS = 8
 };
 /* DECK VIEW: what the play screen shows. Display only: sound, mixer channels and which deck each side
    controls do not change. Values are ui/layout_cycle.h enum xz_deck_layout. */

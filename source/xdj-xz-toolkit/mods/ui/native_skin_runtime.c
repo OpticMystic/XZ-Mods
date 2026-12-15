@@ -92,7 +92,13 @@ static int owner(void){
  if(atomic_load_explicit(&owner_ready,memory_order_acquire)&&pthread_equal(pthread_self(),owner_thread)){native_owner=1;return 1;}
  return 0;
 }
-static int current_theme(void){return owner()?atomic_load_explicit(&active_theme,memory_order_relaxed):0;}
+#ifndef _WIN32
+extern int xz_mods_is_off(void) __attribute__((weak));
+static inline int mods_is_off(void){return xz_mods_is_off&&xz_mods_is_off();}
+#else
+static inline int mods_is_off(void){return 0;}
+#endif
+static int current_theme(void){return owner()&&!mods_is_off()?atomic_load_explicit(&active_theme,memory_order_relaxed):0;}
 static void title_scope(void *core,int y){
  pthread_mutex_lock(&cache_mutex);int deck=native_title_deck_for_core(core);pthread_mutex_unlock(&cache_mutex);
  int theme=current_theme();
@@ -336,6 +342,7 @@ extern void xz_shell_runtime_owner_tick(void) __attribute__((weak));
 extern void xz_stock_breath(void) __attribute__((weak));
 extern void xz_ui_runtime_owner_tick(void) __attribute__((weak));
 static void list_text_hook(unsigned column,unsigned row){
+ if(mods_is_off()){stock_list_text(column,row);return;}
  /* Remote Link/PC libraries have their own key metadata. A local USB index
     must never label their same-named tracks. These getters are stock 1.26. */
  const uint32_t *media=((const uint32_t*(*)(unsigned))(uintptr_t)0xd946c)(2);

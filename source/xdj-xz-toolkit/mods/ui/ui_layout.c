@@ -24,7 +24,7 @@ enum { BUTTONS_Y=98, BUTTONS_PITCH=140, BUTTONS_H=40 };
 #define BUTTONS_HELP(slot) (BUTTONS_HEAD(slot)+16+2*ROW+2)
 static void buttons(struct xz_ui_widget *a,int k){
  int slot=k/XZ_UI_RB_CHOICES,choice=k%XZ_UI_RB_CHOICES,pitch=CW+GAP;
- put(a,X0+(choice%3)*pitch/3,BUTTONS_HEAD(slot)+16+(choice/3)*ROW,pitch/3-GAP,BUTTONS_H);
+ put(a,X0+(choice%4)*pitch/4,BUTTONS_HEAD(slot)+16+(choice/4)*ROW,pitch/4-GAP,BUTTONS_H);
 }
 /* The section rail: seven cells, icon over label (DESIGN 3.2). MODERN puts UTILITY on top, above a divider
    (XZ_UI_RAIL_DIVIDER_Y), so its eight cells are 40 px tall on a 44 px pitch. */

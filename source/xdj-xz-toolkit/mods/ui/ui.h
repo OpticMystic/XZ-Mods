@@ -144,7 +144,7 @@ enum xz_ui_action_kind {
 };
 /* The REKORDBOX key's choices, numbered as settings.h enum xz_rekordbox_action (stored values). */
 enum xz_ui_rekordbox { XZ_UI_RB_MODS, XZ_UI_RB_STOCK, XZ_UI_RB_INTERFACE, XZ_UI_RB_VJ_SCREEN, XZ_UI_RB_STEMS,
-    XZ_UI_RB_NOTHING, XZ_UI_RB_DECK_VIEW, XZ_UI_RB_CHOICES };
+    XZ_UI_RB_NOTHING, XZ_UI_RB_DECK_VIEW, XZ_UI_RB_MODS_OFF, XZ_UI_RB_CHOICES };
 /* The choices in the order MODS lists them (DECK VIEW before NOTHING). */
 extern const int xz_ui_rekordbox_order[XZ_UI_RB_CHOICES];
 /* Short caps label and one line on what the button then does; NULL outside 0..XZ_UI_RB_CHOICES-1. */

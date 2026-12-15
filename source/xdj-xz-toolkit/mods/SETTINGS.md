@@ -86,10 +86,11 @@ of these (stored numbers never change):
 | 4 | STEMS | shows or hides the stem rows (the shell's STEMS header button in MODERN, the STEMS button's layout toggle in CLASSIC) |
 | 5 | NOTHING | the key does nothing; stock never sees it |
 | 6 | DECK VIEW | steps DECK VIEW 2 DECKS, 4 DECKS (1 2 3 4), 4 DECKS (3 1 2 4), then 2 DECKS, saves it and shows the new view in a short notice |
+| 7 | MODS OFF | hides MODS UI and yields custom inputs/stems to stock for this session without saving to USB or stopping audio, Link, DECK 3/4, or recording tracklist; press again to restore |
 
 Defaults: `rekordbox_press=2` (INTERFACE), `rekordbox_shift=1` (stock). MODS >
-PLAY > BUTTON ABOVE LINK sets both, in both interfaces. Value 6 is newer than the
-DECK VIEW block below; older runtimes refuse a record that holds it.
+PLAY > BUTTON ABOVE LINK sets both, in both interfaces. Values 6 and 7 are newer than the
+DECK VIEW block below; older runtimes refuse a record that holds them (7 is never saved on its own toggle; only the assignment is saved).
 
 Recovery without a touchscreen: in CLASSIC, REKORDBOX (INTERFACE) switches to
 MODERN, where the hardware MENU key opens the shell's MODS screen, and MODS is

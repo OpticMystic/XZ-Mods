@@ -295,7 +295,7 @@ void xz_ui_section_place(const struct xz_ui *u, const struct xz_ui_model *m, str
    if(a->kind==XZ_UI_REKORDBOX_ASSIGN){
     int slot=k/XZ_UI_RB_CHOICES,choice=k%XZ_UI_RB_CHOICES,at=0;
     for(int j=0;j<XZ_UI_RB_CHOICES;j++)if(xz_ui_rekordbox_order[j]==choice)at=j;
-    int y=(slot?240:104)+(at/4)*48,cols=at<4?4:3;
+    int y=(slot?240:104)+(at/4)*48,cols=4;
     segment(a,X0,CW,y,RH,cols,at<4?at:at-4);
    }
    break;

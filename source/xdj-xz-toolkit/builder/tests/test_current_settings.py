@@ -35,10 +35,10 @@ class CurrentSettingsTests(unittest.TestCase):
         values=usb_settings.defaults(SCHEMA)
         self.assertEqual((values['rekordbox_press'],values['rekordbox_shift']),(2,1))
         self.assertNotIn('rekordbox_menu',values)
-        for press in range(6):
-            record=usb_settings.serialize({**values,'rekordbox_press':press,'rekordbox_shift':5-press},SCHEMA)
+        for press in range(8):
+            record=usb_settings.serialize({**values,'rekordbox_press':press,'rekordbox_shift':7-press},SCHEMA)
             self.assertIn(('rekordbox_menu=%d\n'%(press==0)).encode(),record)
-            self.assertEqual(usb_settings.parse(record,SCHEMA),{**values,'rekordbox_press':press,'rekordbox_shift':5-press})
+            self.assertEqual(usb_settings.parse(record,SCHEMA),{**values,'rekordbox_press':press,'rekordbox_shift':7-press})
         lines=usb_settings.serialize(values,SCHEMA).splitlines(keepends=True)
         old=b''.join(lines[:42])
         for menu,takeover,press,assign in ((1,0,2,0),(0,0,1,0),(0,1,3,0),(1,1,2,0),(0,2,1,2)):

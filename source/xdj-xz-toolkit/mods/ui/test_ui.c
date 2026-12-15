@@ -708,7 +708,7 @@ static int rb_overlap(struct xz_ui_widget a,struct xz_ui_widget b){return a.x<b.
 static void rekordbox_buttons(void){
  struct xz_ui u;struct xz_ui_model m;struct xz_ui_widget w[XZ_UI_WIDGETS];struct xz_ui_info info;
  memset(&m,0,sizeof(m));xz_ui_init(&u);m.rekordbox_assign[0]=XZ_UI_RB_INTERFACE;m.rekordbox_assign[1]=XZ_UI_RB_STOCK;
- static const char *const names[XZ_UI_RB_CHOICES]={"MODS MENU","ITS OWN JOB","INTERFACE","VJ.TOOLS SCREEN","STEMS","NOTHING","DECK VIEW"};
+ static const char *const names[XZ_UI_RB_CHOICES]={"MODS MENU","ITS OWN JOB","INTERFACE","VJ.TOOLS SCREEN","STEMS","NOTHING","DECK VIEW","MODS OFF"};
  for(int k=0;k<XZ_UI_RB_CHOICES;k++)assert(!strcmp(xz_ui_rekordbox_choice_name(k),names[k])&&xz_ui_rekordbox_choice_help(k)[0]&&!strstr(xz_ui_rekordbox_choice_help(k),"REKORDBOX"));
  assert(!xz_ui_rekordbox_choice_name(XZ_UI_RB_CHOICES)&&!xz_ui_rekordbox_choice_help(-1));
  u.page=XZ_UI_PLAY;{struct xz_ui_action a=tap(&u,&m,XZ_UI_FEATURE_LINK,XZ_UI_BUTTONS);assert(a.kind==XZ_UI_PANEL&&u.page==XZ_UI_BUTTONS);}
@@ -744,7 +744,7 @@ static void rekordbox_buttons(void){
   for(size_t i=0;i<n;i++)if(w[i].kind==XZ_UI_TAKEOVER_ASSIGN){assert(w[i].index!=1);assign++;
    for(size_t j=0;j<n;j++)if(j!=i)assert(!rb_overlap(w[i],w[j]));}
   assert(assign==2);}
- puts("PASS PLAY > BUTTON ABOVE LINK: 2 x 7 choices, 25 themes without overlap, slot/value taps, help, no brand name, retired switches gone");
+ puts("PASS PLAY > BUTTON ABOVE LINK: 2 x 8 choices, 25 themes without overlap, slot/value taps, help, no brand name, retired switches gone");
 }
 /* Every explanation the dock shows fits its three lines, so nothing is cut mid-word (the room MODERN's detail pane
    gave): every focusable control of every page, both interfaces, every theme's face. */

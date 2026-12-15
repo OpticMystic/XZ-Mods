@@ -63,7 +63,7 @@ static void display_and_bands(void) {
  s.stems_overlay=4;s.modern_stems=5;s.wave_mode=2;s.stem_order=5;s.deck_view=2;s.deck_view_button=1;s.browse_preview=1;
  s.browse_columns[0]=3;s.browse_columns[1]=2;s.browse_columns[2]=1;
  s.browse_key_prefix=s.browse_traffic=s.key_feedback=s.metrics_enabled=s.ram_debug=1;s.key_format=2;
- s.rekordbox_press=s.rekordbox_shift=6;s.rekordbox_menu=0;s.modern_browse_columns=2047;
+ s.rekordbox_press=s.rekordbox_shift=7;s.rekordbox_menu=0;s.modern_browse_columns=2047;
  for(int i=0;i<3;i++)s.stem_colors[i]=s.band_colors[i]=8;
  int n=xz_settings_format(&s,wire,sizeof wire);assert(n>0&&n<=1023&&(size_t)n==strlen(wire));
  assert(!xz_settings_parse_present(wire,&got,&present)&&present==63&&!memcmp(&s,&got,sizeof s));

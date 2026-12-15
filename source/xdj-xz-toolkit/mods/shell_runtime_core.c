@@ -98,7 +98,7 @@ enum xz_shrt_verdict xz_shrt_rekordbox_verdict(int action, enum xz_shrt_rb_effec
  case XZ_REKORDBOX_STEMS:e=XZ_SHRT_RB_STEMS;v=XZ_SHRT_SWALLOW;break;
  /* INTERFACE, VJ.TOOLS SCREEN and NOTHING run once in ui_runtime.c's REKORDBOX handler hook, which
     never calls stock for them: the key passes without a hand-off. */
- case XZ_REKORDBOX_INTERFACE:case XZ_REKORDBOX_VJ_SCREEN:case XZ_REKORDBOX_NOTHING:v=XZ_SHRT_PASS;break;
+ case XZ_REKORDBOX_INTERFACE:case XZ_REKORDBOX_VJ_SCREEN:case XZ_REKORDBOX_NOTHING:case XZ_REKORDBOX_MODS_OFF:v=XZ_SHRT_PASS;break;
  default:v=XZ_SHRT_PASS_HAND_OFF;break; /* STOCK, and anything unknown: stock's own action, seen */
  }
  if(effect)*effect=e;
