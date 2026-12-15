@@ -241,7 +241,7 @@ CLASSIC keeps the familiar play screen, in the classic theme you chose, with a r
 The ORIGINAL theme with stems on in the BELOW / HALF layout. Deck 1's playing key has moved from 2A to 11A.
 1 @ 120,10 VJ.TOOLS | Switches to the VJ.Tools screen when a VJ.Tools computer is connected. See [Connect and DJ profiles](connect).
 2 @ 220,30 DECKS | Shows which decks the sides drive and opens DECK VIEW. See [Four decks](four-decks).
-3 @ 440,30 Metrics | The player's CPU load, free memory and temperature. A notice about decks 3 and 4 takes its place for a few seconds. Tap METRICS to set it up. See [Extras](extras).
+3 @ 440,30 Metrics | The optional CPU, memory and temperature readout is shown here. Turn it on under MODS › SCREEN › SYSTEM READOUT. It starts off. See [System readout](screen-and-themes#system-readout).
 4 @ 678,30 STEMS | Steps the stem rows through their layouts. The marks under the label show the current one. Dark in 4 DECKS, which has no stem rows. See [Stems](stems).
 5 @ 789,28 MODS | Opens MODS.
 6 @ 110,140 Playing key | Shown under the player's own key. The analysed key, an arrow, then the key the deck plays now, with its tuning in cents.

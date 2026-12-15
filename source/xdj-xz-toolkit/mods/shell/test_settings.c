@@ -73,8 +73,8 @@ static int cursor_id(const struct xz_shell *u) { return u->stack[u->depth-1].cur
 enum { ROW=XZ_SHELL_SETTINGS_ROW_H, RAIL=XZ_SHELL_SETTINGS_RAIL_H, ROWS=XZ_SHELL_SETTINGS_ROWS };
 /* UTILITY's list with the fixture table: each category a header row over its items. DJ SETTING's header
    is row 0 and its eleven items rows 1-11; DISPLAY (LCD) heads row 12 with WAVEFORM COLOR on row 13;
-   VERSION, under INFO, is the last of 39 rows. */
-enum { LIST_ROWS=39, LCD_HEAD=12 };
+   VERSION, under INFO, is the last of 40 rows. */
+enum { LIST_ROWS=40, LCD_HEAD=12 };
 static struct xz_shell_rect R(enum xz_shell_settings_region r) { return xz_shell_settings_rect(r); }
 static int list_row(int r) { return R(XZ_SHELL_SR_ITEMS).y+r*ROW+ROW/2; }
 static int row_top(int r) { return R(XZ_SHELL_SR_ITEMS).y+r*ROW+3; }

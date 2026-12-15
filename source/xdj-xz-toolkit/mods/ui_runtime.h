@@ -32,4 +32,5 @@ void xz_ui_runtime_profile_snapshot(struct xz_settings *out);
 void xz_ui_runtime_profile_apply(const struct xz_settings *saved);
 /* Lock-free visibility gate for the native waveform and inline renderers. */
 int xz_ui_runtime_native_wave_visible(void);
+int xz_mods_is_off(void);
 #endif

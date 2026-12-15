@@ -86,10 +86,11 @@ of these (stored numbers never change):
 | 4 | STEMS | shows or hides the stem rows (the shell's STEMS header button in MODERN, the STEMS button's layout toggle in CLASSIC) |
 | 5 | NOTHING | the key does nothing; stock never sees it |
 | 6 | DECK VIEW | steps DECK VIEW 2 DECKS, 4 DECKS (1 2 3 4), 4 DECKS (3 1 2 4), then 2 DECKS, saves it and shows the new view in a short notice |
+| 7 | MODS OFF | hides MODS UI and yields custom inputs/stems to stock for this session without saving to USB or stopping audio, Link, DECK 3/4, or recording tracklist; press again to restore |
 
 Defaults: `rekordbox_press=2` (INTERFACE), `rekordbox_shift=1` (stock). MODS >
-PLAY > BUTTON ABOVE LINK sets both, in both interfaces. Value 6 is newer than the
-DECK VIEW block below; older runtimes refuse a record that holds it.
+PLAY > BUTTON ABOVE LINK sets both, in both interfaces. Values 6 and 7 are newer than the
+DECK VIEW block below; older runtimes refuse a record that holds them (7 is never saved on its own toggle; only the assignment is saved).
 
 Recovery without a touchscreen: in CLASSIC, REKORDBOX (INTERFACE) switches to
 MODERN, where the hardware MENU key opens the shell's MODS screen, and MODS is
@@ -274,16 +275,12 @@ partition because the second was remounted read-only after a FAT error.
 
 ## Feature switches and old files
 
-SHIFT + BEAT JUMP page 2, top-bar metrics and free-RAM information do not
-require enable switches. RAM appears in the metrics readout; the compact RAM
-box remains a fallback when a host does not draw metrics. Tap METRICS for
-setup and live verification. It no longer turns readings off.
+SHIFT + BEAT JUMP page 2 does not require an enable switch. Top-bar CPU/RAM/temperature metrics (`metrics_enabled`) and the compact free-RAM box (`ram_debug`) are opt-in and off (`0`) by default. Tap METRICS in the CLASSIC top bar or SCREEN > SYSTEM READOUT to turn the top-bar readout on or off and verify sensor setup; when metrics is enabled it takes priority over the compact free-RAM box.
 
 The active desktop schema omits `shift_pages`, `shift_keysync`,
-`jump_shift_page`, `ram_debug` and `metrics_enabled`. Their old version-1 wire slots remain in `wire_order` and
+`jump_shift_page` and `deck_view_button`. Their old version-1 wire slots remain in `wire_order` and
 `retired_fields` so positional files and older readers stay compatible.
-Disabled values are accepted and ignored by native parse and profile overlay.
-The desktop reader discards them, and its writer emits 1 in those slots.
+Disabled values for those retired switches are accepted and ignored by native parse and profile overlay, while `metrics_enabled` and `ram_debug` are active boolean switches (default `0`).
 Records still accept every historical field count. USB and internal CRC slots
 use that same parser. Options such as page-2 lengths remain editable.
 
@@ -333,11 +330,11 @@ including changes made in UTILITY, MODS > SCREEN and the waveform zoom control:
 | 53 | `key_display` | 0 AS THE DECK SHOWS IT, 1 CLASSIC, 2 ALPHANUMERIC | 0 |
 | 54 | `wave_zoom` | 0 to 6 | 3 |
 | 55 | `usb_colors` | 0 TILE AND WAVEFORM, 1 TILE ONLY, 2 OFF | 0 |
-| 56 | `hidden_parts` | 0 to 31, bitmask below | 0 |
+| 56 | `hidden_parts` | 0 to 63, bitmask below | 0 |
 
-`hidden_parts` has five independent bits: 1 HIDE MODE LAMPS, 2 HIDE QUANTIZE
-LAMP, 4 HIDE BYPASS BUTTON, 8 HIDE WAVEFORM TITLES and 16 HIDE 4 DECKS STEM
-BUTTONS. Add the chosen bits; 0 shows all five parts and 31 hides them all.
+`hidden_parts` has six independent bits: 1 HIDE MODE LAMPS, 2 HIDE QUANTIZE
+LAMP, 4 HIDE BYPASS BUTTON, 8 HIDE WAVEFORM TITLES, 16 HIDE 4 DECKS STEM
+BUTTONS and 32 HIDE ALBUM ARTWORK. Add the chosen bits; 0 shows all six parts and 63 hides them all.
 The desktop schema has no bitmask/checkbox-group control, so this is one
 advanced numeric field.
 

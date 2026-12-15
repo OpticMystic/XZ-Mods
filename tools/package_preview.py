@@ -17,6 +17,21 @@ a=p.parse_args();a.output.mkdir(parents=True,exist_ok=False)
 portable=a.output/'XZ Mods Builder';portable.mkdir()
 shutil.copyfile(a.exe or APP/'src-tauri/target/debug/xz-mods-builder.exe',portable/'XZ Mods.exe')
 shutil.copytree(a.resources,portable/'resources')
+# Tauri installs these files separately from the prepared resources directory.
+# Use the same mapping for a portable copy running outside the source tree.
+tauri=APP/'src-tauri'
+config=json.loads((tauri/'tauri.conf.json').read_text(encoding='utf-8'))
+translation_sources=[]
+for src,dst in config['bundle']['resources'].items():
+    if not dst.startswith('resources/translation/'):
+        continue
+    source=(tauri/src).resolve()
+    target=(portable/dst).resolve()
+    if not source.is_relative_to(APP) or not target.is_relative_to((portable/'resources/translation').resolve()):
+        raise ValueError('Translation resource outside its package directory')
+    target.parent.mkdir(parents=True,exist_ok=True)
+    shutil.copyfile(source,target)
+    translation_sources.append(source)
 for name in ('README.md','BUILDING.md','CHANGELOG.md','LICENSE'):shutil.copyfile(APP/name,portable/name)
 shutil.copytree(APP/'docs',portable/'docs')
 (portable/'START HERE.txt').write_text(
@@ -32,7 +47,7 @@ for path in portable.rglob('*'):
         raise ValueError('Prohibited private firmware/key/model asset in preview: '+path.name)
 def digest(path):
     with path.open('rb') as file:return hashlib.file_digest(file,'sha256').hexdigest()
-version=json.loads((APP/'src-tauri/tauri.conf.json').read_text())['version']
+version=config['version']
 manifest={'product':'XZ Mods','version':version,'stage':'developer-preview','public_release_qualified':False,
     'source_commit':subprocess.check_output(['git','-C',str(APP),'rev-parse','HEAD'],text=True).strip() if (APP/'.git').exists() else None,
     'prepared_formats':['overcue-stems/4','stemd-cache/1'],
@@ -48,8 +63,11 @@ with zipfile.ZipFile(archive,'w',zipfile.ZIP_DEFLATED,compresslevel=6) as output
         if path.is_file():output.write(path,str(Path(portable.name)/path.relative_to(portable)))
 source_zip=a.output/'XZ-Mods-Builder-preview-source.zip'
 source_files={}
-for path in (a.resources/'source').rglob('*'):
-    if path.is_file():source_files[str(path.relative_to(a.resources/'source'))]=path
+for path in translation_sources:
+    source_files[str(Path('XZ-Mods')/path.relative_to(APP))]=path
+if (a.resources/'source').is_dir():
+    for path in (a.resources/'source').rglob('*'):
+        if path.is_file():source_files[str(path.relative_to(a.resources/'source'))]=path
 for folder in ('ui','src-tauri','tools','docs','source'):
     for path in (APP/folder).rglob('*'):
         relative=path.relative_to(APP)

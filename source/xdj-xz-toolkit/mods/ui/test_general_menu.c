@@ -52,7 +52,7 @@ static void capture(struct xz_ui *u,const struct xz_ui_model *m,const char *name
 }
 static void no_retired_switches(const struct xz_ui *u,const struct xz_ui_model *m){
  struct xz_ui_widget w[XZ_UI_WIDGETS];size_t n=xz_ui_layout(u,m,w);
- for(size_t i=0;i<n;i++)assert(w[i].kind!=XZ_UI_METRICS_TOGGLE&&w[i].kind!=XZ_UI_RAM_DEBUG&&w[i].kind!=XZ_UI_JUMP_SHIFT&&
+ for(size_t i=0;i<n;i++)assert(w[i].kind!=XZ_UI_RAM_DEBUG&&w[i].kind!=XZ_UI_JUMP_SHIFT&&
   w[i].kind!=XZ_UI_SHIFT_PAGES&&w[i].kind!=XZ_UI_SHIFT_KEYSYNC&&w[i].kind!=XZ_UI_FOUR_WAVE_ORDER&&w[i].kind!=XZ_UI_CONTROL_SECTION);
 }
 static int mentions_unbuilt(const char *text){

@@ -80,8 +80,8 @@ def parse_chapter(path):
     return meta, text
 
 
-# A MODS page shot written classic:theme-{look}-<page> is drawn in each interface's own look: MODERN always
-# uses the FLAGSHIP theme (settings.c xz_settings_look), CLASSIC the default classic theme.
+# The menu has one skin. Both play screen states are rendered because the active choices,
+# stem colours, deck previews and available actions may differ.
 LOOK = '{look}'
 LOOKS = {'modern': '24', 'classic': '0'}
 
@@ -361,6 +361,18 @@ def blocks(body, ctx):
 BASE = '/manual/'
 
 
+def figure_anchor(shot, used):
+    """Keep the first link stable if one screenshot illustrates several controls."""
+    base = 'fig-' + slugify(shot)
+    anchor = base
+    suffix = 1
+    while anchor in used:
+        suffix += 1
+        anchor = f'{base}-{suffix}'
+    used.add(anchor)
+    return anchor
+
+
 def build_site(render_dir, out, book, chapters, stale):
     from PIL import Image
     out = Path(out).resolve()
@@ -417,7 +429,7 @@ def build_site(render_dir, out, book, chapters, stale):
                         f'data-n="{n}" aria-label="{n}: {html.escape(name)}">{n}</button>' for n, x, y, name, _ in callouts)
         legend = ''.join(f'<li data-n="{n}"><span class="chip">{n}</span><div><b>{inline(name)}</b><p>{inline(text)}</p></div></li>'
                          for n, x, y, name, text in callouts)
-        ctx_id = f'fig-{slugify(shot)}'
+        ctx_id = figure_anchor(shot, figure_ids)
         kind_class = ' figure--hw' if shot.startswith('hw:') else ''
         return (f'<figure class="figure{kind_class}" id="{ctx_id}"{attr}><div class="device"><div class="device__bar"><i></i><i></i><i></i>'
                 f'<span>{html.escape(label or bar)}</span></div><div class="device__screen">{pictures}{marks}</div></div>'
@@ -444,6 +456,7 @@ def build_site(render_dir, out, book, chapters, stale):
         if not groups or groups[-1][0] != c['group']: groups.append((c['group'], []))
         groups[-1][1].append(c)
     for index, c in enumerate(chapters):
+        figure_ids = set()
         body = c['body']
         if c['slug'] == 'settings':
             body += '\n' + settings_table(schema, explained)
@@ -536,8 +549,10 @@ def menu_key_table():
 
 def theme_gallery(render_dir):
     names = [line.split('\t') for line in (Path(render_dir) / 'ui/themes.txt').read_text(encoding='utf-8').splitlines()]
-    label = {'FLAGSHIP': 'MODERN'}  # theme 24 is MODERN's MODS look; the manual names it after its interface
-    return '```gallery {classic}\n' + '\n'.join(f'classic:theme-{n}-home {label.get(name, name).title()}' for n, name in names) + '\n```'
+    # MODS has one skin. Show the player artwork that actually changes with each CLASSIC theme.
+    return '```gallery {classic}\n' + '\n'.join(
+        f'classic:theme-{n}-inline {name.title()}' for n, name in names if n != LOOKS['modern']
+    ) + '\n```'
 
 
 GENERATED = {'menu-key': lambda render_dir: menu_key_table(), 'themes': theme_gallery}

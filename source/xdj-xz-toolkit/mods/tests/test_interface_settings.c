@@ -31,7 +31,7 @@ static void display_and_bands(void) {
   s.band_colors[band]=choice;assert(xz_settings_format(&s,wire,sizeof wire)>0);
   assert(!xz_settings_parse_present(wire,&got,&present)&&present==63&&got.band_colors[band]==choice);
  }
- s.modern_wave_color=3;s.wave_position=1;s.key_display=2;s.wave_zoom=6;s.usb_colors=2;s.hidden_parts=15|XZ_HIDE_FOUR_STEMS;
+ s.modern_wave_color=3;s.wave_position=1;s.key_display=2;s.wave_zoom=6;s.usb_colors=2;s.hidden_parts=15|XZ_HIDE_FOUR_STEMS|XZ_HIDE_ARTWORK;
  assert(xz_settings_format(&s,wire,sizeof wire)>0);
  for(unsigned fields=47;fields<=63;fields++){ /* 58: controller_locale; 59-61: DHCP, PRO DJ LINK decks, Ableton Link; 62: recording_tracklist; 63: live_stems */
   strcpy(cut,wire);char *line=cut;
@@ -44,9 +44,9 @@ static void display_and_bands(void) {
   assert(!memcmp(&current,&s,sizeof s));
  }
  int *slots[]={&s.band_colors[0],&s.band_colors[1],&s.band_colors[2],&s.modern_wave_color,&s.wave_position,&s.key_display,&s.wave_zoom,&s.usb_colors,&s.hidden_parts};
- /* hidden_parts: four indicator bits and XZ_HIDE_FOUR_STEMS (16), the 4 DECKS stem buttons. */
+ /* hidden_parts: four indicator bits, XZ_HIDE_FOUR_STEMS (16) and XZ_HIDE_ARTWORK (32). */
  const int maximum[]={8,8,8,3,1,2,6,2,XZ_HIDDEN_PARTS_MAX};
- assert(XZ_HIDDEN_PARTS_MAX==31&&XZ_HIDE_FOUR_STEMS==16);
+ assert(XZ_HIDDEN_PARTS_MAX==63&&XZ_HIDE_FOUR_STEMS==16&&XZ_HIDE_ARTWORK==32);
  const char *keys[]={"band_low_color=","band_mid_color=","band_high_color=","modern_wave_color=","wave_position=","key_display=","wave_zoom=","usb_colors=","hidden_parts="};
  for(unsigned i=0;i<9;i++){
   int saved=*slots[i];*slots[i]=-1;assert(xz_settings_format(&s,cut,sizeof cut)<0);
@@ -63,7 +63,7 @@ static void display_and_bands(void) {
  s.stems_overlay=4;s.modern_stems=5;s.wave_mode=2;s.stem_order=5;s.deck_view=2;s.deck_view_button=1;s.browse_preview=1;
  s.browse_columns[0]=3;s.browse_columns[1]=2;s.browse_columns[2]=1;
  s.browse_key_prefix=s.browse_traffic=s.key_feedback=s.metrics_enabled=s.ram_debug=1;s.key_format=2;
- s.rekordbox_press=s.rekordbox_shift=6;s.rekordbox_menu=0;s.modern_browse_columns=2047;
+ s.rekordbox_press=s.rekordbox_shift=7;s.rekordbox_menu=0;s.modern_browse_columns=2047;
  for(int i=0;i<3;i++)s.stem_colors[i]=s.band_colors[i]=8;
  int n=xz_settings_format(&s,wire,sizeof wire);assert(n>0&&n<=1023&&(size_t)n==strlen(wire));
  assert(!xz_settings_parse_present(wire,&got,&present)&&present==63&&!memcmp(&s,&got,sizeof s));

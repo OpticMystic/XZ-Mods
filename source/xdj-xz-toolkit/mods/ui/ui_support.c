@@ -323,7 +323,7 @@ const char *xz_ui_support_footer(const struct xz_ui *u, const struct xz_ui_model
 struct look { uint32_t bg, ink, dim, accent, alarm, panel, edge; };
 static struct look colors(const struct xz_ui_scene *s) {
     struct look l;
-    xz_ui_chrome_colors(s->m, s->p, &l.bg, &l.ink, &l.accent);
+    xz_ui_chrome_colors(&l.bg, &l.ink, &l.accent);
     l.dim = xz_blend(l.bg, l.ink, 160);
     l.alarm = s->p->alarm;
     l.panel = xz_blend(l.bg, l.ink, 26);

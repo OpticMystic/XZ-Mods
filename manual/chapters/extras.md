@@ -215,6 +215,8 @@ Step 1 of SET UP APPS, with the app manager not running.
 
 > **Note.** **APP MANAGER NOT RUNNING** means XZ Mods did not start it. Switch the XZ off, start it again with its XZ Mods USB in, then push **CHECK AGAIN**.
 
+An active foreground USB app (`XZ_SDK_APPLICATION`) can also drive the player's left and right jog-wheel LCDs through the authenticated local socket (`XZ_JOG_IPC_SOCKET`). Extensions and other processes cannot claim the jog displays, activating **MODS OFF** yields the jog LCDs immediately without stopping audio, and exiting the app restores the stock jog displays.
+
 ## Recording
 
 The player's own recorder (MASTER REC) works with XZ Mods. While it records, a red dot and the recording time show at the top of the screen; see [The REC mark](play-screen#the-rec-mark).
@@ -247,7 +249,7 @@ With the encoder, push three times: the first topic, SKIP, then SEND.
 Step 1: what the report is about.
 1 @ 318,64 WHAT'S THIS ABOUT? | One question. Each topic goes straight to the next step.
 2 @ 128,140 Topics | SOMETHING GOT WORSE, SOMETHING ISN'T WORKING, IT SHOULD WORK DIFFERENTLY, I HAVE A NEW IDEA and HOW DO I...?
-3 @ 795,345 NOT SURE | Skips the question. The report still goes.
+3 @ 752,345 NOT SURE | Skips the question. The report still goes.
 4 @ 628,64 Steps | Where you are: step 1 of 3.
 ```
 
@@ -257,7 +259,7 @@ Step 2, before you type. SKIP is lit: one push goes on without words.
 2 @ 118,108 Your words | Up to 280 characters. The count is on the right.
 3 @ 118,250 Keyboard | Turn and push the encoder, or tap the keys. The first letter is a capital.
 4 @ 118,380 SKIP, I'LL ADD IT ON MY COMPUTER | Goes on without words. Your computer asks what happened later.
-5 @ 795,380 NEXT | Goes on with what you typed.
+5 @ 737,380 NEXT | Goes on with what you typed.
 ```
 
 Once you type, **NEXT** is lit instead.
@@ -276,7 +278,7 @@ Step 3: what will be sent.
 2 @ 116,150 WHAT HAPPENED | Your words, or a note that you add them on your computer.
 3 @ 116,206 ALSO INCLUDED | Added by the player: the XZ Mods version, your settings, this stick's loader ID, the recent USB diary and the screen you were on. No music, track names or file names.
 4 @ 116,262 IT GOES TO | The XZ Mods inbox when the player is online, otherwise this stick.
-5 @ 795,108 CHANGE | Goes back to that step. Your words are kept.
+5 @ 671,108 CHANGE | Goes back to that step. Your words are kept.
 6 @ 116,370 SEND REPORT | Sends it.
 ```
 
@@ -320,7 +322,7 @@ When an error shows in the dock's top row, **REPORT THIS** beside it opens REPOR
 
 ```figure classic:theme-{look}-support-strip REPORT THIS
 A player warning in the dock, here E-8307: USB ACCESS ERROR, with REPORT THIS.
-1 @ 510,447 REPORT THIS | Opens REPORT AN ISSUE about this error. Touch only: with the encoder, open EXTRAS › REPORT AN ISSUE.
+1 @ 451,425 REPORT THIS | Tap to report this error. With the encoder, open EXTRAS › REPORT AN ISSUE.
 ```
 
 ```figure classic:theme-24-support-strip-counter REPORT THIS {modern}

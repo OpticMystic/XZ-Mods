@@ -51,14 +51,34 @@ def prepare(toolkit, bundle):
     (runtime / 'manifest.json').write_text(json.dumps(record, indent=2) + '\n')
     shutil.copyfile(bundle / 'bootstrap.sh', resources / 'bootstrap.sh')
     shutil.copytree(bundle / 'branding', resources / 'branding', dirs_exist_ok=True)
-    shutil.copytree(bundle / 'licenses', resources / 'licenses', dirs_exist_ok=True)
+    bundle_licenses = bundle / 'licenses'
+    offer_archives = {}
+    if (bundle / 'source.zip').is_file():
+        offer_archives['runtime/source.zip'] = digest(bundle / 'source.zip')
+    for rel in ('xz-hub-source.tar.gz', 'xz-network-client-source.tar.gz', 'source/xz-link-peer-source.tar.gz'):
+        if (bundle_licenses / rel).is_file():
+            offer_archives['licenses/' + rel] = digest(bundle_licenses / rel)
+    shutil.copytree(
+        bundle_licenses,
+        resources / 'licenses',
+        dirs_exist_ok=True,
+        ignore=shutil.ignore_patterns('xz-hub-source.tar.gz', 'xz-network-client-source.tar.gz', 'xz-link-peer-source.tar.gz'),
+    )
+    for stale_rel in ('runtime/source.zip', 'licenses/xz-hub-source.tar.gz', 'licenses/xz-network-client-source.tar.gz', 'licenses/source/xz-link-peer-source.tar.gz'):
+        (resources / stale_rel).unlink(missing_ok=True)
+    if (resources / 'source').is_dir():
+        shutil.rmtree(resources / 'source')
+    sys.path.insert(0, str(APP / 'tools'))
+    from source_offer import write_source_offer
+    app_version = json.loads((APP / 'src-tauri/tauri.conf.json').read_text(encoding='utf-8'))['version']
+    write_source_offer(
+        resources / 'licenses/SOURCE-OFFER.txt',
+        version=app_version,
+        source_commit=manifest.get('source_commit'),
+        repository=manifest.get('source_repository'),
+        archives=offer_archives,
+    )
     shutil.copytree(bundle.parent / 'ota-release', resources / 'ota-release', dirs_exist_ok=True)
-    source = resources / 'source/xdj-xz-toolkit'
-    source.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(bundle / 'source.zip') as archive:
-        archive.extractall(source)  # The private input manifest verified every archive byte.
-    shutil.copytree(toolkit / 'builder', source / 'builder', dirs_exist_ok=True,
-                    ignore=shutil.ignore_patterns('__pycache__'))
     import certifi
     shutil.copyfile(certifi.where(), resources / 'cacert.pem')
     for name in ('certifi', 'cryptography', 'cffi', 'pyinstaller', 'pycdlib', 'inflate64'):
@@ -103,6 +123,8 @@ def prepare(toolkit, bundle):
                 raise ValueError('Unexpected uv archive')
             (resources / 'uv').write_bytes(tar.extractfile(members[0]).read())
     (resources / 'uv').chmod(0o755)
+    shutil.copyfile(APP / 'tools/uninstall_macos.command', resources / 'uninstall_macos.command')
+    (resources / 'uninstall_macos.command').chmod(0o755)
     (resources / 'uv-source.json').write_text(json.dumps({'version': '0.11.33', 'url': url,
         'archive_sha256': checksum, 'executable_sha256': digest(resources / 'uv')}, indent=2) + '\n')
     run(sys.executable, APP / 'tools/build_backend.py', '--toolkit', toolkit)
@@ -131,6 +153,8 @@ def main():
     output.mkdir(parents=True, exist_ok=False)
     prepare(args.toolkit.resolve(), args.runtime_bundle.resolve())
     run(sys.executable, APP / 'tools/verify_release_source.py')
+    run(sys.executable, APP / 'tools/xz_check_quality.py')
+    run(sys.executable, APP / 'tools/verify_uninstall_macos.py')
     run(sys.executable, '-m', 'unittest', 'builder.tests.test_macos_host', 'builder.tests.test_fat_publication',
         'builder.tests.test_cache', 'builder.tests.test_managed_usb', 'builder.tests.test_stem_batch',
         'builder.tests.test_stem_library', 'builder.tests.test_games',
@@ -142,13 +166,16 @@ def main():
     run('cargo', 'test', '--manifest-path', APP / 'src-tauri/Cargo.toml', '--locked',
         env={**os.environ, 'CARGO_BUILD_JOBS': '2'})
     run('npx', '--yes', '@tauri-apps/cli@2.12.0', 'build', '--config',
-        APP / 'src-tauri/tauri.macos.conf.json', '--bundles', 'app,dmg', cwd=APP,
+        APP / 'src-tauri/tauri.macos.conf.json', '--bundles', 'app', cwd=APP,
         env={**os.environ, 'CARGO_BUILD_JOBS': '2', 'MACOSX_DEPLOYMENT_TARGET': '14.0', 'CI': 'true'})
     app = APP / 'src-tauri/target/release/bundle/macos/XZ Mods.app'
     for path in (app, *app.glob('Contents/Resources/resources/backend/_internal/*.dylib')):
         run('/usr/bin/codesign', '--verify', '--deep', '--strict', path)
-    for disk in (APP / 'src-tauri/target/release/bundle/dmg').glob('*.dmg'):
-        shutil.copyfile(disk, output / disk.name.replace(' ', '-'))
+    version = json.loads((APP / 'src-tauri/tauri.conf.json').read_text())['version']
+    arch = 'aarch64' if platform.machine() == 'arm64' else 'x64'
+    run(sys.executable, APP / 'tools/package_macos_dmg.py', app, output / f'XZ-Mods_{version}_{arch}.dmg')
+    shutil.copyfile(APP / 'tools/uninstall_macos.command', output / 'Uninstall XZ Mods.command')
+    (output / 'Uninstall XZ Mods.command').chmod(0o755)
     with tarfile.open(output / ('XZ-Mods-' + platform.machine() + '.app.tar.gz'), 'w:gz') as tar:
         tar.add(app, arcname=app.name)
     run(sys.executable, APP / 'tools/verify_backend.py', '--resources', app / 'Contents/Resources/resources',

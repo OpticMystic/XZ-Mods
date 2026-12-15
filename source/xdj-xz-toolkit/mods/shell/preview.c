@@ -2,6 +2,7 @@
 #include "fixtures.h"
 #include "shell_browse.h"
 #include "shell_settings.h"
+#include "utility_sections.h"
 #include "shell_info.h"
 #include "shell_source.h"
 static struct xz_shell_browse_model browse_zero;static struct xz_shell_settings_model settings_zero;static struct xz_shell_info_model info_zero;static struct xz_shell_source_model source_zero;
@@ -89,7 +90,7 @@ int main(int argc, char **argv) {
 
  /* Placeholder screens, with the slots present so they open. */
  fx_model_full(&m,&track);
- m.browse=&browse_zero;m.settings_screen=&settings_zero;
+ m.browse=&browse_zero;m.settings_screen=&settings_zero;m.mods=&mods_model;
  m.source=&source_zero;m.info=&info_zero;
  m.capabilities|=XZ_SHELL_CAP_BROWSE|XZ_SHELL_CAP_TAG_LIST|XZ_SHELL_CAP_SEARCH|XZ_SHELL_CAP_SOURCE;
  static const struct { enum xz_shell_key key; const char *name; } pages[]={
@@ -100,6 +101,10 @@ int main(int argc, char **argv) {
   struct xz_shell_action out[XZ_SHELL_ACTIONS];
   xz_shell_init(&u);
   xz_shell_input(&u,&m,&(struct xz_shell_event){XZ_SHELL_KEY,0,0,0,pages[i].key,-1},out);
+  if(pages[i].key==XZ_SHELL_KEY_MENU_HOLD){
+   xz_shell_input(&u,&m,&(struct xz_shell_event){.kind=XZ_SHELL_ENCODER_PUSH,.deck=-1},out);
+   xz_shell_input(&u,&m,&(struct xz_shell_event){.kind=XZ_SHELL_ENCODER_TURN,.delta=1,.deck=-1},out);
+  }
   shot(&u,&m,pages[i].name);
  }
  xz_shell_init(&u);u.popup.kind=XZ_SHELL_POPUP_RECENT;shot(&u,&m,"play-popup-slot");

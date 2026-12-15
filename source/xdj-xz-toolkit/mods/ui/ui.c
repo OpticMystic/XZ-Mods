@@ -24,7 +24,7 @@ static const int pc_slots[XZ_UI_PC_ROLES]={XZ_UI_PC_VOCAL,XZ_UI_PC_INST,XZ_UI_PC
 static const enum xz_ui_page section_pages[4]={XZ_UI_CONTROLS,XZ_UI_BEAT_JUMP,XZ_UI_PC_STEMS,XZ_UI_BUTTONS};
 /* The button above LINK. Stored numbers are settings.h enum xz_rekordbox_action; MODS lists them in
    xz_ui_rekordbox_order. The code keeps the name REKORDBOX; the screen never says it. */
-static const char *const rekordbox_names[XZ_UI_RB_CHOICES]={"MODS MENU","ITS OWN JOB","INTERFACE","VJ.TOOLS SCREEN","STEMS","NOTHING","DECK VIEW"};
+static const char *const rekordbox_names[XZ_UI_RB_CHOICES]={"MODS MENU","ITS OWN JOB","INTERFACE","VJ.TOOLS SCREEN","STEMS","NOTHING","DECK VIEW","MODS OFF"};
 static const char *const rekordbox_help[XZ_UI_RB_CHOICES]={
  "Opens and closes MODS. Works with the encoder and BACK.",
  "What the button does without MODS: the screen for playing a computer's library.",
@@ -32,8 +32,9 @@ static const char *const rekordbox_help[XZ_UI_RB_CHOICES]={
  "Switches to the VJ.Tools screen and back. Needs the VJ.Tools link.",
  "Steps the stem buttons on the play screen through their places.",
  "The button does nothing.",
- "Steps DECK VIEW: 2 decks, 4 decks in number order, 4 decks in mixer order."};
-const int xz_ui_rekordbox_order[XZ_UI_RB_CHOICES]={XZ_UI_RB_MODS,XZ_UI_RB_STOCK,XZ_UI_RB_INTERFACE,XZ_UI_RB_VJ_SCREEN,XZ_UI_RB_STEMS,XZ_UI_RB_DECK_VIEW,XZ_UI_RB_NOTHING};
+ "Steps DECK VIEW: 2 decks, 4 decks in number order, 4 decks in mixer order.",
+ "Hides MODS and uses stock XZ screens for this session. Press again to return."};
+const int xz_ui_rekordbox_order[XZ_UI_RB_CHOICES]={XZ_UI_RB_MODS,XZ_UI_RB_STOCK,XZ_UI_RB_INTERFACE,XZ_UI_RB_VJ_SCREEN,XZ_UI_RB_STEMS,XZ_UI_RB_DECK_VIEW,XZ_UI_RB_MODS_OFF,XZ_UI_RB_NOTHING};
 const char *xz_ui_rekordbox_choice_name(int choice){return choice>=0&&choice<XZ_UI_RB_CHOICES?rekordbox_names[choice]:NULL;}
 const char *xz_ui_rekordbox_choice_help(int choice){return choice>=0&&choice<XZ_UI_RB_CHOICES?rekordbox_help[choice]:NULL;}
 const char *const xz_ui_lengths[6]={"1/16","1/8","1/4","1/2","1","2"};
@@ -312,7 +313,7 @@ size_t xz_ui_back(struct xz_ui *u,struct xz_ui_action out[XZ_UI_ACTIONS]){
   u->page=target;out[n++]=action(XZ_UI_PANEL,XZ_UI_PRESS,u->deck,(int)old,(float)target,0);
   /* Land on the control that led to the page just left, so BACK then PUSH re-enters it: the section lists and
      HOME link with FEATURE_LINK, the card pages (CONNECT, EXTRAS, GAMES...) with PANEL. */
-  int listed=target==XZ_UI_HOME||target==XZ_UI_PLAY||target==XZ_UI_STEM_SECTION||target==XZ_UI_SCREEN;
+  int listed=target==XZ_UI_HOME||target==XZ_UI_PLAY||target==XZ_UI_STEM_SECTION||(target==XZ_UI_SCREEN&&old!=XZ_UI_THEME_PICK);
   u->focus_kind=listed?XZ_UI_FEATURE_LINK:XZ_UI_PANEL;
   u->focus_index=(int)old;u->focus_deck=-1;u->adjusting=0;
   if(old==XZ_UI_FEATURE_SETUP){u->focus_kind=XZ_UI_FEATURE_SETUP_OPEN;u->focus_index=u->feature_cap;}
@@ -323,8 +324,8 @@ size_t xz_ui_back(struct xz_ui *u,struct xz_ui_action out[XZ_UI_ACTIONS]){
 static size_t page_controls(const struct xz_ui *u,const struct xz_ui_model *m,struct xz_ui_widget w[XZ_UI_WIDGETS]){
  size_t n=0;int i;
  if(u->profile_open&&m->dj)return profile_controls(u,m,w);
- /* MODERN's rail starts with the player's own settings, above the sections. */
- if(xz_ui_modern_menu(m))add(w,&n,XZ_UI_OPEN_UTILITY,0,0,xz_l10n_authored("UTILITY"));
+ /* Keep UTILITY and the seven sections in fixed positions on both play screens. */
+ add(w,&n,XZ_UI_OPEN_UTILITY,0,0,xz_l10n_authored("UTILITY"));
  for(i=0;i<XZ_UI_SECTIONS;i++)add(w,&n,XZ_UI_PANEL,xz_ui_sections[i],0,xz_l10n_authored(xz_ui_section_label(xz_ui_sections[i])));
  add(w,&n,XZ_UI_CLOSE,0,0,xz_l10n_authored("CLOSE"));
  add(w,&n,XZ_UI_BACK,0,0,xz_l10n_authored("< BACK"));
@@ -339,6 +340,7 @@ static size_t page_controls(const struct xz_ui *u,const struct xz_ui_model *m,st
  }else if(u->page==XZ_UI_METRICS_SETUP){
   static const char *steps[]={"DETECT METRICS","USE ON-DEVICE SENSORS","CONNECT READINGS","LIVE VERIFY"};
   int step=u->metrics_step>=0&&u->metrics_step<4?u->metrics_step:0;
+  add(w,&n,XZ_UI_METRICS_TOGGLE,0,0,xz_l10n_authored("TOP-BAR READOUT"));
   add(w,&n,XZ_UI_METRICS_CHECK,step,0,steps[step]);
  }else if(u->page==XZ_UI_STEMS){
   for(i=0;i<8;i++){
@@ -467,7 +469,7 @@ static size_t page_controls(const struct xz_ui *u,const struct xz_ui_model *m,st
 }
 unsigned xz_ui_counter_errors(const struct xz_ui_model *m){
  unsigned bits=0;
- if(xz_ui_modern_menu(m))for(int d=0;d<2;d++)if(m->counter_error[d].code&&m->counter_error[d].text)bits|=1u<<d;
+ if(xz_ui_modern_play(m))for(int d=0;d<2;d++)if(m->counter_error[d].code&&m->counter_error[d].text)bits|=1u<<d;
  return bits;
 }
 int xz_ui_stock_window_notice(const struct xz_ui_model *m){
@@ -523,9 +525,9 @@ static int ready(const struct xz_ui *u,const struct xz_ui_model *m,int deck,cons
  case XZ_UI_STRIP:case XZ_UI_HOLD:case XZ_UI_OVERDUB:case XZ_UI_VOLUME:return 1;
  default:return 1;}
 }
-static struct xz_ui_look look(const struct xz_ui *u,const struct xz_ui_model *m,const struct xz_ui_widget *a){
+static struct xz_ui_look look(const struct xz_ui *u,const struct xz_ui_model *m,const struct xz_ui_widget *a,int theme){
  int deck=a->deck>=0?a->deck:u->deck,k=a->index;const struct xz_ui_deck *d=&m->deck[deck];
- const struct xz_theme_palette *p=xz_theme_palette(m->theme);
+ const struct xz_theme_palette *p=xz_theme_palette(theme);
  struct xz_ui_look l={ready(u,m,deck,a),0,p->accent};
  if(a->kind==XZ_UI_PRO_DJ_LINK){l.selected=m->pro_dj_link_decks;return l;}
  if(a->kind==XZ_UI_ABLETON_LINK){l.selected=m->ableton_link;return l;}
@@ -568,7 +570,7 @@ static struct xz_ui_look look(const struct xz_ui *u,const struct xz_ui_model *m,
  case XZ_UI_SHIFT_PAGES:l.selected=m->shift_pages;break;
  case XZ_UI_PAD_FEEDBACK:l.selected=k==2?!m->pad_feedback:m->pad_feedback;break;
  case XZ_UI_FOUR_WAVE_ORDER:l.selected=!!m->four_wave_mixer;break;
- case XZ_UI_STEMS_OVERLAY:{int now=xz_ui_modern_menu(m)?m->modern_stems:m->stems_overlay;l.selected=k?now==k-1:now;break;}
+ case XZ_UI_STEMS_OVERLAY:{int now=xz_ui_modern_play(m)?m->modern_stems:m->stems_overlay;l.selected=k?now==k-1:now;break;}
  case XZ_UI_SHELL_LOOK:{
   /* a switch is on while its part shows; a choice is lit while it is the shell's value */
   int item=k/8,choice=k%8;
@@ -607,7 +609,7 @@ static struct xz_ui_look look(const struct xz_ui *u,const struct xz_ui_model *m,
 int xz_ui_widget_ready(const struct xz_ui *u,const struct xz_ui_model *m,const struct xz_ui_widget *w){
  return ready(u,m,w->deck>=0?w->deck:u->deck,w);
 }
-struct xz_ui_look xz_ui_widget_look(const struct xz_ui *u,const struct xz_ui_model *m,const struct xz_ui_widget *w){return look(u,m,w);}
+struct xz_ui_look xz_ui_widget_look(const struct xz_ui *u,const struct xz_ui_model *m,const struct xz_ui_widget *w){return look(u,m,w,XZ_UI_MENU_THEME);}
 const char *xz_ui_ram_state_text(enum xz_ui_ram_state state){
  switch(state){
  case XZ_UI_RAM_EMPTY:return "NOT IN RAM";
@@ -663,15 +665,15 @@ const char *xz_ui_footer_text(const struct xz_ui *u,const struct xz_ui_model *m)
 }
 static struct xz_ui_scene scene(const struct xz_ui *u,const struct xz_ui_model *m,struct xz_canvas c,
  const struct xz_ui_deck *d,const struct xz_ui_widget *w,struct xz_ui_look *looks,size_t n,struct xz_theme_palette *palette){
- for(size_t i=0;i<n;i++)looks[i]=look(u,m,&w[i]);
- *palette=*xz_theme_palette(m->theme);
+ for(size_t i=0;i<n;i++)looks[i]=look(u,m,&w[i],c.theme);
+ *palette=*xz_theme_palette(c.theme);
  for(int stem=0;stem<3;stem++)palette->stem[stem]=xz_ui_model_stem_color(m,stem);
  return (struct xz_ui_scene){c,u,m,d,palette,w,looks,n};
 }
 /* Steps come from the runtime snapshot only; the page never advances itself. */
 static void pc_setup_render(const struct xz_ui_scene *s){
  struct xz_canvas c=s->c;const struct xz_ui *u=s->u;const struct xz_ui_model *m=s->m;const struct xz_theme_palette *p=s->p;
- uint32_t ink=m->theme==XZ_THEME_ANALOG?0x3a3020:p->ink,bg=m->theme==XZ_THEME_ANALOG?0xd9c9a3:p->bg,dim=xz_blend(bg,ink,150);
+ uint32_t ink=c.theme==XZ_THEME_ANALOG?0x3a3020:p->ink,bg=c.theme==XZ_THEME_ANALOG?0xd9c9a3:p->bg,dim=xz_blend(bg,ink,150);
  int deck=pc_deck(u);const struct xz_ui_pc_stems *pc=&m->deck[deck].pc_stems;
  int step=pc->setup_step<XZ_UI_PC_STEP_DETECT||pc->setup_step>XZ_UI_PC_STEP_DONE?XZ_UI_PC_STEP_DETECT:pc->setup_step;
  enum xz_ui_pc_reason why=xz_ui_pc_blocked(m,deck);char line[96];
@@ -716,7 +718,7 @@ static void render_page(const struct xz_ui *u,const struct xz_ui_model *m,uint16
 /* The REC mark in the panel's header, over every skin, after everything else (rec_mark.h). */
 static void rec_mark(const struct xz_ui_model *m,uint16_t *pixels,size_t stride){
  struct xz_rec_view v=xz_rec_view_at(&m->recorder,m->clock_ms);
- xz_rec_draw((struct xz_canvas){pixels,stride,800,480,m->theme},XZ_REC_PANEL_RIGHT,XZ_REC_PANEL_Y,XZ_REC_PANEL_H,XZ_REC_PANEL_ROOM,&v);
+ xz_rec_draw((struct xz_canvas){pixels,stride,800,480,XZ_UI_MENU_THEME},XZ_REC_PANEL_RIGHT,XZ_REC_PANEL_Y,XZ_REC_PANEL_H,XZ_REC_PANEL_ROOM,&v);
 }
 int xz_ui_render(struct xz_ui *u,const struct xz_ui_model *m,uint16_t *pixels,size_t count,size_t stride){
  if(u)u->network_review.painted=0;
@@ -727,8 +729,8 @@ int xz_ui_render(struct xz_ui *u,const struct xz_ui_model *m,uint16_t *pixels,si
  render_page(&base,m,pixels,stride,0);
  struct xz_ui_widget w[XZ_UI_WIDGETS];struct xz_ui_look looks[XZ_UI_WIDGETS];struct xz_theme_palette palette;
  size_t n=xz_ui_layout(u,m,w);
- struct xz_ui_scene s=scene(u,m,(struct xz_canvas){pixels,stride,800,480,m->theme},&m->deck[u->deck],w,looks,n,&palette);
- uint32_t bg,ink,accent;xz_ui_chrome_colors(m,&palette,&bg,&ink,&accent);
+ struct xz_ui_scene s=scene(u,m,(struct xz_canvas){pixels,stride,800,480,XZ_UI_MENU_THEME},&m->deck[u->deck],w,looks,n,&palette);
+ uint32_t bg,ink,accent;xz_ui_chrome_colors(&bg,&ink,&accent);
  xz_ui_chrome_profile(&s,bg,ink,xz_blend(bg,ink,160),accent,palette.alarm);
  xz_ui_chrome_focus(&s,accent);
  xz_ui_chrome_dock(&s,bg,ink,xz_blend(bg,ink,160),accent,palette.alarm);
@@ -740,13 +742,13 @@ static void render_page(const struct xz_ui *u,const struct xz_ui_model *m,uint16
  size_t n=xz_ui_layout(u,m,w),skin_n=0;
  for(size_t i=0;i<n;i++)if(w[i].kind==XZ_UI_FEATURE_LINK||w[i].kind==XZ_UI_HOME_SETUP)
   w[i].label=xz_l10n_label(m->controller_locale,w[i].label);
- struct xz_ui_scene s=scene(u,m,(struct xz_canvas){pixels,stride,800,480,m->theme},&m->deck[u->deck],w,looks,n,&palette);
+ struct xz_ui_scene s=scene(u,m,(struct xz_canvas){pixels,stride,800,480,XZ_UI_MENU_THEME},&m->deck[u->deck],w,looks,n,&palette);
  /* Skins never see the profile chip or the counter error strip; shared chrome draws them the same in every theme. */
  for(size_t i=0;i<n;i++)if(!profile_kind(w[i].kind)&&!(w[i].kind==XZ_UI_CLOSE&&w[i].index==XZ_UI_CLOSE_COUNTER)&&w[i].kind!=XZ_UI_SUPPORT_ALERT){
   skin_w[skin_n]=w[i];skin_looks[skin_n++]=looks[i];
  }
  struct xz_ui_scene skin=s;skin.w=skin_w;skin.look=skin_looks;skin.n=skin_n;
- skin_for(m->theme)->render(&skin);
+ skin_for(s.c.theme)->render(&skin);
  if(u->page==XZ_UI_STEM_COLORS)xz_ui_stem_colors(&s);
  if(u->page==XZ_UI_BAND_COLORS)xz_ui_band_colors(&s);
  if(u->page==XZ_UI_ABOUT){struct xz_ui_widget focus;int f=xz_ui_focused(u,m,&focus)&&focus.kind==XZ_UI_ABOUT_LINK?focus.index:-1;
@@ -789,12 +791,12 @@ static void render_page(const struct xz_ui *u,const struct xz_ui_model *m,uint16
 
  if(u->page==XZ_UI_EXTRAS||xz_sdk_ui_page(u->page))xz_sdk_ui_render(&s);
  if(xz_ui_section_page(u->page))xz_ui_section_render(&s);
- uint32_t bg,ink,accent;xz_ui_chrome_colors(m,&palette,&bg,&ink,&accent);
+ uint32_t bg,ink,accent;xz_ui_chrome_colors(&bg,&ink,&accent);
  xz_ui_chrome_profile(&s,bg,ink,xz_blend(bg,ink,160),accent,palette.alarm);
  xz_ui_chrome_rail_marks(&s);
  if(!chrome)return;
  /* Flagship selection is already blue, so its focus ring is white. */
- xz_ui_chrome_focus(&s,u->adjusting?palette.alarm:m->theme==XZ_THEME_FLAGSHIP?0xffffff:palette.accent);
+ xz_ui_chrome_focus(&s,u->adjusting?palette.alarm:ink);
  xz_ui_chrome_dock(&s,bg,ink,xz_blend(bg,ink,160),accent,palette.alarm);
 }
 static struct xz_ui_action action(enum xz_ui_action_kind kind,enum xz_ui_phase phase,int deck,int index,float value,float second){
@@ -835,6 +837,7 @@ static size_t touch_widgets(struct xz_ui *u,const struct xz_ui_model *m,int x,in
    snprintf(u->notice,sizeof(u->notice),"%s",why==XZ_UI_USB_WHY_ERROR&&error&&*error?error:xz_ui_usb_next_step(why));
    u->notice_deck=deck;out[n++]=action(XZ_UI_UNAVAILABLE,XZ_UI_PRESS,deck,XZ_UI_STEM,0,0);return n;
   }
+  else if(a.kind==XZ_UI_OPEN_UTILITY)snprintf(u->notice,sizeof(u->notice),"%s","HOLD MENU FOR UTILITY");
   else if(a.kind==XZ_UI_JUMP_PAIR||a.kind==XZ_UI_JUMP_SIZE)snprintf(u->notice,sizeof(u->notice),"PAGE 1 USES THE PLAYER'S OWN JUMPS. CHOOSE MY SIZES TO CHANGE THEM.");
   else if(a.kind==XZ_UI_ROUTE_RESCAN)snprintf(u->notice,sizeof(u->notice),"%s",m->route.state==XZ_UI_ROUTE_SCANNING?"STILL LOOKING FOR THE CABLE.":"DECKS 3 AND 4 ARE NOT RUNNING ON THIS PLAYER.");
   else snprintf(u->notice,sizeof(u->notice),"%s / NOT READY - CHECK FEATURE, MEDIA AND RUNTIME",a.label[0]?a.label:"CONTROL");
@@ -887,7 +890,7 @@ static size_t touch_widgets(struct xz_ui *u,const struct xz_ui_model *m,int x,in
   else{xz_ui_navigate(u,XZ_UI_FOUR_DECKS);u->history[u->history_count++]=old;}
   u->capture=-1;out[0]=action(XZ_UI_PANEL,XZ_UI_PRESS,u->deck,(int)old,(float)u->page,0);return 1;
  }
- if(a.kind==XZ_UI_STEMS_OVERLAY&&a.index>0&&xz_ui_modern_menu(m)){
+ if(a.kind==XZ_UI_STEMS_OVERLAY&&a.index>0&&xz_ui_modern_play(m)){
   /* MODERN's six layouts: the layout itself (value = layout + 1); the runtime sets it. */
   u->capture=-1;out[0]=action(a.kind,XZ_UI_PRESS,deck,0,(float)a.index,0);return 1;
  }
@@ -961,6 +964,7 @@ static size_t touch_widgets(struct xz_ui *u,const struct xz_ui_model *m,int x,in
   case XZ_UI_SHIFT_PAGES:value=m->shift_pages?0:1;break;
   case XZ_UI_PAD_FEEDBACK:value=a.index==1?1:a.index==2?0:m->pad_feedback?0:1;break;
   case XZ_UI_SHIFT_KEYSYNC:value=m->shift_keysync?0:1;break;
+  case XZ_UI_METRICS_TOGGLE:value=m->metrics_enabled?0:1;break;
   case XZ_UI_RAM_DEBUG:value=m->ram_debug?0:1;break;
   case XZ_UI_KEY_FEEDBACK:value=m->key_feedback?0:1;break;
   case XZ_UI_FOUR_WAVE_ORDER:value=m->four_wave_mixer?0:1;break;

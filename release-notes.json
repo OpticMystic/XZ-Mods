@@ -1,6 +1,27 @@
 {
   "releases": [
     {
+      "version": "0.8.0",
+      "date": "2026-12-15",
+      "title": "One MODS menu for both play screens",
+      "features": [
+        "Switch between CLASSIC and MODERN without having to find the controls again. UTILITY sits at the top of the same rail in both interfaces. Hold MENU in CLASSIC for the original player settings.",
+        "To see CPU, RAM and temperature in the CLASSIC top bar, open SCREEN, then SYSTEM READOUT. The readout starts off.",
+        "Assign MODS OFF to the button above LINK or its SHIFT combination to hide the mods for this session. Use the same combination to bring them back. The default button assignments stay the same.",
+        "MODERN shows album covers in track lists, INFO and deck headers. Choose ALBUM ARTWORK under DISPLAY (LCD) in UTILITY to hide them.",
+        "USB apps can draw on the jog displays while in the foreground. The player takes the displays back when the app closes.",
+        "The desktop app and its manual now support Hebrew. The player keeps its existing language options.",
+        "Preview the files to remove before uninstalling XZ Mods from a USB. You can also uninstall the desktop app on Windows and macOS."
+      ],
+      "fixes": [
+        "Smaller downloads leave the source archives out of the desktop installer. The matching source files and checksums are available with the release."
+      ],
+      "requirements": [
+        "Experimental. For the XDJ-XZ on firmware 1.26 only.",
+        "Update the app and use it to update your mod USB. Restart the player with that USB to load the new menu. Keep a working spare and test with your music before a set."
+      ]
+    },
+    {
       "version": "0.7.2",
       "date": "2026-12-13",
       "title": "Preparing stems works again, and a retagged track gets its stems back",

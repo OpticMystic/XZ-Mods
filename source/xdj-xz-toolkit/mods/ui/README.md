@@ -116,12 +116,11 @@ host-tested; the runtime hooks `UiKey_EncoderRotate` (0xe15b0),
 `UiKey_EncoderPush` (0xdec08) and `UiKey_rekordbox` (0xe0a50) behind their
 prologue guards.
 
-This panel is the one MODS menu in both interfaces. MODERN draws it over the
-FLAGSHIP shell in the FLAGSHIP skin (theme 24): the same pages, rows and
-explanations, plus MODERN's own play-screen parts (`xz_ui_modern_menu`: LAMPS AND
-TITLES, BYPASS BUTTON, four waveform colours, six stem layouts), which the shell
-owns and applies (`XZ_UI_SHELL_LOOK`). MODERN's rail starts with UTILITY, the
-player's own settings, drawn by the shell; its rail opens MODS on a section. Every
+Both interfaces draw the MODS panel with XZ_UI_MENU_THEME (FLAGSHIP).
+The model retains the actual play interface and theme for its controls, deck previews
+and stem colours. UTILITY at the top of the rail opens the same settings list on
+both screens. In CLASSIC the settings view temporarily borrows the shell display.
+Holding MENU in CLASSIC still reaches the original firmware settings. Every
 way in (the MODS button, MENU, the button next to LINK, UTILITY's rail, setups,
 HOME's SET UP) opens this panel. A short MENU follows `menu_key.h` in both
 interfaces: stock first, MODS only where MENU has no stock job; held MENU is
@@ -325,21 +324,11 @@ down. See `FOUR_DECK.md`.
 
 ## Streamlined menu and themes
 
-MODS opens to Controls, with Appearance and Advanced as its other main pages.
-Open Advanced → VJ.Tools Connection for the optional computer link, including
-when offline. The full-screen stem mixer is removed; Groove pads and X-PAD
-remain available under Advanced with truthful readiness indicators.
-Each inline stem shows its volume percentage and accepts a horizontal drag.
-
-The original seven themes keep their saved IDs. Game Boy, Super Nintendo,
-Windows 95, Game Boy Color and Aqua / iTunes add original interface chrome;
-the two handheld themes also use an original pixel font. LCARS, Matrix and
-Analog (IDs 12-14) are full-interface skins: each owns its MODS panel geometry
-and drawing behind `ui_skin.h`, while `page_controls()` in `ui.c` still decides
-which controls exist. See `SKINS.md`. The native skin
-adapter applies the selection to native artwork, drawing colors, both text
-paths, waveforms, markers and caution graphics as well as MODS. Physical
-screen-family coverage and audio acceptance remain separate release gates.
+MODS opens on HOME and remembers its last section during a session. The
+CLASSIC theme controls the play screen, including native artwork, colours, text,
+waveforms and inline stem rows. THEME and LAMPS AND TITLES can both be opened
+from SCREEN in either interface. RGB and BY THE CUES occupy fixed slots and
+give help in CLASSIC without changing a player setting.
 
 Development deployments can use `--ram-settings` to read existing settings
 while keeping changes in RAM. This avoids writing a newer theme ID into the
@@ -398,12 +387,9 @@ through `xz_top_bar_canvas`, so no frame style reaches below the band.
 
 ## Shared MODS layout
 
-All themes use the LCARS control positions from `ui_layout.c`: left navigation,
-top deck selectors, three-column Appearance picker and fixed control groups.
-Each skin retains its colors, text and widget rendering. Non-LCARS page details
-share those coordinates; inline stem rows and native main-screen layouts are
-unchanged. The layout test checks identical rectangles and touch targets for
-every control across all 25 themes.
+The panel and its touch targets share ui_layout.c and ui_sections.c.
+The layout test checks the same section rail, positions, labels and PLAY
+render across the two interfaces with every CLASSIC theme.
 
 FLAGSHIP (theme 24, `skin_flagship.c`) draws the same grid as the UTILITY and
 browse screens of the current flagship club players: a `#191919` header and

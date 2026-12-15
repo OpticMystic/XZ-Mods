@@ -69,7 +69,7 @@ if a.runtime_bundle:
     bundle_manifest=verify_mods_source(a.runtime_bundle,RUNTIME_SOURCE)
     copy(a.runtime_bundle/'libxz-mods.so',runtime/'libxz-mods.so')
     copy(a.runtime_bundle/'libxz-receiver.so',runtime/'libxz-receiver.so')
-    copy(a.runtime_bundle/'source.zip',runtime/'source.zip')
+    (runtime/'source.zip').unlink(missing_ok=True)
     if (a.runtime_bundle/'xz-doom').is_file():copy(a.runtime_bundle/'xz-doom',runtime/'xz-doom')
     for name in ('xz-updater','xz-runtime-smoke','ota-trust.json'):
         if (a.runtime_bundle/name).is_file():copy(a.runtime_bundle/name,runtime/name)
@@ -124,6 +124,10 @@ for path in (TOOLKIT/'mods/audio/licenses').iterdir():
 for name in ('LICENSE-MIT','LICENSE-APACHE'):
     old=licenses/('dr-libs-'+name)
     if old.exists() and digest(old)==digest(TOOLKIT/'mods/audio/licenses'/name):old.unlink()
+for stale_rel in ('runtime/source.zip','licenses/xz-hub-source.tar.gz','licenses/xz-network-client-source.tar.gz','licenses/source/xz-link-peer-source.tar.gz'):
+    (resources/stale_rel).unlink(missing_ok=True)
+if (resources/'source').is_dir():
+    shutil.rmtree(resources/'source')
 openssl_notice=licenses/'OpenSSL-4.0.0-APACHE.txt'
 if not openssl_notice.exists():
     openssl_notice.write_bytes(urllib.request.urlopen('https://raw.githubusercontent.com/openssl/openssl/openssl-4.0.0/LICENSE.txt',timeout=30).read())
@@ -143,26 +147,17 @@ for distribution in ('pycdlib','cryptography','cffi','pyinstaller','certifi','tr
         # MPL-2.0: the exact root bundle the backend verifies downloads with.
         for entry in dist.files or []:
             if str(entry).startswith('certifi/') and entry.suffix in ('.py','.pem'):copy(dist.locate_file(entry),licenses/'source'/entry)
-source=resources/'source'/'xdj-xz-toolkit';source.mkdir(parents=True,exist_ok=True)
-for entry in ('runtime.c','runtime.h','ui_runtime.c','ui_runtime.h','settings.c','settings.h','runtime_smoke.c','build.py','xz-relocations.ld'):
-    copy(RUNTIME_SOURCE/'mods'/entry,source/'mods'/entry)
-for folder in ('cue','audio','key','ui','tests','doom','ota'):
-    for path in (RUNTIME_SOURCE/'mods'/folder).rglob('*'):
-        if path.is_file() and (path.suffix in ('.c','.h','.ld','.md','.txt','.py','.json','.hex') or path.name.startswith(('LICENSE','COPYING'))):
-            copy(path,source/'mods'/path.relative_to(RUNTIME_SOURCE/'mods'))
-for name in ('generate.py','source.json','BarlowSemiCondensed-Medium.ttf'):
-    copy(RUNTIME_SOURCE/'mods/ui/fonts'/name,source/'mods/ui/fonts'/name)
-for name in ('xz_directfb_hook.c','xz_screen_server.h','xz_screen_codec.h','mods_bridge.h','orchestrator.sh'):
-    copy(RUNTIME_SOURCE/'vendor/tools/xz_runtime'/name,source/'vendor/tools/xz_runtime'/name)
-for folder in ('build/dfb-generated','build/directfb-1.4-src/include','build/directfb-1.4-src/lib'):
-    for path in (RUNTIME_SOURCE/'vendor'/folder).rglob('*.h'):copy(path,source/'vendor'/path.relative_to(RUNTIME_SOURCE/'vendor'))
-if a.runtime_bundle:
-    with zipfile.ZipFile(a.runtime_bundle/'source.zip') as archive:
-        for entry in archive.infolist():
-            target=(source/entry.filename).resolve()
-            if not target.is_relative_to(source.resolve()) or (entry.external_attr >> 16) & 0o170000 == 0o120000:
-                raise ValueError('Unsafe runtime source archive member')
-        archive.extractall(source)
+sys.path.insert(0,str(APP/'tools'))
+from source_offer import write_source_offer
+app_version=json.loads((APP/'src-tauri/tauri.conf.json').read_text(encoding='utf-8'))['version']
+manifest_data=json.loads((runtime/'manifest.json').read_text(encoding='utf-8'))
+offer_archives={}
+if a.runtime_bundle and (a.runtime_bundle/'source.zip').is_file():
+    offer_archives['runtime/source.zip']=digest(a.runtime_bundle/'source.zip')
+for arch_rel in ('licenses/xz-hub-source.tar.gz','licenses/xz-network-client-source.tar.gz','licenses/source/xz-link-peer-source.tar.gz'):
+    if a.runtime_bundle and (a.runtime_bundle/arch_rel).is_file():
+        offer_archives[arch_rel]=digest(a.runtime_bundle/arch_rel)
+write_source_offer(licenses/'SOURCE-OFFER.txt',version=app_version,source_commit=manifest_data.get('source_commit'),repository=manifest_data.get('source_repository'),archives=offer_archives)
 if a.runtime_bundle and (runtime/'xz-updater').is_file():
     oversized=any((a.runtime_bundle/name).stat().st_size>(16*1024*1024 if name=='source.zip' else 2*1024*1024)
                   for name in ('libxz-mods.so','libxz-receiver.so','xz-doom','source.zip'))

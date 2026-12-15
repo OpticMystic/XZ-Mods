@@ -76,6 +76,9 @@ int xz_jd_step(struct xz_jd *, const uint8_t native_frame[XZ_JD_FRAME], const st
 int xz_jd_prepare(struct xz_jd *,const uint8_t native_frame[XZ_JD_FRAME],unsigned selected,
  const struct xz_jd_snapshot *,uint64_t now_ms,const struct xz_jd_wave *,uint32_t wave_revision,
  struct xz_jd_transaction *);
+int xz_jd_prepare_app(struct xz_jd *,const uint8_t native_frame[XZ_JD_FRAME],
+ const struct xz_jd_snapshot *,uint64_t now_ms,const struct xz_jd_wave *,uint32_t wave_revision,
+ const uint8_t *art_packet_64,struct xz_jd_transaction *);
 void xz_jd_commit(struct xz_jd *,const struct xz_jd_transaction *);
 uint32_t xz_jd_crc(const uint8_t payload[144]);
 uint8_t xz_jd_key_code(const char key[8]);

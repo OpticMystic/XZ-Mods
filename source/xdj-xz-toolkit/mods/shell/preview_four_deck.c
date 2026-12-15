@@ -2,6 +2,7 @@
 #include "four_deck_fixtures.h"
 #include "browse_fixtures.h"
 #include "settings_fixtures.h"
+#include "utility_sections.h"
 #include "shell_info_fixtures.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -128,6 +129,7 @@ int main(int argc, char **argv) {
  xz_shell_input(&u,&m,&(struct xz_shell_event){XZ_SHELL_ENCODER_PUSH,0,0,0,0,-1},out);
  shot(&u,&m,"browse-4deck-load-all");key(&u,&m,XZ_SHELL_KEY_BACK);
  m.settings_screen=fxs_reset();
+ m.mods=&mods_model;
  open_screen(&u,&m,XZ_SHELL_KEY_MENU_HOLD);shot(&u,&m,"utility-4deck");
  open_screen(&u,&m,XZ_SHELL_KEY_SHORTCUT);shot(&u,&m,"shortcut-4deck");
  /* The software players: DECK SELECT on SHORTCUT, the left side on DECK 3. */

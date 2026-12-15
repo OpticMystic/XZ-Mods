@@ -9,9 +9,24 @@ from unittest.mock import patch
 from xz_i18n import digest, LOCALES
 from xz_translate import run, mask_text, case_variants
 from xz_translation_quality import LiteralPolicy, require_quality
+from xz_check_quality import check_packaged_source
 
 
 class QualityTests(unittest.TestCase):
+    def test_packaged_source_must_include_the_same_entries_even_if_the_revision_matches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            snapshot = root / 'localization/source.json'
+            snapshot.parent.mkdir()
+            source = {'source_revision': 'r', 'entries': {'menu': {'source': 'UTILITY'}}}
+            with self.assertRaisesRegex(ValueError, 'Packaged translation source is stale'):
+                check_packaged_source(root, source)
+            snapshot.write_text(json.dumps(dict(source, entries={})))
+            with self.assertRaisesRegex(ValueError, 'Packaged translation source is stale'):
+                check_packaged_source(root, source)
+            snapshot.write_text(json.dumps(source))
+            check_packaged_source(root, source)
+
     def test_unknown_markers_are_source_aware(self):
         policy=LiteralPolicy()
         for marker in ('\u2047','\ufffd'):
@@ -90,10 +105,12 @@ class QualityTests(unittest.TestCase):
                     if english:
                         with self.assertRaisesRegex(ValueError,'unchanged English'): run(args)
                         self.assertEqual(target.read_text(),'prior')
+                        self.assertFalse((root/'localization/source.json').exists())
                         failures=json.loads((state/'failures.json').read_text())
                         self.assertEqual({failure['locale'] for failure in failures},set(LOCALES))
                     else:
                         self.assertEqual(run(args),0)
+                        check_packaged_source(root, source)
                         self.assertNotIn('\u2047',target.read_text(encoding='utf-8'))
                         self.assertGreater(json.loads((state/'progress.json').read_text())['inference_calls'],0)
 

@@ -151,10 +151,10 @@ static void ram_debug_box(void){
  for(unsigned i=0;i<800*480;i++)busy[i]=0x1234;
  pthread_mutex_lock(&ui_mutex);assert(xz_mods_render_v1(busy,800,480,800,NULL));pthread_mutex_unlock(&ui_mutex);
  for(unsigned y=0;y<24;y++)for(unsigned x=488;x<800;x++)if(normal[y*800+x])assert(normal[y*800+x]==busy[y*800+x]);
- toggle.value=0;apply(NULL,&toggle,1);assert(settings_snapshot().ram_debug);
+ toggle.value=0;apply(NULL,&toggle,1);assert(!settings_snapshot().ram_debug);samples=xz_mods_ram_debug_v1.samples;refresh();assert(samples==xz_mods_ram_debug_v1.samples);
  struct xz_ui_widget controls[XZ_UI_WIDGETS];ui.page=XZ_UI_RAM_SETUP;size_t count=xz_ui_layout(&ui,&model,controls);
  for(size_t i=0;i<count;i++)assert(controls[i].kind!=XZ_UI_RAM_DEBUG);
- puts("PASS always-available RAM information, old disable ignored, no menu switch and one-second sampling");
+ puts("PASS optional RAM box: all themes, confined pixels, busy frame persistence, setting disable and one-second sampling");
 }
 static unsigned back_stock_calls;
 static void back_stock(void *self,const void *input){(void)self;(void)input;back_stock_calls++;}

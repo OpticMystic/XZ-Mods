@@ -103,7 +103,7 @@ static int on_track(void *user, const pdb_track *t) {
  r->autoload_hot_cues=t->autoload_hot_cues.len==2&&(t->autoload_hot_cues.data[0]|32)=='o'&&(t->autoload_hot_cues.data[1]|32)=='n';
  r->title=text_of(L,t->title);r->artist=text_of(L,t->artist);r->album=text_of(L,t->album);
  r->genre=text_of(L,t->genre);r->label=text_of(L,t->label);r->key=text_of(L,t->key);
- r->date_added=text_of(L,t->date_added);r->analysis_path=text_of(L,t->analysis_path);r->color=text_of(L,t->color);
+ r->date_added=text_of(L,t->date_added);r->analysis_path=text_of(L,t->analysis_path);r->artwork_path=text_of(L,t->artwork_path);r->color=text_of(L,t->color);
  const char *path=t->file_path.data;size_t n=path?t->file_path.len:0,base=0;
  for(size_t i=0;i<n;i++)if(path[i]=='/')base=i+1;
  r->file_name=text_add(L,path?path+base:NULL,n-base);
@@ -991,16 +991,16 @@ int xz_shlib_info(const struct xz_shlib *L, uint32_t id, enum xz_shell_source so
    stick root with '\' read as '/', repeated '/' collapsed and ASCII letters folded (FAT/exFAT names ignore case).
    Plus-only rows join the export's ARTIST/ALBUM/GENRE/KEY group of the same name; playlists, folders and HISTORY
    sessions match by name level by level; MY TAG by category name and tag name. See libplus REPORT section 2. */
-struct ptrack { uint32_t cid, artist, album, genre, label, key, color, bpm, length, bitrate, rating, autoload, size, type;
+struct ptrack { uint32_t cid, artist, album, genre, label, key, color, image, bpm, length, bitrate, rating, autoload, size, type;
                 uint32_t title, path, date, anlz, file; uint32_t row; /* the merged row id */ };
 struct pname { uint32_t id, name; };
 struct pnode { uint32_t id, parent, seq, name; uint8_t folder; uint32_t first, count; uint32_t row; };
 struct pent { uint32_t node, seq, content; };
 struct ptag { uint32_t id, seq, name, attribute, parent; uint32_t row; };
 struct plink { uint32_t tag, content; };
-enum { PN_ARTIST, PN_ALBUM, PN_GENRE, PN_LABEL, PN_KEY, PN_COLOR, PN_COUNT };
+enum { PN_ARTIST, PN_ALBUM, PN_GENRE, PN_LABEL, PN_KEY, PN_COLOR, PN_IMAGE, PN_COUNT };
 struct xz_shlib_plus {
- char *text; size_t used, cap; int failed;
+ char *text; size_t used, cap; int failed, has_image;
  struct ptrack *t; uint32_t tn, tcap;
  struct pname *names[PN_COUNT]; uint32_t nn[PN_COUNT], ncap[PN_COUNT];
  struct pnode *nodes[2]; uint32_t nodes_n[2], nodes_cap[2]; /* 0 playlists, 1 history */
@@ -1038,6 +1038,7 @@ static int on_pcontent(void *user, int64_t rowid, const struct xz_onelib_value *
  t->length=pint(&v[10]);t->bitrate=pint(&v[11]);t->date=ptext(P,&v[12]);t->path=ptext(P,&v[13]);
  t->file=ptext(P,&v[14]);t->anlz=ptext(P,&v[15]);t->autoload=pint(&v[16])?1u:0u;
  t->size=pint(&v[17]);t->type=pint(&v[18]);
+ if(P->has_image)t->image=pint(&v[19]);
  return P->failed?XZ_OL_NOMEM:0;
 }
 struct pname_scan { struct xz_shlib_plus *P; int kind; };
@@ -1112,15 +1113,17 @@ int xz_shlib_plus_read(const char *path, const int *cancel, struct xz_shlib_plus
   if(!P->text)rc=XZ_OL_NOMEM;else P->text[0]=0;
  }
  if(!rc){
+  P->has_image=xz_onelib_has_column(db,"content","image_id");
   static const char *const content[]={"content_id","title","artist_id_artist","album_id","genre_id","label_id","key_id",
    "color_id","rating","bpmx100","length","bitrate","dateAdded","path","fileName","analysisDataFilePath","isHotCueAutoLoadOn",
-   "fileSize","fileType"};
-  rc=xz_onelib_scan(db,"content",content,19,on_pcontent,P);
+   "fileSize","fileType","image_id"};
+  rc=xz_onelib_scan(db,"content",content,P->has_image?20:19,on_pcontent,P);
  }
  static const char *const name_tables[PN_COUNT][2]={{"artist","artist_id"},{"album","album_id"},{"genre","genre_id"},
-  {"label","label_id"},{"key","key_id"},{"color","color_id"}};
+  {"label","label_id"},{"key","key_id"},{"color","color_id"},{"image","image_id"}};
  for(int k=0;!rc&&k<PN_COUNT;k++){
-  const char *cols[2]={name_tables[k][1],"name"};struct pname_scan s={P,k};
+  if(k==PN_IMAGE&&!xz_onelib_has_column(db,"image","path"))continue;
+  const char *cols[2]={name_tables[k][1],k==PN_IMAGE?"path":"name"};struct pname_scan s={P,k};
   rc=xz_onelib_scan(db,name_tables[k][0],cols,2,on_pname,&s);
   if(rc==XZ_OL_NO_TABLE)rc=0;
  }
@@ -1197,16 +1200,20 @@ static int path_table_make(const struct xz_shlib *L, struct path_table *T) {
  return 0;
 }
 static void path_table_free(struct path_table *T) { free(T->hash);free(T->index); }
-/* The library's track with the path of key k (n bytes), or NULL. */
-static const struct xz_shlib_track *path_find(const struct xz_shlib *L, const struct path_table *T, const char *k, size_t n) {
+/* The library's track index for the path of key k (n bytes), or UINT32_MAX. */
+static uint32_t path_find_at(const struct xz_shlib *L, const struct path_table *T, const char *k, size_t n) {
  uint64_t h=hash64(k,n);char other[1100];
  for(uint32_t at=(uint32_t)h&(T->cap-1);T->hash[at];at=(at+1)&(T->cap-1)){
   if(T->hash[at]!=h)continue;
   const struct xz_shlib_track *t=&L->tracks[T->index[at]];
   size_t m=path_key(xz_shlib_text(L,t->file_path),other,sizeof other);
-  if(m==n&&!memcmp(other,k,n))return t;
+  if(m==n&&!memcmp(other,k,n))return T->index[at];
  }
- return NULL;
+ return UINT32_MAX;
+}
+static const struct xz_shlib_track *path_find(const struct xz_shlib *L, const struct path_table *T, const char *k, size_t n) {
+ uint32_t idx=path_find_at(L,T,k,n);
+ return idx==UINT32_MAX?NULL:&L->tracks[idx];
 }
 uint64_t xz_shlib_path_digest(const struct xz_shlib *L) {
  uint64_t sum=0,mix=0,own=0;char key[1100];
@@ -1435,16 +1442,21 @@ int xz_shlib_merge_plus(struct xz_shlib *L, struct xz_shlib_plus *P) {
  uint32_t had=L->count;char key[1100];
  for(uint32_t i=0;!rc&&i<P->tn;i++){
   struct ptrack *p=&P->t[i];
+  const struct pname *nm;
+#define PNAME(k,id) ((nm=pname_find(P,(k),(id)))?ptext_at(P,nm->name):"")
   size_t n=path_key(ptext_at(P,p->path),key,sizeof key);
-  const struct xz_shlib_track *same=path_find(L,&T,key,n);
-  if(same){p->row=same->id;continue;}
+  uint32_t same_idx=path_find_at(L,&T,key,n);
+  if(same_idx!=UINT32_MAX){
+   struct xz_shlib_track *same=&L->tracks[same_idx];
+   if(!same->artwork_path&&p->image){const char *art=PNAME(PN_IMAGE,p->image);if(*art)same->artwork_path=text_copy(L,art);}
+   p->row=same->id;continue;
+  }
   if(!*ptext_at(P,p->path)){p->row=0;continue;} /* no file: nothing a deck could load */
   if(grow((void **)&L->tracks,&L->cap,L->count+1,sizeof *L->tracks)||
      grow((void **)&L->walk,&L->walk_cap,L->walk_count+1,sizeof *L->walk)){rc=-1;break;}
   struct xz_shlib_track *r=&L->tracks[L->count];memset(r,0,sizeof *r);
   r->id=XZ_SHLIB_PLUS_BASE+p->cid;p->row=r->id;
-  const char *s;const struct pname *nm;
-#define PNAME(k,id) ((nm=pname_find(P,(k),(id)))?ptext_at(P,nm->name):"")
+  const char *s;
   r->title=text_copy(L,ptext_at(P,p->title));
   r->artist=text_copy(L,PNAME(PN_ARTIST,p->artist));
   r->album=text_copy(L,PNAME(PN_ALBUM,p->album));
@@ -1452,6 +1464,7 @@ int xz_shlib_merge_plus(struct xz_shlib *L, struct xz_shlib_plus *P) {
   r->label=text_copy(L,PNAME(PN_LABEL,p->label));
   r->key=text_copy(L,PNAME(PN_KEY,p->key));
   r->color=text_copy(L,PNAME(PN_COLOR,p->color));
+  r->artwork_path=text_copy(L,PNAME(PN_IMAGE,p->image));
 #undef PNAME
   r->date_added=text_copy(L,ptext_at(P,p->date));
   r->analysis_path=text_copy(L,ptext_at(P,p->anlz));

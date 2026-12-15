@@ -35,7 +35,8 @@ static size_t emit_one(struct xz_shell_action out[XZ_SHELL_ACTIONS], struct xz_s
 struct table { const struct xz_shell_setting_item *items; int count; };
 static int shell_owned(int id) {
  return id==XZ_SHELL_ITEM_WAVE_COLOR||id==XZ_SHELL_ITEM_WAVE_POSITION||id==XZ_SHELL_ITEM_KEY_DISPLAY||id==XZ_SHELL_ITEM_WAVE_ZOOM
-  ||id==XZ_SHELL_ITEM_USB_COLORS||id==XZ_SHELL_ITEM_MODE_LAMPS||id==XZ_SHELL_ITEM_QUANTIZE_LAMP||id==XZ_SHELL_ITEM_BYPASS_BUTTON||id==XZ_SHELL_ITEM_WAVE_TITLES;
+  ||id==XZ_SHELL_ITEM_USB_COLORS||id==XZ_SHELL_ITEM_MODE_LAMPS||id==XZ_SHELL_ITEM_QUANTIZE_LAMP||id==XZ_SHELL_ITEM_BYPASS_BUTTON||id==XZ_SHELL_ITEM_WAVE_TITLES
+  ||id==XZ_SHELL_ITEM_ARTWORK;
 }
 static const char *const wave_color_choices[]={"BLUE","RGB","3BAND","STEMS"};
 static const char *const position_choices[]={"CENTER","LEFT"};
@@ -79,6 +80,7 @@ static struct xz_shell_setting_item own_item(const struct xz_shell *u, const str
  case XZ_SHELL_ITEM_QUANTIZE_LAMP:it=make_item(id,XZ_SHELL_SETTING_CAT_DISPLAY_LCD,"QUANTIZE LAMP",show_hide_choices,2,!sh_indicator_shown(u,XZ_SHELL_IND_QUANTIZE));break;
  case XZ_SHELL_ITEM_BYPASS_BUTTON:it=make_item(id,XZ_SHELL_SETTING_CAT_DISPLAY_LCD,"BYPASS BUTTON",show_hide_choices,2,!sh_indicator_shown(u,XZ_SHELL_IND_BYPASS));break;
  case XZ_SHELL_ITEM_WAVE_TITLES:it=make_item(id,XZ_SHELL_SETTING_CAT_DISPLAY_LCD,"WAVEFORM TITLES",show_hide_choices,2,!sh_indicator_shown(u,XZ_SHELL_IND_WAVE_TITLES));break;
+ case XZ_SHELL_ITEM_ARTWORK:it=make_item(id,XZ_SHELL_SETTING_CAT_DISPLAY_LCD,"ALBUM ARTWORK",show_hide_choices,2,!!u->display.artwork_hidden);break;
  case XZ_SHELL_ITEM_TIME_MODE:it=make_item(id,XZ_SHELL_SETTING_CAT_DJ_SETTING,"TIME MODE",time_mode_choices,2,sh_setting(m,XZ_SHELL_SET_TIME_MODE)?(st->time_mode==XZ_SHELL_TIME_ELAPSED):-1);break;
  case XZ_SHELL_ITEM_PLAY_MODE:it=make_item(id,XZ_SHELL_SETTING_CAT_DJ_SETTING,"PLAY MODE",play_mode_choices,2,sh_setting(m,XZ_SHELL_SET_PLAY_MODE)?(st->play_mode==XZ_SHELL_PLAY_CONTINUE):-1);break;
  case XZ_SHELL_ITEM_AUTO_CUE:it=make_item(id,XZ_SHELL_SETTING_CAT_DJ_SETTING,"AUTO CUE",off_on_choices,2,sh_setting(m,XZ_SHELL_SET_AUTO_CUE)?!!st->auto_cue:-1);break;
@@ -92,7 +94,8 @@ static struct xz_shell_setting_item own_item(const struct xz_shell *u, const str
  return it;
 }
 static const int own_ids[]={XZ_SHELL_ITEM_TIME_MODE,XZ_SHELL_ITEM_QUANTIZE_BEAT,XZ_SHELL_ITEM_BEAT_JUMP_BEAT,XZ_SHELL_ITEM_PLAY_MODE,
- XZ_SHELL_ITEM_AUTO_CUE,XZ_SHELL_ITEM_HOT_CUE_AUTO_LOAD,XZ_SHELL_ITEM_WAVE_COLOR,XZ_SHELL_ITEM_WAVE_POSITION,XZ_SHELL_ITEM_KEY_DISPLAY,XZ_SHELL_ITEM_WAVE_ZOOM,XZ_SHELL_ITEM_USB_COLORS};
+ XZ_SHELL_ITEM_AUTO_CUE,XZ_SHELL_ITEM_HOT_CUE_AUTO_LOAD,XZ_SHELL_ITEM_WAVE_COLOR,XZ_SHELL_ITEM_WAVE_POSITION,XZ_SHELL_ITEM_KEY_DISPLAY,XZ_SHELL_ITEM_WAVE_ZOOM,XZ_SHELL_ITEM_USB_COLORS,
+ XZ_SHELL_ITEM_ARTWORK};
 enum { OWN_IDS=sizeof own_ids/sizeof *own_ids };
 /* One shell drives these screens on one thread (shell.h rule 4), so one merged table serves every call. */
 static struct xz_shell_setting_item merged[MAX_ITEMS+OWN_IDS];

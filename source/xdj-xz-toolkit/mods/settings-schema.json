@@ -1158,12 +1158,32 @@
       "readonly": false
     },
     {
+      "key": "ram_debug",
+      "label": "Free RAM box",
+      "group": "debug",
+      "default": 0,
+      "min": 0,
+      "max": 1,
+      "kind": "boolean",
+      "readonly": false
+    },
+    {
+      "key": "metrics_enabled",
+      "label": "On-device metrics",
+      "group": "debug",
+      "default": 0,
+      "min": 0,
+      "max": 1,
+      "kind": "boolean",
+      "readonly": false
+    },
+    {
       "key": "rekordbox_press",
       "label": "Button above LINK",
       "group": "advanced",
       "default": 2,
       "min": 0,
-      "max": 6,
+      "max": 7,
       "kind": "choice",
       "readonly": false,
       "choices": [
@@ -1190,6 +1210,10 @@
         {
           "value": 6,
           "label": "DECK VIEW"
+        },
+        {
+          "value": 7,
+          "label": "MODS OFF"
         },
         {
           "value": 5,
@@ -1203,7 +1227,7 @@
       "group": "advanced",
       "default": 1,
       "min": 0,
-      "max": 6,
+      "max": 7,
       "kind": "choice",
       "readonly": false,
       "choices": [
@@ -1230,6 +1254,10 @@
         {
           "value": 6,
           "label": "DECK VIEW"
+        },
+        {
+          "value": 7,
+          "label": "MODS OFF"
         },
         {
           "value": 5,
@@ -1559,7 +1587,7 @@
       "group": "advanced",
       "default": 0,
       "min": 0,
-      "max": 31,
+      "max": 63,
       "kind": "number",
       "readonly": false
     },
@@ -1724,26 +1752,6 @@
       "key": "jump_shift_page",
       "label": "Shift + Beat Jump page 2",
       "group": "beat_jump",
-      "default": 1,
-      "min": 0,
-      "max": 1,
-      "kind": "boolean",
-      "readonly": true
-    },
-    "ram_debug": {
-      "key": "ram_debug",
-      "label": "Free RAM box",
-      "group": "debug",
-      "default": 1,
-      "min": 0,
-      "max": 1,
-      "kind": "boolean",
-      "readonly": true
-    },
-    "metrics_enabled": {
-      "key": "metrics_enabled",
-      "label": "On-device metrics",
-      "group": "debug",
       "default": 1,
       "min": 0,
       "max": 1,

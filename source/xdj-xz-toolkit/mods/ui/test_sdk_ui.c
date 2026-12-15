@@ -75,8 +75,9 @@ static void sane(const struct xz_ui *u,struct xz_ui_model *m){
   }
   struct xz_ui t=*u;struct xz_ui_action a[XZ_UI_ACTIONS];
   scratch=*m;
-  /* BACK reports where it went (PANEL or CLOSE), not itself. */
-  assert(xz_ui_touch(&t,m,w[i].x+w[i].w/2,w[i].y+w[i].h/2,1,a)==1&&(a[0].kind==w[i].kind||w[i].kind==XZ_UI_BACK)&&a[0].phase==XZ_UI_PRESS);
+  /* BACK reports the destination. UTILITY needs a live shell settings snapshot. */
+  enum xz_ui_action_kind expected=w[i].kind==XZ_UI_OPEN_UTILITY&&!m->modern_look.known?XZ_UI_UNAVAILABLE:w[i].kind;
+  assert(xz_ui_touch(&t,m,w[i].x+w[i].w/2,w[i].y+w[i].h/2,1,a)==1&&(a[0].kind==expected||w[i].kind==XZ_UI_BACK)&&a[0].phase==XZ_UI_PRESS);
   if(xz_sdk_ui_kind(a[0].kind))assert(a[0].sdk_generation==m->sdk.snapshot.generation);
   assert(xz_ui_touch(&t,m,0,0,0,a)==0&&t.held_kind==XZ_UI_NONE&&t.capture<0&&!t.down);
   assert(!memcmp(&scratch,m,sizeof(*m))); /* touch never edits the snapshot */
@@ -149,10 +150,10 @@ static void empty_setup(void){
  p=plan(&m,a);assert(!p.submit&&strstr(p.notice,"RESTART THE XZ"));
  u.page=XZ_UI_APPS;a=tap(&u,&m,XZ_UI_SDK_AUTOLOAD,0);assert(u.page==XZ_UI_APPS_SETUP&&!plan(&m,a).submit);
  u.sdk_step=XZ_SDK_UI_VERIFY;assert(xz_sdk_ui_primary(&u,&m,&kind,&index)&&kind==XZ_UI_SDK_GOTO&&index==XZ_SDK_UI_DETECT);
- /* The empty-list primary is accented on screen; the accent is the theme's. */
+ /* The empty-list primary is accented on screen; the shared menu owns its accent. */
  setup(&u,&m,EMPTY);u.page=XZ_UI_APPS;render(&u,&m);
  {struct xz_ui_widget w=find(&u,&m,XZ_UI_SDK_SETUP,XZ_SDK_UI_DETECT);
-  assert(frame[(w.y+w.h-2)*800+w.x+w.w/2]==xz_theme_rgb565(xz_theme_palette(0)->accent));}
+  assert(frame[(w.y+w.h-2)*800+w.x+w.w/2]==xz_theme_rgb565(xz_theme_palette(XZ_UI_MENU_THEME)->accent));}
 }
 static void row_labels(void){
  struct xz_ui u;struct xz_ui_model m;struct xz_sdk_ui_plan p;struct xz_ui_action a;
@@ -273,7 +274,7 @@ static void wizard(void){
   {struct xz_ui_widget t=find(&u,&m,XZ_UI_SDK_STEP,step);assert(xz_sdk_ui_selected(&u,&m,&t));}
   assert(xz_sdk_ui_primary(&u,&m,&kind,&index));
   struct xz_ui_widget primary=find(&u,&m,kind,index);assert(primary.x==136&&primary.y==336&&primary.w==432);
-  render(&u,&m);assert(frame[(primary.y+primary.h-2)*800+primary.x+10]==xz_theme_rgb565(xz_theme_palette(0)->accent));
+  render(&u,&m);assert(frame[(primary.y+primary.h-2)*800+primary.x+10]==xz_theme_rgb565(xz_theme_palette(XZ_UI_MENU_THEME)->accent));
   assert(lookup(&u,&m,XZ_UI_PANEL,XZ_UI_APPS,NULL));sane(&u,&m);
  }
  u.sdk_step=XZ_SDK_UI_DETECT;a=tap(&u,&m,XZ_UI_SDK_GOTO,XZ_SDK_UI_FOLDERS);assert(u.sdk_step==XZ_SDK_UI_FOLDERS&&!plan(&m,a).submit);

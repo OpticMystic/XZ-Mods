@@ -16,7 +16,7 @@ int xz_settings_look(int ui_interface, int classic_theme) {
     return ui_interface==XZ_INTERFACE_MODERN?XZ_THEME_FLAGSHIP:classic_theme;
 }
 void xz_settings_default(struct xz_settings *s) {
-    *s = (struct xz_settings){.recording_tracklist=XZ_RECORDING_TRACKLIST_DEFAULT,.live_stems=XZ_LIVE_STEMS_ON,.ableton_link=XZ_ABLETON_LINK_OFF,.pro_dj_link_decks=0,.network_dhcp=1,.stems=1,.ui_interface=XZ_INTERFACE_MODERN,.theme=XZ_THEME_FLAGSHIP,.shift_pages=1,.shift_keysync=1,.pad_feedback=1,.jump=xz_jump_defaults(),.stems_overlay=1,.wave_mode=1,.browse_columns={XZ_BROWSE_TITLE,XZ_BROWSE_KEY,XZ_BROWSE_BPM},.browse_key_prefix=1,.browse_traffic=1,.key_feedback=1,.rekordbox_menu=0,.ram_debug=1,.metrics_enabled=1,.rekordbox_press=XZ_REKORDBOX_INTERFACE,.rekordbox_shift=XZ_REKORDBOX_STOCK,.modern_stems=XZ_MODERN_STEMS_PADS,.deck_view=XZ_DECK_VIEW_TWO,.deck_view_button=1,.band_colors={0,0,0},.modern_wave_color=2,.wave_position=0,.key_display=0,.wave_zoom=3,.usb_colors=0,.hidden_parts=0};
+    *s = (struct xz_settings){.recording_tracklist=XZ_RECORDING_TRACKLIST_DEFAULT,.live_stems=XZ_LIVE_STEMS_ON,.ableton_link=XZ_ABLETON_LINK_OFF,.pro_dj_link_decks=0,.network_dhcp=1,.stems=1,.ui_interface=XZ_INTERFACE_MODERN,.theme=XZ_THEME_FLAGSHIP,.shift_pages=1,.shift_keysync=1,.pad_feedback=1,.jump=xz_jump_defaults(),.stems_overlay=1,.wave_mode=1,.browse_columns={XZ_BROWSE_TITLE,XZ_BROWSE_KEY,XZ_BROWSE_BPM},.browse_key_prefix=1,.browse_traffic=1,.key_feedback=1,.rekordbox_menu=0,.ram_debug=0,.metrics_enabled=0,.rekordbox_press=XZ_REKORDBOX_INTERFACE,.rekordbox_shift=XZ_REKORDBOX_STOCK,.modern_stems=XZ_MODERN_STEMS_PADS,.deck_view=XZ_DECK_VIEW_TWO,.deck_view_button=1,.band_colors={0,0,0},.modern_wave_color=2,.wave_position=0,.key_display=0,.wave_zoom=3,.usb_colors=0,.hidden_parts=0};
 }
 static int valid(const struct xz_settings *s) {
     for (int i=0;i<8;i++) if ((unsigned)s->jump.sizes[i]>=XZ_JUMP_SIZES) return 0;
@@ -124,7 +124,7 @@ int xz_settings_parse_present(const char *text, struct xz_settings *out, unsigne
     if (s.takeover_assign == XZ_TAKEOVER_REKORDBOX) s.takeover_assign = XZ_TAKEOVER_LINK;
     s.rekordbox_menu = s.rekordbox_press == XZ_REKORDBOX_MODS;
     s.theme = xz_settings_look(s.ui_interface,s.classic_theme);
-    s.jump.shift_page=1;s.ram_debug=1;s.metrics_enabled=1;s.shift_pages=1;s.shift_keysync=1;s.deck_view_button=1;
+    s.jump.shift_page=1;s.shift_pages=1;s.shift_keysync=1;s.deck_view_button=1;
     *out = s; if (present) *present = i; return 0;
 }
 int xz_settings_overlay(struct xz_settings *current, const struct xz_settings *record, unsigned present) {
@@ -144,7 +144,7 @@ int xz_settings_overlay(struct xz_settings *current, const struct xz_settings *r
     if (merged.takeover_assign == XZ_TAKEOVER_REKORDBOX) merged.takeover_assign = XZ_TAKEOVER_LINK;
     merged.rekordbox_menu = merged.rekordbox_press == XZ_REKORDBOX_MODS;
     merged.theme = xz_settings_look(merged.ui_interface,merged.classic_theme);
-    merged.jump.shift_page=1;merged.ram_debug=1;merged.metrics_enabled=1;merged.shift_pages=1;merged.shift_keysync=1;merged.deck_view_button=1;
+    merged.jump.shift_page=1;merged.shift_pages=1;merged.shift_keysync=1;merged.deck_view_button=1;
     if (!valid(&merged)) return -1;
     *current = merged; return 0;
 }

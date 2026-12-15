@@ -87,12 +87,15 @@ def _sync_dir(path):
             os.close(fd)
 
 
+PENDING_CONTENT = b"Rebuild index-v2 from index.json\n"
+
+
 def mark_pending(mods):
     path = cache._safe_path(mods / "index-v2-pending")
     if path.exists():
         cache._regular(path)
     else:
-        _write(path, b"Rebuild index-v2 from index.json\n")
+        _write(path, PENDING_CONTENT)
     _sync_dir(mods)
 
 
@@ -164,7 +167,7 @@ def read(directory):
     return result
 
 
-def publish(mods, prepared):
+def publish(mods, prepared, *, prune=True):
     """Build and read back a fresh generation, then activate it. Never inspect or alter old trees."""
     directory = cache._safe_path(mods / "index-v2")
     _require(directory.is_dir(), "missing index-v2 directory")
@@ -225,7 +228,8 @@ def publish(mods, prepared):
     finally:
         if temporary.exists():
             temporary.unlink()
-    _prune(directory, {generation.hex(), previous})
+    if prune:
+        _prune(directory, {generation.hex(), previous})
 
 
 def _prune(directory, keep):

@@ -6,7 +6,7 @@ quality or Markdown/figure correctness. A separate review is required.
 import hashlib
 
 LOCALES = ('es', 'fr', 'de', 'pt-BR', 'it', 'ja', 'ko', 'zh-Hans', 'zh-Hant',
-           'nl', 'pl', 'tr', 'uk', 'ar')
+           'nl', 'pl', 'tr', 'uk', 'ar', 'he')
 
 
 def validate_manual(inventory, translations):
@@ -19,7 +19,7 @@ def validate_manual(inventory, translations):
         return ['manual sources missing']
     errors = []
     if set(translations) != set(LOCALES):
-        errors.append('locale set must contain exactly all 14 requested languages')
+        errors.append(f'locale set must contain all {len(LOCALES)} requested languages')
     for locale in LOCALES:
         entries = translations.get(locale)
         if not isinstance(entries, dict):

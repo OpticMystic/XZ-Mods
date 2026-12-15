@@ -79,6 +79,8 @@ static struct xz_classic_load state;
 static struct xz_cp_state popup_requests;
 static struct { uint32_t route_epoch; uint64_t media[2]; } physical_open[2];
 #pragma weak xz_extra_source_generation
+extern int xz_mods_is_off(void) __attribute__((weak));
+static inline int mods_is_off(void){return xz_mods_is_off&&xz_mods_is_off();}
 static int popup_reply(uint32_t token, uint32_t hi, uint32_t lo);
 static int popup_start(void);
 static uint32_t popup_begin(unsigned extra);
@@ -104,7 +106,7 @@ static int load_proc_hook(uint32_t id, void *message) {
   uint32_t token = field(message, 0x54);
   if ((token & 0xffff0000u) == XZ_CP_TOKEN_PREFIX) { popup_reply(token, field(message,0x24), field(message,0x28)); return 1; }
  }
- if(!message || (id != XZ_CL_MSG_LOAD_ROW && id != XZ_CL_MSG_ROW_TRACK)) return stock_proc(id, message);
+ if(mods_is_off()||!message||(id!=XZ_CL_MSG_LOAD_ROW&&id!=XZ_CL_MSG_ROW_TRACK)) return stock_proc(id, message);
  struct xz_cl_message view = { .id = id };
  if(id == XZ_CL_MSG_LOAD_ROW) {
   view.deck = (int)field(message, 0x30); view.row = field(message, 0x24); view.title_flag = field(message, 0x34);
@@ -203,7 +205,7 @@ static int popup_reply(uint32_t token,uint32_t hi,uint32_t lo) {
  return result;
 }
 static int popup_send_hook(void *self,void *out,void *request) {
- if(!__atomic_load_n(&popup_active,__ATOMIC_ACQUIRE)||popup_scope.self)return stock_popup_send(self,out,request);
+ if(mods_is_off()||!__atomic_load_n(&popup_active,__ATOMIC_ACQUIRE)||popup_scope.self)return stock_popup_send(self,out,request);
  pthread_mutex_lock(&mutex);memset(&popup_open,0,sizeof popup_open);pthread_mutex_unlock(&mutex);
  popup_scope.self=self;popup_scope.out=out;popup_scope.request=request;
  popup_scope.route_epoch=xz_extra_decks_epoch();
@@ -231,7 +233,7 @@ static int popup_header_hook(void *out,uint32_t a,uint32_t total,uint32_t first,
 }
 static int loaded_music_hook(void *self,void *out,void *request) {
  uint32_t token=request?field(request,0x28):0;
- if(!__atomic_load_n(&popup_active,__ATOMIC_ACQUIRE)||reply_scope.out||
+ if(mods_is_off()||!__atomic_load_n(&popup_active,__ATOMIC_ACQUIRE)||reply_scope.out||
     (token&0xffff0000u)!=XZ_CP_TOKEN_PREFIX)return stock_loaded_music(self,out,request);
  reply_scope.out=out;reply_scope.request=request;reply_scope.token=token;
  int result=stock_loaded_music(self,out,request);
@@ -273,7 +275,7 @@ static int popup_refuse(void *context,void *message,struct xz_cp_row *rows,uint3
  stock_db_send(context,message);return 1;
 }
 static void popup_select_hook(void *self,void *context,void *message) {
- if(!__atomic_load_n(&popup_active,__ATOMIC_ACQUIRE)||!self||!message){stock_popup_select(self,context,message);return;}
+ if(mods_is_off()||!__atomic_load_n(&popup_active,__ATOMIC_ACQUIRE)||!self||!message){stock_popup_select(self,context,message);return;}
  uint32_t count,address=(uint32_t)(uintptr_t)self;uint16_t index;
  if(xz_read_memory(address+POPUP_COUNT,&count,4)||count>XZ_CP_CAPACITY||count<3){stock_popup_select(self,context,message);return;}
  memcpy(&index,(unsigned char *)message+0x78,2);

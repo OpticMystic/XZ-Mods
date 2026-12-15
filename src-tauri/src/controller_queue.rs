@@ -345,6 +345,14 @@ fn enqueue_completion(root:&Path,id:&str,comments:Option<&str>)->Result<(),Strin
         let mut staged_ok=json!({"_loader_identity":{}});
         assert!(without_identity_on_error(Ok(()),&mut staged_ok).is_none());assert!(staged_ok.get("_loader_identity").is_some());
     }
+    // Both packaged loader tests can run offline with the same local firmware.
+    fn seed_loader_test(data: &std::path::Path) {
+        if let Some(seed)=std::env::var_os("XZ_E2E_SEED").map(PathBuf::from) {
+            for part in ["local-firmware/XDJXZ_v126.zip","boot-support/aes256.key"] {
+                std::fs::create_dir_all(data.join(part).parent().unwrap()).unwrap();std::fs::copy(seed.join(part),data.join(part)).unwrap();
+            }
+        }
+    }
     // GitHub #4 end to end, with a packaged backend and private storage that cannot be opened:
     // XZ_E2E_RESOURCES=<app resources> [XZ_E2E_SEED=<app data folder with local-firmware and boot-support>]
     //   cargo test write_without_private_storage -- --ignored --nocapture
@@ -355,11 +363,7 @@ fn enqueue_completion(root:&Path,id:&str,comments:Option<&str>)->Result<(),Strin
         let base=store::tests::temp("loader-no-storage");let data=base.join("data");let root=data.join("support-reports");
         let folder=base.join("usb");std::fs::create_dir_all(&folder).unwrap();std::fs::create_dir_all(&data).unwrap();
         std::fs::write(&root,b"not a folder").unwrap();
-        if let Some(seed)=std::env::var_os("XZ_E2E_SEED").map(PathBuf::from) {
-            for part in ["local-firmware/XDJXZ_v126.zip","boot-support/aes256.key"] {
-                std::fs::create_dir_all(data.join(part).parent().unwrap()).unwrap();std::fs::copy(seed.join(part),data.join(part)).unwrap();
-            }
-        }
+        seed_loader_test(&data);
         let volume=folder.to_string_lossy().into_owned();
         // A fresh data folder unpacks the included build on the first listing, which can outlast the reader's limit.
         let versions=backend_at(&resources,&data,&json!({"method":"list_mod_versions"})).or_else(|_|backend_at(&resources,&data,&json!({"method":"list_mod_versions"}))).unwrap();
@@ -390,6 +394,7 @@ fn enqueue_completion(root:&Path,id:&str,comments:Option<&str>)->Result<(),Strin
         let base=store::tests::temp("loader-e2e");let data=base.join("data");let root=data.join("support-reports");
         let folder=std::env::var_os("XZ_E2E_FOLDER").map(PathBuf::from).unwrap_or_else(||base.join("usb"));
         std::fs::create_dir_all(&root).unwrap();std::fs::create_dir_all(&folder).unwrap();
+        seed_loader_test(&data);
         let volume=folder.to_string_lossy().into_owned();
         let versions=backend_at(&resources,&data,&json!({"method":"list_mod_versions"})).unwrap();
         let version=versions["selected"]["id"].as_str().expect("selected mod version").to_string();

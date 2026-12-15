@@ -235,6 +235,7 @@ mod tests{
         assert!(!beta_build("0.7.0"));assert_eq!(newer("0.6.0","0.7.0").unwrap(),std::cmp::Ordering::Greater);assert_eq!(newer("0.6.2","0.7.0").unwrap(),std::cmp::Ordering::Greater);assert!(beta_comparison("0.6.0","0.7.0").is_err());assert_eq!(beta_comparison("0.6.0-release","0.7.0-release").unwrap(),std::cmp::Ordering::Greater);
         assert!(!beta_build("0.7.1"));assert_eq!(newer("0.7.0","0.7.1").unwrap(),std::cmp::Ordering::Greater);assert_eq!(newer("0.6.0","0.7.1").unwrap(),std::cmp::Ordering::Greater);assert!(beta_comparison("0.7.0","0.7.1").is_err());assert_eq!(beta_comparison("0.7.0-release","0.7.1-release").unwrap(),std::cmp::Ordering::Greater);
         assert!(!beta_build("0.7.2"));assert_eq!(newer("0.7.1","0.7.2").unwrap(),std::cmp::Ordering::Greater);assert_eq!(newer("0.7.0","0.7.2").unwrap(),std::cmp::Ordering::Greater);assert!(beta_comparison("0.7.1","0.7.2").is_err());assert_eq!(beta_comparison("0.7.1-release","0.7.2-release").unwrap(),std::cmp::Ordering::Greater);
+        assert!(!beta_build("0.8.0"));assert_eq!(newer("0.7.2","0.8.0").unwrap(),std::cmp::Ordering::Greater);assert_eq!(newer("0.7.1","0.8.0").unwrap(),std::cmp::Ordering::Greater);assert!(beta_comparison("0.7.2","0.8.0").is_err());assert_eq!(beta_comparison("0.7.2-release","0.8.0-release").unwrap(),std::cmp::Ordering::Greater);
         assert!(BETA_FEED.starts_with(BETA_PAGE));assert!(!BETA_FEED.contains("releases/latest"));
     }
     #[test]fn full_release_notes_show_after_a_bridged_beta_update(){

@@ -114,5 +114,7 @@ static const struct sh_help sh_help_table[]={
   {{"SHOW","Touch it to hear the whole track; touch again for the stems as you left them."},{"HIDE","The stem buttons take its room."}}},
   {XZ_SHELL_ITEM_WAVE_TITLES,"WAVEFORM TITLES","Track titles in the waveform lanes.",
     {{"SHOW","Track titles above the waveforms, with beat markers behind them."},{"HIDE","The waveforms use the title space; bottom track titles stay visible."}}},
+ {XZ_SHELL_ITEM_ARTWORK,"ALBUM ARTWORK","Track album covers in the browser, INFO and play decks.",
+  {{"SHOW","Decodes and shows album covers from USB artwork files."},{"HIDE","Hides album covers in MODERN browser, INFO and play decks."}}},
 };
 #endif

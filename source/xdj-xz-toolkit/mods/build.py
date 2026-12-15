@@ -219,12 +219,22 @@ def link_at_low_base(command: list, destination: pathlib.Path) -> None:
         # showing them hid the real diagnostic behind a cut-off list of flags.
         raise RuntimeError(" | ".join(line[:400] for line in verbose.stdout.splitlines()
                                       if ("error" in line.lower() or "undefined" in line.lower()) and len(line) < 1200)[-4000:])
-    lines = [line for line in verbose.stdout.splitlines() if line.startswith("ld.lld ")]
-    if len(lines) != 1:
-        raise RuntimeError("Expected one linker command from the compiler driver")
-    arguments = lines[0].split()[1:]
-    if arguments[arguments.index("-o") + 1] != str(destination):
-        raise RuntimeError("Linker output does not match the runtime destination")
+    # Zig may prefix the linker with its own executable on Linux. Other verbose
+    # lines can be links for compiler support libraries. Replay only this output.
+    matches = []
+    for line in verbose.stdout.splitlines():
+        parts = line.split()
+        if "ld.lld" not in parts[:2]:
+            continue
+        args = parts[parts.index("ld.lld") + 1:]
+        if "-o" not in args:
+            continue
+        output = args.index("-o") + 1
+        if output < len(args) and args[output] == str(destination):
+            matches.append(args)
+    if len(matches) != 1:
+        raise RuntimeError("Expected one linker command for the runtime destination")
+    arguments = matches[0]
     subprocess.run([command[0], "ld.lld", *arguments, "--image-base=" + hex(RUNTIME_IMAGE_BASE),
                     "-Map=" + str(destination.with_suffix(".map"))], check=True)
     with destination.open("rb") as stream:
@@ -433,7 +443,7 @@ def main() -> None:
                str(ROOT / "sync_link_plan.c"), str(ROOT / "sync_link_runtime.c"), str(ROOT / "jog_display.c"), str(ROOT / "jog_display_wave.c"), str(ROOT / "jog_display_runtime.c"),
                str(ROOT / "djlink_facts.c"), str(ROOT / "djlink_runtime.c"),
                str(ROOT / "link_clock.c"), str(ROOT / "link_policy.c"), str(ROOT / "link_runtime.c"),
-               str(ROOT / "stockdb.c"), str(ROOT / "shell_library.c"), str(ROOT / "usb_folders.c"), str(ROOT / "usb_file_info.c"), str(ROOT / "shell_analysis.c"), str(ROOT / "shell_playlists.c"), str(ROOT / "shell_utility.c"), str(ROOT / "shell_mysettings.c"), str(ROOT / "my_settings.c"), str(ROOT / "pdb/pdb.c"), str(ROOT / "onelib/onelib.c"), str(ROOT / "onelib/onelib_crypto.c"), str(ROOT / "plus_rows.c"), str(ROOT / "plus_rows_hook.c"),
+               str(ROOT / "stockdb.c"), str(ROOT / "shell_library.c"), str(ROOT / "shell_artwork.c"), str(ROOT / "usb_folders.c"), str(ROOT / "usb_file_info.c"), str(ROOT / "shell_analysis.c"), str(ROOT / "shell_playlists.c"), str(ROOT / "shell_utility.c"), str(ROOT / "shell_mysettings.c"), str(ROOT / "my_settings.c"), str(ROOT / "pdb/pdb.c"), str(ROOT / "onelib/onelib.c"), str(ROOT / "onelib/onelib_crypto.c"), str(ROOT / "plus_rows.c"), str(ROOT / "plus_rows_hook.c"),
                str(ROOT / "settings.c"), str(ROOT / "settings_internal.c"), str(ROOT / "usb_profile.c"),
                str(ROOT / "dj_profile.c"), str(ROOT / "dj_runtime.c"), str(ROOT / "dj_profile_write.c"), str(ROOT / "dj_folders.c"),
                str(ROOT / "dj_json.c"), str(ROOT / "dj_name_key.c"),

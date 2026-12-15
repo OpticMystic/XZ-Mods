@@ -90,6 +90,9 @@ fn start_job(app: tauri::AppHandle, mut request: Value) -> Result<u64,String> {
     let mut entries=state.entries.lock().map_err(|_|"Job state unavailable")?;
     if state.updating.load(Ordering::Acquire){return Err("An app update is running".into());}
     if entries.values().any(|(value,_)|value["running"]==true){return Err("Wait for the current operation or cancel it".into());}
+    // Removal previews can list thousands of sidecars. The webview has already
+    // received a completed preview when it starts the next job.
+    entries.retain(|_,(event,_)|event["result"]["format"]!="xz-mods-uninstall-plan/1");
     let id=state.counter.fetch_add(1,Ordering::Relaxed)+1;
     let folder=app.path().app_local_data_dir().map_err(|e|e.to_string())?.join("jobs");
     std::fs::create_dir_all(&folder).map_err(|e|e.to_string())?;
@@ -114,16 +117,22 @@ fn start_job(app: tauri::AppHandle, mut request: Value) -> Result<u64,String> {
             let _finished=Finished(finished.clone());
             if let Some(limit)=deadline{watchdog(child.clone(),finished,stalled.clone(),cancel.clone(),limit);}
             let mut final_event:Option<Value>=None;
+            let preview=request["method"]=="preview_uninstall_usb";
+            let mut too_large=false;
             for line in BufReader::new(stdout).lines(){
                 let line=line.map_err(|e|e.to_string())?;
-                if line.len()>65536{continue;}
+                if line.len()>65536 && (!preview || line.len()>32*1024*1024){
+                    too_large|=preview;
+                    continue;
+                }
                 if let Ok(mut event)=serde_json::from_str::<Value>(&line){
-                    let done=event["event"]=="result";event["running"]=json!(true);
-                    app.state::<Jobs>().entries.lock().map_err(|_|"Job state unavailable")?.insert(id,(event.clone(),cancel.clone()));
-                    if done{final_event=Some(event.clone());}
+                    if event["event"]=="result"{final_event=Some(event);continue;}
+                    event["running"]=json!(true);
+                    app.state::<Jobs>().entries.lock().map_err(|_|"Job state unavailable")?.insert(id,(event,cancel.clone()));
                 }
             }
             let exit=child.lock().map_err(|_|"Backend state unavailable")?.wait().map_err(|e|e.to_string())?;
+            if too_large{return Err("The removal list is too large to preview. Leave prepared stems unchecked.".into());}
             let Some(mut event)=final_event else{
                 return Err(if stalled.load(Ordering::Acquire){"Collection stopped: a drive did not answer in time".into()}else{"Builder backend ended without a result".into()});
             };

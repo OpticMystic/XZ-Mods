@@ -71,7 +71,7 @@ with tempfile.TemporaryDirectory(prefix='xz-ui-test-') as folder:
                          '../audio/vendor/miniz/miniz_tinfl.c', '../audio/vendor/sha256/sha256.c', '../audio/stem_decode.c'],
     }.items():
         output = Path(folder) / (name + '.exe')
-        subprocess.run(common + ['-UNDEBUG'] + (['-DXZ_LED_PORTABLE_TEST'] if name=='native-led' else []) + (['-DMINIZ_NO_ARCHIVE_APIS', '-DMINIZ_NO_DEFLATE_APIS', '-D_CRT_SECURE_NO_WARNINGS'] if name=='layered-wave' else []) + [str(root / p) for p in sources] + ['-o', str(output)], check=True)
+        subprocess.run(common + ['-UNDEBUG'] + (['-D_GNU_SOURCE', '-pthread'] if name=='stock-dialog' else []) + (['-DXZ_LED_PORTABLE_TEST'] if name=='native-led' else []) + (['-DMINIZ_NO_ARCHIVE_APIS', '-DMINIZ_NO_DEFLATE_APIS', '-D_CRT_SECURE_NO_WARNINGS'] if name=='layered-wave' else []) + [str(root / p) for p in sources] + ['-o', str(output)], check=True)
         subprocess.run([str(output)], check=True, cwd=folder)
     negative = subprocess.run(common + ['-DNDEBUG', '-c', str(root / 'test_stem_pads.c'), '-o', str(Path(folder) / 'negative.o')], capture_output=True, text=True)
     if negative.returncode == 0 or 'Pad acceptance requires active assertions' not in negative.stderr:

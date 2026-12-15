@@ -580,6 +580,13 @@ static void deck_badge(struct xz_canvas c, int x, int y, int deck, uint32_t fill
  xz_rect(c,x,y,14,14,fill);
  sh_text_center(c,x+7,y+3,text,SH_SMALL,ink);
 }
+static void render_thumb(struct xz_canvas c, const uint16_t *art, int art_side, int x, int y, int side) {
+ if(!art||art_side<=0||side<=0)return;
+ for(int yy=0;yy<side;yy++)for(int xx=0;xx<side;xx++){
+  uint16_t p=art[(size_t)(yy*art_side/side)*(size_t)art_side+(size_t)(xx*art_side/side)];
+  xz_rect(c,x+xx,y+yy,1,1,xz_theme_rgb888(p));
+ }
+}
 static void render_load_chip(const struct xz_shell *u, const struct xz_shell_model *m, struct xz_canvas c) {
  struct xz_shell_rect l=xz_shell_browse_rect(u,m,XZ_SHELL_BR_LOAD,0);
  if(!l.w)return;
@@ -643,16 +650,22 @@ static void render_row(const struct xz_shell *u, const struct xz_shell_model *m,
    if(!touched&&s!=XZ_SHELL_TAG_LIST&&r->kind==XZ_SHELL_ROW_TRACK&&rknown(r,XZ_SHELL_RF_TAGGED)&&r->tagged){
     right-=16;check_icon(c,right,y+12,selected?SH_WHITE:SH_KEY_AMBER);right-=4;
    }
+   int text_x=x+22;
+   int show_art=r->kind==XZ_SHELL_ROW_TRACK&&!u->display.artwork_hidden&&rknown(r,XZ_SHELL_RF_ARTWORK)&&r->artwork&&r->artwork_side>0;
    if(r->kind==XZ_SHELL_ROW_FOLDER){
     folder_icon(c,x,y+12,SH_WHITE);
     /* An edited playlist carries a small pencil-blue dot: its contents come from the shell's edits. */
     if(rknown(r,XZ_SHELL_RF_EDITED))xz_disc(c,x+16,y+12,3,selected?SH_WHITE:SH_KEY_AMBER);
-   }
-   else if(s==XZ_SHELL_TAG_LIST)check_icon(c,x-1,y+12,SH_WHITE);
-   else sh_note(c,x+1,y+11,!selected&&rknown(r,XZ_SHELL_RF_PLAYED)&&r->played?SH_GREEN:SH_WHITE);
+   }else if(s==XZ_SHELL_TAG_LIST){
+    check_icon(c,x-1,y+12,SH_WHITE);
+    if(show_art){render_thumb(c,r->artwork,r->artwork_side,x+16,y+5,28);text_x=x+50;}
+   }else if(show_art){
+    render_thumb(c,r->artwork,r->artwork_side,x,y+5,28);
+    text_x=x+34;
+   }else sh_note(c,x+1,y+11,!selected&&rknown(r,XZ_SHELL_RF_PLAYED)&&r->played?SH_GREEN:SH_WHITE);
    int artist_below=r->kind==XZ_SHELL_ROW_TRACK&&rknown(r,XZ_SHELL_RF_ARTIST)&&r->artist&&*r->artist&&!artist_column;
-   if(rknown(r,XZ_SHELL_RF_TITLE)&&r->title)sh_text_fit(c,x+22,artist_below?y+4:ty,right-(x+22),r->title,SH_TEXT,SH_WHITE);
-   if(artist_below)sh_text_fit(c,x+22,y+24,right-(x+22),r->artist,SH_SMALL,selected?0xd8e8ff:SH_DIM);
+   if(rknown(r,XZ_SHELL_RF_TITLE)&&r->title)sh_text_fit(c,text_x,artist_below?y+4:ty,right-text_x,r->title,SH_TEXT,SH_WHITE);
+   if(artist_below)sh_text_fit(c,text_x,y+24,right-text_x,r->artist,SH_SMALL,selected?0xd8e8ff:SH_DIM);
    break;
   }
   case XZ_SHELL_COL_ARTIST:
@@ -758,6 +771,9 @@ static void render_info_pane(const struct xz_shell *u, const struct xz_shell_mod
   }
   if(!known)sh_text_right(c,right,y+1,"--",SH_TEXT,SH_DIM);
   else if(text[0])sh_text_right(c,right,y+1,text,SH_TEXT,ink);
+ }
+ if(!u->display.artwork_hidden&&rknown(r,XZ_SHELL_RF_ARTWORK)&&r->artwork&&r->artwork_side>0&&y0+66+line*36+54<=STRIP_Y){
+  render_thumb(c,r->artwork,r->artwork_side,x0+INFO_W/2-24,STRIP_Y-54,48);
  }
 }
 /* The letter under the cursor in the alphabet index, or 0. */

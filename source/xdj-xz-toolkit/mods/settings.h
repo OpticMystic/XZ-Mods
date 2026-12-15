@@ -33,7 +33,8 @@ enum xz_rekordbox_action {
     XZ_REKORDBOX_STEMS = 4,     /* shows or hides the stem rows */
     XZ_REKORDBOX_NOTHING = 5,
     XZ_REKORDBOX_DECK_VIEW = 6, /* steps DECK VIEW 2 -> 4 (1 2 3 4) -> 4 (3 1 2 4) -> 2 */
-    XZ_REKORDBOX_ACTIONS = 7
+    XZ_REKORDBOX_MODS_OFF = 7,  /* toggles MODS OFF for this session without saving to USB */
+    XZ_REKORDBOX_ACTIONS = 8
 };
 /* DECK VIEW: what the play screen shows. Display only: sound, mixer channels and which deck each side
    controls do not change. Values are ui/layout_cycle.h enum xz_deck_layout. */
@@ -73,7 +74,7 @@ struct xz_settings {
     int wave_zoom;         /* 0..XZ_SHELL_ZOOM_MAX (6), default XZ_SHELL_ZOOM_DEFAULT (3) */
     int usb_colors;        /* enum xz_shell_usb_colors: 0 ALL (default), 1 TILE, 2 OFF */
     int hidden_parts;      /* bit per enum xz_shell_indicator set: hidden (mode lamps, quantize lamp, bypass, titles),
-                              and XZ_HIDE_FOUR_STEMS */
+                              plus XZ_HIDE_FOUR_STEMS (bit 4) and XZ_HIDE_ARTWORK (bit 5) */
     int network_dhcp; /* field 59, default on; only MODS-owned DHCP */
     int controller_locale; /* wire field 58; 0 English, 1..14 independent mod locales */
     int modern_browse_columns; /* optional field 57: shell column bitmask, 0 keeps automatic columns, 0..2047 */
@@ -96,7 +97,9 @@ static inline int xz_live_stems_setting_on(int value) { return value != XZ_LIVE_
 /* hidden_parts bit 4: MODERN's 4 DECKS view hides its stem buttons. The STEMS button sets and clears it there
    (ui/wave_viewport.h xz_stems_press); the 2 DECKS layout, modern_stems, stays as it is. */
 #define XZ_HIDE_FOUR_STEMS 16
-#define XZ_HIDDEN_PARTS_MAX 31
+/* hidden_parts bit 5: MODERN hides album artwork in the browser, INFO and play decks (0 = shown, default). */
+#define XZ_HIDE_ARTWORK 32
+#define XZ_HIDDEN_PARTS_MAX 63
 /* The theme every renderer draws: FLAGSHIP (24) while MODERN, else the classic theme. */
 int xz_settings_look(int ui_interface, int classic_theme);
 void xz_settings_default(struct xz_settings *);

@@ -42,6 +42,12 @@ extern void xz_shell_runtime_native_contact(int side,uint32_t monotonic_ms,int p
 extern const char *xz_ui_runtime_build_label(void) __attribute__((weak)); /* ui_runtime.c: "0.6.1 r90" */
 /* classic_load.c: arms a one-shot divert of stock's next load for that side to DECK 3 / 4. 1 when armed. */
 extern int xz_classic_load_divert_arm(int side) __attribute__((weak));
+#ifndef _WIN32
+extern int xz_mods_is_off(void) __attribute__((weak));
+static inline int mods_is_off(void){return xz_mods_is_off&&xz_mods_is_off();}
+#else
+static inline int mods_is_off(void){return 0;}
+#endif
 static int kart_display_ready(void) { return xz_sdk_host_foreground() && xz_mods_takeover_v1(); }
 #include <errno.h>
 #include <fcntl.h>
@@ -629,11 +635,13 @@ int xz_runtime_deck_global_input(void *self, const void *input) {
     if(key.op==0&&(side->early_native_release&bit)){side->early_native_release&=~bit;side->owner[XZ_DS_NATIVE]&=~bit;}
     int owned=key.op<=3&&!!((side->owner[XZ_DS_EXTRA]|side->owner[XZ_DS_NATIVE]|side->early_native_down)&bit);
     int release=owned||owned_player_release(&key);
-    key.shift=deck_select.side[key.side].phase!=XZ_DS_IDLE&&deck_select.side[key.side].phase!=XZ_DS_RELEASED;
+    int off=mods_is_off();
+    if(!off)key.shift=deck_select.side[key.side].phase!=XZ_DS_IDLE&&deck_select.side[key.side].phase!=XZ_DS_RELEASED;
     pthread_mutex_unlock(&deck_mutex);
+    if(off&&(!(key.op==2||key.op==3)||!release))return 0;
     /* Kart must observe contacts even while inactive so a later grant cannot take a held contact. */
-    if(XZ_GAMES_ON()&&key.op<=3&&(release||!xz_kart_runtime_input_pending())&&xz_kart_runtime_observe_key(packet[10],input)&&!release)return 1;
-    if(!release&&xz_runtime_deck_games_pending()){
+    if(!mods_is_off()&&XZ_GAMES_ON()&&key.op<=3&&(release||!xz_kart_runtime_input_pending())&&xz_kart_runtime_observe_key(packet[10],input)&&!release)return 1;
+    if(!mods_is_off()&&!release&&xz_runtime_deck_games_pending()){
      if(!self)return 0;
      if(physical_priority(self,input))return 1;
     }
@@ -661,6 +669,10 @@ static int physical_key(void *self, const void *input) {
     if(input){memcpy(&code,(const unsigned char *)input+8,2);op=((const unsigned char *)input)[11]&15u;}
     if(xz_runtime_deck_early_key(code)&&(op==2||op==3)&&xz_ds_key_decode(self,input,&contact)){
      pthread_mutex_lock(&deck_mutex);release=owned_player_release(&contact);pthread_mutex_unlock(&deck_mutex);
+    }
+    if(!observer && mods_is_off()) {
+        if(release && deck_route(self,input)) return 1;
+        return stock_key(self, input);
     }
     if(!observer && !release && physical_priority(self,input)) return 1;
     struct xz_cue_event event = {0};

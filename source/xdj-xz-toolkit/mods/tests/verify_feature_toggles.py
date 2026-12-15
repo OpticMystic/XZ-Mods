@@ -10,7 +10,7 @@ def main():
  parser.add_argument('--zig',required=True,type=Path)
  args=parser.parse_args()
  schema=json.loads((ROOT/'settings-schema.json').read_text())
- retired={'jump_shift_page','ram_debug','metrics_enabled','shift_pages','shift_keysync','deck_view_button'}
+ retired={'jump_shift_page','shift_pages','shift_keysync','deck_view_button'}
  assert set(schema['retired_fields'])==retired
  assert not retired & {f['key'] for f in schema['fields']}
  # Every remaining saved boolean belongs to one distinct behavior. Adding a
@@ -22,7 +22,7 @@ def main():
  # 1 on (0 also reads as on), 2 off (settings.h XZ_LIVE_STEMS_*).
  assert switches=={'stems','gate','smart','pad_feedback',
    'fb_takeover','jump_enabled','browse_key_prefix','browse_traffic','key_feedback',
-   'network_dhcp','pro_dj_link_decks','recording_tracklist'}
+   'ram_debug','metrics_enabled','network_dhcp','pro_dj_link_decks','recording_tracklist'}
  live=next(f for f in schema['fields'] if f['key']=='live_stems')
  assert (live['kind'],live['default'],live['min'],live['max'])==('choice',1,0,2)
  assert [c['value'] for c in live['choices']]==[1,2]
@@ -41,7 +41,7 @@ def main():
   # press migrates to the stock action.
   assert usb_settings.parse(old,schema)==(values if count<=35 or count>=43 else {**values,'rekordbox_press':1})
  ui=(ROOT/'ui/ui.c').read_text()
- for action in ('JUMP_SHIFT','RAM_DEBUG','METRICS_TOGGLE','SHIFT_PAGES','SHIFT_KEYSYNC'):
+ for action in ('JUMP_SHIFT','RAM_DEBUG','SHIFT_PAGES','SHIFT_KEYSYNC'):
   assert 'add(w,&n,XZ_UI_'+action+',' not in ui
  runtime=(ROOT/'runtime.c').read_text()+(ROOT/'ui_runtime.c').read_text()
  for flag in ('STEMS','STEMS_FORCE','GATE_CUE','SMART_CUE','KEYSHIFT','THEME','WAVE_MODE','NATIVE_VIEW'):

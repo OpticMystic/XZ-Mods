@@ -25,6 +25,7 @@ struct xz_shlib_track {
  uint8_t file_type;  /* a Plus-only row: rekordbox file type (1 MP3, 4 M4A, 5 FLAC, 11 WAV, 12 AIFF); 0 unknown */
  uint32_t title, artist, album, genre, label, key, file_name, date_added; /* offsets into the text pool */
  uint32_t analysis_path; /* database path of the track analysis file */
+ uint32_t artwork_path;  /* database path of the album cover file (/PIONEER/Artwork/...); 0 if none */
  uint32_t file_path;   /* the full path below the USB root, e.g. /Contents/Artist/Album/track.mp3 */
  uint32_t color;       /* the colour's name from the export (COLOR list group names) */
  uint32_t file_size;   /* a Plus-only row: the file's size in bytes from Device Library Plus; 0 unknown */

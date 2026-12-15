@@ -312,6 +312,7 @@ static void input_fields(struct xz_shell_deck *d,struct xz_shell_model_input *v)
     if(i->known&K(BAR_PHASE))d->bar_phase=i->bar_phase;
     if(i->known&K(SOURCE))d->source=i->source;
     if(i->known&K(ARTIST))d->artist=i->artist;
+    if(i->known&K(ARTWORK)){d->artwork=i->artwork;d->artwork_side=i->artwork_side;}
     if(i->known&K(SOURCE_LOOK))d->look=i->look;
     if(i->known&K(ON_AIR))d->on_air=!!i->on_air;
     if(i->known&K(MEMORY_CUES)){memcpy(d->memory_cue,i->memory_cue,sizeof(d->memory_cue));d->memory_count=i->memory_count;}

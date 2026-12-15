@@ -143,7 +143,7 @@ const char *xz_ui_page_body(int page){
  case XZ_UI_CONNECT:return xz_l10n_authored("Link to people and computers: your DJ profile, VJ.Tools, the network and updates.");
  case XZ_UI_EXTRAS:return xz_l10n_authored("Games, USB apps, report an issue and about.");
  case XZ_UI_FEATURE_SETUP:return xz_l10n_authored("Detect the feature, choose a deck, enable it and test it on that deck.");
- case XZ_UI_THEME_PICK:return xz_l10n_authored("Restyles the classic player screen and this menu.");
+ case XZ_UI_THEME_PICK:return xz_l10n_authored("Changes the CLASSIC play screen. MODS keeps the same layout in both interfaces.");
  case XZ_UI_STEMS:return "Plays a groove in place of a stem. A pad with a groove swaps it in; pads without one keep their hot cues.";
  case XZ_UI_XPAD:return "A sampler on the pads: hold the loop strip to loop a slice (left to right sets length, up and down sets pitch), play the eight sample pads, HOLD keeps the loop, OVERDUB layers hits.";
  case XZ_UI_CONNECTION:return "Lets VJ.Tools on a computer connect, announces this player on the network, and shows the computer's picture instead of the play screen.";
@@ -254,6 +254,8 @@ static const char *section_body(const struct xz_ui *u,const struct xz_ui_model *
  int k=a->index;
  switch(a->kind){
  case XZ_UI_INFO:
+  if(k==XZ_UI_INFO_RGB)return xz_l10n_authored("Choose MODERN to use RGB waveforms.");
+  if(k==XZ_UI_INFO_STEM_CUES)return xz_l10n_authored("Choose MODERN to place the stem buttons by the cues.");
   if(k>=XZ_UI_INFO_GRID)return grid_body(m,xz_ui_grid_features[(k-XZ_UI_INFO_GRID)%XZ_UI_GRID_ROWS]);
   return k==XZ_UI_INFO_COLUMNS?xz_l10n_authored("Tap a column title in the track list, or press MENU there, to choose its columns and sort."):
    xz_l10n_authored("Press SHIFT twice on a side to switch it between decks 1 and 3 (left) or 2 and 4 (right). LOAD loads into the deck that side controls.");
@@ -299,7 +301,7 @@ static const char *body(const struct xz_ui *u,const struct xz_ui_model *m,const 
  case XZ_UI_FEATURE_SETUP_OPEN:return "Detect this feature and its USB track, choose a deck, then enable and test it.";
  case XZ_UI_FEATURE_SETUP_STEP:return u->feature_step==3?"Confirm only after testing the feature on the loaded deck.":"Run the next setup step. Missing support keeps its specific reason on screen.";
  case XZ_UI_LOCAL_STEM_SETUP_OPEN:return xz_ui_usb_next_step(xz_ui_usb_blocked(m,a->deck>=0?a->deck:u->deck<2?u->deck:0));
- case XZ_UI_METRICS_TOGGLE:return "Open setup and verify live CPU, RAM and temperature readings beside STEMS and MODS.";
+ case XZ_UI_METRICS_TOGGLE:return "Show or hide live CPU, RAM and temperature readings in the CLASSIC top bar.";
  case XZ_UI_DECK:return u->page==XZ_UI_PC_STEMS?"Choose the deck this setup checks.":"Choose which deck these controls act on.";
  case XZ_UI_CONTROL_SECTION:return k==0?"Assign stem mutes to four pads in a pad mode.":k==1?"Edit custom beat jump sizes for the pads.":
   k==2?"Switch the DJ software's stems on a computer linked by USB cable.":"Choose what the button above LINK does, alone and with SHIFT.";
@@ -332,7 +334,7 @@ static const char *body(const struct xz_ui *u,const struct xz_ui_model *m,const 
  case XZ_UI_WAVE_MODE:return "How the scrolling waveform is coloured: STOCK blue, 3-BAND low, mid and high, STEMS drums, harmonics and vocals (3-band on tracks without stems).";
  case XZ_UI_OPEN_UTILITY:return "The player's own settings.";
  case XZ_UI_MUTE:return k==XZ_STEM_BASS?"Mutes the bass stem of this 4-stem track. Pad D (or H) does the same.":"Push to mute this stem. Drag sideways to set its level.";
- case XZ_UI_SET_THEME:return xz_l10n_authored("Restyles the classic player screen and this menu.");
+ case XZ_UI_SET_THEME:return xz_l10n_authored("Changes the CLASSIC play screen. MODS keeps the same layout in both interfaces.");
  case XZ_UI_SET_INTERFACE:return "CLASSIC keeps the player's own play screen with MODS added. MODERN is a full-screen layout with bigger waveforms and a browse sidebar.";
  case XZ_UI_SET_MODERN_THEME:return "The modern interface's look. More modern themes are coming.";
  case XZ_UI_STEM_COLOR:return "The colour of this stem on the pads, the stem buttons and the STEMS waveform.";

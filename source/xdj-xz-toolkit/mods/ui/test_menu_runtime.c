@@ -123,10 +123,15 @@ static void utility_cell(void){
     tap_widget(XZ_UI_OPEN_UTILITY,0);
     assert(shut()&&fake_utility==1&&ui.page==XZ_UI_STEM_SECTION);
     shell_opens(-1);assert(shown()&&ui.page==XZ_UI_STEM_SECTION);run(XZ_UI_CLOSE,0,0);
-    /* CLASSIC has no UTILITY cell: held MENU still opens the player's own UTILITY there */
+    /* The media/settings worker also runs while the CLASSIC play screen is selected. */
     rekordbox_reset(XZ_UI_INTERFACE_CLASSIC,XZ_REKORDBOX_INTERFACE,XZ_REKORDBOX_STOCK);xz_ui_init(&ui);
-    {struct xz_ui_widget w[XZ_UI_WIDGETS];size_t n=xz_ui_layout(&ui,&model,w);for(size_t i=0;i<n;i++)assert(w[i].kind!=XZ_UI_OPEN_UTILITY);}
-    puts("PASS UTILITY: MODERN's rail cell closes MODS and opens the player's own settings; MODS reopens where it was");
+    fake_shell_running=1;fake_owns=0;
+    shell_opens(XZ_UI_STEM_SECTION);assert(shown());
+    tap_widget(XZ_UI_OPEN_UTILITY,0);
+    assert(shut()&&fake_utility==2&&ui.page==XZ_UI_STEM_SECTION&&model.ui_interface==XZ_UI_INTERFACE_CLASSIC);
+    shell_opens(XZ_UI_SCREEN);assert(shown());int closes=fake_closes;run(XZ_UI_CLOSE,0,0);
+    assert(shut()&&fake_closes==closes+1);
+    puts("PASS UTILITY: the same rail cell opens settings from either play interface and preserves the selected screen");
 }
 static void look_rows(void){
     modern();fake_look=(struct xz_ui_modern_look){0};
@@ -199,6 +204,13 @@ static void touch_hand_back(void){
     assert(!fake_touches);
     /* the next contact is the shell's again */
     contact(self,400,200,1);contact(self,400,200,0);assert(fake_touches==1);
+    /* Reopening after CLOSE must accept the very first tap on UTILITY. */
+    assert(!ui.down&&ui.capture==-1);
+    shell_opens(XZ_UI_HOME);assert(shown());
+    contact(self,62,64,1);contact(self,62,64,0);
+    assert(shut()&&fake_utility==1&&fake_touches==1&&!ui.down&&ui.capture==-1);
+    shell_opens(XZ_UI_PLAY);assert(shown()&&ui.page==XZ_UI_PLAY);
+    contact(self,760,20,1);contact(self,760,20,0);assert(shut()&&fake_touches==1);
     puts("PASS a touch that closes MODS keeps its contact: the shell under it never sees a tap on its MODS button");
 }
 #include "test_section_rows_runtime.h"

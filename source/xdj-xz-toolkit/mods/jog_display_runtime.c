@@ -668,6 +668,19 @@ static void position_observe(unsigned side_idx,uint32_t session,uint32_t ctrl,ui
 }
 #endif
 
+#include "sdk/xz_jog_ipc.h"
+extern int xz_jog_ipc_start(const char *socket_path) __attribute__((weak));
+extern void xz_jog_ipc_stop(void) __attribute__((weak));
+extern int xz_jog_ipc_active(unsigned side_idx) __attribute__((weak));
+extern int xz_jog_ipc_consume_side(unsigned side_idx, uint64_t now_ms, struct xz_jog_ipc_side_out *out) __attribute__((weak));
+extern void xz_jog_ipc_pop_art(unsigned side_idx, uint32_t art_seq) __attribute__((weak));
+#ifndef _WIN32
+extern int xz_mods_is_off(void) __attribute__((weak));
+static inline int jd_mods_is_off(void){return xz_mods_is_off&&xz_mods_is_off();}
+#else
+static inline int jd_mods_is_off(void){return 0;}
+#endif
+
 static void hook_jog_assemble(void *self){
 #ifdef XZ_JOG_DISPLAY_PROOF
  JDP_INC(xz_mods_jog_proof_v1.calls);
@@ -712,31 +725,41 @@ static void hook_jog_assemble(void *self){
   prime_side_baseline(side_idx);
   side->session=session;side->route_epoch=route_epoch;side->floor_seq=0;side->cached=0;side->have_wave=0;
  }
+ uint8_t *frame=(uint8_t *)self+0x104;
+ uint64_t now_ms=default_now_ms();
+ int app_active=!jd_mods_is_off()&&xz_jog_ipc_active&&xz_jog_ipc_active(side_idx);
+ struct xz_jog_ipc_side_out ipc_out;
+ if(app_active){
+  int ipc_rc=xz_jog_ipc_consume_side?xz_jog_ipc_consume_side(side_idx,now_ms,&ipc_out):0;
+  if(ipc_rc<0){atomic_flag_clear_explicit(&side->busy,memory_order_release);return;}
+  if(ipc_rc==0)app_active=0;
+ }
  uint32_t content=current_content(side_idx);
  if(side->route_epoch!=route_epoch||side->selection_epoch!=selection.epoch[side_idx]||side->content_epoch!=content){
   side->cached=0;side->have_wave=0;side->route_epoch=route_epoch;
   side->selection_epoch=selection.epoch[side_idx];side->content_epoch=content;
-  jd_state[side_idx].software_generation=0;jd_state[side_idx].software_wave=NULL;jd_state[side_idx].wave_revision=0;
+  if(!app_active){jd_state[side_idx].software_generation=0;jd_state[side_idx].software_wave=NULL;jd_state[side_idx].wave_revision=0;}
  }
- uint8_t *frame=(uint8_t *)self+0x104;
- uint64_t now_ms=default_now_ms();
 #ifdef XZ_JOG_DISPLAY_PROOF
  uint32_t ctrl=(current_control_revision()&8u)|(selection.route_up?4u:0u)|
   (selection.deck[0]==3?1u:0u)|(selection.deck[1]==4?2u:0u);
 #endif
  int route_up=selection.route_up;
- int on_extra=route_up&&selection.deck[side_idx]==(int)channel+2;
+ int on_extra=!app_active&&route_up&&selection.deck[side_idx]==(int)channel+2;
  struct jd_sample sample;
  int read_result=JD_READ_EMPTY;
  struct xz_jd_snapshot snap;
  int have_snap=0;
 #ifdef XZ_JOG_DISPLAY_PROOF
  struct xz_jdp_side *proof=&xz_mods_jog_proof_v1.side[side_idx];
- unsigned why=on_extra?XZ_JDP_NO_PUBLICATION:XZ_JDP_NATIVE;
+ unsigned why=app_active?XZ_JDP_VALID:(on_extra?XZ_JDP_NO_PUBLICATION:XZ_JDP_NATIVE);
  int selected_result=-1;
  JDP_INC(proof->calls);
 #endif
- if(!on_extra){
+ if(app_active){
+  side->cached=0;side->have_wave=0;
+  side->floor_seq=atomic_load_explicit(&jd_pub[side_idx].seq,memory_order_acquire);
+ }else if(!on_extra){
 #ifdef XZ_JOG_DISPLAY_PROOF
   atomic_store_explicit(&jd_reject_reason[side_idx],0,memory_order_relaxed);
   atomic_store_explicit(&jd_reject_session[side_idx],session,memory_order_release);
@@ -767,13 +790,17 @@ static void hook_jog_assemble(void *self){
 #endif
   }else side->cached=0;
  }
- if(on_extra&&have_snap)adopt_wave(side_idx,session);else side->have_wave=0;
+ if(!app_active&&on_extra&&have_snap)adopt_wave(side_idx,session);else side->have_wave=0;
  struct xz_jd_transaction transaction;
 #ifdef XZ_JOG_DISPLAY_PROOF
  unsigned phase_before=(unsigned)jd_state[side_idx].phase;
 #endif
- int step_result=xz_jd_prepare(&jd_state[side_idx],frame,on_extra?channel+2u:channel,on_extra&&have_snap?&snap:NULL,
-  now_ms,side->have_wave?&side->wave:NULL,side->have_wave?content:0,&transaction);
+ int step_result=app_active?
+  xz_jd_prepare_app(&jd_state[side_idx],frame,ipc_out.have_snapshot?&ipc_out.snapshot:NULL,
+   now_ms,ipc_out.have_wave?&ipc_out.wave:NULL,ipc_out.wave_revision,
+   ipc_out.have_art_packet?ipc_out.art_packet:NULL,&transaction):
+  xz_jd_prepare(&jd_state[side_idx],frame,on_extra?channel+2u:channel,on_extra&&have_snap?&snap:NULL,
+   now_ms,side->have_wave?&side->wave:NULL,side->have_wave?content:0,&transaction);
  if(step_result==XZ_JD_UNSUPPORTED){atomic_flag_clear_explicit(&side->busy,memory_order_release);return;}
  uint8_t *out=transaction.frame;
 #ifdef XZ_JOG_DISPLAY_PROOF
@@ -806,7 +833,7 @@ static void hook_jog_assemble(void *self){
   final_selection.deck[side_idx]==selection.deck[side_idx]&&final_selection.route_up==selection.route_up&&
   final_selection.route_epoch==route_epoch&&current_content(side_idx)==content;
  uint64_t final_now=default_now_ms();
- if(on_extra&&have_snap){
+ if(!app_active&&on_extra&&have_snap){
   final_valid=final_valid&&final_now>=now_ms&&final_now>=side->cache_publication_ms&&
    final_now-side->cache_publication_ms<=XZ_JD_RUNTIME_FRESH_MS&&final_now>=snap.captured_ms&&
    final_now-snap.captured_ms<=XZ_JD_RUNTIME_FRESH_MS;
@@ -815,7 +842,7 @@ static void hook_jog_assemble(void *self){
  }
  /* Refresh after the final clock callback: an operator event can invalidate
     the cached publication without waiting for the 50 ms connector tick. */
- if(xz_sync_link_runtime_master_observe){
+ if(!app_active&&xz_sync_link_runtime_master_observe){
   struct xz_master_observation actual={.deck=XZ_MASTER_UNKNOWN};
   int known=xz_sync_link_runtime_master_observe(&actual)&&display_master_current(&actual,final_now);
   if(on_extra)display_master_frame(&transaction,known&&have_snap&&display_extra_master(side_idx,&side->cache,&actual,final_now));
@@ -827,7 +854,7 @@ static void hook_jog_assemble(void *self){
     The complete DECK1/3 rekordbox captures use bit6 as well as bit7. Set
     that serialized rich-stream mode only on our owned output; input ownership,
     USB connection status and native PC objects remain unchanged. */
- if(route_up){
+ if(!app_active&&route_up){
   out[2]=(uint8_t)((out[2]&~0xd0u)|0xc0u|(on_extra?0x10u:0u));
   out[0x4c]=out[8];out[0x4d]=out[9];out[0x4e]=0x40;out[0x4f]|=1u;
   memcpy(out+0x50,out+0x0c,64);
@@ -847,13 +874,17 @@ static void hook_jog_assemble(void *self){
  final_valid=final_valid&&selection_snapshot(&final_selection)&&
   final_selection.epoch[side_idx]==selection.epoch[side_idx]&&final_selection.deck[side_idx]==selection.deck[side_idx]&&
   final_selection.route_up==selection.route_up&&final_selection.route_epoch==route_epoch&&current_content(side_idx)==content;
- if(on_extra&&have_snap&&side->cache.deck.timeline.media_generation&&xz_extra_source_generation)
+ if(app_active)final_valid=final_valid&&!jd_mods_is_off()&&xz_jog_ipc_active&&xz_jog_ipc_active(side_idx);
+ if(!app_active&&on_extra&&have_snap&&side->cache.deck.timeline.media_generation&&xz_extra_source_generation)
   final_valid=final_valid&&xz_extra_source_generation(side->cache.deck.source)==side->cache.deck.timeline.media_generation;
  if(final_valid&&atomic_load(&jd_installed)&&session==atomic_load_explicit(&jd_session,memory_order_acquire)){
   memcpy(frame,out,XZ_JD_FRAME);
   xz_jd_commit(&jd_state[side_idx],&transaction);
   if(on_extra&&have_snap&&side->have_wave&&transaction.selected==XZ_JD_OK&&
      transaction.phase_before==XZ_JD_EXTRA&&out[12+(1^3u)]==0x2c&&out[12+(4^3u)]==73)JW_INC(side_idx,JW_COMMITTED);
+  if(app_active&&ipc_out.have_art_packet&&transaction.phase_before==XZ_JD_EXTRA&&
+     !transaction.next.unavailable&&xz_jog_ipc_pop_art)
+   xz_jog_ipc_pop_art(side_idx,ipc_out.art_seq);
 #ifdef XZ_JOG_DISPLAY_PROOF
   copied=1;
 #endif
@@ -894,8 +925,13 @@ int xz_jog_display_runtime_start(void){
  uint32_t next=session+1u;
  int activate=atomic_compare_exchange_strong_explicit(&jd_session,&session,next,memory_order_acq_rel,memory_order_acquire);
  if(activate){
+  if(xz_jog_ipc_start)(void)xz_jog_ipc_start(NULL);
   atomic_store(&jd_installed,1);
-  if(atomic_load_explicit(&jd_session,memory_order_acquire)!=next){atomic_store(&jd_installed,0);activate=0;}
+  if(atomic_load_explicit(&jd_session,memory_order_acquire)!=next){
+   atomic_store(&jd_installed,0);
+   if(xz_jog_ipc_stop)xz_jog_ipc_stop();
+   activate=0;
+  }
  }
 #ifdef XZ_JOG_DISPLAY_PROOF
  JDP_SET(xz_mods_jog_proof_v1.installed,atomic_load(&jd_installed));
@@ -907,6 +943,7 @@ int xz_jog_display_runtime_start(void){
 void xz_jog_display_runtime_stop(void){
  atomic_fetch_add_explicit(&jd_session,1u,memory_order_acq_rel);
  atomic_store(&jd_installed,0);
+ if(xz_jog_ipc_stop)xz_jog_ipc_stop();
 #ifdef XZ_JOG_DISPLAY_PROOF
  JDP_SET(xz_mods_jog_proof_v1.installed,0);
 #endif

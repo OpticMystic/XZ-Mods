@@ -3,11 +3,11 @@ interface: both
 settings:
 ---
 
-MODS is the menu XZ Mods adds to the player. Everything the mod can change lives here, sorted by what you want to do. Both interfaces open the same menu, so what you learn here works in MODERN and CLASSIC. In MODERN, MODS uses the MODERN look. In CLASSIC, it uses the theme you chose.
+MODS puts the player's extra controls in one menu. The section rail, button positions and blue selection stay the same in CLASSIC and MODERN. Switching interfaces with the button above [[LINK]] changes the play screen. You can still find each setting in the same place.
 
 ## Open and close MODS
 
-Press [[MENU]] on the play screen. A short press opens MODS wherever [[MENU]] has no other job, and leaves its normal job alone everywhere else. Hold [[MENU]] to open the player's own UTILITY, as without XZ Mods.
+Press [[MENU]] on the play screen. A short press opens MODS wherever [[MENU]] has no other job, and leaves its normal job alone everywhere else. Hold [[MENU]] for UTILITY on either play screen.
 
 ```nav menu-close Open and close MODS
 ```
@@ -37,7 +37,7 @@ You can drive the whole menu with the rotary encoder, with touch, or with both.
 
 The hints in the bottom right corner (**TURN MOVE · PUSH SELECT · BACK UP**) always show what the encoder and [[BACK]] will do next.
 
-Every page has the same frame. The section rail on the left lists HOME, PLAY, STEMS, SCREEN, 4 DECKS, CONNECT and EXTRAS. The dock along the bottom explains whatever is highlighted. On the right of the dock, **WORKS ON** shows which decks the highlighted feature works on, in mixer order 3 1 2 4. A dimmed number means the feature does not work on that deck, and a short amber line says why.
+Every page has the same frame. The section rail on the left starts with **UTILITY**, followed by HOME, PLAY, STEMS, SCREEN, 4 DECKS, CONNECT and EXTRAS. The dock along the bottom explains whatever is highlighted. On the right of the dock, **WORKS ON** shows which decks the highlighted feature works on, in mixer order 3 1 2 4. A dimmed number means the feature does not work on that deck, and a short amber line says why.
 
 ## HOME
 
@@ -49,14 +49,14 @@ HOME is the first page. It shows one card for each section, with a one-line summ
 ```figure classic:theme-{look}-home MODS · HOME
 The HOME page with stems ready and four decks not connected yet.
 1 @ 95,20 BACK | Goes up one level. On HOME it closes MODS.
-2 @ 105,300 Section rail | Every section of MODS, top to bottom. Tap one, or turn the encoder while the rail is highlighted.
+2 @ 98,64 UTILITY | Opens player settings. Tap any section below it to go to that part of MODS.
 3 @ 225,67 Section card | Opens that section. The highlighted card has a light outline.
 4 @ 550,197 Status line | The state of the section's main setting. Green means ready, amber means it needs you.
-5 @ 250,335 Setup button | Appears when a feature needs setting up, and starts a short guide for it.
+5 @ 304,337 Setup button | Appears when a feature needs setting up, and starts a short guide for it.
 6 @ 125,425 Dock | Explains the highlighted item in plain words before you open it.
 7 @ 712,425 Save state | Confirms your changes are saved to the USB, or says why they cannot be.
 8 @ 760,445 Encoder hints | What turning, pushing and BACK will do right now.
-9 @ 776,46 CLOSE | Closes MODS and returns to where you were.
+9 @ 742,42 CLOSE | Closes MODS and returns to where you were.
 ```
 
 | Card | Its status line shows |
@@ -104,7 +104,7 @@ STEMS mutes vocals, harmonics and drums from the pads or the screen.
 6 @ 128,380 LIVE STEMS | Experimental, on by default. Stems that a computer on the Link prepares while the track is loaded.
 ```
 
-STEMS IN DJ SOFTWARE sets up stems for a computer playing through the player. MODERN adds a **BYPASS BUTTON** switch beside STEM COLOURS. [Stems](stems) explains every item on this page.
+STEMS IN DJ SOFTWARE sets up stems for a computer playing through the player. Use **BYPASS BUTTON** beside STEM COLOURS to show or hide that button on the MODERN play screen. **BY THE CUES** needs MODERN. [Stems](stems) explains every item on this page.
 
 ## SCREEN
 
@@ -116,12 +116,12 @@ SCREEN sets how the play screen looks.
 ```figure classic:theme-{look}-screen MODS · SCREEN
 1 @ 128,100 INTERFACE | CLASSIC or MODERN. The picture shows each one.
 2 @ 530,54 DECK VIEW | 2 DECKS, 4 DECKS in number order, or 4 DECKS in mixer order.
-3 @ 128,164 THEME | The CLASSIC theme. In MODERN this place holds LAMPS AND TITLES instead.
+3 @ 243,164 THEME | Choose the CLASSIC play screen theme. The next button, LAMPS AND TITLES, sets up MODERN.
 4 @ 680,164 3-BAND COLOURS | A colour for the lows, mids and highs of the 3-BAND waveform. The squares show the colours in use.
 5 @ 128,228 WAVEFORM COLOURS | STOCK, 3-BAND or STEMS. MODERN adds RGB.
-6 @ 790,198 KEY NOTATION | AS ON THE USB, MUSICAL or WHEEL, each with an example key.
+6 @ 620,198 KEY NOTATION | AS ON THE USB, MUSICAL or WHEEL, each with an example key.
 7 @ 128,292 Keys and the track list | PLAYING KEY, KEY MATCH COLOURS, KEY BEFORE TITLE and TRACK LIST COLUMNS.
-8 @ 128,384 SYSTEM READOUT | CPU, memory and temperature on the top bar, on its own row at the bottom of the page.
+8 @ 128,384 SYSTEM READOUT | Shows CPU, memory and temperature on the CLASSIC top bar. Off by default.
 ```
 
 [Screen, interfaces and themes](screen-and-themes) explains every item on this page. DECK VIEW is explained in [Four decks](four-decks#deck-view).
@@ -175,23 +175,24 @@ CONNECT links the player to you and to computers.
 
 ## UTILITY, the player's own settings
 
-[[MENU]] held opens the player's own UTILITY: quantize, auto cue, play mode, the display and the player's other settings.
+Hold [[MENU]] for UTILITY. This is where you find quantize, auto cue, play mode, the display and the player's other settings.
 
 ```nav utility UTILITY, the player's own settings
 ```
 
-- In CLASSIC you see the player's own UTILITY screen, unchanged.
-- In MODERN, UTILITY shows the player's settings in the MODERN colours.
-- In MODERN, MODS also has a **UTILITY** cell at the bottom of the section rail. It closes MODS and opens UTILITY. Until MODERN has read the player's settings, it reads NOT READY.
+Tap **UTILITY** at the top left of MODS to open the same settings list from either interface. You can return to any MODS section from the rail. Closing the list keeps your chosen play screen.
 
-### MODERN UTILITY {modern}
+- In CLASSIC, holding [[MENU]] opens the XZ's original UTILITY. Use it for settings that the shared list shows as locked.
+- In MODERN, holding [[MENU]] on the play screen opens the same list as the **UTILITY** button. If the blue highlight is on **UTILITY STOCK**, push the encoder once to enter the list.
 
-```nav needle-lock MODERN UTILITY {modern}
+### MODERN UTILITY
+
+```nav needle-lock Change a setting in UTILITY
 ```
 
 ```figure modern:settings-utility-rail MODERN · UTILITY
-UTILITY in MODERN, open on its first setting.
-1 @ 44,104 UTILITY STOCK | The player's own settings. On the player, the rail lists the MODS sections below it, and each one opens MODS on that section.
+Both play screens use this layout when you tap UTILITY in MODS.
+1 @ 76,66 UTILITY STOCK | The player's own settings. Tap a section below it to go straight to that part of MODS.
 2 @ 180,66 Group | DJ SETTING, DISPLAY (LCD), MIXER, SYSTEM and INFO, as on the player.
 3 @ 380,99 Lock | XZ Mods shows this setting but cannot change it here. The help says why.
 4 @ 630,61 Current value | A locked setting shows its value without choice buttons. Writable settings open a list of choices.
@@ -213,14 +214,16 @@ A lock next to a setting comes with one of these notes:
 
 Pushing a locked setting does nothing.
 
-```gallery {modern}
-modern:settings-utility-info A setting highlighted in the list
-modern:settings-utility-values The choices open. Turn and push to set one
-modern:settings-utility-values-writable A setting XZ Mods can change, its choices open
+```gallery
+modern:settings-utility-info HOT CUE AUTO LOAD highlighted in the list
+modern:settings-utility-values The choices for HOT CUE AUTO LOAD. Turn and push to set one
+modern:settings-utility-values-writable AUTO CUE with its choices open
 modern:settings-utility-values-scrolled A locked setting further down. Its help says it is read only here
+modern:settings-utility-unknown JOG LCD BRIGHTNESS when the player has not reported a value
+modern:settings-utility-mixer-unknown MIC EQ when the player has not reported a value
 modern:settings-utility-items-deep The end of the list. MIXER, SYSTEM and VERSION No.
 modern:settings-utility-empty Before the version is read. TIME MODE first, then the display settings
-modern:screen-utility UTILITY on its DJ SETTING and DISPLAY (LCD) groups
+modern:screen-utility QUANTIZE BEAT VALUE in DJ SETTING
 modern:settings-utility-decks-unknown Before the decks report. The deck strip shows dashes
 modern:settings-utility-slot-gone SETTINGS NOT AVAILABLE HERE when the settings cannot be read
 modern:utility-4deck UTILITY with four decks. A compact strip of all four decks

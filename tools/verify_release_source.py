@@ -10,6 +10,8 @@ import zipfile
 app = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--resources', type=Path, default=app / 'resources')
+parser.add_argument('--allow-bundled-source', action='store_true',
+                    help='Allow legacy resources containing bundled source archives/trees')
 args = parser.parse_args()
 record = json.loads((app / 'release-source.json').read_text())
 source = (app / record['source_directory']).resolve()
@@ -46,17 +48,35 @@ for field, name in [('runtime_sha256', 'libxz-mods.so'), ('receiver_sha256', 'li
         raise ValueError('Prepared runtime mismatch: ' + name)
 if manifest['runtime_sha256'] != record['runtime_sha256']:
     raise ValueError('Public source is paired with a different native runtime')
-# The native source the installer ships (resources/source) is exactly the archive paired with the runtime.
-native_archive = resources / 'runtime/source.zip'
-if 'native_source_archive_sha256' in record and hashlib.sha256(native_archive.read_bytes()).hexdigest() != record['native_source_archive_sha256']:
-    raise ValueError('Native source archive differs from the release record')
-shipped = resources / 'source/xdj-xz-toolkit'
-with zipfile.ZipFile(native_archive) as archive:
-    paired = {info.filename: hashlib.sha256(archive.read(info)).hexdigest() for info in archive.infolist() if not info.is_dir()}
-present = {path.relative_to(shipped).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
-           for path in shipped.rglob('*') if path.is_file()}
-if present != paired:
-    stray = sorted(set(present) - set(paired)) + sorted(name for name in paired if present.get(name) != paired[name])
-    raise ValueError('Shipped native source differs from the paired archive: ' + ', '.join(stray[:5]))
+offer = resources / 'licenses/SOURCE-OFFER.txt'
+if not offer.is_file():
+    raise ValueError('Missing written source offer: licenses/SOURCE-OFFER.txt')
+offer_text = offer.read_text(encoding='utf-8')
+if manifest.get('source_commit') and manifest['source_commit'] not in offer_text:
+    raise ValueError('Written source offer missing source_commit')
+if 'native_source_archive_sha256' in record and record['native_source_archive_sha256'] not in offer_text:
+    raise ValueError('Written source offer missing native_source_archive_sha256')
+if not args.allow_bundled_source:
+    for redundant in (
+        'source',
+        'runtime/source.zip',
+        'licenses/xz-hub-source.tar.gz',
+        'licenses/xz-network-client-source.tar.gz',
+        'licenses/source/xz-link-peer-source.tar.gz',
+    ):
+        if (resources / redundant).exists():
+            raise ValueError('Packaged resources still bundle redundant source: ' + redundant)
+else:
+    native_archive = resources / 'runtime/source.zip'
+    if 'native_source_archive_sha256' in record and hashlib.sha256(native_archive.read_bytes()).hexdigest() != record['native_source_archive_sha256']:
+        raise ValueError('Native source archive differs from the release record')
+    shipped = resources / 'source/xdj-xz-toolkit'
+    with zipfile.ZipFile(native_archive) as archive:
+        paired = {info.filename: hashlib.sha256(archive.read(info)).hexdigest() for info in archive.infolist() if not info.is_dir()}
+    present = {path.relative_to(shipped).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+               for path in shipped.rglob('*') if path.is_file()}
+    if present != paired:
+        stray = sorted(set(present) - set(paired)) + sorted(name for name in paired if present.get(name) != paired[name])
+        raise ValueError('Shipped native source differs from the paired archive: ' + ', '.join(stray[:5]))
 print(json.dumps({'version': record['version'], 'source_files_verified': len(record['files']),
                   'runtime_sha256': record['runtime_sha256'], 'matching_archive': record['matching_archive']}, indent=2))

@@ -57,7 +57,7 @@ int xz_ui_profile_list_bottom(const struct xz_ui *, const struct xz_ui_model *);
 /* The header chip and the open list, drawn over every skin. */
 void xz_ui_chrome_profile(const struct xz_ui_scene *s, uint32_t bg, uint32_t ink, uint32_t dim, uint32_t accent, uint32_t alarm);
 /* The colours shared chrome uses in this theme. */
-void xz_ui_chrome_colors(const struct xz_ui_model *m, const struct xz_theme_palette *p, uint32_t *bg, uint32_t *ink, uint32_t *accent);
+void xz_ui_chrome_colors(uint32_t *bg, uint32_t *ink, uint32_t *accent);
 /* A DJ logo from src (src_side square RGB565) in a circle or rounded square; NULL src draws e's
    monogram, or a silhouette when e is NULL too. */
 void xz_ui_chrome_logo(struct xz_canvas c, int x, int y, int side, int circle, const uint16_t *src, int src_side,

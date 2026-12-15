@@ -13,6 +13,12 @@ static int start_state;
 static uint32_t (*stock_color)(void *,unsigned,uint32_t);
 static uint32_t (*stock_option)(void *,unsigned,uint32_t);
 static void (*style_surface)(uint32_t);
+#ifndef _WIN32
+extern int xz_mods_is_off(void) __attribute__((weak));
+static inline int mods_is_off(void){return xz_mods_is_off&&xz_mods_is_off();}
+#else
+static inline int mods_is_off(void){return 0;}
+#endif
 __attribute__((visibility("default"))) struct xz_native_window_keys_proof
     xz_mods_native_window_keys_v1={.version=1};
 #define KEY_INC(field) __atomic_fetch_add(&xz_mods_native_window_keys_v1.field,1,__ATOMIC_RELAXED)
@@ -32,7 +38,7 @@ static void capture(void *hw)
     pthread_mutex_lock(&keys_mutex);
     int result=xz_window_key_record(&keys,(uintptr_t)hw,surface,format,options,rgba);
     pthread_mutex_unlock(&keys_mutex);
-    if(surface&&style_surface)style_surface((uint32_t)surface);
+    if(surface&&style_surface&&!mods_is_off())style_surface((uint32_t)surface);
     KEY_INC(records);if(result<0)KEY_INC(overflow);
 }
 static uint32_t color_hook(void *hw,unsigned role,uint32_t color)

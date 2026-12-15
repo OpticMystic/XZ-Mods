@@ -195,7 +195,7 @@ static int local_display(const uint8_t frame[148]){
     return !(frame[2]&0x40u)&&(frame[0x4e]&0x7fu)==0x40u&&
         (!(frame[2]&0x80u)||frame[0x4e]==0xc0u);
 }
-int xz_jd_step(struct xz_jd *s,const uint8_t native[148],const struct xz_jd_snapshot *snapshot,uint64_t now,uint8_t out[148]) {
+static int step_internal(struct xz_jd *s,const uint8_t native[148],const struct xz_jd_snapshot *snapshot,uint64_t now,int app_mode,const uint8_t *art_packet_64,uint8_t out[148]) {
     uint8_t packet[64];unsigned sequence,new_packet;int emitted=0,result=XZ_JD_OK;
     memcpy(out,native,148);
     if(!local_display(native))return XZ_JD_UNSUPPORTED;
@@ -211,11 +211,15 @@ int xz_jd_step(struct xz_jd *s,const uint8_t native[148],const struct xz_jd_snap
     }
     if(s->phase==XZ_JD_EXTRA_CLEAR||s->phase==XZ_JD_NATIVE_CLEAR) {
         s->have_info=0;s->after_info=0;s->wave_since_info=0;s->wave_next=0;
-        unsigned deck=s->phase==XZ_JD_EXTRA_CLEAR?s->physical_side+2u:s->physical_side;
+        unsigned deck=s->phase==XZ_JD_EXTRA_CLEAR?(app_mode?s->physical_side:s->physical_side+2u):s->physical_side;
         xz_jd_clear_packet(deck,s->clear_next++,packet);emitted=1;
         if(s->clear_next==6) { s->phase=s->phase==XZ_JD_EXTRA_CLEAR?XZ_JD_EXTRA:XZ_JD_REPLAY;s->replay_family=0;for(sequence=0;sequence<6;sequence++){s->family[sequence].replay=0;s->family[sequence].replay_version=s->family[sequence].version;} }
-    } else if(s->phase==XZ_JD_EXTRA) { if(s->unavailable)unavailable(s->selected,packet);else software_packet(s,snapshot,now,packet);emitted=1; }
-    else if(s->phase==XZ_JD_REPLAY) {
+    } else if(s->phase==XZ_JD_EXTRA) {
+        if(s->unavailable)unavailable(app_mode?s->physical_side:s->selected,packet);
+        else if(app_mode&&art_packet_64&&art_packet_64[1]==0x33u)memcpy(packet,art_packet_64,64);
+        else software_packet(s,snapshot,now,packet);
+        emitted=1;
+    } else if(s->phase==XZ_JD_REPLAY) {
         if((++s->replay_ticks&7u)==0&&s->family[0].complete) { memcpy(packet,s->family[0].bank[s->family[0].active],64);emitted=1; }
         else emitted=replay(s,packet);
         if(!emitted&&s->phase!=XZ_JD_NATIVE) {
@@ -230,11 +234,11 @@ int xz_jd_step(struct xz_jd *s,const uint8_t native[148],const struct xz_jd_snap
     if(emitted) {
         if(!s->ever_owned)s->wire_sequence=(uint16_t)get16(native+8);
         s->ever_owned=1;
-        /* Local commands address the physical receiver; frame 0x53 carries the selected deck. */
+        /* Local commands address the physical receiver; frame 0x53 carries the selected deck (or physical side for foreground USB app takeovers). */
         packet[0]=(uint8_t)((packet[0]&15u)|(s->physical_side<<4));
         swap64(out+12,packet);out[7]&=0xcf;
-        out[0x53]=(uint8_t)((out[0x53]&15u)|((s->selected)<<4));
-        if(s->selected==s->physical_side+2u) {
+        out[0x53]=(uint8_t)((out[0x53]&15u)|((app_mode?s->physical_side:s->selected)<<4));
+        if(!app_mode&&s->selected==s->physical_side+2u) {
             quiet_status(out);
             if(!s->unavailable&&snapshot&&snapshot->status_known)extra_status(out,snapshot,now);
         }
@@ -244,6 +248,9 @@ int xz_jd_step(struct xz_jd *s,const uint8_t native[148],const struct xz_jd_snap
         set16(out+8,s->wire_sequence);set32(out+144,xz_jd_crc(out));
     }
     return result;
+}
+int xz_jd_step(struct xz_jd *s,const uint8_t native[148],const struct xz_jd_snapshot *snapshot,uint64_t now,uint8_t out[148]) {
+    return step_internal(s,native,snapshot,now,0,NULL,out);
 }
 int xz_jd_prepare(struct xz_jd *s,const uint8_t native[148],unsigned selected,const struct xz_jd_snapshot *snapshot,
  uint64_t now,const struct xz_jd_wave *wave,uint32_t wave_revision,struct xz_jd_transaction *tx){
@@ -257,5 +264,19 @@ int xz_jd_prepare(struct xz_jd *s,const uint8_t native[148],unsigned selected,co
     }
     tx->phase_before=tx->next.phase;
     tx->result=xz_jd_step(&tx->next,native,snapshot,now,tx->frame);return tx->result;
+}
+int xz_jd_prepare_app(struct xz_jd *s,const uint8_t native[148],const struct xz_jd_snapshot *snapshot,
+ uint64_t now,const struct xz_jd_wave *wave,uint32_t wave_revision,const uint8_t *art_packet_64,
+ struct xz_jd_transaction *tx){
+    if(!local_display(native))return XZ_JD_UNSUPPORTED;
+    observe_native(s,native);tx->next=*s;
+    unsigned selected=s->physical_side+2u;
+    tx->selected=snapshot?xz_jd_select(&tx->next,selected,snapshot,now):xz_jd_select_unavailable(&tx->next,selected);
+    if(tx->next.software_wave!=wave||tx->next.wave_revision!=wave_revision){
+        if(tx->next.software_wave&&!wave&&tx->next.phase==XZ_JD_EXTRA){tx->next.phase=XZ_JD_EXTRA_CLEAR;tx->next.clear_next=1;}
+        tx->next.software_wave=wave;tx->next.wave_revision=wave_revision;tx->next.wave_next=0;tx->next.have_info=0;
+    }
+    tx->phase_before=tx->next.phase;
+    tx->result=step_internal(&tx->next,native,snapshot,now,1,art_packet_64,tx->frame);return tx->result;
 }
 void xz_jd_commit(struct xz_jd *s,const struct xz_jd_transaction *tx){*s=tx->next;}

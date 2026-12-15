@@ -16,7 +16,8 @@ ROOT = Path(__file__).resolve().parents[4]
 
 class ControllerQueueTests(unittest.TestCase):
     def setUp(self):
-        output = Path(os.environ['XZ_SUPPORT_TEST_OUTPUT']);output.mkdir(parents=True,exist_ok=True)
+        output = Path(os.environ.get('XZ_SUPPORT_TEST_OUTPUT') or tempfile.gettempdir())
+        output.mkdir(parents=True, exist_ok=True)
         self.temp = tempfile.TemporaryDirectory(dir=output);self.addCleanup(self.temp.cleanup)
         self.volume = Path(self.temp.name)/'usb';self.volume.mkdir()
         self.job = Job(None)

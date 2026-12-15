@@ -82,8 +82,10 @@ def import_python():
                   *(local / app / "import-python/Scripts/python.exe" for app in ("com.opticmystic.xzmods", "XZ Mods")),
                   sys.executable]
     for python in filter(None, candidates):
+        if not Path(python).is_file():
+            continue
         probe = subprocess.run([str(python), "-I", "-c", "import numpy, scipy.signal, soundfile"], capture_output=True)
-        if Path(python).is_file() and probe.returncode == 0:
+        if probe.returncode == 0:
             return str(python)
     return None
 

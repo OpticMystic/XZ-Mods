@@ -93,13 +93,13 @@ def restore_text(text, replacements):
         text=text.replace(marker,original)
     return text
 
-def restore_checked(text, replacements, entry):
+def restore_checked(text, replacements, entry, *, allow_punct_only=False):
     restored=restore_text(text,replacements)
     if placeholders(restored)!=entry['placeholders'] or not protected_valid(entry['protected'],restored):
         raise ValueError('Restored output changed a placeholder or printed-control boundary')
     errors=POLICY.errors(entry['source'],restored)
     if errors: raise ValueError('; '.join(errors))
-    if len(entry['source'].split())>1 and any(c.isalpha() for c in POLICY.prose(entry['source'])) and not any(c.isalpha() for c in POLICY.prose(restored)):
+    if not allow_punct_only and len(entry['source'].split())>1 and any(c.isalpha() for c in POLICY.prose(entry['source'])) and not any(c.isalpha() for c in POLICY.prose(restored)):
         raise ValueError('Provider dropped all prose and returned only protected tokens')
     return restored
 
@@ -117,7 +117,9 @@ class Provider:
         for dll_dir in (Path(os.environ.get('LOCALAPPDATA', '')) / 'Programs/Ollama/lib/ollama/cuda_v12',):
             if dll_dir.is_dir():
                 os.environ['PATH'] = str(dll_dir) + os.pathsep + os.environ.get('PATH', '')
-                if hasattr(os, 'add_dll_directory'): os.add_dll_directory(str(dll_dir))
+                if hasattr(os, 'add_dll_directory'):
+                    try: os.add_dll_directory(str(dll_dir))
+                    except OSError: pass
         self.translator = None
         if getattr(ctranslate2, 'get_cuda_device_count', lambda: 0)() > 0:
             try:
@@ -310,7 +312,7 @@ def run(args):
                 applied_terms=[term for _,_,_,term in term_matches(entry['source'],terms)]
                 fallback_used=False; method=None
                 if key in overrides:
-                    translated=restore_checked(overrides[key]['text'],[],entry)
+                    translated=restore_checked(overrides[key]['text'],[],entry,allow_punct_only=True)
                     method=dict(overrides[key]['provenance'],method='authored-override')
                 elif any(c.isalpha() for c in masked):
                     if digest(masked) not in segments: continue
@@ -377,6 +379,10 @@ def run(args):
             atomic(state/'cached-validation.json',json.dumps({'source_revision':source['source_revision'],'inference_calls':getattr(provider,'inference_calls',None),'entries':{locale:len(catalog['entries']) for locale,catalog in catalogs.items()},'published':False}))
             print('Complete cached set validated without publication',flush=True); return 0
         data={'source':source,'catalogs':catalogs}
+        # The installed translator reads this snapshot without the source checkout.
+        # Only a full repository generation owns it. Standalone exports leave it alone.
+        if not getattr(args, 'source', None) and not getattr(args, 'output', None):
+            atomic(ROOT/'localization/source.json', json.dumps(source, ensure_ascii=False, indent=2)+'\n')
         # Canonical generation contains every locale in a single atomic file replacement.
         output=getattr(args,'output',None) or ROOT/'ui/xz-l10n-data.js'
         if getattr(args,'publication_reserve',None): publish_reserved(output,script(data),args.publication_reserve)

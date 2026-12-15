@@ -173,6 +173,25 @@ The Four decks section on the done screen.
 
 **How four decks work** and the **Four decks** row both open the Four decks chapter of this manual. If the build just written has no four-deck engine, the section says so and offers **Choose the four-deck build**, which opens the four-deck build choice in [XZ Mods version](#xz-mods-version). Save it, then update the USB.
 
+### Remove XZ Mods from a USB
+
+On the USB dashboard, choose **Remove XZ Mods from USB** beside **Change** on the build line. Check the drive and the list before you continue.
+
+```figure app:usb-remove XZ Mods app · Remove XZ Mods from USB
+Here the app recognises the loader and keeps the optional files.
+1 @ 343,258 Drive | Check this is the USB you want to change.
+2 @ 632,384 Optional files | Tick only the settings, free games or prepared stems you want to remove.
+3 @ 447,469 Files | The list refreshes each time you tick a box. Use Next and Back to review long lists.
+4 @ 373,496 Remove selected files | Removes the listed files after the app checks the USB again.
+5 @ 538,525 Cancel | Returns to the dashboard without removing anything.
+```
+
+By default the app lists the XZ Mods loader and verified loader backups. If it cannot identify `autoexec.bin`, it warns you and keeps that file. A loader written on another computer may be unknown here.
+
+**Remove selected files** applies to the entire list, including pages you cannot see at the moment. When you remove stems, the app also tells you if it needs to update a shared stem index. Other entries stay in place. Your tracks, playlists, exported library, DJ profiles and logos stay on the USB.
+
+If anything changes on the USB during review, choose **Try again** and check the new list. If removal is interrupted, reconnect the same stick and review the remaining files.
+
 ## Stems
 
 Stems makes vocal, harmonic and drum stems for the tracks on your music USB and writes them beside each track. Plug in the USB your DJ software exports your music to. The app lists every track on it, from both libraries your DJ software can export, the Device Library and Device Library Plus, each track once. Your tracks and the library your DJ software exported stay as they are.
@@ -388,8 +407,9 @@ Every tool, in two groups.
 1 @ 673,149 Repair library | Fixes a music USB the XZ cannot read.
 2 @ 981,149 Game downloads | Gets the free games and copies them to a USB.
 3 @ 648,287 XZ Screen | Shows the XZ screen on this computer, ready for OBS.
-4 @ 130,213 Updates | App updates, XZ Mods version and Network updates have their own section on the left.
-5 @ 180,671 Feedback | Reports and ideas have their own button at the foot of the sections.
+4 @ 945,287 Live stems | Separate tracks on this computer while the XZ plays them.
+5 @ 130,213 Updates | App updates, XZ Mods version and Network updates have their own section on the left.
+6 @ 180,671 Feedback | Reports and ideas have their own button at the foot of the sections.
 ```
 
 ### Repair library
@@ -473,13 +493,13 @@ Manual is this manual, inside the app. It comes with the app, so it needs no int
 ```figure app:manual XZ Mods app · Manual
 Four decks open in the Manual, at the video of how the sound of decks 3 and 4 reaches the mixer.
 1 @ 190,306 Manual | Opens the manual. It sits between Tools and About in the sections.
-2 @ 467,41 Search | Searches every chapter as you type. Press / to get here from anywhere on the page, and Enter to open the first result.
+2 @ 391,41 Search | Searches every chapter as you type. Press / to get here from anywhere on the page, and Enter to open the first result.
 3 @ 424,93 Progress | How much of the manual you have read. A chapter's circle fills as you read and turns into a tick at its end.
 4 @ 419,164 Start page | What XZ Mods adds, the interface you play on, and every chapter in order.
 8 @ 361,206 Menu map | Every screen of the player as a flow chart. See [The menu map](#the-menu-map).
 5 @ 414,515 Chapter list | Every chapter, on the left beside the page. The one you are reading is outlined and lists its sections.
-6 @ 680,112 Chapter | The chapter you are reading. Previous and Next at its end move through the manual in order.
-7 @ 1011,411 Video | An illustration of the XDJ-XZ shows how a feature works. It plays when it comes into view, and Play pauses it. A video in several steps also has arrows and numbered steps, and its caption follows the step.
+6 @ 680,128 Chapter | The chapter you are reading. Previous and Next at its end move through the manual in order.
+7 @ 1011,427 Video | An illustration of the XDJ-XZ shows how a feature works. It plays when it comes into view, and Play pauses it. A video in several steps also has arrows and numbered steps, and its caption follows the step.
 ```
 
 - **How-to videos.** Many sections show how to get there on the XZ: its screen, beside a picture of the key, rotary selector or pad you use, pressed in time with the screen. The steps under the video light up as it reaches them. Click a step to play from there. Where a section shows more than one way, the tabs above the steps switch between them.
@@ -753,14 +773,21 @@ The inbox, scrolled right to show Reference and Item.
 
 The reference and item number identify a report; the owner key is still required to read the inbox.
 
+## Uninstall the desktop app
+
+Quit XZ Mods first. Removing the desktop app leaves your USB sticks as they are. To take XZ Mods off a stick too, [remove it from the USB](#remove-xz-mods-from-a-usb) before you uninstall the app.
+
+- **Windows.** Open **Uninstall XZ Mods** in the XZ Mods Start menu folder, or use **Installed apps** in Windows Settings. An upgrade keeps local backups. A full uninstall removes the app, its shortcut and the numbered resource backups it recognises. For a portable copy, close the app and remove its extracted folder.
+- **macOS.** Open **Uninstall XZ Mods.command** next to the app on the disk image. It checks the copy in **Applications** and asks before removing it. A second prompt lets you keep or remove the app's settings, logs, downloaded versions and cache on this Mac.
+
 ## Desktop language
 
 Choose **Language / Idioma** below the navigation to open XZ language setup. It detects the bundled offline catalogs, lets you choose a language, imports an optional JSON catalog, then applies the text so you can verify it on screen. No account or translation service is required. This setting belongs to XZ Mods only.
 
 Coverage counts describe extracted desktop and manual text. Machine translations require language review. Export a catalog to review text offline; import rejects changed sources, missing placeholders and altered printed control names. After a source change, regenerate all languages against a fresh source snapshot.
 
-For local generation, open the independent provider section. Detect saved resources, enter the Python executable and Small100 model folder, then choose **Connect and live verify**. The test translates a sentence into all 14 languages. **Install pinned dependencies** creates an XZ-only Python environment using the selected Python and installs the pinned provider packages. It needs network access for those packages, but translation runs locally without credentials or paid services. The Small100 folder must already contain model.bin, shared_vocabulary.json and sentencepiece.bpe.model.
+For local generation, open the independent provider section. Detect saved resources, enter the Python executable and Small100 model folder, then choose **Connect and live verify**. The test translates a sentence into all 15 languages. **Install pinned dependencies** creates an XZ-only Python environment using the selected Python and installs the pinned provider packages. It needs network access for those packages, but translation runs locally without credentials or paid services. The Small100 folder must already contain model.bin, shared_vocabulary.json and sentencepiece.bpe.model.
 
 Choose **Generate all languages** to resume the full corpus. Progress and logs remain in the XZ application data directory. **Cancel translation** stops this job and retains checkpoints. Publication replaces the complete language set only after every locale passes structural validation. This does not establish native-speaker approval. The packaged source snapshot belongs to this XZ release; updating the app supplies a new snapshot.
 
-Printed hardware names such as [[CUE]], [[SHIFT]], [[SYNC]], [[MENU]] and [[BACK]] stay as printed. Track names and stock alerts are not translated. Arabic uses browser right-to-left text layout; fonts come from the operating system. Pictures of the player's screens keep their English labels. The MODS menu on the player has its own language choice, under MODS > EXTRAS > LANGUAGE ([Language](extras#language)); choosing a desktop language does not change it.
+Printed hardware names such as [[CUE]], [[SHIFT]], [[SYNC]], [[MENU]] and [[BACK]] stay as printed. Track names and stock alerts are not translated. Arabic and Hebrew use browser right-to-left text layout; fonts come from the operating system. Pictures of the player's screens keep their English labels. The MODS menu on the player has its own language choice, under MODS > EXTRAS > LANGUAGE ([Language](extras#language)); choosing a desktop language does not change it.

@@ -33,7 +33,7 @@ The XDJ-XZ from above: the browse section with the touch screen at the top centr
 | Key | Action with XZ Mods |
 |---|---|
 | [[MENU]] press | Opens MODS on the play screen, the SOURCE screen, the INFO screen and the SHORTCUT screen {experimental}. Everywhere else it keeps its normal job. In MODS it closes MODS. |
-| [[MENU]] hold | Opens the player's own UTILITY, in both interfaces. |
+| [[MENU]] hold | Opens UTILITY. CLASSIC keeps the XZ's original settings screen. MODERN shows the shared settings list, also available by tapping UTILITY in MODS in either interface. |
 | [[BACK]] | Goes up one level. In MODS it steps from an open item to its page, then to the section rail. |
 | [[TURN]] Rotary selector, turn | Moves the highlight to the next card, row or button in MODS. On a beat jump pair, after a push, it steps the jump size. |
 | [[PUSH]] Rotary selector, push | Opens or changes the highlighted item in MODS. |
@@ -74,6 +74,7 @@ Both slots at their defaults. A press switches the interface, and SHIFT + press 
 | VJ.TOOLS SCREEN | Switches the VJ.Tools screen on and off. Without an enabled, connected VJ.Tools link it says so instead. |
 | STEMS | Does what the STEMS button on the screen does: steps the stem buttons through their places in 2 DECKS, and shows or hides them in MODERN's 4 DECKS. |
 | DECK VIEW | Steps DECK VIEW: 2 DECKS, 4 DECKS in number order 1 2 3 4, 4 DECKS in mixer order 3 1 2 4, then 2 DECKS again. It saves the choice, and the play screen shows the new view at once. |
+| MODS OFF | Temporarily hides XZ Mods overlays and custom controls for this session without stopping audio, clearing decks 3 and 4, Link or the recording tracklist, or writing MODS OFF to the USB. Press the button again to turn XZ Mods back on. |
 | NOTHING | The button does nothing. |
 
 > **Tip.** With the default INTERFACE on a plain press, you can always get back to MODS without touching the screen: press [[MENU]] on the play screen, or switch interface with the button above [[LINK]] and press [[MENU]] there.

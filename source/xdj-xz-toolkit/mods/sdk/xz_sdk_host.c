@@ -4,6 +4,8 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "xz_sdk_host_internal.h"
+#include "xz_jog_ipc.h"
+#pragma weak xz_jog_ipc_set_foreground_pid
 #include "../kart/xz_kart_runtime.h"
 
 #include <errno.h>
@@ -590,7 +592,7 @@ static int child_slot_available(uint32_t kind)
 }
 
 static int build_environment(const char *stage_path, const char *kind,
-                             char *output[XZ_ENVIRONMENT + 3u],
+                             char *output[XZ_ENVIRONMENT + 7u],
                              char package_variable[XZ_SDK_PATH + 32u],
                              char kind_variable[64])
 {
@@ -608,7 +610,8 @@ static int build_environment(const char *stage_path, const char *kind,
             strncmp(entry, "XZ_SDK_PACKAGE_ROOT=", 20u) == 0 ||
             strncmp(entry, "XZ_SDK_KIND=", 12u) == 0 ||
             strncmp(entry, "XZ_KART_INPUT_", 14u) == 0 ||
-            strncmp(entry, "XZ_KART_SDK_DISPLAY=", 20u) == 0) {
+            strncmp(entry, "XZ_KART_SDK_DISPLAY=", 20u) == 0 ||
+            strncmp(entry, "XZ_JOG_IPC_SOCKET=", 18u) == 0) {
             continue;
         }
         if (count >= XZ_ENVIRONMENT) {
@@ -630,7 +633,7 @@ static int spawn_staged(const struct xz_sdk_stage *stage, uint32_t kind, const c
     sigset_t empty;
     sigset_t defaults;
     char *arguments[2];
-    char *environment[XZ_ENVIRONMENT + 6u];
+    char *environment[XZ_ENVIRONMENT + 7u];
     struct xz_kart_launch kart_launch;
     char package_variable[XZ_SDK_PATH + 32u];
     char kind_variable[64];
@@ -657,6 +660,12 @@ static int spawn_staged(const struct xz_sdk_stage *stage, uint32_t kind, const c
             environment[n++] = kart_launch.epoch_env;
             environment[n++] = kart_launch.mask_env;
         }
+        environment[n] = NULL;
+    }
+    if (kind == XZ_SDK_APPLICATION) {
+        size_t n = 0;
+        while (environment[n]) ++n;
+        environment[n++] = (char *)("XZ_JOG_IPC_SOCKET=" XZ_JOG_IPC_SOCKET);
         environment[n] = NULL;
     }
     if (posix_spawn_file_actions_init(&actions) != 0) {
@@ -916,6 +925,11 @@ static int run_package(uint32_t index, int automatic, int persist)
                XZ_SHA256_BYTES);
         child->source = package->source;
         child->stage = stage;
+        if (child->kind == XZ_SDK_APPLICATION && xz_jog_ipc_set_foreground_pid) {
+            pid_t pg = getpgid(process);
+            int32_t safe_pgid = (pg == process && pg != getpgrp()) ? (int32_t)pg : 0;
+            xz_jog_ipc_set_foreground_pid((int32_t)process, safe_pgid);
+        }
     }
     set_package_state(index, XZ_SDK_RUNNING, "running");
     set_message(NULL);
@@ -999,6 +1013,9 @@ static void finish_child(struct xz_child *child, int wait_status,
     char detail[96];
     uint32_t state = XZ_SDK_READY;
     if (child->kind == XZ_SDK_APPLICATION) {
+        if (xz_jog_ipc_set_foreground_pid) {
+            xz_jog_ipc_set_foreground_pid(0, 0);
+        }
         atomic_store_explicit(&foreground_reserved, 0, memory_order_release);
     }
     if (child->stop_reason == XZ_STOP_MANUAL) {
@@ -1361,6 +1378,9 @@ void xz_sdk_host_stop(void)
             return;
         }
         memset(&manager, 0, sizeof(manager));
+        if (xz_jog_ipc_set_foreground_pid) {
+            xz_jog_ipc_set_foreground_pid(0, 0);
+        }
         atomic_store_explicit(&foreground_reserved, 0, memory_order_release);
         pthread_mutex_unlock(&manager_mutex);
     }

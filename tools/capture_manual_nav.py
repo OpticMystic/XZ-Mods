@@ -17,7 +17,12 @@ from shell_sources import SHELL_SOURCES
 from ui_sources import UI_SOURCES
 
 
+LINUX_RUN = ['wsl', '-d', 'Ubuntu', '--'] if sys.platform == 'win32' else []
+
+
 def linux(path):
+    if not LINUX_RUN:
+        return str(Path(path).resolve())
     path = str(Path(path).resolve()).replace('\\', '/')
     return '/mnt/' + path[0].lower() + path[2:]
 
@@ -32,7 +37,7 @@ def build(zig, exe):
         'ui/layered_wave.c', 'key/control.c', 'key/browser.c', 'key/catalog.c', 'key/traffic.c',
         'arcade/wave_rider.c', 'shell/nav_wave_source.c', 'arcade/wave_rider_render.c', 'arcade/wave_rider_art.c', 'arcade/game_motion_draw.c', 'arcade/game_feel_art.c', 'arcade/game_font.c', 'arcade/arcade.c', 'arcade/render.c', 'arcade/input.c', 'arcade/clock.c', 'arcade/native_clock.c',
         'audio/vendor/sha256/sha256.c', 'pc_control/stems.c', 'kart/xz_kart_input.c', 'kart/xz_kart_runtime.c'])
-    subprocess.run(['wsl', '-d', 'Ubuntu', '--', 'gcc', '-O1', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-std=c11', '-Wall', '-Wextra', '-Werror',
+    subprocess.run([*LINUX_RUN, 'gcc', '-O1', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-std=c11', '-Wall', '-Wextra', '-Werror',
         '-Wno-misleading-indentation', '-Wno-format-truncation', *[linux(p) for p in sorted(sources)], '-pthread', '-ldl', '-lm', '-o', linux(exe)], check=True)
 
 
@@ -52,7 +57,7 @@ class Capture:
         with wave.open(str(fixture/'44100.wav'), 'wb') as w:
             w.setparams((2,2,44100,0,'NONE','not compressed'))
             w.writeframes(bytes(44100*2*2*2))
-        self.proc = subprocess.Popen(["wsl", "-d", "Ubuntu", "--", linux(exe), linux(self.raw), linux(self.background)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.proc = subprocess.Popen([*LINUX_RUN, linux(exe), linux(self.raw), linux(self.background)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.t = 0
         self.timeline = []
         self.frames = []
@@ -359,7 +364,7 @@ def main():
     sheet.save(a.out/'contact-sheet.png')
     if inputs() != captured_inputs:
         raise RuntimeError('sources changed during capture; discard this batch and rerun')
-    manifest = {'schema': 2, 'reused_binary': bool(a.exe), 'toolchain': {'host': subprocess.check_output(['wsl','-d','Ubuntu','--','gcc','-dumpfullversion'],text=True).strip(), 'zig': subprocess.check_output([str(Path(a.zig).resolve()), 'version'], text=True).strip(), 'python': sys.version.split()[0], 'pillow': PIL.__version__}, 'device_access': False, 'installed': False, 'timing': 'script clock; complete real C redraw after input and each 12ms (shell_runtime.h live-frame cadence) during holds; identical adjacent pixels deduplicated',
+    manifest = {'schema': 2, 'reused_binary': bool(a.exe), 'toolchain': {'host': subprocess.check_output([*LINUX_RUN, 'gcc', '-dumpfullversion'],text=True).strip(), 'zig': subprocess.check_output([str(Path(a.zig).resolve()), 'version'], text=True).strip(), 'python': sys.version.split()[0], 'pillow': PIL.__version__}, 'device_access': False, 'installed': False, 'timing': 'script clock; complete real C redraw after input and each 12ms (shell_runtime.h live-frame cadence) during holds; identical adjacent pixels deduplicated',
                 'source_sha256': captured_inputs, 'flows': counts,
                 'outputs_sha256': {f.relative_to(a.out).as_posix(): hashlib.sha256(f.read_bytes()).hexdigest() for f in sorted(a.out.rglob('*')) if f.is_file() and f.name != 'manifest.json'}}
     (a.out/'manifest.json').write_text(json.dumps(manifest, indent=2)+'\n')

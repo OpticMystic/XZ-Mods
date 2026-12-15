@@ -57,7 +57,12 @@ int main(void){
  s=(struct xz_touch_status){1,{0,0,0},675,10};xz_native_touch_dispatch(&touch,&solver,&s,NULL,stock);assert(action.kind==XZ_UI_STEMS_OVERLAY);s.down=0;xz_native_touch_dispatch(&touch,&solver,&s,NULL,stock);
  s=(struct xz_touch_status){1,{0,0,0},760,10};xz_native_touch_dispatch(&touch,&solver,&s,NULL,stock);assert(touch.visible);s.down=0;xz_native_touch_dispatch(&touch,&solver,&s,NULL,stock);
  xz_ui_navigate(&ui,XZ_UI_METRICS_SETUP);model.metrics=sample;assert(xz_ui_render(&ui,&model,pixels+1,800*480,800));
- struct xz_ui_widget widgets[XZ_UI_WIDGETS];size_t count=xz_ui_layout(&ui,&model,widgets);int verify=0;for(size_t i=0;i<count;i++)verify+=widgets[i].kind==XZ_UI_METRICS_CHECK;assert(verify==1);
+ struct xz_ui_widget widgets[XZ_UI_WIDGETS];size_t count=xz_ui_layout(&ui,&model,widgets);int verify=0,toggle=0;
+ for(size_t i=0;i<count;i++){
+  verify+=widgets[i].kind==XZ_UI_METRICS_CHECK;toggle+=widgets[i].kind==XZ_UI_METRICS_TOGGLE;
+  for(size_t j=i+1;j<count;j++)assert(!(widgets[i].x<widgets[j].x+widgets[j].w&&widgets[j].x<widgets[i].x+widgets[i].w&&widgets[i].y<widgets[j].y+widgets[j].h&&widgets[j].y<widgets[i].y+widgets[i].h));
+ }
+ assert(verify==1&&toggle==1);
  model.metrics.valid|=XZ_METRICS_AUDIO;model.metrics.key_active_mask=15;
  model.metrics.worker[0]=(struct xz_worker_load){.samples=256,.p99_us=1200,.max_us=1800,.sampled_ms=1000};
  model.metrics.worker[1]=(struct xz_worker_load){.samples=256,.p99_us=UINT32_MAX,.max_us=UINT32_MAX,.sampled_ms=1000};

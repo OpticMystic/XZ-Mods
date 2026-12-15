@@ -2,6 +2,12 @@
 #include "traffic.h"
 #include "../runtime.h"
 #include <string.h>
+#ifndef _WIN32
+extern int xz_mods_is_off(void) __attribute__((weak));
+static inline int mods_is_off(void){return xz_mods_is_off&&xz_mods_is_off();}
+#else
+static inline int mods_is_off(void){return 0;}
+#endif
 #define TRAFFIC 0x17c58cu
 static int (*original)(void *);
 static unsigned packed_master;
@@ -25,6 +31,7 @@ void xz_key_traffic_master(const struct xz_playing_key *key){
     __atomic_store_n(&packed_master,packed,__ATOMIC_RELEASE);
 }
 static int hook(void *ctx){
+    if(mods_is_off())return original(ctx);
     int result=original(ctx);__atomic_add_fetch(&xz_mods_key_traffic_proof_v1.calls,1,__ATOMIC_RELAXED);
     unsigned packed=__atomic_load_n(&packed_master,__ATOMIC_ACQUIRE);
     uintptr_t base=(uintptr_t)ctx;

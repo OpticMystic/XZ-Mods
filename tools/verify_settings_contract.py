@@ -1,9 +1,9 @@
 """Compare the packaged settings editor schema with its exact native C parser."""
 from pathlib import Path
 import argparse,json,subprocess,tempfile,sys
-p=argparse.ArgumentParser(description=__doc__);p.add_argument('--resources',type=Path,required=True);p.add_argument('--toolkit',type=Path,required=True);a=p.parse_args()
+p=argparse.ArgumentParser(description=__doc__);p.add_argument('--resources',type=Path,required=True);p.add_argument('--toolkit',type=Path,required=True);p.add_argument('--cc',default='gcc');p.add_argument('--zig',type=Path);a=p.parse_args()
 sys.path.insert(0,str(a.toolkit.resolve()));from builder import usb_settings
-schema=usb_settings.contract(a.resources);native=a.resources.resolve()/'source/xdj-xz-toolkit/mods'
+schema=usb_settings.contract(a.resources);native=a.toolkit.resolve()/'mods'
 with tempfile.TemporaryDirectory(prefix='xz-settings-contract-') as folder:
  root=Path(folder);code=root/'contract.c';exe=root/'contract'
  code.write_text('''#include "settings.h"
@@ -13,7 +13,8 @@ int main(int argc,char **argv){struct xz_settings s;char text[1024];
 if(argc==1){xz_settings_default(&s);int n=xz_settings_format(&s,text,sizeof(text));if(n<0)return 3;fputs(text,stdout);return 0;}
 FILE *f=fopen(argv[1],"rb");if(!f)return 2;size_t n=fread(text,1,1023,f);fclose(f);text[n]=0;return xz_settings_parse(text,&s)?1:0;}
 ''')
- subprocess.run(['gcc','-std=c11','-O1','-I',str(native),str(code),str(native/'settings.c'),'-o',str(exe)],check=True)
+ compiler=[str(a.zig.resolve()),'cc'] if a.zig else [a.cc]
+ subprocess.run([*compiler,'-std=c11','-O1','-I',str(native),str(code),str(native/'settings.c'),'-o',str(exe)],check=True)
  expected=usb_settings.serialize(usb_settings.defaults(schema),schema)
  assert subprocess.check_output([str(exe)])==expected,'Native defaults differ from editor schema'
  cases=[expected]

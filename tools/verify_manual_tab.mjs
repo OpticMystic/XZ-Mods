@@ -20,7 +20,7 @@ import { killBrowser } from './kill_browser.mjs';
 const app = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 // The Tauri host as far as the app asks at start; nothing here writes anywhere.
-function installMock() {
+function installMock(version) {
   const fx = window.fx = { csp: [], calls: [] };
   document.addEventListener('securitypolicyviolation', event => fx.csp.push(event.violatedDirective + ' ' + (event.blockedURI || 'inline') + ' ' + (event.sourceFile || '').split('/').pop() + ':' + event.lineNumber));
   const results = {
@@ -32,7 +32,7 @@ function installMock() {
   window.__TAURI__ = { core: { invoke: async (command, args) => {
     fx.calls.push(command);
     if (command === 'translation_action') { fx.providerAction = args.action; return args.action === 'detect' ? {python:'C:/XZ/python/Scripts/python.exe',model:'C:/XZ/model'} : {running:false,ok:true}; }
-    if (command === 'app_information') return { version: '0.5.0-preview.22.10', platform: 'windows', installed: true, update_channel: 'stable', release_page: 'https://github.com/OpticMystic/XZ-Mods/releases/latest', portable_url: '', release_notes: { releases: [] } };
+    if (command === 'app_information') return { version, platform: 'windows', installed: true, update_channel: 'stable', release_page: 'https://github.com/OpticMystic/XZ-Mods/releases/latest', portable_url: '', release_notes: { releases: [] } };
     if (command === 'check_app_update') return { phase: 'current', message: 'Up to date' };
     if (command === 'support_reports') return { reports: [], limit: 200, migrated: 0 };
     if (command === 'support_check_statuses') return { checked: 0, failed: 0, updated: [], unseen: [] };
@@ -103,7 +103,8 @@ try {
   };
   const ok = label => { passed++; console.log('ok', label); };
   await send('Runtime.enable'); await send('Log.enable'); await send('Page.enable');
-  await send('Page.addScriptToEvaluateOnNewDocument', { source: '(' + installMock + ')();' });
+  const { version } = JSON.parse(await readFile(join(app, 'src-tauri/tauri.conf.json'), 'utf8'));
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: '(' + installMock + ')(' + JSON.stringify(version) + ');' });
   const size = (width, height) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
   const motion = value => send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value }] });
   await size(1280, 860);
@@ -591,7 +592,7 @@ try {
     await open();
     await evaluate(`openManual('four-decks')`);
     await waitFor(`manualPage.state().slug==='four-decks'`, 'app shot');
-    await evaluate(`document.activeElement.blur();const card=document.getElementById('card');card.scrollTo(0,0);(()=>{const x=[...document.querySelectorAll('.mx')].find(b=>!b.hidden);const r=x?.getBoundingClientRect();if(r&&r.bottom>innerHeight-12)card.scrollTo(0,Math.round(r.bottom-innerHeight+28));})()`);
+    await evaluate(`document.activeElement.blur();const card=document.getElementById('card');card.scrollTo(0,0);(()=>{const x=[...document.querySelectorAll('.mx')].find(b=>!b.hidden);const r=x?.getBoundingClientRect();if(r&&r.bottom>innerHeight-12)card.scrollTo(0,Math.round(r.bottom-innerHeight+12));})()`);
     await sleep(1600);
     const image = await send('Page.captureScreenshot', { format: 'png', clip: { x: 0, y: await evaluate('scrollY'), width: 1100, height: 760, scale: 1 } });
     await motion('no-preference');

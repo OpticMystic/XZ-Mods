@@ -45,9 +45,9 @@ static int live_bar(const struct xz_ui_deck *d){
 static void live_stem_slot(const struct xz_ui_scene *s,struct xz_ui_widget a,uint32_t color,const struct xz_ui_deck *d){
  const struct xz_theme_palette *p=s->p;
  uint32_t bg=xz_blend(p->bg,p->ink,20);
- xz_frame(s->c,s->m->theme,a,bg,0);
+ xz_frame(s->c,s->c.theme,a,bg,0);
  struct xz_canvas body=xz_sub(s->c,a.x+2,a.y+2,a.w-4,a.h-4);
- int radius=s->m->theme==XZ_THEME_LCARS?body.height/2:3,x0=0,x1=0;
+ int radius=s->c.theme==XZ_THEME_LCARS?body.height/2:3,x0=0,x1=0;
  xz_round_rect(body,0,0,body.width,body.height,radius,15,bg);
  if(live_bar(d)){
   if(d->live.moving){
@@ -87,9 +87,9 @@ void xz_ui_stem_rows(const struct xz_ui_scene *s) {
   if(a.kind==XZ_UI_LOCAL_STEM_SETUP_OPEN&&d->live_level)level=0; /* live stems' words: not a button */
   int fill=(int)(level*(a.w-4)+.5f);
   uint32_t bg=xz_blend(p->bg,p->ink,20);
-  xz_frame(s->c,s->m->theme,a,bg,0);
+  xz_frame(s->c,s->c.theme,a,bg,0);
   struct xz_canvas body=xz_sub(s->c,a.x+2,a.y+2,a.w-4,a.h-4);
-  int radius=s->m->theme==XZ_THEME_LCARS?body.height/2:3;
+  int radius=s->c.theme==XZ_THEME_LCARS?body.height/2:3;
   xz_round_rect(body,0,0,body.width,body.height,radius,15,bg);
   if(fill>0) {
    struct xz_canvas filled=body;filled.width=fill;

@@ -26,7 +26,7 @@ def resources():
     if not configured:raise ValueError('Builder resources are not configured')
     return Path(configured).resolve()
 
-VERSION='0.7.2'
+VERSION='0.8.0'
 SOURCE_FORMATS=['WAV','AIFF','FLAC','MP3']
 # 96 kHz roles are capped at 4096 pages; resample_poly(320/147) output is ceil(frames*320/147).
 MAX_SOURCE_FRAMES=overcue_writer.MAX_FRAMES*147//320
@@ -253,15 +253,39 @@ def _dispatch(request,job,loader_resources=None,settings_change=None,loader_iden
         report=layered_waveforms.prepare(volume,job);failed=report['failed']
         return {'format':'layered-waveforms/1','usb_root':str(volume),**report,
             'failed':failed[:50],'failed_count':len(failed),'requires_new_runtime':True,'hardware_verified':False}
-    if method in ('inspect_usb','read_usb_settings','save_usb_settings','update_usb','restore_usb_loader'):
+    if method in ('inspect_usb','read_usb_settings','save_usb_settings','update_usb','restore_usb_loader','preview_uninstall_usb','uninstall_usb'):
         from . import managed_usb
         volume=request['volume']
         if method=='inspect_usb':return managed_usb.inspect(volume,resources())
         if method=='read_usb_settings':
             from . import mod_versions
             return {'identity':managed_usb.identity(volume),'settings':managed_usb.read_settings(volume,mod_versions.settings_resources(volume,resources()))}
+        if method in ('preview_uninstall_usb','uninstall_usb'):
+            for flag in ('include_settings','include_games','include_stems'):
+                if not isinstance(request.get(flag,False),bool):
+                    raise ValueError('Uninstall options must be booleans')
+        if method=='preview_uninstall_usb':
+            plan=managed_usb.preview_uninstall_usb(
+                volume,job=job,
+                include_settings=request.get('include_settings',False),
+                include_games=request.get('include_games',False),
+                include_stems=request.get('include_stems',False))
+            # Show every path. The confirmation sends the digest, never the file list.
+            plan.pop('dirs')
+            plan['files']=[{'path':f['path']} for f in plan['files']]
+            return plan
         observed=request['expected_identity']
         managed_usb.check_target(volume,observed)
+        if method=='uninstall_usb':
+            result=managed_usb.uninstall_usb(
+                volume,observed,request['expected_plan'],job,
+                include_settings=request.get('include_settings',False),
+                include_games=request.get('include_games',False),
+                include_stems=request.get('include_stems',False))
+            result.pop('removed_files')
+            try:result['inspection']=managed_usb.inspect(volume,resources())
+            except (ValueError,OSError):pass  # The write succeeded. Let the dashboard refresh independently.
+            return result
         if method=='save_usb_settings':
             from . import mod_versions
             return managed_usb.save_settings(volume,observed,request['expected_revision'],request['values'],mod_versions.settings_resources(volume,resources()),job)

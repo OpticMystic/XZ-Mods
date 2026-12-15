@@ -10,6 +10,13 @@ sys.path.insert(0,str(Path(__file__).resolve().parent))
 import build_manual as bm
 REAL_MODS=bm.MODS
 
+used=set()
+assert [bm.figure_anchor('modern:play-full',used) for _ in range(3)]==[
+    'fig-modern-play-full','fig-modern-play-full-2','fig-modern-play-full-3']
+assert bm.figure_anchor('modern:play-full',set())=='fig-modern-play-full'
+assert bm.figure_anchor('modern:play-full-2',used)=='fig-modern-play-full-2-2'
+print('ok repeated figures keep the first link and get unique anchors within the chapter')
+
 def write(path,text):
     path.parent.mkdir(parents=True,exist_ok=True)
     path.write_bytes(text if isinstance(text,bytes) else text.encode('utf-8'))

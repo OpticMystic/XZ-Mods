@@ -8,8 +8,9 @@ import re
 import zipfile
 
 PIN_PATH = Path(__file__).with_name('quad-profile.sha256')
-PROFILE_SHA256 = PIN_PATH.read_text().strip() if PIN_PATH.is_file() else '8150675c1d41300c764da10e8af0604febd66a1d4c5c36ec6b8609beb59cbc1d'
-RETAINED_PROFILES = frozenset({'acf25f5f7f85857b282cca1a6d3ed78f928ba9dad1ecb22e5596fd0e228cc6cd',
+PROFILE_SHA256 = PIN_PATH.read_text().strip() if PIN_PATH.is_file() else '4cf1d64c353e5994e2db9d66fccb2ba2ea5a7340f378a8ad7176a99ca693ce0e'
+RETAINED_PROFILES = frozenset({'8150675c1d41300c764da10e8af0604febd66a1d4c5c36ec6b8609beb59cbc1d',
+    'acf25f5f7f85857b282cca1a6d3ed78f928ba9dad1ecb22e5596fd0e228cc6cd',
     '5dc8420832890e05bcd1caed7f11b75d8e4bceabe3d57edb9c2768b2243fb684',
     '89146ef351a425105702ddd96be133803a1b0954398dfdb91617c2dfe8733bdd',
     '99b22b583acf456c58fd7702f84a6170d795bd5741c55241006bc031483a3462',
@@ -41,6 +42,15 @@ RETAINED_PROFILES = frozenset({'acf25f5f7f85857b282cca1a6d3ed78f928ba9dad1ecb22e
 REQUIRED = {'bootstrap.sh', 'runtime/libxz-mods.so', 'runtime/libxz-receiver.so',
             'runtime/source.zip', 'runtime/quad/xz-auto-bridge',
             'runtime/quad/xz_hub_depth.ko', 'runtime/quad/detach'}
+REQUIRED_V3 = {'bootstrap.sh', 'runtime/libxz-mods.so', 'runtime/libxz-receiver.so',
+               'licenses/SOURCE-OFFER.txt', 'runtime/quad/xz-auto-bridge',
+               'runtime/quad/xz_hub_depth.ko', 'runtime/quad/detach'}
+REDUNDANT_SOURCE_ARCHIVES = (
+    'runtime/source.zip',
+    'licenses/xz-hub-source.tar.gz',
+    'licenses/xz-network-client-source.tar.gz',
+    'licenses/source/xz-link-peer-source.tar.gz',
+)
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
@@ -73,12 +83,20 @@ def verified_files(resources, expected=None):
     if not re.fullmatch('[0-9a-f]{64}', digest) or digest not in trusted or manifest.get('quad_package_sha256') != digest:
         raise ValueError('Quad profile digest mismatch')
     profile = json.loads(raw)
-    if profile['schema'] != 'xz-quad-package/2' or profile['firmware'] != 'XDJ-XZ 1.26' or profile['distribution'] != 'public-beta' or profile['profile'] != 'experimental-quad':
+    schema = profile.get('schema')
+    if schema not in ('xz-quad-package/2', 'xz-quad-package/3') or profile['firmware'] != 'XDJ-XZ 1.26' or profile['distribution'] != 'public-beta' or profile['profile'] != 'experimental-quad':
         raise ValueError('Incorrect quad contract/profile')
     if profile.get('restrictions') or profile.get('music_removal_supported') is not False:
         raise ValueError('Private binding or unsupported music-removal claim')
-    if not REQUIRED <= profile['resources'].keys():
+    req_set = REQUIRED if schema == 'xz-quad-package/2' else REQUIRED_V3
+    if not req_set <= profile['resources'].keys():
         raise ValueError('Incomplete quad helper closure')
+    if schema == 'xz-quad-package/3':
+        if (root / 'source').exists():
+            raise ValueError('Slim quad profile forbids bundled source tree')
+        for redundant in REDUNDANT_SOURCE_ARCHIVES:
+            if redundant in profile['resources'] or (root / redundant).exists():
+                raise ValueError('Slim quad profile forbids bundled source archive: ' + redundant)
     if manifest != {**profile['runtime_manifest'], 'quad_package_sha256': digest}:
         raise ValueError('Quad runtime manifest changed')
     files = {name: _read(root, name) for name in profile['resources']}
@@ -104,7 +122,10 @@ def verified_files(resources, expected=None):
     actual_runtime = {p.relative_to(root).as_posix() for p in (root / 'runtime').rglob('*') if p.is_file()}
     if expected_runtime != actual_runtime:
         raise ValueError('Quad runtime file membership mismatch')
-    for field, name in [('runtime_sha256', 'runtime/libxz-mods.so'), ('receiver_sha256', 'runtime/libxz-receiver.so'), ('bootstrap_sha256', 'bootstrap.sh'), ('source_zip_sha256', 'runtime/source.zip')]:
+    manifest_checks = [('runtime_sha256', 'runtime/libxz-mods.so'), ('receiver_sha256', 'runtime/libxz-receiver.so'), ('bootstrap_sha256', 'bootstrap.sh')]
+    if schema == 'xz-quad-package/2':
+        manifest_checks.append(('source_zip_sha256', 'runtime/source.zip'))
+    for field, name in manifest_checks:
         if manifest.get(field) != profile['resources'][name]:
             raise ValueError('Incorrect paired manifest: ' + field)
     if manifest.get('source_commit') != profile['source_commit'] or manifest.get('firmware') != profile['firmware']:
@@ -118,19 +139,34 @@ def verified_files(resources, expected=None):
             raise ValueError('Incomplete component evidence: ' + component)
         if not set(evidence['source_paths'] + evidence['license_paths']) <= profile['source_files'].keys():
             raise ValueError('Missing corresponding source/license: ' + component)
-    with zipfile.ZipFile(io.BytesIO(files['runtime/source.zip'])) as archive:
-        names = archive.namelist()
-        if len(names) != len(set(names)) or set(names) != profile['source_files'].keys():
-            raise ValueError('Corresponding source membership mismatch')
-        for name in names:
-            safe_name(name)
-            if (archive.getinfo(name).external_attr >> 16) & 0o170000 == 0o120000 or sha(archive.read(name)) != profile['source_files'][name]:
-                raise ValueError('Corresponding source identity mismatch')
+    if schema == 'xz-quad-package/2':
+        with zipfile.ZipFile(io.BytesIO(files['runtime/source.zip'])) as archive:
+            names = archive.namelist()
+            if len(names) != len(set(names)) or set(names) != profile['source_files'].keys():
+                raise ValueError('Corresponding source membership mismatch')
+            for name in names:
+                safe_name(name)
+                if (archive.getinfo(name).external_attr >> 16) & 0o170000 == 0o120000 or sha(archive.read(name)) != profile['source_files'][name]:
+                    raise ValueError('Corresponding source identity mismatch')
+    else:
+        archives = profile.get('source_archives')
+        if not isinstance(archives, dict) or 'runtime/source.zip' not in archives:
+            raise ValueError('Slim quad profile requires source_archives record')
+        for arch_name, arch_digest in archives.items():
+            safe_name(arch_name)
+            if not re.fullmatch('[0-9a-f]{64}', str(arch_digest)):
+                raise ValueError('Invalid source archive digest in slim quad profile')
+        if 'source_zip_sha256' in manifest and manifest['source_zip_sha256'] != archives['runtime/source.zip']:
+            raise ValueError('Incorrect paired manifest: source_zip_sha256')
+        offer_text = files['licenses/SOURCE-OFFER.txt'].decode('utf-8')
+        if profile['source_commit'] not in offer_text or any(d not in offer_text for d in archives.values()):
+            raise ValueError('Written source offer misses commit or archive digests')
     for dest, source in profile['payload'].items():
         safe_name(dest)
         if source not in files or dest in ('rbp.patched', 'mods-mode'):
             raise ValueError('Unsafe quad payload mapping')
-    required_payload = {'autoexec.sh':'bootstrap.sh', 'tools/libxz-mods.so':'runtime/libxz-mods.so', 'tools/libxz-directfb-hook.so':'runtime/libxz-receiver.so', 'licenses/xz-quad-source.zip':'runtime/source.zip', **{'tools/auto-bridge/'+n:'runtime/quad/'+n for n in ('xz-auto-bridge','xz_hub_depth.ko','detach')}}
+    source_entry = ('licenses/xz-quad-source.zip', 'runtime/source.zip') if schema == 'xz-quad-package/2' else ('licenses/SOURCE-OFFER.txt', 'licenses/SOURCE-OFFER.txt')
+    required_payload = {'autoexec.sh':'bootstrap.sh', 'tools/libxz-mods.so':'runtime/libxz-mods.so', 'tools/libxz-directfb-hook.so':'runtime/libxz-receiver.so', source_entry[0]:source_entry[1], **{'tools/auto-bridge/'+n:'runtime/quad/'+n for n in ('xz-auto-bridge','xz_hub_depth.ko','detach')}}
     if any(profile['payload'].get(k) != v for k,v in required_payload.items()):
         raise ValueError('Incomplete quad payload mapping')
     return profile, files

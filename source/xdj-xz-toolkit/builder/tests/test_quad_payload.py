@@ -1,5 +1,6 @@
 import hashlib,io,json,os,shutil,sys,tempfile,unittest,zipfile
 from pathlib import Path
+from unittest.mock import patch
 ROOT=Path(__file__).resolve().parents[2]
 WORK=Path(tempfile.gettempdir())
 sys.path.insert(0,str(ROOT))
@@ -141,4 +142,42 @@ class Tests(unittest.TestCase):
   with self.assertRaises(ValueError):q.verified_files(self.root)
  def test_install(self):
   target=Path(self.temp.name)/'copy';q.install(self.root,target,q.PROFILE_SHA256);q.verified_files(target)
+ def test_slim_v3_closure_stage_and_guards(self):
+  v3_root=Path(self.temp.name)/'v3'
+  boot=b'#!/bin/sh\n'+mv.OTA_GATE+b'\ntrue\nfi\n'
+  arm=bytearray(20);arm[:6]=b'\x7fELF\x01\x01';arm[18]=40
+  commit='2b49d1e01846fe7a44b2686382fb8c7ab5876ae6'
+  source_digest=q.sha(b'synthetic v3 source archive')
+  offer=f'XZ Mods Source Offer\nCommit: {commit}\nruntime/source.zip SHA-256: {source_digest}\n'.encode('utf-8')
+  files={
+   'bootstrap.sh':boot,
+   'runtime/libxz-mods.so':bytes(arm),
+   'runtime/libxz-receiver.so':bytes(arm),
+   'runtime/xz-updater':b'synthetic updater',
+   'runtime/quad/xz-auto-bridge':b'bridge',
+   'runtime/quad/xz_hub_depth.ko':b'module',
+   'runtime/quad/detach':b'detach',
+   'runtime/quad/contract.json':b'{"synthetic":true}',
+   'licenses/SOURCE-OFFER.txt':offer,
+   'licenses/nested/NOTICE':b'owned notice',
+  }
+  payload={'autoexec.sh':'bootstrap.sh','tools/libxz-mods.so':'runtime/libxz-mods.so','tools/libxz-directfb-hook.so':'runtime/libxz-receiver.so','licenses/SOURCE-OFFER.txt':'licenses/SOURCE-OFFER.txt',**{'tools/auto-bridge/'+n:'runtime/quad/'+n for n in ('xz-auto-bridge','xz_hub_depth.ko','detach')}}
+  components={name:{'resource':resource,'sha256':q.sha(files[resource]),'source_paths':['owned/source.c'],'license_paths':['LICENSE'],'evidence_refs':['synthetic-host-fixture']} for name,resource in [('runtime','runtime/libxz-mods.so'),('receiver','runtime/libxz-receiver.so'),('bridge','runtime/quad/xz-auto-bridge'),('module','runtime/quad/xz_hub_depth.ko'),('detach','runtime/quad/detach')]}
+  profile={'schema':'xz-quad-package/3','firmware':'XDJ-XZ 1.26','distribution':'public-beta','profile':'experimental-quad','music_removal_supported':False,'source_commit':commit,'application_sha256':q.sha(b'synthetic application'),'bootstrap_utf8':boot.decode(),'resources':{n:q.sha(b) for n,b in files.items()},'source_files':{'owned/source.c':q.sha(b's'),'LICENSE':q.sha(b'l')},'source_archives':{'runtime/source.zip':source_digest},'payload':payload,'components':components,'contract':{'path':'runtime/quad/contract.json','sha256':q.sha(files['runtime/quad/contract.json'])}}
+  profile['runtime_manifest']={'ota_updater_sha256':q.sha(files['runtime/xz-updater']),'firmware':profile['firmware'],'source_commit':commit,'source_zip_sha256':source_digest,**{field:q.sha(files[n]) for field,n in [('runtime_sha256','runtime/libxz-mods.so'),('receiver_sha256','runtime/libxz-receiver.so'),('bootstrap_sha256','bootstrap.sh')]}}
+  raw=enc(profile);pin=q.sha(raw)
+  manifest={**profile['runtime_manifest'],'quad_package_sha256':pin}
+  for n,b in {**files,'runtime/manifest.json':enc(manifest),'runtime/quad-package.json':raw}.items():
+   p=v3_root/n;p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(b)
+  parsed,verified=q.verified_files(v3_root,pin)
+  self.assertEqual(parsed['schema'],'xz-quad-package/3')
+  with patch.object(q,'PROFILE_SHA256',pin):
+   out=firmware.stage_payload(Path(self.temp.name)/'v3-stage',b'synthetic application',v3_root/'runtime/libxz-mods.so',v3_root/'runtime/libxz-receiver.so',v3_root/'bootstrap.sh')
+   self.assertEqual(out['licenses/SOURCE-OFFER.txt'],offer)
+  # Tampering with SOURCE-OFFER or reintroducing redundant archives must fail.
+  (v3_root/'licenses/SOURCE-OFFER.txt').write_bytes(offer.replace(source_digest.encode(),b'0'*64))
+  with self.assertRaises(ValueError):q.verified_files(v3_root,pin)
+  (v3_root/'licenses/SOURCE-OFFER.txt').write_bytes(offer)
+  (v3_root/'runtime/source.zip').write_bytes(b'bloated')
+  with self.assertRaisesRegex(ValueError,'forbids'):q.verified_files(v3_root,pin)
 if __name__=='__main__':unittest.main(verbosity=2)

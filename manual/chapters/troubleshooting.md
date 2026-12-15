@@ -45,7 +45,7 @@ Deck 1 has a track loaded that has no stems yet.
 3 @ 336,139 Deck state | The deck and why it has no stems.
 4 @ 500,185 Next step | The one thing to do.
 5 @ 507,20 Deck | Choose DECK 1 or DECK 2 to check the other deck.
-6 @ 372,356 CHECK THIS DECK AGAIN | Reads the deck again after you fixed it.
+6 @ 605,356 CHECK THIS DECK AGAIN | Reads the deck again after you fixed it.
 7 @ 656,425 State | The deck's stem state in a word or two.
 ```
 

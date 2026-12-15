@@ -73,6 +73,7 @@ enum xz_shell_browse_row_field {
  XZ_SHELL_RF_EDITED,                    /* the playlist (folder row) or its order comes from the shell's sidecar edits */
  XZ_SHELL_RF_TAGGED,                    /* tagged: the track is on this device's TAG LIST */
  XZ_SHELL_RF_STEMS,                     /* the USB catalog maps this track to a stem bundle */
+ XZ_SHELL_RF_ARTWORK,                   /* RGB565 square thumbnail (artwork, artwork_side) */
  XZ_SHELL_RF_COUNT
 };
 struct xz_shell_browse_row {
@@ -93,6 +94,8 @@ struct xz_shell_browse_row {
  int32_t date_added;                    /* yyyymmdd */
  int tagged;                            /* RF_TAGGED */
  int stems_available;
+ const uint16_t *artwork;               /* RGB565 square thumbnail, or NULL */
+ int artwork_side;
 };
 /* One memory point of the highlighted track for the CUE/LOOP LIST (XZ manual pp.81-82). */
 struct xz_shell_cue_entry {

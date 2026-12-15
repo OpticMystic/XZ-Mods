@@ -81,14 +81,6 @@
    "why": "Layout stress fixture with placeholder text."
   },
   {
-   "glob": "modern:settings-utility-unknown",
-   "why": "Looks the same as settings-utility-info."
-  },
-  {
-   "glob": "modern:settings-utility-mixer-unknown",
-   "why": "Looks the same as settings-utility-values."
-  },
-  {
    "glob": "modern:settings-shortcut-*",
    "why": "SHORTCUT states beyond the ones play-screen.md shows: empty, focus moves, long text and unknown values."
   },
@@ -594,6 +586,21 @@
    "path": "source/xdj-xz-toolkit/mods/shell_playlists.h",
    "chapter": "browse",
    "why": "playlists stored on the USB"
+  },
+  {
+   "path": "source/xdj-xz-toolkit/mods/shell_artwork.c",
+   "chapter": "browse",
+   "why": "MODERN album artwork decoding, LRU cache and toggle"
+  },
+  {
+   "path": "source/xdj-xz-toolkit/mods/sdk/xz_jog_ipc_server.c",
+   "chapter": "extras",
+   "why": "foreground USB app jog-wheel LCD IPC server"
+  },
+  {
+   "path": "source/xdj-xz-toolkit/builder/managed_usb.py",
+   "chapter": "desktop-app",
+   "why": "USB install, update and guarded uninstall plan"
   },
   {
    "path": "ui/index.html",

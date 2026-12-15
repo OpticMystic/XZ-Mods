@@ -1,6 +1,7 @@
 /* Renders the SHORTCUT and UTILITY fixtures to PPM files in argv[1]. Host only. */
 #include "fixtures.h"
 #include "settings_fixtures.h"
+#include "utility_sections.h"
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -68,15 +69,16 @@ int main(int argc, char **argv) {
  open_screen(&u,&m,XZ_SHELL_KEY_SHORTCUT);shot(&u,&m,"settings-shortcut-empty");
  m.settings_screen=fxs_reset();
 
- /* UTILITY */
+ /* UTILITY starts on the rail. Push before moving within the stock list. */
+ m.mods=&mods_model;
  open_screen(&u,&m,XZ_SHELL_KEY_MENU_HOLD);shot(&u,&m,"settings-utility-rail");
  push(&u,&m);turn(&u,&m,100);shot(&u,&m,"settings-utility-items-deep");
  turn(&u,&m,-100);turn(&u,&m,3);push(&u,&m);shot(&u,&m,"settings-utility-values");
- open_screen(&u,&m,XZ_SHELL_KEY_MENU_HOLD);turn(&u,&m,1);push(&u,&m);turn(&u,&m,3);push(&u,&m);shot(&u,&m,"settings-utility-values-writable");
- open_screen(&u,&m,XZ_SHELL_KEY_MENU_HOLD);turn(&u,&m,1);push(&u,&m);turn(&u,&m,4);push(&u,&m);turn(&u,&m,11);shot(&u,&m,"settings-utility-values-scrolled");
- open_screen(&u,&m,XZ_SHELL_KEY_MENU_HOLD);turn(&u,&m,1);push(&u,&m);turn(&u,&m,3);shot(&u,&m,"settings-utility-unknown");
- open_screen(&u,&m,XZ_SHELL_KEY_MENU_HOLD);turn(&u,&m,4);push(&u,&m);turn(&u,&m,3);shot(&u,&m,"settings-utility-mixer-unknown");
- open_screen(&u,&m,XZ_SHELL_KEY_MENU_HOLD);turn(&u,&m,100);push(&u,&m);shot(&u,&m,"settings-utility-info");
+ open_screen(&u,&m,XZ_SHELL_KEY_MENU_HOLD);push(&u,&m);turn(&u,&m,5);push(&u,&m);shot(&u,&m,"settings-utility-values-writable");
+ open_screen(&u,&m,XZ_SHELL_KEY_MENU_HOLD);push(&u,&m);turn(&u,&m,4);push(&u,&m);turn(&u,&m,11);shot(&u,&m,"settings-utility-values-scrolled");
+ open_screen(&u,&m,XZ_SHELL_KEY_MENU_HOLD);push(&u,&m);turn(&u,&m,14);shot(&u,&m,"settings-utility-unknown");
+ open_screen(&u,&m,XZ_SHELL_KEY_MENU_HOLD);push(&u,&m);turn(&u,&m,29);shot(&u,&m,"settings-utility-mixer-unknown");
+ open_screen(&u,&m,XZ_SHELL_KEY_MENU_HOLD);push(&u,&m);turn(&u,&m,3);shot(&u,&m,"settings-utility-info");
  fxs_item(XZ_SHELL_ITEM_QUANTIZE_BEAT)->label=wide;
  fxs_item(XZ_SHELL_ITEM_BEAT_JUMP_BEAT)->choices=(const char *const[]){"1/2","1","2","4","8",wide,"32","64"};
  fxs_item(XZ_SHELL_ITEM_VERSION)->choices=(const char *const[]){wide};
