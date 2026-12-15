@@ -1,3 +1,4 @@
 source/** -text whitespace=-blank-at-eol,-blank-at-eof,cr-at-eol
 source/**/*.ttf binary
 source/**/*.png binary
+*.command text eol=lf

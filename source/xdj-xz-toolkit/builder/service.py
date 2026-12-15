@@ -253,15 +253,33 @@ def _dispatch(request,job,loader_resources=None,settings_change=None,loader_iden
         report=layered_waveforms.prepare(volume,job);failed=report['failed']
         return {'format':'layered-waveforms/1','usb_root':str(volume),**report,
             'failed':failed[:50],'failed_count':len(failed),'requires_new_runtime':True,'hardware_verified':False}
-    if method in ('inspect_usb','read_usb_settings','save_usb_settings','update_usb','restore_usb_loader'):
+    if method in ('inspect_usb','read_usb_settings','save_usb_settings','update_usb','restore_usb_loader','preview_uninstall_usb','uninstall_usb'):
         from . import managed_usb
         volume=request['volume']
         if method=='inspect_usb':return managed_usb.inspect(volume,resources())
         if method=='read_usb_settings':
             from . import mod_versions
             return {'identity':managed_usb.identity(volume),'settings':managed_usb.read_settings(volume,mod_versions.settings_resources(volume,resources()))}
+        if method in ('preview_uninstall_usb','uninstall_usb'):
+            for flag in ('include_settings','include_games','include_stems'):
+                if not isinstance(request.get(flag,False),bool):
+                    raise ValueError('Uninstall options must be booleans')
+        if method=='preview_uninstall_usb':
+            return managed_usb.preview_uninstall_usb(
+                volume,
+                include_settings=request.get('include_settings',False),
+                include_games=request.get('include_games',False),
+                include_stems=request.get('include_stems',False))
         observed=request['expected_identity']
         managed_usb.check_target(volume,observed)
+        if method=='uninstall_usb':
+            result=managed_usb.uninstall_usb(
+                volume,observed,request['expected_plan'],job,
+                include_settings=request.get('include_settings',False),
+                include_games=request.get('include_games',False),
+                include_stems=request.get('include_stems',False))
+            result['inspection']=managed_usb.inspect(volume,resources())
+            return result
         if method=='save_usb_settings':
             from . import mod_versions
             return managed_usb.save_settings(volume,observed,request['expected_revision'],request['values'],mod_versions.settings_resources(volume,resources()),job)

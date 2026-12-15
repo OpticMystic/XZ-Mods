@@ -332,11 +332,77 @@ function tiles(){
     tile('games','games','Games',games?plural(games,'game')+' on USB':'None',games?'Choose':'Add',()=>startFlow(installReady()?'install':'games',{gamesOpen:true})),
     tile('stems','stems','Stems',stems?plural(stems,'track')+' prepared':'None yet','Prepare',()=>showPage('stems')));
 }
+function hasRemovableXzMods(){
+  const ins=W.inspection;
+  return Boolean(ins&&(ins.loader?.exists||ins.backups?.length||ins.settings?.revision?.exists||installedGames(ins).size||(ins.stems?.tracks||0)>0));
+}
+async function openUninstallUsb(){
+  const dialog=$('wz-uninstall-dialog');
+  if(!dialog||!W.usb||!W.inspection)return;
+  const volume=W.usb;
+  const opts={settings:false,games:false,stems:false};
+  let plan=null,busy=false,errorMsg='';
+  async function loadPreview(){
+    busy=true;errorMsg='';paint();
+    const res=await run({method:'preview_uninstall_usb',volume,include_settings:opts.settings,include_games:opts.games,include_stems:opts.stems},'Checking XZ Mods files on USB',jobSlot,()=>{});
+    busy=false;
+    if(!res?.ok){
+      plan=null;
+      errorMsg=res?.error||XZText('Could not inspect XZ Mods files on this USB.');
+    }else{
+      plan=res.result;
+    }
+    paint();
+  }
+  async function confirmRemove(){
+    if(busy||!plan?.files?.length)return;
+    busy=true;errorMsg='';paint();
+    const res=await run({method:'uninstall_usb',volume,expected_identity:plan.identity,expected_plan:plan,include_settings:opts.settings,include_games:opts.games,include_stems:opts.stems},'Removing XZ Mods from USB',jobSlot,()=>{});
+    busy=false;
+    if(!res?.ok){
+      errorMsg=res?.error||XZText('Could not remove XZ Mods from this USB.');
+      paint();
+      return;
+    }
+    dialog.close();
+    if(res.result?.inspection){
+      W.inspection=res.result.inspection;
+      startState(W.inspection);
+      renderUsb(W.inspection);
+      render();
+    }else{
+      await chooseUsb(volume);
+    }
+  }
+  function paint(){
+    const opt=(key,label)=>el('label',{class:'check'},
+      el('input',{type:'checkbox',checked:opts[key]?true:null,disabled:busy?true:null,onchange:event=>{opts[key]=event.target.checked;loadPreview();}}),
+      el('span',{text:label}));
+    const list=plan?.files?.length
+      ?el('ul',{class:'wz-uninstall-files'},...plan.files.map(item=>el('li',{},el('code',{text:item.path}))))
+      :plan?el('p',{class:'fine',text:XZText('No XZ Mods files found for the selected options.')}):null;
+    dialog.replaceChildren(
+      el('h2',{id:'wz-uninstall-title',text:XZText('Remove XZ Mods from USB')}),
+      el('p',{text:XZText('Only the listed XZ Mods files are removed. Your music files, playlists, and rekordbox library are never touched.')}),
+      opt('settings',XZText('Also remove saved XZ Mods settings on this USB')),
+      opt('games',XZText('Also remove XZ Mods free games on this USB')),
+      opt('stems',XZText('Also remove prepared XZ Mods stem files on this USB')),
+      list,
+      errorMsg?el('p',{class:'notice',role:'alert',text:errorMsg}):null,
+      el('div',{class:'actions'},
+        el('button',{type:'button',class:'primary',id:'wz-uninstall-confirm',disabled:(busy||!plan?.files?.length)?true:null,text:busy?XZText('Working…'):XZText('Remove selected files'),onclick:confirmRemove}),
+        el('button',{type:'button',class:'secondary',id:'wz-uninstall-cancel',disabled:busy?true:null,text:XZText('Cancel'),onclick:()=>dialog.close()})));
+  }
+  paint();
+  if(!dialog.open)dialog.showModal();
+  await loadPreview();
+}
 function buildLine(){
   const saved=savedModVersion();
   return el('p',{class:'wz-build-line'},
     saved?['Build: ',el('span',{class:'wz-build-name',text:buildName(saved)}),' · ']:null,
     el('button',{type:'button',class:'text-button',text:saved?XZText('Change'):XZText('Choose a build'),onclick:()=>showPage('advanced')}),
+    hasRemovableXzMods()?[' · ',el('button',{type:'button',class:'text-button',id:'wz-uninstall-usb',text:XZText('Remove XZ Mods from USB'),onclick:openUninstallUsb})]:null,
     buildNote?el('span',{class:'wz-build-note',role:'status',text:buildNote}):null);
 }
 function tree(){return createUsbTree({nodes:usbLoadout(W.inspection,{driveLabel:driveLabel()})});}

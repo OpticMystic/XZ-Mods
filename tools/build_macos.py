@@ -103,6 +103,8 @@ def prepare(toolkit, bundle):
                 raise ValueError('Unexpected uv archive')
             (resources / 'uv').write_bytes(tar.extractfile(members[0]).read())
     (resources / 'uv').chmod(0o755)
+    shutil.copyfile(APP / 'tools/uninstall_macos.command', resources / 'uninstall_macos.command')
+    (resources / 'uninstall_macos.command').chmod(0o755)
     (resources / 'uv-source.json').write_text(json.dumps({'version': '0.11.33', 'url': url,
         'archive_sha256': checksum, 'executable_sha256': digest(resources / 'uv')}, indent=2) + '\n')
     run(sys.executable, APP / 'tools/build_backend.py', '--toolkit', toolkit)
@@ -149,6 +151,8 @@ def main():
         run('/usr/bin/codesign', '--verify', '--deep', '--strict', path)
     for disk in (APP / 'src-tauri/target/release/bundle/dmg').glob('*.dmg'):
         shutil.copyfile(disk, output / disk.name.replace(' ', '-'))
+    shutil.copyfile(APP / 'tools/uninstall_macos.command', output / 'Uninstall XZ Mods.command')
+    (output / 'Uninstall XZ Mods.command').chmod(0o755)
     with tarfile.open(output / ('XZ-Mods-' + platform.machine() + '.app.tar.gz'), 'w:gz') as tar:
         tar.add(app, arcname=app.name)
     run(sys.executable, APP / 'tools/verify_backend.py', '--resources', app / 'Contents/Resources/resources',

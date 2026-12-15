@@ -25,6 +25,8 @@ for name in ('backend/xz-mods-service', 'xz-audio-helper', 'xz-overcue-check', '
     info = subprocess.check_output(['/usr/bin/file', str(helper)], text=True)
     assert 'Mach-O' in info, info
     subprocess.run(['/usr/bin/codesign', '--verify', '--strict', str(helper)], check=True)
+uninstaller = resources / 'uninstall_macos.command'
+assert uninstaller.is_file() and os.access(uninstaller, os.X_OK) and b'\r' not in uninstaller.read_bytes(), 'uninstall_macos.command missing, not executable, or has CRLF'
 checks['native_helper_closure'] = True
 info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
 assert info['LSMinimumSystemVersion'] == '14.0'

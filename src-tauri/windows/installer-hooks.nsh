@@ -33,3 +33,52 @@ xz_resources_done:
   Pop $R1
   Pop $R0
 !macroend
+
+!macro NSIS_HOOK_POSTINSTALL
+  ${If} $NoShortcutMode <> 1
+    !if "${STARTMENUFOLDER}" != ""
+      IfFileExists "$INSTDIR\uninstall.exe" 0 xz_postinst_done
+        CreateDirectory "$SMPROGRAMS\$AppStartMenuFolder"
+        CreateShortCut "$SMPROGRAMS\$AppStartMenuFolder\Uninstall XZ Mods.lnk" "$INSTDIR\uninstall.exe"
+    !else
+      IfFileExists "$INSTDIR\uninstall.exe" 0 xz_postinst_done
+        CreateShortCut "$SMPROGRAMS\Uninstall XZ Mods.lnk" "$INSTDIR\uninstall.exe"
+    !endif
+  ${EndIf}
+xz_postinst_done:
+!macroend
+
+!macro NSIS_HOOK_POSTUNINSTALL
+  ${If} $UpdateMode <> 1
+    !if "${STARTMENUFOLDER}" != ""
+      Delete "$SMPROGRAMS\$AppStartMenuFolder\Uninstall XZ Mods.lnk"
+      RMDir "$SMPROGRAMS\$AppStartMenuFolder"
+    !else
+      Delete "$SMPROGRAMS\Uninstall XZ Mods.lnk"
+    !endif
+    IfFileExists "$INSTDIR\resource-backups\*.*" 0 xz_postun_done
+      Push $R0
+      Push $R1
+      ClearErrors
+      FindFirst $R0 $R1 "$INSTDIR\resource-backups\resources-*"
+      IfErrors xz_postun_find_end
+xz_postun_loop:
+      StrCmp $R1 "" xz_postun_find_end
+      StrCmp $R1 "." xz_postun_next
+      StrCmp $R1 ".." xz_postun_next
+      IfFileExists "$INSTDIR\resource-backups\$R1\runtime\manifest.json" 0 xz_postun_next
+        RMDir /r "$INSTDIR\resource-backups\$R1"
+xz_postun_next:
+      ClearErrors
+      FindNext $R0 $R1
+      IfErrors xz_postun_find_end xz_postun_loop
+xz_postun_find_end:
+      StrCmp $R0 "" +2
+        FindClose $R0
+      Pop $R1
+      Pop $R0
+      RMDir "$INSTDIR\resource-backups"
+      RMDir "$INSTDIR"
+  ${EndIf}
+xz_postun_done:
+!macroend
