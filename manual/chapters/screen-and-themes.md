@@ -1,6 +1,6 @@
 ---
 interface: both
-settings: classic_theme, modern_theme, key_format, key_display, modern_wave_color, band_low_color, band_mid_color, band_high_color, usb_colors, hidden_parts
+settings: classic_theme, modern_theme, key_format, key_display, modern_wave_color, band_low_color, band_mid_color, band_high_color, usb_colors, hidden_parts, metrics_enabled, ram_debug
 ---
 
 SCREEN is the MODS section for how the player looks. Here you choose between the MODERN and CLASSIC interfaces, pick a theme, set the waveform colours and the 3-band colours, and decide how keys are written. Nothing on this page changes how a track sounds.
@@ -24,7 +24,7 @@ The SCREEN page with CLASSIC chosen. Under MODERN, the THEME row reads LAMPS AND
 8 @ 695,292 KEY MATCH COLOURS | Colours keys by how well they mix with the master deck.
 9 @ 345,338 KEY BEFORE TITLE | Shows the key in front of each title in the track list.
 10 @ 720,338 TRACK LIST COLUMNS | Tells you where to change the columns of the track list.
-11 @ 400,384 SYSTEM READOUT | CPU, memory and temperature on the top bar. Reads SET UP until you have run its setup.
+11 @ 400,384 SYSTEM READOUT | CPU, memory and temperature on the top bar. Reads OFF until you turn it on (SET UP until detection runs).
 12 @ 720,425 WORKS ON | The decks the highlighted control applies to, in mixer order 3 1 2 4.
 ```
 
@@ -41,7 +41,7 @@ The SCREEN page with CLASSIC chosen. Under MODERN, the THEME row reads LAMPS AND
 | KEY MATCH COLOURS | ON, OFF | Green or amber keys on the play screen and in the track list |
 | KEY BEFORE TITLE | ON, OFF | The key in front of each title in the track list |
 | TRACK LIST COLUMNS | Information only | Tap a column title in the track list, or press [[MENU]] there, to choose its columns and sort |
-| SYSTEM READOUT | Opens its setup | CPU, RAM and temperature on the top bar. It has the last row of the page to itself |
+| SYSTEM READOUT | OFF, SET UP, ON | Opt-in live CPU, RAM and temperature on the top bar (off by default). Opens the ON-DEVICE METRICS page |
 
 The HOME card for SCREEN sums the page up in one line, for example **Classic | 3-band | Am keys**.
 
@@ -142,7 +142,9 @@ Instead of THEME, the SCREEN page offers **LAMPS AND TITLES**. Its row shows **A
 
 A hidden lamp also stops answering touch.
 
-Your LAMPS AND TITLES choices, TRACK COLOURS and the **BYPASS BUTTON** switch are saved to the USB with your other settings, so they come back after the player restarts. So are MODERN's waveform colour, its waveform position and zoom, and how it writes keys.
+Your LAMPS AND TITLES choices, TRACK COLOURS, the **BYPASS BUTTON** switch and **ALBUM ARTWORK** are saved to the USB with your other settings, so they come back after the player restarts. So are MODERN's waveform colour, its waveform position and zoom, and how it writes keys.
+
+In MODERN, pressing [[MENU]] on the play screen to open the player's own UTILITY under **DISPLAY (LCD)** also includes **ALBUM ARTWORK** (`SHOW` or `HIDE`, on by default), which shows or hides album cover thumbnails from your USB in MODERN track lists, the INFO panel, the INFO screen and play deck headers.
 
 ```gallery {modern}
 modern:play-full Every lamp shown
@@ -258,25 +260,26 @@ No deck owns a colour. Blue and pale blue mark the deck a side of the player con
 
 ## System readout
 
-**SYSTEM READOUT** puts CPU load, memory and temperature beside **STEMS** and **MODS** on the top bar. Open it to see deck 3 and 4 audio render times and active key shifters across all four decks. P99 is the time at or below which 99% of the last 256 rendered blocks finished; MAX is the longest. Short blocks are scaled to a full block. D3+D4 MAX adds both maxima and compares them with the 5,805 microseconds available per block. New shifts use a stricter 3,483 microsecond budget, leaving time for other work. These render numbers include decoding, time stretch and key shift; they do not measure the complete output path. Use them when you suspect the player is working hard, for example with stems on both decks and four decks running.
+**SYSTEM READOUT** is opt-in and off by default. When turned on, it puts CPU load, memory and temperature beside **STEMS** and **MODS** on the top bar. Open it to switch **TOP-BAR READOUT** on or off, or to see deck 3 and 4 audio render times, optional free RAM diagnostics, and active key shifters across all four decks. P99 is the time at or below which 99% of the last 256 rendered blocks finished; MAX is the longest. Short blocks are scaled to a full block. D3+D4 MAX adds both maxima and compares them with the 5,805 microseconds available per block. New shifts use a stricter 3,483 microsecond budget, leaving time for other work. These render numbers include decoding, time stretch and key shift; they do not measure the complete output path. Use them when you suspect the player is working hard, for example with stems on both decks and four decks running.
 
 ```nav system-readout System readout
 ```
 
 ```figure classic:theme-{look}-metrics-setup SYSTEM READOUT
-The first setup step with live readings and four key shifters engaged.
+The ON-DEVICE METRICS page with TOP-BAR READOUT off by default and four key shifters shown.
 1 @ 225,105 STEP | Where you are in the setup.
 2 @ 440,206 What the numbers mean | CPU 100% means all four cores are busy. RAM leaves out cache. 80 C turns yellow, 90 C flashes red with HOT.
 3 @ 430,255 Audio render time | Each software deck shows its p99 and maximum render time in microseconds. LAST RUN means the reading is no longer live.
 4 @ 430,282 Key shifters | Counts shifted decks, including decks 1 and 2. The combined software maximum is shown against one audio block.
-5 @ 700,356 DETECT METRICS | Runs the current step. Push to move through the setup.
+5 @ 345,356 TOP-BAR READOUT | Turns the live CPU, memory and temperature readout in the CLASSIC top bar ON or OFF (off by default).
+6 @ 775,356 DETECT METRICS | Runs the current step to detect and verify hardware sensors.
 ```
 
 1. Choose **SYSTEM READOUT** on the SCREEN page.
-2. Push **DETECT METRICS**. The setup looks for CPU, memory and the temperature sensor.
+2. Switch **TOP-BAR READOUT** on if you want live metrics on the CLASSIC top bar, or push **DETECT METRICS** to inspect CPU, memory and the temperature sensor.
 3. Follow the remaining steps until the live readings show.
 
-After setup the row on the SCREEN page reads **ON**. On the top bar, **METRICS STARTING - TAP TO SET UP** means the readings have not arrived yet. **METRICS STALE - TAP TO VERIFY** means they stopped updating. Tap either one to open the setup again.
+When **TOP-BAR READOUT** is off, the row on the SCREEN page reads **OFF** and the top bar stays clear. Once enabled, the row reads **ON** after setup completes, and on the top bar **METRICS STARTING - TAP TO SET UP** means the readings have not arrived yet while **METRICS STALE - TAP TO VERIFY** means they stopped updating. Tap either one to open the setup again.
 
 > **Note.** Only the temperature of the main chip is available on the XDJ-XZ.
 

@@ -383,7 +383,7 @@ async function openUninstallUsb(){
       :plan?el('p',{class:'fine',text:XZText('No XZ Mods files found for the selected options.')}):null;
     dialog.replaceChildren(
       el('h2',{id:'wz-uninstall-title',text:XZText('Remove XZ Mods from USB')}),
-      el('p',{text:XZText('Only the listed XZ Mods files are removed. Your music files, playlists, and rekordbox library are never touched.')}),
+      el('p',{text:XZText('Only the listed XZ Mods files are removed. Your music files, playlists, and the library your DJ software exported are never touched.')}),
       opt('settings',XZText('Also remove saved XZ Mods settings on this USB')),
       opt('games',XZText('Also remove XZ Mods free games on this USB')),
       opt('stems',XZText('Also remove prepared XZ Mods stem files on this USB')),

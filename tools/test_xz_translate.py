@@ -121,6 +121,10 @@ class PipelineTests(unittest.TestCase):
         self.assertNotIn('USBs',masked)
         with self.assertRaisesRegex(ValueError,'dropped all prose'):
             restore_checked('9001',[('9001','USB')],{'source':'Writing pauses during heavy USB reads.','placeholders':[],'protected':['USB']})
+        ov_entry={'source':'for what it shows.','placeholders':[],'protected':[]}
+        with self.assertRaisesRegex(ValueError,'dropped all prose'):
+            restore_checked('。',[],ov_entry)
+        self.assertEqual(restore_checked('。',[],ov_entry,allow_punct_only=True),'。')
 
     def test_brand_case_is_preserved_without_changing_source_contract(self):
         from xz_translate import mask_text, restore_checked

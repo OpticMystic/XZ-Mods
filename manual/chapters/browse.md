@@ -88,7 +88,7 @@ modern:browse-touched-load-off-notice SELECT A TRACK, THEN PRESS LOAD
 
 ### INFO panel {modern}
 
-Press [[INFO]] or tap **INFO** to open a panel with the highlighted track's details beside the list. The list narrows to make room.
+Press [[INFO]] or tap **INFO** to open a panel with the highlighted track's details beside the list. The list narrows to make room. Tracks with exported artwork on the USB also show album cover thumbnails in MODERN track lists, the INFO panel, the INFO screen and play deck headers, unless **ALBUM ARTWORK** is set to **HIDE** in MODERN UTILITY (**DISPLAY (LCD)**).
 
 ```nav browse-rating-edit INFO panel {modern}
 ```

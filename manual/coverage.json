@@ -596,6 +596,21 @@
    "why": "playlists stored on the USB"
   },
   {
+   "path": "source/xdj-xz-toolkit/mods/shell_artwork.c",
+   "chapter": "browse",
+   "why": "MODERN album artwork decoding, LRU cache and toggle"
+  },
+  {
+   "path": "source/xdj-xz-toolkit/mods/sdk/xz_jog_ipc_server.c",
+   "chapter": "extras",
+   "why": "foreground USB app jog-wheel LCD IPC server"
+  },
+  {
+   "path": "source/xdj-xz-toolkit/builder/managed_usb.py",
+   "chapter": "desktop-app",
+   "why": "USB install, update and guarded uninstall plan"
+  },
+  {
    "path": "ui/index.html",
    "chapter": "desktop-app",
    "why": "desktop app views and labels"

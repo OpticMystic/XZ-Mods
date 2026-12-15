@@ -215,6 +215,8 @@ Step 1 of SET UP APPS, with the app manager not running.
 
 > **Note.** **APP MANAGER NOT RUNNING** means XZ Mods did not start it. Switch the XZ off, start it again with its XZ Mods USB in, then push **CHECK AGAIN**.
 
+An active foreground USB app (`XZ_SDK_APPLICATION`) can also drive the player's left and right jog-wheel LCDs through the authenticated local socket (`XZ_JOG_IPC_SOCKET`). Extensions and other processes cannot claim the jog displays, activating **MODS OFF** yields the jog LCDs immediately without stopping audio, and exiting the app restores the stock jog displays.
+
 ## Recording
 
 The player's own recorder (MASTER REC) works with XZ Mods. While it records, a red dot and the recording time show at the top of the screen; see [The REC mark](play-screen#the-rec-mark).

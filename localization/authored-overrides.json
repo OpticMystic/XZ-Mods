@@ -431934,6 +431934,18 @@
           "reason": "Authored for 0.6.2 (feat/062-srcusb): a USB stick without a library in MODERN, by hand. Native-speaker review remains open."
         }
       }
+    },
+    "he": {
+      "manual:8cdbb88a064095f809e8": {
+        "source": "Follow the master deck's tempo, and with QUANTIZE its beat. Make this deck the master. See",
+        "source_sha256": "8cdbb88a064095f809e8cd74848f33f4ed907b6326aa0ba2b5d43301f5d55300",
+        "text": "עקוב אחר הטמפו של הדק הראשי, ועם QUANTIZE אחר הפעימה שלו. הפוך דק זה לדק הראשי. ראה",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Authored draft replacing Small100 uppercased English hallucination on lowercased master so QUANTIZE stays protected and MASTER count in derived manual search remains exact."
+        }
+      }
     }
   },
   "terminology": {

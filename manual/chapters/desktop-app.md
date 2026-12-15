@@ -173,6 +173,14 @@ The Four decks section on the done screen.
 
 **How four decks work** and the **Four decks** row both open the Four decks chapter of this manual. If the build just written has no four-deck engine, the section says so and offers **Choose the four-deck build**, which opens the four-deck build choice in [XZ Mods version](#xz-mods-version). Save it, then update the USB.
 
+### Remove XZ Mods from a USB
+
+On the USB dashboard, choose **Remove XZ Mods from USB** beside the active build line to take XZ Mods off that stick safely.
+
+- The app inspects the stick first and lists the exact XZ Mods paths it will remove. Choose **Remove selected files** only after checking the list.
+- Saved settings (`VJ.Tools`), free games (`VJTOOLS`) and prepared stems (`CDJMODS/stems`) stay untouched unless you tick their checkboxes.
+- Music tracks, playlists, DJ profile tracks, and the library your DJ software exported are never modified or deleted.
+
 ## Stems
 
 Stems makes vocal, harmonic and drum stems for the tracks on your music USB and writes them beside each track. Plug in the USB your DJ software exports your music to. The app lists every track on it, from both libraries your DJ software can export, the Device Library and Device Library Plus, each track once. Your tracks and the library your DJ software exported stay as they are.
@@ -753,14 +761,19 @@ The inbox, scrolled right to show Reference and Item.
 
 The reference and item number identify a report; the owner key is still required to read the inbox.
 
+## Uninstall the desktop app
+
+- **Windows.** Open **Uninstall XZ Mods** from the Start Menu folder, or uninstall XZ Mods from Windows Installed Apps. Upgrading keeps local backups for rollback; a full uninstall removes the app, its Start Menu uninstall shortcut and app-managed `resource-backups` folders. Removing the app does not change files already written to your USB sticks.
+- **macOS.** Run **Uninstall XZ Mods.command** bundled alongside the app.
+
 ## Desktop language
 
 Choose **Language / Idioma** below the navigation to open XZ language setup. It detects the bundled offline catalogs, lets you choose a language, imports an optional JSON catalog, then applies the text so you can verify it on screen. No account or translation service is required. This setting belongs to XZ Mods only.
 
 Coverage counts describe extracted desktop and manual text. Machine translations require language review. Export a catalog to review text offline; import rejects changed sources, missing placeholders and altered printed control names. After a source change, regenerate all languages against a fresh source snapshot.
 
-For local generation, open the independent provider section. Detect saved resources, enter the Python executable and Small100 model folder, then choose **Connect and live verify**. The test translates a sentence into all 14 languages. **Install pinned dependencies** creates an XZ-only Python environment using the selected Python and installs the pinned provider packages. It needs network access for those packages, but translation runs locally without credentials or paid services. The Small100 folder must already contain model.bin, shared_vocabulary.json and sentencepiece.bpe.model.
+For local generation, open the independent provider section. Detect saved resources, enter the Python executable and Small100 model folder, then choose **Connect and live verify**. The test translates a sentence into all 15 languages. **Install pinned dependencies** creates an XZ-only Python environment using the selected Python and installs the pinned provider packages. It needs network access for those packages, but translation runs locally without credentials or paid services. The Small100 folder must already contain model.bin, shared_vocabulary.json and sentencepiece.bpe.model.
 
 Choose **Generate all languages** to resume the full corpus. Progress and logs remain in the XZ application data directory. **Cancel translation** stops this job and retains checkpoints. Publication replaces the complete language set only after every locale passes structural validation. This does not establish native-speaker approval. The packaged source snapshot belongs to this XZ release; updating the app supplies a new snapshot.
 
-Printed hardware names such as [[CUE]], [[SHIFT]], [[SYNC]], [[MENU]] and [[BACK]] stay as printed. Track names and stock alerts are not translated. Arabic uses browser right-to-left text layout; fonts come from the operating system. Pictures of the player's screens keep their English labels. The MODS menu on the player has its own language choice, under MODS > EXTRAS > LANGUAGE ([Language](extras#language)); choosing a desktop language does not change it.
+Printed hardware names such as [[CUE]], [[SHIFT]], [[SYNC]], [[MENU]] and [[BACK]] stay as printed. Track names and stock alerts are not translated. Arabic and Hebrew use browser right-to-left text layout; fonts come from the operating system. Pictures of the player's screens keep their English labels. The MODS menu on the player has its own language choice, under MODS > EXTRAS > LANGUAGE ([Language](extras#language)); choosing a desktop language does not change it.

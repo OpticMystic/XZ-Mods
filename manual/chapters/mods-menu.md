@@ -121,7 +121,7 @@ SCREEN sets how the play screen looks.
 5 @ 128,228 WAVEFORM COLOURS | STOCK, 3-BAND or STEMS. MODERN adds RGB.
 6 @ 790,198 KEY NOTATION | AS ON THE USB, MUSICAL or WHEEL, each with an example key.
 7 @ 128,292 Keys and the track list | PLAYING KEY, KEY MATCH COLOURS, KEY BEFORE TITLE and TRACK LIST COLUMNS.
-8 @ 128,384 SYSTEM READOUT | CPU, memory and temperature on the top bar, on its own row at the bottom of the page.
+8 @ 128,384 SYSTEM READOUT | Opt-in CPU, memory and temperature readout on the top bar (off by default), on its own row at the bottom of the page.
 ```
 
 [Screen, interfaces and themes](screen-and-themes) explains every item on this page. DECK VIEW is explained in [Four decks](four-decks#deck-view).
