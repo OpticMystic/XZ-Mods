@@ -106,10 +106,18 @@ def _payload(resources):
               f'{name} is not a 32-bit ARM library.')
         _need(_hash(path) == manifest.get(field), f'Mod bundle integrity failed: {name}')
     for name, field in (('xz-doom', 'doom_sha256'), ('xz-updater', 'ota_updater_sha256'),
-                        ('xz-runtime-smoke', 'ota_runtime_smoke_sha256'), ('source.zip', 'source_zip_sha256'),
+                        ('xz-runtime-smoke', 'ota_runtime_smoke_sha256'),
                         ('settings-schema.json', 'settings_schema_sha256')):
         if manifest.get(field):
             _need(_hash(resources / 'runtime' / name) == manifest[field], f'Mod bundle integrity failed: {name}')
+    if manifest.get('source_zip_sha256'):
+        source_zip = resources / 'runtime/source.zip'
+        if source_zip.exists() or source_zip.is_symlink():
+            _need(_hash(source_zip) == manifest['source_zip_sha256'], 'Mod bundle integrity failed: source.zip')
+        else:
+            offer = cache._regular(resources / 'licenses/SOURCE-OFFER.txt')
+            _need(manifest['source_zip_sha256'] in offer.read_text(encoding='utf-8'),
+                  'Mod bundle integrity failed: source.zip')
     boot = cache._regular(resources / 'bootstrap.sh').read_bytes().replace(b'\r\n', b'\n')
     if manifest.get('bootstrap_sha256'):
         _need(_hash(resources / 'bootstrap.sh') == manifest['bootstrap_sha256'], 'Mod bundle startup script does not match its manifest.')

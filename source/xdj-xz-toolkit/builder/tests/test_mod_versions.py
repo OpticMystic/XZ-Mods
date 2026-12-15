@@ -223,6 +223,24 @@ class VersionTests(unittest.TestCase):
         self.choose(self.b, state['bundled_id'])
         self.assertEqual(versions.inventory(self.b)['selected']['id'], state['bundled_id'])
 
+    def test_slim_bundle_accepts_source_offer_without_source_zip(self):
+        root = resource_fixture(self.root / 'slim', 'slim')
+        digest = hashlib.sha256(b'synthetic-source-archive').hexdigest()
+        manifest_path = root / 'runtime/manifest.json'
+        manifest = json.loads(manifest_path.read_text())
+        manifest['source_zip_sha256'] = digest
+        manifest_path.write_text(json.dumps(manifest))
+        offer_path = root / 'licenses/SOURCE-OFFER.txt'
+        offer_path.write_text(f'Commit: slim\nruntime/source.zip SHA-256: {digest}\n', encoding='utf-8')
+        state = versions.inventory(root)
+        self.assertEqual(state['selected']['id'], state['bundled_id'])
+        offer_path.write_text('Commit: slim\nruntime/source.zip SHA-256: missing\n', encoding='utf-8')
+        with self.assertRaisesRegex(ValueError, 'source.zip'):
+            versions._payload(root)
+        offer_path.unlink()
+        with self.assertRaises((ValueError, OSError)):
+            versions._payload(root)
+
 
 if __name__ == '__main__':
     unittest.main()
