@@ -73,6 +73,9 @@ int main(void) {
     s.rekordbox_shift = XZ_REKORDBOX_INTERFACE;
     pthread_mutex_lock(&ui_mutex);
     profile_apply_locked(&s, "test-mods-off");
+    model.enabled |= XZ_UI_GATE | XZ_UI_SMART;
+    audio_status[0].state = XZ_AUDIO_EXPERIMENTAL_READY;
+    model.deck[0].stem_count = 3;
     settings_pending = 0;
     uint32_t rev_before = settings_save_revision;
     panel_show_locked();
@@ -82,6 +85,7 @@ int main(void) {
     pthread_mutex_unlock(&ui_mutex);
     assert(!xz_mods_is_off() && touch.visible && play_key.open);
     assert(last_metrics_en == 1 && xz_mods_ram_debug_v1.enabled == 1 && last_wave_mode == 2);
+    assert((model.enabled & (XZ_UI_STEM | XZ_UI_GATE | XZ_UI_SMART)) == (XZ_UI_STEM | XZ_UI_GATE | XZ_UI_SMART));
 
     /* First plain press: MODS OFF activates, UI/inputs yield, saved state stays intact, nothing queued. */
     assert(rekordbox_contact(0, 0) == 1);
