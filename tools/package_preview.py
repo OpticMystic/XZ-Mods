@@ -48,8 +48,9 @@ with zipfile.ZipFile(archive,'w',zipfile.ZIP_DEFLATED,compresslevel=6) as output
         if path.is_file():output.write(path,str(Path(portable.name)/path.relative_to(portable)))
 source_zip=a.output/'XZ-Mods-Builder-preview-source.zip'
 source_files={}
-for path in (a.resources/'source').rglob('*'):
-    if path.is_file():source_files[str(path.relative_to(a.resources/'source'))]=path
+if (a.resources/'source').is_dir():
+    for path in (a.resources/'source').rglob('*'):
+        if path.is_file():source_files[str(path.relative_to(a.resources/'source'))]=path
 for folder in ('ui','src-tauri','tools','docs','source'):
     for path in (APP/folder).rglob('*'):
         relative=path.relative_to(APP)

@@ -51,14 +51,34 @@ def prepare(toolkit, bundle):
     (runtime / 'manifest.json').write_text(json.dumps(record, indent=2) + '\n')
     shutil.copyfile(bundle / 'bootstrap.sh', resources / 'bootstrap.sh')
     shutil.copytree(bundle / 'branding', resources / 'branding', dirs_exist_ok=True)
-    shutil.copytree(bundle / 'licenses', resources / 'licenses', dirs_exist_ok=True)
+    bundle_licenses = bundle / 'licenses'
+    offer_archives = {}
+    if (bundle / 'source.zip').is_file():
+        offer_archives['runtime/source.zip'] = digest(bundle / 'source.zip')
+    for rel in ('xz-hub-source.tar.gz', 'xz-network-client-source.tar.gz', 'source/xz-link-peer-source.tar.gz'):
+        if (bundle_licenses / rel).is_file():
+            offer_archives['licenses/' + rel] = digest(bundle_licenses / rel)
+    shutil.copytree(
+        bundle_licenses,
+        resources / 'licenses',
+        dirs_exist_ok=True,
+        ignore=shutil.ignore_patterns('xz-hub-source.tar.gz', 'xz-network-client-source.tar.gz', 'xz-link-peer-source.tar.gz'),
+    )
+    for stale_rel in ('runtime/source.zip', 'licenses/xz-hub-source.tar.gz', 'licenses/xz-network-client-source.tar.gz', 'licenses/source/xz-link-peer-source.tar.gz'):
+        (resources / stale_rel).unlink(missing_ok=True)
+    if (resources / 'source').is_dir():
+        shutil.rmtree(resources / 'source')
+    sys.path.insert(0, str(APP / 'tools'))
+    from source_offer import write_source_offer
+    app_version = json.loads((APP / 'src-tauri/tauri.conf.json').read_text(encoding='utf-8'))['version']
+    write_source_offer(
+        resources / 'licenses/SOURCE-OFFER.txt',
+        version=app_version,
+        source_commit=manifest.get('source_commit'),
+        repository=manifest.get('source_repository'),
+        archives=offer_archives,
+    )
     shutil.copytree(bundle.parent / 'ota-release', resources / 'ota-release', dirs_exist_ok=True)
-    source = resources / 'source/xdj-xz-toolkit'
-    source.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(bundle / 'source.zip') as archive:
-        archive.extractall(source)  # The private input manifest verified every archive byte.
-    shutil.copytree(toolkit / 'builder', source / 'builder', dirs_exist_ok=True,
-                    ignore=shutil.ignore_patterns('__pycache__'))
     import certifi
     shutil.copyfile(certifi.where(), resources / 'cacert.pem')
     for name in ('certifi', 'cryptography', 'cffi', 'pyinstaller', 'pycdlib', 'inflate64'):

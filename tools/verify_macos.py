@@ -27,6 +27,9 @@ for name in ('backend/xz-mods-service', 'xz-audio-helper', 'xz-overcue-check', '
     subprocess.run(['/usr/bin/codesign', '--verify', '--strict', str(helper)], check=True)
 uninstaller = resources / 'uninstall_macos.command'
 assert uninstaller.is_file() and os.access(uninstaller, os.X_OK) and b'\r' not in uninstaller.read_bytes(), 'uninstall_macos.command missing, not executable, or has CRLF'
+assert (resources / 'licenses/SOURCE-OFFER.txt').is_file(), 'Missing licenses/SOURCE-OFFER.txt'
+for redundant in ('source', 'runtime/source.zip', 'licenses/xz-hub-source.tar.gz', 'licenses/xz-network-client-source.tar.gz', 'licenses/source/xz-link-peer-source.tar.gz'):
+    assert not (resources / redundant).exists(), 'Redundant bundled source present: ' + redundant
 checks['native_helper_closure'] = True
 info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
 assert info['LSMinimumSystemVersion'] == '14.0'
@@ -77,7 +80,8 @@ with tempfile.TemporaryDirectory(prefix='xz-mac-fat-') as temporary:
         checks['real_fat32_volume_detection'] = True
         from importlib.util import spec_from_file_location, module_from_spec
         cache_path = resources / 'source/xdj-xz-toolkit/builder/cache.py'
-        # Source is also retained in the private sibling toolkit for the no-replace test.
+        if not cache_path.exists():
+            cache_path = Path(__file__).resolve().parents[1] / 'source/xdj-xz-toolkit/builder/cache.py'
         if not cache_path.exists():
             cache_path = Path(__file__).resolve().parents[2] / 'xdj-xz-toolkit/builder/cache.py'
         spec = spec_from_file_location('mac_cache', cache_path)
