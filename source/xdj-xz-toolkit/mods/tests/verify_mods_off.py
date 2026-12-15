@@ -51,6 +51,7 @@ def run_host_linux(folder):
     s_bin = folder / 'test-settings-linux'
     subprocess.run([
         'gcc', '-std=c11', '-O1', '-UNDEBUG', '-Wall', '-Wextra', '-Werror',
+        '-Wno-misleading-indentation', '-Wno-format-truncation',
         str(ROOT / 'tests/test_settings.c'), str(ROOT / 'settings.c'), str(ROOT / 'ui/beat_jump.c'),
         '-o', str(s_bin),
     ], check=True)

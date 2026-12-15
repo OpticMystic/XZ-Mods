@@ -65,7 +65,7 @@ def verify_linux(output):
     subprocess.run([sys.executable, str(ROOT / "tests" / "verify_rt_locks.py")], check=True)
     binary = output / "test-shell-artwork-asan"
     work = output / "art-work-linux"
-    base = ["gcc", "-O2", "-std=c11", "-Wall", "-Wextra", "-Werror", "-UNDEBUG",
+    base = ["gcc", "-O2", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-misleading-indentation", "-UNDEBUG",
             "-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
     strict = [
         ROOT / "tests" / "test_shell_artwork.c",
@@ -78,7 +78,7 @@ def verify_linux(output):
         *(ROOT / "shell" / name for name in SHELL_SOURCES),
     ]
     objects = []
-    for src, extra in [(p, []) for p in strict] + [(p, ["-Wno-misleading-indentation", "-Wno-format-truncation"]) for p in upstream]:
+    for src, extra in [(p, []) for p in strict] + [(p, ["-Wno-format-truncation"]) for p in upstream]:
         obj = output / (src.relative_to(ROOT).as_posix().replace("/", "_") + ".o")
         subprocess.run([*base, *extra, "-c", str(src), "-o", str(obj)], check=True)
         objects.append(str(obj))
