@@ -75,9 +75,9 @@ int main(void) {
     profile_apply_locked(&s, "test-mods-off");
     settings_pending = 0;
     uint32_t rev_before = settings_save_revision;
+    panel_show_locked();
     play_key_open_locked(0);
     __atomic_store_n(&play_key_visible, 1, __ATOMIC_RELEASE);
-    panel_show_locked();
     network_enabled = network_connected = 1;
     pthread_mutex_unlock(&ui_mutex);
     assert(!xz_mods_is_off() && touch.visible && play_key.open);

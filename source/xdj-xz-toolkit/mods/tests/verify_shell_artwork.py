@@ -67,10 +67,6 @@ def verify_linux(output):
     work = output / "art-work-linux"
     base = ["gcc", "-O2", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-misleading-indentation", "-UNDEBUG",
             "-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
-    strict = [
-        ROOT / "tests" / "test_shell_artwork.c",
-        ROOT / "shell_artwork.c",
-    ]
     upstream = [
         ROOT / "settings.c",
         ROOT / "ui" / "beat_jump.c",
@@ -78,7 +74,13 @@ def verify_linux(output):
         *(ROOT / "shell" / name for name in SHELL_SOURCES),
     ]
     objects = []
-    for src, extra in [(p, []) for p in strict] + [(p, ["-Wno-format-truncation"]) for p in upstream]:
+    # stb_image_write.h shifts left into the sign bit while encoding test fixtures.
+    specs = [
+        (ROOT / "tests" / "test_shell_artwork.c", ["-fno-sanitize=shift-base"]),
+        (ROOT / "shell_artwork.c", []),
+        *((p, ["-Wno-format-truncation"]) for p in upstream),
+    ]
+    for src, extra in specs:
         obj = output / (src.relative_to(ROOT).as_posix().replace("/", "_") + ".o")
         subprocess.run([*base, *extra, "-c", str(src), "-o", str(obj)], check=True)
         objects.append(str(obj))
