@@ -137,6 +137,16 @@ fn act(state: Arc<Mutex<Job>>, folder: PathBuf, root: PathBuf, packaged: bool, a
 mod tests {
     use super::*;
 
+    // Every supported language has authored USB warnings. Check the actual locale
+    // codes so a missing language cannot be hidden by an extra catalog.
+    fn assert_translation_locales(actual: &Value) {
+        use std::collections::BTreeSet;
+        let warnings: Value = serde_json::from_str(include_str!("../../localization/authored-overrides.json")).unwrap();
+        let expected = warnings["entries"].as_object().unwrap().keys().collect::<BTreeSet<_>>();
+        assert!(!expected.is_empty());
+        assert_eq!(actual.as_object().unwrap().keys().collect::<BTreeSet<_>>(), expected);
+    }
+
     #[test]
     #[ignore = "requires the explicitly selected XZ Python runtime"]
     fn native_job_rejects_overlap_cancels_descendants_and_restarts() {
@@ -206,7 +216,7 @@ time.sleep(60)
                 let output=status["output"].as_str().unwrap().trim();
                 let proof:Value=serde_json::from_str(output.lines().last().unwrap()).unwrap();
                 assert_eq!(proof["verified"],true);
-                assert_eq!(proof["results"].as_object().unwrap().len(),14);
+                assert_translation_locales(&proof["results"]);
                 assert_eq!(call("detect").unwrap()["python"],python);
                 break;
             }
@@ -237,7 +247,7 @@ time.sleep(60)
                 assert_eq!(detected["python"],json!(folder.join("python/Scripts/python.exe")));
                 let proof:Value=serde_json::from_str(status["output"].as_str().unwrap().trim().lines().last().unwrap()).unwrap();
                 assert_eq!(proof["verified"],true);
-                assert_eq!(proof["results"].as_object().unwrap().len(),14);
+                assert_translation_locales(&proof["results"]);
                 break;
             }
             assert!(started.elapsed()<Duration::from_secs(1800),"isolated install timed out");
@@ -283,7 +293,7 @@ time.sleep(60)
                 assert_eq!(receipt["inference_calls"],0);
                 let bundle=call("bundle").unwrap();
                 let count=bundle["source"]["entries"].as_object().unwrap().len();
-                assert_eq!(bundle["catalogs"].as_object().unwrap().len(),14);
+                assert_translation_locales(&bundle["catalogs"]);
                 for catalog in bundle["catalogs"].as_object().unwrap().values() { assert_eq!(catalog["entries"].as_object().unwrap().len(),count); }
                 break;
             }

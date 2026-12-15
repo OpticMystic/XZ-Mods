@@ -361,6 +361,18 @@ def blocks(body, ctx):
 BASE = '/manual/'
 
 
+def figure_anchor(shot, used):
+    """Keep the first link stable if one screenshot illustrates several controls."""
+    base = 'fig-' + slugify(shot)
+    anchor = base
+    suffix = 1
+    while anchor in used:
+        suffix += 1
+        anchor = f'{base}-{suffix}'
+    used.add(anchor)
+    return anchor
+
+
 def build_site(render_dir, out, book, chapters, stale):
     from PIL import Image
     out = Path(out).resolve()
@@ -417,7 +429,7 @@ def build_site(render_dir, out, book, chapters, stale):
                         f'data-n="{n}" aria-label="{n}: {html.escape(name)}">{n}</button>' for n, x, y, name, _ in callouts)
         legend = ''.join(f'<li data-n="{n}"><span class="chip">{n}</span><div><b>{inline(name)}</b><p>{inline(text)}</p></div></li>'
                          for n, x, y, name, text in callouts)
-        ctx_id = f'fig-{slugify(shot)}'
+        ctx_id = figure_anchor(shot, figure_ids)
         kind_class = ' figure--hw' if shot.startswith('hw:') else ''
         return (f'<figure class="figure{kind_class}" id="{ctx_id}"{attr}><div class="device"><div class="device__bar"><i></i><i></i><i></i>'
                 f'<span>{html.escape(label or bar)}</span></div><div class="device__screen">{pictures}{marks}</div></div>'
@@ -444,6 +456,7 @@ def build_site(render_dir, out, book, chapters, stale):
         if not groups or groups[-1][0] != c['group']: groups.append((c['group'], []))
         groups[-1][1].append(c)
     for index, c in enumerate(chapters):
+        figure_ids = set()
         body = c['body']
         if c['slug'] == 'settings':
             body += '\n' + settings_table(schema, explained)
