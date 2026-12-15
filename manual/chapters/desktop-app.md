@@ -493,13 +493,13 @@ Manual is this manual, inside the app. It comes with the app, so it needs no int
 ```figure app:manual XZ Mods app · Manual
 Four decks open in the Manual, at the video of how the sound of decks 3 and 4 reaches the mixer.
 1 @ 190,306 Manual | Opens the manual. It sits between Tools and About in the sections.
-2 @ 467,41 Search | Searches every chapter as you type. Press / to get here from anywhere on the page, and Enter to open the first result.
+2 @ 391,41 Search | Searches every chapter as you type. Press / to get here from anywhere on the page, and Enter to open the first result.
 3 @ 424,93 Progress | How much of the manual you have read. A chapter's circle fills as you read and turns into a tick at its end.
 4 @ 419,164 Start page | What XZ Mods adds, the interface you play on, and every chapter in order.
 8 @ 361,206 Menu map | Every screen of the player as a flow chart. See [The menu map](#the-menu-map).
 5 @ 414,515 Chapter list | Every chapter, on the left beside the page. The one you are reading is outlined and lists its sections.
-6 @ 680,112 Chapter | The chapter you are reading. Previous and Next at its end move through the manual in order.
-7 @ 1011,411 Video | An illustration of the XDJ-XZ shows how a feature works. It plays when it comes into view, and Play pauses it. A video in several steps also has arrows and numbered steps, and its caption follows the step.
+6 @ 680,128 Chapter | The chapter you are reading. Previous and Next at its end move through the manual in order.
+7 @ 1011,427 Video | An illustration of the XDJ-XZ shows how a feature works. It plays when it comes into view, and Play pauses it. A video in several steps also has arrows and numbered steps, and its caption follows the step.
 ```
 
 - **How-to videos.** Many sections show how to get there on the XZ: its screen, beside a picture of the key, rotary selector or pad you use, pressed in time with the screen. The steps under the video light up as it reaches them. Click a step to play from there. Where a section shows more than one way, the tabs above the steps switch between them.

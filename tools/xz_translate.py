@@ -379,6 +379,10 @@ def run(args):
             atomic(state/'cached-validation.json',json.dumps({'source_revision':source['source_revision'],'inference_calls':getattr(provider,'inference_calls',None),'entries':{locale:len(catalog['entries']) for locale,catalog in catalogs.items()},'published':False}))
             print('Complete cached set validated without publication',flush=True); return 0
         data={'source':source,'catalogs':catalogs}
+        # The installed translator reads this snapshot without the source checkout.
+        # Only a full repository generation owns it. Standalone exports leave it alone.
+        if not getattr(args, 'source', None) and not getattr(args, 'output', None):
+            atomic(ROOT/'localization/source.json', json.dumps(source, ensure_ascii=False, indent=2)+'\n')
         # Canonical generation contains every locale in a single atomic file replacement.
         output=getattr(args,'output',None) or ROOT/'ui/xz-l10n-data.js'
         if getattr(args,'publication_reserve',None): publish_reserved(output,script(data),args.publication_reserve)
