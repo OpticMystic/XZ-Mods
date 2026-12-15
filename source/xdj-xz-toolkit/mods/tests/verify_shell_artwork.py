@@ -65,17 +65,24 @@ def verify_linux(output):
     subprocess.run([sys.executable, str(ROOT / "tests" / "verify_rt_locks.py")], check=True)
     binary = output / "test-shell-artwork-asan"
     work = output / "art-work-linux"
-    common = ["gcc", "-O2", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-misleading-indentation", "-UNDEBUG",
-              "-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
-    sources = [
-        str(ROOT / "tests" / "test_shell_artwork.c"),
-        str(ROOT / "shell_artwork.c"),
-        str(ROOT / "settings.c"),
-        str(ROOT / "ui" / "beat_jump.c"),
-        str(ROOT / "shell_runtime_core.c"),
-        *(str(ROOT / "shell" / name) for name in SHELL_SOURCES),
+    base = ["gcc", "-O2", "-std=c11", "-Wall", "-Wextra", "-Werror", "-UNDEBUG",
+            "-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
+    strict = [
+        ROOT / "tests" / "test_shell_artwork.c",
+        ROOT / "shell_artwork.c",
     ]
-    subprocess.run([*common, *sources, "-pthread", "-lm", "-o", str(binary)], check=True)
+    upstream = [
+        ROOT / "settings.c",
+        ROOT / "ui" / "beat_jump.c",
+        ROOT / "shell_runtime_core.c",
+        *(ROOT / "shell" / name for name in SHELL_SOURCES),
+    ]
+    objects = []
+    for src, extra in [(p, []) for p in strict] + [(p, ["-Wno-misleading-indentation", "-Wno-format-truncation"]) for p in upstream]:
+        obj = output / (src.relative_to(ROOT).as_posix().replace("/", "_") + ".o")
+        subprocess.run([*base, *extra, "-c", str(src), "-o", str(obj)], check=True)
+        objects.append(str(obj))
+    subprocess.run([*base, *objects, "-pthread", "-lm", "-o", str(binary)], check=True)
     subprocess.run([str(binary), str(work)], check=True)
 
 

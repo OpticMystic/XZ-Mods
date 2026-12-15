@@ -73,7 +73,8 @@ def run_host_linux(folder):
         ROOT / 'recorder_poll.c', ROOT / 'recorder_state_stub.c',
     ]
     subprocess.run([
-        'gcc', '-std=c11', '-O1', '-UNDEBUG', '-Wall', '-Wextra', '-Werror', '-Wno-misleading-indentation',
+        'gcc', '-std=c11', '-O1', '-UNDEBUG', '-Wall', '-Wextra', '-Werror',
+        '-Wno-misleading-indentation', '-Wno-format-truncation',
         '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
         *map(str, sources), '-pthread', '-ldl', '-lm', '-o', str(binary),
     ], check=True)

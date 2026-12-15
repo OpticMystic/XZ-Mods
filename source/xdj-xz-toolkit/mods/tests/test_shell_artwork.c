@@ -92,7 +92,7 @@ static uint32_t surf_checksum(void) {
 
 int main(int argc, char **argv) {
  const char *work = argc > 1 ? argv[1] : "/tmp/xz-art-test";
- char usb[512], outside[512], artdir[512], subdir[512], cmd_path[512], link_path[512];
+ char usb[256], outside[384], artdir[384], subdir[384], cmd_path[512], link_path[512];
  snprintf(usb, sizeof(usb), "%s/usb", work);
  snprintf(outside, sizeof(outside), "%s/outside.png", work);
  snprintf(artdir, sizeof(artdir), "%s/PIONEER", usb);

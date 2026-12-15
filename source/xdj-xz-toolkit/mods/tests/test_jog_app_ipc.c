@@ -84,7 +84,8 @@ static void test_auth_and_protocol(void) {
     info.bpm_x100 = 12800u;
     info.track_bpm_x100 = 12800u;
     info.tempo_range = 10u;
-    info.key_code = xz_jd_key_code("8A");
+    static const char key_8a[8] = "8A";
+    info.key_code = xz_jd_key_code(key_8a);
     info.sync_mode = XZ_JD_SYNC_LOCKED;
     info.status_known = 1u;
 
