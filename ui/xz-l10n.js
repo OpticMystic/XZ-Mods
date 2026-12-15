@@ -2,7 +2,7 @@
 (() => {
   'use strict';
   const data = window.XZ_L10N_DATA;
-  const names = { en: 'English', es: 'Español', fr: 'Français', de: 'Deutsch', pt: 'Português', it: 'Italiano', ja: '日本語', ko: '한국어', 'zh-Hans': '简体中文', 'zh-Hant': '繁體中文', nl: 'Nederlands', pl: 'Polski', tr: 'Türkçe', uk: 'Українська', ar: 'العربية' };
+  const names = { en: 'English', es: 'Español', fr: 'Français', de: 'Deutsch', pt: 'Português', it: 'Italiano', ja: '日本語', ko: '한국어', 'zh-Hans': '简体中文', 'zh-Hant': '繁體中文', nl: 'Nederlands', pl: 'Polski', tr: 'Türkçe', uk: 'Українська', ar: 'العربية', he: 'עברית' };
   if (data.catalogs['pt-BR'] && !data.catalogs.pt) data.catalogs.pt = {...data.catalogs['pt-BR'], locale: 'pt'};
   const normalize = text => text.replace(/\s+/g, ' ').trim();
   const tokens = text => (text.match(/\{[A-Za-z_]\w*\}|%[sdif]|\$\{[^}]+\}/g) || []).sort();
@@ -79,7 +79,7 @@
       original.last = next;
     }
     document.documentElement.lang = locale;
-    document.documentElement.dir = locale === 'ar' ? 'rtl' : 'ltr';
+    document.documentElement.dir = (locale === 'ar' || locale === 'he') ? 'rtl' : 'ltr';
     document.dispatchEvent(new CustomEvent('xz-language-changed', { detail: { locale } }));
   }
   capture(document.body, 'desktop');

@@ -11,7 +11,7 @@ import sys
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-LOCALES = ('es', 'fr', 'de', 'pt', 'it', 'ja', 'ko', 'zh-Hans', 'zh-Hant', 'nl', 'pl', 'tr', 'uk', 'ar')
+LOCALES = ('es', 'fr', 'de', 'pt', 'it', 'ja', 'ko', 'zh-Hans', 'zh-Hant', 'nl', 'pl', 'tr', 'uk', 'ar', 'he')
 ATTRS = ('title', 'placeholder', 'aria-label', 'alt')
 CONTROLS = ('PLAY/PAUSE', 'BEAT SYNC', 'TAG LIST', 'HOT CUE', 'CUE', 'SHIFT', 'SYNC', 'MASTER', 'MEMORY', 'USB', 'BROWSE', 'INFO', 'MENU', 'BACK')
 CONTROL_RE = re.compile(r'(?<!\w)(?:' + '|'.join(re.escape(s) for s in CONTROLS) + r')(?!\w)', re.ASCII)
@@ -204,7 +204,7 @@ def localize_output(out, locale, draft=False, root=ROOT):
     if errors: raise ValueError('; '.join(errors[:8]))
     for path in Path(out).rglob('*.html'):
         text = translate_html(path.read_text(encoding='utf-8'), source, catalog)
-        text = re.sub(r'<html[^>]*>', f'<html lang="{locale}" dir="{"rtl" if locale == "ar" else "ltr"}">', text, count=1)
+        text = re.sub(r'<html[^>]*>', f'<html lang="{locale}" dir="{"rtl" if locale in ("ar", "he") else "ltr"}">', text, count=1)
         if draft: text = re.sub(r'(<body[^>]*>)', r'\1<p role="status">Translation preview: incomplete text falls back to English. Do not publish.</p>', text, count=1)
         path.write_text(text, encoding='utf-8')
     # Embedded manual scripts retain their assignment and all links/anchors.

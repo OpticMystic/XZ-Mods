@@ -175,7 +175,7 @@ class PipelineTests(unittest.TestCase):
                 self.assertEqual(set(value['catalogs']),set(LOCALES))
                 self.assertTrue(all(not validate(source,c,True) for c in value['catalogs'].values()))
                 self.assertEqual(run(args),0)
-                self.assertEqual(len(calls),14)
+                self.assertEqual(len(calls),len(LOCALES))
                 self.assertEqual(target.read_text(encoding='utf-8'),raw)
 
     def test_dropped_marker_fallback_is_explicit_and_structural(self):
