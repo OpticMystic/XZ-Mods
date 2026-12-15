@@ -44,6 +44,14 @@ int xz_stock_needle_search(int deck, float position) __attribute__((weak)); /* b
 /* runtime.c: stock's play/pause facade, guarded (also the bench's op 1); TRACK SEARCH plays a playing deck's new track. */
 extern int xz_runtime_bench_transport(int,int,int32_t) __attribute__((weak));
 #include "shell_library.h"
+#include "shell_artwork.h"
+#pragma weak xz_shart_create
+#pragma weak xz_shart_destroy
+#pragma weak xz_shart_invalidate_slot
+#pragma weak xz_shart_clear
+#pragma weak xz_shart_query
+#pragma weak xz_shart_revision
+extern int xz_mods_is_off(void) __attribute__((weak));
 #include "usb_folders.h"
 #include "usb_file_info.h"
 #include "onelib/onelib.h"
@@ -547,6 +555,35 @@ static uint16_t source_logo[2][160*160];
 static uint64_t source_logo_revision[2];
 static int source_logo_ready[2];
 static struct xz_shell_info_model info_model;
+static struct xz_shart *art_ctx;
+static uint64_t shown_art_revision;
+struct art_buf_key { int valid, slot; uint64_t generation; uint32_t track_id, rev; int side; };
+static struct art_buf_key row_art_key[XZ_SHELL_BROWSE_WINDOW];
+static uint16_t row_art[XZ_SHELL_BROWSE_WINDOW][XZ_SHART_THUMB_SIDE * XZ_SHART_THUMB_SIDE];
+static struct art_buf_key deck_art_key[XZ_SHELL_DECKS];
+static uint16_t deck_art[XZ_SHELL_DECKS][XZ_SHART_COVER_SIDE * XZ_SHART_COVER_SIDE];
+static struct art_buf_key highlight_art_key;
+static uint16_t highlight_art[XZ_SHART_COVER_SIDE * XZ_SHART_COVER_SIDE];
+static void artwork_ready_cb(void *unused) {
+ (void)unused;
+ __atomic_store_n(&dirty_flag,1,__ATOMIC_RELEASE);
+}
+static int artwork_enabled_locked(void) {
+ return art_ctx&&xz_shart_query&&!shell.display.artwork_hidden&&!(xz_mods_is_off&&xz_mods_is_off());
+}
+static const uint16_t *lookup_art_buf(int slot, uint64_t gen, uint32_t track_id, const char *root, const char *rel,
+                                      int kind, struct art_buf_key *key, uint16_t *buf, size_t cap, int *side_out) {
+ if(side_out)*side_out=0;
+ if(!artwork_enabled_locked()||slot<0||slot>1||!gen||!track_id||!root||!root[0]||!rel||!rel[0]){key->valid=0;return NULL;}
+ if(!key->valid||key->slot!=slot||key->generation!=gen||key->track_id!=track_id){
+  key->valid=0;key->slot=slot;key->generation=gen;key->track_id=track_id;key->rev=0;key->side=0;
+ }
+ int side=0;
+ enum xz_shart_status st=xz_shart_query(art_ctx,slot,gen,track_id,root,rel,kind,buf,cap,&key->rev,&side);
+ if(st==XZ_SHART_HIT&&side>0){key->valid=1;key->side=side;if(side_out)*side_out=side;return buf;}
+ if(st==XZ_SHART_BUSY&&key->valid&&key->side>0){if(side_out)*side_out=key->side;return buf;}
+ return NULL;
+}
 static void refuse(void);
 static void ts_remember_locked(int d, const struct xz_shell_action *a); /* TRACK SEARCH over MODERN's list */
 static int stock_edit_ready(int what);
@@ -971,6 +1008,13 @@ static void fill_browse(struct xz_shlib *lib) {
   rows[i].tagged=xz_shpl_list_has(e,XZ_SHPL_TAG_LIST,rows[i].id);rows[i].known|=1u<<XZ_SHELL_RF_TAGGED;
   if(browse.by_folder){const struct finfo *fi=finfo_find(browse_source,rows[i].id);
    if(fi&&fi->state>0&&fi->info.duration_ms){rows[i].duration_ms=(int32_t)fi->info.duration_ms;rows[i].known|=1u<<XZ_SHELL_RF_DURATION;}}
+  if(track&&track->artwork_path&&browse_source>=0&&usb[browse_source].root[0]){
+   int side=0;
+   const uint16_t *px=lookup_art_buf(browse_source,usb[browse_source].generation,rows[i].id,usb[browse_source].root,
+    xz_shlib_text(lib,track->artwork_path),XZ_SHART_KIND_THUMB,&row_art_key[i],row_art[i],
+    XZ_SHART_THUMB_SIDE*XZ_SHART_THUMB_SIDE,&side);
+   if(px&&side>0){rows[i].artwork=px;rows[i].artwork_side=side;rows[i].known|=1u<<XZ_SHELL_RF_ARTWORK;}
+  }
  }
  preview_want.slot=browse_source;preview_want.n=0;
  for(int i=0;model.browse_preview&&i<browse.window_count;i++)if(rows[i].kind==XZ_SHELL_ROW_TRACK){
@@ -1040,6 +1084,14 @@ static void fill_info(void) {
    t->loaded=1;t->known|=XZ_SHELL_KNOWN(XZ_SHELL_I_LOADED);
    t->rating_writable=stock_edit_ready(XZ_SHRT_CMD_RATING); /* stock's INFO rating edit for this deck */
    if(!(model.capabilities&XZ_SHELL_CAP_BROWSE))t->links=0;
+   const struct xz_shlib_track *trk=xz_shlib_track(usb[slot].lib,loaded[d].id);
+   if(trk&&trk->artwork_path&&usb[slot].root[0]){
+    int side=0;
+    const uint16_t *px=lookup_art_buf(slot,usb[slot].generation,loaded[d].id,usb[slot].root,
+     xz_shlib_text(usb[slot].lib,trk->artwork_path),XZ_SHART_KIND_COVER,&deck_art_key[d],deck_art[d],
+     XZ_SHART_COVER_SIDE*XZ_SHART_COVER_SIDE,&side);
+    if(px&&side>0){t->artwork=px;t->artwork_side=side;t->known|=XZ_SHELL_KNOWN(XZ_SHELL_I_ARTWORK);}
+   }
   }
  }
  fill_extra_info();
@@ -1050,8 +1102,17 @@ static void fill_info(void) {
  if(view>=0&&l&&browse_source>=0&&usb[browse_source].lib){
   int cursor=shell.stack[view].cursor;
   if(cursor>=0&&cursor<l->total&&l->kind[cursor]==XZ_SHELL_ROW_TRACK&&
-     xz_shlib_info(usb[browse_source].lib,l->id[cursor],browse_source?XZ_SHELL_SRC_USB2:XZ_SHELL_SRC_USB1,&info_model.highlight))
+     xz_shlib_info(usb[browse_source].lib,l->id[cursor],browse_source?XZ_SHELL_SRC_USB2:XZ_SHELL_SRC_USB1,&info_model.highlight)){
+   const struct xz_shlib_track *trk=xz_shlib_track(usb[browse_source].lib,l->id[cursor]);
+   if(trk&&trk->artwork_path&&usb[browse_source].root[0]){
+    int side=0;
+    const uint16_t *px=lookup_art_buf(browse_source,usb[browse_source].generation,l->id[cursor],usb[browse_source].root,
+     xz_shlib_text(usb[browse_source].lib,trk->artwork_path),XZ_SHART_KIND_COVER,&highlight_art_key,highlight_art,
+     XZ_SHART_COVER_SIDE*XZ_SHART_COVER_SIDE,&side);
+    if(px&&side>0){info_model.highlight.artwork=px;info_model.highlight.artwork_side=side;info_model.highlight.known|=XZ_SHELL_KNOWN(XZ_SHELL_I_ARTWORK);}
+   }
    info_model.has_highlight=1;
+  }
  }
 }
 static void fill_source(void) {
@@ -2195,6 +2256,12 @@ static void scan_usb(void) {
   usb[slot].generation=found?media.generation:0;
   /* Rows given to stock for this slot belong to the stick that was mounted (plus_rows.h). */
   if(!same_mount&&xz_plus_rows_clear_slot)xz_plus_rows_clear_slot((int)slot);
+  if((!same_mount||!next)&&art_ctx&&xz_shart_invalidate_slot){
+   xz_shart_invalidate_slot(art_ctx,(int)slot);
+   for(int i=0;i<XZ_SHELL_BROWSE_WINDOW;i++)if(row_art_key[i].slot==(int)slot)row_art_key[i].valid=0;
+   for(int d=0;d<XZ_SHELL_DECKS;d++)if(deck_art_key[d].slot==(int)slot)deck_art_key[d].valid=0;
+   if(highlight_art_key.slot==(int)slot)highlight_art_key.valid=0;
+  }
   xz_shrt_queue_drop_source(&queue,(uint8_t)(2+slot));
   if(shell.load_choice.mode&&!strcmp(shell.load_choice.source,slot?"USB2":"USB1")&&shell.load_choice.media_generation!=usb[slot].generation)shell.load_choice.mode=0;
   for(int i=0;i<PREVIEW_CACHE;i++)if(previews[i].slot==(int)slot)previews[i].state=0; /* ids belong to the old export */
@@ -2902,8 +2969,8 @@ _Static_assert(XZ_SHELL_USB_COLORS_OFF==2,"stored USB colours");
 _Static_assert(XZ_SHELL_INDICATORS==4,"stored hidden-parts bits");
 static const int display_ids[]={XZ_SHELL_SET_WAVE_COLOR,XZ_SHELL_SET_WAVE_POSITION,XZ_SHELL_ITEM_KEY_DISPLAY,
  XZ_SHELL_ITEM_WAVE_ZOOM,XZ_SHELL_ITEM_USB_COLORS,XZ_SHELL_ITEM_MODE_LAMPS,XZ_SHELL_ITEM_QUANTIZE_LAMP,
- XZ_SHELL_ITEM_BYPASS_BUTTON,XZ_SHELL_ITEM_WAVE_TITLES};
-static int display_input_known, display_input[9], wave_color_explicit, columns_input;
+ XZ_SHELL_ITEM_BYPASS_BUTTON,XZ_SHELL_ITEM_WAVE_TITLES,XZ_SHELL_ITEM_ARTWORK};
+static int display_input_known, display_input[10], wave_color_explicit, columns_input;
 static void save_display(int id, int value) {
  if(id==XZ_SHELL_SET_WAVE_COLOR)wave_color_explicit=1;
  ui_action_locked(XZ_UI_SHELL_DISPLAY,-1,id,(float)value,now_ms());
@@ -2911,7 +2978,7 @@ static void save_display(int id, int value) {
 static int apply_display_input(const struct xz_shell_runtime_frame_input *in) {
  if(!in->look_known)return 0;
  const int values[]={in->modern_wave_color,in->wave_position,in->key_display,in->wave_zoom,in->usb_colors,
-  in->hidden_parts&1,(in->hidden_parts>>1)&1,(in->hidden_parts>>2)&1,(in->hidden_parts>>3)&1};
+  in->hidden_parts&1,(in->hidden_parts>>1)&1,(in->hidden_parts>>2)&1,(in->hidden_parts>>3)&1,(in->hidden_parts&XZ_HIDE_ARTWORK)!=0};
  int changed=0;
  for(unsigned i=0;i<sizeof display_ids/sizeof *display_ids;i++){
   if(!display_input_known||values[i]!=display_input[i]){
@@ -3632,6 +3699,21 @@ static void extra_refresh_locked(uint32_t now) {
  /* 2 DECKS: a side switching deck says where it went, as the CLASSIC banner does. */
  const char *switched=xz_shrt_pair_notice(&pair_seen,&model,xz_deck_view_valid(xz_deck_layout_get()),mono);
  if(switched)notice_locked(now,switched);
+ for(int i=0;i<XZ_EXTRA_DECKS;i++){
+  struct xz_shell_deck *ed=&model.deck[XZ_SHELL_NATIVE_DECKS+i];
+  ed->artwork=NULL;ed->artwork_side=0;ed->known&=~K(ARTWORK);
+  int slot=extra.deck[i].source-1;
+  if(extra.route_up&&extra.deck[i].loaded&&(slot==0||slot==1)&&usb[slot].lib&&extra.deck[i].track_id&&usb[slot].root[0]){
+   const struct xz_shlib_track *trk=xz_shlib_track(usb[slot].lib,extra.deck[i].track_id);
+   if(trk&&trk->artwork_path){
+    int side=0;
+    const uint16_t *px=lookup_art_buf(slot,usb[slot].generation,extra.deck[i].track_id,usb[slot].root,
+     xz_shlib_text(usb[slot].lib,trk->artwork_path),XZ_SHART_KIND_COVER,&deck_art_key[XZ_SHELL_NATIVE_DECKS+i],
+     deck_art[XZ_SHELL_NATIVE_DECKS+i],XZ_SHART_COVER_SIDE*XZ_SHART_COVER_SIDE,&side);
+    if(px&&side>0){ed->artwork=px;ed->artwork_side=side;ed->known|=K(ARTWORK);}
+   }
+  }
+ }
  fill_extra_info();
  if(xz_shrt_extra_notice(&extra_notice_seen,&extra,mono))notice_locked(now,extra.notice);
  /* Physical assignments have their own indicators; preserve independent browse/grid focus.
@@ -4050,12 +4132,20 @@ static void refresh_locked(uint32_t now, const struct xz_shell_runtime_frame_inp
   }
   if(grid_count[d]){input.grid=grid_cache[d];input.grid_count=grid_count[d];input.known|=K(GRID);}
   if(memory_count_cache[d]>=0){memcpy(input.memory_cue,memory_cache[d],sizeof input.memory_cue);input.memory_count=memory_count_cache[d];input.known|=K(MEMORY_CUES);}
-  /* The loaded track's artist from the export of the stick it came from (the stat frame has none). */
+  /* The loaded track's artist and artwork from the export of the stick it came from (the stat frame has none). */
   if(settled(&loaded[d])&&(loaded[d].device_kind==2||loaded[d].device_kind==3)&&usb[loaded[d].device_kind-2].lib){
-   const struct xz_shlib *lib=usb[loaded[d].device_kind-2].lib;
+   int slot=loaded[d].device_kind-2;
+   const struct xz_shlib *lib=usb[slot].lib;
    const struct xz_shlib_track *t=xz_shlib_track(lib,loaded[d].id);
    const char *artist=t?xz_shlib_text(lib,t->artist):NULL;
    if(artist&&artist[0]){input.artist=artist;input.known|=K(ARTIST);}
+   if(t&&t->artwork_path&&usb[slot].root[0]){
+    int side=0;
+    const uint16_t *px=lookup_art_buf(slot,usb[slot].generation,loaded[d].id,usb[slot].root,
+     xz_shlib_text(lib,t->artwork_path),XZ_SHART_KIND_COVER,&deck_art_key[d],deck_art[d],
+     XZ_SHART_COVER_SIDE*XZ_SHART_COVER_SIDE,&side);
+    if(px&&side>0){input.artwork=px;input.artwork_side=side;input.known|=K(ARTWORK);}
+   }
   }
   /* ON AIR (manual p.70) as stock shows it: its display setting and the mixer's on-air state for the channel. */
   {uint32_t root=0,mixer=0,state=0;int on=-1;
@@ -4264,6 +4354,7 @@ int xz_shell_runtime_idle(void) {
  if(__atomic_load_n(&native_input_revision,__ATOMIC_ACQUIRE)!=__atomic_load_n(&shown_native_input,__ATOMIC_ACQUIRE))return 0;
  if(xz_extra_decks_revision()!=__atomic_load_n(&shown_extra_revision,__ATOMIC_ACQUIRE)||
     xz_extra_decks_control_revision()!=__atomic_load_n(&shown_extra_control,__ATOMIC_ACQUIRE))return 0;
+ if(art_ctx&&xz_shart_revision&&xz_shart_revision(art_ctx)!=__atomic_load_n(&shown_art_revision,__ATOMIC_ACQUIRE))return 0;
  return now_ms()-__atomic_load_n(&last_drawn_ms,__ATOMIC_ACQUIRE)<__atomic_load_n(&period_ms,__ATOMIC_RELAXED);
 }
 static int menu_render_frame_locked(uint16_t *pixels,size_t stride) {
@@ -4317,9 +4408,11 @@ int xz_shell_runtime_frame(uint16_t *pixels, size_t stride, const struct xz_shel
 
  if(!enabled||!candidate(in->eligible,in->theme)){set_owns(0);goto done;}
  int extra_changed=xz_extra_decks_revision()!=shown_extra_revision||xz_extra_decks_control_revision()!=shown_extra_control;
+ uint64_t art_rev=art_ctx&&xz_shart_revision?xz_shart_revision(art_ctx):0;
+ int art_changed=art_rev!=__atomic_load_n(&shown_art_revision,__ATOMIC_ACQUIRE);
  uint32_t input_revision=__atomic_load_n(&native_input_revision,__ATOMIC_ACQUIRE);
  int input_changed=input_revision!=shown_native_input;
- int owned=owns_flag,due=dirty_flag||extra_changed||input_changed||in->key_controls_open||key_overlay_changed||waveform_changed||display_changed||now-last_drawn_ms>=period_ms;
+ int owned=owns_flag,due=dirty_flag||extra_changed||art_changed||input_changed||in->key_controls_open||key_overlay_changed||waveform_changed||display_changed||now-last_drawn_ms>=period_ms;
  if(owned&&!due){sec.skipped++;result=-1;goto done;}
  /* Off screen (handed off or yielding to a caution) the model still refreshes, at 10 Hz, to see the way back. */
  if(!owned&&refreshed&&now-last_refresh_ms<100u)goto done;
@@ -4328,11 +4421,30 @@ int xz_shell_runtime_frame(uint16_t *pixels, size_t stride, const struct xz_shel
     playhead from elapsed_at_ms. */
  if(!owned||!refreshed||input_changed||follow_bits||now-last_refresh_ms>=XZ_SHRT_REFRESH_MS){
   uint64_t r0=now_us();refresh_locked(now,in);wf.refresh_us=(uint32_t)(now_us()-r0);
- }else if(extra_changed){
-  extra_refresh_locked(now);extra_source_look_locked();ram_only_locked();live_note_locked();
+ }else if(extra_changed||art_changed||display_changed){
+  if(extra_changed||art_changed){extra_refresh_locked(now);extra_source_look_locked();ram_only_locked();live_note_locked();}
+  if(art_changed||display_changed){
+   for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++){
+    struct xz_shell_deck *k=&model.deck[d];
+    k->artwork=NULL;k->artwork_side=0;k->known&=~K(ARTWORK);
+    if(settled(&loaded[d])&&(loaded[d].device_kind==2||loaded[d].device_kind==3)&&usb[loaded[d].device_kind-2].lib){
+     int slot=loaded[d].device_kind-2;
+     const struct xz_shlib_track *trk=xz_shlib_track(usb[slot].lib,loaded[d].id);
+     if(trk&&trk->artwork_path&&usb[slot].root[0]){
+      int side=0;
+      const uint16_t *px=lookup_art_buf(slot,usb[slot].generation,loaded[d].id,usb[slot].root,
+       xz_shlib_text(usb[slot].lib,trk->artwork_path),XZ_SHART_KIND_COVER,&deck_art_key[d],deck_art[d],
+       XZ_SHART_COVER_SIDE*XZ_SHART_COVER_SIDE,&side);
+      if(px&&side>0){k->artwork=px;k->artwork_side=side;k->known|=K(ARTWORK);}
+     }
+    }
+   }
+   fill_slots_locked();
+  }
   uint32_t period=xz_shrt_frame_period_ms(xz_shell_screen(&shell),xz_shrt_moving_decks(&model)!=0),motion=xz_shell_motion_ms(&shell,&model);
   __atomic_store_n(&period_ms,motion&&motion<period?motion:period,__ATOMIC_RELAXED);
  }
+ __atomic_store_n(&shown_art_revision,art_rev,__ATOMIC_RELEASE);
  if(!owns_now(in->eligible,in->theme)){set_owns(0);goto done;}
  set_owns(1);
  model.browse_preview=!!in->browse_preview;
@@ -5381,6 +5493,9 @@ static int start_locked(void) {
  util.trial=xz_shut_trial(!xz_mods_may_write(),flag("XZ_MODS_SHELL_UTILITY_WRITES"));util.poll_now=1;
  check_guards();
  running=1;
+ art_ctx=xz_shart_create?xz_shart_create(artwork_ready_cb,NULL):NULL;
+ shown_art_revision=0;
+ memset(row_art_key,0,sizeof row_art_key);memset(deck_art_key,0,sizeof deck_art_key);memset(&highlight_art_key,0,sizeof highlight_art_key);
  openers_start(); /* before the worker's first scan; a slot without a thread is opened by the worker */
  if(XZ_WORKER_CREATE(&worker_thread,worker,NULL)){running=0;openers_stop();free(storage);storage=NULL;xz_log("FLAGSHIP shell unavailable: worker thread");return -1;}
  worker_created=1;
@@ -5400,6 +5515,7 @@ static void stop_locked(void) {
  pthread_mutex_lock(&mutex);running=0;xz_wake_set(&wake);pthread_mutex_unlock(&mutex);
  if(worker_created){pthread_join(worker_thread,NULL);worker_created=0;}
  openers_stop();
+ if(art_ctx&&xz_shart_destroy){xz_shart_destroy(art_ctx);art_ctx=NULL;}
  pthread_mutex_lock(&mutex);
  set_owns(0);native_sync_clear();
  model.browse=NULL;model.source=NULL;model.info=NULL;model.settings_screen=NULL;model.mods=NULL;model.my_settings=NULL;model.help=NULL;

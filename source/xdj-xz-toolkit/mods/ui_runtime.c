@@ -1957,8 +1957,10 @@ static void apply(void *context, const struct xz_ui_action *actions, size_t coun
             case XZ_SHELL_ITEM_WAVE_ZOOM:if(value<=6)modern_display.wave_zoom=value;break;
             case XZ_SHELL_ITEM_USB_COLORS:if(value<=2)modern_display.usb_colors=value;break;
             case XZ_SHELL_ITEM_MODE_LAMPS:case XZ_SHELL_ITEM_QUANTIZE_LAMP:
-            case XZ_SHELL_ITEM_BYPASS_BUTTON:case XZ_SHELL_ITEM_WAVE_TITLES: {
-                int bit=a->index==XZ_SHELL_ITEM_MODE_LAMPS?0:a->index==XZ_SHELL_ITEM_QUANTIZE_LAMP?1:a->index==XZ_SHELL_ITEM_BYPASS_BUTTON?2:3;
+            case XZ_SHELL_ITEM_BYPASS_BUTTON:case XZ_SHELL_ITEM_WAVE_TITLES:
+            case XZ_SHELL_ITEM_ARTWORK: {
+                int bit=a->index==XZ_SHELL_ITEM_MODE_LAMPS?0:a->index==XZ_SHELL_ITEM_QUANTIZE_LAMP?1:
+                    a->index==XZ_SHELL_ITEM_BYPASS_BUTTON?2:a->index==XZ_SHELL_ITEM_WAVE_TITLES?3:5;
                 if(value<=1)modern_display.hidden_parts=(modern_display.hidden_parts&~(1<<bit))|(value<<bit);
                 break;}
             default:break;

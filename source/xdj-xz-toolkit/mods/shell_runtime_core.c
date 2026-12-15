@@ -329,7 +329,8 @@ const char *const xz_shrt_quantize_choices[4]={"1/8","1/4","1/2","1"};
 int xz_shrt_quantize_index(int den) { return den==8?0:den==4?1:den==2?2:den==1?3:-1; }
 int xz_shrt_shell_owned_setting(int id) {
  return id==XZ_SHELL_SET_WAVE_COLOR||id==XZ_SHELL_SET_WAVE_POSITION||id==XZ_SHELL_ITEM_KEY_DISPLAY||id==XZ_SHELL_ITEM_WAVE_ZOOM
-  ||id==XZ_SHELL_ITEM_MODE_LAMPS||id==XZ_SHELL_ITEM_QUANTIZE_LAMP||id==XZ_SHELL_ITEM_WAVE_TITLES||id==XZ_SHELL_ITEM_BYPASS_BUTTON||id==XZ_SHELL_ITEM_USB_COLORS;
+  ||id==XZ_SHELL_ITEM_MODE_LAMPS||id==XZ_SHELL_ITEM_QUANTIZE_LAMP||id==XZ_SHELL_ITEM_WAVE_TITLES||id==XZ_SHELL_ITEM_BYPASS_BUTTON||id==XZ_SHELL_ITEM_USB_COLORS
+  ||id==XZ_SHELL_ITEM_ARTWORK;
 }
 /* Legacy deck settings only. Stock UTILITY ids use xz_shut_reason and the guarded
    XZ_SHRT_CMD_UTILITY path before this fallback, including NEEDLE LOCK. */

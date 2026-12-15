@@ -433,7 +433,7 @@ def main() -> None:
                str(ROOT / "sync_link_plan.c"), str(ROOT / "sync_link_runtime.c"), str(ROOT / "jog_display.c"), str(ROOT / "jog_display_wave.c"), str(ROOT / "jog_display_runtime.c"),
                str(ROOT / "djlink_facts.c"), str(ROOT / "djlink_runtime.c"),
                str(ROOT / "link_clock.c"), str(ROOT / "link_policy.c"), str(ROOT / "link_runtime.c"),
-               str(ROOT / "stockdb.c"), str(ROOT / "shell_library.c"), str(ROOT / "usb_folders.c"), str(ROOT / "usb_file_info.c"), str(ROOT / "shell_analysis.c"), str(ROOT / "shell_playlists.c"), str(ROOT / "shell_utility.c"), str(ROOT / "shell_mysettings.c"), str(ROOT / "my_settings.c"), str(ROOT / "pdb/pdb.c"), str(ROOT / "onelib/onelib.c"), str(ROOT / "onelib/onelib_crypto.c"), str(ROOT / "plus_rows.c"), str(ROOT / "plus_rows_hook.c"),
+               str(ROOT / "stockdb.c"), str(ROOT / "shell_library.c"), str(ROOT / "shell_artwork.c"), str(ROOT / "usb_folders.c"), str(ROOT / "usb_file_info.c"), str(ROOT / "shell_analysis.c"), str(ROOT / "shell_playlists.c"), str(ROOT / "shell_utility.c"), str(ROOT / "shell_mysettings.c"), str(ROOT / "my_settings.c"), str(ROOT / "pdb/pdb.c"), str(ROOT / "onelib/onelib.c"), str(ROOT / "onelib/onelib_crypto.c"), str(ROOT / "plus_rows.c"), str(ROOT / "plus_rows_hook.c"),
                str(ROOT / "settings.c"), str(ROOT / "settings_internal.c"), str(ROOT / "usb_profile.c"),
                str(ROOT / "dj_profile.c"), str(ROOT / "dj_runtime.c"), str(ROOT / "dj_profile_write.c"), str(ROOT / "dj_folders.c"),
                str(ROOT / "dj_json.c"), str(ROOT / "dj_name_key.c"),

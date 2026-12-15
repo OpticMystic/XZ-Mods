@@ -330,11 +330,11 @@ including changes made in UTILITY, MODS > SCREEN and the waveform zoom control:
 | 53 | `key_display` | 0 AS THE DECK SHOWS IT, 1 CLASSIC, 2 ALPHANUMERIC | 0 |
 | 54 | `wave_zoom` | 0 to 6 | 3 |
 | 55 | `usb_colors` | 0 TILE AND WAVEFORM, 1 TILE ONLY, 2 OFF | 0 |
-| 56 | `hidden_parts` | 0 to 31, bitmask below | 0 |
+| 56 | `hidden_parts` | 0 to 63, bitmask below | 0 |
 
-`hidden_parts` has five independent bits: 1 HIDE MODE LAMPS, 2 HIDE QUANTIZE
-LAMP, 4 HIDE BYPASS BUTTON, 8 HIDE WAVEFORM TITLES and 16 HIDE 4 DECKS STEM
-BUTTONS. Add the chosen bits; 0 shows all five parts and 31 hides them all.
+`hidden_parts` has six independent bits: 1 HIDE MODE LAMPS, 2 HIDE QUANTIZE
+LAMP, 4 HIDE BYPASS BUTTON, 8 HIDE WAVEFORM TITLES, 16 HIDE 4 DECKS STEM
+BUTTONS and 32 HIDE ALBUM ARTWORK. Add the chosen bits; 0 shows all six parts and 63 hides them all.
 The desktop schema has no bitmask/checkbox-group control, so this is one
 advanced numeric field.
 

@@ -36,6 +36,9 @@ void xz_shell_info_player(struct xz_shell_info_track *t,const struct xz_shell_de
  if(sh_has(d,XZ_SHELL_F_KEY_ORIGINAL)&&d->key_original)t->key=d->key_original;
  else if(sh_has(d,XZ_SHELL_F_KEY)&&d->key)t->key=d->key;
  if(t->key)t->known|=XZ_SHELL_KNOWN(XZ_SHELL_I_KEY);
+ if(sh_has(d,XZ_SHELL_F_ARTWORK)&&d->artwork&&d->artwork_side>0){
+  t->artwork=d->artwork;t->artwork_side=d->artwork_side;t->known|=XZ_SHELL_KNOWN(XZ_SHELL_I_ARTWORK);
+ }
 }
 
 struct xz_shell_rect xz_shell_info_rect(enum xz_shell_info_region r, int i) {

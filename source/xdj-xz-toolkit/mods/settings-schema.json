@@ -1587,7 +1587,7 @@
       "group": "advanced",
       "default": 0,
       "min": 0,
-      "max": 31,
+      "max": 63,
       "kind": "number",
       "readonly": false
     },

@@ -125,6 +125,10 @@ int xz_shell_restore_setting(struct xz_shell *u, int id, int value) {
   u->display.hidden=value?u->display.hidden|bit:u->display.hidden&~bit;
   return 1;
  }
+ case XZ_SHELL_ITEM_ARTWORK:
+  if(value!=0&&value!=1)return 0;
+  u->display.artwork_hidden=value;
+  return 1;
  default:return 0;
  }
 }
