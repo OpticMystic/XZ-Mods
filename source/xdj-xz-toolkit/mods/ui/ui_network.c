@@ -240,7 +240,7 @@ const char *xz_ui_network_help(int kind){
 }
 static void text(const struct xz_ui_scene *s,int y,const char *line,uint32_t ink){xz_text(s->c,136,y,line,1,108,ink);}
 void xz_ui_network_render(const struct xz_ui_scene *s){
-    const struct xz_ui *u=s->u;const struct xz_ui_model *m=s->m;uint32_t bg,ink,accent;xz_ui_chrome_colors(m,s->p,&bg,&ink,&accent);
+    const struct xz_ui *u=s->u;const struct xz_ui_model *m=s->m;uint32_t bg,ink,accent;xz_ui_chrome_colors(&bg,&ink,&accent);
     xz_rect(s->c,136,48,656,356,bg);xz_text(s->c,136,52,xz_ui_network_title(u->page),2,50,ink);
     char line[160];snprintf(line,sizeof line,"%s",m->network.detail[0]?m->network.detail:"CHANGES LAST UNTIL REBOOT / SET UP NETWORK TO DETECT");text(s,82,line,accent);
     if(u->network.setup_reason){text(s,124,"RELOAD A PRIVATE USB IMAGE WITH NETWORK SUPPORT.",ink);text(s,150,"DHCP NEEDS THE VERIFIED UDHCPC AND COMPILED EVENT HELPER.",ink);text(s,176,"THEN VERIFY THE RELOADED LOADER. STATIC CAN KEEP NATIVE DHCP.",ink);}

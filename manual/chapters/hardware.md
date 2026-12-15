@@ -33,7 +33,7 @@ The XDJ-XZ from above: the browse section with the touch screen at the top centr
 | Key | Action with XZ Mods |
 |---|---|
 | [[MENU]] press | Opens MODS on the play screen, the SOURCE screen, the INFO screen and the SHORTCUT screen {experimental}. Everywhere else it keeps its normal job. In MODS it closes MODS. |
-| [[MENU]] hold | Opens the player's own UTILITY, in both interfaces. |
+| [[MENU]] hold | Opens UTILITY. CLASSIC keeps the XZ's original settings screen. MODERN shows the shared settings list, also available by tapping UTILITY in MODS in either interface. |
 | [[BACK]] | Goes up one level. In MODS it steps from an open item to its page, then to the section rail. |
 | [[TURN]] Rotary selector, turn | Moves the highlight to the next card, row or button in MODS. On a beat jump pair, after a push, it steps the jump size. |
 | [[PUSH]] Rotary selector, push | Opens or changes the highlighted item in MODS. |

@@ -4,8 +4,8 @@
 #include <stdio.h>
 
 void xz_key_display_panel(uint16_t *pixels,size_t stride,const struct xz_ui *ui,const struct xz_ui_model *model){
-    struct xz_canvas c={pixels,stride,800,480,model->theme};
-    const struct xz_theme_palette *p=xz_theme_palette(model->theme);
+    struct xz_canvas c={pixels,stride,800,480,XZ_UI_MENU_THEME};
+    const struct xz_theme_palette *p=xz_theme_palette(XZ_UI_MENU_THEME);
     /* KEYS: each native deck's key as it plays now, under the key buttons. */
     if(ui->page==XZ_UI_KEY_SETUP){
         int y=262;

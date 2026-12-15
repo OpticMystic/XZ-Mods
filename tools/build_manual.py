@@ -80,8 +80,8 @@ def parse_chapter(path):
     return meta, text
 
 
-# A MODS page shot written classic:theme-{look}-<page> is drawn in each interface's own look: MODERN always
-# uses the FLAGSHIP theme (settings.c xz_settings_look), CLASSIC the default classic theme.
+# The menu has one skin. Both play screen states are rendered because the active choices,
+# stem colours, deck previews and available actions may differ.
 LOOK = '{look}'
 LOOKS = {'modern': '24', 'classic': '0'}
 
@@ -536,8 +536,10 @@ def menu_key_table():
 
 def theme_gallery(render_dir):
     names = [line.split('\t') for line in (Path(render_dir) / 'ui/themes.txt').read_text(encoding='utf-8').splitlines()]
-    label = {'FLAGSHIP': 'MODERN'}  # theme 24 is MODERN's MODS look; the manual names it after its interface
-    return '```gallery {classic}\n' + '\n'.join(f'classic:theme-{n}-home {label.get(name, name).title()}' for n, name in names) + '\n```'
+    # MODS has one skin. Show the player artwork that actually changes with each CLASSIC theme.
+    return '```gallery {classic}\n' + '\n'.join(
+        f'classic:theme-{n}-inline {name.title()}' for n, name in names if n != LOOKS['modern']
+    ) + '\n```'
 
 
 GENERATED = {'menu-key': lambda render_dir: menu_key_table(), 'themes': theme_gallery}

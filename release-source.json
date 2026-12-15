@@ -1,11 +1,11 @@
 {
   "schema": 1,
-  "version": "0.7.2",
+  "version": "0.8.0",
   "source_directory": "source/xdj-xz-toolkit",
   "source_repository": "https://github.com/OpticMystic/XZ-Mods",
   "native_source_archive_sha256": "4026ab162966c8427df11e1c60d18b1a390f814c426018213c981ff8d21e9110",
   "runtime_sha256": "7d5399336999a41d76de88090ec8de207a6fee72984552eb40a30309cc2262ab",
-  "matching_archive": "XZ-Mods-0.7.2-source.zip",
+  "matching_archive": "XZ-Mods-0.8.0-source.zip",
   "local_build": true,
   "receiver_sha256": "73979367d8b48edfe4d3c983f4b4f0fcfd391257d4625f0891dd2f2c761e77b3",
   "native_source": {

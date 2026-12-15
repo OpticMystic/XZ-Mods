@@ -283,7 +283,7 @@ int xz_ui_profile_back(struct xz_ui *u){
 /* Drawing. Every theme gets the same controls; colours follow the theme. */
 struct look { uint32_t bg, ink, dim, accent, alarm, panel; };
 static struct look colors(const struct xz_ui_scene *s){
- struct look l;xz_ui_chrome_colors(s->m,s->p,&l.bg,&l.ink,&l.accent);
+ struct look l;xz_ui_chrome_colors(&l.bg,&l.ink,&l.accent);
  l.dim=xz_blend(l.bg,l.ink,160);l.alarm=s->p->alarm;l.panel=xz_blend(l.bg,l.ink,26);return l;
 }
 static void label(struct xz_canvas c,int x,int y,int w,const char *text,int scale,uint32_t color){

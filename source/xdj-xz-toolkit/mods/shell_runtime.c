@@ -793,17 +793,7 @@ static void look_set_locked(int id, int choice, uint32_t now) {
 /* There is one MODS menu, ui_runtime.c's panel (ui/ui.h), in both interfaces. The shell's own MODS screen is
    UTILITY, the player's own settings; its rail lists the panel's sections after it, and picking one opens the
    panel on that section (XZ_SHELL_ACT_OPEN_MODS). */
-enum { FOUR_DECKS_TAB=4 };
-static struct xz_shell_mods_tab mod_tabs[7]={
- {"HOME",XZ_SHELL_TAB_PAGE,NULL,NULL,0,XZ_UI_HOME,"What MODS can do, and anything that needs you.",0},
- {"PLAY",XZ_SHELL_TAB_PAGE,NULL,NULL,0,XZ_UI_PLAY,"Beat jump pads, cue tricks, key sync and RAM tracks.",0},
- {"STEMS",XZ_SHELL_TAB_PAGE,NULL,NULL,0,XZ_UI_STEM_SECTION,"Mute vocals, harmonics and drums from the pads or the screen.",0},
- {"SCREEN",XZ_SHELL_TAB_PAGE,NULL,NULL,0,XZ_UI_SCREEN,"Interface, deck view, waveform colours and how keys are written.",0},
- {"4 DECKS",XZ_SHELL_TAB_PAGE,NULL,NULL,0,XZ_UI_FOUR_DECKS,"Play decks 3 and 4 over the loopback cable.",0},
- {"CONNECT",XZ_SHELL_TAB_PAGE,NULL,NULL,0,XZ_UI_CONNECT,"DJ profile, VJ.Tools, network and updates.",0},
- {"EXTRAS",XZ_SHELL_TAB_PAGE,NULL,NULL,0,XZ_UI_EXTRAS,"Games, USB apps, report an issue and about.",0}};
-_Static_assert(XZ_UI_SECTIONS==7,"one rail tab per MODS section");
-static const struct xz_shell_mods_model mods_model={7,mod_tabs};
+#include "shell/utility_sections.h"
 static int mods_page=-1; /* under mutex: the page OPEN_MODS asked for */
 static int mods_open_flag;
 /* TIME MODE, AUTO CUE, the stock UTILITY items and VERSION. */
@@ -2878,7 +2868,12 @@ static void *worker(void *unused) {
 }
 
 /* ---- ownership, proof ---- */
-static int candidate(int eligible, int theme) { return enabled&&eligible&&(key_setup_browser||(__atomic_load_n(&interface_modern,__ATOMIC_ACQUIRE)&&theme==XZ_THEME_FLAGSHIP)); }
+/* UTILITY is a temporary full-screen view in CLASSIC, like the key setup browser.
+   Only the settings view may borrow the display. BACK or CLOSE returns it to the chosen player. */
+static int candidate(int eligible, int theme) {
+ return enabled&&eligible&&(key_setup_browser||__atomic_load_n(&mods_open_flag,__ATOMIC_ACQUIRE)||
+   (__atomic_load_n(&interface_modern,__ATOMIC_ACQUIRE)&&theme==XZ_THEME_FLAGSHIP));
+}
 static int owns_now(int eligible, int theme) { return candidate(eligible,theme)&&refreshed&&!xz_shrt_handoff_yields(&handoff); }
 static void set_owns(int owns) {
  int was=__atomic_load_n(&owns_flag,__ATOMIC_ACQUIRE);
@@ -4805,8 +4800,12 @@ int xz_shell_runtime_show_utility(void) {
  lock_as("show_utility");
  int ok=storage!=NULL;
  if(ok){
-  if(handoff.handed)xz_shrt_handoff_end(&handoff);
-  xz_shell_mods_show(&shell,&model,0);note_menu_locked();dirty_flag=1;
+  xz_shell_mods_show(&shell,&model,0);
+  ok=xz_shell_screen(&shell)==XZ_SHELL_UTILITY;
+  if(ok){
+   if(handoff.handed)xz_shrt_handoff_end(&handoff);
+   note_menu_locked();dirty_flag=1;
+  }
  }
  pthread_mutex_unlock(&mutex);
  return ok;
@@ -5478,7 +5477,7 @@ static int start_locked(void) {
  /* calloc: shell_model.c requires zeroed storage. */
  storage=calloc(1,xz_shell_model_storage_size());
  if(!storage){xz_log("FLAGSHIP shell unavailable: no memory for the model");return -1;}
- xz_shell_init(&shell);key_setup_browser=0;look_publish_locked();
+ xz_shell_init(&shell);key_setup_browser=0;note_menu_locked();look_publish_locked();
  display_input_known=0;wave_color_explicit=0;
  memset(&model,0,sizeof model);startup_track_seen=0;model.startup_idle=1;memset(&handoff,0,sizeof handoff);memset(&queue,0,sizeof queue);
  model.deck_count=XZ_SHELL_NATIVE_DECKS;extra_reset();memset(&cable,0,sizeof cable);

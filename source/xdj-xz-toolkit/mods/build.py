@@ -219,12 +219,22 @@ def link_at_low_base(command: list, destination: pathlib.Path) -> None:
         # showing them hid the real diagnostic behind a cut-off list of flags.
         raise RuntimeError(" | ".join(line[:400] for line in verbose.stdout.splitlines()
                                       if ("error" in line.lower() or "undefined" in line.lower()) and len(line) < 1200)[-4000:])
-    lines = [line for line in verbose.stdout.splitlines() if line.startswith("ld.lld ")]
-    if len(lines) != 1:
-        raise RuntimeError("Expected one linker command from the compiler driver")
-    arguments = lines[0].split()[1:]
-    if arguments[arguments.index("-o") + 1] != str(destination):
-        raise RuntimeError("Linker output does not match the runtime destination")
+    # Zig may prefix the linker with its own executable on Linux. Other verbose
+    # lines can be links for compiler support libraries. Replay only this output.
+    matches = []
+    for line in verbose.stdout.splitlines():
+        parts = line.split()
+        if "ld.lld" not in parts[:2]:
+            continue
+        args = parts[parts.index("ld.lld") + 1:]
+        if "-o" not in args:
+            continue
+        output = args.index("-o") + 1
+        if output < len(args) and args[output] == str(destination):
+            matches.append(args)
+    if len(matches) != 1:
+        raise RuntimeError("Expected one linker command for the runtime destination")
+    arguments = matches[0]
     subprocess.run([command[0], "ld.lld", *arguments, "--image-base=" + hex(RUNTIME_IMAGE_BASE),
                     "-Map=" + str(destination.with_suffix(".map"))], check=True)
     with destination.open("rb") as stream:

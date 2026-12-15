@@ -1483,8 +1483,9 @@ def _writable_top(root):
                     os.rename(next(root / name for name in os.listdir(root) if _fold(name) == 'djprofile'), temporary)
                     os.rename(temporary, root / TOP)
             return root / TOP
-    interrupted = next((Path(entry.path) for entry in os.scandir(root) if entry.is_dir(follow_symlinks=False)
-                        and entry.name.startswith(TOP_RENAME_PREFIX)), None)
+    with os.scandir(root) as entries:
+        interrupted = next((Path(entry.path) for entry in entries if entry.is_dir(follow_symlinks=False)
+                            and entry.name.startswith(TOP_RENAME_PREFIX)), None)
     if interrupted is not None:
         os.rename(interrupted, root / TOP)
         return root / TOP

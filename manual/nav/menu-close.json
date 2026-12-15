@@ -13,6 +13,29 @@
     },
     {
       "tap": "CLOSE"
+    },
+    {
+      "key": "MENU"
+    },
+    {
+      "tap": "UTILITY",
+      "expect_page": 7
+    },
+    {
+      "tap": "PLAY",
+      "expect_page": 36
+    },
+    {
+      "key": "MENU hold",
+      "expect_page": 7
+    },
+    {
+      "tap": "HOME",
+      "expect_page": 35
+    },
+    {
+      "tap": "CLOSE",
+      "expect_page": 0
     }
   ]
 }

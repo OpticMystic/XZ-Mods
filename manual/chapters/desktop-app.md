@@ -175,11 +175,22 @@ The Four decks section on the done screen.
 
 ### Remove XZ Mods from a USB
 
-On the USB dashboard, choose **Remove XZ Mods from USB** beside the active build line to take XZ Mods off that stick safely.
+On the USB dashboard, choose **Remove XZ Mods from USB** beside **Change** on the build line. Check the drive and the list before you continue.
 
-- The app inspects the stick first and lists the exact XZ Mods paths it will remove. Choose **Remove selected files** only after checking the list.
-- Saved settings (`VJ.Tools`), free games (`VJTOOLS`) and prepared stems (`CDJMODS/stems`) stay untouched unless you tick their checkboxes.
-- Music tracks, playlists, DJ profile tracks, and the library your DJ software exported are never modified or deleted.
+```figure app:usb-remove XZ Mods app · Remove XZ Mods from USB
+Here the app recognises the loader and keeps the optional files.
+1 @ 343,258 Drive | Check this is the USB you want to change.
+2 @ 632,384 Optional files | Tick only the settings, free games or prepared stems you want to remove.
+3 @ 447,469 Files | The list refreshes each time you tick a box. Use Next and Back to review long lists.
+4 @ 373,496 Remove selected files | Removes the listed files after the app checks the USB again.
+5 @ 538,525 Cancel | Returns to the dashboard without removing anything.
+```
+
+By default the app lists the XZ Mods loader and verified loader backups. If it cannot identify `autoexec.bin`, it warns you and keeps that file. A loader written on another computer may be unknown here.
+
+**Remove selected files** applies to the entire list, including pages you cannot see at the moment. When you remove stems, the app also tells you if it needs to update a shared stem index. Other entries stay in place. Your tracks, playlists, exported library, DJ profiles and logos stay on the USB.
+
+If anything changes on the USB during review, choose **Try again** and check the new list. If removal is interrupted, reconnect the same stick and review the remaining files.
 
 ## Stems
 
@@ -396,8 +407,9 @@ Every tool, in two groups.
 1 @ 673,149 Repair library | Fixes a music USB the XZ cannot read.
 2 @ 981,149 Game downloads | Gets the free games and copies them to a USB.
 3 @ 648,287 XZ Screen | Shows the XZ screen on this computer, ready for OBS.
-4 @ 130,213 Updates | App updates, XZ Mods version and Network updates have their own section on the left.
-5 @ 180,671 Feedback | Reports and ideas have their own button at the foot of the sections.
+4 @ 945,287 Live stems | Separate tracks on this computer while the XZ plays them.
+5 @ 130,213 Updates | App updates, XZ Mods version and Network updates have their own section on the left.
+6 @ 180,671 Feedback | Reports and ideas have their own button at the foot of the sections.
 ```
 
 ### Repair library
@@ -763,8 +775,10 @@ The reference and item number identify a report; the owner key is still required
 
 ## Uninstall the desktop app
 
-- **Windows.** Open **Uninstall XZ Mods** from the Start Menu folder, or uninstall XZ Mods from Windows Installed Apps. Upgrading keeps local backups for rollback; a full uninstall removes the app, its Start Menu uninstall shortcut and app-managed `resource-backups` folders. Removing the app does not change files already written to your USB sticks.
-- **macOS.** Run **Uninstall XZ Mods.command** bundled alongside the app.
+Quit XZ Mods first. Removing the desktop app leaves your USB sticks as they are. To take XZ Mods off a stick too, [remove it from the USB](#remove-xz-mods-from-a-usb) before you uninstall the app.
+
+- **Windows.** Open **Uninstall XZ Mods** in the XZ Mods Start menu folder, or use **Installed apps** in Windows Settings. An upgrade keeps local backups. A full uninstall removes the app, its shortcut and the numbered resource backups it recognises. For a portable copy, close the app and remove its extracted folder.
+- **macOS.** Open **Uninstall XZ Mods.command** next to the app on the disk image. It checks the copy in **Applications** and asks before removing it. A second prompt lets you keep or remove the app's settings, logs, downloaded versions and cache on this Mac.
 
 ## Desktop language
 

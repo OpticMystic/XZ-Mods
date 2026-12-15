@@ -20,7 +20,17 @@ if pgrep -x "xz-mods-builder" >/dev/null 2>&1 || pgrep -x "xz-mods-service" >/de
     exit 1
 fi
 
+if [ -L "${APP_PATH}" ] || { [ -e "${APP_PATH}" ] && [ ! -d "${APP_PATH}" ]; }; then
+    echo "The path is not an XZ Mods app folder. Nothing was removed."
+    exit 1
+fi
+
 if [ -d "${APP_PATH}" ]; then
+    bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "${APP_PATH}/Contents/Info.plist" 2>/dev/null || true)
+    if [ "${bundle_id}" != "com.opticmystic.xzmods" ]; then
+        echo "Could not identify ${APP_PATH} as XZ Mods. Nothing was removed."
+        exit 1
+    fi
     REMOVE_APP="n"
     if [ "${AUTO_YES}" -eq 1 ]; then
         REMOVE_APP="y"
@@ -43,6 +53,7 @@ if [ -d "${APP_PATH}" ]; then
             ;;
         *)
             echo "Kept ${APP_PATH}."
+            exit 0
             ;;
     esac
 else

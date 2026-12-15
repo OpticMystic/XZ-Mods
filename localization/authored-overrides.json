@@ -33469,6 +33469,116 @@
           "review": "machine-unreviewed",
           "reason": "Authored for 0.6.2 (feat/062-srcusb): a USB stick without a library in MODERN, by hand. Native-speaker review remains open."
         }
+      },
+      "desktop:f030ed2f4412e67e97dd": {
+        "source": "Could not inspect XZ Mods files on this USB.",
+        "source_sha256": "f030ed2f4412e67e97dd7f69b99be30a1290d1a61f103010006d7a00cca0fb4d",
+        "text": "無法檢查此 USB 儲存裝置上的 XZ Mods 檔案。",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:54619c35f3600ecfff2d": {
+        "source": "Could not remove XZ Mods from this USB.",
+        "source_sha256": "54619c35f3600ecfff2dae08d5e9dc4f01a9017471b2c94a675a98c030691b06",
+        "text": "無法從此 USB 儲存裝置移除 XZ Mods。",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:b325d9395ed8b9fa5674": {
+        "source": "No XZ Mods files found for the selected options.",
+        "source_sha256": "b325d9395ed8b9fa56744c6a92d80b503f144be0d712f1576a20e95771b4d5fd",
+        "text": "找不到符合所選選項的 XZ Mods 檔案。",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:36bac33e3ada690a1e06": {
+        "source": "Remove XZ Mods from USB",
+        "source_sha256": "36bac33e3ada690a1e0644798ae19c5f0ab1c7fe1cf6636d7883087d9dc87e94",
+        "text": "從 USB 儲存裝置移除 XZ Mods",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a0524be890e34914d4a2": {
+        "source": "Only the listed XZ Mods files are removed. Your music files, playlists, and the library your DJ software exported are never touched.",
+        "source_sha256": "a0524be890e34914d4a202a1503e67f8c1418970bd2a9270a03fbfbd570d8433",
+        "text": "只會刪除清單中的 XZ Mods 檔案。音樂檔案、播放清單和從 DJ 軟體匯出的曲庫都會保留。",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a7a3df2a60a82e6a4ddd": {
+        "source": "Also remove saved XZ Mods settings on this USB",
+        "source_sha256": "a7a3df2a60a82e6a4ddd09347a8947415c36d75ebd5aa3ec411c1ce17f962ae9",
+        "text": "一併刪除此 USB 儲存裝置上儲存的 XZ Mods 設定",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a57720c08a433c673afd": {
+        "source": "Also remove XZ Mods free games on this USB",
+        "source_sha256": "a57720c08a433c673afd18192dcfd9bfeed92cfd0d98a6d3a75c034fad8bb4fa",
+        "text": "一併刪除此 USB 儲存裝置上的 XZ Mods 免費遊戲",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:bbce754fbae3ead8a374": {
+        "source": "Also remove prepared XZ Mods stem files on this USB",
+        "source_sha256": "bbce754fbae3ead8a37445c3ada52b406d86ba8b15e84b5feacd682222aece04",
+        "text": "一併刪除此 USB 儲存裝置上已準備好的 XZ Mods 分軌檔案",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:ed824097aa0d0174619e": {
+        "source": "This loader could not be verified. The app will keep autoexec.bin.",
+        "source_sha256": "ed824097aa0d0174619ed2eb33bb874596ba5aa30bcf8fd1c8a55ebad581209e",
+        "text": "無法驗證此載入程式。應用程式會保留 autoexec.bin 檔案。",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:b5cf9a812232834a911f": {
+        "source": "The app will update the USB stem index and preserve other entries.",
+        "source_sha256": "b5cf9a812232834a911f98386136a5d2b29905d5dd2531d926d0c45f3240450a",
+        "text": "應用程式會更新 USB 儲存裝置上的分軌索引，並保留其他項目。",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:ad4e3c56d304c08b698f": {
+        "source": "Remove selected files",
+        "source_sha256": "ad4e3c56d304c08b698fab03c3c7c91e6cbd228b88bb415bb8c6654acdd189e1",
+        "text": "刪除所選檔案",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
       }
     },
     "es": {
@@ -64646,6 +64756,116 @@
           "review": "machine-unreviewed",
           "reason": "Authored for 0.6.2 (feat/062-srcusb): a USB stick without a library in MODERN, by hand. Native-speaker review remains open."
         }
+      },
+      "desktop:f030ed2f4412e67e97dd": {
+        "source": "Could not inspect XZ Mods files on this USB.",
+        "source_sha256": "f030ed2f4412e67e97dd7f69b99be30a1290d1a61f103010006d7a00cca0fb4d",
+        "text": "No se pudieron comprobar los archivos de XZ Mods en esta memoria USB.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:54619c35f3600ecfff2d": {
+        "source": "Could not remove XZ Mods from this USB.",
+        "source_sha256": "54619c35f3600ecfff2dae08d5e9dc4f01a9017471b2c94a675a98c030691b06",
+        "text": "No se pudo quitar XZ Mods de esta memoria USB.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:b325d9395ed8b9fa5674": {
+        "source": "No XZ Mods files found for the selected options.",
+        "source_sha256": "b325d9395ed8b9fa56744c6a92d80b503f144be0d712f1576a20e95771b4d5fd",
+        "text": "No se encontraron archivos de XZ Mods para las opciones seleccionadas.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:36bac33e3ada690a1e06": {
+        "source": "Remove XZ Mods from USB",
+        "source_sha256": "36bac33e3ada690a1e0644798ae19c5f0ab1c7fe1cf6636d7883087d9dc87e94",
+        "text": "Quitar XZ Mods de la memoria USB",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a0524be890e34914d4a2": {
+        "source": "Only the listed XZ Mods files are removed. Your music files, playlists, and the library your DJ software exported are never touched.",
+        "source_sha256": "a0524be890e34914d4a202a1503e67f8c1418970bd2a9270a03fbfbd570d8433",
+        "text": "Solo se eliminarán los archivos de XZ Mods de la lista. Tus archivos de música, tus listas de reproducción y la biblioteca exportada por tu programa de DJ quedarán intactos.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a7a3df2a60a82e6a4ddd": {
+        "source": "Also remove saved XZ Mods settings on this USB",
+        "source_sha256": "a7a3df2a60a82e6a4ddd09347a8947415c36d75ebd5aa3ec411c1ce17f962ae9",
+        "text": "Eliminar también los ajustes de XZ Mods guardados en esta memoria USB",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a57720c08a433c673afd": {
+        "source": "Also remove XZ Mods free games on this USB",
+        "source_sha256": "a57720c08a433c673afd18192dcfd9bfeed92cfd0d98a6d3a75c034fad8bb4fa",
+        "text": "Eliminar también los juegos gratuitos de XZ Mods de esta memoria USB",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:bbce754fbae3ead8a374": {
+        "source": "Also remove prepared XZ Mods stem files on this USB",
+        "source_sha256": "bbce754fbae3ead8a37445c3ada52b406d86ba8b15e84b5feacd682222aece04",
+        "text": "Eliminar también los archivos de stems de XZ Mods preparados en esta memoria USB",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:ed824097aa0d0174619e": {
+        "source": "This loader could not be verified. The app will keep autoexec.bin.",
+        "source_sha256": "ed824097aa0d0174619ed2eb33bb874596ba5aa30bcf8fd1c8a55ebad581209e",
+        "text": "No se pudo verificar el cargador. La aplicación conservará autoexec.bin.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:b5cf9a812232834a911f": {
+        "source": "The app will update the USB stem index and preserve other entries.",
+        "source_sha256": "b5cf9a812232834a911f98386136a5d2b29905d5dd2531d926d0c45f3240450a",
+        "text": "La aplicación actualizará el índice de stems de la memoria USB y conservará las demás entradas.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:ad4e3c56d304c08b698f": {
+        "source": "Remove selected files",
+        "source_sha256": "ad4e3c56d304c08b698fab03c3c7c91e6cbd228b88bb415bb8c6654acdd189e1",
+        "text": "Eliminar los archivos seleccionados",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
       }
     },
     "ko": {
@@ -91631,6 +91851,116 @@
           "author": "assistant",
           "review": "machine-unreviewed",
           "reason": "Authored for 0.6.2 (feat/062-srcusb): a USB stick without a library in MODERN, by hand. Native-speaker review remains open."
+        }
+      },
+      "desktop:f030ed2f4412e67e97dd": {
+        "source": "Could not inspect XZ Mods files on this USB.",
+        "source_sha256": "f030ed2f4412e67e97dd7f69b99be30a1290d1a61f103010006d7a00cca0fb4d",
+        "text": "이 USB 드라이브의 XZ Mods 파일을 확인할 수 없습니다.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:54619c35f3600ecfff2d": {
+        "source": "Could not remove XZ Mods from this USB.",
+        "source_sha256": "54619c35f3600ecfff2dae08d5e9dc4f01a9017471b2c94a675a98c030691b06",
+        "text": "이 USB 드라이브에서 XZ Mods를 제거할 수 없습니다.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:b325d9395ed8b9fa5674": {
+        "source": "No XZ Mods files found for the selected options.",
+        "source_sha256": "b325d9395ed8b9fa56744c6a92d80b503f144be0d712f1576a20e95771b4d5fd",
+        "text": "선택한 옵션에 해당하는 XZ Mods 파일이 없습니다.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:36bac33e3ada690a1e06": {
+        "source": "Remove XZ Mods from USB",
+        "source_sha256": "36bac33e3ada690a1e0644798ae19c5f0ab1c7fe1cf6636d7883087d9dc87e94",
+        "text": "USB 드라이브에서 XZ Mods 제거",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a0524be890e34914d4a2": {
+        "source": "Only the listed XZ Mods files are removed. Your music files, playlists, and the library your DJ software exported are never touched.",
+        "source_sha256": "a0524be890e34914d4a202a1503e67f8c1418970bd2a9270a03fbfbd570d8433",
+        "text": "목록에 있는 XZ Mods 파일만 삭제합니다. 음악 파일, 재생 목록 및 DJ 소프트웨어에서 내보낸 라이브러리는 그대로 유지됩니다.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a7a3df2a60a82e6a4ddd": {
+        "source": "Also remove saved XZ Mods settings on this USB",
+        "source_sha256": "a7a3df2a60a82e6a4ddd09347a8947415c36d75ebd5aa3ec411c1ce17f962ae9",
+        "text": "이 USB 드라이브에 저장된 XZ Mods 설정도 삭제",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a57720c08a433c673afd": {
+        "source": "Also remove XZ Mods free games on this USB",
+        "source_sha256": "a57720c08a433c673afd18192dcfd9bfeed92cfd0d98a6d3a75c034fad8bb4fa",
+        "text": "이 USB 드라이브에 있는 XZ Mods 무료 게임도 삭제",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:bbce754fbae3ead8a374": {
+        "source": "Also remove prepared XZ Mods stem files on this USB",
+        "source_sha256": "bbce754fbae3ead8a37445c3ada52b406d86ba8b15e84b5feacd682222aece04",
+        "text": "이 USB 드라이브에 준비한 XZ Mods 스템 파일도 삭제",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:ed824097aa0d0174619e": {
+        "source": "This loader could not be verified. The app will keep autoexec.bin.",
+        "source_sha256": "ed824097aa0d0174619ed2eb33bb874596ba5aa30bcf8fd1c8a55ebad581209e",
+        "text": "로더를 검증할 수 없습니다. 앱에서 autoexec.bin 파일을 그대로 유지합니다.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:b5cf9a812232834a911f": {
+        "source": "The app will update the USB stem index and preserve other entries.",
+        "source_sha256": "b5cf9a812232834a911f98386136a5d2b29905d5dd2531d926d0c45f3240450a",
+        "text": "앱이 USB 드라이브의 스템 색인을 업데이트하고 나머지 항목은 그대로 유지합니다.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:ad4e3c56d304c08b698f": {
+        "source": "Remove selected files",
+        "source_sha256": "ad4e3c56d304c08b698fab03c3c7c91e6cbd228b88bb415bb8c6654acdd189e1",
+        "text": "선택한 파일 삭제",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
         }
       }
     },
@@ -120168,6 +120498,116 @@
           "author": "assistant",
           "review": "machine-unreviewed",
           "reason": "Authored for 0.6.2 (feat/062-srcusb): a USB stick without a library in MODERN, by hand. Native-speaker review remains open."
+        }
+      },
+      "desktop:f030ed2f4412e67e97dd": {
+        "source": "Could not inspect XZ Mods files on this USB.",
+        "source_sha256": "f030ed2f4412e67e97dd7f69b99be30a1290d1a61f103010006d7a00cca0fb4d",
+        "text": "この USB ドライブの XZ Mods ファイルを確認できませんでした。",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:54619c35f3600ecfff2d": {
+        "source": "Could not remove XZ Mods from this USB.",
+        "source_sha256": "54619c35f3600ecfff2dae08d5e9dc4f01a9017471b2c94a675a98c030691b06",
+        "text": "この USB ドライブから XZ Mods を削除できませんでした。",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:b325d9395ed8b9fa5674": {
+        "source": "No XZ Mods files found for the selected options.",
+        "source_sha256": "b325d9395ed8b9fa56744c6a92d80b503f144be0d712f1576a20e95771b4d5fd",
+        "text": "選択した項目に該当する XZ Mods ファイルはありません。",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:36bac33e3ada690a1e06": {
+        "source": "Remove XZ Mods from USB",
+        "source_sha256": "36bac33e3ada690a1e0644798ae19c5f0ab1c7fe1cf6636d7883087d9dc87e94",
+        "text": "USB ドライブから XZ Mods を削除",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a0524be890e34914d4a2": {
+        "source": "Only the listed XZ Mods files are removed. Your music files, playlists, and the library your DJ software exported are never touched.",
+        "source_sha256": "a0524be890e34914d4a202a1503e67f8c1418970bd2a9270a03fbfbd570d8433",
+        "text": "一覧にある XZ Mods ファイルだけを削除します。音楽ファイル、プレイリスト、DJ ソフトから書き出したライブラリはそのまま残ります。",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a7a3df2a60a82e6a4ddd": {
+        "source": "Also remove saved XZ Mods settings on this USB",
+        "source_sha256": "a7a3df2a60a82e6a4ddd09347a8947415c36d75ebd5aa3ec411c1ce17f962ae9",
+        "text": "この USB ドライブに保存した XZ Mods の設定も削除する",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a57720c08a433c673afd": {
+        "source": "Also remove XZ Mods free games on this USB",
+        "source_sha256": "a57720c08a433c673afd18192dcfd9bfeed92cfd0d98a6d3a75c034fad8bb4fa",
+        "text": "この USB ドライブにある XZ Mods の無料ゲームも削除する",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:bbce754fbae3ead8a374": {
+        "source": "Also remove prepared XZ Mods stem files on this USB",
+        "source_sha256": "bbce754fbae3ead8a37445c3ada52b406d86ba8b15e84b5feacd682222aece04",
+        "text": "この USB ドライブに用意した XZ Mods のステムファイルも削除する",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:ed824097aa0d0174619e": {
+        "source": "This loader could not be verified. The app will keep autoexec.bin.",
+        "source_sha256": "ed824097aa0d0174619ed2eb33bb874596ba5aa30bcf8fd1c8a55ebad581209e",
+        "text": "ローダーを検証できませんでした。アプリは autoexec.bin を削除せずに残します。",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:b5cf9a812232834a911f": {
+        "source": "The app will update the USB stem index and preserve other entries.",
+        "source_sha256": "b5cf9a812232834a911f98386136a5d2b29905d5dd2531d926d0c45f3240450a",
+        "text": "アプリは USB ドライブのステム用インデックスを更新し、他の項目はそのまま残します。",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:ad4e3c56d304c08b698f": {
+        "source": "Remove selected files",
+        "source_sha256": "ad4e3c56d304c08b698fab03c3c7c91e6cbd228b88bb415bb8c6654acdd189e1",
+        "text": "選択したファイルを削除",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
         }
       }
     },
@@ -149355,6 +149795,116 @@
           "author": "assistant",
           "review": "machine-unreviewed",
           "reason": "Authored for 0.6.2 (feat/062-srcusb): a USB stick without a library in MODERN, by hand. Native-speaker review remains open."
+        }
+      },
+      "desktop:f030ed2f4412e67e97dd": {
+        "source": "Could not inspect XZ Mods files on this USB.",
+        "source_sha256": "f030ed2f4412e67e97dd7f69b99be30a1290d1a61f103010006d7a00cca0fb4d",
+        "text": "De bestanden van XZ Mods op deze USB-stick konden niet worden gecontroleerd.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:54619c35f3600ecfff2d": {
+        "source": "Could not remove XZ Mods from this USB.",
+        "source_sha256": "54619c35f3600ecfff2dae08d5e9dc4f01a9017471b2c94a675a98c030691b06",
+        "text": "XZ Mods kon niet van deze USB-stick worden verwijderd.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:b325d9395ed8b9fa5674": {
+        "source": "No XZ Mods files found for the selected options.",
+        "source_sha256": "b325d9395ed8b9fa56744c6a92d80b503f144be0d712f1576a20e95771b4d5fd",
+        "text": "Geen bestanden van XZ Mods gevonden voor de gekozen opties.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:36bac33e3ada690a1e06": {
+        "source": "Remove XZ Mods from USB",
+        "source_sha256": "36bac33e3ada690a1e0644798ae19c5f0ab1c7fe1cf6636d7883087d9dc87e94",
+        "text": "XZ Mods van de USB-stick verwijderen",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a0524be890e34914d4a2": {
+        "source": "Only the listed XZ Mods files are removed. Your music files, playlists, and the library your DJ software exported are never touched.",
+        "source_sha256": "a0524be890e34914d4a202a1503e67f8c1418970bd2a9270a03fbfbd570d8433",
+        "text": "Alleen de vermelde bestanden van XZ Mods worden verwijderd. Je muziekbestanden, afspeellijsten en de bibliotheek die je met je DJ-software hebt geëxporteerd, blijven intact.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a7a3df2a60a82e6a4ddd": {
+        "source": "Also remove saved XZ Mods settings on this USB",
+        "source_sha256": "a7a3df2a60a82e6a4ddd09347a8947415c36d75ebd5aa3ec411c1ce17f962ae9",
+        "text": "Ook de opgeslagen instellingen van XZ Mods op deze USB-stick verwijderen",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a57720c08a433c673afd": {
+        "source": "Also remove XZ Mods free games on this USB",
+        "source_sha256": "a57720c08a433c673afd18192dcfd9bfeed92cfd0d98a6d3a75c034fad8bb4fa",
+        "text": "Ook de gratis spellen van XZ Mods op deze USB-stick verwijderen",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:bbce754fbae3ead8a374": {
+        "source": "Also remove prepared XZ Mods stem files on this USB",
+        "source_sha256": "bbce754fbae3ead8a37445c3ada52b406d86ba8b15e84b5feacd682222aece04",
+        "text": "Ook de stembestanden die XZ Mods op deze USB-stick heeft voorbereid verwijderen",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:ed824097aa0d0174619e": {
+        "source": "This loader could not be verified. The app will keep autoexec.bin.",
+        "source_sha256": "ed824097aa0d0174619ed2eb33bb874596ba5aa30bcf8fd1c8a55ebad581209e",
+        "text": "Het opstartprogramma kon niet worden geverifieerd. De app behoudt autoexec.bin.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:b5cf9a812232834a911f": {
+        "source": "The app will update the USB stem index and preserve other entries.",
+        "source_sha256": "b5cf9a812232834a911f98386136a5d2b29905d5dd2531d926d0c45f3240450a",
+        "text": "De app werkt de index van de stems op de USB-stick bij en behoudt de overige vermeldingen.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:ad4e3c56d304c08b698f": {
+        "source": "Remove selected files",
+        "source_sha256": "ad4e3c56d304c08b698fab03c3c7c91e6cbd228b88bb415bb8c6654acdd189e1",
+        "text": "Geselecteerde bestanden verwijderen",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
         }
       }
     },
@@ -180056,6 +180606,116 @@
           "author": "assistant",
           "review": "machine-unreviewed",
           "reason": "Authored for 0.6.2 (feat/062-srcusb): a USB stick without a library in MODERN, by hand. Native-speaker review remains open."
+        }
+      },
+      "desktop:f030ed2f4412e67e97dd": {
+        "source": "Could not inspect XZ Mods files on this USB.",
+        "source_sha256": "f030ed2f4412e67e97dd7f69b99be30a1290d1a61f103010006d7a00cca0fb4d",
+        "text": "Impossible de vérifier les fichiers XZ Mods sur cette clé USB.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:54619c35f3600ecfff2d": {
+        "source": "Could not remove XZ Mods from this USB.",
+        "source_sha256": "54619c35f3600ecfff2dae08d5e9dc4f01a9017471b2c94a675a98c030691b06",
+        "text": "Impossible de supprimer XZ Mods de cette clé USB.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:b325d9395ed8b9fa5674": {
+        "source": "No XZ Mods files found for the selected options.",
+        "source_sha256": "b325d9395ed8b9fa56744c6a92d80b503f144be0d712f1576a20e95771b4d5fd",
+        "text": "Aucun fichier XZ Mods ne correspond aux options sélectionnées.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:36bac33e3ada690a1e06": {
+        "source": "Remove XZ Mods from USB",
+        "source_sha256": "36bac33e3ada690a1e0644798ae19c5f0ab1c7fe1cf6636d7883087d9dc87e94",
+        "text": "Supprimer XZ Mods de la clé USB",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a0524be890e34914d4a2": {
+        "source": "Only the listed XZ Mods files are removed. Your music files, playlists, and the library your DJ software exported are never touched.",
+        "source_sha256": "a0524be890e34914d4a202a1503e67f8c1418970bd2a9270a03fbfbd570d8433",
+        "text": "Seuls les fichiers XZ Mods de la liste seront supprimés. Vos fichiers musicaux, vos listes de lecture et la bibliothèque exportée par votre logiciel DJ resteront intacts.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a7a3df2a60a82e6a4ddd": {
+        "source": "Also remove saved XZ Mods settings on this USB",
+        "source_sha256": "a7a3df2a60a82e6a4ddd09347a8947415c36d75ebd5aa3ec411c1ce17f962ae9",
+        "text": "Supprimer aussi les réglages XZ Mods enregistrés sur cette clé USB",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a57720c08a433c673afd": {
+        "source": "Also remove XZ Mods free games on this USB",
+        "source_sha256": "a57720c08a433c673afd18192dcfd9bfeed92cfd0d98a6d3a75c034fad8bb4fa",
+        "text": "Supprimer aussi les jeux gratuits XZ Mods de cette clé USB",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:bbce754fbae3ead8a374": {
+        "source": "Also remove prepared XZ Mods stem files on this USB",
+        "source_sha256": "bbce754fbae3ead8a37445c3ada52b406d86ba8b15e84b5feacd682222aece04",
+        "text": "Supprimer aussi les fichiers de stems XZ Mods préparés sur cette clé USB",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:ed824097aa0d0174619e": {
+        "source": "This loader could not be verified. The app will keep autoexec.bin.",
+        "source_sha256": "ed824097aa0d0174619ed2eb33bb874596ba5aa30bcf8fd1c8a55ebad581209e",
+        "text": "Impossible de vérifier le chargeur. L’application conservera autoexec.bin.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:b5cf9a812232834a911f": {
+        "source": "The app will update the USB stem index and preserve other entries.",
+        "source_sha256": "b5cf9a812232834a911f98386136a5d2b29905d5dd2531d926d0c45f3240450a",
+        "text": "L’application mettra à jour l’index des stems sur la clé USB et conservera les autres entrées.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:ad4e3c56d304c08b698f": {
+        "source": "Remove selected files",
+        "source_sha256": "ad4e3c56d304c08b698fab03c3c7c91e6cbd228b88bb415bb8c6654acdd189e1",
+        "text": "Supprimer les fichiers sélectionnés",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
         }
       }
     },
@@ -211190,6 +211850,116 @@
           "author": "assistant",
           "review": "machine-unreviewed",
           "reason": "Authored for 0.6.2 (feat/062-srcusb): a USB stick without a library in MODERN, by hand. Native-speaker review remains open."
+        }
+      },
+      "desktop:f030ed2f4412e67e97dd": {
+        "source": "Could not inspect XZ Mods files on this USB.",
+        "source_sha256": "f030ed2f4412e67e97dd7f69b99be30a1290d1a61f103010006d7a00cca0fb4d",
+        "text": "Não foi possível verificar os arquivos do XZ Mods nesta unidade USB.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:54619c35f3600ecfff2d": {
+        "source": "Could not remove XZ Mods from this USB.",
+        "source_sha256": "54619c35f3600ecfff2dae08d5e9dc4f01a9017471b2c94a675a98c030691b06",
+        "text": "Não foi possível remover o XZ Mods desta unidade USB.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:b325d9395ed8b9fa5674": {
+        "source": "No XZ Mods files found for the selected options.",
+        "source_sha256": "b325d9395ed8b9fa56744c6a92d80b503f144be0d712f1576a20e95771b4d5fd",
+        "text": "Nenhum arquivo do XZ Mods foi encontrado para as opções selecionadas.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:36bac33e3ada690a1e06": {
+        "source": "Remove XZ Mods from USB",
+        "source_sha256": "36bac33e3ada690a1e0644798ae19c5f0ab1c7fe1cf6636d7883087d9dc87e94",
+        "text": "Remover o XZ Mods da unidade USB",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a0524be890e34914d4a2": {
+        "source": "Only the listed XZ Mods files are removed. Your music files, playlists, and the library your DJ software exported are never touched.",
+        "source_sha256": "a0524be890e34914d4a202a1503e67f8c1418970bd2a9270a03fbfbd570d8433",
+        "text": "Somente os arquivos do XZ Mods listados serão excluídos. Seus arquivos de música, suas playlists e a biblioteca exportada pelo seu software de DJ permanecerão intactos.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a7a3df2a60a82e6a4ddd": {
+        "source": "Also remove saved XZ Mods settings on this USB",
+        "source_sha256": "a7a3df2a60a82e6a4ddd09347a8947415c36d75ebd5aa3ec411c1ce17f962ae9",
+        "text": "Excluir também as configurações do XZ Mods salvas nesta unidade USB",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a57720c08a433c673afd": {
+        "source": "Also remove XZ Mods free games on this USB",
+        "source_sha256": "a57720c08a433c673afd18192dcfd9bfeed92cfd0d98a6d3a75c034fad8bb4fa",
+        "text": "Excluir também os jogos gratuitos do XZ Mods desta unidade USB",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:bbce754fbae3ead8a374": {
+        "source": "Also remove prepared XZ Mods stem files on this USB",
+        "source_sha256": "bbce754fbae3ead8a37445c3ada52b406d86ba8b15e84b5feacd682222aece04",
+        "text": "Excluir também os arquivos de stems do XZ Mods preparados nesta unidade USB",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:ed824097aa0d0174619e": {
+        "source": "This loader could not be verified. The app will keep autoexec.bin.",
+        "source_sha256": "ed824097aa0d0174619ed2eb33bb874596ba5aa30bcf8fd1c8a55ebad581209e",
+        "text": "Não foi possível verificar o carregador. O aplicativo manterá o arquivo autoexec.bin.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:b5cf9a812232834a911f": {
+        "source": "The app will update the USB stem index and preserve other entries.",
+        "source_sha256": "b5cf9a812232834a911f98386136a5d2b29905d5dd2531d926d0c45f3240450a",
+        "text": "O aplicativo atualizará o índice de stems da unidade USB e manterá as outras entradas.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:ad4e3c56d304c08b698f": {
+        "source": "Remove selected files",
+        "source_sha256": "ad4e3c56d304c08b698fab03c3c7c91e6cbd228b88bb415bb8c6654acdd189e1",
+        "text": "Excluir os arquivos selecionados",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
         }
       }
     },
@@ -243976,6 +244746,116 @@
           "review": "machine-unreviewed",
           "reason": "Authored for 0.6.2 (feat/062-srcusb): a USB stick without a library in MODERN, by hand. Native-speaker review remains open."
         }
+      },
+      "desktop:f030ed2f4412e67e97dd": {
+        "source": "Could not inspect XZ Mods files on this USB.",
+        "source_sha256": "f030ed2f4412e67e97dd7f69b99be30a1290d1a61f103010006d7a00cca0fb4d",
+        "text": "Не вдалося перевірити файли XZ Mods на цьому USB-накопичувачі.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:54619c35f3600ecfff2d": {
+        "source": "Could not remove XZ Mods from this USB.",
+        "source_sha256": "54619c35f3600ecfff2dae08d5e9dc4f01a9017471b2c94a675a98c030691b06",
+        "text": "Не вдалося видалити XZ Mods із цього USB-накопичувача.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:b325d9395ed8b9fa5674": {
+        "source": "No XZ Mods files found for the selected options.",
+        "source_sha256": "b325d9395ed8b9fa56744c6a92d80b503f144be0d712f1576a20e95771b4d5fd",
+        "text": "За вибраними параметрами файлів XZ Mods не знайдено.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:36bac33e3ada690a1e06": {
+        "source": "Remove XZ Mods from USB",
+        "source_sha256": "36bac33e3ada690a1e0644798ae19c5f0ab1c7fe1cf6636d7883087d9dc87e94",
+        "text": "Видалити XZ Mods з USB-накопичувача",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a0524be890e34914d4a2": {
+        "source": "Only the listed XZ Mods files are removed. Your music files, playlists, and the library your DJ software exported are never touched.",
+        "source_sha256": "a0524be890e34914d4a202a1503e67f8c1418970bd2a9270a03fbfbd570d8433",
+        "text": "Буде видалено лише перелічені файли XZ Mods. Музичні файли, списки відтворення та бібліотека, експортована з програми для DJ, залишаться без змін.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a7a3df2a60a82e6a4ddd": {
+        "source": "Also remove saved XZ Mods settings on this USB",
+        "source_sha256": "a7a3df2a60a82e6a4ddd09347a8947415c36d75ebd5aa3ec411c1ce17f962ae9",
+        "text": "Також видалити налаштування XZ Mods, збережені на цьому USB-накопичувачі",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a57720c08a433c673afd": {
+        "source": "Also remove XZ Mods free games on this USB",
+        "source_sha256": "a57720c08a433c673afd18192dcfd9bfeed92cfd0d98a6d3a75c034fad8bb4fa",
+        "text": "Також видалити безкоштовні ігри XZ Mods із цього USB-накопичувача",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:bbce754fbae3ead8a374": {
+        "source": "Also remove prepared XZ Mods stem files on this USB",
+        "source_sha256": "bbce754fbae3ead8a37445c3ada52b406d86ba8b15e84b5feacd682222aece04",
+        "text": "Також видалити файли стемів XZ Mods, підготовлені на цьому USB-накопичувачі",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:ed824097aa0d0174619e": {
+        "source": "This loader could not be verified. The app will keep autoexec.bin.",
+        "source_sha256": "ed824097aa0d0174619ed2eb33bb874596ba5aa30bcf8fd1c8a55ebad581209e",
+        "text": "Не вдалося перевірити завантажувач. Програма збереже файл autoexec.bin.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:b5cf9a812232834a911f": {
+        "source": "The app will update the USB stem index and preserve other entries.",
+        "source_sha256": "b5cf9a812232834a911f98386136a5d2b29905d5dd2531d926d0c45f3240450a",
+        "text": "Програма оновить індекс стемів на USB-накопичувачі та збереже решту записів.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:ad4e3c56d304c08b698f": {
+        "source": "Remove selected files",
+        "source_sha256": "ad4e3c56d304c08b698fab03c3c7c91e6cbd228b88bb415bb8c6654acdd189e1",
+        "text": "Видалити вибрані файли",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
       }
     },
     "de": {
@@ -272490,6 +273370,116 @@
           "author": "assistant",
           "review": "machine-unreviewed",
           "reason": "Authored for 0.6.2 (feat/062-srcusb): a USB stick without a library in MODERN, by hand. Native-speaker review remains open."
+        }
+      },
+      "desktop:f030ed2f4412e67e97dd": {
+        "source": "Could not inspect XZ Mods files on this USB.",
+        "source_sha256": "f030ed2f4412e67e97dd7f69b99be30a1290d1a61f103010006d7a00cca0fb4d",
+        "text": "Die XZ Mods-Dateien auf diesem USB-Stick konnten nicht geprüft werden.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:54619c35f3600ecfff2d": {
+        "source": "Could not remove XZ Mods from this USB.",
+        "source_sha256": "54619c35f3600ecfff2dae08d5e9dc4f01a9017471b2c94a675a98c030691b06",
+        "text": "XZ Mods konnte nicht von diesem USB-Stick entfernt werden.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:b325d9395ed8b9fa5674": {
+        "source": "No XZ Mods files found for the selected options.",
+        "source_sha256": "b325d9395ed8b9fa56744c6a92d80b503f144be0d712f1576a20e95771b4d5fd",
+        "text": "Für die gewählten Optionen wurden keine XZ Mods-Dateien gefunden.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:36bac33e3ada690a1e06": {
+        "source": "Remove XZ Mods from USB",
+        "source_sha256": "36bac33e3ada690a1e0644798ae19c5f0ab1c7fe1cf6636d7883087d9dc87e94",
+        "text": "XZ Mods vom USB-Stick entfernen",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a0524be890e34914d4a2": {
+        "source": "Only the listed XZ Mods files are removed. Your music files, playlists, and the library your DJ software exported are never touched.",
+        "source_sha256": "a0524be890e34914d4a202a1503e67f8c1418970bd2a9270a03fbfbd570d8433",
+        "text": "Nur die aufgelisteten Dateien von XZ Mods werden gelöscht. Deine Musikdateien, Playlists und die aus deiner DJ-Software exportierte Bibliothek bleiben erhalten.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a7a3df2a60a82e6a4ddd": {
+        "source": "Also remove saved XZ Mods settings on this USB",
+        "source_sha256": "a7a3df2a60a82e6a4ddd09347a8947415c36d75ebd5aa3ec411c1ce17f962ae9",
+        "text": "Auch die auf diesem USB-Stick gespeicherten Einstellungen von XZ Mods löschen",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a57720c08a433c673afd": {
+        "source": "Also remove XZ Mods free games on this USB",
+        "source_sha256": "a57720c08a433c673afd18192dcfd9bfeed92cfd0d98a6d3a75c034fad8bb4fa",
+        "text": "Auch die kostenlosen Spiele von XZ Mods auf diesem USB-Stick löschen",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:bbce754fbae3ead8a374": {
+        "source": "Also remove prepared XZ Mods stem files on this USB",
+        "source_sha256": "bbce754fbae3ead8a37445c3ada52b406d86ba8b15e84b5feacd682222aece04",
+        "text": "Auch die von XZ Mods vorbereiteten Stem-Dateien auf diesem USB-Stick löschen",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:ed824097aa0d0174619e": {
+        "source": "This loader could not be verified. The app will keep autoexec.bin.",
+        "source_sha256": "ed824097aa0d0174619ed2eb33bb874596ba5aa30bcf8fd1c8a55ebad581209e",
+        "text": "Das Startprogramm konnte nicht überprüft werden. Die App behält autoexec.bin.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:b5cf9a812232834a911f": {
+        "source": "The app will update the USB stem index and preserve other entries.",
+        "source_sha256": "b5cf9a812232834a911f98386136a5d2b29905d5dd2531d926d0c45f3240450a",
+        "text": "Die App aktualisiert den Stem-Index auf dem USB-Stick und behält die übrigen Einträge bei.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:ad4e3c56d304c08b698f": {
+        "source": "Remove selected files",
+        "source_sha256": "ad4e3c56d304c08b698fab03c3c7c91e6cbd228b88bb415bb8c6654acdd189e1",
+        "text": "Ausgewählte Dateien löschen",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
         }
       }
     },
@@ -305331,6 +306321,116 @@
           "author": "assistant",
           "review": "machine-unreviewed",
           "reason": "Authored for 0.6.2 (feat/062-srcusb): a USB stick without a library in MODERN, by hand. Native-speaker review remains open."
+        }
+      },
+      "desktop:f030ed2f4412e67e97dd": {
+        "source": "Could not inspect XZ Mods files on this USB.",
+        "source_sha256": "f030ed2f4412e67e97dd7f69b99be30a1290d1a61f103010006d7a00cca0fb4d",
+        "text": "تعذّر فحص ملفات XZ Mods على وحدة USB هذه.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:54619c35f3600ecfff2d": {
+        "source": "Could not remove XZ Mods from this USB.",
+        "source_sha256": "54619c35f3600ecfff2dae08d5e9dc4f01a9017471b2c94a675a98c030691b06",
+        "text": "تعذّرت إزالة XZ Mods من وحدة USB هذه.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:b325d9395ed8b9fa5674": {
+        "source": "No XZ Mods files found for the selected options.",
+        "source_sha256": "b325d9395ed8b9fa56744c6a92d80b503f144be0d712f1576a20e95771b4d5fd",
+        "text": "لم يُعثر على ملفات XZ Mods تطابق الخيارات المحددة.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:36bac33e3ada690a1e06": {
+        "source": "Remove XZ Mods from USB",
+        "source_sha256": "36bac33e3ada690a1e0644798ae19c5f0ab1c7fe1cf6636d7883087d9dc87e94",
+        "text": "إزالة XZ Mods من وحدة USB",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a0524be890e34914d4a2": {
+        "source": "Only the listed XZ Mods files are removed. Your music files, playlists, and the library your DJ software exported are never touched.",
+        "source_sha256": "a0524be890e34914d4a202a1503e67f8c1418970bd2a9270a03fbfbd570d8433",
+        "text": "ستُحذف ملفات XZ Mods المدرجة فقط. ستبقى ملفات الموسيقى وقوائم التشغيل والمكتبة التي صدّرتها من برنامج DJ كما هي.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a7a3df2a60a82e6a4ddd": {
+        "source": "Also remove saved XZ Mods settings on this USB",
+        "source_sha256": "a7a3df2a60a82e6a4ddd09347a8947415c36d75ebd5aa3ec411c1ce17f962ae9",
+        "text": "حذف إعدادات XZ Mods المحفوظة على وحدة USB هذه أيضًا",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a57720c08a433c673afd": {
+        "source": "Also remove XZ Mods free games on this USB",
+        "source_sha256": "a57720c08a433c673afd18192dcfd9bfeed92cfd0d98a6d3a75c034fad8bb4fa",
+        "text": "حذف ألعاب XZ Mods المجانية على وحدة USB هذه أيضًا",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:bbce754fbae3ead8a374": {
+        "source": "Also remove prepared XZ Mods stem files on this USB",
+        "source_sha256": "bbce754fbae3ead8a37445c3ada52b406d86ba8b15e84b5feacd682222aece04",
+        "text": "حذف ملفات المسارات الصوتية المنفصلة التي أعدّها XZ Mods على وحدة USB هذه أيضًا",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:ed824097aa0d0174619e": {
+        "source": "This loader could not be verified. The app will keep autoexec.bin.",
+        "source_sha256": "ed824097aa0d0174619ed2eb33bb874596ba5aa30bcf8fd1c8a55ebad581209e",
+        "text": "تعذّر التحقق من برنامج التحميل. سيحتفظ التطبيق بملف autoexec.bin.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:b5cf9a812232834a911f": {
+        "source": "The app will update the USB stem index and preserve other entries.",
+        "source_sha256": "b5cf9a812232834a911f98386136a5d2b29905d5dd2531d926d0c45f3240450a",
+        "text": "سيحدّث التطبيق فهرس المسارات الصوتية المنفصلة على وحدة USB ويحتفظ بالإدخالات الأخرى.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:ad4e3c56d304c08b698f": {
+        "source": "Remove selected files",
+        "source_sha256": "ad4e3c56d304c08b698fab03c3c7c91e6cbd228b88bb415bb8c6654acdd189e1",
+        "text": "حذف الملفات المحددة",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
         }
       }
     },
@@ -338790,6 +339890,116 @@
           "review": "machine-unreviewed",
           "reason": "Authored for 0.6.2 (feat/062-srcusb): a USB stick without a library in MODERN, by hand. Native-speaker review remains open."
         }
+      },
+      "desktop:f030ed2f4412e67e97dd": {
+        "source": "Could not inspect XZ Mods files on this USB.",
+        "source_sha256": "f030ed2f4412e67e97dd7f69b99be30a1290d1a61f103010006d7a00cca0fb4d",
+        "text": "无法检查此 USB 存储设备上的 XZ Mods 文件。",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:54619c35f3600ecfff2d": {
+        "source": "Could not remove XZ Mods from this USB.",
+        "source_sha256": "54619c35f3600ecfff2dae08d5e9dc4f01a9017471b2c94a675a98c030691b06",
+        "text": "无法从此 USB 存储设备移除 XZ Mods。",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:b325d9395ed8b9fa5674": {
+        "source": "No XZ Mods files found for the selected options.",
+        "source_sha256": "b325d9395ed8b9fa56744c6a92d80b503f144be0d712f1576a20e95771b4d5fd",
+        "text": "未找到符合所选选项的 XZ Mods 文件。",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:36bac33e3ada690a1e06": {
+        "source": "Remove XZ Mods from USB",
+        "source_sha256": "36bac33e3ada690a1e0644798ae19c5f0ab1c7fe1cf6636d7883087d9dc87e94",
+        "text": "从 USB 存储设备移除 XZ Mods",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a0524be890e34914d4a2": {
+        "source": "Only the listed XZ Mods files are removed. Your music files, playlists, and the library your DJ software exported are never touched.",
+        "source_sha256": "a0524be890e34914d4a202a1503e67f8c1418970bd2a9270a03fbfbd570d8433",
+        "text": "仅删除列表中的 XZ Mods 文件。音乐文件、播放列表以及从 DJ 软件导出的曲库均会保留。",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a7a3df2a60a82e6a4ddd": {
+        "source": "Also remove saved XZ Mods settings on this USB",
+        "source_sha256": "a7a3df2a60a82e6a4ddd09347a8947415c36d75ebd5aa3ec411c1ce17f962ae9",
+        "text": "同时删除此 USB 存储设备上保存的 XZ Mods 设置",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a57720c08a433c673afd": {
+        "source": "Also remove XZ Mods free games on this USB",
+        "source_sha256": "a57720c08a433c673afd18192dcfd9bfeed92cfd0d98a6d3a75c034fad8bb4fa",
+        "text": "同时删除此 USB 存储设备上的 XZ Mods 免费游戏",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:bbce754fbae3ead8a374": {
+        "source": "Also remove prepared XZ Mods stem files on this USB",
+        "source_sha256": "bbce754fbae3ead8a37445c3ada52b406d86ba8b15e84b5feacd682222aece04",
+        "text": "同时删除此 USB 存储设备上已准备好的 XZ Mods 分轨文件",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:ed824097aa0d0174619e": {
+        "source": "This loader could not be verified. The app will keep autoexec.bin.",
+        "source_sha256": "ed824097aa0d0174619ed2eb33bb874596ba5aa30bcf8fd1c8a55ebad581209e",
+        "text": "无法验证此加载程序。应用将保留 autoexec.bin 文件。",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:b5cf9a812232834a911f": {
+        "source": "The app will update the USB stem index and preserve other entries.",
+        "source_sha256": "b5cf9a812232834a911f98386136a5d2b29905d5dd2531d926d0c45f3240450a",
+        "text": "应用将更新 USB 存储设备上的分轨索引，并保留其他条目。",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:ad4e3c56d304c08b698f": {
+        "source": "Remove selected files",
+        "source_sha256": "ad4e3c56d304c08b698fab03c3c7c91e6cbd228b88bb415bb8c6654acdd189e1",
+        "text": "删除所选文件",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
       }
     },
     "tr": {
@@ -369965,6 +371175,116 @@
           "review": "machine-unreviewed",
           "reason": "Authored for 0.6.2 (feat/062-srcusb): a USB stick without a library in MODERN, by hand. Native-speaker review remains open."
         }
+      },
+      "desktop:f030ed2f4412e67e97dd": {
+        "source": "Could not inspect XZ Mods files on this USB.",
+        "source_sha256": "f030ed2f4412e67e97dd7f69b99be30a1290d1a61f103010006d7a00cca0fb4d",
+        "text": "Bu USB bellekteki XZ Mods dosyaları denetlenemedi.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:54619c35f3600ecfff2d": {
+        "source": "Could not remove XZ Mods from this USB.",
+        "source_sha256": "54619c35f3600ecfff2dae08d5e9dc4f01a9017471b2c94a675a98c030691b06",
+        "text": "XZ Mods bu USB bellekten kaldırılamadı.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:b325d9395ed8b9fa5674": {
+        "source": "No XZ Mods files found for the selected options.",
+        "source_sha256": "b325d9395ed8b9fa56744c6a92d80b503f144be0d712f1576a20e95771b4d5fd",
+        "text": "Seçilen seçeneklere uygun XZ Mods dosyası bulunamadı.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:36bac33e3ada690a1e06": {
+        "source": "Remove XZ Mods from USB",
+        "source_sha256": "36bac33e3ada690a1e0644798ae19c5f0ab1c7fe1cf6636d7883087d9dc87e94",
+        "text": "XZ Mods uygulamasını USB bellekten kaldır",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a0524be890e34914d4a2": {
+        "source": "Only the listed XZ Mods files are removed. Your music files, playlists, and the library your DJ software exported are never touched.",
+        "source_sha256": "a0524be890e34914d4a202a1503e67f8c1418970bd2a9270a03fbfbd570d8433",
+        "text": "Yalnızca listelenen XZ Mods dosyaları silinir. Müzik dosyalarınız, çalma listeleriniz ve DJ yazılımınızdan dışa aktardığınız arşiv korunur.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a7a3df2a60a82e6a4ddd": {
+        "source": "Also remove saved XZ Mods settings on this USB",
+        "source_sha256": "a7a3df2a60a82e6a4ddd09347a8947415c36d75ebd5aa3ec411c1ce17f962ae9",
+        "text": "Bu USB bellekte kayıtlı XZ Mods ayarlarını da sil",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a57720c08a433c673afd": {
+        "source": "Also remove XZ Mods free games on this USB",
+        "source_sha256": "a57720c08a433c673afd18192dcfd9bfeed92cfd0d98a6d3a75c034fad8bb4fa",
+        "text": "Bu USB bellekteki ücretsiz XZ Mods oyunlarını da sil",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:bbce754fbae3ead8a374": {
+        "source": "Also remove prepared XZ Mods stem files on this USB",
+        "source_sha256": "bbce754fbae3ead8a37445c3ada52b406d86ba8b15e84b5feacd682222aece04",
+        "text": "Bu USB bellekte hazırlanan XZ Mods stem dosyalarını da sil",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:ed824097aa0d0174619e": {
+        "source": "This loader could not be verified. The app will keep autoexec.bin.",
+        "source_sha256": "ed824097aa0d0174619ed2eb33bb874596ba5aa30bcf8fd1c8a55ebad581209e",
+        "text": "Yükleyici doğrulanamadı. Uygulama autoexec.bin dosyasını koruyacak.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:b5cf9a812232834a911f": {
+        "source": "The app will update the USB stem index and preserve other entries.",
+        "source_sha256": "b5cf9a812232834a911f98386136a5d2b29905d5dd2531d926d0c45f3240450a",
+        "text": "Uygulama USB bellekteki stem dizinini güncelleyecek ve diğer kayıtları koruyacak.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:ad4e3c56d304c08b698f": {
+        "source": "Remove selected files",
+        "source_sha256": "ad4e3c56d304c08b698fab03c3c7c91e6cbd228b88bb415bb8c6654acdd189e1",
+        "text": "Seçilen dosyaları sil",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
       }
     },
     "pl": {
@@ -400836,6 +402156,116 @@
           "author": "assistant",
           "review": "machine-unreviewed",
           "reason": "Authored for 0.6.2 (feat/062-srcusb): a USB stick without a library in MODERN, by hand. Native-speaker review remains open."
+        }
+      },
+      "desktop:f030ed2f4412e67e97dd": {
+        "source": "Could not inspect XZ Mods files on this USB.",
+        "source_sha256": "f030ed2f4412e67e97dd7f69b99be30a1290d1a61f103010006d7a00cca0fb4d",
+        "text": "Nie udało się sprawdzić plików XZ Mods na tym nośniku USB.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:54619c35f3600ecfff2d": {
+        "source": "Could not remove XZ Mods from this USB.",
+        "source_sha256": "54619c35f3600ecfff2dae08d5e9dc4f01a9017471b2c94a675a98c030691b06",
+        "text": "Nie udało się usunąć XZ Mods z tego nośnika USB.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:b325d9395ed8b9fa5674": {
+        "source": "No XZ Mods files found for the selected options.",
+        "source_sha256": "b325d9395ed8b9fa56744c6a92d80b503f144be0d712f1576a20e95771b4d5fd",
+        "text": "Nie znaleziono plików XZ Mods dla wybranych opcji.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:36bac33e3ada690a1e06": {
+        "source": "Remove XZ Mods from USB",
+        "source_sha256": "36bac33e3ada690a1e0644798ae19c5f0ab1c7fe1cf6636d7883087d9dc87e94",
+        "text": "Usuń XZ Mods z nośnika USB",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a0524be890e34914d4a2": {
+        "source": "Only the listed XZ Mods files are removed. Your music files, playlists, and the library your DJ software exported are never touched.",
+        "source_sha256": "a0524be890e34914d4a202a1503e67f8c1418970bd2a9270a03fbfbd570d8433",
+        "text": "Usunięte zostaną tylko wymienione pliki XZ Mods. Pliki muzyczne, listy odtwarzania i biblioteka wyeksportowana z programu dla DJ pozostaną bez zmian.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a7a3df2a60a82e6a4ddd": {
+        "source": "Also remove saved XZ Mods settings on this USB",
+        "source_sha256": "a7a3df2a60a82e6a4ddd09347a8947415c36d75ebd5aa3ec411c1ce17f962ae9",
+        "text": "Usuń też ustawienia XZ Mods zapisane na tym nośniku USB",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a57720c08a433c673afd": {
+        "source": "Also remove XZ Mods free games on this USB",
+        "source_sha256": "a57720c08a433c673afd18192dcfd9bfeed92cfd0d98a6d3a75c034fad8bb4fa",
+        "text": "Usuń też darmowe gry XZ Mods z tego nośnika USB",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:bbce754fbae3ead8a374": {
+        "source": "Also remove prepared XZ Mods stem files on this USB",
+        "source_sha256": "bbce754fbae3ead8a37445c3ada52b406d86ba8b15e84b5feacd682222aece04",
+        "text": "Usuń też pliki stemów przygotowane przez XZ Mods na tym nośniku USB",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:ed824097aa0d0174619e": {
+        "source": "This loader could not be verified. The app will keep autoexec.bin.",
+        "source_sha256": "ed824097aa0d0174619ed2eb33bb874596ba5aa30bcf8fd1c8a55ebad581209e",
+        "text": "Nie udało się zweryfikować programu rozruchowego. Aplikacja zachowa plik autoexec.bin.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:b5cf9a812232834a911f": {
+        "source": "The app will update the USB stem index and preserve other entries.",
+        "source_sha256": "b5cf9a812232834a911f98386136a5d2b29905d5dd2531d926d0c45f3240450a",
+        "text": "Aplikacja zaktualizuje indeks stemów na nośniku USB i zachowa pozostałe wpisy.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:ad4e3c56d304c08b698f": {
+        "source": "Remove selected files",
+        "source_sha256": "ad4e3c56d304c08b698fab03c3c7c91e6cbd228b88bb415bb8c6654acdd189e1",
+        "text": "Usuń wybrane pliki",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
         }
       }
     },
@@ -431933,6 +433363,116 @@
           "review": "machine-unreviewed",
           "reason": "Authored for 0.6.2 (feat/062-srcusb): a USB stick without a library in MODERN, by hand. Native-speaker review remains open."
         }
+      },
+      "desktop:f030ed2f4412e67e97dd": {
+        "source": "Could not inspect XZ Mods files on this USB.",
+        "source_sha256": "f030ed2f4412e67e97dd7f69b99be30a1290d1a61f103010006d7a00cca0fb4d",
+        "text": "Impossibile verificare i file di XZ Mods su questa unità USB.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:54619c35f3600ecfff2d": {
+        "source": "Could not remove XZ Mods from this USB.",
+        "source_sha256": "54619c35f3600ecfff2dae08d5e9dc4f01a9017471b2c94a675a98c030691b06",
+        "text": "Impossibile rimuovere XZ Mods da questa unità USB.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:b325d9395ed8b9fa5674": {
+        "source": "No XZ Mods files found for the selected options.",
+        "source_sha256": "b325d9395ed8b9fa56744c6a92d80b503f144be0d712f1576a20e95771b4d5fd",
+        "text": "Nessun file di XZ Mods trovato per le opzioni selezionate.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:36bac33e3ada690a1e06": {
+        "source": "Remove XZ Mods from USB",
+        "source_sha256": "36bac33e3ada690a1e0644798ae19c5f0ab1c7fe1cf6636d7883087d9dc87e94",
+        "text": "Rimuovi XZ Mods dall’unità USB",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a0524be890e34914d4a2": {
+        "source": "Only the listed XZ Mods files are removed. Your music files, playlists, and the library your DJ software exported are never touched.",
+        "source_sha256": "a0524be890e34914d4a202a1503e67f8c1418970bd2a9270a03fbfbd570d8433",
+        "text": "Verranno eliminati solo i file di XZ Mods elencati. I file musicali, le playlist e la libreria esportata dal software per DJ rimarranno intatti.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a7a3df2a60a82e6a4ddd": {
+        "source": "Also remove saved XZ Mods settings on this USB",
+        "source_sha256": "a7a3df2a60a82e6a4ddd09347a8947415c36d75ebd5aa3ec411c1ce17f962ae9",
+        "text": "Elimina anche le impostazioni di XZ Mods salvate su questa unità USB",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a57720c08a433c673afd": {
+        "source": "Also remove XZ Mods free games on this USB",
+        "source_sha256": "a57720c08a433c673afd18192dcfd9bfeed92cfd0d98a6d3a75c034fad8bb4fa",
+        "text": "Elimina anche i giochi gratuiti di XZ Mods su questa unità USB",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:bbce754fbae3ead8a374": {
+        "source": "Also remove prepared XZ Mods stem files on this USB",
+        "source_sha256": "bbce754fbae3ead8a37445c3ada52b406d86ba8b15e84b5feacd682222aece04",
+        "text": "Elimina anche i file degli stem di XZ Mods preparati su questa unità USB",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:ed824097aa0d0174619e": {
+        "source": "This loader could not be verified. The app will keep autoexec.bin.",
+        "source_sha256": "ed824097aa0d0174619ed2eb33bb874596ba5aa30bcf8fd1c8a55ebad581209e",
+        "text": "Impossibile verificare il programma di avvio. L’app conserverà il file autoexec.bin.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:b5cf9a812232834a911f": {
+        "source": "The app will update the USB stem index and preserve other entries.",
+        "source_sha256": "b5cf9a812232834a911f98386136a5d2b29905d5dd2531d926d0c45f3240450a",
+        "text": "L’app aggiornerà l’indice degli stem sull’unità USB e manterrà le altre voci.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:ad4e3c56d304c08b698f": {
+        "source": "Remove selected files",
+        "source_sha256": "ad4e3c56d304c08b698fab03c3c7c91e6cbd228b88bb415bb8c6654acdd189e1",
+        "text": "Elimina i file selezionati",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
       }
     },
     "he": {
@@ -431944,6 +433484,116 @@
           "author": "assistant",
           "review": "machine-unreviewed",
           "reason": "Authored draft replacing Small100 uppercased English hallucination on lowercased master so QUANTIZE stays protected and MASTER count in derived manual search remains exact."
+        }
+      },
+      "desktop:f030ed2f4412e67e97dd": {
+        "source": "Could not inspect XZ Mods files on this USB.",
+        "source_sha256": "f030ed2f4412e67e97dd7f69b99be30a1290d1a61f103010006d7a00cca0fb4d",
+        "text": "לא ניתן לבדוק את קובצי XZ Mods בכונן USB זה.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:54619c35f3600ecfff2d": {
+        "source": "Could not remove XZ Mods from this USB.",
+        "source_sha256": "54619c35f3600ecfff2dae08d5e9dc4f01a9017471b2c94a675a98c030691b06",
+        "text": "לא ניתן להסיר את XZ Mods מכונן USB זה.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:b325d9395ed8b9fa5674": {
+        "source": "No XZ Mods files found for the selected options.",
+        "source_sha256": "b325d9395ed8b9fa56744c6a92d80b503f144be0d712f1576a20e95771b4d5fd",
+        "text": "לא נמצאו קובצי XZ Mods שתואמים לאפשרויות שנבחרו.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:36bac33e3ada690a1e06": {
+        "source": "Remove XZ Mods from USB",
+        "source_sha256": "36bac33e3ada690a1e0644798ae19c5f0ab1c7fe1cf6636d7883087d9dc87e94",
+        "text": "הסרת XZ Mods מכונן USB",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a0524be890e34914d4a2": {
+        "source": "Only the listed XZ Mods files are removed. Your music files, playlists, and the library your DJ software exported are never touched.",
+        "source_sha256": "a0524be890e34914d4a202a1503e67f8c1418970bd2a9270a03fbfbd570d8433",
+        "text": "רק קובצי XZ Mods שברשימה יימחקו. קובצי המוזיקה, רשימות ההשמעה והספרייה שייצאת מתוכנת ה־DJ יישארו ללא שינוי.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a7a3df2a60a82e6a4ddd": {
+        "source": "Also remove saved XZ Mods settings on this USB",
+        "source_sha256": "a7a3df2a60a82e6a4ddd09347a8947415c36d75ebd5aa3ec411c1ce17f962ae9",
+        "text": "למחוק גם את הגדרות XZ Mods שנשמרו בכונן USB זה",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:a57720c08a433c673afd": {
+        "source": "Also remove XZ Mods free games on this USB",
+        "source_sha256": "a57720c08a433c673afd18192dcfd9bfeed92cfd0d98a6d3a75c034fad8bb4fa",
+        "text": "למחוק גם את המשחקים החינמיים של XZ Mods בכונן USB זה",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:bbce754fbae3ead8a374": {
+        "source": "Also remove prepared XZ Mods stem files on this USB",
+        "source_sha256": "bbce754fbae3ead8a37445c3ada52b406d86ba8b15e84b5feacd682222aece04",
+        "text": "למחוק גם את קובצי הערוצים המופרדים שהוכנו ב־XZ Mods בכונן USB זה",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:ed824097aa0d0174619e": {
+        "source": "This loader could not be verified. The app will keep autoexec.bin.",
+        "source_sha256": "ed824097aa0d0174619ed2eb33bb874596ba5aa30bcf8fd1c8a55ebad581209e",
+        "text": "לא ניתן לאמת את תוכנית הטעינה. היישום ישאיר את הקובץ autoexec.bin במקומו.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:b5cf9a812232834a911f": {
+        "source": "The app will update the USB stem index and preserve other entries.",
+        "source_sha256": "b5cf9a812232834a911f98386136a5d2b29905d5dd2531d926d0c45f3240450a",
+        "text": "היישום יעדכן את אינדקס הערוצים המופרדים בכונן USB וישמור על שאר הרשומות.",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
+        }
+      },
+      "desktop:ad4e3c56d304c08b698f": {
+        "source": "Remove selected files",
+        "source_sha256": "ad4e3c56d304c08b698fab03c3c7c91e6cbd228b88bb415bb8c6654acdd189e1",
+        "text": "מחיקת הקבצים שנבחרו",
+        "provenance": {
+          "author": "assistant",
+          "review": "machine-unreviewed",
+          "reason": "Clarify USB removal scope, file counts and which items are preserved."
         }
       }
     }

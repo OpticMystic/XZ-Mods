@@ -88,6 +88,23 @@ function installMock() {
         return { running: false, ok: true, result: { format: 'xz-usbs/1', usbs: usbs() } };
       case 'download_game': return { running: false, ok: true, result: { format: 'xz-game-downloaded/1', name: 'Doom shareware' } };
       case 'inspect_usb': if (fx.holdInspect) return { running: true }; return { running: false, ok: true, result: inspection(request.volume) };
+      case 'preview_uninstall_usb': {
+        if (fx.holdPreview) return { running: true };
+        if (fx.failPreview) return { running: false, ok: false, error: 'USB unavailable.' };
+        const { include_settings, include_games, include_stems } = request;
+        const files = fx.keepLoader ? [] : [{ path: 'autoexec.bin' }];
+        if (include_settings) files.push({ path: 'VJ.Tools/XZ-Mods.cfg' });
+        if (include_games) files.push({ path: 'VJTOOLS/Games/doom/DOOM1.WAD' });
+        if (include_stems) for (let i = 0; i < 1200; ++i) files.push({ path: 'CDJMODS/stems/' + i.toString(16).padStart(64, '0') + '/vocals.wav' });
+        return { running: false, ok: true, result: { format: 'xz-mods-uninstall-plan/1', plan_sha256: 'a'.repeat(64), identity: { serial: 1 },
+          include_settings, include_games, include_stems, files, loader_preserved: !!fx.keepLoader, index_update: include_stems ? { path: 'CDJMODS/index.json', v2: true } : null } };
+      }
+      case 'uninstall_usb': {
+        if (fx.changed) return { running: false, ok: false, error: 'USB files changed since preview.' };
+        if (!fx.written.includes(request)) fx.written.push(request);
+        usb.loader = false;
+        return { running: false, ok: true, result: { format: 'xz-mods-usb-uninstalled/1', removed_count: 1201 } };
+      }
       case 'inspect_mod_settings': return { running: false, ok: true, result: { format: 'xz-mod-settings/1', mod_version_id: fx.selected.id, settings_change: null } };
       case 'prepare_usb': case 'update_usb': {
         if (fx.hold) return { running: true, message: 'Writing the loader…' };
@@ -119,6 +136,8 @@ function installMock() {
     if (command === 'support_check_statuses') return { checked: 0, failed: 0, updated: [], unseen: [] };
     if (command === 'open_link') { (fx.links ||= []).push(args.url); return null; }
     if (command === 'live_stream_detect') return ['169.254.168.59'];
+    if (command === 'live_stems_status') return { running: false };
+    if (command === 'live_stems_ask' && args.what === 'plan') return { presets: [{ id: 'fixture', name: 'Test', installed: false }], cache: { tracks: 0, bytes: 0 } };
     if (command === 'list_volumes') return fx.volumes();
     if (command === 'start_job') { fx.requests.push(args.request); return fx.requests.length; }
     if (command === 'job_status') return status(fx.requests[args.id - 1]);
@@ -591,6 +610,50 @@ try {
   await check(`document.querySelector('.wz-status').dataset.tone==='update'&&txt('.wz-status h3')==='Update available'&&txt('.wz-status p').startsWith('This USB has Old build.')&&Boolean(button('Update USB'))&&!document.querySelector('.wz-changes').open&&txt('.wz-changes-count')==='8 changes'&&document.querySelector('.wz-changes-see').checkVisibility()&&!document.querySelector('.wz-changes-hide').checkVisibility()`, 'older loader: Update available with the change list folded to one summary line');
   await check(`(document.getElementById('wz-primary').compareDocumentPosition(document.querySelector('.wz-changes'))&Node.DOCUMENT_POSITION_FOLLOWING)&&document.getElementById('wz-primary').getBoundingClientRect().bottom<=innerHeight`, 'Update USB sits under the status line, above the change list, inside the first screen at 1100x760');
   await shot('03-device-update');
+  const removeDialog = "document.getElementById('wz-uninstall-dialog')";
+  const selectRemoval = async index => {
+    await evaluate(`${removeDialog}.querySelectorAll('input')[${index}].click()`);
+    await idle();
+  };
+  await click('Remove XZ Mods from USB');
+  await idle();
+  await check(`${removeDialog}.open&&txt('.wz-uninstall-files')==='autoexec.bin'&&!${removeDialog}.querySelector('input:checked')&&fx.written.length===0`, 'removal opens with only the verified loader and no optional files selected');
+  await check(`!txt('#wz-uninstall-dialog').includes('null')&&!txt('#wz-uninstall-dialog').includes('undefined')`, 'absent notices leave no text in the removal dialog');
+  await shot('03c-remove-usb');
+  await selectRemoval(0);
+  await selectRemoval(1);
+  await check(`txt('.wz-uninstall-files').includes('VJ.Tools/XZ-Mods.cfg')&&txt('.wz-uninstall-files').includes('DOOM1.WAD')`, 'settings and games opt in separately');
+  await click('Cancel', removeDialog);
+  await check(`!${removeDialog}.open&&!fx.requests.some(r=>r.method==='uninstall_usb')`, 'cancel closes the review without writing');
+  await evaluate('fx.keepLoader=true');
+  await click('Remove XZ Mods from USB');
+  await idle();
+  await check(`txt('#wz-uninstall-dialog').includes('will keep autoexec.bin')&&document.getElementById('wz-uninstall-confirm').disabled`, 'an unverified loader is kept and an empty selection cannot be submitted');
+  await evaluate('fx.keepLoader=false;fx.failPreview=true');
+  await selectRemoval(2);
+  await check(`document.getElementById('wz-uninstall-confirm').disabled&&!document.querySelector('.wz-uninstall-files')&&txt('#wz-uninstall-dialog').includes('USB unavailable.')`, 'failed inspection clears the old plan and disables removal');
+  await evaluate('fx.failPreview=false;fx.holdPreview=true');
+  await click('Try again', removeDialog);
+  await check(`document.getElementById('wz-uninstall-confirm').disabled&&!${removeDialog}.querySelector('input:enabled')`, 'pending previews cannot be confirmed or edited');
+  await evaluate('fx.holdPreview=false');
+  await idle();
+  await check(`document.querySelectorAll('.wz-uninstall-files li').length===60&&txt('#wz-uninstall-dialog').includes('1–60 / 1201')&&txt('#wz-uninstall-dialog').includes('CDJMODS/index-v2')`, 'long stem plans display the file count and any shared index update');
+  await click('Next', removeDialog);
+  await check(`txt('#wz-uninstall-dialog').includes('61–120 / 1201')&&!txt('.wz-uninstall-files').includes('autoexec.bin')`, 'next page lists different paths');
+  await click('Back', removeDialog);
+  await check(`txt('.wz-uninstall-files').startsWith('autoexec.bin')`, 'back returns to the first file');
+  await evaluate('fx.changed=true');
+  await click('Remove selected files', removeDialog);
+  await idle();
+  await check(`document.getElementById('wz-uninstall-confirm').disabled&&txt('#wz-uninstall-dialog').includes('USB files changed since preview.')`, 'a changed USB needs a fresh inspection before retry');
+  await evaluate('fx.changed=false');
+  await click('Try again', removeDialog);
+  await idle();
+  await click('Remove selected files', removeDialog);
+  await waitFor(`!${removeDialog}.open&&activeJob===null&&!setupWizard.state.inspection.loader.exists`, 'updated USB dashboard after removal');
+  await check(`fx.written.length===1&&fx.written[0].method==='uninstall_usb'&&fx.written[0].expected_plan.plan_sha256==='a'.repeat(64)&&fx.written[0].expected_identity.serial===1&&fx.written[0].include_stems&&!fx.written[0].include_settings&&!fx.written[0].include_games&&JSON.stringify(fx.written[0]).length<1024`, 'confirmation sends only a digest, options and drive identity, even for a large library');
+  await open('loader');
+  await view('device');
   await check(`txt('.wz-tile[data-tile=games] .wz-tile-value')==='1 game on USB'&&txt('.wz-tile[data-tile=stems] .wz-tile-value')==='12 tracks prepared'`, 'tiles count the game and the prepared tracks');
   await evaluate(`document.querySelector('.wz-changes summary').click()`);
   await check(`[...document.querySelectorAll('.wz-changes .mu-group h5')].map(h=>h.textContent).join()==='New,Improved,Fixed'&&document.querySelectorAll('.wz-changes .mu-item').length===6&&Boolean(button('Show all 8 changes'))&&txt('.wz-changes .mu-head small')==='Old build → Fixture build'`, 'the change list groups New, Improved, Fixed and names both builds');
@@ -772,9 +835,9 @@ try {
   await check(`setupWizard.state.settings.games_menu===62&&setupWizard.settingsChanges().join()==='games_menu'&&plan().includes('Change which games show in the GAMES menu')`, 'switching off Beat Arcade is a settings change the review lists');
 
   await evaluate(`document.querySelector('nav button[data-page=tools]').click()`);
-  await check(`txt('#page-title')==='Tools'&&[...document.querySelectorAll('#tools .tool-row strong')].map(s=>s.textContent).join('|')==='Repair library|Game downloads|XZ Screen'&&[...document.querySelectorAll('#tools .tool-group-title')].map(h=>h.textContent).join('|')==='Your USB|Your XZ'&&document.querySelectorAll('#tools .tool-row .tool-chevron').length===3&&!document.getElementById('back-to-tools').checkVisibility()&&!document.getElementById('updates-tabs').checkVisibility()`, 'Tools is three tools with chevrons in two groups: Your USB, Your XZ');
+  await check(`txt('#page-title')==='Tools'&&[...document.querySelectorAll('#tools .tool-row strong')].map(s=>s.textContent).join('|')==='Repair library|Game downloads|XZ Screen|Live stems'&&[...document.querySelectorAll('#tools .tool-group-title')].map(h=>h.textContent).join('|')==='Your USB|Your XZ'&&document.querySelectorAll('#tools .tool-row .tool-chevron').length===4&&!document.getElementById('back-to-tools').checkVisibility()&&!document.getElementById('updates-tabs').checkVisibility()`, 'Tools lists four tools with chevrons in the Your USB and Your XZ groups');
   await shot('09-tools');
-  for (const [page, title] of [['library-repair', 'Repair library'], ['games', 'Game downloads'], ['live-stream', 'XZ Screen']]) {
+  for (const [page, title] of [['library-repair', 'Repair library'], ['games', 'Game downloads'], ['live-stems', 'Live stems'], ['live-stream', 'XZ Screen']]) {
     await evaluate(`document.querySelector('nav button[data-page=tools]').click();document.querySelector('.tool-row[data-open="${page}"]').click()`);
     await check(`!document.getElementById('${page}').classList.contains('hidden')&&txt('#page-title')==='${title}'&&document.querySelector('nav button.selected').dataset.page==='tools'&&document.getElementById('back-to-tools').checkVisibility()`, 'Tools › ' + title + ' opens with a back link and Tools selected');
   }

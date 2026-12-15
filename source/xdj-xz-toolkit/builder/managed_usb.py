@@ -23,11 +23,11 @@ ALLOWED=('autoexec.bin',SETTINGS)
 
 def digest(path):return usb.sha(_regular(path))
 
-def revision(path):
+def revision(path,*,max_bytes=512*1024*1024):
     path=_safe_path(path)
     if not path.exists():return {'exists':False}
     path=_regular(path);before=path.stat()
-    if before.st_size>512*1024*1024:raise ValueError('Selected XZ Mods file is unexpectedly large')
+    if before.st_size>max_bytes:raise ValueError('Selected XZ Mods file is unexpectedly large')
     value=digest(path);after=path.stat()
     if (before.st_dev,before.st_ino,before.st_size,before.st_mtime_ns)!=(after.st_dev,after.st_ino,after.st_size,after.st_mtime_ns):
         raise ValueError('File changed during inspection. Inspect the USB again.')
@@ -110,7 +110,7 @@ def _record(volume,transaction):
     path=_regular(folder/'receipt.json')
     if path.stat().st_size>8192:raise ValueError('Invalid recovery receipt')
     record=json.loads(path.read_text())
-    if record.get('format')!='xz-mods-replacement/1' or record.get('id')!=transaction or record.get('target') not in ALLOWED:
+    if not isinstance(record,dict) or record.get('format')!='xz-mods-replacement/1' or record.get('id')!=transaction or record.get('target') not in ALLOWED:
         raise ValueError('Unrecognized recovery receipt')
     if not isinstance(record.get('created'),str) or len(record['created'])>64:raise ValueError('Invalid backup date')
     for key in ('before','after'):
@@ -309,160 +309,309 @@ def attach_loader_identity(result,prepared):
     return result
 
 
-_UNINSTALL_ALLOWED_PREFIXES=('VJ.Tools/','VJTOOLS/','CDJMODS/stems/')
+_UNINSTALL_FORMAT='xz-mods-uninstall-plan/1'
+_STEM_INDEX='CDJMODS/index.json'
+_GAME_EXTRAS={
+    'doom':{'README.TXT'},
+    'chex':{'chex.deh','chexdeh.txt'},
+    'freedoom':{'COPYING.txt','CREDITS.txt','CREDITS-MUSIC.txt'},
+}
 
 
-def _assert_uninstall_rel(rel):
-    if rel=='autoexec.bin':return
-    if not any(rel.startswith(prefix) for prefix in _UNINSTALL_ALLOWED_PREFIXES):
-        raise ValueError('Refusing non-XZ-Mods path: '+rel)
-    if '..' in Path(rel).parts or '\\' in rel or ':' in rel:
-        raise ValueError('Unsafe uninstall path: '+rel)
+def _removal_revision(path):
+    # A maximum-size role has a page table in addition to its 512 MiB of PCM.
+    from . import overcue_writer as oc
+    limit=oc.MAX_PAGES*(oc.MAX_COMPRESSED+48)+24 if path.name.endswith('.s16le.pgz') else 512*1024*1024
+    return revision(path,max_bytes=limit)
 
 
-def _plan_add_file(volume,rel,category,files,seen):
-    _assert_uninstall_rel(rel)
-    if rel in seen:return
-    target=_safe_path(Path(volume)/rel)
-    if not target.exists():return
-    rev=revision(target)
-    if not rev.get('exists'):return
-    seen.add(rel)
-    files.append({'path':rel,'bytes':rev['bytes'],'sha256':rev['sha256'],'category':category})
-
-
-def _collect_safe_dir_files(volume,folder,category,files,dirs,seen):
-    folder=_safe_path(folder)
-    if not folder.exists():return
-    if not folder.is_dir():raise ValueError('Expected an XZ Mods directory: '+str(folder))
-    walked_dirs=[]
-    for root,dirnames,filenames in os.walk(folder,followlinks=False):
-        root_path=_safe_path(root)
-        rel_dir=root_path.relative_to(volume).as_posix()
-        for name in sorted(dirnames):
-            _safe_path(root_path/name)
-        for name in sorted(filenames):
-            rel=(root_path/name).relative_to(volume).as_posix()
-            _plan_add_file(volume,rel,category,files,seen)
-        walked_dirs.append(rel_dir)
-    for rel_dir in reversed(walked_dirs):
-        if rel_dir not in dirs:dirs.append(rel_dir)
-
-
-def preview_uninstall_usb(volume,*,include_settings=False,include_games=False,include_stems=False):
-    """Build a read-only, hash-verified removal plan covering ONLY allowlisted XZ Mods files."""
-    if any(type(flag) is not bool for flag in (include_settings,include_games,include_stems)):
-        raise ValueError('Uninstall options must be booleans')
-    volume=_safe_path(volume);observed=identity(volume)
-    files=[];dirs=[];seen=set()
-
-    # Always remove loader + verified transaction backups created by XZ Mods.
-    _plan_add_file(volume,'autoexec.bin','loader',files,seen)
-    tx_root=_safe_path(volume/TRANSACTIONS)
-    if tx_root.exists():
-        if not tx_root.is_dir():raise ValueError('Recovery location is not a directory')
-        for entry in sorted(islice(tx_root.iterdir(),500),key=lambda p:p.name):
-            if not re.fullmatch('[0-9a-f]{32}',entry.name):continue
+def _uninstall_core(volume,add,include_settings):
+    """Recognise a loader by its exact local installation digest or a committed replacement."""
+    from . import mod_versions
+    loader=revision(volume/'autoexec.bin')
+    try:
+        known=bool(mod_versions.lookup_loader(loader))
+    except (OSError,ValueError,RuntimeError):
+        known=False
+    root=_safe_path(volume/TRANSACTIONS)
+    if root.exists():
+        if not root.is_dir():raise ValueError('Recovery location is not a directory')
+        for folder in sorted(root.iterdir()):
+            if not re.fullmatch('[0-9a-f]{32}',folder.name):continue
             try:
-                folder,record=_record(volume,entry.name)
+                folder,record=_record(volume,folder.name)
             except (ValueError,OSError,KeyError):
                 continue
-            _safe_path(folder)
-            _plan_add_file(volume,f'{TRANSACTIONS}/{entry.name}/receipt.json','loader',files,seen)
-            if (folder/'previous.bin').exists():
-                _plan_add_file(volume,f'{TRANSACTIONS}/{entry.name}/previous.bin','loader',files,seen)
-            dirs.append(f'{TRANSACTIONS}/{entry.name}')
-        dirs.append(TRANSACTIONS)
-        dirs.append('VJ.Tools')
-
-    # Opt-in: settings + allowlisted legacy branding/profile files under VJ.Tools/.
+            if record.get('state')!='committed':continue
+            settings=record['target']==SETTINGS
+            if not settings and loader.get('exists') and record['after']==loader:known=True
+            if settings and not include_settings:continue
+            backup=folder/'previous.bin'
+            previous=revision(backup)
+            if previous['exists'] and previous!=record['before']:continue
+            category='settings' if settings else 'loader'
+            if previous['exists']:add(backup,category,previous)
+            add(folder/'receipt.json',category)
+    if known:add(volume/'autoexec.bin','loader',loader)
     if include_settings:
-        _plan_add_file(volume,SETTINGS,'settings',files,seen)
-        branding=_safe_path(volume/'VJ.Tools/Branding')
-        card=branding/'profile.json'
-        if card.exists() and card.is_file():
-            try:
-                card_data=json.loads(_regular(card).read_text(encoding='utf-8'))
-            except (OSError,ValueError):
-                card_data=None
-            if isinstance(card_data,dict) and card_data.get('schema')==dj_profile.OLD_PROFILE_SCHEMA:
-                _plan_add_file(volume,'VJ.Tools/Branding/profile.json','settings',files,seen)
-                for logo_name in (*dj_profile.LOGO_NAMES,dj_profile.TILE_FILE,'profile.previous.json'):
-                    if (branding/logo_name).exists():
-                        _plan_add_file(volume,f'VJ.Tools/Branding/{logo_name}','settings',files,seen)
-                dirs.append('VJ.Tools/Branding')
-        if 'VJ.Tools' not in dirs:dirs.append('VJ.Tools')
+        cfg=_safe_path(volume/SETTINGS)
+        if cfg.exists() and _regular(cfg).stat().st_size<=usb_settings.MAX_RECORD_BYTES:
+            with cfg.open('rb') as stream:
+                if stream.readline()==b'XZ_MODS_SETTINGS 1\n':add(cfg,'settings')
+    # Profile branding can include a DJ's only copy of a logo. It belongs to the DJ.
+    return bool(loader.get('exists') and not known)
 
-    # Opt-in: verified free games + marker under VJTOOLS/.
-    if include_games:
-        _plan_add_file(volume,'VJTOOLS/games-enabled','games',files,seen)
-        for record in games.CATALOG.values():
-            gdir=_safe_path(volume/'VJTOOLS/Games'/record['directory'])
-            manifest_path=gdir/'game.json'
-            if not (gdir.exists() and gdir.is_dir() and manifest_path.exists()):continue
-            try:
-                gman=json.loads(_regular(manifest_path).read_text(encoding='utf-8'))
-            except (OSError,ValueError):
-                continue
-            if not isinstance(gman,dict) or gman.get('format')!='xz-game/1' or not isinstance(gman.get('files'),dict):
-                continue
-            for fname in sorted(gman['files']):
-                if '/' in fname or '\\' in fname or fname in ('.','..'):continue
-                _plan_add_file(volume,f"VJTOOLS/Games/{record['directory']}/{fname}",'games',files,seen)
-            _plan_add_file(volume,f"VJTOOLS/Games/{record['directory']}/game.json",'games',files,seen)
-            dirs.append(f"VJTOOLS/Games/{record['directory']}")
-        dirs.extend(['VJTOOLS/Games','VJTOOLS'])
 
-    # Opt-in: prepared XZ Mods stems under CDJMODS/stems (never PIONEER/ or Contents/).
-    if include_stems:
-        stems_dir=_safe_path(volume/'CDJMODS/stems')
-        if stems_dir.exists():
-            _collect_safe_dir_files(volume,stems_dir,'stems',files,dirs,seen)
-            dirs.append('CDJMODS')
+def _uninstall_games(volume,add):
+    marker=_safe_path(volume/'VJTOOLS/games-enabled')
+    if marker.exists() and _regular(marker).stat().st_size<=8 and marker.read_bytes().strip() in (b'',b'1'):
+        add(marker,'games')
+    for game,record in games.CATALOG.items():
+        folder=_safe_path(volume/'VJTOOLS/Games'/record['directory'])
+        card=_safe_path(folder/'game.json')
+        if not card.exists() or _regular(card).stat().st_size>16384:continue
+        try:
+            info=json.loads(card.read_bytes())
+        except ValueError:
+            continue
+        if not isinstance(info,dict) or info.get('format')!='xz-game/1' or info.get('game')!=game:continue
+        files=info.get('files')
+        wad=record['wad']
+        if not isinstance(files,dict) or info.get('wad')!=wad or files.get(wad)!=record['sha256']:continue
+        # Never turn a filename provided by a USB manifest into a deletion target.
+        for name in sorted({wad,'SOURCE.txt'}|_GAME_EXTRAS.get(game,set())):
+            expected=files.get(name)
+            if not isinstance(expected,str) or not re.fullmatch('[a-f0-9]{64}',expected):continue
+            path=folder/name
+            rev=revision(path)
+            if rev.get('sha256')==expected:add(path,'games',rev)
+        add(card,'games')
 
+
+def _owned_stem_files(folder):
+    """Only the writer's canonical bundle and named sidecars can be removed."""
+    from . import overcue_writer as oc
+    if not oc.owned_by_xz_mods(folder.parent,folder.name):return []
+    card=folder/'overcue-manifest.json'
+    doc=oc._parse_json(oc._read_bytes(card,'manifest'),'manifest')
+    runtime=doc.get('runtime')
+    roles=doc.get('roles')
+    if not isinstance(runtime,dict) or not isinstance(roles,dict):return []
+    frames=runtime.get('frames')
+    rate=runtime.get('sample_rate',oc.UNLABELLED_RATE)
+    if type(frames) is not int or not 0<frames<=oc.MAX_FRAMES or type(rate) is not int or rate not in oc.PROFILES:return []
+    if doc.get('schema')!=oc.PROFILES[rate]['manifest_schema']:return []
+    pcm={}
+    files=[]
+    for role in oc.ROLES:
+        meta=roles.get(role)
+        name=oc.role_file(role)
+        if not isinstance(meta,dict) or meta.get('file')!=name or meta.get('bytes')!=frames*4:return []
+        digest=meta.get('sha256')
+        if not isinstance(digest,str) or not re.fullmatch('[0-9a-f]{64}',digest):return []
+        pcm[role]=digest
+        path=_safe_path(folder/name)
+        if not path.exists():continue  # Allow a retry after a partially completed removal.
+        with _regular(path).open('rb') as stream:
+            pages=-(-(frames*4)//oc.PAGE_BYTES)
+            table=stream.read(24+pages*48)
+        if (table[:8] not in (oc.PROFILES[rate]['magic'],b'OVPGZ001')
+                or len(table)!=24+pages*48 or hashlib.sha256(table).hexdigest()!=meta.get('page_table_sha256')):
+            return []
+        files.append(path)
+    if oc.bundle_name(pcm)!=folder.name:return []
+    for name in oc.WAVEFORM_FILES:
+        path=_safe_path(folder/name)
+        if not path.exists():continue
+        try:
+            oc.check_waveform(path,frames,rate)
+        except ValueError:
+            continue
+        files.append(path)
+    return [*files,card]
+
+
+def _stem_index_change(volume,bundles):
+    """Keep foreign entries and metadata in both library namespaces. Refuse a divergent second index."""
+    from . import overcue_writer as oc, overcue_index_v2 as v2
+    mods=volume/'CDJMODS'
+    index,raw=oc.read_index(mods)
+    v2_dir=_safe_path(mods/'index-v2')
+    if _safe_path(mods/'index-v2-pending').exists():
+        raise ValueError('The USB stem index has an unfinished update. Repair the index before removing stems.')
+    if v2_dir.exists():
+        current=v2.prepare(index)
+        expected={(ns,track):data for (ns,_),rows in current[1].items() for track,data in rows}
+        if v2.read(v2_dir)!=expected:raise ValueError('The two stem indexes differ. Repair the index before removing stems.')
+    if raw is None:return None,None
+    if index.get('keyed_by') not in (None,'export.pdb','exportLibrary.db'):
+        raise ValueError('The USB stem index uses an unknown library key. XZ Mods left it unchanged.')
+    tables=('tracks','tracks_onelibrary')
+    count=0
+    for table in tables:
+        entries=index.get(table,{})
+        for key,row in list(entries.items()):
+            if isinstance(row.get('bundle'),str) and row['bundle'] in bundles:
+                del entries[key]
+                count+=1
+    if not count:return None,None
+    new=json.dumps(index,ensure_ascii=True,separators=(',',':'),allow_nan=False).encode()+b'\n'
+    if len(new)>oc.MAX_INDEX_JSON:raise ValueError('The updated stem index is too large.')
+    if v2_dir.exists():v2.prepare(index)
+    change={'path':_STEM_INDEX,'entries':count,'v2':v2_dir.exists(),'before':hashlib.sha256(raw).hexdigest(),
+            'after':hashlib.sha256(new).hexdigest()}
+    if (not v2_dir.exists() and not any(index.get(k) for k in tables)
+            and set(index)<={'keyed_by','schema',*tables} and index.get('keyed_by') in (None,'export.pdb','exportLibrary.db')):
+        return change,None
+    return change,new
+
+
+def _uninstall_stems(volume,add,job):
+    from . import overcue_writer as oc
+    root=_safe_path(volume/'CDJMODS/stems')
+    if not root.exists():return None
+    bundles=set()
+    for folder in sorted(root.iterdir()):
+        if job:job.check()
+        _safe_path(folder)
+        if not folder.is_dir() or not oc.BUNDLE.fullmatch(folder.name):continue
+        files=_owned_stem_files(folder)
+        if files:
+            bundles.add(folder.name)
+            for path in files:add(path,'stems')
+    if not bundles:return None
+    change,new=_stem_index_change(volume,bundles)
+    if change and new is None:
+        add(volume/_STEM_INDEX,'stems')
+        return None
+    return change
+
+
+def _rewrite_stem_index(volume,plan):
+    from . import overcue_index_v2 as v2
+    bundles={Path(f['path']).parent.name for f in plan['files'] if f['category']=='stems'}
+    change,data=_stem_index_change(volume,bundles)
+    if change!=plan['index_update'] or data is None:raise ValueError('USB stem index changed. Preview removal again.')
+    path=_safe_path(volume/_STEM_INDEX)
+    pending=path.parent/('.xzmods-index-'+uuid.uuid4().hex)
+    previous=_regular(path).read_bytes()
+    if hashlib.sha256(previous).hexdigest()!=change['before']:raise ValueError('USB stem index changed.')
+    try:
+        _write(pending,data)
+        if digest(pending)!=change['after'] or digest(path)!=change['before']:raise ValueError('USB stem index changed.')
+        check_target(volume,plan['identity'])
+        if change['v2']:v2.mark_pending(path.parent)
+        try:
+            os.replace(pending,path)
+            if digest(path)!=change['after']:raise ValueError('Failed to verify the updated stem index.')
+            if change['v2']:v2.publish(path.parent,v2.prepare(json.loads(data)),prune=False)
+        except (OSError,ValueError):
+            # Keep every stem file until both indexes agree. If the second publication
+            # failed, restore the JSON matching the still-active generation for a retry.
+            if change['v2']:
+                check_target(volume,plan['identity'])
+                active=v2.read(path.parent/'index-v2')
+                for payload,key in ((previous,'before'),(data,'after')):
+                    groups=v2.prepare(json.loads(payload))[1]
+                    if active!={(ns,k):v for (ns,_),rows in groups.items() for k,v in rows}:continue
+                    actual=digest(path)
+                    if actual!=change[key] and actual in (change['before'],change['after']):
+                        _write(pending,payload)
+                        os.replace(pending,path)
+                    flag=_safe_path(path.parent/'index-v2-pending')
+                    if flag.exists() and digest(path)==change[key] and _regular(flag).read_bytes()==v2.PENDING_CONTENT:
+                        flag.unlink()
+                    break
+            raise
+    finally:
+        if pending.exists():_regular(pending).unlink()
+
+
+def preview_uninstall_usb(volume,*,include_settings=False,include_games=False,include_stems=False,job=None):
+    """Plan only known XZ Mods files. Discovery never trusts USB-provided paths."""
+    if any(type(flag) is not bool for flag in (include_settings,include_games,include_stems)):
+        raise ValueError('Uninstall options must be booleans')
+    volume=_safe_path(volume)
+    observed=identity(volume)
+    files=[]
+    dirs=set()
+    def add(path,category,rev=None):
+        if job:
+            job.check()
+            if len(files)%16==0:job.progress('verify',f'Checking XZ Mods files ({len(files)})')
+        path=_regular(path)
+        rel=path.relative_to(volume)
+        if path.stat().st_nlink>1:raise ValueError('Linked files cannot be removed: '+str(rel))
+        rev=rev or _removal_revision(path)
+        if not rev['exists']:raise ValueError('A USB file changed. Preview removal again.')
+        files.append({'path':rel.as_posix(),'bytes':rev['bytes'],'sha256':rev['sha256'],'category':category})
+        dirs.update(p.as_posix() for p in rel.parents if p.parts)
+    unknown=_uninstall_core(volume,add,include_settings)
+    if include_games:_uninstall_games(volume,add)
+    change=_uninstall_stems(volume,add,job) if include_stems else None
+    check_target(volume,observed)
     files.sort(key=lambda item:item['path'])
-    dedup_dirs=[]
-    for d in sorted(set(dirs),key=lambda s:(-len(Path(s).parts),s)):
-        dedup_dirs.append(d)
-    canonical={'schema':'xz-mods-uninstall-plan/1','include_settings':include_settings,
-               'include_games':include_games,'include_stems':include_stems,'files':files,'dirs':dedup_dirs}
-    plan_sha256=hashlib.sha256(json.dumps(canonical,sort_keys=True,separators=(',',':')).encode('utf-8')).hexdigest()
-    return {**canonical,'format':'xz-mods-uninstall-plan/1','volume':str(volume),'identity':observed,
-            'total_bytes':sum(item['bytes'] for item in files),'plan_sha256':plan_sha256,
-            'music_preserved':True}
+    canonical={'schema':_UNINSTALL_FORMAT,'include_settings':include_settings,'include_games':include_games,
+               'include_stems':include_stems,'files':files,'dirs':sorted(dirs,key=lambda s:(-len(Path(s).parts),s)),
+               'index_update':change,'loader_preserved':unknown,'identity':observed}
+    plan_sha256=hashlib.sha256(json.dumps(canonical,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+    return {**canonical,'format':_UNINSTALL_FORMAT,'volume':str(volume),
+            'total_bytes':sum(item['bytes'] for item in files),'plan_sha256':plan_sha256,'music_preserved':True}
+
+
+@contextmanager
+def _uninstall_lease(volume,expected_identity,include_stems):
+    with _lease(volume,expected_identity):
+        if not include_stems or not _safe_path(volume/'CDJMODS/stems').is_dir():
+            yield
+            return
+        # The stem writer has its own lease. Never unlink its persistent lock file.
+        lock=_safe_path(volume/'CDJMODS/.xz-mods.lock')
+        if lock.exists() and (_regular(lock).stat().st_nlink>1 or lock.stat().st_size>1 or lock.read_bytes() not in (b'',b'0')):
+            raise ValueError('The stem write lock is not a recognized lock file')
+        with exclusive_lock(lock,'Another XZ Mods window is writing stems to this USB'):
+            check_target(volume,expected_identity)
+            yield
 
 
 def uninstall_usb(volume,expected_identity,expected_plan,job,*,include_settings=False,include_games=False,include_stems=False):
-    """Remove only files verified by preview_uninstall_usb under the USB write lease."""
+    """Rebuild the complete plan inside the write lease. Never delete a path supplied by the caller."""
     volume=_safe_path(volume)
-    if not isinstance(expected_plan,dict) or expected_plan.get('format')!='xz-mods-uninstall-plan/1':
+    if not isinstance(expected_plan,dict) or expected_plan.get('format')!=_UNINSTALL_FORMAT:
         raise ValueError('Preview the XZ Mods files to remove first.')
-    if (expected_plan.get('include_settings') is not include_settings or
-            expected_plan.get('include_games') is not include_games or
-            expected_plan.get('include_stems') is not include_stems):
+    flags=dict(include_settings=include_settings,include_games=include_games,include_stems=include_stems)
+    if any(expected_plan.get(k) is not v for k,v in flags.items()):
         raise ValueError('Uninstall options changed since preview. Reload the removal plan.')
-    with _lease(volume,expected_identity):
-        current=preview_uninstall_usb(volume,include_settings=include_settings,include_games=include_games,include_stems=include_stems)
-        if current['plan_sha256']!=expected_plan.get('plan_sha256') or current['files']!=expected_plan.get('files'):
+    with _uninstall_lease(volume,expected_identity,include_stems):
+        current=preview_uninstall_usb(volume,**flags,job=job)
+        if (current['plan_sha256']!=expected_plan.get('plan_sha256')
+                or 'files' in expected_plan and current['files']!=expected_plan['files']):
             raise ValueError('USB files changed since preview. Preview removal again before deleting.')
-        removed=[];freed=0
-        total=len(current['files'])
-        for idx,item in enumerate(current['files']):
+        job.check()
+        if current['index_update']:_rewrite_stem_index(volume,current)
+        removed=[]
+        freed=0
+        # Remove index entries before their files. Keep manifests and receipts until their
+        # payloads are gone so a second preview can finish an interrupted removal.
+        def order(item):
+            rel=item['path']
+            return (0 if rel==_STEM_INDEX else 1 if rel=='autoexec.bin' else
+                    3 if rel.endswith(('/overcue-manifest.json','/receipt.json','/game.json')) else 2,rel)
+        for idx,item in enumerate(sorted(current['files'],key=order)):
             job.check()
-            job.progress('uninstall',f"Removing XZ Mods files ({idx+1}/{max(total,1)})")
+            job.progress('uninstall',f"Removing XZ Mods files ({idx+1}/{len(current['files'])})")
             check_target(volume,expected_identity)
             rel=item['path']
-            _assert_uninstall_rel(rel)
             target=_safe_path(volume/rel)
-            expected_rev={'exists':True,'sha256':item['sha256'],'bytes':item['bytes']}
-            _check_revision(target,expected_rev)
+            expected={'exists':True,'sha256':item['sha256'],'bytes':item['bytes']}
+            if _removal_revision(target)!=expected:raise ValueError('USB file changed. Preview removal again.')
             _regular(target).unlink()
-            removed.append(rel);freed+=item['bytes']
+            removed.append(rel)
+            freed+=item['bytes']
         for rel_dir in current['dirs']:
-            try:
-                candidate=_safe_path(volume/rel_dir)
-                if candidate.is_dir():candidate.rmdir()
-            except OSError:
-                pass
+            check_target(volume,expected_identity)
+            try:_safe_path(volume/rel_dir).rmdir()
+            except OSError:pass  # A directory containing even one unlisted file stays.
         return {'format':'xz-mods-usb-uninstalled/1','volume':str(volume),'identity':identity(volume),
                 'removed_files':removed,'removed_count':len(removed),'freed_bytes':freed,'music_preserved':True}
+

@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: MIT
  * DESIGN 7.6, every row must work, in both interfaces (one menu): each setting control of the MODS sections and
  * their picture pages, touched as a finger does, reaches the real ui_runtime.c action, the published model changes,
- * and a choice shows lit afterwards. MODERN adds its own look rows (the stand-in shell applies them) and its six
- * stem layouts. Included by test_menu_runtime.c. */
+ * and a choice shows lit afterwards. Both can edit the MODERN look. Only MODERN has RGB and a sixth
+ * stem layout. Included by test_menu_runtime.c. */
 static int fake_route_on,rows_mt_calls;
 static int rows_mt_set(void *player,int on){(void)player;(void)on;rows_mt_calls++;return 0;}
 struct xz_extra_route xz_extra_decks_route(void){return (struct xz_extra_route){fake_route_on,0};}
@@ -95,6 +95,8 @@ static int one_of_several(const struct xz_ui_widget *w){
 static int rows_checked[2];
 static void every_control_on(int interface,int page){
     rows_fixture(interface);ui.page=(enum xz_ui_page)page;
+    /* The shared settings worker runs on both play screens. */
+    fake_shell_running=1;
     if(page==XZ_UI_KEY_SETUP)rows_software_keys(1);
     pthread_mutex_lock(&ui_mutex);refresh_local();pthread_mutex_unlock(&ui_mutex);
     struct xz_ui_widget w[XZ_UI_WIDGETS];size_t n=xz_ui_layout(&ui,&model,w);

@@ -203,7 +203,7 @@ static int wrap(struct xz_canvas c,int x,int y,int width,int lines,int pitch,con
 int xz_ui_strip_report(const struct xz_ui *u,const struct xz_ui_model *m,struct xz_ui_widget *out){
  unsigned errors=xz_ui_counter_errors(m);
  if(!u||u->page==XZ_UI_SUPPORT||(!errors&&!xz_ui_stock_window_notice(m)))return 0;
- struct xz_canvas c={NULL,0,XZ_UI_WIDTH,XZ_UI_HEIGHT,m->theme};
+ struct xz_canvas c={NULL,0,XZ_UI_WIDTH,XZ_UI_HEIGHT,XZ_UI_MENU_THEME};
  int right=XZ_UI_COUNTER_W-6,w=xz_text_width(c,"REPORT THIS",1,40)+20;
  if(errors)right-=xz_text_width(c,(errors&1)&&(errors&2)?"SHOW DECKS":"SHOW DECK",1,40)+20+6;
  *out=(struct xz_ui_widget){right-w,XZ_UI_COUNTER_Y,w,XZ_UI_COUNTER_H,XZ_UI_SUPPORT_ALERT,0,0,"REPORT THIS",-1};
@@ -316,11 +316,9 @@ void xz_ui_chrome_dock(const struct xz_ui_scene *s,uint32_t bg,uint32_t ink,uint
 static const struct xz_ui_dj_entry *dj_entry(const struct xz_ui_model *m,int k){
  return m->dj&&k>=0&&k<m->dj->count&&k<XZ_UI_DJ_ENTRIES?&m->dj->entry[k]:NULL;
 }
-void xz_ui_chrome_colors(const struct xz_ui_model *m,const struct xz_theme_palette *p,uint32_t *bg,uint32_t *ink,uint32_t *accent){
- *ink=m->theme==XZ_THEME_ANALOG?0x3a3020:m->theme==XZ_THEME_FLAGSHIP?0xffffff:p->ink;
- /* Flagship chrome (profile chip, info dock) sits on the #191919 status band, not the black page. */
- *bg=m->theme==XZ_THEME_ANALOG?0xd9c9a3:m->theme==XZ_THEME_LCARS||m->theme==XZ_THEME_MATRIX?0:m->theme==XZ_THEME_FLAGSHIP?0x191919:p->bg;
- *accent=m->theme==XZ_THEME_MATRIX?0x33cc33:m->theme==XZ_THEME_FLAGSHIP?0x007de1:p->accent;
+void xz_ui_chrome_colors(uint32_t *bg,uint32_t *ink,uint32_t *accent){
+ /* The profile, help dock and panels sit on the same MODS status band. */
+ *bg=0x191919;*ink=0xffffff;*accent=0x007de1;
 }
 /* A logo scaled from src (src_side square RGB565), masked to a circle or a rounded
    square; a monogram on the profile's accent without one, a head and shoulders with no profile. */

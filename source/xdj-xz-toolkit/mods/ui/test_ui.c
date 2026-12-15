@@ -65,7 +65,7 @@ static void semantics(struct xz_ui *u,struct xz_ui_model *m,int theme){
     old page; opening it lands on STEMS. The dormant page's own pads are checked directly, for a runtime that
     adds the engine. */
  {struct xz_ui_widget widgets[XZ_UI_WIDGETS];size_t count=xz_ui_layout(u,m,widgets);
-  for(size_t k=0;k<count;k++)assert(!(widgets[k].kind==XZ_UI_FEATURE_LINK&&widgets[k].index==XZ_UI_STEMS)&&widgets[k].kind!=XZ_UI_INFO);}
+  for(size_t k=0;k<count;k++)assert(!(widgets[k].kind==XZ_UI_FEATURE_LINK&&widgets[k].index==XZ_UI_STEMS)&&(widgets[k].kind!=XZ_UI_INFO||widgets[k].index==XZ_UI_INFO_STEM_CUES));}
  xz_ui_navigate(u,XZ_UI_STEMS);assert(u->page==XZ_UI_STEM_SECTION);
  u->page=XZ_UI_STEMS;
  m->deck[0].groove_assigned=255;m->deck[0].groove_loaded=255;m->deck[0].sample_loaded=255;m->deck[0].loop_index=3;
@@ -158,14 +158,13 @@ static void semantics(struct xz_ui *u,struct xz_ui_model *m,int theme){
  assert(xz_ui_render(u,m,frame,800*480,800));
  m->deck[0].ready=0x7ff;
  tap(u,m,XZ_UI_PANEL,XZ_UI_SCREEN);
- /* SCREEN: INTERFACE first; THEME lists only the selected interface's themes. */
+ /* SCREEN: INTERFACE first, THEME always lists the CLASSIC themes. */
  {int saved_interface=m->ui_interface;
   m->ui_interface=XZ_UI_INTERFACE_MODERN;m->modern_look.known=1;
   result=tap(u,m,XZ_UI_SET_INTERFACE,XZ_UI_INTERFACE_CLASSIC);assert(result.kind==XZ_UI_SET_INTERFACE&&result.value==XZ_UI_INTERFACE_CLASSIC);
-  /* MODERN has one look: no THEME row; its slot leads to LAMPS AND TITLES, and WAVEFORM COLOURS has RGB. */
-  {struct xz_ui_widget all[XZ_UI_WIDGETS];size_t count=xz_ui_layout(u,m,all);
-   for(size_t k=0;k<count;k++)assert(all[k].kind!=XZ_UI_SET_THEME&&all[k].kind!=XZ_UI_SET_MODERN_THEME&&all[k].kind!=XZ_UI_WAVE_MODE&&
-    !(all[k].kind==XZ_UI_PANEL&&all[k].index==XZ_UI_THEME_PICK));}
+  /* Both play screens can configure CLASSIC themes and MODERN lamps. */
+  assert(tap(u,m,XZ_UI_PANEL,XZ_UI_THEME_PICK).kind==XZ_UI_PANEL&&u->page==XZ_UI_THEME_PICK);
+  assert(xz_ui_back(u,a)==1&&u->page==XZ_UI_SCREEN&&xz_ui_focused(u,m,&w)&&w.kind==XZ_UI_PANEL&&w.index==XZ_UI_THEME_PICK);
   for(i=0;i<XZ_UI_WAVE_COLORS;i++){result=tap(u,m,XZ_UI_SHELL_LOOK,XZ_UI_LOOK_WAVE_COLOR*8+i);assert(result.kind==XZ_UI_SHELL_LOOK&&result.index==XZ_UI_LOOK_WAVE_COLOR&&result.value==i);}
   m->modern_look.wave_color=XZ_UI_WAVE_RGB;
   {struct xz_ui_widget rgb=find(u,m,XZ_UI_SHELL_LOOK,XZ_UI_LOOK_WAVE_COLOR*8+XZ_UI_WAVE_RGB);assert(xz_ui_widget_look(u,m,&rgb).selected);}
@@ -306,7 +305,7 @@ static void parity(void){
  for(int iface=0;iface<2;iface++)for(int chip=0;chip<2;chip++)for(int g=0;g<3;g++)for(int live=0;live<2;live++)for(int page=0;page<XZ_UI_PAGE_COUNT;page++){
   struct xz_ui u;struct xz_ui_model m;struct xz_ui_widget base[XZ_UI_WIDGETS];
   memset(&m,0,sizeof(m));xz_ui_init(&u);u.page=(enum xz_ui_page)page;m.dj=chip?&dj:NULL;
-  m.ui_interface=iface?XZ_UI_INTERFACE_MODERN:XZ_UI_INTERFACE_CLASSIC;m.modern_look.known=iface&&live;
+  m.ui_interface=iface?XZ_UI_INTERFACE_MODERN:XZ_UI_INTERFACE_CLASSIC;m.modern_look.known=live;
   for(int d=0;d<4;d++){m.deck[d].groove_active=m.deck[d].sample_active=-1;m.deck[d].sample_volume=1;for(int k=0;k<3;k++)m.deck[d].levels[k]=1;}
   m.deck[0].groove_assigned=grooves[g];
   if(live){
@@ -887,11 +886,44 @@ static void window_strip(void){
  }
  printf("PASS window strip: %d cases, both interfaces, title row only, REPORT THIS the one new control, counter errors keep the row\n",shown);
 }
+/* Swapping the play interface must not move any MODS touch target, including the two
+   MODERN-only choices. Their CLASSIC placeholders give help without sending an action. */
+static void shared_menu(void){
+ static const enum xz_ui_page pages[]={XZ_UI_HOME,XZ_UI_PLAY,XZ_UI_STEM_SECTION,XZ_UI_SCREEN,XZ_UI_SCREEN_LOOK,
+  XZ_UI_FOUR_DECKS,XZ_UI_CONNECT,XZ_UI_EXTRAS,XZ_UI_THEME_PICK,XZ_UI_BUTTONS,XZ_UI_METRICS_SETUP};
+ static uint16_t reference[800*480];
+ static struct xz_ui_model m;
+ struct xz_ui u;struct xz_ui_widget base[XZ_UI_WIDGETS],test[XZ_UI_WIDGETS];
+ xz_ui_init(&u);m.modern_look.known=1;m.route.state=XZ_UI_ROUTE_READY;m.enabled=XZ_UI_STEM;
+ for(size_t p=0;p<sizeof pages/sizeof *pages;p++){
+  u.page=pages[p];m.ui_interface=XZ_UI_INTERFACE_MODERN;m.theme=XZ_THEME_FLAGSHIP;
+  size_t n=xz_ui_layout(&u,&m,base);
+  assert(n>=XZ_UI_SECTIONS+1&&base[0].kind==XZ_UI_OPEN_UTILITY);
+  assert(xz_ui_render(&u,&m,reference,800*480,800));
+  for(int theme=0;theme<XZ_THEME_FLAGSHIP;theme++){
+   m.ui_interface=XZ_UI_INTERFACE_CLASSIC;m.theme=theme;
+   assert(xz_ui_layout(&u,&m,test)==n);
+   for(size_t i=0;i<n;i++){
+    const struct xz_ui_widget *a=&base[i],*b=&test[i];
+    assert(a->x==b->x&&a->y==b->y&&a->w==b->w&&a->h==b->h&&!strcmp(a->label,b->label));
+    if((a->kind==XZ_UI_SHELL_LOOK&&a->index/8==XZ_UI_LOOK_WAVE_COLOR&&u.page==XZ_UI_SCREEN)||
+       (a->kind==XZ_UI_STEMS_OVERLAY&&a->index==1+XZ_MODERN_STEMS_PADS))continue;
+    assert(a->kind==b->kind&&a->index==b->index);
+   }
+   assert(xz_ui_render(&u,&m,frame,800*480,800));
+   for(int y=0;y<XZ_UI_DOCK_Y;y++)assert(!memcmp(reference+y*800,frame+y*800,XZ_UI_RAIL_W*sizeof *frame));
+   if(u.page==XZ_UI_PLAY||u.page==XZ_UI_BUTTONS)assert(!memcmp(frame,reference,sizeof reference));
+   assert(m.theme==theme&&m.ui_interface==XZ_UI_INTERFACE_CLASSIC);
+  }
+ }
+ puts("PASS one MODS menu: identical rail, labels, button geometry and PLAY across both interfaces and 24 CLASSIC themes");
+}
 int main(int argc,char **argv){
  struct xz_ui u;struct xz_ui_model m;int i,j;
  if(argc>1&&strcmp(argv[1],"--prove-assertions")==0){assert(!"assertions-active");return 1;}
  static const int semantic_themes[4]={0,XZ_THEME_LCARS,XZ_THEME_MATRIX,XZ_THEME_ANALOG};
  for(i=0;i<4;i++)semantics(&u,&m,semantic_themes[i]);
+ shared_menu();
  parity();
  pc_setup();
  ram();

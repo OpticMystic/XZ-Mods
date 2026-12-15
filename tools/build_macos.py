@@ -153,6 +153,7 @@ def main():
     output.mkdir(parents=True, exist_ok=False)
     prepare(args.toolkit.resolve(), args.runtime_bundle.resolve())
     run(sys.executable, APP / 'tools/verify_release_source.py')
+    run(sys.executable, APP / 'tools/verify_uninstall_macos.py')
     run(sys.executable, '-m', 'unittest', 'builder.tests.test_macos_host', 'builder.tests.test_fat_publication',
         'builder.tests.test_cache', 'builder.tests.test_managed_usb', 'builder.tests.test_stem_batch',
         'builder.tests.test_stem_library', 'builder.tests.test_games',
@@ -164,13 +165,14 @@ def main():
     run('cargo', 'test', '--manifest-path', APP / 'src-tauri/Cargo.toml', '--locked',
         env={**os.environ, 'CARGO_BUILD_JOBS': '2'})
     run('npx', '--yes', '@tauri-apps/cli@2.12.0', 'build', '--config',
-        APP / 'src-tauri/tauri.macos.conf.json', '--bundles', 'app,dmg', cwd=APP,
+        APP / 'src-tauri/tauri.macos.conf.json', '--bundles', 'app', cwd=APP,
         env={**os.environ, 'CARGO_BUILD_JOBS': '2', 'MACOSX_DEPLOYMENT_TARGET': '14.0', 'CI': 'true'})
     app = APP / 'src-tauri/target/release/bundle/macos/XZ Mods.app'
     for path in (app, *app.glob('Contents/Resources/resources/backend/_internal/*.dylib')):
         run('/usr/bin/codesign', '--verify', '--deep', '--strict', path)
-    for disk in (APP / 'src-tauri/target/release/bundle/dmg').glob('*.dmg'):
-        shutil.copyfile(disk, output / disk.name.replace(' ', '-'))
+    version = json.loads((APP / 'src-tauri/tauri.conf.json').read_text())['version']
+    arch = 'aarch64' if platform.machine() == 'arm64' else 'x64'
+    run(sys.executable, APP / 'tools/package_macos_dmg.py', app, output / f'XZ-Mods_{version}_{arch}.dmg')
     shutil.copyfile(APP / 'tools/uninstall_macos.command', output / 'Uninstall XZ Mods.command')
     (output / 'Uninstall XZ Mods.command').chmod(0o755)
     with tarfile.open(output / ('XZ-Mods-' + platform.machine() + '.app.tar.gz'), 'w:gz') as tar:

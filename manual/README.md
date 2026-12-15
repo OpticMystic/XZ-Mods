@@ -158,9 +158,10 @@ label to hide the figure from readers of the other interface.
 Shot ids: `modern:<name>` (render/shell), `classic:<name>` (render/ui; MODS pages are
 `classic:theme-<n>-<page>`), `app:<name>`, `capture:<name>`, `hw:<name>` (files in the folders above).
 
-The MODS menu is drawn in FLAGSHIP (theme 24) under MODERN and in the chosen classic theme under CLASSIC.
-Write a MODS page as `classic:theme-{look}-<page>`: the figure then shows theme 24 to MODERN readers and
-theme 0 to CLASSIC readers, with the same callouts. Both pictures are checked.
+The shared MODS menu uses FLAGSHIP in both interfaces. Keep the `classic:theme-{look}-<page>`
+placeholder for the two play screen states. Theme 24 selects MODERN and theme 0 selects CLASSIC in
+the preview fixture. The same callouts apply to both. The theme gallery uses the inline stem buttons
+on the CLASSIC play screen so you can see how each theme looks.
 
 Several variants of one screen go in a gallery, one shot and caption per line:
 

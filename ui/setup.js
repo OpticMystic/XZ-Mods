@@ -341,9 +341,12 @@ async function openUninstallUsb(){
   if(!dialog||!W.usb||!W.inspection)return;
   const volume=W.usb;
   const opts={settings:false,games:false,stems:false};
-  let plan=null,busy=false,errorMsg='';
+  let plan=null,busy=false,errorMsg='',page=0;
+  const pageSize=60;
+  dialog.oncancel=event=>{if(busy)event.preventDefault();};
   async function loadPreview(){
-    busy=true;errorMsg='';paint();
+    if(busy)return;
+    busy=true;plan=null;page=0;errorMsg='';paint();
     const res=await run({method:'preview_uninstall_usb',volume,include_settings:opts.settings,include_games:opts.games,include_stems:opts.stems},'Checking XZ Mods files on USB',jobSlot,()=>{});
     busy=false;
     if(!res?.ok){
@@ -355,16 +358,20 @@ async function openUninstallUsb(){
     paint();
   }
   async function confirmRemove(){
-    if(busy||!plan?.files?.length)return;
+    if(busy||!plan?.files?.length||!dialog.open||volume!==W.usb)return;
     busy=true;errorMsg='';paint();
-    const res=await run({method:'uninstall_usb',volume,expected_identity:plan.identity,expected_plan:plan,include_settings:opts.settings,include_games:opts.games,include_stems:opts.stems},'Removing XZ Mods from USB',jobSlot,()=>{});
+    const {format,plan_sha256,include_settings,include_games,include_stems}=plan;
+    const expected_plan={format,plan_sha256,include_settings,include_games,include_stems};
+    const res=await run({method:'uninstall_usb',volume,expected_identity:plan.identity,expected_plan,include_settings,include_games,include_stems},'Removing XZ Mods from USB',jobSlot,()=>{});
     busy=false;
     if(!res?.ok){
+      plan=null;
       errorMsg=res?.error||XZText('Could not remove XZ Mods from this USB.');
       paint();
       return;
     }
     dialog.close();
+    if(volume!==W.usb)return;
     if(res.result?.inspection){
       W.inspection=res.result.inspection;
       startState(W.inspection);
@@ -378,20 +385,30 @@ async function openUninstallUsb(){
     const opt=(key,label)=>el('label',{class:'check'},
       el('input',{type:'checkbox',checked:opts[key]?true:null,disabled:busy?true:null,onchange:event=>{opts[key]=event.target.checked;loadPreview();}}),
       el('span',{text:label}));
-    const list=plan?.files?.length
-      ?el('ul',{class:'wz-uninstall-files'},...plan.files.map(item=>el('li',{},el('code',{text:item.path}))))
+    const count=plan?.files?.length||0,first=page*pageSize,last=Math.min(count,first+pageSize);
+    const list=count
+      ?el('ul',{class:'wz-uninstall-files'},...plan.files.slice(first,last).map(item=>el('li',{},el('code',{text:item.path}))))
       :plan?el('p',{class:'fine',text:XZText('No XZ Mods files found for the selected options.')}):null;
-    dialog.replaceChildren(
+    dialog.replaceChildren(...[
       el('h2',{id:'wz-uninstall-title',text:XZText('Remove XZ Mods from USB')}),
+      el('code',{class:'wz-uninstall-volume',text:volume}),
       el('p',{text:XZText('Only the listed XZ Mods files are removed. Your music files, playlists, and the library your DJ software exported are never touched.')}),
       opt('settings',XZText('Also remove saved XZ Mods settings on this USB')),
       opt('games',XZText('Also remove XZ Mods free games on this USB')),
       opt('stems',XZText('Also remove prepared XZ Mods stem files on this USB')),
+      plan?.loader_preserved?el('p',{class:'notice',text:XZText('This loader could not be verified. The app will keep autoexec.bin.')}):null,
+      plan?.index_update?el('p',{class:'fine',text:XZText('The app will update the USB stem index and preserve other entries.')+' '+plan.index_update.path+(plan.index_update.v2?' + CDJMODS/index-v2':'')}):null,
+      count>pageSize?el('div',{class:'actions'},
+        el('button',{type:'button',class:'secondary',disabled:busy||!page,text:XZText('Back'),onclick:()=>{page--;paint();}}),
+        el('span',{text:(first+1)+'–'+last+' / '+count}),
+        el('button',{type:'button',class:'secondary',disabled:busy||last>=count,text:XZText('Next'),onclick:()=>{page++;paint();}})):null,
       list,
       errorMsg?el('p',{class:'notice',role:'alert',text:errorMsg}):null,
       el('div',{class:'actions'},
+        errorMsg?el('button',{type:'button',class:'secondary',text:XZText('Try again'),onclick:loadPreview}):null,
         el('button',{type:'button',class:'primary',id:'wz-uninstall-confirm',disabled:(busy||!plan?.files?.length)?true:null,text:busy?XZText('Working…'):XZText('Remove selected files'),onclick:confirmRemove}),
-        el('button',{type:'button',class:'secondary',id:'wz-uninstall-cancel',disabled:busy?true:null,text:XZText('Cancel'),onclick:()=>dialog.close()})));
+        el('button',{type:'button',class:'secondary',id:'wz-uninstall-cancel',disabled:busy?true:null,text:XZText('Cancel'),onclick:()=>dialog.close()}))
+    ].filter(Boolean));
   }
   paint();
   if(!dialog.open)dialog.showModal();

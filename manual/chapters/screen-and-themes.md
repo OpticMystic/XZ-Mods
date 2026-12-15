@@ -13,10 +13,10 @@ Open MODS with [[MENU]], then choose **SCREEN** in the section rail.
 ```
 
 ```figure classic:theme-{look}-screen MODS · SCREEN
-The SCREEN page with CLASSIC chosen. Under MODERN, the THEME row reads LAMPS AND TITLES, 3-BAND COLOURS sits beside it, and WAVEFORM COLOURS offers four choices.
+The SCREEN page keeps its layout when you switch interfaces. In CLASSIC, the RGB tile explains how to use that option in MODERN.
 1 @ 250,53 INTERFACE | MODERN or CLASSIC. The framed picture is the one in use.
 2 @ 470,53 DECK VIEW | How many decks the play screen shows and in what order. See [Four decks](four-decks).
-3 @ 330,163 THEME | Opens CLASSIC THEMES. The value is the theme in use. Under MODERN this row is LAMPS AND TITLES.
+3 @ 228,163 THEME | Opens CLASSIC THEMES. The middle button, LAMPS AND TITLES, controls the MODERN play screen.
 4 @ 675,163 3-BAND COLOURS | Opens the 3-BAND COLOURS page. The three squares are the colours of the lows, mids and highs now.
 5 @ 300,196 WAVEFORM COLOURS | How the scrolling waveforms are coloured.
 6 @ 620,196 KEY NOTATION | How keys are written everywhere MODS draws them.
@@ -24,7 +24,7 @@ The SCREEN page with CLASSIC chosen. Under MODERN, the THEME row reads LAMPS AND
 8 @ 695,292 KEY MATCH COLOURS | Colours keys by how well they mix with the master deck.
 9 @ 345,338 KEY BEFORE TITLE | Shows the key in front of each title in the track list.
 10 @ 720,338 TRACK LIST COLUMNS | Tells you where to change the columns of the track list.
-11 @ 400,384 SYSTEM READOUT | CPU, memory and temperature on the top bar. Reads OFF until you turn it on (SET UP until detection runs).
+11 @ 400,384 SYSTEM READOUT | CPU, memory and temperature on the CLASSIC top bar. Off until you turn it on.
 12 @ 720,425 WORKS ON | The decks the highlighted control applies to, in mixer order 3 1 2 4.
 ```
 
@@ -32,7 +32,7 @@ The SCREEN page with CLASSIC chosen. Under MODERN, the THEME row reads LAMPS AND
 |---|---|---|
 | INTERFACE | CLASSIC, MODERN | Who draws the play screen. See [MODERN and CLASSIC](#modern-and-classic) |
 | DECK VIEW | 2 DECKS, 4 DECKS in number order, 4 DECKS in mixer order | Which decks the play screen shows. Sound and controls do not change. Hidden on a player that cannot run decks 3 and 4 |
-| THEME (CLASSIC) | 24 classic themes | The look of the XZ's normal screen and of MODS |
+| THEME (CLASSIC) | 24 classic themes | The look of the CLASSIC play screen |
 | LAMPS AND TITLES (MODERN) | A page of switches | Which parts of the MODERN play screen you see |
 | 3-BAND COLOURS | A page of colours | The colours of the lows, mids and highs in every 3-BAND waveform. See [3-band colours](#3-band-colours) |
 | WAVEFORM COLOURS | STOCK, 3-BAND, STEMS (MODERN adds RGB) | The colours of the scrolling waveforms |
@@ -41,7 +41,7 @@ The SCREEN page with CLASSIC chosen. Under MODERN, the THEME row reads LAMPS AND
 | KEY MATCH COLOURS | ON, OFF | Green or amber keys on the play screen and in the track list |
 | KEY BEFORE TITLE | ON, OFF | The key in front of each title in the track list |
 | TRACK LIST COLUMNS | Information only | Tap a column title in the track list, or press [[MENU]] there, to choose its columns and sort |
-| SYSTEM READOUT | OFF, SET UP, ON | Opt-in live CPU, RAM and temperature on the top bar (off by default). Opens the ON-DEVICE METRICS page |
+| SYSTEM READOUT | OFF, SET UP, ON | Optional CPU, RAM and temperature on the CLASSIC top bar. Opens ON-DEVICE METRICS |
 
 The HOME card for SCREEN sums the page up in one line, for example **Classic | 3-band | Am keys**.
 
@@ -59,14 +59,14 @@ physical-above-link | The button above LINK
 | | MODERN | CLASSIC |
 |---|---|---|
 | Play screen | Drawn by XZ Mods, full screen | The familiar layout, in your theme |
-| Themes | One look, STANDARD. MODS uses the MODERN look | 24 themes. MODS uses the theme you pick |
+| Play screen themes | STANDARD | 24 themes |
 | Waveform colours | STOCK, RGB, 3-BAND, STEMS | STOCK, 3-BAND, STEMS |
 | Lamps and titles | Each part can be shown or hidden | Not available |
 | Playing key | Shown as the big key in each deck's column | Shown where the beat countdown sits |
 | Stem buttons | Six places, including small buttons beside the hot cues | Five places |
 | Browse | The XZ Mods browser with a sidebar. See [Browsing and loading](browse) | The XZ's normal browser |
 
-Each interface keeps its own theme. If you switch from CLASSIC to MODERN and back, your classic theme comes back with you.
+MODS uses one layout in both interfaces. You can set the CLASSIC theme and the MODERN lamps from either one. Your CLASSIC theme comes back when you switch back to CLASSIC.
 
 To switch without opening MODS, press the button above [[LINK]]. Out of the box it switches between MODERN and CLASSIC. You can give it another job in **PLAY** › **BUTTON ABOVE LINK**. See [Controls on the player](hardware).
 
@@ -81,12 +81,12 @@ The MODERN play screen with two decks, 3-BAND waveforms and the playing key show
 
 ## Classic themes {classic}
 
-A classic theme restyles the XZ's normal play screen and the MODS menu: artwork, text, waveforms, cue marks and dialogs. Track positions, numbers and touch areas stay where the player puts them, so a theme never moves a control under your finger.
+A classic theme restyles the player's artwork, text, waveforms, cue marks and dialogs. MODS keeps its usual colours and layout. Track positions, numbers and touch areas stay where the player puts them, so a theme never moves a control under your finger.
 
 ```nav classic-themes Classic themes {classic}
 ```
 
-Choose **THEME** on the SCREEN page to open **CLASSIC THEMES**. Tap a theme, or turn the encoder to it and push. Close MODS to see the play screen in the new theme.
+Choose **THEME** on the SCREEN page to open **CLASSIC THEMES**. Tap a theme, or turn the encoder to it and push. Select **CLASSIC** and close MODS to see your choice on the play screen.
 
 ```figure classic:theme-0-theme-pick CLASSIC THEMES {classic}
 Every classic theme on one page. ORIGINAL is in use.
@@ -96,7 +96,7 @@ Every classic theme on one page. ORIGINAL is in use.
 4 @ 720,425 WORKS ON | Themes apply to decks 1 to 4.
 ```
 
-The gallery shows the HOME page of MODS in every theme.
+Compare the stem buttons on the CLASSIC play screen in each theme.
 
 ```generated themes
 ```
@@ -114,9 +114,9 @@ The gallery shows the HOME page of MODS in every theme.
 | Windows 95 | WINDOWS 95, WINDOWS 95 DARK | Grey bevelled windows and title bars |
 | Aqua | AQUA / ITUNES, AQUA / ITUNES DARK | Glossy rounded panels |
 | Liquid Glass | LIQUID GLASS, LIQUID GLASS DARK | Translucent rounded panels |
-| LCARS | LCARS | Amber and violet swept panels and capsules. Its own MODS layout with a sidebar |
+| LCARS | LCARS | Amber and violet swept panels and capsules |
 | Matrix | MATRIX | A green terminal with inverse selections and pixel lettering |
-| Analog | ANALOG | A brushed metal faceplate with lamp keys and switches. Its needle shows the VJ.Tools frame rate, not audio level |
+| Analog | ANALOG | A brushed metal faceplate with lamp keys and switches |
 
 Most families come in a light and a **DARK** version. Pick the dark one for dim booths.
 
@@ -124,12 +124,12 @@ Most families come in a light and a **DARK** version. Pick the dark one for dim 
 
 ## MODERN look {modern}
 
-MODERN has one look, **STANDARD**, so it has no theme list. MODS uses the MODERN look: black pages, a grey section rail and blue selections. More MODERN looks are planned.
+MODERN has one play screen theme, **STANDARD**. The grey rail and blue selections of MODS stay the same whichever play screen you choose.
 
 ```nav lamps-and-titles MODERN look {modern}
 ```
 
-Instead of THEME, the SCREEN page offers **LAMPS AND TITLES**. Its row shows **ALL SHOWN**, or how many parts you have hidden.
+Open **LAMPS AND TITLES** between **THEME** and **3-BAND COLOURS**. Each switch shows whether that part of the MODERN play screen is visible.
 
 | Group | Switch or choice | Shown | Hidden |
 |---|---|---|---|
@@ -144,7 +144,7 @@ A hidden lamp also stops answering touch.
 
 Your LAMPS AND TITLES choices, TRACK COLOURS, the **BYPASS BUTTON** switch and **ALBUM ARTWORK** are saved to the USB with your other settings, so they come back after the player restarts. So are MODERN's waveform colour, its waveform position and zoom, and how it writes keys.
 
-In MODERN, pressing [[MENU]] on the play screen to open the player's own UTILITY under **DISPLAY (LCD)** also includes **ALBUM ARTWORK** (`SHOW` or `HIDE`, on by default), which shows or hides album cover thumbnails from your USB in MODERN track lists, the INFO panel, the INFO screen and play deck headers.
+Hold [[MENU]] in MODERN or tap **UTILITY** in MODS. Under **DISPLAY (LCD)**, **ALBUM ARTWORK** lets you show or hide cover thumbnails from your USB in MODERN track lists, the INFO panel, the INFO screen and deck headers. It starts on **SHOW**.
 
 ```gallery {modern}
 modern:play-full Every lamp shown
@@ -177,7 +177,7 @@ The preview strip on the [3-BAND COLOURS](#3-band-colours) page draws the three 
 
 ## 3-band colours
 
-**3-BAND COLOURS** chooses the colour of each band in the 3-BAND waveform: the lows, the mids and the highs. On the SCREEN page it sits beside **THEME** in CLASSIC and beside **LAMPS AND TITLES** in MODERN. Its row shows the three colours in use.
+**3-BAND COLOURS** chooses the colour of each band in the 3-BAND waveform: the lows, the mids and the highs. It sits to the right of **LAMPS AND TITLES** in both interfaces. Its row shows the three colours in use.
 
 ```nav band-colours 3-band colours
 ```
@@ -260,7 +260,7 @@ No deck owns a colour. Blue and pale blue mark the deck a side of the player con
 
 ## System readout
 
-**SYSTEM READOUT** is opt-in and off by default. When turned on, it puts CPU load, memory and temperature beside **STEMS** and **MODS** on the top bar. Open it to switch **TOP-BAR READOUT** on or off, or to see deck 3 and 4 audio render times, optional free RAM diagnostics, and active key shifters across all four decks. P99 is the time at or below which 99% of the last 256 rendered blocks finished; MAX is the longest. Short blocks are scaled to a full block. D3+D4 MAX adds both maxima and compares them with the 5,805 microseconds available per block. New shifts use a stricter 3,483 microsecond budget, leaving time for other work. These render numbers include decoding, time stretch and key shift; they do not measure the complete output path. Use them when you suspect the player is working hard, for example with stems on both decks and four decks running.
+**SYSTEM READOUT** is opt-in and off by default. When turned on, it puts CPU load, memory and temperature beside **STEMS** and **MODS** on the CLASSIC top bar. Open it to switch **TOP-BAR READOUT** on or off, or to see deck 3 and 4 audio render times, optional free RAM diagnostics, and active key shifters across all four decks. P99 is the time at or below which 99% of the last 256 rendered blocks finished; MAX is the longest. Short blocks are scaled to a full block. D3+D4 MAX adds both maxima and compares them with the 5,805 microseconds available per block. New shifts use a stricter 3,483 microsecond budget, leaving time for other work. These render numbers include decoding, time stretch and key shift; they do not measure the complete output path. Use them when you suspect the player is working hard, for example with stems on both decks and four decks running.
 
 ```nav system-readout System readout
 ```
@@ -290,7 +290,7 @@ When **TOP-BAR READOUT** is off, the row on the SCREEN page reads **OFF** and th
 
 | What you see | What to do |
 |---|---|
-| The theme did not change | Close MODS. The play screen takes the new theme once MODS is closed |
+| The theme did not change | Choose CLASSIC and close MODS to see the theme on the play screen |
 | DECK VIEW is missing from SCREEN | This player's USB loader cannot run decks 3 and 4. See [Four decks](four-decks) |
 | STEMS waveforms look like 3-BAND | The track has no prepared stems, or it has four stems. See [Stems](stems) |
 | Keys show in the wrong notation | Set KEY NOTATION. AS ON THE USB follows your library's own setting |

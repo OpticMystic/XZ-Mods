@@ -40,7 +40,7 @@
       "title": "INFO panel {modern}",
       "level": 3,
       "chapter": "browse.md",
-      "sha256": "cc6972bf7b1f5ca0f578882a86f6251b7b778593b0a241c876158b11f469836f",
+      "sha256": "225140dcb2023e2d2005fb2c30a739a209ca7e1e031e6d1977a437a95cae9104",
       "flows": [
         "browse-rating-edit"
       ],
@@ -111,11 +111,21 @@
       "title": "SOURCE {modern}",
       "level": 2,
       "chapter": "browse.md",
-      "sha256": "f3bf76b2cf2133b4b6fdd68eb5954152110048a73ba7750bad543e5e8e75546f",
+      "sha256": "43357c73fc7791007299e5ee8069621b156a01dcea9536b0565b229866a66cf7",
       "flows": [
         "source"
       ],
       "scope": "Scripted excerpts only; assignment does not assert every operation in the section is captured."
+    },
+    {
+      "section": "browse#a-usb-without-a-library",
+      "title": "A USB without a library {modern}",
+      "level": 3,
+      "chapter": "browse.md",
+      "sha256": "fafe87a8a1f02a41f4432c790f1d2ce47085c7ade91c5d288a4eeca0e8f61106",
+      "flows": null,
+      "reason": "static_figure",
+      "detail": "The FOLDER figure shows a music USB without an exported library. The offline navigation fixture has a library."
     },
     {
       "section": "browse#info",
@@ -134,7 +144,7 @@
       "title": "Browsing in CLASSIC {classic}",
       "level": 2,
       "chapter": "browse.md",
-      "sha256": "2cef5bfde83bbfebd8e39b1d78c54bd457c42770cdc0463b349d2b2299642507",
+      "sha256": "28751aa296b6d73618b6d4b897e668cb8eaaae1d1f82fda4e627db3b65f422fc",
       "flows": null,
       "reason": "closed_stock_firmware",
       "detail": "The closed stock firmware owns this screen or operation."
@@ -165,7 +175,7 @@
       "title": "If browsing goes wrong",
       "level": 2,
       "chapter": "browse.md",
-      "sha256": "6e3b0dc740841661e9407435749ebe5f95e8bf54d2db3f59d1d943510dedbd2a",
+      "sha256": "883c383e8b03753b79a654cd154f38444b1f8c9231cefea27d58022ef0b0af04",
       "flows": [
         "nav-a-browse-recovery"
       ],
@@ -251,7 +261,7 @@
       "title": "VJ.Tools {experimental}",
       "level": 2,
       "chapter": "connect.md",
-      "sha256": "98d1e280e39a904e7aa960ad88672b2d8085545f9ddc906053fc3bee7396d854",
+      "sha256": "09777942d30ee439b6c2d3d6cb05e01b14a59fa2fcf1eb0bcf4526e6380493b9",
       "flows": [
         "vj-tools"
       ],
@@ -337,7 +347,7 @@
       "title": "Install or update XZ Mods",
       "level": 3,
       "chapter": "desktop-app.md",
-      "sha256": "27aede8458c2c61eb0bdef787351a26f79812179061a91dd14fd945a5993b7bc",
+      "sha256": "efa987abcd3b727ce888e0d8a65ada69b4ad8b61619a1b050006e60eb046153b",
       "flows": null,
       "reason": "desktop_platform",
       "detail": "Desktop app actions require a separate desktop capture task."
@@ -353,11 +363,21 @@
       "detail": "Desktop app actions require a separate desktop capture task."
     },
     {
+      "section": "desktop-app#remove-xz-mods-from-a-usb",
+      "title": "Remove XZ Mods from a USB",
+      "level": 3,
+      "chapter": "desktop-app.md",
+      "sha256": "29076d295e34653e238d6f3d9fb11f11104d0206f14e0408adf26c66df288052",
+      "flows": null,
+      "reason": "desktop_platform",
+      "detail": "Removal is performed on a computer. The player cannot make a removal plan."
+    },
+    {
       "section": "desktop-app#stems",
       "title": "Stems",
       "level": 2,
       "chapter": "desktop-app.md",
-      "sha256": "2584faf4510aa6e9c840da8b6f6ebd934a19d1be73281f8582e553e9f6431bba",
+      "sha256": "9400483f6ee6df8bcf1730c0d6f446c82ef764b1f0521d8e9a100b7dc09a2ba5",
       "flows": null,
       "reason": "desktop_platform",
       "detail": "Desktop app actions require a separate desktop capture task."
@@ -393,26 +413,6 @@
       "detail": "Desktop app actions require a separate desktop capture task."
     },
     {
-      "section": "desktop-app#xz-screen",
-      "title": "XZ Screen {experimental}",
-      "level": 3,
-      "chapter": "desktop-app.md",
-      "sha256": "b6225b80812019c0e5070eb6eb08587412027c9dd40e6817fc9fcde751b24b30",
-      "flows": null,
-      "reason": "desktop_platform",
-      "detail": "Desktop app actions require a separate desktop capture task."
-    },
-    {
-      "section": "desktop-app#tools",
-      "title": "Tools",
-      "level": 2,
-      "chapter": "desktop-app.md",
-      "sha256": "bf51022c782abca9baa17cbeddb8b74c64b374dfa1d474125cc7dfa7f6cc837b",
-      "flows": null,
-      "reason": "desktop_platform",
-      "detail": "Desktop app actions require a separate desktop capture task."
-    },
-    {
       "section": "desktop-app#dj-profile",
       "title": "DJ Profile",
       "level": 2,
@@ -433,21 +433,11 @@
       "detail": "Desktop app actions require a separate desktop capture task."
     },
     {
-      "section": "desktop-app#repair-library",
-      "title": "Repair library",
+      "section": "desktop-app#app-updates",
+      "title": "App updates",
       "level": 3,
       "chapter": "desktop-app.md",
-      "sha256": "41dc4ff29601cb312c2533966c4d6589e309ee1befb3a20d4aaa506acf51388c",
-      "flows": null,
-      "reason": "desktop_platform",
-      "detail": "Desktop app actions require a separate desktop capture task."
-    },
-    {
-      "section": "desktop-app#network-updates",
-      "title": "Network updates {experimental}",
-      "level": 3,
-      "chapter": "desktop-app.md",
-      "sha256": "ff34dcddcc339fa46de45536b3429c09dd21be3ce2d810b3c669b435ab6940ad",
+      "sha256": "9a8b1e35a503c192b0b91efc8f8500243fe64252c61799e7b5af119e1adf69de",
       "flows": null,
       "reason": "desktop_platform",
       "detail": "Desktop app actions require a separate desktop capture task."
@@ -463,11 +453,31 @@
       "detail": "Desktop app actions require a separate desktop capture task."
     },
     {
-      "section": "desktop-app#app-updates",
-      "title": "App updates",
+      "section": "desktop-app#network-updates",
+      "title": "Network updates {experimental}",
       "level": 3,
       "chapter": "desktop-app.md",
-      "sha256": "9a8b1e35a503c192b0b91efc8f8500243fe64252c61799e7b5af119e1adf69de",
+      "sha256": "ff34dcddcc339fa46de45536b3429c09dd21be3ce2d810b3c669b435ab6940ad",
+      "flows": null,
+      "reason": "desktop_platform",
+      "detail": "Desktop app actions require a separate desktop capture task."
+    },
+    {
+      "section": "desktop-app#tools",
+      "title": "Tools",
+      "level": 2,
+      "chapter": "desktop-app.md",
+      "sha256": "113bcd9afc3c04ea36213189219cff98af634122b4b5e8ddc6bc38e89b8fd357",
+      "flows": null,
+      "reason": "desktop_platform",
+      "detail": "Desktop app actions require a separate desktop capture task."
+    },
+    {
+      "section": "desktop-app#repair-library",
+      "title": "Repair library",
+      "level": 3,
+      "chapter": "desktop-app.md",
+      "sha256": "41dc4ff29601cb312c2533966c4d6589e309ee1befb3a20d4aaa506acf51388c",
       "flows": null,
       "reason": "desktop_platform",
       "detail": "Desktop app actions require a separate desktop capture task."
@@ -488,6 +498,36 @@
       "level": 3,
       "chapter": "desktop-app.md",
       "sha256": "d8a487da910a4644e05c4bdf56c584f775e64bc80330443ca158325e36cc6651",
+      "flows": null,
+      "reason": "desktop_platform",
+      "detail": "Desktop app actions require a separate desktop capture task."
+    },
+    {
+      "section": "desktop-app#xz-screen",
+      "title": "XZ Screen {experimental}",
+      "level": 3,
+      "chapter": "desktop-app.md",
+      "sha256": "b6225b80812019c0e5070eb6eb08587412027c9dd40e6817fc9fcde751b24b30",
+      "flows": null,
+      "reason": "desktop_platform",
+      "detail": "Desktop app actions require a separate desktop capture task."
+    },
+    {
+      "section": "desktop-app#manual",
+      "title": "Manual",
+      "level": 2,
+      "chapter": "desktop-app.md",
+      "sha256": "b615ca280d54a6b5cd021fde240dc6a4a939682093a9378a82040667d54e3955",
+      "flows": null,
+      "reason": "desktop_platform",
+      "detail": "Desktop app actions require a separate desktop capture task."
+    },
+    {
+      "section": "desktop-app#the-menu-map",
+      "title": "The menu map",
+      "level": 3,
+      "chapter": "desktop-app.md",
+      "sha256": "7e6a5b8e05849fe5dd95f1c685fafca7704e2865c09457c407aa4a23d9eeef7e",
       "flows": null,
       "reason": "desktop_platform",
       "detail": "Desktop app actions require a separate desktop capture task."
@@ -593,34 +633,24 @@
       "detail": "Desktop app actions require a separate desktop capture task."
     },
     {
+      "section": "desktop-app#uninstall-the-desktop-app",
+      "title": "Uninstall the desktop app",
+      "level": 2,
+      "chapter": "desktop-app.md",
+      "sha256": "bebd9abe798b7b8e29c0e9ede00d36416f03f3f7a738a113ad9965e5e8b8c13d",
+      "flows": null,
+      "reason": "desktop_platform",
+      "detail": "Removing the desktop application uses the Windows or macOS uninstaller."
+    },
+    {
       "section": "desktop-app#desktop-language",
       "title": "Desktop language",
       "level": 2,
       "chapter": "desktop-app.md",
-      "sha256": "b04c1e8aa9c54b876ef030d761cf10982827b4d1f0360ba295a265dde07053fe",
+      "sha256": "abd525a82095913c7d66dfcf8962c84f590350f8111eaa500a4dbd13f8998c45",
       "flows": null,
       "reason": "desktop_platform",
       "detail": "Every action is in the computer app."
-    },
-    {
-      "section": "desktop-app#manual",
-      "title": "Manual",
-      "level": 2,
-      "chapter": "desktop-app.md",
-      "sha256": "0996510b5e45da2ec89e43f51634566d33e438a5c8e3e91ed841a7ba6860aa52",
-      "flows": null,
-      "reason": "desktop_platform",
-      "detail": "Desktop app actions require a separate desktop capture task."
-    },
-    {
-      "section": "desktop-app#the-menu-map",
-      "title": "The menu map",
-      "level": 3,
-      "chapter": "desktop-app.md",
-      "sha256": "7e6a5b8e05849fe5dd95f1c685fafca7704e2865c09457c407aa4a23d9eeef7e",
-      "flows": null,
-      "reason": "desktop_platform",
-      "detail": "Desktop app actions require a separate desktop capture task."
     },
     {
       "section": "extras#the-extras-page",
@@ -709,7 +739,7 @@
       "title": "USB apps {experimental}",
       "level": 2,
       "chapter": "extras.md",
-      "sha256": "e42df2d6abefb2916c41f1ed90ddc1f75c12ad2652a961b675226a7384a3744d",
+      "sha256": "72e2e3573f8a10a676bcdd07240d573316b35dfe8244bf9603392a96608a37b4",
       "flows": [
         "apps-setup",
         "usb-apps",
@@ -742,7 +772,7 @@
       "title": "Report an issue",
       "level": 2,
       "chapter": "extras.md",
-      "sha256": "34d64745e922279e608071314a98df2c0d2e876974c4f70f6eebc64b89a118fc",
+      "sha256": "1a93f1a9997da8f1e59a12d3bb0d36b1cdc375da80f0acca821c9040c962d591",
       "flows": [
         "report-issue"
       ],
@@ -768,7 +798,7 @@
       "title": "Report an error from the dock",
       "level": 3,
       "chapter": "extras.md",
-      "sha256": "39dda2920f6b969bfd30cc0ad44d6a7d4c13a37317cd5cd71e458f90550ce4aa",
+      "sha256": "e6e69638139dbd69c8d13b88ab32b1aa6412800ee8ccaa9619907689168bb914",
       "flows": [
         "report-dock-entry"
       ],
@@ -789,7 +819,7 @@
       "title": "Language",
       "level": 2,
       "chapter": "extras.md",
-      "sha256": "c4061827b5f0cd2b81b6bbbdc45019c581496b26752e9db1906340c1cc80afe2",
+      "sha256": "50d8c97d215633ca8bd398b7001bd2b7801d10efaf5c74a49d985efc607d08e7",
       "flows": null,
       "reason": "informational",
       "detail": "One page of 15 choices; no navigation flow is captured for it yet."
@@ -885,7 +915,7 @@
       "title": "The DECKS button and its picker",
       "level": 3,
       "chapter": "four-decks.md",
-      "sha256": "0665431c4e05bcdd268c14737f7b8fae68160aba41dee6efc1cb1cee0c73c46c",
+      "sha256": "8280e6c22ac00051fc78aa4d7a5c42dc94ea7c1d88c419cbea743e3c6d355b1d",
       "flows": [
         "deck-view"
       ],
@@ -929,7 +959,7 @@
       "title": "The CLASSIC four-deck screen {classic}",
       "level": 2,
       "chapter": "four-decks.md",
-      "sha256": "aeb2905a2fa6ae88678e6f507caa8e8b22c8bde02124c0da723d6accf6220c5f",
+      "sha256": "6c0b40636cc94a853f0467f00dac3443de35492be1c79ed5ab98fdb70347fc6c",
       "flows": [
         "nav-a-classic-four",
         "nav-c-classic-full"
@@ -941,7 +971,7 @@
       "title": "Load tracks onto decks 3 and 4 {experimental}",
       "level": 2,
       "chapter": "four-decks.md",
-      "sha256": "0b42ac3baf7b2ff3e2b46f9277210508ddc23e1778ac2186992af85ce35b0d2e",
+      "sha256": "b166edfe44893d583d44ccf5f122202b44a6d590d8d494a708ba7d700a208104",
       "flows": [
         "nav-a-four-load"
       ],
@@ -1060,7 +1090,7 @@
       "title": "CLASSIC on first start {classic}",
       "level": 3,
       "chapter": "getting-started.md",
-      "sha256": "858f2e56477e843d7cc0d0ef606704582386dcbe4b173489fd91a128eb8077d2",
+      "sha256": "652e3aad681244d815b2c9956750afb45b544576a48b510e44d39ed7c5934021",
       "flows": [
         "physical-above-link",
         "interface-choice"
@@ -1072,7 +1102,7 @@
       "title": "Choose MODERN or CLASSIC",
       "level": 2,
       "chapter": "getting-started.md",
-      "sha256": "af07f0e524ae535d8cae0ad3be9137d61cce00efdfdb2971885132f214c0ef14",
+      "sha256": "4fad0fd682abf7bcc096a09e4d73639d6984940a8a0b1271ee7676789fa5112f",
       "flows": [
         "interface-choice"
       ],
@@ -1083,7 +1113,7 @@
       "title": "Switch on the player",
       "level": 3,
       "chapter": "getting-started.md",
-      "sha256": "919fa979a7741c83935baed66a2a62c2b3a162904f66637a44e282f35dc08dde",
+      "sha256": "534e58e0a20f4f254073a30359d0f06f89c9e7be05c33440357b531999afa6fc",
       "flows": [
         "interface-choice"
       ],
@@ -1115,7 +1145,7 @@
       "title": "Browse section keys",
       "level": 2,
       "chapter": "hardware.md",
-      "sha256": "d6e23e1ff5ba733fbb5bc87365c71331f0c51cca941407f6235cfaa31d631df3",
+      "sha256": "a6d5df3974a8a2c1d31ab038bcd0e069796b4dd4a126262378a6d818795564dc",
       "flows": [
         "b-browse-keys",
         "encoder-settings",
@@ -1128,7 +1158,7 @@
       "title": "The button above LINK",
       "level": 2,
       "chapter": "hardware.md",
-      "sha256": "db3ab3b2b9ad5689935983e3b5c40e57d02822e01bbb9320d98a3988008f97c3",
+      "sha256": "0459b48db43f5558a75226231f4d252aa720dfc71f5c46f600b4ea5910e6e365",
       "flows": [
         "physical-above-link",
         "above-link-button",
@@ -1141,7 +1171,7 @@
       "title": "LINK and the VJ.Tools view",
       "level": 2,
       "chapter": "hardware.md",
-      "sha256": "6246223946a22e53c8ead8312eead8fded49f4a1517b54aa42b332a3db34b112",
+      "sha256": "889204fc535d92461ee76a332f4a6bc67b9e8c78c7372a8bb6421b74cc41355f",
       "flows": [
         "vj-tools"
       ],
@@ -1228,7 +1258,7 @@
       "title": "Open and close MODS",
       "level": 2,
       "chapter": "mods-menu.md",
-      "sha256": "6ca9bbf461fb81e1a00ad78561b418ce6fed430221d30431a7bf43ef11d31512",
+      "sha256": "86306ad87933f270766f90d6a1496a03067f91ea4f1a5c4600699c3bfc54e74f",
       "flows": [
         "menu-close"
       ],
@@ -1239,7 +1269,7 @@
       "title": "Move around",
       "level": 2,
       "chapter": "mods-menu.md",
-      "sha256": "6017ccb541c0f1a6c2bef41985b51f334a7fb2574cdd857605297dfd4ae60d37",
+      "sha256": "e4915780c48cd7f8ddbdf79f37eb55e1078c5a40ad78f537dfc85178333c1ede",
       "flows": [
         "encoder-settings"
       ],
@@ -1250,7 +1280,7 @@
       "title": "HOME",
       "level": 2,
       "chapter": "mods-menu.md",
-      "sha256": "fe47e849dfb79ec8df0ff5f475c7c8879d920eadb41cf5db3bc2b733acf83b2b",
+      "sha256": "1132b7a657795fb3aed187c23c99f882bbc0eb3e45cb13b549878d0f4b073c63",
       "flows": [
         "mods-home"
       ],
@@ -1273,7 +1303,7 @@
       "title": "STEMS",
       "level": 2,
       "chapter": "mods-menu.md",
-      "sha256": "48b98aca96b1e1b6b81e4764366ab2ec92577fae91c8a8c9a3100f7db12d5447",
+      "sha256": "23d1f87c15ff96713c4701eae1861c384a2bb4ca335fd6daf1bb2cc9b6d174e4",
       "flows": [
         "mods-stems",
         "mods-stems-values",
@@ -1286,7 +1316,7 @@
       "title": "SCREEN",
       "level": 2,
       "chapter": "mods-menu.md",
-      "sha256": "afcfbfda3d1d8abeb9d0572dcb29fb06df4607645b0c38653cf672ba8164be85",
+      "sha256": "9c572f9951adf75177684bae34de61a79bab2272dbcb902a95556b49f11f3754",
       "flows": [
         "mods-screen",
         "mods-screen-values",
@@ -1333,7 +1363,7 @@
       "title": "UTILITY, the player's own settings",
       "level": 2,
       "chapter": "mods-menu.md",
-      "sha256": "b3aff798ecca89173447268a31422f7b01e0c665708288cb3d01ad5f7b4d2bab",
+      "sha256": "5dab7e6f0ffb8d5f08ea510a1bce3c3d85b69c38d291b64fac7a26133089d206",
       "flows": [
         "utility"
       ],
@@ -1341,10 +1371,10 @@
     },
     {
       "section": "mods-menu#modern-utility",
-      "title": "MODERN UTILITY {modern}",
+      "title": "MODERN UTILITY",
       "level": 3,
       "chapter": "mods-menu.md",
-      "sha256": "8e4c2bfc7781de2b9cf6541307988a11225cc3acad9d9a66e423872c1b325d9e",
+      "sha256": "cf6cb97d0ad6e25196a4291e2ce212c1a7eeb791e3ba8d5a162c0eba106cc1b3",
       "flows": [
         "needle-lock",
         "utility"
@@ -1659,7 +1689,7 @@
       "title": "SHORTCUT {modern}",
       "level": 2,
       "chapter": "play-screen.md",
-      "sha256": "337b982fe6a6329126940df74670013aa092f51b4554db4bc67205652031d9a7",
+      "sha256": "0eb1aace4491fa0c960853f7043a3475d1fd3effb23f6c45977d06e4723bebe8",
       "flows": [
         "shortcut"
       ],
@@ -1670,7 +1700,7 @@
       "title": "The CLASSIC play screen {classic}",
       "level": 2,
       "chapter": "play-screen.md",
-      "sha256": "8ff402c5a5f9b7c7ed45be5a78f49d514dcca741e5e2f3fd6c107dd948a87684",
+      "sha256": "526280d97246262cb0ee2382a02d0e94ff18282104daff634c5264b82c71e1a5",
       "flows": [
         "classic-stems",
         "nav-a-classic-four"
@@ -1704,7 +1734,7 @@
       "title": "The SCREEN page",
       "level": 2,
       "chapter": "screen-and-themes.md",
-      "sha256": "fb4d70913a4967246a4f4733a929629b361c58620cbd5534503ced40356a7722",
+      "sha256": "2b639f0cac969f702ee6d19c8d154f1fd68a3664ed2bf8046e9f376ce4849fd0",
       "flows": [
         "mods-screen-values-all"
       ],
@@ -1715,7 +1745,7 @@
       "title": "MODERN and CLASSIC",
       "level": 2,
       "chapter": "screen-and-themes.md",
-      "sha256": "40e78d9581736b794e993826a0083a3e4f411ca8bed68fb0e3a8d927373c29f8",
+      "sha256": "cbf4291a461b56d615499857b7de4d8fd92214d8b5de92896923c4ac430b235b",
       "flows": [
         "interface-choice",
         "physical-above-link"
@@ -1727,7 +1757,7 @@
       "title": "Classic themes {classic}",
       "level": 2,
       "chapter": "screen-and-themes.md",
-      "sha256": "1b02646446bdbe8a0e0b074e3e48683874447ca983210a9ab719c77a62fc47ea",
+      "sha256": "b6fce24baa4edd3937b5f575c13f24159f9f58cfd6abfbb29d2e0dee94b6f0b2",
       "flows": [
         "classic-themes",
         "classic-themes-all"
@@ -1739,7 +1769,7 @@
       "title": "Theme families {classic}",
       "level": 3,
       "chapter": "screen-and-themes.md",
-      "sha256": "1ecac8bcad6a1fd9a8221e8d270e5684668ab1d473329b32303dc9d05256335a",
+      "sha256": "ee6887cc9ca9096a13b025c34ab571129484a26c9350e57b51adf7a30a107557",
       "flows": [
         "classic-overlays-analog",
         "classic-overlays-lcars",
@@ -1753,7 +1783,7 @@
       "title": "MODERN look {modern}",
       "level": 2,
       "chapter": "screen-and-themes.md",
-      "sha256": "2f658ea10ad5213f73e9b10c2e27d8814e7fe63d667820c0cf451a6b7a08eb29",
+      "sha256": "63e9f7505807f4ae48253c07ac8f91a41f21a2a7edb90261f1fece880a306eea",
       "flows": [
         "lamps-and-titles",
         "lamps-and-titles-all"
@@ -1776,7 +1806,7 @@
       "title": "3-band colours",
       "level": 2,
       "chapter": "screen-and-themes.md",
-      "sha256": "5875a8bc1cabc8c6563cb3f34174c772153ba6a83b39bbbc171f58ed30abdcc0",
+      "sha256": "8cd78a1b74e6a7ddf151931966e99cddbe016dbfdfdbd16a4bc7f8c31abcf619",
       "flows": [
         "band-colours",
         "band-colours-values"
@@ -1842,7 +1872,7 @@
       "title": "System readout",
       "level": 2,
       "chapter": "screen-and-themes.md",
-      "sha256": "651e33aa32eeb9ed8e0c4b53ee44bb1c979efb73ca151f7fa65ac7d095a6fc90",
+      "sha256": "288c1337664e455a8d1a5b100cae09ff5bc89184424a114056669bb04c6e6b9b",
       "flows": [
         "system-readout"
       ],
@@ -1853,7 +1883,7 @@
       "title": "When something looks wrong",
       "level": 2,
       "chapter": "screen-and-themes.md",
-      "sha256": "2544669bd4e1b5c6ec7a3f5439d9f1d44d546a3e7dd9a971d423fe370072f656",
+      "sha256": "58f8ffd2282025be4ea751bc9ad7d70f5fc7a97c88e3f1b95b56b10ba0e6b1c9",
       "flows": [
         "b-theme-recovery"
       ],
@@ -1944,7 +1974,7 @@
       "title": "Turn stems on",
       "level": 2,
       "chapter": "stems.md",
-      "sha256": "08f83b116120a69bf7c69dc58a876eaf9397f7e75cb9301597dcc501b81470ec",
+      "sha256": "838c763c5841c7636da7a6e191b5dafdef116a46bc66bd127b49863edc9dcabf",
       "flows": [
         "nav-a-stem-toggle"
       ],
@@ -2092,7 +2122,7 @@
       "title": "Stems on the USB",
       "level": 2,
       "chapter": "troubleshooting.md",
-      "sha256": "a181e323ce1384ed62c32c3b93e9d98c3ff4b6d8b5fe248941834a1db1b73157",
+      "sha256": "f92beae8fdc6cb5e5957ce737ebb075028a8029b9fecff9b45504f112193c130",
       "flows": [
         "b-stem-setup"
       ],
@@ -2103,7 +2133,7 @@
       "title": "Notices on the play screen {modern}",
       "level": 2,
       "chapter": "troubleshooting.md",
-      "sha256": "dd306fb67b9d730cbba905ef0060c04b845c6040fd57d445e7897f4991281ddd",
+      "sha256": "eb920e9191de66e00db899c488230ab540b2d5103b1df0017a6fbcf544230025",
       "flows": [
         "b-notice-load-recovery",
         "nav-c-notice-00",

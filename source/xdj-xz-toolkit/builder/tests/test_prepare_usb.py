@@ -16,13 +16,18 @@ def without_mod_version_choice(test):
     @contextmanager
     def selected(resources,request,job):yield resources,{'label':'test'}
     def wrapped(self):
-        with patch.object(mod_versions,'selected_resources',selected),              patch.object(mod_versions,'settings_change',return_value=None),              patch.object(mod_versions,'record_loader'):
+        with tempfile.TemporaryDirectory() as resources, \
+             patch.object(service, 'resources', return_value=Path(resources)), \
+             patch.object(mod_versions, 'selected_resources', selected), \
+             patch.object(mod_versions, 'settings_change', return_value=None), \
+             patch.object(mod_versions, 'record_loader'):
             test(self)
     wrapped.__name__=test.__name__
     return wrapped
 
 
 class PrepareUsbTests(unittest.TestCase):
+    @without_mod_version_choice
     def test_rejects_existing_loader_before_network(self):
         with tempfile.TemporaryDirectory() as temporary:
             volume=Path(temporary)
@@ -34,6 +39,7 @@ class PrepareUsbTests(unittest.TestCase):
                 download.assert_not_called()
             self.assertEqual((volume/'autoexec.bin').read_bytes(),b'keep this loader')
 
+    @without_mod_version_choice
     def test_refuses_a_computer_drive_root_before_network(self):
         with tempfile.TemporaryDirectory() as temporary:
             with patch.object(usb,'target_info',return_value={'direct_usb_root':False,'volume_root':temporary}), \
@@ -42,6 +48,7 @@ class PrepareUsbTests(unittest.TestCase):
                     service.dispatch({'method':'prepare_usb','volume':temporary,'experimental':True},Job())
                 download.assert_not_called()
 
+    @without_mod_version_choice
     def test_staging_folder_gets_the_loader_without_games(self):
         with tempfile.TemporaryDirectory() as temporary:
             folder=Path(temporary)/'staging';folder.mkdir()
@@ -52,6 +59,7 @@ class PrepareUsbTests(unittest.TestCase):
             games.assert_not_called()
             self.assertIsNone(result['game_setup'])
 
+    @without_mod_version_choice
     def test_staging_folder_keeps_an_existing_loader(self):
         with tempfile.TemporaryDirectory() as temporary:
             folder=Path(temporary)/'staging';folder.mkdir();(folder/'autoexec.bin').write_bytes(b'keep')

@@ -269,7 +269,7 @@ unsigned xz_sdk_ui_roots(const char *usb,const char *roots[XZ_SDK_ROOTS],char *s
 /* Rendering. Text sits only in rows the controls leave free, in theme colours. */
 struct inks { uint32_t ink,bg,dim,accent,alarm,panel; };
 static struct inks inks(const struct xz_ui_scene *s){
- const struct xz_theme_palette *p=s->p;int analog=s->m->theme==XZ_THEME_ANALOG;
+ const struct xz_theme_palette *p=s->p;int analog=s->c.theme==XZ_THEME_ANALOG;
  uint32_t ink=analog?0x3a3020:p->ink,bg=analog?0xd9c9a3:p->bg;
  return (struct inks){ink,bg,xz_blend(bg,ink,170),p->accent,p->alarm,xz_blend(bg,ink,22)};
 }
@@ -315,7 +315,7 @@ static void browser(const struct xz_ui_scene *s,const struct inks *k){
  else if(!n)snprintf(buf,sizeof(buf),"NO PACKAGES FOUND");
  else snprintf(buf,sizeof(buf),"%d PACKAGE%s / SHOWING %d-%d",n,n==1?"":"S",first+1,last);
  text(c,X0,76,430,buf,1,running(sdk)?k->dim:k->alarm);
- for(int i=first;i<last;i++)row(c,s->m->theme,k,&sdk->snapshot.items[i],ROW_Y+(i-first)*ROW_PITCH);
+ for(int i=first;i<last;i++)row(c,s->c.theme,k,&sdk->snapshot.items[i],ROW_Y+(i-first)*ROW_PITCH);
  if(n)return;
  if(!running(sdk)){
   text(c,X0,150,656,"THE APP MANAGER IS NOT RUNNING",2,k->alarm);
@@ -412,11 +412,11 @@ void xz_sdk_ui_render(const struct xz_ui_scene *s){
   snprintf(buf,sizeof(buf),"STEP %d OF %d / %s",step+1,XZ_SDK_UI_STEPS,step_titles[step]);text(c,X0,76,656,buf,1,k.dim);
   if(step==XZ_SDK_UI_DETECT)detect(c,&k,&m->sdk);
   else if(step==XZ_SDK_UI_FOLDERS)folders(c,&k,&m->sdk);
-  else if(step==XZ_SDK_UI_INSTALL)install(c,m->theme,&k,u,&m->sdk);
+  else if(step==XZ_SDK_UI_INSTALL)install(c,c.theme,&k,u,&m->sdk);
   else verify(c,&k,m);
  }else return;
  int kind,index;
- if(m->theme==XZ_THEME_LCARS||!xz_sdk_ui_primary(u,m,&kind,&index))return;
+ if(c.theme==XZ_THEME_LCARS||!xz_sdk_ui_primary(u,m,&kind,&index))return;
  for(size_t i=0;i<s->n;i++)if((int)s->w[i].kind==kind&&s->w[i].index==index){
   struct xz_ui_widget a=s->w[i];xz_rect(c,a.x,a.y+a.h-3,a.w,3,s->p->accent);
  }

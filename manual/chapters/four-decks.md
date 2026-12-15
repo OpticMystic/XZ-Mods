@@ -171,7 +171,7 @@ DECK VIEW is saved to the USB with your other settings. You can change it in fiv
 
 ### The DECKS button and its picker
 
-The **DECKS** button is always at the top of the play screen in both interfaces. It names the decks on screen, in screen order. In MODERN it shows the numbers alone, left of the INFO button: **1 2**, **1 2 3 4**, **3 1 2 4**, or the pair the sides control in 2 DECKS, such as **3 2**. In CLASSIC it reads **DECKS 1 2**, **DECKS 1234**, **DECKS 3124** or **DECKS 3 2**, in the black space between VJ.TOOLS and the METRICS readout.
+The **DECKS** button is always at the top of the play screen in both interfaces. It names the decks on screen, in screen order. In MODERN it shows the numbers alone, left of the INFO button: **1 2**, **1 2 3 4**, **3 1 2 4**, or the pair the sides control in 2 DECKS, such as **3 2**. In CLASSIC it reads **DECKS 1 2**, **DECKS 1234**, **DECKS 3124** or **DECKS 3 2**, beside VJ.TOOLS. The optional METRICS readout starts off.
 
 ```nav deck-view The DECKS button and its picker
 ```

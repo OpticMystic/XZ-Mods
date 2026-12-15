@@ -20,16 +20,7 @@ static struct fx_track track;
 static struct xz_shell_model sm;
 static struct xz_shell_action out[XZ_SHELL_ACTIONS];
 static uint16_t frame[800*480];
-/* The rail shell_runtime.c publishes: UTILITY, then one entry per MODS section. */
-static const struct xz_shell_mods_tab tabs[XZ_UI_SECTIONS]={
- {"HOME",XZ_SHELL_TAB_PAGE,NULL,NULL,0,XZ_UI_HOME,"What MODS can do, and anything that needs you.",0},
- {"PLAY",XZ_SHELL_TAB_PAGE,NULL,NULL,0,XZ_UI_PLAY,"Beat jump pads, cue tricks, key sync and RAM tracks.",0},
- {"STEMS",XZ_SHELL_TAB_PAGE,NULL,NULL,0,XZ_UI_STEM_SECTION,"Mute vocals, harmonics and drums from the pads or the screen.",0},
- {"SCREEN",XZ_SHELL_TAB_PAGE,NULL,NULL,0,XZ_UI_SCREEN,"Interface, deck view, waveform colours and how keys are written.",0},
- {"4 DECKS",XZ_SHELL_TAB_PAGE,NULL,NULL,0,XZ_UI_FOUR_DECKS,"Play decks 3 and 4 over the loopback cable.",1},
- {"CONNECT",XZ_SHELL_TAB_PAGE,NULL,NULL,0,XZ_UI_CONNECT,"DJ profile, VJ.Tools, network and updates.",0},
- {"EXTRAS",XZ_SHELL_TAB_PAGE,NULL,NULL,0,XZ_UI_EXTRAS,"Games, USB apps, report an issue and about.",0}};
-static const struct xz_shell_mods_model mods={XZ_UI_SECTIONS,tabs};
+#include "utility_sections.h"
 
 static size_t send(struct xz_shell *s, struct xz_shell_event e) { memset(out,0,sizeof out);return xz_shell_input(s,&sm,&e,out); }
 static size_t key(struct xz_shell *s, enum xz_shell_key k) { return send(s,(struct xz_shell_event){XZ_SHELL_KEY,0,0,0,k,-1}); }
@@ -76,13 +67,13 @@ static void utility_rail_opens_sections(void) {
  for(int t=1;t<=XZ_UI_SECTIONS;t++){
   struct xz_shell_rect r=xz_shell_mods_tab_rect(&s,&sm,t);
   if(!r.w)continue;
-  assert(opens(tap(&s,r.x+r.w/2,r.y+r.h/2),tabs[t-1].page)&&xz_shell_screen(&s)==XZ_SHELL_UTILITY);
+  assert(opens(tap(&s,r.x+r.w/2,r.y+r.h/2),mod_tabs[t-1].page)&&xz_shell_screen(&s)==XZ_SHELL_UTILITY);
  }
  /* a turn shows a section's name and what it holds; a push opens it */
  xz_shell_init(&s);key(&s,XZ_SHELL_KEY_MENU_HOLD);
  for(int t=1;t<=XZ_UI_SECTIONS;t++){
   assert(turn(&s,1)==0&&s.mods_view.tab==t&&s.mods_view.on_tabs);draw(&s);
-  assert(opens(push(&s),tabs[t-1].page));
+  assert(opens(push(&s),mod_tabs[t-1].page));
  }
  /* UTILITY itself still works its items: a push from its rail enters them */
  xz_shell_init(&s);key(&s,XZ_SHELL_KEY_MENU_HOLD);
@@ -176,7 +167,7 @@ static void mods_over_a_list(void) {
 
 int main(void) {
  setvbuf(stdout,NULL,_IONBF,0);
- fx_track_build(&track,7);fx_model_full(&sm,&track);sm.settings_screen=fxs_reset();sm.mods=&mods;
+ fx_track_build(&track,7);fx_model_full(&sm,&track);sm.settings_screen=fxs_reset();sm.mods=&mods_model;mod_tabs[FOUR_DECKS_TAB].attention=1;
  (void)&bx_folders;(void)&fxs_item;
  every_entry_opens_the_panel();
  utility_rail_opens_sections();

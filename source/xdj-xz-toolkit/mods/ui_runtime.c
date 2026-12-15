@@ -1040,7 +1040,7 @@ static void inline_layout_publish(void) {
 }
 /* ---- MODS ----
    One menu, this panel, in both interfaces: MODERN draws it in the FLAGSHIP skin over the shell (the shell is
-   not eligible while it shows, shell_eligible_locked). Closing it in MODERN also closes the shell's UTILITY when
+   not eligible while it shows, shell_eligible_locked). Closing it also closes the shell's UTILITY when
    it was under the panel, so MODS always closes to the screen it was opened from. */
 /* REPORT AN ISSUE: the screen under MODS when it opened, as an enum only (native_support.h). */
 static int report_before=XZ_SUPPORT_AT_UNKNOWN;
@@ -1082,7 +1082,7 @@ static void panel_show_locked(void){
 /* A setup that ends back on the play screen (to_play) closes MODS. */
 static void panel_hide_locked(int to_play){
     xz_native_touch_visible(&touch,0);__atomic_store_n(&visible,0,__ATOMIC_RELEASE);
-    if(to_play&&model.ui_interface==XZ_UI_INTERFACE_MODERN&&xz_shell_runtime_close_mods)xz_shell_runtime_close_mods();
+    if(to_play&&xz_shell_runtime_close_mods)xz_shell_runtime_close_mods();
 }
 static uint32_t pc_link_epoch=1;
 static unsigned pc_available_roles;
@@ -1870,7 +1870,7 @@ static void apply(void *context, const struct xz_ui_action *actions, size_t coun
                 model.deck[0].stem_count==4||model.deck[1].stem_count==4?" +BASS":"");
             break;
         case XZ_UI_CLOSE:
-            if(model.ui_interface==XZ_UI_INTERFACE_MODERN&&xz_shell_runtime_close_mods)xz_shell_runtime_close_mods();
+            if(xz_shell_runtime_close_mods)xz_shell_runtime_close_mods();
             ui.history_count=0;
             xz_native_skin_request_repaint();
             xz_native_touch_visible(&touch, 0);
@@ -1979,7 +1979,7 @@ static void apply(void *context, const struct xz_ui_action *actions, size_t coun
         case XZ_UI_SET_INTERFACE:
             if (a->index == XZ_INTERFACE_CLASSIC || a->index == XZ_INTERFACE_MODERN) {
                 model.ui_interface = a->index;appearance_changed();
-                snprintf(ui.notice, sizeof(ui.notice), "%s", a->index == XZ_INTERFACE_MODERN ? "INTERFACE: FLAGSHIP" : "INTERFACE: CLASSIC");
+                snprintf(ui.notice, sizeof(ui.notice), "%s", a->index == XZ_INTERFACE_MODERN ? "INTERFACE: MODERN" : "INTERFACE: CLASSIC");
             }
             break;
         case XZ_UI_SET_MODERN_THEME:
@@ -2358,6 +2358,7 @@ static enum game game_locked(void);
    screen counts as PLAY (menu_key.h flags that row for the owner to confirm). */
 static enum xz_menu_place classic_menu_place_locked(void){
     if(touch.visible)return XZ_MENU_AT_MODS;
+    if(xz_shell_runtime_mods_open&&xz_shell_runtime_mods_open())return XZ_MENU_AT_UTILITY;
     if(game_locked()!=GAME_NONE||xz_doom_running())return XZ_MENU_AT_GAME;
     if(takeover_on_screen())return XZ_MENU_AT_TAKEOVER;
     if(!xz_native_play_visible())return XZ_MENU_AT_OTHER;
@@ -4337,9 +4338,9 @@ static void touch_hook_impl(void *self, const struct xz_touch_status *status, co
     }
     pthread_mutex_lock(&ui_mutex);
     int fresh=status->down&&!play_key_raw_down;play_key_raw_down=!!status->down;
-    /* A touch that closes MODS in MODERN (CLOSE, UTILITY, a setup that ends on the play screen) keeps the rest
+    /* A touch that closes MODS (CLOSE, UTILITY, a setup that ends on the play screen) keeps the rest
        of its contact: the shell under it never sees it as a tap on its own MODS button. */
-    if(fresh)panel_contact=touch.visible&&model.ui_interface==XZ_UI_INTERFACE_MODERN;
+    if(fresh)panel_contact=touch.visible;
     /* A game left on the press (its on-screen exit) still owns this contact: hand it the release here, or it
        keeps the contact and swallows the next tap on the MODERN screen. */
     if(panel_contact&&!touch.visible){

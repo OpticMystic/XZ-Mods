@@ -5,7 +5,7 @@ DEFAULT_REPOSITORY = 'https://github.com/OpticMystic/XZ-Mods'
 
 ARCHIVE_ASSETS = (
     ('runtime/source.zip', 'XZ-Mods-{version}-source.zip',
-     'libxz-mods.so, libxz-receiver.so, runtime tools, and builder sources'),
+     'libxz-mods.so, libxz-receiver.so, runtime tools, and native helper sources'),
     ('licenses/xz-hub-source.tar.gz', 'xz-hub-source.tar.gz',
      'Quad USB hub bridge and kernel module (GPL-2.0)'),
     ('licenses/xz-network-client-source.tar.gz', 'xz-network-client-source.tar.gz',
@@ -31,6 +31,7 @@ def build_source_offer(*, version, source_commit, repository=DEFAULT_REPOSITORY,
         f'Product: XZ Mods {ver}',
         f'Source commit: {commit}',
         f'Source repository: {repo}',
+        f'Desktop app and USB builder sources: {repo}/tree/v{ver}',
         f'Release archives: {tag_url}',
         '',
         'Written Offer (GPL-2.0 Section 3(b) / LGPL / MPL-2.0)',

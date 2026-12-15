@@ -56,19 +56,9 @@ static void add(struct xz_ui_widget *w, size_t *n, enum xz_ui_action_kind kind, 
 static int four_needs_you(const struct xz_ui_model *m){
  int s=m->route.state;return s==XZ_UI_ROUTE_NO_ENGINE||s==XZ_UI_ROUTE_NOT_DETECTED||s==XZ_UI_ROUTE_LOST||s==XZ_UI_ROUTE_FAILED;
 }
-/* The STEMS button's order for each interface's own layouts. */
-static const int classic_layouts[5]={XZ_STEM_LAYOUT_BELOW,XZ_STEM_LAYOUT_BELOW_HALF,XZ_STEM_LAYOUT_OUTER,XZ_STEM_LAYOUT_OUTER_HALF,XZ_STEM_LAYOUT_HIDDEN};
-int xz_ui_modern_menu(const struct xz_ui_model *m){return m&&m->ui_interface==XZ_UI_INTERFACE_MODERN;}
-/* The interface's own stem layouts, in the order its STEMS button steps them; returns how many. */
-static int stem_layouts_of(const struct xz_ui_model *m,const int **order){
- if(xz_ui_modern_menu(m)){*order=xz_modern_stems_order;return XZ_MODERN_STEMS_COUNT;}
- *order=classic_layouts;return 5;
-}
-static const char *stem_layout_label(const struct xz_ui_model *m,int layout){
- static const char *const modern[XZ_MODERN_STEMS_COUNT]={"HIDDEN","BELOW / FULL","BELOW / HALF","OUTER / FULL","OUTER / HALF","BY THE CUES"};
- if(xz_ui_modern_menu(m)&&layout>=0&&layout<XZ_MODERN_STEMS_COUNT)return modern[layout];
- return xz_wave_layout_name(layout);
-}
+int xz_ui_modern_play(const struct xz_ui_model *m){return m&&m->ui_interface==XZ_UI_INTERFACE_MODERN;}
+/* A MODERN-only option in CLASSIC keeps its position and explains how to use it. */
+static const char *const stem_layout_names[XZ_MODERN_STEMS_COUNT]={"HIDDEN","BELOW / FULL","BELOW / HALF","OUTER / FULL","OUTER / HALF","BY THE CUES"};
 /* MODERN's look rows: one switch per part (on = shown), or the choices of WAVEFORM COLOURS and TRACK COLOURS. */
 static const char *const wave_names[XZ_UI_WAVE_COLORS]={"STOCK","RGB","3-BAND","STEMS"};
 static const char *const usb_names[3]={"DECK + WAVE","DECK ONLY","OFF"};
@@ -96,10 +86,13 @@ size_t xz_ui_section_controls(const struct xz_ui *u, const struct xz_ui_model *m
   else add(w,&n,XZ_UI_LOCAL_STEM_SETUP_OPEN,XZ_UI_STEM,0,xz_l10n_authored("SET UP USB STEMS"));
   add(w,&n,XZ_UI_FEATURE_LINK,XZ_UI_PC_STEMS,0,xz_l10n_authored("STEMS IN DJ SOFTWARE"));
   add(w,&n,XZ_UI_FEATURE_LINK,XZ_UI_STEM_PADS,0,xz_l10n_authored("STEM PADS"));
-  {const int *order;int count=stem_layouts_of(m,&order);
-   for(i=0;i<count;i++)add(w,&n,XZ_UI_STEMS_OVERLAY,1+order[i],0,stem_layout_label(m,order[i]));}
+  for(i=0;i<XZ_MODERN_STEMS_COUNT;i++){
+   int layout=xz_modern_stems_order[i];
+   if(layout==XZ_MODERN_STEMS_PADS&&!xz_ui_modern_play(m))add(w,&n,XZ_UI_INFO,XZ_UI_INFO_STEM_CUES,0,stem_layout_names[layout]);
+   else add(w,&n,XZ_UI_STEMS_OVERLAY,1+layout,0,stem_layout_names[layout]);
+  }
   add(w,&n,XZ_UI_FEATURE_LINK,XZ_UI_STEM_COLORS,0,xz_l10n_authored("STEM COLOURS"));
-  if(xz_ui_modern_menu(m))look_switch(w,&n,XZ_UI_LOOK_BYPASS,xz_l10n_authored("BYPASS BUTTON"));
+  look_switch(w,&n,XZ_UI_LOOK_BYPASS,xz_l10n_authored("BYPASS BUTTON"));
   add(w,&n,XZ_UI_ENABLE,XZ_UI_LIVE_STEMS,0,xz_l10n_authored("LIVE STEMS"));
   break;
  case XZ_UI_SCREEN:
@@ -108,15 +101,14 @@ size_t xz_ui_section_controls(const struct xz_ui *u, const struct xz_ui_model *m
   if(m->route.state!=XZ_UI_ROUTE_NO_ENGINE){
    for(i=0;i<XZ_LAYOUT_COUNT;i++)add(w,&n,XZ_UI_DECK_VIEW,i,0,i?xz_l10n_authored("4 DECKS"):xz_l10n_authored("2 DECKS"));
   }
-  /* MODERN has one look, so no THEME: its slot leads to the MODERN play screen's own parts instead. */
-  if(xz_ui_modern_menu(m)){
-   add(w,&n,XZ_UI_FEATURE_LINK,XZ_UI_SCREEN_LOOK,0,xz_l10n_authored("LAMPS AND TITLES"));
-   add(w,&n,XZ_UI_FEATURE_LINK,XZ_UI_BAND_COLORS,0,xz_l10n_authored("3-BAND COLOURS"));
-   for(i=0;i<XZ_UI_WAVE_COLORS;i++)add(w,&n,XZ_UI_SHELL_LOOK,XZ_UI_LOOK_WAVE_COLOR*8+i,0,xz_l10n_authored(wave_names[i]));
-  }else{
-   add(w,&n,XZ_UI_PANEL,XZ_UI_THEME_PICK,0,xz_l10n_authored("THEME"));
-   add(w,&n,XZ_UI_FEATURE_LINK,XZ_UI_BAND_COLORS,0,xz_l10n_authored("3-BAND COLOURS"));
-   add(w,&n,XZ_UI_WAVE_MODE,0,0,xz_l10n_authored("STOCK"));add(w,&n,XZ_UI_WAVE_MODE,1,0,xz_l10n_authored("3-BAND"));add(w,&n,XZ_UI_WAVE_MODE,2,0,xz_l10n_authored("STEMS"));
+  add(w,&n,XZ_UI_PANEL,XZ_UI_THEME_PICK,0,xz_l10n_authored("THEME"));
+  add(w,&n,XZ_UI_FEATURE_LINK,XZ_UI_SCREEN_LOOK,0,xz_l10n_authored("LAMPS AND TITLES"));
+  add(w,&n,XZ_UI_FEATURE_LINK,XZ_UI_BAND_COLORS,0,xz_l10n_authored("3-BAND COLOURS"));
+  for(i=0;i<XZ_UI_WAVE_COLORS;i++){
+   const char *label=xz_l10n_authored(wave_names[i]);
+   if(xz_ui_modern_play(m))add(w,&n,XZ_UI_SHELL_LOOK,XZ_UI_LOOK_WAVE_COLOR*8+i,0,label);
+   else if(i==XZ_UI_WAVE_RGB)add(w,&n,XZ_UI_INFO,XZ_UI_INFO_RGB,0,label);
+   else add(w,&n,XZ_UI_WAVE_MODE,i>XZ_UI_WAVE_RGB?i-1:i,0,label);
   }
   add(w,&n,XZ_UI_KEY_FORMAT,0,0,xz_l10n_authored("AS ON THE USB"));add(w,&n,XZ_UI_KEY_FORMAT,1,0,xz_l10n_authored("MUSICAL"));add(w,&n,XZ_UI_KEY_FORMAT,2,0,xz_l10n_authored("WHEEL"));
   add(w,&n,XZ_UI_KEY_FEEDBACK,0,0,xz_l10n_authored("PLAYING KEY"));
@@ -126,7 +118,6 @@ size_t xz_ui_section_controls(const struct xz_ui *u, const struct xz_ui_model *m
   add(w,&n,XZ_UI_FEATURE_LINK,XZ_UI_METRICS_SETUP,0,xz_l10n_authored("SYSTEM READOUT"));
   break;
  case XZ_UI_SCREEN_LOOK:
-  if(!xz_ui_modern_menu(m))break;   /* CLASSIC has none of these parts */
   look_switch(w,&n,XZ_UI_LOOK_MODE_LAMPS,xz_l10n_authored("MODE LAMPS"));look_switch(w,&n,XZ_UI_LOOK_QUANTIZE_LAMP,xz_l10n_authored("QUANTIZE LAMP"));
   look_switch(w,&n,XZ_UI_LOOK_WAVE_TITLES,xz_l10n_authored("TITLES IN WAVEFORMS"));
   for(i=0;i<3;i++)add(w,&n,XZ_UI_SHELL_LOOK,XZ_UI_LOOK_USB_COLORS*8+i,0,xz_l10n_authored(usb_names[i]));
@@ -233,21 +224,22 @@ void xz_ui_section_place(const struct xz_ui *u, const struct xz_ui_model *m, str
    else if(a->kind==XZ_UI_ENABLE||a->kind==XZ_UI_LOCAL_STEM_SETUP_OPEN)left(a,64);
    else if(a->kind==XZ_UI_FEATURE_LINK&&k==XZ_UI_PC_STEMS)right(a,64);
    else if(a->kind==XZ_UI_FEATURE_LINK&&k==XZ_UI_STEM_PADS)full(a,128);
-   else if(a->kind==XZ_UI_STEMS_OVERLAY){
-    const int *order;int count=stem_layouts_of(m,&order),at=0;
-    for(int j=0;j<count;j++)if(order[j]==k-1)at=j;
-    segment(a,X0,CW,192,86,count,at);
+   else if(a->kind==XZ_UI_STEMS_OVERLAY||(a->kind==XZ_UI_INFO&&k==XZ_UI_INFO_STEM_CUES)){
+    int layout=a->kind==XZ_UI_INFO?XZ_MODERN_STEMS_PADS:k-1;
+    segment(a,X0,CW,192,86,XZ_MODERN_STEMS_COUNT,xz_modern_stems_position(layout));
    }
-   /* MODERN: STEM COLOURS shares its row with the BYPASS BUTTON switch. */
-   else if(a->kind==XZ_UI_FEATURE_LINK&&k==XZ_UI_STEM_COLORS){if(xz_ui_modern_menu(m))left(a,296);else full(a,296);}
+   else if(a->kind==XZ_UI_FEATURE_LINK&&k==XZ_UI_STEM_COLORS)left(a,296);
    else if(a->kind==XZ_UI_SHELL_LOOK)right(a,296);
    break;
   case XZ_UI_SCREEN:{
    int y=screen_layout_y();
    if(a->kind==XZ_UI_SET_INTERFACE)segment(a,X0,CW,y,70,5,k==XZ_UI_INTERFACE_CLASSIC?0:1);
    else if(a->kind==XZ_UI_DECK_VIEW)segment(a,X0,CW,y,70,5,2+k);
-   else if((a->kind==XZ_UI_PANEL&&k==XZ_UI_THEME_PICK)||(a->kind==XZ_UI_FEATURE_LINK&&k==XZ_UI_SCREEN_LOOK))left(a,144);
-   else if(a->kind==XZ_UI_WAVE_MODE)segment(a,X0,HALF,208,RH,3,k);
+   else if(a->kind==XZ_UI_PANEL&&k==XZ_UI_THEME_PICK)segment(a,X0,CW,144,RH,3,0);
+   else if(a->kind==XZ_UI_FEATURE_LINK&&k==XZ_UI_SCREEN_LOOK)segment(a,X0,CW,144,RH,3,1);
+   else if(a->kind==XZ_UI_FEATURE_LINK&&k==XZ_UI_BAND_COLORS)segment(a,X0,CW,144,RH,3,2);
+   else if(a->kind==XZ_UI_WAVE_MODE)segment(a,X0,HALF,208,RH,XZ_UI_WAVE_COLORS,k?k+1:0);
+   else if(a->kind==XZ_UI_INFO&&k==XZ_UI_INFO_RGB)segment(a,X0,HALF,208,RH,XZ_UI_WAVE_COLORS,XZ_UI_WAVE_RGB);
    else if(a->kind==XZ_UI_SHELL_LOOK)segment(a,X0,HALF,208,RH,XZ_UI_WAVE_COLORS,k%8);
    else if(a->kind==XZ_UI_KEY_FORMAT){
     /* AS ON THE USB needs the widest box; MUSICAL and WHEEL share the rest with their example key */
@@ -257,7 +249,6 @@ void xz_ui_section_place(const struct xz_ui *u, const struct xz_ui_model *m, str
    else if(a->kind==XZ_UI_KEY_FEEDBACK)left(a,272);
    else if(a->kind==XZ_UI_BROWSE_TRAFFIC)right(a,272);
    else if(a->kind==XZ_UI_BROWSE_KEY_PREFIX)left(a,318);
-   else if(a->kind==XZ_UI_FEATURE_LINK&&k==XZ_UI_BAND_COLORS)right(a,144);
    else if(a->kind==XZ_UI_FEATURE_LINK&&k==XZ_UI_METRICS_SETUP)full(a,364);
    else if(a->kind==XZ_UI_INFO)right(a,318);
    break;}
@@ -546,7 +537,10 @@ static void screen(const struct xz_ui_scene *sc, const struct xz_pic_style *s){
    const char *name=a->kind==XZ_UI_SET_INTERFACE?a->label:a->index==0?"2 DECKS":a->index==1?"4  |  1 2 3 4":"4  |  3 1 2 4";
    xz_pic_text_center(c,a->x+a->w/2,a->y+a->h-16,name,12,sel?s->ink:s->dim);
   }else if(a->kind==XZ_UI_WAVE_MODE){
-   xz_pic_wave_swatch(c,a->x+a->w-38,a->y+8,30,a->h-16,a->index,rgb,band);
+   xz_pic_wave_swatch(c,a->x+8,a->y+20,a->w-16,a->h-24,a->index,rgb,band);
+  }else if(a->kind==XZ_UI_INFO&&a->index==XZ_UI_INFO_RGB){
+   xz_pic_text_center(c,a->x+a->w/2,a->y+4,a->label,12,s->dim);
+   xz_pic_text_center(c,a->x+a->w/2,a->y+21,"MODERN",12,s->dim);
   }else if(a->kind==XZ_UI_SHELL_LOOK){
    /* MODERN's four tiles are narrow: the name on top, the swatch as a strip under it (scheme 3 is RGB) */
    static const int scheme[XZ_UI_WAVE_COLORS]={0,3,1,2};
@@ -559,12 +553,15 @@ static void screen(const struct xz_ui_scene *sc, const struct xz_pic_style *s){
  }
  for(size_t i=0;i<sc->n;i++){
   const struct xz_ui_widget *a=&sc->w[i];char buf[64];
-  if(a->kind==XZ_UI_PANEL&&a->index==XZ_UI_THEME_PICK)row_value(c,s,a,xz_ui_section_value(m,a,buf,sizeof buf),1);
-  if(a->kind==XZ_UI_FEATURE_LINK)row_value(c,s,a,xz_ui_section_value(m,a,buf,sizeof buf),1);
+  if(a->kind==XZ_UI_PANEL&&a->index==XZ_UI_THEME_PICK){
+   const char *name=xz_ui_section_value(m,a,buf,sizeof buf);
+   if(name&&xz_pic_text_width(c,a->label,12)+xz_pic_text_width(c,name,12)+48<=a->w)row_value(c,s,a,name,1);
+  }
+  if(a->kind==XZ_UI_FEATURE_LINK&&a->index!=XZ_UI_SCREEN_LOOK)row_value(c,s,a,xz_ui_section_value(m,a,buf,sizeof buf),1);
   /* 3-BAND COLOURS shows its three colours, lows to highs, where other rows write a value */
   if(a->kind==XZ_UI_FEATURE_LINK&&a->index==XZ_UI_BAND_COLORS)
    for(int b=0;b<XZ_BANDS;b++){
-    int x=a->x+a->w-30-(XZ_BANDS-b)*20,y=a->y+(a->h-14)/2;
+    int x=a->x+a->w-30-(XZ_BANDS-b)*17,y=a->y+(a->h-14)/2;
     xz_round_rect(c,x,y,14,14,3,15,s->row_edge);xz_round_rect(c,x+1,y+1,12,12,2,15,band[b]);
    }
  }
@@ -579,7 +576,14 @@ static void list_values(const struct xz_ui_scene *sc, const struct xz_pic_style 
 static void stem_layouts(const struct xz_ui_scene *sc, const struct xz_pic_style *s){
  uint32_t rgb[3];for(int i=0;i<3;i++)rgb[i]=xz_ui_model_stem_color(sc->m,i);
  for(size_t i=0;i<sc->n;i++){
-  const struct xz_ui_widget *a=&sc->w[i];if(a->kind!=XZ_UI_STEMS_OVERLAY)continue;
+  const struct xz_ui_widget *a=&sc->w[i];
+  if(a->kind==XZ_UI_INFO&&a->index==XZ_UI_INFO_STEM_CUES){
+   xz_pic_box(sc->c,s,(struct xz_rect){a->x,a->y,a->w,a->h},0,1);
+   xz_pic_text_center(sc->c,a->x+a->w/2,a->y+26,"MODERN",12,s->dim);
+   xz_pic_text_center(sc->c,a->x+a->w/2,a->y+a->h-17,a->label,12,s->dim);
+   continue;
+  }
+  if(a->kind!=XZ_UI_STEMS_OVERLAY)continue;
   int sel=sc->look[i].selected;
   if(sel){xz_round_rect(sc->c,a->x,a->y,a->w,a->h,s->radius,15,s->select);xz_round_rect(sc->c,a->x+2,a->y+2,a->w-4,a->h-4,s->radius-1,15,xz_blend(s->row,s->select,40));}
   else xz_pic_box(sc->c,s,(struct xz_rect){a->x,a->y,a->w,a->h},0,1);
@@ -616,7 +620,7 @@ static void live_server_line(const struct xz_ui_scene *sc,const struct xz_pic_st
 }
 void xz_ui_section_render(const struct xz_ui_scene *sc){
  const struct xz_ui *u=sc->u;const struct xz_ui_model *m=sc->m;struct xz_canvas c=sc->c;
- struct xz_pic_style s=xz_pic_style_classic(m->theme);
+ struct xz_pic_style s=xz_pic_style_classic(c.theme);
  switch(u->page){
  case XZ_UI_HOME:home(sc,&s);break;
  case XZ_UI_PLAY:

@@ -166,6 +166,9 @@ tr.st-drawer td{padding:2px 12px 14px 42px;background:var(--n-10);border-bottom:
 .st-empty .primary{margin-top:6px;padding:11px 20px}
 .st-blocked{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:11px 14px;margin:0 0 10px;border:1px solid var(--n-24);background:var(--n-8);border-radius:4px;font-size:12px;color:var(--n-80)}
 
+.wz-uninstall-files{margin:12px 0;padding:8px 12px 8px 28px;max-height:min(30vh,260px);overflow:auto;background:var(--n-12);border-radius:6px}
+.wz-uninstall-files code,.wz-uninstall-volume{overflow-wrap:anywhere;direction:ltr;unicode-bidi:isolate}
+.wz-uninstall-files li{padding:3px 0}
 /* Wizards (engine setup, import). Same frame as .mod-dialog. */
 .st-wiz{width:min(580px,calc(100vw - 64px));max-height:calc(100vh - 64px);overflow:auto;padding:22px 26px 20px;background:var(--n-10);color:var(--n-95);border:1px solid var(--hi-line);border-radius:6px}
 .st-wiz::backdrop{background:color-mix(in srgb,var(--n-0) 73%,transparent)}

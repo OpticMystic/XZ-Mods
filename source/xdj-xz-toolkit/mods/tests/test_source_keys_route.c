@@ -129,6 +129,21 @@ int main(void){
   fprintf(stderr,"WRONG outside MODERN: CLASSIC took %d, ineligible took %d, ineligible ended the hand-off %d\n",classic_taken,ineligible_taken,ineligible_resumed);
   wrong_screen++;
  }
+ /* The shared MODS rail can borrow the screen for UTILITY in CLASSIC. A round trip must
+    never enable MODERN playback, even with a MODERN browser still in the saved stack. */
+ start();__atomic_store_n(&interface_modern,0,__ATOMIC_RELEASE);
+ storage=calloc(1,xz_shell_model_storage_size());assert(storage);
+ assert(!candidate(1,0)&&!xz_shell_runtime_mods_open());
+ assert(xz_shell_runtime_show_utility()&&xz_shell_runtime_mods_open());
+ assert(owns_now(1,0)&&!owns_now(0,0)&&xz_shell_screen(&shell)==XZ_SHELL_UTILITY);
+ xz_shell_runtime_close_mods();
+ assert(!owns_now(1,0)&&!xz_shell_runtime_mods_open()&&xz_shell_screen(&shell)==XZ_SHELL_PLAY);
+ assert(xz_shell_runtime_show_utility());
+ assert(xz_shell_runtime_key(1,0,0x20b,0,0)&&xz_shell_runtime_key(1,0,0x20b,0,2));
+ assert(!candidate(1,0)&&!xz_shell_runtime_mods_open()&&tap(USB1)==0);
+ free(storage);storage=NULL;
+ assert(!xz_shell_runtime_show_utility()&&!candidate(1,0));
+ puts("PASS CLASSIC UTILITY: temporary shell ownership, CLOSE and physical MENU return to stock");
  int bad=stock_saw||wrong_screen||stuck_handed;
  printf("%s source keys through the runtime: %d checks (USB 1 empty, USB 2 ready, LINK, four decks, MODERN; from PLAY, in "
         "turn, over stock's LINK screen and UTILITY): %d presses reached stock, %d wrong screens, %d left handed to stock\n",

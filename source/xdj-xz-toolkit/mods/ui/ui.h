@@ -17,6 +17,8 @@
 #include "../djlink_status.h"
 #include "../link_status.h"
 
+/* The MODS panel always uses the same canvas. model.theme belongs to the play screen. */
+#define XZ_UI_MENU_THEME XZ_THEME_FLAGSHIP
 #define XZ_UI_WIDTH 800
 #define XZ_UI_HEIGHT 480
 #define XZ_UI_WIDGETS 64
@@ -26,7 +28,7 @@ enum xz_ui_page { XZ_UI_STEMS, XZ_UI_XPAD, XZ_UI_SETTINGS, XZ_UI_THEMES, XZ_UI_C
     /* The MODS sections (the rail, top to bottom), then the STEM PADS picture page. GENERAL, CONTROLS, THEMES
        (APPEARANCE) and SETTINGS (ADVANCED) are retired: opening one opens its replacement (xz_ui_page_current). */
     XZ_UI_HOME, XZ_UI_PLAY, XZ_UI_STEM_SECTION, XZ_UI_SCREEN, XZ_UI_FOUR_DECKS, XZ_UI_CONNECT, XZ_UI_STEM_PADS,
-    /* SCREEN > LAMPS AND TITLES: the MODERN play screen's own parts (model.modern_look). MODERN only. */
+    /* SCREEN > LAMPS AND TITLES: configure the MODERN play screen from either interface. */
     XZ_UI_SCREEN_LOOK,
     /* SCREEN > 3-BAND COLOURS: a colour per band (model.band_colors), both interfaces. */
     XZ_UI_BAND_COLORS,
@@ -120,7 +122,7 @@ enum xz_ui_action_kind {
     /* A MODERN-only play-screen part the shell owns (model.modern_look). Widget index = enum xz_ui_look_item * 8 +
        choice; the action carries index = the item, value = the choice. The runtime hands it to the shell. */
     XZ_UI_SHELL_LOOK,
-    /* MODERN's rail: UTILITY, the player's own settings. The runtime closes MODS and shows that screen. */
+    /* Shared rail: UTILITY opens player settings without changing the play interface. */
     XZ_UI_OPEN_UTILITY,
     /* Something the menu explains but cannot change (a fact, a row of the 4 DECKS grid): focusing it explains it,
        pressing it does nothing. A feature that is not built gets no row at all. index = enum xz_ui_info_topic. */
@@ -383,8 +385,8 @@ struct xz_ui_model {
 enum xz_ui_look_item { XZ_UI_LOOK_WAVE_COLOR, XZ_UI_LOOK_USB_COLORS, XZ_UI_LOOK_MODE_LAMPS, XZ_UI_LOOK_QUANTIZE_LAMP,
     XZ_UI_LOOK_BYPASS, XZ_UI_LOOK_WAVE_TITLES, XZ_UI_LOOK_ITEMS };
 enum xz_ui_wave_color { XZ_UI_WAVE_STOCK, XZ_UI_WAVE_RGB, XZ_UI_WAVE_3BAND, XZ_UI_WAVE_STEMS, XZ_UI_WAVE_COLORS };
-/* 1 in MODERN: the UTILITY rail cell and the MODERN look rows show (they act once modern_look.known). */
-int xz_ui_modern_menu(const struct xz_ui_model *);
+/* The active play screen determines which actions to send from the shared menu. */
+int xz_ui_modern_play(const struct xz_ui_model *);
 /* Bit d set: deck d has a known stock counter error that the MODS dock shows (MODERN only, counter_error). */
 unsigned xz_ui_counter_errors(const struct xz_ui_model *);
 /* 1: the dock shows the player's live window (stock_window): no counter error takes the strip. */
@@ -487,7 +489,7 @@ int xz_ui_focused(const struct xz_ui *, const struct xz_ui_model *, struct xz_ui
 struct xz_ui_info { const char *title, *body, *state; int available, selected; unsigned feature, works_on; const char *excluded; };
 /* PREVIEW, XPAD and GROOVE keep their numbers but nothing lists them: those features are not built. */
 enum xz_ui_info_topic { XZ_UI_INFO_PREVIEW, XZ_UI_INFO_XPAD, XZ_UI_INFO_GROOVE, XZ_UI_INFO_SIDES, XZ_UI_INFO_COLUMNS,
-    XZ_UI_INFO_ROUTE, XZ_UI_INFO_GRID=16 /* + row of xz_ui_grid_features */ };
+    XZ_UI_INFO_ROUTE, XZ_UI_INFO_RGB, XZ_UI_INFO_STEM_CUES, XZ_UI_INFO_GRID=16 /* + row of xz_ui_grid_features */ };
 /* The 4 DECKS grid's rows, top to bottom then the second column: only features this runtime has. */
 enum { XZ_UI_GRID_ROWS=7 };
 extern const unsigned xz_ui_grid_features[XZ_UI_GRID_ROWS];

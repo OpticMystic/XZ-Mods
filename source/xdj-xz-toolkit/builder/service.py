@@ -26,7 +26,7 @@ def resources():
     if not configured:raise ValueError('Builder resources are not configured')
     return Path(configured).resolve()
 
-VERSION='0.7.2'
+VERSION='0.8.0'
 SOURCE_FORMATS=['WAV','AIFF','FLAC','MP3']
 # 96 kHz roles are capped at 4096 pages; resample_poly(320/147) output is ceil(frames*320/147).
 MAX_SOURCE_FRAMES=overcue_writer.MAX_FRAMES*147//320
@@ -265,11 +265,15 @@ def _dispatch(request,job,loader_resources=None,settings_change=None,loader_iden
                 if not isinstance(request.get(flag,False),bool):
                     raise ValueError('Uninstall options must be booleans')
         if method=='preview_uninstall_usb':
-            return managed_usb.preview_uninstall_usb(
-                volume,
+            plan=managed_usb.preview_uninstall_usb(
+                volume,job=job,
                 include_settings=request.get('include_settings',False),
                 include_games=request.get('include_games',False),
                 include_stems=request.get('include_stems',False))
+            # Show every path. The confirmation sends the digest, never the file list.
+            plan.pop('dirs')
+            plan['files']=[{'path':f['path']} for f in plan['files']]
+            return plan
         observed=request['expected_identity']
         managed_usb.check_target(volume,observed)
         if method=='uninstall_usb':
@@ -278,7 +282,9 @@ def _dispatch(request,job,loader_resources=None,settings_change=None,loader_iden
                 include_settings=request.get('include_settings',False),
                 include_games=request.get('include_games',False),
                 include_stems=request.get('include_stems',False))
-            result['inspection']=managed_usb.inspect(volume,resources())
+            result.pop('removed_files')
+            try:result['inspection']=managed_usb.inspect(volume,resources())
+            except (ValueError,OSError):pass  # The write succeeded. Let the dashboard refresh independently.
             return result
         if method=='save_usb_settings':
             from . import mod_versions

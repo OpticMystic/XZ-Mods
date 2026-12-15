@@ -81,14 +81,6 @@
    "why": "Layout stress fixture with placeholder text."
   },
   {
-   "glob": "modern:settings-utility-unknown",
-   "why": "Looks the same as settings-utility-info."
-  },
-  {
-   "glob": "modern:settings-utility-mixer-unknown",
-   "why": "Looks the same as settings-utility-values."
-  },
-  {
    "glob": "modern:settings-shortcut-*",
    "why": "SHORTCUT states beyond the ones play-screen.md shows: empty, focus moves, long text and unknown values."
   },

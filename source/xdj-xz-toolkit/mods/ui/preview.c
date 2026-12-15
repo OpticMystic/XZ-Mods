@@ -46,6 +46,11 @@ static void report_previews(const char *directory,struct xz_ui_model base,int th
   snprintf(name,sizeof(name),"theme-%d-support-strip-counter",theme);save(directory,name,800,480);
  }
 }
+static void preview_theme(struct xz_ui_model *m,int theme){
+ m->theme=theme;
+ m->ui_interface=theme==XZ_THEME_FLAGSHIP?XZ_UI_INTERFACE_MODERN:XZ_UI_INTERFACE_CLASSIC;
+ m->classic_theme=theme==XZ_THEME_FLAGSHIP?0:theme;
+}
 int main(int argc,char **argv){
  if(argc!=2)return 1;
  struct xz_ui ui;struct xz_ui_model model={0};xz_ui_init(&ui);
@@ -73,8 +78,9 @@ int main(int argc,char **argv){
   "home","play","stems-section","screen","four-decks","connect","stem-pads","screen-look","band-colors","language"};
  _Static_assert(sizeof(names)/sizeof(*names)==XZ_UI_PAGE_COUNT,"preview names every page");
  char name[80];
+ model.modern_look.known=1;
  for(int theme=0;theme<XZ_THEME_COUNT;theme++){
-  model.theme=theme;
+  preview_theme(&model,theme);
   for(int page=0;page<XZ_UI_PAGE_COUNT;page++){
    if(xz_ui_page_current((enum xz_ui_page)page)!=(enum xz_ui_page)page)continue; /* retired: opens its replacement */
    ui.page=(enum xz_ui_page)page;ui.feature_cap=XZ_UI_GATE; /* FEATURE SETUP checks gate cue or smart cue */
@@ -98,11 +104,11 @@ int main(int argc,char **argv){
  struct xz_ui_model baseline=model;
  static unsigned char peaks[256];for(int j=0;j<256;j++)peaks[j]=(unsigned char)(20+(j*37)%210);
  for(int theme=0;theme<XZ_THEME_COUNT;theme++){
-  model=baseline;model.theme=theme;model.enabled=XZ_UI_STEM|XZ_UI_SAMPLE;model.stems_overlay=1;
+  model=baseline;preview_theme(&model,theme);model.enabled=XZ_UI_STEM|XZ_UI_SAMPLE;model.stems_overlay=1;
   for(int j=0;j<2;j++){model.deck[j].ready=0x3fff;model.deck[j].groove_assigned=255;model.deck[j].groove_loaded=255;model.deck[j].sample_loaded=255;model.deck[j].groove_active=2;model.deck[j].sample_active=3;model.deck[j].wave_peaks=peaks;model.deck[j].wave_count=256;model.deck[j].sample_volume=.62f;model.deck[j].pitch=3.5f;model.deck[j].loop_index=3;for(int k=0;k<8;k++)model.deck[j].groove_stem[k]=(unsigned char)(k%3);}
   model.connection.connected=model.connection.stats_valid=model.connection.can_enable=model.connection.can_discover=1;model.connection.frame_hz=47.8f;model.connection.status="CONNECTED / PREVIEW FIXTURE";
   for(int page=0;page<XZ_UI_PAGE_COUNT;page++){if(xz_ui_page_current((enum xz_ui_page)page)!=(enum xz_ui_page)page)continue;ui.page=(enum xz_ui_page)page;xz_ui_render(&ui,&model,pixels,800*480,800);snprintf(name,sizeof(name),"theme-%d-active-%s",theme,names[page]);save(argv[1],name,800,480);}
-  model=baseline;model.theme=theme;
+  model=baseline;preview_theme(&model,theme);
   ui.deck=0;model.enabled=0;model.deck[0].ready=0;model.deck[0].track="NO TRACK LOADED";model.deck[0].bpm=0;model.deck[0].status="LOAD A TRACK WITH A STEM CACHE";
   xz_ui_inline_render(&ui,&model,pixels,536*XZ_WAVE_INLINE_HEIGHT,536,536,XZ_WAVE_INLINE_HEIGHT);snprintf(name,sizeof(name),"theme-%d-inline-unavailable",theme);save(argv[1],name,536,XZ_WAVE_INLINE_HEIGHT);
  }
@@ -112,7 +118,7 @@ int main(int argc,char **argv){
  static const char *pc_names[PC_STATES]={"setup","ready","feedback","pending","pressed","link-lost","unknown"};
  static const unsigned pc_masks[2]={11,15};
  for(int theme=0;theme<XZ_THEME_COUNT;theme++)for(int mode=0;mode<2;mode++)for(int k=0;k<PC_STATES;k++){
-  model=baseline;model.theme=theme;model.stems_overlay=1;xz_ui_init(&ui);ui.deck=0;
+  model=baseline;preview_theme(&model,theme);model.stems_overlay=1;xz_ui_init(&ui);ui.deck=0;
   struct xz_ui_pc_stems pc={.source=XZ_UI_SOURCE_PC,.connected=1,.verified=1,.target=0,.epoch=1,.caps=XZ_UI_PC_CAP_TOGGLE,.available=pc_masks[mode],.setup_step=XZ_UI_PC_STEP_DONE};
   if(k==PC_SETUP_STATE){pc.verified=0;pc.caps=0;pc.setup_step=XZ_UI_PC_STEP_TEST;}
   if(k>=PC_FEEDBACK&&k<=PC_PRESSED){pc.caps|=XZ_UI_PC_CAP_FEEDBACK;pc.known=15;pc.active=(1u<<XZ_UI_PC_DRUMS)|(1u<<XZ_UI_PC_VOCAL);}
@@ -134,7 +140,7 @@ int main(int argc,char **argv){
     General for two themes. Deck 2 stays ready unless the reason is global. */
  static const char *usb_names[]={"unknown","ready","engine","off","no-track","not-prepared","loading","aligning","error"};
  for(int theme=0;theme<XZ_THEME_COUNT;theme++)for(int why=XZ_UI_USB_WHY_NONE;why<=XZ_UI_USB_WHY_ERROR;why++){
-  model=baseline;model.theme=theme;model.stems_overlay=1;xz_ui_init(&ui);ui.deck=0;
+  model=baseline;preview_theme(&model,theme);model.stems_overlay=1;xz_ui_init(&ui);ui.deck=0;
   struct xz_ui_deck *d=&model.deck[0];d->usb_reason=(enum xz_ui_usb_reason)why;d->stem_format="OVERCUE 3";
   if(why==XZ_UI_USB_WHY_ENGINE){model.enabled=0;d->ready=model.deck[1].ready=XZ_UI_THEME;model.deck[1].usb_reason=XZ_UI_USB_WHY_ENGINE;d->stem_format=NULL;}
   if(why==XZ_UI_USB_WHY_OFF){model.enabled=0;model.deck[1].usb_reason=XZ_UI_USB_WHY_OFF;}

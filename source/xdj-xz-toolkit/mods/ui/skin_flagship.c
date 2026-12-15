@@ -250,8 +250,11 @@ static void row(struct xz_canvas c,const struct xz_ui_widget *a,enum style s,int
  int tall=a->h>=56,cy=a->y+a->h/2,right=a->x+a->w-10;
  /* A narrow choice tile (waveform colours, key notation, track colours) uses the small face, as CLASSIC does, and
     leaves its right end to the swatch or key example the section draws there. */
- int tile=s==CHOICE&&a->w<200&&!tall,scale=tile?1:2,strip=tile&&a->kind==XZ_UI_SHELL_LOOK&&a->index/8==XZ_UI_LOOK_WAVE_COLOR;
- if(tile&&a->kind==XZ_UI_WAVE_MODE)right-=32;
+ int tile=s==CHOICE&&a->w<200&&!tall,scale=tile?1:2,strip=tile&&(a->kind==XZ_UI_WAVE_MODE||(a->kind==XZ_UI_SHELL_LOOK&&a->index/8==XZ_UI_LOOK_WAVE_COLOR));
+ if(a->kind==XZ_UI_INFO&&(a->index==XZ_UI_INFO_RGB||a->index==XZ_UI_INFO_STEM_CUES)){
+  xz_rect(c,a->x,a->y,a->w,a->h,CHROME);return;
+ }
+ if(s==LINK&&a->w<240)scale=1;
  uint32_t fill=s==PRIMARY&&available?BLUE:s==CHOICE&&selected&&available?BLUE:CHROME;
  uint32_t ink=!available?DIM:WHITE;
  xz_rect(c,a->x,a->y,a->w,a->h,fill);hline(c,a->x,a->y+a->h-1,a->w,BLACK);
@@ -268,6 +271,7 @@ static void row(struct xz_canvas c,const struct xz_ui_widget *a,enum style s,int
   text(c,right-vw,tall?a->y+a->h-22:a->y,vw,tall?12:a->h,value,1,ALIGN_R,value_col);
   right-=vw+8;
  }
+ if(a->kind==XZ_UI_FEATURE_LINK&&a->index==XZ_UI_BAND_COLORS)right-=51;
  int lw=right-(a->x+10);
  /* Link labels end in " >" for skins without a chevron; this one draws the arrow itself. */
  const char *label=a->label;char plain[64];size_t n=strlen(a->label);
@@ -295,7 +299,7 @@ static void render(const struct xz_ui_scene *s){
   switch(style_of(&a)){
   case SHARED:break;
   case RAIL_CELL:{
-   /* MODERN's eight cells are 40 px; UTILITY sits above a divider with the faders icon. */
+   /* UTILITY sits above the seven sections in both interfaces. */
    int short_cell=a.h<46;enum xz_ui_page icon=a.kind==XZ_UI_OPEN_UTILITY?XZ_UI_SETTINGS:(enum xz_ui_page)a.index;
    xz_rect(c,a.x,a.y,a.w,a.h,selected?RAIL_ON:RAIL);xz_rect(c,a.x,a.y+a.h,a.w,1,BLACK);xz_rect(c,a.x,a.y-1,a.w,1,BLACK);
    xz_ui_chrome_icon(c,icon,a.x+a.w/2,a.y+(short_cell?13:15),WHITE);

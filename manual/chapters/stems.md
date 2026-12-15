@@ -58,14 +58,14 @@ Open MODS, choose **STEMS** on the section rail, and turn **USB STEMS** on. It i
 ```
 
 ```figure classic:theme-{look}-stems-section MODS · STEMS
-The STEMS page with USB stems on.
+The STEMS page with USB stems on. The first layout, BY THE CUES, needs MODERN. BYPASS BUTTON sets whether MODERN shows the bypass control.
 1 @ 445,116 USB STEMS | Plays prepared stems from the USB. Off gives every pad its normal job back. Without the stem engine on the USB it reads SET UP USB STEMS and starts the setup.
 2 @ 775,116 STEMS IN DJ SOFTWARE | Sets up stem control for DJ software on a computer. See [Stems in DJ software](#stems-in-dj-software).
 3 @ 400,180 STEM PADS | Which pad mode gives stem pads, the stem order and the pad lights. See [Stem pads](#stem-pads).
-4 @ 400,287 Stem buttons on screen | Where the stem buttons sit on the play screen. The outlined tile is the current layout.
-5 @ 400,350 STEM COLOURS | The colour of each stem. See [Stem colours](#stem-colours).
+4 @ 400,245 Stem buttons on screen | Where the stem buttons sit on the play screen. The outlined tile is the current layout.
+5 @ 328,316 STEM COLOURS | The colour of each stem. See [Stem colours](#stem-colours).
 6 @ 725,425 WORKS ON | The decks this page applies to. Decks 3 and 4 have no stems.
-7 @ 300,412 LIVE STEMS | Experimental, on by default. Stems that a computer on the Link prepares while the track is loaded. See [Live stems from a computer](#live-stems-from-a-computer).
+7 @ 300,382 LIVE STEMS | Experimental, on by default. Stems that a computer on the Link prepares while the track is loaded. See [Live stems from a computer](#live-stems-from-a-computer).
 ```
 
 ## Stem buttons on the play screen

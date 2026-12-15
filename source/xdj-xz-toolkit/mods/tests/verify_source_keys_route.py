@@ -35,7 +35,7 @@ sys.path.insert(0, str(root / 'shell'))
 from shell_sources import SHELL_SOURCES  # noqa: E402
 tests = [root / 'tests/test_source_keys_route.c', root / 'tests/test_source_tile_push.c']
 sources = [None, *(root / name for name in (
-    'shell_runtime_core.c', 'shell_library.c', 'usb_folders.c', 'usb_file_info.c', 'shell_playlists.c', 'shell_mysettings.c', 'my_settings.c',
+    'shell_runtime_core.c', 'shell_model.c', 'shell_library.c', 'usb_folders.c', 'usb_file_info.c', 'shell_playlists.c', 'shell_mysettings.c', 'my_settings.c',
     'shell_analysis.c', 'shell_utility.c', 'pdb/pdb.c', 'onelib/onelib.c', 'onelib/onelib_crypto.c', 'ui/layered_wave_source.c', 'ui/layered_wave.c')),
            *(root / 'shell' / path for path in SHELL_SOURCES)]
 builds = [('host', 'gcc', 'objcopy', [], []),

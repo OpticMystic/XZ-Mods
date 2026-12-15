@@ -127,12 +127,12 @@ INTERFACE is the first choice on the SCREEN page.
 1 @ 200,53 INTERFACE | The interface the XZ shows. The change saves to the USB.
 2 @ 199,140 CLASSIC | The XZ's normal screen with MODS.
 3 @ 329,140 MODERN | The full-screen XZ Mods layout.
-4 @ 360,164 THEME | The classic theme. See Screen, interfaces and themes.
+4 @ 239,164 THEME | Sets the CLASSIC play screen theme. MODS keeps its layout in both interfaces.
 5 @ 165,425 Explanation | What the highlighted choice does.
 6 @ 715,442 Save state | Confirms the change is saved to the USB.
 ```
 
-> **Tip.** You can always reach MODS with the hardware alone. In CLASSIC, the button above [[LINK]] takes you to MODERN, where [[MENU]] opens MODS, and the encoder and [[BACK]] drive it.
+> **Tip.** Press [[MENU]] on either play screen to open MODS. Turn and push the encoder to choose a setting and press [[BACK]] to go up a level. Hold [[MENU]] for UTILITY.
 
 ## Updating
 

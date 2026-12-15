@@ -2,6 +2,7 @@
 #include "browse_fixtures.h"
 #include "four_deck_fixtures.h"
 #include "shell_settings.h"
+#include "utility_sections.h"
 #include "shell_source.h"
 #include "shell_info.h"
 #include "../ui/ui.h"
@@ -86,8 +87,8 @@ static void apply_ui(struct xz_ui_action *a,size_t n){
  snprintf(um.support.reference,sizeof um.support.reference,"R-TEST-0001");
  snprintf(um.support.result,sizeof um.support.result,"%s",report_result==XZ_SUPPORT_SAVED?"OFFLINE":report_result==XZ_SUPPORT_UNSAVED?"FULL":"OK");
  snprintf(um.support.detail,sizeof um.support.detail,"OFFLINE");break;
- case XZ_UI_CLOSE:panel=0;break;
- case XZ_UI_OPEN_UTILITY:panel=0;{struct xz_shell_action o[XZ_SHELL_ACTIONS];xz_shell_input(&sh,&sm,&(struct xz_shell_event){.kind=XZ_SHELL_KEY,.key=XZ_SHELL_KEY_MENU_HOLD,.deck=-1},o);}break;
+ case XZ_UI_CLOSE:xz_shell_mods_close(&sh);panel=0;break;
+ case XZ_UI_OPEN_UTILITY:panel=0;xz_shell_mods_show(&sh,&sm,0);break;
  case XZ_UI_SET_INTERFACE:um.ui_interface=(int)v.value;um.theme=um.ui_interface?XZ_THEME_FLAGSHIP:um.classic_theme;break;
  case XZ_UI_SET_THEME:um.classic_theme=(int)v.value;um.theme=um.ui_interface?XZ_THEME_FLAGSHIP:um.classic_theme;break;
  case XZ_UI_ENABLE:if(v.value)um.enabled|=(unsigned)v.index;else um.enabled&=~(unsigned)v.index;break;
@@ -176,7 +177,11 @@ static void render(void){
  if(changed){static unsigned char rgb[800*480*3];memcpy(previous,pixels,sizeof pixels);for(int i=0;i<800*480;i++){unsigned p=pixels[i];rgb[i*3]=(unsigned char)(((p>>11)&31)*255/31);rgb[i*3+1]=(unsigned char)(((p>>5)&63)*255/63);rgb[i*3+2]=(unsigned char)((p&31)*255/31);}FILE *f=fopen(output,"wb");if(!f)exit(5);fprintf(f,"P6\n800 480\n255\n");if(fwrite(rgb,1,sizeof rgb,f)!=sizeof rgb||fclose(f))exit(5);}
  printf("{\"changed\":%d,\"panel\":%d,\"page\":%d,\"title\":",changed,panel,panel?(int)ui.page:(int)sh.stack[sh.depth-1].screen);string(nav_game_active==1?"BEAT ARCADE":nav_game_active==2?"WAVE RIDER":panel?xz_ui_page_title(ui.page):xz_shell_screen_name(sh.stack[sh.depth-1].screen));printf(",\"widgets\":[");
  if(panel&&!nav_game_active){struct xz_ui_widget w[XZ_UI_WIDGETS];size_t n=xz_ui_layout(&ui,&um,w);for(size_t i=0;i<n;i++){if(i)putchar(',');printf("{\"label\":");string(w[i].label);printf(",\"kind\":%d,\"index\":%d,\"setting\":%d,\"keyboard\":%d,\"x\":%d,\"y\":%d}",w[i].kind,w[i].index,setting_action(w[i].kind),w[i].kind==XZ_UI_SUPPORT_KEY||w[i].kind==XZ_UI_KEYBOARD,w[i].x+w[i].w/2,w[i].y+w[i].h/2);}}
- if(!panel){int n=0;nav_perf_widgets(&n);struct xz_ui_widget bw[XZ_UI_WIDGETS];size_t bn=nav_browse_widgets(&sh,&sm,bw);for(size_t i=0;i<bn;i++)rect_widget(bw[i].label,(struct xz_shell_rect){bw[i].x,bw[i].y,bw[i].w,bw[i].h},&n);if(xz_shell_screen(&sh)==XZ_SHELL_SHORTCUT)rect_widget("NEEDLE LOCK",xz_shell_shortcut_slot(0,3),&n);struct xz_shell_model projection;xz_shell_play_projection(&sh,&sm,&projection);
+ if(!panel){int n=0;
+ if(xz_shell_screen(&sh)==XZ_SHELL_UTILITY){
+  for(int tab=1;tab<=XZ_UI_SECTIONS;tab++)rect_widget(mod_tabs[tab-1].label,xz_shell_mods_tab_rect(&sh,&sm,tab),&n);
+ }
+ nav_perf_widgets(&n);struct xz_ui_widget bw[XZ_UI_WIDGETS];size_t bn=nav_browse_widgets(&sh,&sm,bw);for(size_t i=0;i<bn;i++)rect_widget(bw[i].label,(struct xz_shell_rect){bw[i].x,bw[i].y,bw[i].w,bw[i].h},&n);if(xz_shell_screen(&sh)==XZ_SHELL_SHORTCUT)rect_widget("NEEDLE LOCK",xz_shell_shortcut_slot(0,3),&n);struct xz_shell_model projection;xz_shell_play_projection(&sh,&sm,&projection);
  if(sm.deck[0].alert.kind!=XZ_SHELL_ALERT_NONE)rect_widget("CHOOSE TRACK",xz_shell_play_rect(&projection,XZ_SHELL_R_ALERT_BUTTON,0),&n);
  rect_widget("DECKS",xz_shell_play_rect(&projection,XZ_SHELL_R_VIEW_TWO,0),&n);
  rect_widget("DRUMS",xz_shell_stem_button(&sh,&projection,0,0),&n);
@@ -187,6 +192,7 @@ static void render(void){
 }
 int main(int argc,char **argv){
  if(argc!=3)return 2;FILE *bg=fopen(argv[2],"rb");if(!bg||fread(stock,2,800*480,bg)!=800*480)return 9;fclose(bg);output=argv[1];fx_track_build(&track,7);bx_build(&library);fx_model_four(&sm,&track);fx_extra_decks_no_stems(&sm);xz_shell_init(&sh);xz_ui_init(&ui);nav_runtime_init();xz_deck_select_init(&selection);xz_deck_select_route(&selection,1);bx_tracks(&browse,&library,XZ_SHELL_BROWSE);bx_folders(&browse,&library,XZ_SHELL_PLAYLIST);sm.browse=&browse;bx_tracks(&browse,&library,XZ_SHELL_BROWSE);sm.my_settings=&my_settings;sm.settings_screen=&settings;sm.settings.writable=((uint64_t)1<<XZ_SHELL_SET_TIME_MODE)|((uint64_t)1<<XZ_SHELL_SET_QUANTIZE);sm.capabilities|=XZ_SHELL_CAP_SET_SETTING;
+ sm.mods=&mods_model;
  sm.source=&source;sm.info=&info;sm.layout_preference=1;sm.stem_layout=XZ_SHELL_STEMS_BELOW_FULL;sm.stems_known=sm.stems_on=1;
  for(int d=0;d<4;d++)xz_shell_info_player(&info.deck[d],&sm.deck[d]);
  for(int d=0;d<4;d++){info.deck[d].known|=((uint64_t)1<<XZ_SHELL_I_RATING)|((uint64_t)1<<XZ_SHELL_I_TRACK_ID);info.deck[d].track_id=1000;info.deck[d].rating_writable=1;}
@@ -198,9 +204,11 @@ int main(int argc,char **argv){
  for(int d=0;d<4;d++){um.deck[d].ready=0x3fff;um.deck[d].track=sm.deck[d].title;um.deck[d].bpm=128;um.deck[d].status="STEMS READY";um.deck[d].levels[0]=um.deck[d].levels[1]=um.deck[d].levels[2]=1;um.deck[d].ram.state=XZ_UI_RAM_EMPTY;um.deck[d].ram.supported=um.deck[d].ram.source_current=um.deck[d].ram.can_request=1;snprintf(um.deck[d].key_readout,48,"Am");}
  /* DECK 3 and 4 have no stems: ui_runtime.c sets XZ_UI_STEM and the stem status for decks 1 and 2 only. */
  for(int d=2;d<4;d++){um.deck[d].ready&=~XZ_UI_STEM;um.deck[d].status="CONTROL IN DJ SOFTWARE";}
- char line[512],cmd[64];int a,b,t;
+ char line[512],cmd[64];int a,b,t,closing_contact=0;
  while(fgets(line,sizeof line,stdin)){a=b=t=0;if(sscanf(line,"%63s %d %d %d",cmd,&a,&b,&t)<1)continue;now=100000u+(unsigned)t;nav_clock_set(now);um.clock_ms=sm.clock_ms=now;effects_len=0;effects[0]=0;struct xz_ui_action o[XZ_UI_ACTIONS];size_t n=0;
- if(nav_game_active&&strcmp(cmd,"fixture"))nav_game_input(cmd,a,b,now);
+ int was_panel=panel;
+ if(closing_contact&&!strcmp(cmd,"up"))closing_contact=0;
+ else if(nav_game_active&&strcmp(cmd,"fixture"))nav_game_input(cmd,a,b,now);
  else if(!strcmp(cmd,"fixture")){if(a==260||a==261){classic_four=1;nav_classic_start(&um);if(a==261)nav_classic_full(&sm);}else if(nav_matrix_fixture(a)||nav_setup_fixture(a)||nav_perf_fixture(a)){}else if(a==37){um.counter_error[0].code="E-8304";um.counter_error[0].text="USB ACCESS ERROR";}else if(a==30){dj.images_usb=0;dj.image_count=2;dj.images=logo_images;for(int i=0;i<160*160;i++)logo_tile[i]=((i/160/20+i%160/20)&1)?0x07ff:0xf81f;}else if(a==31){logo_failure=1;}else if(a==32){profile_failure=1;}else if(a==33){profile_failure=logo_failure=0;}else if(a==34){dj.usb_present=0;}else if(a==35){dj.usb_present=3;}else if(a==36){network_failure=1;}else if(a==22){for(int d=0;d<4;d++)sm.deck[d].playing=0;}else if(a==20){um.network.actual=(struct xz_net_snapshot){.generation=1,.observed_ms=now,.count=1};struct xz_net_adapter *ad=&um.network.actual.adapter[0];snprintf(ad->id.name,16,"fixture0");ad->id.ifindex=7;ad->id.identity_epoch=1;ad->id.mac_known=XZ_NET_YES;ad->admin_up=ad->link_up=ad->addresses_known=ad->gateway_known=XZ_NET_YES;ad->caps=63;ad->dhcp_enabled=XZ_NET_NO;ad->network_owner=XZ_NET_OWNER_MODS;ad->state_revision=1;um.network.phase=XZ_NET_IDLE;}else if(a==21){um.deck[ui.ram_deck].ram.state=XZ_UI_RAM_ERROR;snprintf(um.deck[ui.ram_deck].ram.message,sizeof um.deck[ui.ram_deck].ram.message,"FIXTURE COPY ERROR");}else if(a>=100&&a<124){classic_inline=1;um.ui_interface=0;um.theme=um.classic_theme=a-100;um.stems_overlay=1;}else if(a>=10&&a<=12){report_result=a==10?XZ_SUPPORT_SENT:a==11?XZ_SUPPORT_SAVED:XZ_SUPPORT_UNSAVED;}else if(a==1){classic_inline=1;um.ui_interface=0;um.theme=um.classic_theme;um.stems_overlay=1;}else if(a==2){um.deck[ui.ram_deck].ram.state=XZ_UI_RAM_READY;um.deck[ui.ram_deck].ram.can_request=0;um.deck[ui.ram_deck].ram.can_release=1;um.deck[ui.ram_deck].ram.bytes=um.deck[ui.ram_deck].ram.copied=16000000;}}
  else if(!strcmp(cmd,"player")){
  if(!player_active){char path[2048];snprintf(path,sizeof path,"%s",output);char *slash=strrchr(path,'/');if(!slash)return 11;snprintf(slash+1,(size_t)(path+sizeof path-slash-1),"player-fixture");nav_player_open(path);player_active=1;}
@@ -234,8 +242,18 @@ int main(int argc,char **argv){
  else{int hit=classic_picker?xz_deck_view_picker_hit(&xz_deck_view_classic,a,b):3;if(hit==classic_down){if(hit==3)classic_picker=1;else{if(hit>=0)um.deck_view=hit;classic_picker=0;}}classic_down=-9;}
  }else if(classic_inline)n=xz_ui_inline_touch(&ui,&um,536,96,a-131,b-18,down,o);else if(panel)n=xz_ui_touch(&ui,&um,a,b,down,o);else shell_event((struct xz_shell_event){.kind=down?XZ_SHELL_TOUCH_DOWN:XZ_SHELL_TOUCH_UP,.x=a,.y=b,.deck=-1});}
  else if(!strcmp(cmd,"back")){if(panel)n=xz_ui_back(&ui,o);else shell_event((struct xz_shell_event){.kind=XZ_SHELL_KEY,.key=XZ_SHELL_KEY_BACK,.deck=-1});}
- else if(!strcmp(cmd,"key")){if(panel&&a==XZ_SHELL_KEY_MENU){if(xz_menu_rule(XZ_MENU_AT_MODS)->job==XZ_MENU_JOB_CLOSE_MODS)panel=0;}else shell_event((struct xz_shell_event){.kind=XZ_SHELL_KEY,.key=(enum xz_shell_key)a,.deck=a==XZ_SHELL_KEY_LOAD?0:-1});}
- apply_ui(o,n);render();
+ else if(!strcmp(cmd,"key")){if(panel&&a==XZ_SHELL_KEY_MENU){if(xz_menu_rule(XZ_MENU_AT_MODS)->job==XZ_MENU_JOB_CLOSE_MODS){xz_shell_mods_close(&sh);panel=0;}}
+ else if(panel&&a==XZ_SHELL_KEY_MENU_HOLD){panel=0;xz_shell_mods_show(&sh,&sm,0);}
+ else shell_event((struct xz_shell_event){.kind=XZ_SHELL_KEY,.key=(enum xz_shell_key)a,.deck=a==XZ_SHELL_KEY_LOAD?0:-1});}
+ apply_ui(o,n);
+ if(was_panel&&!panel){
+  /* The device calls xz_ui_cancel when xz_native_touch_visible hides MODS.
+     Its touch-up belongs to this panel, never the screen underneath it. */
+  if(!strcmp(cmd,"down"))closing_contact=1;
+  size_t released=xz_ui_cancel(&ui,o);
+  if(released)apply_ui(o,released);
+ }
+ render();
  }
  return 0;
 }

@@ -7,12 +7,12 @@
  "provenance": {
   "kind": "provisional",
   "from": "navigation captures",
-  "captures": "nav",
+  "captures": "nav4",
   "flows": 167,
   "generator": "tools/build_menu_tree.py"
  },
  "sources": {
-  "source/xdj-xz-toolkit/mods/key/display.c": "7fbe466068da5acd1f030c5238b061d4ffb95b1c9cfaa424da643d7136ef4dad",
+  "source/xdj-xz-toolkit/mods/key/display.c": "049c639947fc06e4077167929630f9810d0caae6ebd313ed98ddfcfb51a4edfd",
   "source/xdj-xz-toolkit/mods/key/music.c": "97347e79a1185d4ead30c4211b38d373af4c21f500c0ebe7938f2d71432b35f1",
   "source/xdj-xz-toolkit/mods/network/validate.c": "f63eddf9eefdc5daaa37d16890f1d37489f5d7a8d45eb6b0279a7da73b327d65",
   "source/xdj-xz-toolkit/mods/shell/browse_fixtures.h": "0f343f86bec67a46d5088351c3bfa7b8da9d5837272ef2129b559692307c3a7a",
@@ -20,33 +20,34 @@
   "source/xdj-xz-toolkit/mods/shell/four_deck_fixtures.h": "c6d6794244391e01fb23cf4936494d8f38ca7124694fa0e4a277fbaf2e27d9d1",
   "source/xdj-xz-toolkit/mods/shell/live_wave_fixture.h": "45d56138d9ec7fe2e4d5bdca7c8aca90e5f73e9161cf13002590f3b54cfe55fc",
   "source/xdj-xz-toolkit/mods/shell/nav_adapter_classic.h": "632c63ac06ea21ef8f14b60e3627677039481a749065915b9515711a39227b97",
-  "source/xdj-xz-toolkit/mods/shell/nav_adapter_matrix.h": "bec1435a624312754c9b4abd15e32d41a4326017a1beee938449ef6464e66ab0",
+  "source/xdj-xz-toolkit/mods/shell/nav_adapter_matrix.h": "c96a8f128cddb5d5c6cdbabab2369b43df2bd713949d331aa17c5e344d61980e",
   "source/xdj-xz-toolkit/mods/shell/nav_adapter_perf.h": "8ab56d75b03e761e0a0a4fbb5860209053df31ce7affb925241d7f2e919b611c",
   "source/xdj-xz-toolkit/mods/shell/nav_adapter_player.c": "fb3e7d0d34d2b8eb7da317108dd6b3f65d0df4ee441ae0983b9b10f9b27f386c",
   "source/xdj-xz-toolkit/mods/shell/nav_browse.c": "65487a3a2d557a16f625feea22aad2db6ea749d942522bfe8e66ba7e6a496d34",
-  "source/xdj-xz-toolkit/mods/shell/nav_capture.c": "3a3cb58cc5c87b8452ca1f45f018ab281718489ff359c34f237218c81d12d8b2",
+  "source/xdj-xz-toolkit/mods/shell/nav_capture.c": "947e0379a713a5e0fa3acd6ed2ed2de6a08129ddf1feb3995b096f516a87ed9e",
   "source/xdj-xz-toolkit/mods/shell/nav_clock.c": "59ed5f3cf3bbb5cf990f7c10b92674b35b094ce99aa775a9fcbb7d597f310beb",
   "source/xdj-xz-toolkit/mods/shell/nav_runtime.c": "57084df5dc73ee2f1e7ba301b04fbd47e934ed7572d2397746b1aadacfc91ca8",
   "source/xdj-xz-toolkit/mods/shell/nav_wave_source.c": "00543f2599c81c369f1395af4b8126e1ec4b84d1555758c71159cee8e3afd79a",
   "source/xdj-xz-toolkit/mods/shell/settings_fixtures.h": "cd560f782d13d64c85737c98c5698aa00e16fc12a8ec1fb58c6d3604fe1e9c33",
-  "source/xdj-xz-toolkit/mods/shell/shell.c": "3050428a180d8f97734e3d0b81b1e1888b593f2134c7e5ab85e16da5c91f55aa",
-  "source/xdj-xz-toolkit/mods/shell/shell.h": "98e6fe682db4b8556fe2adce2f06a93d13f683438de2b83e3ff906f2fdf66026",
+  "source/xdj-xz-toolkit/mods/shell/shell.c": "2ca3a7ecfe70fc1cde8a74e7a56f62d6241fc29df17708a3919fc0ca48fd1f49",
+  "source/xdj-xz-toolkit/mods/shell/shell.h": "664bd2803f9e08747727a2c68d0a04ab8da2fdeafc592e6bfd4c5160528289a5",
   "source/xdj-xz-toolkit/mods/shell/shell_axis.h": "6a064aa1cccc6cf34744b77d64cff42879c9b20618f02fc64a65f26b7d1b12a6",
-  "source/xdj-xz-toolkit/mods/shell/shell_browse.h": "4fb689defab226437de9ce7fae1dd138f2c2d0839e4de9ec9fc3857d92b2ca9d",
+  "source/xdj-xz-toolkit/mods/shell/shell_browse.h": "2b986b7078c7f4e290a88fba06fbae0158cba10a611140a43665302cf05aadd2",
   "source/xdj-xz-toolkit/mods/shell/shell_draw.c": "7d363ab00cbc802a4228bc272b1364285ac00cbd32009c1e630d52825036220b",
   "source/xdj-xz-toolkit/mods/shell/shell_font.h": "9f951ef38fcc385603c5faaf28313aa2c99b56d6e78b0b2deb5159d3996d4e24",
-  "source/xdj-xz-toolkit/mods/shell/shell_help.h": "54f8f9ea11af210734c49c99056f74a90e27d9b87cc94bbe9404af423ec53b54",
-  "source/xdj-xz-toolkit/mods/shell/shell_info.c": "ed340f654804c3059f45391071c5fdce0950227df58926a8fe913e9d8ea68583",
+  "source/xdj-xz-toolkit/mods/shell/shell_help.h": "ce89d826bfc403c499f5d16fcf348d8ae0449451ac746c6b9bd11d2c1ed9c2d8",
+  "source/xdj-xz-toolkit/mods/shell/shell_info.c": "d47eeaece14e0a75fb72b9b94a0d693c95b9e83262bdc2b01abc6cf62a661304",
   "source/xdj-xz-toolkit/mods/shell/shell_info.h": "3da1a8837775821fc326cc0ec4c9291ff7e64580f4e41643a5bf9effbc037fcc",
   "source/xdj-xz-toolkit/mods/shell/shell_info_chrome.h": "acfb029c4800ec620cd0a0896a8fd169138a717e64a9eea8fdcfa0dfb43b1df8",
   "source/xdj-xz-toolkit/mods/shell/shell_info_fixtures.h": "92d76b11f884ba93561edd0311991556ec4929ccc3ee37fc4cadacea081a11f5",
   "source/xdj-xz-toolkit/mods/shell/shell_internal.h": "86a781077111c4d62a8486f15be68c2fe8e2b3671b39a04bb091a26f0e54d119",
-  "source/xdj-xz-toolkit/mods/shell/shell_play.c": "19305faff2c396da802d514c560020d3c11dcad7cb4eee5a752586206c31adb2",
-  "source/xdj-xz-toolkit/mods/shell/shell_settings.c": "e647b6ee2dbe13304004de7c7788fc2c90ca4807acde236a8a7e69f2e4c90633",
-  "source/xdj-xz-toolkit/mods/shell/shell_settings.h": "9106819f6435ef3111c261d4a383f5be30e7caeae3d7dce46977633e6088c6e0",
-  "source/xdj-xz-toolkit/mods/shell/shell_source.c": "cef712499bd64bd14523d97190f6866ecfcbb7c5e07a88754aafaa0042d7e9f8",
-  "source/xdj-xz-toolkit/mods/shell/shell_source.h": "08975e9f95537c7e4069bc6486df261854323d9e87768b8d6097af23d648901e",
-  "source/xdj-xz-toolkit/mods/shell/shell_wave.c": "cbbf2ba1a86957e7c777521e3a0052b3e95c728e938bad454a7be41c9ff9e313",
+  "source/xdj-xz-toolkit/mods/shell/shell_play.c": "39dbed37850c28c4cc915cdf6ad9764a18a46a6acffb1ec3ab0c6e969a1831db",
+  "source/xdj-xz-toolkit/mods/shell/shell_settings.c": "417af3be804c1224f91b56ffa66f7a10f81ac3f7e82d30d81d882f90a31e954b",
+  "source/xdj-xz-toolkit/mods/shell/shell_settings.h": "0854ea19063d30234baa9f2ae627df6c100c7173d31786e7f83acda645a7183c",
+  "source/xdj-xz-toolkit/mods/shell/shell_source.c": "33bbb7482ead16fb5ae51bbf23a80d4f16917879598b50ececd688d514734d52",
+  "source/xdj-xz-toolkit/mods/shell/shell_source.h": "f4cb3868a5c8e71431d5e6a28932df77de100a5223d73fe386d9a29b327db67c",
+  "source/xdj-xz-toolkit/mods/shell/shell_wave.c": "8ec61978ac353ee84484d8ecf2a07df807eb6b80de08b9e047a15aa0d04bc786",
+  "source/xdj-xz-toolkit/mods/shell/utility_sections.h": "14a57cf46bc16b4d3122b3b868891bec3920beb4811d965a2ed88429c2ef0108",
   "source/xdj-xz-toolkit/mods/ui/about_assets.h": "2aaa89a956e2571eb7643b17af4439ba2610ada769b0a0947a735a5235b98d1e",
   "source/xdj-xz-toolkit/mods/ui/band_colors.h": "77a37e5bacff64a423269adb77e328b383d3f693e7510b67bc862d620d2366c6",
   "source/xdj-xz-toolkit/mods/ui/beat_jump.c": "694b9a313ff7f9461df9c8ffe32e0dadcf37f4daaa3f31c0188f6dc9536753e6",
@@ -77,8 +78,8 @@
   "source/xdj-xz-toolkit/mods/ui/layered_wave.c": "5bbe0d421927d9e58cd2b7410443d62819b6521fd1f5a2c7a2340b2f05d431d9",
   "source/xdj-xz-toolkit/mods/ui/layered_wave.h": "d1ad147b2912b15bfc4fa348a08664bf98d32347a456f3a7a8d89ccbc976a7a6",
   "source/xdj-xz-toolkit/mods/ui/layered_wave_runtime.h": "954cdccf999b4849180942ca92f692e66018b5ea10430ca4b1ebf9aee0b7ed0f",
-  "source/xdj-xz-toolkit/mods/ui/layered_wave_source.c": "5fce119e66c8cea4a162bbee05c4ab9d0c76113de17e5cf26c8580646602296b",
-  "source/xdj-xz-toolkit/mods/ui/layered_wave_source.h": "287f44e2a33c88a37c3003d992c5b0c27b0e8a9bbba6c5af9aa8d857a8e77e0c",
+  "source/xdj-xz-toolkit/mods/ui/layered_wave_source.c": "3164e877bfbc607e4d65fb6ff34c107c8109c5e87a11039807c656803ed3cb3c",
+  "source/xdj-xz-toolkit/mods/ui/layered_wave_source.h": "e11b88af7209870e1e9d89892b71374988c127d0c69fe3ba14901b69510481cc",
   "source/xdj-xz-toolkit/mods/ui/layout_cycle.c": "e0bbb8e2d5de8c88886fcf83f77120d4673deaffa69e193daf19a19fc8d9caeb",
   "source/xdj-xz-toolkit/mods/ui/layout_cycle.h": "93c7451ddda0bd99f1fcd96e87173c13914407d12edb8207163afc2972cee2eb",
   "source/xdj-xz-toolkit/mods/ui/logo_assets.h": "d27df1590c9f78358d95c3339f0c78c2baea4d9d6e1a0b3de9d266454e2791ed",
@@ -127,18 +128,18 @@
   "source/xdj-xz-toolkit/mods/ui/rec_reading.h": "a8a5993fdcea698494627e1f4fa736464c5e4d4d848ff59dddfedec7365b6150",
   "source/xdj-xz-toolkit/mods/ui/route_card.c": "075b4232821b29e474f83a31b1b11e1d2193d0de1a699c03285d25bcb76ef174",
   "source/xdj-xz-toolkit/mods/ui/route_card.h": "cda6b34ad6b89c782d9e455c90851e4697d54ec1b6ec8ef3e99a5ffd2949132d",
-  "source/xdj-xz-toolkit/mods/ui/sdk_ui.c": "2cd354acf48420228bc36683f3e3f1a5b62b381cb0774faa53df1046be52eaab",
+  "source/xdj-xz-toolkit/mods/ui/sdk_ui.c": "59250b709b5752d4fd53ce820d5b9a7229e2c4409af37c3d97b4b5ec5624fa87",
   "source/xdj-xz-toolkit/mods/ui/sdk_ui.h": "825bd92b0619f3d09de43c3ff4714ec0baea2819c743daf4205f7aed40077a2c",
   "source/xdj-xz-toolkit/mods/ui/shortcut_wave.c": "6abb1fd128affce83bed8fddc168c0384a93db1f81b497d3df07b782683513ef",
   "source/xdj-xz-toolkit/mods/ui/skin_analog.c": "86835af616e5f02163db2d0e252af35292435cc33b0fed1b88076b178cf60d59",
   "source/xdj-xz-toolkit/mods/ui/skin_classic.c": "e6af6b2a761b6a586fa9877451de6f7547a8e8a18f257f5d166dc9eef13d8eea",
-  "source/xdj-xz-toolkit/mods/ui/skin_flagship.c": "85cfdc3d272e64750d0c1ea89fcd69e2545bbddade37e26102637e254526a04f",
+  "source/xdj-xz-toolkit/mods/ui/skin_flagship.c": "026ebc55e39a4d66fb6066301a674f37200545ec248b4939974c24d29355420c",
   "source/xdj-xz-toolkit/mods/ui/skin_lcars.c": "3c1f45459fc1b19967fb983a771f38389ddfac80098de339e5f54361608ae3d3",
   "source/xdj-xz-toolkit/mods/ui/skin_matrix.c": "14a6fe434acc3a3445c938f022564efb339a143741cfdb1e225a1656956a662d",
   "source/xdj-xz-toolkit/mods/ui/stem_colors.h": "530f179f55474b1f66a02cff401120657568bdae556dd2d83b1041da58e83e3c",
   "source/xdj-xz-toolkit/mods/ui/stem_pads.c": "a823c604ea031782395e6a0ed401fab0ddd780be6d6a6c5b07012a29f3d226b6",
   "source/xdj-xz-toolkit/mods/ui/stem_pads.h": "ce7dfb3cd34261645bc1fac3f0dd43559f3203c3c589499c8cd6ea38a95cdfcc",
-  "source/xdj-xz-toolkit/mods/ui/stem_rows.c": "b6abda02dfe7392d1bd2119b598bf19356bcac283842ee89b2fc2536adb6bb31",
+  "source/xdj-xz-toolkit/mods/ui/stem_rows.c": "266f75714e8b94d467d8c8935dd1c9b690f1be3e4c7cd5aeb91c822ed21efab8",
   "source/xdj-xz-toolkit/mods/ui/tempo_text.h": "d3dc6bae2762aa74c0d1f602ad84923ace28002d25f5cf8a0dcc8b8de0fa7adf",
   "source/xdj-xz-toolkit/mods/ui/theme_analog.h": "52c36b1211c8bf9efed58a80f1eb4ff4d237e30f4a4951f570762f3103ed5be3",
   "source/xdj-xz-toolkit/mods/ui/theme_draw.h": "fb5dd9b9c197ead98faec9d349fc8d78ad1278e3e1b8f9cfcd5250ef1715a85a",
@@ -148,21 +149,21 @@
   "source/xdj-xz-toolkit/mods/ui/themes.h": "5706aaa775f90e4f59c36232e2b737a251ae656d0f888aa27c0aab70fb2ec5ae",
   "source/xdj-xz-toolkit/mods/ui/top_bar.h": "5b5822a7d2bf39fabc7ef4d95a677a8f878d592ca6032d844e56f96680b4360a",
   "source/xdj-xz-toolkit/mods/ui/transient_notice.h": "06b9b8df73d09b1f63f147f15c5bb2a248ca485d641f2bb6b18369df4b71e7e3",
-  "source/xdj-xz-toolkit/mods/ui/ui.c": "9ef35dca5f0a3fd740eeac4475555af65f5be77ed95e70b5547e0d0d0d001e9e",
-  "source/xdj-xz-toolkit/mods/ui/ui.h": "d37d5a0dca1e7b30177f2bc42eb34dc1223f13d997cfad7e1d9d972af7daea43",
+  "source/xdj-xz-toolkit/mods/ui/ui.c": "b71a0e02624c758d9f0799f72a1f32e2024cd6a462fbd6fc05324bd863e42f6a",
+  "source/xdj-xz-toolkit/mods/ui/ui.h": "e303868476730bfd8736a15a379df05a88ea2ad4b5cdfe57a67041c0d828ca72",
   "source/xdj-xz-toolkit/mods/ui/ui_about.c": "880d9d6430d498524cda35f0f1865e433fb94cc9ee3b3552500169d3e1d5ee67",
   "source/xdj-xz-toolkit/mods/ui/ui_about.h": "990ad3fba51f43075849962307f73224986c46935fcef9434066d838a8f3a823",
-  "source/xdj-xz-toolkit/mods/ui/ui_chrome.c": "44d0356dbaea53d6ac02678e13c97400c776bb7a32d10a8d32805e51dc1c27f7",
+  "source/xdj-xz-toolkit/mods/ui/ui_chrome.c": "9a09bb9dae83c20dd75ff7e7ab3a3f51ac2a832d4d76a9b5416feb85b16028a4",
   "source/xdj-xz-toolkit/mods/ui/ui_draw.c": "c3a667adb737bb535ff06dd4390b6c3dbcb4bdbd2e36edfd1ab64295976f12a9",
-  "source/xdj-xz-toolkit/mods/ui/ui_focus.c": "dc135b187615909253b2ecb299070157ce54253b4064852da25ed6adc34be1d6",
-  "source/xdj-xz-toolkit/mods/ui/ui_layout.c": "c830e2d80d3de29b43c7103ae02a6efcf24b6aa603e0e2cadb59347543408663",
-  "source/xdj-xz-toolkit/mods/ui/ui_network.c": "f8eca12d453cf80c142f67958985f0f676e06f81604fab29a434f0f1c52588fb",
+  "source/xdj-xz-toolkit/mods/ui/ui_focus.c": "f5b55bd2a86180a8db29970ce320facd7add394ee07e3d2cdab383e7c8617f98",
+  "source/xdj-xz-toolkit/mods/ui/ui_layout.c": "fb8fe32a0ff5f18b8d6a1d28926b45cc643eb1072ad6ab7b028b425b809174ee",
+  "source/xdj-xz-toolkit/mods/ui/ui_network.c": "e6b4dc0fd937e8464f4adec8467a95bc61ca9e48d7d6fa61d9fe79a9105736b2",
   "source/xdj-xz-toolkit/mods/ui/ui_network.h": "cf3d86d57b996250893004db7ccffa4a6a743d1ebe6086a3770bc9cda89bfc83",
-  "source/xdj-xz-toolkit/mods/ui/ui_profile.c": "c1eaa2d71da1a5d5f0e2d4abcd9f6668cdc4c911398e6863a64abb833dbc0c92",
-  "source/xdj-xz-toolkit/mods/ui/ui_sections.c": "282ded19476a12ead9cc9259c024d99593d6dbb02203e4673c743ec31aa3b15e",
-  "source/xdj-xz-toolkit/mods/ui/ui_sections.h": "26854ec13bb5c2b9d8c25ef199fd5293e90bc4ee9f39275f2f652e051705662d",
-  "source/xdj-xz-toolkit/mods/ui/ui_skin.h": "0537fa384ee5ba0cf7dd549c3d5342ae9f97a4d2b78c3bdb88890d5f522ff6fc",
-  "source/xdj-xz-toolkit/mods/ui/ui_support.c": "c837c8a645ea963bcc951fe528d2c58e6a14784c50c1b88022c186565b5479d7",
+  "source/xdj-xz-toolkit/mods/ui/ui_profile.c": "6bba87cff3f32c15c05c97b53bdd93f46c2f7566e1d0501bded1e2b8a91f4432",
+  "source/xdj-xz-toolkit/mods/ui/ui_sections.c": "0bed5f4c2496dcee1762b727fd07af0bd3beedf6dcd8c05904e052ceb5100891",
+  "source/xdj-xz-toolkit/mods/ui/ui_sections.h": "39e45921d9ec058888d39706b189ce45dddafc4e2dbc61381fd2632dca9790ae",
+  "source/xdj-xz-toolkit/mods/ui/ui_skin.h": "766085a693ae79f4961a734e8f1840ee7a88a9f5adbbb3a9e58b7760d29167e3",
+  "source/xdj-xz-toolkit/mods/ui/ui_support.c": "90f453dcdf01b5b4185e26c483c8021154e0124fe2653954ebd555bf1757f587",
   "source/xdj-xz-toolkit/mods/ui/ui_support.h": "c5d2293ecfe56cdc7005f883d356a9a49ff7bf3d53f8618799c869201625368c",
   "source/xdj-xz-toolkit/mods/ui/wave_viewport.c": "a56b12c20e5d536693e65dc16f58fa95691be01a8013d1dff567bb5458727db5",
   "source/xdj-xz-toolkit/mods/ui/wave_viewport.h": "cbe1ae3ba64dc87f7aab1a618295dea37f70f85a1a4bf49039285bbf365bb6d1",
@@ -170,19 +171,19 @@
  },
  "nodes": [
   {
-   "id": "c-125fb6bd4159",
+   "id": "c-105f6aded0ae",
    "interface": "classic",
    "title": "SCREEN",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/c-125fb6bd4159.webp",
+   "image": "nodes/c-105f6aded0ae.webp",
    "size": [
     800,
     480
    ],
    "focusables": [
     {
-     "label": "4 DECKS",
+     "label": "3-BAND",
      "rect": null
     }
    ],
@@ -193,12 +194,168 @@
    ]
   },
   {
-   "id": "c-3440124f3aec",
+   "id": "c-1881ee511340",
    "interface": "classic",
    "title": "SCREEN",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/c-3440124f3aec.webp",
+   "image": "nodes/c-1881ee511340.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "KEY MATCH COLOURS",
+     "rect": null
+    }
+   ],
+   "chapter": "play-screen#scrolling-waveform",
+   "path": [
+    "MODS",
+    "SCREEN"
+   ]
+  },
+  {
+   "id": "c-34fe1dca3fbc",
+   "interface": "classic",
+   "title": "SCREEN",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/c-34fe1dca3fbc.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "KEY BEFORE TITLE",
+     "rect": null
+    }
+   ],
+   "chapter": "play-screen#scrolling-waveform",
+   "path": [
+    "MODS",
+    "SCREEN"
+   ]
+  },
+  {
+   "id": "c-60ca3530fb27",
+   "interface": "classic",
+   "title": "SCREEN",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/c-60ca3530fb27.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "WHEEL",
+     "rect": null
+    }
+   ],
+   "chapter": "play-screen#scrolling-waveform",
+   "path": [
+    "MODS",
+    "SCREEN"
+   ]
+  },
+  {
+   "id": "c-7b2dc796d5d8",
+   "interface": "classic",
+   "title": "SCREEN",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/c-7b2dc796d5d8.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "AS ON THE USB",
+     "rect": null
+    }
+   ],
+   "chapter": "play-screen#scrolling-waveform",
+   "path": [
+    "MODS",
+    "SCREEN"
+   ]
+  },
+  {
+   "id": "c-803189e4f1ff",
+   "interface": "classic",
+   "title": "SCREEN",
+   "kind": "page",
+   "image": "nodes/c-803189e4f1ff.webp",
+   "focusables": [
+    {
+     "label": "CLOSE",
+     "rect": null
+    }
+   ],
+   "chapter": "play-screen#scrolling-waveform",
+   "path": [
+    "MODS",
+    "SCREEN"
+   ]
+  },
+  {
+   "id": "c-924b9e5da937",
+   "interface": "classic",
+   "title": "SCREEN",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/c-924b9e5da937.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "STEMS",
+     "rect": null
+    }
+   ],
+   "chapter": "play-screen#scrolling-waveform",
+   "path": [
+    "MODS",
+    "SCREEN"
+   ]
+  },
+  {
+   "id": "c-97286e95fb6e",
+   "interface": "classic",
+   "title": "SCREEN",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/c-97286e95fb6e.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "STOCK",
+     "rect": null
+    }
+   ],
+   "chapter": "play-screen#scrolling-waveform",
+   "path": [
+    "MODS",
+    "SCREEN"
+   ]
+  },
+  {
+   "id": "c-a367ff5c6e82",
+   "interface": "classic",
+   "title": "SCREEN",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/c-a367ff5c6e82.webp",
    "size": [
     800,
     480
@@ -224,76 +381,12 @@
    ]
   },
   {
-   "id": "c-500dfb9c197e",
-   "interface": "classic",
-   "title": "SCREEN",
-   "kind": "page",
-   "image": "nodes/c-500dfb9c197e.webp",
-   "focusables": [
-    {
-     "label": "CLOSE",
-     "rect": null
-    }
-   ],
-   "chapter": "play-screen#scrolling-waveform",
-   "path": [
-    "MODS",
-    "SCREEN"
-   ]
-  },
-  {
-   "id": "c-5fdd2e5be5a9",
+   "id": "c-a416daeb63ac",
    "interface": "classic",
    "title": "SCREEN",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/c-5fdd2e5be5a9.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "4 DECKS",
-     "rect": null
-    }
-   ],
-   "chapter": "play-screen#scrolling-waveform",
-   "path": [
-    "MODS",
-    "SCREEN"
-   ]
-  },
-  {
-   "id": "c-666af6bf6a24",
-   "interface": "classic",
-   "title": "SCREEN",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/c-666af6bf6a24.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "AS ON THE USB",
-     "rect": null
-    }
-   ],
-   "chapter": "play-screen#scrolling-waveform",
-   "path": [
-    "MODS",
-    "SCREEN"
-   ]
-  },
-  {
-   "id": "c-6e55c581cd19",
-   "interface": "classic",
-   "title": "SCREEN",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/c-6e55c581cd19.webp",
+   "image": "nodes/c-a416daeb63ac.webp",
    "size": [
     800,
     480
@@ -311,12 +404,35 @@
    ]
   },
   {
-   "id": "c-71785b2ad4b0",
+   "id": "c-ae9a077aeec4",
    "interface": "classic",
    "title": "SCREEN",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/c-71785b2ad4b0.webp",
+   "image": "nodes/c-ae9a077aeec4.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "4 DECKS",
+     "rect": null
+    }
+   ],
+   "chapter": "play-screen#scrolling-waveform",
+   "path": [
+    "MODS",
+    "SCREEN"
+   ]
+  },
+  {
+   "id": "c-f9e13ffe18dc",
+   "interface": "classic",
+   "title": "SCREEN",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/c-f9e13ffe18dc.webp",
    "size": [
     800,
     480
@@ -334,19 +450,19 @@
    ]
   },
   {
-   "id": "c-8c9dd25cfaf2",
+   "id": "c-fe147b252ed5",
    "interface": "classic",
    "title": "SCREEN",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/c-8c9dd25cfaf2.webp",
+   "image": "nodes/c-fe147b252ed5.webp",
    "size": [
     800,
     480
    ],
    "focusables": [
     {
-     "label": "STEMS",
+     "label": "4 DECKS",
      "rect": null
     }
    ],
@@ -357,482 +473,12 @@
    ]
   },
   {
-   "id": "c-960cc88b8aa1",
-   "interface": "classic",
-   "title": "SCREEN",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/c-960cc88b8aa1.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "KEY BEFORE TITLE",
-     "rect": null
-    }
-   ],
-   "chapter": "play-screen#scrolling-waveform",
-   "path": [
-    "MODS",
-    "SCREEN"
-   ]
-  },
-  {
-   "id": "c-c704ef5e6f9c",
-   "interface": "classic",
-   "title": "SCREEN",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/c-c704ef5e6f9c.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "STOCK",
-     "rect": null
-    }
-   ],
-   "chapter": "play-screen#scrolling-waveform",
-   "path": [
-    "MODS",
-    "SCREEN"
-   ]
-  },
-  {
-   "id": "c-cda85b65f0e4",
-   "interface": "classic",
-   "title": "SCREEN",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/c-cda85b65f0e4.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "WHEEL",
-     "rect": null
-    }
-   ],
-   "chapter": "play-screen#scrolling-waveform",
-   "path": [
-    "MODS",
-    "SCREEN"
-   ]
-  },
-  {
-   "id": "c-f51837044612",
-   "interface": "classic",
-   "title": "SCREEN",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/c-f51837044612.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "3-BAND",
-     "rect": null
-    }
-   ],
-   "chapter": "play-screen#scrolling-waveform",
-   "path": [
-    "MODS",
-    "SCREEN"
-   ]
-  },
-  {
-   "id": "c-fd90518e7e92",
-   "interface": "classic",
-   "title": "SCREEN",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/c-fd90518e7e92.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "KEY MATCH COLOURS",
-     "rect": null
-    }
-   ],
-   "chapter": "play-screen#scrolling-waveform",
-   "path": [
-    "MODS",
-    "SCREEN"
-   ]
-  },
-  {
-   "id": "c-022966f747b2",
+   "id": "c-01d063d3a9b5",
    "interface": "classic",
    "title": "CLASSIC THEMES",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/c-022966f747b2.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "GAME BOY COLOR DARK",
-     "rect": null
-    }
-   ],
-   "chapter": "screen-and-themes#classic-themes",
-   "path": [
-    "MODS",
-    "SCREEN",
-    "CLASSIC THEMES"
-   ]
-  },
-  {
-   "id": "c-0d214469d352",
-   "interface": "classic",
-   "title": "CLASSIC THEMES",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/c-0d214469d352.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "MOCHA",
-     "rect": null
-    }
-   ],
-   "chapter": "screen-and-themes#classic-themes",
-   "path": [
-    "MODS",
-    "SCREEN",
-    "CLASSIC THEMES"
-   ]
-  },
-  {
-   "id": "c-1eedd69f8a35",
-   "interface": "classic",
-   "title": "CLASSIC THEMES",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/c-1eedd69f8a35.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "CYBERPUNK",
-     "rect": null
-    }
-   ],
-   "chapter": "screen-and-themes#classic-themes",
-   "path": [
-    "MODS",
-    "SCREEN",
-    "CLASSIC THEMES"
-   ]
-  },
-  {
-   "id": "c-33951e8296ab",
-   "interface": "classic",
-   "title": "CLASSIC THEMES",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/c-33951e8296ab.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "ANALOG",
-     "rect": null
-    }
-   ],
-   "chapter": "screen-and-themes#classic-themes",
-   "path": [
-    "MODS",
-    "SCREEN",
-    "CLASSIC THEMES"
-   ]
-  },
-  {
-   "id": "c-3805b0039c5d",
-   "interface": "classic",
-   "title": "CLASSIC THEMES",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/c-3805b0039c5d.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "MATRIX",
-     "rect": null
-    }
-   ],
-   "chapter": "screen-and-themes#classic-themes",
-   "path": [
-    "MODS",
-    "SCREEN",
-    "CLASSIC THEMES"
-   ]
-  },
-  {
-   "id": "c-3d51589bd3d0",
-   "interface": "classic",
-   "title": "CLASSIC THEMES",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/c-3d51589bd3d0.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "GAME BOY COLOR",
-     "rect": null
-    }
-   ],
-   "chapter": "screen-and-themes#classic-themes",
-   "path": [
-    "MODS",
-    "SCREEN",
-    "CLASSIC THEMES"
-   ]
-  },
-  {
-   "id": "c-47bd40634c57",
-   "interface": "classic",
-   "title": "CLASSIC THEMES",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/c-47bd40634c57.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "SUPER NINTENDO DARK",
-     "rect": null
-    }
-   ],
-   "chapter": "screen-and-themes#classic-themes",
-   "path": [
-    "MODS",
-    "SCREEN",
-    "CLASSIC THEMES"
-   ]
-  },
-  {
-   "id": "c-4a72ee377c6c",
-   "interface": "classic",
-   "title": "CLASSIC THEMES",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/c-4a72ee377c6c.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "SANDSTONE",
-     "rect": null
-    }
-   ],
-   "chapter": "screen-and-themes#classic-themes",
-   "path": [
-    "MODS",
-    "SCREEN",
-    "CLASSIC THEMES"
-   ]
-  },
-  {
-   "id": "c-52a8fb240664",
-   "interface": "classic",
-   "title": "CLASSIC THEMES",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/c-52a8fb240664.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "WHITE",
-     "rect": null
-    }
-   ],
-   "chapter": "screen-and-themes#classic-themes",
-   "path": [
-    "MODS",
-    "SCREEN",
-    "CLASSIC THEMES"
-   ]
-  },
-  {
-   "id": "c-69238be14895",
-   "interface": "classic",
-   "title": "CLASSIC THEMES",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/c-69238be14895.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "LIQUID GLASS DARK",
-     "rect": null
-    }
-   ],
-   "chapter": "screen-and-themes#classic-themes",
-   "path": [
-    "MODS",
-    "SCREEN",
-    "CLASSIC THEMES"
-   ]
-  },
-  {
-   "id": "c-74140efbe033",
-   "interface": "classic",
-   "title": "CLASSIC THEMES",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/c-74140efbe033.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "AQUA / ITUNES",
-     "rect": null
-    }
-   ],
-   "chapter": "screen-and-themes#classic-themes",
-   "path": [
-    "MODS",
-    "SCREEN",
-    "CLASSIC THEMES"
-   ]
-  },
-  {
-   "id": "c-8688b1d7f5a4",
-   "interface": "classic",
-   "title": "CLASSIC THEMES",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/c-8688b1d7f5a4.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "WINDOWS 95 DARK",
-     "rect": null
-    }
-   ],
-   "chapter": "screen-and-themes#classic-themes",
-   "path": [
-    "MODS",
-    "SCREEN",
-    "CLASSIC THEMES"
-   ]
-  },
-  {
-   "id": "c-8d79b6597e23",
-   "interface": "classic",
-   "title": "CLASSIC THEMES",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/c-8d79b6597e23.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "LIQUID GLASS",
-     "rect": null
-    }
-   ],
-   "chapter": "screen-and-themes#classic-themes",
-   "path": [
-    "MODS",
-    "SCREEN",
-    "CLASSIC THEMES"
-   ]
-  },
-  {
-   "id": "c-8e533175b41b",
-   "interface": "classic",
-   "title": "CLASSIC THEMES",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/c-8e533175b41b.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "NEON",
-     "rect": null
-    }
-   ],
-   "chapter": "screen-and-themes#classic-themes",
-   "path": [
-    "MODS",
-    "SCREEN",
-    "CLASSIC THEMES"
-   ]
-  },
-  {
-   "id": "c-8ed5f2d7157f",
-   "interface": "classic",
-   "title": "CLASSIC THEMES",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/c-8ed5f2d7157f.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [],
-   "chapter": "screen-and-themes#classic-themes",
-   "path": [
-    "MODS",
-    "SCREEN",
-    "CLASSIC THEMES"
-   ]
-  },
-  {
-   "id": "c-9eebb5d54dba",
-   "interface": "classic",
-   "title": "CLASSIC THEMES",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/c-9eebb5d54dba.webp",
+   "image": "nodes/c-01d063d3a9b5.webp",
    "size": [
     800,
     480
@@ -851,19 +497,19 @@
    ]
   },
   {
-   "id": "c-b0ad359032bd",
+   "id": "c-04c5d5aa3e88",
    "interface": "classic",
    "title": "CLASSIC THEMES",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/c-b0ad359032bd.webp",
+   "image": "nodes/c-04c5d5aa3e88.webp",
    "size": [
     800,
     480
    ],
    "focusables": [
     {
-     "label": "LCARS",
+     "label": "WINDOWS 95 DARK",
      "rect": null
     }
    ],
@@ -875,19 +521,71 @@
    ]
   },
   {
-   "id": "c-b5b3248a48d9",
+   "id": "c-1d935883d1a7",
    "interface": "classic",
    "title": "CLASSIC THEMES",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/c-b5b3248a48d9.webp",
+   "image": "nodes/c-1d935883d1a7.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [],
+   "chapter": "screen-and-themes#classic-themes",
+   "path": [
+    "MODS",
+    "SCREEN",
+    "CLASSIC THEMES"
+   ]
+  },
+  {
+   "id": "c-1fdac263999b",
+   "interface": "classic",
+   "title": "CLASSIC THEMES",
+   "kind": "page",
+   "image": "nodes/c-1fdac263999b.webp",
+   "focusables": [],
+   "chapter": "screen-and-themes#classic-themes",
+   "path": [
+    "MODS",
+    "SCREEN",
+    "CLASSIC THEMES"
+   ]
+  },
+  {
+   "id": "c-2250c947dd6a",
+   "interface": "classic",
+   "title": "CLASSIC THEMES",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/c-2250c947dd6a.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [],
+   "chapter": "screen-and-themes#classic-themes",
+   "path": [
+    "MODS",
+    "SCREEN",
+    "CLASSIC THEMES"
+   ]
+  },
+  {
+   "id": "c-296d1187b0f4",
+   "interface": "classic",
+   "title": "CLASSIC THEMES",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/c-296d1187b0f4.webp",
    "size": [
     800,
     480
    ],
    "focusables": [
     {
-     "label": "GAME BOY",
+     "label": "CYBERPUNK",
      "rect": null
     }
    ],
@@ -899,12 +597,36 @@
    ]
   },
   {
-   "id": "c-b94a7ee20b15",
+   "id": "c-31f40621a32d",
    "interface": "classic",
    "title": "CLASSIC THEMES",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/c-b94a7ee20b15.webp",
+   "image": "nodes/c-31f40621a32d.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "MOCHA",
+     "rect": null
+    }
+   ],
+   "chapter": "screen-and-themes#classic-themes",
+   "path": [
+    "MODS",
+    "SCREEN",
+    "CLASSIC THEMES"
+   ]
+  },
+  {
+   "id": "c-41d48c66ab56",
+   "interface": "classic",
+   "title": "CLASSIC THEMES",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/c-41d48c66ab56.webp",
    "size": [
     800,
     480
@@ -923,19 +645,19 @@
    ]
   },
   {
-   "id": "c-c5527c6bbd31",
+   "id": "c-4cfd2e79e6f0",
    "interface": "classic",
    "title": "CLASSIC THEMES",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/c-c5527c6bbd31.webp",
+   "image": "nodes/c-4cfd2e79e6f0.webp",
    "size": [
     800,
     480
    ],
    "focusables": [
     {
-     "label": "GAME BOY DMG DARK",
+     "label": "LIQUID GLASS",
      "rect": null
     }
    ],
@@ -947,45 +669,12 @@
    ]
   },
   {
-   "id": "c-d52d24d5c0df",
-   "interface": "classic",
-   "title": "CLASSIC THEMES",
-   "kind": "page",
-   "image": "nodes/c-d52d24d5c0df.webp",
-   "focusables": [],
-   "chapter": "screen-and-themes#classic-themes",
-   "path": [
-    "MODS",
-    "SCREEN",
-    "CLASSIC THEMES"
-   ]
-  },
-  {
-   "id": "c-da874464da36",
+   "id": "c-5699deed8397",
    "interface": "classic",
    "title": "CLASSIC THEMES",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/c-da874464da36.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [],
-   "chapter": "screen-and-themes#classic-themes",
-   "path": [
-    "MODS",
-    "SCREEN",
-    "CLASSIC THEMES"
-   ]
-  },
-  {
-   "id": "c-e1bafdbeea85",
-   "interface": "classic",
-   "title": "CLASSIC THEMES",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/c-e1bafdbeea85.webp",
+   "image": "nodes/c-5699deed8397.webp",
    "size": [
     800,
     480
@@ -1004,19 +693,19 @@
    ]
   },
   {
-   "id": "c-f00841aa20a8",
+   "id": "c-579117617021",
    "interface": "classic",
    "title": "CLASSIC THEMES",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/c-f00841aa20a8.webp",
+   "image": "nodes/c-579117617021.webp",
    "size": [
     800,
     480
    ],
    "focusables": [
     {
-     "label": "GAME BOY DARK",
+     "label": "AQUA / ITUNES",
      "rect": null
     }
    ],
@@ -1028,12 +717,108 @@
    ]
   },
   {
-   "id": "c-fbf55fdac942",
+   "id": "c-589d216daeb5",
    "interface": "classic",
    "title": "CLASSIC THEMES",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/c-fbf55fdac942.webp",
+   "image": "nodes/c-589d216daeb5.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "GAME BOY DMG DARK",
+     "rect": null
+    }
+   ],
+   "chapter": "screen-and-themes#classic-themes",
+   "path": [
+    "MODS",
+    "SCREEN",
+    "CLASSIC THEMES"
+   ]
+  },
+  {
+   "id": "c-65acbc1963bd",
+   "interface": "classic",
+   "title": "CLASSIC THEMES",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/c-65acbc1963bd.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "MATRIX",
+     "rect": null
+    }
+   ],
+   "chapter": "screen-and-themes#classic-themes",
+   "path": [
+    "MODS",
+    "SCREEN",
+    "CLASSIC THEMES"
+   ]
+  },
+  {
+   "id": "c-71ae892b6858",
+   "interface": "classic",
+   "title": "CLASSIC THEMES",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/c-71ae892b6858.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "LCARS",
+     "rect": null
+    }
+   ],
+   "chapter": "screen-and-themes#classic-themes",
+   "path": [
+    "MODS",
+    "SCREEN",
+    "CLASSIC THEMES"
+   ]
+  },
+  {
+   "id": "c-944bd7a48925",
+   "interface": "classic",
+   "title": "CLASSIC THEMES",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/c-944bd7a48925.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "SUPER NINTENDO DARK",
+     "rect": null
+    }
+   ],
+   "chapter": "screen-and-themes#classic-themes",
+   "path": [
+    "MODS",
+    "SCREEN",
+    "CLASSIC THEMES"
+   ]
+  },
+  {
+   "id": "c-9a8e6fb40a5a",
+   "interface": "classic",
+   "title": "CLASSIC THEMES",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/c-9a8e6fb40a5a.webp",
    "size": [
     800,
     480
@@ -1052,12 +837,132 @@
    ]
   },
   {
-   "id": "c-fdba0ee2caa7",
+   "id": "c-b922eff8026b",
    "interface": "classic",
    "title": "CLASSIC THEMES",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/c-fdba0ee2caa7.webp",
+   "image": "nodes/c-b922eff8026b.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "GAME BOY",
+     "rect": null
+    }
+   ],
+   "chapter": "screen-and-themes#classic-themes",
+   "path": [
+    "MODS",
+    "SCREEN",
+    "CLASSIC THEMES"
+   ]
+  },
+  {
+   "id": "c-c9f907802423",
+   "interface": "classic",
+   "title": "CLASSIC THEMES",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/c-c9f907802423.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "GAME BOY COLOR",
+     "rect": null
+    }
+   ],
+   "chapter": "screen-and-themes#classic-themes",
+   "path": [
+    "MODS",
+    "SCREEN",
+    "CLASSIC THEMES"
+   ]
+  },
+  {
+   "id": "c-cae26f0eb26c",
+   "interface": "classic",
+   "title": "CLASSIC THEMES",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/c-cae26f0eb26c.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "GAME BOY DARK",
+     "rect": null
+    }
+   ],
+   "chapter": "screen-and-themes#classic-themes",
+   "path": [
+    "MODS",
+    "SCREEN",
+    "CLASSIC THEMES"
+   ]
+  },
+  {
+   "id": "c-cf57ee2ef1b5",
+   "interface": "classic",
+   "title": "CLASSIC THEMES",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/c-cf57ee2ef1b5.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "LIQUID GLASS DARK",
+     "rect": null
+    }
+   ],
+   "chapter": "screen-and-themes#classic-themes",
+   "path": [
+    "MODS",
+    "SCREEN",
+    "CLASSIC THEMES"
+   ]
+  },
+  {
+   "id": "c-d2bf25ec16a8",
+   "interface": "classic",
+   "title": "CLASSIC THEMES",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/c-d2bf25ec16a8.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "GAME BOY COLOR DARK",
+     "rect": null
+    }
+   ],
+   "chapter": "screen-and-themes#classic-themes",
+   "path": [
+    "MODS",
+    "SCREEN",
+    "CLASSIC THEMES"
+   ]
+  },
+  {
+   "id": "c-d2f785044e55",
+   "interface": "classic",
+   "title": "CLASSIC THEMES",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/c-d2f785044e55.webp",
    "size": [
     800,
     480
@@ -1065,6 +970,102 @@
    "focusables": [
     {
      "label": "AQUA / ITUNES DARK",
+     "rect": null
+    }
+   ],
+   "chapter": "screen-and-themes#classic-themes",
+   "path": [
+    "MODS",
+    "SCREEN",
+    "CLASSIC THEMES"
+   ]
+  },
+  {
+   "id": "c-df8067955e13",
+   "interface": "classic",
+   "title": "CLASSIC THEMES",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/c-df8067955e13.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "ANALOG",
+     "rect": null
+    }
+   ],
+   "chapter": "screen-and-themes#classic-themes",
+   "path": [
+    "MODS",
+    "SCREEN",
+    "CLASSIC THEMES"
+   ]
+  },
+  {
+   "id": "c-e2eb64da93f6",
+   "interface": "classic",
+   "title": "CLASSIC THEMES",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/c-e2eb64da93f6.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "WHITE",
+     "rect": null
+    }
+   ],
+   "chapter": "screen-and-themes#classic-themes",
+   "path": [
+    "MODS",
+    "SCREEN",
+    "CLASSIC THEMES"
+   ]
+  },
+  {
+   "id": "c-ee86e83352fb",
+   "interface": "classic",
+   "title": "CLASSIC THEMES",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/c-ee86e83352fb.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "NEON",
+     "rect": null
+    }
+   ],
+   "chapter": "screen-and-themes#classic-themes",
+   "path": [
+    "MODS",
+    "SCREEN",
+    "CLASSIC THEMES"
+   ]
+  },
+  {
+   "id": "c-fa887c83d7c7",
+   "interface": "classic",
+   "title": "CLASSIC THEMES",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/c-fa887c83d7c7.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "SANDSTONE",
      "rect": null
     }
    ],
@@ -1466,23 +1467,6 @@
    ]
   },
   {
-   "id": "m-08580b27a822",
-   "interface": "modern",
-   "title": "BROWSE",
-   "panel": 0,
-   "kind": "page",
-   "image": "nodes/m-08580b27a822.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [],
-   "chapter": "browse#filter",
-   "path": [
-    "BROWSE"
-   ]
-  },
-  {
    "id": "m-09fe60cec1d9",
    "interface": "modern",
    "title": "BROWSE",
@@ -1595,6 +1579,23 @@
    ],
    "focusables": [],
    "chapter": "troubleshooting#notices-on-the-play-screen",
+   "path": [
+    "BROWSE"
+   ]
+  },
+  {
+   "id": "m-26f7ab18f1d8",
+   "interface": "modern",
+   "title": "BROWSE",
+   "panel": 0,
+   "kind": "page",
+   "image": "nodes/m-26f7ab18f1d8.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [],
+   "chapter": "browse#filter",
    "path": [
     "BROWSE"
    ]
@@ -1729,23 +1730,6 @@
    ]
   },
   {
-   "id": "m-41b56ee55111",
-   "interface": "modern",
-   "title": "BROWSE",
-   "panel": 0,
-   "kind": "page",
-   "image": "nodes/m-41b56ee55111.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [],
-   "chapter": "browse#filter",
-   "path": [
-    "BROWSE"
-   ]
-  },
-  {
    "id": "m-4205b9ba2fc1",
    "interface": "modern",
    "title": "BROWSE",
@@ -1797,6 +1781,23 @@
    ],
    "focusables": [],
    "chapter": "troubleshooting#notices-on-the-play-screen",
+   "path": [
+    "BROWSE"
+   ]
+  },
+  {
+   "id": "m-52cc4d2d0baf",
+   "interface": "modern",
+   "title": "BROWSE",
+   "panel": 0,
+   "kind": "page",
+   "image": "nodes/m-52cc4d2d0baf.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [],
+   "chapter": "browse#filter",
    "path": [
     "BROWSE"
    ]
@@ -1909,6 +1910,23 @@
    ],
    "focusables": [],
    "chapter": "browse#moving-through-a-list",
+   "path": [
+    "BROWSE"
+   ]
+  },
+  {
+   "id": "m-5be074cd942a",
+   "interface": "modern",
+   "title": "BROWSE",
+   "panel": 0,
+   "kind": "page",
+   "image": "nodes/m-5be074cd942a.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [],
+   "chapter": "troubleshooting#notices-on-the-play-screen",
    "path": [
     "BROWSE"
    ]
@@ -2114,6 +2132,23 @@
    ]
   },
   {
+   "id": "m-777eb72bc537",
+   "interface": "modern",
+   "title": "BROWSE",
+   "panel": 0,
+   "kind": "page",
+   "image": "nodes/m-777eb72bc537.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [],
+   "chapter": "browse#filter",
+   "path": [
+    "BROWSE"
+   ]
+  },
+  {
    "id": "m-78e467601cd5",
    "interface": "modern",
    "title": "BROWSE",
@@ -2164,23 +2199,6 @@
    "panel": 0,
    "kind": "page",
    "image": "nodes/m-8052f096b866.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [],
-   "chapter": "troubleshooting#notices-on-the-play-screen",
-   "path": [
-    "BROWSE"
-   ]
-  },
-  {
-   "id": "m-82660c1b1dc6",
-   "interface": "modern",
-   "title": "BROWSE",
-   "panel": 0,
-   "kind": "page",
-   "image": "nodes/m-82660c1b1dc6.webp",
    "size": [
     800,
     480
@@ -2479,6 +2497,23 @@
    ]
   },
   {
+   "id": "m-bfabd011a75d",
+   "interface": "modern",
+   "title": "BROWSE",
+   "panel": 0,
+   "kind": "page",
+   "image": "nodes/m-bfabd011a75d.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [],
+   "chapter": "browse#filter",
+   "path": [
+    "BROWSE"
+   ]
+  },
+  {
    "id": "m-c25641a0e092",
    "interface": "modern",
    "title": "BROWSE",
@@ -2496,23 +2531,6 @@
     }
    ],
    "chapter": "play-screen#notices",
-   "path": [
-    "BROWSE"
-   ]
-  },
-  {
-   "id": "m-c685de522842",
-   "interface": "modern",
-   "title": "BROWSE",
-   "panel": 0,
-   "kind": "page",
-   "image": "nodes/m-c685de522842.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [],
-   "chapter": "browse#filter",
    "path": [
     "BROWSE"
    ]
@@ -2612,23 +2630,6 @@
    ],
    "focusables": [],
    "chapter": "browse#playlists",
-   "path": [
-    "BROWSE"
-   ]
-  },
-  {
-   "id": "m-db729c48a43f",
-   "interface": "modern",
-   "title": "BROWSE",
-   "panel": 0,
-   "kind": "page",
-   "image": "nodes/m-db729c48a43f.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [],
-   "chapter": "browse#filter",
    "path": [
     "BROWSE"
    ]
@@ -7339,16 +7340,11 @@
    ]
   },
   {
-   "id": "m-583e4af55b63",
+   "id": "m-2ef17cc75fe2",
    "interface": "modern",
    "title": "USB WAD LOADER",
-   "panel": 1,
    "kind": "page",
-   "image": "nodes/m-583e4af55b63.webp",
-   "size": [
-    800,
-    480
-   ],
+   "image": "nodes/m-2ef17cc75fe2.webp",
    "focusables": [],
    "chapter": "extras#doom-and-chex-quest",
    "path": [
@@ -7359,11 +7355,16 @@
    ]
   },
   {
-   "id": "m-c61da1dc01fc",
+   "id": "m-30cc512ba762",
    "interface": "modern",
    "title": "USB WAD LOADER",
+   "panel": 1,
    "kind": "page",
-   "image": "nodes/m-c61da1dc01fc.webp",
+   "image": "nodes/m-30cc512ba762.webp",
+   "size": [
+    800,
+    480
+   ],
    "focusables": [],
    "chapter": "extras#doom-and-chex-quest",
    "path": [
@@ -8468,87 +8469,12 @@
    ]
   },
   {
-   "id": "m-26a1558167f0",
+   "id": "m-155de944da35",
    "interface": "modern",
    "title": "SET UP APPS",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/m-26a1558167f0.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "CHECK AGAIN",
-     "rect": null
-    }
-   ],
-   "chapter": "extras#usb-apps",
-   "path": [
-    "MODS",
-    "EXTRAS",
-    "USB APPS",
-    "SET UP APPS"
-   ]
-  },
-  {
-   "id": "m-58e145707416",
-   "interface": "modern",
-   "title": "SET UP APPS",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-58e145707416.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "2 FOLDERS",
-     "rect": null
-    }
-   ],
-   "chapter": "extras#usb-apps",
-   "path": [
-    "MODS",
-    "EXTRAS",
-    "USB APPS",
-    "SET UP APPS"
-   ]
-  },
-  {
-   "id": "m-6a71d50ae3b5",
-   "interface": "modern",
-   "title": "SET UP APPS",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-6a71d50ae3b5.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "START ON USB INSERT",
-     "rect": null
-    }
-   ],
-   "chapter": "extras#usb-apps",
-   "path": [
-    "MODS",
-    "EXTRAS",
-    "USB APPS",
-    "SET UP APPS"
-   ]
-  },
-  {
-   "id": "m-7f2373c434ab",
-   "interface": "modern",
-   "title": "SET UP APPS",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-7f2373c434ab.webp",
+   "image": "nodes/m-155de944da35.webp",
    "size": [
     800,
     480
@@ -8568,12 +8494,37 @@
    ]
   },
   {
-   "id": "m-b4b8f6144595",
+   "id": "m-25d8ae67c7ec",
    "interface": "modern",
    "title": "SET UP APPS",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/m-b4b8f6144595.webp",
+   "image": "nodes/m-25d8ae67c7ec.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "2 FOLDERS",
+     "rect": null
+    }
+   ],
+   "chapter": "extras#usb-apps",
+   "path": [
+    "MODS",
+    "EXTRAS",
+    "USB APPS",
+    "SET UP APPS"
+   ]
+  },
+  {
+   "id": "m-3c390ea71b87",
+   "interface": "modern",
+   "title": "SET UP APPS",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-3c390ea71b87.webp",
    "size": [
     800,
     480
@@ -8588,14 +8539,19 @@
    ]
   },
   {
-   "id": "m-cc1b8eb8f4d8",
+   "id": "m-423bbbac243f",
    "interface": "modern",
    "title": "SET UP APPS",
+   "panel": 1,
    "kind": "page",
-   "image": "nodes/m-cc1b8eb8f4d8.webp",
+   "image": "nodes/m-423bbbac243f.webp",
+   "size": [
+    800,
+    480
+   ],
    "focusables": [
     {
-     "label": "IT WORKS",
+     "label": "RUN TEST APP",
      "rect": null
     }
    ],
@@ -8608,12 +8564,62 @@
    ]
   },
   {
-   "id": "m-db57303b2874",
+   "id": "m-4a217864f390",
    "interface": "modern",
    "title": "SET UP APPS",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/m-db57303b2874.webp",
+   "image": "nodes/m-4a217864f390.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "START ON USB INSERT",
+     "rect": null
+    }
+   ],
+   "chapter": "extras#usb-apps",
+   "path": [
+    "MODS",
+    "EXTRAS",
+    "USB APPS",
+    "SET UP APPS"
+   ]
+  },
+  {
+   "id": "m-729a1d2d27e5",
+   "interface": "modern",
+   "title": "SET UP APPS",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-729a1d2d27e5.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "CHECK AGAIN",
+     "rect": null
+    }
+   ],
+   "chapter": "extras#usb-apps",
+   "path": [
+    "MODS",
+    "EXTRAS",
+    "USB APPS",
+    "SET UP APPS"
+   ]
+  },
+  {
+   "id": "m-7eb4f17905ec",
+   "interface": "modern",
+   "title": "SET UP APPS",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-7eb4f17905ec.webp",
    "size": [
     800,
     480
@@ -8633,19 +8639,14 @@
    ]
   },
   {
-   "id": "m-ddcbf1123988",
+   "id": "m-c50d4dbb2ae1",
    "interface": "modern",
    "title": "SET UP APPS",
-   "panel": 1,
    "kind": "page",
-   "image": "nodes/m-ddcbf1123988.webp",
-   "size": [
-    800,
-    480
-   ],
+   "image": "nodes/m-c50d4dbb2ae1.webp",
    "focusables": [
     {
-     "label": "RUN TEST APP",
+     "label": "IT WORKS",
      "rect": null
     }
    ],
@@ -8911,6 +8912,10 @@
      "rect": null
     },
     {
+     "label": "UTILITY",
+     "rect": null
+    },
+    {
      "label": "4 DECKS",
      "rect": null
     },
@@ -9025,6 +9030,67 @@
     "MODS",
     "HOME",
     "REPORT AN ISSUE"
+   ]
+  },
+  {
+   "id": "m-0ab0397e50e3",
+   "interface": "modern",
+   "title": "UTILITY",
+   "panel": 0,
+   "kind": "page",
+   "image": "nodes/m-0ab0397e50e3.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "PLAY",
+     "rect": null
+    },
+    {
+     "label": "HOME",
+     "rect": null
+    }
+   ],
+   "chapter": "mods-menu#modern-utility",
+   "path": [
+    "MODS",
+    "HOME",
+    "UTILITY"
+   ]
+  },
+  {
+   "id": "m-19cb1df9c31d",
+   "interface": "modern",
+   "title": "UTILITY",
+   "panel": 0,
+   "kind": "page",
+   "image": "nodes/m-19cb1df9c31d.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [],
+   "chapter": "mods-menu#modern-utility",
+   "path": [
+    "MODS",
+    "HOME",
+    "UTILITY"
+   ]
+  },
+  {
+   "id": "m-35c12ca1ddae",
+   "interface": "modern",
+   "title": "UTILITY",
+   "kind": "page",
+   "image": "nodes/m-35c12ca1ddae.webp",
+   "focusables": [],
+   "chapter": "mods-menu#modern-utility",
+   "path": [
+    "MODS",
+    "HOME",
+    "UTILITY"
    ]
   },
   {
@@ -10250,12 +10316,12 @@
    ]
   },
   {
-   "id": "m-1685a3cd7916",
+   "id": "m-1014b727c173",
    "interface": "modern",
    "title": "BUTTON ABOVE LINK",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/m-1685a3cd7916.webp",
+   "image": "nodes/m-1014b727c173.webp",
    "size": [
     800,
     480
@@ -10274,12 +10340,12 @@
    ]
   },
   {
-   "id": "m-1a5e71e72368",
+   "id": "m-12bcad75edbc",
    "interface": "modern",
    "title": "BUTTON ABOVE LINK",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/m-1a5e71e72368.webp",
+   "image": "nodes/m-12bcad75edbc.webp",
    "size": [
     800,
     480
@@ -10298,98 +10364,12 @@
    ]
   },
   {
-   "id": "m-3a48d20670aa",
-   "interface": "modern",
-   "title": "BUTTON ABOVE LINK",
-   "kind": "page",
-   "image": "nodes/m-3a48d20670aa.webp",
-   "focusables": [],
-   "chapter": "hardware",
-   "path": [
-    "MODS",
-    "PLAY",
-    "BUTTON ABOVE LINK"
-   ]
-  },
-  {
-   "id": "m-48cbf43c541e",
+   "id": "m-23885a68063d",
    "interface": "modern",
    "title": "BUTTON ABOVE LINK",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/m-48cbf43c541e.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "NOTHING",
-     "rect": null
-    }
-   ],
-   "chapter": "hardware",
-   "path": [
-    "MODS",
-    "PLAY",
-    "BUTTON ABOVE LINK"
-   ]
-  },
-  {
-   "id": "m-4d544a810164",
-   "interface": "modern",
-   "title": "BUTTON ABOVE LINK",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-4d544a810164.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "DECK VIEW",
-     "rect": null
-    }
-   ],
-   "chapter": "hardware",
-   "path": [
-    "MODS",
-    "PLAY",
-    "BUTTON ABOVE LINK"
-   ]
-  },
-  {
-   "id": "m-51abcc2b53bf",
-   "interface": "modern",
-   "title": "BUTTON ABOVE LINK",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-51abcc2b53bf.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "MODS MENU",
-     "rect": null
-    }
-   ],
-   "chapter": "hardware",
-   "path": [
-    "MODS",
-    "PLAY",
-    "BUTTON ABOVE LINK"
-   ]
-  },
-  {
-   "id": "m-52dc3fec5a49",
-   "interface": "modern",
-   "title": "BUTTON ABOVE LINK",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-52dc3fec5a49.webp",
+   "image": "nodes/m-23885a68063d.webp",
    "size": [
     800,
     480
@@ -10408,12 +10388,36 @@
    ]
   },
   {
-   "id": "m-6402b3a41aec",
+   "id": "m-2e9c9e177d38",
    "interface": "modern",
    "title": "BUTTON ABOVE LINK",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/m-6402b3a41aec.webp",
+   "image": "nodes/m-2e9c9e177d38.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "STEMS",
+     "rect": null
+    }
+   ],
+   "chapter": "hardware",
+   "path": [
+    "MODS",
+    "PLAY",
+    "BUTTON ABOVE LINK"
+   ]
+  },
+  {
+   "id": "m-34314f4f7e00",
+   "interface": "modern",
+   "title": "BUTTON ABOVE LINK",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-34314f4f7e00.webp",
    "size": [
     800,
     480
@@ -10432,12 +10436,237 @@
    ]
   },
   {
-   "id": "m-682bbd7ef981",
+   "id": "m-3b80dac59968",
    "interface": "modern",
    "title": "BUTTON ABOVE LINK",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/m-682bbd7ef981.webp",
+   "image": "nodes/m-3b80dac59968.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "DECK VIEW",
+     "rect": null
+    }
+   ],
+   "chapter": "hardware",
+   "path": [
+    "MODS",
+    "PLAY",
+    "BUTTON ABOVE LINK"
+   ]
+  },
+  {
+   "id": "m-3e119bd66f72",
+   "interface": "modern",
+   "title": "BUTTON ABOVE LINK",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-3e119bd66f72.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "MODS MENU",
+     "rect": null
+    }
+   ],
+   "chapter": "hardware",
+   "path": [
+    "MODS",
+    "PLAY",
+    "BUTTON ABOVE LINK"
+   ]
+  },
+  {
+   "id": "m-421af422865e",
+   "interface": "modern",
+   "title": "BUTTON ABOVE LINK",
+   "kind": "page",
+   "image": "nodes/m-421af422865e.webp",
+   "focusables": [],
+   "chapter": "hardware",
+   "path": [
+    "MODS",
+    "PLAY",
+    "BUTTON ABOVE LINK"
+   ]
+  },
+  {
+   "id": "m-4b8e5ce0e98d",
+   "interface": "modern",
+   "title": "BUTTON ABOVE LINK",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-4b8e5ce0e98d.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "MODS OFF",
+     "rect": null
+    }
+   ],
+   "chapter": "hardware",
+   "path": [
+    "MODS",
+    "PLAY",
+    "BUTTON ABOVE LINK"
+   ]
+  },
+  {
+   "id": "m-5b48600c5891",
+   "interface": "modern",
+   "title": "BUTTON ABOVE LINK",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-5b48600c5891.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "ITS OWN JOB",
+     "rect": null
+    }
+   ],
+   "chapter": "hardware",
+   "path": [
+    "MODS",
+    "PLAY",
+    "BUTTON ABOVE LINK"
+   ]
+  },
+  {
+   "id": "m-6f608e7f7e9f",
+   "interface": "modern",
+   "title": "BUTTON ABOVE LINK",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-6f608e7f7e9f.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "NOTHING",
+     "rect": null
+    }
+   ],
+   "chapter": "hardware",
+   "path": [
+    "MODS",
+    "PLAY",
+    "BUTTON ABOVE LINK"
+   ]
+  },
+  {
+   "id": "m-7a1e8804daff",
+   "interface": "modern",
+   "title": "BUTTON ABOVE LINK",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-7a1e8804daff.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "NOTHING",
+     "rect": null
+    }
+   ],
+   "chapter": "hardware",
+   "path": [
+    "MODS",
+    "PLAY",
+    "BUTTON ABOVE LINK"
+   ]
+  },
+  {
+   "id": "m-7e3d92d38a9b",
+   "interface": "modern",
+   "title": "BUTTON ABOVE LINK",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-7e3d92d38a9b.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [],
+   "chapter": "hardware",
+   "path": [
+    "MODS",
+    "PLAY",
+    "BUTTON ABOVE LINK"
+   ]
+  },
+  {
+   "id": "m-8ba00503f779",
+   "interface": "modern",
+   "title": "BUTTON ABOVE LINK",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-8ba00503f779.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "MODS MENU",
+     "rect": null
+    }
+   ],
+   "chapter": "hardware",
+   "path": [
+    "MODS",
+    "PLAY",
+    "BUTTON ABOVE LINK"
+   ]
+  },
+  {
+   "id": "m-8d206748adfa",
+   "interface": "modern",
+   "title": "BUTTON ABOVE LINK",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-8d206748adfa.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "MODS OFF",
+     "rect": null
+    }
+   ],
+   "chapter": "hardware",
+   "path": [
+    "MODS",
+    "PLAY",
+    "BUTTON ABOVE LINK"
+   ]
+  },
+  {
+   "id": "m-9de0843e04ff",
+   "interface": "modern",
+   "title": "BUTTON ABOVE LINK",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-9de0843e04ff.webp",
    "size": [
     800,
     480
@@ -10456,36 +10685,12 @@
    ]
   },
   {
-   "id": "m-6b92b15ad591",
+   "id": "m-aa73161c46d3",
    "interface": "modern",
    "title": "BUTTON ABOVE LINK",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/m-6b92b15ad591.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "NOTHING",
-     "rect": null
-    }
-   ],
-   "chapter": "hardware",
-   "path": [
-    "MODS",
-    "PLAY",
-    "BUTTON ABOVE LINK"
-   ]
-  },
-  {
-   "id": "m-7476dd75c1fe",
-   "interface": "modern",
-   "title": "BUTTON ABOVE LINK",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-7476dd75c1fe.webp",
+   "image": "nodes/m-aa73161c46d3.webp",
    "size": [
     800,
     480
@@ -10499,12 +10704,12 @@
    ]
   },
   {
-   "id": "m-89784cbdf28b",
+   "id": "m-b0a74c67cf28",
    "interface": "modern",
    "title": "BUTTON ABOVE LINK",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/m-89784cbdf28b.webp",
+   "image": "nodes/m-b0a74c67cf28.webp",
    "size": [
     800,
     480
@@ -10523,84 +10728,12 @@
    ]
   },
   {
-   "id": "m-91997eb49814",
+   "id": "m-c88d21f501b2",
    "interface": "modern",
    "title": "BUTTON ABOVE LINK",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/m-91997eb49814.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "MODS MENU",
-     "rect": null
-    }
-   ],
-   "chapter": "hardware",
-   "path": [
-    "MODS",
-    "PLAY",
-    "BUTTON ABOVE LINK"
-   ]
-  },
-  {
-   "id": "m-9a25a49c2b13",
-   "interface": "modern",
-   "title": "BUTTON ABOVE LINK",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-9a25a49c2b13.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "STEMS",
-     "rect": null
-    }
-   ],
-   "chapter": "hardware",
-   "path": [
-    "MODS",
-    "PLAY",
-    "BUTTON ABOVE LINK"
-   ]
-  },
-  {
-   "id": "m-e4e14123ff3d",
-   "interface": "modern",
-   "title": "BUTTON ABOVE LINK",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-e4e14123ff3d.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "ITS OWN JOB",
-     "rect": null
-    }
-   ],
-   "chapter": "hardware",
-   "path": [
-    "MODS",
-    "PLAY",
-    "BUTTON ABOVE LINK"
-   ]
-  },
-  {
-   "id": "m-eb6c391f877b",
-   "interface": "modern",
-   "title": "BUTTON ABOVE LINK",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-eb6c391f877b.webp",
+   "image": "nodes/m-c88d21f501b2.webp",
    "size": [
     800,
     480
@@ -10611,25 +10744,6 @@
      "rect": null
     }
    ],
-   "chapter": "hardware",
-   "path": [
-    "MODS",
-    "PLAY",
-    "BUTTON ABOVE LINK"
-   ]
-  },
-  {
-   "id": "m-feeb46aa57d5",
-   "interface": "modern",
-   "title": "BUTTON ABOVE LINK",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-feeb46aa57d5.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [],
    "chapter": "hardware",
    "path": [
     "MODS",
@@ -11453,12 +11567,12 @@
    ]
   },
   {
-   "id": "m-15f930bae8dc",
+   "id": "m-013d9e927191",
    "interface": "modern",
    "title": "SCREEN",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/m-15f930bae8dc.webp",
+   "image": "nodes/m-013d9e927191.webp",
    "size": [
     800,
     480
@@ -11476,107 +11590,12 @@
    ]
   },
   {
-   "id": "m-1eea400bf0d3",
+   "id": "m-266ad620fa97",
    "interface": "modern",
    "title": "SCREEN",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/m-1eea400bf0d3.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [],
-   "chapter": "mods-menu#screen",
-   "path": [
-    "MODS",
-    "SCREEN"
-   ]
-  },
-  {
-   "id": "m-21fc65b7869e",
-   "interface": "modern",
-   "title": "SCREEN",
-   "kind": "page",
-   "image": "nodes/m-21fc65b7869e.webp",
-   "focusables": [
-    {
-     "label": "KEY MATCH COLOURS",
-     "rect": null
-    }
-   ],
-   "chapter": "performance#playing-key",
-   "path": [
-    "MODS",
-    "SCREEN"
-   ]
-  },
-  {
-   "id": "m-298bc468fc70",
-   "interface": "modern",
-   "title": "SCREEN",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-298bc468fc70.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [],
-   "chapter": "mods-menu#screen",
-   "path": [
-    "MODS",
-    "SCREEN"
-   ]
-  },
-  {
-   "id": "m-3006142ff5e0",
-   "interface": "modern",
-   "title": "SCREEN",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-3006142ff5e0.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [],
-   "chapter": "mods-menu#screen",
-   "path": [
-    "MODS",
-    "SCREEN"
-   ]
-  },
-  {
-   "id": "m-3ce671ab9d61",
-   "interface": "modern",
-   "title": "SCREEN",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-3ce671ab9d61.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "PLAYING KEY",
-     "rect": null
-    }
-   ],
-   "chapter": "performance#playing-key",
-   "path": [
-    "MODS",
-    "SCREEN"
-   ]
-  },
-  {
-   "id": "m-3e45f8c24576",
-   "interface": "modern",
-   "title": "SCREEN",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-3e45f8c24576.webp",
+   "image": "nodes/m-266ad620fa97.webp",
    "size": [
     800,
     480
@@ -11594,76 +11613,12 @@
    ]
   },
   {
-   "id": "m-4b8fdbb95ce0",
+   "id": "m-2aa54bb15eac",
    "interface": "modern",
    "title": "SCREEN",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/m-4b8fdbb95ce0.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [],
-   "chapter": "mods-menu#screen",
-   "path": [
-    "MODS",
-    "SCREEN"
-   ]
-  },
-  {
-   "id": "m-50249481301b",
-   "interface": "modern",
-   "title": "SCREEN",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-50249481301b.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "4 DECKS",
-     "rect": null
-    }
-   ],
-   "chapter": "mods-menu#screen",
-   "path": [
-    "MODS",
-    "SCREEN"
-   ]
-  },
-  {
-   "id": "m-5ac0235a9b84",
-   "interface": "modern",
-   "title": "SCREEN",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-5ac0235a9b84.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "CLOSE",
-     "rect": null
-    }
-   ],
-   "chapter": "performance#playing-key",
-   "path": [
-    "MODS",
-    "SCREEN"
-   ]
-  },
-  {
-   "id": "m-60b282ec227b",
-   "interface": "modern",
-   "title": "SCREEN",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-60b282ec227b.webp",
+   "image": "nodes/m-2aa54bb15eac.webp",
    "size": [
     800,
     480
@@ -11681,12 +11636,447 @@
    ]
   },
   {
-   "id": "m-6215ed1cbade",
+   "id": "m-2e3624127305",
    "interface": "modern",
    "title": "SCREEN",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/m-6215ed1cbade.webp",
+   "image": "nodes/m-2e3624127305.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "4 DECKS",
+     "rect": null
+    }
+   ],
+   "chapter": "mods-menu#screen",
+   "path": [
+    "MODS",
+    "SCREEN"
+   ]
+  },
+  {
+   "id": "m-34f689460692",
+   "interface": "modern",
+   "title": "SCREEN",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-34f689460692.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "AS ON THE USB",
+     "rect": null
+    }
+   ],
+   "chapter": "mods-menu#screen",
+   "path": [
+    "MODS",
+    "SCREEN"
+   ]
+  },
+  {
+   "id": "m-38e5588c1a2d",
+   "interface": "modern",
+   "title": "SCREEN",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-38e5588c1a2d.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "3-BAND",
+     "rect": null
+    }
+   ],
+   "chapter": "mods-menu#screen",
+   "path": [
+    "MODS",
+    "SCREEN"
+   ]
+  },
+  {
+   "id": "m-46b65199d8c7",
+   "interface": "modern",
+   "title": "SCREEN",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-46b65199d8c7.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [],
+   "chapter": "mods-menu#screen",
+   "path": [
+    "MODS",
+    "SCREEN"
+   ]
+  },
+  {
+   "id": "m-48a8d43f2b3a",
+   "interface": "modern",
+   "title": "SCREEN",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-48a8d43f2b3a.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "LAMPS AND TITLES",
+     "rect": null
+    }
+   ],
+   "chapter": "mods-menu#screen",
+   "path": [
+    "MODS",
+    "SCREEN"
+   ]
+  },
+  {
+   "id": "m-4e79513934ae",
+   "interface": "modern",
+   "title": "SCREEN",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-4e79513934ae.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "4 DECKS",
+     "rect": null
+    }
+   ],
+   "chapter": "mods-menu#screen",
+   "path": [
+    "MODS",
+    "SCREEN"
+   ]
+  },
+  {
+   "id": "m-52e1260a2148",
+   "interface": "modern",
+   "title": "SCREEN",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-52e1260a2148.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [],
+   "chapter": "mods-menu#screen",
+   "path": [
+    "MODS",
+    "SCREEN"
+   ]
+  },
+  {
+   "id": "m-60357c380bba",
+   "interface": "modern",
+   "title": "SCREEN",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-60357c380bba.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [],
+   "chapter": "screen-and-themes#when-something-looks-wrong",
+   "path": [
+    "MODS",
+    "SCREEN"
+   ]
+  },
+  {
+   "id": "m-67db2a3e4593",
+   "interface": "modern",
+   "title": "SCREEN",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-67db2a3e4593.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "STEMS",
+     "rect": null
+    }
+   ],
+   "chapter": "mods-menu#screen",
+   "path": [
+    "MODS",
+    "SCREEN"
+   ]
+  },
+  {
+   "id": "m-72bed67e2450",
+   "interface": "modern",
+   "title": "SCREEN",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-72bed67e2450.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [],
+   "chapter": "mods-menu#screen",
+   "path": [
+    "MODS",
+    "SCREEN"
+   ]
+  },
+  {
+   "id": "m-84da0d4d59b4",
+   "interface": "modern",
+   "title": "SCREEN",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-84da0d4d59b4.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "MUSICAL",
+     "rect": null
+    }
+   ],
+   "chapter": "mods-menu#screen",
+   "path": [
+    "MODS",
+    "SCREEN"
+   ]
+  },
+  {
+   "id": "m-8a9490318bda",
+   "interface": "modern",
+   "title": "SCREEN",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-8a9490318bda.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "KEY BEFORE TITLE",
+     "rect": null
+    }
+   ],
+   "chapter": "performance#playing-key",
+   "path": [
+    "MODS",
+    "SCREEN"
+   ]
+  },
+  {
+   "id": "m-9481cdf28190",
+   "interface": "modern",
+   "title": "SCREEN",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-9481cdf28190.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "3-BAND COLOURS",
+     "rect": null
+    }
+   ],
+   "chapter": "getting-started#switch-on-the-player",
+   "path": [
+    "MODS",
+    "SCREEN"
+   ]
+  },
+  {
+   "id": "m-968fff4054f5",
+   "interface": "modern",
+   "title": "SCREEN",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-968fff4054f5.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "STOCK",
+     "rect": null
+    }
+   ],
+   "chapter": "mods-menu#screen",
+   "path": [
+    "MODS",
+    "SCREEN"
+   ]
+  },
+  {
+   "id": "m-9b2691cdc533",
+   "interface": "modern",
+   "title": "SCREEN",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-9b2691cdc533.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "PLAYING KEY",
+     "rect": null
+    }
+   ],
+   "chapter": "mods-menu#screen",
+   "path": [
+    "MODS",
+    "SCREEN"
+   ]
+  },
+  {
+   "id": "m-a79b3f253225",
+   "interface": "modern",
+   "title": "SCREEN",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-a79b3f253225.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "WHEEL",
+     "rect": null
+    }
+   ],
+   "chapter": "mods-menu#screen",
+   "path": [
+    "MODS",
+    "SCREEN"
+   ]
+  },
+  {
+   "id": "m-c57e689437b0",
+   "interface": "modern",
+   "title": "SCREEN",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-c57e689437b0.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "CLOSE",
+     "rect": null
+    }
+   ],
+   "chapter": "performance#playing-key",
+   "path": [
+    "MODS",
+    "SCREEN"
+   ]
+  },
+  {
+   "id": "m-c949c831495b",
+   "interface": "modern",
+   "title": "SCREEN",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-c949c831495b.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "PLAYING KEY",
+     "rect": null
+    }
+   ],
+   "chapter": "performance#playing-key",
+   "path": [
+    "MODS",
+    "SCREEN"
+   ]
+  },
+  {
+   "id": "m-da3b05cd12b2",
+   "interface": "modern",
+   "title": "SCREEN",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-da3b05cd12b2.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "KEY MATCH COLOURS",
+     "rect": null
+    }
+   ],
+   "chapter": "mods-menu#screen",
+   "path": [
+    "MODS",
+    "SCREEN"
+   ]
+  },
+  {
+   "id": "m-e6a6d262e394",
+   "interface": "modern",
+   "title": "SCREEN",
+   "kind": "page",
+   "image": "nodes/m-e6a6d262e394.webp",
+   "focusables": [
+    {
+     "label": "KEY MATCH COLOURS",
+     "rect": null
+    }
+   ],
+   "chapter": "performance#playing-key",
+   "path": [
+    "MODS",
+    "SCREEN"
+   ]
+  },
+  {
+   "id": "m-ef355e869960",
+   "interface": "modern",
+   "title": "SCREEN",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-ef355e869960.webp",
    "size": [
     800,
     480
@@ -11732,132 +12122,17 @@
    ]
   },
   {
-   "id": "m-653f88308784",
+   "id": "m-f1a2506e1286",
    "interface": "modern",
    "title": "SCREEN",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/m-653f88308784.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "AS ON THE USB",
-     "rect": null
-    }
-   ],
-   "chapter": "mods-menu#screen",
-   "path": [
-    "MODS",
-    "SCREEN"
-   ]
-  },
-  {
-   "id": "m-8f6776e998f2",
-   "interface": "modern",
-   "title": "SCREEN",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-8f6776e998f2.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "STOCK",
-     "rect": null
-    }
-   ],
-   "chapter": "mods-menu#screen",
-   "path": [
-    "MODS",
-    "SCREEN"
-   ]
-  },
-  {
-   "id": "m-b2f5f58bbc36",
-   "interface": "modern",
-   "title": "SCREEN",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-b2f5f58bbc36.webp",
+   "image": "nodes/m-f1a2506e1286.webp",
    "size": [
     800,
     480
    ],
    "focusables": [],
-   "chapter": "screen-and-themes#when-something-looks-wrong",
-   "path": [
-    "MODS",
-    "SCREEN"
-   ]
-  },
-  {
-   "id": "m-ba8325e4b796",
-   "interface": "modern",
-   "title": "SCREEN",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-ba8325e4b796.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "3-BAND COLOURS",
-     "rect": null
-    }
-   ],
-   "chapter": "getting-started#switch-on-the-player",
-   "path": [
-    "MODS",
-    "SCREEN"
-   ]
-  },
-  {
-   "id": "m-bdf85039fb2b",
-   "interface": "modern",
-   "title": "SCREEN",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-bdf85039fb2b.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "KEY BEFORE TITLE",
-     "rect": null
-    }
-   ],
-   "chapter": "performance#playing-key",
-   "path": [
-    "MODS",
-    "SCREEN"
-   ]
-  },
-  {
-   "id": "m-c3283e8a1efe",
-   "interface": "modern",
-   "title": "SCREEN",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-c3283e8a1efe.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "STEMS",
-     "rect": null
-    }
-   ],
    "chapter": "mods-menu#screen",
    "path": [
     "MODS",
@@ -11865,58 +12140,12 @@
    ]
   },
   {
-   "id": "m-c94c95c01e94",
+   "id": "m-f6c75a25367a",
    "interface": "modern",
    "title": "SCREEN",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/m-c94c95c01e94.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "3-BAND",
-     "rect": null
-    }
-   ],
-   "chapter": "mods-menu#screen",
-   "path": [
-    "MODS",
-    "SCREEN"
-   ]
-  },
-  {
-   "id": "m-ca5c8c14bd6b",
-   "interface": "modern",
-   "title": "SCREEN",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-ca5c8c14bd6b.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "STEMS",
-     "rect": null
-    }
-   ],
-   "chapter": "mods-menu#screen",
-   "path": [
-    "MODS",
-    "SCREEN"
-   ]
-  },
-  {
-   "id": "m-cb648277f04d",
-   "interface": "modern",
-   "title": "SCREEN",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-cb648277f04d.webp",
+   "image": "nodes/m-f6c75a25367a.webp",
    "size": [
     800,
     480
@@ -11934,134 +12163,19 @@
    ]
   },
   {
-   "id": "m-cf1767d3b30a",
+   "id": "m-fe9d3fd5170c",
    "interface": "modern",
    "title": "SCREEN",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/m-cf1767d3b30a.webp",
+   "image": "nodes/m-fe9d3fd5170c.webp",
    "size": [
     800,
     480
    ],
    "focusables": [
     {
-     "label": "LAMPS AND TITLES",
-     "rect": null
-    }
-   ],
-   "chapter": "mods-menu#screen",
-   "path": [
-    "MODS",
-    "SCREEN"
-   ]
-  },
-  {
-   "id": "m-cfde9e3baf0f",
-   "interface": "modern",
-   "title": "SCREEN",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-cfde9e3baf0f.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "KEY MATCH COLOURS",
-     "rect": null
-    }
-   ],
-   "chapter": "mods-menu#screen",
-   "path": [
-    "MODS",
-    "SCREEN"
-   ]
-  },
-  {
-   "id": "m-de1ea48456d1",
-   "interface": "modern",
-   "title": "SCREEN",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-de1ea48456d1.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "WHEEL",
-     "rect": null
-    }
-   ],
-   "chapter": "mods-menu#screen",
-   "path": [
-    "MODS",
-    "SCREEN"
-   ]
-  },
-  {
-   "id": "m-e6a8b37b6f2c",
-   "interface": "modern",
-   "title": "SCREEN",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-e6a8b37b6f2c.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "MUSICAL",
-     "rect": null
-    }
-   ],
-   "chapter": "mods-menu#screen",
-   "path": [
-    "MODS",
-    "SCREEN"
-   ]
-  },
-  {
-   "id": "m-f064d7a51ee9",
-   "interface": "modern",
-   "title": "SCREEN",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-f064d7a51ee9.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "4 DECKS",
-     "rect": null
-    }
-   ],
-   "chapter": "mods-menu#screen",
-   "path": [
-    "MODS",
-    "SCREEN"
-   ]
-  },
-  {
-   "id": "m-fafdba55883f",
-   "interface": "modern",
-   "title": "SCREEN",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-fafdba55883f.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "PLAYING KEY",
+     "label": "STEMS",
      "rect": null
     }
    ],
@@ -12997,12 +13111,26 @@
    ]
   },
   {
-   "id": "m-01848bd3cbe6",
+   "id": "m-34909194a5f5",
+   "interface": "modern",
+   "title": "SYSTEM READOUT",
+   "kind": "page",
+   "image": "nodes/m-34909194a5f5.webp",
+   "focusables": [],
+   "chapter": "screen-and-themes#system-readout",
+   "path": [
+    "MODS",
+    "SCREEN",
+    "SYSTEM READOUT"
+   ]
+  },
+  {
+   "id": "m-c9859aca7145",
    "interface": "modern",
    "title": "SYSTEM READOUT",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/m-01848bd3cbe6.webp",
+   "image": "nodes/m-c9859aca7145.webp",
    "size": [
     800,
     480
@@ -13016,26 +13144,12 @@
    ]
   },
   {
-   "id": "m-1978f8efb299",
-   "interface": "modern",
-   "title": "SYSTEM READOUT",
-   "kind": "page",
-   "image": "nodes/m-1978f8efb299.webp",
-   "focusables": [],
-   "chapter": "screen-and-themes#system-readout",
-   "path": [
-    "MODS",
-    "SCREEN",
-    "SYSTEM READOUT"
-   ]
-  },
-  {
-   "id": "m-6e205882fc02",
+   "id": "m-d1f4f3bba2ab",
    "interface": "modern",
    "title": "SYSTEM READOUT",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/m-6e205882fc02.webp",
+   "image": "nodes/m-d1f4f3bba2ab.webp",
    "size": [
     800,
     480
@@ -15753,40 +15867,6 @@
    ]
   },
   {
-   "id": "m-5fa7ca5258e5",
-   "interface": "modern",
-   "title": "PLAY",
-   "panel": 0,
-   "kind": "page",
-   "image": "nodes/m-5fa7ca5258e5.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [],
-   "chapter": "play-screen",
-   "path": [
-    "PLAY SCREEN"
-   ]
-  },
-  {
-   "id": "m-5fbc79cd5c18",
-   "interface": "modern",
-   "title": "PLAY",
-   "panel": 0,
-   "kind": "page",
-   "image": "nodes/m-5fbc79cd5c18.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [],
-   "chapter": "play-screen",
-   "path": [
-    "PLAY SCREEN"
-   ]
-  },
-  {
    "id": "m-60617c73bd63",
    "interface": "modern",
    "title": "PLAY",
@@ -16185,6 +16265,23 @@
    ]
   },
   {
+   "id": "m-8fc118d31273",
+   "interface": "modern",
+   "title": "PLAY",
+   "panel": 0,
+   "kind": "page",
+   "image": "nodes/m-8fc118d31273.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [],
+   "chapter": "play-screen",
+   "path": [
+    "PLAY SCREEN"
+   ]
+  },
+  {
    "id": "m-905f9e792180",
    "interface": "modern",
    "title": "PLAY",
@@ -16491,23 +16588,6 @@
    ]
   },
   {
-   "id": "m-b1d434f090d1",
-   "interface": "modern",
-   "title": "PLAY",
-   "panel": 0,
-   "kind": "page",
-   "image": "nodes/m-b1d434f090d1.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [],
-   "chapter": "play-screen",
-   "path": [
-    "PLAY SCREEN"
-   ]
-  },
-  {
    "id": "m-b28d5c696ffb",
    "interface": "modern",
    "title": "PLAY",
@@ -16531,6 +16611,23 @@
    "panel": 0,
    "kind": "page",
    "image": "nodes/m-b2b19f4be8ba.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [],
+   "chapter": "play-screen",
+   "path": [
+    "PLAY SCREEN"
+   ]
+  },
+  {
+   "id": "m-b309aceed20e",
+   "interface": "modern",
+   "title": "PLAY",
+   "panel": 0,
+   "kind": "page",
+   "image": "nodes/m-b309aceed20e.webp",
    "size": [
     800,
     480
@@ -16796,6 +16893,23 @@
    "panel": 0,
    "kind": "page",
    "image": "nodes/m-ca8353191146.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [],
+   "chapter": "play-screen",
+   "path": [
+    "PLAY SCREEN"
+   ]
+  },
+  {
+   "id": "m-caad9141feb7",
+   "interface": "modern",
+   "title": "PLAY",
+   "panel": 0,
+   "kind": "page",
+   "image": "nodes/m-caad9141feb7.webp",
    "size": [
     800,
     480
@@ -17576,12 +17690,12 @@
    ]
   },
   {
-   "id": "m-4e209b2b6d16",
+   "id": "m-665e1dfcf38f",
    "interface": "modern",
    "title": "SCREEN",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/m-4e209b2b6d16.webp",
+   "image": "nodes/m-665e1dfcf38f.webp",
    "size": [
     800,
     480
@@ -17593,12 +17707,12 @@
    ]
   },
   {
-   "id": "m-6d83be793806",
+   "id": "m-753a7dbde091",
    "interface": "modern",
    "title": "SCREEN",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/m-6d83be793806.webp",
+   "image": "nodes/m-753a7dbde091.webp",
    "size": [
     800,
     480
@@ -17610,24 +17724,12 @@
    ]
   },
   {
-   "id": "m-7e4241e54e6f",
-   "interface": "modern",
-   "title": "SCREEN",
-   "kind": "page",
-   "image": "nodes/m-7e4241e54e6f.webp",
-   "focusables": [],
-   "chapter": "mods-menu#screen",
-   "path": [
-    "SCREEN"
-   ]
-  },
-  {
-   "id": "m-81894ed4ef46",
+   "id": "m-7f3f73f802d4",
    "interface": "modern",
    "title": "SCREEN",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/m-81894ed4ef46.webp",
+   "image": "nodes/m-7f3f73f802d4.webp",
    "size": [
     800,
     480
@@ -17639,12 +17741,12 @@
    ]
   },
   {
-   "id": "m-c2e6dbf2ffaf",
+   "id": "m-9eb07b6b9346",
    "interface": "modern",
    "title": "SCREEN",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/m-c2e6dbf2ffaf.webp",
+   "image": "nodes/m-9eb07b6b9346.webp",
    "size": [
     800,
     480
@@ -17655,6 +17757,18 @@
      "rect": null
     }
    ],
+   "chapter": "mods-menu#screen",
+   "path": [
+    "SCREEN"
+   ]
+  },
+  {
+   "id": "m-c650830f3dd8",
+   "interface": "modern",
+   "title": "SCREEN",
+   "kind": "page",
+   "image": "nodes/m-c650830f3dd8.webp",
+   "focusables": [],
    "chapter": "mods-menu#screen",
    "path": [
     "SCREEN"
@@ -18059,62 +18173,11 @@
    ]
   },
   {
-   "id": "m-88afe39b0a36",
-   "interface": "modern",
-   "title": "UTILITY",
-   "panel": 0,
-   "kind": "page",
-   "image": "nodes/m-88afe39b0a36.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [],
-   "chapter": "mods-menu#modern-utility",
-   "path": [
-    "UTILITY"
-   ]
-  },
-  {
-   "id": "m-99dfb4a83fea",
+   "id": "m-b01eefbbb33b",
    "interface": "modern",
    "title": "UTILITY",
    "kind": "page",
-   "image": "nodes/m-99dfb4a83fea.webp",
-   "focusables": [],
-   "chapter": "mods-menu#modern-utility",
-   "path": [
-    "UTILITY"
-   ]
-  },
-  {
-   "id": "m-bdfb3b5beb75",
-   "interface": "modern",
-   "title": "UTILITY",
-   "panel": 0,
-   "kind": "page",
-   "image": "nodes/m-bdfb3b5beb75.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [],
-   "chapter": "hardware#browse-section-keys",
-   "path": [
-    "UTILITY"
-   ]
-  },
-  {
-   "id": "m-fda7a273ef33",
-   "interface": "modern",
-   "title": "UTILITY",
-   "panel": 0,
-   "kind": "page",
-   "image": "nodes/m-fda7a273ef33.webp",
-   "size": [
-    800,
-    480
-   ],
+   "image": "nodes/m-b01eefbbb33b.webp",
    "focusables": [],
    "chapter": "mods-menu#modern-utility",
    "path": [
@@ -18124,27 +18187,27 @@
  ],
  "edges": [
   {
-   "from": "c-022966f747b2",
-   "to": "c-fdba0ee2caa7",
+   "from": "c-01d063d3a9b5",
+   "to": "c-5699deed8397",
    "control": "touch",
    "action": "tap",
-   "target": "GAME BOY COLOR DARK",
+   "target": "SUPER NINTENDO",
    "rect": null
   },
   {
-   "from": "c-0d214469d352",
-   "to": "c-b94a7ee20b15",
+   "from": "c-04c5d5aa3e88",
+   "to": "c-d2bf25ec16a8",
    "control": "touch",
    "action": "tap",
-   "target": "MOCHA",
+   "target": "WINDOWS 95 DARK",
    "rect": null
   },
   {
-   "from": "c-125fb6bd4159",
-   "to": "c-c704ef5e6f9c",
+   "from": "c-105f6aded0ae",
+   "to": "c-924b9e5da937",
    "control": "touch",
    "action": "tap",
-   "target": "4 DECKS",
+   "target": "3-BAND",
    "rect": null
   },
   {
@@ -18161,51 +18224,51 @@
    ]
   },
   {
-   "from": "c-1eedd69f8a35",
-   "to": "c-8e533175b41b",
+   "from": "c-1881ee511340",
+   "to": "c-34fe1dca3fbc",
+   "control": "touch",
+   "action": "tap",
+   "target": "KEY MATCH COLOURS",
+   "rect": null
+  },
+  {
+   "from": "c-1d935883d1a7",
+   "to": "c-ee86e83352fb",
+   "control": "ROTARY SELECTOR",
+   "action": "push",
+   "target": null,
+   "rect": null
+  },
+  {
+   "from": "c-2250c947dd6a",
+   "to": "c-1d935883d1a7",
+   "control": "ROTARY SELECTOR",
+   "action": "turn+",
+   "target": null,
+   "rect": null
+  },
+  {
+   "from": "c-296d1187b0f4",
+   "to": "c-ee86e83352fb",
    "control": "touch",
    "action": "tap",
    "target": "CYBERPUNK",
    "rect": null
   },
   {
-   "from": "c-33951e8296ab",
-   "to": "c-d52d24d5c0df",
+   "from": "c-31f40621a32d",
+   "to": "c-41d48c66ab56",
    "control": "touch",
    "action": "tap",
-   "target": "ANALOG",
+   "target": "MOCHA",
    "rect": null
   },
   {
-   "from": "c-3440124f3aec",
-   "to": "c-52a8fb240664",
+   "from": "c-34fe1dca3fbc",
+   "to": "c-803189e4f1ff",
    "control": "touch",
    "action": "tap",
-   "target": "THEME",
-   "rect": null
-  },
-  {
-   "from": "c-3440124f3aec",
-   "to": "c-5fdd2e5be5a9",
-   "control": "touch",
-   "action": "tap",
-   "target": "2 DECKS",
-   "rect": null
-  },
-  {
-   "from": "c-3440124f3aec",
-   "to": "m-ba8325e4b796",
-   "control": "touch",
-   "action": "tap",
-   "target": "MODERN",
-   "rect": null
-  },
-  {
-   "from": "c-3805b0039c5d",
-   "to": "c-33951e8296ab",
-   "control": "touch",
-   "action": "tap",
-   "target": "MATRIX",
+   "target": "KEY BEFORE TITLE",
    "rect": null
   },
   {
@@ -18222,51 +18285,43 @@
    ]
   },
   {
-   "from": "c-3d51589bd3d0",
-   "to": "c-74140efbe033",
+   "from": "c-41d48c66ab56",
+   "to": "c-fa887c83d7c7",
    "control": "touch",
    "action": "tap",
-   "target": "GAME BOY COLOR",
+   "target": "AURORA",
    "rect": null
   },
   {
-   "from": "c-47bd40634c57",
-   "to": "c-8688b1d7f5a4",
+   "from": "c-4cfd2e79e6f0",
+   "to": "c-cf57ee2ef1b5",
    "control": "touch",
    "action": "tap",
-   "target": "SUPER NINTENDO DARK",
+   "target": "LIQUID GLASS",
    "rect": null
   },
   {
-   "from": "c-4a72ee377c6c",
-   "to": "c-b5b3248a48d9",
+   "from": "c-5699deed8397",
+   "to": "c-c9f907802423",
    "control": "touch",
    "action": "tap",
-   "target": "SANDSTONE",
+   "target": "WINDOWS 95",
    "rect": null
   },
   {
-   "from": "c-500dfb9c197e",
-   "to": "c-c96f778fec00",
+   "from": "c-579117617021",
+   "to": "c-cae26f0eb26c",
    "control": "touch",
    "action": "tap",
-   "target": "CLOSE",
+   "target": "AQUA / ITUNES",
    "rect": null
   },
   {
-   "from": "c-52a8fb240664",
-   "to": "c-1eedd69f8a35",
+   "from": "c-589d216daeb5",
+   "to": "c-4cfd2e79e6f0",
    "control": "touch",
    "action": "tap",
-   "target": "WHITE",
-   "rect": null
-  },
-  {
-   "from": "c-52a8fb240664",
-   "to": "c-8ed5f2d7157f",
-   "control": "ROTARY SELECTOR",
-   "action": "turn+",
-   "target": null,
+   "target": "GAME BOY DMG DARK",
    "rect": null
   },
   {
@@ -18283,51 +18338,27 @@
    ]
   },
   {
-   "from": "c-5fdd2e5be5a9",
-   "to": "c-125fb6bd4159",
+   "from": "c-60ca3530fb27",
+   "to": "c-a416daeb63ac",
    "control": "touch",
    "action": "tap",
-   "target": "4 DECKS",
+   "target": "WHEEL",
    "rect": null
   },
   {
-   "from": "c-666af6bf6a24",
-   "to": "c-71785b2ad4b0",
+   "from": "c-65acbc1963bd",
+   "to": "c-df8067955e13",
    "control": "touch",
    "action": "tap",
-   "target": "AS ON THE USB",
+   "target": "MATRIX",
    "rect": null
   },
   {
-   "from": "c-69238be14895",
-   "to": "c-b0ad359032bd",
+   "from": "c-71ae892b6858",
+   "to": "c-65acbc1963bd",
    "control": "touch",
    "action": "tap",
-   "target": "LIQUID GLASS DARK",
-   "rect": null
-  },
-  {
-   "from": "c-6e55c581cd19",
-   "to": "c-fd90518e7e92",
-   "control": "touch",
-   "action": "tap",
-   "target": "PLAYING KEY",
-   "rect": null
-  },
-  {
-   "from": "c-71785b2ad4b0",
-   "to": "c-cda85b65f0e4",
-   "control": "touch",
-   "action": "tap",
-   "target": "MUSICAL",
-   "rect": null
-  },
-  {
-   "from": "c-74140efbe033",
-   "to": "c-f00841aa20a8",
-   "control": "touch",
-   "action": "tap",
-   "target": "AQUA / ITUNES",
+   "target": "LCARS",
    "rect": null
   },
   {
@@ -18344,11 +18375,19 @@
    ]
   },
   {
-   "from": "c-8688b1d7f5a4",
-   "to": "c-022966f747b2",
+   "from": "c-7b2dc796d5d8",
+   "to": "c-f9e13ffe18dc",
    "control": "touch",
    "action": "tap",
-   "target": "WINDOWS 95 DARK",
+   "target": "AS ON THE USB",
+   "rect": null
+  },
+  {
+   "from": "c-803189e4f1ff",
+   "to": "c-c96f778fec00",
+   "control": "touch",
+   "action": "tap",
+   "target": "CLOSE",
    "rect": null
   },
   {
@@ -18365,35 +18404,19 @@
    ]
   },
   {
-   "from": "c-8c9dd25cfaf2",
-   "to": "c-666af6bf6a24",
+   "from": "c-924b9e5da937",
+   "to": "c-7b2dc796d5d8",
    "control": "touch",
    "action": "tap",
    "target": "STEMS",
    "rect": null
   },
   {
-   "from": "c-8d79b6597e23",
-   "to": "c-69238be14895",
+   "from": "c-944bd7a48925",
+   "to": "c-04c5d5aa3e88",
    "control": "touch",
    "action": "tap",
-   "target": "LIQUID GLASS",
-   "rect": null
-  },
-  {
-   "from": "c-8e533175b41b",
-   "to": "c-0d214469d352",
-   "control": "touch",
-   "action": "tap",
-   "target": "NEON",
-   "rect": null
-  },
-  {
-   "from": "c-8ed5f2d7157f",
-   "to": "c-da874464da36",
-   "control": "ROTARY SELECTOR",
-   "action": "turn+",
-   "target": null,
+   "target": "SUPER NINTENDO DARK",
    "rect": null
   },
   {
@@ -18410,19 +18433,59 @@
    ]
   },
   {
-   "from": "c-960cc88b8aa1",
-   "to": "c-500dfb9c197e",
+   "from": "c-97286e95fb6e",
+   "to": "c-105f6aded0ae",
    "control": "touch",
    "action": "tap",
-   "target": "KEY BEFORE TITLE",
+   "target": "STOCK",
    "rect": null
   },
   {
-   "from": "c-9eebb5d54dba",
-   "to": "c-e1bafdbeea85",
+   "from": "c-9a8e6fb40a5a",
+   "to": "c-589d216daeb5",
    "control": "touch",
    "action": "tap",
-   "target": "SUPER NINTENDO",
+   "target": "GAME BOY DMG",
+   "rect": null
+  },
+  {
+   "from": "c-a367ff5c6e82",
+   "to": "c-ae9a077aeec4",
+   "control": "touch",
+   "action": "tap",
+   "target": "2 DECKS",
+   "rect": null
+  },
+  {
+   "from": "c-a367ff5c6e82",
+   "to": "c-e2eb64da93f6",
+   "control": "touch",
+   "action": "tap",
+   "target": "THEME",
+   "rect": null
+  },
+  {
+   "from": "c-a367ff5c6e82",
+   "to": "m-9481cdf28190",
+   "control": "touch",
+   "action": "tap",
+   "target": "MODERN",
+   "rect": null
+  },
+  {
+   "from": "c-a416daeb63ac",
+   "to": "c-1881ee511340",
+   "control": "touch",
+   "action": "tap",
+   "target": "PLAYING KEY",
+   "rect": null
+  },
+  {
+   "from": "c-ae9a077aeec4",
+   "to": "c-fe147b252ed5",
+   "control": "touch",
+   "action": "tap",
+   "target": "4 DECKS",
    "rect": null
   },
   {
@@ -18437,22 +18500,6 @@
     40,
     40
    ]
-  },
-  {
-   "from": "c-b0ad359032bd",
-   "to": "c-3805b0039c5d",
-   "control": "touch",
-   "action": "tap",
-   "target": "LCARS",
-   "rect": null
-  },
-  {
-   "from": "c-b5b3248a48d9",
-   "to": "c-9eebb5d54dba",
-   "control": "touch",
-   "action": "tap",
-   "target": "GAME BOY",
-   "rect": null
   },
   {
    "from": "c-b771720ae437",
@@ -18481,51 +18528,75 @@
    ]
   },
   {
-   "from": "c-b94a7ee20b15",
-   "to": "c-4a72ee377c6c",
+   "from": "c-b922eff8026b",
+   "to": "c-01d063d3a9b5",
    "control": "touch",
    "action": "tap",
-   "target": "AURORA",
+   "target": "GAME BOY",
    "rect": null
   },
   {
-   "from": "c-c5527c6bbd31",
-   "to": "c-8d79b6597e23",
+   "from": "c-c9f907802423",
+   "to": "c-579117617021",
    "control": "touch",
    "action": "tap",
-   "target": "GAME BOY DMG DARK",
+   "target": "GAME BOY COLOR",
    "rect": null
   },
   {
-   "from": "c-c704ef5e6f9c",
-   "to": "c-f51837044612",
+   "from": "c-cae26f0eb26c",
+   "to": "c-944bd7a48925",
    "control": "touch",
    "action": "tap",
-   "target": "STOCK",
+   "target": "GAME BOY DARK",
    "rect": null
   },
   {
-   "from": "c-cda85b65f0e4",
-   "to": "c-6e55c581cd19",
+   "from": "c-cf57ee2ef1b5",
+   "to": "c-71ae892b6858",
    "control": "touch",
    "action": "tap",
-   "target": "WHEEL",
+   "target": "LIQUID GLASS DARK",
    "rect": null
   },
   {
-   "from": "c-da874464da36",
-   "to": "c-8e533175b41b",
+   "from": "c-d2bf25ec16a8",
+   "to": "c-d2f785044e55",
+   "control": "touch",
+   "action": "tap",
+   "target": "GAME BOY COLOR DARK",
+   "rect": null
+  },
+  {
+   "from": "c-d2f785044e55",
+   "to": "c-9a8e6fb40a5a",
+   "control": "touch",
+   "action": "tap",
+   "target": "AQUA / ITUNES DARK",
+   "rect": null
+  },
+  {
+   "from": "c-df8067955e13",
+   "to": "c-1fdac263999b",
+   "control": "touch",
+   "action": "tap",
+   "target": "ANALOG",
+   "rect": null
+  },
+  {
+   "from": "c-e2eb64da93f6",
+   "to": "c-2250c947dd6a",
    "control": "ROTARY SELECTOR",
-   "action": "push",
+   "action": "turn+",
    "target": null,
    "rect": null
   },
   {
-   "from": "c-e1bafdbeea85",
-   "to": "c-3d51589bd3d0",
+   "from": "c-e2eb64da93f6",
+   "to": "c-296d1187b0f4",
    "control": "touch",
    "action": "tap",
-   "target": "WINDOWS 95",
+   "target": "WHITE",
    "rect": null
   },
   {
@@ -18542,43 +18613,35 @@
    ]
   },
   {
-   "from": "c-f00841aa20a8",
-   "to": "c-47bd40634c57",
+   "from": "c-ee86e83352fb",
+   "to": "c-31f40621a32d",
    "control": "touch",
    "action": "tap",
-   "target": "GAME BOY DARK",
+   "target": "NEON",
    "rect": null
   },
   {
-   "from": "c-f51837044612",
-   "to": "c-8c9dd25cfaf2",
+   "from": "c-f9e13ffe18dc",
+   "to": "c-60ca3530fb27",
    "control": "touch",
    "action": "tap",
-   "target": "3-BAND",
+   "target": "MUSICAL",
    "rect": null
   },
   {
-   "from": "c-fbf55fdac942",
-   "to": "c-c5527c6bbd31",
+   "from": "c-fa887c83d7c7",
+   "to": "c-b922eff8026b",
    "control": "touch",
    "action": "tap",
-   "target": "GAME BOY DMG",
+   "target": "SANDSTONE",
    "rect": null
   },
   {
-   "from": "c-fd90518e7e92",
-   "to": "c-960cc88b8aa1",
+   "from": "c-fe147b252ed5",
+   "to": "c-97286e95fb6e",
    "control": "touch",
    "action": "tap",
-   "target": "KEY MATCH COLOURS",
-   "rect": null
-  },
-  {
-   "from": "c-fdba0ee2caa7",
-   "to": "c-fbf55fdac942",
-   "control": "touch",
-   "action": "tap",
-   "target": "AQUA / ITUNES DARK",
+   "target": "4 DECKS",
    "rect": null
   },
   {
@@ -18611,18 +18674,18 @@
    "rect": null
   },
   {
+   "from": "m-013d9e927191",
+   "to": "m-46b65199d8c7",
+   "control": "touch",
+   "action": "tap",
+   "target": "KEY BEFORE TITLE",
+   "rect": null
+  },
+  {
    "from": "m-015dfbe80ac9",
    "to": "m-515bcaaf8b98",
    "control": "LOAD",
    "action": "press",
-   "target": null,
-   "rect": null
-  },
-  {
-   "from": "m-01848bd3cbe6",
-   "to": "m-6e205882fc02",
-   "control": "ROTARY SELECTOR",
-   "action": "turn+",
    "target": null,
    "rect": null
   },
@@ -18699,14 +18762,6 @@
    "rect": null
   },
   {
-   "from": "m-08580b27a822",
-   "to": "m-41b56ee55111",
-   "control": "ROTARY SELECTOR",
-   "action": "turn+",
-   "target": null,
-   "rect": null
-  },
-  {
    "from": "m-08ff8264f094",
    "to": "m-09fe3ad72c54",
    "control": "touch",
@@ -18736,6 +18791,38 @@
    "control": "touch",
    "action": "tap",
    "target": "keyboard",
+   "rect": null
+  },
+  {
+   "from": "m-0ab0397e50e3",
+   "to": "m-17c7a5acfb87",
+   "control": "touch",
+   "action": "tap",
+   "target": "PLAY",
+   "rect": null
+  },
+  {
+   "from": "m-0ab0397e50e3",
+   "to": "m-19cb1df9c31d",
+   "control": "ROTARY SELECTOR",
+   "action": "turn+",
+   "target": null,
+   "rect": null
+  },
+  {
+   "from": "m-0ab0397e50e3",
+   "to": "m-8edc1ccc29ef",
+   "control": "touch",
+   "action": "tap",
+   "target": "HOME",
+   "rect": null
+  },
+  {
+   "from": "m-0ab0397e50e3",
+   "to": "m-d696e7721a38",
+   "control": "BACK",
+   "action": "press",
+   "target": null,
    "rect": null
   },
   {
@@ -18869,6 +18956,14 @@
    "rect": null
   },
   {
+   "from": "m-1014b727c173",
+   "to": "m-b0a74c67cf28",
+   "control": "touch",
+   "action": "tap",
+   "target": "VJ.TOOLS SCREEN",
+   "rect": null
+  },
+  {
    "from": "m-10211c86a050",
    "to": "m-b8db0fc880d3",
    "control": "ROTARY SELECTOR",
@@ -18914,6 +19009,14 @@
    "control": "touch",
    "action": "tap",
    "target": "2",
+   "rect": null
+  },
+  {
+   "from": "m-12bcad75edbc",
+   "to": "m-c88d21f501b2",
+   "control": "touch",
+   "action": "tap",
+   "target": "ITS OWN JOB",
    "rect": null
   },
   {
@@ -18981,19 +19084,11 @@
    "rect": null
   },
   {
-   "from": "m-15f930bae8dc",
-   "to": "m-298bc468fc70",
+   "from": "m-155de944da35",
+   "to": "m-423bbbac243f",
    "control": "touch",
    "action": "tap",
-   "target": "KEY BEFORE TITLE",
-   "rect": null
-  },
-  {
-   "from": "m-1685a3cd7916",
-   "to": "m-89784cbdf28b",
-   "control": "touch",
-   "action": "tap",
-   "target": "VJ.TOOLS SCREEN",
+   "target": "4 LIVE TEST",
    "rect": null
   },
   {
@@ -19030,6 +19125,14 @@
   },
   {
    "from": "m-17c7a5acfb87",
+   "to": "m-0ab0397e50e3",
+   "control": "MENU",
+   "action": "hold",
+   "target": null,
+   "rect": null
+  },
+  {
+   "from": "m-17c7a5acfb87",
    "to": "m-1e51557f6528",
    "control": "ROTARY SELECTOR",
    "action": "turn+",
@@ -19046,7 +19149,7 @@
   },
   {
    "from": "m-17c7a5acfb87",
-   "to": "m-91997eb49814",
+   "to": "m-3e119bd66f72",
    "control": "touch",
    "action": "tap",
    "target": "BUTTON ABOVE LINK",
@@ -19109,11 +19212,19 @@
    "rect": null
   },
   {
-   "from": "m-1a5e71e72368",
-   "to": "m-eb6c391f877b",
-   "control": "touch",
-   "action": "tap",
-   "target": "ITS OWN JOB",
+   "from": "m-19cb1df9c31d",
+   "to": "m-35c12ca1ddae",
+   "control": "ROTARY SELECTOR",
+   "action": "push",
+   "target": null,
+   "rect": null
+  },
+  {
+   "from": "m-19cb1df9c31d",
+   "to": "m-e9c6efa3531c",
+   "control": "BACK",
+   "action": "press",
+   "target": null,
    "rect": null
   },
   {
@@ -19237,14 +19348,6 @@
    "rect": null
   },
   {
-   "from": "m-1eea400bf0d3",
-   "to": "m-3006142ff5e0",
-   "control": "ROTARY SELECTOR",
-   "action": "turn+",
-   "target": null,
-   "rect": null
-  },
-  {
    "from": "m-1f7bc9e415e1",
    "to": "m-7b5f1a0ee260",
    "control": "touch",
@@ -19301,19 +19404,19 @@
    "rect": null
   },
   {
-   "from": "m-21fc65b7869e",
-   "to": "m-bdf85039fb2b",
-   "control": "touch",
-   "action": "tap",
-   "target": "KEY MATCH COLOURS",
-   "rect": null
-  },
-  {
    "from": "m-22d3c4ff8be4",
    "to": "m-72278a2ccd41",
    "control": "ROTARY SELECTOR",
    "action": "turn+",
    "target": null,
+   "rect": null
+  },
+  {
+   "from": "m-23885a68063d",
+   "to": "m-9de0843e04ff",
+   "control": "touch",
+   "action": "tap",
+   "target": "INTERFACE",
    "rect": null
   },
   {
@@ -19373,6 +19476,14 @@
    "rect": null
   },
   {
+   "from": "m-25d8ae67c7ec",
+   "to": "m-4a217864f390",
+   "control": "touch",
+   "action": "tap",
+   "target": "2 FOLDERS",
+   "rect": null
+  },
+  {
    "from": "m-2616e8598c9e",
    "to": "m-993971174070",
    "control": "touch",
@@ -19389,6 +19500,14 @@
    "rect": null
   },
   {
+   "from": "m-266ad620fa97",
+   "to": "m-fe9d3fd5170c",
+   "control": "touch",
+   "action": "tap",
+   "target": "3-BAND",
+   "rect": null
+  },
+  {
    "from": "m-2690255cc652",
    "to": "m-b230b846b111",
    "control": "ROTARY SELECTOR",
@@ -19397,16 +19516,8 @@
    "rect": null
   },
   {
-   "from": "m-26a1558167f0",
-   "to": "m-58e145707416",
-   "control": "touch",
-   "action": "tap",
-   "target": "CHECK AGAIN",
-   "rect": null
-  },
-  {
-   "from": "m-26a1558167f0",
-   "to": "m-b4b8f6144595",
+   "from": "m-26f7ab18f1d8",
+   "to": "m-bfabd011a75d",
    "control": "ROTARY SELECTOR",
    "action": "turn+",
    "target": null,
@@ -19450,6 +19561,14 @@
    "control": "ROTARY SELECTOR",
    "action": "turn+",
    "target": null,
+   "rect": null
+  },
+  {
+   "from": "m-2aa54bb15eac",
+   "to": "m-38e5588c1a2d",
+   "control": "touch",
+   "action": "tap",
+   "target": "RGB",
    "rect": null
   },
   {
@@ -19533,6 +19652,14 @@
    "rect": null
   },
   {
+   "from": "m-2e3624127305",
+   "to": "m-4e79513934ae",
+   "control": "touch",
+   "action": "tap",
+   "target": "4 DECKS",
+   "rect": null
+  },
+  {
    "from": "m-2e564a8906cd",
    "to": "m-c1be05fdce43",
    "control": "touch",
@@ -19549,19 +19676,19 @@
    "rect": null
   },
   {
+   "from": "m-2e9c9e177d38",
+   "to": "m-34314f4f7e00",
+   "control": "touch",
+   "action": "tap",
+   "target": "STEMS",
+   "rect": null
+  },
+  {
    "from": "m-2f91e032714b",
    "to": "m-bc4c0343e990",
    "control": "touch",
    "action": "tap",
    "target": "I TESTED IT / DONE",
-   "rect": null
-  },
-  {
-   "from": "m-3006142ff5e0",
-   "to": "m-e8033d13706f",
-   "control": "BACK",
-   "action": "press",
-   "target": null,
    "rect": null
   },
   {
@@ -19610,6 +19737,14 @@
    "control": "touch",
    "action": "tap",
    "target": "USB STEMS",
+   "rect": null
+  },
+  {
+   "from": "m-30cc512ba762",
+   "to": "m-2ef17cc75fe2",
+   "control": "ROTARY SELECTOR",
+   "action": "turn+",
+   "target": null,
    "rect": null
   },
   {
@@ -19682,6 +19817,14 @@
    "rect": null
   },
   {
+   "from": "m-34314f4f7e00",
+   "to": "m-4b8e5ce0e98d",
+   "control": "touch",
+   "action": "tap",
+   "target": "DECK VIEW",
+   "rect": null
+  },
+  {
    "from": "m-34beacfedcf7",
    "to": "m-380c8fe2d8dd",
    "control": "BACK",
@@ -19714,6 +19857,14 @@
    "rect": null
   },
   {
+   "from": "m-34f689460692",
+   "to": "m-84da0d4d59b4",
+   "control": "touch",
+   "action": "tap",
+   "target": "AS ON THE USB",
+   "rect": null
+  },
+  {
    "from": "m-34fd87804baf",
    "to": "m-6f425c586d29",
    "control": "touch",
@@ -19727,6 +19878,14 @@
    "control": "jog wheel",
    "action": "input",
    "target": "left deck",
+   "rect": null
+  },
+  {
+   "from": "m-35c12ca1ddae",
+   "to": "m-19cb1df9c31d",
+   "control": "ROTARY SELECTOR",
+   "action": "push",
+   "target": null,
    "rect": null
   },
   {
@@ -19859,6 +20018,14 @@
   },
   {
    "from": "m-380c8fe2d8dd",
+   "to": "m-b01eefbbb33b",
+   "control": "MENU",
+   "action": "hold",
+   "target": null,
+   "rect": null
+  },
+  {
+   "from": "m-380c8fe2d8dd",
    "to": "m-b7efc6b2e2ca",
    "control": "PLAY",
    "action": "press",
@@ -19870,14 +20037,6 @@
    "to": "m-b91e480e5ba8",
    "control": "BROWSE",
    "action": "press",
-   "target": null,
-   "rect": null
-  },
-  {
-   "from": "m-380c8fe2d8dd",
-   "to": "m-bdfb3b5beb75",
-   "control": "MENU",
-   "action": "hold",
    "target": null,
    "rect": null
   },
@@ -19930,6 +20089,14 @@
    "rect": null
   },
   {
+   "from": "m-38e5588c1a2d",
+   "to": "m-67db2a3e4593",
+   "control": "touch",
+   "action": "tap",
+   "target": "3-BAND",
+   "rect": null
+  },
+  {
    "from": "m-396360c3980f",
    "to": "m-ff5eb13ac198",
    "control": "ROTARY SELECTOR",
@@ -19959,6 +20126,14 @@
    "control": "ROTARY SELECTOR",
    "action": "push",
    "target": "LOAD TRACK INTO RAM",
+   "rect": null
+  },
+  {
+   "from": "m-3b80dac59968",
+   "to": "m-8d206748adfa",
+   "control": "touch",
+   "action": "tap",
+   "target": "DECK VIEW",
    "rect": null
   },
   {
@@ -20007,14 +20182,6 @@
    "rect": null
   },
   {
-   "from": "m-3ce671ab9d61",
-   "to": "m-21fc65b7869e",
-   "control": "touch",
-   "action": "tap",
-   "target": "PLAYING KEY",
-   "rect": null
-  },
-  {
    "from": "m-3d32c24db223",
    "to": "m-d8d1db7866cc",
    "control": "touch",
@@ -20040,18 +20207,26 @@
   },
   {
    "from": "m-3dc67f48ee0f",
-   "to": "m-6215ed1cbade",
+   "to": "m-ef355e869960",
    "control": "ROTARY SELECTOR",
    "action": "push",
    "target": "SCREEN",
    "rect": null
   },
   {
-   "from": "m-3e45f8c24576",
-   "to": "m-c3283e8a1efe",
+   "from": "m-3e119bd66f72",
+   "to": "m-5b48600c5891",
    "control": "touch",
    "action": "tap",
-   "target": "3-BAND",
+   "target": "MODS MENU",
+   "rect": null
+  },
+  {
+   "from": "m-3e119bd66f72",
+   "to": "m-aa73161c46d3",
+   "control": "ROTARY SELECTOR",
+   "action": "turn+",
+   "target": null,
    "rect": null
   },
   {
@@ -20172,19 +20347,19 @@
    "rect": null
   },
   {
-   "from": "m-41b56ee55111",
-   "to": "m-db729c48a43f",
-   "control": "ROTARY SELECTOR",
-   "action": "turn+",
-   "target": null,
-   "rect": null
-  },
-  {
    "from": "m-4205b9ba2fc1",
    "to": "m-26cd5a5e450e",
    "control": "LOAD",
    "action": "press",
    "target": null,
+   "rect": null
+  },
+  {
+   "from": "m-423bbbac243f",
+   "to": "m-c50d4dbb2ae1",
+   "control": "touch",
+   "action": "tap",
+   "target": "RUN TEST APP",
    "rect": null
   },
   {
@@ -20276,11 +20451,11 @@
    "rect": null
   },
   {
-   "from": "m-48cbf43c541e",
-   "to": "m-3a48d20670aa",
+   "from": "m-48a8d43f2b3a",
+   "to": "m-ced21ead3d0b",
    "control": "touch",
    "action": "tap",
-   "target": "NOTHING",
+   "target": "LAMPS AND TITLES",
    "rect": null
   },
   {
@@ -20321,6 +20496,14 @@
    "control": "touch",
    "action": "tap",
    "target": "keyboard t",
+   "rect": null
+  },
+  {
+   "from": "m-4a217864f390",
+   "to": "m-7eb4f17905ec",
+   "control": "touch",
+   "action": "tap",
+   "target": "START ON USB INSERT",
    "rect": null
   },
   {
@@ -20372,11 +20555,11 @@
    "rect": null
   },
   {
-   "from": "m-4b8fdbb95ce0",
-   "to": "m-1eea400bf0d3",
-   "control": "ROTARY SELECTOR",
-   "action": "turn+",
-   "target": null,
+   "from": "m-4b8e5ce0e98d",
+   "to": "m-7a1e8804daff",
+   "control": "touch",
+   "action": "tap",
+   "target": "MODS OFF",
    "rect": null
   },
   {
@@ -20412,14 +20595,6 @@
    "rect": null
   },
   {
-   "from": "m-4d544a810164",
-   "to": "m-48cbf43c541e",
-   "control": "touch",
-   "action": "tap",
-   "target": "DECK VIEW",
-   "rect": null
-  },
-  {
    "from": "m-4d5eda01f68b",
    "to": "m-5ea5749b75bb",
    "control": "touch",
@@ -20449,6 +20624,14 @@
    "control": "touch",
    "action": "tap",
    "target": "BLUE",
+   "rect": null
+  },
+  {
+   "from": "m-4e79513934ae",
+   "to": "m-968fff4054f5",
+   "control": "touch",
+   "action": "tap",
+   "target": "4 DECKS",
    "rect": null
   },
   {
@@ -20542,14 +20725,6 @@
    "rect": null
   },
   {
-   "from": "m-50249481301b",
-   "to": "m-f064d7a51ee9",
-   "control": "touch",
-   "action": "tap",
-   "target": "4 DECKS",
-   "rect": null
-  },
-  {
    "from": "m-5031e1310f6e",
    "to": "m-378e566c6dae",
    "control": "ROTARY SELECTOR",
@@ -20587,14 +20762,6 @@
    "rect": null
   },
   {
-   "from": "m-51abcc2b53bf",
-   "to": "m-e4e14123ff3d",
-   "control": "touch",
-   "action": "tap",
-   "target": "MODS MENU",
-   "rect": null
-  },
-  {
    "from": "m-523c13b9d1ed",
    "to": "m-ebba788d25dd",
    "control": "LOAD",
@@ -20603,11 +20770,19 @@
    "rect": null
   },
   {
-   "from": "m-52dc3fec5a49",
-   "to": "m-682bbd7ef981",
-   "control": "touch",
-   "action": "tap",
-   "target": "INTERFACE",
+   "from": "m-52cc4d2d0baf",
+   "to": "m-26f7ab18f1d8",
+   "control": "ROTARY SELECTOR",
+   "action": "turn+",
+   "target": null,
+   "rect": null
+  },
+  {
+   "from": "m-52e1260a2148",
+   "to": "m-f1a2506e1286",
+   "control": "ROTARY SELECTOR",
+   "action": "turn+",
+   "target": null,
    "rect": null
   },
   {
@@ -20768,27 +20943,11 @@
    "rect": null
   },
   {
-   "from": "m-583e4af55b63",
-   "to": "m-c61da1dc01fc",
-   "control": "ROTARY SELECTOR",
-   "action": "turn+",
-   "target": null,
-   "rect": null
-  },
-  {
    "from": "m-5886766049a5",
    "to": "m-d6c1dccbbf0b",
    "control": "touch",
    "action": "tap",
    "target": "NEXT: TAGLINE",
-   "rect": null
-  },
-  {
-   "from": "m-58e145707416",
-   "to": "m-6a71d50ae3b5",
-   "control": "touch",
-   "action": "tap",
-   "target": "2 FOLDERS",
    "rect": null
   },
   {
@@ -20840,11 +20999,11 @@
    "rect": null
   },
   {
-   "from": "m-5ac0235a9b84",
-   "to": "m-bb4a648698ed",
+   "from": "m-5b48600c5891",
+   "to": "m-23885a68063d",
    "control": "touch",
    "action": "tap",
-   "target": "CLOSE",
+   "target": "ITS OWN JOB",
    "rect": null
   },
   {
@@ -20866,6 +21025,14 @@
   {
    "from": "m-5bd51129085e",
    "to": "m-e9c6efa3531c",
+   "control": "LOAD",
+   "action": "press",
+   "target": null,
+   "rect": null
+  },
+  {
+   "from": "m-5be074cd942a",
+   "to": "m-8fc118d31273",
    "control": "LOAD",
    "action": "press",
    "target": null,
@@ -20949,14 +21116,6 @@
    "rect": null
   },
   {
-   "from": "m-5fbc79cd5c18",
-   "to": "m-82660c1b1dc6",
-   "control": "BROWSE",
-   "action": "press",
-   "target": null,
-   "rect": null
-  },
-  {
    "from": "m-5fc6d5aee923",
    "to": "m-5e64837bb4c4",
    "control": "touch",
@@ -20968,6 +21127,14 @@
     40,
     40
    ]
+  },
+  {
+   "from": "m-60357c380bba",
+   "to": "m-e9c6efa3531c",
+   "control": "MENU",
+   "action": "press",
+   "target": null,
+   "rect": null
   },
   {
    "from": "m-60617c73bd63",
@@ -20991,14 +21158,6 @@
    "control": "ROTARY SELECTOR",
    "action": "turn+",
    "target": null,
-   "rect": null
-  },
-  {
-   "from": "m-60b282ec227b",
-   "to": "m-3e45f8c24576",
-   "control": "touch",
-   "action": "tap",
-   "target": "RGB",
    "rect": null
   },
   {
@@ -21071,78 +21230,6 @@
    "rect": null
   },
   {
-   "from": "m-6215ed1cbade",
-   "to": "c-3440124f3aec",
-   "control": "touch",
-   "action": "tap",
-   "target": "CLASSIC",
-   "rect": null
-  },
-  {
-   "from": "m-6215ed1cbade",
-   "to": "m-01848bd3cbe6",
-   "control": "touch",
-   "action": "tap",
-   "target": "SYSTEM READOUT",
-   "rect": null
-  },
-  {
-   "from": "m-6215ed1cbade",
-   "to": "m-1ffd36557e07",
-   "control": "touch",
-   "action": "tap",
-   "target": "3-BAND COLOURS",
-   "rect": null
-  },
-  {
-   "from": "m-6215ed1cbade",
-   "to": "m-3ce671ab9d61",
-   "control": "touch",
-   "action": "tap",
-   "target": "PLAYING KEY",
-   "rect": null
-  },
-  {
-   "from": "m-6215ed1cbade",
-   "to": "m-4b8fdbb95ce0",
-   "control": "ROTARY SELECTOR",
-   "action": "turn+",
-   "target": null,
-   "rect": null
-  },
-  {
-   "from": "m-6215ed1cbade",
-   "to": "m-50249481301b",
-   "control": "touch",
-   "action": "tap",
-   "target": "2 DECKS",
-   "rect": null
-  },
-  {
-   "from": "m-6215ed1cbade",
-   "to": "m-60b282ec227b",
-   "control": "touch",
-   "action": "tap",
-   "target": "STOCK",
-   "rect": null
-  },
-  {
-   "from": "m-6215ed1cbade",
-   "to": "m-bdf85039fb2b",
-   "control": "touch",
-   "action": "tap",
-   "target": "KEY MATCH COLOURS",
-   "rect": null
-  },
-  {
-   "from": "m-6215ed1cbade",
-   "to": "m-ced21ead3d0b",
-   "control": "touch",
-   "action": "tap",
-   "target": "LAMPS AND TITLES",
-   "rect": null
-  },
-  {
    "from": "m-62f31f394c81",
    "to": "m-54b4b66fd3ab",
    "control": "touch",
@@ -21169,14 +21256,6 @@
    "control": "touch",
    "action": "tap",
    "target": "LIVE STEMS",
-   "rect": null
-  },
-  {
-   "from": "m-6402b3a41aec",
-   "to": "m-6b92b15ad591",
-   "control": "touch",
-   "action": "tap",
-   "target": "DECK VIEW",
    "rect": null
   },
   {
@@ -21225,14 +21304,6 @@
    "control": "touch",
    "action": "tap",
    "target": "PURPLE",
-   "rect": null
-  },
-  {
-   "from": "m-653f88308784",
-   "to": "m-e6a8b37b6f2c",
-   "control": "touch",
-   "action": "tap",
-   "target": "AS ON THE USB",
    "rect": null
   },
   {
@@ -21328,11 +21399,11 @@
    ]
   },
   {
-   "from": "m-682bbd7ef981",
-   "to": "m-9a25a49c2b13",
+   "from": "m-67db2a3e4593",
+   "to": "m-34f689460692",
    "control": "touch",
    "action": "tap",
-   "target": "VJ.TOOLS SCREEN",
+   "target": "STEMS",
    "rect": null
   },
   {
@@ -21407,14 +21478,6 @@
    ]
   },
   {
-   "from": "m-6a71d50ae3b5",
-   "to": "m-db57303b2874",
-   "control": "touch",
-   "action": "tap",
-   "target": "START ON USB INSERT",
-   "rect": null
-  },
-  {
    "from": "m-6aaf74af66f9",
    "to": "m-a2b7a8659427",
    "control": "BROWSE",
@@ -21444,14 +21507,6 @@
    "control": "touch",
    "action": "tap",
    "target": "keyboard t",
-   "rect": null
-  },
-  {
-   "from": "m-6b92b15ad591",
-   "to": "m-51abcc2b53bf",
-   "control": "touch",
-   "action": "tap",
-   "target": "NOTHING",
    "rect": null
   },
   {
@@ -21559,19 +21614,19 @@
    "rect": null
   },
   {
-   "from": "m-6e205882fc02",
-   "to": "m-1978f8efb299",
-   "control": "ROTARY SELECTOR",
-   "action": "turn+",
-   "target": null,
-   "rect": null
-  },
-  {
    "from": "m-6f425c586d29",
    "to": "m-2af21a067802",
    "control": "touch",
    "action": "tap",
    "target": "keyboard o",
+   "rect": null
+  },
+  {
+   "from": "m-6f608e7f7e9f",
+   "to": "m-421af422865e",
+   "control": "touch",
+   "action": "tap",
+   "target": "NOTHING",
    "rect": null
   },
   {
@@ -21599,11 +21654,35 @@
    "rect": null
   },
   {
+   "from": "m-729a1d2d27e5",
+   "to": "m-25d8ae67c7ec",
+   "control": "touch",
+   "action": "tap",
+   "target": "CHECK AGAIN",
+   "rect": null
+  },
+  {
+   "from": "m-729a1d2d27e5",
+   "to": "m-3c390ea71b87",
+   "control": "ROTARY SELECTOR",
+   "action": "turn+",
+   "target": null,
+   "rect": null
+  },
+  {
    "from": "m-72b0f746c8f7",
    "to": "m-4e75d58dffb5",
    "control": "touch",
    "action": "tap",
    "target": "STANDARD",
+   "rect": null
+  },
+  {
+   "from": "m-72bed67e2450",
+   "to": "m-e8033d13706f",
+   "control": "BACK",
+   "action": "press",
+   "target": null,
    "rect": null
   },
   {
@@ -21735,7 +21814,7 @@
   },
   {
    "from": "m-76d80e786f9a",
-   "to": "m-26a1558167f0",
+   "to": "m-729a1d2d27e5",
    "control": "touch",
    "action": "tap",
    "target": "SET UP APPS",
@@ -21755,6 +21834,14 @@
    "control": "touch",
    "action": "tap",
    "target": "WHITE",
+   "rect": null
+  },
+  {
+   "from": "m-777eb72bc537",
+   "to": "m-cdb4f9a66d80",
+   "control": "BACK",
+   "action": "press",
+   "target": null,
    "rect": null
   },
   {
@@ -21787,6 +21874,14 @@
    "control": "touch",
    "action": "tap",
    "target": "BELOW / HALF",
+   "rect": null
+  },
+  {
+   "from": "m-7a1e8804daff",
+   "to": "m-8ba00503f779",
+   "control": "touch",
+   "action": "tap",
+   "target": "NOTHING",
    "rect": null
   },
   {
@@ -21909,19 +22004,19 @@
    "rect": null
   },
   {
-   "from": "m-7e4241e54e6f",
-   "to": "m-e8033d13706f",
-   "control": "MENU",
-   "action": "press",
-   "target": null,
-   "rect": null
-  },
-  {
    "from": "m-7e57350ae90b",
    "to": "m-241ebde9ff15",
    "control": "touch",
    "action": "tap",
    "target": "REVIEW CHANGES",
+   "rect": null
+  },
+  {
+   "from": "m-7eb4f17905ec",
+   "to": "m-155de944da35",
+   "control": "touch",
+   "action": "tap",
+   "target": "3 INSTALL",
    "rect": null
   },
   {
@@ -21938,14 +22033,6 @@
    "control": "ROTARY SELECTOR",
    "action": "turn+",
    "target": null,
-   "rect": null
-  },
-  {
-   "from": "m-7f2373c434ab",
-   "to": "m-ddcbf1123988",
-   "control": "touch",
-   "action": "tap",
-   "target": "4 LIVE TEST",
    "rect": null
   },
   {
@@ -21994,14 +22081,6 @@
    "rect": null
   },
   {
-   "from": "m-82660c1b1dc6",
-   "to": "m-5fa7ca5258e5",
-   "control": "LOAD",
-   "action": "press",
-   "target": null,
-   "rect": null
-  },
-  {
    "from": "m-836070e5c31c",
    "to": "m-ee4097d68dc3",
    "control": "ROTARY SELECTOR",
@@ -22023,6 +22102,14 @@
    "control": "touch",
    "action": "tap",
    "target": "ENABLE FEATURE",
+   "rect": null
+  },
+  {
+   "from": "m-84da0d4d59b4",
+   "to": "m-a79b3f253225",
+   "control": "touch",
+   "action": "tap",
+   "target": "MUSICAL",
    "rect": null
   },
   {
@@ -22130,22 +22217,6 @@
    "rect": null
   },
   {
-   "from": "m-88afe39b0a36",
-   "to": "m-99dfb4a83fea",
-   "control": "ROTARY SELECTOR",
-   "action": "push",
-   "target": null,
-   "rect": null
-  },
-  {
-   "from": "m-88afe39b0a36",
-   "to": "m-e9c6efa3531c",
-   "control": "BACK",
-   "action": "press",
-   "target": null,
-   "rect": null
-  },
-  {
    "from": "m-88b102ff6249",
    "to": "m-3a5ac959f8c6",
    "control": "ROTARY SELECTOR",
@@ -22210,14 +22281,6 @@
    "rect": null
   },
   {
-   "from": "m-89784cbdf28b",
-   "to": "m-6402b3a41aec",
-   "control": "touch",
-   "action": "tap",
-   "target": "STEMS",
-   "rect": null
-  },
-  {
    "from": "m-8988d81a6d20",
    "to": "m-4c0f422d7911",
    "control": "touch",
@@ -22260,6 +22323,22 @@
    "control": "ROTARY SELECTOR",
    "action": "turn+",
    "target": null,
+   "rect": null
+  },
+  {
+   "from": "m-8a9490318bda",
+   "to": "m-c57e689437b0",
+   "control": "touch",
+   "action": "tap",
+   "target": "KEY BEFORE TITLE",
+   "rect": null
+  },
+  {
+   "from": "m-8ba00503f779",
+   "to": "m-12bcad75edbc",
+   "control": "touch",
+   "action": "tap",
+   "target": "MODS MENU",
    "rect": null
   },
   {
@@ -22316,6 +22395,14 @@
    "control": "ROTARY SELECTOR",
    "action": "turn+",
    "target": null,
+   "rect": null
+  },
+  {
+   "from": "m-8d206748adfa",
+   "to": "m-6f608e7f7e9f",
+   "control": "touch",
+   "action": "tap",
+   "target": "MODS OFF",
    "rect": null
   },
   {
@@ -22392,6 +22479,22 @@
   },
   {
    "from": "m-8edc1ccc29ef",
+   "to": "m-0ab0397e50e3",
+   "control": "MENU",
+   "action": "hold",
+   "target": null,
+   "rect": null
+  },
+  {
+   "from": "m-8edc1ccc29ef",
+   "to": "m-0ab0397e50e3",
+   "control": "touch",
+   "action": "tap",
+   "target": "UTILITY",
+   "rect": null
+  },
+  {
+   "from": "m-8edc1ccc29ef",
    "to": "m-0fac000bd2f3",
    "control": "ROTARY SELECTOR",
    "action": "turn+",
@@ -22440,26 +22543,10 @@
   },
   {
    "from": "m-8edc1ccc29ef",
-   "to": "m-6215ed1cbade",
-   "control": "touch",
-   "action": "tap",
-   "target": "SCREEN",
-   "rect": null
-  },
-  {
-   "from": "m-8edc1ccc29ef",
    "to": "m-6bc3cc124a19",
    "control": "touch",
    "action": "tap",
    "target": "STEMS",
-   "rect": null
-  },
-  {
-   "from": "m-8edc1ccc29ef",
-   "to": "m-bdfb3b5beb75",
-   "control": "BACK",
-   "action": "press",
-   "target": null,
    "rect": null
   },
   {
@@ -22512,6 +22599,14 @@
   },
   {
    "from": "m-8edc1ccc29ef",
+   "to": "m-ef355e869960",
+   "control": "touch",
+   "action": "tap",
+   "target": "SCREEN",
+   "rect": null
+  },
+  {
+   "from": "m-8edc1ccc29ef",
    "to": "m-f64b70456b43",
    "control": "touch",
    "action": "tap",
@@ -22524,14 +22619,6 @@
    "control": "ROTARY SELECTOR",
    "action": "turn+",
    "target": null,
-   "rect": null
-  },
-  {
-   "from": "m-8f6776e998f2",
-   "to": "m-cb648277f04d",
-   "control": "touch",
-   "action": "tap",
-   "target": "STOCK",
    "rect": null
   },
   {
@@ -22556,22 +22643,6 @@
    "control": "touch",
    "action": "tap",
    "target": "DETECT FEATURE",
-   "rect": null
-  },
-  {
-   "from": "m-91997eb49814",
-   "to": "m-1a5e71e72368",
-   "control": "touch",
-   "action": "tap",
-   "target": "MODS MENU",
-   "rect": null
-  },
-  {
-   "from": "m-91997eb49814",
-   "to": "m-feeb46aa57d5",
-   "control": "ROTARY SELECTOR",
-   "action": "turn+",
-   "target": null,
    "rect": null
   },
   {
@@ -22623,6 +22694,22 @@
    "rect": null
   },
   {
+   "from": "m-9481cdf28190",
+   "to": "m-8be6c6288898",
+   "control": "touch",
+   "action": "tap",
+   "target": "3-BAND COLOURS",
+   "rect": null
+  },
+  {
+   "from": "m-9481cdf28190",
+   "to": "m-d5f86eeb33d2",
+   "control": "MENU",
+   "action": "press",
+   "target": null,
+   "rect": null
+  },
+  {
    "from": "m-94be57a106e9",
    "to": "m-0fda4dad2d6c",
    "control": "touch",
@@ -22660,6 +22747,14 @@
    "control": "ROTARY SELECTOR",
    "action": "turn+",
    "target": null,
+   "rect": null
+  },
+  {
+   "from": "m-968fff4054f5",
+   "to": "m-2aa54bb15eac",
+   "control": "touch",
+   "action": "tap",
+   "target": "STOCK",
    "rect": null
   },
   {
@@ -22711,14 +22806,6 @@
    "rect": null
   },
   {
-   "from": "m-99dfb4a83fea",
-   "to": "m-88afe39b0a36",
-   "control": "ROTARY SELECTOR",
-   "action": "push",
-   "target": null,
-   "rect": null
-  },
-  {
    "from": "m-99ee904ee8bf",
    "to": "m-0bfae772188a",
    "control": "ROTARY SELECTOR",
@@ -22727,11 +22814,11 @@
    "rect": null
   },
   {
-   "from": "m-9a25a49c2b13",
-   "to": "m-4d544a810164",
+   "from": "m-9b2691cdc533",
+   "to": "m-da3b05cd12b2",
    "control": "touch",
    "action": "tap",
-   "target": "STEMS",
+   "target": "PLAYING KEY",
    "rect": null
   },
   {
@@ -22836,11 +22923,27 @@
    "rect": null
   },
   {
+   "from": "m-9de0843e04ff",
+   "to": "m-2e9c9e177d38",
+   "control": "touch",
+   "action": "tap",
+   "target": "VJ.TOOLS SCREEN",
+   "rect": null
+  },
+  {
    "from": "m-9e4fa7a6fd32",
    "to": "m-ad9f8d03e3bb",
    "control": "ROTARY SELECTOR",
    "action": "push",
    "target": null,
+   "rect": null
+  },
+  {
+   "from": "m-9eb07b6b9346",
+   "to": "c-a367ff5c6e82",
+   "control": "touch",
+   "action": "tap",
+   "target": "CLASSIC",
    "rect": null
   },
   {
@@ -22993,6 +23096,14 @@
    "rect": null
   },
   {
+   "from": "m-a79b3f253225",
+   "to": "m-9b2691cdc533",
+   "control": "touch",
+   "action": "tap",
+   "target": "WHEEL",
+   "rect": null
+  },
+  {
    "from": "m-a8ff8bab9fff",
    "to": "m-389a0e44f3e9",
    "control": "touch",
@@ -23046,6 +23157,14 @@
    "control": "touch",
    "action": "tap",
    "target": "A",
+   "rect": null
+  },
+  {
+   "from": "m-aa73161c46d3",
+   "to": "m-7e3d92d38a9b",
+   "control": "ROTARY SELECTOR",
+   "action": "turn+",
+   "target": null,
    "rect": null
   },
   {
@@ -23217,8 +23336,32 @@
    "rect": null
   },
   {
+   "from": "m-b01eefbbb33b",
+   "to": "m-0ab0397e50e3",
+   "control": "ROTARY SELECTOR",
+   "action": "push",
+   "target": null,
+   "rect": null
+  },
+  {
+   "from": "m-b01eefbbb33b",
+   "to": "m-380c8fe2d8dd",
+   "control": "BACK",
+   "action": "press",
+   "target": null,
+   "rect": null
+  },
+  {
+   "from": "m-b0a74c67cf28",
+   "to": "m-3b80dac59968",
+   "control": "touch",
+   "action": "tap",
+   "target": "STEMS",
+   "rect": null
+  },
+  {
    "from": "m-b0b9e8f50016",
-   "to": "m-b2f5f58bbc36",
+   "to": "m-60357c380bba",
    "control": "BACK",
    "action": "press",
    "target": null,
@@ -23254,14 +23397,6 @@
    "control": "touch",
    "action": "tap",
    "target": "DJ PROFILE",
-   "rect": null
-  },
-  {
-   "from": "m-b2f5f58bbc36",
-   "to": "m-e9c6efa3531c",
-   "control": "MENU",
-   "action": "press",
-   "target": null,
    "rect": null
   },
   {
@@ -23439,14 +23574,6 @@
   },
   {
    "from": "m-b91e480e5ba8",
-   "to": "m-08580b27a822",
-   "control": "TRACK FILTER",
-   "action": "press",
-   "target": null,
-   "rect": null
-  },
-  {
-   "from": "m-b91e480e5ba8",
    "to": "m-0ccdf60ab15e",
    "control": "MENU",
    "action": "press",
@@ -23481,6 +23608,14 @@
    "from": "m-b91e480e5ba8",
    "to": "m-3fcd7d580f1f",
    "control": "MENU",
+   "action": "press",
+   "target": null,
+   "rect": null
+  },
+  {
+   "from": "m-b91e480e5ba8",
+   "to": "m-52cc4d2d0baf",
+   "control": "TRACK FILTER",
    "action": "press",
    "target": null,
    "rect": null
@@ -23523,22 +23658,6 @@
    "control": "touch",
    "action": "tap",
    "target": "USE SELECTED DECK",
-   "rect": null
-  },
-  {
-   "from": "m-ba8325e4b796",
-   "to": "m-8be6c6288898",
-   "control": "touch",
-   "action": "tap",
-   "target": "3-BAND COLOURS",
-   "rect": null
-  },
-  {
-   "from": "m-ba8325e4b796",
-   "to": "m-d5f86eeb33d2",
-   "control": "MENU",
-   "action": "press",
-   "target": null,
    "rect": null
   },
   {
@@ -23606,30 +23725,6 @@
    "rect": null
   },
   {
-   "from": "m-bdf85039fb2b",
-   "to": "m-5ac0235a9b84",
-   "control": "touch",
-   "action": "tap",
-   "target": "KEY BEFORE TITLE",
-   "rect": null
-  },
-  {
-   "from": "m-bdfb3b5beb75",
-   "to": "m-380c8fe2d8dd",
-   "control": "BACK",
-   "action": "press",
-   "target": null,
-   "rect": null
-  },
-  {
-   "from": "m-bdfb3b5beb75",
-   "to": "m-fda7a273ef33",
-   "control": "ROTARY SELECTOR",
-   "action": "push",
-   "target": null,
-   "rect": null
-  },
-  {
    "from": "m-be17788da672",
    "to": "m-7429ea074c61",
    "control": "touch",
@@ -23651,6 +23746,14 @@
    "control": "touch",
    "action": "tap",
    "target": "STEM COLOURS",
+   "rect": null
+  },
+  {
+   "from": "m-bfabd011a75d",
+   "to": "m-777eb72bc537",
+   "control": "ROTARY SELECTOR",
+   "action": "push",
+   "target": null,
    "rect": null
   },
   {
@@ -23718,22 +23821,6 @@
    "rect": null
   },
   {
-   "from": "m-c2e6dbf2ffaf",
-   "to": "c-3440124f3aec",
-   "control": "touch",
-   "action": "tap",
-   "target": "CLASSIC",
-   "rect": null
-  },
-  {
-   "from": "m-c3283e8a1efe",
-   "to": "m-cf1767d3b30a",
-   "control": "touch",
-   "action": "tap",
-   "target": "STEMS",
-   "rect": null
-  },
-  {
    "from": "m-c33397f3d87c",
    "to": "m-1e18ed2e4dc5",
    "control": "touch",
@@ -23747,6 +23834,14 @@
    "control": "touch",
    "action": "tap",
    "target": "STEMS HEADER",
+   "rect": null
+  },
+  {
+   "from": "m-c50d4dbb2ae1",
+   "to": "m-21890552b276",
+   "control": "touch",
+   "action": "tap",
+   "target": "IT WORKS",
    "rect": null
   },
   {
@@ -23774,9 +23869,17 @@
    "rect": null
   },
   {
-   "from": "m-c685de522842",
-   "to": "m-cdb4f9a66d80",
-   "control": "BACK",
+   "from": "m-c57e689437b0",
+   "to": "m-bb4a648698ed",
+   "control": "touch",
+   "action": "tap",
+   "target": "CLOSE",
+   "rect": null
+  },
+  {
+   "from": "m-c650830f3dd8",
+   "to": "m-e8033d13706f",
+   "control": "MENU",
    "action": "press",
    "target": null,
    "rect": null
@@ -23830,6 +23933,14 @@
    "rect": null
   },
   {
+   "from": "m-c88d21f501b2",
+   "to": "m-1014b727c173",
+   "control": "touch",
+   "action": "tap",
+   "target": "INTERFACE",
+   "rect": null
+  },
+  {
    "from": "m-c89c1c095094",
    "to": "m-463abd92ee19",
    "control": "touch",
@@ -23854,11 +23965,11 @@
    "rect": null
   },
   {
-   "from": "m-c94c95c01e94",
-   "to": "m-ca5c8c14bd6b",
+   "from": "m-c949c831495b",
+   "to": "m-e6a6d262e394",
    "control": "touch",
    "action": "tap",
-   "target": "3-BAND",
+   "target": "PLAYING KEY",
    "rect": null
   },
   {
@@ -23870,6 +23981,14 @@
    "rect": null
   },
   {
+   "from": "m-c9859aca7145",
+   "to": "m-d1f4f3bba2ab",
+   "control": "ROTARY SELECTOR",
+   "action": "turn+",
+   "target": null,
+   "rect": null
+  },
+  {
    "from": "m-ca340ed78a5f",
    "to": "m-86546f7b789f",
    "control": "touch",
@@ -23878,16 +23997,16 @@
    "rect": null
   },
   {
-   "from": "m-ca5c8c14bd6b",
-   "to": "m-653f88308784",
-   "control": "touch",
-   "action": "tap",
-   "target": "STEMS",
+   "from": "m-ca8353191146",
+   "to": "m-b91e480e5ba8",
+   "control": "BROWSE",
+   "action": "press",
+   "target": null,
    "rect": null
   },
   {
-   "from": "m-ca8353191146",
-   "to": "m-b91e480e5ba8",
+   "from": "m-caad9141feb7",
+   "to": "m-5be074cd942a",
    "control": "BROWSE",
    "action": "press",
    "target": null,
@@ -23926,27 +24045,11 @@
    "rect": null
   },
   {
-   "from": "m-cb648277f04d",
-   "to": "m-c94c95c01e94",
-   "control": "touch",
-   "action": "tap",
-   "target": "RGB",
-   "rect": null
-  },
-  {
    "from": "m-cbfe10f6a440",
    "to": "m-730e0502e0f2",
    "control": "touch",
    "action": "tap",
    "target": "STEMS HEADER",
-   "rect": null
-  },
-  {
-   "from": "m-cc1b8eb8f4d8",
-   "to": "m-21890552b276",
-   "control": "touch",
-   "action": "tap",
-   "target": "IT WORKS",
    "rect": null
   },
   {
@@ -24083,14 +24186,6 @@
    "rect": null
   },
   {
-   "from": "m-cf1767d3b30a",
-   "to": "m-ced21ead3d0b",
-   "control": "touch",
-   "action": "tap",
-   "target": "LAMPS AND TITLES",
-   "rect": null
-  },
-  {
    "from": "m-cfca37a68bc9",
    "to": "m-dce06226c840",
    "control": "touch",
@@ -24144,14 +24239,6 @@
    "control": "touch",
    "action": "tap",
    "target": "NETWORK",
-   "rect": null
-  },
-  {
-   "from": "m-cfde9e3baf0f",
-   "to": "m-15f930bae8dc",
-   "control": "touch",
-   "action": "tap",
-   "target": "KEY MATCH COLOURS",
    "rect": null
   },
   {
@@ -24231,6 +24318,14 @@
    "to": "m-53e863bd73d4",
    "control": "BROWSE",
    "action": "press",
+   "target": null,
+   "rect": null
+  },
+  {
+   "from": "m-d1f4f3bba2ab",
+   "to": "m-34909194a5f5",
+   "control": "ROTARY SELECTOR",
+   "action": "turn+",
    "target": null,
    "rect": null
   },
@@ -24461,27 +24556,19 @@
    "rect": null
   },
   {
+   "from": "m-da3b05cd12b2",
+   "to": "m-013d9e927191",
+   "control": "touch",
+   "action": "tap",
+   "target": "KEY MATCH COLOURS",
+   "rect": null
+  },
+  {
    "from": "m-daabf1e9d758",
    "to": "m-c965dd28d362",
    "control": "touch",
    "action": "tap",
    "target": "PINK",
-   "rect": null
-  },
-  {
-   "from": "m-db57303b2874",
-   "to": "m-7f2373c434ab",
-   "control": "touch",
-   "action": "tap",
-   "target": "3 INSTALL",
-   "rect": null
-  },
-  {
-   "from": "m-db729c48a43f",
-   "to": "m-c685de522842",
-   "control": "ROTARY SELECTOR",
-   "action": "push",
-   "target": null,
    "rect": null
   },
   {
@@ -24517,27 +24604,11 @@
    "rect": null
   },
   {
-   "from": "m-ddcbf1123988",
-   "to": "m-cc1b8eb8f4d8",
-   "control": "touch",
-   "action": "tap",
-   "target": "RUN TEST APP",
-   "rect": null
-  },
-  {
    "from": "m-ddfc28ee6d96",
    "to": "m-3f6a1a1c4b39",
    "control": "touch",
    "action": "tap",
    "target": "STEMS HEADER",
-   "rect": null
-  },
-  {
-   "from": "m-de1ea48456d1",
-   "to": "m-fafdba55883f",
-   "control": "touch",
-   "action": "tap",
-   "target": "WHEEL",
    "rect": null
   },
   {
@@ -24690,14 +24761,6 @@
    "rect": null
   },
   {
-   "from": "m-e4e14123ff3d",
-   "to": "m-52dc3fec5a49",
-   "control": "touch",
-   "action": "tap",
-   "target": "ITS OWN JOB",
-   "rect": null
-  },
-  {
    "from": "m-e535a3111396",
    "to": "m-123efb46beff",
    "control": "LOAD",
@@ -24738,11 +24801,11 @@
    "rect": null
   },
   {
-   "from": "m-e6a8b37b6f2c",
-   "to": "m-de1ea48456d1",
+   "from": "m-e6a6d262e394",
+   "to": "m-8a9490318bda",
    "control": "touch",
    "action": "tap",
-   "target": "MUSICAL",
+   "target": "KEY MATCH COLOURS",
    "rect": null
   },
   {
@@ -24815,6 +24878,14 @@
    "control": "performance pad A",
    "action": "press",
    "target": "left deck",
+   "rect": null
+  },
+  {
+   "from": "m-e8033d13706f",
+   "to": "m-8edc1ccc29ef",
+   "control": "MENU",
+   "action": "press",
+   "target": null,
    "rect": null
   },
   {
@@ -25011,6 +25082,14 @@
   },
   {
    "from": "m-e9c6efa3531c",
+   "to": "m-b01eefbbb33b",
+   "control": "MENU",
+   "action": "hold",
+   "target": null,
+   "rect": null
+  },
+  {
+   "from": "m-e9c6efa3531c",
    "to": "m-b771720ae437",
    "control": "button above LINK",
    "action": "press",
@@ -25022,14 +25101,6 @@
    "to": "m-b91e480e5ba8",
    "control": "BROWSE",
    "action": "press",
-   "target": null,
-   "rect": null
-  },
-  {
-   "from": "m-e9c6efa3531c",
-   "to": "m-bdfb3b5beb75",
-   "control": "MENU",
-   "action": "hold",
    "target": null,
    "rect": null
   },
@@ -25151,14 +25222,6 @@
    ]
   },
   {
-   "from": "m-eb6c391f877b",
-   "to": "m-1685a3cd7916",
-   "control": "touch",
-   "action": "tap",
-   "target": "INTERFACE",
-   "rect": null
-  },
-  {
    "from": "m-ec5206760b9d",
    "to": "m-b414d52899d8",
    "control": "ROTARY SELECTOR",
@@ -25241,6 +25304,78 @@
    "rect": null
   },
   {
+   "from": "m-ef355e869960",
+   "to": "c-a367ff5c6e82",
+   "control": "touch",
+   "action": "tap",
+   "target": "CLASSIC",
+   "rect": null
+  },
+  {
+   "from": "m-ef355e869960",
+   "to": "m-1ffd36557e07",
+   "control": "touch",
+   "action": "tap",
+   "target": "3-BAND COLOURS",
+   "rect": null
+  },
+  {
+   "from": "m-ef355e869960",
+   "to": "m-2e3624127305",
+   "control": "touch",
+   "action": "tap",
+   "target": "2 DECKS",
+   "rect": null
+  },
+  {
+   "from": "m-ef355e869960",
+   "to": "m-52e1260a2148",
+   "control": "ROTARY SELECTOR",
+   "action": "turn+",
+   "target": null,
+   "rect": null
+  },
+  {
+   "from": "m-ef355e869960",
+   "to": "m-8a9490318bda",
+   "control": "touch",
+   "action": "tap",
+   "target": "KEY MATCH COLOURS",
+   "rect": null
+  },
+  {
+   "from": "m-ef355e869960",
+   "to": "m-c949c831495b",
+   "control": "touch",
+   "action": "tap",
+   "target": "PLAYING KEY",
+   "rect": null
+  },
+  {
+   "from": "m-ef355e869960",
+   "to": "m-c9859aca7145",
+   "control": "touch",
+   "action": "tap",
+   "target": "SYSTEM READOUT",
+   "rect": null
+  },
+  {
+   "from": "m-ef355e869960",
+   "to": "m-ced21ead3d0b",
+   "control": "touch",
+   "action": "tap",
+   "target": "LAMPS AND TITLES",
+   "rect": null
+  },
+  {
+   "from": "m-ef355e869960",
+   "to": "m-f6c75a25367a",
+   "control": "touch",
+   "action": "tap",
+   "target": "STOCK",
+   "rect": null
+  },
+  {
    "from": "m-ef4e9d8f4ef6",
    "to": "m-a2f084867c5e",
    "control": "touch",
@@ -25262,14 +25397,6 @@
    "control": "touch",
    "action": "tap",
    "target": "keyboard t",
-   "rect": null
-  },
-  {
-   "from": "m-f064d7a51ee9",
-   "to": "m-8f6776e998f2",
-   "control": "touch",
-   "action": "tap",
-   "target": "4 DECKS",
    "rect": null
   },
   {
@@ -25305,6 +25432,14 @@
    "rect": null
   },
   {
+   "from": "m-f1a2506e1286",
+   "to": "m-72bed67e2450",
+   "control": "ROTARY SELECTOR",
+   "action": "turn+",
+   "target": null,
+   "rect": null
+  },
+  {
    "from": "m-f1c9c9ac8c2d",
    "to": "m-e8033d13706f",
    "control": "performance pad D",
@@ -25330,18 +25465,18 @@
   },
   {
    "from": "m-f3c0a2e1b1a3",
-   "to": "m-40a3cfd8724d",
-   "control": "ROTARY SELECTOR",
-   "action": "turn+",
-   "target": null,
+   "to": "m-30cc512ba762",
+   "control": "touch",
+   "action": "tap",
+   "target": "USB WAD LOADER",
    "rect": null
   },
   {
    "from": "m-f3c0a2e1b1a3",
-   "to": "m-583e4af55b63",
-   "control": "touch",
-   "action": "tap",
-   "target": "USB WAD LOADER",
+   "to": "m-40a3cfd8724d",
+   "control": "ROTARY SELECTOR",
+   "action": "turn+",
+   "target": null,
    "rect": null
   },
   {
@@ -25465,6 +25600,14 @@
    "rect": null
   },
   {
+   "from": "m-f6c75a25367a",
+   "to": "m-266ad620fa97",
+   "control": "touch",
+   "action": "tap",
+   "target": "RGB",
+   "rect": null
+  },
+  {
    "from": "m-f6d5e097549b",
    "to": "m-c300ca3f6b78",
    "control": "touch",
@@ -25534,14 +25677,6 @@
    "rect": null
   },
   {
-   "from": "m-fafdba55883f",
-   "to": "m-cfde9e3baf0f",
-   "control": "touch",
-   "action": "tap",
-   "target": "PLAYING KEY",
-   "rect": null
-  },
-  {
    "from": "m-fbe972a9d86f",
    "to": "m-aab93f96387c",
    "control": "touch",
@@ -25582,14 +25717,6 @@
    "rect": null
   },
   {
-   "from": "m-fda7a273ef33",
-   "to": "m-88afe39b0a36",
-   "control": "ROTARY SELECTOR",
-   "action": "turn+",
-   "target": null,
-   "rect": null
-  },
-  {
    "from": "m-fe81f352cbcb",
    "to": "m-99ee904ee8bf",
    "control": "ROTARY SELECTOR",
@@ -25598,16 +25725,16 @@
    "rect": null
   },
   {
-   "from": "m-fee2d1091555",
-   "to": "m-bc2090aa37db",
-   "control": "ROTARY SELECTOR",
-   "action": "turn+",
-   "target": null,
+   "from": "m-fe9d3fd5170c",
+   "to": "m-48a8d43f2b3a",
+   "control": "touch",
+   "action": "tap",
+   "target": "STEMS",
    "rect": null
   },
   {
-   "from": "m-feeb46aa57d5",
-   "to": "m-7476dd75c1fe",
+   "from": "m-fee2d1091555",
+   "to": "m-bc2090aa37db",
    "control": "ROTARY SELECTOR",
    "action": "turn+",
    "target": null,
@@ -25684,7 +25811,7 @@
    "label": "TAG LIST"
   },
   {
-   "id": "m-bdfb3b5beb75",
+   "id": "m-b01eefbbb33b",
    "label": "MENU (hold)"
   }
  ]
