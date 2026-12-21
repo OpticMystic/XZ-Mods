@@ -85,6 +85,8 @@ struct xz_settings {
     int live_stems; /* field 63, XZ_LIVE_STEMS_*, on by default, experimental: stems that a computer on the Link
                        separates while the track is loaded (live_stems.h); on, decks 1 and 2 ask for every track
                        without prepared stems */
+    int readouts_opt_in; /* field 64, derived: written 1; older records without it reset legacy 0.7.x forced
+                            ram_debug=1 + metrics_enabled=1 to 0. */
 };
 /* RECORDING TRACKLIST when no record names it: 0 off, 1 on. One constant, so the default is one edit. */
 #define XZ_RECORDING_TRACKLIST_DEFAULT 0

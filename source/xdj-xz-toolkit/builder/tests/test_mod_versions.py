@@ -271,3 +271,98 @@ class CurrentBrandingTest(unittest.TestCase):
             self._branding(view, b'vj.tools/xzmods')
             self.assertFalse(mod_versions.current_branding(app, view))
             self.assertEqual((Path(view) / 'branding' / 'splash.rgb565').read_bytes(), b'vj.tools/xzmods')
+
+
+class ReadoutMigrationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.current_schema = json.loads((Path(__file__).parents[2] / 'mods/settings-schema.json').read_text())
+
+    def _bundle(self, name, schema):
+        folder = resource_fixture(self.root / name, name)
+        schema_path = folder / 'runtime/settings-schema.json'
+        schema_path.write_text(json.dumps(schema))
+        manifest_path = folder / 'runtime/manifest.json'
+        manifest = json.loads(manifest_path.read_text())
+        manifest['settings_schema_sha256'] = versions._hash(schema_path)
+        manifest_path.write_text(json.dumps(manifest))
+        return folder
+
+    def _schema_080(self):
+        import copy
+        s = copy.deepcopy(self.current_schema)
+        s['wire_order'] = s['wire_order'][:63]
+        s['accepted_field_counts'] = [n for n in s['accepted_field_counts'] if n <= 63]
+        s['derived_fields'].pop('readouts_opt_in', None)
+        return s
+
+    def _schema_07x(self):
+        import copy
+        s = self._schema_080()
+        moved = []
+        for f in s['fields']:
+            if f['key'] in ('ram_debug', 'metrics_enabled'):
+                s['retired_fields'][f['key']] = {**f, 'default': 1, 'readonly': True}
+            else:
+                moved.append(f)
+        s['fields'] = moved
+        return s
+
+    def _write_cfg(self, data):
+        volume = self.root / 'usb'
+        (volume / 'VJ.Tools').mkdir(parents=True, exist_ok=True)
+        (volume / managed_usb.SETTINGS).write_bytes(data)
+        return volume
+
+    def test_07x_forced_readouts_migrate_crash_safely(self):
+        s07 = self._schema_07x()
+        s08 = self._schema_080()
+        b07 = self._bundle('v07', s07)
+        b08 = self._bundle('v08', s08)
+        bcur = self._bundle('vcur', self.current_schema)
+        legacy = usb_settings.serialize(usb_settings.defaults(s07), s07)
+        self.assertIn(b'ram_debug=1\n', legacy)
+        self.assertIn(b'metrics_enabled=1\n', legacy)
+        self.assertNotIn(b'readouts_opt_in=', legacy)
+        volume = self._write_cfg(legacy)
+
+        # 0.7.x -> 0.8.1+ (64-field): migrates to 63-field 0/0 readable by both schemas.
+        plan = versions.settings_change(volume, bcur, b07)
+        self.assertIsNotNone(plan)
+        self.assertEqual(plan['reset_fields'], ['metrics_enabled', 'ram_debug'])
+        self.assertEqual(plan['removed_fields'], [])
+        self.assertIn(b'ram_debug=0\n', plan['data'])
+        self.assertIn(b'metrics_enabled=0\n', plan['data'])
+        self.assertNotIn(b'readouts_opt_in=', plan['data'])
+        self.assertEqual(usb_settings.parse(plan['data'], self.current_schema)['metrics_enabled'], 0)
+        self.assertEqual(usb_settings.parse(plan['data'], self.current_schema)['ram_debug'], 0)
+        usb_settings.parse(plan['data'], s07)
+
+        # 0.7.x -> 0.8.0 (63-field without marker): also resets forced 1/1 to 0/0.
+        plan08 = versions.settings_change(volume, b08, b07)
+        self.assertIsNotNone(plan08)
+        self.assertEqual(plan08['reset_fields'], ['metrics_enabled', 'ram_debug'])
+        got08 = usb_settings.parse(plan08['data'], s08)
+        self.assertEqual((got08['metrics_enabled'], got08['ram_debug']), (0, 0))
+        usb_settings.parse(plan08['data'], s07)
+
+        # Unknown loader (fallback to current 64-field schema) migrates to 64-field 0/0 with marker.
+        plan_unknown = versions.settings_change(volume, bcur, bcur)
+        self.assertIsNotNone(plan_unknown)
+        self.assertEqual(plan_unknown['reset_fields'], ['metrics_enabled', 'ram_debug'])
+        self.assertIn(b'readouts_opt_in=1\n', plan_unknown['data'])
+        got_u = usb_settings.parse(plan_unknown['data'], self.current_schema)
+        self.assertEqual((got_u['metrics_enabled'], got_u['ram_debug']), (0, 0))
+
+    def test_explicit_080_and_081_choices_are_not_reset(self):
+        s08 = self._schema_080()
+        b08 = self._bundle('v08', s08)
+        bcur = self._bundle('vcur', self.current_schema)
+        single = usb_settings.serialize({**usb_settings.defaults(s08), 'metrics_enabled': 1, 'ram_debug': 0}, s08)
+        volume = self._write_cfg(single)
+        self.assertIsNone(versions.settings_change(volume, bcur, b08))
+        explicit = usb_settings.serialize({**usb_settings.defaults(self.current_schema), 'metrics_enabled': 1, 'ram_debug': 1}, self.current_schema)
+        (volume / managed_usb.SETTINGS).write_bytes(explicit)
+        self.assertIsNone(versions.settings_change(volume, bcur, bcur))

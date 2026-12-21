@@ -65,7 +65,12 @@ def validate(values,schema):
     if len(set(columns))!=len(columns):raise ValueError('Browse columns must differ')
     return dict(values)
 
-def parse(data,schema):
+def _readouts_opt_in(schema):
+    """Derived marker distinguishing opt-in readout records from legacy 0.7.x forced 1/1 pairs."""
+    field=schema.get('derived_fields',{}).get('readouts_opt_in')
+    return field.get('derived') if field else None
+
+def _read_raw(data,schema):
     if len(data)>MAX_RECORD_BYTES:raise ValueError('Settings file is too large for this runtime')
     try:text=data.decode('ascii')
     except UnicodeError:raise ValueError('Settings file is not native ASCII') from None
@@ -84,6 +89,20 @@ def parse(data,schema):
         if not field['min']<=number<=field['max']:raise ValueError('Invalid native settings integer')
         read[field['key']]=number
         if field['key'] not in schema.get('retired_fields',{}) and field['key'] not in derived:values[field['key']]=number
+    return read,values
+
+def has_legacy_forced_readouts(data,schema):
+    """True when a record predates readouts_opt_in=1 and holds the legacy 0.7.x forced 1/1 pair."""
+    marker=_readouts_opt_in(schema)
+    if not marker:return False
+    pair=marker.get('legacy_forced_pair',())
+    if not pair:return False
+    read,_=_read_raw(data,schema)
+    active={f['key'] for f in schema['fields']}
+    return not read.get('readouts_opt_in',0) and all(k in active and read.get(k)==1 for k in pair)
+
+def parse(data,schema):
+    read,values=_read_raw(data,schema)
     rule=_legacy_theme(schema)
     if rule and 'theme' in read and rule['interface'] not in read:
         # An older record: its theme slot sets the interface, and the classic theme unless it named the modern look.
@@ -97,6 +116,12 @@ def parse(data,schema):
         elif read.get(button['takeover'])==button['takeover_retired']:values[button['press']]=button['takeover_press']
         else:values[button['press']]=button['menu_off_press']
         values[button['shift']]=button['shift_default']
+    marker=_readouts_opt_in(schema)
+    if marker and not read.get('readouts_opt_in',0):
+        pair=marker.get('legacy_forced_pair',())
+        field_map={f['key']:f for f in schema['fields']}
+        if pair and all(k in field_map and read.get(k)==1 for k in pair):
+            for k in pair:values[k]=field_map[k]['default']
     return validate(values,schema)
 
 def serialize(values,schema):

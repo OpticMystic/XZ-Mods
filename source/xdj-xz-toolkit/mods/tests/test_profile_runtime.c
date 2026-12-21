@@ -132,7 +132,7 @@ static void live_stems_default_runtime(void){
   struct xz_ui_action toggle={.kind=XZ_UI_ENABLE,.index=XZ_UI_LIVE_STEMS,.value=on};apply(NULL,&toggle,1);assert(live_bit()==on);
   s=settings_snapshot();assert(s.live_stems==(on?XZ_LIVE_STEMS_ON:XZ_LIVE_STEMS_OFF));
   assert(xz_settings_format(&s,text,sizeof text)>0&&strstr(text,on?"\nlive_stems=1\n":"\nlive_stems=2\n"));
-  model.enabled^=XZ_UI_LIVE_STEMS;live_restore(text,63,on);
+  model.enabled^=XZ_UI_LIVE_STEMS;live_restore(text,64,on);
  }
  settings_readonly=0;pthread_mutex_unlock(&ui_mutex);
  puts("PASS LIVE STEMS default on: boot default on, no key on, 0 on, 1 on, 2 off, MODS toggle writes 2 / 1 and restores");

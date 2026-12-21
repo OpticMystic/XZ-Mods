@@ -22,6 +22,12 @@ int main(void){
  struct xz_settings a,b,c;char text[2048];unsigned present=0;xz_settings_default(&a);assert(a.metrics_enabled==0&&a.ram_debug==0);
  for(int on=0;on<2;on++){a.metrics_enabled=on;a.ram_debug=on;assert(xz_settings_format(&a,text,sizeof(text))>0);assert(strstr(text,on?"metrics_enabled=1\\n":"metrics_enabled=0\\n"));
   assert(!xz_settings_parse(text,&b));assert(b.metrics_enabled==on&&b.ram_debug==on&&!memcmp(&a,&b,sizeof(a)));}
+ /* 0.7.x 63-field record (no readouts_opt_in) with forced 1/1 resets both to 0. */
+ { char legacy[2048];a.metrics_enabled=1;a.ram_debug=1;assert(xz_settings_format(&a,legacy,sizeof(legacy))>0);
+   char *mark=strstr(legacy,"readouts_opt_in=");assert(mark);*mark=0;
+   assert(!xz_settings_parse_present(legacy,&b,&present)&&present==63&&b.metrics_enabled==0&&b.ram_debug==0);
+   char *m=strstr(legacy,"metrics_enabled=1\\n");assert(m);m[16]='0';
+   assert(!xz_settings_parse_present(legacy,&b,&present)&&present==63&&b.metrics_enabled==0&&b.ram_debug==1); }
  a.metrics_enabled=1;assert(xz_settings_format(&a,text,sizeof(text))>0);assert(!xz_settings_parse_present(text,&b,&present)&&present>37);
  xz_settings_default(&c);c.metrics_enabled=1;b.metrics_enabled=0;assert(!xz_settings_overlay(&c,&b,present)&&c.metrics_enabled==0);
  char *field=strstr(text,"metrics_enabled=");assert(field);*field=0;
@@ -42,5 +48,15 @@ assert len(metrics_field)==1 and (metrics_field[0]['default'],metrics_field[0]['
 assert 'metrics_enabled' not in schema['retired_fields']
 wire=schema['wire_order'];assert wire.index('metrics_enabled')==36 and wire[37]=='stem_order'
 assert 38 in schema['accepted_field_counts'] and len(wire) in schema['accepted_field_counts']
+assert wire[-1]=='readouts_opt_in' and 'readouts_opt_in' in schema['derived_fields']
+import sys as _sys;_sys.path.insert(0,str(root.parent));from builder import usb_settings as _us
+py_default=_us.serialize(_us.defaults(schema),schema)
+assert _us.parse(py_default,schema)['metrics_enabled']==0 and _us.parse(py_default,schema)['ram_debug']==0
+c_default=out/'c-defaults.c'
+c_default.write_text('#include "settings.h"\n#include "ui/themes.h"\n#include "ui/wave_viewport.h"\n#include <stdio.h>\n#include <string.h>\n'+text[start:end]+'\nint main(int argc,char **argv){struct xz_settings s;char b[1024];xz_settings_default(&s);int n=xz_settings_format(&s,b,sizeof(b));if(n<0||argc!=2)return 1;FILE *f=fopen(argv[1],"wb");if(!f)return 2;fwrite(b,1,(size_t)n,f);return fclose(f)?3:0;}\n')
+subprocess.run([str(a.zig.resolve()),'cc','-O2','-std=c11','-I',str(root),str(c_default),str(root/'ui/beat_jump.c'),'-o',str(out/'c-defaults.exe')],check=True)
+c_default_bin=out/'c-defaults.cfg'
+subprocess.run([str(out/'c-defaults.exe'),str(c_default_bin)],check=True)
+assert c_default_bin.read_bytes()==py_default,'Native defaults differ from schema defaults'
 stem=[f for f in schema['fields'] if f['key']=='stem_order'][0];assert (stem['default'],stem['max'])==(0,5)
-print('PASS schema: metrics_enabled opt-in (default 0) in wire slot 37, stem_order after it, legacy 38-field and current',len(wire),'field records accepted')
+print('PASS schema: metrics_enabled opt-in (default 0) in wire slot 37, stem_order after it, readouts_opt_in marker at field',len(wire),'legacy 38-field and current',len(wire),'field records accepted')

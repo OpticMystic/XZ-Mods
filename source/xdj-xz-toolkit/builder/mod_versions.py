@@ -353,12 +353,51 @@ def settings_change(volume, selected, current):
     _need(expected['bytes'] <= usb_settings.MAX_RECORD_BYTES, 'The saved settings record is too large for these mod versions; it was preserved.')
     original = cache._regular(path).read_bytes()
     target_schema = usb_settings.contract(selected)
+    source_schema = usb_settings.contract(current)
+    target_fields = {f['key']: f for f in target_schema['fields']}
     try:
-        usb_settings.parse(original, target_schema)
-        return None
+        parsed_target = usb_settings.parse(original, target_schema)
+        legacy_keys = []
+        if usb_settings.has_legacy_forced_readouts(original, target_schema):
+            marker = target_schema.get('derived_fields', {}).get('readouts_opt_in', {}).get('derived', {})
+            legacy_keys = [k for k in marker.get('legacy_forced_pair', ()) if k in target_fields]
+        else:
+            retired = source_schema.get('retired_fields', {})
+            candidates = [k for k in ('ram_debug', 'metrics_enabled')
+                          if retired.get(k, {}).get('default') == 1 and target_fields.get(k, {}).get('default') == 0]
+            if candidates:
+                raw, _ = usb_settings._read_raw(original, target_schema)
+                if not raw.get('readouts_opt_in', 0) and all(raw.get(k) == 1 for k in candidates):
+                    legacy_keys = candidates
+        if not legacy_keys:
+            return None
+        target = dict(parsed_target)
+        for key in legacy_keys:
+            target[key] = target_fields[key]['default']
+        data = usb_settings.serialize(target, target_schema)
+        try:
+            usb_settings.parse(data, source_schema)
+        except ValueError:
+            lines = data.splitlines(keepends=True)
+            compatible = None
+            shared = sorted(set(source_schema['accepted_field_counts']) & set(target_schema['accepted_field_counts']), reverse=True)
+            for count in shared:
+                trimmed = b''.join(lines[:count + 1])
+                try:
+                    if usb_settings.parse(trimmed, target_schema) == target:
+                        usb_settings.parse(trimmed, source_schema)
+                        compatible = trimmed
+                        break
+                except ValueError:
+                    continue
+            if compatible is None:
+                raise
+            data = compatible
+        return {'required': True, 'expected': expected, 'data': data,
+                'removed_fields': [], 'reset_fields': sorted(legacy_keys),
+                'summary': 'Updates your saved settings from an older build so the CPU/RAM/temperature readouts default to Off. Your original profile will be backed up; your other settings are kept.'}
     except ValueError:
         pass
-    source_schema = usb_settings.contract(current)
     # legacy_values adds the combined theme slot an older mod version reads.
     values = usb_settings.legacy_values(usb_settings.parse(original, source_schema), source_schema)
     target = usb_settings.defaults(target_schema)
