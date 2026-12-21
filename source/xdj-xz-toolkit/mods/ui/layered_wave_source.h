@@ -13,7 +13,7 @@ struct xz_wave_load {uint8_t *bands;uint32_t count,normalization;unsigned kind;}
 int xz_wave_load_three_band(const char *source,struct xz_wave_load *out);
 int xz_wave_load_stems(const char *source,struct xz_wave_load *out);
 void xz_wave_load_free(struct xz_wave_load *);
-/* PWV6/PWV7 store mid, high, low. Runtime arrays use low, mid, high. */
+/* Rekordbox PWV6/PWV7 store low, mid, high — the runtime band order; retained as a no-op helper. */
 void xz_wave_decode_bands(uint8_t *bands,uint32_t count);
 
 /* Exposed for tests. */

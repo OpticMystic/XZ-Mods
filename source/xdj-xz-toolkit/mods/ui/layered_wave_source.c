@@ -90,7 +90,9 @@ int xz_anlz_track_path(const uint8_t *file,size_t n,char *out,size_t cap){
 }
 
 void xz_wave_decode_bands(uint8_t *bands,uint32_t count){
- for(uint32_t i=0;i<count;i++){uint8_t mid=bands[i*3],high=bands[i*3+1];bands[i*3]=bands[i*3+2];bands[i*3+1]=mid;bands[i*3+2]=high;}
+ /* Rekordbox PWV6/PWV7 already store low, mid, high — the runtime band order
+    expected by layered_wave.c and shell_wave.c (GitHub #15). */
+ (void)bands;(void)count;
 }
 uint32_t xz_wave_normalization(const uint8_t *bands,uint32_t count,unsigned kind){
  (void)kind;

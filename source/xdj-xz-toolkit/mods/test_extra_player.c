@@ -284,8 +284,8 @@ static void build_analysis(void) {
  u32(&two, 3); u32(&two, 300); u32(&two, 0);
  for (unsigned i = 0; i < 300; ++i) {
   columns[i*3] = (uint8_t)(i % 200); columns[i*3+1] = (uint8_t)(i % 7 * 9); columns[i*3+2] = (uint8_t)(255 - i % 50);
-  /* PWV7 disk bytes are mid, high, low; runtime columns are low, mid, high. */
-  u8(&two, columns[i*3+1]); u8(&two, columns[i*3+2]); u8(&two, columns[i*3]);
+  /* PWV7 disk bytes and runtime columns are both low, mid, high. */
+  u8(&two, columns[i*3]); u8(&two, columns[i*3+1]); u8(&two, columns[i*3+2]);
  }
  close_section(&two, s);
  file_end(&two);
