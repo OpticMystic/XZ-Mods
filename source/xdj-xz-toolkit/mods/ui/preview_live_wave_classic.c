@@ -35,8 +35,7 @@ int main(int argc,char **argv){
  int16_t *pcm[3];for(int k=0;k<3;k++)pcm[k]=malloc(frames*4);
  uint8_t *heights,*bands;uint32_t columns;
  synth(pcm,frames,0);analyse(pcm,frames,&heights,&bands,&columns);
- /* The ordinary waveform: the 3-band analysis read as a PWV7 section is read (xz_wave_load_three_band decodes it). */
- xz_wave_decode_bands(bands,columns);
+ /* The ordinary waveform: analyse() and PWV7 are already in low, mid, high order. */
  int rc=draw(argv[1],"classic-wave-ordinary",bands,columns,XZ_LAYERED_THREE_BAND);
  if(!rc)rc=draw(argv[1],"classic-wave-stems",heights,columns,XZ_LAYERED_STEMS);
  return rc;

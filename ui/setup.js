@@ -17,7 +17,7 @@ const FLOWS={
 // loopback_port.h, XZ_LOOPBACK_PORT); tools/verify_setup_wizard.mjs checks this matches it.
 const LOOPBACK_PORT='USB 1 or 2',MUSIC_PORT='the other top port';
 const POLL_MS=2000;
-const W={view:'find',flow:null,step:null,usbs:null,finding:false,opening:null,eject:null,usb:null,left:null,inspection:null,loader:'auto',games:new Set(),settings:null,settingsStart:null,result:null,
+const W={view:'find',flow:null,step:null,usbs:null,finding:false,opening:null,eject:null,usb:null,left:null,inspection:null,loader:'auto',liveInsert:'wait',games:new Set(),settings:null,settingsStart:null,result:null,
   quadReturn:null,quadConfirmed:false,quadPaused:false,
   changesOpen:false,changesAll:false,gamesOpen:false,filesOpen:false};
 const host=$('wiz'),listeners=[];
@@ -473,7 +473,7 @@ function startFlow(kind,{profile=false,gamesOpen=false}={}){
   const withLook=(kind==='install'||kind==='update')&&lookAvailable();
   const steps=[...(withProfile?['profile']:[]),...(withLook?['look']:[]),'review','writing','done',...((kind==='install'||kind==='update')?['support']:[])];
   const entry=gamesOpen?'review':steps[0];
-  go({view:'flow',flow:{kind,steps,entry},step:entry,loader:FLOWS[kind].loader,result:null,gamesOpen,quadConfirmed:false,quadPaused:false});focusStep();
+  go({view:'flow',flow:{kind,steps,entry},step:entry,loader:FLOWS[kind].loader,liveInsert:'wait',result:null,gamesOpen,quadConfirmed:false,quadPaused:false});focusStep();
 }
 function backToDevice(){
   if(W.flow?.steps.includes('profile')&&W.step!=='done')window.djProfilePage?.discard();
@@ -754,6 +754,13 @@ function gamesChooser(){
     allGames:()=>{for(const game of games)W.games.add(game.id);render();},
     noGames:()=>{W.games=installedGames(W.inspection);render();}});
 }
+function liveInsertChoice(){
+  if(!writesLoader())return null;
+  return el('label',{class:'check wz-live-insert'},
+    el('input',{type:'checkbox',id:'wz-live-insert-now',checked:W.liveInsert==='now'?true:null,onchange:event=>{W.liveInsert=event.target.checked?'now':'wait';render();}}),
+    el('span',{},el('span',{text:XZText('Restart a running XZ on plug-in')}),
+      el('small',{text:XZText('Off by default: keeps playback going until the next start.')})));
+}
 function safeLine(){return el('p',{class:'wz-safe'},icon('check'),XZText('Music, playlists and prepared stems are never touched.'));}
 function stepReview(){
   const nothing=nothingToWrite();
@@ -765,6 +772,7 @@ function stepReview(){
     nothing?el('p',{class:'notice',role:'status',text:XZText('Nothing to write yet. Add a game or a DJ profile, or go back.')}):null,
     W.inspection.requires_copy_to_usb_root?el('p',{class:'notice',text:XZText('This is a folder, not a USB. Copy everything in it to the top of a USB stick afterward. Games are added only when you write to the USB itself.')}):null,
     safeLine(),
+    liveInsertChoice(),
     ejectChoice(),
     jobSlot];
 }
@@ -789,8 +797,8 @@ async function write(origin){
   if(choice!=='keep'){
     const version=selectedVersionRequest(origin);if(!version)return;
     const settings=await confirmModSettings(volume,version,origin);if(!settings)return;
-    const request=choice==='add'?{method:'prepare_usb',volume,experimental:true,games,...version,...settings}:
-      {method:'update_usb',volume,expected_identity:ins.identity,expected_loader:ins.loader,experimental:true,games,...version,...settings};
+    const request=choice==='add'?{method:'prepare_usb',volume,experimental:true,games,live_insert:W.liveInsert,...version,...settings}:
+      {method:'update_usb',volume,expected_identity:ins.identity,expected_loader:ins.loader,experimental:true,games,live_insert:W.liveInsert,...version,...settings};
     const response=await run(request,choice==='add'?'Adding the XZ Mods loader':'Backing up and updating the loader',origin);
     if(!response?.ok)return;
     result.loader=response.result;result.games=response.result.game_setup||null;

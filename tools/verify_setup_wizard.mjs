@@ -391,7 +391,7 @@ try {
   await evaluate(`window.openManual=undefined;setupWizard.render();document.getElementById('card').scrollTo(0,0)`);
   await evaluate(`fx.hold=false`);
   await view('flow', 'done');
-  await check(`since(window.__mark)==='inspect_mod_settings,prepare_usb,read_usb_settings,save_usb_settings,inspect_usb'&&fx.written.length===2&&fx.written[0].method==='prepare_usb'&&fx.written[0].volume==='E:\\\\'&&fx.written[0].experimental===true&&fx.written[0].mod_version_id==='v1'&&fx.written[0].pin_mod_version===true&&JSON.stringify(fx.written[0].games)==='["doom","freedoom"]'`, 'Write: settings check, prepare_usb with the chosen games, the settings file, then a fresh inspection');
+  await check(`since(window.__mark)==='inspect_mod_settings,prepare_usb,read_usb_settings,save_usb_settings,inspect_usb'&&fx.written.length===2&&fx.written[0].method==='prepare_usb'&&fx.written[0].volume==='E:\\\\'&&fx.written[0].experimental===true&&fx.written[0].live_insert==='wait'&&fx.written[0].mod_version_id==='v1'&&fx.written[0].pin_mod_version===true&&JSON.stringify(fx.written[0].games)==='["doom","freedoom"]'`, 'Write: settings check, prepare_usb with the chosen games, the settings file, then a fresh inspection');
   await check(`fx.written[1].method==='save_usb_settings'&&fx.saved.values.interface===1&&fx.saved.values.classic_theme===0&&!('theme' in fx.saved.values)`, 'the new interface is written as interface=1, the one setting MODS > APPEARANCE > INTERFACE reads');
   await check(`txt('.wz-done-hero h3')==='Your USB is ready'&&txt('.wz-done').includes('Loader written')&&txt('.wz-done').includes('Games on USB: doom, freedoom.')&&txt('.wz-next').includes('press MENU')&&Boolean(button('Done'))&&!document.getElementById('job-panel').checkVisibility()`, 'done: success mark, result lines, the On the XZ steps, Done');
   await check(`!document.getElementById('wz-back')&&Boolean(document.querySelector('.wz-flow>.wz-foot #wz-done'))`, 'done: no Back, a write cannot be undone; Done is in the bar');
@@ -548,10 +548,13 @@ try {
   await click('Next');
   await view('flow', 'review');
   await check(`(()=>{const box=document.getElementById('wz-eject-auto');return box&&!box.checked&&txt('.wz-eject-auto').startsWith('Eject the USB when writing finishes')&&(document.querySelector('.wz-eject-auto').compareDocumentPosition(document.getElementById('wz-write'))&Node.DOCUMENT_POSITION_FOLLOWING);})()`, 'the review offers Eject the USB when writing finishes, unticked by default, just above Write to USB');
+  await check(`(()=>{const live=document.getElementById('wz-live-insert-now');return live&&!live.checked&&txt('.wz-live-insert').startsWith('Restart a running XZ on plug-in');})()`, 'the review offers Restart a running XZ on plug-in, unticked by default');
+  await evaluate(`document.getElementById('wz-live-insert-now').click()`);
+  await check(`document.getElementById('wz-live-insert-now')?.checked===true`, 'Restart a running XZ on plug-in can be ticked');
   await check(`setupWizard.newGames().length===0&&!plan().some(line=>/game/i.test(line))&&Boolean(button('Add free games'))`, 'a fresh install left as it is plans no games');
   await click('Write to USB');
   await view('flow', 'done');
-  await check(`(()=>{const writes=fx.written.filter(r=>r.method==='prepare_usb');return writes.length===1&&Array.isArray(writes[0].games)&&writes[0].games.length===0&&!fx.written.some(r=>r.method==='prepare_games_usb')&&!txt('.wz-done').includes('Games on USB')&&Object.values(fx.games).every(on=>!on);})()`, 'a fresh install left as it is sends an empty games list and copies no games');
+  await check(`(()=>{const writes=fx.written.filter(r=>r.method==='prepare_usb');return writes.length===1&&writes[0].live_insert==='now'&&Array.isArray(writes[0].games)&&writes[0].games.length===0&&!fx.written.some(r=>r.method==='prepare_games_usb')&&!txt('.wz-done').includes('Games on USB')&&Object.values(fx.games).every(on=>!on);})()`, 'a fresh install left as it is sends an empty games list and copies no games, and forwards live_insert=now when ticked');
   await check(`button('Eject USB')?.classList.contains('primary')&&button('Done').classList.contains('secondary')&&!(fx.ejects||[]).length&&!document.getElementById('job-panel').checkVisibility()`, 'done offers Eject USB as the main action; with the box unticked nothing ejects by itself');
   await shot('09-done-eject-offer');
   await evaluate(`fx.failEject=true`);
@@ -671,7 +674,7 @@ try {
   await evaluate(`window.__mark=fx.requests.length`);
   await click('Write to USB');
   await view('flow', 'done');
-  await check(`since(window.__mark)==='inspect_mod_settings,update_usb,inspect_usb'&&fx.written.length===1&&fx.written[0].method==='update_usb'&&JSON.stringify(fx.written[0].expected_identity)==='{"serial":1}'&&fx.written[0].expected_loader.sha256==='abc'&&JSON.stringify(fx.written[0].games)==='[]'`, 'update writes update_usb with the inspected identity and loader, and adds no games');
+  await check(`since(window.__mark)==='inspect_mod_settings,update_usb,inspect_usb'&&fx.written.length===1&&fx.written[0].method==='update_usb'&&fx.written[0].live_insert==='wait'&&JSON.stringify(fx.written[0].expected_identity)==='{"serial":1}'&&fx.written[0].expected_loader.sha256==='abc'&&JSON.stringify(fx.written[0].games)==='[]'`, 'update writes update_usb with the inspected identity and loader, and adds no games');
   await check(`txt('.wz-done').includes('Loader updated. The previous loader is backed up on the USB.')&&!fx.saved`, 'done says the old loader is backed up; the unchanged screen choice writes nothing');
   await check(`setupWizard.state.inspection.games.find(g=>g.id==='chex').installed&&!fx.written.some(r=>r.method==='prepare_games_usb')`, 'after the update the USB still holds Chex Quest');
   await click('Done');
@@ -718,7 +721,7 @@ try {
   await view('device');
   await evaluate(`tile('games').click()`);
   await view('flow', 'review');
-  await check(`txt('.wz-flow-title h2')==='Add games'&&Boolean(document.querySelector('.wz-games-change .games'))&&!gameBox('chex')&&txt('.wz-games-change .games-row[data-id=chex] .tree-badge')==='On USB'&&button('Write to USB').disabled&&txt('.wz-flow-body .notice').startsWith('Nothing to write yet')`, 'Games tile: Add games opens on the review with the chooser; nothing to write until a game is ticked');
+  await check(`txt('.wz-flow-title h2')==='Add games'&&Boolean(document.querySelector('.wz-games-change .games'))&&!gameBox('chex')&&txt('.wz-games-change .games-row[data-id=chex] .tree-badge')==='On USB'&&button('Write to USB').disabled&&txt('.wz-flow-body .notice').startsWith('Nothing to write yet')&&!document.getElementById('wz-live-insert-now')`, 'Games tile: Add games opens on the review with the chooser; nothing to write until a game is ticked');
   await click('Add all free games');
   await check(`plan().join('|')==='Add 2 free games: Doom shareware and Freedoom Phase 2'&&!button('Write to USB').disabled`, 'Add all plans the two missing games and nothing else');
   await evaluate(`window.__mark=fx.requests.length`);

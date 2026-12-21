@@ -115,3 +115,25 @@ class CurrentSettingsTests(unittest.TestCase):
         old['fields']=[f for f in old['fields'] if f['key'] in old['wire_order']]
         old['accepted_field_counts']=[n for n in old['accepted_field_counts'] if n<=47]
         with self.assertRaises(ValueError):usb_settings.parse(wire,old)
+
+    def test_legacy_07x_forced_readouts_reset_while_explicit_choices_stay(self):
+        defaults=usb_settings.defaults(SCHEMA)
+        both_on=usb_settings.serialize({**defaults,'metrics_enabled':1,'ram_debug':1},SCHEMA)
+        self.assertIn(b'readouts_opt_in=1\n',both_on)
+        self.assertFalse(usb_settings.has_legacy_forced_readouts(both_on,SCHEMA))
+        self.assertEqual(usb_settings.parse(both_on,SCHEMA),{**defaults,'metrics_enabled':1,'ram_debug':1})
+        # Truncate to 63 fields (0.7.x / 0.8.0 without readouts_opt_in marker).
+        legacy63=b''.join(both_on.splitlines(keepends=True)[:64])
+        self.assertNotIn(b'readouts_opt_in=',legacy63)
+        self.assertTrue(usb_settings.has_legacy_forced_readouts(legacy63,SCHEMA))
+        self.assertEqual(usb_settings.parse(legacy63,SCHEMA),defaults)
+        # Single-flag 0.8.0 63-field records are preserved.
+        for m,r in ((1,0),(0,1),(0,0)):
+            single63=b''.join(usb_settings.serialize({**defaults,'metrics_enabled':m,'ram_debug':r},SCHEMA).splitlines(keepends=True)[:64])
+            self.assertFalse(usb_settings.has_legacy_forced_readouts(single63,SCHEMA))
+            got=usb_settings.parse(single63,SCHEMA)
+            self.assertEqual((got['metrics_enabled'],got['ram_debug']),(m,r))
+        # Explicit marker=0 with 1/1 also resets.
+        marker0=both_on.replace(b'readouts_opt_in=1\n',b'readouts_opt_in=0\n')
+        self.assertTrue(usb_settings.has_legacy_forced_readouts(marker0,SCHEMA))
+        self.assertEqual(usb_settings.parse(marker0,SCHEMA),defaults)

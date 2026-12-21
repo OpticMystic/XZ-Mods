@@ -18,7 +18,7 @@ static void rekordbox_buttons(void) {
     for(int press=0;press<XZ_REKORDBOX_ACTIONS;press++)for(int shift=0;shift<XZ_REKORDBOX_ACTIONS;shift++){
         struct xz_settings w=a;w.rekordbox_press=press;w.rekordbox_shift=shift;w.rekordbox_menu=press==XZ_REKORDBOX_MODS;
         assert(xz_settings_format(&w,text,sizeof(text))>0&&strstr(text,press==XZ_REKORDBOX_MODS?"rekordbox_menu=1\n":"rekordbox_menu=0\n"));
-        assert(!xz_settings_parse_present(text,&b,&present)&&present==63&&!memcmp(&w,&b,sizeof(w)));
+        assert(!xz_settings_parse_present(text,&b,&present)&&present==64&&!memcmp(&w,&b,sizeof(w)));
     }
     { struct xz_settings w=a;w.rekordbox_press=XZ_REKORDBOX_ACTIONS;assert(xz_settings_format(&w,text,sizeof(text))<0);
       w=a;w.rekordbox_shift=-1;assert(xz_settings_format(&w,text,sizeof(text))<0); }
@@ -29,7 +29,7 @@ static void rekordbox_buttons(void) {
     /* modern_stems: MODERN's own stem layout, PADS by default; a record without it keeps PADS; 0..5 only. */
     { char bad[1024];assert(a.modern_stems==XZ_MODERN_STEMS_PADS&&a.stems_overlay==XZ_STEM_LAYOUT_BELOW);
       for(int mode=0;mode<XZ_MODERN_STEMS_COUNT;mode++){struct xz_settings w=a;w.modern_stems=mode;
-        assert(xz_settings_format(&w,bad,sizeof(bad))>0&&!xz_settings_parse_present(bad,&b,&present)&&present==63&&b.modern_stems==mode);}
+        assert(xz_settings_format(&w,bad,sizeof(bad))>0&&!xz_settings_parse_present(bad,&b,&present)&&present==64&&b.modern_stems==mode);}
       strcpy(bad,text);field(bad,"modern_stems=",'6');assert(xz_settings_parse(bad,&b)<0);
       strcpy(bad,text);field(bad,"modern_stems=",'0');cut(bad,"modern_stems=");
       assert(!xz_settings_parse_present(bad,&b,&present)&&present==43&&b.modern_stems==XZ_MODERN_STEMS_PADS);
@@ -84,7 +84,7 @@ static void deck_view_block(void) {
     for(int view=0;view<XZ_DECK_VIEW_COUNT;view++)for(int button=0;button<2;button++){
         struct xz_settings w=a;w.deck_view=view;w.deck_view_button=button;
         assert(xz_settings_format(&w,text,sizeof(text))>0);
-        assert(!xz_settings_parse_present(text,&b,&present)&&present==63&&b.deck_view_button==1);
+        assert(!xz_settings_parse_present(text,&b,&present)&&present==64&&b.deck_view_button==1);
         w.deck_view_button=1;assert(!memcmp(&w,&b,sizeof(w)));
     }
     { struct xz_settings w=a;w.deck_view=XZ_DECK_VIEW_COUNT;assert(xz_settings_format(&w,text,sizeof(text))<0);
@@ -133,7 +133,7 @@ static void browse_preview_preference(void) {
     for(int shown=0;shown<=1;shown++){
         a.browse_preview=shown;
         assert(xz_settings_format(&a,text,sizeof text)>0);
-        assert(!xz_settings_parse_present(text,&b,&present)&&present==63&&b.browse_preview==shown);
+        assert(!xz_settings_parse_present(text,&b,&present)&&present==64&&b.browse_preview==shown);
         assert(!xz_settings_overlay(&b,&a,present)&&b.browse_preview==shown);
     }
     a.browse_preview=2;assert(xz_settings_format(&a,text,sizeof text)<0);
@@ -155,7 +155,7 @@ static void ableton_link_preference(void) {
     xz_settings_default(&s);assert(s.ableton_link==XZ_ABLETON_LINK_OFF);
     for(int mode=XZ_ABLETON_LINK_OFF;mode<XZ_ABLETON_LINK_MODES;mode++){
         s.ableton_link=mode;int n=xz_settings_format(&s,text,sizeof text);assert(n>0&&n<1000);
-        assert(!xz_settings_parse_present(text,&read,&present)&&present==63&&read.ableton_link==mode);
+        assert(!xz_settings_parse_present(text,&read,&present)&&present==64&&read.ableton_link==mode);
     }
     applied=read;
     char *last=strstr(text,"ableton_link=");*last=0;
@@ -173,10 +173,10 @@ static void recording_tracklist_preference(void) {
     struct xz_settings s,read,applied;char text[1024];unsigned present;
     xz_settings_default(&s);assert(s.recording_tracklist==XZ_RECORDING_TRACKLIST_DEFAULT&&XZ_RECORDING_TRACKLIST_DEFAULT==0);
     int n=xz_settings_format(&s,text,sizeof text);assert(n>0&&n<1000);
-    assert(!strcmp(text+n-strlen("ableton_link=0\nrecording_tracklist=0\nlive_stems=1\n"),"ableton_link=0\nrecording_tracklist=0\nlive_stems=1\n"));
+    assert(!strcmp(text+n-strlen("ableton_link=0\nrecording_tracklist=0\nlive_stems=1\nreadouts_opt_in=1\n"),"ableton_link=0\nrecording_tracklist=0\nlive_stems=1\nreadouts_opt_in=1\n"));
     for(int on=0;on<=1;on++){
         s.recording_tracklist=on;assert(xz_settings_format(&s,text,sizeof text)>0);
-        assert(!xz_settings_parse_present(text,&read,&present)&&present==63&&read.recording_tracklist==on);
+        assert(!xz_settings_parse_present(text,&read,&present)&&present==64&&read.recording_tracklist==on);
     }
     applied=read;
     char *last=strstr(text,"recording_tracklist=");*last=0;
@@ -197,11 +197,11 @@ static void live_stems_preference(void) {
     assert(XZ_LIVE_STEMS_ON==1&&XZ_LIVE_STEMS_OFF==2);
     xz_settings_default(&s);assert(s.live_stems==XZ_LIVE_STEMS_ON&&xz_live_stems_setting_on(s.live_stems));
     int n=xz_settings_format(&s,text,sizeof text);assert(n>0&&n<1000);
-    assert(!strcmp(text+n-strlen("recording_tracklist=0\nlive_stems=1\n"),"recording_tracklist=0\nlive_stems=1\n"));
+    assert(!strcmp(text+n-strlen("recording_tracklist=0\nlive_stems=1\nreadouts_opt_in=1\n"),"recording_tracklist=0\nlive_stems=1\nreadouts_opt_in=1\n"));
     static const int on_for[3]={1,1,0};
     for(int value=0;value<=2;value++){
         s.live_stems=value;assert(xz_settings_format(&s,text,sizeof text)>0);
-        assert(!xz_settings_parse_present(text,&read,&present)&&present==63&&read.live_stems==value);
+        assert(!xz_settings_parse_present(text,&read,&present)&&present==64&&read.live_stems==value);
         assert(xz_live_stems_setting_on(read.live_stems)==on_for[value]);
         assert(xz_settings_format(&read,again,sizeof again)>0&&!strcmp(text,again));
     }
@@ -221,13 +221,30 @@ static void live_stems_preference(void) {
     s.live_stems=-1;assert(xz_settings_format(&s,text,sizeof text)<0);
     puts("PASS LIVE STEMS: field 63, default on (written 1), no key on, 0 on, 1 on, 2 off, byte round trip, older record keeps the applied choice, invalid refused");
 }
+static void readouts_opt_in_migration(void) {
+    struct xz_settings s,read;char text[1024];unsigned present=0;
+    xz_settings_default(&s);s.ram_debug=1;s.metrics_enabled=1;
+    assert(xz_settings_format(&s,text,sizeof text)>0&&strstr(text,"readouts_opt_in=1\n"));
+    assert(!xz_settings_parse_present(text,&read,&present)&&present==64&&read.ram_debug==1&&read.metrics_enabled==1&&read.readouts_opt_in==1);
+    char marker0[1024];strcpy(marker0,text);field(marker0,"readouts_opt_in=",'0');
+    assert(!xz_settings_parse_present(marker0,&read,&present)&&present==64&&!read.ram_debug&&!read.metrics_enabled&&read.readouts_opt_in==1);
+    char bad[1024];strcpy(bad,text);field(bad,"readouts_opt_in=",'2');
+    assert(xz_settings_parse(bad,&read)<0);
+    cut(text,"readouts_opt_in=");
+    assert(!xz_settings_parse_present(text,&read,&present)&&present==63&&!read.ram_debug&&!read.metrics_enabled&&read.readouts_opt_in==1);
+    field(text,"metrics_enabled=",'0');
+    assert(!xz_settings_parse_present(text,&read,&present)&&present==63&&read.ram_debug==1&&read.metrics_enabled==0);
+    field(text,"metrics_enabled=",'1');field(text,"ram_debug=",'0');
+    assert(!xz_settings_parse_present(text,&read,&present)&&present==63&&read.ram_debug==0&&read.metrics_enabled==1);
+    puts("PASS readouts_opt_in: field 64 resets legacy 63-field 1/1 and marker 0, keeps 63-field single flags and 64-field 1/1, refuses 2");
+}
 static void pro_dj_link_preference(void) {
     struct xz_settings s,read,applied;char text[1024];unsigned present;
     xz_settings_default(&s);assert(s.pro_dj_link_decks==0);
     int n=xz_settings_format(&s,text,sizeof text);assert(n>0&&n<1000);
-    assert(strstr(text,"\npro_dj_link_decks=0\nableton_link=0\n")&&!strcmp(text+n-strlen("ableton_link=0\nrecording_tracklist=0\nlive_stems=1\n"),"ableton_link=0\nrecording_tracklist=0\nlive_stems=1\n"));
+    assert(strstr(text,"\npro_dj_link_decks=0\nableton_link=0\n")&&!strcmp(text+n-strlen("ableton_link=0\nrecording_tracklist=0\nlive_stems=1\nreadouts_opt_in=1\n"),"ableton_link=0\nrecording_tracklist=0\nlive_stems=1\nreadouts_opt_in=1\n"));
     s.pro_dj_link_decks=1;assert(xz_settings_format(&s,text,sizeof text)>0);
-    assert(!xz_settings_parse_present(text,&read,&present)&&present==63&&read.pro_dj_link_decks==1);
+    assert(!xz_settings_parse_present(text,&read,&present)&&present==64&&read.pro_dj_link_decks==1);
     applied=read;
     char *last=strstr(text,"pro_dj_link_decks=");*last=0;
     assert(!xz_settings_parse_present(text,&read,&present)&&present==59&&read.pro_dj_link_decks==0);
@@ -242,13 +259,14 @@ int main(void) {
     xz_settings_default(&defaults);assert(defaults.network_dhcp==1);
     disabled=defaults;disabled.network_dhcp=0;
     assert(xz_settings_format(&disabled,preference,sizeof preference)>0);
-    assert(!xz_settings_parse_present(preference,&old_preference,&fields)&&fields==63&&!old_preference.network_dhcp);
+    assert(!xz_settings_parse_present(preference,&old_preference,&fields)&&fields==64&&!old_preference.network_dhcp);
     char *last=strstr(preference,"pro_dj_link_decks=");assert(last);*last=0;
     assert(!xz_settings_parse_present(preference,&old_preference,&fields)&&fields==59&&!old_preference.network_dhcp);
     last=strstr(preference,"network_dhcp=");assert(last);*last=0;
     assert(!xz_settings_parse_present(preference,&old_preference,&fields)&&fields==58&&old_preference.network_dhcp);
     assert(!xz_settings_overlay(&disabled,&old_preference,fields)&&!disabled.network_dhcp);
     pro_dj_link_preference();
+    readouts_opt_in_migration();
     ableton_link_preference();
     recording_tracklist_preference();
     live_stems_preference();
@@ -274,7 +292,7 @@ int main(void) {
         current.key_feedback=1;current.wave_mode=2;
         assert(!xz_settings_overlay(&current,&record,present)&&current.key_feedback==1&&current.wave_mode==2);
         struct xz_settings off=current;off.key_feedback=0;off.wave_mode=0;
-        assert(xz_settings_format(&off,text,sizeof(text))>0&&!xz_settings_parse_present(text,&record,&present)&&present==63);
+        assert(xz_settings_format(&off,text,sizeof(text))>0&&!xz_settings_parse_present(text,&record,&present)&&present==64);
         assert(!xz_settings_overlay(&current,&record,present)&&!current.key_feedback&&!current.wave_mode);
         record=current;record.theme=XZ_THEME_COUNT;struct xz_settings kept=current;
         assert(xz_settings_overlay(&current,&record,38)<0&&!memcmp(&kept,&current,sizeof(kept)));

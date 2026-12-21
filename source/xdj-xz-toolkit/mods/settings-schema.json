@@ -30,7 +30,8 @@
     60,
     61,
     62,
-    63
+    63,
+    64
   ],
   "fields": [
     {
@@ -1745,7 +1746,8 @@
     "pro_dj_link_decks",
     "ableton_link",
     "recording_tracklist",
-    "live_stems"
+    "live_stems",
+    "readouts_opt_in"
   ],
   "retired_fields": {
     "jump_shift_page": {
@@ -1825,6 +1827,22 @@
         "takeover_retired": 1,
         "takeover_press": 3,
         "takeover_replacement": 0
+      }
+    },
+    "readouts_opt_in": {
+      "key": "readouts_opt_in",
+      "label": "Readout opt-in marker (older records reset legacy forced 1/1 readouts)",
+      "group": "advanced",
+      "default": 1,
+      "min": 0,
+      "max": 1,
+      "kind": "boolean",
+      "readonly": true,
+      "derived": {
+        "legacy_forced_pair": [
+          "ram_debug",
+          "metrics_enabled"
+        ]
       }
     }
   }

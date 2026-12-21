@@ -115,14 +115,26 @@ def verify_image(data,key,expected):
     finally:iso.close()
     return {'bytes':len(data),'verified_files':len(expected),'volume':'UsbAuto'}
 
-def stage_payload(tree,application,runtime,receiver,bootstrap):
+LIVE_INSERT_MODES = ('wait', 'now')
+DEFAULT_LIVE_INSERT = 'wait'
+
+def normalize_live_insert(value=None):
+    if value is None:
+        return DEFAULT_LIVE_INSERT
+    if not isinstance(value, str) or value not in LIVE_INSERT_MODES:
+        raise ValueError("Live insertion policy must be 'wait' or 'now'")
+    return value
+
+def stage_payload(tree,application,runtime,receiver,bootstrap,live_insert=DEFAULT_LIVE_INSERT):
     from .quad_payload import payload_files
+    mode=normalize_live_insert(live_insert)
     quad=payload_files(Path(runtime).parent.parent,application,bootstrap)
     if quad and (Path(runtime).read_bytes()!=quad['tools/libxz-mods.so'] or Path(receiver).read_bytes()!=quad['tools/libxz-directfb-hook.so']):raise ValueError('Unpaired quad runtime paths')
     tree=Path(tree);(tree/'tools').mkdir(parents=True)
     files={'autoexec.sh':Path(bootstrap).read_bytes().replace(b'\r\n',b'\n'),
         'rbp.patched':application,'tools/libxz-mods.so':Path(runtime).read_bytes(),
-        'tools/libxz-directfb-hook.so':Path(receiver).read_bytes(),'mods-mode':b'experimental\n'}
+        'tools/libxz-directfb-hook.so':Path(receiver).read_bytes(),'mods-mode':b'experimental\n',
+        'live-insert':(mode+'\n').encode('ascii')}
     if not files['autoexec.sh'].startswith(b'#!/bin/sh\n'):raise ValueError('Loader has no POSIX shebang')
     for name in ('rbp.patched','tools/libxz-mods.so','tools/libxz-directfb-hook.so'):
         files[name+'.md5']=(hashlib.md5(files[name]).hexdigest()+'  '+Path(name).name+'\n').encode('ascii')

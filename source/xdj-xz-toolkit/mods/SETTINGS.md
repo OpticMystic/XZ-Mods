@@ -281,6 +281,7 @@ The active desktop schema omits `shift_pages`, `shift_keysync`,
 `jump_shift_page` and `deck_view_button`. Their old version-1 wire slots remain in `wire_order` and
 `retired_fields` so positional files and older readers stay compatible.
 Disabled values for those retired switches are accepted and ignored by native parse and profile overlay, while `metrics_enabled` and `ram_debug` are active boolean switches (default `0`).
+`readouts_opt_in` (field 64, derived, always written as `1`) distinguishes records saved after those readouts became opt-in from 0.7.x 63-field records that forced both retired slots to `1`. When parsing or overlaying a record without `readouts_opt_in=1` where both `ram_debug=1` and `metrics_enabled=1`, both reset to `0`; single-flag 0.8.0 choices (`1/0`, `0/1`) and all 64-field combinations (`readouts_opt_in=1`) are preserved. `Update USB` applies the same migration with a backup and keeps the written file readable by the prior build's schema.
 Records still accept every historical field count. USB and internal CRC slots
 use that same parser. Options such as page-2 lengths remain editable.
 

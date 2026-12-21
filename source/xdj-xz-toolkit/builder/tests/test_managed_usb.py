@@ -23,12 +23,12 @@ class ManagedUsbTests(unittest.TestCase):
         (self.volume/'Contents').mkdir();(self.volume/'Contents/song.wav').write_bytes(b'unchanged music')
         self.job=QuietJob()
     def snapshot(self):return usb.inspect(self.volume,self.resources)
-    def build(self,folder,*args):
-        path=Path(folder)/'autoexec.bin';path.write_bytes(b'new verified loader');return {'image':str(path)}
-    def update(self,snapshot=None,job=None):
+    def build(self,folder,*args,**kwargs):
+        path=Path(folder)/'autoexec.bin';path.write_bytes(b'new verified loader');return {'image':str(path),'live_insert':kwargs.get('live_insert','wait')}
+    def update(self,snapshot=None,job=None,live_insert=None):
         s=snapshot or self.snapshot()
         with patch.object(usb.usb,'build_usb',self.build):
-            return usb.update_loader(self.volume,s['identity'],s['loader'],self.firmware,self.firmware,self.resources,job or self.job)
+            return usb.update_loader(self.volume,s['identity'],s['loader'],self.firmware,self.firmware,self.resources,job or self.job,live_insert=live_insert)
     def test_inspect_reports_space_stems_and_rekordbox(self):
         (self.volume/'CDJMODS/stems/track').mkdir(parents=True);(self.volume/'CDJMODS/stems/track/a.bin').write_bytes(b'x'*7)
         report=self.snapshot()
@@ -53,7 +53,8 @@ class ManagedUsbTests(unittest.TestCase):
             with self.assertRaises(ValueError):settings.serialize({**self.values,'stems':value},self.schema)
     def test_update_retains_backup_media_and_settings(self):
         cfg=self.volume/usb.SETTINGS;cfg.parent.mkdir();cfg.write_bytes(settings.serialize(self.values,self.schema));before=cfg.read_bytes()
-        result=self.update();self.assertEqual(self.loader.read_bytes(),b'new verified loader')
+        result=self.update(live_insert='now');self.assertEqual(result['live_insert'],'now')
+        self.assertEqual(self.loader.read_bytes(),b'new verified loader')
         self.assertEqual(Path(result['backup']).read_bytes(),b'old verified loader')
         self.assertEqual(cfg.read_bytes(),before);self.assertEqual((self.volume/'Contents/song.wav').read_bytes(),b'unchanged music')
         snap=result['inspection'];restored=usb.restore_loader(self.volume,snap['identity'],snap['loader'],result['transaction_id'],self.resources,self.job)
