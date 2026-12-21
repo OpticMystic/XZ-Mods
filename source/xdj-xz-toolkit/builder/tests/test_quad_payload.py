@@ -180,4 +180,14 @@ class Tests(unittest.TestCase):
   (v3_root/'licenses/SOURCE-OFFER.txt').write_bytes(offer)
   (v3_root/'runtime/source.zip').write_bytes(b'bloated')
   with self.assertRaisesRegex(ValueError,'forbids'):q.verified_files(v3_root,pin)
+ def test_payload_cannot_overwrite_live_insert(self):
+  p=self.root/'runtime/quad-package.json'
+  v=json.loads(p.read_bytes())
+  v['payload']['live-insert']='bootstrap.sh'
+  raw=enc(v);pin=q.sha(raw);p.write_bytes(raw)
+  mp=self.root/'runtime/manifest.json'
+  m=json.loads(mp.read_bytes());m['quad_package_sha256']=pin;mp.write_bytes(enc(m))
+  with patch.object(q,'PROFILE_SHA256',pin):
+   with self.assertRaisesRegex(ValueError,'Unsafe quad payload mapping'):
+    q.verified_files(self.root)
 if __name__=='__main__':unittest.main(verbosity=2)

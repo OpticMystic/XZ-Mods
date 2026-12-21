@@ -425,11 +425,38 @@ edb_registry_pids() ( # [proc root] [port]: PIDs holding a listening TCP socket 
 )
 
 live_player() { # a running rbp, not a zombie a dead one leaves until its parent reaps it (busybox pidof lists those)
+    lp_proc="${1:-/proc}"
     for lp_pid in $(pidof rbp 2>/dev/null); do
-        [ "$(sed 's/.*) //' "/proc/$lp_pid/stat" 2>/dev/null | cut -d' ' -f1)" = Z ] || return 0
+        [ "$(sed 's/.*) //' "$lp_proc/$lp_pid/stat" 2>/dev/null | cut -d' ' -f1)" = Z ] || return 0
     done
     return 1
 }
+
+# LIVE_INSERT_BEGIN
+live_insert_should_defer() { # <payload_root> <applied_flag> [proc_root] [boot_window_s]
+    li_payload="$1"
+    li_applied="$2"
+    li_proc="${3:-/proc}"
+    li_window="${4:-40}"
+    li_policy=$(head -n 1 "$li_payload/live-insert" 2>/dev/null | tr -cd 'a-z')
+    [ "$li_policy" = "now" ] && return 1
+    [ -n "$li_policy" ] || li_policy="wait"
+    live_player "$li_proc" || return 1
+    if [ -f "$li_applied" ]; then
+        log "LIVE_INSERT_DEFER: another XZ Mods runtime is already running; leaving playback untouched until next power cycle (policy=$li_policy)."
+        return 0
+    fi
+    li_up=$(awk 'NR == 1 && $1 ~ /^[0-9]+(\.[0-9]+)?$/ { print int($1) }' "$li_proc/uptime" 2>/dev/null)
+    case "$li_up" in
+        ''|*[!0-9]*) li_up=999999;;
+    esac
+    if [ "$li_up" -gt "$li_window" ]; then
+        log "LIVE_INSERT_DEFER: player already running (uptime=${li_up}s > ${li_window}s); leaving playback untouched until next power cycle (policy=$li_policy)."
+        return 0
+    fi
+    return 1
+}
+# LIVE_INSERT_END
 
 stop_stale_edb_registry() { # [proc root] [port]
     # Called right after killall -9 rbp: a killed player takes more than a second to go (measured on the unit,
@@ -753,11 +780,6 @@ fi
 acquire_loader_lock || exit 1
 # Test images carry their build number (owner rule 2026-11-25: "0.6.1 rNN"); release images have no such member.
 [ -f "$PAYLOAD_ROOT/build-label" ] && log "BUILD: $(head -c 40 "$PAYLOAD_ROOT/build-label" | tr -cd 'A-Za-z0-9 .+-')"
-stage_auto_bridge || { log "AUTO_BRIDGE: RAM staging failed; native runtime untouched."; exit 1; }
-configure_vj_network
-network_snapshot
-usb_gadget_snapshot
-start_telnet
 
 if [ -f "$APPLIED_FLAG" ]; then
     CURRENT_PID=$(pidof rbp 2>/dev/null)
@@ -771,8 +793,19 @@ if [ -f "$APPLIED_FLAG" ]; then
         sync
         exit 0
     fi
-    log "A different runtime was applied earlier; updating to this payload."
 fi
+
+if live_insert_should_defer "$PAYLOAD_ROOT" "$APPLIED_FLAG"; then
+    sync
+    exit 0
+fi
+[ -f "$APPLIED_FLAG" ] && log "A different runtime was applied earlier; updating to this payload."
+
+stage_auto_bridge || { log "AUTO_BRIDGE: RAM staging failed; native runtime untouched."; exit 1; }
+configure_vj_network
+network_snapshot
+usb_gadget_snapshot
+start_telnet
 
 if [ ! -f "$SOURCE_RBP" ]; then
     log "FAILED: $SOURCE_RBP is missing from the mounted payload."

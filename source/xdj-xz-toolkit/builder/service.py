@@ -295,7 +295,9 @@ def _dispatch(request,job,loader_resources=None,settings_change=None,loader_iden
         from .boot_support import ensure_boot_key
         firmware=request.get('firmware') or official_firmware(job)
         key=request.get('key') or ensure_boot_key(job)
-        result=managed_usb.update_loader(volume,observed,request['expected_loader'],firmware,key,loader_resources or resources(),job,settings_change=settings_change)
+        from . import firmware as fw_mod
+        live_insert=fw_mod.normalize_live_insert(request.get('live_insert'))
+        result=managed_usb.update_loader(volume,observed,request['expected_loader'],firmware,key,loader_resources or resources(),job,settings_change=settings_change,live_insert=live_insert)
         managed_usb.attach_loader_identity(result,loader_identity)
         if usb.target_info(volume,boot_loader=False)['direct_usb_root']:result['game_setup']=games.prepare_usb(volume,job,request.get('games'))
         return result
@@ -325,10 +327,12 @@ def _dispatch(request,job,loader_resources=None,settings_change=None,loader_iden
         from .boot_support import ensure_boot_key
         if request.get('experimental') is not True:raise ValueError('Review the experimental build notice before preparing a USB')
         key=request.get('key') or ensure_boot_key(job)
+        from . import firmware as fw_mod
+        live_insert=fw_mod.normalize_live_insert(request.get('live_insert'))
         if settings_change:
             from . import managed_usb
-            result=managed_usb.build_with_settings(request['volume'],request['firmware'],key,loader_resources or resources(),job,settings_change)
-        else:result=usb.build_usb(request['volume'],request['firmware'],key,loader_resources or resources(),job,True)
+            result=managed_usb.build_with_settings(request['volume'],request['firmware'],key,loader_resources or resources(),job,settings_change,live_insert=live_insert)
+        else:result=usb.build_usb(request['volume'],request['firmware'],key,loader_resources or resources(),job,True,live_insert=live_insert)
         from . import managed_usb
         managed_usb.attach_loader_identity(result,loader_identity)
         if result.get('direct_usb_root'):result['game_setup']=games.prepare_usb(request['volume'],job,request.get('games'))
@@ -339,10 +343,12 @@ def _dispatch(request,job,loader_resources=None,settings_change=None,loader_iden
         volume,target=usb.require_loader_target(request['volume'])
         firmware=official_firmware(job)
         key=ensure_boot_key(job)
+        from . import firmware as fw_mod
+        live_insert=fw_mod.normalize_live_insert(request.get('live_insert'))
         if settings_change:
             from . import managed_usb
-            result=managed_usb.build_with_settings(volume,firmware,key,loader_resources or resources(),job,settings_change)
-        else:result=usb.build_usb(volume,firmware,key,loader_resources or resources(),job,True)
+            result=managed_usb.build_with_settings(volume,firmware,key,loader_resources or resources(),job,settings_change,live_insert=live_insert)
+        else:result=usb.build_usb(volume,firmware,key,loader_resources or resources(),job,True,live_insert=live_insert)
         from . import managed_usb
         managed_usb.attach_loader_identity(result,loader_identity)
         # Games need the USB itself; a staging folder gets the loader only.

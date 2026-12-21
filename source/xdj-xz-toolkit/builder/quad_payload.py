@@ -163,7 +163,7 @@ def verified_files(resources, expected=None):
             raise ValueError('Written source offer misses commit or archive digests')
     for dest, source in profile['payload'].items():
         safe_name(dest)
-        if source not in files or dest in ('rbp.patched', 'mods-mode'):
+        if source not in files or dest in ('rbp.patched', 'mods-mode', 'live-insert'):
             raise ValueError('Unsafe quad payload mapping')
     source_entry = ('licenses/xz-quad-source.zip', 'runtime/source.zip') if schema == 'xz-quad-package/2' else ('licenses/SOURCE-OFFER.txt', 'licenses/SOURCE-OFFER.txt')
     required_payload = {'autoexec.sh':'bootstrap.sh', 'tools/libxz-mods.so':'runtime/libxz-mods.so', 'tools/libxz-directfb-hook.so':'runtime/libxz-receiver.so', source_entry[0]:source_entry[1], **{'tools/auto-bridge/'+n:'runtime/quad/'+n for n in ('xz-auto-bridge','xz_hub_depth.ko','detach')}}

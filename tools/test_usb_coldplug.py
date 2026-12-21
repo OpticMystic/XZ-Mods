@@ -315,5 +315,95 @@ class StockReaderModelBusybox120Test(StockReaderModelTest):
     PATH = (BB120 or '') + ':/usr/sbin:/usr/bin:/sbin:/bin'
 
 
+class LiveInsertPolicyTest(unittest.TestCase):
+    """Exercise the real live_player + live_insert_should_defer helpers from orchestrator.sh."""
+
+    def run_policy(self, policy=None, rbp_pids='', rbp_states=None, uptime='120.50 10.00\n',
+                   applied=False, missing_uptime=False):
+        with tempfile.TemporaryDirectory(prefix='xz-live-insert-') as temp:
+            root = Path(temp)
+            payload, proc = root / 'payload', root / 'proc'
+            payload.mkdir()
+            proc.mkdir()
+            if policy is not None:
+                (payload / 'live-insert').write_text(policy, newline='\n')
+            if not missing_uptime and uptime is not None:
+                (proc / 'uptime').write_text(uptime, newline='\n')
+            applied_flag = root / 'applied'
+            if applied:
+                applied_flag.write_text('deadbeef\n', newline='\n')
+            states = rbp_states or {}
+            for pid in rbp_pids.split():
+                pdir = proc / pid
+                pdir.mkdir()
+                state = states.get(pid, 'S')
+                (pdir / 'stat').write_text(f'{pid} (rbp) {state} ' + '0 ' * 18 + '123 0\n', newline='\n')
+            loader = LOADER.read_text()
+            live_player_src = 'live_player() {' + loader.split('live_player() {', 1)[1].split('\n# LIVE_INSERT_BEGIN', 1)[0]
+            policy_src = loader.split('# LIVE_INSERT_BEGIN\n', 1)[1].split('# LIVE_INSERT_END', 1)[0]
+            script = root / 'run.sh'
+            script.write_text(
+                'log() { printf "%s\\n" "$*"; }\n'
+                f'pidof() {{ [ "$1" = rbp ] && printf "%s\\n" "{rbp_pids}"; }}\n'
+                + live_player_src + '\n' + policy_src + '\n'
+                + f'live_insert_should_defer "{payload.as_posix()}" "{applied_flag.as_posix()}" "{proc.as_posix()}" 40\n',
+                newline='\n',
+            )
+            result = subprocess.run([BASH, script.as_posix()], text=True, capture_output=True, timeout=15)
+            return result.returncode, result.stdout + result.stderr
+
+    def test_missing_policy_defaults_to_wait_and_defers_running_player(self):
+        rc, out = self.run_policy(policy=None, rbp_pids='42', uptime='120.50 0\n')
+        self.assertEqual(rc, 0, out)
+        self.assertIn('LIVE_INSERT_DEFER', out)
+
+    def test_explicit_wait_defers_after_boot_window(self):
+        rc, out = self.run_policy(policy='wait\n', rbp_pids='42', uptime='41.00 0\n')
+        self.assertEqual(rc, 0, out)
+        self.assertIn('LIVE_INSERT_DEFER', out)
+
+    def test_explicit_now_proceeds_on_running_player(self):
+        rc, out = self.run_policy(policy='now\n', rbp_pids='42', uptime='300.00 0\n')
+        self.assertEqual(rc, 1, out)
+
+    def test_wait_proceeds_when_no_player_running(self):
+        rc, out = self.run_policy(policy='wait\n', rbp_pids='', uptime='120.00 0\n')
+        self.assertEqual(rc, 1, out)
+
+    def test_wait_proceeds_when_only_zombie_player_exists(self):
+        rc, out = self.run_policy(policy='wait\n', rbp_pids='42', rbp_states={'42': 'Z'}, uptime='120.00 0\n')
+        self.assertEqual(rc, 1, out)
+
+    def test_wait_proceeds_inside_cold_boot_window_without_applied_flag(self):
+        rc, out = self.run_policy(policy='wait\n', rbp_pids='42', uptime='25.00 0\n', applied=False)
+        self.assertEqual(rc, 1, out)
+
+    def test_wait_defers_when_different_mod_runtime_already_applied_even_early(self):
+        rc, out = self.run_policy(policy='wait\n', rbp_pids='42', uptime='25.00 0\n', applied=True)
+        self.assertEqual(rc, 0, out)
+        self.assertIn('another XZ Mods runtime', out)
+
+    def test_wait_fails_safe_on_missing_or_malformed_uptime(self):
+        for kwargs in ({'missing_uptime': True}, {'uptime': 'bad-value\n'}):
+            with self.subTest(kwargs=kwargs):
+                rc, out = self.run_policy(policy='wait\n', rbp_pids='42', **kwargs)
+                self.assertEqual(rc, 0, out)
+                self.assertIn('LIVE_INSERT_DEFER', out)
+
+    def test_defer_runs_after_exact_match_and_before_side_effects(self):
+        main = LOADER.read_text().split('=== XDJ-XZ Diagnostic Native Loader v3', 1)[1]
+        exact = main.index('Exact runtime already applied this boot:')
+        defer = main.index('live_insert_should_defer "$PAYLOAD_ROOT" "$APPLIED_FLAG"')
+        bridge = main.index('stage_auto_bridge ||')
+        net = main.index('\nconfigure_vj_network\n')
+        telnet = main.index('\nstart_telnet\n')
+        kill = main.index('killall -9 rbp')
+        self.assertLess(exact, defer)
+        self.assertLess(defer, bridge)
+        self.assertLess(defer, net)
+        self.assertLess(defer, telnet)
+        self.assertLess(defer, kill)
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

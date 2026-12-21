@@ -117,9 +117,10 @@ def inspect_inputs(rbp,key):
     return {'firmware':'XDJ-XZ 1.26','application_md5':hashlib.md5(application).hexdigest(),
         'key_present':True,'key_verified_against_input':key_verified}
 
-def build_usb(volume,rbp,key,resources,job,experimental=False):
+def build_usb(volume,rbp,key,resources,job,experimental=False,live_insert=firmware.DEFAULT_LIVE_INSERT):
     inspect_inputs(rbp,key)
     if not experimental:raise ValueError('This runtime is experimental; a public release has not been qualified')
+    live_insert_mode=firmware.normalize_live_insert(live_insert)
     volume=_safe_path(volume)
     target=target_info(volume)
     destination=volume/'autoexec.bin';_safe_path(destination)
@@ -138,7 +139,7 @@ def build_usb(volume,rbp,key,resources,job,experimental=False):
     try:
         staging=temporary/'payload'
         job.progress('build','Assembling the standalone mod and VJ.Tools connection')
-        expected=firmware.stage_payload(staging,patched,runtime,receiver,resources/'bootstrap.sh')
+        expected=firmware.stage_payload(staging,patched,runtime,receiver,resources/'bootstrap.sh',live_insert=live_insert_mode)
         version_path=resources/'mod-version.json'
         if version_path.is_file():
             version_data=version_path.read_bytes()
@@ -171,7 +172,7 @@ def build_usb(volume,rbp,key,resources,job,experimental=False):
         _publish_new(image,destination)
         return {'image':str(destination),'sha256':digest,'bytes':destination.stat().st_size,
             'profile':'experimental','hardware_qualified':False,'contains_local_firmware':True,
-            'share_image':False,'key_verified_against_input':key_verified,'vjtools_required':False,'vjtools_connection':True,'structure':structure,**target}
+            'share_image':False,'key_verified_against_input':key_verified,'vjtools_required':False,'vjtools_connection':True,'live_insert':live_insert_mode,'structure':structure,**target}
     finally:
         if temporary.exists():
             _safe_path(temporary);shutil.rmtree(temporary)

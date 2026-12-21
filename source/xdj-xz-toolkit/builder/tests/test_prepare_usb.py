@@ -82,6 +82,7 @@ class PrepareUsbTests(unittest.TestCase):
             download.assert_called_once()
             support.assert_called_once()
             self.assertEqual(build.call_args.args[:3],(volume,volume/'firmware.zip',volume/'boot.key'))
+            self.assertEqual(build.call_args.kwargs.get('live_insert'),'wait')
             self.assertTrue(result['one_step'])
             games.assert_called_once()
             self.assertEqual(games.call_args.args[0],volume)
@@ -112,6 +113,21 @@ class PrepareUsbTests(unittest.TestCase):
             result=service.dispatch({'method':'build_usb','volume':'folder','firmware':'firmware.zip','experimental':True},Job())
         self.assertEqual(result['image'],'folder/autoexec.bin')
         games.assert_not_called()
+
+    @without_mod_version_choice
+    def test_live_insert_policy_forwarded_and_validated(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            volume=Path(temporary)
+            with patch.object(usb,'target_info',return_value={'direct_usb_root':True}), \
+                 patch.object(service,'official_firmware',return_value=volume/'firmware.zip'), \
+                 patch('builder.boot_support.ensure_boot_key',return_value=volume/'boot.key'), \
+                 patch.object(service,'resources',return_value=volume/'resources'), \
+                 patch.object(usb,'build_usb',return_value={'image':str(volume/'autoexec.bin'),'live_insert':'now'}) as build, \
+                 patch.object(service.games,'prepare_usb',return_value={'failed_count':0}):
+                service.dispatch({'method':'prepare_usb','volume':str(volume),'experimental':True,'live_insert':'now'},Job())
+                self.assertEqual(build.call_args.kwargs.get('live_insert'),'now')
+                with self.assertRaisesRegex(ValueError,'Live insertion policy'):
+                    service.dispatch({'method':'prepare_usb','volume':str(volume),'experimental':True,'live_insert':'later'},Job())
 
 
 

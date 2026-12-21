@@ -229,26 +229,30 @@ def _commit_loader(volume,observed,expected_loader,candidate,job,settings_change
         'removed_fields':settings_change['removed_fields'],'reset_fields':settings_change['reset_fields']}
     return result
 
-def build_with_settings(volume,rbp,key,resources,job,settings_change):
+def build_with_settings(volume,rbp,key,resources,job,settings_change,live_insert=None):
+    from . import firmware
+    live_insert_mode=firmware.normalize_live_insert(live_insert)
     volume=_safe_path(volume);observed=identity(volume);expected={'exists':False}
     with _lease(volume,observed):
         _check_revision(volume/'autoexec.bin',expected)
         with tempfile.TemporaryDirectory(prefix='.xzmods-version-',dir=volume) as temp:
-            built=usb.build_usb(temp,rbp,key,resources,job,True)
+            built=usb.build_usb(temp,rbp,key,resources,job,True,live_insert=live_insert_mode)
             result=_commit_loader(volume,observed,expected,Path(built['image']),job,settings_change)
         return {**built,**result,**usb.target_info(volume),'image':str(volume/'autoexec.bin')}
 
-def update_loader(volume,expected_identity,expected_loader,rbp,key,resources,job,settings_change=None):
+def update_loader(volume,expected_identity,expected_loader,rbp,key,resources,job,settings_change=None,live_insert=None):
+    from . import firmware
+    live_insert_mode=firmware.normalize_live_insert(live_insert)
     volume=_safe_path(volume)
     if not isinstance(expected_loader,dict) or expected_loader.get('exists') is not True:raise ValueError('Inspect an existing loader first')
     with _lease(volume,expected_identity):
         _check_revision(volume/'autoexec.bin',expected_loader)
         _space(volume,expected_loader['bytes']+_regular(rbp).stat().st_size*4+32*1024*1024)
         with tempfile.TemporaryDirectory(prefix='.xzmods-update-',dir=volume) as temp:
-            candidate=usb.build_usb(temp,rbp,key,resources,job,True)
+            candidate=usb.build_usb(temp,rbp,key,resources,job,True,live_insert=live_insert_mode)
             job.progress('backup','Backing up the existing loader before replacement')
             result=_commit_loader(volume,expected_identity,expected_loader,Path(candidate['image']),job,settings_change)
-        return {'format':'xz-mods-loader-updated/1',**result,'image':str(volume/'autoexec.bin'),'inspection':inspect(volume,resources)}
+        return {'format':'xz-mods-loader-updated/1',**result,'live_insert':candidate.get('live_insert',live_insert_mode),'image':str(volume/'autoexec.bin'),'inspection':inspect(volume,resources)}
 
 def save_settings(volume,expected_identity,expected_revision,values,resources,job):
     schema=usb_settings.contract(resources);data=usb_settings.serialize(values,schema);volume=_safe_path(volume)
