@@ -273,5 +273,35 @@ class FortyFourOneTests(unittest.TestCase):
         self.assertNotEqual(refused.returncode, 0)
 
 
+class PackParallelTests(unittest.TestCase):
+    def test_parallel_pack_matches_with_and_without_verify(self):
+        try:
+            import numpy as np
+            from builder import overcue_flac_pack
+        except ImportError as error:
+            self.skipTest(f'overcue_flac_pack needs NumPy and soundfile: {error}')
+        rng = np.random.default_rng(7)
+        samples = rng.integers(-16000, 16000, (100000, 2), dtype='<i2')  # 4 pages (3 full + 1 tail)
+        with tempfile.TemporaryDirectory(prefix='xz-flac-pack-') as temporary:
+            root = Path(temporary)
+            raw = root / 'role.s16le'
+            raw.write_bytes(samples.tobytes())
+            a = overcue_flac_pack.pack(raw, root / 'a.pgz', rate=44100, verify=True)
+            b = overcue_flac_pack.pack(raw, root / 'b.pgz', rate=44100, verify=False)
+            self.assertEqual(a, b)
+            self.assertEqual((root / 'a.pgz').read_bytes(), (root / 'b.pgz').read_bytes())
+
+            # Failed encode leaves no partial .pgz file behind, while existing targets stay untouched.
+            from unittest.mock import patch
+            failed_target = root / 'failed.pgz'
+            with patch.object(overcue_flac_pack, '_encode_page', side_effect=ValueError('encode boom')):
+                with self.assertRaisesRegex(ValueError, 'encode boom'):
+                    overcue_flac_pack.pack(raw, failed_target, rate=44100)
+            self.assertFalse(failed_target.exists())
+            with self.assertRaises(FileExistsError):
+                overcue_flac_pack.pack(raw, root / 'a.pgz', rate=44100)
+            self.assertGreater((root / 'a.pgz').stat().st_size, 0)
+
+
 if __name__ == '__main__':
     unittest.main()

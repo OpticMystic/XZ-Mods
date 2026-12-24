@@ -112,6 +112,12 @@ class SampleRateTests(unittest.TestCase):
                 path.write_bytes(magic + struct.pack(">IIQ", 131072, 1, 400) + bytes(48))
                 with self.assertRaisesRegex(ValueError, message):
                     writer.verify_role(path, "0" * 64, 100, rate)
+            valid = b"OVPGZ004" + struct.pack(">IIQ", 131072, 1, 400) + bytes(48)
+            path.write_bytes(valid)
+            self.assertEqual(writer._read_flac_table_sha(path, 100, 44100), hashlib.sha256(valid).hexdigest())
+            path.write_bytes(valid[:-1])
+            with self.assertRaisesRegex(ValueError, "truncated table"):
+                writer._read_flac_table_sha(path, 100, 44100)
 
 
 class MergeTests(unittest.TestCase):
