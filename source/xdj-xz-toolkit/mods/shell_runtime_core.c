@@ -589,7 +589,10 @@ static void map_deck(struct xz_shell_deck *d, const struct xz_extra_deck *s, con
  if(EK(MEMORY_CUES)){
   _Static_assert(XZ_EXTRA_MEMORY_CUES==XZ_SHELL_MEMORY_CUES,"cue model capacity");
   d->memory_count=s->memory_count>XZ_SHELL_MEMORY_CUES?XZ_SHELL_MEMORY_CUES:(int)s->memory_count;
-  for(int i=0;i<d->memory_count;i++)d->memory_cue[i]=(struct xz_shell_cue){s->memory_cue[i].set,s->memory_cue[i].ms,s->memory_cue[i].rgb,s->memory_cue[i].end_ms>s->memory_cue[i].ms};
+  for(int i=0;i<d->memory_count;i++){
+   d->memory_cue[i]=(struct xz_shell_cue){.set=s->memory_cue[i].set,.ms=s->memory_cue[i].ms,.rgb=s->memory_cue[i].rgb,.is_loop=s->memory_cue[i].end_ms>s->memory_cue[i].ms};
+   xz_shell_cue_copy_comment(d->memory_cue[i].comment,sizeof d->memory_cue[i].comment,s->memory_comment[i]);
+  }
   d->known|=SK(MEMORY_CUES);
  }
  if(EK(BPM)){
@@ -623,7 +626,7 @@ static void map_deck(struct xz_shell_deck *d, const struct xz_extra_deck *s, con
  if(EK(CUE)){d->cue_ms=s->cue_ms;d->known|=SK(CUE_POINT);}
  if(EK(HOT_CUES)){
   for(int i=0;i<XZ_SHELL_HOT_CUES;i++)
-   d->hot_cue[i]=(struct xz_shell_cue){!!s->hot_cue[i].set,s->hot_cue[i].ms,s->hot_cue[i].rgb,s->hot_cue[i].end_ms>s->hot_cue[i].ms};
+   d->hot_cue[i]=(struct xz_shell_cue){.set=!!s->hot_cue[i].set,.ms=s->hot_cue[i].ms,.rgb=s->hot_cue[i].rgb,.is_loop=s->hot_cue[i].end_ms>s->hot_cue[i].ms};
   d->known|=SK(HOT_CUES);
  }
  if(EK(LOOP)){

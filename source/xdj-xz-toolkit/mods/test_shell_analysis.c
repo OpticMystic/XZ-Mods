@@ -226,32 +226,48 @@ int main(void){
   assert(n==2&&list[0].ms==2500&&!strcmp(list[0].comment,"Drop 1")&&list[0].rgb==0x10a0ff&&list[1].loop&&list[1].end_ms==13000&&!list[1].comment[0]);
   assert(xz_shana_cue_list(cue_dir,list,1)==1);
   assert(xz_shana_cue_list("shell-analysis-fixture/none",list,8)==-1);
-  /* xz_shana_memory_cues reads EXT PCO2 colours first (including Rekordbox byte 0x1c color_id 1..8). */
+  /* xz_shana_memory_cues reads EXT PCO2 colours and comments first (including byte 0x1c color_id 1..8). */
   n=xz_shana_memory_cues(cue_dir,cues);
-  assert(n==2&&cues[0].ms==2500&&cues[0].rgb==0x10a0ff&&!cues[0].is_loop&&cues[1].ms==9000&&cues[1].rgb==0&&cues[1].is_loop);
+  assert(n==2&&cues[0].ms==2500&&cues[0].rgb==0x10a0ff&&!cues[0].is_loop&&!strcmp(cues[0].comment,"Drop 1")&&cues[1].ms==9000&&cues[1].rgb==0&&cues[1].is_loop&&!cues[1].comment[0]);
   {
    static const uint32_t palette[9]={0,0xff3c78,0xe62828,0xff8c1a,0xffdc28,0x28e028,0x20c8ff,0x2050ff,0x9b3cff};
    static uint8_t o[4096];size_t m=28;memcpy(o,"PMAI",4);be(o+4,28);memset(o+12,0,16);
    size_t l=m;memcpy(o+m,"PCO2",4);be(o+m+4,20);be(o+m+12,0);memset(o+m+16,0,4);m+=20;
    /* All 8 Rekordbox memory cue color_ids (1..8), uncoloured (0), out-of-range (9), plus minimal 40-byte entry. */
-   for(uint8_t cid=0;cid<=9;cid++)m+=pcp2_id(o+m,0,1,(uint32_t)(cid+1)*1000u,0xffffffffu,cid,NULL,0);
+   for(uint8_t cid=0;cid<=9;cid++)m+=pcp2_id(o+m,0,1,(uint32_t)(cid+1)*1000u,0xffffffffu,cid,cid==1?"Buildup":NULL,0);
    /* Minimal 40-byte PCP2 entry without comment/trailing RGB, carrying color_id 6 (Aqua). */
    memset(o+m,0,40);memcpy(o+m,"PCP2",4);be(o+m+4,16);be(o+m+8,40);be(o+m+12,0);o[m+16]=1;be(o+m+20,11000);be(o+m+24,0xffffffffu);o[m+28]=6;m+=40;
+   /* Long comment (>64 bytes) to verify bounded NUL-terminated truncation with zero overflow. */
+   m+=pcp2_id(o+m,0,1,12000,0xffffffffu,8,"Very long memory cue comment describing the big second drop transition cleanly",0);
    be(o+l+8,(uint32_t)(m-l));be(o+8,(uint32_t)m);put(cue_file,o,m);
    n=xz_shana_memory_cues(cue_dir,cues);
-   assert(n==11);
+   assert(n==12);
    for(int i=0;i<=8;i++)assert(cues[i].ms==(i+1)*1000&&cues[i].rgb==palette[i]);
-   assert(cues[9].ms==10000&&cues[9].rgb==0);
-   assert(cues[10].ms==11000&&cues[10].rgb==palette[6]);
-   /* Restore EXT with hot-cue-only PCO2 (type 1): memory cues must fall back to DAT PCOB. */
+   assert(!cues[0].comment[0]&&!strcmp(cues[1].comment,"Buildup")&&!cues[2].comment[0]);
+   assert(cues[9].ms==10000&&cues[9].rgb==0&&!cues[9].comment[0]);
+   assert(cues[10].ms==11000&&cues[10].rgb==palette[6]&&!cues[10].comment[0]);
+   assert(cues[11].ms==12000&&cues[11].rgb==palette[8]&&strlen(cues[11].comment)==XZ_SHELL_CUE_COMMENT-1&&!strncmp(cues[11].comment,"Very long memory cue comment",28));
+   /* Safe bounded UTF-8 truncation: never splits a multi-byte sequence, handles NULL/empty/invalid trailing bytes. */
+   {
+    char buf[10];
+    xz_shell_cue_copy_comment(buf,sizeof buf,"Drop");assert(!strcmp(buf,"Drop"));
+    xz_shell_cue_copy_comment(buf,sizeof buf,NULL);assert(!buf[0]);
+    /* "12345678" (8 bytes) + "\xc3\xa9" (2 bytes): 10 bytes + NUL > 10, so must stop at 8 without splitting UTF-8. */
+    xz_shell_cue_copy_comment(buf,sizeof buf,"12345678\xc3\xa9");assert(!strcmp(buf,"12345678"));
+    /* "1234567" (7 bytes) + "\xc3\xa9" (2 bytes) + NUL == 10: fits cleanly. */
+    xz_shell_cue_copy_comment(buf,sizeof buf,"1234567\xc3\xa9");assert(!strcmp(buf,"1234567\xc3\xa9"));
+    /* Invalid UTF-8 byte stops cleanly. */
+    xz_shell_cue_copy_comment(buf,sizeof buf,"Ok\xff" "bad");assert(!strcmp(buf,"Ok"));
+   }
+   /* Restore EXT with hot-cue-only PCO2 (type 1): memory cues must fall back to DAT PCOB (no colour/comment). */
    m=28;memcpy(o,"PMAI",4);be(o+4,28);memset(o+12,0,16);
    l=m;memcpy(o+m,"PCO2",4);be(o+m+4,20);be(o+m+12,1);memset(o+m+16,0,4);m+=20;
    m+=pcp2(o+m,1,1,700,0xffffffffu,NULL,0x00ff00);
    be(o+l+8,(uint32_t)(m-l));be(o+8,(uint32_t)m);put(cue_file,o,m);
    n=xz_shana_memory_cues(cue_dir,cues);
-   assert(n==2&&cues[0].ms==2500&&cues[0].rgb==0&&cues[1].ms==9000&&cues[1].is_loop);
+   assert(n==2&&cues[0].ms==2500&&cues[0].rgb==0&&!cues[0].comment[0]&&cues[1].ms==9000&&cues[1].is_loop&&!cues[1].comment[0]);
   }
-  puts("PASS CUE/LOOP LIST & colored memory cues: EXT PCP2 color_id 1..8, trailing RGB, minimal entry, DAT fallback");
+  puts("PASS CUE/LOOP LIST & colored memory cues: EXT PCP2 color_id 1..8, comments, UTF-8 truncation, minimal entry, DAT fallback");
  }
  /* A stick without USBANLZ gives an empty index, not an error. */
  assert(!xz_shana_build("shell-analysis-fixture/none",&a,&files)&&a&&!xz_shana_count(a)&&!files);xz_shana_free(a);

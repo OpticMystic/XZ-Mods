@@ -117,7 +117,28 @@ enum xz_shell_play_mode { XZ_SHELL_PLAY_SINGLE, XZ_SHELL_PLAY_CONTINUE };
 /* AS_DECK shows the key text as read; the others convert it (Fm <-> 4A). */
 enum xz_shell_key_display { XZ_SHELL_KEY_AS_DECK, XZ_SHELL_KEY_CLASSIC, XZ_SHELL_KEY_ALPHANUMERIC };
 
-struct xz_shell_cue { int set; int32_t ms; uint32_t rgb; int is_loop; };
+#define XZ_SHELL_CUE_COMMENT 64
+struct xz_shell_cue { int set; int32_t ms; uint32_t rgb; int is_loop; char comment[XZ_SHELL_CUE_COMMENT]; };
+/* Bounded UTF-8 copy for cue comments: zero-fills dst, never splits a multi-byte sequence, always NUL-terminates. */
+static inline void xz_shell_cue_copy_comment(char *dst, size_t cap, const char *src) {
+ if(!dst||!cap)return;
+ for(size_t i=0;i<cap;i++)dst[i]=0;
+ if(!src)return;
+ size_t at=0;
+ const unsigned char *s=(const unsigned char *)src;
+ while(*s){
+  size_t n=0;
+  if(s[0]<0x80u)n=1;
+  else if(s[0]>=0xc2u&&s[0]<=0xdfu&&(s[1]&0xc0u)==0x80u)n=2;
+  else if(s[0]>=0xe0u&&s[0]<=0xefu&&(s[1]&0xc0u)==0x80u&&(s[2]&0xc0u)==0x80u)n=3;
+  else if(s[0]>=0xf0u&&s[0]<=0xf4u&&(s[1]&0xc0u)==0x80u&&(s[2]&0xc0u)==0x80u&&(s[3]&0xc0u)==0x80u)n=4;
+  else break;
+  if(at+n>=cap)break;
+  for(size_t k=0;k<n;k++)dst[at++]=(char)s[k];
+  s+=n;
+ }
+ dst[at]=0;
+}
 struct xz_shell_beat { int32_t ms; uint8_t beat_in_bar; }; /* 1..4 */
 struct xz_shell_column { uint8_t low, mid, high; };
 /* count columns cover span_ms of audio from the track start, evenly. */

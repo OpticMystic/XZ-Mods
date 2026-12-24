@@ -62,9 +62,9 @@ int xz_shana_preview(const char *dir, uint8_t **bands, uint32_t *count);
 struct xz_shana_cue { int loop; int32_t ms, end_ms; uint32_t rgb; char comment[XZ_SHANA_COMMENT]; };
 int xz_shana_cue_list(const char *dir, struct xz_shana_cue *out, int cap);
 
-/* Memory cues and memory loops from dir/ANLZ0000.EXT (PCO2 type 0, PCP2 with colours) with fallback to
-   dir/ANLZ0000.DAT (PCOB type 0, PCPT without colours). Sorted by time, at most XZ_SHELL_MEMORY_CUES.
-   Returns the count, or -1 when neither file has a readable memory cue list. */
+/* Memory cues and memory loops from dir/ANLZ0000.EXT (PCO2 type 0, PCP2 with colours and comments) with
+   fallback to dir/ANLZ0000.DAT (PCOB type 0, PCPT without colours or comments). Sorted by time, at most
+   XZ_SHELL_MEMORY_CUES. Returns the count, or -1 when neither file has a readable memory cue list. */
 int xz_shana_memory_cues(const char *dir, struct xz_shell_cue out[XZ_SHELL_MEMORY_CUES]);
 /* The state of dir's DAT and EXT files (inode, size, change and modify times): stock writes both when a memory
    point is stored or deleted (firmware 1.26 MAnlz_SaveCue / MAnlz_DeleteCue -> MAnlz_WriteMemoryCue_DatData and

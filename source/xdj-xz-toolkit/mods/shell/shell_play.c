@@ -705,6 +705,54 @@ static void lane_caption(struct xz_canvas c, int x, int y, const char *text, uin
  xz_rect(c,x-2,y-1,sh_text_width(c,text,SH_SMALL)+4,SH_CAP_SMALL+3,SH_BLACK);
  sh_text(c,x,y,text,SH_SMALL,ink);
 }
+static size_t cue_utf8_step(const unsigned char *s, size_t left) {
+ if(!left)return 0;
+ if(s[0]<0x80u)return 1;
+ if(left>=2&&s[0]>=0xc2u&&s[0]<=0xdfu&&(s[1]&0xc0u)==0x80u)return 2;
+ if(left>=3&&s[0]>=0xe0u&&s[0]<=0xefu&&(s[1]&0xc0u)==0x80u&&(s[2]&0xc0u)==0x80u)return 3;
+ if(left>=4&&s[0]>=0xf0u&&s[0]<=0xf4u&&(s[1]&0xc0u)==0x80u&&(s[2]&0xc0u)==0x80u&&(s[3]&0xc0u)==0x80u)return 4;
+ return 0;
+}
+/* Fits a cue comment into max_w pixels in SH_SMALL, trimming outer spaces and truncating cleanly at UTF-8
+   boundaries with "...". Returns the drawn pixel width, or 0 when empty or nothing fits. */
+static int fit_cue_comment(struct xz_canvas c, const char *raw, size_t raw_cap, int max_w, char *out, size_t out_cap) {
+ if(!raw||!raw_cap||max_w<=0||!out||out_cap<5)return 0;
+ char clean[XZ_SHELL_CUE_COMMENT];
+ size_t n=0;
+ for(size_t i=0;i<raw_cap&&raw[i];){
+  size_t step=cue_utf8_step((const unsigned char *)raw+i,raw_cap-i);
+  if(!step)break;
+  if(step==1&&(unsigned char)raw[i]<0x20u){
+   if(n&&clean[n-1]!=' '&&n+1<sizeof clean)clean[n++]=' ';
+   i++;continue;
+  }
+  if(n+step>=sizeof clean)break;
+  memcpy(clean+n,raw+i,step);n+=step;i+=step;
+ }
+ size_t start=0;
+ while(start<n&&clean[start]==' ')start++;
+ while(n>start&&clean[n-1]==' ')n--;
+ if(n<=start)return 0;
+ size_t len=n-start;
+ if(len>=out_cap)len=out_cap-1;
+ memmove(clean,clean+start,len);clean[len]=0;
+ int full_w=sh_text_width(c,clean,SH_SMALL);
+ if(full_w<=max_w){memcpy(out,clean,len+1);return full_w;}
+ int dots_w=sh_text_width(c,"...",SH_SMALL),room=max_w-dots_w;
+ if(room<=0)return 0;
+ size_t used=0;
+ for(size_t i=0;i<len;){
+  size_t step=cue_utf8_step((const unsigned char *)clean+i,len-i);
+  if(!step||used+step+4>out_cap)break;
+  memcpy(out+used,clean+i,step);out[used+step]=0;
+  if(sh_text_width(c,out,SH_SMALL)>room){out[used]=0;break;}
+  used+=step;i+=step;
+ }
+ while(used&&out[used-1]==' ')used--;
+ if(!used)return 0;
+ memcpy(out+used,"...",4);
+ return sh_text_width(c,out,SH_SMALL);
+}
 /* LOOP IN / OUT ADJUST (XZ manual pp.47-48), the same on all four decks: the edge the jog moves is a 3 px
    yellow column (the adjust colour of CLASSIC's DECK 3 / 4 lanes) and a yellow chip on the loop's side of it
    names the edge by its button as printed on the unit (IN, OUT) with the point's time. The chip flips to the
@@ -828,14 +876,16 @@ static void render_lane(const struct play_layout *L, const struct xz_shell *u, c
   }
   /* beat countdown to the next cue ahead of the playhead (up to 32 bars / 128 beats), in bars.beats */
   if(v.axis.grid){
-   int32_t next=INT32_MAX;uint32_t next_color=SH_MEMORY;
+   int32_t next=INT32_MAX;uint32_t next_color=SH_MEMORY;const char *next_comment=NULL;
    if(sh_has(d,XZ_SHELL_F_HOT_CUES))for(int i=0;i<XZ_SHELL_HOT_CUES;i++)if(d->hot_cue[i].set&&d->hot_cue[i].ms>elapsed&&d->hot_cue[i].ms<next){
     next=d->hot_cue[i].ms;next_color=cue_color(&d->hot_cue[i]);if(!next_color)next_color=SH_GREEN;
+    next_comment=d->hot_cue[i].comment[0]?d->hot_cue[i].comment:NULL;
    }
    if(sh_has(d,XZ_SHELL_F_MEMORY_CUES))for(int i=0;i<d->memory_count&&i<XZ_SHELL_MEMORY_CUES;i++)if(d->memory_cue[i].set&&d->memory_cue[i].ms>elapsed&&d->memory_cue[i].ms<next){
     next=d->memory_cue[i].ms;next_color=memory_cue_color(&d->memory_cue[i]);
+    next_comment=d->memory_cue[i].comment[0]?d->memory_cue[i].comment:NULL;
    }
-   if(sh_has(d,XZ_SHELL_F_CUE_POINT)&&d->cue_ms>elapsed&&d->cue_ms<next){next=d->cue_ms;next_color=SH_LOOP;}
+   if(sh_has(d,XZ_SHELL_F_CUE_POINT)&&d->cue_ms>elapsed&&d->cue_ms<next){next=d->cue_ms;next_color=SH_LOOP;next_comment=NULL;}
    if(next!=INT32_MAX){
     uint32_t a=sh_axis_lower(d->grid,d->grid_count,elapsed),b=sh_axis_lower(d->grid,d->grid_count,next);
     if(a<d->grid_count&&d->grid[a].ms==elapsed)a++;
@@ -847,6 +897,18 @@ static void render_lane(const struct play_layout *L, const struct xz_shell *u, c
      xz_rect(c,cx-2,cy-1,tw+13,SH_CAP_SMALL+3,SH_BLACK);
      sh_triangle(c,cx+3,cy+3,4,1,next_color);
      sh_text(c,cx+9,cy,text,SH_SMALL,SH_WHITE);
+     if(next_comment){
+      int lx=cx+tw+13,right_edge=WAVE_X+WAVE_W-4;
+      if(sh_has(d,XZ_SHELL_F_ON_AIR)&&d->on_air)right_edge-=sh_text_width(c,"ON AIR",SH_SMALL)+16;
+      int max_w=sh_min(160,right_edge-lx-4);
+      char label[XZ_SHELL_CUE_COMMENT+4];
+      int lw=fit_cue_comment(c,next_comment,XZ_SHELL_CUE_COMMENT,max_w,label,sizeof label);
+      if(lw>0){
+       xz_rect(c,lx-2,cy-1,lw+6,SH_CAP_SMALL+3,SH_BLACK);
+       xz_rect(c,lx-1,cy+1,1,SH_CAP_SMALL-1,xz_blend(SH_BLACK,next_color,180));
+       sh_text(c,lx+2,cy,label,SH_SMALL,SH_WHITE);
+      }
+     }
     }
    }
   }

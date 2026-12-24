@@ -154,11 +154,11 @@ static void test_valid_and_input(void){
  /* Artist and memory cues come in as inputs too, copied. */
  {char artist[16]="Example";struct xz_shell_deck in2={0};
   in2.known=K(ARTIST)|K(MEMORY_CUES);in2.artist=artist;in2.memory_count=2;
-  in2.memory_cue[0]=(struct xz_shell_cue){1,1000,0,0};in2.memory_cue[1]=(struct xz_shell_cue){1,5000,0,1};
+  in2.memory_cue[0]=(struct xz_shell_cue){1,1000,0,0,"Drop"};in2.memory_cue[1]=(struct xz_shell_cue){1,5000,0,1,""};
   xz_shell_model_set_input(s.storage,1,&in2,0);artist[0]='X';
   xz_shell_model_refresh(&m,s.storage,read_memory,129);
   assert((m.deck[1].known&(K(ARTIST)|K(MEMORY_CUES)))==(K(ARTIST)|K(MEMORY_CUES))&&!strcmp(m.deck[1].artist,"Example"));
-  assert(m.deck[1].memory_count==2&&m.deck[1].memory_cue[1].ms==5000&&m.deck[1].memory_cue[1].is_loop);
+  assert(m.deck[1].memory_count==2&&!strcmp(m.deck[1].memory_cue[0].comment,"Drop")&&m.deck[1].memory_cue[1].ms==5000&&m.deck[1].memory_cue[1].is_loop&&!m.deck[1].memory_cue[1].comment[0]);
   in2.memory_count=99;xz_shell_model_set_input(s.storage,1,&in2,0);xz_shell_model_refresh(&m,s.storage,read_memory,130);
   assert(!(m.deck[1].known&K(MEMORY_CUES)));}
  /* ON AIR comes in as an input (the runtime reads stock's mixer state): on, then off, each known. */

@@ -500,6 +500,9 @@ int xz_shana_memory_cues(const char *dir, struct xz_shell_cue out[XZ_SHELL_MEMOR
  struct xz_shana_cue list[XZ_SHELL_MEMORY_CUES];
  int count=xz_shana_cue_list(dir,list,XZ_SHELL_MEMORY_CUES);
  if(count<0)return -1;
- for(int i=0;i<count;i++)out[i]=(struct xz_shell_cue){1,list[i].ms,list[i].rgb,list[i].loop};
+ for(int i=0;i<count;i++){
+  out[i]=(struct xz_shell_cue){.set=1,.ms=list[i].ms,.rgb=list[i].rgb,.is_loop=list[i].loop};
+  xz_shell_cue_copy_comment(out[i].comment,sizeof out[i].comment,list[i].comment);
+ }
  return count;
 }

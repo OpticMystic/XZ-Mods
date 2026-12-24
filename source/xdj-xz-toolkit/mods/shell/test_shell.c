@@ -92,7 +92,7 @@ static void test_bounds_and_long_text(void) {
  m.deck[0].elapsed_ms=99*60000+59999;m.deck[0].total_ms=99*60000+59999;
  m.deck[1].key_shift=-12;m.deck[1].beat_jump_num=64;m.deck[1].quantize_num=1;m.deck[1].quantize_den=8;
  m.deck[0].loop=(struct xz_shell_loop){1,1,16,0,FX_TOTAL_MS};
- for(int i=0;i<XZ_SHELL_HOT_CUES;i++)m.deck[1].hot_cue[i]=(struct xz_shell_cue){1,FX_TOTAL_MS-i,0xffffff,0};
+ for(int i=0;i<XZ_SHELL_HOT_CUES;i++)m.deck[1].hot_cue[i]=(struct xz_shell_cue){1,FX_TOTAL_MS-i,0xffffff,0,""};
  render_checked(&u,&m,buffer_a);
  /* The title stops before the transport glyph zone at the strip's right edge. */
  struct xz_shell_rect s=xz_shell_play_rect(&m,XZ_SHELL_R_STRIP,0);
