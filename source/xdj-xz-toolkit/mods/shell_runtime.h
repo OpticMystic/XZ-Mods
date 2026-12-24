@@ -263,14 +263,20 @@ struct xz_shrt_touch_step xz_shrt_touch_route(struct xz_shrt_touch *, int owns, 
    Ui_EventTask), so the shell neither synthesises it nor steps aside. Should a probe ever give
    PASS_HAND_OFF for MENU, the whole key goes to stock and the runtime steps aside only on the hold. */
 
-/* The rotary selector's push (encoder_push.h reads the phases from stock's browse key entry). A click acts
-   on its release, as stock's browse lists do (UiKey_EncoderPush does nothing on a list's press, 0xdeee0, and
-   enters on the release; a hold enters jump mode, 0xdf06c). A hold acts once, at 500 ms, while the selector
-   is still down, and the release after it does nothing (stock clears the entry on the hold, so its release
-   starts no pass). xz_shrt_push_event gives the shell event to deliver now (XZ_SHELL_ENCODER_PUSH or _HOLD)
-   or -1. */
-struct xz_shrt_push { int down, held; };
+/* The rotary selector's push (0x4207, channel 0): intercepted on UiMain (IKeyManager::onKey) before stock's
+   BrowseUiIfDpl -> UiKey_KeyPush -> Ui_EventTask -> UiKey_EncoderPush path so pushes work immediately after
+   boot, with encoder_push.h kept for the UiKey_EncoderPush fallback path. A click acts on its release, as
+   stock's browse lists do (UiKey_EncoderPush does nothing on a list's press, 0xdeee0, and enters on the
+   release; a hold enters jump mode, 0xdf06c). A hold acts once, at 500 ms (KeyInput::getLongPressTime
+   0x2ee4c0), while the selector is still down, and the release after it does nothing. When swallowed before
+   stock's timer, xz_shrt_push_press + xz_shrt_push_due time the 500 ms hold from the owner tick and before
+   key/push delivery. xz_shrt_push_event gives the shell event to deliver now (XZ_SHELL_ENCODER_PUSH or
+   _HOLD) or -1. */
+#define XZ_SHRT_PUSH_HOLD_MS 500u
+struct xz_shrt_push { int down, held; uint32_t at; int timed; };
 int xz_shrt_push_event(struct xz_shrt_push *, int phase /* enum xz_push_phase */);
+void xz_shrt_push_press(struct xz_shrt_push *, uint32_t now);
+int xz_shrt_push_due(struct xz_shrt_push *, uint32_t now);
 
 /* Hand-off. Resume once stock has been back on its play screen for
    XZ_SHRT_RESUME_STABLE_MS, after it either left the play screen or

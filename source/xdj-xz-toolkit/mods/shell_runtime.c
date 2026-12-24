@@ -4581,6 +4581,19 @@ static void hold_tick_locked(uint32_t now, int owns) {
    xz_log(line);
   }
  }
+ if(xz_shrt_push_due(&push_state,now)){
+  if(owns){
+   struct xz_shell_event e={XZ_SHELL_ENCODER_HOLD,0,0,0,XZ_SHELL_KEY_COUNT,-1};
+   push_input=1;deliver_locked(&e,now);push_input=0;xz_mods_shell_proof_v1.encoder_events++;
+  }
+  xz_mods_shell_proof_v1.timed_holds++;
+  if(key_log_allowed(now)){
+   char line[120];
+   snprintf(line,sizeof line,"SHELL_KEY: code=0x4207 phase=hold source=timer after=%ums owns=%d screen=%s",
+    (unsigned)XZ_SHRT_PUSH_HOLD_MS,owns,xz_shell_screen_name(xz_shell_screen(&shell)));
+   xz_log(line);
+  }
+ }
 }
 int xz_shell_runtime_key(int eligible, int theme, uint16_t code, unsigned channel, unsigned op) {
  if(!__atomic_load_n(&enabled,__ATOMIC_ACQUIRE))return 0;
@@ -4759,10 +4772,13 @@ int xz_shell_runtime_selector_push(int eligible, int theme, int phase) {
   uint32_t now=now_ms();
   hold_tick_locked(now,owns);
   int kind=xz_shrt_push_event(&push_state,phase);
+  if(phase==XZ_PUSH_DOWN)xz_shrt_push_press(&push_state,now);
   if(kind>=0){
    struct xz_shell_event e={(enum xz_shell_event_kind)kind,0,0,0,XZ_SHELL_KEY_COUNT,-1};
    push_input=1;deliver_locked(&e,now);push_input=0;xz_mods_shell_proof_v1.encoder_events++;
   }
+ }else if(phase==XZ_PUSH_UP||phase==XZ_PUSH_UP_HELD){
+  memset(&push_state,0,sizeof push_state);
  }
  pthread_mutex_unlock(&mutex);
  return owns;
@@ -5482,7 +5498,7 @@ static int start_locked(void) {
  memset(&model,0,sizeof model);startup_track_seen=0;model.startup_idle=1;memset(&handoff,0,sizeof handoff);memset(&queue,0,sizeof queue);
  model.deck_count=XZ_SHELL_NATIVE_DECKS;extra_reset();memset(&cable,0,sizeof cable);
  memset(position,0,sizeof position);memset(motion,0,sizeof motion);memset(&caution_state,0,sizeof caution_state);
- memset(&load_check,0,sizeof load_check);ui_requests=0;ui_requests_at=0;menu_passed=0;menu_inert=0;notice_pending=0;notice_text[0]=0;
+ memset(&load_check,0,sizeof load_check);memset(&push_state,0,sizeof push_state);ui_requests=0;ui_requests_at=0;menu_passed=0;menu_inert=0;notice_pending=0;notice_text[0]=0;
 
  for(int k=0;k<L_COUNT;k++)list_reset(&lists[k],k);
  ui_action_count=0;stock_key_pending=-1;push_input=0;
