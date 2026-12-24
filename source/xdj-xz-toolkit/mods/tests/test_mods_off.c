@@ -115,6 +115,8 @@ int main(void) {
     assert(stock_calls == touch_before + 2);
     send_key(0x20b, 0); send_key(0x20b, 2);
     assert(fake_global_calls == glob_before + 2 && !touch.visible);
+    send_key(0x4207, 0); send_key(0x4207, 2);
+    assert(fake_global_calls == glob_before + 4 && !touch.visible);
     struct xz_cue_event pad_ev = {.deck = 0, .pad = 0, .pad_page = 0, .mode_button = -1, .hotcue_mode = 1};
     unsigned trace_flags = 99, rgb = 0; int lit = 0;
     model.stem_page = 1; model.pad_feedback = 1; xz_ui_runtime_pad_native_page(0, 1); pad_ev.pad_page = 1;
