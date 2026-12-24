@@ -771,6 +771,7 @@ static void align_frac_stats_f32(const struct deck_capture *capture,const float 
     out[0]=c0;out[1]=c1;out[2]=e0;out[3]=e1;out[4]=r01;
 }
 static void align_peak_push(double *peaks,int *locs,unsigned count,int merge_radius,int lag,double score){
+    if(!(score>-2.0))return;
     unsigned slot=0;
     for(unsigned i=0;i<count;i++){
         if(abs(locs[i]-lag)<=merge_radius){slot=i;break;}
@@ -778,10 +779,15 @@ static void align_peak_push(double *peaks,int *locs,unsigned count,int merge_rad
     }
     if(score>peaks[slot]){peaks[slot]=score;locs[slot]=lag;}
 }
+static double align_peaks_min(const double *peaks,unsigned count){
+    double mn=peaks[0];
+    for(unsigned i=1;i<count;i++)if(peaks[i]<mn)mn=peaks[i];
+    return mn;
+}
 static void align_score_range(const float *cap_pcm,const struct align_run *runs,unsigned nruns,double cap_orig,
                               const float *ref_pcm,const double *ref_e,int search_origin,double min_energy,
                               int lag_lo,int lag_hi,double *peaks,int *locs,unsigned max_peaks,int merge_radius){
-    if(cap_orig<min_energy||lag_lo>lag_hi)return;
+    if(!(cap_orig>=min_energy)||lag_lo>lag_hi)return;
     int lag=lag_lo;
     for(;lag+3<=lag_hi;lag+=4){
         double cross[4]={0,0,0,0},prep[4]={0,0,0,0};
@@ -794,7 +800,7 @@ static void align_score_range(const float *cap_pcm,const struct align_run *runs,
             prep[3]+=ref_e[base+3+cnt]-ref_e[base+3];
         }
         for(int j=0;j<4;j++){
-            double score=prep[j]<min_energy?0.0:cross[j]/sqrt(cap_orig*prep[j]);
+            double score=!(prep[j]>=min_energy)?0.0:cross[j]/sqrt(cap_orig*prep[j]);
             align_peak_push(peaks,locs,max_peaks,merge_radius,lag+j,score);
         }
     }
@@ -805,8 +811,158 @@ static void align_score_range(const float *cap_pcm,const struct align_run *runs,
             cross+=align_dot1_f32(cap_pcm+runs[k].at*2,ref_pcm+base*2,cnt*2);
             prep+=ref_e[base+cnt]-ref_e[base];
         }
-        double score=prep<min_energy?0.0:cross/sqrt(cap_orig*prep);
+        double score=!(prep>=min_energy)?0.0:cross/sqrt(cap_orig*prep);
         align_peak_push(peaks,locs,max_peaks,merge_radius,lag,score);
+    }
+}
+/* Adds dot(a[0..n-1], rp[j][0..n-1]) into acc[j] and dot(a[0..n-1], rp[j][2..n+1]) into acc[j+4]
+   for j = 0..3 (eight consecutive full-rate lags at stride 4). n is even; rp[j] readable through rp[j][n+1]. */
+static void align_dot8_s4_f32(const float *a,const float *const rp[4],size_t n,double acc[8]){
+    const float *r0=rp[0],*r1=rp[1],*r2=rp[2],*r3=rp[3];
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+    size_t i=0;
+    if(n>=4){
+        float32x4_t s0=vdupq_n_f32(0),s1=s0,s2=s0,s3=s0,s4=s0,s5=s0,s6=s0,s7=s0;
+        float32x4_t v0=vld1q_f32(r0),v1=vld1q_f32(r1),v2=vld1q_f32(r2),v3=vld1q_f32(r3);
+        for(;i+8<=n;i+=4){
+            float32x4_t va=vld1q_f32(a+i),vn;
+            vn=vld1q_f32(r0+i+4);s0=vmlaq_f32(s0,va,v0);s4=vmlaq_f32(s4,va,vextq_f32(v0,vn,2));v0=vn;
+            vn=vld1q_f32(r1+i+4);s1=vmlaq_f32(s1,va,v1);s5=vmlaq_f32(s5,va,vextq_f32(v1,vn,2));v1=vn;
+            vn=vld1q_f32(r2+i+4);s2=vmlaq_f32(s2,va,v2);s6=vmlaq_f32(s6,va,vextq_f32(v2,vn,2));v2=vn;
+            vn=vld1q_f32(r3+i+4);s3=vmlaq_f32(s3,va,v3);s7=vmlaq_f32(s7,va,vextq_f32(v3,vn,2));v3=vn;
+        }
+        if(i+4<=n){
+            float32x4_t va=vld1q_f32(a+i),u;
+            u=vcombine_f32(vget_high_f32(v0),vld1_f32(r0+i+4));s0=vmlaq_f32(s0,va,v0);s4=vmlaq_f32(s4,va,u);
+            u=vcombine_f32(vget_high_f32(v1),vld1_f32(r1+i+4));s1=vmlaq_f32(s1,va,v1);s5=vmlaq_f32(s5,va,u);
+            u=vcombine_f32(vget_high_f32(v2),vld1_f32(r2+i+4));s2=vmlaq_f32(s2,va,v2);s6=vmlaq_f32(s6,va,u);
+            u=vcombine_f32(vget_high_f32(v3),vld1_f32(r3+i+4));s3=vmlaq_f32(s3,va,v3);s7=vmlaq_f32(s7,va,u);
+            i+=4;
+        }
+        acc[0]+=(double)vgetq_lane_f32(s0,0)+(double)vgetq_lane_f32(s0,1)+(double)vgetq_lane_f32(s0,2)+(double)vgetq_lane_f32(s0,3);
+        acc[1]+=(double)vgetq_lane_f32(s1,0)+(double)vgetq_lane_f32(s1,1)+(double)vgetq_lane_f32(s1,2)+(double)vgetq_lane_f32(s1,3);
+        acc[2]+=(double)vgetq_lane_f32(s2,0)+(double)vgetq_lane_f32(s2,1)+(double)vgetq_lane_f32(s2,2)+(double)vgetq_lane_f32(s2,3);
+        acc[3]+=(double)vgetq_lane_f32(s3,0)+(double)vgetq_lane_f32(s3,1)+(double)vgetq_lane_f32(s3,2)+(double)vgetq_lane_f32(s3,3);
+        acc[4]+=(double)vgetq_lane_f32(s4,0)+(double)vgetq_lane_f32(s4,1)+(double)vgetq_lane_f32(s4,2)+(double)vgetq_lane_f32(s4,3);
+        acc[5]+=(double)vgetq_lane_f32(s5,0)+(double)vgetq_lane_f32(s5,1)+(double)vgetq_lane_f32(s5,2)+(double)vgetq_lane_f32(s5,3);
+        acc[6]+=(double)vgetq_lane_f32(s6,0)+(double)vgetq_lane_f32(s6,1)+(double)vgetq_lane_f32(s6,2)+(double)vgetq_lane_f32(s6,3);
+        acc[7]+=(double)vgetq_lane_f32(s7,0)+(double)vgetq_lane_f32(s7,1)+(double)vgetq_lane_f32(s7,2)+(double)vgetq_lane_f32(s7,3);
+    }
+    for(;i<n;i++){
+        double av=a[i];
+        acc[0]+=av*r0[i];acc[1]+=av*r1[i];acc[2]+=av*r2[i];acc[3]+=av*r3[i];
+        acc[4]+=av*r0[i+2];acc[5]+=av*r1[i+2];acc[6]+=av*r2[i+2];acc[7]+=av*r3[i+2];
+    }
+#else
+    float s0=0,s1=0,s2=0,s3=0,s4=0,s5=0,s6=0,s7=0;
+    size_t i=0;
+    for(;i+4<=n;i+=4){
+        float a0=a[i],a1=a[i+1],a2=a[i+2],a3=a[i+3];
+        const float *p0=r0+i,*p1=r1+i,*p2=r2+i,*p3=r3+i;
+        s0+=a0*p0[0]+a1*p0[1]+a2*p0[2]+a3*p0[3];
+        s1+=a0*p1[0]+a1*p1[1]+a2*p1[2]+a3*p1[3];
+        s2+=a0*p2[0]+a1*p2[1]+a2*p2[2]+a3*p2[3];
+        s3+=a0*p3[0]+a1*p3[1]+a2*p3[2]+a3*p3[3];
+        s4+=a0*p0[2]+a1*p0[3]+a2*p0[4]+a3*p0[5];
+        s5+=a0*p1[2]+a1*p1[3]+a2*p1[4]+a3*p1[5];
+        s6+=a0*p2[2]+a1*p2[3]+a2*p2[4]+a3*p2[5];
+        s7+=a0*p3[2]+a1*p3[3]+a2*p3[4]+a3*p3[5];
+    }
+    acc[0]+=s0;acc[1]+=s1;acc[2]+=s2;acc[3]+=s3;
+    acc[4]+=s4;acc[5]+=s5;acc[6]+=s6;acc[7]+=s7;
+    for(;i<n;i++){
+        double av=a[i];
+        acc[0]+=av*r0[i];acc[1]+=av*r1[i];acc[2]+=av*r2[i];acc[3]+=av*r3[i];
+        acc[4]+=av*r0[i+2];acc[5]+=av*r1[i+2];acc[6]+=av*r2[i+2];acc[7]+=av*r3[i+2];
+    }
+#endif
+}
+struct align_s4_plan { size_t off,at,cnt; const float *rp[4]; const double *de[4]; };
+/* Exact 4-phase stride-4 NEON scan across [-SEARCH+1, SEARCH-1], evaluating the exact step=4 correlation
+   objective without boxcar nulls, half-bin phase cancellation, or coarse peak-table overflow. */
+static void align_score_s4(const struct deck_capture *capture,const float *reference,size_t native_count,
+                           float *cap_s4,float *ref_p,double *ref_pe,double *peaks,int *locs){
+    struct align_s4_plan plans[CAPTURE_RUNS];
+    unsigned nruns=0;size_t s4_total=0;double s4_orig=0;
+    for(unsigned k=0;k<capture->runs;k++){
+        const struct capture_run *run=&capture->run[k];
+        if(!run->count)continue;
+        size_t cnt4=((size_t)run->count+3u)/4u;
+        const float *src=capture->pcm+(size_t)run->at*2;
+        float *dst=cap_s4+s4_total*2;
+        for(size_t m=0;m<cnt4;m++){
+            float l=src[m*8],r=src[m*8+1];
+            dst[m*2]=l;dst[m*2+1]=r;
+            s4_orig+=(double)l*(double)l+(double)r*(double)r;
+        }
+        plans[nruns]=(struct align_s4_plan){.off=(size_t)(run->position-capture->low),.at=s4_total,.cnt=cnt4};
+        nruns++;s4_total+=cnt4;
+    }
+    if(!(s4_orig>=0.00001&&s4_orig<=1e30))return;
+    size_t pstride=(native_count+3u)/4u+4u;
+    for(unsigned p=0;p<4;p++){
+        float *dst=ref_p+p*pstride*2;
+        double *de=ref_pe+p*(pstride+1);
+        de[0]=0.0;
+        size_t m=0;
+        for(size_t idx=p;idx<native_count;idx+=4,m++){
+            float l=reference[idx*2],r=reference[idx*2+1];
+            dst[m*2]=l;dst[m*2+1]=r;
+            de[m+1]=de[m]+(double)l*(double)l+(double)r*(double)r;
+        }
+        for(;m<pstride;m++){dst[m*2]=0.0f;dst[m*2+1]=0.0f;de[m+1]=de[m];}
+    }
+    int lag=-SEARCH+1;
+    for(unsigned k=0;k<nruns;k++){
+        size_t b0=plans[k].off+(size_t)(SEARCH+lag);
+        for(unsigned j=0;j<4;j++){
+            size_t bj=b0+j,ph=bj&3u,q=bj>>2;
+            plans[k].rp[j]=ref_p+(ph*pstride+q)*2;
+            plans[k].de[j]=ref_pe+ph*(pstride+1)+q;
+        }
+    }
+    double min_peak=align_peaks_min(peaks,16),thresh_factor=0.0;
+    for(;lag+7<SEARCH;lag+=8){
+        double cross[8]={0,0,0,0,0,0,0,0},prep[8]={0,0,0,0,0,0,0,0};
+        for(unsigned k=0;k<nruns;k++){
+            size_t cnt=plans[k].cnt;
+            align_dot8_s4_f32(cap_s4+plans[k].at*2,plans[k].rp,cnt*2,cross);
+            for(unsigned j=0;j<4;j++){
+                const double *de=plans[k].de[j];
+                prep[j]+=de[cnt]-de[0];
+                prep[j+4]+=de[cnt+1]-de[1];
+                plans[k].rp[j]+=4;
+                plans[k].de[j]+=2;
+            }
+        }
+        for(int j=0;j<8;j++){
+            if(!(prep[j]>=0.00001)){
+                if(0.0>min_peak){
+                    align_peak_push(peaks,locs,16,3,lag+j,0.0);
+                    min_peak=align_peaks_min(peaks,16);
+                    thresh_factor=min_peak>0.0?(min_peak*min_peak*0.999998)*s4_orig:0.0;
+                }
+                continue;
+            }
+            if(min_peak>=0.0&&(cross[j]<=0.0||cross[j]*cross[j]<=thresh_factor*prep[j]))continue;
+            double score=cross[j]/sqrt(s4_orig*prep[j]);
+            if(score>min_peak){
+                align_peak_push(peaks,locs,16,3,lag+j,score);
+                min_peak=align_peaks_min(peaks,16);
+                thresh_factor=min_peak>0.0?(min_peak*min_peak*0.999998)*s4_orig:0.0;
+            }
+        }
+    }
+    for(;lag<SEARCH;lag++){
+        double cross=0,prep=0;
+        for(unsigned k=0;k<nruns;k++){
+            size_t bj=plans[k].off+(size_t)(SEARCH+lag),ph=bj&3u,q=bj>>2,cnt=plans[k].cnt;
+            cross+=align_dot1_f32(cap_s4+plans[k].at*2,ref_p+(ph*pstride+q)*2,cnt*2);
+            const double *de=ref_pe+ph*(pstride+1);
+            prep+=de[q+cnt]-de[q];
+        }
+        double score=!(prep>=0.00001)?0.0:cross/sqrt(s4_orig*prep);
+        align_peak_push(peaks,locs,16,3,lag,score);
     }
 }
 static unsigned align_build_spans(const int *locs,unsigned count,int scale_factor,int radius,
@@ -873,78 +1029,90 @@ static size_t align_decimate_cap(const struct deck_capture *capture,unsigned fac
    1 unique peak with *offset_out, *scale_out, *score_out; 0 weak/ambiguous (*score_out set); -1 out of memory. */
 static int align_correlate(const struct deck_capture *capture,const float *reference,size_t native_count,
                            double *offset_out,double *scale_out,double *score_out){
+    if(!capture||!reference||!capture->runs||capture->runs>CAPTURE_RUNS||capture->high<=capture->low||
+       capture->high-capture->low>(int64_t)CAPTURE_SPAN*4||
+       native_count<(size_t)(capture->high-capture->low)+SEARCH*2+2){*score_out=0.0;return 0;}
     struct align_run full_runs[CAPTURE_RUNS];
     double full_orig=0;
     for(unsigned k=0;k<capture->runs;k++){
         const struct capture_run *run=&capture->run[k];
+        if(run->at>CAPTURE||run->count>CAPTURE-run->at||run->position<capture->low||
+           run->position+(int64_t)run->count>capture->high){*score_out=0.0;return 0;}
         full_runs[k]=(struct align_run){(size_t)(run->position-capture->low),(size_t)run->at,(size_t)run->count};
         full_orig+=align_energy_f32(capture->pcm+(size_t)run->at*2,(size_t)run->count*2);
     }
-    if(full_orig<0.00001){*score_out=0.0;return 0;}
-    size_t half_ref=native_count/2;
+    if(!(full_orig>=0.00001&&full_orig<=1e30)){*score_out=0.0;return 0;}
+    size_t pstride=(native_count+3u)/4u+4u,half_ref=native_count/2;
+    size_t ref_c_frames=4*pstride>half_ref?4*pstride:half_ref;
+    size_t ref_ce_len=4*(pstride+1)>half_ref+1?4*(pstride+1):half_ref+1;
+    size_t cap_c_frames=CAPTURE/2+CAPTURE_RUNS;
     double *full_ref_e=malloc((native_count+1)*sizeof(double));
-    float *ref_c=malloc((half_ref?half_ref:1)*2*sizeof(float));
-    double *ref_c_e=malloc((half_ref+1)*sizeof(double));
-    float *cap_c=malloc((CAPTURE/2)*2*sizeof(float));
+    float *ref_c=malloc((ref_c_frames?ref_c_frames:1)*2*sizeof(float));
+    double *ref_c_e=malloc(ref_ce_len*sizeof(double));
+    float *cap_c=malloc(cap_c_frames*2*sizeof(float));
     if(!full_ref_e||!ref_c||!ref_c_e||!cap_c){free(full_ref_e);free(ref_c);free(ref_c_e);free(cap_c);return -1;}
+    float *clean_ref=NULL;
     full_ref_e[0]=0.0;
     for(size_t i=0;i<native_count;i++){
         double l=reference[i*2],r=reference[i*2+1];
         full_ref_e[i+1]=full_ref_e[i]+l*l+r*r;
     }
+    if(!(full_ref_e[native_count]<=1e30)){
+        clean_ref=malloc(native_count*2*sizeof(float));
+        if(!clean_ref){free(full_ref_e);free(ref_c);free(ref_c_e);free(cap_c);return -1;}
+        full_ref_e[0]=0.0;
+        for(size_t i=0;i<native_count;i++){
+            float lf=reference[i*2],rf=reference[i*2+1];
+            if(!(lf>=-1e15f&&lf<=1e15f))lf=0.0f;
+            if(!(rf>=-1e15f&&rf<=1e15f))rf=0.0f;
+            clean_ref[i*2]=lf;clean_ref[i*2+1]=rf;
+            full_ref_e[i+1]=full_ref_e[i]+(double)lf*(double)lf+(double)rf*(double)rf;
+        }
+        reference=clean_ref;
+    }
     double full_ref_total=full_ref_e[native_count];
+    if(!(full_ref_total>=0.00001)){
+        free(clean_ref);free(full_ref_e);free(ref_c);free(ref_c_e);free(cap_c);
+        *score_out=0.0;return 0;
+    }
     double peaks[16];int locations[16];
     for(unsigned i=0;i<16;i++){peaks[i]=-2.0;locations[i]=-SEARCH*2;}
     struct align_run cruns[CAPTURE_RUNS];unsigned cnruns=0;double corig=0;
     int used_coarse=0;
     size_t cframes=align_decimate_cap(capture,8,cap_c,cruns,&cnruns,&corig);
-    if(cframes>=128&&corig>=0.25*8.0*full_orig){
+    /* Tier 1 soundness: >=0.62 boxcar-8 energy retention prevents half-bin phase cancellation (rejecting 2.5 kHz
+       bandpass ~0.49 while admitting broadband stems ~0.69), and unsaturated peak tables (min_peak < 0.88 at D=8
+       and D=2) guarantee no >=0.992 candidate was evicted by a periodic low-frequency carrier (>=0.94). */
+    if(cframes>=128&&corig>=0.62*8.0*full_orig){
         size_t c8_ref=align_decimate_ref(reference,native_count,8,ref_c,ref_c_e);
-        if(ref_c_e[c8_ref]>=0.25*8.0*full_ref_total){
-            /* Tier 1: D=8 -> D=2 -> D=1 (covers music, stems, and low/mid-band signals). */
+        if(ref_c_e[c8_ref]>=0.62*8.0*full_ref_total){
             double c8_peaks[48];int c8_locs[48];
             for(unsigned i=0;i<48;i++){c8_peaks[i]=-2.0;c8_locs[i]=-SEARCH*2;}
             align_score_range(cap_c,cruns,cnruns,corig,ref_c,ref_c_e,SEARCH/8,1e-10,
                               -SEARCH/8,SEARCH/8,c8_peaks,c8_locs,48,1);
-            struct align_span spans[48];
-            unsigned nspans=align_build_spans(c8_locs,48,4,6,-SEARCH/2,SEARCH/2,spans);
-            double c2_peaks[24];int c2_locs[24];
-            for(unsigned i=0;i<24;i++){c2_peaks[i]=-2.0;c2_locs[i]=-SEARCH*2;}
-            cframes=align_decimate_cap(capture,2,cap_c,cruns,&cnruns,&corig);
-            align_decimate_ref(reference,native_count,2,ref_c,ref_c_e);
-            for(unsigned s_i=0;s_i<nspans;s_i++)
-                align_score_range(cap_c,cruns,cnruns,corig,ref_c,ref_c_e,SEARCH/2,1e-10,
-                                  spans[s_i].lo,spans[s_i].hi,c2_peaks,c2_locs,24,2);
-            nspans=align_build_spans(c2_locs,24,2,6,-SEARCH+1,SEARCH-1,spans);
-            for(unsigned s_i=0;s_i<nspans;s_i++)
-                align_score_range(capture->pcm,full_runs,capture->runs,full_orig,reference,full_ref_e,SEARCH,0.00001,
-                                  spans[s_i].lo,spans[s_i].hi,peaks,locations,16,3);
-            used_coarse=1;
-        }
-    }
-    if(!used_coarse){
-        cframes=align_decimate_cap(capture,4,cap_c,cruns,&cnruns,&corig);
-        if(cframes>=128&&corig>=0.08*4.0*full_orig){
-            size_t c4_ref=align_decimate_ref(reference,native_count,4,ref_c,ref_c_e);
-            if(ref_c_e[c4_ref]>=0.08*4.0*full_ref_total){
-                /* Tier 2: D=4 -> D=1 (covers broadband noise and bright/percussive stems). */
-                double c4_peaks[32];int c4_locs[32];
-                for(unsigned i=0;i<32;i++){c4_peaks[i]=-2.0;c4_locs[i]=-SEARCH*2;}
-                align_score_range(cap_c,cruns,cnruns,corig,ref_c,ref_c_e,SEARCH/4,1e-10,
-                                  -SEARCH/4,SEARCH/4,c4_peaks,c4_locs,32,1);
-                struct align_span spans[32];
-                unsigned nspans=align_build_spans(c4_locs,32,4,7,-SEARCH+1,SEARCH-1,spans);
+            if(align_peaks_min(c8_peaks,48)<0.88){
+                struct align_span spans[48];
+                unsigned nspans=align_build_spans(c8_locs,48,4,6,-SEARCH/2,SEARCH/2,spans);
+                double c2_peaks[24];int c2_locs[24];
+                for(unsigned i=0;i<24;i++){c2_peaks[i]=-2.0;c2_locs[i]=-SEARCH*2;}
+                cframes=align_decimate_cap(capture,2,cap_c,cruns,&cnruns,&corig);
+                align_decimate_ref(reference,native_count,2,ref_c,ref_c_e);
                 for(unsigned s_i=0;s_i<nspans;s_i++)
-                    align_score_range(capture->pcm,full_runs,capture->runs,full_orig,reference,full_ref_e,SEARCH,0.00001,
-                                      spans[s_i].lo,spans[s_i].hi,peaks,locations,16,3);
-                used_coarse=1;
+                    align_score_range(cap_c,cruns,cnruns,corig,ref_c,ref_c_e,SEARCH/2,1e-10,
+                                      spans[s_i].lo,spans[s_i].hi,c2_peaks,c2_locs,24,2);
+                if(align_peaks_min(c2_peaks,24)<0.88){
+                    nspans=align_build_spans(c2_locs,24,2,6,-SEARCH+1,SEARCH-1,spans);
+                    for(unsigned s_i=0;s_i<nspans;s_i++)
+                        align_score_range(capture->pcm,full_runs,capture->runs,full_orig,reference,full_ref_e,SEARCH,0.00001,
+                                          spans[s_i].lo,spans[s_i].hi,peaks,locations,16,3);
+                    used_coarse=1;
+                }
             }
         }
     }
     if(!used_coarse){
-        /* Tier 3: direct full-rate NEON scan (short captures or narrowband tones near a boxcar null). */
-        align_score_range(capture->pcm,full_runs,capture->runs,full_orig,reference,full_ref_e,SEARCH,0.00001,
-                          -SEARCH+1,SEARCH-1,peaks,locations,16,3);
+        for(unsigned i=0;i<16;i++){peaks[i]=-1.0;locations[i]=-SEARCH*2;}
+        align_score_s4(capture,reference,native_count,cap_c,ref_c,ref_c_e,peaks,locations);
     }
     free(full_ref_e);free(ref_c);free(ref_c_e);free(cap_c);
     double best_score=-1,scale=1,offset=0,refined[16],positions[16];
@@ -976,8 +1144,9 @@ static int align_correlate(const struct deck_capture *capture,const float *refer
             }
         }
     }
+    free(clean_ref);
     *score_out=best_score;
-    if(best_score<0.995||scale<0.1||scale>8)return 0;
+    if(!(best_score>=0.995)||!(scale>=0.1&&scale<=8.0))return 0;
     for(unsigned peak=0;peak<16;peak++)if(fabs(positions[peak]-offset)>4&&refined[peak]>best_score-0.003)return 0;
     *offset_out=offset;*scale_out=scale;
     return 1;
@@ -988,6 +1157,8 @@ static int align_correlate(const struct deck_capture *capture,const float *refer
 static int align_estimate(struct xz_oc_stream *s,const struct deck_capture *capture,double *offset_out,
                           double *scale_out,double *score_out,int *missing){
     *missing=0;
+    if(!s||!s->rate||!capture||!capture->runs||capture->runs>CAPTURE_RUNS||capture->high<=capture->low||
+       capture->high-capture->low>(int64_t)CAPTURE_SPAN*4)return -1;
     int64_t position=capture->low;
     size_t native_count=(size_t)(capture->high-capture->low)+SEARCH*2+2;
     double first=(double)(position-SEARCH)*stem_rate(s)/s->rate;
