@@ -110,7 +110,7 @@ struct reader {
    not a lifetime guarantee. Collection stays on the player/lifecycle owner. */
 struct analysis { struct xz_extra_column *columns; uint32_t count, span_ms, normalization; struct xz_extra_beat *grid; uint32_t grid_count; atomic_uint readers; };
 struct hot { int set; uint64_t at; uint32_t rgb; uint64_t end; int loop; }; /* loop: at..end */
-struct memory_point { uint64_t at, end; int loop; uint32_t rgb; int32_t saved_ms,saved_end_ms; };
+struct memory_point { uint64_t at, end; int loop; uint32_t rgb; int32_t saved_ms,saved_end_ms; char comment[XZ_EXTRA_CUE_COMMENT]; };
 /* Accepted output provenance. Worker-owned, bounded, no render-time allocation. */
 #define OUTPUT_SPANS 64u
 struct key_output { uint32_t revision; int cents; double pitch_rate; enum xz_key_audio_state state; };
@@ -1672,7 +1672,10 @@ static void publish(struct xz_xp_players *p, struct deck *d, uint32_t now) {
   for (int i = 0; i < XZ_EXTRA_HOT_CUES; ++i) v.stored_cue[i] = saved_hot(d, &d->saved_hot[i]);
   v.hot_called = d->called_hot;
   v.memory_count=(unsigned)d->memory_count;
-  for(unsigned i=0;i<v.memory_count;i++)v.memory_cue[i]=(struct xz_extra_cue){1,d->memory[i].saved_ms,d->memory[i].rgb,d->memory[i].loop?d->memory[i].saved_end_ms:0};
+  for(unsigned i=0;i<v.memory_count;i++){
+   v.memory_cue[i]=(struct xz_extra_cue){1,d->memory[i].saved_ms,d->memory[i].rgb,d->memory[i].loop?d->memory[i].saved_end_ms:0};
+   memcpy(v.memory_comment[i],d->memory[i].comment,sizeof v.memory_comment[i]);
+  }
   v.known|=XZ_EXTRA_KNOWN(XZ_EXTRA_F_MEMORY_CUES);
   double published_bpm=grid_bpm(d,d->heard);
   if (published_bpm > 0) {
@@ -1898,14 +1901,16 @@ static int load_inner(struct xz_xp_players *p, struct deck *d, const struct xz_e
  d->auto_cue_at = d->cue;
  /* CUE/LOOP CALL steps through the track's memory points (p.51). */
  d->memory_count = 0;
+ struct xz_shana_cue exported[XZ_SHELL_MEMORY_CUES]; int exported_count = 0;
  if (t.anlz_dir[0]) {
-  struct xz_shana_cue list[XZ_SHELL_MEMORY_CUES];
-  int n = xz_shana_cue_list(t.anlz_dir, list, XZ_SHELL_MEMORY_CUES);
-  for (int i = 0; i < n; ++i) {
+  int n = xz_shana_cue_list(t.anlz_dir, exported, XZ_SHELL_MEMORY_CUES);
+  if (n > 0) exported_count = n;
+  for (int i = 0; i < exported_count; ++i) {
    struct memory_point *m = &d->memory[d->memory_count];
-   m->at = to_frames(d, list[i].ms); m->end = 0;m->rgb=list[i].rgb;m->saved_ms=list[i].ms;
-   m->loop = list[i].loop && stored_loop_end(d, list[i].ms, list[i].end_ms, &m->end);
-   m->saved_end_ms=m->loop?list[i].end_ms:0;
+   m->at = to_frames(d, exported[i].ms); m->end = 0;m->rgb=exported[i].rgb;m->saved_ms=exported[i].ms;
+   m->loop = exported[i].loop && stored_loop_end(d, exported[i].ms, exported[i].end_ms, &m->end);
+   m->saved_end_ms=m->loop?exported[i].end_ms:0;
+   xz_shell_cue_copy_comment(m->comment,sizeof m->comment,exported[i].comment);
    d->memory_count++;
   }
  }
@@ -1922,6 +1927,9 @@ static int load_inner(struct xz_xp_players *p, struct deck *d, const struct xz_e
     struct memory_point *m=&d->memory[i];m->at=to_frames(d,saved.memory[i].ms);m->end=0;m->rgb=saved.memory[i].rgb;m->saved_ms=saved.memory[i].ms;
     m->loop=stored_loop_end(d,saved.memory[i].ms,saved.memory[i].end_ms,&m->end);
     m->saved_end_ms=m->loop?saved.memory[i].end_ms:0;
+    const char *match=NULL;
+    for(int j=0;j<exported_count;j++)if(exported[j].ms==saved.memory[i].ms){match=exported[j].comment;break;}
+    xz_shell_cue_copy_comment(m->comment,sizeof m->comment,match);
     active|=m->loop&&m->at==d->active_loop.in&&m->end==d->active_loop.out;
    }
    if(!active)d->active_loop.armed=0;
@@ -2122,15 +2130,17 @@ static void prepare_load(struct xz_xp_players *p, int deck_index, const struct l
   ? to_frames_rate(res->rate, res->frames, memory[0].ms) : 0;
  res->auto_cue_at = res->cue;
  res->memory_count = 0;
+ struct xz_shana_cue exported[XZ_SHELL_MEMORY_CUES]; int exported_count = 0;
  if (t.anlz_dir[0]) {
-  struct xz_shana_cue list[XZ_SHELL_MEMORY_CUES];
-  int n = xz_shana_cue_list(t.anlz_dir, list, XZ_SHELL_MEMORY_CUES);
-  for (int i = 0; i < n; ++i) {
+  int n = xz_shana_cue_list(t.anlz_dir, exported, XZ_SHELL_MEMORY_CUES);
+  if (n > 0) exported_count = n;
+  for (int i = 0; i < exported_count; ++i) {
    struct memory_point *m = &res->memory[res->memory_count];
-   m->at = to_frames_rate(res->rate, res->frames, list[i].ms); m->end = 0;
-   m->rgb = list[i].rgb; m->saved_ms = list[i].ms;
-   m->loop = list[i].loop && stored_loop_end_rate(res->rate, res->frames, list[i].ms, list[i].end_ms, &m->end);
-   m->saved_end_ms = m->loop ? list[i].end_ms : 0;
+   m->at = to_frames_rate(res->rate, res->frames, exported[i].ms); m->end = 0;
+   m->rgb = exported[i].rgb; m->saved_ms = exported[i].ms;
+   m->loop = exported[i].loop && stored_loop_end_rate(res->rate, res->frames, exported[i].ms, exported[i].end_ms, &m->end);
+   m->saved_end_ms = m->loop ? exported[i].end_ms : 0;
+   xz_shell_cue_copy_comment(m->comment, sizeof m->comment, exported[i].comment);
    res->memory_count++;
   }
  }
@@ -2150,6 +2160,9 @@ static void prepare_load(struct xz_xp_players *p, int deck_index, const struct l
     m->rgb = saved.memory[i].rgb; m->saved_ms = saved.memory[i].ms;
     m->loop = stored_loop_end_rate(res->rate, res->frames, saved.memory[i].ms, saved.memory[i].end_ms, &m->end);
     m->saved_end_ms = m->loop ? saved.memory[i].end_ms : 0;
+    const char *match = NULL;
+    for (int j = 0; j < exported_count; j++) if (exported[j].ms == saved.memory[i].ms) { match = exported[j].comment; break; }
+    xz_shell_cue_copy_comment(m->comment, sizeof m->comment, match);
     loop_active |= m->loop && m->at == res->active_loop.in && m->end == res->active_loop.out;
    }
    if (!loop_active) res->active_loop.armed = 0;
@@ -3970,7 +3983,11 @@ static void command(struct xz_xp_players *p, struct deck *d, const struct xz_ext
     if(d->memory_count==XZ_SHELL_MEMORY_CUES){xz_xp_notice(p,"MEMORY POINTS FULL");return;}
     memmove(d->memory+index+1,d->memory+index,(size_t)(d->memory_count-index)*sizeof *d->memory);d->memory_count++;
    }
-   d->memory[index]=(struct memory_point){at,end,end>at,rgb,saved_ms,saved_end_ms};xz_xp_notice(p,"MEMORY POINT SET");
+   char comment[XZ_EXTRA_CUE_COMMENT]={0};
+   if(exists)memcpy(comment,d->memory[index].comment,sizeof comment);
+   d->memory[index]=(struct memory_point){.at=at,.end=end,.loop=end>at,.rgb=rgb,.saved_ms=saved_ms,.saved_end_ms=saved_end_ms};
+   memcpy(d->memory[index].comment,comment,sizeof comment);
+   xz_xp_notice(p,"MEMORY POINT SET");
   }
   struct xz_cue_edit edit={.kind=e->kind==XZ_EXTRA_IN_MEMORY?XZ_CUE_EDIT_MEMORY:XZ_CUE_EDIT_DELETE,
    .point={1,saved_ms,rgb,saved_end_ms}};cue_save(p,d,&edit);return;

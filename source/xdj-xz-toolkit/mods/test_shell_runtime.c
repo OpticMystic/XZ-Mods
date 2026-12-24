@@ -928,10 +928,17 @@ static void extra_decks(void) {
  assert(!(m.deck[3].known&XZ_SHELL_KNOWN(XZ_SHELL_F_LOOP_EDIT)));
  s.deck[0].loop.edit=s.deck[1].loop.edit=0;s.deck[1].loop.active=1;xz_shrt_extra_map(&m,&s,parts,500000,10000);
  assert(!(m.deck[2].known&XZ_SHELL_KNOWN(XZ_SHELL_F_LOOP_EDIT)));
- s.deck[0].known|=XZ_EXTRA_KNOWN(XZ_EXTRA_F_MEMORY_CUES);s.deck[0].memory_count=1;
+ s.deck[0].known|=XZ_EXTRA_KNOWN(XZ_EXTRA_F_MEMORY_CUES);s.deck[0].memory_count=2;
  s.deck[0].memory_cue[0]=(struct xz_extra_cue){1,5000,0xff8000,6000};
+ xz_shell_cue_copy_comment(s.deck[0].memory_comment[0],sizeof s.deck[0].memory_comment[0],"Drop");
+ s.deck[0].memory_cue[1]=(struct xz_extra_cue){1,9000,0x20c8ff,0};
+ s.deck[0].memory_comment[1][0]=0;
+ s.deck[1].known|=XZ_EXTRA_KNOWN(XZ_EXTRA_F_MEMORY_CUES);s.deck[1].memory_count=1;
+ s.deck[1].memory_cue[0]=(struct xz_extra_cue){1,7000,0x9b3cff,0};
+ xz_shell_cue_copy_comment(s.deck[1].memory_comment[0],sizeof s.deck[1].memory_comment[0],"Outro");
  xz_shrt_extra_map(&m,&s,parts,500000,10000);
- assert((m.deck[2].known&XZ_SHELL_KNOWN(XZ_SHELL_F_MEMORY_CUES))&&m.deck[2].memory_count==1&&m.deck[2].memory_cue[0].ms==5000&&m.deck[2].memory_cue[0].is_loop);
+ assert((m.deck[2].known&XZ_SHELL_KNOWN(XZ_SHELL_F_MEMORY_CUES))&&m.deck[2].memory_count==2&&m.deck[2].memory_cue[0].ms==5000&&m.deck[2].memory_cue[0].is_loop&&!strcmp(m.deck[2].memory_cue[0].comment,"Drop")&&!m.deck[2].memory_cue[1].comment[0]);
+ assert((m.deck[3].known&XZ_SHELL_KNOWN(XZ_SHELL_F_MEMORY_CUES))&&m.deck[3].memory_count==1&&m.deck[3].memory_cue[0].ms==7000&&!strcmp(m.deck[3].memory_cue[0].comment,"Outro"));
  /* Unknown bits stay clear; a stale, future or missing stamp is not extrapolated; no parts, no wave. */
  s.deck[0].known=XZ_EXTRA_KNOWN(XZ_EXTRA_F_ELAPSED)|XZ_EXTRA_KNOWN(XZ_EXTRA_F_LOOP);s.deck[0].elapsed_at_ms=10001;
  s.deck[1].elapsed_at_ms=0;s.deck[1].source=7;

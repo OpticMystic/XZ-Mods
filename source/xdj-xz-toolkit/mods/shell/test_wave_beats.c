@@ -120,8 +120,8 @@ static void marker_and_truth_checks(void){
  struct xz_shell u;struct xz_shell_model m;xz_shell_init(&u);u.play_decks=4;u.zoom=3;model(&m);
  for(int d=0;d<4;d++){
   struct xz_shell_deck *k=&m.deck[d];k->known|=XZ_SHELL_KNOWN(XZ_SHELL_F_MEMORY_CUES)|XZ_SHELL_KNOWN(XZ_SHELL_F_HOT_CUES)|XZ_SHELL_KNOWN(XZ_SHELL_F_LOOP)|XZ_SHELL_KNOWN(XZ_SHELL_F_CUE_POINT);
-  k->memory_count=1;k->memory_cue[0]=(struct xz_shell_cue){1,grid[d][17].ms,0xff3c3c,0};
-  k->hot_cue[0]=(struct xz_shell_cue){1,grid[d][18].ms,0x00ff00,0};k->cue_ms=grid[d][19].ms;
+  k->memory_count=1;k->memory_cue[0]=(struct xz_shell_cue){1,grid[d][17].ms,0xff3c3c,0,""};
+  k->hot_cue[0]=(struct xz_shell_cue){1,grid[d][18].ms,0x00ff00,0,""};k->cue_ms=grid[d][19].ms;
   k->loop=(struct xz_shell_loop){1,4,1,phase_ms(d,16,2),grid[d][20].ms};
  }
  render(&u,&m);save("variable-grid-cues-loop");

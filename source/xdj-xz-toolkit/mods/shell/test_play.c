@@ -681,6 +681,197 @@ static void test_mods_key_policy(void){
  puts("PASS MODS key policy: original key with feedback off, shared notation on all four lanes, traffic colors off/on");
 }
 
+static void test_colored_memory_cues_and_countdown(void) {
+ struct xz_shell u;struct xz_shell_model m;
+ xz_shell_init(&u);fx_model_full(&m,&track);
+ /* Clear hot cues and ordinary cue point so memory cues alone drive both markers and countdown. */
+ struct xz_shell_deck *d=&m.deck[0];
+ memset(d->hot_cue,0,sizeof d->hot_cue);
+ d->known&=~(XZ_SHELL_KNOWN(XZ_SHELL_F_HOT_CUES)|XZ_SHELL_KNOWN(XZ_SHELL_F_CUE_POINT)|XZ_SHELL_KNOWN(XZ_SHELL_F_LOOP));
+ d->known|=XZ_SHELL_KNOWN(XZ_SHELL_F_MEMORY_CUES)|XZ_SHELL_KNOWN(XZ_SHELL_F_GRID);
+ d->elapsed_ms=fx_beat_ms(64);d->playing=0;
+ /* 1) Colored memory cue (Aqua), uncolored memory cue (fallback SH_MEMORY), uncolored memory loop (fallback SH_LOOP). */
+ const uint32_t aqua=0x20c8ff,purple=0x9b3cff;
+ d->memory_count=3;
+ d->memory_cue[0]=(struct xz_shell_cue){1,fx_beat_ms(66),aqua,0,""};
+ d->memory_cue[1]=(struct xz_shell_cue){1,fx_beat_ms(68),0,0,""};
+ d->memory_cue[2]=(struct xz_shell_cue){1,fx_beat_ms(70),0,1,""};
+ render_checked(&u,&m,buffer_a);
+ /* Lane top downward triangles + bottom ticks carry each memory cue's colour. */
+ struct xz_shell_rect lane=xz_shell_play_rect(&m,XZ_SHELL_R_LANE,0);
+ int found_aqua_lane=0,found_mem_lane=0,found_loop_lane=0;
+ for(int x=lane.x;x<lane.x+lane.w;x++){
+  uint16_t top=at(frame(buffer_a),x,lane.y),bot=at(frame(buffer_a),x,lane.y+lane.h-1);
+  if(top==rgb565(aqua)&&bot==rgb565(aqua))found_aqua_lane=1;
+  if(top==rgb565(SH_MEMORY)&&bot==rgb565(SH_MEMORY))found_mem_lane=1;
+  if(top==rgb565(SH_LOOP)&&bot==rgb565(SH_LOOP))found_loop_lane=1;
+ }
+ assert(found_aqua_lane&&found_mem_lane&&found_loop_lane);
+ /* Overview memory cue triangles carry the same colours above the overview strip. */
+ struct xz_shell_rect ov=xz_shell_play_rect(&m,XZ_SHELL_R_OVERVIEW,0);
+ int found_aqua_ov=0,found_mem_ov=0,found_loop_ov=0;
+ for(int y=ov.y-12;y<ov.y;y++)for(int x=ov.x;x<ov.x+ov.w;x++){
+  uint16_t p=at(frame(buffer_a),x,y);
+  if(p==rgb565(aqua))found_aqua_ov=1;
+  if(p==rgb565(SH_MEMORY))found_mem_ov=1;
+  if(p==rgb565(SH_LOOP))found_loop_ov=1;
+ }
+ assert(found_aqua_ov&&found_mem_ov&&found_loop_ov);
+ /* 2) 32-bar (128 beats) beat countdown: visible at 96 beats (24.0) and 128 beats (32.0) with purple cue triangle + white text; hidden at 129 beats (32.1). */
+ int ph_x=98+(XZ_SHELL_WIDTH-98-2)/2;
+ int cd_x=ph_x+5,cd_y=lane.y+10+3;
+ d->memory_count=1;
+ d->memory_cue[0]=(struct xz_shell_cue){1,fx_beat_ms(64+96),purple,0,""};
+ render_checked(&u,&m,buffer_a);
+ int tri_purple=0,txt_white=0;
+ for(int y=cd_y;y<cd_y+SH_CAP_SMALL;y++)for(int x=cd_x;x<cd_x+7;x++)if(at(frame(buffer_a),x,y)==rgb565(purple))tri_purple++;
+ for(int y=cd_y;y<cd_y+SH_CAP_SMALL;y++)for(int x=cd_x+9;x<cd_x+42;x++)if(at(frame(buffer_a),x,y)==rgb565(SH_WHITE))txt_white++;
+ assert(tri_purple>=8&&txt_white>=10);
+ /* Exactly 128 beats (32.0 bars) is still shown. */
+ d->memory_cue[0]=(struct xz_shell_cue){1,fx_beat_ms(64+128),purple,0,""};
+ render_checked(&u,&m,buffer_a);
+ tri_purple=0;txt_white=0;
+ for(int y=cd_y;y<cd_y+SH_CAP_SMALL;y++)for(int x=cd_x;x<cd_x+7;x++)if(at(frame(buffer_a),x,y)==rgb565(purple))tri_purple++;
+ for(int y=cd_y;y<cd_y+SH_CAP_SMALL;y++)for(int x=cd_x+9;x<cd_x+42;x++)if(at(frame(buffer_a),x,y)==rgb565(SH_WHITE))txt_white++;
+ assert(tri_purple>=8&&txt_white>=10);
+ /* 129 beats (32.1 bars) is hidden (matches no-cue baseline in the countdown region). */
+ d->memory_cue[0]=(struct xz_shell_cue){1,fx_beat_ms(64+129),purple,0,""};
+ render_checked(&u,&m,buffer_a);
+ d->memory_count=0;
+ render_checked(&u,&m,buffer_b);
+ for(int y=cd_y-1;y<cd_y+SH_CAP_SMALL+2;y++)for(int x=cd_x-2;x<cd_x+44;x++)assert(at(frame(buffer_a),x,y)==at(frame(buffer_b),x,y));
+ puts("PASS colored memory cues & 32-bar countdown: lane/overview triangles, fallbacks, 128-beat threshold, colored triangle");
+}
+
+static int count_white_box(const uint16_t *fb, int x0, int y0, int x1, int y1) {
+ int n=0;
+ for(int y=y0;y<y1;y++)for(int x=x0;x<x1;x++)if(at(frame((uint16_t *)fb),x,y)==rgb565(SH_WHITE))n++;
+ return n;
+}
+static void test_memory_cue_comments(void) {
+ struct xz_shell u;struct xz_shell_model m;
+ xz_shell_init(&u);fx_model_full(&m,&track);
+ struct xz_shell_deck *d=&m.deck[0];
+ memset(d->hot_cue,0,sizeof d->hot_cue);
+ d->known&=~(XZ_SHELL_KNOWN(XZ_SHELL_F_HOT_CUES)|XZ_SHELL_KNOWN(XZ_SHELL_F_CUE_POINT)|XZ_SHELL_KNOWN(XZ_SHELL_F_LOOP)|XZ_SHELL_KNOWN(XZ_SHELL_F_ON_AIR));
+ d->known|=XZ_SHELL_KNOWN(XZ_SHELL_F_MEMORY_CUES)|XZ_SHELL_KNOWN(XZ_SHELL_F_GRID);
+ d->elapsed_ms=fx_beat_ms(64);d->playing=0;
+ const uint32_t purple=0x9b3cff,aqua=0x20c8ff,orange=0xff8c1a,green=0x28e028;
+ struct xz_shell_rect lane=xz_shell_play_rect(&m,XZ_SHELL_R_LANE,0);
+ int ph_x=98+(XZ_SHELL_WIDTH-98-2)/2;
+ int cd_x=ph_x+5,cd_y=lane.y+10+3;
+ const struct xz_canvas meas={NULL,XZ_SHELL_WIDTH,XZ_SHELL_WIDTH,XZ_SHELL_HEIGHT,XZ_THEME_FLAGSHIP};
+ int tw=sh_text_width(meas,"16.0",SH_SMALL);
+ int lx=cd_x+tw+13;
+ /* 1) Strict stock parity: blank, ASCII whitespace, C0/DEL/C1 controls, NBSP/Unicode spaces, and BOM/ZWSP render identically across the full frame. */
+ d->memory_count=1;
+ d->memory_cue[0]=(struct xz_shell_cue){1,fx_beat_ms(64+64),purple,0,""};
+ render_checked(&u,&m,buffer_a);
+ static const char *const invisible[]={
+  "   ","\t\r\n","\x7f\xc2\x80\xc2\x9f","\xc2\xa0\xe2\x80\x83\xe3\x80\x80","\xef\xbb\xbf\xe2\x80\x8b"
+ };
+ for(size_t k=0;k<sizeof invisible/sizeof invisible[0];k++){
+  xz_shell_cue_copy_comment(d->memory_cue[0].comment,sizeof d->memory_cue[0].comment,invisible[k]);
+  render_checked(&u,&m,buffer_b);
+  assert(!memcmp(buffer_a,buffer_b,sizeof buffer_a));
+ }
+ /* Smart quotes, em-dash, and horizontal ellipsis normalize cleanly to crisp ASCII instead of '?' placeholders. */
+ xz_shell_cue_copy_comment(d->memory_cue[0].comment,sizeof d->memory_cue[0].comment,"Drop \xe2\x80\x94 \xe2\x80\x98Vox\xe2\x80\x99");
+ render_checked(&u,&m,buffer_b);
+ xz_shell_cue_copy_comment(d->memory_cue[0].comment,sizeof d->memory_cue[0].comment,"Drop - 'Vox'");
+ render_checked(&u,&m,buffer_a);
+ assert(!memcmp(buffer_a,buffer_b,sizeof buffer_a));
+ /* Restore blank baseline in buffer_a before checking "Drop" placement. */
+ d->memory_cue[0]=(struct xz_shell_cue){1,fx_beat_ms(64+64),purple,0,""};
+ render_checked(&u,&m,buffer_a);
+ /* 2) Short comment ("Drop") renders right next to the countdown pill while keeping triangle + digits intact. */
+ d->memory_cue[0]=(struct xz_shell_cue){1,fx_beat_ms(64+64),purple,0,"Drop"};
+ render_checked(&u,&m,buffer_b);
+ /* Countdown triangle and digits match the blank-comment baseline pixel-for-pixel. */
+ for(int y=cd_y-1;y<cd_y+SH_CAP_SMALL+2;y++)for(int x=cd_x-2;x<cd_x+tw+11;x++)assert(at(frame(buffer_a),x,y)==at(frame(buffer_b),x,y));
+ /* Divider and white comment text appear right next to the pill. */
+ assert(at(frame(buffer_b),lx-1,cd_y+3)==rgb565(xz_blend(SH_BLACK,purple,180)));
+ int drop_w=sh_text_width(meas,"Drop",SH_SMALL);
+ assert(count_white_box(buffer_b,lx+2,cd_y,lx+2+drop_w,cd_y+SH_CAP_SMALL)>=12);
+ /* Past the short comment backing, pixels still match the baseline waveform. */
+ for(int y=cd_y-1;y<cd_y+SH_CAP_SMALL+2;y++)for(int x=lx+drop_w+6;x<lx+170;x++)assert(at(frame(buffer_a),x,y)==at(frame(buffer_b),x,y));
+ /* 3) Long comment truncation (ASCII & UTF-8): bounded within 160 px cap and never overlaps ON AIR badge. */
+ d->known|=XZ_SHELL_KNOWN(XZ_SHELL_F_ON_AIR);d->on_air=1;
+ d->memory_cue[0]=(struct xz_shell_cue){1,fx_beat_ms(64+64),aqua,0,""};
+ render_checked(&u,&m,buffer_a);
+ xz_shell_cue_copy_comment(d->memory_cue[0].comment,sizeof d->memory_cue[0].comment,
+  "Super Long Memory Cue Comment \xc3\x89t\xc3\xa9 Describing Big Second Drop");
+ render_checked(&u,&m,buffer_b);
+ assert(count_white_box(buffer_b,lx+2,cd_y,lx+162,cd_y+SH_CAP_SMALL)>=40);
+ int on_air_w=sh_text_width(meas,"ON AIR",SH_SMALL)+12;
+ int on_air_x=98+(XZ_SHELL_WIDTH-98-2)-on_air_w-4;
+ for(int y=cd_y-1;y<cd_y+SH_CAP_SMALL+2;y++)for(int x=lx+166;x<on_air_x;x++)assert(at(frame(buffer_a),x,y)==at(frame(buffer_b),x,y));
+ for(int y=lane.y+3;y<lane.y+19;y++)for(int x=on_air_x;x<on_air_x+on_air_w;x++)assert(at(frame(buffer_a),x,y)==at(frame(buffer_b),x,y));
+ /* 4) Closer hot cue without comment hides the farther memory cue's comment; coincident hot cue + memory cue keeps hot cue colour and memory cue comment. */
+ d->known|=XZ_SHELL_KNOWN(XZ_SHELL_F_HOT_CUES);
+ d->hot_cue[0]=(struct xz_shell_cue){1,fx_beat_ms(64+16),green,0,""};
+ d->memory_cue[0]=(struct xz_shell_cue){1,fx_beat_ms(64+64),purple,0,"Drop"};
+ render_checked(&u,&m,buffer_a);
+ d->memory_cue[0].comment[0]=0;
+ render_checked(&u,&m,buffer_b);
+ assert(!memcmp(buffer_a,buffer_b,sizeof buffer_a));
+ d->hot_cue[0]=(struct xz_shell_cue){1,fx_beat_ms(64+64),green,0,""};
+ d->memory_cue[0]=(struct xz_shell_cue){1,fx_beat_ms(64+64),purple,0,"Drop"};
+ render_checked(&u,&m,buffer_b);
+ assert(at(frame(buffer_b),lx-1,cd_y+3)==rgb565(xz_blend(SH_BLACK,green,180)));
+ assert(count_white_box(buffer_b,lx+2,cd_y,lx+2+drop_w,cd_y+SH_CAP_SMALL)>=12);
+ /* LEFT playhead position + ON AIR: long comment stays strictly inside [WAVE_X, on_air_x). */
+ u.display.wave_position=XZ_SHELL_POSITION_LEFT;
+ d->hot_cue[0].set=0;
+ d->memory_cue[0]=(struct xz_shell_cue){1,fx_beat_ms(64+64),aqua,0,""};
+ render_checked(&u,&m,buffer_a);
+ xz_shell_cue_copy_comment(d->memory_cue[0].comment,sizeof d->memory_cue[0].comment,
+  "Left Playhead Very Long Memory Cue Comment That Truncates At 160px Cap");
+ render_checked(&u,&m,buffer_b);
+ for(int y=lane.y+3;y<lane.y+19;y++)for(int x=on_air_x;x<on_air_x+on_air_w;x++)assert(at(frame(buffer_a),x,y)==at(frame(buffer_b),x,y));
+ u.display.wave_position=XZ_SHELL_POSITION_CENTER;
+ /* 5) 32-bar boundary with comment: visible at 128 beats, hidden at 129 beats. */
+ d->known&=~(XZ_SHELL_KNOWN(XZ_SHELL_F_HOT_CUES)|XZ_SHELL_KNOWN(XZ_SHELL_F_ON_AIR));
+ d->memory_cue[0]=(struct xz_shell_cue){1,fx_beat_ms(64+128),orange,0,"Outro"};
+ render_checked(&u,&m,buffer_a);
+ int tw32=sh_text_width(meas,"32.0",SH_SMALL),lx32=cd_x+tw32+13;
+ assert(count_white_box(buffer_a,lx32+2,cd_y,lx32+60,cd_y+SH_CAP_SMALL)>=12);
+ d->memory_cue[0]=(struct xz_shell_cue){1,fx_beat_ms(64+129),orange,0,"Outro"};
+ render_checked(&u,&m,buffer_a);
+ d->memory_count=0;
+ render_checked(&u,&m,buffer_b);
+ for(int y=cd_y-1;y<cd_y+SH_CAP_SMALL+2;y++)for(int x=cd_x-2;x<lx32+64;x++)assert(at(frame(buffer_a),x,y)==at(frame(buffer_b),x,y));
+ /* 6) All 4 decks (Decks 1-4) in four-deck view: commented decks draw labels, blank deck stays identical. */
+ xz_shell_init(&u);fx_model_full(&m,&track);m.deck_count=4;
+ const uint32_t cols[4]={purple,aqua,green,orange};
+ const char *labels[4]={"Drop","","Buildup","Breakdown Very Long Transition Label That Must Truncate Cleanly"};
+ for(int deck=0;deck<4;deck++){
+  m.deck[deck]=m.deck[0];
+  struct xz_shell_deck *k=&m.deck[deck];
+  memset(k->hot_cue,0,sizeof k->hot_cue);
+  k->known&=~(XZ_SHELL_KNOWN(XZ_SHELL_F_HOT_CUES)|XZ_SHELL_KNOWN(XZ_SHELL_F_CUE_POINT)|XZ_SHELL_KNOWN(XZ_SHELL_F_LOOP)|XZ_SHELL_KNOWN(XZ_SHELL_F_ON_AIR));
+  k->known|=XZ_SHELL_KNOWN(XZ_SHELL_F_MEMORY_CUES)|XZ_SHELL_KNOWN(XZ_SHELL_F_GRID);
+  k->elapsed_ms=fx_beat_ms(64);k->playing=0;k->memory_count=1;
+  k->memory_cue[0]=(struct xz_shell_cue){1,fx_beat_ms(64+32),cols[deck],0,""};
+ }
+ render_checked(&u,&m,buffer_a);
+ for(int deck=0;deck<4;deck++)xz_shell_cue_copy_comment(m.deck[deck].memory_cue[0].comment,sizeof m.deck[deck].memory_cue[0].comment,labels[deck]);
+ render_checked(&u,&m,buffer_b);
+ int tw8=sh_text_width(meas,"8.0",SH_SMALL),lx8=cd_x+tw8+13;
+ for(int deck=0;deck<4;deck++){
+  struct xz_shell_rect r=xz_shell_play_rect(&m,XZ_SHELL_R_LANE,deck);
+  int y0=r.y+20+8+3; /* four_deck wave title (20) + tick_h (8) + 3 */
+  if(!labels[deck][0]){
+   for(int y=r.y;y<r.y+r.h;y++)for(int x=r.x;x<r.x+r.w;x++)assert(at(frame(buffer_a),x,y)==at(frame(buffer_b),x,y));
+  }else{
+   assert(at(frame(buffer_b),lx8-1,y0+3)==rgb565(xz_blend(SH_BLACK,cols[deck],180)));
+   assert(count_white_box(buffer_b,lx8+2,y0,lx8+162,y0+SH_CAP_SMALL)>=12);
+   for(int y=y0-1;y<y0+SH_CAP_SMALL+2;y++)for(int x=lx8+166;x<r.x+r.w;x++)assert(at(frame(buffer_a),x,y)==at(frame(buffer_b),x,y));
+  }
+ }
+ puts("PASS memory cue comments: blank parity, short label, long truncation, ON AIR clearance, precedence, 32-bar boundary, Decks 1-4");
+}
+
 int main(void) {
  fx_track_build(&track,7);
  test_header_buttons();
@@ -697,6 +888,8 @@ int main(void) {
  test_live_key();
  test_key_sync_blink();
  test_hidden_indicators();
+ test_colored_memory_cues_and_countdown();
+ test_memory_cue_comments();
  puts("PASS play header, FX, extrapolation and shortcut");
  return 0;
 }
