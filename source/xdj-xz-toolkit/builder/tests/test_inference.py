@@ -1,4 +1,5 @@
 """Offline tests: stdlib + NumPy only, no torch/model/network/device execution."""
+from contextlib import nullcontext
 import copy
 import hashlib
 import importlib.util
@@ -8,6 +9,7 @@ import re
 import struct
 import sys
 import tempfile
+import types
 import unittest
 from unittest import mock
 import wave
@@ -287,6 +289,132 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual(inference.gpu_batch(record, 8 * 1024**3), 6)
         self.assertEqual(inference.gpu_batch(record, 1024**3), 1)
         self.assertEqual(inference.gpu_batch(record, 64 * 1024**3), 8)
+
+
+class MpsScatterAddTests(unittest.TestCase):
+    @staticmethod
+    def _make_fake_torch():
+        view_calls = []
+        orig_calls = []
+
+        class FakeTensor:
+            def __init__(self, data, device_type="cpu"):
+                self.data = data
+                self.device = types.SimpleNamespace(type=device_type)
+
+            @property
+            def ndim(self):
+                return self.data.ndim
+
+            @property
+            def shape(self):
+                return self.data.shape
+
+            def is_complex(self):
+                return bool(np.iscomplexobj(self.data))
+
+            def unsqueeze(self, dim):
+                return FakeTensor(np.expand_dims(self.data, axis=dim), self.device.type)
+
+            def expand(self, *sizes):
+                return FakeTensor(np.broadcast_to(self.data, sizes), self.device.type)
+
+            def scatter_add_(self, dim, index, src):
+                orig_calls.append((self.is_complex(), self.device.type))
+                axis = dim if dim >= 0 else dim + self.data.ndim
+                it = np.nditer(index.data, flags=["multi_index"])
+                for idx_val in it:
+                    dst = list(it.multi_index)
+                    dst[axis] = int(idx_val)
+                    self.data[tuple(dst)] += src.data[it.multi_index]
+                return self
+
+        def view_as_real(tensor):
+            view_calls.append((tensor.is_complex(), tensor.device.type))
+            real_dtype = np.float32 if tensor.data.dtype == np.complex64 else np.float64
+            return FakeTensor(tensor.data.view(real_dtype).reshape(*tensor.data.shape, 2), tensor.device.type)
+
+        torch_mod = types.SimpleNamespace(
+            Tensor=FakeTensor,
+            view_as_real=view_as_real,
+            load=lambda stream, map_location="cpu", weights_only=True: {},
+        )
+        return torch_mod, FakeTensor, view_calls, orig_calls
+
+    def test_complex_mps_scatter_add_matches_standard_for_positive_and_negative_dims(self):
+        torch_mod, FakeTensor, view_calls, _ = self._make_fake_torch()
+        orig_scatter_add = FakeTensor.scatter_add_
+        inference._install_mps_complex_scatter_add(torch_mod)
+        rng = np.random.default_rng(0)
+
+        for dim in (1, -2, -1):
+            base = (rng.standard_normal((2, 4, 3)) + 1j * rng.standard_normal((2, 4, 3))).astype(np.complex64)
+            src_arr = (rng.standard_normal((2, 3, 3)) + 1j * rng.standard_normal((2, 3, 3))).astype(np.complex64)
+            axis = dim if dim >= 0 else dim + base.ndim
+            idx_arr = rng.integers(0, base.shape[axis], size=src_arr.shape, dtype=np.int64)
+
+            expected = FakeTensor(base.copy(), "cpu")
+            orig_scatter_add(expected, dim, FakeTensor(idx_arr), FakeTensor(src_arr, "cpu"))
+
+            actual = FakeTensor(base.copy(), "mps")
+            view_calls.clear()
+            returned = actual.scatter_add_(dim, FakeTensor(idx_arr, "mps"), FakeTensor(src_arr, "mps"))
+            self.assertIs(returned, actual)
+            np.testing.assert_allclose(actual.data, expected.data, rtol=1e-6, atol=1e-6)
+            self.assertEqual(view_calls, [(True, "mps"), (True, "mps")])
+
+    def test_non_complex_and_non_mps_pass_through_untouched(self):
+        torch_mod, FakeTensor, view_calls, orig_calls = self._make_fake_torch()
+        inference._install_mps_complex_scatter_add(torch_mod)
+        rng = np.random.default_rng(1)
+
+        real_dst = FakeTensor(np.zeros((2, 3), dtype=np.float32), "mps")
+        real_idx = FakeTensor(np.array([[0, 2], [1, 1]], dtype=np.int64), "mps")
+        real_src = FakeTensor(np.array([[1.5, 2.0], [3.0, 4.5]], dtype=np.float32), "mps")
+        real_dst.scatter_add_(1, real_idx, real_src)
+        self.assertEqual(view_calls, [])
+        self.assertEqual(orig_calls, [(False, "mps")])
+        np.testing.assert_allclose(real_dst.data, np.array([[1.5, 0.0, 2.0], [0.0, 7.5, 0.0]], dtype=np.float32))
+
+        for device_type in ("cpu", "cuda"):
+            view_calls.clear()
+            orig_calls.clear()
+            base = (rng.standard_normal((2, 3)) + 1j * rng.standard_normal((2, 3))).astype(np.complex64)
+            src_arr = (rng.standard_normal((2, 2)) + 1j * rng.standard_normal((2, 2))).astype(np.complex64)
+            idx_arr = np.array([[2, 0], [1, 1]], dtype=np.int64)
+            dst = FakeTensor(base.copy(), device_type)
+            dst.scatter_add_(-1, FakeTensor(idx_arr, device_type), FakeTensor(src_arr, device_type))
+            self.assertEqual(view_calls, [])
+            self.assertEqual(orig_calls, [(True, device_type)])
+
+    def test_melband_separator_installs_wrapper_once_only_on_mps(self):
+        torch_mod, FakeTensor, _, _ = self._make_fake_torch()
+        orig_scatter_add = FakeTensor.scatter_add_
+        registry = inference.manifest()
+        record = registry["separators"]["melband-roformer-kj-vocals"]
+
+        class DummyModel:
+            def load_state_dict(self, state, strict=True):
+                pass
+            def to(self, device):
+                return self
+            def eval(self):
+                return self
+
+        package = types.SimpleNamespace(mel_band_roformer=types.SimpleNamespace(MelBandRoformer=lambda **kw: DummyModel()))
+        with mock.patch.dict(sys.modules, {"torch": torch_mod}), \
+             mock.patch.object(inference, "vendored_package", return_value=package), \
+             mock.patch.object(inference, "verified_artifact", side_effect=lambda *a: nullcontext(b"")):
+            inference.MelBandSeparator(record, registry, Path("."), Path("."), "cpu")
+            self.assertIs(FakeTensor.scatter_add_, orig_scatter_add)
+
+            inference.MelBandSeparator(record, registry, Path("."), Path("."), "mps")
+            installed = FakeTensor.scatter_add_
+            self.assertIsNot(installed, orig_scatter_add)
+            self.assertTrue(getattr(installed, "_xz_mps_complex", False))
+
+            inference.MelBandSeparator(record, registry, Path("."), Path("."), "mps")
+            self.assertIs(FakeTensor.scatter_add_, installed)
 
 
 if __name__ == "__main__":

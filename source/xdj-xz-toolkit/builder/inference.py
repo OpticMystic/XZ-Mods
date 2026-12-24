@@ -313,10 +313,33 @@ class HtDemucsSeparator:
         return {name: out[:, self.sources.index(name)].transpose(0, 2, 1) for name in ("vocals", "drums")}
 
 
+def _install_mps_complex_scatter_add(torch):
+    # MPS lacks complex scatter_add_; run on the real-imag view instead.
+    if getattr(torch.Tensor.scatter_add_, "_xz_mps_complex", False):
+        return
+    _orig_scatter_add_ = torch.Tensor.scatter_add_
+
+    def scatter_add_(tensor, dim, index, src):
+        if tensor.is_complex() and tensor.device.type == "mps":
+            real_dim = dim if dim >= 0 else dim + tensor.ndim
+            torch.view_as_real(tensor).scatter_add_(
+                real_dim,
+                index.unsqueeze(-1).expand(*index.shape, 2),
+                torch.view_as_real(src),
+            )
+            return tensor
+        return _orig_scatter_add_(tensor, dim, index, src)
+
+    scatter_add_._xz_mps_complex = True
+    torch.Tensor.scatter_add_ = scatter_add_
+
+
 class MelBandSeparator:
     """Mel-Band RoFormer single-stem model from pinned Music-Source-Separation-Training code."""
     def __init__(self, record, registry, model_dir, code_dir, device):
         import torch
+        if device == "mps":
+            _install_mps_complex_scatter_add(torch)
         package = vendored_package(Path(code_dir) / record["code"], registry["code"][record["code"]])
         options = dict(record["model"])
         options["multi_stft_resolutions_window_sizes"] = tuple(options["multi_stft_resolutions_window_sizes"])
