@@ -399,6 +399,10 @@ static void number_box(struct xz_canvas c, int x, int y, int h, int deck, int li
  sh_num(c,x+(NUMBER_BOX_W-sh_num_width(SH_NUM_MID,text))/2,y+(h-sh_num_cap(SH_NUM_MID))/2,text,SH_NUM_MID,xz_deck_box_ink(deck,live,bg));
 }
 static uint32_t cue_color(const struct xz_shell_cue *q) { return q->is_loop?SH_LOOP:q->rgb&0xffffff; }
+static uint32_t memory_cue_color(const struct xz_shell_cue *q) {
+ uint32_t rgb=q->rgb&0xffffff;
+ return rgb?rgb:q->is_loop?SH_LOOP:SH_MEMORY;
+}
 static uint32_t ink_on(uint32_t fill) { return xz_theme_luma(fill)>150?SH_BLACK:SH_WHITE; }
 
 /* ---- ABLETON LINK ----
@@ -800,8 +804,9 @@ static void render_lane(const struct play_layout *L, const struct xz_shell *u, c
   if(sh_has(d,XZ_SHELL_F_MEMORY_CUES))for(int i=0;i<d->memory_count&&i<XZ_SHELL_MEMORY_CUES;i++){
    const struct xz_shell_cue *q=&d->memory_cue[i];
    if(!q->set||q->ms<first||q->ms>last)continue;
-   int x=lane_x(&v,q->ms);
-   xz_rect(c,x,ly,1,tick_h+2,SH_MEMORY);xz_rect(c,x,ly+lh-tick_h-2,1,tick_h+2,SH_MEMORY);
+   int x=lane_x(&v,q->ms);uint32_t col=memory_cue_color(q);
+   sh_triangle(lane,x-WAVE_X,0,5,1,col);
+   xz_rect(lane,x-WAVE_X,0,1,tick_h+2,col);xz_rect(lane,x-WAVE_X,lh-tick_h-2,1,tick_h+2,col);
   }
   if(sh_has(d,XZ_SHELL_F_CUE_POINT)&&d->cue_ms>=first&&d->cue_ms<=last)
    sh_triangle(c,lane_x(&v,d->cue_ms),ly+lh-7,5,0,SH_LOOP);
@@ -821,18 +826,28 @@ static void render_lane(const struct play_layout *L, const struct xz_shell *u, c
    if(d->loop.beats_num>0)snprintf(text,sizeof text,"%s BEAT LOOP",beats);else snprintf(text,sizeof text,"LOOP");
    lane_caption(c,WAVE_X+6,ly+tick_h+3,text,SH_LOOP);
   }
-  /* beat countdown to the next cue ahead of the playhead, in bars.beats */
+  /* beat countdown to the next cue ahead of the playhead (up to 32 bars / 128 beats), in bars.beats */
   if(v.axis.grid){
-   int32_t next=INT32_MAX;
-   if(sh_has(d,XZ_SHELL_F_HOT_CUES))for(int i=0;i<XZ_SHELL_HOT_CUES;i++)if(d->hot_cue[i].set&&d->hot_cue[i].ms>elapsed&&d->hot_cue[i].ms<next)next=d->hot_cue[i].ms;
-   if(sh_has(d,XZ_SHELL_F_MEMORY_CUES))for(int i=0;i<d->memory_count&&i<XZ_SHELL_MEMORY_CUES;i++)if(d->memory_cue[i].set&&d->memory_cue[i].ms>elapsed&&d->memory_cue[i].ms<next)next=d->memory_cue[i].ms;
-   if(sh_has(d,XZ_SHELL_F_CUE_POINT)&&d->cue_ms>elapsed&&d->cue_ms<next)next=d->cue_ms;
+   int32_t next=INT32_MAX;uint32_t next_color=SH_MEMORY;
+   if(sh_has(d,XZ_SHELL_F_HOT_CUES))for(int i=0;i<XZ_SHELL_HOT_CUES;i++)if(d->hot_cue[i].set&&d->hot_cue[i].ms>elapsed&&d->hot_cue[i].ms<next){
+    next=d->hot_cue[i].ms;next_color=cue_color(&d->hot_cue[i]);if(!next_color)next_color=SH_GREEN;
+   }
+   if(sh_has(d,XZ_SHELL_F_MEMORY_CUES))for(int i=0;i<d->memory_count&&i<XZ_SHELL_MEMORY_CUES;i++)if(d->memory_cue[i].set&&d->memory_cue[i].ms>elapsed&&d->memory_cue[i].ms<next){
+    next=d->memory_cue[i].ms;next_color=memory_cue_color(&d->memory_cue[i]);
+   }
+   if(sh_has(d,XZ_SHELL_F_CUE_POINT)&&d->cue_ms>elapsed&&d->cue_ms<next){next=d->cue_ms;next_color=SH_LOOP;}
    if(next!=INT32_MAX){
     uint32_t a=sh_axis_lower(d->grid,d->grid_count,elapsed),b=sh_axis_lower(d->grid,d->grid_count,next);
     if(a<d->grid_count&&d->grid[a].ms==elapsed)a++;
     if(b<d->grid_count&&d->grid[b].ms==next)b++;
-    unsigned beats=b>=a?b-a:65;
-    if(beats<=64){snprintf(text,sizeof text,"%u.%u",beats/4,beats%4);lane_caption(c,v.ph_x+5,ly+tick_h+3,text,SH_WHITE);}
+    unsigned beats=b>=a?b-a:129;
+    if(beats<=128){
+     snprintf(text,sizeof text,"%u.%u",beats/4,beats%4);
+     int tw=sh_text_width(c,text,SH_SMALL),cx=v.ph_x+5,cy=ly+tick_h+3;
+     xz_rect(c,cx-2,cy-1,tw+13,SH_CAP_SMALL+3,SH_BLACK);
+     sh_triangle(c,cx+3,cy+3,4,1,next_color);
+     sh_text(c,cx+9,cy,text,SH_SMALL,SH_WHITE);
+    }
    }
   }
   /* The slip ghost: a dashed amber line where the track will land when SLIP lets go. */
@@ -952,7 +967,7 @@ static void render_overview(const struct play_layout *L, const struct xz_shell *
  /* marker row above: hot cue letter chips and memory cue marks */
  if(timed&&sh_has(d,XZ_SHELL_F_MEMORY_CUES))for(int i=0;i<d->memory_count&&i<XZ_SHELL_MEMORY_CUES;i++){
   const struct xz_shell_cue *q=&d->memory_cue[i];
-  if(q->set)sh_triangle(c,overview_x(ov,q->ms,d->total_ms),chip_y+7,4,1,SH_MEMORY);
+  if(q->set)sh_triangle(c,overview_x(ov,q->ms,d->total_ms),chip_y+7,4,1,memory_cue_color(q));
  }
  if(timed&&sh_has(d,XZ_SHELL_F_HOT_CUES))for(int i=0;i<XZ_SHELL_HOT_CUES;i++){
   const struct xz_shell_cue *q=&d->hot_cue[i];

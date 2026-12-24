@@ -680,6 +680,68 @@ static void test_mods_key_policy(void){
  puts("PASS MODS key policy: original key with feedback off, shared notation on all four lanes, traffic colors off/on");
 }
 
+static void test_colored_memory_cues_and_countdown(void) {
+ struct xz_shell u;struct xz_shell_model m;
+ xz_shell_init(&u);fx_model_full(&m,&track);
+ /* Clear hot cues and ordinary cue point so memory cues alone drive both markers and countdown. */
+ struct xz_shell_deck *d=&m.deck[0];
+ memset(d->hot_cue,0,sizeof d->hot_cue);
+ d->known&=~(XZ_SHELL_KNOWN(XZ_SHELL_F_HOT_CUES)|XZ_SHELL_KNOWN(XZ_SHELL_F_CUE_POINT)|XZ_SHELL_KNOWN(XZ_SHELL_F_LOOP));
+ d->known|=XZ_SHELL_KNOWN(XZ_SHELL_F_MEMORY_CUES)|XZ_SHELL_KNOWN(XZ_SHELL_F_GRID);
+ d->elapsed_ms=fx_beat_ms(64);d->playing=0;
+ /* 1) Colored memory cue (Aqua), uncolored memory cue (fallback SH_MEMORY), uncolored memory loop (fallback SH_LOOP). */
+ const uint32_t aqua=0x20c8ff,purple=0x9b3cff;
+ d->memory_count=3;
+ d->memory_cue[0]=(struct xz_shell_cue){1,fx_beat_ms(66),aqua,0};
+ d->memory_cue[1]=(struct xz_shell_cue){1,fx_beat_ms(68),0,0};
+ d->memory_cue[2]=(struct xz_shell_cue){1,fx_beat_ms(70),0,1};
+ render_checked(&u,&m,buffer_a);
+ /* Lane top downward triangles + bottom ticks carry each memory cue's colour. */
+ struct xz_shell_rect lane=xz_shell_play_rect(&m,XZ_SHELL_R_LANE,0);
+ int found_aqua_lane=0,found_mem_lane=0,found_loop_lane=0;
+ for(int x=lane.x;x<lane.x+lane.w;x++){
+  uint16_t top=at(frame(buffer_a),x,lane.y),bot=at(frame(buffer_a),x,lane.y+lane.h-1);
+  if(top==rgb565(aqua)&&bot==rgb565(aqua))found_aqua_lane=1;
+  if(top==rgb565(SH_MEMORY)&&bot==rgb565(SH_MEMORY))found_mem_lane=1;
+  if(top==rgb565(SH_LOOP)&&bot==rgb565(SH_LOOP))found_loop_lane=1;
+ }
+ assert(found_aqua_lane&&found_mem_lane&&found_loop_lane);
+ /* Overview memory cue triangles carry the same colours above the overview strip. */
+ struct xz_shell_rect ov=xz_shell_play_rect(&m,XZ_SHELL_R_OVERVIEW,0);
+ int found_aqua_ov=0,found_mem_ov=0,found_loop_ov=0;
+ for(int y=ov.y-12;y<ov.y;y++)for(int x=ov.x;x<ov.x+ov.w;x++){
+  uint16_t p=at(frame(buffer_a),x,y);
+  if(p==rgb565(aqua))found_aqua_ov=1;
+  if(p==rgb565(SH_MEMORY))found_mem_ov=1;
+  if(p==rgb565(SH_LOOP))found_loop_ov=1;
+ }
+ assert(found_aqua_ov&&found_mem_ov&&found_loop_ov);
+ /* 2) 32-bar (128 beats) beat countdown: visible at 96 beats (24.0) and 128 beats (32.0) with purple cue triangle + white text; hidden at 129 beats (32.1). */
+ int ph_x=98+(XZ_SHELL_WIDTH-98-2)/2;
+ int cd_x=ph_x+5,cd_y=lane.y+10+3;
+ d->memory_count=1;
+ d->memory_cue[0]=(struct xz_shell_cue){1,fx_beat_ms(64+96),purple,0};
+ render_checked(&u,&m,buffer_a);
+ int tri_purple=0,txt_white=0;
+ for(int y=cd_y;y<cd_y+SH_CAP_SMALL;y++)for(int x=cd_x;x<cd_x+7;x++)if(at(frame(buffer_a),x,y)==rgb565(purple))tri_purple++;
+ for(int y=cd_y;y<cd_y+SH_CAP_SMALL;y++)for(int x=cd_x+9;x<cd_x+42;x++)if(at(frame(buffer_a),x,y)==rgb565(SH_WHITE))txt_white++;
+ assert(tri_purple>=8&&txt_white>=10);
+ /* Exactly 128 beats (32.0 bars) is still shown. */
+ d->memory_cue[0]=(struct xz_shell_cue){1,fx_beat_ms(64+128),purple,0};
+ render_checked(&u,&m,buffer_a);
+ tri_purple=0;txt_white=0;
+ for(int y=cd_y;y<cd_y+SH_CAP_SMALL;y++)for(int x=cd_x;x<cd_x+7;x++)if(at(frame(buffer_a),x,y)==rgb565(purple))tri_purple++;
+ for(int y=cd_y;y<cd_y+SH_CAP_SMALL;y++)for(int x=cd_x+9;x<cd_x+42;x++)if(at(frame(buffer_a),x,y)==rgb565(SH_WHITE))txt_white++;
+ assert(tri_purple>=8&&txt_white>=10);
+ /* 129 beats (32.1 bars) is hidden (matches no-cue baseline in the countdown region). */
+ d->memory_cue[0]=(struct xz_shell_cue){1,fx_beat_ms(64+129),purple,0};
+ render_checked(&u,&m,buffer_a);
+ d->memory_count=0;
+ render_checked(&u,&m,buffer_b);
+ for(int y=cd_y-1;y<cd_y+SH_CAP_SMALL+2;y++)for(int x=cd_x-2;x<cd_x+44;x++)assert(at(frame(buffer_a),x,y)==at(frame(buffer_b),x,y));
+ puts("PASS colored memory cues & 32-bar countdown: lane/overview triangles, fallbacks, 128-beat threshold, colored triangle");
+}
+
 int main(void) {
  fx_track_build(&track,7);
  test_header_buttons();
@@ -696,6 +758,7 @@ int main(void) {
  test_live_key();
  test_key_sync_blink();
  test_hidden_indicators();
+ test_colored_memory_cues_and_countdown();
  puts("PASS play header, FX, extrapolation and shortcut");
  return 0;
 }

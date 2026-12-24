@@ -64,13 +64,17 @@ static void cue_dat(const char *path,const char *track){
  be(o+list+8,(uint32_t)(n-list));
  be(o+8,(uint32_t)n);put(path,o,n);
 }
-/* An EXT with the extended memory list: a commented cue with a colour, a loop without a comment, a hot cue. */
-static size_t pcp2(uint8_t *o,uint32_t hot,uint8_t type,uint32_t ms,uint32_t end,const char *comment,uint32_t rgb){
+/* An EXT with the extended memory list: a commented cue with trailing RGB, a cue with Rekordbox
+   byte 0x1c color_id, a loop without a comment, a hot cue. */
+static size_t pcp2_id(uint8_t *o,uint32_t hot,uint8_t type,uint32_t ms,uint32_t end,uint8_t color_id,const char *comment,uint32_t rgb){
  size_t clen=comment?(strlen(comment)+1)*2:0,len=44+clen+4;memset(o,0,len);
- memcpy(o,"PCP2",4);be(o+4,16);be(o+8,(uint32_t)len);be(o+12,hot);o[16]=type;be(o+20,ms);be(o+24,end);be(o+40,(uint32_t)clen);
+ memcpy(o,"PCP2",4);be(o+4,16);be(o+8,(uint32_t)len);be(o+12,hot);o[16]=type;be(o+20,ms);be(o+24,end);o[28]=color_id;be(o+40,(uint32_t)clen);
  for(size_t i=0;comment&&i<=strlen(comment);i++){o[44+2*i]=0;o[45+2*i]=(uint8_t)comment[i];}
  uint8_t *k=o+44+clen;k[0]=rgb?1:0;k[1]=(uint8_t)(rgb>>16);k[2]=(uint8_t)(rgb>>8);k[3]=(uint8_t)rgb;
  return len;
+}
+static size_t pcp2(uint8_t *o,uint32_t hot,uint8_t type,uint32_t ms,uint32_t end,const char *comment,uint32_t rgb){
+ return pcp2_id(o,hot,type,ms,end,0,comment,rgb);
 }
 static void cue_ext(const char *path){
  static uint8_t o[4096];size_t n=28;memcpy(o,"PMAI",4);be(o+4,28);memset(o+12,0,16);
@@ -222,7 +226,32 @@ int main(void){
   assert(n==2&&list[0].ms==2500&&!strcmp(list[0].comment,"Drop 1")&&list[0].rgb==0x10a0ff&&list[1].loop&&list[1].end_ms==13000&&!list[1].comment[0]);
   assert(xz_shana_cue_list(cue_dir,list,1)==1);
   assert(xz_shana_cue_list("shell-analysis-fixture/none",list,8)==-1);
-  puts("PASS CUE/LOOP LIST: EXT memory list with comments and colours, DAT fallback, cap, missing files");
+  /* xz_shana_memory_cues reads EXT PCO2 colours first (including Rekordbox byte 0x1c color_id 1..8). */
+  n=xz_shana_memory_cues(cue_dir,cues);
+  assert(n==2&&cues[0].ms==2500&&cues[0].rgb==0x10a0ff&&!cues[0].is_loop&&cues[1].ms==9000&&cues[1].rgb==0&&cues[1].is_loop);
+  {
+   static const uint32_t palette[9]={0,0xff3c78,0xe62828,0xff8c1a,0xffdc28,0x28e028,0x20c8ff,0x2050ff,0x9b3cff};
+   static uint8_t o[4096];size_t m=28;memcpy(o,"PMAI",4);be(o+4,28);memset(o+12,0,16);
+   size_t l=m;memcpy(o+m,"PCO2",4);be(o+m+4,20);be(o+m+12,0);memset(o+m+16,0,4);m+=20;
+   /* All 8 Rekordbox memory cue color_ids (1..8), uncoloured (0), out-of-range (9), plus minimal 40-byte entry. */
+   for(uint8_t cid=0;cid<=9;cid++)m+=pcp2_id(o+m,0,1,(uint32_t)(cid+1)*1000u,0xffffffffu,cid,NULL,0);
+   /* Minimal 40-byte PCP2 entry without comment/trailing RGB, carrying color_id 6 (Aqua). */
+   memset(o+m,0,40);memcpy(o+m,"PCP2",4);be(o+m+4,16);be(o+m+8,40);be(o+m+12,0);o[m+16]=1;be(o+m+20,11000);be(o+m+24,0xffffffffu);o[m+28]=6;m+=40;
+   be(o+l+8,(uint32_t)(m-l));be(o+8,(uint32_t)m);put(cue_file,o,m);
+   n=xz_shana_memory_cues(cue_dir,cues);
+   assert(n==11);
+   for(int i=0;i<=8;i++)assert(cues[i].ms==(i+1)*1000&&cues[i].rgb==palette[i]);
+   assert(cues[9].ms==10000&&cues[9].rgb==0);
+   assert(cues[10].ms==11000&&cues[10].rgb==palette[6]);
+   /* Restore EXT with hot-cue-only PCO2 (type 1): memory cues must fall back to DAT PCOB. */
+   m=28;memcpy(o,"PMAI",4);be(o+4,28);memset(o+12,0,16);
+   l=m;memcpy(o+m,"PCO2",4);be(o+m+4,20);be(o+m+12,1);memset(o+m+16,0,4);m+=20;
+   m+=pcp2(o+m,1,1,700,0xffffffffu,NULL,0x00ff00);
+   be(o+l+8,(uint32_t)(m-l));be(o+8,(uint32_t)m);put(cue_file,o,m);
+   n=xz_shana_memory_cues(cue_dir,cues);
+   assert(n==2&&cues[0].ms==2500&&cues[0].rgb==0&&cues[1].ms==9000&&cues[1].is_loop);
+  }
+  puts("PASS CUE/LOOP LIST & colored memory cues: EXT PCP2 color_id 1..8, trailing RGB, minimal entry, DAT fallback");
  }
  /* A stick without USBANLZ gives an empty index, not an error. */
  assert(!xz_shana_build("shell-analysis-fixture/none",&a,&files)&&a&&!xz_shana_count(a)&&!files);xz_shana_free(a);
