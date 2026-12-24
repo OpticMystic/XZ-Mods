@@ -115,14 +115,20 @@ static uint8_t *read_all(const char *path, size_t *n) {
 
 void xz_anlz_extra_load(const char *dir, struct xz_anlz_extra *out) {
  memset(out,0,sizeof *out);
+ out->memory_cues_count=-1;out->cue_list_count=-1;
  if(!dir||!dir[0])return;
  char path[1100];size_t n=0;uint8_t *f;
  if(xz_anlz_file(path,sizeof path,dir,"EXT")&&(f=read_all(path,&n))){
-  out->hot_cues_found=xz_anlz_hot_cues(f,n,out->hot_cue)>=0;free(f);
+  out->hot_cues_found=xz_anlz_hot_cues(f,n,out->hot_cue)>=0;
+  out->cue_list_count=xz_shana_cue_list_ext_buf(f,n,out->cue_list,XZ_SHELL_MEMORY_CUES);
+  free(f);
  }
  if(!xz_anlz_file(path,sizeof path,dir,"DAT")||!(f=read_all(path,&n)))return;
  if(!out->hot_cues_found)out->hot_cues_found=xz_anlz_hot_cues(f,n,out->hot_cue)>=0;
  (void)xz_anlz_beat_grid(f,n,&out->grid,&out->grid_count,&out->grid_bpm_x100);
+ out->active_loop_found=xz_shana_active_loop_buf(f,n,&out->active_loop);
+ out->memory_cues_count=xz_shana_memory_cues_buf(f,n,out->memory_cues);
+ if(out->cue_list_count<0)out->cue_list_count=xz_shana_cue_list_dat_buf(f,n,out->cue_list,XZ_SHELL_MEMORY_CUES);
  free(f);
 }
 

@@ -25,6 +25,9 @@
 
 #define PACK_COUNT 1582u
 #define PACK_CAP (32u*1024u*1024u)
+#ifndef XZ_NATIVE_SKIN_PACK_PATH
+#define XZ_NATIVE_SKIN_PACK_PATH "/root/gui/pset/imagedata/imagedata.dat"
+#endif
 struct skin_snapshot { unsigned char *pack; uint16_t *lut,*wave_lut; int theme; unsigned generation; struct skin_snapshot *next; };
 struct skin_proof {
  uint32_t version,requested,active,epochs,eventcalls,imagecalls,themed,fallbacks;
@@ -262,7 +265,7 @@ static uint32_t image_hook(void *core,const void *descriptor,const void *point){
  INC(imagecalls);unsigned char local[68];uint32_t result;int owned_mask=0;int placed[2];const void *destination=point;
  pthread_mutex_lock(&cache_mutex);
  struct skin_snapshot *s=active_snapshot;
- int mapped=s&&s->theme&&xz_asset_themed_view(descriptor,local,original_pack,pack_size,original_base,(uint32_t)(uintptr_t)s->pack);
+ int mapped=s&&s->theme&&s->pack&&original_pack&&xz_asset_themed_view(descriptor,local,original_pack,pack_size,original_base,(uint32_t)(uintptr_t)s->pack);
  if(mapped&&core){
   uint32_t surface;memcpy(&surface,(unsigned char*)core+0x1c,4);uint16_t key;
   uint32_t asset_offset=xz_asset_u32((const unsigned char*)descriptor+12)-original_base;unsigned asset_id=0,asset_hi=PACK_COUNT;
@@ -395,7 +398,7 @@ static void release_retired(struct skin_snapshot *garbage){
  while(garbage){struct skin_snapshot *next=garbage->next;free_snapshot(garbage);garbage=next;}
 }
 static int load_pack(void){
- FILE *f=fopen("/root/gui/pset/imagedata/imagedata.dat","rb");if(!f)return -1;
+ FILE *f=fopen(XZ_NATIVE_SKIN_PACK_PATH,"rb");if(!f)return -1;
  if(fseek(f,0,SEEK_END)){fclose(f);return -1;}long length=ftell(f);
  if(length<(long)(PACK_COUNT*44)||length>(long)PACK_CAP||fseek(f,0,SEEK_SET)){fclose(f);return -1;}
  unsigned char *p=malloc((size_t)length);if(!p){fclose(f);return -1;}
@@ -412,13 +415,49 @@ static int load_pack(void){
    (uint64_t)off+(uint64_t)w*h*2<=next&&memcmp(entry+4,live+4,4)==0&&memcmp(entry+24,live+24,20)==0;
  }
  free(table);if(!valid){free(p);return -1;}
+ uint32_t backends[4];
+ for(unsigned i=0;i<4;i++)if(xz_read_memory(0x1b81898+i*40+0xd0,&backends[i],4))backends[i]=0;
+ pthread_mutex_lock(&cache_mutex);
  original_pack=p;pack_size=(size_t)length;original_base=base;
- for(unsigned i=0;i<4;i++)if(xz_read_memory(0x1b81898+i*40+0xd0,&backend_table[i],4))backend_table[i]=0;
- xz_mods_native_skin_v1.pack_bytes=(uint32_t)pack_size;return 0;
+ memcpy(backend_table,backends,sizeof backend_table);
+ __atomic_store_n(&xz_mods_native_skin_v1.pack_bytes,(uint32_t)pack_size,__ATOMIC_RELAXED);
+ pthread_mutex_unlock(&cache_mutex);
+ return 0;
+}
+/* Worker only: defer reading the ~17.6 MiB stock image pack until a non-zero native skin theme is
+   actually requested (e.g. Classic themed mode), saving ~35.3 MiB (source + themed copy) when starting
+   in MODERN mode or Classic ORIGINAL. */
+static int ensure_pack_loaded(void){
+ if(original_pack)return 0;
+ int base_ready=0;
+ for(unsigned attempt=0;attempt<200&&atomic_load(&running);attempt++){
+  uint32_t base=0;unsigned char first[44],last[44];
+  if(atomic_load_explicit(&owner_ready,memory_order_acquire)&&
+     !xz_read_memory(0x3eabea0,&base,4)&&base&&base<=UINT32_MAX-PACK_COUNT*44&&
+     !xz_read_memory(base,first,44)&&!xz_read_memory(base+(PACK_COUNT-1)*44,last,44)&&
+     xz_asset_u32(first+32)==PACK_COUNT*44&&xz_asset_u32(first+36)>PACK_COUNT*44&&
+     xz_asset_u32(last+36)==xz_asset_u32(first+36)){base_ready=1;break;}
+  usleep(100000);
+ }
+ if(!atomic_load(&running)||!base_ready)return -1;
+ return load_pack();
+}
+/* Worker only: once every themed snapshot has been retired and freed after returning to theme 0
+   (MODERN or Classic ORIGINAL), release original_pack too so all ~35.3 MiB are returned to the OS. */
+static void unload_pack_if_idle(void){
+ unsigned char *drop=NULL;
+ pthread_mutex_lock(&cache_mutex);
+ if(original_pack&&!requested_theme&&(!active_snapshot||!active_snapshot->theme)&&!pending_snapshot&&!retired){
+  drop=original_pack;original_pack=NULL;pack_size=0;original_base=0;
+  __atomic_store_n(&xz_mods_native_skin_v1.pack_bytes,0,__ATOMIC_RELAXED);
+ }
+ pthread_mutex_unlock(&cache_mutex);
+ free(drop);
 }
 static struct skin_snapshot *prepare(int theme,unsigned generation){
  struct skin_snapshot *s=calloc(1,sizeof(*s));if(!s)return NULL;s->theme=theme;s->generation=generation;
  if(!theme)return s;
+ if(!original_pack||!pack_size){free_snapshot(s);return NULL;}
  s->lut=malloc(65536u*sizeof(*s->lut));s->pack=malloc(pack_size);
  if(!s->lut||!s->pack){free_snapshot(s);return NULL;}
  if(theme==XZ_THEME_LCARS){s->wave_lut=malloc(2u*65536u*sizeof(*s->wave_lut));if(!s->wave_lut){free_snapshot(s);return NULL;}xz_lcars_wave_maps(s->wave_lut);}
@@ -445,19 +484,7 @@ static struct skin_snapshot *prepare(int theme,unsigned generation){
 }
 static void *worker(void *unused){
  (void)unused;
- (void)nice(10);
- int base_ready=0;
- for(unsigned attempt=0;attempt<200&&atomic_load(&running);attempt++){
-  uint32_t base=0;unsigned char first[44],last[44];
-  if(atomic_load_explicit(&owner_ready,memory_order_acquire)&&
-     !xz_read_memory(0x3eabea0,&base,4)&&base&&base<=UINT32_MAX-PACK_COUNT*44&&
-     !xz_read_memory(base,first,44)&&!xz_read_memory(base+(PACK_COUNT-1)*44,last,44)&&
-     xz_asset_u32(first+32)==PACK_COUNT*44&&xz_asset_u32(first+36)>PACK_COUNT*44&&
-     xz_asset_u32(last+36)==xz_asset_u32(first+36)){base_ready=1;break;}
-  usleep(100000);
- }
- if(!atomic_load(&running))return NULL;
- if(!base_ready||load_pack()){INC(errors);atomic_store(&status_code,3);return NULL;}
+ if(nice(10)==-1){}
  unsigned built=0;
  while(atomic_load(&running)){
   pthread_mutex_lock(&cache_mutex);
@@ -465,7 +492,12 @@ static void *worker(void *unused){
   if(gen==built&&!retired){xz_wake_wait_locked(&changed,&cache_mutex,1000);pthread_mutex_unlock(&cache_mutex);continue;}
   pthread_mutex_unlock(&cache_mutex);
   release_retired(take_retired());
+  unload_pack_if_idle();
   if(gen==built)continue;
+  if(theme&&ensure_pack_loaded()){
+   if(!atomic_load(&running))break;
+   built=gen;INC(errors);atomic_store(&status_code,3);continue;
+  }
   struct skin_snapshot *s=prepare(theme,gen);built=gen;
   if(!s){INC(errors);atomic_store(&status_code,3);continue;}
   if(publish_snapshot(s)){s=NULL;atomic_store(&status_code,2);}
