@@ -705,50 +705,76 @@ static void lane_caption(struct xz_canvas c, int x, int y, const char *text, uin
  xz_rect(c,x-2,y-1,sh_text_width(c,text,SH_SMALL)+4,SH_CAP_SMALL+3,SH_BLACK);
  sh_text(c,x,y,text,SH_SMALL,ink);
 }
-static size_t cue_utf8_step(const unsigned char *s, size_t left) {
- if(!left)return 0;
- if(s[0]<0x80u)return 1;
- if(left>=2&&s[0]>=0xc2u&&s[0]<=0xdfu&&(s[1]&0xc0u)==0x80u)return 2;
- if(left>=3&&s[0]>=0xe0u&&s[0]<=0xefu&&(s[1]&0xc0u)==0x80u&&(s[2]&0xc0u)==0x80u)return 3;
- if(left>=4&&s[0]>=0xf0u&&s[0]<=0xf4u&&(s[1]&0xc0u)==0x80u&&(s[2]&0xc0u)==0x80u&&(s[3]&0xc0u)==0x80u)return 4;
- return 0;
+static uint32_t cue_utf8_decode(const unsigned char *s, size_t step) {
+ if(step==1)return s[0];
+ if(step==2)return ((uint32_t)(s[0]&0x1fu)<<6)|(s[1]&0x3fu);
+ if(step==3)return ((uint32_t)(s[0]&0x0fu)<<12)|((uint32_t)(s[1]&0x3fu)<<6)|(s[2]&0x3fu);
+ return ((uint32_t)(s[0]&0x07u)<<18)|((uint32_t)(s[1]&0x3fu)<<12)|((uint32_t)(s[2]&0x3fu)<<6)|(s[3]&0x3fu);
 }
-/* Fits a cue comment into max_w pixels in SH_SMALL, trimming outer spaces and truncating cleanly at UTF-8
-   boundaries with "...". Returns the drawn pixel width, or 0 when empty or nothing fits. */
+static int cue_cp_skip(uint32_t cp) {
+ return cp==0x00adu||cp==0xfeffu||(cp>=0x200bu&&cp<=0x200fu)||(cp>=0x202au&&cp<=0x202eu)||(cp>=0x2060u&&cp<=0x2064u);
+}
+static int cue_cp_space(uint32_t cp) {
+ return cp<=0x20u||(cp>=0x7fu&&cp<=0xa0u)||cp==0x1680u||(cp>=0x2000u&&cp<=0x200au)||
+  cp==0x2028u||cp==0x2029u||cp==0x202fu||cp==0x205fu||cp==0x3000u;
+}
+/* Fits a cue comment into max_w pixels in SH_SMALL, stripping invisible/BOM chars, collapsing controls/NBSP/spaces,
+   normalizing common smart punctuation, and truncating cleanly at UTF-8 boundaries with "...".
+   Returns the drawn pixel width, or 0 when empty or nothing fits. */
 static int fit_cue_comment(struct xz_canvas c, const char *raw, size_t raw_cap, int max_w, char *out, size_t out_cap) {
  if(!raw||!raw_cap||max_w<=0||!out||out_cap<5)return 0;
- char clean[XZ_SHELL_CUE_COMMENT];
+ char clean[XZ_SHELL_CUE_COMMENT*2];
  size_t n=0;
  for(size_t i=0;i<raw_cap&&raw[i];){
-  size_t step=cue_utf8_step((const unsigned char *)raw+i,raw_cap-i);
+  size_t step=xz_shell_cue_utf8_step((const unsigned char *)raw+i,raw_cap-i);
   if(!step)break;
-  if(step==1&&(unsigned char)raw[i]<0x20u){
+  uint32_t cp=cue_utf8_decode((const unsigned char *)raw+i,step);
+  i+=step;
+  if(cue_cp_skip(cp))continue;
+  if(cue_cp_space(cp)){
    if(n&&clean[n-1]!=' '&&n+1<sizeof clean)clean[n++]=' ';
-   i++;continue;
+   continue;
   }
-  if(n+step>=sizeof clean)break;
-  memcpy(clean+n,raw+i,step);n+=step;i+=step;
+  const char *rep=NULL;size_t rlen=0;
+  if(cp==0x2018u||cp==0x2019u||cp==0x201au||cp==0x2032u){rep="'";rlen=1;}
+  else if(cp==0x201cu||cp==0x201du||cp==0x201eu||cp==0x2033u){rep="\"";rlen=1;}
+  else if((cp>=0x2010u&&cp<=0x2015u)||cp==0x2212u){rep="-";rlen=1;}
+  else if(cp==0x2026u){rep="...";rlen=3;}
+  if(rep){
+   if(n+rlen>=sizeof clean)break;
+   memcpy(clean+n,rep,rlen);n+=rlen;
+  }else{
+   if(n+step>=sizeof clean)break;
+   memcpy(clean+n,raw+i-step,step);n+=step;
+  }
  }
- size_t start=0;
- while(start<n&&clean[start]==' ')start++;
- while(n>start&&clean[n-1]==' ')n--;
- if(n<=start)return 0;
- size_t len=n-start;
- if(len>=out_cap)len=out_cap-1;
- memmove(clean,clean+start,len);clean[len]=0;
+ while(n&&clean[n-1]==' ')n--;
+ if(!n)return 0;
+ if(n>=out_cap){
+  size_t cut=0;
+  while(cut<n){
+   size_t step=xz_shell_cue_utf8_step((const unsigned char *)clean+cut,n-cut);
+   if(!step||cut+step>=out_cap)break;
+   cut+=step;
+  }
+  n=cut;
+  while(n&&clean[n-1]==' ')n--;
+  if(!n)return 0;
+ }
+ clean[n]=0;
  int full_w=sh_text_width(c,clean,SH_SMALL);
- if(full_w<=max_w){memcpy(out,clean,len+1);return full_w;}
+ if(full_w<=max_w){memcpy(out,clean,n+1);return full_w;}
  int dots_w=sh_text_width(c,"...",SH_SMALL),room=max_w-dots_w;
  if(room<=0)return 0;
  size_t used=0;
- for(size_t i=0;i<len;){
-  size_t step=cue_utf8_step((const unsigned char *)clean+i,len-i);
+ for(size_t i=0;i<n;){
+  size_t step=xz_shell_cue_utf8_step((const unsigned char *)clean+i,n-i);
   if(!step||used+step+4>out_cap)break;
   memcpy(out+used,clean+i,step);out[used+step]=0;
   if(sh_text_width(c,out,SH_SMALL)>room){out[used]=0;break;}
   used+=step;i+=step;
  }
- while(used&&out[used-1]==' ')used--;
+ while(used&&(out[used-1]==' '||out[used-1]=='.'))used--;
  if(!used)return 0;
  memcpy(out+used,"...",4);
  return sh_text_width(c,out,SH_SMALL);
@@ -881,9 +907,13 @@ static void render_lane(const struct play_layout *L, const struct xz_shell *u, c
     next=d->hot_cue[i].ms;next_color=cue_color(&d->hot_cue[i]);if(!next_color)next_color=SH_GREEN;
     next_comment=d->hot_cue[i].comment[0]?d->hot_cue[i].comment:NULL;
    }
-   if(sh_has(d,XZ_SHELL_F_MEMORY_CUES))for(int i=0;i<d->memory_count&&i<XZ_SHELL_MEMORY_CUES;i++)if(d->memory_cue[i].set&&d->memory_cue[i].ms>elapsed&&d->memory_cue[i].ms<next){
-    next=d->memory_cue[i].ms;next_color=memory_cue_color(&d->memory_cue[i]);
-    next_comment=d->memory_cue[i].comment[0]?d->memory_cue[i].comment:NULL;
+   if(sh_has(d,XZ_SHELL_F_MEMORY_CUES))for(int i=0;i<d->memory_count&&i<XZ_SHELL_MEMORY_CUES;i++)if(d->memory_cue[i].set&&d->memory_cue[i].ms>elapsed){
+    if(d->memory_cue[i].ms<next){
+     next=d->memory_cue[i].ms;next_color=memory_cue_color(&d->memory_cue[i]);
+     next_comment=d->memory_cue[i].comment[0]?d->memory_cue[i].comment:NULL;
+    }else if(d->memory_cue[i].ms==next&&!next_comment&&d->memory_cue[i].comment[0]){
+     next_comment=d->memory_cue[i].comment;
+    }
    }
    if(sh_has(d,XZ_SHELL_F_CUE_POINT)&&d->cue_ms>elapsed&&d->cue_ms<next){next=d->cue_ms;next_color=SH_LOOP;next_comment=NULL;}
    if(next!=INT32_MAX){

@@ -762,13 +762,27 @@ static void test_memory_cue_comments(void) {
  const struct xz_canvas meas={NULL,XZ_SHELL_WIDTH,XZ_SHELL_WIDTH,XZ_SHELL_HEIGHT,XZ_THEME_FLAGSHIP};
  int tw=sh_text_width(meas,"16.0",SH_SMALL);
  int lx=cd_x+tw+13;
- /* 1) Strict stock parity: blank comment ("") and whitespace-only comment ("   ") render identically across the full frame. */
+ /* 1) Strict stock parity: blank, ASCII whitespace, C0/DEL/C1 controls, NBSP/Unicode spaces, and BOM/ZWSP render identically across the full frame. */
  d->memory_count=1;
  d->memory_cue[0]=(struct xz_shell_cue){1,fx_beat_ms(64+64),purple,0,""};
  render_checked(&u,&m,buffer_a);
- d->memory_cue[0]=(struct xz_shell_cue){1,fx_beat_ms(64+64),purple,0,"   "};
+ static const char *const invisible[]={
+  "   ","\t\r\n","\x7f\xc2\x80\xc2\x9f","\xc2\xa0\xe2\x80\x83\xe3\x80\x80","\xef\xbb\xbf\xe2\x80\x8b"
+ };
+ for(size_t k=0;k<sizeof invisible/sizeof invisible[0];k++){
+  xz_shell_cue_copy_comment(d->memory_cue[0].comment,sizeof d->memory_cue[0].comment,invisible[k]);
+  render_checked(&u,&m,buffer_b);
+  assert(!memcmp(buffer_a,buffer_b,sizeof buffer_a));
+ }
+ /* Smart quotes, em-dash, and horizontal ellipsis normalize cleanly to crisp ASCII instead of '?' placeholders. */
+ xz_shell_cue_copy_comment(d->memory_cue[0].comment,sizeof d->memory_cue[0].comment,"Drop \xe2\x80\x94 \xe2\x80\x98Vox\xe2\x80\x99");
  render_checked(&u,&m,buffer_b);
+ xz_shell_cue_copy_comment(d->memory_cue[0].comment,sizeof d->memory_cue[0].comment,"Drop - 'Vox'");
+ render_checked(&u,&m,buffer_a);
  assert(!memcmp(buffer_a,buffer_b,sizeof buffer_a));
+ /* Restore blank baseline in buffer_a before checking "Drop" placement. */
+ d->memory_cue[0]=(struct xz_shell_cue){1,fx_beat_ms(64+64),purple,0,""};
+ render_checked(&u,&m,buffer_a);
  /* 2) Short comment ("Drop") renders right next to the countdown pill while keeping triangle + digits intact. */
  d->memory_cue[0]=(struct xz_shell_cue){1,fx_beat_ms(64+64),purple,0,"Drop"};
  render_checked(&u,&m,buffer_b);
@@ -792,7 +806,7 @@ static void test_memory_cue_comments(void) {
  int on_air_x=98+(XZ_SHELL_WIDTH-98-2)-on_air_w-4;
  for(int y=cd_y-1;y<cd_y+SH_CAP_SMALL+2;y++)for(int x=lx+166;x<on_air_x;x++)assert(at(frame(buffer_a),x,y)==at(frame(buffer_b),x,y));
  for(int y=lane.y+3;y<lane.y+19;y++)for(int x=on_air_x;x<on_air_x+on_air_w;x++)assert(at(frame(buffer_a),x,y)==at(frame(buffer_b),x,y));
- /* 4) Closer hot cue without comment hides the farther memory cue's comment. */
+ /* 4) Closer hot cue without comment hides the farther memory cue's comment; coincident hot cue + memory cue keeps hot cue colour and memory cue comment. */
  d->known|=XZ_SHELL_KNOWN(XZ_SHELL_F_HOT_CUES);
  d->hot_cue[0]=(struct xz_shell_cue){1,fx_beat_ms(64+16),green,0,""};
  d->memory_cue[0]=(struct xz_shell_cue){1,fx_beat_ms(64+64),purple,0,"Drop"};
@@ -800,6 +814,21 @@ static void test_memory_cue_comments(void) {
  d->memory_cue[0].comment[0]=0;
  render_checked(&u,&m,buffer_b);
  assert(!memcmp(buffer_a,buffer_b,sizeof buffer_a));
+ d->hot_cue[0]=(struct xz_shell_cue){1,fx_beat_ms(64+64),green,0,""};
+ d->memory_cue[0]=(struct xz_shell_cue){1,fx_beat_ms(64+64),purple,0,"Drop"};
+ render_checked(&u,&m,buffer_b);
+ assert(at(frame(buffer_b),lx-1,cd_y+3)==rgb565(xz_blend(SH_BLACK,green,180)));
+ assert(count_white_box(buffer_b,lx+2,cd_y,lx+2+drop_w,cd_y+SH_CAP_SMALL)>=12);
+ /* LEFT playhead position + ON AIR: long comment stays strictly inside [WAVE_X, on_air_x). */
+ u.display.wave_position=XZ_SHELL_POSITION_LEFT;
+ d->hot_cue[0].set=0;
+ d->memory_cue[0]=(struct xz_shell_cue){1,fx_beat_ms(64+64),aqua,0,""};
+ render_checked(&u,&m,buffer_a);
+ xz_shell_cue_copy_comment(d->memory_cue[0].comment,sizeof d->memory_cue[0].comment,
+  "Left Playhead Very Long Memory Cue Comment That Truncates At 160px Cap");
+ render_checked(&u,&m,buffer_b);
+ for(int y=lane.y+3;y<lane.y+19;y++)for(int x=on_air_x;x<on_air_x+on_air_w;x++)assert(at(frame(buffer_a),x,y)==at(frame(buffer_b),x,y));
+ u.display.wave_position=XZ_SHELL_POSITION_CENTER;
  /* 5) 32-bar boundary with comment: visible at 128 beats, hidden at 129 beats. */
  d->known&=~(XZ_SHELL_KNOWN(XZ_SHELL_F_HOT_CUES)|XZ_SHELL_KNOWN(XZ_SHELL_F_ON_AIR));
  d->memory_cue[0]=(struct xz_shell_cue){1,fx_beat_ms(64+128),orange,0,"Outro"};

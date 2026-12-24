@@ -159,7 +159,16 @@ static void test_valid_and_input(void){
   xz_shell_model_refresh(&m,s.storage,read_memory,129);
   assert((m.deck[1].known&(K(ARTIST)|K(MEMORY_CUES)))==(K(ARTIST)|K(MEMORY_CUES))&&!strcmp(m.deck[1].artist,"Example"));
   assert(m.deck[1].memory_count==2&&!strcmp(m.deck[1].memory_cue[0].comment,"Drop")&&m.deck[1].memory_cue[1].ms==5000&&m.deck[1].memory_cue[1].is_loop&&!m.deck[1].memory_cue[1].comment[0]);
-  in2.memory_count=99;xz_shell_model_set_input(s.storage,1,&in2,0);xz_shell_model_refresh(&m,s.storage,read_memory,130);
+  /* Un-terminated 64-byte comment with partial trailing UTF-8 and stale unused slots are sanitized on set_input. */
+  memset(in2.memory_cue[0].comment,'Z',sizeof in2.memory_cue[0].comment-2);
+  in2.memory_cue[0].comment[sizeof in2.memory_cue[0].comment-2]=(char)0xe2;
+  in2.memory_cue[0].comment[sizeof in2.memory_cue[0].comment-1]=(char)0x80;
+  strcpy(in2.memory_cue[1].comment,"Stale");
+  in2.memory_count=1;
+  xz_shell_model_set_input(s.storage,1,&in2,0);xz_shell_model_refresh(&m,s.storage,read_memory,130);
+  assert((m.deck[1].known&K(MEMORY_CUES))&&m.deck[1].memory_count==1&&strlen(m.deck[1].memory_cue[0].comment)==XZ_SHELL_CUE_COMMENT-2);
+  assert(!m.deck[1].memory_cue[1].set&&!m.deck[1].memory_cue[1].comment[0]);
+  in2.memory_count=99;xz_shell_model_set_input(s.storage,1,&in2,0);xz_shell_model_refresh(&m,s.storage,read_memory,131);
   assert(!(m.deck[1].known&K(MEMORY_CUES)));}
  /* ON AIR comes in as an input (the runtime reads stock's mixer state): on, then off, each known. */
  {struct xz_shell_deck in3={0};in3.known=K(ON_AIR);in3.on_air=1;

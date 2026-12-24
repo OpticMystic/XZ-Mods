@@ -256,8 +256,51 @@ int main(void){
     xz_shell_cue_copy_comment(buf,sizeof buf,"12345678\xc3\xa9");assert(!strcmp(buf,"12345678"));
     /* "1234567" (7 bytes) + "\xc3\xa9" (2 bytes) + NUL == 10: fits cleanly. */
     xz_shell_cue_copy_comment(buf,sizeof buf,"1234567\xc3\xa9");assert(!strcmp(buf,"1234567\xc3\xa9"));
-    /* Invalid UTF-8 byte stops cleanly. */
+    /* 4-byte UTF-8 U+1F3B5 ("\xf0\x9f\x8e\xb5"): fits at offset 5 (5+4+1==10), rejected at offset 6 without splitting. */
+    xz_shell_cue_copy_comment(buf,sizeof buf,"12345\xf0\x9f\x8e\xb5");assert(!strcmp(buf,"12345\xf0\x9f\x8e\xb5"));
+    xz_shell_cue_copy_comment(buf,sizeof buf,"123456\xf0\x9f\x8e\xb5");assert(!strcmp(buf,"123456"));
+    /* Invalid UTF-8 lead, RFC 3629 overlongs, UTF-16 surrogates, and > U+10FFFF stop cleanly at the valid prefix. */
     xz_shell_cue_copy_comment(buf,sizeof buf,"Ok\xff" "bad");assert(!strcmp(buf,"Ok"));
+    xz_shell_cue_copy_comment(buf,sizeof buf,"A\xc0\xaf" "B");assert(!strcmp(buf,"A"));
+    xz_shell_cue_copy_comment(buf,sizeof buf,"B\xe0\x80\xaf" "C");assert(!strcmp(buf,"B"));
+    xz_shell_cue_copy_comment(buf,sizeof buf,"C\xed\xa0\x80" "D");assert(!strcmp(buf,"C"));
+    xz_shell_cue_copy_comment(buf,sizeof buf,"D\xf0\x80\x80\x80" "E");assert(!strcmp(buf,"D"));
+    xz_shell_cue_copy_comment(buf,sizeof buf,"E\xf4\x90\x80\x80" "F");assert(!strcmp(buf,"E"));
+    /* Heap-exact un-terminated src ending with partial 4-byte UTF-8 lead bytes (ASan boundary proof) + in-place copy. */
+    char *raw_heap=malloc(XZ_SHELL_CUE_COMMENT);assert(raw_heap);
+    memset(raw_heap,'A',XZ_SHELL_CUE_COMMENT-2);
+    raw_heap[XZ_SHELL_CUE_COMMENT-2]=(char)0xf0;
+    raw_heap[XZ_SHELL_CUE_COMMENT-1]=(char)0x90;
+    char dst64[XZ_SHELL_CUE_COMMENT];
+    xz_shell_cue_copy_comment(dst64,sizeof dst64,raw_heap);
+    assert(strlen(dst64)==XZ_SHELL_CUE_COMMENT-2&&!dst64[XZ_SHELL_CUE_COMMENT-2]&&!dst64[XZ_SHELL_CUE_COMMENT-1]);
+    xz_shell_cue_copy_comment(raw_heap,XZ_SHELL_CUE_COMMENT,raw_heap);
+    assert(strlen(raw_heap)==XZ_SHELL_CUE_COMMENT-2&&!raw_heap[XZ_SHELL_CUE_COMMENT-2]&&!raw_heap[XZ_SHELL_CUE_COMMENT-1]);
+    free(raw_heap);
+    /* Null / negative cap guards. */
+    assert(xz_shana_cue_list(cue_dir,NULL,4)==-1&&xz_shana_cue_list(cue_dir,list,-1)==-1&&xz_shana_memory_cues(cue_dir,NULL)==-1);
+   }
+   /* PCP2 UTF-16BE edge cases: leading U+FEFF BOM stripped, valid surrogate pair decoded, odd clen & lone surrogate stop cleanly. */
+   {
+    m=28;memcpy(o,"PMAI",4);be(o+4,28);memset(o+12,0,16);
+    l=m;memcpy(o+m,"PCO2",4);be(o+m+4,20);be(o+m+12,0);memset(o+m+16,0,4);m+=20;
+    /* Entry 1: UTF-16BE BOM (FE FF) + "Vox" + NUL (10 bytes). */
+    {uint8_t u16[]={0xfe,0xff,0x00,'V',0x00,'o',0x00,'x',0x00,0x00};
+     size_t el=44+sizeof u16+4;memset(o+m,0,el);memcpy(o+m,"PCP2",4);be(o+m+4,16);be(o+m+8,(uint32_t)el);
+     o[m+16]=1;be(o+m+20,1500);be(o+m+24,0xffffffffu);o[m+28]=3;be(o+m+40,(uint32_t)sizeof u16);
+     memcpy(o+m+44,u16,sizeof u16);m+=el;}
+    /* Entry 2: Odd clen (5 bytes: "Hi" + trailing odd byte 0xAA) and Entry 3: "Go" + lone high surrogate D8 00. */
+    {uint8_t u16_odd[]={0x00,'H',0x00,'i',0xaa};
+     size_t el=44+sizeof u16_odd+4;memset(o+m,0,el);memcpy(o+m,"PCP2",4);be(o+m+4,16);be(o+m+8,(uint32_t)el);
+     o[m+16]=1;be(o+m+20,2500);be(o+m+24,0xffffffffu);be(o+m+40,(uint32_t)sizeof u16_odd);
+     memcpy(o+m+44,u16_odd,sizeof u16_odd);m+=el;}
+    {uint8_t u16_sur[]={0x00,'G',0x00,'o',0xd8,0x00};
+     size_t el=44+sizeof u16_sur+4;memset(o+m,0,el);memcpy(o+m,"PCP2",4);be(o+m+4,16);be(o+m+8,(uint32_t)el);
+     o[m+16]=1;be(o+m+20,3500);be(o+m+24,0xffffffffu);be(o+m+40,(uint32_t)sizeof u16_sur);
+     memcpy(o+m+44,u16_sur,sizeof u16_sur);m+=el;}
+    be(o+l+8,(uint32_t)(m-l));be(o+8,(uint32_t)m);put(cue_file,o,m);
+    n=xz_shana_memory_cues(cue_dir,cues);
+    assert(n==3&&!strcmp(cues[0].comment,"Vox")&&!strcmp(cues[1].comment,"Hi")&&!strcmp(cues[2].comment,"Go"));
    }
    /* Restore EXT with hot-cue-only PCO2 (type 1): memory cues must fall back to DAT PCOB (no colour/comment). */
    m=28;memcpy(o,"PMAI",4);be(o+4,28);memset(o+12,0,16);
