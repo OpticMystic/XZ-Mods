@@ -496,7 +496,7 @@ int xz_shana_memory_cues_buf(const uint8_t *f, size_t n, struct xz_shell_cue out
      if(memcmp(f+e,"PCPT",4)||eh<28||et<eh||et>at+total-e||et<40)break;
      uint32_t hot=be32(f+e+12),ms=be32(f+e+32),end=be32(f+e+36);uint8_t type=f[e+28];
      if(!hot&&(type==1||type==2)&&ms<=INT32_MAX&&count<XZ_SHELL_MEMORY_CUES){
-      out[count]=(struct xz_shell_cue){1,(int32_t)ms,0,type==2&&end!=0xffffffffu&&end>ms};
+      out[count]=(struct xz_shell_cue){.set=1,.ms=(int32_t)ms,.rgb=0,.is_loop=type==2&&end!=0xffffffffu&&end>ms};
       count++;
      }
      e+=et;
