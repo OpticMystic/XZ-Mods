@@ -17,7 +17,7 @@ make allnoconfig >/dev/null 2>&1
 for o in ASH ASH_BASH_COMPAT ASH_JOB_CONTROL ASH_ECHO ASH_PRINTF ASH_TEST ASH_GETOPTS ASH_CMDCMD ASH_ALIAS \
          FEATURE_SH_IS_ASH SH_MATH_SUPPORT SH_MATH_SUPPORT_64 FEATURE_SH_NOFORK \
          GREP FEATURE_GREP_EGREP_ALIAS SED AWK LS FEATURE_LS_FILETYPES FEATURE_LS_FOLLOWLINKS SORT CAT TR MKDIR RMDIR \
-         SLEEP FEATURE_FANCY_SLEEP FEATURE_FLOAT_SLEEP PRINTF CUT HEAD KILL KILLALL PIDOF ECHO TEST RM TIMEOUT DD TOUCH \
+         SLEEP FEATURE_FANCY_SLEEP FEATURE_FLOAT_SLEEP PRINTF CUT HEAD FEATURE_FANCY_HEAD KILL KILLALL PIDOF ECHO TEST RM TIMEOUT DD FEATURE_DD_IBS_OBS MD5SUM FEATURE_MD5_SHA1_SUM_CHECK TOUCH \
          EXPR WC TAIL MV CP CHMOD LN READLINK ENV TRUE FALSE BASENAME DIRNAME; do
     sed -i "s/^# CONFIG_$o is not set/CONFIG_$o=y/" .config
 done
@@ -28,7 +28,7 @@ make -j8 busybox > "$D/build.log" 2>&1 || { tail -20 "$D/build.log"; exit 1; }
 cp busybox "$D/busybox-1.20.2-host"
 mkdir -p "$D/bin"
 for a in sh ash grep sed awk ls sort cat tr mkdir rmdir sleep printf cut head kill killall pidof echo test [ rm \
-         timeout dd touch expr wc tail mv cp chmod ln readlink env true false basename dirname; do
+         timeout dd md5sum touch expr wc tail mv cp chmod ln readlink env true false basename dirname; do
     ln -sf "$D/busybox-1.20.2-host" "$D/bin/$a"
 done
 printf 'sdb1\n' > "$D/grep-check"
