@@ -423,18 +423,28 @@ class FastBootStagingTest(unittest.TestCase):
         return hashlib.md5(data).hexdigest()
 
     def _shells(self):
-        shells = [('bash', [BASH])]
+        shells = [('bash', [BASH], None)]
         if os.name != 'nt':
             for name, cmd in (('dash', ['dash']), ('busybox', ['busybox', 'sh'])):
                 if shutil.which(cmd[0]):
-                    shells.append((name, cmd))
+                    shells.append((name, cmd, None))
+            if BB120 and os.path.isfile(os.path.join(BB120, 'sh')):
+                shells.append(('busybox-1.20', [os.path.join(BB120, 'sh')],
+                               BB120 + ':/usr/sbin:/usr/bin:/sbin:/bin'))
         return shells
 
-    def _run_sh(self, shell_cmd, body: str):
+    def _run_sh(self, shell_cmd, body: str, path_override=None):
         with tempfile.TemporaryDirectory(prefix='xz-fastboot-') as td:
             root = Path(td)
             r = root.as_posix()
-            prelude = f'#!/bin/sh\nset -- "{r}/usb"\n' + self._functions_src() + f'''
+            fn_src = self._functions_src()
+            if path_override:
+                fn_src = fn_src.replace(
+                    'export PATH="/usr/sbin:/usr/bin:/sbin:/bin:/root/pdj:$PATH"',
+                    f'export PATH="{path_override}"',
+                    1,
+                )
+            prelude = f'#!/bin/sh\nset -- "{r}/usb"\n' + fn_src + f'''
 OUT="{r}/usb/XZ_RUNTIME"
 LOG="$OUT/session.txt"
 mkdir -p "$OUT" "{r}/pdj" "{r}/shm" "{r}/gui_target"
@@ -471,6 +481,8 @@ LINK_RAM="{r}/shm/xz-link"
 LIVESTEMS_RAM="{r}/shm/xz-livestems"
 APPLYING_FLAG="{r}/applying"
 APPLIED_FLAG="{r}/applied"
+APPLIED_RUNTIME_STAMP="{r}/shm/xz-applied-runtime"
+EARLY_BOOT_GEN_FILE="{r}/shm/xz-early-boot-gen"
 LOADER_LOCK="{r}/loader_lock"
 STAGE_STATE="{r}/shm/stage"
 mkdir -p "$STAGE_STATE"
@@ -478,7 +490,10 @@ ROOT="{r}"
 '''
             script = root / 'driver.sh'
             script.write_text(prelude + '\n' + body + '\n', encoding='utf-8', newline='\n')
-            return subprocess.run([*shell_cmd, script.as_posix()], text=True, capture_output=True, timeout=20)
+            env = dict(os.environ)
+            if path_override:
+                env['PATH'] = path_override
+            return subprocess.run([*shell_cmd, script.as_posix()], env=env, text=True, capture_output=True, timeout=20)
 
     def test_loader_static_contracts(self):
         raw = LOADER.read_bytes()
@@ -496,7 +511,7 @@ ROOT="{r}"
             b'ba080b47a9a12ec4dc11eb37807b0533',
         ):
             self.assertIn(marker, raw)
-        for name, cmd in self._shells():
+        for name, cmd, _ in self._shells():
             with self.subTest(shell=name):
                 subprocess.run([*cmd, '-n', LOADER.as_posix()], check=True)
 
@@ -521,9 +536,9 @@ printf '%s  xz-network-lease-event\\n' '{self._md5(pair_b)}' > "$PAYLOAD_ROOT/to
 stage_network_tools || exit 17
 [ -f "$NETWORK_TOOLS_RAM/xz-network-udhcpc" ] && [ -f "$NETWORK_TOOLS_RAM/xz-network-lease-event" ] || exit 18
 '''
-        for name, cmd in self._shells():
+        for name, cmd, path_ov in self._shells():
             with self.subTest(shell=name):
-                res = self._run_sh(cmd, body)
+                res = self._run_sh(cmd, body, path_ov)
                 self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
 
     def test_parallel_staging_barrier_and_rollback(self):
@@ -574,9 +589,9 @@ printf 'badbadbadbadbadbadbadbadbadbadba  libxz-mods.so\\n' > "$PAYLOAD_ROOT/too
 if stage_optional_assets; then exit 26; fi
 [ ! -e "$RBP_NEXT" ] && [ ! -e "$GUI_STAGE" ] && [ ! -e "$GUI_RAM" ] && [ ! -e "$HOOK_RAM" ] && [ ! -e "$MODS_RAM" ] || exit 27
 '''
-        for name, cmd in self._shells():
+        for name, cmd, path_ov in self._shells():
             with self.subTest(shell=name):
-                res = self._run_sh(cmd, body)
+                res = self._run_sh(cmd, body, path_ov)
                 self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
 
     def test_wait_for_rbp_ready_and_collect_options(self):
@@ -603,9 +618,9 @@ stage_verified_file "$PAYLOAD_ROOT/tools/xz-doom" "$ROOT/shm/xz-doom" "{self._md
 if stage_verified_file "$PAYLOAD_ROOT/tools/xz-support" "$ROOT/shm/xz-support" "00000000000000000000000000000000" 700; then exit 35; fi
 [ -f "$ROOT/shm/xz-doom" ] && [ ! -e "$ROOT/shm/xz-support" ] && [ ! -e "$ROOT/shm/xz-support.next" ] || exit 36
 '''
-        for name, cmd in self._shells():
+        for name, cmd, path_ov in self._shells():
             with self.subTest(shell=name):
-                res = self._run_sh(cmd, body)
+                res = self._run_sh(cmd, body, path_ov)
                 self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
 
     def test_branding_apply_block_aligned_bit_exact(self):
@@ -645,7 +660,7 @@ if stage_verified_file "$PAYLOAD_ROOT/tools/xz-support" "$ROOT/shm/xz-support" "
             # First syntax-check the unmodified template in every shell.
             raw_apply = root / 'apply.raw.sh'
             raw_apply.write_text(apply_tpl, encoding='ascii', newline='\n')
-            for name, cmd in self._shells():
+            for name, cmd, _ in self._shells():
                 with self.subTest(syntax_shell=name):
                     subprocess.run([*cmd, '-n', raw_apply.as_posix()], check=True)
 
@@ -656,12 +671,15 @@ if stage_verified_file "$PAYLOAD_ROOT/tools/xz-support" "$ROOT/shm/xz-support" "
                 encoding='ascii',
                 newline='\n',
             )
-            for name, cmd in self._shells():
+            for name, cmd, path_ov in self._shells():
                 with self.subTest(shell=name, mode='apply.sh'):
                     pack = root / f'pack-{name}.dat'
                     pack.write_bytes(base)
+                    env = dict(os.environ)
+                    if path_ov:
+                        env['PATH'] = path_ov
                     res = subprocess.run([*cmd, apply_test.as_posix(), pack.as_posix()],
-                                         text=True, capture_output=True, timeout=20)
+                                         env=env, text=True, capture_output=True, timeout=20)
                     self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
                     got = pack.read_bytes()
                     self.assertEqual(len(got), pack_size)
@@ -678,7 +696,8 @@ if stage_verified_file "$PAYLOAD_ROOT/tools/xz-support" "$ROOT/shm/xz-support" "
                 'dd if="$assets/splash.rgb565" of="$pack" bs=8 seek=1541365 conv=notrunc 2>/dev/null\n'
                 'dd if="$assets/logo.rgb565" of="$pack" bs=8 seek=1779173 conv=notrunc 2>/dev/null\n'
             )
-            for name, cmd in self._shells():
+            real_md5sum = shutil.which('md5sum') or '/usr/bin/md5sum'
+            for name, cmd, path_ov in self._shells():
                 with self.subTest(shell=name, mode='legacy-fastpath'):
                     pack = root / f'pack-legacy-{name}.dat'
                     pack.write_bytes(base)
@@ -693,19 +712,19 @@ EOF
 # Override md5sum only for stdin (the 69608-byte header check) so stock constant matches fixture header.
 md5sum() {{
     if [ "$#" -eq 0 ]; then
-        got=$(command md5sum | cut -d ' ' -f 1)
+        got=$("{real_md5sum}" | cut -d ' ' -f 1)
         if [ "$got" = "{header_md5}" ]; then
             printf '1160eaec6cbb0e6e13ea22232a4b2edf  -\\n'
         else
             printf '%s  -\\n' "$got"
         fi
     else
-        command md5sum "$@"
+        "{real_md5sum}" "$@"
     fi
 }}
 apply_branding_pack "$PAYLOAD_ROOT/branding" "{pack.as_posix()}" || exit 41
 '''
-                    res = self._run_sh(cmd, body)
+                    res = self._run_sh(cmd, body, path_ov)
                     self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
                     got = pack.read_bytes()
                     self.assertEqual(len(got), pack_size)
@@ -729,7 +748,9 @@ printf 'BR1' >> "\\$1"
 EOF
 (cd "$PAYLOAD_ROOT/branding" && md5sum apply.sh > MD5SUMS)
 
-# Simulate real Linux bind mount sharing the exact same inode via hard link.
+# Simulate real Linux bind mount over a pristine UBIFS file via rename/hardlink swap.
+STOCK_UBIFS="$ROOT/gui_ubifs_pristine.dat"
+cp "$GUI_TARGET" "$STOCK_UBIFS"
 mount() {{
     if [ "$1" = "--bind" ]; then
         ln -f "$2" "$3"
@@ -740,7 +761,12 @@ mount() {{
     fi
     return 0
 }}
-umount() {{ return 0; }}
+umount() {{
+    if [ "$1" = "$GUI_TARGET" ] && [ -f "$STOCK_UBIFS" ]; then
+        cp -f "$STOCK_UBIFS" "$GUI_TARGET"
+    fi
+    return 0
+}}
 file_md5() {{
     case "$1" in
         "$GUI_STAGE"|"$GUI_RAM"|"$GUI_TARGET") echo "$1" >> "$MD5_GUI_COUNT" ;;
@@ -786,9 +812,9 @@ stage_gui_pack || exit 63
 grep -q "GUI_RUNTIME_PROOF:.*md5={custom_md5} expected={custom_md5}" "$LOG" || exit 65
 [ ! -e "$GUI_BRAND_STAMP" ] || exit 66
 '''
-        for name, cmd in self._shells():
+        for name, cmd, path_ov in self._shells():
             with self.subTest(shell=name):
-                res = self._run_sh(cmd, body)
+                res = self._run_sh(cmd, body, path_ov)
                 self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
 
     def test_verify_running_rbp_skips_duplicate_md5_on_verified_inode(self):
@@ -838,13 +864,14 @@ rm -f "$RBP_REAL"
 kill -KILL "$PID" 2>/dev/null
 wait "$PID" 2>/dev/null || true
 '''
-        for name, cmd in self._shells():
+        for name, cmd, path_ov in self._shells():
             with self.subTest(shell=name):
-                res = self._run_sh(cmd, body)
+                res = self._run_sh(cmd, body, path_ov)
                 self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
 
     def test_coldboot_self_replacing_rbp_wrapper_and_fallback(self):
         """Verify RAM-only self-replacing rbp wrapper, env export, zero recursion, fallback, and handoff cleanup."""
+        real_mv = shutil.which('mv') or '/bin/mv'
         body = '''
 # Include a space and single quote in USB path to verify sh_quote safety.
 USB="$ROOT/usb's mount"
@@ -922,10 +949,53 @@ PAYLOAD_MOUNTED=1
 PAYLOAD_HANDED_OFF=1
 cleanup_payload
 [ ! -e "$LOADER_LOCK" ] && [ ! -e "$APPLYING_FLAG" ] && [ -d "$PAYLOAD_ROOT" ] || exit 112
+
+# Self-exec bomb guard: if RBP_REAL is unexpectedly missing while RBP is still the wrapper,
+# invoking RBP MUST exit 127 immediately instead of re-execing the wrapper in an infinite loop.
+cp "$RBP" "$RBP_NEXT"
+MODS_MODE="experimental"
+RBP_WRAPPER_INSTALLED=0
+install_rbp_coldboot_wrapper || exit 113
+rm -f "$RBP_REAL"
+if "$RBP" -t 2>/dev/null; then exit 114; fi
+[ "$?" -eq 127 ] || true
+
+# Verify LD_PRELOAD is NOT exported while mv runs inside the wrapper.
+cat > "$RBP_NEXT" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+chmod 755 "$RBP_NEXT"
+install_rbp_coldboot_wrapper || exit 115
+mkdir -p "$ROOT/bin_wrap"
+MV_PRELOAD_OUT="$ROOT/mv_preload.txt"
+cat > "$ROOT/bin_wrap/mv" <<EOF
+#!/bin/sh
+printf '%s' "\\${LD_PRELOAD:-NONE}" > "$MV_PRELOAD_OUT"
+exec "''' + real_mv + '''" "\\$@"
+EOF
+chmod 755 "$ROOT/bin_wrap/mv"
+PATH="$ROOT/bin_wrap:$PATH" "$RBP" || exit 116
+[ "$(cat "$MV_PRELOAD_OUT")" = "NONE" ] || exit 117
+
+# Verify wait_for_coldboot_wrapper_exec fails fast on pre-wrapper (deleted) stock rbp,
+# and succeeds once wrapper replaces RBP_REAL -> RBP.
+mkdir -p "$ROOT/fakeproc/99"
+ln -sf "$RBP (deleted)" "$ROOT/fakeproc/99/exe"
+rm -f "$RBP_WRAP_FIRED"
+: > "$RBP_REAL"
+kill() { return 0; }
+if wait_for_coldboot_wrapper_exec 99 "$ROOT/fakeproc" 2; then exit 118; fi
+ln -sf "$RBP" "$ROOT/fakeproc/99/exe"
+rm -f "$RBP_REAL"
+wait_for_coldboot_wrapper_exec 99 "$ROOT/fakeproc" 2 || exit 119
+
+# Verify RAM-only branding safety guard refuses to patch GUI_TARGET directly.
+if apply_branding_pack "$PAYLOAD_ROOT/branding" "$GUI_TARGET"; then exit 120; fi
 '''
-        for name, cmd in self._shells():
+        for name, cmd, path_ov in self._shells():
             with self.subTest(shell=name):
-                res = self._run_sh(cmd, body)
+                res = self._run_sh(cmd, body, path_ov)
                 self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
 
 

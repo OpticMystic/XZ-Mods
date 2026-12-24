@@ -58,6 +58,8 @@ LINK_RAM="/dev/shm/xz-link"
 LIVESTEMS_RAM="/dev/shm/xz-livestems"
 APPLYING_FLAG="/tmp/xz_mod_applying"
 APPLIED_FLAG="/tmp/xz_mod_applied"
+APPLIED_RUNTIME_STAMP="/dev/shm/xz-applied-runtime"
+EARLY_BOOT_GEN_FILE="/dev/shm/xz-early-boot-gen"
 LOADER_LOCK="/tmp/xz_mod_loader_lock"
 PAYLOAD_LOOP=""
 PAYLOAD_MOUNTED=0
@@ -124,7 +126,7 @@ configure_vj_network() {
     # give an address-less eth0 a fixed 169.254.168.59/16 here: every modded unit got the same address, and
     # rbp's get_dhcp took any non-zero address for a lease, so the unit never asked the router (link stuck on
     # 169.254 while computers on the router's subnet could not reach it). Only observe now.
-    CURRENT_IP=$(ifconfig eth0 2>/dev/null | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p' | head -1)
+    CURRENT_IP=$(ifconfig eth0 2>/dev/null | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p' | head -n 1)
     if [ -n "$CURRENT_IP" ]; then
         echo "$CURRENT_IP" > /tmp/xz_vj_ip
         log "VJ_NETWORK_READY: interface=eth0 address=$CURRENT_IP receiver=tcp46705 source=stock"
@@ -151,11 +153,11 @@ file_md5() {
 }
 
 file_size() {
-    ls -lL "$1" 2>/dev/null | awk 'NR == 1 {print $5}'
+    ls -lndL "$1" 2>/dev/null | awk 'NR == 1 {print $5}'
 }
 
 file_inode() {
-    ls -iL "$1" 2>/dev/null | awk 'NR == 1 {print $1}'
+    ls -idL "$1" 2>/dev/null | awk 'NR == 1 {print $1}'
 }
 
 same_inode() {
@@ -708,6 +710,12 @@ install_rbp_coldboot_wrapper() {
     [ -f "$RBP_NEXT" ] || return 1
     [ -f "$HOOK_RAM" ] || return 1
     rm -f "$RBP_WRAP_NEXT" "$RBP_WRAP_FIRED"
+    : > "$RBP_WRAP_NEXT" 2>>"$LOG" || return 1
+    wrap_inode=$(file_inode "$RBP_WRAP_NEXT")
+    if [ -z "$wrap_inode" ]; then
+        rm -f "$RBP_WRAP_NEXT"
+        return 1
+    fi
 
     q_rbp=$(sh_quote "$RBP")
     q_real=$(sh_quote "$RBP_REAL")
@@ -721,13 +729,19 @@ install_rbp_coldboot_wrapper() {
         q_boot_rt=$(sh_quote "$MODS_EXPECTED:$MODS_MODE")
         cat > "$RBP_WRAP_NEXT" <<EOF
 #!/bin/sh
-if [ -x $q_real ]; then
-    mv -f $q_real $q_rbp 2>/dev/null
+rbp_replaced=0
+if [ -x $q_real ] && mv -f $q_real $q_rbp 2>/dev/null; then
+    rbp_replaced=1
 fi
 : > $q_fired 2>/dev/null
+if [ "\$rbp_replaced" != 1 ] && [ ! -x $q_real ]; then
+    if [ ! -x $q_rbp ] || [ "\$(ls -idL $q_rbp 2>/dev/null | awk 'NR==1{print \$1}')" = "$wrap_inode" ]; then
+        exit 127
+    fi
+    rbp_replaced=1
+fi
 export XZ_MODS_USB=$q_usb
 export XZ_MODS_DECK_INPUT_TRACE=1
-export LD_PRELOAD=$q_preload
 export XZ_MODS_ENABLE=1
 export XZ_MODS_OBSERVER=$wrap_observe
 export XZ_MODS_UI=$wrap_ui
@@ -737,7 +751,8 @@ export XZ_MODS_NATIVE_VIEW=$wrap_ui
 export XZ_MODS_SHELL=$wrap_ui
 export XZ_MODS_SETTINGS_READONLY=1
 export XZ_MODS_BOOT_RUNTIME=$q_boot_rt
-if [ -x $q_rbp ] && [ ! -f $q_real ]; then
+export LD_PRELOAD=$q_preload
+if [ "\$rbp_replaced" = 1 ]; then
     if [ "\$0" = "./rbp" ] && [ -x ./rbp ] && [ "./rbp" -ef $q_rbp ]; then
         exec ./rbp "\$@"
     fi
@@ -749,14 +764,21 @@ EOF
         q_preload=$(sh_quote "$HOOK_RAM")
         cat > "$RBP_WRAP_NEXT" <<EOF
 #!/bin/sh
-if [ -x $q_real ]; then
-    mv -f $q_real $q_rbp 2>/dev/null
+rbp_replaced=0
+if [ -x $q_real ] && mv -f $q_real $q_rbp 2>/dev/null; then
+    rbp_replaced=1
 fi
 : > $q_fired 2>/dev/null
+if [ "\$rbp_replaced" != 1 ] && [ ! -x $q_real ]; then
+    if [ ! -x $q_rbp ] || [ "\$(ls -idL $q_rbp 2>/dev/null | awk 'NR==1{print \$1}')" = "$wrap_inode" ]; then
+        exit 127
+    fi
+    rbp_replaced=1
+fi
 export XZ_MODS_USB=$q_usb
 export XZ_MODS_DECK_INPUT_TRACE=1
 export LD_PRELOAD=$q_preload
-if [ -x $q_rbp ] && [ ! -f $q_real ]; then
+if [ "\$rbp_replaced" = 1 ]; then
     if [ "\$0" = "./rbp" ] && [ -x ./rbp ] && [ "./rbp" -ef $q_rbp ]; then
         exec ./rbp "\$@"
     fi
@@ -765,7 +787,7 @@ fi
 exec $q_real "\$@"
 EOF
     fi
-    if ! chmod 755 "$RBP_WRAP_NEXT" 2>>"$LOG"; then
+    if [ "$(file_inode "$RBP_WRAP_NEXT")" != "$wrap_inode" ] || ! chmod 755 "$RBP_WRAP_NEXT" 2>>"$LOG"; then
         rm -f "$RBP_WRAP_NEXT"
         return 1
     fi
@@ -780,6 +802,30 @@ EOF
     fi
     RBP_WRAPPER_INSTALLED=1
     return 0
+}
+
+wait_for_coldboot_wrapper_exec() { # <pid> [proc_root] [max_seconds]
+    wcw_pid="$1"
+    wcw_proc="${2:-/proc}"
+    wcw_max_s="${3:-3}"
+    [ -n "$wcw_pid" ] || return 1
+    wcw_ticks=$(ticks_for_seconds "$wcw_max_s")
+    wcw_i=0
+    while [ "$wcw_i" -lt "$wcw_ticks" ]; do
+        kill -0 "$wcw_pid" 2>/dev/null || return 1
+        wcw_exe=$(readlink "$wcw_proc/$wcw_pid/exe" 2>/dev/null)
+        if [ "$wcw_exe" = "$RBP" ] && [ ! -f "$RBP_REAL" ]; then
+            return 0
+        fi
+        case "$wcw_exe" in
+            *" (deleted)")
+                [ ! -f "$RBP_WRAP_FIRED" ] && return 1
+                ;;
+        esac
+        nap_200ms
+        wcw_i=$((wcw_i + 1))
+    done
+    [ -f "$RBP_WRAP_FIRED" ] || [ ! -f "$RBP_REAL" ]
 }
 
 launch_runtime_rbp() {
@@ -994,6 +1040,15 @@ stage_core_libs() {
         stage_verified_file "$SOURCE_MODS" "$MODS_RAM" "$MODS_EXPECTED" 755 || return 1
         printf 'MODS_MODE=%s\nMODS_EXPECTED=%s\n' "$MODS_MODE" "$MODS_EXPECTED" > "$STAGE_STATE/mods.env" || return 1
         log "Standalone runtime staged in RAM: mode=$MODS_MODE md5=$MODS_EXPECTED"
+        # Stage lightweight OTA tools before the OTA gate; heavy on-demand games/tools stay deferred.
+        for OTA_FILE in xz-updater xz-runtime-smoke; do
+            OTA_SOURCE="$PAYLOAD_ROOT/tools/$OTA_FILE"
+            if [ -f "$OTA_SOURCE" ]; then
+                OTA_EXPECTED=$(awk 'NR == 1 {print $1}' "$OTA_SOURCE.md5" 2>/dev/null)
+                stage_verified_file "$OTA_SOURCE" "/dev/shm/$OTA_FILE" "$OTA_EXPECTED" 700 || return 1
+                log "DOOM_USB_STAGED: $OTA_FILE md5=$OTA_EXPECTED"
+            fi
+        done
     fi
     : > "$STAGE_STATE/libs.ok"
     return 0
@@ -1013,6 +1068,10 @@ apply_branding_pack() { # <branding_dir> <pack_file>
     abp_dir="$1"
     abp_pack="$2"
     abp_script="$abp_dir/apply.sh"
+    if [ -e "$GUI_TARGET" ] && same_inode "$abp_pack" "$GUI_TARGET"; then
+        log "FAILED: Refusing to patch GUI_TARGET directly; branding operates strictly in RAM."
+        return 1
+    fi
     if ! (cd "$abp_dir" && md5sum -c MD5SUMS) >>"$LOG" 2>&1; then
         return 1
     fi
@@ -1055,7 +1114,14 @@ apply_branding_pack() { # <branding_dir> <pack_file>
 
 stage_gui_pack() {
     GUI_FROM_TARGET=0
+    GUI_HAD_BIND=0
+    GUI_PRE_UNMOUNTED=0
     BRANDING_SUMS_MD5=""
+    restore_prev_gui_bind() {
+        if [ "$GUI_PRE_UNMOUNTED" = 1 ] && [ -f "$GUI_RAM" ]; then
+            mount --bind "$GUI_RAM" "$GUI_TARGET" 2>/dev/null
+        fi
+    }
     if [ ! -f "$SOURCE_GUI" ]; then
         if [ ! -f "$PAYLOAD_ROOT/branding/apply.sh" ]; then
             log "No custom GUI pack in this payload."
@@ -1076,12 +1142,21 @@ stage_gui_pack() {
             BRANDING_SUMS_MD5=$(file_md5 "$PAYLOAD_ROOT/branding/MD5SUMS")
             if [ -n "$BRANDING_SUMS_MD5" ] && [ -f "$GUI_BRAND_STAMP" ] &&
                [ "$(head -n 1 "$GUI_BRAND_STAMP" 2>/dev/null)" = "$BRANDING_SUMS_MD5" ] &&
-               [ -f "$GUI_RAM" ] && same_inode "$GUI_TARGET" "$GUI_RAM" &&
+               [ -s "$GUI_RAM" ] && same_inode "$GUI_TARGET" "$GUI_RAM" &&
                (cd "$PAYLOAD_ROOT/branding" && md5sum -c MD5SUMS) >>"$LOG" 2>&1; then
                 log "XZ_MODS_BRANDING: unchanged branding already active in RAM; skipping re-copy and patch."
                 log "GUI_RUNTIME_PROOF: target=$GUI_TARGET md5=inode-verified expected=inode-verified"
                 : > "$STAGE_STATE/gui.ok"
                 return 0
+            fi
+        fi
+        # Unmount any stale previous RAM bind before reading GUI_TARGET so we always copy pristine stock UBIFS data.
+        if mount | grep -F " on $GUI_TARGET " >/dev/null 2>&1; then
+            GUI_HAD_BIND=1
+            if umount "$GUI_TARGET" 2>>"$LOG"; then
+                GUI_PRE_UNMOUNTED=1
+            else
+                return 1
             fi
         fi
     fi
@@ -1091,6 +1166,7 @@ stage_gui_pack() {
     if ! cp "$SOURCE_GUI" "$GUI_STAGE" 2>>"$LOG"; then
         log "FAILED: Could not stage custom GUI in /dev/shm."
         rm -f "$GUI_STAGE"
+        restore_prev_gui_bind
         return 1
     fi
 
@@ -1102,6 +1178,7 @@ stage_gui_pack() {
         if [ "$GUI_STAGE_MD5" != "$GUI_EXPECTED_MD5" ]; then
             log "FAILED: Staged GUI hash does not match its manifest."
             rm -f "$GUI_STAGE"
+            restore_prev_gui_bind
             return 1
         fi
         GUI_RUNTIME_MD5="$GUI_STAGE_MD5"
@@ -1112,6 +1189,7 @@ stage_gui_pack() {
         if [ -z "$GUI_BYTES" ] || [ "$GUI_BYTES" != "$GUI_SRC_BYTES" ]; then
             log "FAILED: Staged GUI size mismatch ($GUI_BYTES != $GUI_SRC_BYTES)."
             rm -f "$GUI_STAGE"
+            restore_prev_gui_bind
             return 1
         fi
         log "GUI payload: bytes=$GUI_BYTES source=$SOURCE_GUI (single-pass branding copy)"
@@ -1121,6 +1199,7 @@ stage_gui_pack() {
         if [ "$(file_md5 "$GUI_STAGE")" != "$GUI_SOURCE_MD5" ]; then
             log "FAILED: Staged GUI hash mismatch."
             rm -f "$GUI_STAGE"
+            restore_prev_gui_bind
             return 1
         fi
         GUI_RUNTIME_MD5="$GUI_SOURCE_MD5"
@@ -1132,6 +1211,7 @@ stage_gui_pack() {
             if ! stage_verified_file "$SOURCE_GUI_IP_PATCH" "$GUI_IP_PATCH_RAM" "$PATCH_EXPECTED_MD5" 755; then
                 log "FAILED: GUI IP patcher hash mismatch."
                 rm -f "$GUI_STAGE"
+                restore_prev_gui_bind
                 return 1
             fi
         else
@@ -1140,14 +1220,16 @@ stage_gui_pack() {
                ! chmod 755 "$GUI_IP_PATCH_RAM.next" ||
                ! mv -f "$GUI_IP_PATCH_RAM.next" "$GUI_IP_PATCH_RAM"; then
                 rm -f "$GUI_IP_PATCH_RAM.next" "$GUI_STAGE"
+                restore_prev_gui_bind
                 return 1
             fi
         fi
-        DEVICE_IP=$(ifconfig eth0 2>/dev/null | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p' | head -1)
+        DEVICE_IP=$(ifconfig eth0 2>/dev/null | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p' | head -n 1)
         [ -n "$DEVICE_IP" ] || DEVICE_IP="NO-IP"
         if ! "$GUI_IP_PATCH_RAM" "$GUI_STAGE" "$DEVICE_IP" >>"$LOG" 2>&1; then
             log "FAILED: Could not render runtime IP into GUI pack."
             rm -f "$GUI_STAGE"
+            restore_prev_gui_bind
             return 1
         fi
         GUI_RUNTIME_MD5=$(file_md5 "$GUI_STAGE")
@@ -1157,6 +1239,7 @@ stage_gui_pack() {
     if [ -f "$PAYLOAD_ROOT/branding/apply.sh" ]; then
         if ! apply_branding_pack "$PAYLOAD_ROOT/branding" "$GUI_STAGE"; then
             rm -f "$GUI_STAGE"
+            restore_prev_gui_bind
             return 1
         fi
         # In-place branding changes pixel payloads; bind proof uses same_inode (or hashes once if not bind-mounted).
@@ -1175,21 +1258,26 @@ stage_gui_pack() {
     if [ ! -f "$GUI_TARGET" ]; then
         log "FAILED: GUI target did not appear after 45s."
         rm -f "$GUI_STAGE"
+        restore_prev_gui_bind
         return 1
     fi
 
     if ! mv -f "$GUI_STAGE" "$GUI_RAM" 2>>"$LOG"; then
         log "FAILED: Could not publish staged RAM GUI."
         rm -f "$GUI_STAGE"
+        restore_prev_gui_bind
         return 1
     fi
-    GUI_HAD_BIND=0
     if mount | grep -F " on $GUI_TARGET " >/dev/null 2>&1; then
         GUI_HAD_BIND=1
-        umount "$GUI_TARGET" 2>>"$LOG" || return 1
+        if ! umount "$GUI_TARGET" 2>>"$LOG"; then
+            rm -f "$GUI_BRAND_STAMP"
+            return 1
+        fi
     fi
     if ! mount --bind "$GUI_RAM" "$GUI_TARGET" 2>>"$LOG"; then
         log "FAILED: RAM GUI bind mount failed."
+        rm -f "$GUI_BRAND_STAMP"
         return 1
     fi
     [ "$GUI_HAD_BIND" = 0 ] && : > "$STAGE_STATE/gui.fresh_bind"
@@ -1229,7 +1317,10 @@ stage_deferred_assets() {
     # after rbp has launched (before cleanup_payload unmounts PAYLOAD_ROOT).
     # No engine/WAD download or computer connection occurs on the XZ.
     [ -f "$SOURCE_MODS" ] || return 0
-    for GAME_FILE in xz-doom doom1.wad xz-updater xz-runtime-smoke xz-pc-wave-receive xz-support; do
+    for GAME_FILE in xz-doom doom1.wad xz-pc-wave-receive xz-support; do
+        if [ "${OTA_TRIAL:-0}" = 1 ] && [ "$GAME_FILE" = xz-doom ] && [ -x /dev/shm/xz-doom ]; then
+            continue
+        fi
         GAME_SOURCE="$PAYLOAD_ROOT/tools/$GAME_FILE"
         if [ -f "$GAME_SOURCE" ]; then
             GAME_EXPECTED=$(awk 'NR == 1 {print $1}' "$GAME_SOURCE.md5" 2>/dev/null)
@@ -1312,13 +1403,24 @@ acquire_loader_lock || exit 1
 
 if [ -f "$APPLIED_FLAG" ]; then
     CURRENT_PID=$(live_player_pid 2>/dev/null)
+    REQUESTED_RBP=$(awk 'NR == 1 {print $1}' "$EXPECTED_MD5_FILE" 2>/dev/null)
     REQUESTED_MODS=$(awk 'NR == 1 {print $1}' "$PAYLOAD_ROOT/tools/libxz-mods.so.md5" 2>/dev/null)
     REQUESTED_MODE=$(cat "$PAYLOAD_ROOT/mods-mode" 2>/dev/null)
     if [ -n "$CURRENT_PID" ] && [ -n "$REQUESTED_MODS" ] &&
-       tr '\000' '\n' < "/proc/$CURRENT_PID/environ" | grep -q "^XZ_MODS_BOOT_RUNTIME=$REQUESTED_MODS:$REQUESTED_MODE$"; then
+       tr '\000' '\n' < "/proc/$CURRENT_PID/environ" 2>/dev/null | grep -qxF "XZ_MODS_BOOT_RUNTIME=$REQUESTED_MODS:$REQUESTED_MODE"; then
         log "Exact runtime already applied this boot: $REQUESTED_MODS"
+        MODS_MODE="$REQUESTED_MODE"
         usb_coldplug_start "$CURRENT_PID"
         verify_running_rbp "$CURRENT_PID" "$(cat "$APPLIED_FLAG" 2>/dev/null)"
+        sync
+        exit 0
+    fi
+    if [ -z "$CURRENT_PID" ] && [ -n "$REQUESTED_RBP" ] && [ -f "$APPLIED_RUNTIME_STAMP" ] &&
+       [ "$(head -n 1 "$APPLIED_RUNTIME_STAMP" 2>/dev/null)" = "$REQUESTED_RBP:$REQUESTED_MODS:$REQUESTED_MODE" ] &&
+       { [ -x "$RBP_REAL" ] || [ -x "$RBP" ]; } &&
+       { [ ! -f "$SOURCE_HOOK" ] || [ -f "$HOOK_RAM" ]; } &&
+       { [ -z "$REQUESTED_MODS" ] || [ -f "$MODS_RAM" ]; }; then
+        log "Exact runtime already staged for early boot: ${REQUESTED_MODS:-$REQUESTED_RBP}"
         sync
         exit 0
     fi
@@ -1388,10 +1490,23 @@ finish_ota_trial() {
 }
 
 OLD_PID=$(live_player_pid 2>/dev/null)
+if [ -n "$OLD_PID" ] && [ "$OTA_TRIAL" = 0 ] && [ -f "$APPLIED_FLAG" ] &&
+   [ "$(cat "$APPLIED_FLAG" 2>/dev/null)" = "$SOURCE_MD5" ] &&
+   { [ -z "$MODS_MODE" ] || tr '\000' '\n' < "/proc/$OLD_PID/environ" 2>/dev/null | grep -qxF "XZ_MODS_BOOT_RUNTIME=$MODS_EXPECTED:$MODS_MODE"; }; then
+    wait_for_coldboot_wrapper_exec "$OLD_PID" /proc 3
+    if rbp_is_hooked_and_verified "$OLD_PID"; then
+        rm -f "$RBP_NEXT" "$RBP_WRAP_NEXT" "$APPLYING_FLAG"
+        log "Exact runtime booted concurrently during staging (PID=$OLD_PID); skipping redundant restart."
+        usb_coldplug_start "$OLD_PID"
+        verify_running_rbp "$OLD_PID" "$SOURCE_MD5"
+        sync
+        exit 0
+    fi
+fi
 if [ -z "$OLD_PID" ]; then
     # Cold boot before apl_start: install a self-replacing RAM-only wrapper when hooks are staged
     # so apl_start boots the first (and only) rbp directly with LD_PRELOAD, avoiding a mid-boot restart.
-    if [ -f "$HOOK_RAM" ] && install_rbp_coldboot_wrapper; then
+    if [ -f "$HOOK_RAM" ] && [ "$OTA_TRIAL" = 0 ] && install_rbp_coldboot_wrapper; then
         log "Installed rbp in tmpfs with cold-boot wrapper: md5=$SOURCE_MD5"
     else
         if ! mv -f "$RBP_NEXT" "$RBP" 2>>"$LOG"; then
@@ -1404,14 +1519,16 @@ if [ -z "$OLD_PID" ]; then
         log "Installed rbp in tmpfs: md5=$SOURCE_MD5"
     fi
 
+    EARLY_BOOT_GEN="$$"
+    printf '%s\n' "$EARLY_BOOT_GEN" > "$EARLY_BOOT_GEN_FILE" 2>/dev/null
     echo "$SOURCE_MD5" > "$APPLIED_FLAG"
+    printf '%s\n' "$SOURCE_MD5:${MODS_EXPECTED:-}:$MODS_MODE" > "$APPLIED_RUNTIME_STAMP" 2>/dev/null
     rm -f "$APPLYING_FLAG"
     log "Early boot: patched rbp installed before apl_start. A delayed verifier is armed."
 
-    # Defer non-critical on-demand tools (xz-doom, doom1.wad, xz-updater, etc.) to a detached
+    # Defer non-critical on-demand tools (xz-doom, doom1.wad, xz-support, etc.) to a detached
     # background worker that immediately unmounts PAYLOAD_ROOT once finished, so udev returns at once.
     if [ -f "$SOURCE_MODS" ]; then
-        PAYLOAD_HANDED_OFF=1
         (
             cd /
             MAIN_LOG="$LOG"
@@ -1435,31 +1552,33 @@ if [ -z "$OLD_PID" ]; then
             stage_deferred_assets
             LOG="$MAIN_LOG"
         ) </dev/null >/dev/null 2>&1 &
+        DEFERRED_BG_PID=$!
+        [ -n "$DEFERRED_BG_PID" ] && PAYLOAD_HANDED_OFF=1
     fi
 
     (
         trap - 0
         cd /
+        early_gen_current() {
+            [ ! -f "$EARLY_BOOT_GEN_FILE" ] || [ "$(head -n 1 "$EARLY_BOOT_GEN_FILE" 2>/dev/null)" = "$EARLY_BOOT_GEN" ]
+        }
         # Poll for apl_start to launch rbp instead of sleeping 25s unconditionally.
         eb_max=$(ticks_for_seconds 25)
         eb_wait=0
         while ! live_player && [ "$eb_wait" -lt "$eb_max" ]; do
+            early_gen_current || exit 0
             nap_200ms
             eb_wait=$((eb_wait + 1))
         done
+        early_gen_current || exit 0
         DELAYED_PID=$(live_player_pid 2>/dev/null)
         log "Delayed boot probe found rbp PID(s): $DELAYED_PID"
         if [ "$RBP_WRAPPER_INSTALLED" = 1 ] && [ -n "$DELAYED_PID" ]; then
-            if [ -f "$RBP_WRAP_FIRED" ] || [ ! -f "$RBP_REAL" ]; then
+            if wait_for_coldboot_wrapper_exec "$DELAYED_PID" /proc 3; then
                 wait_for_rbp_ready "$DELAYED_PID" 5
-            else
-                # Wrapper hasn't fired yet; wait briefly in case apl_start is mid-exec.
-                nap_200ms
-                if [ -f "$RBP_WRAP_FIRED" ] || [ ! -f "$RBP_REAL" ]; then
-                    wait_for_rbp_ready "$DELAYED_PID" 5
-                fi
             fi
         fi
+        early_gen_current || exit 0
         if [ -n "$DELAYED_PID" ] && rbp_is_hooked_and_verified "$DELAYED_PID"; then
             if [ "$RBP_WRAPPER_INSTALLED" = 1 ]; then
                 log "Early boot wrapper succeeded: rbp PID=$DELAYED_PID booted directly with RAM hooks (no restart needed)."
@@ -1497,6 +1616,9 @@ if [ -z "$OLD_PID" ]; then
     exit 0
 fi
 
+# Invalidate any earlier early-boot delayed verifier before replacing a live player.
+printf '%s\n' "$$" > "$EARLY_BOOT_GEN_FILE" 2>/dev/null
+
 # Atomically rename the hash-verified new inode over the live executable. This
 # avoids ETXTBSY behavior when replacing a currently mapped ELF; verify_running_rbp
 # verifies /proc/$PID/exe matches this inode (or re-hashes on fallback) for RUNTIME_PROOF.
@@ -1532,8 +1654,10 @@ configure_vj_network
 if verify_running_rbp "$NEW_PID" "$SOURCE_MD5"; then
     finish_ota_trial "$NEW_PID"
     echo "$SOURCE_MD5" > "$APPLIED_FLAG"
+    printf '%s\n' "$SOURCE_MD5:${MODS_EXPECTED:-}:$MODS_MODE" > "$APPLIED_RUNTIME_STAMP" 2>/dev/null
     STATUS=0
 else
+    rm -f "$APPLIED_RUNTIME_STAMP"
     STATUS=1
 fi
 rm -f "$APPLYING_FLAG"

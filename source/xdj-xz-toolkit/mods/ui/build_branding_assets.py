@@ -24,7 +24,7 @@ pack="$1"
 assets=$(dirname "$0")
 tmp="$pack.patch.$$"
 trap 'rm -f "$tmp" "$tmp.blk"' 0
-size_of() { ls -lL "$1" | awk 'NR==1{print $5}'; }
+size_of() { ls -lndL "$1" | awk 'NR==1{print $5}'; }
 [ "$(size_of "$pack")" -eq 17666908 ]
 [ "$(dd if="$pack" bs=69608 count=1 2>/dev/null | md5sum | cut -d ' ' -f 1)" = 1160eaec6cbb0e6e13ea22232a4b2edf ]
 [ "$(size_of "$assets/splash.rgb565")" -eq 768000 ]
