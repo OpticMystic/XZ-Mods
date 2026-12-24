@@ -227,7 +227,8 @@ static struct xz_play_key play_key;
 static uint64_t play_key_instance;
 static int play_key_raw_down;
 static int panel_contact; /* the current contact began on MODS in MODERN */
-static void play_key_open_locked(int deck){xz_play_key_open(&play_key,deck);play_key.instance=++play_key_instance;}
+static void selector_push_cancel_shell_locked(void);
+static void play_key_open_locked(int deck){selector_push_cancel_shell_locked();xz_play_key_open(&play_key,deck);play_key.instance=++play_key_instance;}
 static struct xz_classic_key_slots classic_keys;
 static int classic_key_visible;
 static int play_key_dirty;
@@ -1076,6 +1077,7 @@ static int report_place_locked(void){
 }
 static void panel_show_locked(void){
     if(!touch.visible)report_before=report_place_locked();
+    selector_push_cancel_shell_locked();
     play_key.open=0;play_key_dirty=1;__atomic_store_n(&play_key_visible,0,__ATOMIC_RELEASE);
     xz_native_touch_visible(&touch,1);__atomic_store_n(&visible,1,__ATOMIC_RELEASE);
 }
@@ -2357,6 +2359,13 @@ static int classic_menu_contact;
 enum { SELECTOR_PUSH_NONE = 0, SELECTOR_PUSH_UI = 1, SELECTOR_PUSH_SHELL = 2 };
 static int selector_push_contact;
 static int selector_push_on_key(unsigned operation);
+static void selector_push_cancel_shell_locked(void){
+    if(selector_push_contact==SELECTOR_PUSH_SHELL){
+        if(xz_shell_runtime_selector_push)
+            xz_shell_runtime_selector_push(0,model.theme,(int)XZ_PUSH_UP_HELD);
+        selector_push_contact=SELECTOR_PUSH_UI;
+    }
+}
 static void mods_panel_open_locked(void);
 static enum game game_locked(void);
 /* Where a CLASSIC short MENU lands: MODS, a game, the VJ view, then the stock screen. The stock probe (shell
@@ -2400,12 +2409,14 @@ static void menu_back_key_hook(void *self,const void *input){
             unsigned ch=((const unsigned char *)input)[10],op=((const unsigned char *)input)[11]&15;
             if(k==SELECTOR_PUSH_KEY_CODE&&ch==0&&op<=3){
                 pthread_mutex_lock(&ui_mutex);
-                int owned=selector_push_contact!=SELECTOR_PUSH_NONE;
-                if(owned&&(op==2||op==3)){
-                    int was=selector_push_contact;
+                int owned=0;
+                if(op==0){
+                    selector_push_cancel_shell_locked();
                     selector_push_contact=SELECTOR_PUSH_NONE;
-                    if(was==SELECTOR_PUSH_SHELL&&xz_shell_runtime_selector_push)
-                        xz_shell_runtime_selector_push(0,model.theme,(int)XZ_PUSH_UP);
+                }else if(selector_push_contact!=SELECTOR_PUSH_NONE){
+                    owned=1;
+                    selector_push_cancel_shell_locked();
+                    if(op==2||op==3)selector_push_contact=SELECTOR_PUSH_NONE;
                 }
                 pthread_mutex_unlock(&ui_mutex);
                 if(owned)return;
@@ -2453,7 +2464,24 @@ static void menu_back_key_hook(void *self,const void *input){
         }else rekordbox_latch.valid=0;
         pthread_mutex_unlock(&ui_mutex);
     }
-    if(off){if(stock_global_key)stock_global_key(self,input);return;}
+    if(off){
+        if(input&&key==SELECTOR_PUSH_KEY_CODE&&channel==0&&operation<=3&&__atomic_load_n(&started,__ATOMIC_ACQUIRE)){
+            pthread_mutex_lock(&ui_mutex);
+            int owned=0;
+            if(operation==0){
+                selector_push_cancel_shell_locked();
+                selector_push_contact=SELECTOR_PUSH_NONE;
+            }else if(selector_push_contact!=SELECTOR_PUSH_NONE){
+                owned=1;
+                selector_push_cancel_shell_locked();
+                if(operation==2||operation==3)selector_push_contact=SELECTOR_PUSH_NONE;
+            }
+            pthread_mutex_unlock(&ui_mutex);
+            if(owned)return;
+        }
+        if(stock_global_key)stock_global_key(self,input);
+        return;
+    }
     /* MODERN with MODS open: the screen keys the shell owns leave MODS and do their job on the screen under it,
        in the same press (as they did from MODERN's own MODS screen); a short MENU closes MODS, a held MENU opens
        UTILITY. BACK stays the menu's, the button next to LINK has its own path. */
@@ -2617,7 +2645,7 @@ static void mods_off_set_locked(int off){
         if(xz_classic_mixer_runtime_hide)xz_classic_mixer_runtime_hide();
         touch.capture=touch.opening_contact=0;ui.down=0;
         dv.contact=0;inline_contact=inline_wave_contact=four_contact=0;
-        memset(&mixer_contact,0,sizeof mixer_contact);panel_contact=0;classic_menu_contact=0;selector_push_contact=SELECTOR_PUSH_NONE;
+        memset(&mixer_contact,0,sizeof mixer_contact);panel_contact=0;classic_menu_contact=0;selector_push_cancel_shell_locked();
         __atomic_store_n(&fb_takeover_active,0,__ATOMIC_RELEASE);
         if(xz_metrics_enable)xz_metrics_enable(0);
         __atomic_store_n(&xz_mods_ram_debug_v1.enabled,0,__ATOMIC_RELEASE);
@@ -2755,6 +2783,8 @@ static int selector_push_on_key(unsigned operation){
                xz_shell_runtime_selector_push&&shell_eligible_locked()){
                 shell=xz_shell_runtime_selector_push(1,model.theme,(int)XZ_PUSH_HOLD);
                 if(shell)shell_ui_requests_locked();
+            }else{
+                selector_push_cancel_shell_locked();
             }
         }else if(operation==2||operation==3){
             int owner=selector_push_contact;

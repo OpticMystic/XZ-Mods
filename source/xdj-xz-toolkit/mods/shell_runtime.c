@@ -5480,7 +5480,7 @@ int xz_shell_runtime_start(void) { pthread_mutex_lock(&lifecycle);int rc=start_l
 void xz_shell_runtime_stop(void) { pthread_mutex_lock(&lifecycle);stop_locked();pthread_mutex_unlock(&lifecycle); }
 int xz_shell_runtime_follow_interface(int modern) {
  __atomic_store_n(&interface_modern,!!modern,__ATOMIC_RELEASE);
- if(!modern){pthread_mutex_lock(&mutex);set_owns(0);pthread_mutex_unlock(&mutex);}
+ if(!modern){pthread_mutex_lock(&mutex);memset(&push_state,0,sizeof push_state);set_owns(0);pthread_mutex_unlock(&mutex);}
  /* The shared control worker must keep media incarnations current in CLASSIC too. Drawing still
   * depends on candidate(eligible,theme). No wave request is needed by the native clock publisher. */
  return __atomic_load_n(&enabled,__ATOMIC_ACQUIRE)?0:xz_shell_runtime_start();
@@ -5498,7 +5498,7 @@ static int start_locked(void) {
  memset(&model,0,sizeof model);startup_track_seen=0;model.startup_idle=1;memset(&handoff,0,sizeof handoff);memset(&queue,0,sizeof queue);
  model.deck_count=XZ_SHELL_NATIVE_DECKS;extra_reset();memset(&cable,0,sizeof cable);
  memset(position,0,sizeof position);memset(motion,0,sizeof motion);memset(&caution_state,0,sizeof caution_state);
- memset(&load_check,0,sizeof load_check);memset(&push_state,0,sizeof push_state);ui_requests=0;ui_requests_at=0;menu_passed=0;menu_inert=0;notice_pending=0;notice_text[0]=0;
+ memset(&load_check,0,sizeof load_check);memset(&contacts,0,sizeof contacts);memset(&push_state,0,sizeof push_state);ui_requests=0;ui_requests_at=0;menu_passed=0;menu_inert=0;notice_pending=0;notice_text[0]=0;
 
  for(int k=0;k<L_COUNT;k++)list_reset(&lists[k],k);
  ui_action_count=0;stock_key_pending=-1;push_input=0;
@@ -5532,6 +5532,7 @@ static void stop_locked(void) {
  openers_stop();
  if(art_ctx&&xz_shart_destroy){xz_shart_destroy(art_ctx);art_ctx=NULL;}
  pthread_mutex_lock(&mutex);
+ memset(&contacts,0,sizeof contacts);memset(&push_state,0,sizeof push_state);
  set_owns(0);native_sync_clear();
  model.browse=NULL;model.source=NULL;model.info=NULL;model.settings_screen=NULL;model.mods=NULL;model.my_settings=NULL;model.help=NULL;
  for(int k=0;k<L_COUNT;k++){retire_list(lists[k].result);xz_extra_order_release(lists[k].order);lists[k].order=NULL;lists[k].result=NULL;}

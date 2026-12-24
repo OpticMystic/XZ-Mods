@@ -92,7 +92,14 @@ int main(int argc,char **argv){
   push_pkt[11]=0;menu_back_key_hook(NULL,push_pkt);assert(global_calls==before_g+2);
   browse=0x1adb0d8;play_key.open=0;
   push_pkt[11]=2;menu_back_key_hook(NULL,push_pkt);assert(global_calls==before_g+2);
+  /* Even if a release packet was dropped before the stock dialog appeared, a new press op=0 reaches the dialog. */
+#ifndef XZ_STOCK_DIALOG_REFERENCE
+  selector_push_contact=SELECTOR_PUSH_UI;
+#endif
   push_pkt[11]=0;menu_back_key_hook(NULL,push_pkt);push_pkt[11]=2;menu_back_key_hook(NULL,push_pkt);
+#ifndef XZ_STOCK_DIALOG_REFERENCE
+  assert(selector_push_contact==SELECTOR_PUSH_NONE);
+#endif
   assert(global_calls==before_g+4);}
  assert(encoder_rotate_hook(3)==42&&rotate_calls==3);assert(encoder_push_hook(NULL,NULL,NULL,NULL)==43&&push_calls==1);
  /* MODERN opens the same MODS panel. A live window takes nothing from it: the panel keeps the screen, its touches,
