@@ -29,6 +29,9 @@ OUT="$USB/XZ_RUNTIME"
 LOG="$OUT/session.txt"
 RBP="/root/pdj/rbp"
 RBP_NEXT="/root/pdj/rbp.xzmod"
+RBP_REAL="/root/pdj/rbp.elf"
+RBP_WRAP_NEXT="/root/pdj/rbp.wrap.next"
+RBP_WRAP_FIRED="/dev/shm/xz-rbp-wrap-fired"
 PAYLOAD_ROOT="/dev/shm/xz-boot-payload-$$"
 SOURCE_RBP="$PAYLOAD_ROOT/rbp.patched"
 EXPECTED_MD5_FILE="$PAYLOAD_ROOT/rbp.patched.md5"
@@ -36,6 +39,7 @@ SOURCE_GUI="$PAYLOAD_ROOT/gui/imagedata.dat"
 EXPECTED_GUI_MD5_FILE="$PAYLOAD_ROOT/gui/imagedata.dat.md5"
 GUI_RAM="/dev/shm/xz_imagedata.dat"
 GUI_STAGE="$GUI_RAM.next"
+GUI_BRAND_STAMP="/dev/shm/xz_imagedata.branding.md5"
 GUI_TARGET="/root/gui/pset/imagedata/imagedata.dat"
 SOURCE_FB_TOOL="$PAYLOAD_ROOT/tools/xz-fb-overlay"
 FB_TOOL_RAM="/dev/shm/xz-fb-overlay"
@@ -60,6 +64,10 @@ PAYLOAD_MOUNTED=0
 LOADER_LOCK_OWNED=0
 STAGE_STATE=""
 RBP_OPTIONS_COLLECTED=0
+RBP_VERIFIED_INODE=""
+RBP_VERIFIED_MD5=""
+RBP_WRAPPER_INSTALLED=0
+PAYLOAD_HANDED_OFF=0
 BG_PIDS=""
 
 mkdir -p "$OUT" 2>/dev/null
@@ -146,6 +154,18 @@ file_size() {
     ls -lL "$1" 2>/dev/null | awk 'NR == 1 {print $5}'
 }
 
+file_inode() {
+    ls -iL "$1" 2>/dev/null | awk 'NR == 1 {print $1}'
+}
+
+same_inode() {
+    [ -e "$1" ] && [ -e "$2" ] && [ "$1" -ef "$2" ]
+}
+
+sh_quote() {
+    printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
 flush_stage_logs() {
     [ -n "$STAGE_STATE" ] && [ -d "$STAGE_STATE" ] || return 0
     for fsl_part in rbp libs helpers gui deferred diag; do
@@ -166,17 +186,20 @@ cleanup_payload() {
             wait "$cp_bg" 2>/dev/null
         done
         BG_PIDS=""
-        rm -f "$RBP_NEXT" "$GUI_STAGE"
+        rm -f "$RBP_NEXT" "$RBP_WRAP_NEXT" "$GUI_STAGE" "$GUI_STAGE".patch.*
         for cp_g in xz-doom doom1.wad xz-updater xz-runtime-smoke xz-pc-wave-receive xz-support; do
             rm -f "/dev/shm/$cp_g.next"
         done
     fi
-    flush_stage_logs
-    [ -n "$STAGE_STATE" ] && rm -rf "$STAGE_STATE" 2>/dev/null
     if [ "$LOADER_LOCK_OWNED" = 1 ]; then
         rm -f "$APPLYING_FLAG"
         rmdir "$LOADER_LOCK" 2>/dev/null
     fi
+    if [ "$PAYLOAD_HANDED_OFF" = 1 ]; then
+        return 0
+    fi
+    flush_stage_logs
+    [ -n "$STAGE_STATE" ] && rm -rf "$STAGE_STATE" 2>/dev/null
     if [ "$PAYLOAD_MOUNTED" = 1 ]; then
         umount -D "$PAYLOAD_ROOT" 2>>"$LOG" || return
     fi
@@ -363,8 +386,17 @@ verify_running_rbp() {
     fi
 
     EXE_PATH=$(readlink "/proc/$VERIFY_PID/exe" 2>/dev/null)
-    EXE_MD5=$(file_md5 "/proc/$VERIFY_PID/exe")
-    log "RUNTIME_PROOF: rbp PID=$VERIFY_PID exe=$EXE_PATH md5=$EXE_MD5 expected=$VERIFY_EXPECTED"
+    if [ -n "$RBP_VERIFIED_INODE" ] && [ -n "$RBP_VERIFIED_MD5" ] &&
+       [ "$RBP_VERIFIED_MD5" = "$VERIFY_EXPECTED" ] &&
+       [ ! -f "$RBP_REAL" ] &&
+       same_inode "/proc/$VERIFY_PID/exe" "$RBP" &&
+       [ "$(file_inode "$RBP")" = "$RBP_VERIFIED_INODE" ]; then
+        EXE_MD5="$RBP_VERIFIED_MD5"
+        log "RUNTIME_PROOF: rbp PID=$VERIFY_PID exe=$EXE_PATH md5=$EXE_MD5 expected=$VERIFY_EXPECTED (inode-verified)"
+    else
+        EXE_MD5=$(file_md5 "/proc/$VERIFY_PID/exe")
+        log "RUNTIME_PROOF: rbp PID=$VERIFY_PID exe=$EXE_PATH md5=$EXE_MD5 expected=$VERIFY_EXPECTED"
+    fi
     if [ -n "$VERIFY_EXPECTED" ] && [ "$EXE_MD5" != "$VERIFY_EXPECTED" ]; then
         log "FAILED: Running rbp hash does not match the payload."
         return 1
@@ -638,7 +670,123 @@ stop_stale_edb_registry() { # [proc root] [port]
 }
 # EDB_REGISTRY_END
 
+live_player_pid() { # [proc_root]: print first non-zombie rbp PID
+    lpp_proc="${1:-/proc}"
+    for lpp_pid in $(pidof rbp 2>/dev/null); do
+        if [ "$(sed 's/.*) //' "$lpp_proc/$lpp_pid/stat" 2>/dev/null | cut -d' ' -f1)" != Z ]; then
+            echo "$lpp_pid"
+            return 0
+        fi
+    done
+    return 1
+}
+
+rbp_is_hooked_and_verified() { # <pid> [proc_root]
+    rhv_pid="$1"
+    rhv_proc="${2:-/proc}"
+    [ -n "$rhv_pid" ] && kill -0 "$rhv_pid" 2>/dev/null || return 1
+    [ "$(sed 's/.*) //' "$rhv_proc/$rhv_pid/stat" 2>/dev/null | cut -d' ' -f1)" != Z ] || return 1
+    if [ -f "$HOOK_RAM" ]; then
+        grep -F "$HOOK_RAM" "$rhv_proc/$rhv_pid/maps" >/dev/null 2>&1 || return 1
+    fi
+    if [ -n "$MODS_MODE" ]; then
+        grep -F "$MODS_RAM" "$rhv_proc/$rhv_pid/maps" >/dev/null 2>&1 || return 1
+    fi
+    if [ -n "$RBP_VERIFIED_INODE" ] && [ ! -f "$RBP_REAL" ] &&
+       same_inode "$rhv_proc/$rhv_pid/exe" "$RBP" &&
+       [ "$(file_inode "$RBP")" = "$RBP_VERIFIED_INODE" ]; then
+        return 0
+    fi
+    [ -n "$SOURCE_MD5" ] && [ "$(file_md5 "$rhv_proc/$rhv_pid/exe")" = "$SOURCE_MD5" ]
+}
+
+install_rbp_coldboot_wrapper() {
+    # RAM-only self-replacing tmpfs wrapper for cold boot: stages the verified ELF at RBP_REAL
+    # and places a tiny POSIX wrapper at RBP so apl_start launches the first (and only) rbp
+    # directly with LD_PRELOAD + XZ_MODS_* env vars. On first invocation, the wrapper atomically
+    # renames RBP_REAL back over RBP before exec'ing RBP, so /proc/$PID/exe == /root/pdj/rbp.
+    [ -f "$RBP_NEXT" ] || return 1
+    [ -f "$HOOK_RAM" ] || return 1
+    rm -f "$RBP_WRAP_NEXT" "$RBP_WRAP_FIRED"
+
+    q_rbp=$(sh_quote "$RBP")
+    q_real=$(sh_quote "$RBP_REAL")
+    q_fired=$(sh_quote "$RBP_WRAP_FIRED")
+    q_usb=$(sh_quote "$USB")
+    if [ -n "$MODS_MODE" ]; then
+        wrap_observe=0
+        wrap_ui=1
+        [ "$MODS_MODE" = observer ] && wrap_observe=1 && wrap_ui=0
+        q_preload=$(sh_quote "$HOOK_RAM:$MODS_RAM")
+        q_boot_rt=$(sh_quote "$MODS_EXPECTED:$MODS_MODE")
+        cat > "$RBP_WRAP_NEXT" <<EOF
+#!/bin/sh
+if [ -x $q_real ]; then
+    mv -f $q_real $q_rbp 2>/dev/null
+fi
+: > $q_fired 2>/dev/null
+export XZ_MODS_USB=$q_usb
+export XZ_MODS_DECK_INPUT_TRACE=1
+export LD_PRELOAD=$q_preload
+export XZ_MODS_ENABLE=1
+export XZ_MODS_OBSERVER=$wrap_observe
+export XZ_MODS_UI=$wrap_ui
+export XZ_MODS_STEMS=1
+export XZ_MODS_KEYSHIFT=$wrap_ui
+export XZ_MODS_NATIVE_VIEW=$wrap_ui
+export XZ_MODS_SHELL=$wrap_ui
+export XZ_MODS_SETTINGS_READONLY=1
+export XZ_MODS_BOOT_RUNTIME=$q_boot_rt
+if [ -x $q_rbp ] && [ ! -f $q_real ]; then
+    if [ "\$0" = "./rbp" ] && [ -x ./rbp ] && [ "./rbp" -ef $q_rbp ]; then
+        exec ./rbp "\$@"
+    fi
+    exec $q_rbp "\$@"
+fi
+exec $q_real "\$@"
+EOF
+    else
+        q_preload=$(sh_quote "$HOOK_RAM")
+        cat > "$RBP_WRAP_NEXT" <<EOF
+#!/bin/sh
+if [ -x $q_real ]; then
+    mv -f $q_real $q_rbp 2>/dev/null
+fi
+: > $q_fired 2>/dev/null
+export XZ_MODS_USB=$q_usb
+export XZ_MODS_DECK_INPUT_TRACE=1
+export LD_PRELOAD=$q_preload
+if [ -x $q_rbp ] && [ ! -f $q_real ]; then
+    if [ "\$0" = "./rbp" ] && [ -x ./rbp ] && [ "./rbp" -ef $q_rbp ]; then
+        exec ./rbp "\$@"
+    fi
+    exec $q_rbp "\$@"
+fi
+exec $q_real "\$@"
+EOF
+    fi
+    if ! chmod 755 "$RBP_WRAP_NEXT" 2>>"$LOG"; then
+        rm -f "$RBP_WRAP_NEXT"
+        return 1
+    fi
+    if ! mv -f "$RBP_NEXT" "$RBP_REAL" 2>>"$LOG"; then
+        rm -f "$RBP_WRAP_NEXT"
+        return 1
+    fi
+    if ! mv -f "$RBP_WRAP_NEXT" "$RBP" 2>>"$LOG"; then
+        mv -f "$RBP_REAL" "$RBP" 2>>"$LOG"
+        rm -f "$RBP_WRAP_NEXT"
+        return 1
+    fi
+    RBP_WRAPPER_INSTALLED=1
+    return 0
+}
+
 launch_runtime_rbp() {
+    if [ -f "$RBP_REAL" ]; then
+        mv -f "$RBP_REAL" "$RBP" 2>>"$LOG" || return 1
+    fi
+    rm -f "$RBP_WRAP_NEXT"
     [ "$RBP_OPTIONS_COLLECTED" = 1 ] || collect_rbp_options
     stop_stale_edb_registry
     cd /root/pdj || return 1
@@ -799,6 +947,7 @@ stage_rbp_binary() {
         fi
     fi
     printf '%s\n' "$SOURCE_MD5" > "$STAGE_STATE/rbp.md5" || return 1
+    printf '%s\n' "$(file_inode "$RBP_NEXT")" > "$STAGE_STATE/rbp.inode" || return 1
     : > "$STAGE_STATE/rbp.ok"
     return 0
 }
@@ -860,8 +1009,53 @@ stage_core_helpers() {
     return 0
 }
 
+apply_branding_pack() { # <branding_dir> <pack_file>
+    abp_dir="$1"
+    abp_pack="$2"
+    abp_script="$abp_dir/apply.sh"
+    if ! (cd "$abp_dir" && md5sum -c MD5SUMS) >>"$LOG" 2>&1; then
+        return 1
+    fi
+    # Fast-path legacy 8-byte dd apply.sh (192k+ syscalls) with bit-identical 64 KiB block-aligned dd.
+    if [ -f "$abp_dir/splash.rgb565" ] && [ -f "$abp_dir/logo.rgb565" ] &&
+       grep -qF 'bs=8 seek=1541365' "$abp_script" 2>/dev/null &&
+       grep -qF 'bs=8 seek=1779173' "$abp_script" 2>/dev/null &&
+       grep -qF '1160eaec6cbb0e6e13ea22232a4b2edf' "$abp_script" 2>/dev/null; then
+        abp_tmp="$abp_pack.patch.$$"
+        if [ "$(file_size "$abp_pack")" = 17666908 ] &&
+           [ "$(dd if="$abp_pack" bs=69608 count=1 2>/dev/null | md5sum | cut -d ' ' -f 1)" = 1160eaec6cbb0e6e13ea22232a4b2edf ] &&
+           [ "$(file_size "$abp_dir/splash.rgb565")" = 768000 ] &&
+           [ "$(file_size "$abp_dir/logo.rgb565")" = 103040 ]; then
+            abp_ok=1
+            # splash.rgb565: offset 12330920 = 188 * 65536 + 10152
+            dd if="$abp_pack" of="$abp_tmp.blk" bs=65536 skip=188 count=1 2>/dev/null &&
+            dd if="$abp_tmp.blk" of="$abp_tmp" bs=10152 count=1 2>/dev/null &&
+            cat "$abp_dir/splash.rgb565" >> "$abp_tmp" &&
+            [ "$(file_size "$abp_tmp")" = 778152 ] &&
+            dd if="$abp_tmp" of="$abp_pack" bs=65536 seek=188 conv=notrunc 2>/dev/null || abp_ok=0
+            if [ "$abp_ok" = 1 ]; then
+                # logo.rgb565: offset 14233384 = 217 * 65536 + 12072
+                dd if="$abp_pack" of="$abp_tmp.blk" bs=65536 skip=217 count=1 2>/dev/null &&
+                dd if="$abp_tmp.blk" of="$abp_tmp" bs=12072 count=1 2>/dev/null &&
+                cat "$abp_dir/logo.rgb565" >> "$abp_tmp" &&
+                [ "$(file_size "$abp_tmp")" = 115112 ] &&
+                dd if="$abp_tmp" of="$abp_pack" bs=65536 seek=217 conv=notrunc 2>/dev/null || abp_ok=0
+            fi
+            rm -f "$abp_tmp" "$abp_tmp.blk"
+            if [ "$abp_ok" = 1 ] && [ "$(file_size "$abp_pack")" = 17666908 ]; then
+                return 0
+            fi
+            return 1
+        fi
+        rm -f "$abp_tmp" "$abp_tmp.blk"
+        return 1
+    fi
+    sh "$abp_script" "$abp_pack" >>"$LOG" 2>&1
+}
+
 stage_gui_pack() {
     GUI_FROM_TARGET=0
+    BRANDING_SUMS_MD5=""
     if [ ! -f "$SOURCE_GUI" ]; then
         if [ ! -f "$PAYLOAD_ROOT/branding/apply.sh" ]; then
             log "No custom GUI pack in this payload."
@@ -877,6 +1071,19 @@ stage_gui_pack() {
         [ -f "$GUI_TARGET" ] || return 1
         SOURCE_GUI="$GUI_TARGET"
         GUI_FROM_TARGET=1
+        # If the exact verified branding pack is already bound in RAM, skip re-copying and re-patching 17.7 MB.
+        if [ ! -f "$SOURCE_GUI_IP_PATCH" ] && [ -f "$PAYLOAD_ROOT/branding/MD5SUMS" ]; then
+            BRANDING_SUMS_MD5=$(file_md5 "$PAYLOAD_ROOT/branding/MD5SUMS")
+            if [ -n "$BRANDING_SUMS_MD5" ] && [ -f "$GUI_BRAND_STAMP" ] &&
+               [ "$(head -n 1 "$GUI_BRAND_STAMP" 2>/dev/null)" = "$BRANDING_SUMS_MD5" ] &&
+               [ -f "$GUI_RAM" ] && same_inode "$GUI_TARGET" "$GUI_RAM" &&
+               (cd "$PAYLOAD_ROOT/branding" && md5sum -c MD5SUMS) >>"$LOG" 2>&1; then
+                log "XZ_MODS_BRANDING: unchanged branding already active in RAM; skipping re-copy and patch."
+                log "GUI_RUNTIME_PROOF: target=$GUI_TARGET md5=inode-verified expected=inode-verified"
+                : > "$STAGE_STATE/gui.ok"
+                return 0
+            fi
+        fi
     fi
 
     GUI_EXPECTED_MD5=$(awk 'NR == 1 {print $1}' "$EXPECTED_GUI_MD5_FILE" 2>/dev/null)
@@ -900,7 +1107,7 @@ stage_gui_pack() {
         GUI_RUNTIME_MD5="$GUI_STAGE_MD5"
     elif [ "$GUI_FROM_TARGET" = 1 ] && [ -f "$PAYLOAD_ROOT/branding/apply.sh" ]; then
         # Branding mode reads stock imagedata.dat once from UBIFS; apply.sh checks exact size + header MD5,
-        # and GUI_RUNTIME_PROOF verifies the final RAM pack and bind mount below.
+        # and GUI_RUNTIME_PROOF verifies the bind mount inode below without duplicate 17.7 MB MD5 passes.
         GUI_SRC_BYTES=$(file_size "$SOURCE_GUI")
         if [ -z "$GUI_BYTES" ] || [ "$GUI_BYTES" != "$GUI_SRC_BYTES" ]; then
             log "FAILED: Staged GUI size mismatch ($GUI_BYTES != $GUI_SRC_BYTES)."
@@ -948,12 +1155,12 @@ stage_gui_pack() {
     fi
 
     if [ -f "$PAYLOAD_ROOT/branding/apply.sh" ]; then
-        if ! (cd "$PAYLOAD_ROOT/branding" && md5sum -c MD5SUMS) >>"$LOG" 2>&1 ||
-           ! sh "$PAYLOAD_ROOT/branding/apply.sh" "$GUI_STAGE" >>"$LOG" 2>&1; then
+        if ! apply_branding_pack "$PAYLOAD_ROOT/branding" "$GUI_STAGE"; then
             rm -f "$GUI_STAGE"
             return 1
         fi
-        GUI_RUNTIME_MD5=$(file_md5 "$GUI_STAGE")
+        # In-place branding changes pixel payloads; bind proof uses same_inode (or hashes once if not bind-mounted).
+        GUI_RUNTIME_MD5=""
         log "XZ_MODS_BRANDING: applied original loading artwork in RAM."
     fi
 
@@ -986,15 +1193,31 @@ stage_gui_pack() {
         return 1
     fi
     [ "$GUI_HAD_BIND" = 0 ] && : > "$STAGE_STATE/gui.fresh_bind"
-    GUI_BOUND_MD5=$(file_md5 "$GUI_TARGET")
+    if same_inode "$GUI_TARGET" "$GUI_RAM" &&
+       [ "$(file_size "$GUI_TARGET")" = "$(file_size "$GUI_RAM")" ]; then
+        if [ -n "$GUI_RUNTIME_MD5" ]; then
+            GUI_BOUND_MD5="$GUI_RUNTIME_MD5"
+        else
+            GUI_BOUND_MD5="inode-verified"
+            GUI_RUNTIME_MD5="inode-verified"
+        fi
+    else
+        [ -n "$GUI_RUNTIME_MD5" ] || GUI_RUNTIME_MD5=$(file_md5 "$GUI_RAM")
+        GUI_BOUND_MD5=$(file_md5 "$GUI_TARGET")
+    fi
     log "GUI_RUNTIME_PROOF: target=$GUI_TARGET md5=$GUI_BOUND_MD5 expected=$GUI_RUNTIME_MD5"
     if [ "$GUI_BOUND_MD5" != "$GUI_RUNTIME_MD5" ]; then
         log "FAILED: Bound GUI hash does not match the payload."
         if [ "$GUI_HAD_BIND" = 0 ]; then
             umount "$GUI_TARGET" 2>/dev/null
-            rm -f "$STAGE_STATE/gui.fresh_bind" "$GUI_RAM"
+            rm -f "$STAGE_STATE/gui.fresh_bind" "$GUI_RAM" "$GUI_BRAND_STAMP"
         fi
         return 1
+    fi
+    if [ "$GUI_FROM_TARGET" = 1 ] && [ ! -f "$SOURCE_GUI_IP_PATCH" ] && [ -n "$BRANDING_SUMS_MD5" ]; then
+        printf '%s\n' "$BRANDING_SUMS_MD5" > "$GUI_BRAND_STAMP" 2>/dev/null
+    else
+        rm -f "$GUI_BRAND_STAMP"
     fi
     log "SUCCESS: Custom GUI is bound from volatile RAM."
     : > "$STAGE_STATE/gui.ok"
@@ -1022,7 +1245,9 @@ stage_deferred_assets() {
 
 stage_optional_assets() {
     [ -n "$STAGE_STATE" ] || { STAGE_STATE="/dev/shm/xz-stage-$$"; mkdir -p "$STAGE_STATE" || return 1; }
-    rm -f "$STAGE_STATE"/*.ok "$STAGE_STATE/gui.fresh_bind" "$STAGE_STATE/rbp.md5" "$STAGE_STATE/mods.env"
+    RBP_VERIFIED_INODE=""
+    RBP_VERIFIED_MD5=""
+    rm -f "$STAGE_STATE"/*.ok "$STAGE_STATE/gui.fresh_bind" "$STAGE_STATE/rbp.md5" "$STAGE_STATE/rbp.inode" "$STAGE_STATE/mods.env"
     # Stage boot-critical RAM assets in parallel across the 4 Cortex-A9 cores before touching live rbp.
     ( LOG="$STAGE_STATE/rbp.log"; stage_rbp_binary ) &
     PID_RBP=$!
@@ -1053,16 +1278,18 @@ stage_optional_assets() {
        [ ! -f "$STAGE_STATE/gui.ok" ]; then
         if [ -f "$STAGE_STATE/gui.fresh_bind" ]; then
             umount "$GUI_TARGET" 2>/dev/null
-            rm -f "$GUI_RAM"
+            rm -f "$GUI_RAM" "$GUI_BRAND_STAMP"
         fi
         if [ ! -f "$APPLIED_FLAG" ]; then
             rm -f "$HOOK_RAM" "$MODS_RAM" "$FB_TOOL_RAM" "$GUI_IP_PATCH_RAM"
         fi
-        rm -f "$RBP_NEXT" "$GUI_STAGE"
+        rm -f "$RBP_NEXT" "$RBP_WRAP_NEXT" "$GUI_STAGE" "$GUI_STAGE".patch.*
         return 1
     fi
 
     SOURCE_MD5=$(head -n 1 "$STAGE_STATE/rbp.md5" 2>/dev/null)
+    RBP_VERIFIED_INODE=$(head -n 1 "$STAGE_STATE/rbp.inode" 2>/dev/null)
+    RBP_VERIFIED_MD5="$SOURCE_MD5"
     [ -n "$SOURCE_MD5" ] || { rm -f "$RBP_NEXT"; return 1; }
     if [ -f "$STAGE_STATE/mods.env" ]; then
         MODS_MODE=$(sed -n 's/^MODS_MODE=//p' "$STAGE_STATE/mods.env" 2>/dev/null | head -n 1)
@@ -1084,7 +1311,7 @@ acquire_loader_lock || exit 1
 [ -f "$PAYLOAD_ROOT/build-label" ] && log "BUILD: $(head -c 40 "$PAYLOAD_ROOT/build-label" | tr -cd 'A-Za-z0-9 .+-')"
 
 if [ -f "$APPLIED_FLAG" ]; then
-    CURRENT_PID=$(pidof rbp 2>/dev/null)
+    CURRENT_PID=$(live_player_pid 2>/dev/null)
     REQUESTED_MODS=$(awk 'NR == 1 {print $1}' "$PAYLOAD_ROOT/tools/libxz-mods.so.md5" 2>/dev/null)
     REQUESTED_MODE=$(cat "$PAYLOAD_ROOT/mods-mode" 2>/dev/null)
     if [ -n "$CURRENT_PID" ] && [ -n "$REQUESTED_MODS" ] &&
@@ -1127,21 +1354,12 @@ if ! stage_optional_assets; then
     exit 1
 fi
 
-# Atomically rename the hash-verified new inode over the live executable. This
-# avoids ETXTBSY behavior when replacing a currently mapped ELF; verify_running_rbp
-# still hashes /proc/$PID/exe after launch for RUNTIME_PROOF.
-if ! mv -f "$RBP_NEXT" "$RBP" 2>>"$LOG"; then
-    log "FAILED: Atomic rbp replacement failed."
-    rm -f "$RBP_NEXT" "$APPLYING_FLAG"
-    sync
-    exit 1
-fi
-log "Installed rbp in tmpfs: md5=$SOURCE_MD5"
-
 OTA_TRIAL=0
 if false; then # XZ Mods: selected version is pinned; skip OTA apply
     if LD_PRELOAD= /dev/shm/xz-updater apply "$USB" >>"$LOG" 2>&1; then
         OTA_TRIAL=1
+        RBP_VERIFIED_INODE=""
+        RBP_VERIFIED_MD5=""
         log "OTA_TRIAL_READY: verified libraries staged; checking the DJ process before acceptance."
     else
         log "OTA_BASE_OR_RECOVERY: continuing with the USB runtime."
@@ -1169,24 +1387,58 @@ finish_ota_trial() {
     fi
 }
 
-OLD_PID=$(pidof rbp 2>/dev/null)
+OLD_PID=$(live_player_pid 2>/dev/null)
 if [ -z "$OLD_PID" ]; then
-    log "Early boot: patched rbp installed before apl_start. A delayed verifier is armed."
-    # Stage deferred on-demand tools and read-only probe before cleanup_payload unmounts PAYLOAD_ROOT.
-    ( LOG="$STAGE_STATE/deferred.log"; stage_deferred_assets ) &
-    PID_DEFERRED=$!
-    ( LOG="$STAGE_STATE/diag.log"; usb_gadget_snapshot ) &
-    PID_DIAG=$!
-    BG_PIDS="$PID_DEFERRED $PID_DIAG"
-    wait "$PID_DEFERRED" 2>/dev/null
-    wait "$PID_DIAG" 2>/dev/null
-    BG_PIDS=""
-    flush_stage_logs
+    # Cold boot before apl_start: install a self-replacing RAM-only wrapper when hooks are staged
+    # so apl_start boots the first (and only) rbp directly with LD_PRELOAD, avoiding a mid-boot restart.
+    if [ -f "$HOOK_RAM" ] && install_rbp_coldboot_wrapper; then
+        log "Installed rbp in tmpfs with cold-boot wrapper: md5=$SOURCE_MD5"
+    else
+        if ! mv -f "$RBP_NEXT" "$RBP" 2>>"$LOG"; then
+            log "FAILED: Atomic rbp replacement failed."
+            rm -f "$RBP_NEXT" "$RBP_WRAP_NEXT" "$APPLYING_FLAG"
+            sync
+            exit 1
+        fi
+        rm -f "$RBP_REAL" "$RBP_WRAP_NEXT"
+        log "Installed rbp in tmpfs: md5=$SOURCE_MD5"
+    fi
 
     echo "$SOURCE_MD5" > "$APPLIED_FLAG"
     rm -f "$APPLYING_FLAG"
+    log "Early boot: patched rbp installed before apl_start. A delayed verifier is armed."
+
+    # Defer non-critical on-demand tools (xz-doom, doom1.wad, xz-updater, etc.) to a detached
+    # background worker that immediately unmounts PAYLOAD_ROOT once finished, so udev returns at once.
+    if [ -f "$SOURCE_MODS" ]; then
+        PAYLOAD_HANDED_OFF=1
+        (
+            cd /
+            MAIN_LOG="$LOG"
+            cleanup_deferred_payload() {
+                LOG="$MAIN_LOG"
+                if [ -f "$STAGE_STATE/deferred.log" ]; then
+                    cat "$STAGE_STATE/deferred.log" >> "$MAIN_LOG" 2>/dev/null
+                    rm -f "$STAGE_STATE/deferred.log"
+                fi
+                rm -rf "$STAGE_STATE" 2>/dev/null
+                if [ "$PAYLOAD_MOUNTED" = 1 ]; then
+                    umount -D "$PAYLOAD_ROOT" 2>>"$MAIN_LOG" || return
+                    PAYLOAD_MOUNTED=0
+                fi
+                [ -z "$PAYLOAD_LOOP" ] || { losetup -d "$PAYLOAD_LOOP" 2>>"$MAIN_LOG"; PAYLOAD_LOOP=""; }
+                rmdir "$PAYLOAD_ROOT" 2>/dev/null
+            }
+            trap cleanup_deferred_payload 0
+            trap 'exit 1' 1 2 15
+            LOG="$STAGE_STATE/deferred.log"
+            stage_deferred_assets
+            LOG="$MAIN_LOG"
+        ) </dev/null >/dev/null 2>&1 &
+    fi
 
     (
+        trap - 0
         cd /
         # Poll for apl_start to launch rbp instead of sleeping 25s unconditionally.
         eb_max=$(ticks_for_seconds 25)
@@ -1195,25 +1447,45 @@ if [ -z "$OLD_PID" ]; then
             nap_200ms
             eb_wait=$((eb_wait + 1))
         done
-        if live_player; then
-            sleep 1
-        fi
-        DELAYED_PID=$(pidof rbp 2>/dev/null)
+        DELAYED_PID=$(live_player_pid 2>/dev/null)
         log "Delayed boot probe found rbp PID(s): $DELAYED_PID"
-        if [ -f "$HOOK_RAM" ]; then
-            log "Restarting early-boot rbp once so the RAM-only DirectFB hook is loaded."
-            [ -n "$DELAYED_PID" ] && killall -9 rbp 2>/dev/null
-            if launch_runtime_rbp; then
-                DELAYED_PID="$RBP_LAUNCH_PID"
+        if [ "$RBP_WRAPPER_INSTALLED" = 1 ] && [ -n "$DELAYED_PID" ]; then
+            if [ -f "$RBP_WRAP_FIRED" ] || [ ! -f "$RBP_REAL" ]; then
                 wait_for_rbp_ready "$DELAYED_PID" 5
-                configure_vj_network
             else
-                DELAYED_PID=""
+                # Wrapper hasn't fired yet; wait briefly in case apl_start is mid-exec.
+                nap_200ms
+                if [ -f "$RBP_WRAP_FIRED" ] || [ ! -f "$RBP_REAL" ]; then
+                    wait_for_rbp_ready "$DELAYED_PID" 5
+                fi
+            fi
+        fi
+        if [ -n "$DELAYED_PID" ] && rbp_is_hooked_and_verified "$DELAYED_PID"; then
+            if [ "$RBP_WRAPPER_INSTALLED" = 1 ]; then
+                log "Early boot wrapper succeeded: rbp PID=$DELAYED_PID booted directly with RAM hooks (no restart needed)."
+            fi
+            configure_vj_network
+        else
+            if [ -f "$RBP_REAL" ]; then
+                mv -f "$RBP_REAL" "$RBP" 2>>"$LOG"
+            fi
+            rm -f "$RBP_WRAP_NEXT"
+            if [ -f "$HOOK_RAM" ] || [ -z "$DELAYED_PID" ]; then
+                log "Restarting early-boot rbp once so the RAM-only DirectFB hook is loaded."
+                [ -n "$DELAYED_PID" ] && killall -9 rbp 2>/dev/null
+                if launch_runtime_rbp; then
+                    DELAYED_PID="$RBP_LAUNCH_PID"
+                    wait_for_rbp_ready "$DELAYED_PID" 5
+                    configure_vj_network
+                else
+                    DELAYED_PID=""
+                fi
             fi
         fi
         usb_coldplug_start "$DELAYED_PID"
         verify_running_rbp "$DELAYED_PID" "$SOURCE_MD5"
         finish_ota_trial "$DELAYED_PID"
+        usb_gadget_snapshot
         network_snapshot
         sync
     ) </dev/null >/dev/null 2>&1 &
@@ -1224,6 +1496,18 @@ if [ -z "$OLD_PID" ]; then
     sync
     exit 0
 fi
+
+# Atomically rename the hash-verified new inode over the live executable. This
+# avoids ETXTBSY behavior when replacing a currently mapped ELF; verify_running_rbp
+# verifies /proc/$PID/exe matches this inode (or re-hashes on fallback) for RUNTIME_PROOF.
+if ! mv -f "$RBP_NEXT" "$RBP" 2>>"$LOG"; then
+    log "FAILED: Atomic rbp replacement failed."
+    rm -f "$RBP_NEXT" "$RBP_WRAP_NEXT" "$APPLYING_FLAG"
+    sync
+    exit 1
+fi
+rm -f "$RBP_REAL" "$RBP_WRAP_NEXT"
+log "Installed rbp in tmpfs: md5=$SOURCE_MD5"
 
 log "Live insertion: replacing running rbp PID(s) $OLD_PID."
 killall -9 rbp 2>/dev/null

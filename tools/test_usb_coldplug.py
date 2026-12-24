@@ -440,6 +440,9 @@ LOG="$OUT/session.txt"
 mkdir -p "$OUT" "{r}/pdj" "{r}/shm" "{r}/gui_target"
 RBP="{r}/pdj/rbp"
 RBP_NEXT="{r}/pdj/rbp.xzmod"
+RBP_REAL="{r}/pdj/rbp.elf"
+RBP_WRAP_NEXT="{r}/pdj/rbp.wrap.next"
+RBP_WRAP_FIRED="{r}/shm/xz-rbp-wrap-fired"
 PAYLOAD_ROOT="{r}/payload"
 mkdir -p "$PAYLOAD_ROOT/tools/auto-bridge" "$PAYLOAD_ROOT/gui" "$PAYLOAD_ROOT/branding"
 SOURCE_RBP="$PAYLOAD_ROOT/rbp.patched"
@@ -448,6 +451,7 @@ SOURCE_GUI="$PAYLOAD_ROOT/gui/imagedata.dat"
 EXPECTED_GUI_MD5_FILE="$PAYLOAD_ROOT/gui/imagedata.dat.md5"
 GUI_RAM="{r}/shm/xz_imagedata.dat"
 GUI_STAGE="$GUI_RAM.next"
+GUI_BRAND_STAMP="{r}/shm/xz_imagedata.branding.md5"
 GUI_TARGET="{r}/gui_target/imagedata.dat"
 SOURCE_FB_TOOL="$PAYLOAD_ROOT/tools/xz-fb-overlay"
 FB_TOOL_RAM="{r}/shm/xz-fb-overlay"
@@ -465,7 +469,9 @@ NETWORK_TOOLS_RAM="{r}/shm"
 DJLINK_RAM="{r}/shm/xz-djlink"
 LINK_RAM="{r}/shm/xz-link"
 LIVESTEMS_RAM="{r}/shm/xz-livestems"
+APPLYING_FLAG="{r}/applying"
 APPLIED_FLAG="{r}/applied"
+LOADER_LOCK="{r}/loader_lock"
 STAGE_STATE="{r}/shm/stage"
 mkdir -p "$STAGE_STATE"
 ROOT="{r}"
@@ -596,6 +602,326 @@ printf '00000000000000000000000000000000  xz-support\\n' > "$PAYLOAD_ROOT/tools/
 stage_verified_file "$PAYLOAD_ROOT/tools/xz-doom" "$ROOT/shm/xz-doom" "{self._md5(doom)}" 700 || exit 34
 if stage_verified_file "$PAYLOAD_ROOT/tools/xz-support" "$ROOT/shm/xz-support" "00000000000000000000000000000000" 700; then exit 35; fi
 [ -f "$ROOT/shm/xz-doom" ] && [ ! -e "$ROOT/shm/xz-support" ] && [ ! -e "$ROOT/shm/xz-support.next" ] || exit 36
+'''
+        for name, cmd in self._shells():
+            with self.subTest(shell=name):
+                res = self._run_sh(cmd, body)
+                self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+
+    def test_branding_apply_block_aligned_bit_exact(self):
+        """Verify block-aligned apply.sh (and legacy fast-path) matches byte-exact image splicing."""
+        import hashlib
+        branding_py = (ROOT / 'source/xdj-xz-toolkit/mods/ui/build_branding_assets.py').read_text(encoding='utf-8')
+        apply_tpl = branding_py.split("(output/'apply.sh').write_text('''", 1)[1].split("''',encoding='ascii'", 1)[0]
+        self.assertNotIn('bs=8 seek=', apply_tpl)
+        self.assertNotIn('bs=44 count=', apply_tpl)
+        self.assertIn('bs=65536', apply_tpl)
+
+        pack_size = 17666908
+        splash_off, splash_len = 8 * 1541365, 768000
+        logo_off, logo_len = 8 * 1779173, 103040
+        # Deterministic non-zero fill so off-by-one boundary bugs at block edges are caught immediately.
+        base = bytearray(bytes(range(251)) * (pack_size // 251 + 1))[:pack_size]
+        # Distinct boundary guards immediately before and after each image region.
+        base[splash_off - 16:splash_off] = b'SPLASH_PRE_GUARD'
+        base[splash_off + splash_len:splash_off + splash_len + 16] = b'SPLASH_PST_GUARD'
+        base[logo_off - 16:logo_off] = b'LOGO___PRE_GUARD'
+        base[logo_off + logo_len:logo_off + logo_len + 16] = b'LOGO___PST_GUARD'
+        header_md5 = hashlib.md5(bytes(base[:69608])).hexdigest()
+        splash = (bytes(range(13, 250)) * (splash_len // 237 + 1))[:splash_len]
+        logo = (bytes(range(7, 240)) * (logo_len // 233 + 1))[:logo_len]
+
+        expected = bytearray(base)
+        expected[splash_off:splash_off + splash_len] = splash
+        expected[logo_off:logo_off + logo_len] = logo
+        expected_sha256 = hashlib.sha256(bytes(expected)).hexdigest()
+
+        with tempfile.TemporaryDirectory(prefix='xz-branding-fast-') as td:
+            root = Path(td)
+            bdir = root / 'branding'
+            bdir.mkdir()
+            (bdir / 'splash.rgb565').write_bytes(splash)
+            (bdir / 'logo.rgb565').write_bytes(logo)
+            # First syntax-check the unmodified template in every shell.
+            raw_apply = root / 'apply.raw.sh'
+            raw_apply.write_text(apply_tpl, encoding='ascii', newline='\n')
+            for name, cmd in self._shells():
+                with self.subTest(syntax_shell=name):
+                    subprocess.run([*cmd, '-n', raw_apply.as_posix()], check=True)
+
+            # Substitute synthetic header MD5 so the real 69,608-byte header check runs against our fixture.
+            apply_test = bdir / 'apply.sh'
+            apply_test.write_text(
+                apply_tpl.replace('1160eaec6cbb0e6e13ea22232a4b2edf', header_md5),
+                encoding='ascii',
+                newline='\n',
+            )
+            for name, cmd in self._shells():
+                with self.subTest(shell=name, mode='apply.sh'):
+                    pack = root / f'pack-{name}.dat'
+                    pack.write_bytes(base)
+                    res = subprocess.run([*cmd, apply_test.as_posix(), pack.as_posix()],
+                                         text=True, capture_output=True, timeout=20)
+                    self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+                    got = pack.read_bytes()
+                    self.assertEqual(len(got), pack_size)
+                    self.assertEqual(hashlib.sha256(got).hexdigest(), expected_sha256)
+                    self.assertEqual(list(root.glob('*.patch.*')), [])
+
+            # Also verify orchestrator.sh's legacy-apply fast-path produces the exact same bytes.
+            legacy_apply = (
+                '#!/bin/sh\nset -eu\npack="$1"\nassets=$(dirname "$0")\n'
+                '[ "$(wc -c < "$pack")" -eq 17666908 ]\n'
+                '[ "$(dd if="$pack" bs=44 count=1582 2>/dev/null | md5sum | cut -d \' \' -f 1)" = 1160eaec6cbb0e6e13ea22232a4b2edf ]\n'
+                '[ "$(wc -c < "$assets/splash.rgb565")" -eq 768000 ]\n'
+                '[ "$(wc -c < "$assets/logo.rgb565")" -eq 103040 ]\n'
+                'dd if="$assets/splash.rgb565" of="$pack" bs=8 seek=1541365 conv=notrunc 2>/dev/null\n'
+                'dd if="$assets/logo.rgb565" of="$pack" bs=8 seek=1779173 conv=notrunc 2>/dev/null\n'
+            )
+            for name, cmd in self._shells():
+                with self.subTest(shell=name, mode='legacy-fastpath'):
+                    pack = root / f'pack-legacy-{name}.dat'
+                    pack.write_bytes(base)
+                    # Replace the real stock header hash in orchestrator's fast-path with our fixture header hash.
+                    body = f'''
+cp "{(bdir / "splash.rgb565").as_posix()}" "$PAYLOAD_ROOT/branding/splash.rgb565"
+cp "{(bdir / "logo.rgb565").as_posix()}" "$PAYLOAD_ROOT/branding/logo.rgb565"
+cat > "$PAYLOAD_ROOT/branding/apply.sh" <<'EOF'
+{legacy_apply}
+EOF
+(cd "$PAYLOAD_ROOT/branding" && md5sum splash.rgb565 logo.rgb565 apply.sh > MD5SUMS)
+# Override md5sum only for stdin (the 69608-byte header check) so stock constant matches fixture header.
+md5sum() {{
+    if [ "$#" -eq 0 ]; then
+        got=$(command md5sum | cut -d ' ' -f 1)
+        if [ "$got" = "{header_md5}" ]; then
+            printf '1160eaec6cbb0e6e13ea22232a4b2edf  -\\n'
+        else
+            printf '%s  -\\n' "$got"
+        fi
+    else
+        command md5sum "$@"
+    fi
+}}
+apply_branding_pack "$PAYLOAD_ROOT/branding" "{pack.as_posix()}" || exit 41
+'''
+                    res = self._run_sh(cmd, body)
+                    self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+                    got = pack.read_bytes()
+                    self.assertEqual(len(got), pack_size)
+                    self.assertEqual(hashlib.sha256(got).hexdigest(), expected_sha256)
+
+    def test_branding_unchanged_skip_and_single_md5_gui_bind(self):
+        """Verify same-inode bind eliminates duplicate imagedata.dat MD5s and skips unchanged branding."""
+        gui = b'STOCK-GUI-DATA-' * 64
+        custom_gui = b'CUSTOM-GUI-PACK-' * 64
+        custom_md5 = self._md5(custom_gui)
+        body = f'''
+printf '%s' '{gui.decode()}' > "$GUI_TARGET"
+APPLY_COUNT="$ROOT/apply.count"
+MD5_GUI_COUNT="$ROOT/md5_gui.count"
+: > "$APPLY_COUNT"
+: > "$MD5_GUI_COUNT"
+cat > "$PAYLOAD_ROOT/branding/apply.sh" <<EOF
+#!/bin/sh
+echo x >> "$APPLY_COUNT"
+printf 'BR1' >> "\\$1"
+EOF
+(cd "$PAYLOAD_ROOT/branding" && md5sum apply.sh > MD5SUMS)
+
+# Simulate real Linux bind mount sharing the exact same inode via hard link.
+mount() {{
+    if [ "$1" = "--bind" ]; then
+        ln -f "$2" "$3"
+        return 0
+    fi
+    if [ -f "$GUI_RAM" ] && [ "$GUI_TARGET" -ef "$GUI_RAM" ]; then
+        printf 'tmpfs on %s type tmpfs (rw)\\n' "$GUI_TARGET"
+    fi
+    return 0
+}}
+umount() {{ return 0; }}
+file_md5() {{
+    case "$1" in
+        "$GUI_STAGE"|"$GUI_RAM"|"$GUI_TARGET") echo "$1" >> "$MD5_GUI_COUNT" ;;
+    esac
+    md5sum "$1" 2>/dev/null | awk '{{print $1}}'
+}}
+
+# 1) Cold-boot branding with same-inode bind: 1 apply, 0 full 17.7 MB MD5 passes!
+stage_gui_pack || exit 51
+[ "$(wc -l < "$APPLY_COUNT")" -eq 1 ] || exit 52
+[ "$(wc -l < "$MD5_GUI_COUNT")" -eq 0 ] || exit 53
+grep -q "GUI_RUNTIME_PROOF:.*md5=inode-verified expected=inode-verified" "$LOG" || exit 54
+[ -f "$GUI_BRAND_STAMP" ] || exit 55
+
+# 2) Second run with UNCHANGED branding: must skip re-copy and re-patch completely!
+SOURCE_GUI="$PAYLOAD_ROOT/gui/imagedata.dat"
+stage_gui_pack || exit 56
+[ "$(wc -l < "$APPLY_COUNT")" -eq 1 ] || exit 57
+[ "$(wc -l < "$MD5_GUI_COUNT")" -eq 0 ] || exit 58
+grep -q "unchanged branding already active in RAM; skipping re-copy and patch" "$LOG" || exit 59
+
+# 3) Change branding asset -> MUST re-apply and update stamp!
+cat > "$PAYLOAD_ROOT/branding/apply.sh" <<EOF
+#!/bin/sh
+echo x >> "$APPLY_COUNT"
+printf 'BR2' >> "\\$1"
+EOF
+(cd "$PAYLOAD_ROOT/branding" && md5sum apply.sh > MD5SUMS)
+SOURCE_GUI="$PAYLOAD_ROOT/gui/imagedata.dat"
+stage_gui_pack || exit 60
+[ "$(wc -l < "$APPLY_COUNT")" -eq 2 ] || exit 61
+[ "$(wc -l < "$MD5_GUI_COUNT")" -eq 0 ] || exit 62
+
+# 4) Custom GUI pack with manifest + same-inode bind: exactly ONE MD5 pass (not two)!
+rm -rf "$PAYLOAD_ROOT/branding"
+mkdir -p "$PAYLOAD_ROOT/branding"
+: > "$MD5_GUI_COUNT"
+SOURCE_GUI="$PAYLOAD_ROOT/gui/imagedata.dat"
+printf '%s' '{custom_gui.decode()}' > "$SOURCE_GUI"
+printf '%s  imagedata.dat\\n' '{custom_md5}' > "$EXPECTED_GUI_MD5_FILE"
+stage_gui_pack || exit 63
+[ "$(wc -l < "$MD5_GUI_COUNT")" -eq 1 ] || exit 64
+grep -q "GUI_RUNTIME_PROOF:.*md5={custom_md5} expected={custom_md5}" "$LOG" || exit 65
+[ ! -e "$GUI_BRAND_STAMP" ] || exit 66
+'''
+        for name, cmd in self._shells():
+            with self.subTest(shell=name):
+                res = self._run_sh(cmd, body)
+                self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+
+    def test_verify_running_rbp_skips_duplicate_md5_on_verified_inode(self):
+        """Verify verify_running_rbp avoids re-hashing /proc/PID/exe when inode matches verified staged rbp."""
+        sleep_bin = shutil.which('sleep')
+        self.assertIsNotNone(sleep_bin)
+        body = f'''
+cp "{sleep_bin}" "$RBP"
+chmod 755 "$RBP"
+REAL_MD5=$(file_md5 "$RBP")
+RBP_VERIFIED_INODE=$(file_inode "$RBP")
+RBP_VERIFIED_MD5="$REAL_MD5"
+SOURCE_MD5="$REAL_MD5"
+start_auto_bridge() {{ return 0; }}
+MD5_RBP_COUNT="$ROOT/md5_rbp.count"
+: > "$MD5_RBP_COUNT"
+file_md5() {{
+    echo "$1" >> "$MD5_RBP_COUNT"
+    md5sum "$1" 2>/dev/null | awk '{{print $1}}'
+}}
+
+"$RBP" 20 &
+PID=$!
+trap 'kill -KILL "$PID" 2>/dev/null' 0
+sleep 0.1
+
+# 1) Verified inode matches /proc/$PID/exe -> 0 extra file_md5 passes!
+verify_running_rbp "$PID" "$REAL_MD5" || exit 71
+[ "$(wc -l < "$MD5_RBP_COUNT")" -eq 0 ] || exit 72
+grep -q "RUNTIME_PROOF:.*md5=$REAL_MD5 expected=$REAL_MD5 (inode-verified)" "$LOG" || exit 73
+
+# 2) Clear RBP_VERIFIED_INODE (e.g. OTA trial or already-applied path) -> falls back to real file_md5!
+RBP_VERIFIED_INODE=""
+verify_running_rbp "$PID" "$REAL_MD5" || exit 74
+[ "$(wc -l < "$MD5_RBP_COUNT")" -eq 1 ] || exit 75
+
+# 3) Mismatched expected MD5 with cleared inode MUST fail!
+if verify_running_rbp "$PID" "00000000000000000000000000000000"; then exit 76; fi
+[ "$(wc -l < "$MD5_RBP_COUNT")" -eq 2 ] || exit 77
+
+# 4) If RBP_REAL still exists (wrapper not yet replaced), MUST NOT trust inode fast-path!
+RBP_VERIFIED_INODE=$(file_inode "$RBP")
+: > "$RBP_REAL"
+verify_running_rbp "$PID" "$REAL_MD5" || exit 78
+[ "$(wc -l < "$MD5_RBP_COUNT")" -eq 3 ] || exit 79
+rm -f "$RBP_REAL"
+kill -KILL "$PID" 2>/dev/null
+wait "$PID" 2>/dev/null || true
+'''
+        for name, cmd in self._shells():
+            with self.subTest(shell=name):
+                res = self._run_sh(cmd, body)
+                self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+
+    def test_coldboot_self_replacing_rbp_wrapper_and_fallback(self):
+        """Verify RAM-only self-replacing rbp wrapper, env export, zero recursion, fallback, and handoff cleanup."""
+        body = '''
+# Include a space and single quote in USB path to verify sh_quote safety.
+USB="$ROOT/usb's mount"
+mkdir -p "$USB"
+: > "$HOOK_RAM"
+: > "$MODS_RAM"
+MODS_MODE="experimental"
+MODS_EXPECTED="abcdef0123456789abcdef0123456789"
+ENV_OUT="$ROOT/rbp_env.txt"
+cat > "$RBP_NEXT" <<EOF
+#!/bin/sh
+printf 'ARG0=%s\\nARGS=%s\\nUSB=%s\\nPRELOAD=%s\\nENABLE=%s\\nOBS=%s\\nUI=%s\\nBOOT=%s\\nTRACE=%s\\n' \
+  "\\$0" "\\$*" "\\${XZ_MODS_USB:-}" "\\${LD_PRELOAD:-}" "\\${XZ_MODS_ENABLE:-}" \
+  "\\${XZ_MODS_OBSERVER:-}" "\\${XZ_MODS_UI:-}" "\\${XZ_MODS_BOOT_RUNTIME:-}" "\\${XZ_MODS_DECK_INPUT_TRACE:-}" > "$ENV_OUT"
+EOF
+chmod 755 "$RBP_NEXT"
+STUB_INODE=$(file_inode "$RBP_NEXT")
+
+install_rbp_coldboot_wrapper || exit 81
+[ "$RBP_WRAPPER_INSTALLED" = 1 ] || exit 82
+[ -f "$RBP_REAL" ] && [ -x "$RBP" ] && [ ! -e "$RBP_NEXT" ] && [ ! -e "$RBP_WRAP_NEXT" ] || exit 83
+[ "$(file_inode "$RBP_REAL")" = "$STUB_INODE" ] || exit 84
+[ "$(file_inode "$RBP")" != "$STUB_INODE" ] || exit 85
+
+# First invocation via ./rbp (as apl_start does): wrapper self-replaces RBP and exports hooks/env.
+( cd "$ROOT/pdj" && ./rbp -t -r 2>/dev/null ) || exit 86
+[ ! -e "$RBP_REAL" ] || exit 87
+[ -f "$RBP_WRAP_FIRED" ] || exit 88
+[ "$(file_inode "$RBP")" = "$STUB_INODE" ] || exit 89
+grep -qxF "ARG0=./rbp" "$ENV_OUT" || exit 90
+grep -qxF "ARGS=-t -r" "$ENV_OUT" || exit 91
+grep -qxF "USB=$USB" "$ENV_OUT" || exit 92
+grep -qxF "PRELOAD=$HOOK_RAM:$MODS_RAM" "$ENV_OUT" || exit 93
+grep -qxF "ENABLE=1" "$ENV_OUT" || exit 94
+grep -qxF "OBS=0" "$ENV_OUT" || exit 95
+grep -qxF "UI=1" "$ENV_OUT" || exit 96
+grep -qxF "BOOT=$MODS_EXPECTED:experimental" "$ENV_OUT" || exit 97
+grep -qxF "TRACE=1" "$ENV_OUT" || exit 98
+
+# Second invocation: real binary runs directly (no wrapper left, zero recursion, no stale LD_PRELOAD).
+rm -f "$ENV_OUT"
+( cd "$ROOT/pdj" && env -u LD_PRELOAD -u XZ_MODS_ENABLE ./rbp -a 2>/dev/null ) || exit 99
+grep -qxF "ARGS=-a" "$ENV_OUT" || exit 100
+grep -qxF "PRELOAD=" "$ENV_OUT" || exit 101
+grep -qxF "ENABLE=" "$ENV_OUT" || exit 102
+
+# Observer mode + absolute-path invocation: verify OBS=1, UI=0.
+cp "$RBP" "$RBP_NEXT"
+STUB_INODE2=$(file_inode "$RBP_NEXT")
+MODS_MODE="observer"
+RBP_WRAPPER_INSTALLED=0
+install_rbp_coldboot_wrapper || exit 103
+"$RBP" -x 2>/dev/null || exit 104
+[ ! -e "$RBP_REAL" ] && [ "$(file_inode "$RBP")" = "$STUB_INODE2" ] || exit 105
+grep -qxF "OBS=1" "$ENV_OUT" || exit 106
+grep -qxF "UI=0" "$ENV_OUT" || exit 107
+grep -qxF "BOOT=$MODS_EXPECTED:observer" "$ENV_OUT" || exit 108
+
+# Fallback safety: if wrapper was installed but never fired, restore RBP_REAL -> RBP cleanly.
+cp "$RBP" "$RBP_NEXT"
+STUB_INODE3=$(file_inode "$RBP_NEXT")
+MODS_MODE=""
+RBP_WRAPPER_INSTALLED=0
+install_rbp_coldboot_wrapper || exit 109
+[ -f "$RBP_REAL" ] || exit 110
+# Simulate fallback restore (as in delayed verifier / launch_runtime_rbp).
+if [ -f "$RBP_REAL" ]; then mv -f "$RBP_REAL" "$RBP"; fi
+[ ! -e "$RBP_REAL" ] && [ "$(file_inode "$RBP")" = "$STUB_INODE3" ] || exit 111
+
+# Cleanup handoff: PAYLOAD_HANDED_OFF=1 releases LOADER_LOCK + APPLYING_FLAG but preserves PAYLOAD_ROOT.
+mkdir -p "$LOADER_LOCK"
+: > "$APPLYING_FLAG"
+LOADER_LOCK_OWNED=1
+PAYLOAD_MOUNTED=1
+PAYLOAD_HANDED_OFF=1
+cleanup_payload
+[ ! -e "$LOADER_LOCK" ] && [ ! -e "$APPLYING_FLAG" ] && [ -d "$PAYLOAD_ROOT" ] || exit 112
 '''
         for name, cmd in self._shells():
             with self.subTest(shell=name):

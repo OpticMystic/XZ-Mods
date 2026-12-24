@@ -22,12 +22,29 @@ def build(source: Path, output: Path):
 set -eu
 pack="$1"
 assets=$(dirname "$0")
-[ "$(wc -c < "$pack")" -eq 17666908 ]
-[ "$(dd if="$pack" bs=44 count=1582 2>/dev/null | md5sum | cut -d ' ' -f 1)" = 1160eaec6cbb0e6e13ea22232a4b2edf ]
-[ "$(wc -c < "$assets/splash.rgb565")" -eq 768000 ]
-[ "$(wc -c < "$assets/logo.rgb565")" -eq 103040 ]
-dd if="$assets/splash.rgb565" of="$pack" bs=8 seek=1541365 conv=notrunc 2>/dev/null
-dd if="$assets/logo.rgb565" of="$pack" bs=8 seek=1779173 conv=notrunc 2>/dev/null
+tmp="$pack.patch.$$"
+trap 'rm -f "$tmp" "$tmp.blk"' 0
+size_of() { ls -lL "$1" | awk 'NR==1{print $5}'; }
+[ "$(size_of "$pack")" -eq 17666908 ]
+[ "$(dd if="$pack" bs=69608 count=1 2>/dev/null | md5sum | cut -d ' ' -f 1)" = 1160eaec6cbb0e6e13ea22232a4b2edf ]
+[ "$(size_of "$assets/splash.rgb565")" -eq 768000 ]
+[ "$(size_of "$assets/logo.rgb565")" -eq 103040 ]
+patch_at() {
+    src="$1"
+    len="$2"
+    blk="$3"
+    rem="$4"
+    dd if="$pack" of="$tmp.blk" bs=65536 skip="$blk" count=1 2>/dev/null
+    dd if="$tmp.blk" of="$tmp" bs="$rem" count=1 2>/dev/null
+    cat "$src" >> "$tmp"
+    [ "$(size_of "$tmp")" -eq $((rem + len)) ]
+    dd if="$tmp" of="$pack" bs=65536 seek="$blk" conv=notrunc 2>/dev/null
+}
+# splash.rgb565: offset 12330920 = 188 * 65536 + 10152
+patch_at "$assets/splash.rgb565" 768000 188 10152
+# logo.rgb565: offset 14233384 = 217 * 65536 + 12072
+patch_at "$assets/logo.rgb565" 103040 217 12072
+[ "$(size_of "$pack")" -eq 17666908 ]
 ''',encoding='ascii',newline='\n')
     names=['splash.rgb565','logo.rgb565','apply.sh']
     (output/'MD5SUMS').write_text(''.join(hashlib.md5((output/n).read_bytes()).hexdigest()+'  '+n+'\n' for n in names),encoding='ascii',newline='\n')
