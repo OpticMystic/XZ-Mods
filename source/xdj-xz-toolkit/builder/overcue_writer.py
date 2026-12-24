@@ -19,6 +19,7 @@ import re
 import shutil
 import struct
 import tempfile
+import threading
 import time
 import zlib
 import subprocess
@@ -62,6 +63,7 @@ WAVEFORM_FILES = tuple(f"stems-{stem}-waveform{suffix}" for stem in WAVEFORM_STE
 WAVEFORM_COLUMNS_PER_SECOND = 150
 WAVEFORM_COLUMN_FRAMES = 96000 // WAVEFORM_COLUMNS_PER_SECOND  # 640 at 96 kHz; 294 at 44.1 kHz
 WAVEFORM_TEMPORARY = ".xz-mods-wave-"
+_INDEX_LOCK = threading.RLock()
 
 
 def requested_rate(request):
@@ -119,7 +121,7 @@ def pack_role(raw, target, check=lambda: None):
 
 
 def _read_flac_table_sha(path, frames, rate):
-    """Validate OVPGZ003/004 header & table geometry and return page-table SHA-256 without decoding pages."""
+    """Check OVPGZ003/004 header and table bounds and return the page-table SHA-256."""
     path = cache._regular(path)
     total = frames * 4
     with path.open("rb") as source:
@@ -212,10 +214,11 @@ def _parse_json(data, what):
 
 
 def read_index(mods):
-    path = cache._safe_path(mods / "index.json")
-    if not path.exists():
-        return {"schema": INDEX_SCHEMA, "keyed_by": "export.pdb", "tracks": {}, "tracks_onelibrary": {}}, None
-    raw = _read_bytes(path, "CDJMODS/index.json", MAX_INDEX_JSON)
+    with _INDEX_LOCK:
+        path = cache._safe_path(mods / "index.json")
+        if not path.exists():
+            return {"schema": INDEX_SCHEMA, "keyed_by": "export.pdb", "tracks": {}, "tracks_onelibrary": {}}, None
+        raw = _read_bytes(path, "CDJMODS/index.json", MAX_INDEX_JSON)
     index = _parse_json(raw, "CDJMODS/index.json")
     if index.get("schema") != INDEX_SCHEMA:
         raise ValueError("CDJMODS/index.json uses an unknown schema. XZ Mods left it unchanged.")
@@ -682,8 +685,11 @@ def _publish(usb_root, file_path, track_id, source_sha256, source_codec, roles_d
                         role = futures[future]
                         tables[role] = future.result()
                         done_count += 1
-                        job.progress("verify", f"Reading back every stem page: part {done_count} of {len(ROLES)}",
+                        shown = min(len(ROLES), done_count + 1) if done_count < len(ROLES) else len(ROLES)
+                        job.progress("verify", f"Reading back every stem page: part {shown} of {len(ROLES)}",
                                      pct=round(100 * done_count / len(ROLES), 1))
+                if prepared_tables and tables != prepared_tables:
+                    raise ValueError("Packed stem table changed while copying")
                 if waveforms:
                     try:
                         _copy_waveforms(waves, staging, waveforms, frames, rate)
@@ -737,34 +743,35 @@ def _publish(usb_root, file_path, track_id, source_sha256, source_codec, roles_d
         merged, replaced = merge(index, track_id, entry, is_replaceable)
         v2 = cache._safe_path(mods / "index-v2")
         prepared_v2 = overcue_index_v2.prepare(merged if merged is not None else index) if v2.is_dir() else None
-        if merged is not None:
-            job.check()
-            index_path = cache._safe_path(mods / "index.json")
-            current = cache._regular(index_path).read_bytes() if index_path.exists() else None
-            if current != raw_index:
-                raise ValueError("CDJMODS/index.json changed while XZ Mods was working. Try again.")
-            handle, pending = tempfile.mkstemp(prefix=".index.json.", suffix=".tmp", dir=mods)
-            os.close(handle)
-            pending = Path(pending)
-            try:
-                limit = MAX_INDEX_JSON if raw_index and len(raw_index) > MAX_JSON else MAX_JSON
-                _write_json(pending, merged, compact=True, limit=limit)
-                if prepared_v2 is not None:
-                    overcue_index_v2.mark_pending(mods)
-                os.replace(pending, index_path)
-            finally:
-                if pending.exists():
-                    pending.unlink()
-        published, _ = read_index(mods)
-        table, key = index_slot(track_id)
-        written = published.get(table, {}).get(key, {})
-        if (written.get("bundle") != bundle or conflicts(published, track_id, file_path, bundle)
-                or (merged is not None and written.get("source_sha256") != source_sha256)):
-            raise ValueError("CDJMODS/index.json did not read back as written")
-        if prepared_v2 is not None:
-            overcue_index_v2.mark_pending(mods)
-            overcue_index_v2.publish(mods, prepared_v2)
-        removed = remove_replaced(stems, published, previous)
+        with _INDEX_LOCK:
+            if merged is not None:
+                job.check()
+                index_path = cache._safe_path(mods / "index.json")
+                current = cache._regular(index_path).read_bytes() if index_path.exists() else None
+                if current != raw_index:
+                    raise ValueError("CDJMODS/index.json changed while XZ Mods was working. Try again.")
+                handle, pending = tempfile.mkstemp(prefix=".index.json.", suffix=".tmp", dir=mods)
+                os.close(handle)
+                pending = Path(pending)
+                try:
+                    limit = MAX_INDEX_JSON if raw_index and len(raw_index) > MAX_JSON else MAX_JSON
+                    _write_json(pending, merged, compact=True, limit=limit)
+                    if prepared_v2 is not None:
+                        overcue_index_v2.mark_pending(mods)
+                    os.replace(pending, index_path)
+                finally:
+                    if pending.exists():
+                        pending.unlink()
+            published, _ = read_index(mods)
+            table, key = index_slot(track_id)
+            written = published.get(table, {}).get(key, {})
+            if (written.get("bundle") != bundle or conflicts(published, track_id, file_path, bundle)
+                    or (merged is not None and written.get("source_sha256") != source_sha256)):
+                raise ValueError("CDJMODS/index.json did not read back as written")
+            if prepared_v2 is not None:
+                overcue_index_v2.mark_pending(mods)
+                overcue_index_v2.publish(mods, prepared_v2)
+            removed = remove_replaced(stems, published, previous)
     receipt = {"bundle": bundle, "frames": frames, "reused": merged is None and not rebuilt,
                "replaced_previous": replaced, "verified": True, "page_codec": codec, "sample_rate": rate,
                "waveforms": has_waveforms(folder, frames, rate)}

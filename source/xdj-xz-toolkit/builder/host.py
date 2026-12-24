@@ -71,7 +71,7 @@ def supports_cuda_flavour(gpu, flavour):
 
 
 def apple_silicon_memory_bytes():
-    """Unified memory budget for MPS batch sizing on Apple Silicon (half of physical RAM)."""
+    """Half of physical RAM for MPS batch sizing on Apple Silicon."""
     try:
         result = subprocess.run(['/usr/sbin/sysctl', '-n', 'hw.memsize'],
                                 capture_output=True, text=True, timeout=5)

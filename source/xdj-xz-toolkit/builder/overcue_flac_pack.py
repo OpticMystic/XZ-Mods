@@ -11,6 +11,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import struct
 
 import numpy as np
@@ -56,8 +57,10 @@ def pack(raw, target, rate=96000, verify=True, pool=None):
             owned_pool = ThreadPoolExecutor(max_workers=workers)
             pool = owned_pool
     batch_size = max(1, _worker_count() * 2) if pool is not None else 1
+    created = False
     try:
         with raw.open('rb') as source, target.open('xb') as output:
+            created = True
             output.seek(offset)
             for first in range(0, count, batch_size):
                 pages = []
@@ -79,6 +82,10 @@ def pack(raw, target, rate=96000, verify=True, pool=None):
                 raise ValueError('PCM changed while encoding')
             output.seek(0)
             output.write(header + table)
+    except BaseException:
+        if created:
+            target.unlink(missing_ok=True)
+        raise
     finally:
         if owned_pool is not None:
             owned_pool.shutdown(wait=True)
@@ -91,16 +98,20 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--rate', type=int, choices=sorted(MAGIC), default=96000)
     parser.add_argument('--no-verify', action='store_true',
-                        help='Skip redundant Python FLAC decode roundtrip when caller verifies with xz-overcue-check')
+                        help='Skip the Python decode check when xz-overcue-check verifies the output')
     args = parser.parse_args()
     args.output.mkdir(exist_ok=False)
-    with ThreadPoolExecutor(max_workers=_worker_count()) as pool:
-        result = {
-            role: pack(args.roles / (role + '.s16le'), args.output / f'stems-sidecar-{role}.s16le.pgz',
-                       args.rate, verify=not args.no_verify, pool=pool)
-            for role in ROLES
-        }
-    (args.output / 'result.json').write_text(json.dumps(result), encoding='utf-8')
+    try:
+        with ThreadPoolExecutor(max_workers=_worker_count()) as pool:
+            result = {
+                role: pack(args.roles / (role + '.s16le'), args.output / f'stems-sidecar-{role}.s16le.pgz',
+                           args.rate, verify=not args.no_verify, pool=pool)
+                for role in ROLES
+            }
+        (args.output / 'result.json').write_text(json.dumps(result), encoding='utf-8')
+    except BaseException:
+        shutil.rmtree(args.output, ignore_errors=True)
+        raise
 
 
 if __name__ == '__main__':

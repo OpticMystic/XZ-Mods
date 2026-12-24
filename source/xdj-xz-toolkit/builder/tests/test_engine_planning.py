@@ -159,6 +159,49 @@ class PlanEngineSetupTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'preset'):
             self.plan('nope', 'cpu')
 
+    def test_mps_setup_constrains_optional_mlx_and_tolerates_failure(self):
+        self.add_uv()
+        mps_plan = {'device': 'mps', 'device_name': 'Apple Silicon GPU', 'vram_bytes': 16 * 1024 ** 3,
+                    'torch_flavour': 'default', 'reason': None}
+        seen_constraints = []
+        commands = []
+
+        class SetupJob:
+            def check(self):
+                pass
+            def progress(self, *args, **kwargs):
+                pass
+            def run(self, argv, **kwargs):
+                commands.append([str(x) for x in argv])
+                if 'venv' in argv:
+                    py = engines.python_path(engines.data_root() / 'engine-python')
+                    py.parent.mkdir(parents=True, exist_ok=True)
+                    py.write_bytes(b'')
+                    return ''
+                if 'mlx-audio-separator==0.1.20' in argv:
+                    c_idx = argv.index('--constraints')
+                    seen_constraints.append(Path(argv[c_idx + 1]).read_text(encoding='utf-8'))
+                    raise RuntimeError('mlx wheel unavailable')
+                if 'freeze' in argv:
+                    return 'torch==2.8.0\n'
+                return ''
+
+        with mock.patch('builder.engines.detect_accelerator', return_value=mps_plan), \
+                mock.patch('builder.engines.installed_torch_flavour', return_value=None), \
+                mock.patch('builder.engines.download'):
+            state = engines._setup({'preset': 'fast'}, SetupJob(), self.resources)
+        self.assertTrue(state['installed'])
+        self.assertEqual(len(seen_constraints), 1)
+        self.assertIn('numpy==2.2.6', seen_constraints[0])
+        self.assertEqual(list(engines.data_root().glob('.mlx-constraints-*')), [])
+
+        commands.clear()
+        with mock.patch('builder.engines.detect_accelerator', return_value=dict(CUDA_PLAN)), \
+                mock.patch('builder.engines.installed_torch_flavour', return_value=None), \
+                mock.patch('builder.engines.download'):
+            engines._setup({'preset': 'fast'}, SetupJob(), self.resources)
+        self.assertFalse(any('mlx-audio-separator==0.1.20' in cmd for cmd in commands))
+
 
 class FreezeJob:
     def __init__(self, output):

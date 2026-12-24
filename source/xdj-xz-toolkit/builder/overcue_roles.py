@@ -55,13 +55,18 @@ def read_wav(path, gain=None, target=None):
         if not 0 < frames <= MAX_SOURCE_FRAMES:
             raise ValueError("Track is empty or longer than the OverCue 4096-page limit (about 23 minutes)")
         audio = np.memmap(target, dtype=np.float32, mode='w+', shape=(frames, 2)) if target else np.empty((frames, 2), dtype=np.float32)
-        scale = np.float32(1 / 32768 if gain is None else 1 / (gain * 32767))
-        for start in range(0, frames, 65536):
-            count = min(65536, frames - start)
-            raw = source.readframes(count)
-            if len(raw) != count * 4:
-                raise ValueError(f"{Path(path).name}: WAV data is truncated")
-            audio[start:start + count] = np.frombuffer(raw, dtype='<i2').reshape(count, 2).astype(np.float32) * scale
+        try:
+            scale = np.float32(1 / 32768 if gain is None else 1 / (gain * 32767))
+            for start in range(0, frames, 65536):
+                count = min(65536, frames - start)
+                raw = source.readframes(count)
+                if len(raw) != count * 4:
+                    raise ValueError(f"{Path(path).name}: WAV data is truncated")
+                audio[start:start + count] = np.frombuffer(raw, dtype='<i2').reshape(count, 2).astype(np.float32) * scale
+        except BaseException:
+            if target:
+                audio._mmap.close()
+            raise
     return audio
 
 
@@ -71,16 +76,20 @@ def spill(audio, path):
     if resampler is None:
         from scipy.signal import resample_poly as resampler
     part = np.memmap(path, dtype=np.float32, mode="w+", shape=(-(-len(audio) * UP // DOWN), 2))
-    block = DOWN * 2048
-    for start in range(0, len(audio), block):
-        end = min(len(audio), start + block)
-        # Multiples of DOWN preserve phase. One DOWN of context exceeds the default FIR radius.
-        first, last = max(0, start - DOWN), min(len(audio), end + DOWN)
-        out_first, out_last = start * UP // DOWN, -(-end * UP // DOWN)
-        trim = (start - first) * UP // DOWN
-        for channel in range(2):
-            converted = resampler(audio[first:last, channel], UP, DOWN)
-            part[out_first:out_last, channel] = converted[trim:trim + out_last - out_first]
+    try:
+        block = DOWN * 2048
+        for start in range(0, len(audio), block):
+            end = min(len(audio), start + block)
+            # Multiples of DOWN preserve phase. One DOWN of context exceeds the default FIR radius.
+            first, last = max(0, start - DOWN), min(len(audio), end + DOWN)
+            out_first, out_last = start * UP // DOWN, -(-end * UP // DOWN)
+            trim = (start - first) * UP // DOWN
+            for channel in range(2):
+                converted = resampler(audio[first:last, channel], UP, DOWN)
+                part[out_first:out_last, channel] = converted[trim:trim + out_last - out_first]
+    except BaseException:
+        part._mmap.close()
+        raise
     return part
 
 

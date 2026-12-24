@@ -280,14 +280,18 @@ class UmxSeparator:
 
 
 def _mlx_available():
-    """True when Apple Silicon MLX and mlx-audio-separator are importable and not disabled."""
+    """True when MLX and mlx-audio-separator load on Metal and are not disabled."""
     if os.environ.get("XZ_DISABLE_MLX", "").strip().lower() in ("1", "true", "yes"):
         return False
     try:
-        import mlx.core  # noqa: F401
+        import mlx.core as mx
         import mlx_audio_separator  # noqa: F401
+        metal = getattr(mx, "metal", None)
+        check = getattr(metal, "is_available", None) if metal is not None else None
+        if callable(check) and not check():
+            return False
         return True
-    except ImportError:
+    except (ImportError, OSError, RuntimeError, AttributeError):
         return False
 
 
@@ -315,12 +319,17 @@ def _load_mlx_melband(record, state):
     model = create_mel_band_roformer_mlx(cfg)
     if "final_norm.weight" not in mlx_weights:
         model.final_norm = nn.Identity()
-    model_keys = {key for key, _ in tree_flatten(model.parameters())}
+    expected = dict(tree_flatten(model.parameters()))
     computed_buffers = {"freq_indices", "num_bands_per_freq", "num_freqs_per_band"}
-    missing = (model_keys - computed_buffers) - set(mlx_weights.keys())
-    extra = set(mlx_weights.keys()) - model_keys
-    if missing or extra:
-        raise RuntimeError(f"MLX MelBand weight mismatch: missing={sorted(missing)[:5]} extra={sorted(extra)[:5]}")
+    missing = (set(expected) - computed_buffers) - set(mlx_weights.keys())
+    extra = set(mlx_weights.keys()) - set(expected)
+    wrong_shape = [key for key in set(expected) & set(mlx_weights)
+                   if tuple(expected[key].shape) != tuple(mlx_weights[key].shape)]
+    if missing or extra or wrong_shape:
+        raise RuntimeError(
+            f"MLX MelBand weight mismatch: missing={sorted(missing)[:5]} "
+            f"extra={sorted(extra)[:5]} shape={sorted(wrong_shape)[:5]}"
+        )
     model.load_weights(list(mlx_weights.items()), strict=False)
     model.eval()
     mx.eval(model.parameters())
@@ -401,7 +410,7 @@ def _install_mps_complex_scatter_add(torch):
 
 
 def _mps_memory_bytes(torch):
-    """Unified memory budget fallback when --vram-bytes was not provided for MPS."""
+    """MPS memory budget when --vram-bytes was not given."""
     mps = getattr(torch, "mps", None)
     fn = getattr(mps, "recommended_max_memory", None) if mps is not None else None
     if not callable(fn):
@@ -414,7 +423,7 @@ def _mps_memory_bytes(torch):
 
 
 def _mps_autocast_context(torch, device):
-    """Optional MPS mixed-precision autocast context, gated by verified quality mode."""
+    """Opt-in MPS autocast context (off by default)."""
     if device != "mps":
         return nullcontext()
     mode = os.environ.get("XZ_MPS_AUTOCAST", "off").strip().lower()
@@ -441,11 +450,7 @@ def _band_buckets(dim_inputs, max_buckets=4):
 
 
 def _optimize_melband_roformer(model, torch):
-    """Replace MelBandRoformer's 60-way BandSplit/MaskEstimator Python loops with batched GEMMs.
-
-    Exact math (zero-padded RMSNorm preserves L2 norm; GLU halves stay aligned per bucket),
-    preserving strict checkpoint loading by transforming weights after load_state_dict.
-    """
+    """Pack MelBandRoformer's 60 per-band norms and MLPs into bucketed baddbmm calls after strict weight load."""
     if os.environ.get("XZ_DISABLE_MELBAND_VEC", "").strip().lower() in ("1", "true", "yes"):
         return model
     nn = getattr(torch, "nn", None)
@@ -648,10 +653,10 @@ class MelBandSeparator:
         self.device, self.torch, self.source = device, torch, record["source"]
         self.backend = "torch"
         self.mlx_model = self.mx = None
+        with verified_artifact(model_dir, registry["models"][record["weights"][0]]) as stream:
+            state = torch.load(stream, map_location="cpu", weights_only=True)
         if device == "mps" and _mlx_available():
             try:
-                with verified_artifact(model_dir, registry["models"][record["weights"][0]]) as stream:
-                    state = torch.load(stream, map_location="cpu", weights_only=True)
                 self.mlx_model, self.mx = _load_mlx_melband(record, state)
                 del state
                 self.backend = "mlx"
@@ -665,11 +670,10 @@ class MelBandSeparator:
         options = dict(record["model"])
         options["multi_stft_resolutions_window_sizes"] = tuple(options["multi_stft_resolutions_window_sizes"])
         model = package.mel_band_roformer.MelBandRoformer(**options)
-        with verified_artifact(model_dir, registry["models"][record["weights"][0]]) as stream:
-            state = torch.load(stream, map_location="cpu", weights_only=True)
         model.load_state_dict(state, strict=True)
         del state
-        _optimize_melband_roformer(model, torch)
+        if device == "mps":
+            _optimize_melband_roformer(model, torch)
         self.model = model.to(device).eval()
 
     def begin(self, mix):
@@ -677,11 +681,17 @@ class MelBandSeparator:
 
     def infer(self, chunks):
         if self.backend == "mlx":
+            wanted = chunks.shape[1]
             tensor = self.mx.array(np.ascontiguousarray(chunks.transpose(0, 2, 1), dtype=np.float32))
             out = self.mlx_model(tensor)
             self.mx.eval(out)
-            return {self.source: np.asarray(out, dtype=np.float32).transpose(0, 2, 1)}
-        tensor = self.torch.from_numpy(np.ascontiguousarray(chunks)).to(self.device).transpose(1, 2).contiguous()
+            samples = np.asarray(out, dtype=np.float32)
+            if samples.ndim == 3 and samples.shape[-1] < wanted:
+                samples = np.pad(samples, ((0, 0), (0, 0), (0, wanted - samples.shape[-1])))
+            elif samples.ndim == 3 and samples.shape[-1] > wanted:
+                samples = samples[..., :wanted]
+            return {self.source: samples.transpose(0, 2, 1)}
+        tensor = self.torch.from_numpy(np.ascontiguousarray(chunks.transpose(0, 2, 1))).to(self.device)
         with self.torch.inference_mode(), _mps_autocast_context(self.torch, self.device):
             out = self.model(tensor)
         return {self.source: out.float().cpu().numpy().transpose(0, 2, 1)}
@@ -793,7 +803,7 @@ class Session:
                 vram = _mps_memory_bytes(torch)
             batch = gpu_batch(record, vram) if self.device != "cpu" else 1
             if getattr(model, "backend", None) == "mlx":
-                # MLX peaks around batch=4 on Apple Silicon unified memory; larger batches spill cache.
+                # Larger batches spill unified-memory cache on MLX.
                 batch = min(batch, 4)
             def report(done, total):
                 progress.stage(stage, 100 * done / total, f"{record['title']}: chunk {done} of {total}", cost=record["cost"], device=self.device)

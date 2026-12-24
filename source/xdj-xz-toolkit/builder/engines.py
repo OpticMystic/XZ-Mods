@@ -9,6 +9,7 @@ from pathlib import Path
 import shutil
 import statistics
 import tempfile
+import threading
 import time
 import urllib.request
 import urllib.error
@@ -111,11 +112,14 @@ def download(record,folder,job):
 
 def engine_lock():return exclusive_lock(cache._safe_path(data_root()/'.engine.lock'))
 
-def require_scratch(frames,rate=44100):
+def scratch_bytes(frames,rate=44100):
     """Worst-case raw roles plus FLAC pages, bounded PCM maps and filesystem headroom."""
     from .stem_estimate import role_frames
     output_frames=role_frames(frames,rate)
-    needed=output_frames*4*7*5//2+frames*24+128*1024*1024
+    return output_frames*4*7*5//2+frames*24+128*1024*1024
+
+def require_scratch(frames,rate=44100,extra_bytes=0):
+    needed=scratch_bytes(frames,rate)+extra_bytes
     if shutil.disk_usage(data_root()).free<needed:
         raise ValueError(f'Low-memory processing needs {needed/1024**3:.1f} GB of free temporary disk space for this track. Free space on the XZ Mods data drive and retry.')
 
@@ -240,14 +244,31 @@ def machine_facts():
     except (OSError,ValueError,AttributeError):pass
     return {'cpu_name':name,'cpu_cores':os.cpu_count() or 0,'ram_bytes':ram}
 
+_TIMING_LOCK=threading.Lock()
+
+def _read_timings_unlocked():
+    path=timing_store()
+    try:return json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
+    except (OSError,ValueError):return {}
+
+def _update_timings(mutate):
+    with _TIMING_LOCK:
+        store=_read_timings_unlocked();mutate(store)
+        path=timing_store();fd,pending=tempfile.mkstemp(prefix='.timings.',suffix='.tmp',dir=path.parent)
+        os.close(fd);temporary=Path(pending)
+        try:
+            temporary.write_text(json.dumps(store,indent=2),encoding='utf-8');os.replace(temporary,path)
+        finally:
+            if temporary.exists():temporary.unlink()
+
 def record_publish_timing(frames,seconds,sample_rate=44100):
     """Seconds per source second for the role render, FLAC pages, verification and waveforms at one stem
     sample rate, last TIMING_RUNS runs."""
     if not frames or seconds<=0 or sample_rate not in PUBLISH_KEYS:return
-    store=read_timings();entry=store.setdefault(PUBLISH_KEYS[sample_rate],{'rates':[]})
-    entry['rates']=(entry.get('rates',[])+[seconds/(frames/44100)])[-TIMING_RUNS:];entry['updated']=time.time()
-    path=timing_store();temporary=path.with_suffix('.tmp')
-    temporary.write_text(json.dumps(store,indent=2),encoding='utf-8');os.replace(temporary,path)
+    def apply(store):
+        entry=store.setdefault(PUBLISH_KEYS[sample_rate],{'rates':[]})
+        entry['rates']=(entry.get('rates',[])+[seconds/(frames/44100)])[-TIMING_RUNS:];entry['updated']=time.time()
+    _update_timings(apply)
 
 def estimate_publish_seconds(frames,sample_rate=44100):
     """Until this computer has timed a 44.1 kHz run, its 96 kHz runs stand in: they take longer, so the
@@ -333,10 +354,16 @@ def _setup(request,job,resources):
         packages=[name+'=='+version for name,version in catalog['runtime_versions'].items() if name not in ('torch','torchaudio')]
         job.run([uv,'pip','install','--python',python,*packages])
         if plan['device']=='mps':
+            fd,constraints=tempfile.mkstemp(prefix='.mlx-constraints-',suffix='.txt',dir=base)
+            os.close(fd);constraints_path=Path(constraints)
             try:
-                job.run([uv,'pip','install','--python',python,'--no-upgrade','mlx-audio-separator==0.1.20'])
-            except RuntimeError:
+                pins=[f'{name}=={version}' for name,version in catalog['runtime_versions'].items()]
+                constraints_path.write_text('\n'.join(pins)+'\n',encoding='utf-8')
+                job.run([uv,'pip','install','--python',python,'--no-upgrade','--constraints',constraints_path,'mlx-audio-separator==0.1.20'])
+            except (RuntimeError,OSError):
                 pass
+            finally:
+                if constraints_path.exists():constraints_path.unlink()
     models=base/'models';code=base/'vendored-code'
     weights,groups=preset_artifacts(catalog,preset)
     for name in weights:
@@ -357,9 +384,7 @@ def _setup(request,job,resources):
 def timing_store():return data_root()/'separation-timings.json'
 
 def read_timings():
-    path=timing_store()
-    try:return json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
-    except ValueError:return {}
+    with _TIMING_LOCK:return _read_timings_unlocked()
 
 def timing_key(preset,device,parts=('vocals','harmonics')):
     return f'{preset}/{device}' if tuple(parts)==('vocals','harmonics') else f'{preset}/{device}/'+'+'.join(parts)
@@ -367,13 +392,13 @@ def timing_key(preset,device,parts=('vocals','harmonics')):
 def record_timing(preset,device,timing,parts=('vocals','harmonics')):
     """Seconds per second of source audio and model-load seconds, last TIMING_RUNS runs per preset, device and parts."""
     if not timing.get('frames'):return
-    store=read_timings();entry=store.setdefault(timing_key(preset,device,parts),{'rates':[],'loads':[]})
-    seconds=timing['separate_seconds']+timing['postprocess_seconds']
-    entry['rates']=(entry['rates']+[seconds/(timing['frames']/44100)])[-TIMING_RUNS:]
-    if timing.get('load_seconds'):entry['loads']=(entry['loads']+[timing['load_seconds']])[-TIMING_RUNS:]
-    entry['updated']=time.time()
-    path=timing_store();temporary=path.with_suffix('.tmp')
-    temporary.write_text(json.dumps(store,indent=2),encoding='utf-8');os.replace(temporary,path)
+    def apply(store):
+        entry=store.setdefault(timing_key(preset,device,parts),{'rates':[],'loads':[]})
+        seconds=timing['separate_seconds']+timing['postprocess_seconds']
+        entry['rates']=(entry['rates']+[seconds/(timing['frames']/44100)])[-TIMING_RUNS:]
+        if timing.get('load_seconds'):entry['loads']=(entry['loads']+[timing['load_seconds']])[-TIMING_RUNS:]
+        entry['updated']=time.time()
+    _update_timings(apply)
 
 def planned_device(preset=None):
     base=data_root()
@@ -434,14 +459,17 @@ class Engine:
         record_timing(self.preset,final['device'],final['timing'],tuple(parts))
         return result
 
-def prepare_track_for_separation(request):
+def usb_needed_bytes(frames,rate=44100):
+    from . import stem_estimate
+    return stem_estimate.required_free_bytes(frames,stem_estimate.SizeModel.load(stem_estimate.model_path(data_root()),rate),rate)
+
+def prepare_track_for_separation(request,*,known_track=None,extra_usb_bytes=0):
     from .service import locate_track
     from .overcue_writer import requested_rate
     rate=requested_rate(request)
-    track=locate_track(request['source'],known_track=request.get('known_track'))
-    from . import stem_estimate
-    needed=stem_estimate.required_free_bytes(track.frames,stem_estimate.SizeModel.load(stem_estimate.model_path(data_root()),rate),rate)
-    if shutil.disk_usage(track.usb_root).free<needed:raise ValueError('Not enough USB space for this track. Free space and try again.')
+    track=locate_track(request['source'],known_track=known_track)
+    if shutil.disk_usage(track.usb_root).free<usb_needed_bytes(track.frames,rate)+extra_usb_bytes:
+        raise ValueError('Not enough USB space for this track. Free space and try again.')
     return track,rate
 
 def separate_to_work(track,request,job,engine,rate=None):

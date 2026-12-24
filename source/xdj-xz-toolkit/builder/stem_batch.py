@@ -7,6 +7,7 @@ import hashlib
 import json
 from .host import executable
 import re
+import shutil
 import threading
 import time
 from . import cache, engines, managed_usb, onelibrary, overcue_writer, rekordbox_pdb, stem_library, stick_library
@@ -30,7 +31,7 @@ def _short(value, budget):
 
 
 def _library_fingerprint(root):
-    """SHA-256 fingerprint of exported library files so unchanged libraries are not re-parsed every track."""
+    """SHA-256 over the exported library files so an unchanged library is parsed once per batch."""
     root = Path(root)
     files = (
         root.joinpath(*rekordbox_pdb.EXPORT_PDB),
@@ -38,7 +39,8 @@ def _library_fingerprint(root):
         root.joinpath(*onelibrary.EXPORT_LIBRARY[:-1], onelibrary.EXPORT_LIBRARY[-1] + '-wal'),
     )
     digest = hashlib.sha256()
-    for path in files:
+    for candidate in files:
+        path = cache._safe_path(candidate)
         if path.is_file():
             digest.update(path.name.encode('utf-8'))
             digest.update(b'\x00')
@@ -161,8 +163,8 @@ class TrackJob:
                 self.item['overall'] = details['overall']
             eta = self.clock.seconds() if self.clock else None
             snapshot = _report(self.items, eta=eta)
-        # The whole batch's time left replaces a stage's own: the write to the USB reports eta_seconds per track.
-        self.parent.progress(stage, message, **{**details, 'eta_seconds': eta, 'batch': snapshot})
+            # The whole batch's time left replaces a stage's own: the write to the USB reports eta_seconds per track.
+            self.parent.progress(stage, message, **{**details, 'eta_seconds': eta, 'batch': snapshot})
 
     def run(self, argv, **kwargs):
         self.check()
@@ -189,18 +191,20 @@ def generate(request, job, resources):
     pending = None
 
     def emit_batch_done():
+        job.check()
         with batch_lock:
             snapshot = _report(items)
-        job.progress('batch', f'{snapshot["completed"]} of {len(items)} tracks finished', batch=snapshot)
+            job.progress('batch', f'{snapshot["completed"]} of {len(items)} tracks finished', batch=snapshot)
 
-    def mark_success(target_item, result):
+    def mark_success(target_item, result, *, emit=True):
         with batch_lock:
             target_item.update(state='reused' if result.get('reused') else 'prepared', stage='complete')
             target_item.pop('message', None)
             target_item.pop('pct', None)
-        emit_batch_done()
+        if emit:
+            emit_batch_done()
 
-    def mark_failure(target_item, exc):
+    def mark_failure(target_item, exc, *, emit=True):
         with batch_lock:
             target_item.update(state='failed', stage='failed', error=_short(exc, 160))
             if _error_code(exc):
@@ -208,14 +212,16 @@ def generate(request, job, resources):
             target_item.pop('message', None)
             target_item.pop('pct', None)
             target_item.pop('overall', None)
-        emit_batch_done()
+        if emit:
+            emit_batch_done()
 
     def drain_pending(abort_mode=None):
         nonlocal pending
         if pending is None:
             return
-        future, prev_item = pending
+        future, prev_item, _, _, _ = pending
         pending = None
+        emit = abort_mode is None
         try:
             result = future.result()
         except Cancelled:
@@ -223,6 +229,8 @@ def generate(request, job, resources):
                 if prev_item['state'] == 'running':
                     prev_item.update(state='cancelled', stage='cancelled')
                     prev_item.pop('message', None)
+                    prev_item.pop('pct', None)
+                    prev_item.pop('overall', None)
             if abort_mode is None:
                 raise
             return
@@ -231,13 +239,15 @@ def generate(request, job, resources):
                 if prev_item['state'] == 'running':
                     prev_item.update(state='failed', stage='failed', error=_short(exc, 160))
                     prev_item.pop('message', None)
+                    prev_item.pop('pct', None)
+                    prev_item.pop('overall', None)
             if abort_mode is None:
                 raise
             return
         except Exception as exc:
-            mark_failure(prev_item, exc)
+            mark_failure(prev_item, exc, emit=emit)
             return
-        mark_success(prev_item, result)
+        mark_success(prev_item, result, emit=emit)
 
     try:
         job.progress('batch', f'{len(items)} tracks queued', eta_seconds=clock.seconds(), batch=_report(items, eta=clock.seconds()))
@@ -251,13 +261,16 @@ def generate(request, job, resources):
                     item.update(state='running', stage='inspect')
                 child.progress('inspect', f'Checking track {track["id"]}')
                 try:
-                    # Only re-parse export.pdb / exportLibrary.db when the exported library files actually changed.
+                    # Re-parse the exported library only if its files changed.
                     current_fp = _library_fingerprint(root)
                     if current_fp != cached_fp:
                         cached_tracks = stick_library.tracks(root)
                         cached_fp = current_fp
                     if not any(t['id'] == track['id'] and t['file_path'] == track['file_path'] for t in cached_tracks):
                         raise ValueError('Track identity changed in the exported library. Refresh the library.')
+                    folded_path = stick_library._folded(track['file_path'])
+                    if pending is not None and pending[2] == folded_path:
+                        drain_pending()
                     index, _ = overcue_writer.read_index(root / 'CDJMODS')
                     state = stem_library.stem_status(root, track, index, None)
                     source = stem_library.source_path(root, track['file_path'])
@@ -269,28 +282,43 @@ def generate(request, job, resources):
                                 or not 4 <= verified['verified_mixes'] <= 7
                                 or verified.get('all_pages_verified') is not True or verified.get('source_identity_verified') is not True):
                             raise ValueError('Existing stems did not pass verification. They were left unchanged.')
-                        with batch_lock:
-                            item.update(state='reused', stage='complete')
-                            item.pop('message', None)
-                            item.pop('pct', None)
-                        emit_batch_done()
+                        mark_success(item, {'reused': True})
                     elif state['can_generate']:
-                        sep_request = {'source': str(source), 'preset': preset, 'stem_sample_rate': rate,
-                                       'known_track': (track['id'], track['file_path'])}
+                        sep_request = {'source': str(source), 'preset': preset, 'stem_sample_rate': rate}
+                        known = (track['id'], track['file_path'])
                         if pipeline:
+                            extra_usb = pending[3] if pending is not None else 0
+                            extra_scratch = pending[4] if pending is not None else 0
                             try:
-                                track_info, track_rate = engines.prepare_track_for_separation(sep_request)
-                                engines.require_scratch(track_info.frames, track_rate)
+                                track_info, track_rate = engines.prepare_track_for_separation(
+                                    sep_request, known_track=known, extra_usb_bytes=extra_usb)
+                                engines.require_scratch(track_info.frames, track_rate, extra_bytes=extra_scratch)
                             except ValueError:
                                 # Releasing the previous track's scratch dir or replaced bundle may free space.
                                 if pending is None:
                                     raise
                                 drain_pending()
-                                track_info, track_rate = engines.prepare_track_for_separation(sep_request)
+                                track_info, track_rate = engines.prepare_track_for_separation(sep_request, known_track=known)
                                 engines.require_scratch(track_info.frames, track_rate)
                             work = engines.separate_to_work(track_info, sep_request, child, engine, rate=track_rate)
-                            drain_pending()
-                            pending = (publish_pool.submit(engines.publish_from_work, track_info, sep_request, child, engine, *work), item)
+                            handed_off = False
+                            try:
+                                drain_pending()
+                                pending = (
+                                    publish_pool.submit(engines.publish_from_work, track_info, sep_request, child, engine, *work),
+                                    item,
+                                    folded_path,
+                                    engines.usb_needed_bytes(track_info.frames, track_rate),
+                                    engines.scratch_bytes(track_info.frames, track_rate),
+                                )
+                                handed_off = True
+                            finally:
+                                if not handed_off:
+                                    shutil.rmtree(work[0], ignore_errors=True)
+                        elif engines.separate is engines._real_separate:
+                            track_info, track_rate = engines.prepare_track_for_separation(sep_request, known_track=known)
+                            result = engines._separate(track_info, sep_request, child, engine, rate=track_rate)
+                            mark_success(item, result)
                         else:
                             result = engines.separate(sep_request, child, resources, engine=engine)
                             mark_success(item, result)
@@ -307,6 +335,8 @@ def generate(request, job, resources):
             if current is not None and current['state'] == 'running':
                 current.update(state='cancelled', stage='cancelled')
                 current.pop('message', None)
+                current.pop('pct', None)
+                current.pop('overall', None)
         return _report(items, cancelled=True)
     except TargetChanged as exc:
         drain_pending(abort_mode='target_changed')
@@ -314,5 +344,7 @@ def generate(request, job, resources):
             if current is not None and current['state'] == 'running':
                 current.update(state='failed', stage='failed', error=_short(exc, 160))
                 current.pop('message', None)
+                current.pop('pct', None)
+                current.pop('overall', None)
         return _report(items, error=exc, error_code='usb_changed')
     return _report(items)

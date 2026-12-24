@@ -1,10 +1,12 @@
 import copy
 import json
+import os
 from pathlib import Path
 import tempfile
 import types
 import unittest
 from unittest.mock import patch
+import wave
 
 from builder import managed_usb, rekordbox_pdb, stem_batch, stem_library, service
 from builder.jobs import Cancelled, Job
@@ -52,6 +54,9 @@ class BatchTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
+        env = patch.dict(os.environ, {'XZ_BUILDER_DATA': str(self.root / 'data')})
+        env.start()
+        self.addCleanup(env.stop)
         self.mapping = {i: f'/Contents/Artist/Track {i}.wav' for i in range(1, 4)}
         write_export(self.root.joinpath(*rekordbox_pdb.EXPORT_PDB), self.mapping)
         for path in self.mapping.values():
@@ -262,7 +267,7 @@ class BatchTests(unittest.TestCase):
         sep2_entered = threading.Event()
         sep_order, pub_order = [], []
 
-        def fake_prepare(req):
+        def fake_prepare(req, **kwargs):
             return types.SimpleNamespace(source=Path(req['source']), usb_root=self.root, frames=44100), 44100
 
         def fake_sep(track_info, req, job, engine, rate=None):
@@ -295,6 +300,82 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(sep_order, ['Track 1.wav', 'Track 2.wav', 'Track 3.wav'])
         self.assertEqual(pub_order, ['Track 1.wav', 'Track 2.wav', 'Track 3.wav'])
         self.assertEqual(result['items'][1]['error'], 'Publish failed on track 2')
+
+    def test_pipelined_cancel_and_usb_disconnect_clean_up_scratch_without_crashing(self):
+        def fake_prepare(req, **kwargs):
+            return types.SimpleNamespace(source=Path(req['source']), usb_root=self.root, frames=44100), 44100
+
+        # 1. Cancel during Track 2 separation after Track 1 publish finished: returns report cleanly, keeping Track 1 prepared.
+        def sep_cancel_on_2(track_info, req, job, engine, rate=None):
+            work_dir = self.root / ('work-' + track_info.source.name)
+            work_dir.mkdir(exist_ok=True)
+            if track_info.source.name == 'Track 2.wav':
+                self.job.cancelled = True
+                try:
+                    job.check()
+                except BaseException:
+                    work_dir.rmdir()
+                    raise
+            return (work_dir, track_info.source, work_dir, {'model_id': 'm'}, rate)
+
+        def pub_ok(track_info, req, job, engine, *work):
+            if work[0].exists():
+                work[0].rmdir()
+            return {'reused': False}
+
+        with patch.object(stem_batch.engines, 'Engine', FakeEngine), \
+             patch.object(stem_batch.engines, 'prepare_track_for_separation', side_effect=fake_prepare), \
+             patch.object(stem_batch.engines, 'require_scratch'), \
+             patch.object(stem_batch.engines, 'separate_to_work', side_effect=sep_cancel_on_2), \
+             patch.object(stem_batch.engines, 'publish_from_work', side_effect=pub_ok):
+            cancelled = stem_batch.generate(self.request, self.job, self.resources)
+        self.assertTrue(cancelled['cancelled'])
+        self.assertEqual([i['state'] for i in cancelled['items']], ['prepared', 'cancelled', 'queued'])
+        self.assertEqual(list(self.root.glob('work-*')), [])
+
+        # 2. USB disconnect raised in Track 1 publish is observed at drain_pending() AFTER Track 2 created its work dir:
+        # Track 2's unsubmitted scratch directory must be deleted immediately.
+        self.job.cancelled = False
+        created_dirs = []
+
+        def sep_creates_dir(track_info, req, job, engine, rate=None):
+            work_dir = self.root / ('scratch-' + track_info.source.name)
+            work_dir.mkdir()
+            (work_dir / 'vocals.wav').write_bytes(b'pcm')
+            created_dirs.append(work_dir)
+            return (work_dir, track_info.source, work_dir, {'model_id': 'm'}, rate)
+
+        def pub_usb_disconnect(track_info, req, job, engine, *work):
+            import shutil
+            shutil.rmtree(work[0], ignore_errors=True)
+            raise stem_batch.TargetChanged('The selected USB changed or was reconnected.')
+
+        with patch.object(stem_batch.engines, 'Engine', FakeEngine), \
+             patch.object(stem_batch.engines, 'prepare_track_for_separation', side_effect=fake_prepare), \
+             patch.object(stem_batch.engines, 'require_scratch'), \
+             patch.object(stem_batch.engines, 'separate_to_work', side_effect=sep_creates_dir), \
+             patch.object(stem_batch.engines, 'publish_from_work', side_effect=pub_usb_disconnect):
+            aborted = stem_batch.generate(self.request, self.job, self.resources)
+        self.assertTrue(aborted['aborted'])
+        self.assertEqual(aborted['error_code'], 'usb_changed')
+        self.assertEqual(len(created_dirs), 2)
+        self.assertTrue(all(not d.exists() for d in created_dirs))
+
+    def test_locate_track_rejects_forged_or_mismatched_known_track(self):
+        wav_path = self.root / 'Contents/Artist/Track 1.wav'
+        with wave.open(str(wav_path), 'wb') as handle:
+            handle.setnchannels(2)
+            handle.setsampwidth(2)
+            handle.setframerate(44100)
+            handle.writeframes(b'\x00\x00\x00\x00' * 100)
+        # External JSON request key 'known_track' is ignored by prepare_track_for_separation.
+        track, rate = stem_batch.engines.prepare_track_for_separation(
+            {'source': str(wav_path), 'known_track': (999, '/Contents/Artist/Other.wav')})
+        self.assertEqual((track.track_id, track.file_path, rate), (1, '/Contents/Artist/Track 1.wav', 44100))
+        with self.assertRaisesRegex(ValueError, 'Track identity'):
+            service.locate_track(wav_path, known_track=(1, '/Contents/Artist/Track 2.wav'))
+        with self.assertRaisesRegex(ValueError, 'Track identity'):
+            service.locate_track(wav_path, known_track=('1', '/Contents/Artist/Track 1.wav'))
 
 
 if __name__ == '__main__':

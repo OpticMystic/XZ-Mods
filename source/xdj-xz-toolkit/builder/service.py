@@ -70,11 +70,14 @@ def locate_track(source,known_track=None):
     source=cache._regular(source);parts=source.parts
     at=parts.index('Contents',1) if 'Contents' in parts[1:-1] else 0
     if not at:raise ValueError('Choose the track inside the USB Contents folder that your DJ software exported.')
-    root=Path(*parts[:at])
+    root=Path(*parts[:at]);expected_path='/'+'/'.join(parts[at:])
     if known_track is not None:
         track_id,file_path=known_track
+        if (type(track_id) is not int or not 0<track_id<=0xffffffff or not isinstance(file_path,str)
+                or stick_library._folded(file_path)!=stick_library._folded(expected_path)):
+            raise ValueError('Track identity does not match the selected source file.')
     else:
-        track_id,file_path=stick_library.find_track(root,'/'+'/'.join(parts[at:]))
+        track_id,file_path=stick_library.find_track(root,expected_path)
     info=cache.inspect_audio(source)
     if info['frames']>MAX_SOURCE_FRAMES:raise ValueError('This track is longer than OverCue stems allow (about 23 minutes).')
     overcue_writer.check_writable(root,file_path,track_id)

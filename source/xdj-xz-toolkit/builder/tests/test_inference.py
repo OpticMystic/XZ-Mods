@@ -404,15 +404,20 @@ class MpsScatterAddTests(unittest.TestCase):
         package = types.SimpleNamespace(mel_band_roformer=types.SimpleNamespace(MelBandRoformer=lambda **kw: DummyModel()))
         with mock.patch.dict(sys.modules, {"torch": torch_mod}), \
              mock.patch.object(inference, "_mlx_available", return_value=False), \
+             mock.patch.object(inference, "_optimize_melband_roformer", wraps=inference._optimize_melband_roformer) as opt, \
              mock.patch.object(inference, "vendored_package", return_value=package), \
              mock.patch.object(inference, "verified_artifact", side_effect=lambda *a: nullcontext(b"")):
             inference.MelBandSeparator(record, registry, Path("."), Path("."), "cpu")
             self.assertIs(FakeTensor.scatter_add_, orig_scatter_add)
+            inference.MelBandSeparator(record, registry, Path("."), Path("."), "cuda")
+            self.assertIs(FakeTensor.scatter_add_, orig_scatter_add)
+            opt.assert_not_called()
 
             inference.MelBandSeparator(record, registry, Path("."), Path("."), "mps")
             installed = FakeTensor.scatter_add_
             self.assertIsNot(installed, orig_scatter_add)
             self.assertTrue(getattr(installed, "_xz_mps_complex", False))
+            self.assertEqual(opt.call_count, 1)
 
             inference.MelBandSeparator(record, registry, Path("."), Path("."), "mps")
             self.assertIs(FakeTensor.scatter_add_, installed)
@@ -450,13 +455,113 @@ class MpsScatterAddTests(unittest.TestCase):
                 return self
 
         package = types.SimpleNamespace(mel_band_roformer=types.SimpleNamespace(MelBandRoformer=lambda **kw: DummyModel()))
+        verified_calls = []
         with mock.patch.dict(sys.modules, {"torch": torch_mod}), \
              mock.patch.object(inference, "_mlx_available", return_value=True), \
              mock.patch.object(inference, "_load_mlx_melband", side_effect=RuntimeError("mlx init failed")), \
              mock.patch.object(inference, "vendored_package", return_value=package), \
-             mock.patch.object(inference, "verified_artifact", side_effect=lambda *a: nullcontext(b"")):
+             mock.patch.object(inference, "verified_artifact", side_effect=lambda *a: (verified_calls.append(a), nullcontext(b""))[1]):
             sep = inference.MelBandSeparator(record, registry, Path("."), Path("."), "mps")
             self.assertEqual(sep.backend, "torch")
+            self.assertEqual(len(verified_calls), 1)
+
+        with mock.patch.dict(sys.modules, {"torch": torch_mod}), \
+             mock.patch.object(inference, "_mlx_available", return_value=True), \
+             mock.patch.object(inference, "verified_artifact", side_effect=ValueError("Artifact SHA-256 mismatch")):
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                inference.MelBandSeparator(record, registry, Path("."), Path("."), "mps")
+
+        # Short iSTFT tails from non-multiple-of-hop chunk lengths are padded back to the chunk size.
+        with mock.patch.dict(sys.modules, {"torch": torch_mod}), \
+             mock.patch.object(inference, "_mlx_available", return_value=True), \
+             mock.patch.object(inference, "_load_mlx_melband", return_value=(lambda x: x[..., :-2], FakeMx)), \
+             mock.patch.object(inference, "verified_artifact", side_effect=lambda *a: nullcontext(b"")):
+            sep = inference.MelBandSeparator(record, registry, Path("."), Path("."), "mps")
+            chunks = np.ones((2, 10, 2), dtype=np.float32)
+            out = sep.infer(chunks)
+            self.assertEqual(out["vocals"].shape, (2, 10, 2))
+            np.testing.assert_allclose(out["vocals"][:, :8, :], 1.0)
+            np.testing.assert_allclose(out["vocals"][:, 8:, :], 0.0)
+
+    def test_mlx_availability_and_htdemucs_fallback(self):
+        with mock.patch.dict(sys.modules, {"mlx": None, "mlx.core": None, "mlx_audio_separator": None}):
+            self.assertFalse(inference._mlx_available())
+
+        no_metal = types.SimpleNamespace(metal=types.SimpleNamespace(is_available=lambda: False))
+        mlx_pkg = types.ModuleType("mlx")
+        mlx_pkg.core = no_metal
+        with mock.patch.dict(sys.modules, {"mlx": mlx_pkg, "mlx.core": no_metal, "mlx_audio_separator": types.ModuleType("mlx_audio_separator")}):
+            self.assertFalse(inference._mlx_available())
+
+        yes_metal = types.SimpleNamespace(metal=types.SimpleNamespace(is_available=lambda: True))
+        mlx_pkg.core = yes_metal
+        with mock.patch.dict(sys.modules, {"mlx": mlx_pkg, "mlx.core": yes_metal, "mlx_audio_separator": types.ModuleType("mlx_audio_separator")}):
+            with mock.patch.dict(inference.os.environ, {"XZ_DISABLE_MLX": "0"}):
+                self.assertTrue(inference._mlx_available())
+            with mock.patch.dict(inference.os.environ, {"XZ_DISABLE_MLX": "1"}):
+                self.assertFalse(inference._mlx_available())
+
+        torch_mod, _, _, _ = self._make_fake_torch()
+        registry = inference.manifest()
+        record = registry["separators"]["htdemucs"]
+
+        class DummyDemucs:
+            sources = ["drums", "bass", "other", "vocals"]
+            segment = 7.8
+            samplerate = 44100
+            def to(self, device):
+                return self
+            def eval(self):
+                return self
+            def __call__(self, tensor):
+                arr = np.broadcast_to(tensor[:, None, :, :], (tensor.shape[0], 4, 2, tensor.shape[-1])).copy()
+                return types.SimpleNamespace(float=lambda: types.SimpleNamespace(cpu=lambda: types.SimpleNamespace(numpy=lambda: arr)))
+
+        demucs_states = types.ModuleType("demucs.states")
+        demucs_states.load_model = lambda pkg, strict=True: DummyDemucs()
+        demucs_pkg = types.ModuleType("demucs")
+        demucs_pkg.states = demucs_states
+
+        class FakeMx:
+            @staticmethod
+            def array(arr):
+                return arr
+            @staticmethod
+            def eval(arr):
+                pass
+
+        def fake_mlx_demucs(x):
+            return np.stack([x * 0.25, x * 0.0, x * 0.0, x * 0.75], axis=1)
+
+        with mock.patch.dict(sys.modules, {"torch": torch_mod, "demucs": demucs_pkg, "demucs.states": demucs_states}), \
+             mock.patch.object(inference, "_mlx_available", return_value=False), \
+             mock.patch.object(inference, "verified_artifact", side_effect=lambda *a: nullcontext(b"")):
+            sep = inference.HtDemucsSeparator(record, registry, Path("."), Path("."), "mps")
+            self.assertEqual(sep.backend, "torch")
+
+        with mock.patch.dict(sys.modules, {"torch": torch_mod, "demucs": demucs_pkg, "demucs.states": demucs_states}), \
+             mock.patch.object(inference, "_mlx_available", return_value=True), \
+             mock.patch.object(inference, "_load_mlx_htdemucs", return_value=(fake_mlx_demucs, FakeMx)), \
+             mock.patch.object(inference, "verified_artifact", side_effect=lambda *a: nullcontext(b"")):
+            sep = inference.HtDemucsSeparator(record, registry, Path("."), Path("."), "mps")
+            self.assertEqual(sep.backend, "mlx")
+            chunks = np.ones((2, 16, 2), dtype=np.float32) * 0.4
+            sep.begin(chunks[0])
+            out = sep.infer(chunks)
+            self.assertEqual((out["vocals"].shape, out["drums"].shape), ((2, 16, 2), (2, 16, 2)))
+
+        with mock.patch.dict(sys.modules, {"torch": torch_mod, "demucs": demucs_pkg, "demucs.states": demucs_states}), \
+             mock.patch.object(inference, "_mlx_available", return_value=True), \
+             mock.patch.object(inference, "_load_mlx_htdemucs", side_effect=RuntimeError("unsupported layer")), \
+             mock.patch.object(inference, "verified_artifact", side_effect=lambda *a: nullcontext(b"")):
+            sep = inference.HtDemucsSeparator(record, registry, Path("."), Path("."), "mps")
+            self.assertEqual(sep.backend, "torch")
+
+        with mock.patch.dict(sys.modules, {"torch": torch_mod, "demucs": demucs_pkg, "demucs.states": demucs_states}), \
+             mock.patch.object(inference, "_mlx_available", return_value=True), \
+             mock.patch.object(inference, "verified_artifact", side_effect=ValueError("Artifact SHA-256 mismatch")):
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                inference.HtDemucsSeparator(record, registry, Path("."), Path("."), "mps")
 
     def test_mps_memory_fallback_and_band_buckets(self):
         fake_torch = types.SimpleNamespace(mps=types.SimpleNamespace(recommended_max_memory=lambda: 48 * 1024**3))
