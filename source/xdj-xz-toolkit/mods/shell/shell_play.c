@@ -761,7 +761,6 @@ static void render_lane(const struct play_layout *L, const struct xz_shell *u, c
  int32_t elapsed=loaded?xz_shell_elapsed_now(m,deck):-1;
  struct lane_view v={0,sh_axis(zoom_pps[u->zoom<0?0:u->zoom>XZ_SHELL_ZOOM_MAX?XZ_SHELL_ZOOM_MAX:u->zoom],d),playhead_x(u)};
  if(loaded&&sh_has(d,XZ_SHELL_F_ELAPSED)){
-  v.axis=sh_axis_window(v.axis,elapsed,WAVE_W);
   /* Every deck at its microsecond: DECK 3/4 come projected to the frame's instant too (ledger 1e). */
   {double precise=xz_shell_elapsed_precise(m,deck);int64_t us=(int64_t)(precise*1000+(precise<0?-.5:.5));v.head_px=sh_axis_px_us(v.axis,us);}
   int32_t first=lane_ms(&v,WAVE_X),last=lane_ms(&v,WAVE_X+WAVE_W);
@@ -777,13 +776,14 @@ static void render_lane(const struct play_layout *L, const struct xz_shell *u, c
    static const char hint[]="NO STEM WAVE YET \xc2\xb7 3BAND";
    lane_caption(c,WAVE_X+WAVE_W-6-sh_text_width(c,hint,SH_SMALL),ly+lh-tick_h-SH_CAP_SMALL-6,hint,SH_DIM);
   }
-  if(sh_has(d,XZ_SHELL_F_GRID)&&d->grid){
-   uint32_t begin=v.axis.count?v.axis.lo:sh_axis_lower(d->grid,d->grid_count,first);
-   uint32_t end=v.axis.count?v.axis.hi+1:d->grid_count;
-   if((uint64_t)begin+114<end)end=begin+114;
+  if(sh_has(d,XZ_SHELL_F_GRID)&&d->grid&&d->grid_count){
+   uint32_t begin=sh_axis_lower(d->grid,d->grid_count,first);
+   uint32_t end=d->grid_count;
+   if((uint64_t)begin+256<end)end=begin+256;
+   uint32_t b0=(d->grid[0].beat_in_bar>=1&&d->grid[0].beat_in_bar<=4)?d->grid[0].beat_in_bar:1u;
+   uint32_t first_down=(5u-b0)%4u;
    for(uint32_t i=begin;i<end;i++){
     const struct xz_shell_beat *b=&d->grid[i];
-    uint32_t first_down=(5u-d->grid[0].beat_in_bar)%4u;
     uint32_t bar=i>=first_down?1u+(i-first_down)/4u:0;
     if(b->ms<first)continue;
     if(b->ms>last)break;
@@ -822,7 +822,7 @@ static void render_lane(const struct play_layout *L, const struct xz_shell *u, c
    lane_caption(c,WAVE_X+6,ly+tick_h+3,text,SH_LOOP);
   }
   /* beat countdown to the next cue ahead of the playhead, in bars.beats */
-  if(v.axis.grid){
+  if(sh_has(d,XZ_SHELL_F_GRID)&&d->grid&&d->grid_count){
    int32_t next=INT32_MAX;
    if(sh_has(d,XZ_SHELL_F_HOT_CUES))for(int i=0;i<XZ_SHELL_HOT_CUES;i++)if(d->hot_cue[i].set&&d->hot_cue[i].ms>elapsed&&d->hot_cue[i].ms<next)next=d->hot_cue[i].ms;
    if(sh_has(d,XZ_SHELL_F_MEMORY_CUES))for(int i=0;i<d->memory_count&&i<XZ_SHELL_MEMORY_CUES;i++)if(d->memory_cue[i].set&&d->memory_cue[i].ms>elapsed&&d->memory_cue[i].ms<next)next=d->memory_cue[i].ms;
