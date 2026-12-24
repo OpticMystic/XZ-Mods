@@ -29,11 +29,19 @@ void sh_wave_colors(const struct xz_shell_model *m){
 }
 const uint32_t *sh_wave_band_rgb(void){return preview_rgb;}
 enum { SHADES=16 };
-/* BLUE: one blue per column, whitening with the share of highs. */
+/* BLUE: one blue per column, whitening with the share of highs. 24-bit ceil reciprocal matches
+   high*(SHADES-1)/peak bit-identically for all 0<=high<=peak<=255 with zero division per column. */
 static uint16_t blue_shade(int high, int peak) {
- static const uint32_t from=0x0a46c8,to=0xc8e4ff;
- int t=peak>0?high*(SHADES-1)/peak:0;
- return c565(xz_blend(from,to,(unsigned)(t*256/SHADES)));
+ static uint16_t lut[SHADES];
+ static uint32_t recip24[256];
+ if(!recip24[1]){
+  static const uint32_t from=0x0a46c8,to=0xc8e4ff;
+  for(int i=0;i<SHADES;i++)lut[i]=c565(xz_blend(from,to,(unsigned)(i*256/SHADES)));
+  for(unsigned i=1;i<256;i++)recip24[i]=((1u<<24)+i-1u)/i;
+ }
+ int t=peak>0?(int)((uint32_t)(high*(SHADES-1))*recip24[peak>255?255:peak]>>24):0;
+ if(t>=SHADES)t=SHADES-1;
+ return lut[t];
 }
 /* 65536/v, so RGB scales a column to full brightness without dividing. */
 static uint32_t reciprocal(int v) {
@@ -76,8 +84,20 @@ static void band_max(const struct xz_shell_wave *w, uint32_t from, uint32_t to, 
  }
  out[0]=low;out[1]=mid;out[2]=high;
 }
-static void scale_table(int16_t table[256], int size) {
- for(int v=0;v<256;v++)table[v]=(int16_t)(v*size/255);
+static const int16_t *scale_table_for(int size) {
+ enum { SCALE_CACHE=4 };
+ static _Thread_local struct { int valid,size; int16_t table[256]; } cache[SCALE_CACHE];
+ static _Thread_local unsigned next_slot;
+ for(int i=0;i<SCALE_CACHE;i++)if(cache[i].valid&&cache[i].size==size)return cache[i].table;
+ int slot=(int)(next_slot++&(SCALE_CACHE-1));
+ int16_t *t=cache[slot].table;
+ if(size<=0){for(int v=0;v<256;v++)t[v]=(int16_t)(v*size/255);}
+ else{
+  int q=0,rem=0;t[0]=0;
+  for(int v=1;v<256;v++){rem+=size;while(rem>=255){rem-=255;q++;}t[v]=(int16_t)q;}
+ }
+ cache[slot].size=size;cache[slot].valid=1;
+ return t;
 }
 
 /* 65536/sum for the sum of three stems, 1..765. */
@@ -86,18 +106,36 @@ static uint32_t stem_reciprocal(int sum) {
  if(!table[1])for(int i=1;i<766;i++)table[i]=65536u/(uint32_t)i;
  return table[sum<1?1:sum>765?765:sum];
 }
-/* Mirrored about cy, size px each way at full scale. */
+/* Mirrored about cy, size px each way at full scale. Disjoint spans avoid 2x-3x vertical overdraw. */
 static void column_centered(const struct span_canvas *s, int x, int cy, const int16_t *scale, const int band[3], enum xz_shell_wave_color mode) {
  if(mode==XZ_SHELL_WAVE_3BAND){
   if(!(band[0]|band[1]|band[2]))return;
   /* Detail gains are relative 1 : 0.75 : 0.15; preview stacking has its own scale. */
-  int low=scale[band[0]],mid=scale[(band[1]*3+2)/4],high=scale[(band[2]*3+10)/20];
+  int low=scale[band[0]],mid=scale[(band[1]*3+2)>>2],high=scale[((band[2]*3+10)*3277)>>16];
   int outer=sh_max(low,mid),overlap=sh_min(low,mid);
   const uint16_t *ink=band_ink[0];
+  int covered=-1;
   /* Detail bands share an axis: each height is independent. Highs draw in front. */
-  if(band[0]||band[1])vspan(s,x,cy-outer,cy+outer+1,ink[low>mid?0:1]);
-  if(band[0]&&band[1])vspan(s,x,cy-overlap,cy+overlap+1,band_overlap);
-  if(band[2])vspan(s,x,cy-high,cy+high+1,ink[2]);
+  if(band[2]){
+   vspan(s,x,cy-high,cy+high+1,ink[2]);
+   covered=high;
+  }
+  if(band[0]&&band[1]&&overlap>covered){
+   if(covered<0)vspan(s,x,cy-overlap,cy+overlap+1,band_overlap);
+   else{
+    vspan(s,x,cy-overlap,cy-covered,band_overlap);
+    vspan(s,x,cy+covered+1,cy+overlap+1,band_overlap);
+   }
+   covered=overlap;
+  }
+  if((band[0]||band[1])&&outer>covered){
+   uint16_t out_ink=ink[low>mid?0:1];
+   if(covered<0)vspan(s,x,cy-outer,cy+outer+1,out_ink);
+   else{
+    vspan(s,x,cy-outer,cy-covered,out_ink);
+    vspan(s,x,cy+covered+1,cy+outer+1,out_ink);
+   }
+  }
   return;
  }
  int peak=sh_max(band[0],sh_max(band[1],band[2]));
@@ -191,7 +229,7 @@ static void lane_range(struct lane_sampler *s,uint64_t *from,uint64_t *to){
 static void wave_lane_axis(struct xz_canvas c, struct xz_shell_rect r, int amp, const struct xz_shell_wave *w, enum xz_shell_wave_color mode, int64_t first_px, struct sh_wave_axis axis) {
  struct span_canvas s;
  if(!w->columns||!w->count||!w->span_ms||axis.pps<=0||!clip(c,r.x,r.y,r.w,r.h,&s))return;
- int16_t scale[256];scale_table(scale,amp);
+ const int16_t *scale=scale_table_for(amp);
  int cy=r.y+r.h/2;
  int64_t source_start=sh_axis_px(axis,0),start=first_px+s.x0-r.x;
  if(start<source_start)start=source_start;
@@ -211,7 +249,7 @@ void sh_wave_lane(struct xz_canvas c, struct xz_shell_rect r, int amp, const str
 void sh_wave_overview(struct xz_canvas c, struct xz_shell_rect r, const struct xz_shell_wave *w, enum xz_shell_wave_color mode, int played_x) {
  struct span_canvas s;
  if(!w->columns||!w->count||r.w<=0||!clip(c,r.x,r.y,r.w,r.h,&s))return;
- int16_t scale[256];scale_table(scale,r.h);
+ const int16_t *scale=scale_table_for(r.h);
  uint64_t cpp=((uint64_t)w->count<<16)/(uint64_t)r.w;
  if(!cpp)cpp=1;
  for(int x=s.x0;x<s.x1;x++){
@@ -244,7 +282,7 @@ static void stem_inks(const struct xz_shell_model *m, const struct xz_shell_deck
 static const struct xz_shell_column *stem_pick(const struct xz_shell_wave *w, uint32_t from, uint32_t to, int detail) {
  if(to<=from)to=from+1;
  if(to>w->count)to=w->count;
- uint32_t step=!detail&&to-from>16?(to-from)/16:1;
+ uint32_t step=!detail&&to-from>16?(to-from)>>4:1;
  const struct xz_shell_column *best=&w->columns[from];int loudest=-1;
  for(uint32_t i=from;i<to;i+=step){
   const struct xz_shell_column *q=&w->columns[i];
@@ -295,7 +333,7 @@ static const struct xz_shell_column *stem_pick_valid(const struct xz_shell_wave 
  if(!valid)return stem_pick(w,from,to,detail);
  if(to<=from)to=from+1;
  if(to>w->count)to=w->count;
- uint32_t step=!detail&&to-from>16?(to-from)/16:1;
+ uint32_t step=!detail&&to-from>16?(to-from)>>4:1;
  const struct xz_shell_column *best=NULL;int loudest=-1;
  uint32_t checked=0,ok=0;
  for(uint32_t i=from;i<to;i+=step){
@@ -315,7 +353,7 @@ static void stem_lane(const struct xz_shell_model *m, const struct xz_shell_deck
  struct span_canvas s;
  if(axis.pps<=0||!clip(c,r.x,r.y,r.w,r.h,&s))return;
  struct stem_ink k;stem_inks(m,d,0,&k);
- int16_t scale[256];scale_table(scale,amp);
+ const int16_t *scale=scale_table_for(amp);
  int cy=r.y+r.h/2,prev[3]={-1,-1,-1};
  int64_t source_start=sh_axis_px(axis,0),start=first_px+s.x0-r.x;
  if(start<source_start)start=source_start;
@@ -354,7 +392,7 @@ static void stem_overview(const struct xz_shell_model *m, const struct xz_shell_
  struct span_canvas s;
  if(r.w<=0||!clip(c,r.x,r.y,r.w,r.h,&s))return;
  struct stem_ink k[2];stem_inks(m,d,0,&k[0]);stem_inks(m,d,1,&k[1]);
- int16_t scale[256];scale_table(scale,r.h);
+ const int16_t *scale=scale_table_for(r.h);
  uint64_t cpp=((uint64_t)w->count<<16)/(uint64_t)r.w;
  if(!cpp)cpp=1;
  int have_fb=valid&&sh_has(d,XZ_SHELL_F_OVERVIEW)&&d->overview.columns&&d->overview.count;

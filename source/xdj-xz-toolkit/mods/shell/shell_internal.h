@@ -156,6 +156,7 @@ int sh_num_drawable(enum sh_num_face face, const char *s);
 /* Small marks. */
 void sh_triangle(struct xz_canvas c, int cx, int y, int size, int down, uint32_t color);
 void sh_note(struct xz_canvas c, int x, int y, uint32_t color);
+void sh_blit_rgb565_scaled(struct xz_canvas c, const uint16_t *src, int src_side, int x, int y, int dst_w, int dst_h);
 void sh_usb_icon(struct xz_canvas c, int x, int y, uint32_t color);
 void sh_info_icon(struct xz_canvas c, int cx, int cy, uint32_t color);
 /* The side mark, as the owner drew it: a black w x h box centred on cx, cy stands for the unit, with its two

@@ -937,6 +937,45 @@ static void render_zoom(const struct xz_shell *u, const struct xz_shell_model *m
 }
 
 /* ---- bottom deck strip ---- */
+enum { OV_CACHE_W=400, OV_CACHE_H=48 };
+struct ov_cache_key {
+ const struct xz_shell_column *cols;
+ uint32_t count,span_ms,hash;
+ uint32_t colors[3];
+ int w,h,ph_rel,mode,use_stems,stem_muted;
+};
+struct ov_cache_entry {
+ int valid;
+ struct ov_cache_key key;
+ uint16_t pixels[OV_CACHE_W*OV_CACHE_H];
+};
+static _Thread_local struct ov_cache_entry ov_cache[XZ_SHELL_DECKS];
+static uint32_t wave_fingerprint(const struct xz_shell_wave *w) {
+ uint32_t h=2166136261u^w->count;
+ if(!w->columns||!w->count)return h;
+ uint32_t step=w->count<=64u?1u:(w->count>>6);
+ if(!step)step=1u;
+ for(uint32_t i=0;i<w->count;i+=step){
+  const struct xz_shell_column *q=&w->columns[i];
+  uint32_t v=(uint32_t)q->low|((uint32_t)q->mid<<8)|((uint32_t)q->high<<16);
+  h=(h^v)*16777619u;
+ }
+ {
+  const struct xz_shell_column *q=&w->columns[w->count-1];
+  uint32_t v=(uint32_t)q->low|((uint32_t)q->mid<<8)|((uint32_t)q->high<<16);
+  h=(h^v)*16777619u;
+ }
+ return h;
+}
+static void blit_ov_cache(struct xz_canvas c, struct xz_shell_rect ov, const uint16_t *src) {
+ if(!c.p)return;
+ int x0=ov.x<0?-ov.x:0,y0=ov.y<0?-ov.y:0;
+ int x1=ov.x+ov.w>c.width?c.width-ov.x:ov.w,y1=ov.y+ov.h>c.height?c.height-ov.y:ov.h;
+ if(x0>=x1||y0>=y1)return;
+ size_t bytes=(size_t)(x1-x0)*sizeof(uint16_t);
+ for(int yy=y0;yy<y1;yy++)
+  memcpy(c.p+(size_t)(ov.y+yy)*c.stride+(size_t)(ov.x+x0),src+(size_t)yy*(size_t)ov.w+(size_t)x0,bytes);
+}
 static void render_overview(const struct play_layout *L, const struct xz_shell *u, const struct xz_shell_model *m, struct xz_canvas c, const struct xz_shell_deck *d, int deck, int32_t elapsed) {
  struct xz_shell_rect ov=xz_shell_play_rect(m,XZ_SHELL_R_OVERVIEW,deck);
  int chip_y=L->strip.y+L->strip.chip_dy;
@@ -946,9 +985,34 @@ static void render_overview(const struct play_layout *L, const struct xz_shell *
  int ph=timed?overview_x(ov,elapsed,d->total_ms):-1;
  if(timed&&deck<2){int64_t us=(int64_t)(xz_shell_elapsed_precise(m,deck)*1000+.5);ph=ov.x+(int)(us*(ov.w-1)/((int64_t)d->total_ms*1000));}
  char text[16];
- xz_rect(c,ov.x,ov.y,ov.w,ov.h,SH_BLACK);
- xz_rect(c,ov.x,ov.y+ov.h-1,ov.w,1,SH_RAIL);
- if(loaded)sh_deck_overview(c,(struct xz_shell_rect){ov.x,ov.y+1,ov.w,ov.h-1},u,m,d,ph);
+ enum xz_shell_wave_color wmode=sh_deck_wave_color(u,d);
+ int use_stems=loaded&&wmode==XZ_SHELL_WAVE_STEMS&&sh_stem_wave_ready(d);
+ int cacheable=loaded&&(unsigned)deck<XZ_SHELL_DECKS&&ov.w>0&&ov.w<=OV_CACHE_W&&ov.h>1&&ov.h<=OV_CACHE_H&&
+  (use_stems?!d->stems_valid:(sh_has(d,XZ_SHELL_F_OVERVIEW)&&d->overview.columns&&d->overview.count));
+ if(cacheable){
+  const struct xz_shell_wave *w=use_stems?&d->stems:&d->overview;
+  int ph_rel=ph<ov.x?-1:ph>ov.x+ov.w?ov.w:ph-ov.x;
+  struct ov_cache_key key={0};
+  key.cols=w->columns;key.count=w->count;key.span_ms=w->span_ms;key.hash=wave_fingerprint(w);
+  key.w=ov.w;key.h=ov.h;key.ph_rel=ph_rel;key.mode=(int)wmode;key.use_stems=use_stems;
+  if(use_stems){
+   key.stem_muted=sh_has(d,XZ_SHELL_F_STEM_MUTE)?(d->stem_muted&7):0;
+   for(int i=0;i<3;i++)key.colors[i]=sh_stem_bright(m,i);
+  }else for(int i=0;i<3;i++)key.colors[i]=m->wave_band_rgb[i];
+  struct ov_cache_entry *e=&ov_cache[deck];
+  if(!e->valid||memcmp(&e->key,&key,sizeof key)!=0){
+   struct xz_canvas tmp={e->pixels,(size_t)ov.w,ov.w,ov.h,c.theme};
+   xz_rect(tmp,0,0,ov.w,ov.h,SH_BLACK);
+   xz_rect(tmp,0,ov.h-1,ov.w,1,SH_RAIL);
+   sh_deck_overview(tmp,(struct xz_shell_rect){0,1,ov.w,ov.h-1},u,m,d,ph-ov.x);
+   e->key=key;e->valid=1;
+  }
+  blit_ov_cache(c,ov,e->pixels);
+ }else{
+  xz_rect(c,ov.x,ov.y,ov.w,ov.h,SH_BLACK);
+  xz_rect(c,ov.x,ov.y+ov.h-1,ov.w,1,SH_RAIL);
+  if(loaded)sh_deck_overview(c,(struct xz_shell_rect){ov.x,ov.y+1,ov.w,ov.h-1},u,m,d,ph);
+ }
  /* marker row above: hot cue letter chips and memory cue marks */
  if(timed&&sh_has(d,XZ_SHELL_F_MEMORY_CUES))for(int i=0;i<d->memory_count&&i<XZ_SHELL_MEMORY_CUES;i++){
   const struct xz_shell_cue *q=&d->memory_cue[i];
@@ -1005,10 +1069,7 @@ static void render_overview(const struct play_layout *L, const struct xz_shell *
  }else xz_rect(c,ov.x,scale_y,ov.w,1,SH_RAIL);
 }
 static void render_artwork(struct xz_canvas c, const struct xz_shell_deck *d, int x, int y, int side) {
- for(int yy=0;yy<side;yy++)for(int xx=0;xx<side;xx++){
-  uint16_t p=d->artwork[(size_t)(yy*d->artwork_side/side)*d->artwork_side+(size_t)(xx*d->artwork_side/side)];
-  xz_rect(c,x+xx,y+yy,1,1,xz_theme_rgb888(p));
- }
+ sh_blit_rgb565_scaled(c,d->artwork,d->artwork_side,x,y,side,side);
 }
 static void render_strip(const struct play_layout *L, const struct xz_shell *u, const struct xz_shell_model *m, struct xz_canvas c, int deck) {
  const struct strip_layout *S=&L->strip;

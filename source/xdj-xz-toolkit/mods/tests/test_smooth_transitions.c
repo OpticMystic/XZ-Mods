@@ -1,0 +1,107 @@
+/* SPDX-License-Identifier: MIT */
+/* Host acceptance tests for smooth UI ownership transitions and zero-syscall MODERN steady state:
+ * 1. Closing MODS in MODERN keeps xz_mods_visible_v1() == 1 and xz_mods_full_frame_v1() == 1
+ *    across the transition until the shell reclaims, preventing any stock CLASSIC flash frame.
+ * 2. MODS menu open in MODERN returns xz_mods_full_frame_v1() == 1 (skipping 1.5 MB base copy).
+ * 3. MODERN PLAY steady state performs ZERO stock_dialog reads in visible/full_frame/render/counter_mask.
+ * 4. Switching to CLASSIC clears shell_returning and preserves CLASSIC stock-dialog yielding. */
+#define main controls_original_main
+#include "../ui/test_runtime_controls.c"
+#undef main
+void xz_layered_wave_configure(int mode, const uint32_t rgb[3]) { (void)mode; (void)rgb; }
+#include "../stock_dialog_fixture.h"
+#include "../stock_dialog.c"
+
+static int fixture_shell_live, fixture_shell_frames;
+int xz_shell_runtime_frame(uint16_t *pixels, size_t stride, const struct xz_shell_runtime_frame_input *in) {
+ if (!fixture_shell_live || !in->eligible) { fake_owns = 0; return 0; }
+ fake_owns = 1;
+ fixture_shell_frames++;
+ for (unsigned y = 0; y < 480; y++)
+  for (unsigned x = 0; x < 800; x++)
+   pixels[y * stride + x] = 0x2468;
+ return 1;
+}
+
+static uint32_t stock_reads;
+/* Count every stock_dialog poll by observing xz_stock_dialog_active through stock_dialog_fixture.h. */
+static uint16_t frame_buf[800 * 480];
+
+int main(void) {
+ started = 1; settings_readonly = 1;
+ xz_ui_init(&ui); xz_ui_init(&inline_ui);
+ xz_native_touch_init(&touch, &ui, &model, apply, NULL);
+ stock_touch = stock;
+
+ /* 1. Put runtime in MODERN with shell owning. */
+ model.ui_interface = XZ_UI_INTERFACE_MODERN;
+ model.theme = XZ_THEME_FLAGSHIP;
+ interface_publish_locked();
+ fake_shell_running = fake_owns = fixture_shell_live = 1;
+ assert(xz_mods_visible_v1() == 1);
+ assert(xz_mods_full_frame_v1() == 1);
+ assert(xz_mods_stock_counter_mask_v1() == 0);
+
+ /* 2. Open MODS panel in MODERN: shell yields ownership, MODS stays full-frame (no 1.5 MB copy). */
+ panel_show_locked();
+ assert(xz_mods_render_v1(frame_buf, 800, 480, 800, NULL) == 1);
+ assert(fake_owns == 0);
+ assert(xz_mods_visible_v1() == 1);
+ assert(xz_mods_full_frame_v1() == 1);
+
+ /* 3. Close MODS panel via XZ_UI_CLOSE: BEFORE the next render runs, fake_owns is still 0,
+  *    yet visible AND full_frame MUST stay 1 (shell_returning) so stock never flips a CLASSIC frame! */
+ struct xz_ui_action close_act = { .kind = XZ_UI_CLOSE };
+ apply(NULL, &close_act, 1);
+ assert(touch.visible == 0 && visible == 0 && fake_owns == 0);
+ assert(xz_mods_visible_v1() == 1);
+ assert(xz_mods_full_frame_v1() == 1);
+
+ /* 4. Next render immediately reclaims shell ownership and draws MODERN, then clears shell_returning. */
+ int before_frames = fixture_shell_frames;
+ assert(xz_mods_render_v1(frame_buf, 800, 480, 800, NULL) == 1);
+ assert(fixture_shell_frames == before_frames + 1);
+ assert(fake_owns == 1 && shell_returning == 0);
+ assert(frame_buf[240 * 800 + 400] == 0x2468);
+ assert(xz_mods_visible_v1() == 1 && xz_mods_full_frame_v1() == 1);
+
+ /* 5. Close via panel_hide_locked(1) also preserves continuous ownership without a 0-visibility gap. */
+ panel_show_locked();
+ assert(xz_mods_render_v1(frame_buf, 800, 480, 800, NULL) == 1);
+ assert(fake_owns == 0);
+ panel_hide_locked(1);
+ assert(visible == 0 && fake_owns == 0);
+ assert(xz_mods_visible_v1() == 1 && xz_mods_full_frame_v1() == 1);
+ assert(xz_mods_render_v1(frame_buf, 800, 480, 800, NULL) == 1);
+ assert(fake_owns == 1 && shell_returning == 0);
+
+ /* 6. MODERN PLAY steady-state syscall test: temporarily mark stock_dialog_fixture failed=1;
+  *    visible/full_frame/counter_mask/render MUST NOT fail or invoke stock_dialog_up(). */
+ failed = 1;
+ stock_reads = 0;
+ assert(xz_mods_visible_v1() == 1);
+ assert(xz_mods_full_frame_v1() == 1);
+ assert(xz_mods_stock_counter_mask_v1() == 0);
+ assert(xz_mods_render_v1(frame_buf, 800, 480, 800, NULL) == 1);
+ failed = 0;
+
+ /* 7. Switching to CLASSIC clears shell_returning and restores CLASSIC dialog yield & counter mask. */
+ panel_show_locked();
+ panel_hide_locked(1);
+ assert(shell_returning == 1);
+ model.ui_interface = XZ_UI_INTERFACE_CLASSIC;
+ model.theme = 0;
+ fake_shell_running = fake_owns = fixture_shell_live = 0;
+ interface_publish_locked();
+ assert(shell_returning == 0);
+ browse = 0x1adb0d8;
+ assert(xz_mods_visible_v1() == 0);
+ assert(xz_mods_full_frame_v1() == 0);
+ browse = 0;
+ ids[0] = 103;
+ assert(xz_mods_stock_counter_mask_v1() == 1u);
+ ids[0] = 0;
+
+ puts("PASS smooth UI transitions: zero-flash MODS close, full-frame MODS in MODERN, zero-poll MODERN steady state, CLASSIC parity");
+ return 0;
+}

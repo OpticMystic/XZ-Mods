@@ -1,5 +1,6 @@
 #include "shell_internal.h"
 #include "shell_font.h"
+#include "../ui/font_atlas.h"
 #include <string.h>
 
 #define SH_NO_LIMIT 4096
@@ -20,11 +21,37 @@ void sh_text_fit(struct xz_canvas c, int x, int y, int width, const char *s, enu
  if(!s||width<=0)return;
  if(sh_text_width(c,s,face)<=width&&strlen(s)<sizeof(buffer)){sh_text(c,x,y,s,face,color);return;}
  int room=width-sh_text_width(c,"...",face);
- while(*s&&used<sizeof(buffer)-5){
-  size_t step=utf8_step(s);
-  memcpy(buffer+used,s,step);buffer[used+step]=0;
-  if(sh_text_width(c,buffer,face)>room)break;
-  used+=step;s+=step;
+ if(room>0&&!xz_theme_pixel_text(c.theme)){
+  int f=face>1?1:0,acc=0;
+  const char *p=s;
+  while(*p&&used<sizeof(buffer)-5){
+   const char *next=p;
+   unsigned char ch0=(unsigned char)*next++;
+   unsigned ch=ch0;
+   if(ch0>=0xc2&&ch0<=0xf4){
+    unsigned need=ch0<0xe0?1:ch0<0xf0?2:3,value=ch0&((1u<<(6-need))-1),bad=0;
+    for(unsigned i=0;i<need;i++){
+     if(((unsigned char)*next&0xc0)!=0x80){bad=1;break;}
+     value=(value<<6)|((unsigned char)*next++&63);
+    }
+    ch=bad?'?':value;
+   }
+   size_t step=(size_t)(next-p);
+   unsigned cp=ch>=32&&ch<=255?ch:'?';
+   int adv=xz_font_glyphs[f][cp-32].advance;
+   if(acc+adv>room)break;
+   acc+=adv;
+   memcpy(buffer+used,p,step);used+=step;p=next;
+  }
+  buffer[used]=0;
+ }else{
+  while(*s&&used<sizeof(buffer)-5){
+   size_t step=utf8_step(s);
+   memcpy(buffer+used,s,step);buffer[used+step]=0;
+   if(sh_text_width(c,buffer,face)>room)break;
+   used+=step;s+=step;
+  }
+  buffer[used]=0;
  }
  size_t cut=used;
  while(cut>used/2&&buffer[cut-1]!=' ')cut--;
@@ -118,6 +145,30 @@ void sh_note(struct xz_canvas c, int x, int y, uint32_t color) {
  xz_disc(c,x+3,y+10,3,color);
  xz_rect(c,x+5,y,2,10,color);
  xz_line16(c,(x+6)*16,y*16,(x+10)*16,(y+4)*16,24,color);
+}
+/* Nearest-neighbor RGB565 blit: bit-identical to per-pixel xz_rect(xz_theme_rgb888(p)) with zero
+   per-pixel division or colour round-trip. */
+void sh_blit_rgb565_scaled(struct xz_canvas c, const uint16_t *src, int src_side, int x, int y, int dst_w, int dst_h) {
+ if(!c.p||!src||src_side<=0||dst_w<=0||dst_h<=0)return;
+ int x0=x<0?-x:0,y0=y<0?-y:0;
+ int x1=x+dst_w>c.width?c.width-x:dst_w,y1=y+dst_h>c.height?c.height-y:dst_h;
+ if(x0>=x1||y0>=y1)return;
+ int span=x1-x0;
+ if(span<=256){
+  uint16_t map_x[256];
+  for(int i=0;i<span;i++)map_x[i]=(uint16_t)((x0+i)*src_side/dst_w);
+  for(int yy=y0;yy<y1;yy++){
+   const uint16_t *srow=src+(size_t)(yy*src_side/dst_h)*(size_t)src_side;
+   uint16_t *drow=c.p+(size_t)(y+yy)*c.stride+(size_t)(x+x0);
+   for(int i=0;i<span;i++)drow[i]=srow[map_x[i]];
+  }
+  return;
+ }
+ for(int yy=y0;yy<y1;yy++){
+  const uint16_t *srow=src+(size_t)(yy*src_side/dst_h)*(size_t)src_side;
+  uint16_t *drow=c.p+(size_t)(y+yy)*c.stride+(size_t)x;
+  for(int xx=x0;xx<x1;xx++)drow[xx]=srow[xx*src_side/dst_w];
+ }
 }
 void sh_usb_icon(struct xz_canvas c, int x, int y, uint32_t color) {
  xz_rect(c,x+4,y+2,2,10,color);

@@ -1445,6 +1445,10 @@ static void *framebuffer_presenter(void *unused) {
         log_line("ERROR framebuffer presenter mmap failed");
         return NULL;
     }
+    uint8_t *scanout = mapping;
+    if (var.yoffset && (uint64_t)(var.yoffset + 480u) * (uint64_t)fix.line_length <= (uint64_t)fix.smem_len) {
+        scanout = mapping + (size_t)var.yoffset * (size_t)fix.line_length;
+    }
     log_line("FRAMEBUFFER_BG_SCANOUT_PRESENTER_STARTED target_hz=60 mode=800x480x1");
     __atomic_store_n(&overlay_file_enabled, access("/tmp/xz_overlay_enabled", F_OK) == 0, __ATOMIC_RELEASE);
     if (xz_frame_copy_initialize()) log_line("FRAME_COPY_LIBC_READY aligned RGB565 buffer");
@@ -1469,7 +1473,7 @@ static void *framebuffer_presenter(void *unused) {
         int overlay_enabled = overlay_is_active();
         if(dp_state){
             prepared=NULL;
-            if(dp_state==1)dp_consume(mapping,fix.line_length,overlay_enabled,&presented_sequence);
+            if(dp_state==1)dp_consume(scanout,fix.line_length,overlay_enabled,&presented_sequence);
             if(dp_state==2)dp_drain();
             write_runtime_stats_if_due();
             continue;
@@ -1499,7 +1503,7 @@ static void *framebuffer_presenter(void *unused) {
                 last_present_started = started;
                 xz_pt_copy_begin(sequence, fix.line_length == 1600u);
                 uint64_t copy_start = monotonic_us();
-                xz_frame_copy_present(mapping, fix.line_length, prepared);
+                xz_frame_copy_present(scanout, fix.line_length, prepared);
                 uint64_t copy_us = monotonic_us() - copy_start;
                 xz_pt_copy_end();
                 copy_total += copy_us; copy_samples++;

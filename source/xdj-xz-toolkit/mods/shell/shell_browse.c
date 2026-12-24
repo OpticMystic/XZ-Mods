@@ -581,11 +581,7 @@ static void deck_badge(struct xz_canvas c, int x, int y, int deck, uint32_t fill
  sh_text_center(c,x+7,y+3,text,SH_SMALL,ink);
 }
 static void render_thumb(struct xz_canvas c, const uint16_t *art, int art_side, int x, int y, int side) {
- if(!art||art_side<=0||side<=0)return;
- for(int yy=0;yy<side;yy++)for(int xx=0;xx<side;xx++){
-  uint16_t p=art[(size_t)(yy*art_side/side)*(size_t)art_side+(size_t)(xx*art_side/side)];
-  xz_rect(c,x+xx,y+yy,1,1,xz_theme_rgb888(p));
- }
+ sh_blit_rgb565_scaled(c,art,art_side,x,y,side,side);
 }
 static void render_load_chip(const struct xz_shell *u, const struct xz_shell_model *m, struct xz_canvas c) {
  struct xz_shell_rect l=xz_shell_browse_rect(u,m,XZ_SHELL_BR_LOAD,0);
