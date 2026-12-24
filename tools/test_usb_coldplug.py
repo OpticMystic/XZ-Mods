@@ -391,18 +391,216 @@ class LiveInsertPolicyTest(unittest.TestCase):
                 self.assertIn('LIVE_INSERT_DEFER', out)
 
     def test_defer_runs_after_exact_match_and_before_side_effects(self):
-        main = LOADER.read_text().split('=== XDJ-XZ Diagnostic Native Loader v3', 1)[1]
+        text = LOADER.read_text()
+        self.assertIn('stage_auto_bridge ||', text.split('stage_core_helpers() {', 1)[1].split('\n}', 1)[0])
+        main = text.split('=== XDJ-XZ Diagnostic Native Loader v3', 1)[1]
         exact = main.index('Exact runtime already applied this boot:')
         defer = main.index('live_insert_should_defer "$PAYLOAD_ROOT" "$APPLIED_FLAG"')
-        bridge = main.index('stage_auto_bridge ||')
+        stage = main.index('if ! stage_optional_assets; then')
         net = main.index('\nconfigure_vj_network\n')
         telnet = main.index('\nstart_telnet\n')
         kill = main.index('killall -9 rbp')
         self.assertLess(exact, defer)
-        self.assertLess(defer, bridge)
+        self.assertLess(defer, stage)
         self.assertLess(defer, net)
         self.assertLess(defer, telnet)
         self.assertLess(defer, kill)
+
+
+class FastBootStagingTest(unittest.TestCase):
+    """Exercise orchestrator.sh fast-boot helpers (parallel staging, single-pass MD5, readiness polling)."""
+
+    @staticmethod
+    def _functions_src():
+        text = LOADER.read_text(encoding='utf-8')
+        before_ram = text.split('# LOADER_RAM_BEGIN\n', 1)[0]
+        after_ram = text.split('# LOADER_RAM_END\n', 1)[1]
+        return before_ram + after_ram.split('\nlog "=== XDJ-XZ Diagnostic Native Loader v3', 1)[0] + '\n'
+
+    @staticmethod
+    def _md5(data: bytes) -> str:
+        import hashlib
+        return hashlib.md5(data).hexdigest()
+
+    def _shells(self):
+        shells = [('bash', [BASH])]
+        if os.name != 'nt':
+            for name, cmd in (('dash', ['dash']), ('busybox', ['busybox', 'sh'])):
+                if shutil.which(cmd[0]):
+                    shells.append((name, cmd))
+        return shells
+
+    def _run_sh(self, shell_cmd, body: str):
+        with tempfile.TemporaryDirectory(prefix='xz-fastboot-') as td:
+            root = Path(td)
+            r = root.as_posix()
+            prelude = f'#!/bin/sh\nset -- "{r}/usb"\n' + self._functions_src() + f'''
+OUT="{r}/usb/XZ_RUNTIME"
+LOG="$OUT/session.txt"
+mkdir -p "$OUT" "{r}/pdj" "{r}/shm" "{r}/gui_target"
+RBP="{r}/pdj/rbp"
+RBP_NEXT="{r}/pdj/rbp.xzmod"
+PAYLOAD_ROOT="{r}/payload"
+mkdir -p "$PAYLOAD_ROOT/tools/auto-bridge" "$PAYLOAD_ROOT/gui" "$PAYLOAD_ROOT/branding"
+SOURCE_RBP="$PAYLOAD_ROOT/rbp.patched"
+EXPECTED_MD5_FILE="$PAYLOAD_ROOT/rbp.patched.md5"
+SOURCE_GUI="$PAYLOAD_ROOT/gui/imagedata.dat"
+EXPECTED_GUI_MD5_FILE="$PAYLOAD_ROOT/gui/imagedata.dat.md5"
+GUI_RAM="{r}/shm/xz_imagedata.dat"
+GUI_STAGE="$GUI_RAM.next"
+GUI_TARGET="{r}/gui_target/imagedata.dat"
+SOURCE_FB_TOOL="$PAYLOAD_ROOT/tools/xz-fb-overlay"
+FB_TOOL_RAM="{r}/shm/xz-fb-overlay"
+SOURCE_HOOK="$PAYLOAD_ROOT/tools/libxz-directfb-hook.so"
+EXPECTED_HOOK_MD5_FILE="$PAYLOAD_ROOT/tools/libxz-directfb-hook.so.md5"
+HOOK_RAM="{r}/shm/libxz-directfb-hook.so"
+SOURCE_MODS="$PAYLOAD_ROOT/tools/libxz-mods.so"
+MODS_RAM="{r}/shm/libxz-mods.so"
+MODS_MODE=""
+MODS_EXPECTED=""
+SOURCE_GUI_IP_PATCH="$PAYLOAD_ROOT/tools/xz-gui-ip-patch"
+EXPECTED_GUI_IP_PATCH_MD5_FILE="$PAYLOAD_ROOT/tools/xz-gui-ip-patch.md5"
+GUI_IP_PATCH_RAM="{r}/shm/xz-gui-ip-patch"
+NETWORK_TOOLS_RAM="{r}/shm"
+DJLINK_RAM="{r}/shm/xz-djlink"
+LINK_RAM="{r}/shm/xz-link"
+LIVESTEMS_RAM="{r}/shm/xz-livestems"
+APPLIED_FLAG="{r}/applied"
+STAGE_STATE="{r}/shm/stage"
+mkdir -p "$STAGE_STATE"
+ROOT="{r}"
+'''
+            script = root / 'driver.sh'
+            script.write_text(prelude + '\n' + body + '\n', encoding='utf-8', newline='\n')
+            return subprocess.run([*shell_cmd, script.as_posix()], text=True, capture_output=True, timeout=20)
+
+    def test_loader_static_contracts(self):
+        raw = LOADER.read_bytes()
+        self.assertTrue(raw.startswith(b'#!/bin/sh\n'))
+        self.assertNotIn(b'\r', raw)
+        self.assertEqual(raw.count(b'if false; then # XZ Mods: selected version is pinned; skip OTA apply'), 1)
+        for marker in (
+            b'# LOADER_RAM_BEGIN',
+            b'# PRIVATE_AUTO_BRIDGE_BEGIN',
+            b'# USB_COLDPLUG_BEGIN',
+            b'# EDB_REGISTRY_BEGIN',
+            b'# LIVE_INSERT_BEGIN',
+            b'5d5f74ff16806aad2b2e97bac765808d',
+            b'5758787588f11479dbcca905f294ea69',
+            b'ba080b47a9a12ec4dc11eb37807b0533',
+        ):
+            self.assertIn(marker, raw)
+        for name, cmd in self._shells():
+            with self.subTest(shell=name):
+                subprocess.run([*cmd, '-n', LOADER.as_posix()], check=True)
+
+    def test_stage_verified_file_and_network_pair_atomicity(self):
+        good = b'verified-ram-binary'
+        good_md5 = self._md5(good)
+        pair_a, pair_b = b'udhcpc-bin', b'lease-script'
+        body = f'''
+printf '%s' 'verified-ram-binary' > "$ROOT/src.bin"
+stage_verified_file "$ROOT/src.bin" "$ROOT/shm/good.bin" "{good_md5}" 755 || exit 11
+[ -f "$ROOT/shm/good.bin" ] && [ ! -e "$ROOT/shm/good.bin.next" ] || exit 12
+if stage_verified_file "$ROOT/src.bin" "$ROOT/shm/bad.bin" "00000000000000000000000000000000" 755; then exit 13; fi
+[ ! -e "$ROOT/shm/bad.bin" ] && [ ! -e "$ROOT/shm/bad.bin.next" ] || exit 14
+
+printf '%s' 'udhcpc-bin' > "$PAYLOAD_ROOT/tools/xz-network-udhcpc"
+printf '%s  xz-network-udhcpc\\n' '{self._md5(pair_a)}' > "$PAYLOAD_ROOT/tools/xz-network-udhcpc.md5"
+printf '%s' 'lease-script' > "$PAYLOAD_ROOT/tools/xz-network-lease-event"
+printf '%s  xz-network-lease-event\\n' 'deadbeefdeadbeefdeadbeefdeadbeef' > "$PAYLOAD_ROOT/tools/xz-network-lease-event.md5"
+if stage_network_tools; then exit 15; fi
+[ ! -e "$NETWORK_TOOLS_RAM/xz-network-udhcpc" ] && [ ! -e "$NETWORK_TOOLS_RAM/xz-network-lease-event" ] || exit 16
+printf '%s  xz-network-lease-event\\n' '{self._md5(pair_b)}' > "$PAYLOAD_ROOT/tools/xz-network-lease-event.md5"
+stage_network_tools || exit 17
+[ -f "$NETWORK_TOOLS_RAM/xz-network-udhcpc" ] && [ -f "$NETWORK_TOOLS_RAM/xz-network-lease-event" ] || exit 18
+'''
+        for name, cmd in self._shells():
+            with self.subTest(shell=name):
+                res = self._run_sh(cmd, body)
+                self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+
+    def test_parallel_staging_barrier_and_rollback(self):
+        rbp = b'RBP-ELF-PAYLOAD-' * 64
+        hook = b'HOOK-SO-' * 32
+        mods = b'MODS-SO-' * 48
+        udhcpc, lease, djlink, link, live = b'UDHCPC', b'LEASE', b'DJLINK', b'LINK', b'LIVE'
+        gui = b'STOCK-GUI-' * 64
+        body = f'''
+printf '%s' '{rbp.decode()}' > "$SOURCE_RBP"
+printf '%s  rbp.patched\\n' '{self._md5(rbp)}' > "$EXPECTED_MD5_FILE"
+printf '%s' '{hook.decode()}' > "$SOURCE_HOOK"
+printf '%s  libxz-directfb-hook.so\\n' '{self._md5(hook)}' > "$EXPECTED_HOOK_MD5_FILE"
+printf '%s' '{mods.decode()}' > "$SOURCE_MODS"
+printf '%s  libxz-mods.so\\n' '{self._md5(mods)}' > "$PAYLOAD_ROOT/tools/libxz-mods.so.md5"
+printf 'experimental\\n' > "$PAYLOAD_ROOT/mods-mode"
+printf '%s' '{udhcpc.decode()}' > "$PAYLOAD_ROOT/tools/xz-network-udhcpc"
+printf '%s  xz-network-udhcpc\\n' '{self._md5(udhcpc)}' > "$PAYLOAD_ROOT/tools/xz-network-udhcpc.md5"
+printf '%s' '{lease.decode()}' > "$PAYLOAD_ROOT/tools/xz-network-lease-event"
+printf '%s  xz-network-lease-event\\n' '{self._md5(lease)}' > "$PAYLOAD_ROOT/tools/xz-network-lease-event.md5"
+printf '%s' '{djlink.decode()}' > "$PAYLOAD_ROOT/tools/xz-djlink"
+printf '%s  xz-djlink\\n' '{self._md5(djlink)}' > "$PAYLOAD_ROOT/tools/xz-djlink.md5"
+printf '%s' '{link.decode()}' > "$PAYLOAD_ROOT/tools/xz-link-peer"
+printf '%s  xz-link-peer\\n' '{self._md5(link)}' > "$PAYLOAD_ROOT/tools/xz-link-peer.md5"
+printf '%s' '{live.decode()}' > "$PAYLOAD_ROOT/tools/xz-livestems"
+printf '%s  xz-livestems\\n' '{self._md5(live)}' > "$PAYLOAD_ROOT/tools/xz-livestems.md5"
+printf '%s' '{gui.decode()}' > "$GUI_TARGET"
+cat > "$PAYLOAD_ROOT/branding/apply.sh" <<'EOF'
+#!/bin/sh
+printf 'BRANDED' >> "$1"
+EOF
+(cd "$PAYLOAD_ROOT/branding" && md5sum apply.sh > MD5SUMS)
+
+stage_auto_bridge() {{ return 0; }}
+fw_printenv() {{ printf 'ti_tsc=1\\njoglcd=rt\\nrootfs=ubifs\\n'; }}
+ifconfig() {{ printf 'inet addr:169.254.1.2  Bcast:169.254.255.255\\n'; }}
+mount() {{ [ "$1" = "--bind" ] && cp "$2" "$3"; return 0; }}
+umount() {{ return 0; }}
+
+stage_optional_assets || exit 21
+[ "$SOURCE_MD5" = "{self._md5(rbp)}" ] && [ "$MODS_MODE" = "experimental" ] && [ "$MODS_EXPECTED" = "{self._md5(mods)}" ] || exit 22
+[ "$tsc_option" = "-t" ] && [ "$joglcd_option" = "-r" ] && [ -z "$nfs_options" ] || exit 23
+[ -f "$RBP_NEXT" ] && [ ! -e "$RBP" ] || exit 24
+grep -q "GUI_RUNTIME_PROOF:" "$LOG" && grep -q "XZ_MODS_BRANDING:" "$LOG" || exit 25
+
+# Corrupt a single critical manifest -> barrier MUST fail and remove staged cold-boot temp files
+printf 'badbadbadbadbadbadbadbadbadbadba  libxz-mods.so\\n' > "$PAYLOAD_ROOT/tools/libxz-mods.so.md5"
+if stage_optional_assets; then exit 26; fi
+[ ! -e "$RBP_NEXT" ] && [ ! -e "$GUI_STAGE" ] && [ ! -e "$GUI_RAM" ] && [ ! -e "$HOOK_RAM" ] && [ ! -e "$MODS_RAM" ] || exit 27
+'''
+        for name, cmd in self._shells():
+            with self.subTest(shell=name):
+                res = self._run_sh(cmd, body)
+                self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+
+    def test_wait_for_rbp_ready_and_collect_options(self):
+        doom = b'DOOM-ELF'
+        body = f'''
+t0=$(date +%s)
+( exit 0 ) &
+dead_pid=$!
+wait "$dead_pid"
+if wait_for_rbp_ready "$dead_pid" 5; then exit 31; fi
+t1=$(date +%s)
+[ $((t1 - t0)) -le 1 ] || exit 32
+
+fw_printenv() {{ printf 'ti_tsc=1\\njoglcd=rt\\nrootfs=nfs\\nlanhub_host_port=7777\\n'; }}
+collect_rbp_options
+[ "$tsc_option" = "-t" ] && [ "$joglcd_option" = "-r" ] && [ "$nfs_options" = "-a -h7777" ] || exit 33
+
+printf 'mods' > "$SOURCE_MODS"
+printf '%s' '{doom.decode()}' > "$PAYLOAD_ROOT/tools/xz-doom"
+printf '%s  xz-doom\\n' '{self._md5(doom)}' > "$PAYLOAD_ROOT/tools/xz-doom.md5"
+printf 'corrupt' > "$PAYLOAD_ROOT/tools/xz-support"
+printf '00000000000000000000000000000000  xz-support\\n' > "$PAYLOAD_ROOT/tools/xz-support.md5"
+stage_verified_file "$PAYLOAD_ROOT/tools/xz-doom" "$ROOT/shm/xz-doom" "{self._md5(doom)}" 700 || exit 34
+if stage_verified_file "$PAYLOAD_ROOT/tools/xz-support" "$ROOT/shm/xz-support" "00000000000000000000000000000000" 700; then exit 35; fi
+[ -f "$ROOT/shm/xz-doom" ] && [ ! -e "$ROOT/shm/xz-support" ] && [ ! -e "$ROOT/shm/xz-support.next" ] || exit 36
+'''
+        for name, cmd in self._shells():
+            with self.subTest(shell=name):
+                res = self._run_sh(cmd, body)
+                self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
 
 
 if __name__ == '__main__':

@@ -58,8 +58,35 @@ LOADER_LOCK="/tmp/xz_mod_loader_lock"
 PAYLOAD_LOOP=""
 PAYLOAD_MOUNTED=0
 LOADER_LOCK_OWNED=0
+STAGE_STATE=""
+RBP_OPTIONS_COLLECTED=0
+BG_PIDS=""
 
 mkdir -p "$OUT" 2>/dev/null
+
+# Probe sub-second sleep once (BusyBox 1.20 may have usleep, float sleep, or integer sleep only).
+SHORT_SLEEP_MODE="int"
+if usleep 10000 2>/dev/null; then
+    SHORT_SLEEP_MODE="usleep"
+elif sleep 0.01 2>/dev/null; then
+    SHORT_SLEEP_MODE="float"
+fi
+
+nap_200ms() {
+    case "$SHORT_SLEEP_MODE" in
+        usleep) usleep 200000 ;;
+        float)  sleep 0.2 ;;
+        *)      sleep 1 ;;
+    esac
+}
+
+ticks_for_seconds() {
+    if [ "$SHORT_SLEEP_MODE" = int ]; then
+        echo "$1"
+    else
+        echo $(($1 * 5))
+    fi
+}
 
 log() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$LOG" 2>/dev/null
@@ -115,8 +142,37 @@ file_md5() {
     md5sum "$1" 2>/dev/null | awk '{print $1}'
 }
 
+file_size() {
+    ls -lL "$1" 2>/dev/null | awk 'NR == 1 {print $5}'
+}
+
+flush_stage_logs() {
+    [ -n "$STAGE_STATE" ] && [ -d "$STAGE_STATE" ] || return 0
+    for fsl_part in rbp libs helpers gui deferred diag; do
+        if [ -f "$STAGE_STATE/$fsl_part.log" ]; then
+            cat "$STAGE_STATE/$fsl_part.log" >> "$LOG" 2>/dev/null
+            rm -f "$STAGE_STATE/$fsl_part.log"
+        fi
+    done
+}
+
 cleanup_payload() {
     cd /
+    if [ -n "$BG_PIDS" ]; then
+        for cp_bg in $BG_PIDS; do
+            kill "$cp_bg" 2>/dev/null
+        done
+        for cp_bg in $BG_PIDS; do
+            wait "$cp_bg" 2>/dev/null
+        done
+        BG_PIDS=""
+        rm -f "$RBP_NEXT" "$GUI_STAGE"
+        for cp_g in xz-doom doom1.wad xz-updater xz-runtime-smoke xz-pc-wave-receive xz-support; do
+            rm -f "/dev/shm/$cp_g.next"
+        done
+    fi
+    flush_stage_logs
+    [ -n "$STAGE_STATE" ] && rm -rf "$STAGE_STATE" 2>/dev/null
     if [ "$LOADER_LOCK_OWNED" = 1 ]; then
         rm -f "$APPLYING_FLAG"
         rmdir "$LOADER_LOCK" 2>/dev/null
@@ -159,13 +215,17 @@ pin_own_payload() {
 legacy_loader_running() {
     # Early-boot legacy scripts release APPLYING_FLAG before their delayed
     # restart. Wait for that script as well so it cannot restart over us.
+    ll_nl='
+'
     for proc_cmdline in /proc/[0-9]*/cmdline; do
         other_pid=${proc_cmdline#/proc/}
         other_pid=${other_pid%/cmdline}
         [ "$other_pid" != "$$" ] || continue
         [ ! -d "/dev/shm/xz-boot-payload-$other_pid" ] || continue
         arguments=$(tr '\000' '\n' < "$proc_cmdline" 2>/dev/null)
-        printf '%s\n' "$arguments" | grep -Eq '(^|/)autoexec\.sh$' && return 0
+        case "${ll_nl}${arguments}${ll_nl}" in
+            *"${ll_nl}autoexec.sh${ll_nl}"*|*"/autoexec.sh${ll_nl}"*) return 0 ;;
+        esac
     done
     return 1
 }
@@ -206,7 +266,14 @@ start_telnet() {
         exec telnetd -p 2323 -l /bin/sh
     ) >/tmp/xz_telnetd.log 2>&1 &
     TELNET_PID=$!
-    sleep 1
+    tn_ticks=$(ticks_for_seconds 1)
+    tn_i=0
+    while [ "$tn_i" -lt "$tn_ticks" ]; do
+        kill -0 "$TELNET_PID" 2>/dev/null || break
+        awk 'NR > 1 && $4 == "0A" && substr($2, length($2) - 4) == ":0913" { f = 1; exit } END { exit !f }' /proc/net/tcp 2>/dev/null && break
+        nap_200ms
+        tn_i=$((tn_i + 1))
+    done
     if kill -0 "$TELNET_PID" 2>/dev/null; then
         log "Telnet daemon alive (PID $TELNET_PID, TCP 2323, bind all interfaces)."
     else
@@ -223,20 +290,40 @@ stage_auto_bridge() {
     mkdir -p "$auto_root" || return 1
     [ "$(cd -P "$auto_root" && pwd -P)" = "$auto_root" ] || return 1
     if [ ! -f "$auto_root/xz-auto-bridge" ]; then
-        [ "$(file_md5 "$PAYLOAD_ROOT/tools/auto-bridge/xz-auto-bridge")" = 5d5f74ff16806aad2b2e97bac765808d ] || return 1
-        cp "$PAYLOAD_ROOT/tools/auto-bridge/xz-auto-bridge" "$auto_root/xz-auto-bridge" || return 1
+        rm -f "$auto_root/xz-auto-bridge.next"
+        cp "$PAYLOAD_ROOT/tools/auto-bridge/xz-auto-bridge" "$auto_root/xz-auto-bridge.next" || { rm -f "$auto_root/xz-auto-bridge.next"; return 1; }
+        if [ "$(file_md5 "$auto_root/xz-auto-bridge.next")" != 5d5f74ff16806aad2b2e97bac765808d ]; then
+            rm -f "$auto_root/xz-auto-bridge.next"
+            return 1
+        fi
+        chmod 700 "$auto_root/xz-auto-bridge.next" || { rm -f "$auto_root/xz-auto-bridge.next"; return 1; }
+        mv -f "$auto_root/xz-auto-bridge.next" "$auto_root/xz-auto-bridge" || { rm -f "$auto_root/xz-auto-bridge.next"; return 1; }
+    else
+        [ ! -L "$auto_root/xz-auto-bridge" ] && [ "$(file_md5 "$auto_root/xz-auto-bridge")" = 5d5f74ff16806aad2b2e97bac765808d ] || return 1
     fi
-    [ ! -L "$auto_root/xz-auto-bridge" ] && [ "$(file_md5 "$auto_root/xz-auto-bridge")" = 5d5f74ff16806aad2b2e97bac765808d ] || return 1
     if [ ! -f "$auto_root/xz_hub_depth.ko" ]; then
-        [ "$(file_md5 "$PAYLOAD_ROOT/tools/auto-bridge/xz_hub_depth.ko")" = 5758787588f11479dbcca905f294ea69 ] || return 1
-        cp "$PAYLOAD_ROOT/tools/auto-bridge/xz_hub_depth.ko" "$auto_root/xz_hub_depth.ko" || return 1
+        rm -f "$auto_root/xz_hub_depth.ko.next"
+        cp "$PAYLOAD_ROOT/tools/auto-bridge/xz_hub_depth.ko" "$auto_root/xz_hub_depth.ko.next" || { rm -f "$auto_root/xz_hub_depth.ko.next"; return 1; }
+        if [ "$(file_md5 "$auto_root/xz_hub_depth.ko.next")" != 5758787588f11479dbcca905f294ea69 ]; then
+            rm -f "$auto_root/xz_hub_depth.ko.next"
+            return 1
+        fi
+        mv -f "$auto_root/xz_hub_depth.ko.next" "$auto_root/xz_hub_depth.ko" || { rm -f "$auto_root/xz_hub_depth.ko.next"; return 1; }
+    else
+        [ ! -L "$auto_root/xz_hub_depth.ko" ] && [ "$(file_md5 "$auto_root/xz_hub_depth.ko")" = 5758787588f11479dbcca905f294ea69 ] || return 1
     fi
-    [ ! -L "$auto_root/xz_hub_depth.ko" ] && [ "$(file_md5 "$auto_root/xz_hub_depth.ko")" = 5758787588f11479dbcca905f294ea69 ] || return 1
     if [ ! -f "$auto_root/detach" ]; then
-        [ "$(file_md5 "$PAYLOAD_ROOT/tools/auto-bridge/detach")" = ba080b47a9a12ec4dc11eb37807b0533 ] || return 1
-        cp "$PAYLOAD_ROOT/tools/auto-bridge/detach" "$auto_root/detach" || return 1
+        rm -f "$auto_root/detach.next"
+        cp "$PAYLOAD_ROOT/tools/auto-bridge/detach" "$auto_root/detach.next" || { rm -f "$auto_root/detach.next"; return 1; }
+        if [ "$(file_md5 "$auto_root/detach.next")" != ba080b47a9a12ec4dc11eb37807b0533 ]; then
+            rm -f "$auto_root/detach.next"
+            return 1
+        fi
+        chmod 700 "$auto_root/detach.next" || { rm -f "$auto_root/detach.next"; return 1; }
+        mv -f "$auto_root/detach.next" "$auto_root/detach" || { rm -f "$auto_root/detach.next"; return 1; }
+    else
+        [ ! -L "$auto_root/detach" ] && [ "$(file_md5 "$auto_root/detach")" = ba080b47a9a12ec4dc11eb37807b0533 ] || return 1
     fi
-    [ ! -L "$auto_root/detach" ] && [ "$(file_md5 "$auto_root/detach")" = ba080b47a9a12ec4dc11eb37807b0533 ] || return 1
     chmod 700 "$auto_root/xz-auto-bridge" "$auto_root/detach" || return 1
 }
 
@@ -300,21 +387,59 @@ verify_running_rbp() {
     return 0
 }
 
+wait_for_rbp_ready() { # <pid> [max_seconds]
+    wrr_pid="$1"
+    wrr_max_s="${2:-5}"
+    [ -n "$wrr_pid" ] || return 1
+    wrr_ticks=$(ticks_for_seconds "$wrr_max_s")
+    wrr_min_plain=$(ticks_for_seconds 1)
+    wrr_i=0
+    while [ "$wrr_i" -lt "$wrr_ticks" ]; do
+        if ! kill -0 "$wrr_pid" 2>/dev/null; then
+            return 1
+        fi
+        if [ "$(sed 's/.*) //' "/proc/$wrr_pid/stat" 2>/dev/null | cut -d' ' -f1)" = Z ]; then
+            return 1
+        fi
+        if [ -f "$HOOK_RAM" ]; then
+            if grep -F "$HOOK_RAM" "/proc/$wrr_pid/maps" >/dev/null 2>&1 &&
+               { [ -z "$MODS_MODE" ] || grep -F "$MODS_RAM" "/proc/$wrr_pid/maps" >/dev/null 2>&1; } &&
+               awk 'NR > 1 && $4 == "0A" && substr($2, length($2) - 4) == ":B671" { f = 1; exit } END { exit !f }' /proc/net/tcp 2>/dev/null; then
+                return 0
+            fi
+        elif [ "$wrr_i" -ge "$wrr_min_plain" ] && [ -r "/proc/$wrr_pid/exe" ]; then
+            return 0
+        fi
+        nap_200ms
+        wrr_i=$((wrr_i + 1))
+    done
+    return 0
+}
+
 collect_rbp_options() {
-    ti_tsc=$(fw_printenv -n ti_tsc 2>/dev/null)
     tsc_option=""
-    [ "$ti_tsc" = "1" ] && tsc_option="-t"
-
-    joglcd=$(fw_printenv -n joglcd 2>/dev/null)
     joglcd_option=""
-    [ "$joglcd" = "rt" ] && joglcd_option="-r"
-
-    rootfs=$(fw_printenv -n rootfs 2>/dev/null)
     nfs_options=""
-    if [ "$rootfs" = "nfs" ]; then
-        host_pc_port=$(fw_printenv -n lanhub_host_port 2>/dev/null)
-        nfs_options="-a -h$host_pc_port"
+    ti_tsc=""
+    joglcd=""
+    rootfs=""
+    host_pc_port=""
+    fw_env=$(fw_printenv 2>/dev/null)
+    if [ -n "$fw_env" ]; then
+        ti_tsc=$(printf '%s\n' "$fw_env" | sed -n 's/^ti_tsc=//p' | head -n 1)
+        joglcd=$(printf '%s\n' "$fw_env" | sed -n 's/^joglcd=//p' | head -n 1)
+        rootfs=$(printf '%s\n' "$fw_env" | sed -n 's/^rootfs=//p' | head -n 1)
+        [ "$rootfs" = "nfs" ] && host_pc_port=$(printf '%s\n' "$fw_env" | sed -n 's/^lanhub_host_port=//p' | head -n 1)
+    else
+        ti_tsc=$(fw_printenv -n ti_tsc 2>/dev/null)
+        joglcd=$(fw_printenv -n joglcd 2>/dev/null)
+        rootfs=$(fw_printenv -n rootfs 2>/dev/null)
+        [ "$rootfs" = "nfs" ] && host_pc_port=$(fw_printenv -n lanhub_host_port 2>/dev/null)
     fi
+    [ "$ti_tsc" = "1" ] && tsc_option="-t"
+    [ "$joglcd" = "rt" ] && joglcd_option="-r"
+    [ "$rootfs" = "nfs" ] && nfs_options="-a -h$host_pc_port"
+    RBP_OPTIONS_COLLECTED=1
 }
 
 # USB_COLDPLUG_BEGIN
@@ -461,9 +586,25 @@ live_insert_should_defer() { # <payload_root> <applied_flag> [proc_root] [boot_w
 stop_stale_edb_registry() { # [proc root] [port]
     # Called right after killall -9 rbp: a killed player takes more than a second to go (measured on the unit,
     # 2026-11-25: still listed 1 s after the kill, so the first version of this left the stale registry alone).
+    er_mode="${SHORT_SLEEP_MODE:-}"
+    if [ -z "$er_mode" ]; then
+        er_mode="int"
+        if usleep 10000 2>/dev/null; then
+            er_mode="usleep"
+        elif sleep 0.01 2>/dev/null; then
+            er_mode="float"
+        fi
+    fi
+    er_scale=5
+    [ "$er_mode" = int ] && er_scale=1
+    er_player_max=$(( ${XZ_EDB_PLAYER_WAIT:-10} * er_scale ))
     er_wait=0
-    while live_player && [ "$er_wait" -lt "${XZ_EDB_PLAYER_WAIT:-10}" ]; do
-        sleep 1
+    while live_player && [ "$er_wait" -lt "$er_player_max" ]; do
+        case "$er_mode" in
+            usleep) usleep 200000 ;;
+            float)  sleep 0.2 ;;
+            *)      sleep 1 ;;
+        esac
         er_wait=$((er_wait + 1))
     done
     if live_player; then
@@ -477,9 +618,14 @@ stop_stale_edb_registry() { # [proc root] [port]
     fi
     kill -TERM $er_pids 2>/dev/null
     er_left=$er_pids
+    er_term_max=$(( 3 * er_scale ))
     er_wait=0
-    while [ -n "$er_left" ] && [ "$er_wait" -lt 3 ]; do
-        sleep 1
+    while [ -n "$er_left" ] && [ "$er_wait" -lt "$er_term_max" ]; do
+        case "$er_mode" in
+            usleep) usleep 200000 ;;
+            float)  sleep 0.2 ;;
+            *)      sleep 1 ;;
+        esac
         er_wait=$((er_wait + 1))
         er_next=""
         for er_pid in $er_left; do
@@ -493,7 +639,7 @@ stop_stale_edb_registry() { # [proc root] [port]
 # EDB_REGISTRY_END
 
 launch_runtime_rbp() {
-    collect_rbp_options
+    [ "$RBP_OPTIONS_COLLECTED" = 1 ] || collect_rbp_options
     stop_stale_edb_registry
     cd /root/pdj || return 1
     if [ -f "$HOOK_RAM" ]; then
@@ -518,22 +664,43 @@ launch_runtime_rbp() {
     return 0
 }
 
+stage_verified_file() { # <src> <dest> <expected_md5> <mode>
+    svf_src="$1"
+    svf_dest="$2"
+    svf_expected="$3"
+    svf_mode="$4"
+    svf_next="$svf_dest.next"
+    [ -n "$svf_expected" ] || return 1
+    rm -f "$svf_next"
+    cp "$svf_src" "$svf_next" 2>>"$LOG" || { rm -f "$svf_next"; return 1; }
+    if [ "$(file_md5 "$svf_next")" != "$svf_expected" ]; then
+        rm -f "$svf_next"
+        return 1
+    fi
+    chmod "$svf_mode" "$svf_next" || { rm -f "$svf_next"; return 1; }
+    mv -f "$svf_next" "$svf_dest" || { rm -f "$svf_next"; return 1; }
+    return 0
+}
+
 stage_network_tools() {
-    # Validate both payload members before publishing either helper.
+    # Validate both staged members against their manifests before publishing either helper.
     for NETWORK_FILE in xz-network-udhcpc xz-network-lease-event; do
         NETWORK_SOURCE="$PAYLOAD_ROOT/tools/$NETWORK_FILE"
         NETWORK_EXPECTED=$(awk 'NR == 1 {print $1}' "$NETWORK_SOURCE.md5" 2>/dev/null)
-        [ -n "$NETWORK_EXPECTED" ] && [ "$(file_md5 "$NETWORK_SOURCE")" = "$NETWORK_EXPECTED" ] || return 1
+        rm -f "$NETWORK_TOOLS_RAM/$NETWORK_FILE.next"
+        if [ -z "$NETWORK_EXPECTED" ] ||
+           ! cp "$NETWORK_SOURCE" "$NETWORK_TOOLS_RAM/$NETWORK_FILE.next" 2>>"$LOG" ||
+           [ "$(file_md5 "$NETWORK_TOOLS_RAM/$NETWORK_FILE.next")" != "$NETWORK_EXPECTED" ] ||
+           ! chmod 700 "$NETWORK_TOOLS_RAM/$NETWORK_FILE.next"; then
+            rm -f "$NETWORK_TOOLS_RAM/xz-network-udhcpc.next" "$NETWORK_TOOLS_RAM/xz-network-lease-event.next"
+            return 1
+        fi
     done
     for NETWORK_FILE in xz-network-udhcpc xz-network-lease-event; do
-        NETWORK_SOURCE="$PAYLOAD_ROOT/tools/$NETWORK_FILE"
-        NETWORK_EXPECTED=$(awk 'NR == 1 {print $1}' "$NETWORK_SOURCE.md5" 2>/dev/null)
-        cp "$NETWORK_SOURCE" "$NETWORK_TOOLS_RAM/$NETWORK_FILE.next" || return 1
-        [ "$(file_md5 "$NETWORK_TOOLS_RAM/$NETWORK_FILE.next")" = "$NETWORK_EXPECTED" ] || return 1
-        chmod 700 "$NETWORK_TOOLS_RAM/$NETWORK_FILE.next" || return 1
-    done
-    for NETWORK_FILE in xz-network-udhcpc xz-network-lease-event; do
-        mv -f "$NETWORK_TOOLS_RAM/$NETWORK_FILE.next" "$NETWORK_TOOLS_RAM/$NETWORK_FILE" || return 1
+        if ! mv -f "$NETWORK_TOOLS_RAM/$NETWORK_FILE.next" "$NETWORK_TOOLS_RAM/$NETWORK_FILE"; then
+            rm -f "$NETWORK_TOOLS_RAM/xz-network-udhcpc.next" "$NETWORK_TOOLS_RAM/xz-network-lease-event.next"
+            return 1
+        fi
     done
     log "NETWORK_TOOLS_STAGED: DHCP is idle until on-device Apply."
 }
@@ -545,19 +712,15 @@ stage_djlink_helper() {
     DJLINK_SOURCE="$PAYLOAD_ROOT/tools/xz-djlink"
     [ -f "$DJLINK_SOURCE" ] || return 0
     DJLINK_EXPECTED=$(awk 'NR == 1 {print $1}' "$DJLINK_SOURCE.md5" 2>/dev/null)
-    if [ -z "$DJLINK_EXPECTED" ] || [ "$(file_md5 "$DJLINK_SOURCE")" != "$DJLINK_EXPECTED" ]; then
-        log "DJLINK: helper hash does not match its manifest; not staged."
+    if [ -z "$DJLINK_EXPECTED" ]; then
+        log "DJLINK: helper hash manifest missing; not staged."
         return 0
     fi
     if [ -L "$DJLINK_RAM" ] || ! mkdir -p "$DJLINK_RAM" || [ "$(cd -P "$DJLINK_RAM" && pwd -P)" != "$DJLINK_RAM" ]; then
         log "DJLINK: $DJLINK_RAM is not a plain directory; not staged."
         return 0
     fi
-    if ! cp "$DJLINK_SOURCE" "$DJLINK_RAM/xz-djlink.next" ||
-       [ "$(file_md5 "$DJLINK_RAM/xz-djlink.next")" != "$DJLINK_EXPECTED" ] ||
-       ! chmod 700 "$DJLINK_RAM/xz-djlink.next" ||
-       ! mv -f "$DJLINK_RAM/xz-djlink.next" "$DJLINK_RAM/xz-djlink"; then
-        rm -f "$DJLINK_RAM/xz-djlink.next"
+    if ! stage_verified_file "$DJLINK_SOURCE" "$DJLINK_RAM/xz-djlink" "$DJLINK_EXPECTED" 700; then
         log "DJLINK: helper copy failed its check; not staged."
         return 0
     fi
@@ -571,19 +734,15 @@ stage_link_helper() {
     LINK_SOURCE="$PAYLOAD_ROOT/tools/xz-link-peer"
     [ -f "$LINK_SOURCE" ] || return 0
     LINK_EXPECTED=$(awk 'NR == 1 {print $1}' "$LINK_SOURCE.md5" 2>/dev/null)
-    if [ -z "$LINK_EXPECTED" ] || [ "$(file_md5 "$LINK_SOURCE")" != "$LINK_EXPECTED" ]; then
-        log "ABLETON LINK: helper hash does not match its manifest; not staged."
+    if [ -z "$LINK_EXPECTED" ]; then
+        log "ABLETON LINK: helper hash manifest missing; not staged."
         return 0
     fi
     if [ -L "$LINK_RAM" ] || ! mkdir -p "$LINK_RAM" || [ "$(cd -P "$LINK_RAM" && pwd -P)" != "$LINK_RAM" ]; then
         log "ABLETON LINK: $LINK_RAM is not a plain directory; not staged."
         return 0
     fi
-    if ! cp "$LINK_SOURCE" "$LINK_RAM/xz-link-peer.next" ||
-       [ "$(file_md5 "$LINK_RAM/xz-link-peer.next")" != "$LINK_EXPECTED" ] ||
-       ! chmod 700 "$LINK_RAM/xz-link-peer.next" ||
-       ! mv -f "$LINK_RAM/xz-link-peer.next" "$LINK_RAM/xz-link-peer"; then
-        rm -f "$LINK_RAM/xz-link-peer.next"
+    if ! stage_verified_file "$LINK_SOURCE" "$LINK_RAM/xz-link-peer" "$LINK_EXPECTED" 700; then
         log "ABLETON LINK: helper copy failed its check; not staged."
         return 0
     fi
@@ -597,132 +756,191 @@ stage_livestems_helper() {
     LIVESTEMS_SOURCE="$PAYLOAD_ROOT/tools/xz-livestems"
     [ -f "$LIVESTEMS_SOURCE" ] || return 0
     LIVESTEMS_EXPECTED=$(awk 'NR == 1 {print $1}' "$LIVESTEMS_SOURCE.md5" 2>/dev/null)
-    if [ -z "$LIVESTEMS_EXPECTED" ] || [ "$(file_md5 "$LIVESTEMS_SOURCE")" != "$LIVESTEMS_EXPECTED" ]; then
-        log "LIVE STEMS: helper hash does not match its manifest; not staged."
+    if [ -z "$LIVESTEMS_EXPECTED" ]; then
+        log "LIVE STEMS: helper hash manifest missing; not staged."
         return 0
     fi
     if [ -L "$LIVESTEMS_RAM" ] || ! mkdir -p "$LIVESTEMS_RAM" || [ "$(cd -P "$LIVESTEMS_RAM" && pwd -P)" != "$LIVESTEMS_RAM" ]; then
         log "LIVE STEMS: $LIVESTEMS_RAM is not a plain directory; not staged."
         return 0
     fi
-    if ! cp "$LIVESTEMS_SOURCE" "$LIVESTEMS_RAM/xz-livestems.next" ||
-       [ "$(file_md5 "$LIVESTEMS_RAM/xz-livestems.next")" != "$LIVESTEMS_EXPECTED" ] ||
-       ! chmod 700 "$LIVESTEMS_RAM/xz-livestems.next" ||
-       ! mv -f "$LIVESTEMS_RAM/xz-livestems.next" "$LIVESTEMS_RAM/xz-livestems"; then
-        rm -f "$LIVESTEMS_RAM/xz-livestems.next"
+    if ! stage_verified_file "$LIVESTEMS_SOURCE" "$LIVESTEMS_RAM/xz-livestems" "$LIVESTEMS_EXPECTED" 700; then
         log "LIVE STEMS: helper copy failed its check; not staged."
         return 0
     fi
     log "LIVESTEMS_STAGED: md5=$LIVESTEMS_EXPECTED; it starts only with LIVE STEMS on."
 }
 
-stage_optional_assets() {
-    stage_network_tools || return 1
-    stage_djlink_helper
-    stage_link_helper
-    stage_livestems_helper
+stage_rbp_binary() {
+    EXPECTED_MD5=$(awk 'NR == 1 {print $1}' "$EXPECTED_MD5_FILE" 2>/dev/null)
+    rm -f "$RBP_NEXT"
+    if ! cp "$SOURCE_RBP" "$RBP_NEXT" 2>>"$LOG"; then
+        log "FAILED: Could not stage patched rbp in tmpfs."
+        rm -f "$RBP_NEXT"
+        return 1
+    fi
+    chmod 755 "$RBP_NEXT" || { rm -f "$RBP_NEXT"; return 1; }
+    STAGED_MD5=$(file_md5 "$RBP_NEXT")
+    if [ -n "$EXPECTED_MD5" ]; then
+        SOURCE_MD5="$STAGED_MD5"
+        log "Payload rbp: bytes=$(file_size "$RBP_NEXT") md5=$STAGED_MD5 expected=$EXPECTED_MD5"
+        if [ "$STAGED_MD5" != "$EXPECTED_MD5" ]; then
+            log "FAILED: Staged rbp hash does not match its build manifest ($STAGED_MD5 != $EXPECTED_MD5)."
+            rm -f "$RBP_NEXT"
+            return 1
+        fi
+    else
+        SOURCE_MD5=$(file_md5 "$SOURCE_RBP")
+        log "Payload rbp: bytes=$(file_size "$RBP_NEXT") md5=$SOURCE_MD5 expected="
+        if [ "$STAGED_MD5" != "$SOURCE_MD5" ]; then
+            log "FAILED: Staged rbp hash mismatch ($STAGED_MD5 != $SOURCE_MD5)."
+            rm -f "$RBP_NEXT"
+            return 1
+        fi
+    fi
+    printf '%s\n' "$SOURCE_MD5" > "$STAGE_STATE/rbp.md5" || return 1
+    : > "$STAGE_STATE/rbp.ok"
+    return 0
+}
+
+stage_core_libs() {
     if [ -f "$SOURCE_FB_TOOL" ]; then
-        if cp "$SOURCE_FB_TOOL" "$FB_TOOL_RAM" 2>>"$LOG"; then
-            chmod 755 "$FB_TOOL_RAM"
+        rm -f "$FB_TOOL_RAM.next"
+        if cp "$SOURCE_FB_TOOL" "$FB_TOOL_RAM.next" 2>>"$LOG" &&
+           chmod 755 "$FB_TOOL_RAM.next" &&
+           mv -f "$FB_TOOL_RAM.next" "$FB_TOOL_RAM"; then
             log "Staged volatile framebuffer helper: $FB_TOOL_RAM md5=$(file_md5 "$FB_TOOL_RAM")"
         else
+            rm -f "$FB_TOOL_RAM.next"
             log "FAILED: Could not stage framebuffer helper."
             return 1
         fi
     fi
 
     if [ -f "$SOURCE_HOOK" ]; then
-        HOOK_SOURCE_MD5=$(file_md5 "$SOURCE_HOOK")
         HOOK_EXPECTED_MD5=$(awk 'NR == 1 {print $1}' "$EXPECTED_HOOK_MD5_FILE" 2>/dev/null)
-        log "DirectFB hook payload: bytes=$(wc -c < "$SOURCE_HOOK" 2>/dev/null) md5=$HOOK_SOURCE_MD5 expected=$HOOK_EXPECTED_MD5"
-        if [ -n "$HOOK_EXPECTED_MD5" ] && [ "$HOOK_SOURCE_MD5" != "$HOOK_EXPECTED_MD5" ]; then
-            log "FAILED: DirectFB hook hash does not match its manifest."
-            return 1
+        if [ -n "$HOOK_EXPECTED_MD5" ]; then
+            if ! stage_verified_file "$SOURCE_HOOK" "$HOOK_RAM" "$HOOK_EXPECTED_MD5" 755; then
+                log "FAILED: DirectFB hook staging or hash check failed."
+                return 1
+            fi
+            log "DirectFB hook payload: bytes=$(file_size "$HOOK_RAM") md5=$HOOK_EXPECTED_MD5 expected=$HOOK_EXPECTED_MD5"
+        else
+            HOOK_SOURCE_MD5=$(file_md5 "$SOURCE_HOOK")
+            log "DirectFB hook payload: bytes=$(file_size "$SOURCE_HOOK") md5=$HOOK_SOURCE_MD5 expected="
+            if ! stage_verified_file "$SOURCE_HOOK" "$HOOK_RAM" "$HOOK_SOURCE_MD5" 755; then
+                log "FAILED: Could not stage DirectFB hook in volatile RAM."
+                return 1
+            fi
         fi
-        if ! cp "$SOURCE_HOOK" "$HOOK_RAM.next" 2>>"$LOG"; then
-            log "FAILED: Could not stage DirectFB hook in volatile RAM."
-            return 1
-        fi
-        chmod 755 "$HOOK_RAM.next"
-        if [ "$(file_md5 "$HOOK_RAM.next")" != "$HOOK_SOURCE_MD5" ]; then
-            log "FAILED: Staged DirectFB hook hash mismatch."
-            return 1
-        fi
-        mv -f "$HOOK_RAM.next" "$HOOK_RAM" || return 1
         log "SUCCESS: VJ.Tools filmstrip receiver staged in volatile RAM."
     fi
 
     if [ -f "$SOURCE_MODS" ]; then
         MODS_EXPECTED=$(awk 'NR == 1 {print $1}' "$PAYLOAD_ROOT/tools/libxz-mods.so.md5" 2>/dev/null)
-        [ -n "$MODS_EXPECTED" ] && [ "$(file_md5 "$SOURCE_MODS")" = "$MODS_EXPECTED" ] || return 1
+        [ -n "$MODS_EXPECTED" ] || return 1
         MODS_MODE=$(cat "$PAYLOAD_ROOT/mods-mode" 2>/dev/null)
         case "$MODS_MODE" in observer|experimental) ;; *) return 1;; esac
         [ -f "$HOOK_RAM" ] || return 1
-        cp "$SOURCE_MODS" "$MODS_RAM.next" || return 1
-        [ "$(file_md5 "$MODS_RAM.next")" = "$MODS_EXPECTED" ] || return 1
-        chmod 755 "$MODS_RAM.next" || return 1
-        mv -f "$MODS_RAM.next" "$MODS_RAM" || return 1
+        stage_verified_file "$SOURCE_MODS" "$MODS_RAM" "$MODS_EXPECTED" 755 || return 1
+        printf 'MODS_MODE=%s\nMODS_EXPECTED=%s\n' "$MODS_MODE" "$MODS_EXPECTED" > "$STAGE_STATE/mods.env" || return 1
         log "Standalone runtime staged in RAM: mode=$MODS_MODE md5=$MODS_EXPECTED"
-        # Games are separate programs, staged from this USB boot image into RAM.
-        # No engine/WAD download or computer connection occurs on the XZ.
-        for GAME_FILE in xz-doom doom1.wad xz-updater xz-runtime-smoke xz-pc-wave-receive xz-support; do
-            GAME_SOURCE="$PAYLOAD_ROOT/tools/$GAME_FILE"
-            if [ -f "$GAME_SOURCE" ]; then
-                GAME_EXPECTED=$(awk '{print $1}' "$GAME_SOURCE.md5" 2>/dev/null)
-                [ -n "$GAME_EXPECTED" ] && [ "$(file_md5 "$GAME_SOURCE")" = "$GAME_EXPECTED" ] || return 1
-                cp "$GAME_SOURCE" "/dev/shm/$GAME_FILE.next" || return 1
-                [ "$(file_md5 "/dev/shm/$GAME_FILE.next")" = "$GAME_EXPECTED" ] || return 1
-                chmod 700 "/dev/shm/$GAME_FILE.next" || return 1
-                mv -f "/dev/shm/$GAME_FILE.next" "/dev/shm/$GAME_FILE" || return 1
-                log "DOOM_USB_STAGED: $GAME_FILE md5=$GAME_EXPECTED"
-            fi
-        done
     fi
+    : > "$STAGE_STATE/libs.ok"
+    return 0
+}
 
+stage_core_helpers() {
+    stage_auto_bridge || { log "AUTO_BRIDGE: RAM staging failed; native runtime untouched."; return 1; }
+    stage_network_tools || return 1
+    stage_djlink_helper
+    stage_link_helper
+    stage_livestems_helper
+    : > "$STAGE_STATE/helpers.ok"
+    return 0
+}
+
+stage_gui_pack() {
+    GUI_FROM_TARGET=0
     if [ ! -f "$SOURCE_GUI" ]; then
         if [ ! -f "$PAYLOAD_ROOT/branding/apply.sh" ]; then
             log "No custom GUI pack in this payload."
+            : > "$STAGE_STATE/gui.ok"
             return 0
         fi
+        WAIT_MAX=$(ticks_for_seconds 45)
         WAIT_COUNT=0
-        while [ ! -f "$GUI_TARGET" ] && [ "$WAIT_COUNT" -lt 45 ]; do
-            sleep 1
+        while [ ! -f "$GUI_TARGET" ] && [ "$WAIT_COUNT" -lt "$WAIT_MAX" ]; do
+            nap_200ms
             WAIT_COUNT=$((WAIT_COUNT + 1))
         done
         [ -f "$GUI_TARGET" ] || return 1
         SOURCE_GUI="$GUI_TARGET"
+        GUI_FROM_TARGET=1
     fi
 
-    GUI_SOURCE_MD5=$(file_md5 "$SOURCE_GUI")
     GUI_EXPECTED_MD5=$(awk 'NR == 1 {print $1}' "$EXPECTED_GUI_MD5_FILE" 2>/dev/null)
-    log "GUI payload: bytes=$(wc -c < "$SOURCE_GUI" 2>/dev/null) md5=$GUI_SOURCE_MD5 expected=$GUI_EXPECTED_MD5"
-    if [ -n "$GUI_EXPECTED_MD5" ] && [ "$GUI_SOURCE_MD5" != "$GUI_EXPECTED_MD5" ]; then
-        log "FAILED: Mounted GUI payload hash does not match its manifest."
-        return 1
-    fi
+    rm -f "$GUI_STAGE"
     if ! cp "$SOURCE_GUI" "$GUI_STAGE" 2>>"$LOG"; then
         log "FAILED: Could not stage custom GUI in /dev/shm."
-        return 1
-    fi
-    if [ "$(file_md5 "$GUI_STAGE")" != "$GUI_SOURCE_MD5" ]; then
-        log "FAILED: Staged GUI hash mismatch."
+        rm -f "$GUI_STAGE"
         return 1
     fi
 
-    GUI_RUNTIME_MD5="$GUI_SOURCE_MD5"
-    if [ -f "$SOURCE_GUI_IP_PATCH" ]; then
-        PATCH_SOURCE_MD5=$(file_md5 "$SOURCE_GUI_IP_PATCH")
-        PATCH_EXPECTED_MD5=$(awk 'NR == 1 {print $1}' "$EXPECTED_GUI_IP_PATCH_MD5_FILE" 2>/dev/null)
-        if [ -n "$PATCH_EXPECTED_MD5" ] && [ "$PATCH_SOURCE_MD5" != "$PATCH_EXPECTED_MD5" ]; then
-            log "FAILED: GUI IP patcher hash mismatch."
+    GUI_BYTES=$(file_size "$GUI_STAGE")
+    GUI_RUNTIME_MD5=""
+    if [ -n "$GUI_EXPECTED_MD5" ]; then
+        GUI_STAGE_MD5=$(file_md5 "$GUI_STAGE")
+        log "GUI payload: bytes=$GUI_BYTES md5=$GUI_STAGE_MD5 expected=$GUI_EXPECTED_MD5"
+        if [ "$GUI_STAGE_MD5" != "$GUI_EXPECTED_MD5" ]; then
+            log "FAILED: Staged GUI hash does not match its manifest."
+            rm -f "$GUI_STAGE"
             return 1
         fi
-        cp "$SOURCE_GUI_IP_PATCH" "$GUI_IP_PATCH_RAM" 2>>"$LOG" || return 1
-        chmod 755 "$GUI_IP_PATCH_RAM"
+        GUI_RUNTIME_MD5="$GUI_STAGE_MD5"
+    elif [ "$GUI_FROM_TARGET" = 1 ] && [ -f "$PAYLOAD_ROOT/branding/apply.sh" ]; then
+        # Branding mode reads stock imagedata.dat once from UBIFS; apply.sh checks exact size + header MD5,
+        # and GUI_RUNTIME_PROOF verifies the final RAM pack and bind mount below.
+        GUI_SRC_BYTES=$(file_size "$SOURCE_GUI")
+        if [ -z "$GUI_BYTES" ] || [ "$GUI_BYTES" != "$GUI_SRC_BYTES" ]; then
+            log "FAILED: Staged GUI size mismatch ($GUI_BYTES != $GUI_SRC_BYTES)."
+            rm -f "$GUI_STAGE"
+            return 1
+        fi
+        log "GUI payload: bytes=$GUI_BYTES source=$SOURCE_GUI (single-pass branding copy)"
+    else
+        GUI_SOURCE_MD5=$(file_md5 "$SOURCE_GUI")
+        log "GUI payload: bytes=$GUI_BYTES md5=$GUI_SOURCE_MD5 expected="
+        if [ "$(file_md5 "$GUI_STAGE")" != "$GUI_SOURCE_MD5" ]; then
+            log "FAILED: Staged GUI hash mismatch."
+            rm -f "$GUI_STAGE"
+            return 1
+        fi
+        GUI_RUNTIME_MD5="$GUI_SOURCE_MD5"
+    fi
+
+    if [ -f "$SOURCE_GUI_IP_PATCH" ]; then
+        PATCH_EXPECTED_MD5=$(awk 'NR == 1 {print $1}' "$EXPECTED_GUI_IP_PATCH_MD5_FILE" 2>/dev/null)
+        if [ -n "$PATCH_EXPECTED_MD5" ]; then
+            if ! stage_verified_file "$SOURCE_GUI_IP_PATCH" "$GUI_IP_PATCH_RAM" "$PATCH_EXPECTED_MD5" 755; then
+                log "FAILED: GUI IP patcher hash mismatch."
+                rm -f "$GUI_STAGE"
+                return 1
+            fi
+        else
+            rm -f "$GUI_IP_PATCH_RAM.next"
+            if ! cp "$SOURCE_GUI_IP_PATCH" "$GUI_IP_PATCH_RAM.next" 2>>"$LOG" ||
+               ! chmod 755 "$GUI_IP_PATCH_RAM.next" ||
+               ! mv -f "$GUI_IP_PATCH_RAM.next" "$GUI_IP_PATCH_RAM"; then
+                rm -f "$GUI_IP_PATCH_RAM.next" "$GUI_STAGE"
+                return 1
+            fi
+        fi
         DEVICE_IP=$(ifconfig eth0 2>/dev/null | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p' | head -1)
         [ -n "$DEVICE_IP" ] || DEVICE_IP="NO-IP"
         if ! "$GUI_IP_PATCH_RAM" "$GUI_STAGE" "$DEVICE_IP" >>"$LOG" 2>&1; then
             log "FAILED: Could not render runtime IP into GUI pack."
+            rm -f "$GUI_STAGE"
             return 1
         fi
         GUI_RUNTIME_MD5=$(file_md5 "$GUI_STAGE")
@@ -730,42 +948,126 @@ stage_optional_assets() {
     fi
 
     if [ -f "$PAYLOAD_ROOT/branding/apply.sh" ]; then
-        (cd "$PAYLOAD_ROOT/branding" && md5sum -c MD5SUMS) >>"$LOG" 2>&1 || return 1
-        sh "$PAYLOAD_ROOT/branding/apply.sh" "$GUI_STAGE" >>"$LOG" 2>&1 || return 1
+        if ! (cd "$PAYLOAD_ROOT/branding" && md5sum -c MD5SUMS) >>"$LOG" 2>&1 ||
+           ! sh "$PAYLOAD_ROOT/branding/apply.sh" "$GUI_STAGE" >>"$LOG" 2>&1; then
+            rm -f "$GUI_STAGE"
+            return 1
+        fi
         GUI_RUNTIME_MD5=$(file_md5 "$GUI_STAGE")
         log "XZ_MODS_BRANDING: applied original loading artwork in RAM."
     fi
 
     # On an early USB mount apl_start may still be mounting the UBIFS GUI
     # partition. Wait for that target, then overlay only this file from RAM.
+    WAIT_MAX=$(ticks_for_seconds 45)
     WAIT_COUNT=0
-    while [ ! -f "$GUI_TARGET" ] && [ "$WAIT_COUNT" -lt 45 ]; do
-        sleep 1
+    while [ ! -f "$GUI_TARGET" ] && [ "$WAIT_COUNT" -lt "$WAIT_MAX" ]; do
+        nap_200ms
         WAIT_COUNT=$((WAIT_COUNT + 1))
     done
     if [ ! -f "$GUI_TARGET" ]; then
-        log "FAILED: GUI target did not appear after ${WAIT_COUNT}s."
+        log "FAILED: GUI target did not appear after 45s."
+        rm -f "$GUI_STAGE"
         return 1
     fi
 
     if ! mv -f "$GUI_STAGE" "$GUI_RAM" 2>>"$LOG"; then
         log "FAILED: Could not publish staged RAM GUI."
+        rm -f "$GUI_STAGE"
         return 1
     fi
+    GUI_HAD_BIND=0
     if mount | grep -F " on $GUI_TARGET " >/dev/null 2>&1; then
+        GUI_HAD_BIND=1
         umount "$GUI_TARGET" 2>>"$LOG" || return 1
     fi
     if ! mount --bind "$GUI_RAM" "$GUI_TARGET" 2>>"$LOG"; then
         log "FAILED: RAM GUI bind mount failed."
         return 1
     fi
+    [ "$GUI_HAD_BIND" = 0 ] && : > "$STAGE_STATE/gui.fresh_bind"
     GUI_BOUND_MD5=$(file_md5 "$GUI_TARGET")
     log "GUI_RUNTIME_PROOF: target=$GUI_TARGET md5=$GUI_BOUND_MD5 expected=$GUI_RUNTIME_MD5"
     if [ "$GUI_BOUND_MD5" != "$GUI_RUNTIME_MD5" ]; then
         log "FAILED: Bound GUI hash does not match the payload."
+        if [ "$GUI_HAD_BIND" = 0 ]; then
+            umount "$GUI_TARGET" 2>/dev/null
+            rm -f "$STAGE_STATE/gui.fresh_bind" "$GUI_RAM"
+        fi
         return 1
     fi
     log "SUCCESS: Custom GUI is bound from volatile RAM."
+    : > "$STAGE_STATE/gui.ok"
+    return 0
+}
+
+stage_deferred_assets() {
+    # Games and on-demand utilities are separate programs staged from this USB boot image into RAM
+    # after rbp has launched (before cleanup_payload unmounts PAYLOAD_ROOT).
+    # No engine/WAD download or computer connection occurs on the XZ.
+    [ -f "$SOURCE_MODS" ] || return 0
+    for GAME_FILE in xz-doom doom1.wad xz-updater xz-runtime-smoke xz-pc-wave-receive xz-support; do
+        GAME_SOURCE="$PAYLOAD_ROOT/tools/$GAME_FILE"
+        if [ -f "$GAME_SOURCE" ]; then
+            GAME_EXPECTED=$(awk 'NR == 1 {print $1}' "$GAME_SOURCE.md5" 2>/dev/null)
+            if [ -n "$GAME_EXPECTED" ] && stage_verified_file "$GAME_SOURCE" "/dev/shm/$GAME_FILE" "$GAME_EXPECTED" 700; then
+                log "DOOM_USB_STAGED: $GAME_FILE md5=$GAME_EXPECTED"
+            else
+                log "FAILED: Deferred optional asset $GAME_FILE failed hash verification; not staged."
+            fi
+        fi
+    done
+    return 0
+}
+
+stage_optional_assets() {
+    [ -n "$STAGE_STATE" ] || { STAGE_STATE="/dev/shm/xz-stage-$$"; mkdir -p "$STAGE_STATE" || return 1; }
+    rm -f "$STAGE_STATE"/*.ok "$STAGE_STATE/gui.fresh_bind" "$STAGE_STATE/rbp.md5" "$STAGE_STATE/mods.env"
+    # Stage boot-critical RAM assets in parallel across the 4 Cortex-A9 cores before touching live rbp.
+    ( LOG="$STAGE_STATE/rbp.log"; stage_rbp_binary ) &
+    PID_RBP=$!
+    ( LOG="$STAGE_STATE/libs.log"; stage_core_libs ) &
+    PID_LIBS=$!
+    ( LOG="$STAGE_STATE/helpers.log"; stage_core_helpers ) &
+    PID_HELPERS=$!
+    ( LOG="$STAGE_STATE/gui.log"; stage_gui_pack ) &
+    PID_GUI=$!
+    BG_PIDS="$PID_RBP $PID_LIBS $PID_HELPERS $PID_GUI"
+
+    # Collect U-Boot options and network state concurrently with RAM staging.
+    collect_rbp_options
+    configure_vj_network
+
+    STAGE_OK=1
+    wait "$PID_RBP"     || STAGE_OK=0
+    wait "$PID_LIBS"    || STAGE_OK=0
+    wait "$PID_HELPERS" || STAGE_OK=0
+    wait "$PID_GUI"     || STAGE_OK=0
+    BG_PIDS=""
+    flush_stage_logs
+
+    if [ "$STAGE_OK" != 1 ] ||
+       [ ! -f "$STAGE_STATE/rbp.ok" ] ||
+       [ ! -f "$STAGE_STATE/libs.ok" ] ||
+       [ ! -f "$STAGE_STATE/helpers.ok" ] ||
+       [ ! -f "$STAGE_STATE/gui.ok" ]; then
+        if [ -f "$STAGE_STATE/gui.fresh_bind" ]; then
+            umount "$GUI_TARGET" 2>/dev/null
+            rm -f "$GUI_RAM"
+        fi
+        if [ ! -f "$APPLIED_FLAG" ]; then
+            rm -f "$HOOK_RAM" "$MODS_RAM" "$FB_TOOL_RAM" "$GUI_IP_PATCH_RAM"
+        fi
+        rm -f "$RBP_NEXT" "$GUI_STAGE"
+        return 1
+    fi
+
+    SOURCE_MD5=$(head -n 1 "$STAGE_STATE/rbp.md5" 2>/dev/null)
+    [ -n "$SOURCE_MD5" ] || { rm -f "$RBP_NEXT"; return 1; }
+    if [ -f "$STAGE_STATE/mods.env" ]; then
+        MODS_MODE=$(sed -n 's/^MODS_MODE=//p' "$STAGE_STATE/mods.env" 2>/dev/null | head -n 1)
+        MODS_EXPECTED=$(sed -n 's/^MODS_EXPECTED=//p' "$STAGE_STATE/mods.env" 2>/dev/null | head -n 1)
+    fi
     return 0
 }
 
@@ -801,12 +1103,6 @@ if live_insert_should_defer "$PAYLOAD_ROOT" "$APPLIED_FLAG"; then
 fi
 [ -f "$APPLIED_FLAG" ] && log "A different runtime was applied earlier; updating to this payload."
 
-stage_auto_bridge || { log "AUTO_BRIDGE: RAM staging failed; native runtime untouched."; exit 1; }
-configure_vj_network
-network_snapshot
-usb_gadget_snapshot
-start_telnet
-
 if [ ! -f "$SOURCE_RBP" ]; then
     log "FAILED: $SOURCE_RBP is missing from the mounted payload."
     rm -f "$APPLYING_FLAG"
@@ -814,57 +1110,33 @@ if [ ! -f "$SOURCE_RBP" ]; then
     exit 1
 fi
 
-SOURCE_MD5=$(file_md5 "$SOURCE_RBP")
-EXPECTED_MD5=$(awk 'NR == 1 {print $1}' "$EXPECTED_MD5_FILE" 2>/dev/null)
-log "Payload rbp: bytes=$(wc -c < "$SOURCE_RBP" 2>/dev/null) md5=$SOURCE_MD5 expected=$EXPECTED_MD5"
-
-if [ -n "$EXPECTED_MD5" ] && [ "$SOURCE_MD5" != "$EXPECTED_MD5" ]; then
-    log "FAILED: Mounted payload hash does not match its build manifest."
+STAGE_STATE="/dev/shm/xz-stage-$$"
+if ! mkdir -p "$STAGE_STATE" 2>>"$LOG"; then
+    log "FAILED: Could not create volatile RAM staging state directory."
     rm -f "$APPLYING_FLAG"
     sync
     exit 1
 fi
 
-# Copy to a new inode and atomically rename it over the live executable. This
-# avoids ETXTBSY behavior when replacing a currently mapped ELF.
-rm -f "$RBP_NEXT"
-if ! cp "$SOURCE_RBP" "$RBP_NEXT" 2>>"$LOG"; then
-    log "FAILED: Could not stage patched rbp in tmpfs."
-    rm -f "$APPLYING_FLAG"
-    sync
-    exit 1
-fi
-chmod 755 "$RBP_NEXT"
+start_telnet
 
-STAGED_MD5=$(file_md5 "$RBP_NEXT")
-if [ "$STAGED_MD5" != "$SOURCE_MD5" ]; then
-    log "FAILED: Staged rbp hash mismatch ($STAGED_MD5 != $SOURCE_MD5)."
+# Stage rbp, libraries, helpers, and GUI pack in RAM before modifying live rbp.
+if ! stage_optional_assets; then
     rm -f "$RBP_NEXT" "$APPLYING_FLAG"
     sync
     exit 1
 fi
 
+# Atomically rename the hash-verified new inode over the live executable. This
+# avoids ETXTBSY behavior when replacing a currently mapped ELF; verify_running_rbp
+# still hashes /proc/$PID/exe after launch for RUNTIME_PROOF.
 if ! mv -f "$RBP_NEXT" "$RBP" 2>>"$LOG"; then
     log "FAILED: Atomic rbp replacement failed."
     rm -f "$RBP_NEXT" "$APPLYING_FLAG"
     sync
     exit 1
 fi
-
-INSTALLED_MD5=$(file_md5 "$RBP")
-log "Installed rbp in tmpfs: md5=$INSTALLED_MD5"
-if [ "$INSTALLED_MD5" != "$SOURCE_MD5" ]; then
-    log "FAILED: Installed rbp hash mismatch."
-    rm -f "$APPLYING_FLAG"
-    sync
-    exit 1
-fi
-
-if ! stage_optional_assets; then
-    rm -f "$APPLYING_FLAG"
-    sync
-    exit 1
-fi
+log "Installed rbp in tmpfs: md5=$SOURCE_MD5"
 
 OTA_TRIAL=0
 if false; then # XZ Mods: selected version is pinned; skip OTA apply
@@ -886,11 +1158,12 @@ finish_ota_trial() {
             log "OTA_ROLLBACK: trial failed; restoring the original USB runtime."
             LD_PRELOAD= /dev/shm/xz-updater reject "$USB" >>"$LOG" 2>&1
             [ -n "$trial_pid" ] && kill "$trial_pid" 2>/dev/null
+            ota_max=$(ticks_for_seconds 5)
             ota_wait=0
-            while kill -0 "$trial_pid" 2>/dev/null && [ "$ota_wait" -lt 5 ]; do sleep 1; ota_wait=$((ota_wait+1)); done
+            while kill -0 "$trial_pid" 2>/dev/null && [ "$ota_wait" -lt "$ota_max" ]; do nap_200ms; ota_wait=$((ota_wait+1)); done
             if kill -0 "$trial_pid" 2>/dev/null; then kill -KILL "$trial_pid" 2>/dev/null; fi
             launch_runtime_rbp
-            sleep 5
+            wait_for_rbp_ready "$RBP_LAUNCH_PID" 5
             configure_vj_network
         fi
     fi
@@ -899,22 +1172,41 @@ finish_ota_trial() {
 OLD_PID=$(pidof rbp 2>/dev/null)
 if [ -z "$OLD_PID" ]; then
     log "Early boot: patched rbp installed before apl_start. A delayed verifier is armed."
+    # Stage deferred on-demand tools and read-only probe before cleanup_payload unmounts PAYLOAD_ROOT.
+    ( LOG="$STAGE_STATE/deferred.log"; stage_deferred_assets ) &
+    PID_DEFERRED=$!
+    ( LOG="$STAGE_STATE/diag.log"; usb_gadget_snapshot ) &
+    PID_DIAG=$!
+    BG_PIDS="$PID_DEFERRED $PID_DIAG"
+    wait "$PID_DEFERRED" 2>/dev/null
+    wait "$PID_DIAG" 2>/dev/null
+    BG_PIDS=""
+    flush_stage_logs
+
     echo "$SOURCE_MD5" > "$APPLIED_FLAG"
     rm -f "$APPLYING_FLAG"
 
     (
         cd /
-        sleep 25
+        # Poll for apl_start to launch rbp instead of sleeping 25s unconditionally.
+        eb_max=$(ticks_for_seconds 25)
+        eb_wait=0
+        while ! live_player && [ "$eb_wait" -lt "$eb_max" ]; do
+            nap_200ms
+            eb_wait=$((eb_wait + 1))
+        done
+        if live_player; then
+            sleep 1
+        fi
         DELAYED_PID=$(pidof rbp 2>/dev/null)
         log "Delayed boot probe found rbp PID(s): $DELAYED_PID"
         if [ -f "$HOOK_RAM" ]; then
             log "Restarting early-boot rbp once so the RAM-only DirectFB hook is loaded."
             [ -n "$DELAYED_PID" ] && killall -9 rbp 2>/dev/null
-            sleep 1
-    if launch_runtime_rbp; then
-        DELAYED_PID="$RBP_LAUNCH_PID"
-        sleep 5
-        configure_vj_network
+            if launch_runtime_rbp; then
+                DELAYED_PID="$RBP_LAUNCH_PID"
+                wait_for_rbp_ready "$DELAYED_PID" 5
+                configure_vj_network
             else
                 DELAYED_PID=""
             fi
@@ -935,7 +1227,6 @@ fi
 
 log "Live insertion: replacing running rbp PID(s) $OLD_PID."
 killall -9 rbp 2>/dev/null
-sleep 1
 
 if ! launch_runtime_rbp; then
     log "FAILED: Could not launch patched rbp."
@@ -945,7 +1236,14 @@ if ! launch_runtime_rbp; then
 fi
 NEW_PID="$RBP_LAUNCH_PID"
 
-sleep 5
+# Stage optional tools and read-only diagnostics while hooked rbp starts; join before unmounting PAYLOAD_ROOT.
+( LOG="$STAGE_STATE/deferred.log"; stage_deferred_assets ) &
+PID_DEFERRED=$!
+( LOG="$STAGE_STATE/diag.log"; usb_gadget_snapshot; network_snapshot ) &
+PID_DIAG=$!
+BG_PIDS="$PID_DEFERRED $PID_DIAG"
+
+wait_for_rbp_ready "$NEW_PID" 5
 configure_vj_network
 if verify_running_rbp "$NEW_PID" "$SOURCE_MD5"; then
     finish_ota_trial "$NEW_PID"
@@ -955,7 +1253,12 @@ else
     STATUS=1
 fi
 rm -f "$APPLYING_FLAG"
-network_snapshot
+
+wait "$PID_DEFERRED" 2>/dev/null
+wait "$PID_DIAG" 2>/dev/null
+BG_PIDS=""
+flush_stage_logs
+
 log "=== XDJ-XZ Diagnostic Native Loader Complete (status $STATUS) ==="
 sync
 exit "$STATUS"
