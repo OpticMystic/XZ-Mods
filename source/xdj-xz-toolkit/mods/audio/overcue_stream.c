@@ -130,7 +130,8 @@ struct xz_oc_stream {
     /* Audio thread writes, the worker's wait log reads (racy, diagnostics only): the last blocks seen. */
     int64_t seen_position[8]; uint32_t seen_frames[8], seen_count;
     struct window window[4];
-    void *window_block; size_t window_block_bytes; /* the unit: one mapping behind every window buffer */
+    void *window_block; size_t window_block_bytes; /* the unit: one mapping behind every window buffer (lazy) */
+    size_t window_bytes; /* atomic: bytes currently allocated for window buffers (0 until first window refill) */
     int loop_published;
     int32_t loop_start;
     int starved, starve_fallback; /* enum xz_oc_starvation, audio-thread writer */
@@ -285,11 +286,45 @@ static int refill_window(struct xz_oc_stream *s,struct window *w){
     }
     int ok=1;for(unsigned r=0;r<count;r++){if(spawned[r])pthread_join(threads[r],NULL);if(jobs[r].result)ok=0;}return ok;
 }
+/* Worker only: lazily allocate the 4 stereo-float fallback window buffers (11.7 MiB per 3-stem deck,
+ * 23.4 MiB across 2 decks) only when a window refill actually runs. Streams served by the segmented flat
+ * store or left at unity never allocate these buffers. */
+static int ensure_windows(struct xz_oc_stream *s){
+    if(s->live)return -1;
+    unsigned count=stem_count(s)-1;
+    size_t total=(size_t)4u*count*WINDOW*2*sizeof(float);
+#if defined(__arm__) && defined(__linux__)
+    if(s->window_block)return 0;
+    /* One mapping for all window buffers. Every mapping in the mods' address zone starts on its own step, and
+       separate 1.5 MiB buffers took 4 MiB each on r42 (64 MiB for two streams). */
+    void *block=xz_lowzone_alloc(total);
+    if(!block)return -1;
+    s->window_block=block;s->window_block_bytes=total;
+    for(unsigned i=0;i<4;i++)for(unsigned r=0;r<count;r++)
+        s->window[i].pcm[r]=(float *)((char *)block+(size_t)(i*count+r)*WINDOW*2*sizeof(float));
+#else
+    if(s->window[0].pcm[0])return 0;
+    for(unsigned i=0;i<4;i++)for(unsigned r=0;r<count;r++){
+        if(s->window[i].pcm[r])continue;
+        s->window[i].pcm[r]=xz_lowzone_alloc(WINDOW*2*sizeof(float));
+        if(!s->window[i].pcm[r]){
+            for(unsigned ii=0;ii<4;ii++)for(unsigned rr=0;rr<count;rr++){
+                xz_lowzone_free(s->window[ii].pcm[rr],WINDOW*2*sizeof(float));
+                s->window[ii].pcm[rr]=NULL;
+            }
+            return -1;
+        }
+    }
+#endif
+    __atomic_store_n(&s->window_bytes,total,__ATOMIC_RELEASE);
+    return 0;
+}
 static int fill_slot(struct xz_oc_stream *s,int slot,int64_t first,unsigned masks){
     struct window *w=&s->window[slot];
     /* A selection may return before the previous request reached the audio
      * thread. Keep its already-valid cache readable instead of refilling it. */
     if(w->valid&&w->first==first&&w->masks==masks)return 1;
+    if(ensure_windows(s))return -1;
     int idle=0;
     if(!__atomic_compare_exchange_n(&w->access,&idle,-1,0,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED))return 0;
     w->valid=0;w->first=first;w->masks=masks;
@@ -1669,20 +1704,8 @@ static struct xz_oc_stream *stream_open_once(const char *path,uint32_t rate,char
     /* No copy here: opening must not hold the preparation worker, and the track that is loading has the USB. */
     ram_bytes_publish(s);
     for(unsigned r=0;r<4;r++){float one=1;memcpy(&s->previous_levels[r],&one,4);}
-#if defined(__arm__) && defined(__linux__)
-    /* One mapping for all window buffers. Every mapping in the mods' address zone starts on its own step, and
-       separate 1.5 MiB buffers took 4 MiB each on r42 (64 MiB for two streams). */
-    s->window_block_bytes=(size_t)4u*(stem_count(s)-1)*WINDOW*2*sizeof(float);
-    s->window_block=xz_lowzone_alloc(s->window_block_bytes);
-    if(!s->window_block){int saved=errno;if(saved==ENOMEM)*failure=OPEN_RESOURCE;snprintf(error,capacity,"STEM WINDOW ALLOCATION FAILED: bytes=%zu errno=%d",s->window_block_bytes,saved);xz_oc_stream_close(s);return NULL;}
-    for(unsigned i=0;i<4;i++)for(unsigned r=0;r<stem_count(s)-1;r++)
-        s->window[i].pcm[r]=(float *)((char *)s->window_block+(size_t)(i*(stem_count(s)-1)+r)*WINDOW*2*sizeof(float));
-#else
-    for(unsigned i=0;i<4;i++)for(unsigned r=0;r<stem_count(s)-1;r++){
-        s->window[i].pcm[r]=xz_lowzone_alloc(WINDOW*2*sizeof(float));
-        if(!s->window[i].pcm[r]){int saved=errno;if(saved==ENOMEM)*failure=OPEN_RESOURCE;snprintf(error,capacity,"STEM WINDOW ALLOCATION FAILED: window=%u role=%u bytes=%zu errno=%d",i,r,(size_t)WINDOW*2*sizeof(float),saved);xz_oc_stream_close(s);return NULL;}
-    }
-#endif
+    /* Window buffers (11.7 MiB per 3-stem deck) are lazily allocated on the worker thread in ensure_windows()
+       only when a window refill is actually needed (foreign stems, flat store disabled/failed/yielding). */
     s->running=1;
     int thread_error=stem_worker_create(&s->worker,stream_worker,s);
     if(thread_error){if(thread_error==EAGAIN||thread_error==ENOMEM)*failure=OPEN_RESOURCE;snprintf(error,capacity,"STEM WORKER CREATE FAILED: rc=%d",thread_error);s->running=0;xz_oc_stream_close(s);return NULL;}
@@ -1783,6 +1806,7 @@ void xz_oc_stream_source_gone(struct xz_oc_stream *s,const char *prefix,xz_oc_go
     __atomic_add_fetch(&s->gone_asked,1,__ATOMIC_RELEASE);
 }
 size_t xz_oc_stream_ram_bytes(const struct xz_oc_stream *s){return s?__atomic_load_n(&s->ram_bytes,__ATOMIC_ACQUIRE):0;}
+size_t xz_oc_stream_window_bytes(const struct xz_oc_stream *s){return s?__atomic_load_n(&s->window_bytes,__ATOMIC_ACQUIRE):0;}
 void xz_oc_stream_loop_start(struct xz_oc_stream *s,int32_t position){
     if(s)__atomic_store_n(&s->loop_start,position,__ATOMIC_RELEASE);
 }

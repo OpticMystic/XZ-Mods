@@ -389,14 +389,15 @@ static uint32_t memory_color_rgb(uint8_t color_id) {
  static const uint32_t rgb[9]={0,0xff3c78,0xe62828,0xff8c1a,0xffdc28,0x28e028,0x20c8ff,0x2050ff,0x9b3cff};
  return color_id<9?rgb[color_id]:0;
 }
-static int cue_list_ext(const char *dir, struct xz_shana_cue *out, int cap) {
- char path[PATH_CAP];size_t n=0;
- if(analysis_file(path,sizeof path,dir,"EXT"))return -1;
- uint8_t *f=read_all(path,ANALYSIS_CAP,&n);
- if(!f)return -1;
+static void sort_shana_cues(struct xz_shana_cue *out, int count) {
+ for(int i=1;i<count;i++){struct xz_shana_cue c=out[i];int j=i-1;while(j>=0&&out[j].ms>c.ms){out[j+1]=out[j];j--;}out[j+1]=c;}
+}
+int xz_shana_cue_list_ext_buf(const uint8_t *f, size_t n, struct xz_shana_cue *out, int cap) {
+ if(!f||!out||cap<=0)return -1;
  int count=-1;
  if(n>=12&&!memcmp(f,"PMAI",4)){
-  uint32_t at=be32(f+4),length=be32(f+8);if(length>n)length=(uint32_t)n;
+  size_t max_n=n>UINT32_MAX?UINT32_MAX:n;
+  uint32_t at=be32(f+4),length=be32(f+8);if(length>max_n)length=(uint32_t)max_n;
   while(at>=12&&(uint64_t)at+12<=length){
    uint32_t head=be32(f+at+4),total=be32(f+at+8);
    if(head<12||total<head||total>length-at)break;
@@ -421,20 +422,49 @@ static int cue_list_ext(const char *dir, struct xz_shana_cue *out, int cap) {
    at+=total;
   }
  }
- free(f);
+ if(count>1)sort_shana_cues(out,count);
  return count;
 }
-int xz_shana_active_loop(const char *dir,struct xz_shana_cue *out){
- char path[PATH_CAP];size_t n=0;int found=0;
- if(!dir||!out||analysis_file(path,sizeof path,dir,"DAT"))return 0;
- uint8_t *f=read_all(path,ANALYSIS_CAP,&n);if(!f)return 0;
+int xz_shana_cue_list_dat_buf(const uint8_t *f, size_t n, struct xz_shana_cue *out, int cap) {
+ if(!f||!out||cap<=0)return -1;
+ int count=-1;
  if(n>=12&&!memcmp(f,"PMAI",4)){
-  uint32_t length=be32(f+8);if(length>n)length=(uint32_t)n;
+  size_t max_n=n>UINT32_MAX?UINT32_MAX:n;
+  uint32_t at=be32(f+4),length=be32(f+8);if(length>max_n)length=(uint32_t)max_n;
+  while(at>=12&&(uint64_t)at+12<=length){
+   uint32_t head=be32(f+at+4),total=be32(f+at+8);
+   if(head<12||total<head||total>length-at)break;
+   if(!memcmp(f+at,"PCOB",4)&&head>=24&&be32(f+at+12)==0){
+    if(count<0)count=0;
+    for(uint32_t e=at+head;(uint64_t)e+40<=(uint64_t)at+total;){
+     uint32_t eh=be32(f+e+4),et=be32(f+e+8);
+     if(memcmp(f+e,"PCPT",4)||eh<28||et<eh||et>at+total-e||et<40)break;
+     uint32_t hot=be32(f+e+12),ms=be32(f+e+32),end=be32(f+e+36);uint8_t type=f[e+28];
+     if(!hot&&(type==1||type==2)&&ms<=INT32_MAX&&count<cap){
+      struct xz_shana_cue *c=&out[count];memset(c,0,sizeof *c);
+      c->loop=type==2&&end!=0xffffffffu&&end>ms&&end<=INT32_MAX;c->ms=(int32_t)ms;c->end_ms=c->loop?(int32_t)end:(int32_t)ms;
+      count++;
+     }
+     e+=et;
+    }
+   }
+   at+=total;
+  }
+ }
+ if(count>1)sort_shana_cues(out,count);
+ return count;
+}
+int xz_shana_active_loop_buf(const uint8_t *f, size_t n, struct xz_shana_cue *out) {
+ int found=0;
+ if(!f||!out)return 0;
+ if(n>=12&&!memcmp(f,"PMAI",4)){
+  size_t max_n=n>UINT32_MAX?UINT32_MAX:n;
+  uint32_t length=be32(f+8);if(length>max_n)length=(uint32_t)max_n;
   for(uint32_t at=be32(f+4);at>=12&&(uint64_t)at+12<=length&&!found;){
    uint32_t head=be32(f+at+4),total=be32(f+at+8);
    if(head<12||total<head||total>length-at)break;
    if(!memcmp(f+at,"PCOB",4)&&head>=24&&!be32(f+at+12)){
-    for(uint32_t e=at+head;(uint64_t)e+40<=at+total;){
+    for(uint32_t e=at+head;(uint64_t)e+40<=(uint64_t)at+total;){
      uint32_t eh=be32(f+e+4),et=be32(f+e+8);
      if(memcmp(f+e,"PCPT",4)||eh<28||et<eh||et<40||et>at+total-e)break;
      uint32_t ms=be32(f+e+32),end=be32(f+e+36);
@@ -448,6 +478,51 @@ int xz_shana_active_loop(const char *dir,struct xz_shana_cue *out){
    at+=total;
   }
  }
+ return found;
+}
+int xz_shana_memory_cues_buf(const uint8_t *f, size_t n, struct xz_shell_cue out[XZ_SHELL_MEMORY_CUES]) {
+ if(!f||!out)return -1;
+ int count=-1;
+ if(n>=12&&!memcmp(f,"PMAI",4)){
+  size_t max_n=n>UINT32_MAX?UINT32_MAX:n;
+  uint32_t at=be32(f+4),length=be32(f+8);if(length>max_n)length=(uint32_t)max_n;
+  while(at>=12&&(uint64_t)at+12<=length){
+   uint32_t head=be32(f+at+4),total=be32(f+at+8);
+   if(head<12||total<head||total>length-at)break;
+   if(!memcmp(f+at,"PCOB",4)&&head>=24&&be32(f+at+12)==0){
+    if(count<0)count=0;
+    for(uint32_t e=at+head;(uint64_t)e+40<=(uint64_t)at+total;){
+     uint32_t eh=be32(f+e+4),et=be32(f+e+8);
+     if(memcmp(f+e,"PCPT",4)||eh<28||et<eh||et>at+total-e||et<40)break;
+     uint32_t hot=be32(f+e+12),ms=be32(f+e+32),end=be32(f+e+36);uint8_t type=f[e+28];
+     if(!hot&&(type==1||type==2)&&ms<=INT32_MAX&&count<XZ_SHELL_MEMORY_CUES){
+      out[count]=(struct xz_shell_cue){1,(int32_t)ms,0,type==2&&end!=0xffffffffu&&end>ms};
+      count++;
+     }
+     e+=et;
+    }
+   }
+   at+=total;
+  }
+ }
+ /* Sorted by time: the stock list order and what the lane expects. */
+ for(int i=1;i<count;i++){struct xz_shell_cue c=out[i];int j=i-1;while(j>=0&&out[j].ms>c.ms){out[j+1]=out[j];j--;}out[j+1]=c;}
+ return count;
+}
+static int cue_list_ext(const char *dir, struct xz_shana_cue *out, int cap) {
+ char path[PATH_CAP];size_t n=0;
+ if(analysis_file(path,sizeof path,dir,"EXT"))return -1;
+ uint8_t *f=read_all(path,ANALYSIS_CAP,&n);
+ if(!f)return -1;
+ int count=xz_shana_cue_list_ext_buf(f,n,out,cap);
+ free(f);
+ return count;
+}
+int xz_shana_active_loop(const char *dir,struct xz_shana_cue *out){
+ char path[PATH_CAP];size_t n=0;
+ if(!dir||!out||analysis_file(path,sizeof path,dir,"DAT"))return 0;
+ uint8_t *f=read_all(path,ANALYSIS_CAP,&n);if(!f)return 0;
+ int found=xz_shana_active_loop_buf(f,n,out);
  free(f);return found;
 }
 int xz_shana_cue_list(const char *dir, struct xz_shana_cue *out, int cap) {
@@ -459,31 +534,9 @@ int xz_shana_cue_list(const char *dir, struct xz_shana_cue *out, int cap) {
   if(analysis_file(path,sizeof path,dir,"DAT"))return -1;
   uint8_t *f=read_all(path,ANALYSIS_CAP,&n);
   if(!f)return -1;
-  if(n>=12&&!memcmp(f,"PMAI",4)){
-   uint32_t at=be32(f+4),length=be32(f+8);if(length>n)length=(uint32_t)n;
-   while(at>=12&&(uint64_t)at+12<=length){
-    uint32_t head=be32(f+at+4),total=be32(f+at+8);
-    if(head<12||total<head||total>length-at)break;
-    if(!memcmp(f+at,"PCOB",4)&&head>=24&&be32(f+at+12)==0){
-     if(count<0)count=0;
-     for(uint32_t e=at+head;(uint64_t)e+40<=(uint64_t)at+total;){
-      uint32_t eh=be32(f+e+4),et=be32(f+e+8);
-      if(memcmp(f+e,"PCPT",4)||eh<28||et<eh||et>at+total-e||et<40)break;
-      uint32_t hot=be32(f+e+12),ms=be32(f+e+32),end=be32(f+e+36);uint8_t type=f[e+28];
-      if(!hot&&(type==1||type==2)&&ms<=INT32_MAX&&count<cap){
-       struct xz_shana_cue *c=&out[count];memset(c,0,sizeof *c);
-       c->loop=type==2&&end!=0xffffffffu&&end>ms&&end<=INT32_MAX;c->ms=(int32_t)ms;c->end_ms=c->loop?(int32_t)end:(int32_t)ms;
-       count++;
-      }
-      e+=et;
-     }
-    }
-    at+=total;
-   }
-  }
+  count=xz_shana_cue_list_dat_buf(f,n,out,cap);
   free(f);
  }
- for(int i=1;i<count;i++){struct xz_shana_cue c=out[i];int j=i-1;while(j>=0&&out[j].ms>c.ms){out[j+1]=out[j];j--;}out[j+1]=c;}
  return count;
 }
 uint64_t xz_shana_cue_signature(const char *dir) {
@@ -505,7 +558,8 @@ int xz_shana_memory_cues(const char *dir, struct xz_shell_cue out[XZ_SHELL_MEMOR
  int count=xz_shana_cue_list(dir,list,XZ_SHELL_MEMORY_CUES);
  if(count<0)return -1;
  for(int i=0;i<count;i++){
-  out[i]=(struct xz_shell_cue){.set=1,.ms=list[i].ms,.rgb=list[i].rgb,.is_loop=list[i].loop};
+  memset(&out[i],0,sizeof out[i]);
+  out[i].set=1;out[i].ms=list[i].ms;out[i].rgb=list[i].rgb;out[i].is_loop=list[i].loop;
   xz_shell_cue_copy_comment(out[i].comment,sizeof out[i].comment,list[i].comment);
  }
  return count;

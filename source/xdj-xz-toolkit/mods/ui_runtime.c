@@ -784,9 +784,24 @@ static void wave_configure(void) {
    included, reads the derived model.theme. */
 _Static_assert((int)XZ_UI_INTERFACE_CLASSIC==(int)XZ_INTERFACE_CLASSIC&&(int)XZ_UI_INTERFACE_MODERN==(int)XZ_INTERFACE_MODERN&&(int)XZ_UI_MODERN_THEMES==(int)XZ_MODERN_THEME_COUNT,"one interface numbering");
 /* Interface choice owns drawing; the shared media/SYNC worker remains active in CLASSIC. */
+static int shell_unavailable;
 static void shell_follow_interface_locked(void) {
-    if(started&&xz_shell_runtime_follow_interface&&xz_shell_runtime_follow_interface(!xz_mods_is_off()&&model.ui_interface==XZ_UI_INTERFACE_MODERN))
-        xz_log("FLAGSHIP shell unavailable; the restyled stock screen stays");
+    int modern = !xz_mods_is_off() && model.ui_interface == XZ_UI_INTERFACE_MODERN;
+    if (!started || !xz_shell_runtime_follow_interface) {
+        shell_unavailable = modern ? 1 : 0;
+        return;
+    }
+    int rc = xz_shell_runtime_follow_interface(modern);
+    shell_unavailable = modern && rc != 0;
+    if (rc) xz_log("FLAGSHIP shell unavailable; the restyled stock screen stays");
+}
+/* In MODERN mode with the FLAGSHIP shell running, the Classic DirectFB skin pack (~35.3 MiB) is not
+   needed: keep the native skin adapter on theme 0 so imagedata.dat is loaded lazily only if the user
+   switches to a styled Classic theme (or if the FLAGSHIP shell is unavailable). */
+static int native_skin_theme_locked(void) {
+    if (xz_mods_is_off()) return 0;
+    if (model.ui_interface == XZ_UI_INTERFACE_MODERN && !shell_unavailable) return 0;
+    return model.theme;
 }
 /* The lock-free copy of "the interface is CLASSIC" that the stock-window yield reads (stock_dialog_up). Every
    write of model.ui_interface publishes it. Until 2026-10-29 only an INTERFACE or THEME press did, so a player
@@ -800,8 +815,10 @@ static void appearance_changed(void) {
     interface_publish_locked();
     int look = xz_settings_look(model.ui_interface, model.classic_theme);
     if (look == model.theme) return;
-    model.theme = look; if(!xz_mods_is_off())xz_native_skin_request(look); wave_configure();
+    model.theme = look;
     shell_follow_interface_locked();
+    if(!xz_mods_is_off())xz_native_skin_request(native_skin_theme_locked());
+    wave_configure();
 }
 /* The XZ owns applied settings. Browsing nominates a USB without applying it;
    boot restore and explicit profile actions choose settings. A queued edit
@@ -2664,7 +2681,7 @@ static void mods_off_set_locked(int off){
         __atomic_store_n(&xz_mods_ram_debug_v1.enabled,model.ram_debug,__ATOMIC_RELEASE);
         if(audio_available)xz_audio_set_enabled(requested_stems);
         shell_follow_interface_locked();
-        xz_native_skin_request(model.theme);
+        xz_native_skin_request(native_skin_theme_locked());
         wave_configure();
         inline_layout_publish();
     }
@@ -4841,7 +4858,7 @@ void xz_ui_runtime_profile_snapshot(struct xz_settings *out) {
     pthread_mutex_lock(&ui_mutex); *out = settings_snapshot(); pthread_mutex_unlock(&ui_mutex);
 }
 static void profile_apply_locked(const struct xz_settings *saved,const char *origin) {
-    int previous_theme=model.theme;
+    int previous_theme=model.theme,previous_interface=model.ui_interface,previous_skin=native_skin_theme_locked();
     settings_revision++;settings_profile_applies++;settings_owner_valid=0;
     model.settings_status="PROFILE APPLIED / NOT SAVED";
     if(model.stems_overlay!=saved->stems_overlay){stem_layout_revision++;stem_layout_origin=origin;}
@@ -4876,7 +4893,9 @@ static void profile_apply_locked(const struct xz_settings *saved,const char *ori
     if (audio_available) { xz_audio_set_enabled(xz_mods_is_off()?0:saved->stems); if (saved->stems) model.enabled |= XZ_UI_STEM; }
     model.fb_takeover=xz_sdk_ui_session_profile(&sdk_session,saved->fb_takeover);
     __atomic_store_n(&fb_takeover_active,xz_mods_is_off()?0:model.fb_takeover,__ATOMIC_RELEASE);
-    if(!xz_mods_is_off()&&previous_theme!=model.theme)xz_native_skin_request(model.theme);
+    int next_skin=native_skin_theme_locked();
+    if(!xz_mods_is_off()&&started&&(next_skin!=previous_skin||previous_theme!=model.theme||previous_interface!=model.ui_interface))
+        xz_native_skin_request(next_skin);
     wave_configure();
     inline_layout_publish();
 }
@@ -5206,6 +5225,7 @@ int xz_ui_runtime_start(int audio_ready, int key_ready, int stems_enabled) {
     if(xz_key_browser_start())xz_log("Key browser index worker unavailable");
     if(xz_key_traffic_start())xz_log("Effective-key traffic-light adapter unavailable: firmware guard rejected");
     memset(&model, 0, sizeof(model));
+    shell_unavailable = 0;
     settings_owner_valid=settings_target_empty=0;
     model.jump=xz_jump_defaults();
     memset(&jump_state,0,sizeof(jump_state));
@@ -5313,7 +5333,8 @@ int xz_ui_runtime_start(int audio_ready, int key_ready, int stems_enabled) {
     if(model.metrics_enabled&&xz_metrics_enable)xz_metrics_enable(1);
     if (xz_native_inline_start(inline_enabled,render_inline,NULL)) xz_log("Native inline stems unavailable: window ABI guard failed");
     if (xz_native_led_start()) xz_log("Native pad LED feedback unavailable");
-    if (xz_native_skin_start(model.theme)) xz_log("Native whole-interface theme adapter unavailable");
+    pthread_mutex_lock(&ui_mutex);int initial_skin=native_skin_theme_locked();pthread_mutex_unlock(&ui_mutex);
+    if (xz_native_skin_start(initial_skin)) xz_log("Native whole-interface theme adapter unavailable");
     xz_log("UI touch adapter installed; MODS badge opens the panel");
     /* Private RAM acceptance can open the menu without synthesizing a DJ key.
        Ordinary USB boot never sets this flag. */

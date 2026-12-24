@@ -23,8 +23,9 @@ static uint32_t fixture_generation=1;
 static int fixture_loaded;
 static unsigned fixture_stem_count[2]={3,3};
 static unsigned waveform_calls[2],fixture_audio_status_calls[2],fixture_key_snapshot_calls[2];
-int xz_native_skin_start(int theme){(void)theme;return 0;}
-void xz_native_skin_request(int theme){(void)theme;}
+static int fixture_skin_theme=-1;
+int xz_native_skin_start(int theme){fixture_skin_theme=theme;return 0;}
+void xz_native_skin_request(int theme){fixture_skin_theme=theme;}
 static unsigned fixture_repaints;
 void xz_native_skin_request_repaint(void){fixture_repaints++;fixture_pc_redraws++;}
 const char *xz_native_skin_status(void){return "Native theme test fixture";}

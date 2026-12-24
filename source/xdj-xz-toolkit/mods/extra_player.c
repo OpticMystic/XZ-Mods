@@ -1799,9 +1799,9 @@ static void publish(struct xz_xp_players *p, struct deck *d, uint32_t now) {
 
 static struct analysis *load_analysis(const char *dir, struct xz_anlz_extra *extra) {
  struct analysis *a = calloc(1, sizeof *a);
- if(a)atomic_init(&a->readers,0);
- memset(extra, 0, sizeof *extra);
- if (!a || !dir[0]) return a;
+ if (a) atomic_init(&a->readers, 0);
+ xz_anlz_extra_load(dir, extra);
+ if (!a || !dir || !dir[0]) return a;
  struct xz_wave_load w;
  if (!xz_shana_three_band(dir, &w)) {
   /* PWV7 bytes are low, mid, high: the column layout. */
@@ -1809,7 +1809,6 @@ static struct analysis *load_analysis(const char *dir, struct xz_anlz_extra *ext
   a->span_ms = (uint32_t)((uint64_t)w.count * 1000u / PWV7_PER_SECOND);
   a->normalization = w.normalization;
  }
- xz_anlz_extra_load(dir, extra);
  a->grid = extra->grid; a->grid_count = extra->grid_count;
  extra->grid = NULL;
  return a;
@@ -1888,31 +1887,23 @@ static int load_inner(struct xz_xp_players *p, struct deck *d, const struct xz_e
    d->hot[i] = (struct hot){1, to_frames(d, extra.hot_cue[i].ms), extra.hot_cue[i].rgb, 0, 0};
    d->hot[i].loop = stored_loop_end(d, extra.hot_cue[i].ms, extra.hot_cue[i].end_ms, &d->hot[i].end);
   }
- xz_anlz_extra_free(&extra);
  d->called_hot=0;
  if(d->pad_mode==XZ_EXTRA_PAD_CALL)d->pad_mode=XZ_EXTRA_PAD_HOT_CUE;
  d->active_loop.armed=d->active_loop.engaged=0;d->rev_rsv.active=d->hot_rsv.active=0;
- struct xz_shana_cue active={0};
- if(xz_shana_active_loop(t.anlz_dir,&active)&&stored_loop_end(d,active.ms,active.end_ms,&d->active_loop.out)){
-  d->active_loop.in=to_frames(d,active.ms);d->active_loop.armed=1;
+ if(extra.active_loop_found&&stored_loop_end(d,extra.active_loop.ms,extra.active_loop.end_ms,&d->active_loop.out)){
+  d->active_loop.in=to_frames(d,extra.active_loop.ms);d->active_loop.armed=1;
  }
- struct xz_shell_cue memory[XZ_SHELL_MEMORY_CUES];
- d->cue = d->auto_cue && t.anlz_dir[0] && xz_shana_memory_cues(t.anlz_dir, memory) > 0 ? to_frames(d, memory[0].ms) : 0;
+ d->cue = d->auto_cue && extra.memory_cues_count > 0 ? to_frames(d, extra.memory_cues[0].ms) : 0;
  d->auto_cue_at = d->cue;
  /* CUE/LOOP CALL steps through the track's memory points (p.51). */
  d->memory_count = 0;
- struct xz_shana_cue exported[XZ_SHELL_MEMORY_CUES]; int exported_count = 0;
- if (t.anlz_dir[0]) {
-  int n = xz_shana_cue_list(t.anlz_dir, exported, XZ_SHELL_MEMORY_CUES);
-  if (n > 0) exported_count = n;
-  for (int i = 0; i < exported_count; ++i) {
-   struct memory_point *m = &d->memory[d->memory_count];
-   m->at = to_frames(d, exported[i].ms); m->end = 0;m->rgb=exported[i].rgb;m->saved_ms=exported[i].ms;
-   m->loop = exported[i].loop && stored_loop_end(d, exported[i].ms, exported[i].end_ms, &m->end);
-   m->saved_end_ms=m->loop?exported[i].end_ms:0;
-   xz_shell_cue_copy_comment(m->comment,sizeof m->comment,exported[i].comment);
-   d->memory_count++;
-  }
+ for (int i = 0; i < extra.cue_list_count && d->memory_count < XZ_SHELL_MEMORY_CUES; ++i) {
+  struct memory_point *m = &d->memory[d->memory_count];
+  m->at = to_frames(d, extra.cue_list[i].ms); m->end = 0;m->rgb=extra.cue_list[i].rgb;m->saved_ms=extra.cue_list[i].ms;
+  m->loop = extra.cue_list[i].loop && stored_loop_end(d, extra.cue_list[i].ms, extra.cue_list[i].end_ms, &m->end);
+  m->saved_end_ms=m->loop?extra.cue_list[i].end_ms:0;
+  xz_shell_cue_copy_comment(m->comment,sizeof m->comment,extra.cue_list[i].comment);
+  d->memory_count++;
  }
  if(p->cue_read){
   struct xz_saved_cues saved={0};int found=p->cue_read(&t,e->load.media_generation,to_ms(d,d->r->frames),&saved);
@@ -1928,7 +1919,7 @@ static int load_inner(struct xz_xp_players *p, struct deck *d, const struct xz_e
     m->loop=stored_loop_end(d,saved.memory[i].ms,saved.memory[i].end_ms,&m->end);
     m->saved_end_ms=m->loop?saved.memory[i].end_ms:0;
     const char *match=NULL;
-    for(int j=0;j<exported_count;j++)if(exported[j].ms==saved.memory[i].ms){match=exported[j].comment;break;}
+    for(int j=0;j<extra.cue_list_count;j++)if(extra.cue_list[j].ms==saved.memory[i].ms){match=extra.cue_list[j].comment;break;}
     xz_shell_cue_copy_comment(m->comment,sizeof m->comment,match);
     active|=m->loop&&m->at==d->active_loop.in&&m->end==d->active_loop.out;
    }
@@ -1936,6 +1927,7 @@ static int load_inner(struct xz_xp_players *p, struct deck *d, const struct xz_e
    d->cue=d->auto_cue&&d->memory_count?d->memory[0].at:0;d->auto_cue_at=d->cue;
   }else if(found<0)xz_xp_notice(p,"SAVED CUES INVALID / USING EXPORT");
  }
+ xz_anlz_extra_free(&extra);
  /* AUTO CUE LEVEL set to a dB level: cue at the beginning of the sound, as stock finds it; MEMORY keeps the memory cue. */
  /* Measured on the unit against a stock deck (2026-11-25, five tracks at -60 and -36 dB): stock cues a constant
     XZ_XP_AUTO_CUE_LAG_MS after the first sample at the level, and in MEMORY a track without a memory cue cues as
@@ -2118,31 +2110,23 @@ static void prepare_load(struct xz_xp_players *p, int deck_index, const struct l
    res->hot[i] = (struct hot){1, to_frames_rate(res->rate, res->frames, extra.hot_cue[i].ms), extra.hot_cue[i].rgb, 0, 0};
    res->hot[i].loop = stored_loop_end_rate(res->rate, res->frames, extra.hot_cue[i].ms, extra.hot_cue[i].end_ms, &res->hot[i].end);
   }
- xz_anlz_extra_free(&extra);
- struct xz_shana_cue active = {0};
- if (xz_shana_active_loop(t.anlz_dir, &active) &&
-     stored_loop_end_rate(res->rate, res->frames, active.ms, active.end_ms, &res->active_loop.out)) {
-  res->active_loop.in = to_frames_rate(res->rate, res->frames, active.ms);
+ if (extra.active_loop_found &&
+     stored_loop_end_rate(res->rate, res->frames, extra.active_loop.ms, extra.active_loop.end_ms, &res->active_loop.out)) {
+  res->active_loop.in = to_frames_rate(res->rate, res->frames, extra.active_loop.ms);
   res->active_loop.armed = 1;
  }
- struct xz_shell_cue memory[XZ_SHELL_MEMORY_CUES];
- res->cue = req->auto_cue && t.anlz_dir[0] && xz_shana_memory_cues(t.anlz_dir, memory) > 0
-  ? to_frames_rate(res->rate, res->frames, memory[0].ms) : 0;
+ res->cue = req->auto_cue && extra.memory_cues_count > 0
+  ? to_frames_rate(res->rate, res->frames, extra.memory_cues[0].ms) : 0;
  res->auto_cue_at = res->cue;
  res->memory_count = 0;
- struct xz_shana_cue exported[XZ_SHELL_MEMORY_CUES]; int exported_count = 0;
- if (t.anlz_dir[0]) {
-  int n = xz_shana_cue_list(t.anlz_dir, exported, XZ_SHELL_MEMORY_CUES);
-  if (n > 0) exported_count = n;
-  for (int i = 0; i < exported_count; ++i) {
-   struct memory_point *m = &res->memory[res->memory_count];
-   m->at = to_frames_rate(res->rate, res->frames, exported[i].ms); m->end = 0;
-   m->rgb = exported[i].rgb; m->saved_ms = exported[i].ms;
-   m->loop = exported[i].loop && stored_loop_end_rate(res->rate, res->frames, exported[i].ms, exported[i].end_ms, &m->end);
-   m->saved_end_ms = m->loop ? exported[i].end_ms : 0;
-   xz_shell_cue_copy_comment(m->comment, sizeof m->comment, exported[i].comment);
-   res->memory_count++;
-  }
+ for (int i = 0; i < extra.cue_list_count && res->memory_count < XZ_SHELL_MEMORY_CUES; ++i) {
+  struct memory_point *m = &res->memory[res->memory_count];
+  m->at = to_frames_rate(res->rate, res->frames, extra.cue_list[i].ms); m->end = 0;
+  m->rgb = extra.cue_list[i].rgb; m->saved_ms = extra.cue_list[i].ms;
+  m->loop = extra.cue_list[i].loop && stored_loop_end_rate(res->rate, res->frames, extra.cue_list[i].ms, extra.cue_list[i].end_ms, &m->end);
+  m->saved_end_ms = m->loop ? extra.cue_list[i].end_ms : 0;
+  xz_shell_cue_copy_comment(m->comment, sizeof m->comment, extra.cue_list[i].comment);
+  res->memory_count++;
  }
  if (p->cue_read) {
   struct xz_saved_cues saved = {0};
@@ -2161,7 +2145,7 @@ static void prepare_load(struct xz_xp_players *p, int deck_index, const struct l
     m->loop = stored_loop_end_rate(res->rate, res->frames, saved.memory[i].ms, saved.memory[i].end_ms, &m->end);
     m->saved_end_ms = m->loop ? saved.memory[i].end_ms : 0;
     const char *match = NULL;
-    for (int j = 0; j < exported_count; j++) if (exported[j].ms == saved.memory[i].ms) { match = exported[j].comment; break; }
+    for (int j = 0; j < extra.cue_list_count; j++) if (extra.cue_list[j].ms == saved.memory[i].ms) { match = extra.cue_list[j].comment; break; }
     xz_shell_cue_copy_comment(m->comment, sizeof m->comment, match);
     loop_active |= m->loop && m->at == res->active_loop.in && m->end == res->active_loop.out;
    }
@@ -2170,6 +2154,7 @@ static void prepare_load(struct xz_xp_players *p, int deck_index, const struct l
    res->auto_cue_at = res->cue;
   } else if (found < 0) res->saved_cues_invalid = 1;
  }
+ xz_anlz_extra_free(&extra);
  if (loader_cancelled(p, deck_index, req->seq)) goto done;
  {
   int db = req->auto_cue_db;

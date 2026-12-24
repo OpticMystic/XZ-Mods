@@ -72,4 +72,10 @@ int xz_shana_memory_cues(const char *dir, struct xz_shell_cue out[XZ_SHELL_MEMOR
 uint64_t xz_shana_cue_signature(const char *dir);
 /* Active-loop flag from the DAT memory list; never inferred from an ordinary loop. */
 int xz_shana_active_loop(const char *dir, struct xz_shana_cue *out);
+/* Pure buffer parsers (no file I/O) matching the file loaders above, so callers that need multiple
+   sections from ANLZ0000.DAT / ANLZ0000.EXT read each USB file only once. */
+int xz_shana_active_loop_buf(const uint8_t *dat, size_t n, struct xz_shana_cue *out);
+int xz_shana_memory_cues_buf(const uint8_t *dat, size_t n, struct xz_shell_cue out[XZ_SHELL_MEMORY_CUES]);
+int xz_shana_cue_list_ext_buf(const uint8_t *ext, size_t n, struct xz_shana_cue *out, int cap);
+int xz_shana_cue_list_dat_buf(const uint8_t *dat, size_t n, struct xz_shana_cue *out, int cap);
 #endif
