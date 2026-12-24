@@ -2,6 +2,7 @@ import copy
 import json
 from pathlib import Path
 import tempfile
+import types
 import unittest
 from unittest.mock import patch
 
@@ -247,6 +248,53 @@ class BatchTests(unittest.TestCase):
         with patch.object(service, 'resources', return_value=self.resources), patch.object(stem_batch, 'generate', return_value={'format': stem_batch.FORMAT}) as generate:
             self.assertEqual(service.dispatch({**self.request, 'method': 'generate_library_stem_batch'}, self.job)['format'], stem_batch.FORMAT)
             generate.assert_called_once()
+
+    def test_unchanged_export_pdb_is_only_parsed_once_per_batch(self):
+        original_tracks = stem_batch.stick_library.tracks
+        with patch.object(stem_batch.stick_library, 'tracks', wraps=original_tracks) as parse_tracks:
+            result = self.generate(lambda req, job, res: {'reused': False})
+        self.assertEqual(result['prepared'], 3)
+        self.assertEqual(parse_tracks.call_count, 1)
+
+    def test_pipelined_publish_overlaps_with_next_track_separation(self):
+        import threading
+        pub_started = threading.Event()
+        sep2_entered = threading.Event()
+        sep_order, pub_order = [], []
+
+        def fake_prepare(req):
+            return types.SimpleNamespace(source=Path(req['source']), usb_root=self.root, frames=44100), 44100
+
+        def fake_sep(track_info, req, job, engine, rate=None):
+            name = track_info.source.name
+            sep_order.append(name)
+            if name == 'Track 2.wav':
+                sep2_entered.set()
+                pub_started.wait(timeout=2)
+            return (self.root / ('tmp-' + name), track_info.source, self.root, {'model_id': 'm'}, rate)
+
+        def fake_pub(track_info, req, job, engine, *work):
+            name = track_info.source.name
+            pub_order.append(name)
+            if name == 'Track 1.wav':
+                pub_started.set()
+                # Confirm Track 2 starts GPU separation before Track 1 finishes publishing.
+                self.assertTrue(sep2_entered.wait(timeout=2), 'Track 2 did not overlap with Track 1 publish')
+            if name == 'Track 2.wav':
+                raise RuntimeError('Publish failed on track 2')
+            return {'reused': False}
+
+        with patch.object(stem_batch.engines, 'Engine', FakeEngine), \
+             patch.object(stem_batch.engines, 'prepare_track_for_separation', side_effect=fake_prepare), \
+             patch.object(stem_batch.engines, 'require_scratch'), \
+             patch.object(stem_batch.engines, 'separate_to_work', side_effect=fake_sep), \
+             patch.object(stem_batch.engines, 'publish_from_work', side_effect=fake_pub):
+            result = stem_batch.generate(self.request, self.job, self.resources)
+        self.assertEqual((result['prepared'], result['failed'], result['completed']), (2, 1, 3))
+        self.assertEqual([i['state'] for i in result['items']], ['prepared', 'failed', 'prepared'])
+        self.assertEqual(sep_order, ['Track 1.wav', 'Track 2.wav', 'Track 3.wav'])
+        self.assertEqual(pub_order, ['Track 1.wav', 'Track 2.wav', 'Track 3.wav'])
+        self.assertEqual(result['items'][1]['error'], 'Publish failed on track 2')
 
 
 if __name__ == '__main__':

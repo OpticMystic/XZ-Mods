@@ -23,8 +23,20 @@ class AcceleratorTests(unittest.TestCase):
         return host.detect_accelerator(TORCH, detect=detect, system=system, machine=machine)
 
     def test_apple_silicon_uses_mps(self):
-        plan = self.detect(lambda: self.fail('Mac probed for NVIDIA'), system='darwin', machine='arm64')
-        self.assertEqual((plan['device'], plan['torch_flavour'], plan['reason']), ('mps', 'default', None))
+        plan = host.detect_accelerator(TORCH, detect=lambda: self.fail('Mac probed for NVIDIA'),
+                                       system='darwin', machine='arm64', apple_memory=lambda: 32 * 1024 ** 3)
+        self.assertEqual((plan['device'], plan['torch_flavour'], plan['reason'], plan['vram_bytes']),
+                         ('mps', 'default', None, 32 * 1024 ** 3))
+
+    def test_apple_silicon_memory_queries_sysctl(self):
+        ok = types.SimpleNamespace(returncode=0, stdout='68719476736\n')
+        with mock.patch('builder.host.subprocess.run', return_value=ok):
+            self.assertEqual(host.apple_silicon_memory_bytes(), 34359738368)
+        bad = types.SimpleNamespace(returncode=1, stdout='')
+        with mock.patch('builder.host.subprocess.run', return_value=bad):
+            self.assertIsNone(host.apple_silicon_memory_bytes())
+        with mock.patch('builder.host.subprocess.run', side_effect=OSError('missing')):
+            self.assertIsNone(host.apple_silicon_memory_bytes())
 
     def test_intel_mac_is_refused(self):
         with self.assertRaisesRegex(ValueError, 'Apple Silicon'):

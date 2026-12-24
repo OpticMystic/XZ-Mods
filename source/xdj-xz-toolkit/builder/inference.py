@@ -11,7 +11,7 @@ results are JSON lines on the original stdout; library chatter goes to stderr.
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import hashlib
 import importlib.metadata
 import json
@@ -279,6 +279,54 @@ class UmxSeparator:
         return {name: estimates[name].cpu().numpy().transpose(0, 2, 1) for name in ("vocals", "drums")}
 
 
+def _mlx_available():
+    """True when Apple Silicon MLX and mlx-audio-separator are importable and not disabled."""
+    if os.environ.get("XZ_DISABLE_MLX", "").strip().lower() in ("1", "true", "yes"):
+        return False
+    try:
+        import mlx.core  # noqa: F401
+        import mlx_audio_separator  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def _load_mlx_htdemucs(torch_model):
+    import mlx.core as mx
+    from mlx_audio_separator.demucs_mlx.mlx_convert import convert_single_model
+    mlx_model = convert_single_model(torch_model, verbose=False)
+    mlx_model.eval()
+    mx.eval(mlx_model.parameters())
+    return mlx_model, mx
+
+
+def _load_mlx_melband(record, state):
+    import mlx.core as mx
+    import mlx.nn as nn
+    from mlx.utils import tree_flatten
+    from mlx_audio_separator.separator.models.roformer.loader import (
+        _override_depth_from_weights,
+        convert_torch_to_mlx_weights,
+        create_mel_band_roformer_mlx,
+    )
+    mlx_weights = convert_torch_to_mlx_weights(state)
+    cfg = {"model": dict(record["model"])}
+    _override_depth_from_weights(cfg, set(mlx_weights.keys()))
+    model = create_mel_band_roformer_mlx(cfg)
+    if "final_norm.weight" not in mlx_weights:
+        model.final_norm = nn.Identity()
+    model_keys = {key for key, _ in tree_flatten(model.parameters())}
+    computed_buffers = {"freq_indices", "num_bands_per_freq", "num_freqs_per_band"}
+    missing = (model_keys - computed_buffers) - set(mlx_weights.keys())
+    extra = set(mlx_weights.keys()) - model_keys
+    if missing or extra:
+        raise RuntimeError(f"MLX MelBand weight mismatch: missing={sorted(missing)[:5]} extra={sorted(extra)[:5]}")
+    model.load_weights(list(mlx_weights.items()), strict=False)
+    model.eval()
+    mx.eval(model.parameters())
+    return model, mx
+
+
 class HtDemucsSeparator:
     """Hybrid Transformer Demucs with the reference whole-track normalisation."""
     def __init__(self, record, registry, model_dir, code_dir, device):
@@ -292,8 +340,20 @@ class HtDemucsSeparator:
         if record["chunk_frames"] > int(model.segment * model.samplerate) or model.samplerate != RATE:
             raise ValueError("Demucs chunk exceeds the training segment")
         self.sources = list(model.sources)
-        self.model, self.device, self.torch = model.to(device).eval(), device, torch
+        self.device, self.torch = device, torch
         self.offset, self.scale = 0.0, 1.0
+        self.backend = "torch"
+        self.mlx_model = self.mx = None
+        if device == "mps" and _mlx_available():
+            try:
+                self.mlx_model, self.mx = _load_mlx_htdemucs(model)
+                self.backend = "mlx"
+                self.model = None
+                del model
+                return
+            except Exception:
+                self.mlx_model = self.mx = None
+        self.model = model.to(device).eval()
 
     def begin(self, mix):
         total, squares, count = 0.0, 0.0, 0
@@ -306,17 +366,301 @@ class HtDemucsSeparator:
 
     def infer(self, chunks):
         normalised = (chunks.transpose(0, 2, 1) - np.float32(self.offset)) / np.float32(self.scale)
+        if self.backend == "mlx":
+            tensor = self.mx.array(np.ascontiguousarray(normalised, dtype=np.float32))
+            out = self.mlx_model(tensor)
+            self.mx.eval(out)
+            out = np.asarray(out, dtype=np.float32) * np.float32(self.scale) + np.float32(self.offset)
+            return {name: out[:, self.sources.index(name)].transpose(0, 2, 1) for name in ("vocals", "drums")}
         tensor = self.torch.from_numpy(np.ascontiguousarray(normalised, dtype=np.float32)).to(self.device)
-        with self.torch.inference_mode():
+        with self.torch.inference_mode(), _mps_autocast_context(self.torch, self.device):
             out = self.model(tensor)
-        out = out.cpu().numpy() * np.float32(self.scale) + np.float32(self.offset)
+        out = out.float().cpu().numpy() * np.float32(self.scale) + np.float32(self.offset)
         return {name: out[:, self.sources.index(name)].transpose(0, 2, 1) for name in ("vocals", "drums")}
+
+
+def _install_mps_complex_scatter_add(torch):
+    # MPS lacks complex scatter_add_; run on the real-imag view instead.
+    if getattr(torch.Tensor.scatter_add_, "_xz_mps_complex", False):
+        return
+    _orig_scatter_add_ = torch.Tensor.scatter_add_
+
+    def scatter_add_(tensor, dim, index, src):
+        if tensor.is_complex() and tensor.device.type == "mps":
+            real_dim = dim if dim >= 0 else dim + tensor.ndim
+            torch.view_as_real(tensor).scatter_add_(
+                real_dim,
+                index.unsqueeze(-1).expand(*index.shape, 2),
+                torch.view_as_real(src),
+            )
+            return tensor
+        return _orig_scatter_add_(tensor, dim, index, src)
+
+    scatter_add_._xz_mps_complex = True
+    torch.Tensor.scatter_add_ = scatter_add_
+
+
+def _mps_memory_bytes(torch):
+    """Unified memory budget fallback when --vram-bytes was not provided for MPS."""
+    mps = getattr(torch, "mps", None)
+    fn = getattr(mps, "recommended_max_memory", None) if mps is not None else None
+    if not callable(fn):
+        return 0
+    try:
+        recommended = int(fn())
+    except (RuntimeError, OSError, ValueError, TypeError):
+        return 0
+    return recommended * 2 // 3 if recommended > 0 else 0
+
+
+def _mps_autocast_context(torch, device):
+    """Optional MPS mixed-precision autocast context, gated by verified quality mode."""
+    if device != "mps":
+        return nullcontext()
+    mode = os.environ.get("XZ_MPS_AUTOCAST", "off").strip().lower()
+    if mode in ("fp16", "float16"):
+        dtype = getattr(torch, "float16", None)
+    elif mode in ("bf16", "bfloat16"):
+        dtype = getattr(torch, "bfloat16", None)
+    else:
+        return nullcontext()
+    autocast = getattr(torch, "autocast", None)
+    if dtype is None or not callable(autocast):
+        return nullcontext()
+    return autocast(device_type="mps", dtype=dtype)
+
+
+def _band_buckets(dim_inputs, max_buckets=4):
+    """Split contiguous band indices into up to max_buckets balanced slices."""
+    total = len(dim_inputs)
+    if total == 0:
+        return []
+    count = min(max_buckets, total)
+    step = -(-total // count)
+    return [(start, min(total, start + step)) for start in range(0, total, step)]
+
+
+def _optimize_melband_roformer(model, torch):
+    """Replace MelBandRoformer's 60-way BandSplit/MaskEstimator Python loops with batched GEMMs.
+
+    Exact math (zero-padded RMSNorm preserves L2 norm; GLU halves stay aligned per bucket),
+    preserving strict checkpoint loading by transforming weights after load_state_dict.
+    """
+    if os.environ.get("XZ_DISABLE_MELBAND_VEC", "").strip().lower() in ("1", "true", "yes"):
+        return model
+    nn = getattr(torch, "nn", None)
+    F = getattr(nn, "functional", None) if nn is not None else None
+    if nn is None or F is None:
+        return model
+
+    def _active_dtype(tensor):
+        if getattr(torch, "is_autocast_enabled", None):
+            try:
+                if torch.is_autocast_enabled(tensor.device.type):
+                    return torch.get_autocast_dtype(tensor.device.type)
+            except (TypeError, RuntimeError):
+                pass
+        return tensor.dtype
+
+    band_split = getattr(model, "band_split", None)
+    if (band_split is not None and hasattr(band_split, "dim_inputs") and hasattr(band_split, "to_features")
+            and len(band_split.dim_inputs) > 1
+            and all(isinstance(net, nn.Sequential) and len(net) == 2
+                    and hasattr(net[0], "gamma") and hasattr(net[0], "scale")
+                    and isinstance(net[1], nn.Linear)
+                    for net in band_split.to_features)):
+        dims = tuple(int(d) for d in band_split.dim_inputs)
+        out_dim = band_split.to_features[0][1].out_features
+        if all(net[1].out_features == out_dim for net in band_split.to_features):
+            class _VectorizedBandSplit(nn.Module):
+                def __init__(self, orig):
+                    super().__init__()
+                    self.dim_inputs = dims
+                    self.total_in = sum(dims)
+                    offsets = []
+                    cursor = 0
+                    for d in dims:
+                        offsets.append(cursor)
+                        cursor += d
+                    self.num_buckets = 0
+                    for b_idx, (start, end) in enumerate(_band_buckets(dims)):
+                        slice_dims = dims[start:end]
+                        m = len(slice_dims)
+                        max_d = max(slice_dims)
+                        gather = []
+                        gamma_scaled = torch.zeros((1, 1, m, max_d), dtype=torch.float32)
+                        weight = torch.zeros((m, max_d, out_dim), dtype=torch.float32)
+                        bias = torch.zeros((m, 1, out_dim), dtype=torch.float32)
+                        for local_i, band_i in enumerate(range(start, end)):
+                            d = dims[band_i]
+                            base = offsets[band_i]
+                            gather.extend(range(base, base + d))
+                            gather.extend([self.total_in] * (max_d - d))
+                            norm_mod, lin_mod = orig.to_features[band_i]
+                            gamma_scaled[0, 0, local_i, :d] = norm_mod.gamma.detach().float() * float(norm_mod.scale)
+                            weight[local_i, :d, :] = lin_mod.weight.detach().float().t()
+                            if lin_mod.bias is not None:
+                                bias[local_i, 0, :] = lin_mod.bias.detach().float()
+                        self.register_buffer(f"gather_{b_idx}", torch.tensor(gather, dtype=torch.long), persistent=False)
+                        self.register_buffer(f"gamma_{b_idx}", gamma_scaled, persistent=False)
+                        self.register_buffer(f"weight_{b_idx}", weight, persistent=False)
+                        self.register_buffer(f"bias_{b_idx}", bias, persistent=False)
+                        setattr(self, f"meta_{b_idx}", (m, max_d))
+                        self.num_buckets += 1
+
+                def forward(self, x):
+                    b, t, _ = x.shape
+                    x_pad = F.pad(x, (0, 1))
+                    dt = _active_dtype(x)
+                    outs = []
+                    for b_idx in range(self.num_buckets):
+                        m, max_d = getattr(self, f"meta_{b_idx}")
+                        gather = getattr(self, f"gather_{b_idx}")
+                        gamma = getattr(self, f"gamma_{b_idx}")
+                        weight = getattr(self, f"weight_{b_idx}")
+                        bias = getattr(self, f"bias_{b_idx}")
+                        xb = x_pad.index_select(-1, gather).view(b, t, m, max_d)
+                        xb = F.normalize(xb.float(), dim=-1) * gamma
+                        xb = xb.permute(2, 0, 1, 3).reshape(m, b * t, max_d)
+                        if xb.dtype != dt:
+                            xb = xb.to(dt)
+                        w = weight if weight.dtype == dt else weight.to(dt)
+                        bi = bias if bias.dtype == dt else bias.to(dt)
+                        yb = torch.baddbmm(bi, xb, w)
+                        outs.append(yb.view(m, b, t, -1).permute(1, 2, 0, 3))
+                    return torch.cat(outs, dim=-2)
+
+            model.band_split = _VectorizedBandSplit(band_split)
+
+    estimators = getattr(model, "mask_estimators", None)
+    if estimators is not None and isinstance(estimators, nn.ModuleList):
+        for idx, est in enumerate(estimators):
+            if not (hasattr(est, "dim_inputs") and hasattr(est, "to_freqs") and len(est.dim_inputs) > 1):
+                continue
+            dims = tuple(int(d) for d in est.dim_inputs)
+            valid = True
+            hidden_shapes = None
+            for band_i, seq in enumerate(est.to_freqs):
+                if not (isinstance(seq, nn.Sequential) and len(seq) == 2
+                        and isinstance(seq[0], nn.Sequential) and isinstance(seq[1], nn.GLU)):
+                    valid = False
+                    break
+                mlp_layers = list(seq[0])
+                if len(mlp_layers) < 1 or len(mlp_layers) % 2 == 0:
+                    valid = False
+                    break
+                linears = mlp_layers[0::2]
+                acts = mlp_layers[1::2]
+                if not (all(isinstance(l, nn.Linear) for l in linears) and all(isinstance(a, nn.Tanh) for a in acts)):
+                    valid = False
+                    break
+                if linears[-1].out_features != dims[band_i] * 2:
+                    valid = False
+                    break
+                shapes = tuple((l.in_features, l.out_features) for l in linears[:-1]) + ((linears[-1].in_features,),)
+                if hidden_shapes is None:
+                    hidden_shapes = shapes
+                elif hidden_shapes != shapes:
+                    valid = False
+                    break
+            if not valid or hidden_shapes is None:
+                continue
+
+            num_hidden = len(hidden_shapes) - 1
+            hidden_out_dim = hidden_shapes[-1][0]
+
+            class _VectorizedMaskEstimator(nn.Module):
+                def __init__(self, orig):
+                    super().__init__()
+                    self.dim_inputs = dims
+                    self.num_hidden = num_hidden
+                    self.buckets = _band_buckets(dims)
+                    for b_idx, (start, end) in enumerate(self.buckets):
+                        slice_dims = dims[start:end]
+                        m = len(slice_dims)
+                        max_d = max(slice_dims)
+                        for layer_i in range(num_hidden):
+                            in_f, out_f = hidden_shapes[layer_i]
+                            w = torch.empty((m, in_f, out_f), dtype=torch.float32)
+                            bi = torch.zeros((m, 1, out_f), dtype=torch.float32)
+                            for local_i, band_i in enumerate(range(start, end)):
+                                lin = orig.to_freqs[band_i][0][layer_i * 2]
+                                w[local_i] = lin.weight.detach().float().t()
+                                if lin.bias is not None:
+                                    bi[local_i, 0] = lin.bias.detach().float()
+                            self.register_buffer(f"hw_{b_idx}_{layer_i}", w, persistent=False)
+                            self.register_buffer(f"hb_{b_idx}_{layer_i}", bi, persistent=False)
+                        out_w = torch.zeros((m, hidden_out_dim, max_d * 2), dtype=torch.float32)
+                        out_b = torch.zeros((m, 1, max_d * 2), dtype=torch.float32)
+                        valid_idx = []
+                        for local_i, band_i in enumerate(range(start, end)):
+                            d = dims[band_i]
+                            lin = orig.to_freqs[band_i][0][num_hidden * 2]
+                            wt = lin.weight.detach().float()
+                            out_w[local_i, :, :d] = wt[:d].t()
+                            out_w[local_i, :, max_d:max_d + d] = wt[d:2 * d].t()
+                            if lin.bias is not None:
+                                bt = lin.bias.detach().float()
+                                out_b[local_i, 0, :d] = bt[:d]
+                                out_b[local_i, 0, max_d:max_d + d] = bt[d:2 * d]
+                            base = local_i * max_d
+                            valid_idx.extend(range(base, base + d))
+                        self.register_buffer(f"ow_{b_idx}", out_w, persistent=False)
+                        self.register_buffer(f"ob_{b_idx}", out_b, persistent=False)
+                        self.register_buffer(f"vidx_{b_idx}", torch.tensor(valid_idx, dtype=torch.long), persistent=False)
+                        setattr(self, f"bmeta_{b_idx}", (start, end, m, max_d))
+
+                def forward(self, x):
+                    b, t, _, dim = x.shape
+                    dt = _active_dtype(x)
+                    outs = []
+                    for b_idx in range(len(self.buckets)):
+                        start, end, m, max_d = getattr(self, f"bmeta_{b_idx}")
+                        h = x[:, :, start:end, :].permute(2, 0, 1, 3).reshape(m, b * t, dim)
+                        if h.dtype != dt:
+                            h = h.to(dt)
+                        for layer_i in range(self.num_hidden):
+                            w = getattr(self, f"hw_{b_idx}_{layer_i}")
+                            bi = getattr(self, f"hb_{b_idx}_{layer_i}")
+                            if w.dtype != dt:
+                                w = w.to(dt)
+                                bi = bi.to(dt)
+                            h = torch.tanh(torch.baddbmm(bi, h, w))
+                        ow = getattr(self, f"ow_{b_idx}")
+                        ob = getattr(self, f"ob_{b_idx}")
+                        if ow.dtype != dt:
+                            ow = ow.to(dt)
+                            ob = ob.to(dt)
+                        y = F.glu(torch.baddbmm(ob, h, ow), dim=-1)
+                        y = y.permute(1, 0, 2).reshape(b, t, m * max_d)
+                        outs.append(y.index_select(-1, getattr(self, f"vidx_{b_idx}")))
+                    return torch.cat(outs, dim=-1).float()
+
+            estimators[idx] = _VectorizedMaskEstimator(est)
+
+    return model
 
 
 class MelBandSeparator:
     """Mel-Band RoFormer single-stem model from pinned Music-Source-Separation-Training code."""
     def __init__(self, record, registry, model_dir, code_dir, device):
         import torch
+        self.device, self.torch, self.source = device, torch, record["source"]
+        self.backend = "torch"
+        self.mlx_model = self.mx = None
+        if device == "mps" and _mlx_available():
+            try:
+                with verified_artifact(model_dir, registry["models"][record["weights"][0]]) as stream:
+                    state = torch.load(stream, map_location="cpu", weights_only=True)
+                self.mlx_model, self.mx = _load_mlx_melband(record, state)
+                del state
+                self.backend = "mlx"
+                self.model = None
+                return
+            except Exception:
+                self.mlx_model = self.mx = None
+        if device == "mps":
+            _install_mps_complex_scatter_add(torch)
         package = vendored_package(Path(code_dir) / record["code"], registry["code"][record["code"]])
         options = dict(record["model"])
         options["multi_stft_resolutions_window_sizes"] = tuple(options["multi_stft_resolutions_window_sizes"])
@@ -325,16 +669,22 @@ class MelBandSeparator:
             state = torch.load(stream, map_location="cpu", weights_only=True)
         model.load_state_dict(state, strict=True)
         del state
-        self.model, self.device, self.torch, self.source = model.to(device).eval(), device, torch, record["source"]
+        _optimize_melband_roformer(model, torch)
+        self.model = model.to(device).eval()
 
     def begin(self, mix):
         pass
 
     def infer(self, chunks):
-        tensor = self.torch.from_numpy(np.ascontiguousarray(chunks.transpose(0, 2, 1))).to(self.device)
-        with self.torch.inference_mode():
+        if self.backend == "mlx":
+            tensor = self.mx.array(np.ascontiguousarray(chunks.transpose(0, 2, 1), dtype=np.float32))
+            out = self.mlx_model(tensor)
+            self.mx.eval(out)
+            return {self.source: np.asarray(out, dtype=np.float32).transpose(0, 2, 1)}
+        tensor = self.torch.from_numpy(np.ascontiguousarray(chunks)).to(self.device).transpose(1, 2).contiguous()
+        with self.torch.inference_mode(), _mps_autocast_context(self.torch, self.device):
             out = self.model(tensor)
-        return {self.source: out.cpu().numpy().transpose(0, 2, 1)}
+        return {self.source: out.float().cpu().numpy().transpose(0, 2, 1)}
 
 
 FAMILIES = {"umx": UmxSeparator, "htdemucs": HtDemucsSeparator, "melband-roformer": MelBandSeparator}
@@ -437,12 +787,23 @@ class Session:
             timing["load_seconds"] += time.monotonic() - started
             started = time.monotonic()
             model.begin(mix)
-            batch = gpu_batch(record, self.vram_bytes) if self.device != "cpu" else 1
+            vram = self.vram_bytes
+            if self.device == "mps" and not vram:
+                import torch
+                vram = _mps_memory_bytes(torch)
+            batch = gpu_batch(record, vram) if self.device != "cpu" else 1
+            if getattr(model, "backend", None) == "mlx":
+                # MLX peaks around batch=4 on Apple Silicon unified memory; larger batches spill cache.
+                batch = min(batch, 4)
             def report(done, total):
                 progress.stage(stage, 100 * done / total, f"{record['title']}: chunk {done} of {total}", cost=record["cost"], device=self.device)
             report(0, 1)
             estimates = overlap_inference(mix, model.infer, item["sources"], record["chunk_frames"], record["hop_frames"],
                                           work=work, prefix=item["model"], batch=batch, on_progress=report)
+            if getattr(model, "backend", None) == "mlx":
+                clear = getattr(model.mx, "clear_cache", None)
+                if callable(clear):
+                    clear()
             timing["separate_seconds"] += time.monotonic() - started
             return estimates
         estimates = self.accelerated(attempt)

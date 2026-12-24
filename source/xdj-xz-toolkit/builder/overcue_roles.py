@@ -21,7 +21,8 @@ import sys
 import wave
 
 import numpy as np
-from scipy.signal import resample_poly
+
+resample_poly = None
 
 SOURCE_RATE = 44100
 # Output rate -> (up, down) from the 44.1 kHz parts; None keeps every sample where it is.
@@ -66,6 +67,9 @@ def read_wav(path, gain=None, target=None):
 
 def spill(audio, path):
     """Resample aligned chunks with FIR context; retain the exact whole-file phase and edges."""
+    resampler = resample_poly
+    if resampler is None:
+        from scipy.signal import resample_poly as resampler
     part = np.memmap(path, dtype=np.float32, mode="w+", shape=(-(-len(audio) * UP // DOWN), 2))
     block = DOWN * 2048
     for start in range(0, len(audio), block):
@@ -75,7 +79,7 @@ def spill(audio, path):
         out_first, out_last = start * UP // DOWN, -(-end * UP // DOWN)
         trim = (start - first) * UP // DOWN
         for channel in range(2):
-            converted = resample_poly(audio[first:last, channel], UP, DOWN)
+            converted = resampler(audio[first:last, channel], UP, DOWN)
             part[out_first:out_last, channel] = converted[trim:trim + out_last - out_first]
     return part
 

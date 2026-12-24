@@ -273,5 +273,21 @@ class FortyFourOneTests(unittest.TestCase):
         self.assertNotEqual(refused.returncode, 0)
 
 
+class PackParallelTests(unittest.TestCase):
+    def test_parallel_pack_matches_with_and_without_verify(self):
+        import numpy as np
+        from builder import overcue_flac_pack
+        rng = np.random.default_rng(7)
+        samples = rng.integers(-16000, 16000, (100000, 2), dtype='<i2')  # 4 pages (3 full + 1 tail)
+        with tempfile.TemporaryDirectory(prefix='xz-flac-pack-') as temporary:
+            root = Path(temporary)
+            raw = root / 'role.s16le'
+            raw.write_bytes(samples.tobytes())
+            a = overcue_flac_pack.pack(raw, root / 'a.pgz', rate=44100, verify=True)
+            b = overcue_flac_pack.pack(raw, root / 'b.pgz', rate=44100, verify=False)
+            self.assertEqual(a, b)
+            self.assertEqual((root / 'a.pgz').read_bytes(), (root / 'b.pgz').read_bytes())
+
+
 if __name__ == '__main__':
     unittest.main()

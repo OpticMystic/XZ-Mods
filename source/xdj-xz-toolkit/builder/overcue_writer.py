@@ -6,7 +6,7 @@ and never replaces another writer's entry. mods/audio/overcue_file.c is the
 acceptance reader, so the manifest carries every field it requires.
 """
 from __future__ import annotations
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import copy
 import hashlib
 import json
@@ -116,6 +116,25 @@ def pack_role(raw, target, check=lambda: None):
         output.flush()
         os.fsync(output.fileno())
     return {"sha256": pcm.hexdigest(), "page_table_sha256": hashlib.sha256(header + table).hexdigest()}
+
+
+def _read_flac_table_sha(path, frames, rate):
+    """Validate OVPGZ003/004 header & table geometry and return page-table SHA-256 without decoding pages."""
+    path = cache._regular(path)
+    total = frames * 4
+    with path.open("rb") as source:
+        header = source.read(24)
+        if len(header) != 24 or header[:8] not in (b"OVPGZ003", b"OVPGZ004"):
+            raise ValueError(f"{path.name}: invalid FLAC header")
+        if header[:8] != PROFILES[rate]["magic"]:
+            raise ValueError(f"{path.name}: FLAC pages are not at {rate} Hz")
+        page_bytes, count, stored = struct.unpack(">IIQ", header[8:])
+        if page_bytes != PAGE_BYTES or stored != total or not 0 < count <= MAX_PAGES or count != -(-total // PAGE_BYTES):
+            raise ValueError(f"{path.name}: invalid FLAC page geometry")
+        table = source.read(48 * count)
+        if len(table) != 48 * count:
+            raise ValueError(f"{path.name}: truncated table")
+        return hashlib.sha256(header + table).hexdigest()
 
 
 def verify_role(path, pcm_sha256, frames, rate=UNLABELLED_RATE):
@@ -352,7 +371,8 @@ def _read_roles(roles_dir):
 
 def _existing_bundle(folder, pcm, frames, source_sha256, rate):
     """Reuse only a bundle whose every page decodes to our PCM and whose manifest the device accepts."""
-    tables = {role: verify_role(folder / role_file(role), pcm[role], frames, rate) for role in ROLES}
+    with ThreadPoolExecutor(max_workers=min(len(ROLES), os.cpu_count() or 1)) as pool:
+        tables = dict(zip(ROLES, pool.map(lambda role: verify_role(folder / role_file(role), pcm[role], frames, rate), ROLES)))
     manifest = _parse_json(_read_bytes(folder / "overcue-manifest.json", "manifest"), "Existing bundle manifest")
     runtime, roles = manifest.get("runtime", {}), manifest.get("roles", {})
     valid = (manifest.get("schema") == PROFILES[rate]["manifest_schema"] and isinstance(runtime, dict) and isinstance(roles, dict)
@@ -592,8 +612,13 @@ def publish(usb_root, file_path, track_id, source_sha256, source_codec, roles_di
         packed = Path(temporary) / 'pages'
         script = cache._regular(Path(os.environ['XZ_BUILDER_RESOURCES']) / 'inference/overcue_flac_pack.py')
         job.progress('pack', 'Encoding lossless FLAC stem pages')
-        job.run([page_python, '-I', script, '--roles', roles_dir, '--output', packed, '--rate', str(rate)])
-        waves, error = render_waveforms(page_python, ['--roles', roles_dir], Path(temporary) / 'waveforms', job)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            pack_future = pool.submit(
+                job.run, [page_python, '-I', script, '--roles', roles_dir, '--output', packed, '--rate', str(rate), '--no-verify']
+            )
+            wave_future = pool.submit(render_waveforms, page_python, ['--roles', roles_dir], Path(temporary) / 'waveforms', job)
+            pack_future.result()
+            waves, error = wave_future.result()
         receipt = _publish(usb_root, file_path, track_id, source_sha256, source_codec, roles_dir,
                            separation, version, job, packed, waves, source=source)
         return {**receipt, 'waveform_error': error} if error else receipt
@@ -610,7 +635,7 @@ def _publish(usb_root, file_path, track_id, source_sha256, source_codec, roles_d
         raise ValueError(f"{rate} Hz stems need FLAC pages")
     waveforms, waveform_error = _generated_waveforms(waves, frames, rate)
     pcm = {role: result["roles"][role]["sha256"] for role in ROLES}
-    prepared_tables = {role: verify_role(packed / role_file(role), pcm[role], frames, rate) for role in ROLES} if packed else None
+    prepared_tables = {role: _read_flac_table_sha(packed / role_file(role), frames, rate) for role in ROLES} if packed else None
     codec = profile["page_codec"] if packed else 'zlib'
     bundle = hashlib.sha256(('three-part/2:' + codec + ':' + ':'.join(pcm[role] for role in ROLES) + ':' +
                             ':'.join(prepared_tables[role] for role in ROLES)).encode()).hexdigest()[:16] if packed else bundle_name(pcm)
@@ -649,10 +674,16 @@ def _publish(usb_root, file_path, track_id, source_sha256, source_codec, roles_d
                     if any(records[role]["sha256"] != pcm[role] for role in ROLES):
                         raise ValueError("Rendered role changed while packing")
                 tables = {}
-                for number, role in enumerate(ROLES):
-                    job.progress("verify", f"Reading back every stem page: part {number + 1} of {len(ROLES)}",
-                                 pct=round(100 * number / len(ROLES), 1))
-                    tables[role] = verify_role(staging / role_file(role), pcm[role], frames, rate)
+                job.progress("verify", f"Reading back every stem page: part 1 of {len(ROLES)}", pct=0.0)
+                with ThreadPoolExecutor(max_workers=min(len(ROLES), os.cpu_count() or 1)) as pool:
+                    futures = {pool.submit(verify_role, staging / role_file(role), pcm[role], frames, rate): role for role in ROLES}
+                    done_count = 0
+                    for future in as_completed(futures):
+                        role = futures[future]
+                        tables[role] = future.result()
+                        done_count += 1
+                        job.progress("verify", f"Reading back every stem page: part {done_count} of {len(ROLES)}",
+                                     pct=round(100 * done_count / len(ROLES), 1))
                 if waveforms:
                     try:
                         _copy_waveforms(waves, staging, waveforms, frames, rate)

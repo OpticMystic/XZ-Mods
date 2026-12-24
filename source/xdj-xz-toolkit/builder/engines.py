@@ -332,6 +332,11 @@ def _setup(request,job,resources):
         job.run([uv,'pip','install','--python',python,*torch_install(catalog['torch'],plan['torch_flavour'])])
         packages=[name+'=='+version for name,version in catalog['runtime_versions'].items() if name not in ('torch','torchaudio')]
         job.run([uv,'pip','install','--python',python,*packages])
+        if plan['device']=='mps':
+            try:
+                job.run([uv,'pip','install','--python',python,'--no-upgrade','mlx-audio-separator==0.1.20'])
+            except RuntimeError:
+                pass
     models=base/'models';code=base/'vendored-code'
     weights,groups=preset_artifacts(catalog,preset)
     for name in weights:
@@ -429,34 +434,52 @@ class Engine:
         record_timing(self.preset,final['device'],final['timing'],tuple(parts))
         return result
 
-def separate(request,job,resources,engine=None):
+def prepare_track_for_separation(request):
     from .service import locate_track
     from .overcue_writer import requested_rate
     rate=requested_rate(request)
-    track=locate_track(request['source'])
-    import shutil
+    track=locate_track(request['source'],known_track=request.get('known_track'))
     from . import stem_estimate
     needed=stem_estimate.required_free_bytes(track.frames,stem_estimate.SizeModel.load(stem_estimate.model_path(data_root()),rate),rate)
     if shutil.disk_usage(track.usb_root).free<needed:raise ValueError('Not enough USB space for this track. Free space and try again.')
-    if engine is not None:return _separate(track,request,job,engine)
-    with Engine(request['preset'],job,resources) as owned:return _separate(track,request,job,owned)
+    return track,rate
 
-def _separate(track,request,job,engine):
+def separate_to_work(track,request,job,engine,rate=None):
     from .overcue_writer import requested_rate
-    rate=requested_rate(request)
+    rate=requested_rate(request) if rate is None else rate
     require_scratch(track.frames,rate)
-    with tempfile.TemporaryDirectory(prefix='xz-separate-',dir=data_root()) as temporary:
-        temporary=Path(temporary)
+    temporary=Path(tempfile.mkdtemp(prefix='xz-separate-',dir=data_root()))
+    try:
         from .service import _as_wav
         canonical=_as_wav(track.source,temporary/'source.wav',job)
         output=temporary/'separated'
         job.progress('separate',f'Separating audio on {"the GPU" if engine.state["device"]!="cpu" else "the CPU"}. Your original track is unchanged.',pct=0,overall=0)
         result=engine.separate(canonical,output,('vocals','harmonics'))
+        return temporary,canonical,output,result,rate
+    except BaseException:
+        shutil.rmtree(temporary,ignore_errors=True)
+        raise
+
+def publish_from_work(track,request,job,engine,temporary,canonical,output,result,rate):
+    try:
         stems={item['name']:item for item in result['stems']}
         from .service import prepare_stems
         parts={name:(output/stems[name]['file'],cache._gain(stems[name]['gain'])) for name in ('vocals','harmonics')}
         receipt=prepare_stems(track,parts,cache.validate_model_id(result['model_id']),engine.state['python'],job,temporary,mix=canonical,rate=rate)
         return {**receipt,'preset':request['preset'],'device':result['identity']['device'],'diagnostics':result.get('diagnostics',{}),'vjtools_required':False}
+    finally:
+        shutil.rmtree(temporary,ignore_errors=True)
+
+def separate(request,job,resources,engine=None):
+    track,rate=prepare_track_for_separation(request)
+    if engine is not None:return _separate(track,request,job,engine,rate=rate)
+    with Engine(request['preset'],job,resources) as owned:return _separate(track,request,job,owned,rate=rate)
+
+_real_separate=separate
+
+def _separate(track,request,job,engine,rate=None):
+    work=separate_to_work(track,request,job,engine,rate=rate)
+    return publish_from_work(track,request,job,engine,*work)
 
 def separate_drums(source,output_dir,job,resources):
     """Drums and the drum-free remainder of a 44.1 kHz stereo 16-bit WAV, same frame count, encode_part convention.
