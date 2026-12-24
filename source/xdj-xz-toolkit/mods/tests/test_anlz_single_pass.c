@@ -180,11 +180,21 @@ int main(void) {
     assert(ex.active_loop_found == 1 && ex.active_loop.ms == 12000 && ex.active_loop.end_ms == 16000);
     xz_anlz_extra_free(&ex);
 
-    /* Case 5: Empty dir / missing files -> clean empty result, 0 opens for empty dir. */
+    /* Case 5: Empty dir / NULL out / corrupt & truncated ANLZ files -> clean empty result, ASan/UBSan safe. */
+    xz_anlz_extra_load(dir, NULL);
     ext_opens = dat_opens = 0;
     xz_anlz_extra_load("", &ex);
     assert(ext_opens == 0 && dat_opens == 0 && !ex.hot_cues_found && !ex.active_loop_found && ex.memory_cues_count == -1 && ex.cue_list_count == -1);
     xz_anlz_extra_free(&ex);
+
+    /* Truncated PMAI & overflowing section header bounds in both .EXT and .DAT. */
+    struct buf bad = {.b = {'P', 'M', 'A', 'I', 0, 0, 0, 12, 0xff, 0xff, 0xff, 0xff, 'P', 'C', 'O', '2', 0, 0, 0, 20, 0xff, 0xff, 0xff, 0xff}, .n = 24};
+    write_buf(ext_path, &bad);
+    write_buf(dat_path, &bad);
+    xz_anlz_extra_load(dir, &ex);
+    assert(!ex.hot_cues_found && !ex.active_loop_found && ex.grid == NULL && ex.memory_cues_count == -1 && ex.cue_list_count == -1);
+    xz_anlz_extra_free(&ex);
+    unlink(ext_path);
 
     unlink(dat_path);
     rmdir(dir);

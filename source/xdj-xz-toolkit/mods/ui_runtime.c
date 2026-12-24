@@ -4730,7 +4730,7 @@ void xz_ui_runtime_profile_snapshot(struct xz_settings *out) {
     pthread_mutex_lock(&ui_mutex); *out = settings_snapshot(); pthread_mutex_unlock(&ui_mutex);
 }
 static void profile_apply_locked(const struct xz_settings *saved,const char *origin) {
-    int previous_theme=model.theme,previous_interface=model.ui_interface;
+    int previous_theme=model.theme,previous_interface=model.ui_interface,previous_skin=native_skin_theme_locked();
     settings_revision++;settings_profile_applies++;settings_owner_valid=0;
     model.settings_status="PROFILE APPLIED / NOT SAVED";
     if(model.stems_overlay!=saved->stems_overlay){stem_layout_revision++;stem_layout_origin=origin;}
@@ -4765,8 +4765,9 @@ static void profile_apply_locked(const struct xz_settings *saved,const char *ori
     if (audio_available) { xz_audio_set_enabled(xz_mods_is_off()?0:saved->stems); if (saved->stems) model.enabled |= XZ_UI_STEM; }
     model.fb_takeover=xz_sdk_ui_session_profile(&sdk_session,saved->fb_takeover);
     __atomic_store_n(&fb_takeover_active,xz_mods_is_off()?0:model.fb_takeover,__ATOMIC_RELEASE);
-    if(!xz_mods_is_off()&&started&&(previous_theme!=model.theme||previous_interface!=model.ui_interface))
-        xz_native_skin_request(native_skin_theme_locked());
+    int next_skin=native_skin_theme_locked();
+    if(!xz_mods_is_off()&&started&&(next_skin!=previous_skin||previous_theme!=model.theme||previous_interface!=model.ui_interface))
+        xz_native_skin_request(next_skin);
     wave_configure();
     inline_layout_publish();
 }

@@ -1796,9 +1796,9 @@ static void publish(struct xz_xp_players *p, struct deck *d, uint32_t now) {
 
 static struct analysis *load_analysis(const char *dir, struct xz_anlz_extra *extra) {
  struct analysis *a = calloc(1, sizeof *a);
- if(a)atomic_init(&a->readers,0);
- memset(extra, 0, sizeof *extra);
- if (!a || !dir[0]) return a;
+ if (a) atomic_init(&a->readers, 0);
+ xz_anlz_extra_load(dir, extra);
+ if (!a || !dir || !dir[0]) return a;
  struct xz_wave_load w;
  if (!xz_shana_three_band(dir, &w)) {
   /* PWV7 bytes are low, mid, high: the column layout. */
@@ -1806,7 +1806,6 @@ static struct analysis *load_analysis(const char *dir, struct xz_anlz_extra *ext
   a->span_ms = (uint32_t)((uint64_t)w.count * 1000u / PWV7_PER_SECOND);
   a->normalization = w.normalization;
  }
- xz_anlz_extra_load(dir, extra);
  a->grid = extra->grid; a->grid_count = extra->grid_count;
  extra->grid = NULL;
  return a;
@@ -1895,7 +1894,7 @@ static int load_inner(struct xz_xp_players *p, struct deck *d, const struct xz_e
  d->auto_cue_at = d->cue;
  /* CUE/LOOP CALL steps through the track's memory points (p.51). */
  d->memory_count = 0;
- for (int i = 0; i < extra.cue_list_count; ++i) {
+ for (int i = 0; i < extra.cue_list_count && d->memory_count < XZ_SHELL_MEMORY_CUES; ++i) {
   struct memory_point *m = &d->memory[d->memory_count];
   m->at = to_frames(d, extra.cue_list[i].ms); m->end = 0;m->rgb=extra.cue_list[i].rgb;m->saved_ms=extra.cue_list[i].ms;
   m->loop = extra.cue_list[i].loop && stored_loop_end(d, extra.cue_list[i].ms, extra.cue_list[i].end_ms, &m->end);
@@ -2113,7 +2112,7 @@ static void prepare_load(struct xz_xp_players *p, int deck_index, const struct l
   ? to_frames_rate(res->rate, res->frames, extra.memory_cues[0].ms) : 0;
  res->auto_cue_at = res->cue;
  res->memory_count = 0;
- for (int i = 0; i < extra.cue_list_count; ++i) {
+ for (int i = 0; i < extra.cue_list_count && res->memory_count < XZ_SHELL_MEMORY_CUES; ++i) {
   struct memory_point *m = &res->memory[res->memory_count];
   m->at = to_frames_rate(res->rate, res->frames, extra.cue_list[i].ms); m->end = 0;
   m->rgb = extra.cue_list[i].rgb; m->saved_ms = extra.cue_list[i].ms;

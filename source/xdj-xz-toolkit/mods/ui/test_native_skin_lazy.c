@@ -128,11 +128,18 @@ int main(void) {
     assert(original_pack == NULL && active_snapshot && active_snapshot->pack == NULL && active_snapshot->lut == NULL);
     assert(repaints == 0); /* initial_stock does not trigger redundant repaint */
 
-    /* Repeated theme 0 (e.g. Classic ORIGINAL) still loads nothing. */
+    /* Repeated theme 0 (e.g. Classic ORIGINAL) and band_colors updates in MODERN load nothing and fire 0 repaints. */
+    uint32_t epochs_before = xz_mods_native_skin_v1.epochs;
+    const uint32_t band1[3] = {0x112233u, 0x445566u, 0x778899u};
+    xz_native_skin_band_colors(band1);
+    nap_ms(20);
+    owner_epoch(repaint_spy);
+    assert(xz_mods_native_skin_v1.epochs == epochs_before && repaints == 0);
     xz_native_skin_request(0);
     wait_for_ready_epoch(0);
     assert(__atomic_load_n(&pack_fopen_calls, __ATOMIC_RELAXED) == 0);
     assert(original_pack == NULL && xz_mods_native_skin_v1.pack_bytes == 0);
+    assert(repaints == 0); /* theme 0 -> theme 0 is a visual no-op on DirectFB */
 
     /* Switch MODERN -> Classic theme 7 (Game Boy): lazily loads imagedata.dat ONCE and renders pack. */
     xz_native_skin_request(7);
@@ -140,26 +147,54 @@ int main(void) {
     assert(__atomic_load_n(&pack_fopen_calls, __ATOMIC_RELAXED) == 1);
     assert(original_pack != NULL && xz_mods_native_skin_v1.pack_bytes == mock_live_size);
     assert(active_snapshot && active_snapshot->pack != NULL && active_snapshot->lut != NULL);
-    assert(repaints >= 1);
+    assert(repaints == 1);
 
     /* Switch Classic theme 7 -> Classic theme 21 (LCARS): reuses original_pack without re-reading disk. */
     xz_native_skin_request(21);
     wait_for_ready_epoch(21);
     assert(__atomic_load_n(&pack_fopen_calls, __ATOMIC_RELAXED) == 1);
     assert(original_pack != NULL && active_snapshot->pack != NULL && active_snapshot->wave_lut != NULL);
+    assert(repaints == 2);
 
-    /* Switch Classic theme 21 -> MODERN (theme 0): frees themed pack AND releases original_pack! */
+    /* Switch Classic theme 21 -> MODERN (theme 0): repaints stock widgets, frees themed pack AND releases original_pack! */
     xz_native_skin_request(0);
     wait_for_ready_epoch(0);
     wait_for_pack_unloaded();
     assert(active_snapshot && active_snapshot->pack == NULL && active_snapshot->lut == NULL);
     assert(original_pack == NULL && xz_mods_native_skin_v1.pack_bytes == 0);
+    assert(repaints == 3);
 
-    /* Switch MODERN -> Classic theme 10 again: lazily reloads cleanly! */
+    /* Transient missing pack error recovery: MODERN -> broken Classic -> MODERN recovers -> restored Classic loads. */
+    char moved_path[528];
+    snprintf(moved_path, sizeof moved_path, "%s.gone", fixture_pack_path);
+    assert(rename(fixture_pack_path, moved_path) == 0);
+    xz_native_skin_request(7);
+    for (unsigned i = 0; i < 400; i++) {
+        if (strcmp(xz_native_skin_status(), "Native theme unavailable") == 0) break;
+        nap_ms(5);
+    }
+    assert(strcmp(xz_native_skin_status(), "Native theme unavailable") == 0);
+    xz_native_skin_request(0);
+    wait_for_ready_epoch(0);
+    assert(rename(moved_path, fixture_pack_path) == 0);
+
+    /* Switch MODERN -> Classic theme 10 (and XZ_THEME_FLAGSHIP fallback band update): lazily reloads cleanly! */
     xz_native_skin_request(10);
     wait_for_ready_epoch(10);
-    assert(__atomic_load_n(&pack_fopen_calls, __ATOMIC_RELAXED) == 2);
+    assert(__atomic_load_n(&pack_fopen_calls, __ATOMIC_RELAXED) == 3); /* 1 initial + 1 failed probe + 1 reload */
     assert(original_pack != NULL && active_snapshot->pack != NULL);
+    xz_native_skin_request(XZ_THEME_FLAGSHIP);
+    wait_for_ready_epoch(XZ_THEME_FLAGSHIP);
+    assert(active_snapshot->wave_lut != NULL);
+    uint32_t flagship_epochs = xz_mods_native_skin_v1.epochs;
+    const uint32_t band2[3] = {0xaabbccu, 0xddeeffu, 0x123456u};
+    xz_native_skin_band_colors(band2);
+    for (unsigned i = 0; i < 400; i++) {
+        owner_epoch(repaint_spy);
+        if (xz_mods_native_skin_v1.epochs > flagship_epochs && strcmp(xz_native_skin_status(), "Native theme ready") == 0) break;
+        nap_ms(5);
+    }
+    assert(xz_mods_native_skin_v1.epochs > flagship_epochs);
 
     /* Shutdown cleanly and verify zero leaks under ASan. */
     xz_native_skin_request(0);

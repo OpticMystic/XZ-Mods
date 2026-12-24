@@ -94,11 +94,14 @@ int main(int argc, char **argv) {
     char tmpl[] = "/tmp/xz-idx-cache-XXXXXX";
     char *root = mkdtemp(tmpl);
     assert(root);
-    char usb1[512], usb2[512], usb3[512], idx1[1024], idx2[1024], idx3[1024];
-    char track1[1024], track2[1024], track3[1024], miss_track[1024], folder[1024];
+    char usb1[512], usb2[512], usb3[512], usb4[512], usb5[512];
+    char idx1[1024], idx2[1024], idx3[1024], idx4[1024], idx5[1024];
+    char track1[1024], track2[1024], track3[1024], track4[1024], track5[1024], miss_track[1024], folder[1024];
     snprintf(usb1, sizeof usb1, "%s/usb1", root);
     snprintf(usb2, sizeof usb2, "%s/usb2", root);
     snprintf(usb3, sizeof usb3, "%s/usb3", root);
+    snprintf(usb4, sizeof usb4, "%s/usb4", root);
+    snprintf(usb5, sizeof usb5, "%s/usb5", root);
     char dir[1024];
     snprintf(dir, sizeof dir, "%s/CDJMODS", usb1); mkdir_p(dir);
     snprintf(dir, sizeof dir, "%s/Contents/artist", usb1); mkdir_p(dir);
@@ -106,17 +109,27 @@ int main(int argc, char **argv) {
     snprintf(dir, sizeof dir, "%s/Contents/artist", usb2); mkdir_p(dir);
     snprintf(dir, sizeof dir, "%s/CDJMODS", usb3); mkdir_p(dir);
     snprintf(dir, sizeof dir, "%s/Contents/artist", usb3); mkdir_p(dir);
+    snprintf(dir, sizeof dir, "%s/CDJMODS", usb4); mkdir_p(dir);
+    snprintf(dir, sizeof dir, "%s/Contents/artist", usb4); mkdir_p(dir);
+    snprintf(dir, sizeof dir, "%s/CDJMODS", usb5); mkdir_p(dir);
+    snprintf(dir, sizeof dir, "%s/Contents/artist", usb5); mkdir_p(dir);
 
     snprintf(idx1, sizeof idx1, "%s/CDJMODS/index.json", usb1);
     snprintf(idx2, sizeof idx2, "%s/CDJMODS/index.json", usb2);
     snprintf(idx3, sizeof idx3, "%s/CDJMODS/index.json", usb3);
+    snprintf(idx4, sizeof idx4, "%s/CDJMODS/index.json", usb4);
+    snprintf(idx5, sizeof idx5, "%s/CDJMODS/index.json", usb5);
     snprintf(track1, sizeof track1, "%s/Contents/artist/track-04000.mp3", usb1);
     snprintf(track2, sizeof track2, "%s/Contents/artist/track-00050.mp3", usb2);
     snprintf(track3, sizeof track3, "%s/Contents/artist/track-00010.mp3", usb3);
+    snprintf(track4, sizeof track4, "%s/Contents/artist/track-00008.mp3", usb4);
+    snprintf(track5, sizeof track5, "%s/Contents/artist/track-00006.mp3", usb5);
     snprintf(miss_track, sizeof miss_track, "%s/Contents/artist/not-in-index.mp3", usb1);
     write_file_str(track1, "audio1");
     write_file_str(track2, "audio2");
     write_file_str(track3, "audio3");
+    write_file_str(track4, "audio4");
+    write_file_str(track5, "audio5");
     write_file_str(miss_track, "audio-miss");
 
     /* 1. 4,000-track multi-MB index.json: cold miss vs warm hit benchmark. */
@@ -180,7 +193,7 @@ int main(int argc, char **argv) {
     assert(after.misses == misses_mark + 1);
 
     /* 5. Atomic rename replace (inode change with IDENTICAL size and IDENTICAL mtime) invalidates cleanly! */
-    char idx1_tmp[1024];
+    char idx1_tmp[1040];
     snprintf(idx1_tmp, sizeof idx1_tmp, "%s.tmp", idx1);
     write_large_index(idx1_tmp, 4000, "abcdef0123456789", ",\"extra\":\"padding-size-change\"");
     assert(utimensat(AT_FDCWD, idx1_tmp, ts, 0) == 0);
@@ -190,7 +203,8 @@ int main(int argc, char **argv) {
     xz_oc_index_cache_stats(&after);
     assert(after.misses == misses_mark + 1);
 
-    /* 6. Prefix invalidation (USB1 unmount) evicts USB1 only, keeping USB2 hot! */
+    /* 6. Prefix invalidation (USB1 unmount) evicts USB1 (slot 0) only, keeping USB2 (slot 1) hot!
+     * Also verify updating USB2 while slot 0 is empty replaces slot 1 in-place (never duplicates slots). */
     char usb1_prefix[520];
     snprintf(usb1_prefix, sizeof usb1_prefix, "%s/", usb1);
     xz_oc_index_cache_invalidate(usb1_prefix);
@@ -200,21 +214,63 @@ int main(int argc, char **argv) {
     assert(xz_oc_bundle(track2, folder, sizeof folder) == 0); /* USB2 still cached! */
     xz_oc_index_cache_stats(&after);
     assert(after.hits == hits_mark + 1 && after.misses == misses_mark);
-    assert(xz_oc_bundle(track1, folder, sizeof folder) == 0); /* USB1 reloads */
+    /* Re-export USB2 while slot 0 is vacant: must overwrite USB2's existing slot 1, keeping slots_used == 1! */
+    write_large_index(idx2, 50, "fedcba9876543210", ",\"extra\":\"no-duplicate-slot\"");
+    assert(xz_oc_bundle(track2, folder, sizeof folder) == 0 && strstr(folder, "fedcba9876543210"));
     xz_oc_index_cache_stats(&after);
-    assert(after.misses == misses_mark + 1 && after.slots_used == 2);
-
-    /* 7. 3rd USB evicts LRU slot cleanly without leaking. */
-    write_large_index(idx3, 10, "9999aaaabbbbcccc", NULL);
-    assert(xz_oc_bundle(track3, folder, sizeof folder) == 0 && strstr(folder, "9999aaaabbbbcccc"));
+    assert(after.slots_used == 1 && after.entries == 50);
+    assert(xz_oc_bundle(track1, folder, sizeof folder) == 0); /* USB1 reloads into vacant slot 0 */
     xz_oc_index_cache_stats(&after);
     assert(after.slots_used == 2);
 
-    /* 8. Unlinked index.json (pulled USB) immediately evicts slot and fails cleanly. */
-    assert(unlink(idx3) == 0);
-    assert(xz_oc_bundle(track3, folder, sizeof folder) == -1);
+    /* 7. 4 multi-partition USB slots coexist; 5th USB evicts LRU slot cleanly without leaking. */
+    write_large_index(idx3, 10, "9999aaaabbbbcccc", NULL);
+    write_large_index(idx4, 8, "dddd000011112222", NULL);
+    write_large_index(idx5, 6, "3333444455556666", NULL);
+    assert(xz_oc_bundle(track3, folder, sizeof folder) == 0 && strstr(folder, "9999aaaabbbbcccc"));
+    assert(xz_oc_bundle(track4, folder, sizeof folder) == 0 && strstr(folder, "dddd000011112222"));
     xz_oc_index_cache_stats(&after);
-    assert(after.slots_used == 1);
+    assert(after.slots_used == 4);
+    assert(xz_oc_bundle(track5, folder, sizeof folder) == 0 && strstr(folder, "3333444455556666"));
+    xz_oc_index_cache_stats(&after);
+    assert(after.slots_used == 4);
+
+    /* 8. Corrupt/truncated overwrite AND unlinked index.json immediately evict their stale slots. */
+    write_file_str(idx5, "{\"schema\":\"overcue-index/1\",\"tracks\":{"); /* truncated JSON */
+    assert(xz_oc_bundle(track5, folder, sizeof folder) == -1);
+    xz_oc_index_cache_stats(&after);
+    assert(after.slots_used == 3); /* stale idx5 slot evicted immediately! */
+    assert(unlink(idx4) == 0);
+    assert(xz_oc_bundle(track4, folder, sizeof folder) == -1);
+    xz_oc_index_cache_stats(&after);
+    assert(after.slots_used == 2);
+
+    /* 8b. Entry-count amplification OOM guard (>65,536 empty objects rejected cleanly without OOM)
+     * and duplicate-entry agreement vs conflict across tracks and tracks_onelibrary. */
+    {
+        FILE *big = fopen(idx3, "wb");
+        assert(big);
+        fputs("{\"schema\":\"overcue-index/1\",\"tracks\":{", big);
+        for (unsigned i = 0; i < 65600u; i++) {
+            if (i) fputc(',', big);
+            fprintf(big, "\"%u\":{}", i);
+        }
+        fputs("}}", big);
+        assert(fclose(big) == 0);
+        assert(xz_oc_bundle(track3, folder, sizeof folder) == -1);
+    }
+    write_file_str(idx3,
+        "{\"schema\":\"overcue-index/1\","
+        "\"tracks\":{\"1\":{\"file_path\":\"/Contents/artist/track-00010.mp3\",\"bundle\":\"9999aaaabbbbcccc\",\"source_size\":999}},"
+        "\"tracks_onelibrary\":{\"1\":{\"file_path\":\"/Contents/artist/track-00010.mp3\",\"bundle\":\"9999aaaabbbbcccc\",\"source_size\":6}}}");
+    assert(xz_oc_bundle(track3, folder, sizeof folder) == 0 && strstr(folder, "9999aaaabbbbcccc"));
+    write_file_str(idx3,
+        "{\"schema\":\"overcue-index/1\","
+        "\"tracks\":{\"1\":{\"file_path\":\"/Contents/artist/track-00010.mp3\",\"bundle\":\"9999aaaabbbbcccc\"}},"
+        "\"tracks_onelibrary\":{\"1\":{\"file_path\":\"/Contents/artist/track-00010.mp3\",\"bundle\":\"0000111122223333\"}}}");
+    assert(xz_oc_bundle(track3, folder, sizeof folder) == -1); /* conflicting duplicate fails closed */
+    assert(unlink(idx3) == 0);
+    assert(unlink(idx5) == 0);
 
     /* 9. Multi-threaded concurrent lookups + USB unmount invalidations (ASan/UBSan safe). */
     write_large_index(idx1, 100, "abcdef0123456789", NULL);
@@ -233,19 +289,34 @@ int main(int argc, char **argv) {
     xz_oc_index_cache_stats(&after);
     assert(after.slots_used == 0 && after.entries == 0 && after.bytes == 0);
 
-    /* Optional: if argv[1] is a real fixture source path, also verify LE xz_oc_read bit-exactness. */
+    /* Optional: if argv[1] is a real fixture source path, also verify LE xz_oc_read bit-exactness & overflow bounds. */
     if (argc >= 2) {
         struct xz_oc_assets a; char err[256];
         assert(xz_oc_open(argv[1], &a, err, sizeof err) == 0);
         int16_t buf[1024];
         assert(xz_oc_read(&a.role[0], 0, 512, buf) == 0);
+        assert(xz_oc_read(&a.role[0], -4, 8, buf) == 0);
+        assert(buf[0] == 0 && buf[1] == 0 && buf[6] == 0 && buf[7] == 0);
+        assert(xz_oc_read(&a.role[0], INT64_MAX - 2, 8, buf) == 0);
+        for (int k = 0; k < 16; k++) assert(buf[k] == 0);
         xz_oc_close(&a);
         xz_oc_index_cache_invalidate(NULL);
+    } else {
+        /* Test xz_oc_read negative & INT64_MAX overflow silence bounds without needing external fixtures. */
+        struct xz_oc_file empty_file = {0};
+        int16_t buf[16];
+        memset(buf, 0x5a, sizeof buf);
+        assert(xz_oc_read(&empty_file, -3, 6, buf) == 0);
+        for (int k = 0; k < 12; k++) assert(buf[k] == 0);
+        memset(buf, 0x5a, sizeof buf);
+        assert(xz_oc_read(&empty_file, INT64_MAX - 2, 6, buf) == 0);
+        for (int k = 0; k < 12; k++) assert(buf[k] == 0);
     }
 
     /* Clean up temp dir */
     (void)unlink(idx1); (void)unlink(idx2);
-    (void)unlink(track1); (void)unlink(track2); (void)unlink(track3); (void)unlink(miss_track);
-    puts("PASS OverCue index.json RAM cache: 4000-track hit/miss, size/mtime/inode/USB-unmount invalidation, 2-slot LRU, unlink, concurrency");
+    (void)unlink(track1); (void)unlink(track2); (void)unlink(track3);
+    (void)unlink(track4); (void)unlink(track5); (void)unlink(miss_track);
+    puts("PASS OverCue index.json RAM cache: 4000-track hit/miss, size/mtime/inode/corrupt/USB-unmount invalidation, 4-slot LRU, OOM cap, overflow bounds, concurrency");
     return 0;
 }

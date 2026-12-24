@@ -316,13 +316,13 @@ static int consume_pending(void){
   stale->next=retired;retired=stale;xz_wake_set(&changed);
  }
  if(pending_snapshot){
-  int initial_stock=!active_snapshot&&pending_snapshot->theme==0;
   memset(native_title_cores,0,sizeof(native_title_cores));native_title_next_core=0;
   struct skin_snapshot *old=active_snapshot;active_snapshot=pending_snapshot;pending_snapshot=NULL;
+  int unthemed_noop=(!old||old->theme==0)&&active_snapshot->theme==0;
   atomic_store_explicit(&active_theme,active_snapshot->theme,memory_order_release);
   __atomic_store_n(&xz_mods_native_skin_v1.active,(uint32_t)active_snapshot->theme,__ATOMIC_RELAXED);
   if(old){old->next=retired;retired=old;}
-  INC(epochs);repaint=!initial_stock;xz_wake_set(&changed);
+  INC(epochs);repaint=!unthemed_noop;xz_wake_set(&changed);
  }
  pthread_mutex_unlock(&cache_mutex);
  return repaint;
@@ -427,10 +427,20 @@ static int load_pack(void){
 /* Worker only: defer reading the ~17.6 MiB stock image pack until a non-zero native skin theme is
    actually requested (e.g. Classic themed mode), saving ~35.3 MiB (source + themed copy) when starting
    in MODERN mode or Classic ORIGINAL. */
-static int ensure_pack_loaded(void){
- if(original_pack)return 0;
+static int pack_request_cancelled(unsigned gen){
+ pthread_mutex_lock(&cache_mutex);
+ int cancelled=request_generation!=gen&&requested_theme==0;
+ pthread_mutex_unlock(&cache_mutex);
+ return cancelled;
+}
+static int ensure_pack_loaded(unsigned gen){
+ pthread_mutex_lock(&cache_mutex);
+ int already=original_pack!=NULL;
+ pthread_mutex_unlock(&cache_mutex);
+ if(already)return 0;
  int base_ready=0;
  for(unsigned attempt=0;attempt<200&&atomic_load(&running);attempt++){
+  if(pack_request_cancelled(gen))return 1;
   uint32_t base=0;unsigned char first[44],last[44];
   if(atomic_load_explicit(&owner_ready,memory_order_acquire)&&
      !xz_read_memory(0x3eabea0,&base,4)&&base&&base<=UINT32_MAX-PACK_COUNT*44&&
@@ -440,6 +450,7 @@ static int ensure_pack_loaded(void){
   usleep(100000);
  }
  if(!atomic_load(&running)||!base_ready)return -1;
+ if(pack_request_cancelled(gen))return 1;
  return load_pack();
 }
 /* Worker only: once every themed snapshot has been retired and freed after returning to theme 0
@@ -494,9 +505,13 @@ static void *worker(void *unused){
   release_retired(take_retired());
   unload_pack_if_idle();
   if(gen==built)continue;
-  if(theme&&ensure_pack_loaded()){
-   if(!atomic_load(&running))break;
-   built=gen;INC(errors);atomic_store(&status_code,3);continue;
+  if(theme){
+   int pack_rc=ensure_pack_loaded(gen);
+   if(pack_rc>0)continue; /* superseded by theme 0 before pack load */
+   if(pack_rc<0){
+    if(!atomic_load(&running))break;
+    built=gen;INC(errors);atomic_store(&status_code,3);continue;
+   }
   }
   struct skin_snapshot *s=prepare(theme,gen);built=gen;
   if(!s){INC(errors);atomic_store(&status_code,3);continue;}
@@ -508,8 +523,13 @@ static void *worker(void *unused){
 void xz_native_skin_band_colors(const uint32_t rgb[3]){
  pthread_mutex_lock(&cache_mutex);
  if(memcmp(requested_band_rgb,rgb,sizeof requested_band_rgb)){
-  memcpy(requested_band_rgb,rgb,sizeof requested_band_rgb);request_generation++;
-  xz_wake_set(&changed);
+  memcpy(requested_band_rgb,rgb,sizeof requested_band_rgb);
+  /* Only XZ_THEME_FLAGSHIP wave_lut consumes requested_band_rgb; avoid waking the worker or publishing
+   * redundant theme-0 snapshots when the FLAGSHIP shell owns MODERN mode (requested_theme == 0). */
+  if(requested_theme==XZ_THEME_FLAGSHIP){
+   request_generation++;
+   xz_wake_set(&changed);
+  }
  }
  pthread_mutex_unlock(&cache_mutex);
 }

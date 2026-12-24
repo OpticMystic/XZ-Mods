@@ -118,11 +118,17 @@ static int hash_cache_lookup(const char *path, const struct stat *st, unsigned c
 static void hash_cache_store(const char *path, const struct stat *st, const unsigned char sum[32]) {
     if (!path || strlen(path) >= sizeof(hash_cache[0].path)) return;
     HASH_CACHE_LOCK();
-    unsigned slot = 0;
+    int existing = -1, empty = -1;
+    unsigned lru = 0;
     for (unsigned i = 0; i < XZ_OC_HASH_CACHE_CAP; i++) {
-        if (!hash_cache[i].valid || !strcmp(hash_cache[i].path, path)) { slot = i; break; }
-        if (hash_cache[i].used < hash_cache[slot].used) slot = i;
+        if (hash_cache[i].valid) {
+            if (!strcmp(hash_cache[i].path, path)) { existing = (int)i; break; }
+            if (hash_cache[i].used < hash_cache[lru].used) lru = i;
+        } else if (empty < 0) {
+            empty = (int)i;
+        }
     }
+    unsigned slot = existing >= 0 ? (unsigned)existing : empty >= 0 ? (unsigned)empty : lru;
     struct hash_cache_entry *e = &hash_cache[slot];
     e->valid = 1;
     e->dev = st->st_dev; e->ino = st->st_ino; e->size = st->st_size;
@@ -132,6 +138,19 @@ static void hash_cache_store(const char *path, const struct stat *st, const unsi
     memcpy(e->sum, sum, 32);
     strcpy(e->path, path);
     HASH_CACHE_UNLOCK();
+}
+static void hash_cache_evict_path(const char *path) {
+    if (!path) return;
+    HASH_CACHE_LOCK();
+    for (unsigned i = 0; i < XZ_OC_HASH_CACHE_CAP; i++) {
+        if (hash_cache[i].valid && !strcmp(hash_cache[i].path, path)) hash_cache[i].valid = 0;
+    }
+    HASH_CACHE_UNLOCK();
+}
+static int stat_same_version(const struct stat *a, const struct stat *b) {
+    return a->st_dev == b->st_dev && a->st_ino == b->st_ino && a->st_size == b->st_size &&
+           a->st_mtim.tv_sec == b->st_mtim.tv_sec && a->st_mtim.tv_nsec == b->st_mtim.tv_nsec &&
+           a->st_ctim.tv_sec == b->st_ctim.tv_sec && a->st_ctim.tv_nsec == b->st_ctim.tv_nsec;
 }
 static void hash_cache_invalidate(const char *prefix) {
     size_t plen = prefix ? strlen(prefix) : 0;
@@ -146,39 +165,97 @@ static void hash_cache_invalidate(const char *prefix) {
 #endif
 static int file_hash(const char *path,unsigned char sum[32]) {
 #if defined(__linux__)
-    struct stat st;
-    int cacheable = stat(path, &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= XZ_OC_HASH_CACHE_MIN_BYTES;
-    if (cacheable && hash_cache_lookup(path, &st, sum)) return 1;
+    struct stat st, st_after;
+    if (stat(path, &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= XZ_OC_HASH_CACHE_MIN_BYTES &&
+        hash_cache_lookup(path, &st, sum))
+        return 1;
 #endif
-    FILE *f=fopen(path,"rb"); if(!f)return 0;
-    SHA256_CTX c;sha256_init(&c);unsigned char data[32768];size_t n;uint64_t total=0;
-    while((n=fread(data,1,sizeof(data),f))){sha256_update(&c,data,n);total+=n;if(total>UINT64_C(2147483648)){fclose(f);return 0;}usb_stand_back();}
-    int ok=!ferror(f);fclose(f);sha256_final(&c,sum);
+    FILE *f=fopen(path,XZ_FOPEN_READ_CLOEXEC);
+    if(!f){
 #if defined(__linux__)
-    if (ok && cacheable) hash_cache_store(path, &st, sum);
+        hash_cache_evict_path(path);
 #endif
-    return ok;
+        return 0;
+    }
+#if defined(__linux__)
+    int have_st = fstat(fileno(f), &st) == 0 && S_ISREG(st.st_mode);
+#endif
+    SHA256_CTX c;sha256_init(&c);unsigned char data[32768];size_t n;uint64_t total=0;
+    while((n=fread(data,1,sizeof(data),f))){
+        sha256_update(&c,data,n);total+=n;
+        if(total>UINT64_C(2147483648)){
+            fclose(f);
+#if defined(__linux__)
+            hash_cache_evict_path(path);
+#endif
+            return 0;
+        }
+        usb_stand_back();
+    }
+    int ok=!ferror(f);
+#if defined(__linux__)
+    if (ok && have_st && ((uint64_t)st.st_size != total || fstat(fileno(f), &st_after) != 0 || !stat_same_version(&st, &st_after)))
+        ok = 0;
+#endif
+    fclose(f);
+    if(!ok){
+#if defined(__linux__)
+        hash_cache_evict_path(path);
+#endif
+        return 0;
+    }
+    sha256_final(&c,sum);
+#if defined(__linux__)
+    if (have_st && st.st_size >= XZ_OC_HASH_CACHE_MIN_BYTES) hash_cache_store(path, &st, sum);
+    else hash_cache_evict_path(path);
+#endif
+    return 1;
 }
 static int file_hash_matches(const char *path,const char *expected) {
     unsigned char sum[32];return file_hash(path,sum)&&digest_matches(sum,expected);
 }
 /* OverCue Desktop 2.2.40+ can grow index.json past the 4 MiB older OverCue firmware reads. */
 #define XZ_OC_DOCUMENT_MAX (16*1024*1024)
+static int document_parse_loaded(struct document *d, size_t size) {
+    jsmn_parser parser;jsmn_init(&parser);
+    int count=jsmn_parse(&parser,d->text,size,NULL,0);
+    if(count<1)return -1;
+    d->token=calloc((size_t)count,sizeof(*d->token));if(!d->token)return -1;
+    jsmn_init(&parser);
+    d->count=jsmn_parse(&parser,d->text,size,d->token,(unsigned)count);
+    return d->count>0&&d->token[0].type==JSMN_OBJECT?0:-1;
+}
 static int document_open(const char *path,struct document *d) {
-    memset(d,0,sizeof(*d));FILE *f=fopen(path,"rb");if(!f)return -1;
+    memset(d,0,sizeof(*d));FILE *f=fopen(path,XZ_FOPEN_READ_CLOEXEC);if(!f)return -1;
     if(fseek(f,0,SEEK_END)){fclose(f);return -1;}long size=ftell(f);rewind(f);
     if(size<2||size>XZ_OC_DOCUMENT_MAX){fclose(f);return -1;}
     d->text=calloc((size_t)size+1,1);
     if(!d->text){fclose(f);return -1;}
-    int ok=fread(d->text,1,(size_t)size,f)==(size_t)size;fclose(f);if(!ok)return -1;
-    jsmn_parser parser;jsmn_init(&parser);
-    int count=jsmn_parse(&parser,d->text,(size_t)size,NULL,0);
-    if(count<1)return -1;
-    d->token=calloc((size_t)count,sizeof(*d->token));if(!d->token)return -1;
-    jsmn_init(&parser);
-    d->count=jsmn_parse(&parser,d->text,(size_t)size,d->token,(unsigned)count);
-    return d->count>0&&d->token[0].type==JSMN_OBJECT?0:-1;
+    int ok=fread(d->text,1,(size_t)size,f)==(size_t)size&&fgetc(f)==EOF&&!ferror(f);fclose(f);if(!ok)return -1;
+    return document_parse_loaded(d,(size_t)size);
 }
+#if defined(__linux__)
+static int document_open_stat(const char *path, struct document *d, struct stat *st_out) {
+    memset(d, 0, sizeof(*d));
+    FILE *f = fopen(path, XZ_FOPEN_READ_CLOEXEC);
+    if (!f) return -1;
+    struct stat st, st_after;
+    if (fstat(fileno(f), &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 2 || st.st_size > XZ_OC_DOCUMENT_MAX) {
+        fclose(f);
+        return -1;
+    }
+    size_t size = (size_t)st.st_size;
+    d->text = calloc(size + 1, 1);
+    if (!d->text) { fclose(f); return -1; }
+    int ok = fread(d->text, 1, size, f) == size && fgetc(f) == EOF && !ferror(f) &&
+             fstat(fileno(f), &st_after) == 0 && stat_same_version(&st, &st_after);
+    fclose(f);
+    if (!ok) return -1;
+    if (document_parse_loaded(d, size)) return -1;
+    *st_out = st;
+    return 0;
+}
+#endif
 static void document_close(struct document *d){free(d->text);free(d->token);memset(d,0,sizeof(*d));}
 static int equal(const struct document *d,int t,const char *s){return t>=0&&t<d->count&&(size_t)(d->token[t].end-d->token[t].start)==strlen(s)&&!memcmp(d->text+d->token[t].start,s,strlen(s));}
 static int next(const struct document *d,int t){int end=d->token[t].end;while(++t<d->count&&d->token[t].start<end){}return t;}
@@ -308,7 +385,7 @@ static int page_read(struct xz_oc_file *f,uint32_t index){
         if(got!=frames||drflac_read_pcm_frames_s16(decoder,1,extra))valid=0;
         drflac_close(decoder);if(!valid)return -1;
         n=(size_t)frames*4;
-#if !(defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+#if !((defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) || defined(_WIN32))
         for(size_t i=0;i<n/2;i++){uint16_t sample=(uint16_t)((int16_t *)raw)[i];raw[i*2]=(unsigned char)sample;raw[i*2+1]=(unsigned char)(sample>>8);}
 #endif
     }else n=tinfl_decompress_mem_to_mem(raw,XZ_OC_PAGE,f->compressed,p->compressed,TINFL_FLAG_PARSE_ZLIB_HEADER);
@@ -326,13 +403,17 @@ int xz_oc_verify(struct xz_oc_file *f){
 }
 int xz_oc_read(struct xz_oc_file *f,int64_t first,size_t count,int16_t *out){
     if(!f||!out||count>96000*4)return -1;
+    uint64_t total_frames=f->bytes/4;
     for(size_t done=0;done<count;){
+        if(first>INT64_MAX-(int64_t)done){out[done*2]=out[done*2+1]=0;done++;continue;}
         int64_t at=first+(int64_t)done;
-        if(at<0||((uint64_t)at)>=f->bytes/4){out[done*2]=out[done*2+1]=0;done++;continue;}
+        if(at<0||(uint64_t)at>=total_frames){out[done*2]=out[done*2+1]=0;done++;continue;}
         uint64_t byte=(uint64_t)at*4;uint32_t page=(uint32_t)(byte/XZ_OC_PAGE);size_t offset=(size_t)(byte%XZ_OC_PAGE);
         int slot=page_read(f,page);if(slot<0)return slot==-2?1:-1;
-        size_t n=(f->pages[page].bytes-offset)/4;if(n>count-done)n=count-done;
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        if(offset>=f->pages[page].bytes||f->pages[page].bytes>XZ_OC_PAGE)return -1;
+        size_t n=(f->pages[page].bytes-offset)/4;if(!n)return -1;
+        if(n>count-done)n=count-done;
+#if (defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) || defined(_WIN32)
         memcpy(out+done*2,f->raw+(size_t)slot*XZ_OC_PAGE+offset,n*4);
 #else
         for(size_t i=0;i<n*2;i++){unsigned char *p=f->raw+(size_t)slot*XZ_OC_PAGE+offset+i*2;out[done*2+i]=(int16_t)((unsigned)p[0]|(unsigned)p[1]<<8);}
@@ -410,7 +491,7 @@ float xz_oc_mix_gain(const struct xz_oc_assets *a,unsigned mask){
     switch(mask){case 1:return a->gain[0];case 2:return a->gain[1];case 4:return a->gain[2];default:return 1;}
 }
 static void load_wave(const char *path,unsigned char **wave,uint32_t *count){
-    FILE *f=fopen(path,"rb");if(!f)return;unsigned char h[24];
+    FILE *f=fopen(path,XZ_FOPEN_READ_CLOEXEC);if(!f)return;unsigned char h[24];
     if(fread(h,1,12,f)!=12||memcmp(h,"PMAI",4)||be32(h+4)<12||be32(h+8)>4*1024*1024){fclose(f);return;}
     uint32_t total=be32(h+8),offset=be32(h+4);
     while(offset+12<=total){
@@ -543,10 +624,20 @@ static int match_entry_key(const char *s, size_t len) {
         return -1;
     }
 }
+/* Bound entry-count amplification against crafted empty-object JSON (a real 16 MiB OverCue catalog with
+ * SHA-256 fields holds ~22k entries; 65,536 caps worst-case entry table RAM at ~30 MiB instead of 1.25 GiB). */
+#define XZ_OC_INDEX_MAX_ENTRIES 65536u
+#define XZ_OC_INDEX_MAX_STRINGS (32u * 1024u * 1024u)
 static int strings_append(char **buf, size_t *len, size_t *cap, const char *s, size_t slen, uint32_t *off_out) {
-    if (*len + slen + 1 > *cap) {
-        size_t next_cap = *cap ? *cap * 2 : 4096;
-        while (next_cap < *len + slen + 1) next_cap *= 2;
+    if (slen >= XZ_OC_INDEX_MAX_STRINGS || *len > XZ_OC_INDEX_MAX_STRINGS - slen - 1u) return -1;
+    size_t need = *len + slen + 1u;
+    if (need > *cap) {
+        size_t next_cap = *cap ? *cap * 2u : 4096u;
+        while (next_cap < need) {
+            if (next_cap >= XZ_OC_INDEX_MAX_STRINGS) { next_cap = XZ_OC_INDEX_MAX_STRINGS; break; }
+            next_cap *= 2u;
+        }
+        if (next_cap < need) return -1;
         char *grown = realloc(*buf, next_cap);
         if (!grown) return -1;
         *buf = grown; *cap = next_cap;
@@ -554,7 +645,7 @@ static int strings_append(char **buf, size_t *len, size_t *cap, const char *s, s
     *off_out = (uint32_t)*len;
     memcpy(*buf + *len, s, slen);
     (*buf)[*len + slen] = 0;
-    *len += slen + 1;
+    *len = need;
     return 0;
 }
 static struct oc_index *oc_index_build(const struct document *d) {
@@ -572,8 +663,11 @@ static struct oc_index *oc_index_build(const struct document *d) {
         if (d->token[map_tok[m]].type != JSMN_OBJECT) { ci->corrupt_map = 1; ci->approx_bytes = sizeof(*ci); return ci; }
         for (int key = map_tok[m] + 1; key < d->count && d->token[key].start < d->token[map_tok[m]].end;) {
             int entry = key + 1;
-            if (entry >= d->count) { ci->corrupt_map = 1; ci->approx_bytes = sizeof(*ci); return ci; }
-            if (d->token[entry].type == JSMN_OBJECT) total++;
+            if (d->token[key].type != JSMN_STRING || entry >= d->count) { ci->corrupt_map = 1; ci->approx_bytes = sizeof(*ci); return ci; }
+            if (d->token[entry].type == JSMN_OBJECT) {
+                if (total >= XZ_OC_INDEX_MAX_ENTRIES) { ci->corrupt_map = 1; ci->approx_bytes = sizeof(*ci); return ci; }
+                total++;
+            }
             key = next(d, entry);
         }
     }
@@ -595,7 +689,10 @@ static struct oc_index *oc_index_build(const struct document *d) {
                 for (unsigned k = 0; k < TOK_TOTAL_COUNT; k++) tok[k] = -1;
                 for (int t = entry + 1; t < d->count && d->token[t].start < d->token[entry].end;) {
                     int val = t + 1;
-                    if (val >= d->count) break;
+                    if (d->token[t].type != JSMN_STRING || val >= d->count) {
+                        ci->corrupt_map = 1;
+                        break;
+                    }
                     int idx = match_entry_key(d->text + d->token[t].start, (size_t)(d->token[t].end - d->token[t].start));
                     if (idx >= 0 && tok[idx] < 0) tok[idx] = val;
                     t = next(d, val);
@@ -671,7 +768,9 @@ static struct oc_index *oc_index_build(const struct document *d) {
     ci->sha_buckets = calloc(buckets, sizeof(*ci->sha_buckets));
     if (!ci->path_buckets || !ci->sha_buckets) { oc_index_free(ci); return NULL; }
     ci->bucket_mask = buckets - 1u;
-    for (uint32_t i = 0; i < ci->count; i++) {
+    /* Insert in reverse so bucket chains traverse in forward 0 .. count-1 document order,
+     * preserving exact duplicate-entry precedence across tracks and tracks_onelibrary. */
+    for (uint32_t i = ci->count; i-- > 0;) {
         struct oc_index_entry *e = &ci->entries[i];
         if (e->has_path) {
             uint32_t b = (uint32_t)(e->path_hash & ci->bucket_mask);
@@ -758,7 +857,7 @@ static int oc_index_source_entry(const struct oc_index *ci, const char *track, c
     return file_hash(source, sum) ? oc_index_find_entry(ci, track, sum, bundle) : -1;
 }
 #if defined(__linux__)
-#define XZ_OC_INDEX_CACHE_CAP 2u
+#define XZ_OC_INDEX_CACHE_CAP 4u
 struct index_cache_slot {
     int valid;
     dev_t dev;
@@ -781,23 +880,26 @@ static pthread_mutex_t index_cache_lock = XZ_MUTEX_INITIALIZER;
 #define INDEX_CACHE_LOCK() ((void)0)
 #define INDEX_CACHE_UNLOCK() ((void)0)
 #endif
+static void index_cache_evict_path(const char *path) {
+    struct oc_index *drop[XZ_OC_INDEX_CACHE_CAP] = {0};
+    unsigned dropped = 0;
+    INDEX_CACHE_LOCK();
+    for (unsigned i = 0; i < XZ_OC_INDEX_CACHE_CAP; i++) {
+        if (index_cache[i].valid && !strcmp(index_cache[i].path, path)) {
+            drop[dropped++] = index_cache[i].index;
+            index_cache[i].valid = 0;
+            index_cache[i].index = NULL;
+        }
+    }
+    INDEX_CACHE_UNLOCK();
+    for (unsigned i = 0; i < dropped; i++) oc_index_release(drop[i]);
+}
 static struct oc_index *oc_index_acquire(const char *path) {
     if (!path || strlen(path) >= sizeof(index_cache[0].path)) return NULL;
     struct stat st;
     if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
         /* Missing or unmounted: evict any cached slot for this path immediately. */
-        struct oc_index *drop = NULL;
-        INDEX_CACHE_LOCK();
-        for (unsigned i = 0; i < XZ_OC_INDEX_CACHE_CAP; i++) {
-            if (index_cache[i].valid && !strcmp(index_cache[i].path, path)) {
-                drop = index_cache[i].index;
-                index_cache[i].valid = 0;
-                index_cache[i].index = NULL;
-                break;
-            }
-        }
-        INDEX_CACHE_UNLOCK();
-        oc_index_release(drop);
+        index_cache_evict_path(path);
         return NULL;
     }
     INDEX_CACHE_LOCK();
@@ -818,26 +920,42 @@ static struct oc_index *oc_index_acquire(const char *path) {
     uint64_t gen = index_cache_gen;
     index_cache_misses++;
     INDEX_CACHE_UNLOCK();
-    /* Parse completely outside the lock so concurrent lookups or invalidations never block on USB I/O. */
+    /* Parse completely outside the lock so concurrent lookups or invalidations never block on USB I/O.
+     * Stamp metadata from fstat() on the actual opened descriptor and evict any stale cached slot if the
+     * new file is corrupt, truncated, oversized, or fails to parse. */
     struct document doc = {0};
-    if (document_open(path, &doc)) { document_close(&doc); return NULL; }
+    struct stat opened_st;
+    if (document_open_stat(path, &doc, &opened_st)) {
+        document_close(&doc);
+        index_cache_evict_path(path);
+        return NULL;
+    }
     struct oc_index *ci = oc_index_build(&doc);
     document_close(&doc);
-    if (!ci) return NULL;
+    if (!ci) {
+        index_cache_evict_path(path);
+        return NULL;
+    }
     struct oc_index *drop = NULL;
     INDEX_CACHE_LOCK();
     if (index_cache_gen == gen) {
-        unsigned slot = 0;
+        int existing = -1, empty = -1;
+        unsigned lru = 0;
         for (unsigned i = 0; i < XZ_OC_INDEX_CACHE_CAP; i++) {
-            if (!index_cache[i].valid || !strcmp(index_cache[i].path, path)) { slot = i; break; }
-            if (index_cache[i].used < index_cache[slot].used) slot = i;
+            if (index_cache[i].valid) {
+                if (!strcmp(index_cache[i].path, path)) { existing = (int)i; break; }
+                if (index_cache[i].used < index_cache[lru].used) lru = i;
+            } else if (empty < 0) {
+                empty = (int)i;
+            }
         }
+        unsigned slot = existing >= 0 ? (unsigned)existing : empty >= 0 ? (unsigned)empty : lru;
         struct index_cache_slot *s = &index_cache[slot];
         drop = s->valid ? s->index : NULL;
         s->valid = 1;
-        s->dev = st.st_dev; s->ino = st.st_ino; s->size = st.st_size;
-        s->mtime_s = st.st_mtim.tv_sec; s->mtime_ns = st.st_mtim.tv_nsec;
-        s->ctime_s = st.st_ctim.tv_sec; s->ctime_ns = st.st_ctim.tv_nsec;
+        s->dev = opened_st.st_dev; s->ino = opened_st.st_ino; s->size = opened_st.st_size;
+        s->mtime_s = opened_st.st_mtim.tv_sec; s->mtime_ns = opened_st.st_mtim.tv_nsec;
+        s->ctime_s = opened_st.st_ctim.tv_sec; s->ctime_ns = opened_st.st_ctim.tv_nsec;
         s->used = ++index_cache_clock;
         strcpy(s->path, path);
         s->index = ci;

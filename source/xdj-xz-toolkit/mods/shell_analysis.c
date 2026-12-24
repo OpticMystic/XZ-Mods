@@ -362,6 +362,7 @@ done:
 /* ---- memory cues ---- */
 /* UTF-16BE (bytes) to UTF-8, NUL or the end ending it; malformed pairs end it too. */
 static void utf16be(const uint8_t *p, uint32_t bytes, char *out, size_t cap) {
+ if(!cap)return;
  size_t at=0;
  for(uint32_t i=0;i+1<bytes;i+=2){
   uint32_t c=(uint32_t)p[i]<<8|p[i+1];
@@ -388,7 +389,8 @@ int xz_shana_cue_list_ext_buf(const uint8_t *f, size_t n, struct xz_shana_cue *o
  if(!f||!out||cap<=0)return -1;
  int count=-1;
  if(n>=12&&!memcmp(f,"PMAI",4)){
-  uint32_t at=be32(f+4),length=be32(f+8);if(length>n)length=(uint32_t)n;
+  size_t max_n=n>UINT32_MAX?UINT32_MAX:n;
+  uint32_t at=be32(f+4),length=be32(f+8);if(length>max_n)length=(uint32_t)max_n;
   while(at>=12&&(uint64_t)at+12<=length){
    uint32_t head=be32(f+at+4),total=be32(f+at+8);
    if(head<12||total<head||total>length-at)break;
@@ -418,7 +420,8 @@ int xz_shana_cue_list_dat_buf(const uint8_t *f, size_t n, struct xz_shana_cue *o
  if(!f||!out||cap<=0)return -1;
  int count=-1;
  if(n>=12&&!memcmp(f,"PMAI",4)){
-  uint32_t at=be32(f+4),length=be32(f+8);if(length>n)length=(uint32_t)n;
+  size_t max_n=n>UINT32_MAX?UINT32_MAX:n;
+  uint32_t at=be32(f+4),length=be32(f+8);if(length>max_n)length=(uint32_t)max_n;
   while(at>=12&&(uint64_t)at+12<=length){
    uint32_t head=be32(f+at+4),total=be32(f+at+8);
    if(head<12||total<head||total>length-at)break;
@@ -446,7 +449,8 @@ int xz_shana_active_loop_buf(const uint8_t *f, size_t n, struct xz_shana_cue *ou
  int found=0;
  if(!f||!out)return 0;
  if(n>=12&&!memcmp(f,"PMAI",4)){
-  uint32_t length=be32(f+8);if(length>n)length=(uint32_t)n;
+  size_t max_n=n>UINT32_MAX?UINT32_MAX:n;
+  uint32_t length=be32(f+8);if(length>max_n)length=(uint32_t)max_n;
   for(uint32_t at=be32(f+4);at>=12&&(uint64_t)at+12<=length&&!found;){
    uint32_t head=be32(f+at+4),total=be32(f+at+8);
    if(head<12||total<head||total>length-at)break;
@@ -471,7 +475,8 @@ int xz_shana_memory_cues_buf(const uint8_t *f, size_t n, struct xz_shell_cue out
  if(!f||!out)return -1;
  int count=-1;
  if(n>=12&&!memcmp(f,"PMAI",4)){
-  uint32_t at=be32(f+4),length=be32(f+8);if(length>n)length=(uint32_t)n;
+  size_t max_n=n>UINT32_MAX?UINT32_MAX:n;
+  uint32_t at=be32(f+4),length=be32(f+8);if(length>max_n)length=(uint32_t)max_n;
   while(at>=12&&(uint64_t)at+12<=length){
    uint32_t head=be32(f+at+4),total=be32(f+at+8);
    if(head<12||total<head||total>length-at)break;
