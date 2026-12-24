@@ -34,10 +34,12 @@ enum { SHADES=16 };
 static uint16_t blue_shade(int high, int peak) {
  static uint16_t lut[SHADES];
  static uint32_t recip24[256];
- if(!recip24[1]){
+ static int ready;
+ if(!__atomic_load_n(&ready,__ATOMIC_ACQUIRE)){
   static const uint32_t from=0x0a46c8,to=0xc8e4ff;
   for(int i=0;i<SHADES;i++)lut[i]=c565(xz_blend(from,to,(unsigned)(i*256/SHADES)));
   for(unsigned i=1;i<256;i++)recip24[i]=((1u<<24)+i-1u)/i;
+  __atomic_store_n(&ready,1,__ATOMIC_RELEASE);
  }
  int t=peak>0?(int)((uint32_t)(high*(SHADES-1))*recip24[peak>255?255:peak]>>24):0;
  if(t>=SHADES)t=SHADES-1;
@@ -46,7 +48,11 @@ static uint16_t blue_shade(int high, int peak) {
 /* 65536/v, so RGB scales a column to full brightness without dividing. */
 static uint32_t reciprocal(int v) {
  static uint32_t table[256];
- if(!table[1])for(int i=1;i<256;i++)table[i]=65536u/(uint32_t)i;
+ static int ready;
+ if(!__atomic_load_n(&ready,__ATOMIC_ACQUIRE)){
+  for(int i=1;i<256;i++)table[i]=65536u/(uint32_t)i;
+  __atomic_store_n(&ready,1,__ATOMIC_RELEASE);
+ }
  return table[v<1?1:v>255?255:v];
 }
 /* RGB: lows red, mids green, highs blue, mixed into one colour per column. */
@@ -103,7 +109,11 @@ static const int16_t *scale_table_for(int size) {
 /* 65536/sum for the sum of three stems, 1..765. */
 static uint32_t stem_reciprocal(int sum) {
  static uint32_t table[766];
- if(!table[1])for(int i=1;i<766;i++)table[i]=65536u/(uint32_t)i;
+ static int ready;
+ if(!__atomic_load_n(&ready,__ATOMIC_ACQUIRE)){
+  for(int i=1;i<766;i++)table[i]=65536u/(uint32_t)i;
+  __atomic_store_n(&ready,1,__ATOMIC_RELEASE);
+ }
  return table[sum<1?1:sum>765?765:sum];
 }
 /* Mirrored about cy, size px each way at full scale. Disjoint spans avoid 2x-3x vertical overdraw. */

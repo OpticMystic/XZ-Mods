@@ -13,6 +13,7 @@ void xz_layered_wave_configure(int mode, const uint32_t rgb[3]) { (void)mode; (v
 #include "../stock_dialog.c"
 
 static int fixture_shell_live, fixture_shell_frames;
+int xz_shell_runtime_show_utility(void) { return fake_shell_running ? 1 : 0; }
 int xz_shell_runtime_frame(uint16_t *pixels, size_t stride, const struct xz_shell_runtime_frame_input *in) {
  if (!fixture_shell_live || !in->eligible) { fake_owns = 0; return 0; }
  fake_owns = 1;
@@ -26,6 +27,15 @@ int xz_shell_runtime_frame(uint16_t *pixels, size_t stride, const struct xz_shel
 static uint32_t stock_reads;
 /* Count every stock_dialog poll by observing xz_stock_dialog_active through stock_dialog_fixture.h. */
 static uint16_t frame_buf[800 * 480];
+
+static void *hold_ui_mutex_thread(void *arg) {
+ int *phase = (int *)arg;
+ pthread_mutex_lock(&ui_mutex);
+ __atomic_store_n(phase, 1, __ATOMIC_RELEASE);
+ while (__atomic_load_n(phase, __ATOMIC_ACQUIRE) == 1) sched_yield();
+ pthread_mutex_unlock(&ui_mutex);
+ return NULL;
+}
 
 int main(void) {
  started = 1; settings_readonly = 1;
@@ -100,8 +110,72 @@ int main(void) {
  browse = 0;
  ids[0] = 103;
  assert(xz_mods_stock_counter_mask_v1() == 1u);
- ids[0] = 0;
 
- puts("PASS smooth UI transitions: zero-flash MODS close, full-frame MODS in MODERN, zero-poll MODERN steady state, CLASSIC parity");
+ /* 8. Direct CLASSIC -> MODERN switch (with active counter alert from CLASSIC):
+  *    arms shell_returning immediately (no 0-visibility gap), and first MODERN render clears
+  *    stale previous_mask once so subsequent frames stay completely zero-poll! */
+ struct xz_ui_action to_modern = { .kind = XZ_UI_SET_INTERFACE, .index = XZ_INTERFACE_MODERN };
+ fixture_shell_live = 1; fake_owns = 0;
+ apply(NULL, &to_modern, 1);
+ assert(fake_shell_running == 1 && fake_owns == 0 && shell_returning == 1);
+ assert(xz_mods_visible_v1() == 1 && xz_mods_full_frame_v1() == 1);
+ assert(xz_mods_render_v1(frame_buf, 800, 480, 800, NULL) == 1);
+ assert(fake_owns == 1 && shell_returning == 0);
+ /* Even though ids[0] was 103 on entry, MODERN steady state must now be 100% zero-poll. */
+ failed = 1;
+ assert(xz_mods_render_v1(frame_buf, 800, 480, 800, NULL) == 1);
+ assert(xz_mods_stock_counter_mask_v1() == 0);
+ failed = 0; ids[0] = 0;
+
+ /* 9. XZ_UI_OPEN_UTILITY and game exits (rhythm_lab_to_dj / wave_rider_to_dj / arcade_to_dj)
+  *    keep visible_v1 == 1 and full_frame_v1 == 1 across the handback to MODERN. */
+ panel_show_locked();
+ assert(xz_mods_render_v1(frame_buf, 800, 480, 800, NULL) == 1 && fake_owns == 0);
+ struct xz_ui_action open_util = { .kind = XZ_UI_OPEN_UTILITY };
+ apply(NULL, &open_util, 1);
+ assert(visible == 0 && fake_owns == 0 && shell_returning == 1);
+ assert(xz_mods_visible_v1() == 1 && xz_mods_full_frame_v1() == 1);
+ assert(xz_mods_render_v1(frame_buf, 800, 480, 800, NULL) == 1 && fake_owns == 1);
+
+ panel_show_locked(); fake_owns = 0; lab_previous_takeover = model.fb_takeover;
+ rhythm_lab_to_dj();
+ assert(visible == 0 && shell_returning == 1 && xz_mods_visible_v1() == 1 && xz_mods_full_frame_v1() == 1);
+ assert(xz_mods_render_v1(frame_buf, 800, 480, 800, NULL) == 1 && fake_owns == 1);
+
+ panel_show_locked(); fake_owns = 0; wave_rider_previous_takeover = model.fb_takeover;
+ wave_rider_to_dj();
+ assert(visible == 0 && shell_returning == 1 && xz_mods_visible_v1() == 1 && xz_mods_full_frame_v1() == 1);
+ assert(xz_mods_render_v1(frame_buf, 800, 480, 800, NULL) == 1 && fake_owns == 1);
+
+ panel_show_locked(); fake_owns = 0; arcade_present = 1; arcade_previous_takeover = model.fb_takeover;
+ arcade_to_dj();
+ assert(visible == 0 && shell_returning == 1 && xz_mods_visible_v1() == 1 && xz_mods_full_frame_v1() == 1);
+ assert(xz_mods_render_v1(frame_buf, 800, 480, 800, NULL) == 1 && fake_owns == 1);
+
+ /* 10. Busy ui_mutex or declining shell while shell_returning == 1 must return 0 (hold last frame)
+  *     and NEVER paint a CLASSIC badge onto stale mods_present_frame pixels! */
+ panel_show_locked();
+ assert(xz_mods_render_v1(frame_buf, 800, 480, 800, NULL) == 1 && fake_owns == 0);
+ panel_hide_locked(1);
+ assert(shell_returning == 1);
+ memset(frame_buf, 0x5a, sizeof(frame_buf));
+ int phase = 0;
+ pthread_t holder;
+ assert(pthread_create(&holder, NULL, hold_ui_mutex_thread, &phase) == 0);
+ while (__atomic_load_n(&phase, __ATOMIC_ACQUIRE) == 0) sched_yield();
+ assert(xz_mods_render_v1(frame_buf, 800, 480, 800, NULL) == 0);
+ __atomic_store_n(&phase, 2, __ATOMIC_RELEASE);
+ pthread_join(holder, NULL);
+ for (size_t i = 0; i < 800 * 480; i++) assert(frame_buf[i] == 0x5a5a);
+ assert(shell_returning == 1);
+
+ /* Declining shell while shell_returning == 1 also returns 0 without painting CLASSIC badge. */
+ fixture_shell_live = 0;
+ assert(xz_mods_render_v1(frame_buf, 800, 480, 800, NULL) == 0);
+ for (size_t i = 0; i < 800 * 480; i++) assert(frame_buf[i] == 0x5a5a);
+ assert(shell_returning == 0);
+ fixture_shell_live = 1;
+
+ puts("PASS smooth UI transitions: zero-flash MODS/games/CLASSIC->MODERN transitions, busy-lock & decline safety, zero-poll MODERN steady state");
  return 0;
 }

@@ -34,6 +34,7 @@ def main():
         ]
         subprocess.run([
             *cc, '-std=c11', '-O1', '-g', '-UNDEBUG', '-Wall', '-Wextra', '-Werror',
+            '-Wno-misleading-indentation', *([] if args.zig else ['-Wno-format-truncation']),
             '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
             '-I' + str(MODS), '-I' + str(SHELL), '-I' + str(UI),
             *map(str, render_sources), '-lm', '-o', str(render_bin),

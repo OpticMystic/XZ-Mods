@@ -150,16 +150,23 @@ static int settings_pass(xz_shell_read_fn read,uint32_t list,uint32_t n,struct s
     }
     return 1;
 }
-static int settings(xz_shell_read_fn read,struct setting_pair *out,uint32_t *count){
+static int settings_full(xz_shell_read_fn read,struct setting_pair *out,uint32_t *count,uint32_t head_out[3]){
     struct setting_pair again[SETTINGS_CAP];uint32_t a[3],b[3],c[3];
     for(unsigned attempt=0;attempt<RETRIES;attempt++){
         if(!settings_head(read,a)||!settings_pass(read,a[1],a[2],out)||
            !settings_head(read,b))return 0;
         if(memcmp(a,b,sizeof(a)))continue;
         if(!settings_pass(read,b[1],b[2],again)||!settings_head(read,c))return 0;
-        if(!memcmp(a,c,sizeof(a))&&!memcmp(out,again,a[2]*sizeof(*out))){*count=a[2];return 1;}
+        if(!memcmp(a,c,sizeof(a))&&!memcmp(out,again,a[2]*sizeof(*out))){
+            *count=a[2];
+            if(head_out)memcpy(head_out,a,sizeof(a));
+            return 1;
+        }
     }
     return 0;
+}
+static int settings(xz_shell_read_fn read,struct setting_pair *out,uint32_t *count){
+    return settings_full(read,out,count,NULL);
 }
 static int setting(const struct setting_pair *list,uint32_t n,uint32_t id,uint32_t *value){
     int found=0;
@@ -195,7 +202,7 @@ static int settings_fast_pass(xz_shell_read_fn read,uint32_t list,const int32_t 
 }
 /* Returns 1 on fast-path hit, 0 on fail-closed read/tear error, -1 to fall back to full scan. */
 static int settings_fast(xz_shell_read_fn read,struct xz_shell_model_storage *s,uint32_t now_ms,struct setting_pair out[3],uint32_t *count){
-    if(!s->settings_cache_ok||s->settings_head[2]<=3u*SETTINGS_CHUNK||!now_ms||now_ms<=s->settings_full_ms||(uint32_t)(now_ms-s->settings_full_ms)>=250u)return -1;
+    if(!s->settings_cache_ok||s->settings_head[2]<=3u*SETTINGS_CHUNK||!now_ms||!s->settings_full_ms||now_ms==s->settings_full_ms||(uint32_t)(now_ms-s->settings_full_ms)>=250u)return -1;
     struct setting_pair again[3];uint32_t a[3],b[3],c[3],n1=0,n2=0;
     for(unsigned attempt=0;attempt<RETRIES;attempt++){
         if(!settings_head(read,a))return 0;
@@ -215,8 +222,8 @@ static int settings_with_cache(xz_shell_read_fn read,struct xz_shell_model_stora
     int fast=settings_fast(read,s,now_ms,out,count);
     if(fast>=0)return fast;
     uint32_t head[3];
-    if(!settings(read,out,count))return 0;
-    if(settings_head(read,head)&&head[2]==*count)settings_cache_record(s,head,out,*count,now_ms);
+    if(!settings_full(read,out,count,head))return 0;
+    settings_cache_record(s,head,out,*count,now_ms);
     return 1;
 }
 /* SLIP and VINYL come from the same per-deck frame, at the bytes the stock getters read:

@@ -35,21 +35,23 @@ static void test_artwork_blit_bit_exact(void) {
  /* Compare sh_blit_rgb565_scaled against reference per-pixel xz_rect across PLAY/BROWSE/INFO sizes & clipping. */
  static uint16_t src[192 * 192];
  for (int i = 0; i < 192 * 192; i++) src[i] = (uint16_t)((i * 2654435761u) >> 16);
- static uint16_t dst_fast[220 * 220], dst_ref[220 * 220];
- const struct { int src_side, x, y, dw, dh; } cases[] = {
-  { 188, 10, 10, 20, 20 },   /* PLAY strip thumb */
-  { 64,  5,  7,  28, 28 },   /* BROWSE row thumb */
-  { 64,  12, 14, 48, 48 },   /* BROWSE info thumb */
-  { 188, 16, 16, 188, 188 }, /* INFO large cover */
-  { 128, -5, -7, 40, 40 },   /* negative clip */
-  { 128, 200, 195, 40, 40 }, /* right/bottom clip */
-  { 96,  0,  0,  220, 150 }, /* non-square upscale */
+ static uint16_t dst_fast[320 * 320], dst_ref[320 * 320];
+ const struct { int cw, ch, src_side, x, y, dw, dh; } cases[] = {
+  { 220, 220, 188, 10, 10, 20, 20 },    /* PLAY strip thumb */
+  { 220, 220, 64,  5,  7,  28, 28 },    /* BROWSE row thumb */
+  { 220, 220, 64,  12, 14, 48, 48 },    /* BROWSE info thumb */
+  { 220, 220, 188, 16, 16, 188, 188 },  /* INFO large cover */
+  { 220, 220, 128, -5, -7, 40, 40 },    /* negative clip (span <= 256) */
+  { 320, 320, 188, -15, -9, 310, 290 }, /* negative clip with span > 256 (pointer-overflow regression) */
+  { 220, 220, 128, 200, 195, 40, 40 },  /* right/bottom clip */
+  { 220, 220, 96,  0,  0,  220, 150 },  /* non-square upscale */
  };
  for (size_t k = 0; k < sizeof(cases) / sizeof(cases[0]); k++) {
   memset(dst_fast, 0x3c, sizeof(dst_fast));
   memset(dst_ref, 0x3c, sizeof(dst_ref));
-  struct xz_canvas cf = { dst_fast, 220, 220, 220, XZ_THEME_FLAGSHIP };
-  struct xz_canvas cr = { dst_ref, 220, 220, 220, XZ_THEME_FLAGSHIP };
+  int cw = cases[k].cw, ch = cases[k].ch;
+  struct xz_canvas cf = { dst_fast, cw, ch, (size_t)cw, XZ_THEME_FLAGSHIP };
+  struct xz_canvas cr = { dst_ref, cw, ch, (size_t)cw, XZ_THEME_FLAGSHIP };
   int s = cases[k].src_side, x = cases[k].x, y = cases[k].y, dw = cases[k].dw, dh = cases[k].dh;
   sh_blit_rgb565_scaled(cf, src, s, x, y, dw, dh);
   for (int yy = 0; yy < dh; yy++) {
@@ -174,8 +176,21 @@ static void test_text_fit_and_l10n(void) {
  int non_zero = 0;
  for (size_t i = 0; i < 400 * 40; i++) if (buf1[i]) { non_zero = 1; break; }
  assert(non_zero);
+ /* Negative x/y clipping in xz_text (letter() pointer-wraparound regression under Clang UBSan). */
+ memset(buf1, 0, sizeof(buf1));
+ xz_text(c1, -4, -3, "CLIPPED", 2, 120, SH_WHITE);
+ xz_text(c1, -3, -2, jp, 1, 80, SH_WHITE);
+ /* >255-byte UTF-8 boundary truncation with 3- and 4-byte codepoints spanning bytes 248..255. */
+ for (int pad = 247; pad <= 253; pad++) {
+  char overlong[300];
+  memset(overlong, 'A', (size_t)pad);
+  memcpy(overlong + pad, "\xe6\x97\xa5\xf0\x9f\x8e\xb5\xe2\x80\x94ZZZZZZZZZ", 20);
+  overlong[pad + 19] = '\0';
+  sh_text_fit(c1, 0, 0, 5000, overlong, SH_TEXT, SH_WHITE);
+  sh_text_fit(c1, 0, 0, 180, overlong, SH_TEXT, SH_WHITE);
+ }
  xz_l10n_frame(0);
- puts("PASS sh_text_fit O(N) truncation and divide-free cached l10n rendering");
+ puts("PASS sh_text_fit O(N) UTF-8 boundary safety, negative-clip text, and divide-free cached l10n rendering");
 }
 
 /* ---- shell_model.c large-table settings fast-path + hoisted counter test ---- */
@@ -278,6 +293,17 @@ static void test_shell_model_fast_settings(void) {
  sm_put32(large_mem + 10 * 0x8c, 0x62);
  xz_shell_model_refresh(&m, st, sm_read, 1300);
  assert(!(m.deck[0].known & XZ_SHELL_KNOWN(XZ_SHELL_F_QUANTIZE)));
+ /* 32-bit now_ms wraparound across UINT32_MAX: fast path within 250 ms, full rescan past 250 ms after wrap. */
+ sm_put32(large_mem + 10 * 0x8c, 0x900a);
+ xz_shell_model_refresh(&m, st, sm_read, 0xffffff80u);
+ assert(m.deck[0].quantize_den == 8);
+ sm_put32(large_mem + 10 * 0x8c, 0x62); /* duplicate ID at unmonitored slot 10 */
+ sm_read_calls = 0;
+ xz_shell_model_refresh(&m, st, sm_read, 0x00000010u); /* elapsed = 0x90 = 144 ms -> fast path (slot 10 not scanned) */
+ assert(sm_read_calls == fast_reads && m.deck[0].quantize_den == 8);
+ sm_read_calls = 0;
+ xz_shell_model_refresh(&m, st, sm_read, 0x00000090u); /* elapsed = 0x110 = 272 ms -> full rescan catches slot 10 */
+ assert(sm_read_calls > fast_reads && !(m.deck[0].known & XZ_SHELL_KNOWN(XZ_SHELL_F_QUANTIZE)));
  free(st);
  printf("PASS shell_model 200-entry settings fast-path: full=%u reads -> fast=%u reads, immediate updates, tear fails closed, 250 ms rescan\n",
         full_reads, fast_reads);

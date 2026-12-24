@@ -57,19 +57,22 @@ static int xz_l10n_valid(const struct xz_l10n_mask *m){
   size_t rec=(addr-base)/sizeof(xz_l10n_records[0]);
   if(m==&xz_l10n_records[rec].masks[0])slot=rec*2;
   else if(m==&xz_l10n_records[rec].masks[1])slot=rec*2+1;
-  if(slot!=SIZE_MAX&&checked[slot])return checked[slot]==2;
+  if(slot!=SIZE_MAX){
+   uint8_t st=__atomic_load_n(&checked[slot],__ATOMIC_RELAXED);
+   if(st)return st==2;
+  }
  }
  if(!m->width||m->width>4096||!m->height||m->height>32||m->rtl>1||!m->length||m->offset>COUNT(xz_l10n_runs)||m->length>COUNT(xz_l10n_runs)-m->offset){
-  if(slot!=SIZE_MAX)checked[slot]=1;
+  if(slot!=SIZE_MAX)__atomic_store_n(&checked[slot],1,__ATOMIC_RELAXED);
   return 0;
  }
  unsigned previous=0;
  for(unsigned i=0;i<m->length;i++){
-  const struct xz_l10n_run *r=&xz_l10n_runs[m->offset+i];if(!xz_l10n_run_valid(r,m->width,m->height,previous)){if(slot!=SIZE_MAX)checked[slot]=1;return 0;}
+  const struct xz_l10n_run *r=&xz_l10n_runs[m->offset+i];if(!xz_l10n_run_valid(r,m->width,m->height,previous)){if(slot!=SIZE_MAX)__atomic_store_n(&checked[slot],1,__ATOMIC_RELAXED);return 0;}
   const struct xz_l10n_component *p=&xz_l10n_components[r->component];
   previous=r->x+p->width;
  }
- if(slot!=SIZE_MAX)checked[slot]=2;
+ if(slot!=SIZE_MAX)__atomic_store_n(&checked[slot],2,__ATOMIC_RELAXED);
  return 1;
 }
 static const struct xz_l10n_mask *xz_l10n_mask_for(const char *s,int scale,int limit){

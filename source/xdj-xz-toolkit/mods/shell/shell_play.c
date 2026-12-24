@@ -942,6 +942,7 @@ struct ov_cache_key {
  const struct xz_shell_column *cols;
  uint32_t count,span_ms,hash;
  uint32_t colors[3];
+ int32_t total_ms;
  int w,h,ph_rel,mode,use_stems,stem_muted;
 };
 struct ov_cache_entry {
@@ -994,6 +995,7 @@ static void render_overview(const struct play_layout *L, const struct xz_shell *
   int ph_rel=ph<ov.x?-1:ph>ov.x+ov.w?ov.w:ph-ov.x;
   struct ov_cache_key key={0};
   key.cols=w->columns;key.count=w->count;key.span_ms=w->span_ms;key.hash=wave_fingerprint(w);
+  key.total_ms=sh_has(d,XZ_SHELL_F_TOTAL)?d->total_ms:0;
   key.w=ov.w;key.h=ov.h;key.ph_rel=ph_rel;key.mode=(int)wmode;key.use_stems=use_stems;
   if(use_stems){
    key.stem_muted=sh_has(d,XZ_SHELL_F_STEM_MUTE)?(d->stem_muted&7):0;
@@ -1004,7 +1006,7 @@ static void render_overview(const struct play_layout *L, const struct xz_shell *
    struct xz_canvas tmp={e->pixels,(size_t)ov.w,ov.w,ov.h,c.theme};
    xz_rect(tmp,0,0,ov.w,ov.h,SH_BLACK);
    xz_rect(tmp,0,ov.h-1,ov.w,1,SH_RAIL);
-   sh_deck_overview(tmp,(struct xz_shell_rect){0,1,ov.w,ov.h-1},u,m,d,ph-ov.x);
+   sh_deck_overview(tmp,(struct xz_shell_rect){0,1,ov.w,ov.h-1},u,m,d,ph_rel);
    e->key=key;e->valid=1;
   }
   blit_ov_cache(c,ov,e->pixels);

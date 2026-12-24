@@ -1215,6 +1215,7 @@ static void fill_slots_impl_locked(int full) {
  int need_full=full||!slots_ready||slots_dirty||prev_source!=browse_source||xz_shell_screen(&shell)!=XZ_SHELL_PLAY;
  if(!need_full){
   if(!lib)model.browse=NULL;
+  fill_source();model.source=&source_model;
   publish_util_flags_locked();
   mod_tabs[FOUR_DECKS_TAB].attention=last_input.four_decks_attention;
   __atomic_store_n(&xz_mods_shell_proof_v1.capabilities,caps,__ATOMIC_RELAXED);
@@ -4172,7 +4173,7 @@ static void refresh_locked(uint32_t now, const struct xz_shell_runtime_frame_inp
   {int stick=settled(&loaded[d])&&(loaded[d].device_kind==2||loaded[d].device_kind==3);
    int playing=(input.known&K(PLAYING))&&input.playing;
    if(xz_shrt_history_step(&played_history[d],playing,stick?(int)loaded[d].device_kind-1:0,stick?loaded[d].id:0,now)){
-    played_add(loaded[d].device_kind,loaded[d].id);dirty_flag=1;
+    played_add(loaded[d].device_kind,loaded[d].id);slots_dirty=1;dirty_flag=1;
     if(debug){char line[96];snprintf(line,sizeof line,"SHELL_PLAYED: deck %d track %u after %u ms of play",d+1,(unsigned)loaded[d].id,XZ_SHRT_HISTORY_MS);xz_log(line);}
    }}
   unsigned kind=loaded[d].known?loaded[d].device_kind:0;
@@ -4421,7 +4422,9 @@ int xz_shell_runtime_frame(uint16_t *pixels, size_t stride, const struct xz_shel
   uint32_t color=xz_band_palette_color(in->band_colors[i],0);
   display_changed|=model.wave_band_rgb[i]!=color;model.wave_band_rgb[i]=color;
  }
- if(in->dj_known!=last_input.dj_known||in->dj_count!=last_input.dj_count)slots_dirty=1;
+ if(in->dj_known!=last_input.dj_known||in->dj_count!=last_input.dj_count||
+    (in->dj_known&&in->dj_count>0&&in->dj_count<=XZ_SHELL_RUNTIME_DJ&&
+     memcmp(in->dj,last_input.dj,(size_t)in->dj_count*sizeof(in->dj[0]))!=0))slots_dirty=1;
  last_input=*in;
 
  if(!enabled||!candidate(in->eligible,in->theme)){set_owns(0);goto done;}
@@ -4430,7 +4433,7 @@ int xz_shell_runtime_frame(uint16_t *pixels, size_t stride, const struct xz_shel
  int art_changed=art_rev!=__atomic_load_n(&shown_art_revision,__ATOMIC_ACQUIRE);
  uint32_t input_revision=__atomic_load_n(&native_input_revision,__ATOMIC_ACQUIRE);
  int input_changed=input_revision!=shown_native_input;
- int owned=owns_flag,due=dirty_flag||extra_changed||art_changed||input_changed||in->key_controls_open||key_overlay_changed||waveform_changed||display_changed||now-last_drawn_ms>=period_ms;
+ int owned=owns_flag,due=dirty_flag||slots_dirty||extra_changed||art_changed||input_changed||in->key_controls_open||key_overlay_changed||waveform_changed||display_changed||now-last_drawn_ms>=period_ms;
  if(owned&&!due){sec.skipped++;result=-1;goto done;}
  /* While handed off to stock, poll at 10 Hz to see the way back. When returning from MODS or a game
     (not handed off), reclaim immediately on the first frame so no stock CLASSIC frame flashes through. */
@@ -4440,7 +4443,7 @@ int xz_shell_runtime_frame(uint16_t *pixels, size_t stride, const struct xz_shel
     playhead from elapsed_at_ms. */
  if(!owned||!refreshed||input_changed||follow_bits||now-last_refresh_ms>=XZ_SHRT_REFRESH_MS){
   uint64_t r0=now_us();refresh_locked(now,in);wf.refresh_us=(uint32_t)(now_us()-r0);
- }else if(extra_changed||art_changed||display_changed){
+ }else if(extra_changed||art_changed||display_changed||slots_dirty){
   if(extra_changed||art_changed){extra_refresh_locked(now);extra_source_look_locked();ram_only_locked();live_note_locked();}
   if(art_changed||display_changed){
    for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++){
@@ -4458,8 +4461,8 @@ int xz_shell_runtime_frame(uint16_t *pixels, size_t stride, const struct xz_shel
      }
     }
    }
-   if(art_changed||display_changed)fill_slots_impl_locked(art_changed||xz_shell_screen(&shell)!=XZ_SHELL_PLAY);
   }
+  if(art_changed||display_changed||slots_dirty)fill_slots_impl_locked(art_changed||slots_dirty||xz_shell_screen(&shell)!=XZ_SHELL_PLAY);
   uint32_t period=xz_shrt_frame_period_ms(xz_shell_screen(&shell),xz_shrt_moving_decks(&model)!=0),motion=xz_shell_motion_ms(&shell,&model);
   __atomic_store_n(&period_ms,motion&&motion<period?motion:period,__ATOMIC_RELAXED);
  }
@@ -4824,6 +4827,8 @@ int xz_shell_runtime_show_utility(void) {
  lock_as("show_utility");
  int ok=storage!=NULL;
  if(ok){
+  if(refreshed)fill_slots_locked();
+  else slots_dirty=1;
   xz_shell_mods_show(&shell,&model,0);
   ok=xz_shell_screen(&shell)==XZ_SHELL_UTILITY;
   if(ok){

@@ -576,26 +576,31 @@ static void arcade_input_publish_locked(void){
  __atomic_store_n(&arcade_input_pending,arcade_present||xz_wave_rider_present()||xz_rhythm_lab_present()||arcade_contact_count,__ATOMIC_RELEASE);
 }
 int xz_ui_runtime_arcade_input_pending(void){return __atomic_load_n(&started,__ATOMIC_ACQUIRE)&&__atomic_load_n(&arcade_input_pending,__ATOMIC_ACQUIRE);}
+static void shell_return_arm_locked(void);
 static void rhythm_lab_to_dj(void) {
     xz_rhythm_lab_close();arcade_input_publish_locked();xz_native_touch_visible(&touch,0);
-    __atomic_store_n(&visible,0,__ATOMIC_RELEASE);model.fb_takeover=lab_previous_takeover;
+    model.fb_takeover=lab_previous_takeover;
     __atomic_store_n(&fb_takeover_active,model.fb_takeover,__ATOMIC_RELEASE);xz_ui_navigate(&ui,XZ_UI_GAMES);
+    shell_return_arm_locked();
+    __atomic_store_n(&visible,0,__ATOMIC_RELEASE);
 }
 static void wave_rider_to_dj(void) {
     xz_wave_rider_close();arcade_input_publish_locked();
     xz_native_touch_visible(&touch,0);
-    __atomic_store_n(&visible,0,__ATOMIC_RELEASE);
     model.fb_takeover=wave_rider_previous_takeover;
     __atomic_store_n(&fb_takeover_active,model.fb_takeover,__ATOMIC_RELEASE);
     xz_ui_navigate(&ui,XZ_UI_GAMES);
+    shell_return_arm_locked();
+    __atomic_store_n(&visible,0,__ATOMIC_RELEASE);
 }
 static void arcade_to_dj(void) {
     arcade_present=0;arcade.leave=0;arcade_input_publish_locked();
     xz_native_touch_visible(&touch,0);
-    __atomic_store_n(&visible,0,__ATOMIC_RELEASE);
     model.fb_takeover=arcade_previous_takeover;
     __atomic_store_n(&fb_takeover_active,model.fb_takeover,__ATOMIC_RELEASE);
     xz_ui_navigate(&ui,XZ_UI_EXTRAS);
+    shell_return_arm_locked();
+    __atomic_store_n(&visible,0,__ATOMIC_RELEASE);
 }
 /* Entering the paused screen, or DJ VIEW pressed on it, returns to the deck. */
 static int arcade_leaving(int was_music){
@@ -784,8 +789,11 @@ static void wave_configure(void) {
 _Static_assert((int)XZ_UI_INTERFACE_CLASSIC==(int)XZ_INTERFACE_CLASSIC&&(int)XZ_UI_INTERFACE_MODERN==(int)XZ_INTERFACE_MODERN&&(int)XZ_UI_MODERN_THEMES==(int)XZ_MODERN_THEME_COUNT,"one interface numbering");
 /* Interface choice owns drawing; the shared media/SYNC worker remains active in CLASSIC. */
 static void shell_follow_interface_locked(void) {
-    if(started&&xz_shell_runtime_follow_interface&&xz_shell_runtime_follow_interface(!xz_mods_is_off()&&model.ui_interface==XZ_UI_INTERFACE_MODERN))
+    if(!started||!xz_shell_runtime_follow_interface)return;
+    int modern=!xz_mods_is_off()&&model.ui_interface==XZ_UI_INTERFACE_MODERN;
+    if(xz_shell_runtime_follow_interface(modern))
         xz_log("FLAGSHIP shell unavailable; the restyled stock screen stays");
+    else if(modern)shell_return_arm_locked();
 }
 /* The lock-free copy of "the interface is CLASSIC" that the stock-window yield reads (stock_dialog_up). Every
    write of model.ui_interface publishes it. Until 2026-10-29 only an INTERFACE or THEME press did, so a player
@@ -1078,8 +1086,9 @@ static int report_place_locked(void){
 }
 static void shell_return_arm_locked(void){
     int want=model.ui_interface==XZ_UI_INTERFACE_MODERN&&!xz_mods_is_off()&&!touch.visible&&
-        !arcade_present&&!xz_rhythm_lab_present()&&!xz_wave_rider_present()&&
-        !takeover_on_screen()&&xz_shell_runtime_frame!=NULL;
+        !arcade_present&&!xz_rhythm_lab_present()&&!xz_wave_rider_present()&&!xz_doom_running()&&
+        (!takeover_on_screen()||(xz_shell_runtime_mods_open&&xz_shell_runtime_mods_open()))&&
+        xz_shell_runtime_frame!=NULL;
     __atomic_store_n(&shell_returning,want,__ATOMIC_RELEASE);
 }
 static void panel_show_locked(void){
@@ -1514,7 +1523,7 @@ static void sdk_refresh(void) {
     xz_sdk_ui_model_read(&model.sdk, fresh ? &sdk_read : NULL, sdk_display_busy());
     struct xz_sdk_ui_change change = xz_sdk_ui_session_step(&sdk_session, model.sdk.foreground, model.fb_takeover);
     sdk_takeover(change);
-    if (change.close_panel && touch.visible) { xz_native_touch_visible(&touch, 0); __atomic_store_n(&visible, 0, __ATOMIC_RELEASE); }
+    if (change.close_panel && touch.visible) { xz_native_touch_visible(&touch, 0); shell_return_arm_locked(); __atomic_store_n(&visible, 0, __ATOMIC_RELEASE); }
 }
 static void sdk_apply(const struct xz_ui_action *a) {
     struct xz_sdk_ui_plan plan;
@@ -1896,7 +1905,7 @@ static void apply(void *context, const struct xz_ui_action *actions, size_t coun
             break;
         case XZ_UI_RAM_CHOOSE:
             if(xz_shell_runtime_key_setup_load&&xz_shell_runtime_key_setup_load(a->deck)){
-                xz_native_touch_visible(&touch,0);__atomic_store_n(&visible,0,__ATOMIC_RELEASE);
+                xz_native_touch_visible(&touch,0);shell_return_arm_locked();__atomic_store_n(&visible,0,__ATOMIC_RELEASE);
                 ui.ram_setup=1;ui.ram_step=1;
             }else snprintf(ui.notice,sizeof(ui.notice),"Track browser unavailable; check the loaded source.");
             break;
@@ -2027,7 +2036,7 @@ static void apply(void *context, const struct xz_ui_action *actions, size_t coun
         case XZ_UI_OPEN_UTILITY:
             /* The player's own settings: MODS steps aside (it reopens where it was) and the shell shows UTILITY. */
             if(!xz_shell_runtime_show_utility||!xz_shell_runtime_show_utility()){snprintf(ui.notice,sizeof(ui.notice),"%s","UTILITY IS NOT AVAILABLE NOW");break;}
-            xz_native_touch_visible(&touch,0);__atomic_store_n(&visible,0,__ATOMIC_RELEASE);
+            xz_native_touch_visible(&touch,0);shell_return_arm_locked();__atomic_store_n(&visible,0,__ATOMIC_RELEASE);
             xz_native_skin_request_repaint();
             break;
         case XZ_UI_BROWSE_PREVIEW:
@@ -2073,7 +2082,7 @@ static void apply(void *context, const struct xz_ui_action *actions, size_t coun
                 play_key.open=0;
                 if(a->deck>=2&&!r.route_up){xz_ui_navigate(&ui,XZ_UI_FOUR_DECKS);panel_show_locked();}
                 else if(xz_shell_runtime_key_setup_load&&xz_shell_runtime_key_setup_load(a->deck)){
-                    xz_native_touch_visible(&touch,0);__atomic_store_n(&visible,0,__ATOMIC_RELEASE);
+                    xz_native_touch_visible(&touch,0);shell_return_arm_locked();__atomic_store_n(&visible,0,__ATOMIC_RELEASE);
                 }else {play_key.open=1;snprintf(ui.notice,sizeof ui.notice,"TRACK BROWSER UNAVAILABLE / RETRY");}
             }
             int live=have&&k.playing_valid&&k.audio_state==XZ_KEY_AUDIO_APPLIED&&
@@ -3310,7 +3319,7 @@ static void ui_refresh_commit_locked(const struct ui_refresh_snap *s,struct ui_r
         xz_sdk_ui_model_read(&model.sdk,s->sdk_fresh?&sdk_read:NULL,sdk_display_busy());
         struct xz_sdk_ui_change change=xz_sdk_ui_session_step(&sdk_session,model.sdk.foreground,model.fb_takeover);
         sdk_takeover(change);
-        if(change.close_panel&&touch.visible){xz_native_touch_visible(&touch,0);__atomic_store_n(&visible,0,__ATOMIC_RELEASE);}
+        if(change.close_panel&&touch.visible){xz_native_touch_visible(&touch,0);shell_return_arm_locked();__atomic_store_n(&visible,0,__ATOMIC_RELEASE);}
     }
     /* PC stems commit (no native memory reads under ui_mutex) */
     pc_available_roles=s->pc_available_roles;
@@ -4838,7 +4847,7 @@ static int render_mods_frame_mode(uint16_t *pixels, uint32_t width,
             return xz_shell_runtime_frame(pixels,stride,&shell_input_cache)>0;
         }
         if(full_only)return 0;
-        if(!__atomic_load_n(&visible,__ATOMIC_ACQUIRE)&&
+        if(!__atomic_load_n(&visible,__ATOMIC_ACQUIRE)&&!__atomic_load_n(&shell_returning,__ATOMIC_ACQUIRE)&&
            !takeover_on_screen()&&!(xz_shell_runtime_owns&&xz_shell_runtime_owns())) {
             int drawn=0;
             uint32_t scene;
@@ -4962,7 +4971,11 @@ static int render_mods_frame_mode(uint16_t *pixels, uint32_t width,
         if(full_only)return 0;
         if(pthread_mutex_trylock(&ui_mutex)!=0)return 0;
     }
-    int result,shell=0,classic=0;
+    int result,shell=0,classic=0,was_returning=__atomic_load_n(&shell_returning,__ATOMIC_ACQUIRE);
+    if(touch.visible||!shell_eligible_locked()){
+        if(was_returning)__atomic_store_n(&shell_returning,0,__ATOMIC_RELEASE);
+        was_returning=0;
+    }
     key_frame_cache.enabled=0;
     badge_frame_cache.valid=0;
     game_frame.count=0;
@@ -4977,7 +4990,13 @@ static int render_mods_frame_mode(uint16_t *pixels, uint32_t width,
     else if(arcade_present){
         arcade_tick();
         if(arcade_present)result=xz_arcade_render_targets(&arcade,pixels,(size_t)stride*height,stride,&game_frame);
-        else {badge(pixels,stride);result=1;}
+        else if(xz_shell_runtime_frame&&(shell_frame_input_locked(&shell_input),(shell=xz_shell_runtime_frame(pixels,stride,&shell_input))!=0)){
+            __atomic_store_n(&shell_returning,0,__ATOMIC_RELEASE);result=shell>0;
+        }else{
+            int ret=__atomic_exchange_n(&shell_returning,0,__ATOMIC_ACQ_REL);
+            if(ret&&!takeover_on_screen())result=0;
+            else{badge(pixels,stride);result=1;}
+        }
         xz_arcade_proof_v1.frames++;
         xz_arcade_proof_v1.phase=arcade.phase;xz_arcade_proof_v1.mode=arcade.mode;
         xz_arcade_proof_v1.live=arcade.live;xz_arcade_proof_v1.deck=arcade.clock_deck;
@@ -4987,20 +5006,24 @@ static int render_mods_frame_mode(uint16_t *pixels, uint32_t width,
     else if (xz_shell_runtime_frame&&(shell=xz_shell_runtime_frame(pixels,stride,&shell_input))!=0) { __atomic_store_n(&shell_returning,0,__ATOMIC_RELEASE); result = shell>0; }
     else {
         __atomic_store_n(&shell_returning,0,__ATOMIC_RELEASE);
-        xz_key_frame_cache_store(&key_frame_cache,model.theme,model.key_feedback,takeover_on_screen(),key_strip);
-        badge_frame_cache.valid=!takeover_on_screen()&&!xz_read_memory(0x3c6fc7c,&badge_frame_cache.scene,4);
-        badge_frame_cache.ram_debug=model.ram_debug;badge_frame_cache.ram_valid=model.ram_debug_valid;
-        badge_frame_cache.ram_free_mib=model.ram_free_mib;
-        badge_frame_cache.metrics_enabled=model.metrics_enabled;badge_frame_cache.metrics=model.metrics;
-        badge_frame_cache.theme=model.theme;badge_frame_cache.layout=xz_classic_stems_lamp(model.stems_overlay,xz_deck_layout_get()!=XZ_LAYOUT_TWO);
-        badge_frame_cache.takeover=takeover_on_screen();
-        badge_frame_cache.vj=model.connection.enabled&&model.connection.connected&&xz_native_play_visible();
-        badge_frame_cache.shortcut=shortcut_visible();
-        badge_frame_cache.selected=model.wave_mode==2?3:model.wave_mode==1?2:shortcut_stock_rgb();
-        for(int i=0;i<3;i++)badge_frame_cache.colors[i]=xz_ui_model_stem_color(&model,i);
-        badge(pixels,stride);result=1;
-        classic=model.ui_interface==XZ_UI_INTERFACE_CLASSIC&&!takeover_on_screen();
-        classic_mixer_present(pixels,stride,(size_t)stride*height,classic,model.theme,key_strip);
+        if(was_returning&&!takeover_on_screen()){
+            result=0;
+        }else{
+            xz_key_frame_cache_store(&key_frame_cache,model.theme,model.key_feedback,takeover_on_screen(),key_strip);
+            badge_frame_cache.valid=!takeover_on_screen()&&!xz_read_memory(0x3c6fc7c,&badge_frame_cache.scene,4);
+            badge_frame_cache.ram_debug=model.ram_debug;badge_frame_cache.ram_valid=model.ram_debug_valid;
+            badge_frame_cache.ram_free_mib=model.ram_free_mib;
+            badge_frame_cache.metrics_enabled=model.metrics_enabled;badge_frame_cache.metrics=model.metrics;
+            badge_frame_cache.theme=model.theme;badge_frame_cache.layout=xz_classic_stems_lamp(model.stems_overlay,xz_deck_layout_get()!=XZ_LAYOUT_TWO);
+            badge_frame_cache.takeover=takeover_on_screen();
+            badge_frame_cache.vj=model.connection.enabled&&model.connection.connected&&xz_native_play_visible();
+            badge_frame_cache.shortcut=shortcut_visible();
+            badge_frame_cache.selected=model.wave_mode==2?3:model.wave_mode==1?2:shortcut_stock_rgb();
+            for(int i=0;i<3;i++)badge_frame_cache.colors[i]=xz_ui_model_stem_color(&model,i);
+            badge(pixels,stride);result=1;
+            classic=model.ui_interface==XZ_UI_INTERFACE_CLASSIC&&!takeover_on_screen();
+            classic_mixer_present(pixels,stride,(size_t)stride*height,classic,model.theme,key_strip);
+        }
     }
     if(!classic&&xz_classic_mixer_runtime_hide)xz_classic_mixer_runtime_hide();
     if(result&&!touch.visible&&game_locked()==GAME_NONE&&!takeover_on_screen()){
@@ -5059,8 +5082,13 @@ __attribute__((visibility("default"))) int xz_mods_render_v1(uint16_t *pixels,ui
     if(!pixels||width!=800||height!=480||stride<800||stride>16384)return 0;
     int classic=__atomic_load_n(&stock_counter_classic,__ATOMIC_ACQUIRE);
     static _Thread_local unsigned previous_mask;
-    if(!classic&&!previous_mask&&!__atomic_load_n(&visible,__ATOMIC_ACQUIRE))
+    if(!classic&&!__atomic_load_n(&visible,__ATOMIC_ACQUIRE)){
+        if(previous_mask){
+            pthread_mutex_lock(&stock_counter_mutex);stock_counter_valid=0;pthread_mutex_unlock(&stock_counter_mutex);
+            previous_mask=0;
+        }
         return render_mods_frame(pixels,width,height,stride,connection);
+    }
     uint32_t ids[2]={0};unsigned mask=stock_counter_mask(ids);
     if(mask&&!pthread_mutex_trylock(&ui_mutex)){
         classic=model.ui_interface==XZ_UI_INTERFACE_CLASSIC;
@@ -5245,6 +5273,7 @@ void xz_ui_runtime_stop(void) {
     __atomic_store_n(&shell_ui_refresh_pending,0,__ATOMIC_RELEASE);
     __atomic_store_n(&owner_handoff,OWNER_IDLE,__ATOMIC_RELEASE);
     aux_poll_ms=0;
+    __atomic_store_n(&shell_returning, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&visible, 0, __ATOMIC_RELEASE);
     if(xz_classic_mixer_runtime_stop)xz_classic_mixer_runtime_stop();
     pthread_mutex_lock(&ui_mutex);

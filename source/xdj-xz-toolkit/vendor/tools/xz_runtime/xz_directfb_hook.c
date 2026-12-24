@@ -583,9 +583,12 @@ ssize_t write(int fd, const void *buffer, size_t count) {
     return original_write(fd, buffer, count);
 }
 
+static volatile uint32_t vsync_fb_pan_epoch;
+
 int ioctl(int fd, unsigned long request, ...) {
     va_list args;
     void *argument;
+    int rc;
     if (!original_ioctl) original_ioctl = (IoctlFn)dlsym(RTLD_NEXT, "ioctl");
     va_start(args, request);
     argument = va_arg(args, void *);
@@ -615,7 +618,11 @@ int ioctl(int fd, unsigned long request, ...) {
     if (vsync_fb_fd >= 0 && fd != vsync_fb_fd && ((request >> 8) & 0xfful) == (unsigned long)'F') {
         __atomic_add_fetch(&xz_vsync_diag_v1[11], 1u, __ATOMIC_RELAXED);
     }
-    return original_ioctl(fd, request, argument);
+    rc = original_ioctl(fd, request, argument);
+    if (rc == 0 && (request == FBIOPAN_DISPLAY || request == FBIOPUT_VSCREENINFO)) {
+        __atomic_add_fetch(&vsync_fb_pan_epoch, 1u, __ATOMIC_RELEASE);
+    }
+    return rc;
 }
 
 static void write_runtime_stats_if_due(void) {
@@ -835,7 +842,7 @@ static const uint8_t *composite_for_present(struct preparation_budget *budget, u
     if (mods_render && mods_full_frame && mods_full_frame()) {
         if (budget) budget->render_calls++;
         if (render_mods(mods_present_frame, 800, 480, 800)) return (const uint8_t *)mods_present_frame;
-        if (dp_render_request.token || mods_panel_visible()) return NULL;
+        if (dp_render_request.token || mods_panel_visible() || !vj_overlay_is_active()) return NULL;
     }
     if(dp_render_request.token)return NULL;
     /* Restore from RAW before current overlays, clearing moved/expired pixels.
@@ -1446,9 +1453,12 @@ static void *framebuffer_presenter(void *unused) {
         return NULL;
     }
     uint8_t *scanout = mapping;
-    if (var.yoffset && (uint64_t)(var.yoffset + 480u) * (uint64_t)fix.line_length <= (uint64_t)fix.smem_len) {
-        scanout = mapping + (size_t)var.yoffset * (size_t)fix.line_length;
+    if ((uint64_t)var.xoffset * 2u + 1600u <= (uint64_t)fix.line_length &&
+        ((uint64_t)var.yoffset + 480u) * (uint64_t)fix.line_length <= (uint64_t)fix.smem_len) {
+        scanout = mapping + (size_t)var.yoffset * (size_t)fix.line_length + (size_t)var.xoffset * 2u;
     }
+    int was_overlay = 0;
+    uint32_t seen_pan_epoch = __atomic_load_n(&vsync_fb_pan_epoch, __ATOMIC_ACQUIRE);
     log_line("FRAMEBUFFER_BG_SCANOUT_PRESENTER_STARTED target_hz=60 mode=800x480x1");
     __atomic_store_n(&overlay_file_enabled, access("/tmp/xz_overlay_enabled", F_OK) == 0, __ATOMIC_RELEASE);
     if (xz_frame_copy_initialize()) log_line("FRAME_COPY_LIBC_READY aligned RGB565 buffer");
@@ -1471,6 +1481,26 @@ static void *framebuffer_presenter(void *unused) {
         else xz_pt_begin();
         presenter_wait(&deadline_us);
         int overlay_enabled = overlay_is_active();
+        if (!overlay_enabled) {
+            was_overlay = 0;
+        } else {
+            uint32_t pan_epoch = __atomic_load_n(&vsync_fb_pan_epoch, __ATOMIC_ACQUIRE);
+            if (!was_overlay || pan_epoch != seen_pan_epoch) {
+                struct fb_var_screeninfo cur_var;
+                int vrc = original_ioctl ? original_ioctl(fd, FBIOGET_VSCREENINFO, &cur_var)
+                                         : ioctl(fd, FBIOGET_VSCREENINFO, &cur_var);
+                if (vrc == 0) {
+                    var = cur_var;
+                    if ((uint64_t)var.xoffset * 2u + 1600u <= (uint64_t)fix.line_length &&
+                        ((uint64_t)var.yoffset + 480u) * (uint64_t)fix.line_length <= (uint64_t)fix.smem_len)
+                        scanout = mapping + (size_t)var.yoffset * (size_t)fix.line_length + (size_t)var.xoffset * 2u;
+                    else
+                        scanout = mapping;
+                }
+                seen_pan_epoch = pan_epoch;
+                was_overlay = 1;
+            }
+        }
         if(dp_state){
             prepared=NULL;
             if(dp_state==1)dp_consume(scanout,fix.line_length,overlay_enabled,&presented_sequence);

@@ -37,6 +37,7 @@ void sh_text_fit(struct xz_canvas c, int x, int y, int width, const char *s, enu
     ch=bad?'?':value;
    }
    size_t step=(size_t)(next-p);
+   if(used+step>sizeof(buffer)-4)break;
    unsigned cp=ch>=32&&ch<=255?ch:'?';
    int adv=xz_font_glyphs[f][cp-32].advance;
    if(acc+adv>room)break;
@@ -47,6 +48,7 @@ void sh_text_fit(struct xz_canvas c, int x, int y, int width, const char *s, enu
  }else{
   while(*s&&used<sizeof(buffer)-5){
    size_t step=utf8_step(s);
+   if(used+step>sizeof(buffer)-4)break;
    memcpy(buffer+used,s,step);buffer[used+step]=0;
    if(sh_text_width(c,buffer,face)>room)break;
    used+=step;s+=step;
@@ -166,8 +168,8 @@ void sh_blit_rgb565_scaled(struct xz_canvas c, const uint16_t *src, int src_side
  }
  for(int yy=y0;yy<y1;yy++){
   const uint16_t *srow=src+(size_t)(yy*src_side/dst_h)*(size_t)src_side;
-  uint16_t *drow=c.p+(size_t)(y+yy)*c.stride+(size_t)x;
-  for(int xx=x0;xx<x1;xx++)drow[xx]=srow[xx*src_side/dst_w];
+  uint16_t *drow=c.p+(size_t)(y+yy)*c.stride+(size_t)(x+x0);
+  for(int i=0;i<span;i++)drow[i]=srow[(x0+i)*src_side/dst_w];
  }
 }
 void sh_usb_icon(struct xz_canvas c, int x, int y, uint32_t color) {
