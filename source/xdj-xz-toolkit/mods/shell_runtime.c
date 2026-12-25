@@ -1187,6 +1187,14 @@ static void fill_settings(void) {
  settings_model=(struct xz_shell_settings_model){(uint32_t)n,setting_items,setting_notes};
  publish_util_flags_locked();
 }
+/* The capabilities before the per-deck ones, from the last fill_slots_locked; deck_caps_locked splits them over the
+   decks the model has now. Mapping a DECK 3/4 snapshot clears both decks, caps_off included, so this runs after every
+   map: a frame drawn before the next fill would otherwise offer DECK 3/4 stock's own edits (GRID beside ZOOM). */
+static uint32_t shared_caps;
+static uint32_t deck_caps_locked(void) {
+ int lib=browse_source>=0&&usb[browse_source].lib;
+ return xz_shrt_extra_caps(&model,shared_caps,lib&&load_enabled&&has(G_LOAD),lib,xz_runtime_deck_select_toggle!=NULL,xz_stock_needle_search!=NULL);
+}
 static int util_writable_any(void) {
  for(int i=0;i<XZ_SHUT_DEFS;i++)if(!xz_shut_reason(&xz_shut_defs[i],util.get_ok[i],util.set_ok[i],util.trial))return 1;
  return 0;
@@ -1208,7 +1216,7 @@ static void fill_slots_impl_locked(int full) {
  if(last_input.stem_muted_known[0]||last_input.stem_muted_known[1]||last_input.stem_muted_known[2]||last_input.stem_muted_known[3])caps|=XZ_SHELL_CAP_STEM_MUTE|XZ_SHELL_CAP_STEM_GAIN|XZ_SHELL_CAP_STEM_BYPASS;
  if(stock_edit_ready(XZ_SHRT_CMD_GRID))caps|=XZ_SHELL_CAP_GRID|XZ_SHELL_CAP_GRID_EDIT;
  if(lib&&load_enabled&&has(G_LOAD)&&stock_edit_ready(XZ_SHRT_CMD_CUE_SEEK))caps|=XZ_SHELL_CAP_CUE_LIST;
- caps=xz_shrt_extra_caps(&model,caps,lib&&load_enabled&&has(G_LOAD),lib!=NULL,xz_runtime_deck_select_toggle!=NULL,xz_stock_needle_search!=NULL);
+ shared_caps=caps;caps=deck_caps_locked();
  model.settings.writable=0;
  for(int id=0;id<XZ_SHELL_SETTING_COUNT;id++)
   if(xz_shrt_setting_writable(id,has(G_TIME_MODE),has(G_QUANTIZE)))model.settings.writable|=(uint64_t)1<<id;
@@ -3712,6 +3720,7 @@ static void extra_refresh_locked(uint32_t now) {
     possibly before native/model reads or a wait for the publisher. */
  uint32_t wall=now_ms(),mono=(uint32_t)(mono_us()/1000u);
  xz_shrt_extra_map(&model,&extra,extra_parts,wall,mono);
+ deck_caps_locked();
  deck_view_route_locked(now,&route_status);
  /* 2 DECKS: a side switching deck says where it went, as the CLASSIC banner does. */
  const char *switched=xz_shrt_pair_notice(&pair_seen,&model,xz_deck_view_valid(xz_deck_layout_get()),mono);
