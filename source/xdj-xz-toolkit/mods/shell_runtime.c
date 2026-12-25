@@ -56,6 +56,7 @@ extern int xz_runtime_bench_transport(int,int,int32_t) __attribute__((weak));
 #include "jog_display_runtime.h"
 #pragma weak xz_jog_display_runtime_set_artwork
 #pragma weak xz_jog_display_runtime_set_mode
+#pragma weak xz_jog_display_runtime_set_lights
 extern int xz_mods_is_off(void) __attribute__((weak));
 #include "usb_folders.h"
 #include "usb_file_info.h"
@@ -1152,7 +1153,8 @@ static void fill_source(void) {
  xz_shell_source_mark_loopback(&source_model,model.route_state);
 }
 static int util_auto_play; /* UTILITY AUTO PLAY MODE as last read; atomic, published to decks 3/4 */
-static int util_on_air_display=-1; /* UTILITY ON AIR DISPLAY: -1 unread, 0 OFF, 1 ON; under mutex */
+static int util_on_air_display=-1; /* UTILITY ON AIR DISPLAY: -1 unread, 0 OFF, 1 ON; written under mutex, atomic */
+static int util_jog_ring_indicator; /* UTILITY JOG RING INDICATOR is ON as last read; atomic */
 static int util_hot_cue_color=-1; /* UTILITY HOT CUE COLOR: -1 unread, 0 OFF, 1 ON; atomic, for the deck 3/4 pads */
 static int util_hot_cue_auto_load=-1; /* UTILITY HOT CUE AUTO LOAD getter value, -1 unread; atomic, for decks 3/4 */
 static int util_auto_cue_level=-1; /* UTILITY AUTO CUE LEVEL getter value (0..7 dB levels, 8 MEMORY), -1 unread */
@@ -1191,7 +1193,9 @@ static void fill_settings(void) {
  int jm=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_RT_JOG_DISPLAY_MODE);
  __atomic_store_n(&util_jog_display,jm>=0&&util.known[jm]&&util.raw[jm]>=0&&util.raw[jm]<=3?(int)util.raw[jm]:-1,__ATOMIC_RELEASE);
  int oa=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_ON_AIR_DISPLAY);
- util_on_air_display=oa>=0&&util.known[oa]?util.raw[oa]==1:-1;
+ __atomic_store_n(&util_on_air_display,oa>=0&&util.known[oa]?util.raw[oa]==1:-1,__ATOMIC_RELEASE);
+ int ri=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_RT_JOG_RING_INDICATOR);
+ __atomic_store_n(&util_jog_ring_indicator,ri>=0&&util.known[ri]&&util.raw[ri]==1,__ATOMIC_RELEASE);
  int hl=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_HOT_CUE_AUTO_LOAD);
  __atomic_store_n(&util_hot_cue_auto_load,hl>=0&&util.known[hl]&&util.raw[hl]>=0&&util.raw[hl]<=2?(int)util.raw[hl]:-1,__ATOMIC_RELEASE);
  int al=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_AUTO_CUE_LEVEL);
@@ -3941,6 +3945,11 @@ static void native_sync_unavailable_clock(void) {
  struct xz_sync_native_snapshot empty={.native_deck=-1,.master_id=-1,.reason=XZ_SYNC_NATIVE_TIME_INVALID};
  pthread_mutex_lock(&native_sync_mutex);native_sync_cache=empty;pthread_mutex_unlock(&native_sync_mutex);
 }
+/* The stock mixer's on-air word (a byte per channel, xz_shrt_on_air): 0 when it cannot be read. */
+static int mixer_on_air_word(uint32_t *state) {
+ uint32_t root=0,mixer=0;
+ return has(G_ON_AIR)&&word(ON_AIR_ROOT,&root)&&pointer(root,0x54)&&word(root+0x50,&mixer)&&pointer(mixer,0x198)&&word(mixer+0x194,state);
+}
 static unsigned native_quantize_guard,native_quantize_seen,native_quantize_known,native_quantize_den;
 static uint32_t native_quantize_polled;
 static void native_quantize_refresh(int force){
@@ -3952,6 +3961,11 @@ static void native_quantize_refresh(int force){
   native_quantize_den=0;
   native_quantize_known=xz_shell_model_quantize_grid(model_read,&native_quantize_den);
   native_quantize_polled=now;native_quantize_seen=1;
+  if(xz_jog_display_runtime_set_lights){
+   uint32_t state=0;int display=__atomic_load_n(&util_on_air_display,__ATOMIC_ACQUIRE),live=mixer_on_air_word(&state);
+   int on[2]={live&&xz_shrt_on_air(state,2,display)==1,live&&xz_shrt_on_air(state,3,display)==1};
+   xz_jog_display_runtime_set_lights(on,__atomic_load_n(&util_jog_ring_indicator,__ATOMIC_ACQUIRE));
+  }
  }
  if(xz_extra_decks_set_quantize_grid)xz_extra_decks_set_quantize_grid(native_quantize_den,native_quantize_known);
  if(xz_extra_decks_set_auto_play)xz_extra_decks_set_auto_play(__atomic_load_n(&util_auto_play,__ATOMIC_ACQUIRE));
@@ -4163,8 +4177,8 @@ static void refresh_locked(uint32_t now, const struct xz_shell_runtime_frame_inp
    }
   }
   /* ON AIR (manual p.70) as stock shows it: its display setting and the mixer's on-air state for the channel. */
-  {uint32_t root=0,mixer=0,state=0;int on=-1;
-   if(has(G_ON_AIR)&&word(ON_AIR_ROOT,&root)&&pointer(root,0x54)&&word(root+0x50,&mixer)&&pointer(mixer,0x198)&&word(mixer+0x194,&state))
+  {uint32_t state=0;int on=-1;
+   if(mixer_on_air_word(&state))
     on=xz_shrt_on_air(state,d,util_on_air_display);
    if(on>=0){input.on_air=on;input.known|=K(ON_AIR);}}
   /* Green (already played) after a minute of play, as stock registers its history: not on load. */

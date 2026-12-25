@@ -20,11 +20,64 @@ position hand. The player sends it two things:
   `xz_jd_art_packet` was compared with that function in an emulator: 22618 packets
   over 11 sizes and both sides, all identical.
 
-The cover follows the waveform in the gaps between INFO packets, so INFO keeps its
-rate. ARTWORK is chosen only when the whole cover has been sent; until then, and
-without a usable cover, the layout is INFO. In SIMPLE and ARTWORK the INFO packet
-also carries the current cue, in milliseconds at bytes 0x1f-0x21 (a captured deck
-cued at 270 ms carries 270). Loop and hot cue marks are still not sent.
+The cue marks, the waveform and the cover travel in that order in the gaps between
+INFO packets, so INFO keeps its rate. The layout is the setting's from the first
+frame on, also while the cover is on its way and for a track without one, as on a
+stock deck.
+
+## Parity with stock
+
+For the same deck state DECK 3 and 4 send what DECK 1 and 2 send, byte for byte
+(only the deck number in frame byte 0x53 differs). `tests/stock_jog_vectors.py` runs
+the stock player's own code (firmware 1.26) in an emulator for 39 deck states and
+records its packets, lamp bits and layout bits in `tests/jog_stock_vectors.h`;
+`tests/test_jog_stock_parity.c` puts the same states through this module.
+
+INFO, command 0x21 (`setControllerDisplayData`, 0xf0a30), times as minutes, seconds,
+milliseconds:
+
+| Byte | Content |
+| --- | --- |
+| 2 | 0x08, plus 1 SLIP on, 2 paused, 4 paused at the cue. A platter held while the deck plays still counts as playing |
+| 3 | 2 ON AIR (flashing, 250 ms), 4 AUTO CUE, 8 remaining time, 0x10 platter touched while not slipping |
+| 4 | 4 MASTER TEMPO, bits 4-6 tempo range |
+| 5 | 1 VINYL, 8 SLIP, 0x10 SYNC, 0x20 SYNC with a beat offset, 0x80 MASTER, 0x40 unless master with a beat grid |
+| 6 | 8 QUANTIZE on, bits 4-7 its beat value: 1, 3, 5, 7 for 1, 1/2, 1/4, 1/8, one more without a beat grid; bits 0-1 1: no cue countdown |
+| 10 | loop length: 12 is one beat, 13 two, 11 three quarters ... (`xz_jd_loop_size`), 1 no beat size, 0x80 no loop |
+| 11-14, 15-18 | time, track length. While a loop point is adjusted the time is that point |
+| 21-22, 38-39, 47-48 | BPM twice, the track's own BPM ten times finer, all rounded to a tenth |
+| 25-27, 28-30 | loop IN and OUT in ms; bit 23 of IN: not looping. A left loop stays until RELOOP has nothing to return to; without one IN is the cue and OUT 0xffffff |
+| 31-33 | current cue in ms, 0xffffff none |
+| 34-37 | where the background plays while slipping, else the time |
+| 60 | key |
+
+Cue marks, one packet each, sent when they change and after a clear. Bytes 6-9 are the
+track length:
+
+| Command | Marks | Entry |
+| --- | --- | --- |
+| 0x2d (`setCuePointDisplay`, 0xef280) | the first ten memory cues, count in byte 10 | colour, time |
+| 0x3f (`setCurrentHotCuePointDisplay`, 0xef018) | hot cues A-H | 1 cue or 2 loop, colour, time |
+| 0x30 (`setMemoryHotCuePointDisplay`, 0xeed38) | hot cues stored on the USB | the same |
+
+A colour is its number in stock's table of 64 (`xz_jd_color`).
+
+Lamps and rings (`Player::checkLedStat`, 0x27f074; `JogCpuCom::assemble`, 0x2591e0).
+Frame byte 5 bits 0-3 are the PLAY, CUE, LOOP IN and LOOP OUT lamps: this frame is their
+only wire, the panel protocol has no such rows. Byte 4 bits 0-2 are JOG RING, VINYL and
+SLIP on the display. A flash starts lit when its state begins: PLAY 500 ms, CUE 250 ms,
+both loop lamps 300 ms in a loop and the adjusted one 150 ms, the ring 450 ms over the
+last 30 seconds and 100 ms over the last 15 with JOG RING INDICATOR on.
+
+The needle: stock sends its fields (byte 0, byte 3 bit 1, 0x5d and 0x5e) as "off", and the
+display turns the needle from INFO's time. While SEARCH scans stock sets them, 1/255 of a
+turn a step, and turns the needle by the clock at one of five rates (`scan_needle`).
+
+Not the same as stock:
+
+- Memory cues have no colour: the player does not keep rekordbox's colour number of a
+  memory point. A memory loop marked active is not flagged.
+- The cue countdown (bytes 43-44) stays empty. The display does not show it.
 
 Who does what:
 
@@ -54,8 +107,10 @@ clears, INFO, waveform and cover (`native_frame_escaped`). That the display drop
 picture on such a frame is inferred from the unit's behaviour, not read from its MCU.
 
 Check: `python tests/verify_jog_artwork.py --mutants` and
-`python tests/verify_shell_artwork.py --host-linux`. Not checked on a unit yet: how
-the MCU shows SIMPLE and ARTWORK for decks 3 and 4, including with the loopback cable.
+`python tests/verify_shell_artwork.py --host-linux`; with the stock player at hand also
+`python tests/stock_jog_vectors.py RBP --check`. Not checked on a unit yet: that the MCU
+draws the marks, the ring and the lamps from these bytes for DECK 3 and 4 as it does for
+DECK 1 and 2, including with the loopback cable.
 
 ## The module
 
@@ -116,8 +171,8 @@ recomputed using the native 32-bit-word reversal and upper-halfword layout.
 
 `prove_outer.py` runs the full native `JogCpuCom::assemble` against34 LED
 rows. All changing native LED fields collapse through the adapter's quiet
-mask to the exact native LED-off/ring-disabled result. This disables native
-deck1 animation under extra3 rather than estimating software rotation.
+mask to the exact native LED-off/ring-disabled result, except JOG RING, which
+stays lit. The software deck's own lamps are added after it.
 Native ring-disabled position fields at frame0x5d/0x5e are0x7f, not0.
 Unknown fields, physical routing, screensaver/calibration controls and
 brightness configuration remain native. PC/HID or calibration ownership

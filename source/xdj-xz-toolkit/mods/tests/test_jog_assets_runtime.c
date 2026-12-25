@@ -125,7 +125,7 @@ static void waves_and_contention(void){
    xz_jd_wave_packet(&jd_wave_slot[side].value.wave,side+1,seen[side]-1,expected);assert(!memcmp(p,expected,64));}
  }
  assert(seen[0]==73&&seen[1]==73&&jd_state[1].wave_next==73);
- values.deck[0].wave.span_ms=90000;publish();for(unsigned n=0;n<7;n++)tick(0);
+ values.deck[0].wave.span_ms=90000;publish();for(unsigned n=0;n<10;n++)tick(0); /* five clears, INFO, three kinds of cue marks, INFO */
  assert(!jd_side[0].have_wave);packet(0,p);assert(p[1]==0x21);
  puts("PASS owned assets survive poisoned source, both sides progress and live INFO survives asset contention");
 }
@@ -157,10 +157,10 @@ static void replacement(void){
   /* Retained nonzero values deliberately lack known bits. */
   assert(!atomic_flag_test_and_set(&jd_wave_slot[0].busy));
   delayed.snapshot_revision=++revision;xz_jog_display_runtime_publish(&delayed,(uint32_t)clock_ms);
-  for(unsigned n=0;n<7;n++){tick(0);packet(0,p);assert(!(p[1]==0x2c&&p[4]==73));}
+  for(unsigned n=0;n<10;n++){tick(0);packet(0,p);assert(!(p[1]==0x2c&&p[4]==73));}
   assert(p[1]==0x21&&!p[0x3c]&&!(p[9]&0x20));
   memset(columns[0],0xff,1025*sizeof **columns);publish();
-  for(unsigned n=0;n<7;n++){xz_jog_display_runtime_service_assets();tick(0);}
+  for(unsigned n=0;n<10;n++){xz_jog_display_runtime_service_assets();tick(0);}
   packet(0,p);assert(p[1]==0x21&&!p[0x3c]&&(p[9]&0x30)==0x10);
   assert(jd_wave_job[0].ready&&!jd_wave_job[0].done);
   atomic_flag_clear(&jd_wave_slot[0].busy);complete();
@@ -214,7 +214,7 @@ static void authority(void){
    if(variant==6)values.master_actual.observed_ms=(uint32_t)clock_ms-101;
    if(variant==7)values.master_actual.observed_ms=(uint32_t)clock_ms+1;
    if(variant==8)values.master_actual.observed_ms=(uint32_t)clock_ms-100;
-   publish();for(unsigned n=0;n<8;n++)tick(side);
+   publish();for(unsigned n=0;n<12;n++)tick(side);
    uint8_t p[64];packet(side,p);int yes=variant==0||variant==8;
    assert(p[1]==0x21&&!!(p[5]&0x80)==yes&&!!(frame(side)[0x56]&0x80)==yes);
   }

@@ -168,7 +168,7 @@ int main(void) {
   memcpy(before,existing,sizeof existing);
   struct xz_extra_deck d={0};d.loaded=d.playing=1;d.loop.active=1;
   assert(xz_native_led_extra_deck(existing,sizeof existing,&cnt,idx,65535,65535,
-                                  0,1000,1,&d)==2);
+                                  0,1250,1,&d)==2); /* 1250 ms: the lit half of LOOP IN's flash */
   /* Only the state words of the PLAY and LOOP IN records change; channel 2 and forced CUE stay. */
   assert(cnt==4&&word(existing+0x10)==1&&word(existing+44+0x10)==1);
   assert(!memcmp(existing,before,0x10)&&!memcmp(existing+0x14,before+0x14,44+0x10-0x14));
@@ -189,24 +189,29 @@ int main(void) {
   for(uint32_t id=1;id<=29;id++){
    if(id>=XZ_LED_ID_PAD_HOT_CUE&&id<=XZ_LED_ID_PAD_BEAT_JUMP)continue;
    int lamp=xz_extra_lamp(&d,id);
-   assert(lamp==-1||lamp==XZ_LED_STATE_OFF);  /* empty deck: nothing lit */
+   /* An empty deck: nothing lit but LOOP IN and OUT, which stock lights whenever no loop plays. */
+   assert(lamp==-1||lamp==(id==XZ_LED_ID_LOOP_IN||id==XZ_LED_ID_LOOP_OUT?XZ_LED_STATE_ON:XZ_LED_STATE_OFF));
   }
   assert(xz_extra_lamp(&d,XZ_LED_ID_PAD_HOT_CUE)==XZ_LED_STATE_ON); /* pad mode is a setting */
   d.loaded=1;d.cue_ms=d.elapsed_ms=500;
   assert(xz_extra_lamp(&d,XZ_LED_ID_CUE)==XZ_LED_STATE_ON&&xz_extra_lamp(&d,XZ_LED_ID_PLAY_PAUSE)==XZ_LED_STATE_BLINK);
-  assert(xz_extra_lamp(&d,XZ_LED_ID_LOOP_IN)==XZ_LED_STATE_OFF&&xz_extra_lamp(&d,XZ_LED_ID_LOOP_OUT)==XZ_LED_STATE_OFF);
+  assert(xz_extra_lamp(&d,XZ_LED_ID_LOOP_IN)==XZ_LED_STATE_ON&&xz_extra_lamp(&d,XZ_LED_ID_LOOP_OUT)==XZ_LED_STATE_ON);
+  /* Stock's ids: 1 is PLAY/PAUSE and 2 is CUE. */
+  assert(xz_extra_lamp(&d,1)==XZ_LED_STATE_BLINK&&xz_extra_lamp(&d,2)==XZ_LED_STATE_ON);
   d.elapsed_ms=900;
   assert(xz_extra_lamp(&d,XZ_LED_ID_CUE)==XZ_LED_STATE_BLINK);
   d.playing=1;
   assert(xz_extra_lamp(&d,XZ_LED_ID_CUE)==XZ_LED_STATE_ON&&xz_extra_lamp(&d,XZ_LED_ID_PLAY_PAUSE)==XZ_LED_STATE_ON);
   assert(xz_extra_lamp(&d,XZ_LED_ID_LOOP_IN)==XZ_LED_STATE_ON&&xz_extra_lamp(&d,XZ_LED_ID_LOOP_OUT)==XZ_LED_STATE_ON);
+  d.cue_play=1;assert(xz_extra_lamp(&d,XZ_LED_ID_PLAY_PAUSE)==XZ_LED_STATE_BLINK&&xz_extra_lamp(&d,XZ_LED_ID_CUE)==XZ_LED_STATE_ON);d.cue_play=0; /* CUE held */
   d.playing=0;d.held_playing=1;  /* vinyl hold that resumes playback */
   assert(xz_extra_lamp(&d,XZ_LED_ID_PLAY_PAUSE)==XZ_LED_STATE_ON);
   d.held_playing=0;d.playing=1;d.loop.active=d.loop.stored=1;d.loop.edit=1;
   assert(xz_extra_lamp(&d,XZ_LED_ID_LOOP_IN)==XZ_LED_STATE_BLINK&&xz_extra_lamp(&d,XZ_LED_ID_LOOP_OUT)==XZ_LED_STATE_OFF);
   d.loop.edit=2;
   assert(xz_extra_lamp(&d,XZ_LED_ID_LOOP_IN)==XZ_LED_STATE_OFF&&xz_extra_lamp(&d,XZ_LED_ID_LOOP_OUT)==XZ_LED_STATE_BLINK);
-  d.loop.edit=0;assert(xz_extra_lamp(&d,XZ_LED_ID_RELOOP_EXIT)==XZ_LED_STATE_ON);
+  d.loop.edit=0;assert(xz_extra_lamp(&d,XZ_LED_ID_LOOP_IN)==XZ_LED_STATE_BLINK&&xz_extra_lamp(&d,XZ_LED_ID_LOOP_OUT)==XZ_LED_STATE_BLINK);
+  assert(xz_extra_lamp(&d,XZ_LED_ID_RELOOP_EXIT)==XZ_LED_STATE_ON);
   /* S4 (stock-sync-spec.md): SYNC lights steady, and flashes while the deck keeps a nudge offset. The SYNC
      row is owned through sync_master_apply_at, which blinks it in software every 250 ms of the packet clock. */
   {struct xz_extra_deck s=d;s.loaded=1;s.sync.requested=1;s.sync.offset=0;

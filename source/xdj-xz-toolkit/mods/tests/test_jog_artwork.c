@@ -127,11 +127,11 @@ static void begin(void){
 
 static void policy(void){
  for(int setting=-1;setting<=3;setting++)for(unsigned native=0;native<4;native++)for(int art=0;art<2;art++){
-  enum xz_jd_layout want=native==1?XZ_JD_LAYOUT_SIMPLE:native==2&&art?XZ_JD_LAYOUT_ARTWORK:XZ_JD_LAYOUT_INFO;
-  if(XZ_JD_AUTO_PREFERS_ARTWORK&&setting==XZ_JD_SETTING_AUTO)want=art?XZ_JD_LAYOUT_ARTWORK:XZ_JD_LAYOUT_INFO;
+  enum xz_jd_layout want=(enum xz_jd_layout)native;
+  if(XZ_JD_AUTO_PREFERS_ARTWORK&&setting==XZ_JD_SETTING_AUTO&&art)want=XZ_JD_LAYOUT_ARTWORK;
   CHECK(xz_jd_layout_for(native,setting,art)==want);
  }
- puts(XZ_JD_AUTO_PREFERS_ARTWORK?"PASS policy: AUTO prefers ARTWORK (alternative build)":"PASS policy: stock's choice for every setting, INFO for ARTWORK without a cover");
+ puts(XZ_JD_AUTO_PREFERS_ARTWORK?"PASS policy: AUTO prefers ARTWORK (alternative build)":"PASS policy: stock's choice for every setting, with or without a cover");
 }
 static void packets(void){
  static uint8_t in[XZ_JD_ART_MAX_BYTES],out[XZ_JD_ART_MAX_BYTES+64];uint8_t p[64];
@@ -155,17 +155,17 @@ static void modes(void){
   choose(side,1);screen[side].worst_gap=0;
   for(unsigned i=0;i<SENT;i++){
    tick(side);
-   if(screen[side].layout==XZ_JD_LAYOUT_ARTWORK)CHECK(screen[side].art_done); /* never half a cover */
+   CHECK(screen[side].layout==native);                        /* from the first frame, as on a stock deck */
   }
   CHECK((objects[side][0x104+0x53]>>4)==side+3);
-  CHECK(screen[side].layout==(native==2&&!with?XZ_JD_LAYOUT_INFO:native));
+  CHECK(screen[side].layout==native);
   CHECK(with?has(side,cover[side],sizeof cover[side]):!screen[side].art_done&&!screen[side].art_count);
   CHECK(screen[side].worst_gap<=8);
-  CHECK(cue_shown(side)==(screen[side].layout?65793u:0xffffffu));
+  CHECK(cue_shown(side)==65793u);
   /* The setting changes while the track is loaded: the layout follows, the cover is not sent again. */
   unsigned clears=screen[side].clears;native_layout[side]=(native+1)%3;ticks(side,20);
-  CHECK(screen[side].layout==(native_layout[side]==2&&!with?XZ_JD_LAYOUT_INFO:native_layout[side])&&screen[side].clears==clears);
-  CHECK(cue_shown(side)==(screen[side].layout?65793u:0xffffffu));
+  CHECK(screen[side].layout==native_layout[side]&&screen[side].clears==clears);
+  CHECK(cue_shown(side)==65793u);
  }
  puts("PASS modes: INFO, SIMPLE, ARTWORK on both sides, with and without a cover, changed while loaded");
 }
@@ -184,7 +184,7 @@ static void wrong_or_late(void){
   struct xz_jog_art_key good=key_of(side),bad[3]={good,good,good};bad[0].content--;bad[1].source=2;bad[2].media_generation++;
   for(unsigned i=0;i<3;i++){
    CHECK(!xz_jog_display_runtime_set_artwork((int)side,&bad[i],cover[0],500));ticks(side,60);
-   CHECK(!screen[side].art_count&&screen[side].layout==XZ_JD_LAYOUT_INFO);
+   CHECK(!screen[side].art_count&&screen[side].layout==2);
   }
   give(side,cover[side],5000);ticks(side,SENT);CHECK(has(side,cover[side],5000)&&screen[side].layout==2);
   /* The writer owns the slot for a moment: nothing is lost, cleared or sent again. */
@@ -195,9 +195,9 @@ static void wrong_or_late(void){
   /* The display is cleared for the same load (a new route, a withdrawn waveform): its cover is sent again. */
   deck[side].timeline.load_revision+=100;published_at[side]=0;ticks(side,30);CHECK(screen[side].clears==++clears&&!screen[side].art_done);
   ticks(side,SENT);CHECK(has(side,cover[side],6000)&&screen[side].layout==2);
-  /* The cover is withdrawn: gone from the display, INFO comes back. */
+  /* The cover is withdrawn: gone from the display; the layout stays the setting's, as on a stock deck. */
   CHECK(!xz_jog_display_runtime_set_artwork((int)side,NULL,NULL,0));ticks(side,12);
-  CHECK(!screen[side].art_done&&!screen[side].art_count&&screen[side].clears==clears+1&&screen[side].layout==XZ_JD_LAYOUT_INFO);
+  CHECK(!screen[side].art_done&&!screen[side].art_count&&screen[side].clears==clears+1&&screen[side].layout==2);
  }
  struct xz_jog_art_key k=key_of(0);
  CHECK(xz_jog_display_runtime_set_artwork(2,&k,cover[0],9)&&xz_jog_display_runtime_set_artwork(-1,&k,cover[0],9));
@@ -215,7 +215,8 @@ static void switching(void){
    choose(side,1);ticks(side,6);CHECK(!screen[side].art_done);        /* the stock deck's cover leaves at once */
    ticks(side,SENT);CHECK(has(side,cover[side],sizeof cover[side])&&screen[side].layout==2&&(objects[side][0x104+0x53]>>4)==side+3);
    choose(side,0);
-   for(unsigned i=0;i<60;i++){tick(side);CHECK(screen[side].layout==2);} /* stock keeps its layout while it is restored */
+   /* Stock keeps its layout while it is restored, also when the setting changes in the middle. */
+   for(unsigned i=0;i<60;i++){native_layout[side]=i>8&&i<30?1:2;tick(side);CHECK(screen[side].layout==native_layout[side]);}
    CHECK(has(side,native_jpeg[side],sizeof native_jpeg[side])&&(objects[side][0x104+0x53]>>4)==side+1);
   }
   /* The other side was never touched. */
@@ -228,15 +229,15 @@ static void unload_and_reload(void){
   begin();native_layout[side]=2;load(side,1);give(side,cover[side],sizeof cover[side]);choose(side,1);ticks(side,SENT);
   CHECK(has(side,cover[side],sizeof cover[side]));
   /* Next track, its cover still being read: the last one must not stay. */
-  load(side,1);ticks(side,12);CHECK(!screen[side].art_done&&!screen[side].art_count&&screen[side].layout==0);
+  load(side,1);ticks(side,12);CHECK(!screen[side].art_done&&!screen[side].art_count&&screen[side].layout==2);
   give(side,cover[side^1],7000);ticks(side,SENT);CHECK(has(side,cover[side^1],7000)&&screen[side].layout==2);
   /* Unloaded. */
   struct xz_extra_deck kept=deck[side];deck[side].loaded=0;published_at[side]=0;ticks(side,12);
-  CHECK(!screen[side].art_count&&screen[side].layout==0&&screen[side].info[0x13]==0);
+  CHECK(!screen[side].art_count&&screen[side].layout==2&&screen[side].info[0x13]==0);
   CHECK(!xz_jog_display_runtime_set_artwork((int)side,NULL,NULL,0)&&!jd_art_slot[side].jpeg);
   /* USB STOP: the stick's generation ends while the deck still reports its track. */
   deck[side]=kept;content[side]=kept.jog_content_epoch;give(side,cover[side],9000);published_at[side]=0;ticks(side,SENT);CHECK(has(side,cover[side],9000));
-  media[0]++;ticks(side,60);CHECK(!screen[side].art_count&&screen[side].layout==0);media[0]--;
+  media[0]++;ticks(side,60);CHECK(!screen[side].art_count&&screen[side].layout==2);media[0]--;
  }
  /* Stop frees what is held, and nothing is accepted afterwards. */
  give(1,cover[0],100);xz_jog_display_runtime_stop();CHECK(!jd_art_slot[0].jpeg&&!jd_art_slot[1].jpeg);
@@ -278,7 +279,7 @@ static void transport(void){
      busy_reads=n<3||n==20?reads:0;tick(side);busy_reads=0;   /* the press, then its release */
      CHECK(cover_untouched(side,was));
     }
-    CHECK((screen[side].info[2]&0x0f)==(deck[side].playing?0x08:deck[side].elapsed_ms==deck[side].cue_ms?0x0c:0x0a));
+    CHECK((screen[side].info[2]&0x0f)==(deck[side].playing||deck[side].held_playing?0x08:deck[side].elapsed_ms==deck[side].cue_ms?0x0c:0x0a));
    }
   }
   /* A lock held far beyond any key: the selection is unknown and stock's frame may go. The cover is sent again. */
