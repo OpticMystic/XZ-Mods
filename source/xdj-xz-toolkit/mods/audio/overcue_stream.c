@@ -189,6 +189,10 @@ struct xz_oc_stream {
     int verify_wanted, verify_state; /* atomics: verify_state 0 wanted, 1 the audio thread captures, 2 full */
     struct deck_capture verify;
     unsigned verify_tries; int verify_differed; double verify_other; /* worker only */
+    /* A software deck's stream (xz_oc_stream_open_owned): the deck reads its track through owned_media's own decode, so
+       the track file is the deck's audio, frame for frame. Store only, as a live stream, but with a prepared stream's
+       rules for a part the store does not hold. Set before the worker starts. */
+    int owned, owned_media;
     int64_t moved_at; uint32_t moved_ms; /* worker only: the deck's position last seen, and when it last changed */
     int short_flag, yield_next; /* worker only: counted in live_short; the next pass yields to a deck that is short */
     int onair_flag; /* worker only: counted in onair_short */
@@ -436,7 +440,7 @@ static int flat_service(struct xz_oc_stream *s){
        the store yields, stream_worker keeps the windows filled although the store still covers. */
     /* A live stream has no windows to fall back to: a grant taken away is given back at once and the deck plays
        the full mix. */
-    int step=xz_oc_flat_pass_keep(flat,near,reverse,anchors,count,!s->live&&held&&!windows_cover_playhead(s));
+    int step=xz_oc_flat_pass_keep(flat,near,reverse,anchors,count,!s->live&&!s->owned&&held&&!windows_cover_playhead(s));
     s->flat_stepped=step>0;
     unsigned grant=xz_stem_pool_grant(flat->holder);
     if(step<0){
@@ -463,7 +467,7 @@ static int flat_service(struct xz_oc_stream *s){
     /* Store first, and the pool grants too little for a store for half a minute (the other deck may hold it, or
        the memory is short): the stem files go to RAM and the windows play from that copy. The store keeps asking. */
     if(grant>=XZ_OC_FLAT_MIN_GRANT||grant>=flat->segments)s->flat_refused_ms=0;
-    else if(s->store_first&&!s->flat_failed&&!s->live){
+    else if(s->store_first&&!s->flat_failed&&!s->live&&!s->owned){
         if(!s->flat_refused_ms)s->flat_refused_ms=now?now:1u;
         if((uint32_t)(now-s->flat_refused_ms)>=30000u){
             s->store_first=0;
@@ -616,7 +620,7 @@ static double fractional_correlation(const struct deck_capture *capture,const fl
 /* One estimate of the offset from the deck frames captured (runs within [low, high)): 1 with *offset_out, *scale_out
    and *score_out; 0 not usable (no single clear peak), or with *missing set: the full mix there is not in yet (a live
    stream); -1 out of memory or unreadable. */
-static int align_estimate(struct xz_oc_stream *s,const struct deck_capture *capture,double *offset_out,
+static int align_estimate_within(struct xz_oc_stream *s,const struct deck_capture *capture,int reach,double *offset_out,
                           double *scale_out,double *score_out,int *missing){
     *missing=0;
     int64_t position=capture->low;
@@ -633,7 +637,7 @@ static int align_estimate(struct xz_oc_stream *s,const struct deck_capture *capt
         reference[i*2+c]=sample(raw,raw_count,first+(double)i*stem_rate(s)/s->rate-(double)raw_first,(int)c);
     double peaks[16];int locations[16];
     for(unsigned i=0;i<16;i++){peaks[i]=-1;locations[i]=-SEARCH*2;}
-    for(int lag=-SEARCH+1;lag<SEARCH;lag++){
+    for(int lag=-reach+1;lag<reach;lag++){
         double score=correlation(capture,reference,lag,4,NULL);
         int slot=0;
         for(int i=0;i<16;i++){
@@ -659,6 +663,21 @@ static int align_estimate(struct xz_oc_stream *s,const struct deck_capture *capt
     for(unsigned peak=0;peak<16;peak++)if(fabs(positions[peak]-offset)>4&&refined[peak]>best_score-0.003){__atomic_add_fetch(&s->diag_weak,1,__ATOMIC_RELAXED);return 0;}
     *offset_out=offset;*scale_out=scale;*score_out=best_score;
     return 1;
+}
+static int align_estimate(struct xz_oc_stream *s,const struct deck_capture *capture,double *offset_out,
+                          double *scale_out,double *score_out,int *missing){
+    return align_estimate_within(s,capture,SEARCH,offset_out,scale_out,score_out,missing);
+}
+/* An owned stream of a lossless track: the prepared set was made from these very samples, so it starts at the same
+   place. That one place is checked (a search a hundredth as long); anything else gets the full search. */
+#define OWNED_REACH 64
+static int owned_estimate(struct xz_oc_stream *s,const struct deck_capture *capture,double *offset_out,
+                          double *scale_out,double *score_out,int *missing){
+    if(s->owned&&xz_stem_media_lossless(s->media)){
+        int got=align_estimate_within(s,capture,OWNED_REACH,offset_out,scale_out,score_out,missing);
+        if(got<0||*missing||(got&&fabs(*offset_out)<=1))return got;
+    }
+    return align_estimate(s,capture,offset_out,scale_out,score_out,missing);
 }
 /* Two estimates at places at least 512 frames apart that agree (within 1.25 frames and 8 % of level): aligned, at
    their mean. 1 aligned now; 0 not yet. */
@@ -688,7 +707,7 @@ static int align(struct xz_oc_stream *s){
 static const unsigned file_seconds[FILE_PLACES]={0,1,3,6,10,15,20,30,45,60};
 static void file_say(struct xz_oc_stream *s,const char *what){
     if(!xz_log)return;
-    char line[240];snprintf(line,sizeof line,"STEMS %s: %s",s->live?"live":"prepared",what);xz_log(line);
+    char line[240];snprintf(line,sizeof line,"STEMS %s: %s",s->live?"live":s->owned?"deck 3/4":"prepared",what);xz_log(line);
 }
 static void file_close(struct xz_oc_stream *s){if(s->media){xz_stem_media_close(s->media);s->media=NULL;}}
 /* Worker, a live stream not aligned yet: one place tried. 1 aligned from the file; 0 not (yet); -1 unreadable. */
@@ -701,7 +720,7 @@ static int file_align_step(struct xz_oc_stream *s){
     char line[200];
     if(!s->media){
         if(!s->source[0]){s->file_align=-1;return 0;}
-        s->media=xz_stem_media_open(s->source,XZ_STEM_MEDIA_UNTRIMMED_ALL);
+        s->media=xz_stem_media_open(s->source,s->owned?s->owned_media:XZ_STEM_MEDIA_UNTRIMMED_ALL);
         if(!s->media||xz_stem_media_rate(s->media)!=s->rate){
             snprintf(line,sizeof line,"the track file cannot line the stems up (%s); the deck's own audio will, once it plays",
                      s->media?"its rate is not the deck's":"not readable");
@@ -735,7 +754,7 @@ static int file_align_step(struct xz_oc_stream *s){
     }else{
         double offset=0,scale=1,score=0;int missing=0;
         capture_whole(&s->capture,at,CAPTURE);
-        int got=align_estimate(s,&s->capture,&offset,&scale,&score,&missing);
+        int got=owned_estimate(s,&s->capture,&offset,&scale,&score,&missing);
         if(got<0)result=-1;
         else if(!got&&missing){} /* that part of the full mix is not in yet: the same place again later */
         else{
@@ -749,7 +768,8 @@ static int file_align_step(struct xz_oc_stream *s){
     }
     s->capture.count=0;
     __atomic_store_n(&s->capture_state,result>0?3:0,__ATOMIC_RELEASE);
-    if(result>0){__atomic_store_n(&s->verify_state,0,__ATOMIC_RELEASE);__atomic_store_n(&s->verify_wanted,1,__ATOMIC_RELEASE);}
+    /* An owned stream needs no check by the playing deck: the file it lined up from is what the deck reads. */
+    if(result>0&&!s->owned){__atomic_store_n(&s->verify_state,0,__ATOMIC_RELEASE);__atomic_store_n(&s->verify_wanted,1,__ATOMIC_RELEASE);}
     return result;
 }
 /* Worker: the store is given up for a new alignment. Its segments go back through the reader protocol; the object
@@ -1054,6 +1074,13 @@ static void *stream_worker(void *context){
             __atomic_store_n(&s->state,ready?XZ_OC_READY:XZ_OC_BUFFERING,__ATOMIC_RELEASE);
             struct timespec pause={0,(s->flat_released||stand_back)?20000000:1000000};nanosleep(&pause,NULL);continue;
         }
+        if(s->owned){
+            /* No windows: without a store the deck plays its full mix. A store that can never be built ends the stems. */
+            if(s->flat_failed){__atomic_store_n(&s->state,XZ_OC_ERROR,__ATOMIC_RELEASE);break;}
+            if(aligned)__atomic_store_n(&s->state,__atomic_load_n(&s->request_masks,__ATOMIC_ACQUIRE)?XZ_OC_BUFFERING:XZ_OC_READY,__ATOMIC_RELEASE);
+            diag_phase(s,aligned?7:6);
+            struct timespec rest={0,5000000};nanosleep(&rest,NULL);continue;
+        }
         if(aligned){
             unsigned masks=__atomic_load_n(&s->request_masks,__ATOMIC_ACQUIRE);
             if(!masks){__atomic_store_n(&s->state,XZ_OC_READY,__ATOMIC_RELEASE);struct timespec idle={0,5000000};nanosleep(&idle,NULL);continue;}
@@ -1111,14 +1138,15 @@ static void *stream_worker(void *context){
     return NULL;
 }
 enum open_failure { OPEN_PERMANENT, OPEN_RESOURCE };
-static struct xz_oc_stream *stream_open_once(const char *path,uint32_t rate,char *error,size_t capacity,enum open_failure *failure){
+/* owned_media below 0: an ordinary stream. */
+static struct xz_oc_stream *stream_open_kind(const char *path,uint32_t rate,int owned_media,uint64_t deck_frames,char *error,size_t capacity,enum open_failure *failure){
     *failure=OPEN_PERMANENT;
     if(rate<32000||rate>96000){snprintf(error,capacity,"Unsupported XZ reader rate");return NULL;}
     struct xz_oc_stream *s=calloc(1,sizeof(*s));if(!s){int saved=errno;if(saved==ENOMEM)*failure=OPEN_RESOURCE;snprintf(error,capacity,"STEM STREAM ALLOCATION FAILED: bytes=%zu errno=%d",sizeof(*s),saved);return NULL;}s->rate=rate;s->published=-1;s->loop_published=-1;s->loop_start=-1;s->last_position=-1;s->state=XZ_OC_ALIGNING;
     snprintf(s->source,sizeof s->source,"%s",path);
     if(xz_oc_open(path,&s->assets,error,capacity)){
         char declared[4096];
-        if(!xz_oc_bundle(path,declared,sizeof(declared))){free(s);return NULL;}
+        if(owned_media>=0||!xz_oc_bundle(path,declared,sizeof(declared))){free(s);return NULL;}
         s->foreign=xz_foreign_open(path,error,capacity);if(!s->foreign){free(s);return NULL;}
     }
     s->role_count=s->foreign?xz_foreign_stem_count(s->foreign):3;
@@ -1130,19 +1158,25 @@ static struct xz_oc_stream *stream_open_once(const char *path,uint32_t rate,char
     /* Store first (see stream_worker): two compressed copies and two stores do not fit the mods' address zone. */
     const char *copy=getenv("XZ_MODS_STEMS_COPY");
     s->store_first=s->flat_policy&&s->ram_only&&!(copy&&copy[0]=='1'&&!copy[1]);
+    if(owned_media>=0){
+        s->owned=1;s->owned_media=owned_media;s->deck_frames=deck_frames;s->file_ready=1;
+        s->flat_policy=1;s->store_first=1; /* store only: never a RAM copy of the files, never a window */
+    }
     /* No copy here: opening must not hold the preparation worker, and the track that is loading has the USB. */
     ram_bytes_publish(s);
     for(unsigned r=0;r<4;r++){float one=1;memcpy(&s->previous_levels[r],&one,4);}
 #if defined(__arm__) && defined(__linux__)
     /* One mapping for all window buffers. Every mapping in the mods' address zone starts on its own step, and
        separate 1.5 MiB buffers took 4 MiB each on r42 (64 MiB for two streams). */
+    if(!s->owned){
     s->window_block_bytes=(size_t)4u*(stem_count(s)-1)*WINDOW*2*sizeof(float);
     s->window_block=xz_lowzone_alloc(s->window_block_bytes);
     if(!s->window_block){int saved=errno;if(saved==ENOMEM)*failure=OPEN_RESOURCE;snprintf(error,capacity,"STEM WINDOW ALLOCATION FAILED: bytes=%zu errno=%d",s->window_block_bytes,saved);xz_oc_stream_close(s);return NULL;}
     for(unsigned i=0;i<4;i++)for(unsigned r=0;r<stem_count(s)-1;r++)
         s->window[i].pcm[r]=(float *)((char *)s->window_block+(size_t)(i*(stem_count(s)-1)+r)*WINDOW*2*sizeof(float));
+    }
 #else
-    for(unsigned i=0;i<4;i++)for(unsigned r=0;r<stem_count(s)-1;r++){
+    if(!s->owned)for(unsigned i=0;i<4;i++)for(unsigned r=0;r<stem_count(s)-1;r++){
         s->window[i].pcm[r]=xz_lowzone_alloc(WINDOW*2*sizeof(float));
         if(!s->window[i].pcm[r]){int saved=errno;if(saved==ENOMEM)*failure=OPEN_RESOURCE;snprintf(error,capacity,"STEM WINDOW ALLOCATION FAILED: window=%u role=%u bytes=%zu errno=%d",i,r,(size_t)WINDOW*2*sizeof(float),saved);xz_oc_stream_close(s);return NULL;}
     }
@@ -1151,6 +1185,14 @@ static struct xz_oc_stream *stream_open_once(const char *path,uint32_t rate,char
     int thread_error=stem_worker_create(&s->worker,stream_worker,s);
     if(thread_error){if(thread_error==EAGAIN||thread_error==ENOMEM)*failure=OPEN_RESOURCE;snprintf(error,capacity,"STEM WORKER CREATE FAILED: rc=%d",thread_error);s->running=0;xz_oc_stream_close(s);return NULL;}
     return s;
+}
+static struct xz_oc_stream *stream_open_once(const char *path,uint32_t rate,char *error,size_t capacity,enum open_failure *failure){
+    return stream_open_kind(path,rate,-1,0,error,capacity,failure);
+}
+struct xz_oc_stream *xz_oc_stream_open_owned(const char *path,uint32_t rate,uint64_t deck_frames,int media,char *error,size_t capacity){
+    enum open_failure failure;
+    if(media<0||!deck_frames){snprintf(error,capacity,"Unsupported deck reader");return NULL;}
+    return stream_open_kind(path,rate,media,deck_frames,error,capacity,&failure);
 }
 struct xz_oc_stream *xz_oc_stream_open(const char *path,uint32_t rate,char *error,size_t capacity){
     enum open_failure failure;return stream_open_once(path,rate,error,capacity,&failure);
@@ -1227,7 +1269,7 @@ void xz_oc_stream_close(struct xz_oc_stream *s){
         s->gone_seen=__atomic_load_n(&s->gone_asked,__ATOMIC_ACQUIRE);
         if(done)done(__atomic_load_n(&s->gone_token,__ATOMIC_RELAXED),XZ_OC_GONE_CLOSED,"its track was unloaded");
     }
-    if(!s->live){
+    if(!s->live&&!s->owned){
 #if defined(__arm__) && defined(__linux__)
     xz_lowzone_release(s->window_block,s->window_block_bytes); /* in short pieces: see ram/lowzone.h */
 #else

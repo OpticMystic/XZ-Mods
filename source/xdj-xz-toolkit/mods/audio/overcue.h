@@ -142,6 +142,12 @@ struct xz_oc_stream *xz_oc_stream_open(const char *source, uint32_t rate, char *
  * a page and none is fetched for the block being played. source is the track's path, for the log. On failure
  * the source's release was called. */
 struct xz_oc_stream *xz_oc_stream_open_live(const struct xz_oc_live *, uint32_t rate, const char *source, char *error, size_t capacity);
+/* A software deck's stream (DECK 3/4): the deck decodes its track itself, through xz_stem_media_open(source, media), and
+ * passes xz_oc_stream_mix4_trace the exact frame of that decode, so the stems are lined up from the file at the load
+ * and never from played audio. Prepared OverCue sets only. Store only: no windows and no RAM copy of the files, so an
+ * open costs the pool's share and little else; where the store is not built a mix waits as a prepared stream's does
+ * with no window. */
+struct xz_oc_stream *xz_oc_stream_open_owned(const char *source, uint32_t rate, uint64_t deck_frames, int media, char *error, size_t capacity);
 /* Seconds of built store ahead of the playhead before a live stream's stems switch in. Prepared stems use one
  * second; a provider slower than playback would otherwise switch them in and out several times a second. */
 #define XZ_OC_LIVE_LEAD_S 4u

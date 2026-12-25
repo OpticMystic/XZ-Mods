@@ -1,0 +1,138 @@
+"""DECK 3/4 stems: the real player, stem engine, stream, store and readers over a prepared set made here.
+
+    python3 mods/tests/verify_extra_stems.py [--cc gcc]
+
+Builds tests/test_extra_stems.c three ways, side by side: AddressSanitizer + UndefinedBehaviorSanitizer,
+ThreadSanitizer (the threaded part), and a plain build whose allocator, mutex, file and sleep calls are wrapped, so a
+deck worker inside the stem code is caught making one. Needs ffmpeg (the 44.1 kHz FLAC pages) and a Linux host.
+"""
+import argparse
+import array
+import hashlib
+import json
+import os
+import random
+import shlex
+import struct
+import subprocess
+import sys
+import tempfile
+import wave
+import zlib
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+MODS = HERE.parent
+sys.path.insert(0, str(MODS / 'audio/tests'))
+from flac_fixture import repack  # noqa: E402
+
+FRAMES = 44100 * 14
+SOURCES = ['extra_player.c', 'extra_stems.c', 'key/keyshift.c', 'key/music.c', 'key/control.c', 'deck_select.c', 'anlz_extra.c',
+           'shell_analysis.c', 'ui/layered_wave_source.c', 'ui/layered_wave.c', 'audio/overcue_file.c', 'audio/stem_decode.c',
+           'audio/overcue_stream.c', 'audio/stem_pool.c', 'audio/foreign_stems.c', 'audio/stem_media.c', 'audio/stem_mp3.c',
+           'audio/vendor/miniz/miniz_tinfl.c', 'audio/vendor/sha256/sha256.c', 'tests/test_extra_stems.c']
+# Known and harmless, in code decks 1 and 2 share: xz_oc_stream_diag copies the worker's plain diagnostic counters
+# (overcue_stream.c says so), and dr_flac's CPU probe writes the same constants from every thread that opens a page.
+SUPPRESSED = 'race:xz_oc_stream_diag\nrace:drflac__init_cpu_caps\n'
+WRAPPED = ['malloc', 'calloc', 'realloc', 'free', 'pthread_mutex_lock', 'pthread_mutex_trylock', 'fread', 'fopen', 'nanosleep', 'fseeko']
+
+
+def add(*parts):
+    return array.array('h', (sum(v) for v in zip(*parts)))
+
+
+def write_wav(path, pcm):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(path), 'wb') as w:
+        w.setnchannels(2), w.setsampwidth(2), w.setframerate(44100), w.writeframes(pcm.tobytes())
+
+
+def bundle(root, parts, lead=0):
+    """A four-file 44.1 kHz FLAC set for root/Contents/a/full.wav, starting lead frames late."""
+    source = root / 'Contents/a/full.wav'
+    write_wav(source, add(*parts))
+    folder = root / 'CDJMODS/stems/0123456789abcdef'
+    folder.mkdir(parents=True)
+    silence = array.array('h', bytes(lead * 4))
+    roles = {}
+    for name, pcm in (('drums', parts[0]), ('harmonics', parts[1]), ('vocal', parts[2]), ('full-mix', add(*parts))):
+        raw = (silence + pcm).tobytes()
+        pages = [raw[i:i + 131072] for i in range(0, len(raw), 131072)]
+        packed = [zlib.compress(page, 0) for page in pages]
+        offset = 24 + 48 * len(pages)
+        table = b'OVPGZ001' + struct.pack('>IIQ', 131072, len(pages), len(raw))
+        for page, part in zip(pages, packed):
+            table += struct.pack('>QII', offset, len(part), len(page)) + hashlib.sha256(page).digest()
+            offset += len(part)
+        (folder / f'stems-sidecar-{name}.s16le.pgz').write_bytes(table + b''.join(packed))
+        roles[name] = {'loudness_gain': 1, 'bytes': len(raw), 'page_table_sha256': hashlib.sha256(table).hexdigest()}
+    (root / 'CDJMODS/index.json').write_text(json.dumps({'schema': 'overcue-index/1', 'tracks': {
+        '1': {'file_path': '/Contents/a/full.wav', 'bundle': folder.name}}}))
+    (folder / 'overcue-manifest.json').write_text(json.dumps({
+        'schema': 'overcue-stems/4', 'runtime': {'sample_rate': 96000, 'channels': 2, 'format': 's16le', 'frames': FRAMES + lead},
+        'source': {'sha256': hashlib.sha256(source.read_bytes()).hexdigest()}, 'roles': roles}))
+    repack(source, folder, rate=44100)
+    return folder
+
+
+def make(folder):
+    folder.mkdir(parents=True, exist_ok=True)
+    rng = random.Random(34)
+    parts = []
+    for r in range(3):
+        noise = array.array('h')
+        noise.frombytes(rng.randbytes(FRAMES * 4))
+        parts.append(array.array('h', (v >> 3 for v in noise)))
+        (folder / f'part{r}.s16').write_bytes(parts[r].tobytes())
+    bundle(folder / 'one', parts)
+    write_wav(folder / 'one/Contents/a/novox.wav', add(parts[0], parts[1]))
+    bundle(folder / 'late', parts, lead=29)
+    broken = bundle(folder / 'bad', parts) / 'stems-sidecar-vocal.s16le.pgz'
+    data = bytearray(broken.read_bytes())
+    data[40] ^= 255
+    broken.write_bytes(data)
+    (folder / 'made').write_text('1')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--cc', default='gcc')
+    parser.add_argument('--fixtures', type=Path, help='keep the generated tracks and sets here, and use them again')
+    args = parser.parse_args()
+    flags = ['-std=c11', '-g', '-O1', '-UNDEBUG', '-Wall', '-Wextra', '-Werror', '-Wno-misleading-indentation',
+             '-DMINIZ_NO_ARCHIVE_APIS', '-DMINIZ_NO_DEFLATE_APIS', '-I' + str(MODS), '-I' + str(MODS / 'audio'), '-pthread']
+    builds = {
+        'AddressSanitizer + UndefinedBehaviorSanitizer': (['-fsanitize=address,undefined', '-fno-sanitize-recover=all'], []),
+        'ThreadSanitizer': (['-fsanitize=thread'], ['threads']),
+        'wrapped calls': (['-O2', '-DXZ_WRAP', '-Wl,' + ','.join('--wrap=' + name for name in WRAPPED)], []),
+    }
+    with tempfile.TemporaryDirectory(prefix='xz-extra-stems-') as folder:
+        folder = Path(folder)
+        tracks = args.fixtures or folder
+        if not (tracks / 'made').exists():
+            make(tracks)
+
+        (folder / 'suppressed').write_text(SUPPRESSED)
+        environment = dict(os.environ, TSAN_OPTIONS=f"suppressions={folder / 'suppressed'}")
+
+        def one(item):
+            number, (name, (extra, arguments)) = item
+            binary = folder / f'test{number}'
+            built = subprocess.run([*shlex.split(args.cc), *flags, *extra, *(str(MODS / s) for s in SOURCES), '-lm', '-o', str(binary)],
+                                   capture_output=True, text=True)
+            if built.returncode:
+                return name, built.returncode, built.stderr
+            ran = subprocess.run([str(binary), str(tracks), *arguments], capture_output=True, text=True, timeout=600, env=environment)
+            return name, ran.returncode, ran.stdout + ran.stderr
+        with ThreadPoolExecutor(3) as pool:
+            results = list(pool.map(one, enumerate(builds.items())))
+    for name, code, text in results:
+        print(f'--- {name}\n{text.strip()}')
+        if code:
+            sys.exit(f'FAIL {name}: exit {code}')
+        print(f'PASS {name}')
+
+
+if __name__ == '__main__':
+    main()

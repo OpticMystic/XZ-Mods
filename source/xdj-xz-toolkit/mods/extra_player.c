@@ -11,6 +11,7 @@ extern void xz_extra_thread_load_priority(int begin,int saved[2]) __attribute__(
 #pragma weak xz_diary_notice
 #pragma weak xz_diary_notice_code
 #include "extra_player.h"
+#include "extra_stems.h"
 #include "extra_timeline_projection.h"
 #include "anlz_extra.h"
 #include "shell_analysis.h"
@@ -215,6 +216,29 @@ static unsigned release_bit(const struct xz_extra_deck_event *e) {
 static unsigned release_count(unsigned mask) {
  unsigned count=0;for(;mask;mask&=mask-1)count++;return count;
 }
+/* The mixed track (extra_stems.h), worker only. The reader's cache keeps the track itself; what an output sample is made
+   from is mixed here, a short run at a time, at the exact source frame. Runs last one render block, so nothing
+   mixed is older than that. A level the DJ changed moves over STEM_FADE frames as they play, forward or backward:
+   while it moves the runs are single frames. */
+#define STEM_RUN 128u
+#define STEM_FADE 128u            /* 2.9 ms at 44.1 kHz, as decks 1 and 2 (audio/overcue_stream.c STARVE_RAMP_FRAMES) */
+#define STEM_RUNS 4u
+struct stem_run { uint64_t begin; unsigned count; float pcm[STEM_RUN*2]; };
+struct stem_mix {
+ struct xz_xp_stem_block block;   /* held only inside render() and step's hint */
+ float applied[XZ_XP_STEMS];      /* the levels the last mixed frame had */
+ int silent;                      /* the deck stood still: nothing sounds that a change would have to fade from */
+ struct stem_run run[STEM_RUNS]; unsigned next;
+ uint64_t last;                   /* the frame asked for last: which way the audio runs */
+ int back;
+ /* The track's own frames the stretcher read last, by the frame it asked for: a level change mixes them again
+    without reading the file a second time. */
+ float heard[XZ_XP_STEMS];        /* the levels of the stretcher's cached source */
+ int64_t raw_first; unsigned raw_count;
+ float raw[XZ_STRETCH_SOURCE*2];
+ int32_t anchor[XZ_XP_STEM_ANCHORS];unsigned anchors; /* as the stream at anchored was last told them */
+ const void *anchored;
+};
 enum pad_hold { PAD_HOLD_NONE, PAD_HOLD_LOOP, PAD_HOLD_CUE };
 
 struct deck {
@@ -253,6 +277,7 @@ struct deck {
  int tempo_range, tempo_reset, vinyl, master_tempo;
  uint32_t tempo_revision;
  struct xz_stretch stretch;
+ struct stem_mix stem;
  uint64_t stretch_loop_in, stretch_loop_out; /* the loop the stretcher's cached source was read under */
  struct xz_render_load render_load;
  struct xz_key_shift key_probe;
@@ -398,6 +423,7 @@ struct prepared_load {
  char notice[64];
  struct xz_extra_track track;
  struct xz_stem_media *media;
+ uint32_t stem_token; /* prepare()'s, for commit() */
  uint32_t rate;
  uint64_t frames;
  struct analysis *analysis;
@@ -422,6 +448,7 @@ struct xz_xp_players {
 #endif
  struct xz_xp_env env;
  struct xz_ram_player_service ram;
+ const struct xz_xp_stem_service *stems; /* set before the workers start */
  uint64_t (*source_generation)(unsigned);
  xz_xp_release_answer release_answer; void *release_context; /* set before the workers start */
  struct deck deck[XZ_EXTRA_DECKS];
@@ -915,9 +942,75 @@ static int fill_cache(struct reader *r, uint64_t at) {
  } else if (SP_READ(r, (int64_t)begin, CACHE + 1, r->pcm)) return 0;
  r->begin = begin; r->cached = 1; return 1;
 }
-static int sample_at(struct deck *d, uint64_t position, float out[2],int wrap_loop) {
+/* ---- stems: the track's frames as the DJ mixed them ---- */
+void xz_xp_set_stem_service(struct xz_xp_players *p,const struct xz_xp_stem_service *stems){
+ if(p&&!p->threads)p->stems=stems;
+}
+static void stem_forget(struct deck *d){
+ for(unsigned i=0;i<STEM_RUNS;i++)d->stem.run[i].count=0;
+}
+/* Every start of a track: at unity, with nothing kept of the last one. */
+static void stem_track(struct xz_xp_players *p,struct deck *d,uint32_t token){
+ if(!p->stems)return;
+ for(unsigned i=0;i<XZ_XP_STEMS;i++)d->stem.applied[i]=d->stem.heard[i]=1;
+ d->stem.raw_count=0;d->stem.anchored=NULL;d->stem.silent=1;stem_forget(d);
+ p->stems->commit(p->stems->context,d->index,token);
+}
+static void stem_begin(struct xz_xp_players *p,struct deck *d){
+ struct stem_mix *m=&d->stem;
+ m->block.stream=NULL;m->block.active=0;stem_forget(d);
+ if(p->stems)p->stems->begin(p->stems->context,d->index,&m->block);
+ if(!m->block.stream){for(unsigned i=0;i<XZ_XP_STEMS;i++)m->applied[i]=1;m->raw_count=0;}
+}
+static void stem_end(struct xz_xp_players *p,struct deck *d){
+ if(p->stems)p->stems->end(p->stems->context,d->index,&d->stem.block);
+}
+/* One step of the applied levels toward the asked ones; 0 once they are there. */
+static int stem_slew(struct stem_mix *m){
+ int moving=0;
+ for(unsigned i=0;i<XZ_XP_STEMS;i++){
+  float left=m->block.level[i]-m->applied[i];
+  if(left==0)continue;
+  moving=1;
+  m->applied[i]=fabsf(left)<=1.f/STEM_FADE?m->block.level[i]:m->applied[i]+(left>0?1.f:-1.f)/STEM_FADE;
+ }
+ return moving;
+}
+static int stem_frame(struct xz_xp_players *p,struct deck *d,uint64_t frame,float out[2]){
+ struct stem_mix *m=&d->stem;struct reader *r=d->r;
+ if(frame!=m->last){m->back=frame<m->last;m->last=frame;}
+ for(unsigned i=0;i<STEM_RUNS;i++){
+  const struct stem_run *run=&m->run[i];
+  if(frame<run->begin||frame-run->begin>=run->count)continue;
+  out[0]=run->pcm[(frame-run->begin)*2];out[1]=run->pcm[(frame-run->begin)*2+1];return 1;
+ }
+ /* The cache's extra last frame serves the one before it without the next tile, as the plain path does. */
+ int tail=r->cached&&frame==r->begin+CACHE;
+ if(!tail&&!fill_cache(r,frame))return 0;
+ uint64_t begin=frame,limit=r->begin+CACHE;unsigned count=1;
+ if(m->silent){memcpy(m->applied,m->block.level,sizeof m->applied);m->silent=0;}
+ else if(!stem_slew(m)&&!tail){
+  /* Backward, the frame after this one belongs to the run too: the interpolation reads it next. */
+  if(m->back)begin=frame-r->begin>=STEM_RUN-2u?frame-(STEM_RUN-2u):r->begin;
+  count=limit-begin<STEM_RUN?(unsigned)(limit-begin):STEM_RUN;
+ }
+ struct stem_run *run=&m->run[m->next];m->next=(m->next+1u)%STEM_RUNS;
+ run->begin=begin;run->count=count;
+ memcpy(run->pcm,r->pcm+(begin-r->begin)*2,count*2*sizeof(float));
+ p->stems->mix(p->stems->context,&m->block,run->pcm,count,(int64_t)begin,m->applied);
+ out[0]=run->pcm[(frame-begin)*2];out[1]=run->pcm[(frame-begin)*2+1];return 1;
+}
+static int sample_at(struct xz_xp_players *p,struct deck *d, uint64_t position, float out[2],int wrap_loop) {
  struct reader *r = d->r;
  uint64_t at = position >> 32;
+ if(d->stem.block.active){
+  float next[2],fraction=(float)(uint32_t)position*(1.0f/4294967296.0f);
+  uint64_t after=wrap_loop&&d->loop.active&&at+1>=d->loop.out?d->loop.in:at+1;
+  if(!stem_frame(p,d,at,out)||!stem_frame(p,d,after,next))return 0;
+  d->stem.last=at; /* the way the audio runs, not the pair's order */
+  for(unsigned ch=0;ch<2;ch++)out[ch]=(out[ch]+fraction*(next[ch]-out[ch]))*XZ_XP_GAIN;
+  return 1;
+ }
  if (!fill_cache(r, at)) return 0;
  unsigned i = (unsigned)(at - r->begin) * 2;
  float next[2] = {r->pcm[i + 2], r->pcm[i + 3]};
@@ -931,8 +1024,7 @@ static int sample_at(struct deck *d, uint64_t position, float out[2],int wrap_lo
  for (unsigned ch = 0; ch < 2; ++ch) out[ch] = (out[ch] + fraction * (next[ch] - out[ch])) * XZ_XP_GAIN;
  return 1;
 }
-static int stretch_read(void *context,int64_t first,uint32_t count,float *out) {
- struct deck *d=context;
+static int stretch_track(struct deck *d,int64_t first,uint32_t count,float *out) {
  if(!d->loop.active)return SP_READ(d->r,first,count,out);
  uint64_t length=d->loop.out-d->loop.in;
  int64_t relative=(first-(int64_t)d->loop.in)%(int64_t)length;
@@ -951,6 +1043,41 @@ static int stretch_read(void *context,int64_t first,uint32_t count,float *out) {
   uint32_t n=count-done;if(n>period)n=period;
   memcpy(out+done*2,out+start*2,n*2*sizeof(float));done+=n;
  }
+ return 0;
+}
+/* The stretcher's reader. With stems on the deck the track's frames are kept as read, and mixed on the way out. */
+struct stretch_source { struct xz_xp_players *p; struct deck *d; };
+static int stretch_read(void *context,int64_t first,uint32_t count,float *out) {
+ struct stretch_source *source=context;struct deck *d=source->d;struct stem_mix *m=&d->stem;
+ if(!m->block.stream||count>XZ_STRETCH_SOURCE)return stretch_track(d,first,count,out);
+ if(!m->raw_count||first<m->raw_first||first>m->raw_first+(int64_t)m->raw_count){m->raw_first=first;m->raw_count=0;}
+ int64_t end=first+(int64_t)count,held=m->raw_first+(int64_t)m->raw_count;
+ if(end>held){
+  unsigned more=(unsigned)(end-held);
+  if(m->raw_count+more>XZ_STRETCH_SOURCE){
+   unsigned drop=m->raw_count+more-XZ_STRETCH_SOURCE;
+   m->raw_count-=drop;m->raw_first+=drop;
+   memmove(m->raw,m->raw+drop*2,m->raw_count*2*sizeof(float));
+  }
+  if(stretch_track(d,held,more,m->raw+m->raw_count*2)){m->raw_count=0;return -1;}
+  m->raw_count+=more;
+ }
+ memcpy(out,m->raw+(first-m->raw_first)*2,(size_t)count*2*sizeof(float));
+ if(!m->block.active)return 0;
+ const struct xz_xp_stem_service *s=source->p->stems;
+ uint64_t length=d->loop.active&&d->loop.out>d->loop.in?d->loop.out-d->loop.in:0;
+ for(uint32_t done=0;done<count;){
+  int64_t at=first+(int64_t)done;uint32_t n=count-done;
+  if(length){
+   int64_t in=(at-(int64_t)d->loop.in)%(int64_t)length;
+   if(in<0)in+=(int64_t)length;
+   if(n>length-(uint64_t)in)n=(uint32_t)(length-(uint64_t)in);
+   at=(int64_t)d->loop.in+in;
+  }else if(at<0){if((int64_t)n>-at)n=(uint32_t)-at;done+=n;continue;} /* before the track: silence */
+  s->mix(s->context,&m->block,out+done*2,n,at,m->block.level);
+  done+=n;
+ }
+ memcpy(m->applied,m->block.level,sizeof m->applied);m->silent=0;
  return 0;
 }
 static uint64_t advance_position(const struct deck *d,uint64_t position,uint64_t step) {
@@ -1042,7 +1169,7 @@ static void accepted_segment(struct deck *d){
  }
  d->segment[d->segment_count++]=(struct sync_segment){d->submitted,d->submitted+d->pending,d->pending_phase,d->pending_beat_step,d->pending_nominal_bps};
 }
-static int render_source(struct deck *d, double rate) {
+static int render_source(struct xz_xp_players *p,struct deck *d, double rate) {
 #ifdef XZ_XP_TEST_RENDER_HOOK
  extern void xz_xp_test_render_hook(void);
  xz_xp_test_render_hook();
@@ -1096,7 +1223,7 @@ static int render_source(struct deck *d, double rate) {
   double offset=d->scratch.offset,carry=d->scratch.carry;
   scratch_advance(d,available,&retired,&offset,&carry);
   while(n<limit&&retired<available){
-   if(!sample_at(d,d->pos>=end?end-ONE:d->pos,d->pcm+n*2,0))return 0;
+   if(!sample_at(p,d,d->pos>=end?end-ONE:d->pos,d->pcm+n*2,0))return 0;
    carry=1.;scratch_advance(d,available,&retired,&offset,&carry);n++;
   }
   d->scratch.pending_segments=retired;
@@ -1134,7 +1261,7 @@ static int render_source(struct deck *d, double rate) {
    if (looping && d->pos < lo) d->pos = hi - (lo - d->pos) % (hi - lo);
    if (looping && d->pos >= hi) d->pos = lo + (d->pos - lo) % (hi - lo);
    if (!looping && !d->pos) break;
-   if (!sample_at(d, d->pos >= end ? end - ONE : d->pos, d->pcm + n * 2, 0)) return 0;
+   if (!sample_at(p, d, d->pos >= end ? end - ONE : d->pos, d->pcm + n * 2, 0)) return 0;
    if (looping) d->pos = d->pos >= lo + step ? d->pos - step : hi - (lo + step - d->pos) % (hi - lo);
    else d->pos = d->pos > step ? d->pos - step : 0;
    ++n;
@@ -1148,20 +1275,26 @@ static int render_source(struct deck *d, double rate) {
      search width). The loop's length lets it follow the wrap without losing its place. */
   uint64_t loop_in=d->loop.active?d->loop.in:0,loop_out=d->loop.active?d->loop.out:0;
   if(loop_in!=d->stretch_loop_in||loop_out!=d->stretch_loop_out){
-   xz_stretch_reread(&d->stretch);d->stretch_loop_in=loop_in;d->stretch_loop_out=loop_out;
+   xz_stretch_reread(&d->stretch);d->stem.raw_count=0;d->stretch_loop_in=loop_in;d->stretch_loop_out=loop_out;
   }
+  /* Other stem levels: the stretcher mixes its cached source again (stretch_read keeps the track's frames) and its next
+     grain crossfades into it, so a mute is heard within a hop instead of after the whole cached lead. */
+  if(d->stem.block.stream&&memcmp(d->stem.heard,d->stem.block.level,sizeof d->stem.heard)){
+   d->stretch.source_count=0;memcpy(d->stem.heard,d->stem.block.level,sizeof d->stem.heard);
+  }
+  struct stretch_source source={p,d};
   d->stretch.period=loop_out>loop_in?(double)(loop_out-loop_in):0;
   uint64_t after=d->pos;
   while(n<limit&&after<end){after=advance_position(d,after,step);n++;}
   if(n&&!xz_stretch_render(&d->stretch,(double)d->pos/(double)ONE,(double)step/(double)ONE,
-                           r->rate,stretch_read,d,d->pcm,n))return 0;
+                           r->rate,stretch_read,&source,d->pcm,n))return 0;
   for(unsigned i=0;i<n*2;i++)d->pcm[i]*=XZ_XP_GAIN;
   d->pos=after;d->pending=n;d->pending_after=after>>32;return 1;
  }
  while (n < limit && d->pos < end) {
   if (d->loop.active && d->pos >= d->loop.out << 32)
    d->pos = (d->loop.in << 32) + (d->pos - (d->loop.in << 32)) % ((d->loop.out - d->loop.in) << 32);
-  if (!sample_at(d, d->pos, d->pcm + n * 2,1)) return 0;
+  if (!sample_at(p, d, d->pos, d->pcm + n * 2,1)) return 0;
   d->pos=advance_position(d,d->pos,step);
   ++n;
  }
@@ -1187,11 +1320,15 @@ static uint64_t render_clock_us(void) {
 #endif
 
 /* Every fresh block visits the shifter once. Pending retries retain its PCM and provenance. */
-static int render_audio(struct deck *d,double rate){
+static int render_audio(struct xz_xp_players *p,struct deck *d,double rate){
  int mode=d->emergency.active?4:d->state==XZ_XP_SCRATCHING?3:
   reversed(d)||d->search||d->ramp.active?2:d->master_tempo?1:0;
  if(!d->key.initialized||d->key.mode!=mode){key_history_reset(d);d->key.mode=mode;}
- if(!render_source(d,rate))return 0;
+ stem_begin(p,d);
+ if(!d->stem.block.active&&streaming(d->state))d->stem.silent=0; /* the track itself sounds from here on */
+ int read=render_source(p,d,rate);
+ stem_end(p,d);
+ if(!read)return 0;
  if(!d->pending)return 1;
  d->key.ever_rendered=1;
  struct key_output *k=&d->output.pending.key;
@@ -1208,9 +1345,9 @@ static int render_audio(struct deck *d,double rate){
  return 1;
 }
 
-static int render(struct deck *d,double rate) {
+static int render(struct xz_xp_players *p,struct deck *d,double rate) {
  uint64_t begin=XZ_XP_RENDER_CLOCK_US();d->rendered_key_us=0;
- int result=render_audio(d,rate);
+ int result=render_audio(p,d,rate);
  uint64_t end=XZ_XP_RENDER_CLOCK_US();
  if(begin&&end>=begin) {
   uint32_t key=d->key.desired||fabsf(d->key.shift.ratio-1.f)>.0001f?d->rendered_key_us:0;
@@ -1519,7 +1656,7 @@ static void prepare_flush(struct xz_xp_players *p,struct deck *d,uint32_t now,ui
  if (d->need_flush && streaming(d->state) && link && !d->pending &&
      (d->state == XZ_XP_SCRATCHING || d->pos >> 32 < d->r->frames)) {
   d->render_tempo_rate=nominal(d);
-  if (!render(d, speed(d, now) * ramp_render_factor(d, now, 0))) {
+  if (!render(p, d, speed(d, now) * ramp_render_factor(d, now, 0))) {
    pause_at_heard(d, now); xz_xp_notice(p, "TRACK CANNOT BE READ");
   }
   if (d->state == XZ_XP_SCRATCHING && d->ramp.active && d->ramp.scratch_brake) d->scratch.target = d->pos;
@@ -1812,6 +1949,23 @@ static struct analysis *load_analysis(const char *dir, struct xz_anlz_extra *ext
  return a;
 }
 
+/* Each pass: where the store has to be ready. The deck's own head, its cue and its hot cues, exactly. */
+static void stem_hint(struct xz_xp_players *p,struct deck *d){
+ if(!p->stems||!loaded(d->state))return;
+ struct stem_mix *m=&d->stem;
+ if(!streaming(d->state))m->silent=1;
+ struct xz_xp_stem_block block;p->stems->begin(p->stems->context,d->index,&block);
+ if(!block.stream){m->anchored=NULL;return;}
+ unsigned n=0;int32_t anchor[XZ_XP_STEM_ANCHORS]={0};
+ anchor[n++]=0;anchor[n++]=(int32_t)d->cue;
+ for(unsigned i=0;i<XZ_EXTRA_HOT_CUES&&n<XZ_XP_STEM_ANCHORS;i++)if(d->hot[i].set)anchor[n++]=(int32_t)d->hot[i].at;
+ /* Only news: the store must never see the list half written while nothing changed. */
+ int same=m->anchored==block.stream&&m->anchors==n&&!memcmp(m->anchor,anchor,sizeof anchor);
+ memcpy(m->anchor,anchor,sizeof anchor);m->anchors=n;m->anchored=block.stream;
+ int looping=d->loop.active&&d->loop.out>d->loop.in;
+ p->stems->hint(p->stems->context,&block,(int64_t)(d->pos>>32),streaming(d->state),looping?(int64_t)d->loop.in:-1,same?NULL:m->anchor,n);
+ p->stems->end(p->stems->context,d->index,&block);
+}
 static void set_tempo(struct deck *d);
 static int load_inner(struct xz_xp_players *p, struct deck *d, const struct xz_extra_deck_event *e, uint32_t now, int next) {
  if(p->ram.invalidate)p->ram.invalidate(p->ram.context,(unsigned)d->index);
@@ -1875,7 +2029,7 @@ static int load_inner(struct xz_xp_players *p, struct deck *d, const struct xz_e
  retire_reader(p,d);
  retire(d, now);
  struct xz_stem_media *media = prepared?prepared:xz_stem_media_open(t.path, XZ_XP_MP3_UNTRIMMED);
- if (!media) { xz_extra_order_release(d->order);d->order=NULL;d->state = XZ_XP_ERROR; xz_xp_notice(p, "TRACK CANNOT BE READ"); return 0; }
+ if (!media) { xz_extra_order_release(d->order);d->order=NULL;stem_track(p,d,0);d->state = XZ_XP_ERROR; xz_xp_notice(p, "TRACK CANNOT BE READ"); return 0; }
  d->r->media = media; d->r->rate = xz_stem_media_rate(media); d->r->frames = xz_stem_media_frames(media);
  struct xz_anlz_extra extra;
  d->analysis = load_analysis(t.anlz_dir, &extra);
@@ -1954,6 +2108,7 @@ static int load_inner(struct xz_xp_players *p, struct deck *d, const struct xz_e
   if(!up)memset(d->hot,0,sizeof d->hot);
  }
  jump(d, d->cue, now);
+ stem_track(p,d,p->stems?p->stems->prepare(p->stems->context,d->index,t.path,d->r->rate,d->r->frames,XZ_XP_MP3_UNTRIMMED):0);
  /* The deck starts at its cue point, often far from the head of the file. Read the first buffer there now, at
     load priority: otherwise PLAY's first read asks the stick on the real-time thread (cold tracks started
     30-55 ms late on the unit, warm ones 1-4 ms), and the RAM service leads from where the reader last read
@@ -2184,6 +2339,7 @@ static void prepare_load(struct xz_xp_players *p, int deck_index, const struct l
   }
   xz_stem_media_warm(media, res->cue, 4u);
  }
+ if (p->stems) res->stem_token = p->stems->prepare(p->stems->context, deck_index, t.path, res->rate, res->frames, XZ_XP_MP3_UNTRIMMED);
  res->ok = 1;
 done:
  if (xz_diary_busy_end) xz_diary_busy_end(mask);
@@ -2292,6 +2448,7 @@ static void commit_async_load(struct xz_xp_players *p, struct deck *d, uint32_t 
  d->cue = res->cue; d->auto_cue_at = res->auto_cue_at;
  if (res->saved_cues_invalid) xz_xp_notice(p, "SAVED CUES INVALID / USING EXPORT");
  jump(d, d->cue, now);
+ stem_track(p, d, res->stem_token);
  d->state = XZ_XP_CUED;
  d->load_revision++; d->media_generation = res->event.load.media_generation;
  if (p->ram.bind) {
@@ -4686,7 +4843,7 @@ render_ready:
     d->trace_rate = speed(d, now) * ramp_render_factor(d, now, queued);
    }
    d->trace_render=1;
-   if (!render(d, d->trace_rate)) {
+   if (!render(p, d, d->trace_rate)) {
     if(emergency_loop(p,d,now))return;
     pause_at_heard(d, now); xz_xp_notice(p, "TRACK CANNOT BE READ");
     return;
@@ -4742,6 +4899,7 @@ static void unload_track(struct xz_xp_players *p,struct deck *d,uint32_t now){
  xz_extra_order_release(d->order);d->order=NULL;
  d->load_revision++;
  if(was_master)d->master_load_handoff=1; /* master passes on as at a stop */
+ stem_track(p,d,0);
  publish(p,d,now); /* unpublishes the analysis before it is retired */
  retire_reader(p,d);
  retire(d,now);
@@ -4788,7 +4946,7 @@ void xz_xp_step(struct xz_xp_players *p, int index) {
  }
  if(p->ram.step&&d->r->media&&p->ram.step(p->ram.context,(unsigned)index,d->r->media,
     XZ_RAM_STEP_LOADED|(streaming(d->state)?XZ_RAM_STEP_PLAYING:0))<0){
-  pause_at_heard(d,now);d->state=XZ_XP_ERROR;xz_xp_notice(p,"RAM HANDOFF FAILED / LOAD ANOTHER TRACK");
+  pause_at_heard(d,now);stem_track(p,d,0);d->state=XZ_XP_ERROR;xz_xp_notice(p,"RAM HANDOFF FAILED / LOAD ANOTHER TRACK");
  }
  if (link != d->epoch) {
   /* A new route instance starts its queues at the initial generation; a lost one took the audio. */
@@ -4838,6 +4996,7 @@ void xz_xp_step(struct xz_xp_players *p, int index) {
  coast_step(p,d,now);fast_search_step(d,now);track_search_step(p,d,now);auto_play_step(p,d,now);
  d->sync_capture=atomic_load(&p->sync_requests)!=0;
  ramp_step(d,now);direction_step(d,now);master_handoff(p,d,now);
+ stem_hint(p,d);
  if(!streaming(d->state)&&d->sync.requested){xz_usb_position none={0};sync_update(p,d,&none,now);}
  if(link&&d->loop.in_down&&!d->loop.held&&now-d->loop.in_at>=1000u){
   struct xz_extra_deck_event held={.kind=XZ_EXTRA_IN_LOOP_IN,.pressed=1,.held=1};
@@ -5097,6 +5256,7 @@ struct xz_xp_players *xz_xp_create(const struct xz_xp_env *env) {
   d->auto_cue = 1; d->loop_pad = -1;
   d->mode_target[0]=d->quantize;d->mode_target[1]=d->remain;d->mode_target[2]=d->auto_cue;
   xz_stretch_reset(&d->stretch);key_history_reset(d);
+  for(unsigned i=0;i<XZ_XP_STEMS;i++)d->stem.applied[i]=d->stem.heard[i]=1;
   atomic_init(&d->published_state, XZ_XP_EMPTY);
   atomic_init(&d->vinyl_level,0);
   atomic_init(&d->vinyl_level_physical,0);
