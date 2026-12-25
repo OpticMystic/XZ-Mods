@@ -515,6 +515,61 @@ ROOT="{r}"
             with self.subTest(shell=name):
                 subprocess.run([*cmd, '-n', LOADER.as_posix()], check=True)
 
+    def test_legacy_loader_scan_is_one_pipeline(self):
+        # No fork per process before rbp starts, with the answers of the per-process loop it replaces.
+        body = r'''
+P="$ROOT/proc"
+S="$ROOT/shm"
+fresh() { rm -rf "$P" "$S"/xz-boot-payload-*; mkdir -p "$P"; proc 1 '/sbin/init\000'; proc 2 ''; }
+proc() { mkdir -p "$P/$1"; printf "$2" > "$P/$1/cmdline"; }
+yes() { legacy_loader_running "$P" "$S" || { echo "missed: $1"; exit 1; }; }
+no() { if legacy_loader_running "$P" "$S"; then echo "false hit: $1"; exit 1; fi; }
+
+fresh; no "init and a kernel thread"
+fresh; proc 50 '/bin/sh\000./autoexec.sh\000/media/usb1\000'; yes "stock decryptor's ./autoexec.sh"
+fresh; proc 50 'sh\000autoexec.sh\000'; yes "bare name"
+fresh; proc 50 '/bin/sh\000/mnt/iso/autoexec.sh'; yes "last argument without a NUL"
+fresh; proc 50 '/bin/sh\000/bin/decrypt_autoexec.sh\000/media/usb1\000'; no "decrypt_autoexec.sh is the stock parent"
+fresh; proc 50 'vi\000/x/autoexec.sh.bak\000/x/autoexec_sh\000/autoexec.sh/x\000'; no "similar names"
+fresh; proc 50 'sh\000-c\000cat /mnt/iso/autoexec.sh | wc\000'; no "name inside a longer argument"
+# A process that rewrote its title can end without a NUL: it must not run into its neighbour.
+fresh; proc 50 'daemon: x'; proc 51 'autoexec.sh\000'; yes "unterminated title before a match"
+fresh; proc 50 'sh\000/x/autoexec.sh'; proc 51 '/bin/sh\000'; yes "unterminated match before a neighbour"
+fresh; proc 50 '/x/auto'; proc 51 'exec.sh\000'; no "two titles that would join into the name"
+# This loader, and loaders with a pinned payload, are not legacy ones.
+fresh; proc "$$" '/bin/sh\000/dev/shm/xz-loader-1/autoexec.sh\000'; no "self"
+fresh; proc 50 '/bin/sh\000./autoexec.sh\000'; mkdir "$S/xz-boot-payload-50"; no "pinned loader"
+mkdir "$S/xz-boot-payload-5"; no "two pinned loaders"
+proc 51 '/bin/sh\000./autoexec.sh\000'; yes "legacy loader next to a pinned one"
+fresh; mkdir "$P/50"; proc 51 'sh\000autoexec.sh\000'; yes "a process that exited during the scan"
+fresh; proc 50 'sh\000autoexec.sh\000'; mkdir "$S/xz-boot-payload-5"; yes "a pinned loader with a similar PID"
+fresh; proc 50 'sh\000autoexec.sh\000'; : > "$S/xz-boot-payload-50"; yes "a file is not a pinned payload"
+# Nothing left to read must not leave the pipeline waiting on stdin.
+rm -rf "$P"; mkdir -p "$P"; no "empty /proc"
+proc "$$" 'sh\000autoexec.sh\000'; no "only this loader"
+
+fresh
+i=100; while [ "$i" -lt 250 ]; do proc "$i" '/usr/bin/daemon\000-x\000'; i=$((i + 1)); done
+: > "$ROOT/runs"
+# [ too: it is an external applet in the busybox 1.20 host build. A shell with the builtin never looks it up.
+for tool in head tr grep [; do
+    case "$(command -v "$tool")" in /*) real=$(command -v "$tool") ;; *) continue ;; esac
+    mkdir -p "$ROOT/count"
+    printf '#!/bin/sh\necho %s >> "%s"\nexec "%s" "$@"\n' "$tool" "$ROOT/runs" "$real" > "$ROOT/count/$tool"
+    chmod 755 "$ROOT/count/$tool"
+done
+saved=$PATH
+PATH="$ROOT/count:$PATH"
+no "150 daemons"
+PATH=$saved
+runs=$(sort "$ROOT/runs" | tr '\n' ' ')
+[ "$runs" = "grep head tr " ] || { echo "commands run: $runs"; exit 1; }
+'''
+        for name, cmd, path_ov in self._shells():
+            with self.subTest(shell=name):
+                res = self._run_sh(cmd, body, path_ov)
+                self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+
     def test_stage_verified_file_and_network_pair_atomicity(self):
         good = b'verified-ram-binary'
         good_md5 = self._md5(good)
