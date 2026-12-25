@@ -326,14 +326,14 @@ stage_auto_bridge() {
     if [ ! -f "$auto_root/xz-auto-bridge" ]; then
         rm -f "$auto_root/xz-auto-bridge.next"
         cp "$PAYLOAD_ROOT/tools/auto-bridge/xz-auto-bridge" "$auto_root/xz-auto-bridge.next" || { rm -f "$auto_root/xz-auto-bridge.next"; return 1; }
-        if [ "$(file_md5 "$auto_root/xz-auto-bridge.next")" != f59410aed5e1c41e81a047a781587069 ]; then
+        if [ "$(file_md5 "$auto_root/xz-auto-bridge.next")" != c7924e57c3a391c9ceba248d4536a55b ]; then
             rm -f "$auto_root/xz-auto-bridge.next"
             return 1
         fi
         chmod 700 "$auto_root/xz-auto-bridge.next" || { rm -f "$auto_root/xz-auto-bridge.next"; return 1; }
         mv -f "$auto_root/xz-auto-bridge.next" "$auto_root/xz-auto-bridge" || { rm -f "$auto_root/xz-auto-bridge.next"; return 1; }
     else
-        [ ! -L "$auto_root/xz-auto-bridge" ] && [ "$(file_md5 "$auto_root/xz-auto-bridge")" = f59410aed5e1c41e81a047a781587069 ] || return 1
+        [ ! -L "$auto_root/xz-auto-bridge" ] && [ "$(file_md5 "$auto_root/xz-auto-bridge")" = c7924e57c3a391c9ceba248d4536a55b ] || return 1
     fi
     if [ ! -f "$auto_root/xz_hub_depth.ko" ]; then
         rm -f "$auto_root/xz_hub_depth.ko.next"
