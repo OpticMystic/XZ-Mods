@@ -217,9 +217,10 @@ int xz_shrt_load_double_tap(struct xz_shrt_load_taps *, int deck, uint32_t now);
    and on expiry registers the track once (DbProxy::reqRegHistory). Manual p.83: "Tracks that have been played
    for approximately 1 minute are stored on the playing history list ... displayed in green". Returns 1 at the
    step the track becomes played. The rule is xz_shrt_history_step below (shared with decks 3/4). */
-/* ON AIR on DECK 1/2 as stock shows it (CmnFunc_CmnInfo_IsDispMixerOnAir 0x139304): UTILITY ON AIR DISPLAY on, and
-   the mixer's on-air state for the channel is 1 (UiGetMixerOnAir 0xc8728 reads ui::MixerCpuCom::getOnairState, the
-   word at +0x194: byte 3 is channel 1, byte 2 channel 2). 1 on air, 0 not, -1 unknown (display setting unread). */
+/* ON AIR on DECK 1..4 as stock shows it (CmnFunc_CmnInfo_IsDispMixerOnAir 0x139304): UTILITY ON AIR DISPLAY on,
+   and the mixer's on-air state for the channel is 1 (UiGetMixerOnAir 0xc8728 / UiGetMixerOnAir4ch 0xc87bc read
+   ui::MixerCpuCom::getOnairState, the word at +0x194: bytes 3..0 are channels 1..4). 1 on air, 0 not, -1 unknown
+   (display setting unread or deck out of range). */
 int xz_shrt_on_air(uint32_t state, int deck, int display);
 /* TRACK SEARCH on DECK 1/2 over MODERN's list (manual pp.40-41), for a track MODERN loaded from a list: stock has no
    list for a load by id (its track count comes from its database for a list load only). Forward loads the next
@@ -432,6 +433,9 @@ struct xz_shrt_extra_parts {
    this refresh's model clock; mono_now the monotonic ms that s->deck[].elapsed_at_ms counts in. */
 void xz_shrt_extra_map(struct xz_shell_model *, const struct xz_extra_decks *s, const struct xz_shrt_extra_parts parts[XZ_EXTRA_DECKS],
                        uint32_t model_now, uint32_t mono_now);
+/* ON AIR for DECK 3/4 from the mixer's 4-channel state word (CH3 byte 1, CH4 byte 0). Route down, a deck count
+   below 4, or an unreadable/unguarded state clears both decks' ON AIR bits (matching tracklist_runtime.c). */
+void xz_shrt_extra_on_air(struct xz_shell_model *, int route_up, int state_valid, uint32_t state, int display);
 /* The model's capabilities and every deck's caps_off for its deck count. caps: the runtime's capabilities
    without LOAD; native_load / extra_load: LOAD works for the native decks / the players; deck_select: the
    runtime can switch the sides (XZ_SHELL_ACT_DECK_SELECT). Two decks: caps (with LOAD when native_load) and

@@ -195,9 +195,9 @@ struct xz_shrt_ts_out xz_shrt_ts_tick(struct xz_shrt_ts_deck *d, uint32_t now) {
  return o;
 }
 int xz_shrt_on_air(uint32_t state, int deck, int display) {
- if(display<0||deck<0||deck>1)return -1;
+ if(display<0||deck<0||deck>=XZ_SHELL_DECKS)return -1;
  if(!display)return 0;
- return ((state>>(deck?16:24))&0xffu)==1u;
+ return ((state>>(unsigned)(8*(3-deck)))&0xffu)==1u;
 }
 int xz_shrt_load_double_tap(struct xz_shrt_load_taps *t, int deck, uint32_t now) {
  if(!t||deck<0||deck>1)return 0;
@@ -677,6 +677,16 @@ void xz_shrt_extra_map(struct xz_shell_model *m, const struct xz_extra_decks *s,
  for(int i=0;i<XZ_EXTRA_DECKS;i++)map_deck(&m->deck[XZ_EXTRA_FIRST_DECK+i],&s->deck[i],&parts[i],model_now,mono_now);
  m->sides_extra=(uint8_t)((s->left_on_3?1u:0u)|(s->right_on_4?2u:0u));
  map_master(m,s,mono_now);
+}
+void xz_shrt_extra_on_air(struct xz_shell_model *m, int route_up, int state_valid, uint32_t state, int display) {
+ if(!m)return;
+ for(int i=0;i<XZ_EXTRA_DECKS;i++){
+  struct xz_shell_deck *d=&m->deck[XZ_EXTRA_FIRST_DECK+i];
+  d->on_air=0;d->known&=~XZ_SHELL_KNOWN(XZ_SHELL_F_ON_AIR);
+  if(!route_up||m->deck_count<XZ_EXTRA_FIRST_DECK+i+1||!state_valid)continue;
+  int on=xz_shrt_on_air(state,XZ_EXTRA_FIRST_DECK+i,display);
+  if(on>=0){d->on_air=on;d->known|=XZ_SHELL_KNOWN(XZ_SHELL_F_ON_AIR);}
+ }
 }
 uint32_t xz_shrt_extra_caps(struct xz_shell_model *m, uint32_t caps, int native_load, int extra_load, int deck_select, int native_seek) {
  caps&=~(uint32_t)(XZ_SHELL_CAP_LOAD|XZ_SHELL_CAP_SEEK|XZ_SHELL_CAP_DECK_SELECT);
