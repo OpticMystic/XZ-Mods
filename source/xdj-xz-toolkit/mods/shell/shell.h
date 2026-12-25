@@ -102,7 +102,7 @@ enum xz_shell_hot_cue_auto_load { XZ_SHELL_HCAL_OFF, XZ_SHELL_HCAL_ON, XZ_SHELL_
 /* The stem buttons on PLAY, the MODERN interface's own setting (modern_stems; CLASSIC keeps stems_overlay):
    HIDDEN, rows
    below each deck's waveform (full 48 px, half 24 px), or rows at the outside edges (above deck 1,
-   below deck 2). Full rows are faders: slide a stem button sideways to set its level. */
+   below deck 2). The rows are faders: slide a stem button sideways to set its level. */
 enum xz_shell_stem_layout { XZ_SHELL_STEMS_HIDDEN, XZ_SHELL_STEMS_BELOW_FULL, XZ_SHELL_STEMS_BELOW_HALF,
  XZ_SHELL_STEMS_OUTSIDE_FULL, XZ_SHELL_STEMS_OUTSIDE_HALF, XZ_SHELL_STEMS_PADS, XZ_SHELL_STEM_LAYOUTS };
 /* PADS: small stem buttons in each deck's pad row beside its hot-cue lamps, no rows. The STEMS button steps
@@ -486,7 +486,7 @@ enum xz_shell_action_kind {
                               to deck at that memory point (CUE/LOOP LIST). Needs XZ_SHELL_CAP_CUE_LIST */
  XZ_SHELL_ACT_GRID_EDIT,   /* deck, id = enum xz_shell_grid_op. Needs XZ_SHELL_CAP_GRID_EDIT */
  XZ_SHELL_ACT_STEM_GAIN,   /* deck, id = stem (0 drums, 1 harmonics, 2 vocal), value = 0..XZ_SHELL_STEM_GAIN_MAX.
-                              Sent while a full-row stem button is slid; needs XZ_SHELL_CAP_STEM_GAIN */
+                              Sent while a stem row button is slid; needs XZ_SHELL_CAP_STEM_GAIN */
  XZ_SHELL_ACT_DECK_SELECT,  /* deck = the side (0: DECK 1 / 3, 1: DECK 2 / 4): that side's deck controls switch to
                               its other deck, as SHIFT pressed twice does (SHORTCUT DECK SELECT). Needs
                               XZ_SHELL_CAP_DECK_SELECT */

@@ -94,7 +94,7 @@ BELOW / FULL rows. Deck 1 plays its stems with INST muted. Deck 2 is bypassed an
 6 @ 690,200 BYPASS lit | Lit white, the deck plays the original track and every stem button goes dark. Tap again to hear the stems as you left them.
 ```
 
-On full-height rows each stem button is also a fader. Put a finger on it and slide right to raise the level or left to lower it. One button's width covers the whole range. A tap without a slide toggles the mute. Half-height rows and the small buttons beside the hot cues mute only.
+On the stem rows, at full or half height, each stem button is also a fader. Put a finger on it and slide right to raise the level or left to lower it. One button's width covers the whole range. The fill and the percentage follow your finger. A tap without a slide toggles the mute. The small buttons beside the hot cues mute only.
 
 In 2 DECKS, **STEMS** in the top bar steps through six layouts in this order: beside the hot cues, below each deck at full height, below at half height, at the outer edges at full height, at the outer edges at half height, and hidden. You can also pick one in MODS under **STEMS**. MODERN keeps its own layout (`modern_stems`), so switching to CLASSIC and back does not change it. The default is the small buttons beside the hot cues.
 
@@ -148,7 +148,7 @@ In a 4 DECKS view the lanes are too short for the layouts, so **STEMS** is a swi
 ```nav nav-a-four-stems Stem buttons in 4 DECKS {modern}
 ```
 
-A deck whose track has no prepared stems shows no stem buttons in 4 DECKS, and its waveform keeps the whole lane. The buttons appear when you load a track with stems, on any of the four decks. [Four decks](four-decks) has pictures.
+A deck whose track has no prepared stems shows no stem buttons in 4 DECKS, and its waveform keeps the whole lane. The buttons appear when you load a track with stems, on any of the four decks. They work as in 2 DECKS: tap to mute, slide sideways to set the level. [Four decks](four-decks) has pictures.
 
 ### CLASSIC stem rows {classic}
 

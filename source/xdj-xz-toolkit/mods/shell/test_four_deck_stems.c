@@ -3,7 +3,8 @@
 #endif
 /* The STEMS button in four lanes: one press hides every stem button, the next shows them, and the 2 DECKS
    layout neither changes nor applies there. A deck whose track has no stems shows no stem row and keeps its
-   whole lane, on every deck, and its row appears once a track with stems loads. Two lanes keep stepping. */
+   whole lane, on every deck, and its row appears once a track with stems loads. The half rows are faders on all
+   four decks. Two lanes keep stepping. */
 #include "four_deck_fixtures.h"
 #include "../ui/wave_viewport.h"
 #include "shell_internal.h"
@@ -157,10 +158,104 @@ static void test_two_decks_unchanged(void) {
  puts("PASS two lanes: STEMS steps the six layouts as before, untouched by the four-lane choice");
 }
 
+static size_t touch(struct xz_shell *u, const struct xz_shell_model *m, enum xz_shell_event_kind kind, int x, int y) {
+ memset(out,0,sizeof out);
+ return xz_shell_input(u,m,&(struct xz_shell_event){kind,x,y,0,0,-1},out);
+}
+static int count(const uint16_t *f, struct xz_shell_rect r, uint32_t c) {
+ int n=0;
+ for(int y=r.y;y<r.y+r.h;y++)for(int x=r.x;x<r.x+r.w;x++)n+=px(f,x,y)==rgb565(c);
+ return n;
+}
+/* All four decks with stems, BYPASS in the row or not (it narrows the stem buttons). */
+static void faders(struct xz_shell_model *m, int bypass) {
+ model(m,XZ_SHELL_STEMS_PADS);
+ if(bypass)m->capabilities|=XZ_SHELL_CAP_STEM_BYPASS;
+ for(int d=0;d<4;d++){
+  stems(m,d,1);
+  if(bypass)m->deck[d].known|=XZ_SHELL_KNOWN(XZ_SHELL_F_STEM_BYPASS);
+  for(int s=0;s<3;s++)m->deck[d].stem_gain[s]=50;
+ }
+}
+static void test_half_row_faders(void) {
+ struct xz_shell u;xz_shell_init(&u);
+ struct xz_shell_model m;
+ for(int bypass=0;bypass<2;bypass++)for(int order=0;order<2;order++)for(int d=0;d<4;d++)for(int s=0;s<3;s++){
+  faders(&m,bypass);m.wave_order=order;
+  struct xz_shell_rect row=xz_shell_stem_row(&m,d),b=xz_shell_stem_button(&u,&m,d,s);
+  assert(sh_play_four(&u,&m)&&row.h==24&&b.h==44&&(xz_shell_bypass_button(&u,&m,d).w>0)==bypass);
+  int mid=b.x+b.w/2,y=row.y+row.h/2;
+  /* A tap, still or with less than a slide's travel, toggles the mute on release, and back. */
+  for(int muted=0;muted<2;muted++)for(int dx=-7;dx<=7;dx+=7){
+   m.deck[d].stem_muted=(uint8_t)(muted<<s);
+   assert(touch(&u,&m,XZ_SHELL_TOUCH_DOWN,mid,y)==0&&touch(&u,&m,XZ_SHELL_TOUCH_MOVE,mid+dx,y)==0);
+   assert(touch(&u,&m,XZ_SHELL_TOUCH_UP,mid+dx,y)==1&&out[0].kind==XZ_SHELL_ACT_STEM_MUTE&&out[0].deck==d&&out[0].id==s&&out[0].value==!muted);
+  }
+  m.deck[d].stem_muted=0;
+  /* A slide follows the finger pixel by pixel over the whole range, one way and back, never a jump of more than
+     a step or two, and only ever this deck's stem. */
+  assert(touch(&u,&m,XZ_SHELL_TOUCH_DOWN,mid,y)==0);
+  int last=50,low=50,high=50;
+  for(int leg=0;leg<3;leg++)for(int i=0;i<=b.w;i++){
+   int dx=leg==0?i*(b.w/2+2)/b.w:leg==1?(b.w/2+2)-i*(b.w+4)/b.w:-(b.w/2+2)+i*(b.w/2+2)/b.w;
+   size_t n=touch(&u,&m,XZ_SHELL_TOUCH_MOVE,mid+dx,y);
+   if(!n)continue;
+   assert(n==1&&out[0].kind==XZ_SHELL_ACT_STEM_GAIN&&out[0].deck==d&&out[0].id==s&&out[0].value>=0&&out[0].value<=XZ_SHELL_STEM_GAIN_MAX);
+   int step=out[0].value-last;
+   assert(low==50&&high==50?step>=-5&&step<=5:step>=-2&&step<=2); /* the first step covers the threshold */
+   last=out[0].value;m.deck[d].stem_gain[s]=(uint8_t)last;
+   if(last<low)low=last;if(last>high)high=last;
+  }
+  assert(low==0&&high==XZ_SHELL_STEM_GAIN_MAX&&last==50);
+  assert(touch(&u,&m,XZ_SHELL_TOUCH_UP,mid,y)==0&&m.deck[d].stem_muted==0);
+  for(int k=0;k<4;k++)for(int t=0;t<3;t++)assert(m.deck[k].stem_gain[t]==50);
+  /* The level is the lit part of the button's 24 px row, in proportion, clear of the outline; nothing of it above. */
+  uint32_t bright=sh_stem_bright(&m,s),dark=sh_stem_dark(bright),fill=xz_blend(dark,bright,90);
+  struct xz_shell_rect line={b.x+1,row.y+3,b.w-2,1},above={b.x,b.y,b.w,row.y-b.y};
+  int lit[3];
+  static const int levels[3]={0,50,100};
+  for(int i=0;i<3;i++){
+   m.deck[d].stem_gain[s]=(uint8_t)levels[i];render(&u,&m,i==1?other:pixels);
+   lit[i]=count(i==1?other:pixels,line,fill);
+  }
+  assert(lit[0]==0&&lit[2]==b.w-2&&lit[1]==(b.w-2)/2);
+  render(&u,&m,pixels);assert(same(pixels,other,above));
+  /* The number is there, right of the name and clear of it at its widest, and changes with the level. */
+  const struct xz_canvas none={NULL,XZ_SHELL_WIDTH,XZ_SHELL_WIDTH,XZ_SHELL_HEIGHT,XZ_THEME_FLAGSHIP};
+  static const char *const names[3]={"DRUMS","INST","VOCAL"};
+  int number=sh_text_width(none,"100%",SH_SMALL),name=sh_text_width(none,names[s],SH_SMALL);
+  assert((b.w-name)/2>=number+8+8);
+  struct xz_shell_rect at={b.x+b.w-8-number,row.y+4,number,row.h-8};
+  /* (the font is antialiased: its pixels are whatever is not the plain background, the fill at 100 %, the dark
+     interior at 50 %) */
+  int all=at.w*at.h;
+  assert(all-count(pixels,at,fill)>60&&all-count(other,at,dark)>60&&!same(pixels,other,at));
+  /* Muted: grey, no fill, the number stays; BYPASS the same. */
+  m.deck[d].stem_muted=(uint8_t)(1u<<s);render(&u,&m,pixels);
+  assert(count(pixels,line,fill)==0&&count(pixels,at,0x161616)<all-60&&count(pixels,at,0x161616)>all/4);
+  if(bypass){m.deck[d].stem_muted=0;m.deck[d].stem_bypass=1;render(&u,&m,pixels);assert(count(pixels,line,fill)==0);}
+ }
+ /* What takes the buttons away under the finger ends the slide: STEMS hides them, the track goes, or live stems for
+    the next track are on their way (its bar keeps a half row, with no buttons in it). */
+ for(int d=0;d<4;d++)for(int why=0;why<4;why++){
+  faders(&m,0);
+  struct xz_shell_rect b=xz_shell_stem_button(&u,&m,d,0);int mid=b.x+b.w/2,y=b.y+b.h/2;
+  touch(&u,&m,XZ_SHELL_TOUCH_DOWN,mid,y);assert(touch(&u,&m,XZ_SHELL_TOUCH_MOVE,mid+30,y)==1);
+  if(why==0)m.four_stems_hidden=1;
+  else if(why==1)stems(&m,d,0);
+  else if(why==2)m.deck[d].caps_off|=XZ_SHELL_CAP_STEM_GAIN;
+  else{m.deck[d].known|=XZ_SHELL_KNOWN(XZ_SHELL_F_LIVE_NOTE);snprintf(m.deck[d].live_note,sizeof m.deck[d].live_note,"LIVE STEMS");m.deck[d].live_note_level=1;
+   assert(xz_shell_stem_row(&m,d).h==24&&xz_shell_stem_button(&u,&m,d,0).h==0);}
+  assert(touch(&u,&m,XZ_SHELL_TOUCH_MOVE,mid+60,y)==0&&touch(&u,&m,XZ_SHELL_TOUCH_UP,mid+60,y)==0);
+ }
+ puts("PASS four-lane faders: every stem on all four decks slides 0-100 % and back, taps mute, fill and number follow the level");
+}
+
 int main(void) {
  fx_track_build(&track,7);
  test_one_press_each();
  test_no_stems_full_lane();
  test_two_decks_unchanged();
+ test_half_row_faders();
  return 0;
 }
