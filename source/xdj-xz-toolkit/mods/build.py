@@ -152,10 +152,23 @@ def build_stream_neon(output: pathlib.Path, arm_gcc: str | None, wsl_distro: str
             "neon_multiply_adds": neon, "source_sha256": hashlib.sha256(source.read_bytes()).hexdigest()}
 
 
-def build_mp3_vfp(output: pathlib.Path, arm_gcc: str | None, wsl_distro: str) -> dict:
-    """Keep the base ARM ABI while compiling MP3 arithmetic to VFP instructions."""
-    source = ROOT / "audio/stem_mp3.c"
-    target = output / "stem-mp3-vfp.o"
+# Single-precision helpers of the ARM run-time ABI: an object that imports one does that operation in software.
+SOFT_FLOAT_HELPERS = {"__aeabi_" + name for name in (
+    "fadd", "fsub", "frsub", "fmul", "fdiv", "fcmpeq", "fcmplt", "fcmple", "fcmpge", "fcmpgt", "fcmpun",
+    "cfcmpeq", "cfcmple", "cfrcmple", "i2f", "ui2f", "f2iz", "f2uiz", "f2d", "d2f")}
+
+
+def build_audio_neon(output: pathlib.Path, arm_gcc: str | None, wsl_distro: str, name: str, target_name: str,
+                     arithmetic: tuple[str, ...], neon_minimum: int = 0, flags: tuple[str, ...] = ()) -> dict:
+    """One audio source by ARM GCC with VFP/NEON in the base (softfp) calling convention, so it links with the zig
+    objects and is called by them unchanged. zig builds the same sources soft-float (a library call per operation)
+    and crashes on the dr_libs decoders with softfp.
+
+    arithmetic: instruction prefixes of which the object must hold at least one (its sample loop in hardware);
+    neon_minimum: least number of NEON (q or d vector) float instructions, for sources with NEON code of their own.
+    Built against the unit's glibc 2.13 ABI, as build_stream_neon."""
+    source = ROOT / name
+    target = output / target_name
     compiler = arm_gcc or shutil.which("arm-linux-gnueabi-gcc")
     if compiler:
         command = [compiler]
@@ -165,41 +178,62 @@ def build_mp3_vfp(output: pathlib.Path, arm_gcc: str | None, wsl_distro: str) ->
         def linux(path: pathlib.Path) -> str:
             value = str(path.resolve()).replace("\\", "/")
             if len(value) < 3 or value[1:3] != ":/":
-                raise ValueError("The WSL MP3 compiler requires a local drive path")
+                raise ValueError("The WSL ARM compiler requires a local drive path")
             return "/mnt/" + value[0].lower() + value[2:]
         source_arg, target_arg = linux(source), linux(target)
     else:
-        raise ValueError("MP3 needs arm-linux-gnueabi-gcc; pass --arm-gcc with its executable")
-    version = subprocess.run(command + ["--version"], check=True, capture_output=True,
-                             text=True).stdout.splitlines()[0]
+        raise ValueError(name + " needs arm-linux-gnueabi-gcc; pass --arm-gcc with its executable")
+    version = subprocess.run(command + ["--version"], check=True, capture_output=True, text=True).stdout.splitlines()[0]
     subprocess.run(command + [
-        "-mcpu=cortex-a9", "-marm", "-mfpu=vfpv3", "-mfloat-abi=softfp",
-        "-O2", "-std=c11", "-fPIC", "-fvisibility=hidden", "-ffp-contract=off",
-        "-c", source_arg, "-o", target_arg], check=True)
+        "-U_TIME_BITS", "-U_FILE_OFFSET_BITS", "-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=0", "-fno-stack-protector",
+        "-mcpu=cortex-a9", "-marm", "-mfpu=neon", "-mfloat-abi=softfp", "-O2", "-std=c11", "-Wall", "-Wextra", "-Werror",
+        "-fPIC", "-fvisibility=hidden", "-ffp-contract=off", *flags, "-c", source_arg, "-o", target_arg], check=True)
     with target.open("rb") as stream:
         elf = ELFFile(stream)
         if elf.elfclass != 32 or elf["e_machine"] != "EM_ARM" or elf["e_flags"] & 0x400:
-            raise ValueError("MP3 object must use the ARM32 base calling convention")
+            raise ValueError(name + " object must use the ARM32 base calling convention")
         symbols = elf.get_section_by_name(".symtab")
-        undefined = {s.name for s in symbols.iter_symbols() if s["st_shndx"] == "SHN_UNDEF"}
-        if undefined & {"__aeabi_fadd", "__aeabi_fsub", "__aeabi_fmul", "__aeabi_fdiv"}:
-            raise ValueError("MP3 arithmetic fell back to software floating point")
+        undefined = {s.name for s in symbols.iter_symbols() if s["st_shndx"] == "SHN_UNDEF" and s.name}
+        # fopen64 (stem_decode.c asks for 64-bit offsets) is in glibc 2.13; the stat family of a newer glibc is not.
+        foreign = sorted(n for n in undefined if n.endswith(("_time64", "_chk")) or
+                         n.startswith(("__isoc23_", "__stack_chk", "__clock_gettime64")) or
+                         n in {"fcntl64", "fstat64", "lstat64", "stat64", "fstatfs64"})
+        if foreign:
+            raise ValueError(f"{name} object needs symbols the unit's glibc 2.13 lacks: {foreign}")
+        soft = sorted(undefined & SOFT_FLOAT_HELPERS)
+        if soft:
+            raise ValueError(f"{name} arithmetic fell back to software floating point: {soft}")
         decoder = Cs(CS_ARCH_ARM, CS_MODE_ARM)
-        floating = 0
+        hardware = neon = 0
         for symbol in symbols.iter_symbols():
             if symbol["st_info"]["type"] != "STT_FUNC" or not isinstance(symbol["st_shndx"], int):
                 continue
             section = elf.get_section(symbol["st_shndx"])
             start = symbol["st_value"] - section["sh_addr"]
             for instruction in decoder.disasm(section.data()[start:start + symbol["st_size"]], symbol["st_value"]):
-                floating += instruction.mnemonic.startswith(("vadd.f32", "vsub.f32", "vmul.f32", "vmla.f32"))
-        if not floating:
-            raise ValueError("MP3 object contains no verified VFP arithmetic")
-    return {"object": target.name, "sha256": hashlib.sha256(target.read_bytes()).hexdigest(),
-            "compiler": version, "vfp_arithmetic_instructions": floating,
-            "calling_convention": "ARM base ABI", "floating_point": "VFPv3",
-            "source_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
-            "decoder_header_sha256": hashlib.sha256((ROOT / "audio/vendor/dr_libs/dr_mp3.h").read_bytes()).hexdigest()}
+                hardware += instruction.mnemonic.startswith(arithmetic)
+                neon += ".f32" in instruction.mnemonic and instruction.op_str.startswith(("q", "d"))
+        if not hardware:
+            raise ValueError(name + " object contains no verified VFP arithmetic")
+        if neon < neon_minimum:
+            raise ValueError(f"{name} object has {neon} NEON float instructions; its NEON code was expected")
+    return {"object": target.name, "sha256": hashlib.sha256(target.read_bytes()).hexdigest(), "compiler": version,
+            "vfp_arithmetic_instructions": hardware, "neon_float_instructions": neon,
+            "calling_convention": "ARM base ABI", "floating_point": "NEON/VFPv3",
+            "source_sha256": hashlib.sha256(source.read_bytes()).hexdigest()}
+
+
+_FLOAT_ARITHMETIC = ("vadd.f32", "vsub.f32", "vmul.f32", "vmla.f32")
+# NDEBUG where zig built the source before: it sets that at -O2, and an assertion must not become able to abort the
+# player. GCC makes one fixed-point vcvt of the scale and conversion in the transport's pack_block.
+AUDIO_OBJECTS = {
+    "mp3": dict(name="audio/stem_mp3.c", target_name="stem-mp3-neon.o", arithmetic=_FLOAT_ARITHMETIC, neon_minimum=100),
+    "decode": dict(name="audio/stem_decode.c", target_name="stem-decode-neon.o", arithmetic=_FLOAT_ARITHMETIC,
+                   neon_minimum=16, flags=("-DNDEBUG",)),
+    "mix": dict(name="audio/stem_mix.c", target_name="stem-mix-vfp.o", arithmetic=_FLOAT_ARITHMETIC, flags=("-DNDEBUG",)),
+    "transport": dict(name="audio/usb_transport/usb_transport.c", target_name="usb-transport.o", arithmetic=("vcvt.s32.f32",),
+                      flags=("-DNDEBUG", "-Dclock_gettime=xz_usb_clock_gettime")),
+}
 
 
 RUNTIME_IMAGE_BASE = 0x26000000
@@ -285,7 +319,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--zig", default=shutil.which("zig"))
     parser.add_argument("--output", type=pathlib.Path, required=True)
-    parser.add_argument("--arm-gcc", help="ARM EABI GCC executable for the VFP MP3 decoder")
+    parser.add_argument("--arm-gcc", help="ARM EABI GCC executable for the VFP/NEON audio objects")
     parser.add_argument("--wsl-distro", default="Ubuntu", help="WSL distribution used for ARM GCC on Windows")
     parser.add_argument("--jog-display-proof", action="store_true",
                         help="Include bounded Jog LCD diagnostic counters in a private trial build")
@@ -317,11 +351,14 @@ def main() -> None:
     args.output.mkdir(parents=True, exist_ok=True)
     destination = args.output.resolve() / "libxz-mods-development.so"
     compiler = shutil.which(args.zig) or str(pathlib.Path(args.zig).resolve())
-    mp3_build = build_mp3_vfp(args.output.resolve(), args.arm_gcc, args.wsl_distro)
-    mp3_object = args.output.resolve() / mp3_build["object"]
-    # Keep the qualified legacy decoder compilation unchanged. LLVM 21 crashes
-    # when compiling its dr_libs paths with softfp. Only the new streaming math
-    # needs VFP; softfp retains the same function-call ABI as the legacy objects.
+    # Audio decode and mix loops by ARM GCC (AUDIO_OBJECTS).
+    audio_builds = {key: build_audio_neon(args.output.resolve(), args.arm_gcc, args.wsl_distro, **options)
+                    for key, options in AUDIO_OBJECTS.items()}
+    mp3_object, decode_object, mix_object, transport_object = (
+        args.output.resolve() / audio_builds[key]["object"] for key in ("mp3", "decode", "mix", "transport"))
+    for built in audio_builds.values():
+        print(f"{built['object']}: {built['vfp_arithmetic_instructions']} VFP/NEON arithmetic, "
+              f"{built['neon_float_instructions']} NEON float instructions, no software float")
     # The stem stream by ARM GCC with NEON (build_stream_neon): zig made scalar VFP of its NEON code.
     stream_build = build_stream_neon(args.output.resolve(), args.arm_gcc, args.wsl_distro)
     stream_object = args.output.resolve() / stream_build["object"]
@@ -340,19 +377,15 @@ def main() -> None:
                     "-mfloat-abi=softfp","-mfpu=vfpv3","-O2","-std=c11","-Wall","-Wextra","-Werror",
                     "-fPIC","-fvisibility=hidden","-c",str(ROOT/"audio/stem_media.c"),
                     "-o",str(media_object)],check=True)
-    # DECK 3/4: the resampler runs per output frame, so VFP like the stem decoder. The transport copy stays
-    # byte-identical; glibc 2.13 keeps clock_gettime in librt, so it calls extra_decks.c's syscall instead.
+    # DECK 3/4: the resampler runs per output frame, so VFP like the stem decoder. The transport source stays
+    # byte-identical; glibc 2.13 keeps clock_gettime in librt, so it calls extra_decks.c's syscall instead
+    # (AUDIO_OBJECTS: its float-to-24-bit packing runs per sample too).
     player_object=args.output.resolve()/"extra-player-vfp.o"
     subprocess.run([compiler,"cc","-target","arm-linux-gnueabi.2.13","-mcpu=cortex_a9",
                     "-mfloat-abi=softfp","-mfpu=vfpv3","-O2","-std=c11","-Wall","-Wextra","-Werror",
                     *player_defines(args),
                     "-fPIC","-fvisibility=hidden","-c",str(ROOT/"extra_player.c"),
                     "-o",str(player_object)],check=True)
-    transport_object=args.output.resolve()/"usb-transport.o"
-    subprocess.run([compiler,"cc","-target","arm-linux-gnueabi.2.13","-mcpu=cortex_a9",
-                    "-O2","-std=c11","-Wall","-Wextra","-Werror","-fPIC","-fvisibility=hidden",
-                    "-Dclock_gettime=xz_usb_clock_gettime","-c",str(ROOT/"audio/usb_transport/usb_transport.c"),
-                    "-o",str(transport_object)],check=True)
     # The native column drawer passes its zoom float in s0. Enable VFP so the
     # per-function aapcs-vfp attribute is honored; the library stays soft-float.
     layered_object = args.output.resolve() / "layered-wave-runtime.o"
@@ -454,7 +487,7 @@ def main() -> None:
                str(audio_runtime_object), str(ROOT / "audio/native_reader.c"),
                str(ROOT / "audio/trace.c"),
                str(ROOT / "ram/cache.c"), str(ROOT / "ram/budget.c"), str(ROOT / "ram/file.c"), str(ROOT / "ram/extra.c"), str(ROOT / "ram/decks.c"), str(ROOT / "ram/runtime.c"), str(ROOT / "ram/removal.c"), str(ROOT / "recorder_state.c"), str(ROOT / "ram/presentation.c"), str(ROOT / "ram/pin.c"),
-               str(ROOT / "audio/stem_cache.c"), str(ROOT / "audio/stem_mix.c"), str(ROOT / "audio/stem_decode.c"),
+               str(ROOT / "audio/stem_cache.c"), str(mix_object), str(decode_object),
                str(ROOT / "audio/overcue_file.c"), str(ROOT / "audio/foreign_stems.c"),
                str(mp3_object), str(media_object), str(stream_object), str(stem_wave_object), str(ROOT / "audio/stem_pool.c"),
                str(ROOT / "audio/vendor/miniz/miniz_tinfl.c"), str(ROOT / "audio/vendor/sha256/sha256.c"),
@@ -491,7 +524,9 @@ def main() -> None:
     result["jog_player_object_sha256"] = hashlib.sha256(player_object.read_bytes()).hexdigest()
     result["jog_travel_ms_per_rev"] = 1800
     result["jog_calibration"] = "provisional owner travel ratio; physical encoder counts not yet measured"
-    result["mp3_decoder"] = mp3_build
+    result["mp3_decoder"] = {**audio_builds["mp3"], "decoder_header_sha256":
+        hashlib.sha256((ROOT / "audio/vendor/dr_libs/dr_mp3.h").read_bytes()).hexdigest()}
+    result["audio_objects"] = {key: built for key, built in audio_builds.items() if key != "mp3"}
     vendor = ROOT.parent / "vendor"
     receiver = args.output.resolve() / "libxz-directfb-mods-test.so"
     subprocess.run([compiler, "cc", "-target", "arm-linux-gnueabi.2.13", "-mcpu=cortex_a9",
@@ -521,15 +556,15 @@ def main() -> None:
         "cable-anim-test": [*(str(ROOT / "ui" / name) for name in ("ui_draw.c", "test_cable_anim.c")), "-lm"],
         "extra-player-test": ["-DXZ_XP_TEST_RENDER_HOOK", "-pthread", *(str(ROOT / name) for name in (
             "extra_player.c", "key/keyshift.c", "key/music.c", "key/control.c", "deck_select.c", "anlz_extra.c", "shell_analysis.c", "ui/layered_wave_source.c", "ui/layered_wave.c",
-            "audio/stem_media.c", "audio/stem_decode.c", "test_extra_player.c")), str(mp3_object), "-lm"],
+            "audio/stem_media.c", "test_extra_player.c")), str(decode_object), str(mp3_object), "-lm"],
         "settings-test": [str(ROOT / "settings.c"), str(ROOT / "tests/test_settings.c")],
         "recorder-poll-test": ["-DXZ_RECORDER_POLL_HOST", str(ROOT / "recorder_poll.c"), str(ROOT / "ui/rec_mark.c"),
                                str(ROOT / "ui/ui_draw.c"), str(ROOT / "test_recorder_poll.c")],
         "my-settings-test": [str(ROOT / "my_settings.c"), str(ROOT / "test_my_settings.c")],
         "native-decode-test": [str(ROOT / "cue/native.c"), str(ROOT / "cue/test_native_decode.c")],
         "stem-test": ["-I" + str(ROOT / "audio"), str(ROOT / "audio/stem_cache.c"),
-                      str(ROOT / "audio/stem_mix.c"), str(ROOT / "audio/tests/test_stems.c"), "-lm"],
-        "decode-test": ["-I" + str(ROOT / "audio"), str(ROOT / "audio/stem_decode.c"),
+                      str(mix_object), str(ROOT / "audio/tests/test_stems.c"), "-lm"],
+        "decode-test": ["-I" + str(ROOT / "audio"), str(decode_object),
                         str(ROOT / "audio/tests/test_decode.c"), "-lm"],
         "shell-runtime-test": [*(str(ROOT / "shell" / name) for name in SHELL_SOURCES), str(ROOT / "shell_runtime_core.c"),
                                str(ROOT / "shell_library.c"), str(ROOT / "usb_folders.c"), str(ROOT / "usb_file_info.c"), str(ROOT / "shell_playlists.c"), str(ROOT / "pdb/pdb.c"), str(ROOT / "onelib/onelib.c"), str(ROOT / "onelib/onelib_crypto.c"), str(ROOT / "test_shell_runtime.c")],
