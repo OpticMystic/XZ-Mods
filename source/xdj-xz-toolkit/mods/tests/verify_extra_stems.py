@@ -48,15 +48,16 @@ def write_wav(path, pcm):
         w.setnchannels(2), w.setsampwidth(2), w.setframerate(44100), w.writeframes(pcm.tobytes())
 
 
-def bundle(root, parts, lead=0):
-    """A four-file 44.1 kHz FLAC set for root/Contents/a/full.wav, starting lead frames late."""
-    source = root / 'Contents/a/full.wav'
-    write_wav(source, add(*parts))
+def bundle(root, parts, lead=0, name='full.wav'):
+    """A four-file 44.1 kHz FLAC set for root/Contents/a/<name>, starting lead frames late."""
+    source = root / 'Contents/a' / name
+    if name.endswith('.wav'):
+        write_wav(source, add(*parts))
     folder = root / 'CDJMODS/stems/0123456789abcdef'
     folder.mkdir(parents=True)
     silence = array.array('h', bytes(lead * 4))
     roles = {}
-    for name, pcm in (('drums', parts[0]), ('harmonics', parts[1]), ('vocal', parts[2]), ('full-mix', add(*parts))):
+    for role, pcm in (('drums', parts[0]), ('harmonics', parts[1]), ('vocal', parts[2]), ('full-mix', add(*parts))):
         raw = (silence + pcm).tobytes()
         pages = [raw[i:i + 131072] for i in range(0, len(raw), 131072)]
         packed = [zlib.compress(page, 0) for page in pages]
@@ -65,12 +66,12 @@ def bundle(root, parts, lead=0):
         for page, part in zip(pages, packed):
             table += struct.pack('>QII', offset, len(part), len(page)) + hashlib.sha256(page).digest()
             offset += len(part)
-        (folder / f'stems-sidecar-{name}.s16le.pgz').write_bytes(table + b''.join(packed))
-        roles[name] = {'loudness_gain': 1, 'bytes': len(raw), 'page_table_sha256': hashlib.sha256(table).hexdigest()}
+        (folder / f'stems-sidecar-{role}.s16le.pgz').write_bytes(table + b''.join(packed))
+        roles[role] = {'loudness_gain': 1, 'bytes': len(raw), 'page_table_sha256': hashlib.sha256(table).hexdigest()}
     (root / 'CDJMODS/index.json').write_text(json.dumps({'schema': 'overcue-index/1', 'tracks': {
-        '1': {'file_path': '/Contents/a/full.wav', 'bundle': folder.name}}}))
+        '1': {'file_path': '/Contents/a/' + name, 'bundle': folder.name}}}))
     (folder / 'overcue-manifest.json').write_text(json.dumps({
-        'schema': 'overcue-stems/4', 'runtime': {'sample_rate': 96000, 'channels': 2, 'format': 's16le', 'frames': FRAMES + lead},
+        'schema': 'overcue-stems/4', 'runtime': {'sample_rate': 96000, 'channels': 2, 'format': 's16le', 'frames': len(raw) // 4},
         'source': {'sha256': hashlib.sha256(source.read_bytes()).hexdigest()}, 'roles': roles}))
     repack(source, folder, rate=44100)
     return folder
@@ -92,6 +93,21 @@ def make(folder):
     data = bytearray(broken.read_bytes())
     data[40] ^= 255
     broken.write_bytes(data)
+    # An MP3 with an info frame, and a set made from its decode as OverCue makes one. The deck counts the info frame's
+    # 1152 frames in front, as the stock player does (audio/stem_media.c); the set does not.
+    mp3 = folder / 'mp3/Contents/a/full.mp3'
+    mp3.parent.mkdir(parents=True)
+    ffmpeg = ['ffmpeg', '-hide_banner', '-loglevel', 'error']
+    subprocess.run([*ffmpeg, '-f', 's16le', '-ar', '44100', '-ac', '2', '-i', 'pipe:0', '-c:a', 'libmp3lame', '-b:a', '320k', str(mp3)],
+                   input=add(*parts).tobytes(), check=True)
+    full = array.array('h')
+    full.frombytes(subprocess.run([*ffmpeg, '-i', str(mp3), '-f', 's16le', '-ar', '44100', '-ac', '2', 'pipe:1'],
+                                  capture_output=True, check=True).stdout)
+    count = len(full)
+    harmonics, vocal = (array.array('h', (v >> 2 for v in (part + part)[:count])) for part in parts[1:])
+    drums = array.array('h', (max(-32768, min(32767, f - h - v)) for f, h, v in zip(full, harmonics, vocal)))
+    bundle(folder / 'mp3', (drums, harmonics, vocal), name='full.mp3')
+    (folder / 'mp3/vocal.s16').write_bytes(vocal.tobytes())
     (folder / 'made').write_text('1')
 
 

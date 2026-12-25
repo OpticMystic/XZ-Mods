@@ -113,8 +113,8 @@ static void consume(double frames){
 static char root[600];static struct xz_xp_players *p;
 static float *part[3];static size_t part_frames; /* drums, harmonics, vocals as written by the fixture */
 static int resolve(int source,uint32_t id,struct xz_extra_track *o){
- static const char *const file[]={"","one/Contents/a/full.wav","one/Contents/a/novox.wav","late/Contents/a/full.wav","bad/Contents/a/full.wav"};
- if(id<1||id>4)return -1;
+ static const char *const file[]={"","one/Contents/a/full.wav","one/Contents/a/novox.wav","late/Contents/a/full.wav","bad/Contents/a/full.wav","mp3/Contents/a/full.mp3"};
+ if(id<1||id>5)return -1;
  memset(o,0,sizeof *o);o->source=source;o->track_id=id;o->track_bpm_x100=12000;
  snprintf(o->path,sizeof o->path,"%s/%s",root,file[id]);snprintf(o->title,sizeof o->title,"T%u",id);return 0;
 }
@@ -314,6 +314,27 @@ static void loads_and_fallback(void){
  char json[2048];size_t n=xz_extra_stems_status_json(json,sizeof json);assert(n&&json[0]=='['&&json[n-1]==']'&&!xz_extra_stems_status_json(json,40));
  printf("PASS new track at unity, stale commands, no set, damaged set, USB STEMS off and on\n");
 }
+/* An MP3: the deck's timeline has the info frame in front, the set's does not. */
+static void mp3(void){
+ char name[700];snprintf(name,sizeof name,"%s/mp3/vocal.s16",root);FILE *f=fopen(name,"rb");assert(f);
+ fseek(f,0,SEEK_END);size_t frames=(size_t)ftell(f)/4;rewind(f);int16_t *vocal=malloc(frames*4);
+ assert(fread(vocal,4,frames,f)==frames);fclose(f);
+ load(0,5);ready(0);
+ struct xz_audio_status s;xz_extra_stems_get_status(0,&s);struct xz_extra_stem_controls c=stems(0);
+ long offset=lround(s.aligned_milli/1000.0);
+ printf("  MP3 lined up at the load, before PLAY: %.3f frames\n",(double)s.aligned_milli/1000);
+ assert(s.aligned_from==XZ_OC_ALIGNED_FILE&&abs(s.aligned_milli-(int)offset*1000)<=50&&offset==-1152);
+ for(unsigned r=0;r<2;r++)assert(xz_extra_stems_set_mute(0,c.generation,r,1));
+ struct xz_extra_decks v;xz_xp_read(p,&v);if(v.deck[0].master_tempo){key(0,XZ_EXTRA_IN_MASTER_TEMPO,1,0);run(4);}
+ key(0,XZ_EXTRA_IN_SEEK,1,4000);key(0,XZ_EXTRA_IN_PLAY,1,0);run(60);
+ struct xz_xp_debug at;xz_xp_debug(p,0,&at);forget();run(100);
+ double cross=0,mine=0,theirs=0;
+ for(size_t i=0;i<k[0].n*2;i++){double a=k[0].out[i],b=vocal[((long)at.position+offset)*2+(long)i]/32768.;cross+=a*b;mine+=a*a;theirs+=b*b;}
+ printf("  vocal solo of the MP3 against the set's vocal: correlation %.6f, level %.4f\n",cross/sqrt(mine*theirs),sqrt(mine/theirs));
+ assert(cross/sqrt(mine*theirs)>.9999&&fabs(sqrt(mine/theirs)-1)<.01);
+ key(0,XZ_EXTRA_IN_PLAY,1,0);run(100);free(vocal);
+ printf("PASS MP3: lined up from the file at the load, solo at the exact frame\n");
+}
 /* The runtime's shape: both deck workers, the loader, the stem worker, and a DJ pressing everything. */
 static void threaded(void){
  threads=1;for(int d=0;d<2;d++)k[d].keep=0;
@@ -350,7 +371,7 @@ int main(int argc,char **argv){
  xz_xp_step(p,0);xz_xp_step(p,1);
  if(!only_threads){
   locked_everywhere();printf("PASS DECK 3 with vocals muted equals the file without vocals, sample for sample\n");
-  click_free();master_tempo_mute();loads_and_fallback();
+  click_free();master_tempo_mute();loads_and_fallback();mp3();
  }
  threaded();
  assert(atomic_load(&stem_calls)>1000);
