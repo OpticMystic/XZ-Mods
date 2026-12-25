@@ -51,6 +51,11 @@ extern int xz_runtime_bench_transport(int,int,int32_t) __attribute__((weak));
 #pragma weak xz_shart_clear
 #pragma weak xz_shart_query
 #pragma weak xz_shart_revision
+#pragma weak xz_shart_on_file
+#pragma weak xz_shart_file
+#include "jog_display_runtime.h"
+#pragma weak xz_jog_display_runtime_set_artwork
+#pragma weak xz_jog_display_runtime_set_mode
 extern int xz_mods_is_off(void) __attribute__((weak));
 #include "usb_folders.h"
 #include "usb_file_info.h"
@@ -583,6 +588,16 @@ static const uint16_t *lookup_art_buf(int slot, uint64_t gen, uint32_t track_id,
  if(st==XZ_SHART_HIT&&side>0){key->valid=1;key->side=side;if(side_out)*side_out=side;return buf;}
  if(st==XZ_SHART_BUSY&&key->valid&&key->side>0){if(side_out)*side_out=key->side;return buf;}
  return NULL;
+}
+/* The covers of DECK 3 and 4 on the jog displays. The owner tick asks once per load; the artwork worker reads and
+   checks the file and hands it over. The load's identity travels with the request, so a late answer for an earlier
+   track is never shown (jog_display_runtime.c compares it with the deck on every frame). Tick only. */
+static struct { uint32_t content; int source; uint64_t media; unsigned missed, purge; } jog_art[XZ_EXTRA_DECKS];
+static unsigned jog_art_purge[2]; /* atomic: the worker let go of this slot's files, so a waiting request is gone */
+static void jog_art_ready(void *unused,int deck,const uint64_t cookie[2],const uint8_t *bytes,size_t len) {
+ (void)unused;
+ struct xz_jog_art_key key={.content=(uint32_t)cookie[0],.source=(int)(cookie[0]>>32),.media_generation=cookie[1]};
+ if(xz_jog_display_runtime_set_artwork)(void)xz_jog_display_runtime_set_artwork(deck,&key,bytes,(uint32_t)len);
 }
 static void refuse(void);
 static void ts_remember_locked(int d, const struct xz_shell_action *a); /* TRACK SEARCH over MODERN's list */
@@ -1141,6 +1156,7 @@ static int util_on_air_display=-1; /* UTILITY ON AIR DISPLAY: -1 unread, 0 OFF, 
 static int util_hot_cue_color=-1; /* UTILITY HOT CUE COLOR: -1 unread, 0 OFF, 1 ON; atomic, for the deck 3/4 pads */
 static int util_hot_cue_auto_load=-1; /* UTILITY HOT CUE AUTO LOAD getter value, -1 unread; atomic, for decks 3/4 */
 static int util_auto_cue_level=-1; /* UTILITY AUTO CUE LEVEL getter value (0..7 dB levels, 8 MEMORY), -1 unread */
+static int util_jog_display=-1; /* UTILITY JOG DISPLAY MODE getter value (enum xz_jd_setting), -1 unread; atomic */
 static int util_slip_flashing=-1; /* UTILITY SLIP FLASHING: -1 unread, 0 OFF, 1 ON; atomic, for the deck 3/4 lamps */
 static void fill_settings(void) {
  const struct xz_shell_settings *s=&model.settings;
@@ -1172,6 +1188,8 @@ static void fill_settings(void) {
  __atomic_store_n(&util_hot_cue_color,hc>=0&&util.known[hc]?util.raw[hc]==1:-1,__ATOMIC_RELEASE);
  int sf=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_SLIP_FLASHING);
  __atomic_store_n(&util_slip_flashing,sf>=0&&util.known[sf]?util.raw[sf]==1:-1,__ATOMIC_RELEASE);
+ int jm=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_RT_JOG_DISPLAY_MODE);
+ __atomic_store_n(&util_jog_display,jm>=0&&util.known[jm]&&util.raw[jm]>=0&&util.raw[jm]<=3?(int)util.raw[jm]:-1,__ATOMIC_RELEASE);
  int oa=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_ON_AIR_DISPLAY);
  util_on_air_display=oa>=0&&util.known[oa]?util.raw[oa]==1:-1;
  int hl=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_HOT_CUE_AUTO_LOAD);
@@ -2248,6 +2266,7 @@ static void scan_usb(void) {
   if(!same_mount&&xz_plus_rows_clear_slot)xz_plus_rows_clear_slot((int)slot);
   if((!same_mount||!next)&&art_ctx&&xz_shart_invalidate_slot){
    xz_shart_invalidate_slot(art_ctx,(int)slot);
+   __atomic_add_fetch(&jog_art_purge[slot],1u,__ATOMIC_ACQ_REL);
    for(int i=0;i<XZ_SHELL_BROWSE_WINDOW;i++)if(row_art_key[i].slot==(int)slot)row_art_key[i].valid=0;
    for(int d=0;d<XZ_SHELL_DECKS;d++)if(deck_art_key[d].slot==(int)slot)deck_art_key[d].valid=0;
    if(highlight_art_key.slot==(int)slot)highlight_art_key.valid=0;
@@ -3939,6 +3958,7 @@ static void native_quantize_refresh(int force){
  if(xz_native_led_set_hot_cue_color)xz_native_led_set_hot_cue_color(__atomic_load_n(&util_hot_cue_color,__ATOMIC_ACQUIRE));
  {int sf=__atomic_load_n(&util_slip_flashing,__ATOMIC_ACQUIRE);
   if(sf>=0&&xz_native_led_set_slip_flashing)xz_native_led_set_slip_flashing(sf);}
+ if(xz_jog_display_runtime_set_mode)xz_jog_display_runtime_set_mode(__atomic_load_n(&util_jog_display,__ATOMIC_ACQUIRE));
  {int hl=__atomic_load_n(&util_hot_cue_auto_load,__ATOMIC_ACQUIRE);
   if(hl>=0&&xz_extra_decks_set_hot_cue_auto_load)xz_extra_decks_set_hot_cue_auto_load(hl);}
  {int al=__atomic_load_n(&util_auto_cue_level,__ATOMIC_ACQUIRE);
@@ -5243,12 +5263,44 @@ static void tag_extra_locked(uint32_t now,int d) {
  if(pthread_create(&t,&a,tag_job_run,j)){free(j);__atomic_store_n(&tag_job_busy,0,__ATOMIC_RELEASE);}
  pthread_attr_destroy(&a);
 }
+/* Runs in both interfaces, every 250 ms, from the snapshot history_tick just took. */
+static void jog_art_tick(int snapshot_ok) {
+ if(!xz_jog_display_runtime_set_artwork||!xz_shart_file)return;
+ for(int d=0;d<XZ_EXTRA_DECKS;d++){
+  const struct xz_extra_deck *x=&history_snapshot.deck[d];
+  if(!snapshot_ok&&++jog_art[d].missed<4)continue; /* one contended read is not an unload */
+  if(snapshot_ok)jog_art[d].missed=0;
+  int slot=x->source-1;
+  uint64_t media=x->timeline.media_generation;
+  /* Unloaded, or its stick is gone: free the picture. */
+  if(!x->loaded||!x->track_id||!x->jog_content_epoch||(slot!=0&&slot!=1)||!media||media!=xz_extra_source_generation(slot+1)){
+   (void)xz_jog_display_runtime_set_artwork(d,NULL,NULL,0);   /* returns at once when already empty */
+   jog_art[d].content=0;continue;
+  }
+  int same=jog_art[d].content==x->jog_content_epoch&&jog_art[d].source==x->source&&jog_art[d].media==media;
+  unsigned purge=__atomic_load_n(&jog_art_purge[slot],__ATOMIC_ACQUIRE);
+  if(same&&jog_art[d].purge==purge)continue;
+  if(!same){(void)xz_jog_display_runtime_set_artwork(d,NULL,NULL,0);jog_art[d].content=0;}
+  if(pthread_mutex_trylock(&mutex))continue;                  /* a frame is being drawn: next tick */
+  /* The library may still be loading: keep asking until this stick's export is there. */
+  int asked=0;
+  if(usb[slot].lib&&usb[slot].generation&&usb[slot].generation==media&&usb[slot].root[0]&&art_ctx){
+   const struct xz_shlib_track *t=xz_shlib_track(usb[slot].lib,x->track_id);
+   uint64_t cookie[2]={(uint64_t)(uint32_t)x->source<<32|x->jog_content_epoch,media};
+   asked=!t||!t->artwork_path||xz_shart_file(art_ctx,d,slot,usb[slot].root,xz_shlib_text(usb[slot].lib,t->artwork_path),cookie)!=-2;
+  }
+  pthread_mutex_unlock(&mutex);
+  if(asked){jog_art[d].content=x->jog_content_epoch;jog_art[d].source=x->source;jog_art[d].media=media;jog_art[d].purge=purge;}
+ }
+}
 static void history_tick(uint32_t now) {
  {int r=__atomic_exchange_n(&tag_job_result,0,__ATOMIC_ACQ_REL);
   if(r){lock_as("tick");notice_locked(now_ms(),r==1?"TAGGED":r==2?"TAG REMOVED":"TAG LIST NOT REACHABLE");pthread_mutex_unlock(&mutex);}}
  if(now-history_polled_ms<250u)return;
  history_polled_ms=now;
- if(!xz_extra_decks_snapshot||!xz_extra_decks_snapshot(&history_snapshot))memset(&history_snapshot,0,sizeof history_snapshot);
+ int snapshot_ok=xz_extra_decks_snapshot&&xz_extra_decks_snapshot(&history_snapshot);
+ if(!snapshot_ok)memset(&history_snapshot,0,sizeof history_snapshot);
+ jog_art_tick(snapshot_ok);
  for(int d=0;d<XZ_EXTRA_DECKS;d++){
   const struct xz_extra_deck *x=&history_snapshot.deck[d];
   int source=x->loaded?x->source:0;
@@ -5493,6 +5545,8 @@ static int start_locked(void) {
  check_guards();
  running=1;
  art_ctx=xz_shart_create?xz_shart_create(artwork_ready_cb,NULL):NULL;
+ if(art_ctx&&xz_shart_on_file)xz_shart_on_file(art_ctx,jog_art_ready,NULL);
+ memset(jog_art,0,sizeof jog_art);
  shown_art_revision=0;
  memset(row_art_key,0,sizeof row_art_key);memset(deck_art_key,0,sizeof deck_art_key);memset(&highlight_art_key,0,sizeof highlight_art_key);
  openers_start(); /* before the worker's first scan; a slot without a thread is opened by the worker */

@@ -44,6 +44,19 @@ void xz_shart_clear(struct xz_shart *);
 enum xz_shart_status xz_shart_query(struct xz_shart *ctx, int slot, uint64_t generation, uint32_t track_id,
                                     const char *usb_root, const char *artwork_rel, int kind,
                                     uint16_t *out_rgb565, size_t out_cap_pixels, uint32_t *io_rev, int *out_side);
+/* The original cover file, for the jog displays (their MCU decodes JPEG itself). lane 0/1 keeps only the newest
+ * request. The worker prefers rekordbox's 240x240 "_m.jpg" beside the listed file, as stock does, checks it
+ * (xz_shart_jpeg_ok, then a full decode) and calls on_file on the worker thread; bytes is NULL when there is no
+ * usable file and is only valid during the call. cookie comes back unchanged. */
+enum { XZ_SHART_FILE_LANES = 2 };
+typedef void (*xz_shart_file_fn)(void *user, int lane, const uint64_t cookie[2], const uint8_t *bytes, size_t len);
+void xz_shart_on_file(struct xz_shart *ctx, xz_shart_file_fn on_file, void *user);
+/* Non-blocking: 0 queued, -1 invalid arguments, -2 busy (ask again). */
+int xz_shart_file(struct xz_shart *ctx, int lane, int slot, const char *usb_root, const char *artwork_rel,
+                  const uint64_t cookie[2]);
+/* Stock's own test for a picture it may show (DBSA_imgfile_size_chk, 0x1a9238): at most 800x800, not CMYK. Also
+ * bounds every segment and wants the end marker, which every rekordbox cover has. */
+int xz_shart_jpeg_ok(const uint8_t *bytes, size_t len);
 uint64_t xz_shart_revision(const struct xz_shart *ctx);
 int xz_shart_stats(struct xz_shart *ctx, struct xz_shart_stats *out);
 int xz_shart_resolve_path(const char *usb_root, const char *artwork_rel, char *out, size_t cap);

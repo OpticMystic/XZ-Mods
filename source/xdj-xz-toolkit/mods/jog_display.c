@@ -8,6 +8,25 @@ static void swap64(uint8_t *out,const uint8_t *in) { unsigned i;for(i=0;i<64;i++
 static int family_id(unsigned command) {
     switch(command) { case 0x21:return 0;case 0x2d:return 1;case 0x30:return 2;case 0x3f:return 3;case 0x2c:return 4;case 0x33:return 5;default:return -1; }
 }
+enum xz_jd_layout xz_jd_layout_for(unsigned native,int setting,int art_shown) {
+    if(XZ_JD_AUTO_PREFERS_ARTWORK&&setting==XZ_JD_SETTING_AUTO)native=XZ_JD_LAYOUT_ARTWORK;
+    if(native==XZ_JD_LAYOUT_SIMPLE)return XZ_JD_LAYOUT_SIMPLE;
+    /* Stock would show an empty ARTWORK layout; a track without a usable cover gets INFO instead. */
+    return native==XZ_JD_LAYOUT_ARTWORK&&art_shown?XZ_JD_LAYOUT_ARTWORK:XZ_JD_LAYOUT_INFO;
+}
+unsigned xz_jd_art_packets(uint32_t bytes) {
+    return bytes&&bytes<=XZ_JD_ART_MAX_BYTES?(bytes+3u+XZ_JD_ART_PAYLOAD-1u)/XZ_JD_ART_PAYLOAD:0;
+}
+int xz_jd_art_packet(const uint8_t *jpeg,uint32_t bytes,unsigned side,unsigned index,uint8_t p[64]) {
+    unsigned count=xz_jd_art_packets(bytes);
+    if(!jpeg||!p||(side!=1&&side!=2)||index>=count)return 0;
+    uint32_t at=index?index*XZ_JD_ART_PAYLOAD-3u:0;
+    unsigned head=index?6u:9u,n=64u-head;
+    if(n>bytes-at)n=(unsigned)(bytes-at);
+    memset(p,0,64);p[0]=(uint8_t)(side<<4);p[1]=0x33;set16(p+2,index+1u);set16(p+4,count);
+    if(!index) { p[6]=(uint8_t)bytes;p[7]=(uint8_t)(bytes>>8);p[8]=(uint8_t)(bytes>>16); }
+    memcpy(p+head,jpeg+at,n);return 1;
+}
 uint32_t xz_jd_crc(const uint8_t p[144]) {
     unsigned i,j;uint32_t crc=0xffff;
     for(i=0;i<144;i++) { crc^=p[i^3u];for(j=0;j<8;j++)crc=(crc>>1)^((crc&1)?0x8408u:0u); }
@@ -16,7 +35,7 @@ uint32_t xz_jd_crc(const uint8_t p[144]) {
 int xz_jd_init(struct xz_jd *s,unsigned side,void *memory,size_t bytes,uint32_t fresh) {
     unsigned i;uint8_t *p=(uint8_t *)memory;
     if(!s||!memory||bytes<XZ_JD_STORAGE_BYTES||(side!=1&&side!=2)||!fresh)return XZ_JD_BAD_INPUT;
-    memset(s,0,sizeof(*s));s->physical_side=(uint8_t)side;s->selected=(uint8_t)side;s->freshness_ms=fresh;
+    memset(s,0,sizeof(*s));s->physical_side=(uint8_t)side;s->selected=(uint8_t)side;s->freshness_ms=fresh;s->setting=XZ_JD_SETTING_UNKNOWN;
     for(i=0;i<6;i++) { struct xz_jd_family *f=&s->family[i];f->capacity=(uint16_t)(i<4?1:i==4?XZ_JD_WAVE_PACKETS:XZ_JD_ART_PACKETS);f->bank[0]=p;p+=f->capacity*64u;f->bank[1]=p;p+=f->capacity*64u; }
     return XZ_JD_OK;
 }
@@ -76,7 +95,7 @@ static void encode_bpm_pair(uint8_t *p,unsigned bpm_x100,int high_first) {
     p[1]=high_first?(uint8_t)((((whole>>8)&0x0fu)<<4)|(frac&0x0fu))
                    :(uint8_t)(((frac&0x0fu)<<4)|((whole>>8)&0x0fu));
 }
-static void info(const struct xz_jd_snapshot *s,uint8_t p[64]) {
+static void info(const struct xz_jd_snapshot *s,unsigned layout,uint8_t p[64]) {
     /* Neutral native producer output: BPM invalid, no cue/loop/slip/sync,
      * quantize disabled, native track number unknown, explicit elapsed time. */
     static const uint8_t native_neutral[64]={
@@ -104,6 +123,11 @@ static void info(const struct xz_jd_snapshot *s,uint8_t p[64]) {
         if(s->track_bpm_x100>0)encode_bpm_pair(p+0x2f,s->track_bpm_x100,0);
         /* Loop and cue time units are unresolved. Keep the neutral inactive
          * sentinels instead of serializing software milliseconds. */
+    }
+    /* The current cue is milliseconds in the same packet (a captured deck cued at 270 ms carries 270). SIMPLE and
+     * ARTWORK are built around the cue mark, so they get it; the INFO packet stays as it was. */
+    if(layout!=XZ_JD_LAYOUT_INFO&&s->cue_known&&s->cue_ms<=s->length_ms) {
+        p[0x1f]=(uint8_t)s->cue_ms;p[0x20]=(uint8_t)(s->cue_ms>>8);p[0x21]=(uint8_t)(s->cue_ms>>16);
     }
 }
 uint8_t xz_jd_key_code(const char key[8]) {
@@ -150,7 +174,7 @@ static void extra_status(uint8_t *p,const struct xz_jd_snapshot *s,uint64_t now)
 }
 static void unavailable(unsigned deck,uint8_t packet[64]) {
     struct xz_jd_snapshot empty={0};
-    empty.logical_deck=(uint8_t)deck;info(&empty,packet);
+    empty.logical_deck=(uint8_t)deck;info(&empty,XZ_JD_LAYOUT_INFO,packet);
     packet[9]&=0x7f;packet[0x13]=packet[0x14]=0;
 }
 static int replay(struct xz_jd *s,uint8_t packet[64]) {
@@ -174,17 +198,20 @@ static int info_changed(const struct xz_jd_snapshot *a,const struct xz_jd_snapsh
     return a->paused!=b->paused||a->remain!=b->remain||a->tempo_rate!=b->tempo_rate||a->tempo_range!=b->tempo_range||
         a->master_tempo!=b->master_tempo||a->vinyl_mode!=b->vinyl_mode||a->status_known!=b->status_known||
         a->cued!=b->cued||a->master!=b->master||a->sync_mode!=b->sync_mode||a->slip!=b->slip||
-        a->bpm_x100!=b->bpm_x100||a->track_bpm_x100!=b->track_bpm_x100||a->key_code!=b->key_code;
+        a->bpm_x100!=b->bpm_x100||a->track_bpm_x100!=b->track_bpm_x100||a->key_code!=b->key_code||a->cue_known!=b->cue_known||a->cue_ms!=b->cue_ms;
 }
-static void software_packet(struct xz_jd *s,const struct xz_jd_snapshot *snapshot,uint64_t now,uint8_t packet[64]){
+static void software_packet(struct xz_jd *s,const struct xz_jd_snapshot *snapshot,uint64_t now,const struct xz_jd_art *art,uint8_t packet[64]){
     int wave=s->software_wave&&s->wave_next<XZ_JD_RGB_WAVE_PACKETS;
+    /* The cover follows the waveform in the same gaps, so INFO keeps its rate. */
+    int cover=!wave&&art&&art->state==XZ_JD_ART_READY&&s->art_next<xz_jd_art_packets(s->art_bytes);
     int due=!s->have_info||now<s->last_info_ms||now-s->last_info_ms>=20u||s->wave_since_info>=7u||
         info_changed(snapshot,&s->last_info);
-    if(wave&&s->have_info&&(s->after_info||!due)){
-        (void)xz_jd_wave_packet(s->software_wave,s->physical_side,s->wave_next++,packet);
+    if((wave||cover)&&s->have_info&&(s->after_info||!due)){
+        if(wave)(void)xz_jd_wave_packet(s->software_wave,s->physical_side,s->wave_next++,packet);
+        else(void)xz_jd_art_packet(art->jpeg,art->bytes,s->physical_side,s->art_next++,packet);
         s->wave_since_info++;s->after_info=0;
     }else{
-        info(snapshot,packet);s->last_info=*snapshot;s->last_info_ms=now;s->have_info=1;
+        info(snapshot,s->layout,packet);s->last_info=*snapshot;s->last_info_ms=now;s->have_info=1;
         s->wave_since_info=0;s->after_info=1;
     }
 }
@@ -195,7 +222,13 @@ static int local_display(const uint8_t frame[148]){
     return !(frame[2]&0x40u)&&(frame[0x4e]&0x7fu)==0x40u&&
         (!(frame[2]&0x80u)||frame[0x4e]==0xc0u);
 }
-static int step_internal(struct xz_jd *s,const uint8_t native[148],const struct xz_jd_snapshot *snapshot,uint64_t now,int app_mode,const uint8_t *art_packet_64,uint8_t out[148]) {
+/* ARTWORK appears once the whole cover has been sent, never half a picture. */
+static void choose_layout(struct xz_jd *s,const uint8_t native[148],int app_mode){
+    unsigned count=xz_jd_art_packets(s->art_bytes);
+    uint8_t layout=app_mode?XZ_JD_LAYOUT_INFO:(uint8_t)xz_jd_layout_for((native[7]>>4)&3u,s->setting,count&&s->art_next>=count);
+    if(layout!=s->layout) { s->layout=layout;s->have_info=0; }
+}
+static int step_internal(struct xz_jd *s,const uint8_t native[148],const struct xz_jd_snapshot *snapshot,uint64_t now,int app_mode,const uint8_t *art_packet_64,const struct xz_jd_art *art,uint8_t out[148]) {
     uint8_t packet[64];unsigned sequence,new_packet;int emitted=0,result=XZ_JD_OK;
     memcpy(out,native,148);
     if(!local_display(native))return XZ_JD_UNSUPPORTED;
@@ -210,14 +243,16 @@ static int step_internal(struct xz_jd *s,const uint8_t native[148],const struct 
         }
     }
     if(s->phase==XZ_JD_EXTRA_CLEAR||s->phase==XZ_JD_NATIVE_CLEAR) {
-        s->have_info=0;s->after_info=0;s->wave_since_info=0;s->wave_next=0;
+        s->have_info=0;s->after_info=0;s->wave_since_info=0;s->wave_next=0;s->art_next=0;
+        choose_layout(s,native,app_mode);
         unsigned deck=s->phase==XZ_JD_EXTRA_CLEAR?(app_mode?s->physical_side:s->physical_side+2u):s->physical_side;
         xz_jd_clear_packet(deck,s->clear_next++,packet);emitted=1;
         if(s->clear_next==6) { s->phase=s->phase==XZ_JD_EXTRA_CLEAR?XZ_JD_EXTRA:XZ_JD_REPLAY;s->replay_family=0;for(sequence=0;sequence<6;sequence++){s->family[sequence].replay=0;s->family[sequence].replay_version=s->family[sequence].version;} }
     } else if(s->phase==XZ_JD_EXTRA) {
+        choose_layout(s,native,app_mode);
         if(s->unavailable)unavailable(app_mode?s->physical_side:s->selected,packet);
         else if(app_mode&&art_packet_64&&art_packet_64[1]==0x33u)memcpy(packet,art_packet_64,64);
-        else software_packet(s,snapshot,now,packet);
+        else software_packet(s,snapshot,now,art,packet);
         emitted=1;
     } else if(s->phase==XZ_JD_REPLAY) {
         if((++s->replay_ticks&7u)==0&&s->family[0].complete) { memcpy(packet,s->family[0].bank[s->family[0].active],64);emitted=1; }
@@ -236,7 +271,10 @@ static int step_internal(struct xz_jd *s,const uint8_t native[148],const struct 
         s->ever_owned=1;
         /* Local commands address the physical receiver; frame 0x53 carries the selected deck (or physical side for foreground USB app takeovers). */
         packet[0]=(uint8_t)((packet[0]&15u)|(s->physical_side<<4));
-        swap64(out+12,packet);out[7]&=0xcf;
+        swap64(out+12,packet);
+        /* Stock decks keep stock's own layout, also while their pictures are restored. */
+        if(app_mode||s->selected==s->physical_side+2u)
+            out[7]=(uint8_t)((out[7]&0xcfu)|(s->layout<<4));
         out[0x53]=(uint8_t)((out[0x53]&15u)|((app_mode?s->physical_side:s->selected)<<4));
         if(!app_mode&&s->selected==s->physical_side+2u) {
             quiet_status(out);
@@ -250,10 +288,24 @@ static int step_internal(struct xz_jd *s,const uint8_t native[148],const struct 
     return result;
 }
 int xz_jd_step(struct xz_jd *s,const uint8_t native[148],const struct xz_jd_snapshot *snapshot,uint64_t now,uint8_t out[148]) {
-    return step_internal(s,native,snapshot,now,0,NULL,out);
+    return step_internal(s,native,snapshot,now,0,NULL,NULL,out);
+}
+/* Follow the owner's cover. A new one is sent from its first packet; a withdrawn one is cleared from the display. */
+static void follow_art(struct xz_jd *s,const struct xz_jd_art *art){
+    if(art&&art->state==XZ_JD_ART_BUSY)return;
+    uint32_t bytes=art&&art->state==XZ_JD_ART_READY&&art->jpeg&&xz_jd_art_packets(art->bytes)?art->bytes:0;
+    uint32_t revision=bytes?art->revision:0;
+    if(s->art_bytes==bytes&&s->art_revision==revision)return;
+    if(s->art_next&&!bytes&&s->phase==XZ_JD_EXTRA){s->phase=XZ_JD_EXTRA_CLEAR;s->clear_next=1;}
+    s->art_bytes=bytes;s->art_revision=revision;s->art_next=0;
 }
 int xz_jd_prepare(struct xz_jd *s,const uint8_t native[148],unsigned selected,const struct xz_jd_snapshot *snapshot,
  uint64_t now,const struct xz_jd_wave *wave,uint32_t wave_revision,struct xz_jd_transaction *tx){
+    return xz_jd_prepare_assets(s,native,selected,snapshot,now,wave,wave_revision,NULL,XZ_JD_SETTING_UNKNOWN,tx);
+}
+int xz_jd_prepare_assets(struct xz_jd *s,const uint8_t native[148],unsigned selected,const struct xz_jd_snapshot *snapshot,
+ uint64_t now,const struct xz_jd_wave *wave,uint32_t wave_revision,const struct xz_jd_art *art,int setting,
+ struct xz_jd_transaction *tx){
     if(!local_display(native))return XZ_JD_UNSUPPORTED;
     observe_native(s,native);tx->next=*s;
     tx->selected=selected==s->physical_side?xz_jd_select(&tx->next,selected,NULL,now):
@@ -262,8 +314,9 @@ int xz_jd_prepare(struct xz_jd *s,const uint8_t native[148],unsigned selected,co
         if(tx->next.software_wave&&!wave&&tx->next.phase==XZ_JD_EXTRA){tx->next.phase=XZ_JD_EXTRA_CLEAR;tx->next.clear_next=1;}
         tx->next.software_wave=wave;tx->next.wave_revision=wave_revision;tx->next.wave_next=0;tx->next.have_info=0;
     }
+    follow_art(&tx->next,art);tx->next.setting=(int8_t)setting;
     tx->phase_before=tx->next.phase;
-    tx->result=xz_jd_step(&tx->next,native,snapshot,now,tx->frame);return tx->result;
+    tx->result=step_internal(&tx->next,native,snapshot,now,0,NULL,art,tx->frame);return tx->result;
 }
 int xz_jd_prepare_app(struct xz_jd *s,const uint8_t native[148],const struct xz_jd_snapshot *snapshot,
  uint64_t now,const struct xz_jd_wave *wave,uint32_t wave_revision,const uint8_t *art_packet_64,
@@ -276,7 +329,8 @@ int xz_jd_prepare_app(struct xz_jd *s,const uint8_t native[148],const struct xz_
         if(tx->next.software_wave&&!wave&&tx->next.phase==XZ_JD_EXTRA){tx->next.phase=XZ_JD_EXTRA_CLEAR;tx->next.clear_next=1;}
         tx->next.software_wave=wave;tx->next.wave_revision=wave_revision;tx->next.wave_next=0;tx->next.have_info=0;
     }
+    tx->next.art_bytes=tx->next.art_revision=0;tx->next.art_next=0; /* the app sends its own pictures */
     tx->phase_before=tx->next.phase;
-    tx->result=step_internal(&tx->next,native,snapshot,now,1,art_packet_64,tx->frame);return tx->result;
+    tx->result=step_internal(&tx->next,native,snapshot,now,1,art_packet_64,NULL,tx->frame);return tx->result;
 }
 void xz_jd_commit(struct xz_jd *s,const struct xz_jd_transaction *tx){*s=tx->next;}

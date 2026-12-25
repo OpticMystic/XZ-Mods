@@ -390,6 +390,21 @@ On decks 3 and 4, TRACK SEARCH respects AUTO CUE. With AUTO CUE on, a newly load
 
 Decks 3 and 4 load the hot cues, memory points and beat grid your DJ software exported with the track. Hot cues and memory points you set on decks 3 and 4 are saved on the music stick for those decks only. Decks 1 and 2 and your DJ software do not see them, and the exported library stays unchanged.
 
+### The jog display {experimental}
+
+The display in the jog wheel shows the deck that side controls. For decks 3 and 4 it follows **JOG DISPLAY MODE** in UTILITY, as for decks 1 and 2:
+
+| JOG DISPLAY MODE | What the display shows |
+|---|---|
+| AUTO | SIMPLE. It changes to INFO while the player's own BROWSE screen has a keyboard open. |
+| INFO | Time, BPM, tempo, key and waveform, with the track's cover. |
+| SIMPLE | The position hand and the cue mark, with a small cover in the middle. |
+| ARTWORK | The cover fills the display. A track without a cover shows INFO instead. |
+
+The cover comes from the USB the track was loaded from. It appears a moment after the track loads. Until it is there, ARTWORK shows INFO.
+
+AUTO is the player's default. Choose INFO to see time, BPM and waveform on the jog all the time.
+
 ### SYNC on decks 3 and 4 {experimental}
 
 Press [[SYNC]] and the deck takes the master deck's BPM at once. The SYNC button stays lit for as long as SYNC is on. With QUANTIZE on and a beat grid on both tracks, the deck also locks to the master's beat. Press [[SYNC]] again to turn it off.
@@ -456,6 +471,7 @@ The detail panel adds a line about the reason, for example:
 - Load a new track on the master and MASTER passes to the other playing deck. The loading deck keeps SYNC on and plays its new track at the tempo the decks shared.
 - A handover never changes the tempo.
 - A master set by another player over LINK is never taken.
+- The jog displays do not show loop and hot cue marks for decks 3 and 4.
 - The MASTER and SYNC lamps follow decks 3 and 4, but in one known case with deck 3 or 4 as master a lamp can stay wrong. Go by the MASTER shown on the screen. The beat loop and slip loop pad colours are provisional.
 - Four decks, the handover of MASTER between decks 1 and 2 and decks 3 and 4, and scratching on decks 3 and 4 are experimental in this version.
 
