@@ -237,22 +237,31 @@ pin_own_payload() {
     return 1
 }
 
-legacy_loader_running() {
+legacy_loader_running() { # [proc root] [shm root]
     # Early-boot legacy scripts release APPLYING_FLAG before their delayed
     # restart. Wait for that script as well so it cannot restart over us.
-    ll_nl='
-'
-    for proc_cmdline in /proc/[0-9]*/cmdline; do
-        other_pid=${proc_cmdline#/proc/}
-        other_pid=${other_pid%/cmdline}
-        [ "$other_pid" != "$$" ] || continue
-        [ ! -d "/dev/shm/xz-boot-payload-$other_pid" ] || continue
-        arguments=$(tr '\000' '\n' < "$proc_cmdline" 2>/dev/null)
-        case "${ll_nl}${arguments}${ll_nl}" in
-            *"${ll_nl}autoexec.sh${ll_nl}"*|*"/autoexec.sh${ll_nl}"*) return 0 ;;
-        esac
+    # This runs before rbp on every boot, so nothing here may fork per process: one pipeline reads every command
+    # line, and the shell alone first drops this loader and loaders with a pinned payload. That uses case and a
+    # glob, not [ ]: busybox 1.20 can be built with [ as an external applet. The list is fixed before the
+    # pipeline forks, so its own subshells, which still carry this script's arguments, are not in it.
+    ll_proc="${1:-/proc}"
+    ll_shm="${2:-/dev/shm}"
+    ll_skip=" $$ "
+    for ll_pinned in "$ll_shm"/xz-boot-payload-*/; do
+        ll_pinned=${ll_pinned%/}
+        ll_skip="$ll_skip${ll_pinned##*-} "
     done
-    return 1
+    set --
+    for proc_cmdline in "$ll_proc"/[0-9]*/cmdline; do
+        other_pid=${proc_cmdline%/cmdline}
+        other_pid=${other_pid##*/}
+        case "$ll_skip" in *" $other_pid "*) continue ;; esac
+        set -- "$@" "$proc_cmdline"
+    done
+    case "$#" in 0) return 1 ;; esac
+    # head, not cat: its "==> file <==" headers keep a command line without a final NUL (a process that rewrote
+    # its title) apart from the next one. No header can match the pattern.
+    head -n 1000000 "$@" 2>/dev/null | tr '\000' '\n' 2>/dev/null | grep -qE '(^|/)autoexec\.sh$' 2>/dev/null
 }
 
 acquire_loader_lock() {
