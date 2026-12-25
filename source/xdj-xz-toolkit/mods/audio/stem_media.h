@@ -5,7 +5,8 @@
 #include <stdint.h>
 struct xz_stem_media;
 /* Worker-only seekable stereo decoder. Reads are normalized float PCM with
- * zero padding outside the file. MP3 untrimmed selects the RX3 decoder grid. */
+ * zero padding outside the file. MP3 untrimmed selects the RX3 decoder grid.
+ * AAC-LC in MP4/M4A always plays on the stock player's timeline (aac_reader.h), whatever untrimmed says. */
 /* untrimmed 2 (XZ_STEM_MEDIA_STOCK_GRID): the stock player's MP3 timeline, untrimmed with a Xing/Info frame's samples
  * (silence) in front, as the stock decks and rekordbox's grid count them. */
 #define XZ_STEM_MEDIA_STOCK_GRID 2
@@ -13,13 +14,22 @@ struct xz_stem_media *xz_stem_media_open(const char *path, int untrimmed);
 /* untrimmed 3: an MP3's tag delay is never trimmed, whoever wrote the tag, and no lead (the stock decks 1/2 reader,
  * as measured by the live stems alignment). It was 2 on feat/060-stems-server, which is STOCK_GRID here. */
 #define XZ_STEM_MEDIA_UNTRIMMED_ALL 3
+/* Why a file was refused. The AAC reasons name an M4A track this decoder does not play. */
+enum xz_media_refusal {
+    XZ_MEDIA_UNREADABLE,  /* missing, damaged, or not a format the reader knows */
+    XZ_MEDIA_ALAC,        /* Apple Lossless in an M4A file */
+    XZ_MEDIA_HE_AAC,      /* HE-AAC (SBR, with or without parametric stereo) */
+    XZ_MEDIA_AAC_TYPE     /* protected, more than two channels, below 32 kHz, raw ADTS, or another codec in MP4 */
+};
+/* As xz_stem_media_open; *why (may be NULL) is set to an xz_media_refusal when it returns NULL. */
+struct xz_stem_media *xz_stem_media_open_why(const char *path, int untrimmed, int *why);
 void xz_stem_media_close(struct xz_stem_media *);
 uint32_t xz_stem_media_rate(const struct xz_stem_media *);
 uint64_t xz_stem_media_frames(const struct xz_stem_media *);
 /* Frames of silence read in front of the file (STOCK_GRID: a Xing/Info frame); 0 otherwise. */
 uint32_t xz_stem_media_lead(const struct xz_stem_media *);
 int xz_stem_media_read(struct xz_stem_media *, int64_t first, size_t frames, float *stereo);
-/* Pre-decode up to tiles MP3 PCM cache tiles starting at logical frame first. Off-RT loader path only;
+/* Pre-decode up to tiles MP3 or AAC PCM cache tiles starting at logical frame first. Off-RT loader path only;
  * no-op for formats without an internal PCM tile cache. */
 void xz_stem_media_warm(struct xz_stem_media *, uint64_t first, unsigned tiles);
 /* Where the decoder's last read of its source file ended, plus one; 0 before the first read. Owner's thread. */
