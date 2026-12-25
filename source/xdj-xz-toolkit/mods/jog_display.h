@@ -13,6 +13,25 @@
 
 enum xz_jd_result { XZ_JD_OK, XZ_JD_NOT_READY, XZ_JD_BAD_INPUT, XZ_JD_UNSUPPORTED, XZ_JD_RESTORING, XZ_JD_STALE };
 enum xz_jd_phase { XZ_JD_NATIVE, XZ_JD_EXTRA_CLEAR, XZ_JD_EXTRA, XZ_JD_NATIVE_CLEAR, XZ_JD_REPLAY };
+/* The jog MCU draws every layout itself. The player picks one with bits 4-5 of frame byte 7 and sends the
+ * cover as the original JPEG file. Values as stock 1.26 writes them (JogCpuCom::setJogDispMode, 0x258bf4). */
+enum xz_jd_layout { XZ_JD_LAYOUT_INFO=0, XZ_JD_LAYOUT_SIMPLE=1, XZ_JD_LAYOUT_ARTWORK=2 };
+/* UTILITY > JOG DISPLAY MODE as its getter returns it (UiGetUtilJogDisplayMode). */
+enum xz_jd_setting { XZ_JD_SETTING_UNKNOWN=-1, XZ_JD_SETTING_AUTO=0, XZ_JD_SETTING_INFO=1, XZ_JD_SETTING_SIMPLE=2, XZ_JD_SETTING_ARTWORK=3 };
+/* 0: stock AUTO (SIMPLE, or INFO while BROWSE has a keyboard open). 1: AUTO shows ARTWORK when there is a cover. */
+#ifndef XZ_JD_AUTO_PREFERS_ARTWORK
+#define XZ_JD_AUTO_PREFERS_ARTWORK 0
+#endif
+/* The one place that picks the layout of a software deck. native is stock's own choice for this frame. */
+enum xz_jd_layout xz_jd_layout_for(unsigned native,int setting,int art_shown);
+#define XZ_JD_ART_PAYLOAD 58u
+/* Stock's producer (Ui_SetJogArtworkData, 0xed8d0): a 24-bit file length, then the file, 58 bytes a packet. */
+#define XZ_JD_ART_MAX_BYTES (XZ_JD_ART_PACKETS*XZ_JD_ART_PAYLOAD-3u)
+enum xz_jd_art_state { XZ_JD_ART_NONE, XZ_JD_ART_BUSY, XZ_JD_ART_READY };
+/* Valid for one prepare call only. BUSY keeps the sending position: the owner of the bytes is writing. */
+struct xz_jd_art { enum xz_jd_art_state state; const uint8_t *jpeg; uint32_t bytes, revision; };
+unsigned xz_jd_art_packets(uint32_t bytes); /* 0 if stock would refuse the size */
+int xz_jd_art_packet(const uint8_t *jpeg,uint32_t bytes,unsigned side,unsigned index,uint8_t out[64]);
 enum xz_jd_sync_mode { XZ_JD_SYNC_OFF=0, XZ_JD_SYNC_LOCKED=1, XZ_JD_SYNC_BLINK=2 };
 struct xz_jd_snapshot {
     uint64_t generation, captured_ms;
@@ -27,6 +46,7 @@ struct xz_jd_snapshot {
     uint8_t remain; /* Native TIME MODE flag; position remains elapsed milliseconds. */
     uint8_t held_playing; /* Transport is still PLAY while Vinyl holds its audio. */
     uint32_t loop_in_ms, loop_out_ms;
+    uint8_t cue_known; uint32_t cue_ms; /* current cue; drawn by SIMPLE and ARTWORK */
 };
 struct xz_jd_family {
     uint8_t *bank[2];
@@ -48,6 +68,9 @@ struct xz_jd {
     uint8_t wave_since_info,after_info,have_info,native_pending;
     uint64_t last_info_ms;
     struct xz_jd_snapshot last_info;
+    uint32_t art_bytes,art_revision;  /* the cover being sent; identity only, never its memory */
+    uint16_t art_next;                /* packets already sent since the last clear */
+    int8_t setting; uint8_t layout;
 };
 struct xz_jd_transaction { struct xz_jd next; uint8_t frame[XZ_JD_FRAME]; int result,selected,phase_before; };
 
@@ -76,6 +99,10 @@ int xz_jd_step(struct xz_jd *, const uint8_t native_frame[XZ_JD_FRAME], const st
 int xz_jd_prepare(struct xz_jd *,const uint8_t native_frame[XZ_JD_FRAME],unsigned selected,
  const struct xz_jd_snapshot *,uint64_t now_ms,const struct xz_jd_wave *,uint32_t wave_revision,
  struct xz_jd_transaction *);
+/* As xz_jd_prepare, with the loaded track's cover (NULL: none) and the UTILITY setting. */
+int xz_jd_prepare_assets(struct xz_jd *,const uint8_t native_frame[XZ_JD_FRAME],unsigned selected,
+ const struct xz_jd_snapshot *,uint64_t now_ms,const struct xz_jd_wave *,uint32_t wave_revision,
+ const struct xz_jd_art *,int setting,struct xz_jd_transaction *);
 int xz_jd_prepare_app(struct xz_jd *,const uint8_t native_frame[XZ_JD_FRAME],
  const struct xz_jd_snapshot *,uint64_t now_ms,const struct xz_jd_wave *,uint32_t wave_revision,
  const uint8_t *art_packet_64,struct xz_jd_transaction *);

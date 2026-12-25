@@ -1,6 +1,55 @@
-# Jog display packet adapter, offline candidate
+# Jog display packet adapter
 
-This module is not in the runtime build and installs no hook. It performs no
+`jog_display.c` is the packet and state module; `jog_display_runtime.c` hooks it
+into the player. The rest of this page was written for the module as an offline
+candidate; the next section is newer and wins where they differ.
+
+## Layouts and covers (JOG DISPLAY MODE)
+
+The jog MCU draws INFO, SIMPLE and ARTWORK itself, with the round mask, rings and
+position hand. The player sends it two things:
+
+- **The layout**, bits 4-5 of frame byte 7: 0 INFO, 1 SIMPLE, 2 ARTWORK. Stock
+  resolves UTILITY JOG DISPLAY MODE, AUTO included, on every frame
+  (`JogCpuCom::setJogDispMode`, 0x258bf4), so the native frame already holds the
+  answer. `xz_jd_layout_for` takes it from there and is the only place that
+  decides. Stock decks keep their own bits, also while their pictures are restored.
+- **The cover**, as the original JPEG file in command 0x33 packets of 58 bytes. The
+  first starts with the file's length in 24 bits, so a file may have at most
+  4784 * 58 - 3 = 277469 bytes (`Ui_SetJogArtworkData`, 0xed8d0).
+  `xz_jd_art_packet` was compared with that function in an emulator: 22618 packets
+  over 11 sizes and both sides, all identical.
+
+The cover follows the waveform in the gaps between INFO packets, so INFO keeps its
+rate. ARTWORK is chosen only when the whole cover has been sent; until then, and
+without a usable cover, the layout is INFO. In SIMPLE and ARTWORK the INFO packet
+also carries the current cue, in milliseconds at bytes 0x1f-0x21 (a captured deck
+cued at 270 ms carries 270). Loop and hot cue marks are still not sent.
+
+Who does what:
+
+| Step | Thread |
+| --- | --- |
+| Notice a load, find the cover's path (`jog_art_tick`, every 250 ms) | stock's UI thread; no file access |
+| Read, check and test-decode the file (`xz_shart_file`) | artwork worker, normal priority |
+| Copy it into an allocation of its exact size, swap it in, free the old one | artwork worker |
+| Copy one 58-byte piece into the frame | jog serializer: one bounded try, no wait, allocation or file access |
+
+The worker takes rekordbox's 240x240 `_m.jpg` beside the listed file, as stock does
+(`DBSMain_GetDBImgPath`, 0x111364), else the listed file. It applies stock's own
+test (`DBSA_imgfile_size_chk`, 0x1a9238: at most 800x800, not CMYK) and refuses a
+file without an end marker. The bytes are tagged with the load, the stick and the
+stick's generation, and the serializer compares all three on every frame. They are
+freed on the next load, on unload, on USB STOP and when the runtime stops.
+Memory: one file per deck; the 99 covers of one rekordbox export were 7 to 66 KB.
+
+Check: `python tests/verify_jog_artwork.py --mutants` and
+`python tests/verify_shell_artwork.py --host-linux`. Not checked on a unit yet: how
+the MCU shows SIMPLE and ARTWORK for decks 3 and 4, including with the loopback cable.
+
+## The module
+
+It performs no
 device I/O, address patching, allocation, locking, network access or file I/O.
 It has host sanitizer and ARMv7 QEMU behavioral proof against actual native
 ARM packet-producer fixtures. Physical MCU rendering remains untested.
@@ -32,8 +81,7 @@ tempo range and supplied vinyl/master-tempo facts. `tempo_known=1` is required;
 the caller must derive wire units correctly from actual software state. Zero
 is the tested neutral wire value;10000 is not assumed unity. Range0 disables
 the range indication. It claims no native track number, BPM,
-cue, loop, slip, sync, artwork or waveform. INFO mode is forced per frame;
-stored user settings are untouched.
+cue, loop, slip, sync, artwork or waveform. Stored user settings are untouched.
 
 On telemetry expiry, future timestamps, missing snapshots or invalid timing,
 the selected extra deck remains3/4. Five clears precede native source-invalid
