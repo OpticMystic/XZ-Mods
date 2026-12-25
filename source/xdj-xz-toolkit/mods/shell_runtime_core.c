@@ -245,17 +245,26 @@ struct xz_shrt_touch_step xz_shrt_touch_route(struct xz_shrt_touch *t, int owns,
 
 int xz_shrt_push_event(struct xz_shrt_push *p, int phase) {
  switch((enum xz_push_phase)phase){
- case XZ_PUSH_DOWN:p->down=1;p->held=0;return -1;
+ case XZ_PUSH_DOWN:p->down=1;p->held=0;p->timed=0;return -1;
  case XZ_PUSH_HOLD:
   if(p->held)return -1;
-  p->down=1;p->held=1;return XZ_SHELL_ENCODER_HOLD;
+  p->down=1;p->held=1;p->timed=0;return XZ_SHELL_ENCODER_HOLD;
  case XZ_PUSH_UP:case XZ_PUSH_UP_HELD:{
   int click=phase==XZ_PUSH_UP&&!p->held;
-  p->down=p->held=0;
+  p->down=p->held=p->timed=0;
   return click?XZ_SHELL_ENCODER_PUSH:-1;
  }
  default:return -1;
  }
+}
+void xz_shrt_push_press(struct xz_shrt_push *p, uint32_t now) {
+ if(!p)return;
+ p->down=1;p->held=0;p->at=now;p->timed=1;
+}
+int xz_shrt_push_due(struct xz_shrt_push *p, uint32_t now) {
+ if(!p||!p->down||!p->timed||p->held||(uint32_t)(now-p->at)<XZ_SHRT_PUSH_HOLD_MS)return 0;
+ p->held=1;p->timed=0;
+ return 1;
 }
 
 void xz_shrt_handoff_begin(struct xz_shrt_handoff *h, uint32_t now) {
