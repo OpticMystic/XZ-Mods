@@ -30,7 +30,8 @@
  */
 enum { TITLE_BYTES=769, KEY_BYTES=32, GRID_CAP=4096, SCROLL_CAP=32768,
        OVERVIEW_CAP=1024, WAVE_INPUT_CAP=1000000, FRAME_BYTES=0x26c, TOTAL_BYTES=0x28,
-       SETTINGS_CAP=512, RETRIES=3, SETTING_BYTES=0x8c, SETTINGS_CHUNK=29 /* entries per bulk read */ };
+       SETTINGS_CAP=512, RETRIES=3, SETTING_BYTES=0x8c, SETTINGS_CHUNK=29 /* entries per bulk read */,
+       SETTINGS_RESCAN_MS=2000 /* the full scan runs on the present thread: keep it rare */ };
 /* A deck whose native read fails for a moment (a torn frame or an unstable title record) keeps its
    last complete snapshot this long, so a single bad read never blanks the lanes. elapsed_at_ms stays
    at the time of that snapshot, so the renderer's extrapolation remains honest. */
@@ -63,7 +64,9 @@ struct xz_shell_model_storage {
     unsigned guard_ok, fx_guard_ok, slip_guard_ok, loop_edit_guard_ok, counter_guard_ok;
     unsigned char fx_raw[12];int fx_raw_ok;
     /* Cached indices of the three settings read during PLAY (TIME_MODE deck 0/1 and QUANTIZE).
-       Full table rescans every 250 ms or on any head/id change; fast ticks read only those 3 slots. */
+       Fast ticks read those 3 slots, so a changed value shows on the next refresh. A changed head (root, list,
+       count) or slot id rescans the table at once; SETTINGS_RESCAN_MS bounds only what neither shows: a tracked id
+       that appears in, or is duplicated into, another slot of the same list. */
     uint32_t settings_head[3], settings_full_ms;
     int32_t settings_slot[3];
     int settings_cache_ok;
@@ -202,7 +205,7 @@ static int settings_fast_pass(xz_shell_read_fn read,uint32_t list,const int32_t 
 }
 /* Returns 1 on fast-path hit, 0 on fail-closed read/tear error, -1 to fall back to full scan. */
 static int settings_fast(xz_shell_read_fn read,struct xz_shell_model_storage *s,uint32_t now_ms,struct setting_pair out[3],uint32_t *count){
-    if(!s->settings_cache_ok||s->settings_head[2]<=3u*SETTINGS_CHUNK||!now_ms||!s->settings_full_ms||now_ms==s->settings_full_ms||(uint32_t)(now_ms-s->settings_full_ms)>=250u)return -1;
+    if(!s->settings_cache_ok||s->settings_head[2]<=3u*SETTINGS_CHUNK||!now_ms||!s->settings_full_ms||now_ms==s->settings_full_ms||(uint32_t)(now_ms-s->settings_full_ms)>=SETTINGS_RESCAN_MS)return -1;
     struct setting_pair again[3];uint32_t a[3],b[3],c[3],n1=0,n2=0;
     for(unsigned attempt=0;attempt<RETRIES;attempt++){
         if(!settings_head(read,a))return 0;
