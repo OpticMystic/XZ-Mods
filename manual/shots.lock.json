@@ -465,7 +465,7 @@
   "source/xdj-xz-toolkit/builder/managed_usb.py": "f562090a3dba2f6976878a6fec2e6ef09c61395e0c0d7671f70c305cc7ac28fc",
   "source/xdj-xz-toolkit/mods/deck_select.c": "ec17f0ee0fe1852c524eb07bb3ae1e0fd1f38210aaa07edc538e47acb3846f2a",
   "source/xdj-xz-toolkit/mods/diary/diary.h": "82f4c2a8ac73400f19282e5eee365ce510f5ca89e17dbd5ee80c2006f9e29326",
-  "source/xdj-xz-toolkit/mods/diary/format.c": "40801cad49bcbd9568af8ec7be2558f2d528af8811d139e19cc5daaceaa7c7f8",
+  "source/xdj-xz-toolkit/mods/diary/format.c": "489ee7bd475c8cb764f9ffac5f2c66de374707631488a2236b5550da725885d9",
   "source/xdj-xz-toolkit/mods/diary/runtime.c": "2ff57574b8b2cd82b0a715d7e675a1f353a65a81c4f13b1da6ca67e9985a9904",
   "source/xdj-xz-toolkit/mods/diary/store.c": "3e67c942c2fc84acbf74e89f9f10030f806693771d944c1b7fc440202036c6ac",
   "source/xdj-xz-toolkit/mods/extra_player.c": "4d855d11204d990a9a4503b6d6f3b8ca0a844e204bd02983602f16d04667a895",

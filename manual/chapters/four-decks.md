@@ -469,7 +469,7 @@ The detail panel adds a line about the reason, for example:
 - Decks 1 and 2 must be stopped or paused while decks 3 and 4 start.
 - Keep the music stick connected while you play. A deck 3 or 4 track is copied into the player's memory as soon as it is loaded, starting where the deck plays, when there is room ([RAM tracks](performance#ram-tracks)). Until that copy is complete the deck reads the stick.
 - **USB STOP** on the music stick: a deck 3 or 4 track that is fully in memory keeps playing. A track that still reads from that stick stops at once and the deck is emptied. Stop or let such a deck finish before you press USB STOP.
-- Decks 3 and 4 play WAV, AIFF, FLAC, MP3 and Ogg Vorbis files. AAC and M4A files do not play on decks 3 and 4.
+- Decks 3 and 4 play WAV, AIFF, FLAC, MP3, Ogg Vorbis and AAC (M4A) files. An M4A plays when it holds normal AAC, called AAC-LC. An M4A that holds something else is refused with a notice, and the deck keeps the track it had: ALAC NOT SUPPORTED ON DECK 3/4 (Apple Lossless), HE-AAC NOT SUPPORTED ON DECK 3/4 (low-bitrate AAC), or AAC TYPE NOT SUPPORTED ON DECK 3/4 (copy-protected, surround, below 32 kHz, or a raw .aac file). Export such a track as WAV, AIFF or FLAC to play it there.
 - A deck 3 or 4 master reads MASTER when decks 1 and 2 can follow it too, and 3/4 MASTER when it drives decks 3 and 4 only.
 - With deck 3 or 4 as master, press [[SYNC]] on a playing deck 1 or 2 and it takes the master's tempo and lines up on its beat, as with a deck 1 or 2 master. To line it up again, press [[SYNC]] off and on.
 - Press [[MASTER]] on a playing deck 3 or 4 and it is master at once. The MASTER buttons show the change.
