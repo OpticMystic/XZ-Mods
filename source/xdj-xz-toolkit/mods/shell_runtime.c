@@ -197,6 +197,11 @@ static unsigned follow_bits; /* decks whose playhead follows the engine readings
 static uint64_t (*next_present)(void);
 /* About half a frame from the vblank to the beam reaching the lanes (middle rows of 525 lines). */
 #define SCANOUT_MID_US 8000u
+/* One panel frame (61.58 Hz), rounded up. Every frame between two refreshes must be able to forecast to its own
+   scan-out: the last read's greatest age, the lock wait, the vblank and the scan-out, plus 2 ms of rounding. */
+#define PANEL_FRAME_US 16300u
+_Static_assert(XZ_SHRT_DISPLAY_STEP_MS*1000u>=XZ_SHRT_REFRESH_MS*1000u+FRAME_LOCK_US+PANEL_FRAME_US+SCANOUT_MID_US+2000u,
+ "a frame between refreshes must not reach the display-step limit");
 /* Per-frame playhead step against the ideal (render clock delta x tempo), for the SHELL line. */
 static struct { int32_t last[XZ_SHELL_NATIVE_DECKS]; uint32_t last_clock; int valid; } step;
 static const int zoom_pps[XZ_SHELL_ZOOM_MAX+1]={32,48,64,96,128,192,256}; /* shell_play.c lane pixels per second */

@@ -514,7 +514,7 @@ int xz_shrt_native_position_step_us(struct xz_shrt_position *p,int playing,int64
 int64_t xz_shrt_native_display_step(struct xz_shrt_position *p,uint32_t target){
  uint32_t age=p->native_poll_at-p->native_progress_at;
  uint32_t limit=age<XZ_SHRT_NATIVE_PROGRESS_MS?XZ_SHRT_NATIVE_PROGRESS_MS-age:0;
- if(limit>XZ_SHELL_TIMELINE_EXTRAPOLATE_MS)limit=XZ_SHELL_TIMELINE_EXTRAPOLATE_MS;
+ if(limit>XZ_SHRT_DISPLAY_STEP_MS)limit=XZ_SHRT_DISPLAY_STEP_MS;
  int32_t ahead=(int32_t)(target-p->native_poll_at);
  if(ahead<0)ahead=0;if((uint32_t)ahead>limit)ahead=(int32_t)limit;
  target=p->native_poll_at+(uint32_t)ahead;

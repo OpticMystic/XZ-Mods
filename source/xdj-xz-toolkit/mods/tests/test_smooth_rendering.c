@@ -5,7 +5,7 @@
  * 3. Bit-exact disjoint 3BAND column spans vs reference 3-pass overdraw across all edge cases.
  * 4. Overview cache hit & invalidation on playhead advance, wave color change, and track mutation.
  * 5. O(N) sh_text_fit parity and localized (l10n) rendering determinism.
- * 6. shell_model.c large settings table fast-path (fewer reads, immediate update, fail-closed tear, 250 ms rescan)
+ * 6. shell_model.c large settings table fast-path (fewer reads, immediate update, fail-closed tear, 2 s rescan)
  *    and hoisted single counter read + cached counter guard. */
 #include "shell_model.h"
 #include "stock_counter.h"
@@ -289,12 +289,42 @@ static void test_shell_model_fast_settings(void) {
  xz_shell_model_refresh(&m, st, sm_read, 1066);
  assert(!(m.deck[0].known & (XZ_SHELL_KNOWN(XZ_SHELL_F_TIME_MODE) | XZ_SHELL_KNOWN(XZ_SHELL_F_QUANTIZE))));
  sm_torn_addr = 0;
- /* After 250 ms, full scan runs again and detects a duplicate ID. */
+ /* Two seconds of PLAY refreshes: every one stays on the fast path, and a value changed at any time (the MODS UI,
+    stock's UTILITY and MY SETTINGS all write the stock slot) shows on the very next refresh. */
+ for (uint32_t t = 1099; t < 2990; t += 33) {
+  unsigned odd = (t / 33) & 1;
+  sm_put32(large_mem + 120 * 0x8c + 0x88, odd ? 0x100 : 0x101);
+  sm_put32(large_mem + 180 * 0x8c + 0x88, odd ? 0x31 : 0x30);
+  sm_read_calls = 0;
+  xz_shell_model_refresh(&m, st, sm_read, t);
+  assert(sm_read_calls == fast_reads);
+  assert(m.deck[0].time_mode == (odd ? XZ_SHELL_TIME_ELAPSED : XZ_SHELL_TIME_REMAIN));
+  assert(m.deck[0].quantize_den == (odd ? 4 : 8));
+ }
+ sm_put32(large_mem + 180 * 0x8c + 0x88, 0x30);
+ /* A duplicate ID in an unread slot waits for the rescan: not seen after 1999 ms, seen after 2000 ms. */
  sm_put32(large_mem + 10 * 0x8c, 0x62);
- xz_shell_model_refresh(&m, st, sm_read, 1300);
+ xz_shell_model_refresh(&m, st, sm_read, 2999);
+ assert(m.deck[0].quantize_den == 8);
+ xz_shell_model_refresh(&m, st, sm_read, 3000);
  assert(!(m.deck[0].known & XZ_SHELL_KNOWN(XZ_SHELL_F_QUANTIZE)));
- /* 32-bit now_ms wraparound across UINT32_MAX: fast path within 250 ms, full rescan past 250 ms after wrap. */
+ /* Structural changes do not wait: a moved slot and a changed list length each rescan on the next refresh. */
  sm_put32(large_mem + 10 * 0x8c, 0x900a);
+ xz_shell_model_refresh(&m, st, sm_read, 3033);
+ assert(m.deck[0].quantize_den == 8);
+ sm_put32(large_mem + 180 * 0x8c, 0x90b4);
+ sm_put32(large_mem + 50 * 0x8c, 0x62); sm_put32(large_mem + 50 * 0x8c + 0x88, 0x32);
+ sm_read_calls = 0;
+ xz_shell_model_refresh(&m, st, sm_read, 3066);
+ assert(sm_read_calls > fast_reads && m.deck[0].quantize_den == 2);
+ sm_put32(set_hdr + 0x16c, LARGE_SETTINGS - 1);
+ sm_read_calls = 0;
+ xz_shell_model_refresh(&m, st, sm_read, 3099);
+ assert(sm_read_calls > fast_reads && m.deck[0].quantize_den == 2);
+ sm_put32(set_hdr + 0x16c, LARGE_SETTINGS);
+ sm_put32(large_mem + 50 * 0x8c, 0x9032);
+ sm_put32(large_mem + 180 * 0x8c, 0x62);
+ /* 32-bit now_ms wraparound across UINT32_MAX: fast path within 2 s, full rescan at 2 s after wrap. */
  xz_shell_model_refresh(&m, st, sm_read, 0xffffff80u);
  assert(m.deck[0].quantize_den == 8);
  sm_put32(large_mem + 10 * 0x8c, 0x62); /* duplicate ID at unmonitored slot 10 */
@@ -302,10 +332,10 @@ static void test_shell_model_fast_settings(void) {
  xz_shell_model_refresh(&m, st, sm_read, 0x00000010u); /* elapsed = 0x90 = 144 ms -> fast path (slot 10 not scanned) */
  assert(sm_read_calls == fast_reads && m.deck[0].quantize_den == 8);
  sm_read_calls = 0;
- xz_shell_model_refresh(&m, st, sm_read, 0x00000090u); /* elapsed = 0x110 = 272 ms -> full rescan catches slot 10 */
+ xz_shell_model_refresh(&m, st, sm_read, 0x00000750u); /* elapsed = 0x7d0 = 2000 ms -> full rescan catches slot 10 */
  assert(sm_read_calls > fast_reads && !(m.deck[0].known & XZ_SHELL_KNOWN(XZ_SHELL_F_QUANTIZE)));
  free(st);
- printf("PASS shell_model 200-entry settings fast-path: full=%u reads -> fast=%u reads, immediate updates, tear fails closed, 250 ms rescan\n",
+ printf("PASS shell_model 200-entry settings fast-path: full=%u reads -> fast=%u reads, immediate updates, tear fails closed, 2 s rescan\n",
         full_reads, fast_reads);
 }
 
