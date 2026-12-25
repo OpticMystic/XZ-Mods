@@ -34,12 +34,21 @@ wave_runtime = (here.parent / 'ui/native_wave_runtime.c').read_text()
 assert 'dlsym(RTLD_DEFAULT, "xz_mods_classic_cost_v1")' in source
 assert 'dlsym(RTLD_DEFAULT, "xz_native_wave_cost_v1")' in source
 assert re.search(r'visibility\("default"\),used\)\) uint32_t xz_mods_classic_cost_v1\[XZ_CLASSIC_COST_WORDS\]=\{1,XZ_CLASSIC_COST_WORDS\};', ui_runtime)
-assert re.search(r'enum \{ XZ_CLASSIC_COST_WORKER=2,XZ_CLASSIC_COST_WORKER_US,XZ_CLASSIC_COST_FRAME,XZ_CLASSIC_COST_FRAME_US,\s*XZ_CLASSIC_COST_SERVED,XZ_CLASSIC_COST_WORDS \};', ui_runtime)
+assert re.search(r'enum \{ XZ_CLASSIC_COST_WORKER=2,XZ_CLASSIC_COST_WORKER_US,XZ_CLASSIC_COST_FRAME,XZ_CLASSIC_COST_FRAME_US,\s*XZ_CLASSIC_COST_SERVED,XZ_CLASSIC_COST_MASTER,XZ_CLASSIC_COST_REPAINT,XZ_CLASSIC_COST_WORDS \};', ui_runtime)
+# Words 7 and 8 are read only from a runtime that has them; the redraw is counted where stock is asked for it.
+assert 'mods_master_cost = mods_classic_cost && mods_classic_cost[1] >= 9u ? mods_classic_cost : NULL;' in source
+skin_runtime = (here.parent / 'ui/native_skin_runtime.c').read_text()
+repaint = skin_runtime[skin_runtime.index('static void native_repaint(void){'):]
+assert repaint.index('xz_ui_runtime_stock_repainted();') < repaint.index('(uintptr_t)0x1852c4)(NULL);')
 assert re.search(r'visibility\("default"\)\)\) uint32_t xz_native_wave_cost_v1\[5\]=\{1\};', wave_runtime)
 # The paint is timed around the mods' work only: stock's own flip of its region stays outside.
 flip = extract('static DFBResult classic_primary_flip(')
 assert flip.index('uint64_t paint_began = monotonic_us();') < flip.index('capture_mods_native(thiz);')
 assert flip.index('classic_paint_cost(paint_began, monotonic_us());') < flip.index('result = original_primary_flip(thiz, region, flags);')
+# Stock's own flip is timed on its own, after the paint and before the mods' patches.
+assert (flip.index('classic_paint_cost(paint_began, monotonic_us());') < flip.index('uint64_t flip_began = monotonic_us();')
+        < flip.index('result = original_primary_flip(thiz, region, flags);') < flip.index('classic_flip_cost(flip_began, monotonic_us());')
+        < flip.index('uint64_t patches_began'))
 
 # The stats line is built in a buffer as large as a queued report's text.
 reports = (runtime / 'xz_display_reports.h').read_text()
@@ -48,7 +57,7 @@ assert re.search(r'char line\[%d\];' % text, extract('static void write_runtime_
 
 with tempfile.TemporaryDirectory(prefix='xz-classic-cost-') as folder:
     (Path(folder) / 'classic_cost_source.inc').write_text(
-        extract('static void classic_paint_cost(') + extract('static uint32_t classic_cost_window(') +
+        extract('static void classic_paint_cost(') + extract('static void classic_flip_cost(') + extract('static uint32_t classic_cost_window(') +
         extract('static void write_runtime_stats_if_due('))
     binary = Path(folder) / 'cost.exe'
     compiler = [args.zig, 'cc', '-fsanitize=undefined'] if args.zig else ['gcc', '-fsanitize=address,undefined']

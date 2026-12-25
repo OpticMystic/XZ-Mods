@@ -412,6 +412,7 @@ static struct { struct xz_usb_profile profile; struct xz_settings values; uint64
 static void profile_apply_locked(const struct xz_settings *saved,const char *origin);
 static int settings_owner_matches_locked(void);
 static void refresh_local(void);
+static void classic_cost_master(int have_master);
 static int requested_stems;
 static int native_focus=-1;
 static uint32_t followed_generation;
@@ -3214,6 +3215,7 @@ static void refresh_local(void) {
         key_strip[d].sync_master=have_master&&authority.deck==d;
         key_strip[d].match_color=model.browse_traffic?model.deck[d].key_color:0;
     }
+    classic_cost_master(have_master);
     xz_key_browser_master(have_master?&views[authority.deck].playing:NULL,model.key_format==2?XZ_KEY_CAMELOT:XZ_KEY_CLASSIC);
     xz_key_traffic_master(have_master?&views[authority.deck].playing:NULL);
     xz_key_browser_configure(model.browse_columns,model.browse_key_prefix,model.browse_traffic,model.key_format);
@@ -3476,8 +3478,15 @@ static void ui_refresh_gather(struct ui_refresh_snap *s,const struct ui_refresh_
     }
     s->authority=(struct xz_master_observation){.deck=XZ_MASTER_UNKNOWN};
     if(xz_sync_link_runtime_master_observe){
+        /* Aged against the clock read after the copy, as key_master() does. cfg->now_ms is the start of this
+           refresh: every provider read above lies between it and the copy, and on CLASSIC's worker (normal
+           priority) so does any time the worker was kept off its core. Stock's sync pass publishes a newer
+           observation in that time, and the unsigned age of one stamped after cfg->now_ms wrapped past the limit:
+           a healthy master read as lost for one refresh. That took MASTER off the key readout and, through
+           ui_refresh_post_flush (xz_key_browser_master), made the stock interface thread repaint its whole
+           screen, twice: once for the loss and once for the return. */
         if(!xz_sync_link_runtime_master_observe(&s->authority)||!s->authority.revision||!s->authority.operator_epoch||
-           (uint32_t)(cfg->now_ms-s->authority.observed_ms)>XZ_MASTER_MAX_AGE_MS)
+           (uint32_t)(xz_game_milliseconds()-s->authority.observed_ms)>XZ_MASTER_MAX_AGE_MS)
             s->authority=(struct xz_master_observation){.deck=XZ_MASTER_UNKNOWN};
     }else if(!(xz_extra_decks_route&&xz_extra_decks_route().available)){
         for(int d=0;d<2;d++){
@@ -3835,7 +3844,7 @@ static void ui_refresh_commit_locked(const struct ui_refresh_snap *s,struct ui_r
         key_strip[d].sync_master=have_master&&authority.deck==d;
         key_strip[d].match_color=model.browse_traffic?model.deck[d].key_color:0;
     }
-    post->have_master=have_master;
+    post->have_master=have_master;classic_cost_master(have_master);
     if(have_master)post->master_key=views[authority.deck].playing;
     post->master_format=model.key_format==2?XZ_KEY_CAMELOT:XZ_KEY_CLASSIC;
     memcpy(post->browse_columns,model.browse_columns,sizeof post->browse_columns);
@@ -3921,13 +3930,26 @@ static void refresh_timed(uint32_t where,int shell_background){
    before, so the model is never older than it was. ui_mutex is priority-inheriting (xz_mutex.h): the stock thread
    waits no longer than the worker's commit.
    xz_mods_classic_cost_v1, for the display bridge's statistics line: [2] worker refreshes, [3] their summed us,
-   [4] refreshes a closed frame still ran itself, [5] their summed us, [6] frames the worker's model served. */
+   [4] refreshes a closed frame still ran itself, [5] their summed us, [6] frames the worker's model served,
+   [7] refreshes that found the key master gained or lost (each makes stock redraw its whole screen once, through
+   xz_key_browser_master), [8] whole-screen redraws the mods asked of stock (ui/native_skin_runtime.c
+   native_repaint). With a track playing and nothing pressed both stay at 0. */
 #define XZ_CLASSIC_REFRESH_PERIOD_MS 50u /* the closed frame's 20 Hz */
 #define XZ_CLASSIC_REFRESH_FRESH_MS 150u
 #define XZ_CLASSIC_REFRESH_IDLE_MS 400u  /* no closed frame asked for this long: the worker rests */
 enum { XZ_CLASSIC_COST_WORKER=2,XZ_CLASSIC_COST_WORKER_US,XZ_CLASSIC_COST_FRAME,XZ_CLASSIC_COST_FRAME_US,
-       XZ_CLASSIC_COST_SERVED,XZ_CLASSIC_COST_WORDS };
+       XZ_CLASSIC_COST_SERVED,XZ_CLASSIC_COST_MASTER,XZ_CLASSIC_COST_REPAINT,XZ_CLASSIC_COST_WORDS };
 __attribute__((visibility("default"),used)) uint32_t xz_mods_classic_cost_v1[XZ_CLASSIC_COST_WORDS]={1,XZ_CLASSIC_COST_WORDS};
+/* ui_mutex held (refresh_local, ui_refresh_commit_locked): the model's key master was gained or lost. */
+static void classic_cost_master(int have_master){
+    static int had=-1;
+    if(had>=0&&had!=!!have_master)__atomic_add_fetch(&xz_mods_classic_cost_v1[XZ_CLASSIC_COST_MASTER],1,__ATOMIC_RELAXED);
+    had=!!have_master;
+}
+/* Stock interface thread: the mods made stock redraw its whole screen (ui/native_skin_runtime.c). */
+void xz_ui_runtime_stock_repainted(void){
+    __atomic_add_fetch(&xz_mods_classic_cost_v1[XZ_CLASSIC_COST_REPAINT],1,__ATOMIC_RELAXED);
+}
 static struct ui_refresh_snap classic_snap; /* the worker's own, as owner_snap is the owner's */
 static struct ui_refresh_post classic_post;
 /* Wakes the resting worker. The stock interface thread (RR 24) sets it from a frame: never a condition variable,

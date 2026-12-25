@@ -327,7 +327,9 @@ static int consume_pending(void){
  pthread_mutex_unlock(&cache_mutex);
  return repaint;
 }
+extern void xz_ui_runtime_stock_repainted(void) __attribute__((weak));
 static void native_repaint(void){
+ if(xz_ui_runtime_stock_repainted)xz_ui_runtime_stock_repainted();
  xz_native_raw_skin_repaint();
  ((int(*)(void*))(uintptr_t)0x1852c4)(NULL);
  ((void(*)(void))(uintptr_t)0x1432e8)();

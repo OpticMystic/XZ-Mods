@@ -18,12 +18,13 @@ enum { VSYNC_PROBING, VSYNC_LOCKED, VSYNC_UNAVAILABLE };
 static volatile uint32_t flip_count,filmstrip_draw_count,tick_count,preview_draw_count,preview_frame_count,framebuffer_present_count;
 static volatile uint32_t vsync_state=VSYNC_LOCKED,vsync_count,present_late_count,present_timer_ticks,present_missed_vsync,present_skipped;
 static volatile uint32_t classic_paints,classic_patches,classic_restores,classic_touched,classic_paint_us,classic_paint_max_us;
+static volatile uint32_t classic_whole,classic_flip_us,classic_flip_max_us;
 static uint32_t present_late_limit_us,stock_frame_floor_us;
 static volatile uint32_t present_late_admitted,present_late_admit_max_us,stock_breaths,present_hist[5];
 static struct timeval stats_window_started;
 static float present_interval_min_ms,present_interval_max_ms,latest_scroll_px_f;
 static uint16_t preview_width,preview_height,asset_width,asset_height;
-static uint32_t *mods_classic_cost,*mods_wave_cost;
+static uint32_t *mods_classic_cost,*mods_wave_cost,*mods_master_cost;
 /* The model's clock and the report queue. */
 static uint64_t now_us=1700000000000000ull;
 static int fake_gettimeofday(struct timeval *t,void *zone){(void)zone;t->tv_sec=(time_t)(now_us/1000000u);t->tv_usec=(suseconds_t)(now_us%1000000u);return 0;}
@@ -44,13 +45,20 @@ static const char *field(const char *name){
 }
 static void second(void){unsigned before=reports;now_us+=1000000u;write_runtime_stats_if_due();assert(reports==before+1);}
 int main(void){
- uint32_t refresh[7]={1,7,0,0,0,0,0},wave[5]={1,0,0,0,0};
+ uint32_t refresh[9]={1,9,0,0,0,0,0,0,0},wave[5]={1,0,0,0,0};
  write_runtime_stats_if_due();assert(!reports); /* the first call opens the window */
  /* A runtime without the counters (an older libxz-mods.so): the fields are there and read zero. */
  classic_paint_cost(now_us,now_us+700);classic_paint_cost(now_us,now_us+250);
  second();
  assert(!strcmp(field("classic_paint_us"),"950")&&!strcmp(field("classic_paint_max_us"),"700"));
+ assert(!strcmp(field("classic_flip"),"0/0"));
+ /* Stock's own flips: their summed time and the longest, cleared with the window; a clock step is no flip. */
+ classic_flip_cost(now_us,now_us+16200);classic_flip_cost(now_us,now_us+32400);classic_flip_cost(now_us,now_us+300);
+ classic_flip_cost(now_us,now_us-5);classic_flip_cost(now_us,now_us+2000000u);
+ second();assert(!strcmp(field("classic_flip"),"48900/32400"));
+ second();assert(!strcmp(field("classic_flip"),"0/0"));
  assert(!strcmp(field("classic_wave"),"0/0/0/0")&&!strcmp(field("classic_refresh"),"0/0/0/0/0"));
+ assert(!strcmp(field("classic_master"),"0/0")&&!strcmp(field("classic_whole"),"0"));
  assert(reported[reported_length-1]=='\n');
  /* Each window shows what happened in it: the paints' time is cleared, the mods' running counters are differenced. */
  second();assert(!strcmp(field("classic_paint_us"),"0")&&!strcmp(field("classic_paint_max_us"),"0"));
@@ -62,6 +70,16 @@ int main(void){
  wave[1]+=61;wave[2]+=30000;wave[3]=800;wave[4]+=8000;refresh[2]+=19;refresh[3]+=28000;refresh[6]+=70;
  second();
  assert(!strcmp(field("classic_wave"),"61/30000/800/8000")&&!strcmp(field("classic_refresh"),"19/28000/0/0/70"));
+ /* A runtime with seven words (before the master and redraw counters): those two read zero, the rest are shown. */
+ refresh[7]=2;refresh[8]=2;classic_whole=3;second();
+ assert(!strcmp(field("classic_master"),"0/0")&&!strcmp(field("classic_whole"),"3"));
+ /* With them: the key master gained or lost and the whole-screen redraws asked of stock, per window; stock's
+    flips of its whole surface are the receiver's own count and clear with the window. */
+ mods_master_cost=refresh;second();
+ assert(!strcmp(field("classic_master"),"2/2")&&!strcmp(field("classic_whole"),"0"));
+ refresh[7]+=4;refresh[8]+=5;classic_whole=6;second();
+ assert(!strcmp(field("classic_master"),"4/5")&&!strcmp(field("classic_whole"),"6"));
+ second();assert(!strcmp(field("classic_master"),"0/0")&&!strcmp(field("classic_whole"),"0"));
  /* Counters that wrap still difference correctly. */
  wave[1]=5;wave[2]=7; /* wrapped past 2^32 */
  second();
@@ -80,9 +98,11 @@ int main(void){
  preview_width=preview_height=asset_width=asset_height=4096;latest_scroll_px_f=4095.99f;
  present_interval_min_ms=present_interval_max_ms=999.99f;
  wave[1]+=9999;wave[2]+=999999;wave[3]=999999;wave[4]+=999999;refresh[2]+=9999;refresh[3]+=999999;refresh[4]+=9999;refresh[5]+=999999;refresh[6]+=9999;
+ refresh[7]+=9999;refresh[8]+=9999;classic_whole=9999;classic_flip_us=classic_flip_max_us=999999;
  second();
  assert(reported_length<REPORT_TEXT-100&&reported[reported_length-1]=='\n');
  assert(!strcmp(field("classic_wave"),"9999/999999/999999/999999")&&!strcmp(field("classic_refresh"),"9999/999999/9999/999999/9999"));
- printf("PASS CLASSIC cost fields: paint time per window, the mods' wave and refresh counters differenced, absent counters read zero, busiest line %zu bytes\n",reported_length);
+ assert(!strcmp(field("classic_master"),"9999/9999")&&!strcmp(field("classic_whole"),"9999"));
+ printf("PASS CLASSIC cost fields: paint time per window, the mods' wave, refresh, master and redraw counters differenced, absent counters read zero, busiest line %zu bytes\n",reported_length);
  return 0;
 }
