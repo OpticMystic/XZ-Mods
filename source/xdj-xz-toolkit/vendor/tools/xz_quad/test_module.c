@@ -167,6 +167,115 @@ static void music_case(int n) {
     xz_hub_depth_exit();assert(!subscriber&&cancelled==1);
     puts("PASS two-hub independent adoption/lifecycle/refcounts");
 }
+/* shared_hub mode: a hub in the test port carries the loopback hub; the other port holds direct storage. */
+static struct usb_device nested;
+static struct usb_interface nested_intf;
+static struct usb_host_interface nested_alt;
+static struct usb_host_config nested_cfg;
+static void nested_fixture(struct usb_device *parent) {
+    device_init(&nested,parent==&hub?"2-1.x.3":"2-1.y.3",40);
+    nested.parent=parent;nested.level=2;nested.devnum=12;nested.devpath="1.x.3";nested.speed=USB_SPEED_HIGH;
+    nested.descriptor.idVendor=0x2b73;nested.descriptor.idProduct=0x002e;
+    nested.descriptor.bDeviceClass=USB_CLASS_HUB;nested.descriptor.bNumConfigurations=1;
+    nested_alt.desc.bInterfaceClass=USB_CLASS_HUB;nested_intf.cur_altsetting=&nested_alt;
+    nested_cfg.desc.bNumInterfaces=1;nested_cfg.interface[0]=&nested_intf;nested.actconfig=&nested_cfg;
+}
+static void attach_nested(struct usb_device *parent) {
+    nested_fixture(parent);usb_lock_device(parent);parent->children[2]=&nested;usb_unlock_device(parent);
+    notify(USB_DEVICE_ADD,&nested);
+}
+static void shared_case(int n) {
+    /* hub (test port) is a third-party hub here; its slot depends on the port alone. */
+    hub.descriptor.idVendor=0x05e3;hub.descriptor.idProduct=0x0610;
+    music_hubs=true;shared_hub=true;loopback_port=0;
+    struct usb_device **slot=test_port==1?&shared_target:&music_target;
+    unsigned *number=test_port==1?&shared_hub_devnum:&music_hub_devnum;
+    if(n>=71&&n<=73) {
+        if(n==71)loopback_port=test_port;
+        if(n==72)music_hubs=false;
+        if(n==73){shared_hub=false;}
+        assert(xz_hub_depth_init()==-EINVAL&&!subscriber&&!module_refs&&hub.level==2&&!queued);
+        puts("PASS shared_hub parameter combinations refused before registration");return;
+    }
+    if(n==74)apply=false;
+    if(n==75)hub.children[0]=&child;
+    if(n==76)intf.dev.driver=&intf;
+    if(n>=74&&n<=76) {
+        assert(xz_hub_depth_init()==0);attach_nested(&hub);
+        /* The loopback hub counts only below a hub the module holds. */
+        assert(!target&&!music_target&&!shared_target&&hub.level==2&&nested.level==2&&nested.refs==1&&!module_refs);
+        xz_hub_depth_exit();puts("PASS refused top hub never admits anything below it");return;
+    }
+    if(n==77) { /* The cable directly in the test port. */
+        hub.descriptor.idVendor=0x2b73;hub.descriptor.idProduct=0x002e;
+        assert(xz_hub_depth_init()==0);
+        assert(target==&hub&&!music_target&&!shared_target&&hub.level==1&&loopback_hub_devnum==8&&module_refs==1);
+        detach_device(&hub);assert(!target&&!module_refs&&hub.level==2);
+        xz_hub_depth_exit();puts("PASS shared mode still admits a direct cable");return;
+    }
+    if(n==78)adopt_existing=false;
+    assert(xz_hub_depth_init()==0);
+    if(n==78){assert(!*slot);notify(USB_DEVICE_ADD,&hub);}
+    assert(*slot==&hub&&!target&&hub.level==1&&*number==8&&module_refs==1&&!loopback_hub_devnum);
+    /* The direct stick in the other port has lock rank 0: touching it would have aborted. */
+    assert(music.level==0&&music.refs==1);
+    if(n>=79&&n<=84) {
+        nested_fixture(&hub);
+        if(n==79)nested.descriptor.idVendor=0x05e3;          /* a second third-party hub */
+        if(n==80)nested.descriptor.bDeviceClass=8;           /* a stick */
+        if(n==81)nested.level=3;
+        if(n==82)nested.speed=2;
+        if(n==83)nested_intf.dev.driver=&nested_intf;
+        if(n==84)nested.children[0]=&child;
+        notify(USB_DEVICE_ADD,&nested);
+        assert(!target&&nested.level==(n==81?3:2)&&nested.refs==1&&module_refs==1&&!loopback_hub_devnum);
+        detach_device(&hub);assert(!*slot&&!module_refs&&hub.level==2&&hub.refs==1);
+        xz_hub_depth_exit();puts("PASS unqualified device below the shared hub untouched");return;
+    }
+    attach_nested(&hub);
+    assert(target==&nested&&nested.level==1&&nested.refs==2&&loopback_hub_devnum==12&&module_refs==2);
+    notify(USB_DEVICE_ADD,&nested);assert(nested.refs==2&&module_refs==2);
+    if(n==85) { /* Cable out and back in: the shared hub, and the stick on it, stay. */
+        detach_device(&nested);
+        assert(!target&&!loopback_hub_devnum&&nested.level==2&&nested.refs==1&&*slot==&hub&&hub.level==1&&module_refs==1);
+        attach_nested(&hub);assert(target==&nested&&module_refs==2);
+    }
+    if(n==86) { /* A replacement ADD before the old hub's deferred cleanup is found below the shared hub. */
+        struct usb_device replacement=nested;
+        replacement.dev.lock.real=(pthread_mutex_t)PTHREAD_MUTEX_INITIALIZER;
+        replacement.level=2;replacement.refs=1;replacement.devnum=13;
+        hub.children[2]=&replacement;intf.dev.driver=&intf;
+        usb_lock_device(&nested);nested.state=USB_STATE_NOTATTACHED;usb_unlock_device(&nested);
+        notify(USB_DEVICE_ADD,&replacement);assert(target==&nested&&replacement.level==2);
+        run_work(&cleanup_work);
+        assert(target==&replacement&&loopback_hub_devnum==13&&module_refs==2&&nested.refs==1&&*slot==&hub);
+        detach_device(&replacement);assert(!target&&module_refs==1&&replacement.refs==1);
+        intf.dev.driver=NULL;hub.children[2]=NULL;detach_device(&hub);
+        assert(!*slot&&!module_refs);xz_hub_depth_exit();puts("PASS fast cable replug below the shared hub");return;
+    }
+    if(n==87) { /* A hub in the other port as well: three hubs, three references. */
+        music_fixture();music.devnum=9;notify(USB_DEVICE_ADD,&music);
+        assert(music.level==1&&module_refs==3&&shared_target&&music_target&&target==&nested);
+        detach_device(&music);assert(module_refs==2);
+    }
+    if(n==88) { /* Unloading waits for the worker that drops the last references. */
+        pthread_t a,b;usb_lock_device(&hub);hub.state=nested.state=USB_STATE_NOTATTACHED;
+        assert(!pthread_create(&a,NULL,worker_thread,NULL));
+        for(;;){pthread_mutex_lock(&work_lock);int running=active;pthread_mutex_unlock(&work_lock);if(running)break;usleep(100);}
+        assert(!pthread_create(&b,NULL,exit_thread,NULL));
+        usb_unlock_device(&hub);pthread_join(a,NULL);pthread_join(b,NULL);
+        assert(!target&&!*slot&&!module_refs&&hub.level==2&&nested.level==2&&hub.refs==1&&nested.refs==1&&!queued);
+        puts("PASS concurrent shared-hub worker/exit/last-put");return;
+    }
+    /* Pulling the shared hub takes the cable's hub with it. */
+    usb_lock_device(&hub);hub.state=nested.state=USB_STATE_NOTATTACHED;usb_unlock_device(&hub);
+    hub.children[2]=NULL;notify(USB_DEVICE_REMOVE,&nested);notify(USB_DEVICE_REMOVE,&hub);run_work(&cleanup_work);
+    assert(!target&&!music_target&&!shared_target&&!module_refs&&!queued);
+    assert(hub.level==2&&nested.level==2&&hub.refs==1&&nested.refs==1);
+    assert(!loopback_hub_devnum&&!music_hub_devnum&&!shared_hub_devnum);
+    xz_hub_depth_exit();assert(!subscriber&&cancelled==1);
+    puts("PASS shared hub and loopback behind it: adoption, lifecycle and refcounts");
+}
 #endif
 int main(int argc,char **argv) {
     assert(argc==2||argc==3);int n=atoi(argv[1]);if(argc==3)test_port=(unsigned)atoi(argv[2]);
@@ -175,6 +284,7 @@ int main(int argc,char **argv) {
     assert(xz_hub_depth_init()==0);assert(target==&hub&&hub.level==1);return 0;
 #else
     loopback_port=test_port;
+    if(n>=71) {assert(n<=89);shared_case(n);return 0;}
     if(n>=40) {assert(n<=70);music_case(n);return 0;}
     if(n>=36&&n<=38) {
         loopback_port=n==36?0:n==37?3:UINT_MAX;

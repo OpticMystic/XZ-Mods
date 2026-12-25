@@ -663,6 +663,14 @@ static int qualify_kernel(void)
     return ok;
 }
 
+/* Route selection. 1 or 2: the loopback cable is directly in that top port and the other one takes music.
+ * SHARED_HUB: no cable is directly in a top port, but a USB hub is. The kernel hides everything behind a hub it has
+ * not bound, so the hub is bound first and the cable is then looked for behind it (or directly in the port without
+ * a hub). Music may be in either port. */
+#define SHARED_HUB 8u
+static int route_port_valid(unsigned port) { return port == SHARED_HUB || xz_quad_port(port); }
+static unsigned route_music_port(unsigned port) { return port == SHARED_HUB ? 0 : 3 - port; } /* 0: either */
+
 struct device {
     char hub[16];
     unsigned long hub_number, number;
@@ -670,56 +678,82 @@ struct device {
     int bound;
 };
 
+static int loopback_id(const char *device)
+{
+    return attribute(device, "idVendor", "2b73") && attribute(device, "idProduct", "002e");
+}
+
 static int loopback_present(void)
 {
-    return (attribute("2-1.1", "idVendor", "2b73") && attribute("2-1.1", "idProduct", "002e")) ||
-           (attribute("2-1.2", "idVendor", "2b73") && attribute("2-1.2", "idProduct", "002e"));
+    return loopback_id("2-1.1") || loopback_id("2-1.2");
+}
+
+/* Next loopback hub one level behind a hub in a top port; *index starts at 0. */
+static int loopback_behind_hub(unsigned *index, char name[16])
+{
+    while (*index < 62) {
+        unsigned i = (*index)++;
+        snprintf(name, 16, "2-1.%u.%u", i / 31 + 1, i % 31 + 1);
+        if (loopback_id(name)) return 1;
+    }
+    return 0;
+}
+
+static int scan_loopback_hub(struct device *device, const char *hub)
+{
+    char path[256];
+    if (*device->hub || !attribute(hub, "bDeviceClass", "09") || !attribute(hub, "speed", "480")) return -1;
+    strcpy(device->hub, hub);
+    snprintf(path, sizeof(path), USB "%s", hub);
+    struct stat hub_identity;
+    if (stat(path, &hub_identity)) return -1;
+    device->hub_inode = hub_identity.st_ino;
+    snprintf(path, sizeof(path), USB "%s/devnum", hub);
+    if (!number_file(path, &device->hub_number)) return -1;
+    snprintf(path, sizeof(path), USB "%s/%s:1.0/driver", hub, hub);
+    char driver[PATH_MAX];
+    if (realpath(path, driver)) {
+        if (strcmp(driver, "/sys/bus/usb/drivers/hub")) return -1;
+        device->bound = 1;
+    }
+    for (unsigned child = 1; child <= 9; child++) {
+        char name[32];
+        snprintf(name, sizeof(name), "%s.%u", hub, child);
+        if (!attribute(name, "idVendor", "2b73") || !attribute(name, "idProduct", "002d")) continue;
+        if (device->number || !attribute(name, "busnum", "2") || !attribute(name, "speed", "480")) return -1;
+        snprintf(path, sizeof(path), USB "%s/devnum", name);
+        if (!number_file(path, &device->number) || device->number < 1 || device->number > 127) return -1;
+        snprintf(path, sizeof(path), USB "%s", name);
+        struct stat identity;
+        if (stat(path, &identity)) return -1;
+        device->inode = identity.st_ino;
+    }
+    return 0;
 }
 
 static int scan_device(struct device *device, unsigned loopback_port)
 {
     memset(device, 0, sizeof(*device));
-    const struct xz_quad_port *selected = xz_quad_port(loopback_port);
-    if (!selected) return -1;
+    if (!route_port_valid(loopback_port)) return -1;
     if (!attribute("2-1", "idVendor", "0451") || !attribute("2-1", "idProduct", "8027")) return -1;
     for (unsigned port = 1; port <= 2; port++) {
-        char hub[16], path[256];
+        char hub[16];
         snprintf(hub, sizeof(hub), "2-1.%u", port);
-        if (!attribute(hub, "idVendor", "2b73") || !attribute(hub, "idProduct", "002e")) continue;
-        if (strcmp(hub, selected->usb)) return -1;
-        if (*device->hub || !attribute(hub, "bDeviceClass", "09") || !attribute(hub, "speed", "480")) return -1;
-        strcpy(device->hub, hub);
-        snprintf(path, sizeof(path), USB "%s", hub);
-        struct stat hub_identity;
-        if (stat(path, &hub_identity)) return -1;
-        device->hub_inode = hub_identity.st_ino;
-        snprintf(path, sizeof(path), USB "%s/devnum", hub);
-        if (!number_file(path, &device->hub_number)) return -1;
-        snprintf(path, sizeof(path), USB "%s/%s:1.0/driver", hub, hub);
-        char driver[PATH_MAX];
-        if (realpath(path, driver)) {
-            if (strcmp(driver, "/sys/bus/usb/drivers/hub")) return -1;
-            device->bound = 1;
-        }
-        for (unsigned child = 1; child <= 9; child++) {
-            char name[32];
-            snprintf(name, sizeof(name), "%s.%u", hub, child);
-            if (!attribute(name, "idVendor", "2b73") || !attribute(name, "idProduct", "002d")) continue;
-            if (device->number || !attribute(name, "busnum", "2") || !attribute(name, "speed", "480")) return -1;
-            snprintf(path, sizeof(path), USB "%s/devnum", name);
-            if (!number_file(path, &device->number) || device->number < 1 || device->number > 127) return -1;
-            snprintf(path, sizeof(path), USB "%s", name);
-            struct stat identity;
-            if (stat(path, &identity)) return -1;
-            device->inode = identity.st_ino;
-        }
+        if (!loopback_id(hub)) continue;
+        if (loopback_port != SHARED_HUB && strcmp(hub, xz_quad_port(loopback_port)->usb)) return -1;
+        if (scan_loopback_hub(device, hub)) return -1;
+    }
+    if (loopback_port == SHARED_HUB) {
+        char hub[16];
+        for (unsigned index = 0; loopback_behind_hub(&index, hub);)
+            if (scan_loopback_hub(device, hub)) return -1;
     }
     return 0;
 }
 
 static int admission_loopback_safe(unsigned loopback_port)
 {
-    if (!xz_quad_port(loopback_port)) return 0;
+    if (!route_port_valid(loopback_port)) return 0;
     if (!loopback_present()) return 1;
     struct device device;
     if (scan_device(&device, loopback_port) || device.bound || device.number) return 0;
@@ -749,6 +783,7 @@ struct route_binding {
     const char *reason;
 };
 
+/* Every mounted music partition sits in music_port, directly or behind one hub; 0 accepts either top port. */
 static int music_inventory(unsigned music_port, const char **reason)
 {
     struct observation probe, again;
@@ -773,7 +808,7 @@ static int music_inventory(unsigned music_port, const char **reason)
         if (media[i].identity.mount_count != probe.mount_count) {
             *reason = "RACE_MUSIC_INVENTORY"; ok = 0; break;
         }
-        if (media[i].identity.music_port != music_port) {
+        if (music_port && media[i].identity.music_port != music_port) {
             *reason = "UNSUPPORTED_MUSIC_PORT"; ok = 0; break;
         }
         for (unsigned j = 0; j < i; j++)
@@ -789,6 +824,70 @@ static int music_inventory(unsigned music_port, const char **reason)
     return ok;
 }
 
+struct music_hub {
+    char name[16];
+    unsigned long number;
+    ino_t inode;
+    int bound;
+};
+
+static int scan_music_hub(struct music_hub *hub, unsigned top)
+{
+    memset(hub, 0, sizeof(*hub));
+    const struct xz_quad_port *port = xz_quad_port(top);
+    if (!port || !attribute("2-1", "idVendor", "0451") || !attribute("2-1", "idProduct", "8027")) return 0;
+    if (!attribute(port->usb, "bDeviceClass", "09")) return 1;
+    char path[256], text[16];
+    struct stat identity;
+    if (!attribute(port->usb, "speed", "480") || !attribute(port->usb, "busnum", "2") ||
+        !attribute(port->usb, "devpath", port->devpath) ||
+        !attribute(port->usb, "bNumConfigurations", "1") ||
+        (!attribute(port->usb, "bNumInterfaces", " 1") && !attribute(port->usb, "bNumInterfaces", "1"))) return 0;
+    for (unsigned i = 0; i < 2; i++) {
+        snprintf(path, sizeof(path), USB "%s/%s", port->usb, i ? "idProduct" : "idVendor");
+        if (text_file(path, text, sizeof(text)) != 4 || !hex_text(text, 4) || !strcmp(text, "0000")) return 0;
+    }
+    if (attribute(port->usb, "idVendor", "2b73") && attribute(port->usb, "idProduct", "002e")) return 0;
+    snprintf(path, sizeof(path), USB "%s", port->usb);
+    if (stat(path, &identity) || !S_ISDIR(identity.st_mode)) return 0;
+    hub->inode = identity.st_ino;
+    snprintf(path, sizeof(path), USB "%s/devnum", port->usb);
+    if (!number_file(path, &hub->number) || hub->number < 1 || hub->number > 127) return 0;
+    snprintf(path, sizeof(path), USB "%s/%s:1.0/driver", port->usb, port->usb);
+    char driver[PATH_MAX];
+    errno = 0;
+    if (realpath(path, driver)) {
+        if (strcmp(driver, "/sys/bus/usb/drivers/hub")) return 0;
+        hub->bound = 1;
+    } else if (errno != ENOENT) return 0;
+    if (!hub->bound) {
+        DIR *dir = opendir(USB);
+        if (!dir) return 0;
+        struct dirent *entry;
+        int children = 0;
+        errno = 0;
+        while ((entry = readdir(dir))) {
+            size_t length = strlen(port->usb);
+            if (!strncmp(entry->d_name, port->usb, length) && entry->d_name[length] == '.') children = 1;
+        }
+        int error = errno;
+        if (closedir(dir) || error || children) return 0;
+    }
+    strcpy(hub->name, port->usb);
+    return 1;
+}
+
+/* A hub that is not the cable's own, not bound yet, in either top port, with no cable directly in the other one. */
+static int shared_hub_waiting(void)
+{
+    if (loopback_present()) return 0;
+    for (unsigned top = 1; top <= 2; top++) {
+        struct music_hub hub;
+        if (scan_music_hub(&hub, top) && *hub.name && !hub.bound) return 1;
+    }
+    return 0;
+}
+
 static int route_binding_check(struct route_binding *binding)
 {
     struct observation unit;
@@ -796,6 +895,7 @@ static int route_binding_check(struct route_binding *binding)
     memset(&unit, 0, sizeof(unit));
     if (binding->state == BINDING_ACTIVE && unit_identity(&unit) &&
         !memcmp(&unit, &binding->unit, sizeof(unit)) &&
+        (binding->loopback_port != SHARED_HUB || shared_hub_waiting()) &&
         !scan_device(&device, binding->loopback_port)) return 1;
     binding->state = BINDING_RETIRED;
     return 0;
@@ -858,10 +958,11 @@ static enum admission_result route_binding_admit(struct route_binding *binding, 
         }
         candidate.loopback_port = top;
     }
+    if (!candidate.loopback_port && shared_hub_waiting()) candidate.loopback_port = SHARED_HUB;
     if (!candidate.loopback_port) { binding->reason = candidate.reason; return ADMIT_WAIT; }
     candidate.reason = "UNSUPPORTED_UNIT_OR_USB2_TOPOLOGY";
     if (!unit_identity(&candidate.unit)) { binding->reason = candidate.reason; return ADMIT_UNSUPPORTED; }
-    if (!music_inventory(3 - candidate.loopback_port, &candidate.reason)) {
+    if (!music_inventory(route_music_port(candidate.loopback_port), &candidate.reason)) {
         binding->reason = candidate.reason; return ADMIT_UNSUPPORTED;
     }
     binding->reason = "FATAL_PROCESS_SET_CHANGE";
@@ -877,75 +978,32 @@ static enum admission_result route_binding_admit(struct route_binding *binding, 
     return ADMIT_READY;
 }
 
-struct music_hub {
-    char name[16];
-    unsigned long number;
-    ino_t inode;
-    int bound;
-};
-
-static int scan_music_hub(struct music_hub *hub, unsigned top)
-{
-    memset(hub, 0, sizeof(*hub));
-    const struct xz_quad_port *port = xz_quad_port(top);
-    if (!port || !attribute("2-1", "idVendor", "0451") || !attribute("2-1", "idProduct", "8027")) return 0;
-    if (!attribute(port->usb, "bDeviceClass", "09")) return 1;
-    char path[256], text[16];
-    struct stat identity;
-    if (!attribute(port->usb, "speed", "480") || !attribute(port->usb, "busnum", "2") ||
-        !attribute(port->usb, "devpath", port->devpath) ||
-        !attribute(port->usb, "bNumConfigurations", "1") ||
-        (!attribute(port->usb, "bNumInterfaces", " 1") && !attribute(port->usb, "bNumInterfaces", "1"))) return 0;
-    for (unsigned i = 0; i < 2; i++) {
-        snprintf(path, sizeof(path), USB "%s/%s", port->usb, i ? "idProduct" : "idVendor");
-        if (text_file(path, text, sizeof(text)) != 4 || !hex_text(text, 4) || !strcmp(text, "0000")) return 0;
-    }
-    if (attribute(port->usb, "idVendor", "2b73") && attribute(port->usb, "idProduct", "002e")) return 0;
-    snprintf(path, sizeof(path), USB "%s", port->usb);
-    if (stat(path, &identity) || !S_ISDIR(identity.st_mode)) return 0;
-    hub->inode = identity.st_ino;
-    snprintf(path, sizeof(path), USB "%s/devnum", port->usb);
-    if (!number_file(path, &hub->number) || hub->number < 1 || hub->number > 127) return 0;
-    snprintf(path, sizeof(path), USB "%s/%s:1.0/driver", port->usb, port->usb);
-    char driver[PATH_MAX];
-    errno = 0;
-    if (realpath(path, driver)) {
-        if (strcmp(driver, "/sys/bus/usb/drivers/hub")) return 0;
-        hub->bound = 1;
-    } else if (errno != ENOENT) return 0;
-    if (!hub->bound) {
-        DIR *dir = opendir(USB);
-        if (!dir) return 0;
-        struct dirent *entry;
-        int children = 0;
-        errno = 0;
-        while ((entry = readdir(dir))) {
-            size_t length = strlen(port->usb);
-            if (!strncmp(entry->d_name, port->usb, length) && entry->d_name[length] == '.') children = 1;
-        }
-        int error = errno;
-        if (closedir(dir) || error || children) return 0;
-    }
-    strcpy(hub->name, port->usb);
-    return 1;
-}
-
 static int module_configuration(unsigned loopback_port)
 {
     unsigned long selected;
+    int shared = loopback_port == SHARED_HUB;
     return equals(MODULE "parameters/apply", "Y") && equals(MODULE "parameters/music_hubs", "Y") &&
-        number_file(MODULE "parameters/loopback_port", &selected) && selected == loopback_port;
+        equals(MODULE "parameters/shared_hub", shared ? "Y" : "N") &&
+        number_file(MODULE "parameters/loopback_port", &selected) && selected == (shared ? 0 : loopback_port);
 }
 
 static int module_owns_hub(const char *parameter, unsigned long number, unsigned loopback_port)
 {
-    unsigned long selected, references, loopback, music;
+    unsigned long selected, references, loopback, music, shared;
     return module_configuration(loopback_port) &&
         number_file(MODULE "parameters/loopback_hub_devnum", &loopback) &&
         number_file(MODULE "parameters/music_hub_devnum", &music) &&
-        number_file(MODULE "refcnt", &references) && references >= 1 && references <= 2 &&
-        loopback <= 127 && music <= 127 && references == (unsigned long)(!!loopback + !!music) &&
+        number_file(MODULE "parameters/shared_hub_devnum", &shared) &&
+        number_file(MODULE "refcnt", &references) && references >= 1 &&
+        loopback <= 127 && music <= 127 && shared <= 127 &&
+        references == (unsigned long)(!!loopback + !!music + !!shared) &&
         number_file(parameter, &selected) && selected == number && number != 0;
+}
+
+static int module_idle(void)
+{
+    unsigned long references;
+    return number_file(MODULE "refcnt", &references) && !references;
 }
 
 static int write_text(const char *path, const char *text, int flags)
@@ -958,25 +1016,28 @@ static int write_text(const char *path, const char *text, int flags)
     return ok;
 }
 
-static int service_music_hub(struct native *native, struct route_binding *binding,
+/* Bind the hub in one top port once the module holds it. attempt remembers one hub per port. */
+static int service_port_hub(struct native *native, struct route_binding *binding, unsigned top,
     struct music_hub *attempt, const char **reason)
 {
     *reason = NULL;
-    unsigned loopback_port = binding->loopback_port;
+    unsigned loopback_port = binding->loopback_port, music_port = route_music_port(loopback_port);
+    const char *owned = loopback_port == SHARED_HUB && top == 1 ?
+        MODULE "parameters/shared_hub_devnum" : MODULE "parameters/music_hub_devnum";
     struct music_hub music, fresh;
-    if (!scan_music_hub(&music, 3 - loopback_port)) {
+    if (!scan_music_hub(&music, top)) {
         /* Optional storage can be between add, configuration and mount events.
          * Refuse new binding until it settles; keep the existing audio route. */
         *reason = "WAIT_MUSIC_HUB"; return 1;
     }
     if (!*music.name) { memset(attempt, 0, sizeof(*attempt)); return 1; }
     if (music.bound || !memcmp(&music, attempt, sizeof(music))) return 1;
-    if (!music_inventory(3 - loopback_port, reason)) return 1;
+    if (!music_inventory(music_port, reason)) return 1;
     if (!native_stopped(native)) { *reason = "WAIT_MUSIC_HUB_PAUSED"; return 1; }
-    if (!module_owns_hub(MODULE "parameters/music_hub_devnum", music.number, loopback_port)) {
+    if (!module_owns_hub(owned, music.number, loopback_port)) {
         *reason = "WAIT_MUSIC_HUB"; return 1;
     }
-    if (!scan_music_hub(&fresh, 3 - loopback_port) || memcmp(&music, &fresh, sizeof(music))) {
+    if (!scan_music_hub(&fresh, top) || memcmp(&music, &fresh, sizeof(music))) {
         *reason = "WAIT_MUSIC_HUB"; return 1;
     }
     if (!native_alive(native) || !process_set_settled(native->pid) || !route_unit_check(binding)) {
@@ -985,15 +1046,41 @@ static int service_music_hub(struct native *native, struct route_binding *bindin
     struct device loopback;
     if (scan_device(&loopback, loopback_port)) { *reason = "WAIT_MUSIC_HUB"; return 1; }
     if (!native_stopped(native)) { *reason = "WAIT_MUSIC_HUB_PAUSED"; return 1; }
-    if (!music_inventory(3 - loopback_port, reason)) return 1;
-    if (!module_owns_hub(MODULE "parameters/music_hub_devnum", fresh.number, loopback_port)) {
+    if (!music_inventory(music_port, reason)) return 1;
+    if (!module_owns_hub(owned, fresh.number, loopback_port)) {
         *reason = "WAIT_MUSIC_HUB"; return 1;
     }
     char interface[32];
     snprintf(interface, sizeof(interface), "%s:1.0", fresh.name);
     if (!write_text("/sys/bus/usb/drivers/hub/bind", interface, 0)) *reason = "MUSIC_HUB_BIND_FAILED";
-    else *attempt = fresh; /* Failed writes remain retryable after all guards pass again. */
+    else { *attempt = fresh; *reason = NULL; } /* Failed writes remain retryable after all guards pass again. */
     return 1;
+}
+
+static int service_music_hub(struct native *native, struct route_binding *binding,
+    struct music_hub attempt[2], const char **reason)
+{
+    if (binding->loopback_port != SHARED_HUB)
+        return service_port_hub(native, binding, 3 - binding->loopback_port, attempt, reason);
+    const char *first = NULL;
+    for (unsigned top = 1; top <= 2; top++) {
+        if (loopback_id(xz_quad_port(top)->usb)) continue; /* the cable itself, bound by the route */
+        if (!service_port_hub(native, binding, top, attempt + top - 1, reason)) return 0;
+        if (!first) first = *reason;
+    }
+    *reason = first;
+    return 1;
+}
+
+/* The module was loaded for a cable directly in a top port, but the cable now has to be reached through a hub: a hub
+ * took its port, or it shows up behind the music hub. */
+static int cable_needs_hub(unsigned loopback_port)
+{
+    if (loopback_port == SHARED_HUB || loopback_present()) return 0;
+    struct music_hub hub;
+    char name[16];
+    unsigned index = 0;
+    return (scan_music_hub(&hub, loopback_port) && *hub.name) || loopback_behind_hub(&index, name);
 }
 
 static int command(const char *program, const char *arg, const char *option, const char *extra, const char *selection, const char *music)
@@ -1197,7 +1284,9 @@ static int run_bridge(struct native *native, const char *module, struct route_bi
     char port_option[32];
     const char *reason = NULL;
     struct route route = {0};
-    struct music_hub music_attempt = {0};
+    struct music_hub music_attempt[2];
+    memset(music_attempt, 0, sizeof(music_attempt));
+    int rearm = 0;
 admission:
     for (;;) {
         if (stopping) { reason = "TERMINATED_SIGNAL"; goto done; }
@@ -1223,7 +1312,7 @@ admission:
             state_log("WAIT_LOOPBACK"); event_wait(events, 300); continue;
         }
         loopback_port = binding->loopback_port;
-        if (!music_inventory(3 - loopback_port, &binding->reason)) {
+        if (!music_inventory(route_music_port(loopback_port), &binding->reason)) {
             state_log(binding->reason); event_wait(events, 1000); continue;
         }
         if (access(MODULE, F_OK) == 0 || access(NODE, F_OK) == 0) {
@@ -1234,7 +1323,8 @@ admission:
         else break;
         event_wait(events, 1000);
     }
-    snprintf(port_option, sizeof(port_option), "loopback_port=%u", loopback_port);
+    if (loopback_port == SHARED_HUB) strcpy(port_option, "shared_hub=1");
+    else snprintf(port_option, sizeof(port_option), "loopback_port=%u", loopback_port);
     if (!command("/sbin/insmod", module, "apply=0", port_option, "music_hubs=1", NULL)) { reason = "TERMINATED_PROBE_LOAD_FAILURE"; failed = 1; goto done; }
     loaded = 1;
     if (!command("/sbin/rmmod", "xz_hub_depth", NULL, NULL, NULL, NULL)) { reason = "TERMINATED_PROBE_UNLOAD_FAILURE"; failed = 1; goto done; }
@@ -1243,7 +1333,7 @@ admission:
     /* Repeat all admission guards before metadata-only existing-hub adoption. */
     if (stopping || access(RUN "/stop", F_OK) == 0 || !native_alive(native) ||
         !native_stopped(native) || !admission_loopback_safe(loopback_port) || !process_set_settled(native->pid) ||
-        !route_binding_check(binding) || !music_inventory(3 - loopback_port, &binding->reason) ||
+        !route_binding_check(binding) || !music_inventory(route_music_port(loopback_port), &binding->reason) ||
         access(MODULE, F_OK) == 0 || access(NODE, F_OK) == 0) goto admission;
     if (!command("/sbin/insmod", module, "apply=1", "adopt_existing=1", port_option, "music_hubs=1")) { reason = "TERMINATED_APPLY_LOAD_FAILURE"; failed = 1; goto done; }
     loaded = 1;
@@ -1254,13 +1344,16 @@ admission:
         if (retry_requested()) {
             /* RETRY: try a failed bind again without a replug. Every bind guard below still runs. */
             route.bind_attempted = 0;
-            memset(&music_attempt, 0, sizeof(music_attempt));
+            memset(music_attempt, 0, sizeof(music_attempt));
         }
         const char *music_reason;
-        if (!service_music_hub(native, binding, &music_attempt, &music_reason)) {
+        if (!service_music_hub(native, binding, music_attempt, &music_reason)) {
             reason = music_reason; failed = 1; break;
         }
         if (music_reason && !status_route_ready) state_log(music_reason);
+        /* Once seen, wait for the module to let go of its hubs even while everything is unplugged. */
+        if (loopback_present()) rearm = 0;
+        else if (cable_needs_hub(loopback_port)) rearm = 1;
         struct device device;
         if (scan_device(&device, loopback_port)) {
             /* A replug still enumerating, or the cable moved to the other top port. Neither ends the helper. */
@@ -1270,21 +1363,17 @@ admission:
                 state_log("ROUTE_DISCONNECTED");
             }
             int moved = loopback_moved(loopback_port);
-            unsigned long references;
-            if (moved && number_file(MODULE "refcnt", &references) && !references) {
-                /* The module holds no hub any more: unload it and admit the cable in its new port from scratch,
-                 * as a fresh helper would. */
+            if (moved && module_idle()) {
                 state_log("LOOPBACK_MOVED");
-                if (!command("/sbin/rmmod", "xz_hub_depth", NULL, NULL, NULL, NULL)) {
-                    reason = "TERMINATED_REARM_UNLOAD_FAILURE"; failed = 1; break;
-                }
-                loaded = 0;
-                memset(&route, 0, sizeof(route));
-                memset(&music_attempt, 0, sizeof(music_attempt));
-                memset(binding, 0, sizeof(*binding));
-                goto admission;
+                goto readmit;
             }
             state_log(moved ? "LOOPBACK_MOVED" : "WAIT_LOOPBACK_SETTLING");
+            event_wait(events, 300);
+            continue;
+        }
+        if (rearm && !route.published.number) {
+            if (module_idle()) goto readmit;
+            state_log("LOOPBACK_BEHIND_MUSIC_HUB");
             event_wait(events, 300);
             continue;
         }
@@ -1304,7 +1393,7 @@ admission:
             if (!process_set_settled(native->pid)) { reason = "TERMINATED_PROCESS_SET_CHANGE"; failed = 1; break; }
             if (!native_stopped(native)) { state_log("WAIT_NATIVE_PAUSED"); event_wait(events, 300); continue; }
             if (!route_unit_check(binding)) { reason = "TERMINATED_ROUTE_IDENTITY"; failed = 1; break; }
-            if (!music_inventory(3 - loopback_port, &binding->reason)) {
+            if (!music_inventory(route_music_port(loopback_port), &binding->reason)) {
                 state_log(binding->reason); event_wait(events, 300); continue;
             }
             if (!module_configuration(loopback_port) || fresh.bound) { reason = "TERMINATED_MODULE_ADMISSION_FAILURE"; failed = 1; break; }
@@ -1326,8 +1415,23 @@ admission:
             route.published = device;
             status_route_ready = 1;
             state_log("READY_CH3_CH4");
-        } else if (!*device.hub) state_log("WAIT_LOOPBACK");
+        } else if (!*device.hub && !(loopback_port == SHARED_HUB && music_reason)) state_log("WAIT_LOOPBACK");
         event_wait(events, 2000);
+        continue;
+readmit:
+        /* The module holds no hub any more: unload it and admit the cable where it is now from scratch, as a fresh
+         * helper would. */
+        if (!command("/sbin/rmmod", "xz_hub_depth", NULL, NULL, NULL, NULL)) {
+            unsigned long references;
+            /* A hub plugged in at this moment was admitted first; look again. */
+            if (number_file(MODULE "refcnt", &references) && references) { event_wait(events, 300); continue; }
+            reason = "TERMINATED_REARM_UNLOAD_FAILURE"; failed = 1; break;
+        }
+        loaded = 0; rearm = 0;
+        memset(&route, 0, sizeof(route));
+        memset(music_attempt, 0, sizeof(music_attempt));
+        memset(binding, 0, sizeof(*binding));
+        goto admission;
     }
 done:
     status_route_ready = 0;

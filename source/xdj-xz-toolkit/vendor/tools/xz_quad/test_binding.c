@@ -25,7 +25,7 @@
 
 /* In-memory boundary adapter. No real path, process, kernel, USB or network I/O. */
 struct mock_file { char path[512], resolved[512]; unsigned char bytes[8192]; size_t size; struct stat st; };
-static struct mock_file files[192];
+static struct mock_file files[320];
 static unsigned file_count;
 struct mock_fd { struct mock_file *file; size_t pos; struct stat opened; int used; };
 static struct mock_fd fds[128];
@@ -42,6 +42,8 @@ static int m_event_socket(void);
 static void m_event_wait(int,int);
 static int m_debounce_wait(int);
 static void mock_loopback(unsigned,int,int);
+static void lifecycle_bound(const char *);
+static unsigned hub_waits, unload_refused;
 static unsigned fixture_music_port=2;
 static struct mock_file *find(const char *path) {
     for (unsigned i=0;i<file_count;i++) if (!strcmp(files[i].path,path)) return files+i;
@@ -49,7 +51,7 @@ static struct mock_file *find(const char *path) {
 }
 static struct mock_file *put(const char *path, const void *bytes, size_t size, mode_t mode, ino_t ino, dev_t dev, dev_t rdev) {
     struct mock_file *f=find(path);
-    if (!f) { assert(file_count < 192); f=&files[file_count++]; memset(f,0,sizeof(*f)); strcpy(f->path,path); }
+    if (!f) { assert(file_count < 320); f=&files[file_count++]; memset(f,0,sizeof(*f)); strcpy(f->path,path); }
     assert(size<=sizeof(f->bytes)); memcpy(f->bytes,bytes,size); f->size=size;
     f->st=(struct stat){.st_mode=mode,.st_ino=ino,.st_dev=dev,.st_rdev=rdev,.st_size=(off_t)size}; return f;
 }
@@ -88,7 +90,7 @@ static ssize_t m_write(int fd,const void *data,size_t size) {
     assert(!strcmp(d->file->path,"/sys/bus/usb/drivers/hub/bind"));
     assert(size<sizeof(last_bind));memcpy(last_bind,data,size);last_bind[size]=0;bind_writes++;
     if(fault==9){errno=EIO;return -1;}
-    if(lifecycle)mock_loopback(3-fixture_music_port,1,1);
+    if(lifecycle)lifecycle_bound(last_bind);
     return (ssize_t)size;
 }
 static int m_stat(const char *path,struct stat *s) {
@@ -338,19 +340,22 @@ static void port_tests(void) {
     puts("PASS both music ports; exact ancestry, ambiguity refusal and permanent identity retirement");
 }
 
-static void mock_loopback(unsigned port,int bound,int audio) {
-    const char *hub=xz_quad_port(port)->usb;char path[256];
-    snprintf(path,sizeof(path),USB "%s",hub);put(path,"",0,S_IFDIR|0700,700+port,1,0);
+static void mock_cable(const char *hub,ino_t ino,int bound,int audio) {
+    char path[256];
+    snprintf(path,sizeof(path),USB "%s",hub);put(path,"",0,S_IFDIR|0700,ino,1,0);
     const char *keys[]={"idVendor","idProduct","bDeviceClass","speed","devnum"};
     const char *values[]={"2b73","002e","09","480","9"};
     for(unsigned i=0;i<COUNT(keys);i++){snprintf(path,sizeof(path),USB "%s/%s",hub,keys[i]);txt(path,values[i]);}
     if(bound){snprintf(path,sizeof(path),USB "%s/%s:1.0/driver",hub,hub);txt(path,"");strcpy(find(path)->resolved,"/sys/bus/usb/drivers/hub");}
     if(audio) {
-        snprintf(path,sizeof(path),USB "%s.1",hub);put(path,"",0,S_IFDIR|0700,800+port,1,0);
+        snprintf(path,sizeof(path),USB "%s.1",hub);put(path,"",0,S_IFDIR|0700,ino+100,1,0);
         const char *child_keys[]={"idVendor","idProduct","busnum","speed","devnum"};
         const char *child_values[]={"2b73","002d","2","480","10"};
         for(unsigned i=0;i<COUNT(child_keys);i++){snprintf(path,sizeof(path),USB "%s.1/%s",hub,child_keys[i]);txt(path,child_values[i]);}
     }
+}
+static void mock_loopback(unsigned port,int bound,int audio) {
+    mock_cable(xz_quad_port(port)->usb,700+port,bound,audio);
 }
 static void loopback_port_tests(void) {
     for(unsigned music=1;music<=2;music++)for(unsigned shape=0;shape<7;shape++) {
@@ -520,10 +525,100 @@ static void module_fixture(unsigned loopback,unsigned music_number) {
     char value[32];
     txt(MODULE "parameters/apply","Y");txt(MODULE "parameters/music_hubs","Y");
     snprintf(value,sizeof(value),"%u",loopback);txt(MODULE "parameters/loopback_port",value);
+    txt(MODULE "parameters/shared_hub","N");txt(MODULE "parameters/shared_hub_devnum","0");
     txt(MODULE "parameters/loopback_hub_devnum","9");
     snprintf(value,sizeof(value),"%u",music_number);txt(MODULE "parameters/music_hub_devnum",value);
     txt(MODULE "refcnt",music_number?"2":"1");
     txt("/sys/bus/usb/drivers/hub/bind","");
+}
+/* shared_hub=1: the hub in USB 1 is shared_hub_devnum, the hub in USB 2 music_hub_devnum. */
+static void shared_module_fixture(unsigned cable,unsigned usb1,unsigned usb2) {
+    char value[32];
+    module_fixture(0,usb2);txt(MODULE "parameters/shared_hub","Y");
+    snprintf(value,sizeof(value),"%u",cable);txt(MODULE "parameters/loopback_hub_devnum",value);
+    snprintf(value,sizeof(value),"%u",usb1);txt(MODULE "parameters/shared_hub_devnum",value);
+    snprintf(value,sizeof(value),"%u",(unsigned)(!!cable+!!usb1+!!usb2));txt(MODULE "refcnt",value);
+}
+/* A guest stick on port 1 of the hub in the given top port, mounted where the stock udev rule puts it. */
+static void guest_stick(unsigned top,int main_stick) {
+    const char *usb=xz_quad_port(top)->usb;char path[256],line[512],ancestry[256];
+    const char *keys[]={"idVendor","idProduct","devnum","busnum"},*values[]={"0781","5581","13","2"};
+    snprintf(path,sizeof(path),USB "%s.1",usb);put(path,"",0,S_IFDIR|0700,1300,1,0);
+    for(unsigned i=0;i<COUNT(keys);i++){snprintf(path,sizeof(path),USB "%s.1/%s",usb,keys[i]);txt(path,values[i]);}
+    snprintf(ancestry,sizeof(ancestry),"/sys/devices/platform/ehci/usb2/2-1/%s/%s.1/%s.1:1.0/host1/target1/block/sdd/sdd1",usb,usb,usb);
+    strcpy(put("/sys/class/block/sdd1","",0,S_IFDIR|0700,1200,1,0)->resolved,ancestry);
+    strcpy(put("/sys/dev/block/8:49","",0,S_IFDIR,1200,1,0)->resolved,ancestry);
+    txt("/sys/class/block/sdd1/partition","1");txt("/sys/class/block/sdd1/dev","8:49");txt("/sys/class/block/sdd/removable","1");
+    snprintf(path,sizeof(path),"/media/usb%u/sdd1",top);put(path,"",0,S_IFDIR|0700,1301,makedev(0,43),0);
+    unsigned char sector[512]={0};memcpy(sector+3,"EXFAT   ",8);sector[510]=0x55;sector[511]=0xaa;
+    put("/dev/sdd1",sector,512,S_IFBLK|0600,1401,2,makedev(8,49));
+    int n=main_stick?snprintf(line,sizeof(line),"50 20 0:42 / /media/usb%u/sdc1 rw - fuseblk /dev/sdc1 rw\n",3-top):0;
+    snprintf(line+n,sizeof(line)-(size_t)n,"51 20 0:43 / /media/usb%u/sdd1 rw - fuseblk /dev/sdd1 rw\n",top);
+    txt("/proc/self/mountinfo",line);
+}
+/* Cable and guest stick on one hub; the main stick directly in the other top port. */
+static void shared_hub_tests(void) {
+    for(unsigned top=1;top<=2;top++) {
+        const char *usb=xz_quad_port(top)->usb;char path[256],nested[32],interface[40];const char *reason;struct device d;
+        snprintf(nested,sizeof(nested),"%s.3",usb);
+        const char *owned=top==1?MODULE "parameters/shared_hub_devnum":MODULE "parameters/music_hub_devnum";
+        for(unsigned change=0;change<6;change++) {
+            fixture_port(3-top);setup_music_hub(top,change==1);
+            if(change==2){snprintf(path,sizeof(path),USB "%s/speed",usb);txt(path,"12");}
+            if(change==3)hide_prefix(USB "2-1.");
+            if(change==3)txt("/proc/self/mountinfo",no_music_mounts);
+            if(change==4)mock_loopback(3-top,0,0); /* a direct cable keeps the ordinary route */
+            if(change==4)txt("/proc/self/mountinfo",no_music_mounts);
+            if(change==5){snprintf(path,sizeof(path),USB "%s.7",usb);put(path,"",0,S_IFDIR,999,1,0);}
+            struct native n=native_fixture();struct route_binding r={0};
+            enum admission_result result=route_binding_admit(&r,&n);
+            if(change==0){CHECK(result==ADMIT_READY&&r.loopback_port==SHARED_HUB);CHECK(route_binding_check(&r));}
+            else if(change==4){CHECK(result==ADMIT_READY&&r.loopback_port==3-top);}
+            else {CHECK(result==ADMIT_WAIT&&r.state==BINDING_NEW);CHECK(!strcmp(r.reason,"WAIT_LOOPBACK"));}
+            if(change==0) { /* The cable goes directly into the other port before anything was loaded. */
+                mock_loopback(3-top,0,0);CHECK(!route_binding_check(&r));CHECK(r.state==BINDING_RETIRED);
+            }
+            m_close(n.memory);
+        }
+        for(unsigned change=0;change<6;change++) {
+            fixture_port(3-top);setup_music_hub(top,0);
+            struct native n=native_fixture();struct route_binding r={0};CHECK(route_binding_admit(&r,&n)==ADMIT_READY);
+            shared_module_fixture(0,top==1?11:0,top==2?11:0);struct music_hub attempt[2]; memset(attempt, 0, sizeof(attempt));
+            if(change==1)fault=3;
+            if(change==2)txt(owned,"12");
+            if(change==3)txt(MODULE "parameters/shared_hub","N");
+            if(change==4)txt(MODULE "parameters/loopback_port","1");
+            if(change==5)txt(MODULE "refcnt","2");
+            CHECK(service_music_hub(&n,&r,attempt,&reason));CHECK(bind_writes==(change==0));
+            if(change==0) {
+                snprintf(interface,sizeof(interface),"%s:1.0",usb);CHECK(!strcmp(last_bind,interface)&&!reason);
+                CHECK(service_music_hub(&n,&r,attempt,&reason));CHECK(bind_writes==1);
+            } else CHECK(!strcmp(reason,change==1?"WAIT_MUSIC_HUB_PAUSED":"WAIT_MUSIC_HUB"));
+            m_close(n.memory);
+        }
+        fixture_port(3-top);setup_music_hub(top,1);
+        CHECK(!scan_device(&d,SHARED_HUB)&&!*d.hub);
+        guest_stick(top,1);mock_cable(nested,760,0,0);
+        CHECK(!scan_device(&d,SHARED_HUB));CHECK(!strcmp(d.hub,nested)&&!d.bound&&!d.number&&d.hub_number==9);
+        CHECK(!scan_device(&d,3-top)&&!*d.hub); /* a directly connected route never looks behind hubs */
+        CHECK(cable_needs_hub(1)&&cable_needs_hub(2)&&!cable_needs_hub(SHARED_HUB));
+        CHECK(music_inventory(0,&reason));
+        CHECK(!music_inventory(3-top,&reason)&&!strcmp(reason,"UNSUPPORTED_MUSIC_PORT"));
+        shared_module_fixture(9,top==1?11:0,top==2?11:0);
+        CHECK(module_owns_hub(MODULE "parameters/loopback_hub_devnum",9,SHARED_HUB));
+        CHECK(!module_owns_hub(MODULE "parameters/loopback_hub_devnum",9,3-top));
+        shared_module_fixture(9,11,14);CHECK(module_owns_hub(owned,top==1?11:14,SHARED_HUB));
+        mock_cable(nested,760,1,1);CHECK(!scan_device(&d,SHARED_HUB)&&d.bound&&d.number==10);
+        snprintf(nested,sizeof(nested),"%s.4",usb);mock_cable(nested,761,0,0);CHECK(scan_device(&d,SHARED_HUB)!=0);
+        hide_prefix(USB "2-1.1.");hide_prefix(USB "2-1.2.");mock_loopback(3-top,0,0);
+        CHECK(!scan_device(&d,SHARED_HUB)&&!strcmp(d.hub,xz_quad_port(3-top)->usb));
+        /* A guest stick behind a second hub is still refused. */
+        fixture_port(3-top);setup_music_hub(top,1);guest_stick(top,1);
+        snprintf(path,sizeof(path),"/sys/devices/platform/ehci/usb2/2-1/%s/%s.1/%s.1.2/%s.1.2:1.0/host1/block/sdd/sdd1",usb,usb,usb,usb);
+        strcpy(find("/sys/class/block/sdd1")->resolved,path);
+        CHECK(!music_inventory(0,&reason)&&!strcmp(reason,"UNSUPPORTED_MUSIC_TOPOLOGY"));
+    }
+    puts("PASS shared hub in either port: admission, owned bind only, cable behind it, guest and main stick inventory, duplicate/cascaded refusals");
 }
 static void route_media_tests(void) {
     for(unsigned music=1;music<=2;music++) {
@@ -576,7 +671,7 @@ static void music_hub_service_tests(void) {
     for(unsigned music=1;music<=2;music++)for(unsigned change=0;change<14;change++) {
         fixture_port(music);txt("/proc/self/mountinfo",no_music_mounts);setup_music_hub(music,change==5);mock_loopback(3-music,0,0);
         struct native n=native_fixture();struct route_binding r={0};CHECK(route_binding_admit(&r,&n)==ADMIT_READY);
-        module_fixture(3-music,11);struct music_hub attempted={0};const char *reason;char path[256];
+        module_fixture(3-music,11);struct music_hub attempted[2]; memset(attempted, 0, sizeof(attempted));const char *reason;char path[256];
         if(change==1)fault=3;
         if(change==2)txt(MODULE "parameters/music_hub_devnum","12");
         if(change==3)txt(MODULE "parameters/loopback_port",music==1?"1":"2");
@@ -590,24 +685,24 @@ static void music_hub_service_tests(void) {
         /* KOBJ_ADD precedes configuration, so this attribute is initially empty. */
         if(change==12){snprintf(path,sizeof(path),USB "%s/bNumInterfaces",xz_quad_port(music)->usb);txt(path,"");}
         if(change==13){txt("/proc/self/mountinfo","50 20 0:42 / /media/usb2/sdz1 rw - fuseblk /dev/sdz1 rw\n");}
-        int ok=service_music_hub(&n,&r,&attempted,&reason);
+        int ok=service_music_hub(&n,&r,attempted,&reason);
         CHECK(ok);
         CHECK(bind_writes==(change==0||change==7));
         CHECK(r.state==BINDING_ACTIVE);
         if(change==0) {
             snprintf(path,sizeof(path),"%s:1.0",xz_quad_port(music)->usb);CHECK(!strcmp(last_bind,path));
-            CHECK(service_music_hub(&n,&r,&attempted,&reason));CHECK(bind_writes==1);
+            CHECK(service_music_hub(&n,&r,attempted,&reason));CHECK(bind_writes==1);
         }
         if(change==1)CHECK(!strcmp(reason,"WAIT_MUSIC_HUB_PAUSED"));
         if(change==7) {
             CHECK(!strcmp(reason,"MUSIC_HUB_BIND_FAILED"));
             fault=3; /* A retry must still wait while a native deck plays. */
-            CHECK(service_music_hub(&n,&r,&attempted,&reason));
+            CHECK(service_music_hub(&n,&r,attempted,&reason));
             CHECK(reason&&!strcmp(reason,"WAIT_MUSIC_HUB_PAUSED")&&bind_writes==1);
             fault=0;
-            CHECK(service_music_hub(&n,&r,&attempted,&reason));
+            CHECK(service_music_hub(&n,&r,attempted,&reason));
             CHECK(bind_writes==2); /* Same hub must recover without another unplug. */
-            CHECK(service_music_hub(&n,&r,&attempted,&reason));CHECK(bind_writes==2);
+            CHECK(service_music_hub(&n,&r,attempted,&reason));CHECK(bind_writes==2);
         }
         m_close(n.memory);
     }
@@ -615,8 +710,8 @@ static void music_hub_service_tests(void) {
         fixture_port(music);mock_loopback(3-music,0,0);
         struct native n=native_fixture();struct route_binding r={0};
         CHECK(route_binding_admit(&r,&n)==ADMIT_READY);
-        struct music_hub attempted={0};const char *reason;fault=3;
-        CHECK(service_music_hub(&n,&r,&attempted,&reason));
+        struct music_hub attempted[2]; memset(attempted, 0, sizeof(attempted));const char *reason;fault=3;
+        CHECK(service_music_hub(&n,&r,attempted,&reason));
         CHECK(!reason&&!bind_writes); /* A direct stick never takes the hub paused gate. */
         m_close(n.memory);
     }
@@ -631,25 +726,55 @@ static int m_command(const char *program,const char *arg,const char *option,cons
     CHECK(lifecycle);
     if(!strcmp(program,"/sbin/insmod")) {
         CHECK(!strcmp(arg,"/dev/shm/helper/xz_hub_depth.ko"));CHECK(!find(MODULE));
-        char port[32];snprintf(port,sizeof(port),"loopback_port=%u",lifecycle_port);
+        char port[32];
+        if(lifecycle_port==SHARED_HUB)strcpy(port,"shared_hub=1");
+        else snprintf(port,sizeof(port),"loopback_port=%u",lifecycle_port);
         if(!strcmp(option,"apply=0")){CHECK(!strcmp(extra,port));CHECK(!strcmp(selection,"music_hubs=1"));CHECK(!music);}
         else {CHECK(!strcmp(option,"apply=1"));CHECK(!strcmp(extra,"adopt_existing=1"));CHECK(!strcmp(selection,port));CHECK(!strcmp(music,"music_hubs=1"));}
         txt(MODULE,"");txt(MODULE "refcnt","0");
-        if(!strcmp(option,"apply=1"))module_fixture(lifecycle_port,0);
+        if(!strcmp(option,"apply=1")) {
+            if(lifecycle_port==SHARED_HUB)shared_module_fixture(0,lifecycle<22||lifecycle==24?11:0,lifecycle==22||lifecycle==23?11:0);
+            else module_fixture(lifecycle_port,0);
+            /* Scenario 24: a deck starts between admission and the hub bind. */
+            if(lifecycle==24){fixture_players[0]=0x40000;fixture_flags[0]=0x100;}
+        }
     } else {
+        /* Scenario 23: a hub is admitted at the moment of the unload. */
+        if(lifecycle==23&&hub_waits==1&&!unload_refused){unload_refused=1;txt(MODULE "refcnt","1");return 0;}
         CHECK(!strcmp(program,"/sbin/rmmod")&&!strcmp(arg,"xz_hub_depth"));
         CHECK(!option&&!extra&&!selection&&!music);CHECK(find(MODULE)!=NULL);hide_prefix(MODULE);
     }
     return 1;
 }
+/* What the unit does after the helper binds a hub: a shared hub reveals the guest stick and the cable's own hub. */
+static void lifecycle_bound(const char *interface) {
+    if(!strcmp(interface,lifecycle==22||lifecycle==23?"2-1.1:1.0":"2-1.2:1.0")&&lifecycle_port==SHARED_HUB) {
+        unsigned top=lifecycle==22||lifecycle==23?2:1;
+        setup_music_hub(top,1);guest_stick(top,lifecycle==20||lifecycle==24);
+        mock_cable(top==1?"2-1.2.3":"2-1.1.3",760,0,0);shared_module_fixture(9,top==1?11:0,top==2?11:0);
+    } else if(!strcmp(interface,"2-1.2.3:1.0"))mock_cable("2-1.2.3",760,1,1);
+    else if(!strcmp(interface,"2-1.1.3:1.0"))mock_cable("2-1.1.3",760,1,1);
+    else { CHECK(lifecycle_port!=SHARED_HUB);mock_loopback(3-fixture_music_port,1,1); }
+}
 static void m_event_wait(int fd,int ms) {
     CHECK(lifecycle&&fds[fd].used&&++event_waits<40);
-    if(*status_terminal) { hide_prefix(USB "2-1.2");if(lifecycle==17)hide_prefix(USB "2-1.1");txt(MODULE "refcnt","0");return; }
+    if(*status_terminal) { hide_prefix(USB "2-1.2");if(lifecycle==17||lifecycle==22||lifecycle==23)hide_prefix(USB "2-1.1");txt(MODULE "refcnt","0");return; }
     if(equals(RUN "/status","WAIT_LOOPBACK_SETTLING")) {
         /* Scenario 18: the replugged hub reports full speed for one pass, then settles. */
         CHECK(lifecycle==18&&++settle_waits==1&&ms==300&&!find(NODE));txt(USB "2-1.2/speed","480");return;
     }
     if(equals(RUN "/status","LOOPBACK_MOVED")) { CHECK(0); }
+    if(equals(RUN "/status","LOOPBACK_BEHIND_MUSIC_HUB")) {
+        /* Scenarios 22 and 23: the loaded module cannot follow the cable; the player asks for a hub replug. */
+        CHECK((lifecycle==22||lifecycle==23)&&ms==300&&!find(NODE));
+        hub_waits++;hide_prefix(USB "2-1.1");txt(MODULE "refcnt","0");return;
+    }
+    if(hub_waits&&lifecycle_port!=SHARED_HUB&&equals(RUN "/status","WAIT_LOOPBACK")) {
+        setup_music_hub(2,0);lifecycle_port=SHARED_HUB;return;
+    }
+    if(lifecycle==24&&fixture_flags[0]&&!status_route_ready) {
+        CHECK(!bind_writes&&equals(RUN "/status","WAIT_MUSIC_HUB_PAUSED"));fixture_flags[0]=0;settle_waits++;return;
+    }
     if(equals(RUN "/status","BIND_FAILED; press RETRY or reconnect loopback")) {
         /* Scenario 19: nothing happens until RETRY writes its marker; then the bind runs again. */
         CHECK(lifecycle==19&&!find(NODE));
@@ -665,11 +790,11 @@ static void m_event_wait(int fd,int ms) {
     }
     if(equals(RUN "/status","WAIT_NATIVE_PAUSED")) {
         native_pause_waits++;
-        CHECK(lifecycle==17?!find(NODE):(!bind_writes&&!node_creates));
+        CHECK(lifecycle==17||(lifecycle>=21&&lifecycle<=23)?!find(NODE):(!bind_writes&&!node_creates));
         fixture_flags[0]=fixture_flags[1]=0;fixture_players[0]=fixture_players[1]=0;return;
     }
     if(!status_route_ready)return;
-    CHECK(find(NODE)!=NULL&&node_creates==1u+(unsigned)(ready_waits&&(lifecycle==17||lifecycle==18))&&node_removes==node_creates-1);
+    CHECK(find(NODE)!=NULL&&node_creates==1u+(unsigned)(ready_waits&&(lifecycle==17||lifecycle==18||(lifecycle>=21&&lifecycle<=23)))&&node_removes==node_creates-1);
     ready_waits++;
     if(ready_waits==1) {
         fixture_players[0]=0x40000;fixture_flags[0]=0x100;
@@ -679,6 +804,12 @@ static void m_event_wait(int fd,int ms) {
             lifecycle_port=2;fixture_music_port=1;
         }
         if(lifecycle==18)txt(USB "2-1.2/speed","12");
+        if(lifecycle==21) { /* The cable leaves USB 1; a hub that carries it takes the port. */
+            hide_prefix(USB "2-1.2");setup_music_hub(1,0);txt(MODULE "refcnt","0");lifecycle_port=SHARED_HUB;
+        }
+        if(lifecycle==22||lifecycle==23) { /* The cable moves behind the music hub the module already holds. */
+            hide_prefix(USB "2-1.2");setup_music_hub(2,1);mock_cable("2-1.1.3",760,0,0);module_fixture(1,11);txt(MODULE "refcnt","1");
+        }
         if(lifecycle==9||(lifecycle>=11&&lifecycle<=13)){fixture_begin=0x30100;fixture_end=fixture_begin+8;}
     } else if(ready_waits==2) {
         /* A loaded, now playing deck keeps the already-published route. */
@@ -796,10 +927,15 @@ static void native_slot_tests(void) {
     puts("PASS wrong runtime signature/field still REFUSED_NATIVE_RUNTIME before deck admission");
 }
 static void native_lifecycle_tests(void) {
-    for(unsigned scenario=1;scenario<=19;scenario++) {
+    for(unsigned scenario=1;scenario<=24;scenario++) {
         fixture_port(2);txt("/proc/self/mountinfo",no_music_mounts);mock_loopback(1,0,0);
         lifecycle=scenario;fixture_players[0]=fixture_players[1]=0;
-        lifecycle_port=1;settle_waits=retry_waits=0;
+        lifecycle_port=1;settle_waits=retry_waits=hub_waits=unload_refused=0;
+        if(scenario==20||scenario==24) {
+            /* The target setup at boot: main stick directly in USB 2, one hub with cable and guest stick in USB 1. */
+            hide_prefix(USB "2-1.2");setup_music_hub(1,0);lifecycle_port=SHARED_HUB;
+            txt("/proc/self/mountinfo","50 20 0:42 / /media/usb2/sdc1 rw - fuseblk /dev/sdc1 rw\n");
+        }
         if(scenario==19)fault=9;
         if(scenario==2)fixture_engine=0;
         if(scenario==3){fixture_players[1]=0x50000;fixture_flags[1]=0x100;}
@@ -816,12 +952,14 @@ static void native_lifecycle_tests(void) {
         int result=bridge_unused_main(3,args);
         if(result!=(scenario==7))fprintf(stderr,"scenario=%u result=%d terminal=%s\n",scenario,result,status_terminal);
         CHECK(result==(scenario==7));
-        unsigned republished=scenario==17||scenario==18;
+        unsigned republished=scenario==17||scenario==18||(scenario>=21&&scenario<=23),shared=scenario>=20?1u+(scenario>=21&&scenario<=23):0;
         CHECK(ready_waits==2&&node_creates==1+republished&&node_removes==1+republished);
-        CHECK(bind_writes==1u+(unsigned)(scenario==17||scenario==19));
-        CHECK(settle_waits==(unsigned)(scenario==18)&&retry_waits==2u*(unsigned)(scenario==19));
+        CHECK(bind_writes==1u+(unsigned)(scenario==17||scenario==19)+shared);
+        if(shared)CHECK(!strcmp(last_bind,scenario==22||scenario==23?"2-1.1.3:1.0":"2-1.2.3:1.0"));
+        CHECK(hub_waits==(scenario==22?1u:scenario==23?2u:0u)&&unload_refused==(scenario==23));
+        CHECK(settle_waits==(unsigned)(scenario==18||scenario==24)&&retry_waits==2u*(unsigned)(scenario==19));
         CHECK(native_deck_waits==(scenario==2));
-        CHECK(native_pause_waits==(scenario==3||scenario==8||scenario==15||scenario==16||scenario==17));
+        CHECK(native_pause_waits==(scenario==3||scenario==8||scenario==15||scenario==16||scenario==17||(scenario>=21&&scenario<=23)));
         CHECK(!find(NODE)&&!find(RUN "/bridge.pid")&&!find(MODULE));
         const char *reason=scenario>=4&&scenario<=6?"TERMINATED_NATIVE_END_OR_IDENTITY_CHANGE":
             scenario==7?"TERMINATED_PROCESS_SET_CHANGE":"TERMINATED_STOP_MARKER";
@@ -830,13 +968,14 @@ static void native_lifecycle_tests(void) {
         for(unsigned i=3;i<128;i++)CHECK(!fds[i].used);
     }
     fault=0;lifecycle_port=1;
-    puts("PASS real main/run_bridge: boot cable + empty decks publishes; delayed decks retry; playing/invalid wait; loading keeps route; process/engine/range restart terminates; cable moved to the other port, settling replug and RETRY after a failed bind recover");
+    puts("PASS real main/run_bridge: boot cable + empty decks publishes; delayed decks retry; playing/invalid wait; loading keeps route; process/engine/range restart terminates; cable moved to the other port, settling replug and RETRY after a failed bind recover; cable and guest stick on one hub publish from boot, after a direct cable and from behind the music hub");
 }
 
 int main(void) {
     native_adjacent_flag_tests();native_empty_vector_tests();
     native_slot_tests();native_lifecycle_tests();
     CHECK(self_test()==0);
+    shared_hub_tests();
     route_media_tests();
     music_hub_service_tests();
     port_tests();
