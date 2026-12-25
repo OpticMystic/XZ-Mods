@@ -99,6 +99,23 @@ void xz_native_ram_notice_set(unsigned mask){__atomic_store_n(&ram_mask,mask&15u
 static void ram_four(uint16_t *pixels);
 struct xz_inline_proof { uint32_t version,captures,frames,skipped; };
 __attribute__((visibility("default"))) struct xz_inline_proof xz_inline_proof_v1={1,0,0,0};
+/* What the waveform lock and unlock below add to stock's own draw on its interface thread, for the display bridge's
+   statistics line: [1] unlocks of a captured waveform surface, [2] their summed microseconds in that hook (the
+   scene check, the lane layout, the stem rows, the theme), [3] the longest, which the reader may clear, [4] the
+   summed microseconds of the waveform locks (the DECK 3/4 snapshot, the scene check, the layered waveform's start).
+   The layered waveform's columns, drawn between the two inside stock's own loop, are not timed. */
+__attribute__((visibility("default"))) uint32_t xz_native_wave_cost_v1[5]={1};
+static uint32_t cost_us(void){
+ struct timespec t;if(xz_clock_gettime_compat(CLOCK_MONOTONIC,&t))return 0;
+ return (uint32_t)((uint64_t)t.tv_sec*1000000u+(uint64_t)t.tv_nsec/1000u);
+}
+static void cost_note(uint32_t began){
+ uint32_t took=cost_us()-began;
+ if(!began||took>=1000000u)return;
+ __atomic_fetch_add(&xz_native_wave_cost_v1[1],1,__ATOMIC_RELAXED);
+ __atomic_fetch_add(&xz_native_wave_cost_v1[2],took,__ATOMIC_RELAXED);
+ if(took>__atomic_load_n(&xz_native_wave_cost_v1[3],__ATOMIC_RELAXED))__atomic_store_n(&xz_native_wave_cost_v1[3],took,__ATOMIC_RELAXED);
+}
 
 static int word(uint32_t address,uint32_t *out){return xz_read_memory(address,out,4);}
 static int play_scene(struct xz_native_wave_scene *s){
@@ -233,6 +250,7 @@ static int lock_hook(void *window,void **pixels,int *pitch){
         }else __atomic_fetch_add(&xz_native_wave_skin_v1[3],1,__ATOMIC_RELAXED);
     }
     int captured_extra=0;
+    uint32_t cost_began=result==0&&caller==0x1fd058?cost_us():0;
     if(result==0&&caller==0x1fd058){
         xz_extra_decks_release_analysis(&extra,&extra_hold);extra_hold_window=0;
         int up=xz_extra_decks_snapshot_held(&extra,&extra_hold)!=0;uint32_t now=monotonic_ms();
@@ -251,6 +269,10 @@ static int lock_hook(void *window,void **pixels,int *pitch){
             xz_log("INLINE_WAVE_PROOF: native play scene=2 window=536x268 at=131,18 pitch=1072 caller=1fd058");
     }
     if(result==0&&caller==0x1fd058&&!captured_extra)xz_extra_decks_release_analysis(&extra,&extra_hold);
+    if(cost_began){
+        uint32_t took=cost_us()-cost_began;
+        if(took<1000000u)__atomic_fetch_add(&xz_native_wave_cost_v1[4],took,__ATOMIC_RELAXED);
+    }
     return result;
 }
 static void style_main_wave(uint16_t *pixels,uint32_t count){
@@ -397,6 +419,7 @@ static int unlock_hook(void *window){
       if(mods_is_off()){
         xz_native_wave_reset(&pair);
       }else{
+        uint32_t cost_began=cost_us();
         xz_layered_wave_end();
         struct xz_native_wave_scene current;int drawn=0;
         /* Four decks hide the stem rows; the saved layout returns on the first frame after. DECK VIEW alone
@@ -433,6 +456,7 @@ static int unlock_hook(void *window){
         __atomic_store_n(&transformed,drawn&&inline_rows,__ATOMIC_RELEASE);
         if(drawn)__atomic_fetch_add(&xz_inline_proof_v1.frames,1,__ATOMIC_RELAXED);
         else __atomic_fetch_add(&xz_inline_proof_v1.skipped,1,__ATOMIC_RELAXED);
+        cost_note(cost_began);
       }
     }
     if(extra_hold_window==(uintptr_t)window){

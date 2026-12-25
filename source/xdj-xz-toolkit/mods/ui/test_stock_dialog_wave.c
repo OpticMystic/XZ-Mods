@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #define main original_pair_main
 #define xz_read_memory pair_fixture_read
+#define XZ_TEST_REAL_STOCK_DIALOG 1 /* the real stock_dialog.c below answers, not the pair fixture's counter */
 #include "test_two_pair_runtime.c"
 #undef main
 #undef xz_read_memory

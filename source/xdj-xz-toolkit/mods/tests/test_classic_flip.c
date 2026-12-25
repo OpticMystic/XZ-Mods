@@ -33,6 +33,7 @@ static struct xz_mods_rect mods_rect[XZ_MODS_OVERLAY_RECTS],old_rect[XZ_MODS_OVE
 static int mods_count,old_count,unknown_extent;static uint16_t version=MOD;
 #define back (!front)
 static uint32_t wallclock_ms(void){return (uint32_t)(now_us/1000u);}
+static uint64_t monotonic_us(void){return now_us;}
 static int overlay_is_active(void){return overlay_up;}
 static int mods_panel_visible(void){return overlay_up;}
 static int framebuffer_presenter_started=1,primary_60hz_presenter_started;
@@ -40,6 +41,10 @@ static void *mods_render=(void*)1;
 static uint32_t flip_count;
 static uint32_t classic_front_stale;
 static volatile uint32_t classic_paints,classic_patches,classic_restores,classic_touched;
+/* The paint's cost on the stock interface thread (xz_directfb_hook.c classic_paint_cost): the model's clock here. */
+static uint64_t monotonic_us(void);
+static uint64_t paint_cost_us;static unsigned paint_cost_calls;
+static void classic_paint_cost(uint64_t began,uint64_t ended){assert(ended>=began);paint_cost_us+=ended-began;paint_cost_calls++;}
 static uint32_t classic_input_ms; /* the last touch event (xz_directfb_hook.c classic_input_seen) */
 static uint32_t xz_kart_primary_display_proof_v1[16],diagnostic_primary_logged;
 static int diagnostic_primary_active(int o){(void)o;return 0;}
@@ -166,7 +171,11 @@ int main(void){
  assert(call_count==1&&paints==p&&captures==c);check_panel("untouched region, 40 ms");
  /* Touching a control repaints it first, even within the period, and the panel never shows stock under it. */
  unsigned t=classic_touched;
+ uint64_t cost=paint_cost_us;unsigned cost_calls=paint_cost_calls;
  stock_flip(box(50,100,100,100),DSFLIP_BLIT);assert(paints==p+1&&captures==c+1&&classic_touched==t+1);check_panel("over a control");
+ /* The paint's time is kept for the stats line (the model's paint takes 300 us); a flip that paints nothing keeps none. */
+ assert(paint_cost_calls>cost_calls&&paint_cost_us>=cost+300);
+ cost=paint_cost_us;cost_calls=paint_cost_calls;stock_flip(box(200,60,50,50),DSFLIP_BLIT);assert(paint_cost_us==cost&&paint_cost_calls==cost_calls);
  for(unsigned i=0;i<call_count;i++)assert(!(calls[i].flags&DSFLIP_WAITFORSYNC));
  /* A control changing outside the region reaches the panel with the next due paint. */
  mods_count=4;mods_rect[3]=box(140,22,500,206);now_us+=IDLE_US;stock_flip(box(700,400,20,20),DSFLIP_BLIT);check_panel("picker opens");

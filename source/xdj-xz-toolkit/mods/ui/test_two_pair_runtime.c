@@ -86,8 +86,10 @@ static int other_window; /* stock unlocks a window that is neither the waveform 
 static int stock_unlock_fixture(void *w){assert(other_window||w==(void*)(uintptr_t)HW);return 0;}
 /* The stock-window observer (stock_dialog.c): each ask is 9 guarded reads, 18 system calls on the unit. */
 static unsigned dialog_asks;
+#ifndef XZ_TEST_REAL_STOCK_DIALOG /* test_stock_dialog_wave.c runs this file over the real observer instead */
 int xz_stock_dialog_active(void){dialog_asks++;return 0;}
 unsigned xz_stock_counter_ids(uint32_t out[2]){(void)out;dialog_asks++;return 0;}
+#endif
 static int stem_layout(void){return stems;}
 static int render_rows(void *context,uint16_t *rows,size_t count,size_t stride,int width,int height){
  (void)context;(void)stride;(void)width;(void)height;renders++;for(size_t i=0;i<count;i++)rows[i]=0x07e0;return 1;
