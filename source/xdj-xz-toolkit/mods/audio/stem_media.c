@@ -190,12 +190,25 @@ static void allocate_cache(struct xz_stem_media *m) {
     m->pcm_cache = malloc(cache_bytes);
     if (m->pcm_cache) prefault_pages(m->pcm_cache, cache_bytes);
 }
+/* 1 for raw ADTS AAC, also behind an ID3v2 tag; -1 when the file cannot be read. The stream is left at its start.
+   An ADTS sync word passes the MPEG audio test of the MP3 branch, but its layer bits are never an MP3's. */
+static int raw_adts(FILE *f, const unsigned char *magic) {
+    unsigned char h[10], sync[2] = {magic[0], magic[1]};
+    if (!memcmp(magic, "ID3", 3)) {
+        int ok = fread(h, 1, sizeof h, f) == sizeof h && !((h[6] | h[7] | h[8] | h[9]) & 128u);
+        off_t tag = ok ? 10 + (h[5] & 16u ? 10 : 0) + ((off_t)h[6] << 21 | (off_t)h[7] << 14 | (off_t)h[8] << 7 | h[9]) : 0;
+        ok = ok && !fseeko(f, tag, SEEK_SET) && fread(sync, 1, 2, f) == 2;
+        if (fseeko(f, 0, SEEK_SET)) return -1;
+        if (!ok) return 0;
+    }
+    return sync[0] == 255 && (sync[1] & 0xf6) == 0xf0;
+}
 struct xz_stem_media *xz_stem_media_open(const char *path, int untrimmed) {
     return xz_stem_media_open_why(path, untrimmed, NULL);
 }
 struct xz_stem_media *xz_stem_media_open_why(const char *path, int untrimmed, int *why) {
     unsigned char magic[8] = {0};
-    int unused;
+    int unused, adts;
     if (!why) why = &unused;
     *why = XZ_MEDIA_UNREADABLE;
     FILE *f = fopen(path, XZ_FOPEN_READ_CLOEXEC); /* a helper the player starts must not hold the stick */
@@ -235,9 +248,9 @@ struct xz_stem_media *xz_stem_media_open_why(const char *path, int untrimmed, in
         m->rate = m->decoder.aac->rate; channels = 2; /* mono plays on both, as on the stock decks */
         m->frames = (uint64_t)m->decoder.aac->units * XZ_AAC_FRAME;
         allocate_cache(m);
-    } else if (magic[0] == 255 && (magic[1] & 0xf6) == 0xf0) {
-        /* Raw ADTS AAC. Its sync word also passes the MPEG audio test below, but it is not MP3. */
-        *why = XZ_MEDIA_AAC_TYPE; fclose(f); free(m); return NULL;
+    } else if ((adts = raw_adts(f, magic)) != 0) {
+        if (adts > 0) *why = XZ_MEDIA_AAC_TYPE;
+        fclose(f); free(m); return NULL;
     } else if (!memcmp(magic, "ID3", 3) || (magic[0] == 255 && (magic[1] & 224) == 224)) {
         m->kind = MEDIA_MP3;
         mp3_tag_encoder_lame = 0;

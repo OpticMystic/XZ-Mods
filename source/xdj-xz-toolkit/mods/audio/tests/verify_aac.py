@@ -177,13 +177,16 @@ def main():
             "alac": {"alac": (work / "alac.m4a").read_bytes()},
             "type": {"main": mp4(units, b"\x0a\x10"), "low-rate": mp4(units, b"\x13\x90"), "surround": mp4(units, b"\x12\x30"),
                      "960": mp4(units, b"\x12\x14"), "protected": mp4(units, codec=b"enca"), "mp3-in-mp4": mp4(units, kind=0x6b),
-                     "adts": (work / "lc44.adts").read_bytes()},
+                     "adts": (work / "lc44.adts").read_bytes(),
+                     "adts-id3": b"ID3\4\0\0" + bytes([0, 0, 1, 2]) + bytes(130) + (work / "lc44.adts").read_bytes()},
             "unreadable": {"no-moov": cut[:24], "empty": mp4([]), "ftyp-only": box(b"ftyp", b"M4A "), "tiny": b"\0\0\0\x20ftyp",
                            "giant-unit": mp4([bytes(9000)] + units), "count-past-table": mp4(units).replace(
                                b"stsz" + bytes(8) + struct.pack(">I", len(units)), b"stsz" + bytes(8) + struct.pack(">I", 1 << 19)),
                            "count-past-limit": mp4(units, fixed=1).replace(
                                b"stsz" + bytes(4) + struct.pack(">II", 1, len(units)), b"stsz" + bytes(4) + struct.pack(">II", 1, 1 << 31)),
-                           "box-past-end": mp4(units, moov_last=True)[:-40]},
+                           "box-past-end": mp4(units, moov_last=True)[:-40],
+                           # Chunks 1 to 4 hold no samples: the track ends there, it does not go on with the later chunks.
+                           "empty-chunks": mp4(units).replace(struct.pack(">IIII", 2, 1, 5, 1), struct.pack(">IIII", 2, 1, 0, 1))},
         }
         for reason, cases in refusals.items():
             for title, data in cases.items():
@@ -200,7 +203,7 @@ def main():
         def compare(title):
             ours = samples(test, title, files[title])
             theirs = np.fromfile(work / f"{title}.f32", "<f4").astype(np.float64) * 32768
-            if title == "mono44":
+            if title == "mono44" or title.startswith("media-") and len(ours) == 2 * len(theirs):
                 assert (ours[::2] == ours[1::2]).all(); theirs = np.repeat(theirs, 2)
             assert len(ours) == len(theirs), (title, len(ours), len(theirs))
             worst = np.abs(ours - np.clip(theirs, -32768, 32767)).max()

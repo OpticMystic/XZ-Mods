@@ -191,6 +191,7 @@ static int xz_aac_index(struct xz_aac *a, const struct xz_mp4_box *stbl, uint64_
             if (next_run < chunk || (chunk == 1 && next_run != 1)) return 0;
         }
         if (next_run == chunk) per_chunk = next_per_chunk;
+        if (!per_chunk) break; /* no chunk is empty; without this a table of them, as long as the file, is read to its end */
         const unsigned char *entry = xz_mp4_entry(&chunks);
         if (!entry) return 0;
         uint64_t at = xz_mp4_u32(entry);
