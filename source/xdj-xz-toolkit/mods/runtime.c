@@ -477,6 +477,10 @@ static int deck_outcome(const struct xz_ds_outcome *outcome, int left, int right
     }
     /* A fader move held back from a software deck still tells it where the slider is (deck_select.h). */
     if (outcome->slider_report && outcome->verdict == XZ_DS_SWALLOW) (void)xz_extra_deck_input(&outcome->event);
+    /* A stem pad of DECK 3/4 mutes; the player gets every other press (ui_runtime.c). */
+    extern int xz_ui_runtime_extra_pad(const struct xz_extra_deck_event *) __attribute__((weak));
+    if (outcome->verdict == XZ_DS_DELIVER && xz_ui_runtime_extra_pad && xz_ui_runtime_extra_pad(&outcome->event))
+        return !outcome->also_stock;
     if (outcome->verdict == XZ_DS_DELIVER && !xz_extra_deck_input(&outcome->event)) {
         /* The physical brake knob still belongs to native when its software copy is unavailable. */
         return !(outcome->also_stock && outcome->event.kind == XZ_EXTRA_IN_VINYL_SPEED);

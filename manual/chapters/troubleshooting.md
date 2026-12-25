@@ -53,7 +53,7 @@ Deck 1 has a track loaded that has no stems yet.
 |---|---|---|
 | STEMS READY | Stems are ready on this deck | Nothing |
 | NO STEM ENGINE, with **SET UP** | The loader on the USB has no stem engine | Update the USB loader with the XZ Mods app, then restart the player |
-| STEMS OFF, with **TURN ON** | USB stems are switched off | Push **TURN ON**. It turns USB stems on for decks 1 and 2 |
+| STEMS OFF, with **TURN ON** | USB stems are switched off | Push **TURN ON**. It turns USB stems on for all four decks |
 | NO TRACK LOADED | The deck has no track | Load a track from the USB |
 | NOT PREPARED, with **HOW TO FIX** | The track has no stems on this USB | Prepare it in the XZ Mods app, then load it again |
 | LOADING STEMS | Stems are loading from the USB | Wait a moment |

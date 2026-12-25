@@ -695,6 +695,9 @@ enum xz_shrt_extra_route xz_shrt_extra_action(const struct xz_shell_model *m, co
  if(m->deck_count!=XZ_SHELL_NATIVE_DECKS+XZ_EXTRA_DECKS)return XZ_SHRT_EXTRA_REFUSE;
  uint32_t caps=m->capabilities&~m->deck[a->deck].caps_off;
  memset(e,0,sizeof *e);e->deck=i;e->pressed=1;
+ /* Stem mutes, levels and BYPASS go the way decks 1 and 2 go (ui_runtime.c), not through the player. */
+ if((a->kind==XZ_SHELL_ACT_STEM_MUTE||a->kind==XZ_SHELL_ACT_STEM_GAIN||a->kind==XZ_SHELL_ACT_STEM_BYPASS)&&
+    (caps&XZ_SHELL_CAP_STEM_MUTE)&&(m->deck[a->deck].known&XZ_SHELL_KNOWN(XZ_SHELL_F_STEM_MUTE)))return XZ_SHRT_EXTRA_NONE;
  if(a->kind==XZ_SHELL_ACT_LOAD&&(caps&XZ_SHELL_CAP_LOAD)&&a->id>0&&(browse_slot==0||browse_slot==1)){
   e->kind=XZ_EXTRA_IN_LOAD;e->load.source=browse_slot+1;e->load.track_id=(uint32_t)a->id;
   return XZ_SHRT_EXTRA_INPUT;

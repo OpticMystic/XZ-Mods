@@ -1172,7 +1172,7 @@ static int stem_slot_of(const struct xz_shell_model *m,int stem){
  return -1;
 }
 static const char *const stem_name[3]={"DRUMS","INST","VOCAL"};
-enum { BYPASS_ROW_W=96, PAD_STEM_W=54, PAD_STEM_GAP=5, PAD_BYPASS_GAP=8 };
+enum { HALF_INK=128, BYPASS_ROW_W=96, PAD_STEM_W=54, PAD_STEM_GAP=5, PAD_BYPASS_GAP=8 };
 static int live_note_level(const struct xz_shell_deck *d);
 /* A deck on its way to live stems shows its bar in the buttons' place until the stems play at the playhead: a mute
    pressed before would do nothing audible and then cut a stem by surprise when the store reached the playhead. */
@@ -1228,9 +1228,10 @@ struct xz_shell_rect xz_shell_bypass_button(const struct xz_shell *u, const stru
  if(!m||!sh_play_visible(m,deck)||!bypass_shown(u,m,deck))return (struct xz_shell_rect){0,0,0,0};
  return button_target(m,deck,drawn_button(u,m,deck,3));
 }
-/* Full rows are faders: a stem's level fills its button from the left. */
+/* Row buttons are faders, at full and half height: a stem's level fills its button from the left. The pad row's small
+   buttons only mute, and a row that shows no buttons (live stems on their way) has nothing to slide. */
 static int stem_fader(const struct xz_shell_model *m, int deck) {
- return xz_shell_stem_row(m,deck).h>=STEM_ROW_FULL&&(sh_deck_caps(m,deck)&XZ_SHELL_CAP_STEM_GAIN)&&sh_has(&m->deck[deck],XZ_SHELL_F_STEM_GAIN);
+ return xz_shell_stem_row(m,deck).h>0&&stem_buttons(m,deck)&&(sh_deck_caps(m,deck)&XZ_SHELL_CAP_STEM_GAIN)&&sh_has(&m->deck[deck],XZ_SHELL_F_STEM_GAIN);
 }
 /* BYPASS: grey outline and label while the stems play; lit white with a black label while it holds. */
 static void render_bypass(struct xz_canvas c, struct xz_shell_rect b, int on, int full) {
@@ -1343,13 +1344,17 @@ static void render_stem_row(const struct xz_shell *u, const struct xz_shell_mode
   /* Two tones as the reference stem buttons: dark inside, bright outline and label. The level is a
      lighter fill from the left; muted, the button goes grey and keeps its level only in the label. */
   uint32_t edge=muted?0x4a4a4a:bright,ink=muted?0x6e6e6e:bright;
+  /* A half row's small letters are lifted towards white, as in the pad row: in the stem's own colour they drown in
+     its fill. */
+  if(!full&&!muted)ink=xz_blend(bright,SH_WHITE,HALF_INK);
   if(behind){edge=xz_blend(0,edge,LIVE_BEHIND_DIM);ink=xz_blend(0,ink,LIVE_BEHIND_DIM);dark=xz_blend(0,dark,LIVE_BEHIND_DIM);}
   xz_rect(c,b.x,b.y,b.w,b.h,muted?0x161616:dark);
-  if(!muted&&!behind&&gain_known&&full)xz_rect(c,b.x+2,b.y+2,(b.w-4)*gain/XZ_SHELL_STEM_GAIN_MAX,b.h-4,xz_blend(dark,bright,90));
+  int line=full?2:1; /* the outline's width: the fill sits inside it */
+  if(!muted&&!behind&&gain_known)xz_rect(c,b.x+line,b.y+line,(b.w-2*line)*gain/XZ_SHELL_STEM_GAIN_MAX,b.h-2*line,xz_blend(dark,bright,90));
   xz_border(c,b.x,b.y,b.w,b.h,edge);
   if(full)xz_border(c,b.x+1,b.y+1,b.w-2,b.h-2,edge);
-  /* Behind: the word right-aligned in the middle button, where a full row prints the level; left out where it does
-     not clear the button's own name. */
+  /* Behind: the word right-aligned in the middle button, where the level is printed; left out where it does not clear
+     the button's own name. */
   char word[16];const char *why=behind&&slot==1?live_behind_word(d,word,sizeof word):NULL;
   if(full){
    sh_text(c,b.x+12,b.y+(b.h-SH_CAP_TEXT)/2,stem_name[stem],SH_TEXT,ink);
@@ -1360,6 +1365,7 @@ static void render_stem_row(const struct xz_shell *u, const struct xz_shell_mode
    sh_text_center(c,b.x+b.w/2,b.y+(b.h-SH_CAP_SMALL)/2,stem_name[stem],SH_SMALL,ink);
    if(why&&(b.w-sh_text_width(c,stem_name[stem],SH_SMALL))/2>=sh_text_width(c,why,SH_SMALL)+16)
     sh_text_right(c,b.x+b.w-8,b.y+(b.h-SH_CAP_SMALL)/2,why,SH_SMALL,0xb4b4b4);
+   else if(gain_known&&!why){char pct[8];snprintf(pct,sizeof pct,"%d%%",gain);sh_text_right(c,b.x+b.w-8,b.y+(b.h-SH_CAP_SMALL)/2,pct,SH_SMALL,ink);}
   }
  }
  render_bypass(c,row_button(u,m,deck,3),by,full);
@@ -1729,7 +1735,7 @@ static size_t touch_down(struct xz_shell *u, const struct xz_shell_model *m, int
  }
  return n;
 }
-/* Sliding a full-row stem button: the level follows the finger, a button's width for the whole range. */
+/* Sliding a stem row button, full or half height: the level follows the finger, a button's width for the whole range. */
 static size_t stem_slide(struct xz_shell *u, const struct xz_shell_model *m, int x, struct xz_shell_action out[XZ_SHELL_ACTIONS]) {
  int deck=u->down_deck,stem=u->stem_touch.stem;
  if(deck<0||deck>=sh_deck_count(m)||stem<0||stem>2||!stem_fader(m,deck))return 0;
