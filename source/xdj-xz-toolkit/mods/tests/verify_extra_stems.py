@@ -28,6 +28,7 @@ sys.path.insert(0, str(MODS / 'audio/tests'))
 from flac_fixture import repack  # noqa: E402
 
 FRAMES = 44100 * 14
+LONG = 44100 * 50   # five store segments: with a three-segment pool the store is a bubble around the playhead
 SOURCES = ['extra_player.c', 'extra_stems.c', 'key/keyshift.c', 'key/music.c', 'key/control.c', 'deck_select.c', 'anlz_extra.c',
            'shell_analysis.c', 'ui/layered_wave_source.c', 'ui/layered_wave.c', 'audio/overcue_file.c', 'audio/stem_decode.c',
            'audio/overcue_stream.c', 'audio/stem_pool.c', 'audio/foreign_stems.c', 'audio/stem_media.c', 'audio/stem_mp3.c',
@@ -77,6 +78,9 @@ def bundle(root, parts, lead=0, name='full.wav'):
     return folder
 
 
+MADE = '2'
+
+
 def make(folder):
     folder.mkdir(parents=True, exist_ok=True)
     rng = random.Random(34)
@@ -108,7 +112,17 @@ def make(folder):
     drums = array.array('h', (max(-32768, min(32767, f - h - v)) for f, h, v in zip(full, harmonics, vocal)))
     bundle(folder / 'mp3', (drums, harmonics, vocal), name='full.mp3')
     (folder / 'mp3/vocal.s16').write_bytes(vocal.tobytes())
-    (folder / 'made').write_text('1')
+    # A track longer than the store may hold (the test lowers the pool), and the same without its vocals.
+    long = []
+    for r in range(3):
+        noise = array.array('h')
+        noise.frombytes(rng.randbytes(LONG * 4))
+        long.append(array.array('h', (v >> 3 for v in noise)))
+        (folder / 'long').mkdir(exist_ok=True)
+        (folder / f'long/part{r}.s16').write_bytes(long[r].tobytes())
+    bundle(folder / 'long', long)
+    write_wav(folder / 'long/Contents/a/novox.wav', add(long[0], long[1]))
+    (folder / 'made').write_text(MADE)
 
 
 def main():
@@ -117,7 +131,7 @@ def main():
     parser.add_argument('--fixtures', type=Path, help='keep the generated tracks and sets here, and use them again')
     args = parser.parse_args()
     flags = ['-std=c11', '-g', '-O1', '-UNDEBUG', '-Wall', '-Wextra', '-Werror', '-Wno-misleading-indentation',
-             '-DMINIZ_NO_ARCHIVE_APIS', '-DMINIZ_NO_DEFLATE_APIS', '-I' + str(MODS), '-I' + str(MODS / 'audio'), '-pthread']
+             '-DMINIZ_NO_ARCHIVE_APIS', '-DMINIZ_NO_DEFLATE_APIS', '-DXZ_OC_FLAT_FLOOR=3', '-I' + str(MODS), '-I' + str(MODS / 'audio'), '-pthread']
     builds = {
         'AddressSanitizer + UndefinedBehaviorSanitizer': (['-fsanitize=address,undefined', '-fno-sanitize-recover=all'], []),
         'ThreadSanitizer': (['-fsanitize=thread'], ['threads']),
@@ -126,6 +140,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix='xz-extra-stems-') as folder:
         folder = Path(folder)
         tracks = args.fixtures or folder
+        if (tracks / 'made').exists() and (tracks / 'made').read_text() != MADE:
+            sys.exit(f'{tracks} holds the fixtures of another version of this test: give an empty folder')
         if not (tracks / 'made').exists():
             make(tracks)
 

@@ -152,7 +152,51 @@ static void kernel(void) {
         assert(xz_oc_flat_build_next(f, near_end, 0) == 1 && f->ready[29]);
         xz_oc_flat_destroy(f);
     }
-    puts("PASS stem store: resampling accuracy, alias rejection, exact copy, playhead-first ahead-across-segments order, any length");
+    /* A store with no windows behind it (DECK 3/4, next_first): at every edge of a track longer than its grant the
+       next segment in the playing direction is held before the playhead arrives. With the margin decks 1 and 2 keep
+       (their windows play such an edge) the last segment in the playing direction is taken only once the playhead is
+       inside it: nothing lies beyond it to push the segments behind down the ranking. */
+    {
+        static const unsigned sizes[][2] = {{5, 3}, {9, 8}, {12, 8}, {31, 14}, {31, 28}}; /* segments, granted */
+        for (unsigned k = 0; k < sizeof sizes / sizeof *sizes; k++) for (int reverse = 0; reverse < 2; reverse++)
+            for (int next_first = 0; next_first < 2; next_first++) {
+                unsigned segments = sizes[k][0], grant = sizes[k][1], late = 0;
+                struct tone long_t = {440, 9000, 44100, (uint64_t)XZ_OC_FLAT_SEGMENT_FRAMES * segments};
+                f = xz_oc_flat_create(44100, 44100, long_t.frames, 0, 3, tone_read, &long_t);
+                assert(f && f->segments == segments);
+                f->next_first = next_first;
+                xz_oc_flat_want(f, XZ_STEM_ENGAGED, 1);
+                const int32_t anchors[2] = {0, (int32_t)(XZ_OC_FLAT_SEGMENT_FRAMES * (segments / 2) + 7)};
+                for (unsigned step = 0; step < segments; step++) {
+                    unsigned at = reverse ? segments - 1 - step : step;
+                    int64_t near = (int64_t)at * XZ_OC_FLAT_SEGMENT_FRAMES + 100;
+                    if (step && !f->seg[at]) late++;
+                    /* The passes of a worker while the deck plays through this segment. */
+                    for (unsigned pass = 0; pass < (step ? 6u : grant); pass++) {
+                        xz_oc_flat_rank(f, near, reverse, anchors, 2, f->rank, f->place);
+                        xz_oc_flat_slide(f, grant, 0);
+                    }
+                    assert(f->held == grant && f->seg[at]);
+                }
+                assert(late == (next_first ? 0u : 1u) && f->drops <= segments);
+                /* Rocking across an edge swaps nothing after the first crossings, with or without the margin, in a
+                   grant a stream is given (XZ_OC_FLAT_FLOOR and up; three segments cannot hold both sides of an edge,
+                   the segments after them and an anchor). */
+                uint32_t drops = 0;
+                for (unsigned turn = 0; turn < 12; turn++) {
+                    unsigned at = segments / 2 + (turn & 1u);
+                    int64_t near = (int64_t)at * XZ_OC_FLAT_SEGMENT_FRAMES + 100;
+                    for (unsigned pass = 0; pass < 6; pass++) {
+                        xz_oc_flat_rank(f, near, 0, anchors, 2, f->rank, f->place);
+                        xz_oc_flat_slide(f, grant, 0);
+                    }
+                    if (turn == 5) drops = f->drops;
+                }
+                assert(f->drops == drops || grant < XZ_OC_FLAT_FLOOR);
+                xz_oc_flat_destroy(f);
+            }
+    }
+    puts("PASS stem store: resampling accuracy, alias rejection, exact copy, playhead-first ahead-across-segments order, any length, next segment first");
 }
 static double lag = 29.4;
 /* Stands in for the RAM ledger's count of refused track loads (ram/budget.h): the pool watches it (tracks first). */

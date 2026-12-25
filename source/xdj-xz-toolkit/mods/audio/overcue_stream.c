@@ -415,6 +415,7 @@ static int flat_service(struct xz_oc_stream *s){
         flat=xz_oc_flat_create(s->rate,stem_rate(s),stem_frames(s),s->offset,3,flat_read,s);
         if(!flat)return 0;
         if(s->live)flat->have=flat_have;
+        flat->next_first=s->owned; /* no window covers a segment edge the store reaches late */
         s->flat_began_ms=now;s->klass=XZ_STEM_IDLE;
         __atomic_store_n(&s->flat_chunks_now,flat->chunks,__ATOMIC_RELAXED);__atomic_store_n(&s->flat_built_now,0,__ATOMIC_RELAXED);
         __atomic_store_n(&s->store_need,flat->segments,__ATOMIC_RELAXED);

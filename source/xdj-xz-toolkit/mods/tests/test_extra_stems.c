@@ -113,8 +113,9 @@ static void consume(double frames){
 static char root[600];static struct xz_xp_players *p;
 static float *part[3];static size_t part_frames; /* drums, harmonics, vocals as written by the fixture */
 static int resolve(int source,uint32_t id,struct xz_extra_track *o){
- static const char *const file[]={"","one/Contents/a/full.wav","one/Contents/a/novox.wav","late/Contents/a/full.wav","bad/Contents/a/full.wav","mp3/Contents/a/full.mp3"};
- if(id<1||id>5)return -1;
+ static const char *const file[]={"","one/Contents/a/full.wav","one/Contents/a/novox.wav","late/Contents/a/full.wav","bad/Contents/a/full.wav","mp3/Contents/a/full.mp3",
+  "long/Contents/a/full.wav","long/Contents/a/novox.wav"};
+ if(id<1||id>7)return -1;
  memset(o,0,sizeof *o);o->source=source;o->track_id=id;o->track_bpm_x100=12000;
  snprintf(o->path,sizeof o->path,"%s/%s",root,file[id]);snprintf(o->title,sizeof o->title,"T%u",id);return 0;
 }
@@ -335,6 +336,101 @@ static void mp3(void){
  key(0,XZ_EXTRA_IN_PLAY,1,0);run(100);free(vocal);
  printf("PASS MP3: lined up from the file at the load, solo at the exact frame\n");
 }
+/* ---- a store that cannot hold the whole track (the four decks share one pool): a bubble around the playhead ---- */
+static float *lpart[3];static size_t lframes;
+/* The decks at real time, so the stem worker builds as it would beside a playing deck. */
+static void paced(unsigned ms){for(unsigned i=0;i<ms;i+=2){xz_xp_step(p,0);xz_xp_step(p,1);clock_ms+=2;consume(88.2);nap(2);}}
+/* What DECK 3 played from source frame `first` on (step +1, or -1 in reverse), in windows of 32 frames: each is
+   a x (drums + harmonics) + b x vocals. Returns the first sample from which every window is the muted mix (a 1, b 0)
+   to the end: 0 when the vocals never came through and the deck never went quiet. */
+static size_t heard(const char *what,uint64_t first,int step){
+ size_t n=k[0].n/32,full=0,quiet=0,muted=0,other=0,since=0;
+ /* DECK 4 got the same controls and plays the file without vocals: it proves which frame each sample is. */
+ assert(k[1].n==k[0].n&&n>100);
+ for(size_t i=0;i<k[1].n;i++){
+  uint64_t f=step>0?first+i:first-i;assert(f<lframes);
+  for(unsigned c=0;c<2;c++)assert(fabsf(k[1].out[i*2+c]-(lpart[0][f*2+c]+lpart[1][f*2+c]))<4.f/32768);
+ }
+ for(size_t w=0;w<n;w++){
+  double rr=0,rv=0,vv=0,ro=0,vo=0,oo=0;
+  for(size_t i=w*32;i<w*32+32;i++){
+   uint64_t f=step>0?first+i:first-i;
+   for(unsigned c=0;c<2;c++){
+    double r=(double)lpart[0][f*2+c]+lpart[1][f*2+c],v=lpart[2][f*2+c],o=k[0].out[i*2+c];
+    rr+=r*r;rv+=r*v;vv+=v*v;ro+=r*o;vo+=v*o;oo+=o*o;
+   }
+  }
+  double det=rr*vv-rv*rv;assert(det>1e-6);
+  double a=(ro*vv-vo*rv)/det,b=(vo*rr-ro*rv)/det;
+  double left=oo-a*ro-b*vo; /* what two levels do not explain: the last sample fading into a hold */
+  int explained=left<1e-4*rr;
+  if(explained)assert(a>-.05&&a<1.05&&b>-.05&&b<1.05);
+  if(explained&&fabs(a-1)<.02&&fabs(b)<.02){muted++;continue;}
+  since=w+1;
+  if(explained&&fabs(a-1)<.02&&fabs(b-1)<.02)full++;else if(oo<1e-6*rr)quiet++;else other++;
+ }
+ printf("  %-40s %6zu frames muted mix, %zu whole track, %zu held quiet, %zu fading\n",what,muted*32,full*32,quiet*32,other*32);
+ return since*32;
+}
+static void bubble(void){
+ struct xz_audio_status s;struct xz_xp_debug at;
+ /* The pool reads its size again once nobody holds anything. */
+ load(0,2);load(1,2);settled(0,XZ_AUDIO_CACHE_MISSING);
+ for(int i=0;i<4000;i++){xz_extra_stems_get_status(0,&s);if(!s.prepared)break;xz_xp_step(p,0);nap(2);}
+ assert(!s.prepared);nap(50);
+ for(unsigned r=0;r<3;r++){
+  char name[700];snprintf(name,sizeof name,"%s/long/part%u.s16",root,r);FILE *f=fopen(name,"rb");assert(f);
+  fseek(f,0,SEEK_END);lframes=(size_t)ftell(f)/4;rewind(f);int16_t *raw=malloc(lframes*4);
+  assert(fread(raw,4,lframes,f)==lframes);fclose(f);lpart[r]=malloc(lframes*8);
+  for(size_t i=0;i<lframes*2;i++)lpart[r][i]=raw[i]/32768.f;
+  free(raw);
+ }
+ setenv("XZ_MODS_STEM_POOL_EXTENTS","3",1);
+ load(0,6);load(1,7);settled(1,XZ_AUDIO_CACHE_MISSING);
+ for(int i=0;i<6000;i++){xz_xp_step(p,0);xz_extra_stems_get_status(0,&s);if(s.aligned_from&&s.store_held==3&&s.store_lead_ms>=4000)break;nap(5);}
+ printf("  a %zu s track, three of its %u store segments granted: %u of %u chunks built\n",lframes/44100,s.store_need,s.flat_built,s.flat_chunks);
+ assert(s.store_need==5&&s.store_held==3&&s.store_grant==3&&s.flat_built<s.flat_chunks);
+ struct xz_extra_stem_controls c=stems(0);assert(c.on_track);
+ key(0,XZ_EXTRA_IN_REVERSE,0,0); /* click_free left DECK 3's REV key down */
+ both(XZ_EXTRA_IN_TEMPO,0);
+ struct xz_extra_decks v;xz_xp_read(p,&v);
+ for(int d=0;d<2;d++)if(v.deck[d].master_tempo){key(d,XZ_EXTRA_IN_MASTER_TEMPO,1,0);run(4);}
+ assert(xz_extra_stems_set_mute(0,c.generation,2,1));
+ /* Played forward across every kind of segment edge with the vocals muted, the deck never leaves the muted mix. The
+    last one is the track's last segment: no segment lies beyond it to push the ones behind out of the store, and
+    before the store took the playhead's next segment without a margin (overcue_flat.h next_first) the deck arrived
+    there with nothing built and held quiet until the first chunk was. */
+ static const int from_ms[3]={10000,22000,45000};
+ for(int e=0;e<3;e++){
+  both(XZ_EXTRA_IN_SEEK,from_ms[e]);
+  /* Cued there until four seconds ahead are built (five at most: without next_first the last segment never is). */
+  for(int i=0;i<250;i++){paced(20);xz_extra_stems_get_status(0,&s);if(s.store_lead_ms>=4000)break;}
+  run(4);xz_xp_debug(p,0,&at);forget();
+  tap(XZ_EXTRA_IN_PLAY,0);paced(3200);
+  char what[64];snprintf(what,sizeof what,"forward from %d s across an edge:",from_ms[e]/1000);
+  assert(!heard(what,at.position,1));
+  tap(XZ_EXTRA_IN_PLAY,0);paced(60);
+ }
+ /* The same backward, from a store that holds what lies ahead of a forward deck. */
+ both(XZ_EXTRA_IN_SEEK,40000);paced(1500);both(XZ_EXTRA_IN_SEEK,26000);paced(1500);
+ tap(XZ_EXTRA_IN_REVERSE,0);run(4);xz_xp_debug(p,0,&at);forget();
+ tap(XZ_EXTRA_IN_PLAY,0);paced(4000);
+ assert(!heard("in reverse from 26 s across an edge:",at.position,-1));
+ tap(XZ_EXTRA_IN_PLAY,0);tap(XZ_EXTRA_IN_REVERSE,0);paced(60);
+ xz_extra_stems_get_status(0,&s);assert(!s.starve_runs&&!s.stream_miss_blocks);
+ /* A jump, muted, into a part the store gave up: as on decks 1 and 2 the mute holds (the deck is quiet, the vocals
+    do not come back for the gap), and the muted mix is there again once the part is built. */
+ both(XZ_EXTRA_IN_SEEK,44000);run(4);xz_xp_debug(p,0,&at);forget();
+ tap(XZ_EXTRA_IN_PLAY,0);paced(3000);
+ size_t back=heard("a jump into a part not in the store:",at.position,1);
+ xz_extra_stems_get_status(0,&s);
+ printf("  after the jump the muted mix is back from sample %zu on (the store was short for %u ms)\n",back,s.starve_max_ms);
+ assert(back&&back<k[0].n-44100&&s.starve_runs);
+ tap(XZ_EXTRA_IN_PLAY,0);paced(60);
+ unsetenv("XZ_MODS_STEM_POOL_EXTENTS");
+ for(unsigned r=0;r<3;r++)free(lpart[r]);
+ printf("PASS a store smaller than the track: no gap at any segment edge, forward or in reverse; recovers after a jump\n");
+}
 /* The runtime's shape: both deck workers, the loader, the stem worker, and a DJ pressing everything. */
 static void threaded(void){
  threads=1;for(int d=0;d<2;d++)k[d].keep=0;
@@ -371,7 +467,7 @@ int main(int argc,char **argv){
  xz_xp_step(p,0);xz_xp_step(p,1);
  if(!only_threads){
   locked_everywhere();printf("PASS DECK 3 with vocals muted equals the file without vocals, sample for sample\n");
-  click_free();master_tempo_mute();loads_and_fallback();mp3();
+  click_free();master_tempo_mute();loads_and_fallback();mp3();bubble();
  }
  threaded();
  assert(atomic_load(&stem_calls)>1000);
