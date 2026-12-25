@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #define _FILE_OFFSET_BITS 64
 #include "anlz_extra.h"
+#include "xz_cloexec.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,7 +15,8 @@ static uint16_t be16(const uint8_t *b) { return (uint16_t)(b[0]<<8|b[1]); }
 /* The next section named tag after offset *at (0 = from the start): its offset and total length. */
 static int section(const uint8_t *f, size_t n, const char tag[4], uint32_t *at, uint32_t *head, uint32_t *total) {
  if(!f||n<12||memcmp(f,"PMAI",4))return 0;
- uint32_t length=be32(f+8);if(length>n)length=(uint32_t)n;
+ size_t cap=n>UINT32_MAX?UINT32_MAX:n;
+ uint32_t length=be32(f+8);if(length>cap)length=(uint32_t)cap;
  uint32_t p=*at?*at+be32(f+*at+8):be32(f+4);
  while(p>=12&&(uint64_t)p+12<=length){
   uint32_t h=be32(f+p+4),t=be32(f+p+8);
@@ -101,7 +103,7 @@ int xz_anlz_file(char *out,size_t cap,const char *dir,const char *extension){
  return snprintf(out,cap,"%s%s.%s",dir,xz_anlz_named(dir)?"":"/ANLZ0000",extension)<(int)cap;
 }
 static uint8_t *read_all(const char *path, size_t *n) {
- FILE *f=fopen(path,"rb");if(!f)return NULL;
+ FILE *f=fopen(path,XZ_FOPEN_READ_CLOEXEC);if(!f)return NULL;
  uint8_t *data=NULL;
  if(!fseek(f,0,SEEK_END)){
   long size=ftell(f);
@@ -114,15 +116,22 @@ static uint8_t *read_all(const char *path, size_t *n) {
 }
 
 void xz_anlz_extra_load(const char *dir, struct xz_anlz_extra *out) {
+ if(!out)return;
  memset(out,0,sizeof *out);
+ out->memory_cues_count=-1;out->cue_list_count=-1;
  if(!dir||!dir[0])return;
  char path[1100];size_t n=0;uint8_t *f;
  if(xz_anlz_file(path,sizeof path,dir,"EXT")&&(f=read_all(path,&n))){
-  out->hot_cues_found=xz_anlz_hot_cues(f,n,out->hot_cue)>=0;free(f);
+  out->hot_cues_found=xz_anlz_hot_cues(f,n,out->hot_cue)>=0;
+  out->cue_list_count=xz_shana_cue_list_ext_buf(f,n,out->cue_list,XZ_SHELL_MEMORY_CUES);
+  free(f);
  }
  if(!xz_anlz_file(path,sizeof path,dir,"DAT")||!(f=read_all(path,&n)))return;
  if(!out->hot_cues_found)out->hot_cues_found=xz_anlz_hot_cues(f,n,out->hot_cue)>=0;
  (void)xz_anlz_beat_grid(f,n,&out->grid,&out->grid_count,&out->grid_bpm_x100);
+ out->active_loop_found=xz_shana_active_loop_buf(f,n,&out->active_loop);
+ out->memory_cues_count=xz_shana_memory_cues_buf(f,n,out->memory_cues);
+ if(out->cue_list_count<0)out->cue_list_count=xz_shana_cue_list_dat_buf(f,n,out->cue_list,XZ_SHELL_MEMORY_CUES);
  free(f);
 }
 
