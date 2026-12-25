@@ -3721,12 +3721,17 @@ static struct ui_refresh_post classic_post;
    see xz_wake.h. */
 static struct xz_wake classic_refresh_wake;
 static pthread_t classic_refresh_thread;
-static int classic_refresh_running,classic_refresh_created;
+static int classic_refresh_running,classic_refresh_created,classic_refresh_resting;
 static uint32_t classic_refresh_want_ms; /* the last closed frame that asked, 0 none */
 static uint32_t classic_refresh_done_ms; /* the worker's last commit, 0 none */
 static void classic_refresh_frame_note(uint32_t us){
     __atomic_add_fetch(&xz_mods_classic_cost_v1[XZ_CLASSIC_COST_FRAME],1,__ATOMIC_RELAXED);
     __atomic_add_fetch(&xz_mods_classic_cost_v1[XZ_CLASSIC_COST_FRAME_US],us,__ATOMIC_RELAXED);
+}
+/* True when the worker has not been asked for at least IDLE_MS. Signed difference prevents a frame timestamp 1 ms
+   ahead of the worker's clock from underflowing to >= IDLE_MS and putting an active worker to sleep for 1 s. */
+static int classic_refresh_idle_at(uint32_t now,uint32_t asked){
+    return !asked||(int32_t)(now-asked)>=(int32_t)XZ_CLASSIC_REFRESH_IDLE_MS;
 }
 /* ui_mutex held. The frame the worker serves: MODERN's model belongs to the native owner, and the open panel, the
    key controls, the games and the VJ or Doom screen refresh on their own frames with their own needs
@@ -3737,8 +3742,9 @@ static int classic_refresh_closed_locked(void){
 /* ui_mutex held, on the thread drawing a closed CLASSIC frame: 1 when the worker's model serves this frame. */
 static int classic_refresh_served_locked(uint32_t now){
     if(!__atomic_load_n(&classic_refresh_running,__ATOMIC_ACQUIRE)||!classic_refresh_closed_locked())return 0;
-    uint32_t asked=__atomic_exchange_n(&classic_refresh_want_ms,now?now:1u,__ATOMIC_ACQ_REL);
-    if(!asked||(uint32_t)(now-asked)>=XZ_CLASSIC_REFRESH_IDLE_MS)xz_wake_set(&classic_refresh_wake); /* it rests */
+    uint32_t asked=__atomic_exchange_n(&classic_refresh_want_ms,now?now:1u,__ATOMIC_SEQ_CST);
+    int was_resting=__atomic_exchange_n(&classic_refresh_resting,0,__ATOMIC_SEQ_CST);
+    if(classic_refresh_idle_at(now,asked)||was_resting)xz_wake_set(&classic_refresh_wake); /* it rests */
     uint32_t done=__atomic_load_n(&classic_refresh_done_ms,__ATOMIC_ACQUIRE);
     if(!done||(uint32_t)(now-done)>=XZ_CLASSIC_REFRESH_FRESH_MS)return 0;
     __atomic_add_fetch(&xz_mods_classic_cost_v1[XZ_CLASSIC_COST_SERVED],1,__ATOMIC_RELAXED);
@@ -3773,8 +3779,15 @@ static void *classic_refresher(void *unused){
     (void)unused;
     while(__atomic_load_n(&classic_refresh_running,__ATOMIC_ACQUIRE)){
         uint32_t ticket=xz_wake_ticket(&classic_refresh_wake);
-        uint32_t now=xz_game_milliseconds(),asked=__atomic_load_n(&classic_refresh_want_ms,__ATOMIC_ACQUIRE);
-        if(!asked||(uint32_t)(now-asked)>=XZ_CLASSIC_REFRESH_IDLE_MS){xz_wake_wait(&classic_refresh_wake,ticket,1000);continue;}
+        uint32_t asked=__atomic_load_n(&classic_refresh_want_ms,__ATOMIC_ACQUIRE),now=xz_game_milliseconds();
+        if(classic_refresh_idle_at(now,asked)){
+            __atomic_store_n(&classic_refresh_resting,1,__ATOMIC_SEQ_CST);
+            if(__atomic_load_n(&classic_refresh_running,__ATOMIC_SEQ_CST)&&
+               __atomic_load_n(&classic_refresh_want_ms,__ATOMIC_SEQ_CST)==asked)
+                xz_wake_wait(&classic_refresh_wake,ticket,1000);
+            __atomic_store_n(&classic_refresh_resting,0,__ATOMIC_RELEASE);
+            continue;
+        }
         classic_refresh_step(now);
         struct timespec rest={0,(long)XZ_CLASSIC_REFRESH_PERIOD_MS*1000000L};nanosleep(&rest,NULL);
     }
@@ -3785,6 +3798,7 @@ static void *classic_refresher(void *unused){
 static void classic_refresh_start(void){
     __atomic_store_n(&classic_refresh_want_ms,0,__ATOMIC_RELEASE);
     __atomic_store_n(&classic_refresh_done_ms,0,__ATOMIC_RELEASE);
+    __atomic_store_n(&classic_refresh_resting,0,__ATOMIC_RELEASE);
     if(!xz_worker_create)return;
     __atomic_store_n(&classic_refresh_running,1,__ATOMIC_RELEASE);
     if(xz_worker_create(&classic_refresh_thread,classic_refresher,NULL))__atomic_store_n(&classic_refresh_running,0,__ATOMIC_RELEASE);
@@ -3792,9 +3806,10 @@ static void classic_refresh_start(void){
 }
 /* Not under ui_mutex: the worker takes it. */
 static void classic_refresh_stop(void){
-    __atomic_store_n(&classic_refresh_running,0,__ATOMIC_RELEASE);
+    __atomic_store_n(&classic_refresh_running,0,__ATOMIC_SEQ_CST);
     xz_wake_set(&classic_refresh_wake);
     if(classic_refresh_created){classic_refresh_created=0;pthread_join(classic_refresh_thread,NULL);}
+    __atomic_store_n(&classic_refresh_resting,0,__ATOMIC_RELEASE);
     __atomic_store_n(&classic_refresh_want_ms,0,__ATOMIC_RELEASE);
     __atomic_store_n(&classic_refresh_done_ms,0,__ATOMIC_RELEASE);
 }
@@ -5424,6 +5439,7 @@ int xz_ui_runtime_start(int audio_ready, int key_ready, int stems_enabled) {
 }
 
 void xz_ui_runtime_stop(void) {
+    classic_refresh_stop();
     if(xz_shell_runtime_stop)xz_shell_runtime_stop();
     if(xz_metrics_stop)xz_metrics_stop();
     sdk_stop();
@@ -5431,7 +5447,6 @@ void xz_ui_runtime_stop(void) {
     xz_native_skin_stop();
     xz_native_led_stop();
     __atomic_store_n(&started, 0, __ATOMIC_RELEASE);
-    classic_refresh_stop();
     __atomic_store_n(&shell_ui_owner_seen,0,__ATOMIC_RELEASE);
     __atomic_store_n(&shell_ui_refresh_pending,0,__ATOMIC_RELEASE);
     __atomic_store_n(&owner_handoff,OWNER_IDLE,__ATOMIC_RELEASE);

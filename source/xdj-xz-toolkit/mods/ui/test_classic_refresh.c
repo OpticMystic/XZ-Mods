@@ -140,6 +140,20 @@ int main(void){
   assert(__atomic_load_n(&classic_refresh_done_ms,__ATOMIC_ACQUIRE)==done);
  }
 
+ /* A frame stamped 1 ms ahead of the worker's clock never underflows idle_at into a 1 s rest; a resting worker
+    is woken even when the frame's own delta is below IDLE (boundary race). */
+ assert(!classic_refresh_idle_at(5000u,5001u)&&!classic_refresh_idle_at(5000u,5016u));
+ assert(classic_refresh_idle_at(5000u,0u)&&classic_refresh_idle_at(5000u+XZ_CLASSIC_REFRESH_IDLE_MS,5000u));
+ {
+  uint32_t t=xz_wake_ticket(&classic_refresh_wake);
+  __atomic_store_n(&classic_refresh_want_ms,test_now,__ATOMIC_RELEASE);
+  __atomic_store_n(&classic_refresh_resting,1,__ATOMIC_RELEASE);
+  advance(10);present();
+  assert(xz_wake_ticket(&classic_refresh_wake)==t+1&&!__atomic_load_n(&classic_refresh_resting,__ATOMIC_ACQUIRE));
+  advance(10);present();
+  assert(xz_wake_ticket(&classic_refresh_wake)==t+1); /* woken once, not on every frame */
+ }
+
  /* The worker thread itself: woken by a frame, commits without being stepped, rests when frames stop asking, and
     stop joins it. */
  __atomic_store_n(&classic_refresh_running,0,__ATOMIC_RELEASE);
