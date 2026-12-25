@@ -1091,6 +1091,14 @@ static void extra_decks(void) {
   assert(xz_shrt_extra_action(&m,&a,0,&e)==XZ_SHRT_EXTRA_REFUSE);
   a.deck=d-2;assert(xz_shrt_extra_action(&m,&a,0,&e)==XZ_SHRT_EXTRA_NONE);
  }
+ /* DECK 3/4 with stems on its track: mute, level and BYPASS go the way decks 1 and 2 go; the other deck still refuses. */
+ m.deck[2].known|=XZ_SHELL_KNOWN(XZ_SHELL_F_STEM_MUTE);
+ {static const enum xz_shell_action_kind stem[]={XZ_SHELL_ACT_STEM_MUTE,XZ_SHELL_ACT_STEM_GAIN,XZ_SHELL_ACT_STEM_BYPASS};
+  for(size_t i=0;i<3;i++){
+   a=(struct xz_shell_action){stem[i],2,1,1};assert(xz_shrt_extra_action(&m,&a,0,&e)==XZ_SHRT_EXTRA_NONE);
+   a.deck=3;assert(xz_shrt_extra_action(&m,&a,0,&e)==XZ_SHRT_EXTRA_REFUSE);
+  }}
+ m.deck[2].known&=~XZ_SHELL_KNOWN(XZ_SHELL_F_STEM_MUTE);
  static const enum xz_shell_action_kind other[]={XZ_SHELL_ACT_ZOOM,XZ_SHELL_ACT_ACTIVE_DECK,XZ_SHELL_ACT_INFO_JUMP,XZ_SHELL_ACT_DECK_SELECT,XZ_SHELL_ACT_BROWSE};
  for(size_t i=0;i<sizeof other/sizeof *other;i++){a=(struct xz_shell_action){other[i],2,0,0};assert(xz_shrt_extra_action(&m,&a,0,&e)==XZ_SHRT_EXTRA_NONE);}
  /* LOAD switched off for the players, or a two-deck model: refused. */
