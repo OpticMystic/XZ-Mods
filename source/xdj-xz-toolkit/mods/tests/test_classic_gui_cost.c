@@ -24,7 +24,7 @@ static volatile uint32_t present_late_admitted,present_late_admit_max_us,stock_b
 static struct timeval stats_window_started;
 static float present_interval_min_ms,present_interval_max_ms,latest_scroll_px_f;
 static uint16_t preview_width,preview_height,asset_width,asset_height;
-static uint32_t *mods_classic_cost,*mods_wave_cost,*mods_master_cost;
+static uint32_t *mods_classic_cost,*mods_wave_cost,*mods_master_cost,*mods_hold_cost;
 /* The model's clock and the report queue. */
 static uint64_t now_us=1700000000000000ull;
 static int fake_gettimeofday(struct timeval *t,void *zone){(void)zone;t->tv_sec=(time_t)(now_us/1000000u);t->tv_usec=(suseconds_t)(now_us%1000000u);return 0;}
@@ -45,7 +45,7 @@ static const char *field(const char *name){
 }
 static void second(void){unsigned before=reports;now_us+=1000000u;write_runtime_stats_if_due();assert(reports==before+1);}
 int main(void){
- uint32_t refresh[9]={1,9,0,0,0,0,0,0,0},wave[5]={1,0,0,0,0};
+ uint32_t refresh[11]={1,11},wave[5]={1,0,0,0,0};
  write_runtime_stats_if_due();assert(!reports); /* the first call opens the window */
  /* A runtime without the counters (an older libxz-mods.so): the fields are there and read zero. */
  classic_paint_cost(now_us,now_us+700);classic_paint_cost(now_us,now_us+250);
@@ -80,6 +80,11 @@ int main(void){
  refresh[7]+=4;refresh[8]+=5;classic_whole=6;second();
  assert(!strcmp(field("classic_master"),"4/5")&&!strcmp(field("classic_whole"),"6"));
  second();assert(!strcmp(field("classic_master"),"0/0")&&!strcmp(field("classic_whole"),"0"));
+ /* A runtime with eleven words also shows the refreshes that held the last confirmed master and the redraws the play
+    screen was spared; one without them reads zero. */
+ refresh[9]=3;refresh[10]=1;second();assert(!strcmp(field("classic_hold"),"0/0"));
+ mods_hold_cost=refresh;second();assert(!strcmp(field("classic_hold"),"3/1")&&!strcmp(field("classic_master"),"0/0"));
+ refresh[9]+=2;second();assert(!strcmp(field("classic_hold"),"2/0"));second();assert(!strcmp(field("classic_hold"),"0/0"));
  /* Counters that wrap still difference correctly. */
  wave[1]=5;wave[2]=7; /* wrapped past 2^32 */
  second();
@@ -98,11 +103,11 @@ int main(void){
  preview_width=preview_height=asset_width=asset_height=4096;latest_scroll_px_f=4095.99f;
  present_interval_min_ms=present_interval_max_ms=999.99f;
  wave[1]+=9999;wave[2]+=999999;wave[3]=999999;wave[4]+=999999;refresh[2]+=9999;refresh[3]+=999999;refresh[4]+=9999;refresh[5]+=999999;refresh[6]+=9999;
- refresh[7]+=9999;refresh[8]+=9999;classic_whole=9999;classic_flip_us=classic_flip_max_us=999999;
+ refresh[7]+=9999;refresh[8]+=9999;refresh[9]+=9999;refresh[10]+=9999;classic_whole=9999;classic_flip_us=classic_flip_max_us=999999;
  second();
  assert(reported_length<REPORT_TEXT-100&&reported[reported_length-1]=='\n');
  assert(!strcmp(field("classic_wave"),"9999/999999/999999/999999")&&!strcmp(field("classic_refresh"),"9999/999999/9999/999999/9999"));
- assert(!strcmp(field("classic_master"),"9999/9999")&&!strcmp(field("classic_whole"),"9999"));
+ assert(!strcmp(field("classic_hold"),"9999/9999")&&!strcmp(field("classic_master"),"9999/9999")&&!strcmp(field("classic_whole"),"9999"));
  printf("PASS CLASSIC cost fields: paint time per window, the mods' wave, refresh, master and redraw counters differenced, absent counters read zero, busiest line %zu bytes\n",reported_length);
  return 0;
 }

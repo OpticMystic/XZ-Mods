@@ -239,6 +239,7 @@ static unsigned (*mods_stock_counter_mask)(void);
  * xz_mods_classic_cost_v1, ui/native_wave_runtime.c xz_native_wave_cost_v1): read here, for the stats line only. */
 static uint32_t *mods_classic_cost, *mods_wave_cost;
 static uint32_t *mods_master_cost; /* mods_classic_cost when it also has words 7 and 8 (mods_bridge.h) */
+static uint32_t *mods_hold_cost;   /* and words 9 and 10 */
 static void (*mods_native_frame)(const uint16_t *,uint32_t,uint32_t,uint32_t);
 static xz_network_address_fn_v1 mods_network_address;
 static int (*mods_game_active)(void);
@@ -428,6 +429,7 @@ static void resolve_mods_bridge(void) {
     mods_classic_cost = (uint32_t *)dlsym(RTLD_DEFAULT, "xz_mods_classic_cost_v1");
     if (mods_classic_cost && (mods_classic_cost[0] != 1u || mods_classic_cost[1] < 7u)) mods_classic_cost = NULL;
     mods_master_cost = mods_classic_cost && mods_classic_cost[1] >= 9u ? mods_classic_cost : NULL;
+    mods_hold_cost = mods_classic_cost && mods_classic_cost[1] >= 11u ? mods_classic_cost : NULL;
     mods_wave_cost = (uint32_t *)dlsym(RTLD_DEFAULT, "xz_native_wave_cost_v1");
     if (mods_wave_cost && mods_wave_cost[0] != 1u) mods_wave_cost = NULL;
     mods_native_frame=(void(*)(const uint16_t*,uint32_t,uint32_t,uint32_t))dlsym(RTLD_DEFAULT,"xz_mods_native_frame_v1");
@@ -670,7 +672,7 @@ int ioctl(int fd, unsigned long request, ...) {
 /* A running counter of the mods' since the last stats line. Statistics writer only (one thread at a time: the
  * stock interface thread in CLASSIC, the presenter otherwise; a line from both in one window only skews a count). */
 static uint32_t classic_cost_window(const uint32_t *counters, unsigned word, unsigned slot) {
-    static uint32_t before[10];
+    static uint32_t before[12];
     if (!counters) return 0;
     uint32_t value = __atomic_load_n(&counters[word], __ATOMIC_RELAXED), delta = value - before[slot];
     before[slot] = value;
@@ -693,7 +695,7 @@ static void write_runtime_stats_if_due(void) {
     length = snprintf(
         line,
         sizeof(line),
-        "window_ms=%ld flip_hz=%.1f framebuffer_present_hz=%.1f present_interval_min_ms=%.2f present_interval_max_ms=%.2f preview_draw_hz=%.1f preview_frame_hz=%.1f filmstrip_draw_hz=%.1f tick_hz=%.1f preview=%ux%u asset=%ux%u scroll=%.2f vsync=%s vsync_hz=%.1f present_late=%u timer_ticks=%u missed_vsync=%u present_skipped=%u present_hist=%u/%u/%u/%u/%u late_admitted=%u late_admit_max_us=%u late_limit_us=%u stock_floor_us=%u stock_breaths=%u classic_paints=%u classic_patches=%u classic_restores=%u classic_touched=%u classic_paint_us=%u classic_paint_max_us=%u classic_wave=%u/%u/%u/%u classic_refresh=%u/%u/%u/%u/%u classic_master=%u/%u classic_whole=%u classic_flip=%u/%u\n",
+        "window_ms=%ld flip_hz=%.1f framebuffer_present_hz=%.1f present_interval_min_ms=%.2f present_interval_max_ms=%.2f preview_draw_hz=%.1f preview_frame_hz=%.1f filmstrip_draw_hz=%.1f tick_hz=%.1f preview=%ux%u asset=%ux%u scroll=%.2f vsync=%s vsync_hz=%.1f present_late=%u timer_ticks=%u missed_vsync=%u present_skipped=%u present_hist=%u/%u/%u/%u/%u late_admitted=%u late_admit_max_us=%u late_limit_us=%u stock_floor_us=%u stock_breaths=%u classic_paints=%u classic_patches=%u classic_restores=%u classic_touched=%u classic_paint_us=%u classic_paint_max_us=%u classic_wave=%u/%u/%u/%u classic_refresh=%u/%u/%u/%u/%u classic_master=%u/%u classic_hold=%u/%u classic_whole=%u classic_flip=%u/%u\n",
         elapsed_ms,
         (double)flip_count * 1000.0 / (double)elapsed_ms,
         (double)framebuffer_present_count * 1000.0 / (double)elapsed_ms,
@@ -730,6 +732,7 @@ static void write_runtime_stats_if_due(void) {
         classic_cost_window(mods_classic_cost, 4u, 4), classic_cost_window(mods_classic_cost, 5u, 5),
         classic_cost_window(mods_classic_cost, 6u, 6),
         classic_cost_window(mods_master_cost, 7u, 8), classic_cost_window(mods_master_cost, 8u, 9),
+        classic_cost_window(mods_hold_cost, 9u, 10), classic_cost_window(mods_hold_cost, 10u, 11),
         __atomic_exchange_n(&classic_whole, 0u, __ATOMIC_RELAXED),
         __atomic_exchange_n(&classic_flip_us, 0u, __ATOMIC_RELAXED),
         __atomic_exchange_n(&classic_flip_max_us, 0u, __ATOMIC_RELAXED)

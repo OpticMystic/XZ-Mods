@@ -34,9 +34,10 @@ wave_runtime = (here.parent / 'ui/native_wave_runtime.c').read_text()
 assert 'dlsym(RTLD_DEFAULT, "xz_mods_classic_cost_v1")' in source
 assert 'dlsym(RTLD_DEFAULT, "xz_native_wave_cost_v1")' in source
 assert re.search(r'visibility\("default"\),used\)\) uint32_t xz_mods_classic_cost_v1\[XZ_CLASSIC_COST_WORDS\]=\{1,XZ_CLASSIC_COST_WORDS\};', ui_runtime)
-assert re.search(r'enum \{ XZ_CLASSIC_COST_WORKER=2,XZ_CLASSIC_COST_WORKER_US,XZ_CLASSIC_COST_FRAME,XZ_CLASSIC_COST_FRAME_US,\s*XZ_CLASSIC_COST_SERVED,XZ_CLASSIC_COST_MASTER,XZ_CLASSIC_COST_REPAINT,XZ_CLASSIC_COST_WORDS \};', ui_runtime)
+assert re.search(r'enum \{ XZ_CLASSIC_COST_WORKER=2,XZ_CLASSIC_COST_WORKER_US,XZ_CLASSIC_COST_FRAME,XZ_CLASSIC_COST_FRAME_US,\s*XZ_CLASSIC_COST_SERVED,XZ_CLASSIC_COST_MASTER,XZ_CLASSIC_COST_REPAINT,XZ_CLASSIC_COST_HELD,\s*XZ_CLASSIC_COST_SKIPPED,XZ_CLASSIC_COST_WORDS \};', ui_runtime)
 # Words 7 and 8 are read only from a runtime that has them; the redraw is counted where stock is asked for it.
 assert 'mods_master_cost = mods_classic_cost && mods_classic_cost[1] >= 9u ? mods_classic_cost : NULL;' in source
+assert 'mods_hold_cost = mods_classic_cost && mods_classic_cost[1] >= 11u ? mods_classic_cost : NULL;' in source
 skin_runtime = (here.parent / 'ui/native_skin_runtime.c').read_text()
 repaint = skin_runtime[skin_runtime.index('static void native_repaint(void){'):]
 assert repaint.index('xz_ui_runtime_stock_repainted();') < repaint.index('(uintptr_t)0x1852c4)(NULL);')

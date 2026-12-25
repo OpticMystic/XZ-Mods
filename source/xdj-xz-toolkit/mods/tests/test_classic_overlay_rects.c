@@ -93,6 +93,8 @@ int main(int argc,char **argv){
  /* With no large control up the waveform window is never a mods rectangle: its flips stay stock's own. */
  assert(xz_mods_overlay_rects_v1(r,XZ_MODS_OVERLAY_RECTS)<=4);
  for(int y=18;y<286;y+=3)for(int x=131;x<667;x+=5)assert(!covers(x,y));
+ /* Nor is stock's bottom deck strip (BPM and its orange MASTER badge): no paint or patch of the mods reaches it. */
+ for(int y=XZ_CLASSIC_HALF_PANEL_Y;y<480;y++)for(int x=0;x<800;x+=2)assert(!covers(x,y));
  /* LOAD ERR on MODS appears and goes: both frames report the band it changes. */
  xz_ui_notice_set(&async_notice,"LOAD FAILED",xz_game_milliseconds());scene("load notice");
  async_notice.text[0]=0;assert(paint("load notice gone",0)>0);
