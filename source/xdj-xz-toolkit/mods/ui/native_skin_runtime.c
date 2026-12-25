@@ -346,6 +346,18 @@ extern void xz_shell_runtime_owner_tick(void) __attribute__((weak));
 /* Display bridge: a short rest for the stock interface thread when it has not slept recently. */
 extern void xz_stock_breath(void) __attribute__((weak));
 extern void xz_ui_runtime_owner_tick(void) __attribute__((weak));
+extern int xz_native_play_visible(void) __attribute__((weak)); /* native_wave_runtime.c */
+extern void xz_ui_runtime_browse_redraw_skipped(void) __attribute__((weak));
+/* Stock interface thread: 1 when the browse list on screen needs new key colours or columns (key/browser.c), which only
+   a redraw of stock's whole screen gives it. On the play screen no list shows: the redraw changed nothing there and
+   blinked the stock MASTER badge under the BPM. The revision is still taken, since the list is drawn, on this same
+   thread, from the current colours when it opens. */
+static int browse_redraw_due(void){
+ if(!xz_key_browser_repaint())return 0;
+ if(!xz_native_play_visible||!xz_native_play_visible())return 1;
+ if(xz_ui_runtime_browse_redraw_skipped)xz_ui_runtime_browse_redraw_skipped();
+ return 0;
+}
 static void list_text_hook(unsigned column,unsigned row){
  if(mods_is_off()){stock_list_text(column,row);return;}
  /* Remote Link/PC libraries have their own key metadata. A local USB index
@@ -379,7 +391,7 @@ static int event_hook(void *self){
  if(xz_shell_runtime_owner_tick)xz_shell_runtime_owner_tick();
  if(xz_ui_runtime_owner_tick)xz_ui_runtime_owner_tick();
  owner_epoch(native_repaint);
- if(xz_key_browser_repaint())native_repaint();
+ if(browse_redraw_due())native_repaint();
  int result=stock_event(self);event_depth--;return result;
 }
 static void free_snapshot(struct skin_snapshot *s){if(s){free(s->wave_lut);free(s->lut);free(s->pack);free(s);}}

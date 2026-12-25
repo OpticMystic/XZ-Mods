@@ -28,6 +28,8 @@ int xz_ui_runtime_arcade_key(void *self,const void *input);
 void xz_ui_runtime_profile_usb(unsigned slot);
 /* Stock interface thread: counts a whole-screen redraw the mods asked of stock (xz_mods_classic_cost_v1 [8]). */
 void xz_ui_runtime_stock_repainted(void);
+/* Stock interface thread: counts a browse-colour redraw not asked on the play screen (xz_mods_classic_cost_v1 [10]). */
+void xz_ui_runtime_browse_redraw_skipped(void);
 int xz_ui_runtime_profile_selected(void); /* -1 until a local USB is browsed */
 void xz_ui_runtime_profile_snapshot(struct xz_settings *out);
 /* Replace live preferences with a validated profile; does not queue a save. */

@@ -46,6 +46,9 @@ typedef int (*xz_mods_overlay_wave_fn_v1)(struct xz_mods_rect *out);
    classic_refresh=[2]/[3]/[4]/[5]/[6]. With a word count of 9 or more: [7] refreshes that found the key master
    gained or lost, [8] whole-screen redraws the mods asked of stock, shown as classic_master=[7]/[8]. Both are 0
    while a track plays and nothing is pressed; a count there is the mods making stock redraw everything.
+   With a word count of 11 or more: [9] refreshes that could not confirm the key master and showed the last
+   confirmed one, [10] redraws for the browse list's colours not asked because the play screen showed, as
+   classic_hold=[9]/[10]. Before 2026-12-26 each of these redrew stock's whole screen, its MASTER badge included.
    The receiver's own classic_whole is stock's flips of its whole surface in the window, whoever asked, and
    classic_flip=us/max_us the time stock's own flips took (its wait for the blank and for the framebuffer's lock
    included, the mods' paints not) and the longest one.

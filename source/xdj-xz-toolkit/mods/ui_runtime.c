@@ -413,6 +413,8 @@ static void profile_apply_locked(const struct xz_settings *saved,const char *ori
 static int settings_owner_matches_locked(void);
 static void refresh_local(void);
 static void classic_cost_master(int have_master);
+static int key_master_shown_locked(struct xz_master_observation *authority,const struct xz_deck_key views[4],
+                                   struct xz_deck_key *master);
 static int requested_stems;
 static int native_focus=-1;
 static uint32_t followed_generation;
@@ -3182,9 +3184,9 @@ static void refresh_local(void) {
     struct xz_master_observation authority=key_master();
     struct xz_deck_key views[4];memset(views,0,sizeof views);
     for(int d=0;d<4;d++)(void)deck_key_read(d,&views[d],NULL);
-    int have_master=authority.deck>=0&&authority.deck<4&&views[authority.deck].playing_valid;
+    struct xz_deck_key master;int have_master=key_master_shown_locked(&authority,views,&master);
     pthread_mutex_lock(&key_projection_mutex);
-    key_projection.master=have_master?views[authority.deck]:(struct xz_deck_key){0};key_projection.deck=authority.deck;
+    key_projection.master=master;key_projection.deck=authority.deck;
     key_projection.format=model.key_format==2?XZ_KEY_CAMELOT:model.key_format==1?XZ_KEY_CLASSIC:
         key_valid[0]?key_snapshot[0].format:key_valid[1]?key_snapshot[1].format:XZ_KEY_CLASSIC;key_projection.feedback=model.key_feedback;
     key_projection.traffic=model.browse_traffic;key_projection.at=xz_game_milliseconds();
@@ -3207,7 +3209,7 @@ static void refresh_local(void) {
             (d>=2||native_master_tempo_on))u->ready|=XZ_UI_KEYSYNC;
         u->key_color=0xa8b2bf;
         if(have_master&&d!=authority.deck&&k->playing_valid){
-            enum xz_key_match match=xz_key_match(k->playing,views[authority.deck].playing);
+            enum xz_key_match match=xz_key_match(k->playing,master.playing);
             u->key_color=match==XZ_KEY_COMPATIBLE?0x52d794:match==XZ_KEY_DETUNED?0xffbd59:0xa8b2bf;
         }
     }
@@ -3216,8 +3218,8 @@ static void refresh_local(void) {
         key_strip[d].match_color=model.browse_traffic?model.deck[d].key_color:0;
     }
     classic_cost_master(have_master);
-    xz_key_browser_master(have_master?&views[authority.deck].playing:NULL,model.key_format==2?XZ_KEY_CAMELOT:XZ_KEY_CLASSIC);
-    xz_key_traffic_master(have_master?&views[authority.deck].playing:NULL);
+    xz_key_browser_master(have_master?&master.playing:NULL,model.key_format==2?XZ_KEY_CAMELOT:XZ_KEY_CLASSIC);
+    xz_key_traffic_master(have_master?&master.playing:NULL);
     xz_key_browser_configure(model.browse_columns,model.browse_key_prefix,model.browse_traffic,model.key_format);
     int focus=xz_native_focus_deck();
     if(focus!=native_focus){native_focus=focus;followed_generation=0;}
@@ -3806,9 +3808,9 @@ static void ui_refresh_commit_locked(const struct ui_refresh_snap *s,struct ui_r
         }
     }
     struct xz_master_observation authority=s->authority;
-    int have_master=authority.deck>=0&&authority.deck<4&&views[authority.deck].playing_valid;
+    struct xz_deck_key master;int have_master=key_master_shown_locked(&authority,views,&master);
     pthread_mutex_lock(&key_projection_mutex);
-    key_projection.master=have_master?views[authority.deck]:(struct xz_deck_key){0};key_projection.deck=authority.deck;
+    key_projection.master=master;key_projection.deck=authority.deck;
     key_projection.format=model.key_format==2?XZ_KEY_CAMELOT:model.key_format==1?XZ_KEY_CLASSIC:
         key_valid[0]?key_snapshot[0].format:key_valid[1]?key_snapshot[1].format:XZ_KEY_CLASSIC;key_projection.feedback=model.key_feedback;
     key_projection.traffic=model.browse_traffic;key_projection.at=s->now_ms;
@@ -3836,7 +3838,7 @@ static void ui_refresh_commit_locked(const struct ui_refresh_snap *s,struct ui_r
             (d>=2||native_master_tempo_on))u->ready|=XZ_UI_KEYSYNC;
         u->key_color=0xa8b2bf;
         if(have_master&&d!=authority.deck&&k->playing_valid){
-            enum xz_key_match match=xz_key_match(k->playing,views[authority.deck].playing);
+            enum xz_key_match match=xz_key_match(k->playing,master.playing);
             u->key_color=match==XZ_KEY_COMPATIBLE?0x52d794:match==XZ_KEY_DETUNED?0xffbd59:0xa8b2bf;
         }
     }
@@ -3845,7 +3847,7 @@ static void ui_refresh_commit_locked(const struct ui_refresh_snap *s,struct ui_r
         key_strip[d].match_color=model.browse_traffic?model.deck[d].key_color:0;
     }
     post->have_master=have_master;classic_cost_master(have_master);
-    if(have_master)post->master_key=views[authority.deck].playing;
+    if(have_master)post->master_key=master.playing;
     post->master_format=model.key_format==2?XZ_KEY_CAMELOT:XZ_KEY_CLASSIC;
     memcpy(post->browse_columns,model.browse_columns,sizeof post->browse_columns);
     post->browse_key_prefix=model.browse_key_prefix;
@@ -3933,18 +3935,47 @@ static void refresh_timed(uint32_t where,int shell_background){
    [4] refreshes a closed frame still ran itself, [5] their summed us, [6] frames the worker's model served,
    [7] refreshes that found the key master gained or lost (each makes stock redraw its whole screen once, through
    xz_key_browser_master), [8] whole-screen redraws the mods asked of stock (ui/native_skin_runtime.c
-   native_repaint). With a track playing and nothing pressed both stay at 0. */
+   native_repaint), [9] refreshes that showed the held key master (key_master_shown_locked), [10] redraws for the
+   browse list's colours not asked because the play screen showed. With a track playing and nothing pressed [7] and
+   [8] stay at 0; [9] and [10] count the blinks that no longer happen. */
 #define XZ_CLASSIC_REFRESH_PERIOD_MS 50u /* the closed frame's 20 Hz */
 #define XZ_CLASSIC_REFRESH_FRESH_MS 150u
 #define XZ_CLASSIC_REFRESH_IDLE_MS 400u  /* no closed frame asked for this long: the worker rests */
 enum { XZ_CLASSIC_COST_WORKER=2,XZ_CLASSIC_COST_WORKER_US,XZ_CLASSIC_COST_FRAME,XZ_CLASSIC_COST_FRAME_US,
-       XZ_CLASSIC_COST_SERVED,XZ_CLASSIC_COST_MASTER,XZ_CLASSIC_COST_REPAINT,XZ_CLASSIC_COST_WORDS };
+       XZ_CLASSIC_COST_SERVED,XZ_CLASSIC_COST_MASTER,XZ_CLASSIC_COST_REPAINT,XZ_CLASSIC_COST_HELD,
+       XZ_CLASSIC_COST_SKIPPED,XZ_CLASSIC_COST_WORDS };
 __attribute__((visibility("default"),used)) uint32_t xz_mods_classic_cost_v1[XZ_CLASSIC_COST_WORDS]={1,XZ_CLASSIC_COST_WORDS};
 /* ui_mutex held (refresh_local, ui_refresh_commit_locked): the model's key master was gained or lost. */
 static void classic_cost_master(int have_master){
     static int had=-1;
     if(had>=0&&had!=!!have_master)__atomic_add_fetch(&xz_mods_classic_cost_v1[XZ_CLASSIC_COST_MASTER],1,__ATOMIC_RELAXED);
     had=!!have_master;
+}
+/* ui_mutex held. The key master a refresh shows, and its key: the observed one or, for up to HOLD, the last confirmed
+   one while this refresh could not tell. One refresh can miss a healthy master: stock's sync pass is later than
+   XZ_MASTER_MAX_AGE_MS or was publishing during the copy, a pass is invalidated, or the master deck's key read tore.
+   Shown as a loss, that took MASTER off the key readout for a refresh. A pass that names another deck, no master or
+   an external one is an answer and applies at once. Display only: KEY SYNC's actions read key_master(), never this.
+   The clock is read here, under the lock, so a refresh kept waiting never ages the hold against an older clock. */
+#define XZ_KEY_MASTER_HOLD_MS 500u /* three of the closed frame's oldest models (FRESH) */
+static int key_master_shown_locked(struct xz_master_observation *authority,const struct xz_deck_key views[4],
+                                   struct xz_deck_key *master){
+    static struct { struct xz_deck_key key;int valid,deck;uint32_t at; } held;
+    uint32_t now=xz_game_milliseconds();int deck=authority->deck;
+    if(deck>=0&&deck<4&&views[deck].playing_valid){
+        held.key=*master=views[deck];held.deck=deck;held.at=now;held.valid=1;return 1;
+    }
+    if(held.valid&&(deck==XZ_MASTER_UNKNOWN||deck==held.deck)&&(uint32_t)(now-held.at)<XZ_KEY_MASTER_HOLD_MS){
+        /* A readable key is newer than the held one; held.at stays, so the bound counts from the last confirmation. */
+        *master=views[held.deck].playing_valid?views[held.deck]:held.key;authority->deck=held.deck;
+        __atomic_add_fetch(&xz_mods_classic_cost_v1[XZ_CLASSIC_COST_HELD],1,__ATOMIC_RELAXED);
+        return 1;
+    }
+    held.valid=0;memset(master,0,sizeof *master);return 0;
+}
+/* Stock interface thread (ui/native_skin_runtime.c browse_redraw_due). */
+void xz_ui_runtime_browse_redraw_skipped(void){
+    __atomic_add_fetch(&xz_mods_classic_cost_v1[XZ_CLASSIC_COST_SKIPPED],1,__ATOMIC_RELAXED);
 }
 /* Stock interface thread: the mods made stock redraw its whole screen (ui/native_skin_runtime.c). */
 void xz_ui_runtime_stock_repainted(void){
