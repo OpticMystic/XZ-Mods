@@ -148,9 +148,9 @@ int main(void){
   uint32_t t=xz_wake_ticket(&classic_refresh_wake);
   __atomic_store_n(&classic_refresh_want_ms,test_now,__ATOMIC_RELEASE);
   __atomic_store_n(&classic_refresh_resting,1,__ATOMIC_RELEASE);
-  advance(10);present();
+  advance(60);present();
   assert(xz_wake_ticket(&classic_refresh_wake)==t+1&&!__atomic_load_n(&classic_refresh_resting,__ATOMIC_ACQUIRE));
-  advance(10);present();
+  advance(60);present();
   assert(xz_wake_ticket(&classic_refresh_wake)==t+1); /* woken once, not on every frame */
  }
 
