@@ -109,6 +109,14 @@ int main(void){
  snprintf(fixture_extra.deck[0].title,sizeof fixture_extra.deck[0].title,"Fixture");strcpy(fixture_extra.deck[0].key,"8A");
  fixture_extra.deck[1]=fixture_extra.deck[0];
  for(unsigned i=0;i<800*480;i++)pair_base[i]=(uint16_t)(i*2654435761u>>9);
+ /* Four decks: only the band y 309..479 and the side column, the bounds ui_runtime.c overlay_mark_mixer() gives the
+    receiver for its partial flips. */
+ fixture_layout=XZ_LAYOUT_FOUR;pair_fill(pixels);
+ assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,1900,keys));
+ for(int y=0;y<XZ_CLASSIC_HALF_PANEL_Y;y++)for(int x=0;x<800;x++)
+  if(!(x<XZ_CLASSIC_COLUMN_X+XZ_CLASSIC_COLUMN_W&&y>=XZ_CLASSIC_COLUMN_Y&&y<XZ_CLASSIC_COLUMN_Y+XZ_CLASSIC_COLUMN_H))
+   assert(pixels[y*800+x]==pair_base[y*800+x]);
+ fixture_layout=XZ_LAYOUT_TWO;
  /* Left on DECK 3: exactly its column half and its panel. */
  pair_fill(pixels);
  assert(xz_classic_mixer_runtime_pair_frame(pixels,800,800*480,1,0,2000,keys,1u));

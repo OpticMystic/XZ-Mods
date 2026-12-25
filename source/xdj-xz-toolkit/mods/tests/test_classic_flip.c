@@ -1,0 +1,244 @@
+/* SPDX-License-Identifier: MIT */
+/* The real CLASSIC flip path (xz_directfb_hook.c classic_primary_flip and hooked_primary_flip, extracted by
+   verify_classic_flip.py into classic_flip_source.inc) over a model of the unit: one persistent back buffer that stock
+   and the mods draw into, a front buffer the panel shows, Flip(region) copying back to front, and a 61.6 Hz blank a
+   DSFLIP_WAITFORSYNC flip sleeps for. A region without BLIT still copies; the whole surface without BLIT swaps
+   (directfb.h DSFLIP_BLIT). */
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifdef NDEBUG
+#error CLASSIC flip acceptance requires active assertions
+#endif
+#include "xz_classic_flip.h"
+typedef int DFBResult;typedef unsigned DFBSurfaceFlipFlags;
+typedef struct {int x1,y1,x2,y2;} DFBRegion;
+typedef struct {int unused;} IDirectFBSurface;
+struct fake_dfb {void (*WaitIdle)(struct fake_dfb*);};
+static struct fake_dfb *directfb_interface;
+#define DFB_OK 0
+#define DSFLIP_WAIT 1u
+#define DSFLIP_BLIT 2u
+#define DSFLIP_ONSYNC 4u
+#define DSFLIP_WAITFORSYNC 5u
+enum {W=800,H=480,PERIOD_US=16240,MOD=0x8000}; /* stock pixels are below MOD, mod pixels at or above it */
+static uint16_t buffers[2][W*H],truth[W*H]; /* truth: what stock alone would show */
+static int front,overlay_up,mods_draw=1,wave_on;
+static uint64_t now_us=5000000;
+static unsigned waits,flips,paints,captures;static uint64_t copied;
+static struct {DFBRegion region;int whole;unsigned flags;} calls[64];static unsigned call_count;
+static struct xz_mods_rect mods_rect[XZ_MODS_OVERLAY_RECTS],old_rect[XZ_MODS_OVERLAY_RECTS];
+static int mods_count,old_count,unknown_extent;static uint16_t version=MOD;
+#define back (!front)
+static uint32_t wallclock_ms(void){return (uint32_t)(now_us/1000u);}
+static int overlay_is_active(void){return overlay_up;}
+static uint32_t overlay_wake_seen;
+static unsigned overlay_wakes;
+static void overlay_wake_threads(void){overlay_wakes++;}
+static int mods_panel_visible(void){return overlay_up;}
+static int framebuffer_presenter_started=1,primary_60hz_presenter_started;
+static void *mods_render=(void*)1;
+static uint32_t flip_count;
+static uint32_t classic_front_stale;
+static volatile uint32_t classic_paints,classic_patches,classic_restores;
+static uint32_t xz_kart_primary_display_proof_v1[16],diagnostic_primary_logged;
+static int diagnostic_primary_active(int o){(void)o;return 0;}
+static int diagnostic_writer_claim(unsigned w){(void)w;return 1;}
+static void diagnostic_writer_release(void){}
+static void draw_probe_overlay(IDirectFBSurface *s){(void)s;}
+static void write_runtime_stats_if_due(void){}
+static void stock_frame_pace(void){now_us+=4000;}
+static void capture_mods_native(IDirectFBSurface *s){(void)s;captures++;}
+static void fill(uint16_t *p,struct xz_mods_rect r,uint16_t v){for(int y=r.y1;y<=r.y2;y++)for(int x=r.x1;x<=r.x2;x++)p[y*W+x]=v;}
+static int draw_mods_on_surface(IDirectFBSurface *s){
+ (void)s;if(!mods_draw)return 0;
+ paints++;now_us+=300;
+ /* A control that went away puts stock's pixels back (rec_mark.h, transient_notice.h). */
+ for(int i=0;i<old_count;i++)for(int y=old_rect[i].y1;y<=old_rect[i].y2;y++)
+  memcpy(buffers[back]+y*W+old_rect[i].x1,truth+y*W+old_rect[i].x1,(size_t)(old_rect[i].x2-old_rect[i].x1+1)*2);
+ version=(uint16_t)(MOD|((version+1)&0x7fff));
+ for(int i=0;i<mods_count;i++)fill(buffers[back],mods_rect[i],version);
+ return 1;
+}
+static int report(struct xz_mods_rect *out,int capacity){
+ int n=0;if(unknown_extent)return -1;
+ for(int i=0;i<mods_count;i++)out[n++]=mods_rect[i];
+ for(int i=0;i<old_count;i++){int held=0;for(int k=0;k<n;k++)held|=xz_rect_holds(&out[k],&old_rect[i]);if(!held)out[n++]=old_rect[i];}
+ assert(n<=capacity);
+ old_count=mods_count;memcpy(old_rect,mods_rect,sizeof old_rect);return n;
+}
+static xz_mods_overlay_rects_fn_v1 mods_overlay_rects=report;
+static int wave_window(struct xz_mods_rect *r){*r=(struct xz_mods_rect){131,18,666,285};return wave_on;}
+static xz_mods_overlay_wave_fn_v1 mods_overlay_wave=wave_window;
+static int original_primary_flip(IDirectFBSurface *s,const DFBRegion *region,unsigned flags){
+ (void)s;assert(call_count<64);
+ calls[call_count].whole=!region;calls[call_count].flags=flags;if(region)calls[call_count].region=*region;call_count++;
+ flips++;
+ if((flags&DSFLIP_WAITFORSYNC)==DSFLIP_WAITFORSYNC){waits++;now_us=(now_us/PERIOD_US+1)*PERIOD_US;}
+ if(!region&&!(flags&DSFLIP_BLIT)){front=!front;return 19;}
+ DFBRegion r=region?*region:(DFBRegion){0,0,W-1,H-1};
+ for(int y=r.y1;y<=r.y2;y++)memcpy(buffers[front]+y*W+r.x1,buffers[back]+y*W+r.x1,(size_t)(r.x2-r.x1+1)*2);
+ uint64_t pixels=(uint64_t)(r.x2-r.x1+1)*(uint64_t)(r.y2-r.y1+1);copied+=pixels;now_us+=pixels*344u/80000u;
+ return 19;
+}
+#include "classic_flip_source.inc"
+
+static IDirectFBSurface surface;
+static uint16_t stock_ink=1;
+static struct xz_mods_rect box(int x,int y,int w,int h){return (struct xz_mods_rect){x,y,x+w-1,y+h-1};}
+/* Stock draws a region of its back buffer and publishes it. */
+static int stock_flip(struct xz_mods_rect r,unsigned flags){
+ stock_ink=(uint16_t)(stock_ink%32766u+1u);
+ fill(truth,r,stock_ink);fill(buffers[back],r,stock_ink);call_count=0;
+ DFBRegion region={r.x1,r.y1,r.x2,r.y2};
+ return hooked_primary_flip(&surface,&region,flags);
+}
+static int stock_whole(unsigned flags){
+ stock_ink=(uint16_t)(stock_ink%32766u+1u);struct xz_mods_rect r=box(0,0,W,H);
+ fill(truth,r,stock_ink);fill(buffers[back],r,stock_ink);call_count=0;
+ return hooked_primary_flip(&surface,NULL,flags);
+}
+static int in_mods(int x,int y){for(int i=0;i<mods_count;i++)if(x>=mods_rect[i].x1&&x<=mods_rect[i].x2&&y>=mods_rect[i].y1&&y<=mods_rect[i].y2)return 1;return 0;}
+/* The panel shows stock's published pixels and, over them, every mod control. */
+static void check_panel(const char *what){
+ for(int y=0;y<H;y++)for(int x=0;x<W;x++){
+  uint16_t p=buffers[front][y*W+x];int ok=in_mods(x,y)?p>=MOD:p==truth[y*W+x];
+  if(!ok){fprintf(stderr,"FAIL %s: panel %d,%d shows %04x (stock %04x, mods %d)\n",what,x,y,p,truth[y*W+x],in_mods(x,y));assert(0);}
+ }
+}
+static void two_decks(void){mods_count=3;mods_rect[0]=box(0,0,800,18);mods_rect[1]=box(4,119,107,35);mods_rect[2]=box(4,262,107,35);}
+static void four_decks(void){mods_count=3;mods_rect[0]=box(0,0,800,18);mods_rect[1]=box(0,309,800,171);mods_rect[2]=box(0,22,130,287);}
+static void fresh(void){
+ memset(buffers,0,sizeof buffers);memset(truth,0,sizeof truth);front=0;overlay_up=0;mods_draw=1;wave_on=0;unknown_extent=0;old_count=0;
+ classic_front_stale=1;two_decks();now_us+=1000000;stock_whole(DSFLIP_BLIT);check_panel("start");now_us+=1000000;
+ stock_whole(DSFLIP_BLIT);check_panel("second frame");
+}
+/* A play frame as stock may publish it: the waveform, both time counters, two meters. */
+static const struct {int x,y,w,h;} play_frame[5]={{131,18,536,268},{100,350,120,40},{500,350,120,40},{700,60,80,100},{700,180,80,100}};
+struct rate {double fps;unsigned waits,paints;uint64_t copied;};
+static struct rate play(unsigned frames,unsigned per_frame,unsigned draw_us){
+ waits=paints=0;copied=0;uint64_t begun=now_us;
+ for(unsigned f=0;f<frames;f++){
+  uint64_t due=begun+(uint64_t)(f+1)*PERIOD_US;
+  for(unsigned i=0;i<per_frame;i++){now_us+=draw_us/per_frame;stock_flip(box(play_frame[i].x,play_frame[i].y,play_frame[i].w,play_frame[i].h),DSFLIP_BLIT);}
+  if(now_us<due)now_us=due; /* stock's own frame clock */
+ }
+ return (struct rate){frames*1e6/(double)(now_us-begun),waits,paints,copied};
+}
+int main(void){
+ /* The old promotion, still what a runtime without the rectangle report gets: one blank per stock flip. */
+ fresh();
+ struct rate before[6],after[6];
+ mods_overlay_rects=NULL;for(unsigned n=1;n<=5;n++){before[n]=play(60,n,3000);assert(before[n].waits==60*n);}
+ mods_overlay_rects=report;fresh();
+ for(int stems=0;stems<2;stems++){
+  wave_on=stems;
+  for(unsigned n=1;n<=5;n++){
+   after[n]=play(60,n,3000);check_panel("play");
+   printf("stems %s, %u flips a frame: whole-surface sync %.1f fps -> dirty regions %.1f fps (%u waits, %u paints)\n",
+    stems?"shown":"hidden",n,before[n].fps,after[n].fps,after[n].waits,after[n].paints);
+   assert(!after[n].waits&&after[n].fps>61.0&&after[n].paints<=32);
+   assert(after[n].copied<before[n].copied/2);
+  }
+ }
+ assert(before[3].fps<21&&before[5].fps<13);
+
+ /* A region away from every control: stock's own call, untouched, with no paint and no capture. */
+ fresh();stock_flip(box(0,0,800,18),DSFLIP_BLIT);unsigned p=paints,c=captures;
+ assert(stock_flip(box(200,60,50,50),0x100)==19);
+ assert(call_count==1&&!calls[0].whole&&calls[0].flags==0x100&&calls[0].region.x1==200&&calls[0].region.y2==109);
+ assert(paints==p&&captures==c);check_panel("untouched region");
+ /* Touching a control repaints it first, even within the period, and the panel never shows stock under it. */
+ stock_flip(box(50,100,100,100),DSFLIP_BLIT);assert(paints==p+1&&captures==c+1);check_panel("over a control");
+ for(unsigned i=0;i<call_count;i++)assert(!(calls[i].flags&DSFLIP_WAITFORSYNC));
+ /* A control changing outside the region reaches the panel with the next due paint. */
+ mods_count=4;mods_rect[3]=box(140,22,500,206);now_us+=40000;stock_flip(box(700,400,20,20),DSFLIP_BLIT);check_panel("picker opens");
+ mods_count=3;now_us+=40000;stock_flip(box(700,400,20,20),DSFLIP_BLIT);check_panel("picker closes");
+ /* A new set of rectangles is copied whole even inside the period of the last large copy. */
+ now_us+=40000;stock_flip(box(700,400,20,20),DSFLIP_BLIT);four_decks();stock_flip(box(300,0,20,20),DSFLIP_BLIT);check_panel("four decks at once");
+
+ /* The UI lock is busy: stock's call goes out as it is; the next flip repairs every control. */
+ fresh();mods_draw=0;stock_flip(box(0,100,200,100),7);
+ assert(call_count==1&&calls[0].flags==7&&!calls[0].whole);
+ mods_draw=1;stock_flip(box(700,400,20,20),DSFLIP_BLIT);check_panel("after a busy paint");
+ /* A frame whose extent is unknown is published whole, as before. */
+ fresh();unknown_extent=1;now_us+=40000;stock_flip(box(700,400,20,20),DSFLIP_BLIT);
+ assert(call_count==1&&calls[0].whole&&calls[0].flags==(DSFLIP_BLIT|DSFLIP_WAITFORSYNC));unknown_extent=0;
+
+ /* MODERN, MODS or VJ on the panel: stock flips are held back while the presenter writes the scan-out. The first
+    CLASSIC flip publishes everything, once, and keeps the back buffer. */
+ fresh();overlay_up=1;assert(stock_flip(box(300,300,100,50),DSFLIP_BLIT)==DFB_OK&&!call_count);
+ for(int i=0;i<W*H;i++)buffers[front][i]=0x4444;
+ overlay_up=0;int kept=back;stock_flip(box(700,400,20,20),0);
+ assert(call_count==1&&calls[0].whole&&(calls[0].flags&DSFLIP_BLIT)&&back==kept);check_panel("leaving MODERN");
+ stock_flip(box(200,60,50,50),DSFLIP_BLIT);assert(call_count==1&&!calls[0].whole);
+ /* The presenter's last copy lands after that flip: it raised the flag again, so the next flip repairs it. */
+ for(int i=0;i<W*H;i++)buffers[front][i]=0x4444;
+ classic_front_stale=1;
+ stock_flip(box(200,60,50,50),DSFLIP_BLIT);check_panel("late presenter copy");
+
+ /* Stem rows or DECK 3/4 lanes in the waveform window: a stock region inside it covers the whole window. */
+ fresh();wave_on=1;stock_flip(box(0,0,10,10),DSFLIP_BLIT);
+ stock_flip(box(400,100,20,20),DSFLIP_BLIT);
+ assert(calls[0].region.x1==131&&calls[0].region.y1==18&&calls[0].region.x2==666&&calls[0].region.y2==285);
+ stock_flip(box(700,400,20,20),DSFLIP_BLIT);assert(calls[0].region.x1==700&&calls[0].region.x2==719);wave_on=0;
+ /* Whole-surface flips stay stock's, and after a swap the other buffer is painted before it shows. */
+ fresh();stock_whole(DSFLIP_BLIT);assert(call_count==1&&calls[0].whole&&calls[0].flags==DSFLIP_BLIT);check_panel("whole");
+ stock_whole(0);assert(call_count==1&&calls[0].whole&&!calls[0].flags);check_panel("swap");
+ p=paints;stock_whole(0);assert(paints==p+1);check_panel("second swap");
+
+ /* Large control closes inside PERIOD while stock keeps flipping another control (top bar): the
+    retired rectangle must still be blitted once so no ghost stays on the panel. */
+ fresh();
+ mods_count=4;mods_rect[3]=box(140,22,500,206);now_us+=40000;
+ stock_flip(box(700,400,20,20),DSFLIP_BLIT);check_panel("picker open before quick close");
+ mods_count=3;now_us+=5000; /* inside 33 ms PERIOD */
+ stock_flip(box(0,0,800,18),DSFLIP_BLIT); /* touches top bar: repaints, picker in overlay_before only, large=0 */
+ now_us+=5000; /* still inside 33 ms PERIOD */
+ stock_flip(box(0,0,800,18),DSFLIP_BLIT); /* picker leaves report(): retired rect must flush it */
+ check_panel("picker closed inside period");
+
+ /* Unknown extent on a partial flip without DSFLIP_BLIT: promotion must add DSFLIP_BLIT so it never swaps. */
+ fresh();unknown_extent=1;now_us+=40000;
+ {int kept=back;stock_flip(box(700,400,20,20),0);
+  assert(call_count==1&&calls[0].whole&&(calls[0].flags==(DSFLIP_BLIT|DSFLIP_WAITFORSYNC))&&back==kept);}
+ /* Unknown extent on a real whole-surface swap (region==NULL, flags==0): swaps and invalidates painted state. */
+ {int kept=back;stock_whole(0);assert(call_count==1&&calls[0].whole&&calls[0].flags==DSFLIP_WAITFORSYNC&&back!=kept);}
+ unknown_extent=0;p=paints;stock_flip(box(200,60,50,50),DSFLIP_BLIT);assert(paints==p+1);check_panel("after unknown swap");
+
+ /* Bounds clamping & signed overflow safety under ASan/UBSan. */
+ {
+  struct xz_mods_rect extreme={INT32_MIN,INT32_MIN,INT32_MAX,INT32_MAX};
+  assert(xz_rect_pixels(&extreme)==(int64_t)W*H);
+  struct xz_mods_rect off={-50,-50,-1,-1};assert(xz_rect_pixels(&off)==0);
+  struct xz_mods_rect inv={100,100,50,50};assert(xz_rect_pixels(&inv)==0);
+  struct xz_mods_rect reg={-10,50,200,100},wave={131,18,900,600};
+  assert(xz_classic_flip_grow(&reg,&wave));
+  assert(reg.x1==0&&reg.y1==18&&reg.x2==799&&reg.y2==479);
+  struct xz_classic_flip s={.count=-1};
+  struct xz_mods_rect dirty[3]={{-5,-5,10,10},{900,10,950,20},{790,470,850,500}};
+  xz_classic_flip_paint_done(&s,1,dirty,3,100);
+  assert(s.count==2&&s.rect[0].x1==0&&s.rect[0].y1==0&&s.rect[0].x2==10&&s.rect[0].y2==10);
+  assert(s.rect[1].x1==790&&s.rect[1].y1==470&&s.rect[1].x2==799&&s.rect[1].y2==479);
+  xz_classic_flip_paint_done(&s,1,NULL,2,110);assert(s.count==-1);
+  xz_classic_flip_paint_done(&s,1,dirty,-5,120);assert(s.count==-1);
+ }
+
+ /* Random stock regions, control sets, busy paints and pauses. After any flip that painted, the panel is exact. */
+ fresh();srand(1);unsigned exact=0;int broken=0;
+ for(int i=0;i<4000;i++){
+  if(rand()%40==0){if(rand()%2)two_decks();else four_decks();now_us+=40000;}
+  mods_draw=rand()%25!=0;now_us+=(uint64_t)(rand()%9000);
+  int w=1+rand()%300,h=1+rand()%200;p=paints;
+  if(rand()%200==0)stock_whole(DSFLIP_BLIT);else stock_flip(box(rand()%(W-w),rand()%(H-h),w,h),DSFLIP_BLIT);
+  for(unsigned k=0;k<call_count;k++)assert(!(calls[k].flags&DSFLIP_WAITFORSYNC));
+  if(!mods_draw){broken=1;continue;}
+  if(paints!=p)broken=0;
+  if(!broken&&(paints!=p||i%8==0)&&old_count==mods_count&&!memcmp(old_rect,mods_rect,sizeof(struct xz_mods_rect)*(size_t)mods_count)){check_panel("random");exact++;}
+ }
+ assert(exact>1000);
+ printf("PASS CLASSIC partial flips: stock's own regions and flags, no blank waits, controls exact on the panel in %u random states, one whole flip after MODERN\n",exact);
+ return 0;
+}

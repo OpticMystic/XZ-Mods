@@ -8,9 +8,10 @@
 static unsigned fixture_two_pair;
 unsigned xz_native_two_pair(void){return fixture_two_pair;}
 static unsigned fixture_pair_frames,fixture_pair_frame_pair;static int fixture_pair_frame_eligible;
+static void (*fixture_pair_paint)(uint16_t *,size_t,unsigned); /* tests/test_classic_overlay_rects.c */
 int xz_classic_mixer_runtime_pair_frame(uint16_t *p,size_t stride,size_t count,int eligible,int theme,uint32_t now,
  const struct xz_classic_mixer_key keys[2],unsigned pair){
-    (void)p;(void)stride;(void)count;(void)theme;(void)now;(void)keys;
+    (void)count;(void)theme;(void)now;(void)keys;if(fixture_pair_paint&&eligible&&pair)fixture_pair_paint(p,stride,pair);
     fixture_pair_frames++;fixture_pair_frame_pair=pair;fixture_pair_frame_eligible=eligible;return eligible&&pair;
 }
 static void tpr_tap(void *self,unsigned x,unsigned y){contact(self,x,y,1);contact(self,x,y,0);}

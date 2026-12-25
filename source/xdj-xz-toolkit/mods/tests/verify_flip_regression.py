@@ -32,6 +32,9 @@ static uint16_t buffers[2][8];static int front,back=1;
 static unsigned last_flags;static const DFBRegion *last_region;
 static int mods_panel_visible(void){return open_panel;}
 static int overlay_is_active(void){return open_panel;}
+static uint32_t overlay_wake_seen;
+static unsigned overlay_wakes;
+static void overlay_wake_threads(void){overlay_wakes++;}
 static void draw_probe_overlay(IDirectFBSurface *s){(void)s;}
 static int draw_mods_on_surface(IDirectFBSurface *s){(void)s;if(draws)buffers[back][7]=0xff00;return draws;}
 static int original_primary_flip(IDirectFBSurface *s,const DFBRegion *region,unsigned flags){
@@ -53,6 +56,11 @@ static void diagnostic_writer_release(void){}
    keeps off (no presenter started); counted so the check below can say so. */
 static unsigned paced;
 static void stock_frame_pace(void){paced++;}
+/* The receiver without a runtime that reports its painted rectangles (an older libxz-mods.so): the promoted
+   whole-surface flip this regression covers. verify_classic_flip.py covers classic_primary_flip(). */
+static void *mods_overlay_rects;
+static uint32_t classic_front_stale;
+static int classic_primary_flip(IDirectFBSurface *s,const DFBRegion *r,unsigned f){(void)s;(void)r;(void)f;assert(0);return 0;}
 '''
 checks=r'''
 int main(void){

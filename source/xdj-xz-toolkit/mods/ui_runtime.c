@@ -118,6 +118,7 @@ static uint32_t ram_debug_sample_ms;
 #pragma weak xz_classic_mixer_runtime_hide
 #pragma weak xz_classic_mixer_runtime_native_point
 #pragma weak xz_classic_mixer_runtime_pair_frame
+#pragma weak xz_classic_mixer_runtime_pair
 #pragma weak xz_extra_detail_notice_text
 #include "ui/layout_cycle.h"
 #include "ui/deck_view.h"
@@ -3924,7 +3925,12 @@ static int render_inline(void *context,uint16_t *pixels,size_t count,size_t stri
         return 1;
     }
     sdk_refresh();pc_refresh_locked();
-    if(model.deck[0].pc_stems.source!=XZ_UI_SOURCE_PC||model.deck[1].pc_stems.source!=XZ_UI_SOURCE_PC)refresh_local();
+    if(model.deck[0].pc_stems.source!=XZ_UI_SOURCE_PC||model.deck[1].pc_stems.source!=XZ_UI_SOURCE_PC){
+        /* Every provider read (about 1.5 ms, see ui_refresh_cfg) at the closed frame's 20 Hz, not once per stock
+           waveform frame: this runs inside stock's draw. Touch and pads change the model directly. */
+        static _Thread_local uint32_t local_ms;uint32_t now=xz_game_milliseconds();
+        if(!local_ms||(uint32_t)(now-local_ms)>=50u){refresh_local();local_ms=now?now:1;}
+    }
     struct xz_wave_layout geometry;
     if (!xz_wave_layout_get(model.stems_overlay,&geometry)||height!=(int)geometry.control_height*2||touch.visible || (!requested_stems && !pc_present) || !model.stems_overlay) { pthread_mutex_unlock(&ui_mutex); return 0; }
     model.clock_ms=xz_game_milliseconds(); /* live stems' moving bar */
@@ -4803,8 +4809,44 @@ static int shortcut_touch(void *self, const struct xz_touch_status *status, cons
     }
     return 1;
 }
+/* What the closed CLASSIC frame painted, for the receiver's partial flips (mods_bridge.h xz_mods_overlay_rects_v1).
+   Every draw below marks its bounds; tests/test_classic_overlay_rects.c compares the marks with the pixels that
+   changed. Thread local, like the frame caches: the receiver asks on the thread that rendered. extent: 1 the marks
+   are the whole paint, 0 a panel, game or shell frame whose extent is not tracked. */
+struct overlay_marks { int extent,count; struct xz_mods_rect rect[XZ_MODS_OVERLAY_RECTS]; };
+static _Thread_local struct overlay_marks overlay_now,overlay_last,overlay_before;
+static void overlay_mark(int x,int y,int w,int h){
+    if(w<=0||h<=0)return;
+    int64_t x1=x,y1=y,x2=(int64_t)x+(int64_t)w-1,y2=(int64_t)y+(int64_t)h-1;
+    if(x2<0||y2<0||x1>=800||y1>=480)return;
+    struct xz_mods_rect r={(int32_t)(x1<0?0:x1),(int32_t)(y1<0?0:y1),(int32_t)(x2>799?799:x2),(int32_t)(y2>479?479:y2)};
+    if(r.x1>r.x2||r.y1>r.y2)return;
+    if(overlay_now.count>=XZ_MODS_OVERLAY_RECTS){overlay_now.extent=0;return;}
+    overlay_now.rect[overlay_now.count++]=r;
+}
+static void overlay_mark_keys(const uint16_t *pixels,uint32_t stride,int theme){
+    struct xz_key_strip_box box;
+    for(int d=0;d<2;d++)if(xz_key_strip_area(pixels,stride,theme,d,&box))overlay_mark(box.x,box.y,box.w,box.h);
+}
+static void overlay_mark_picker(void){
+    const struct xz_dv_rect p=xz_deck_view_classic.picker;overlay_mark(p.x-1,p.y-1,p.w+2,p.h+2);
+}
+/* The four-deck band and side column, or in 2 DECKS the halves of the sides on DECK 3 or 4. */
+static void overlay_mark_mixer(int layout,unsigned pair){
+    if(layout!=XZ_LAYOUT_TWO){
+        overlay_mark(0,XZ_CLASSIC_HALF_PANEL_Y,800,480-XZ_CLASSIC_HALF_PANEL_Y);
+        overlay_mark(XZ_CLASSIC_COLUMN_X,XZ_CLASSIC_COLUMN_Y,XZ_CLASSIC_COLUMN_W,XZ_CLASSIC_COLUMN_H);
+    }else for(int side=0;side<2;side++){
+        if(!(pair>>side&1u))continue;
+        overlay_mark(xz_classic_half_panel_x(side),XZ_CLASSIC_HALF_PANEL_Y,400,480-XZ_CLASSIC_HALF_PANEL_Y);
+        overlay_mark(XZ_CLASSIC_COLUMN_X,xz_classic_column_half_y(side),XZ_CLASSIC_COLUMN_W,xz_classic_column_half_h(side));
+    }
+}
 static void badge(uint16_t *pixels, uint32_t stride) {
     int shown=takeover_on_screen();
+    /* The top bar's controls, notices, readouts and their restores all stay on its rows (top_bar.h). */
+    overlay_now.extent=1;overlay_mark(0,0,800,XZ_TOP_BAR_H);
+    if(shortcut_visible())overlay_mark(350,226,248,53); /* shortcut_wave.c */
     /* The REC mark's last paint comes off first, so nothing else this frame is compared against it. */
     xz_rec_band_restore(&rec_band,pixels,stride);
     xz_play_notice_restore(&play_notice_pixels,pixels,stride);
@@ -4818,8 +4860,10 @@ static void badge(uint16_t *pixels, uint32_t stride) {
             if(xz_key_strip_render_deck(pixels,stride,model.theme,deck,&key_strip[deck],model.key_feedback)) {
                 __atomic_add_fetch(&xz_mods_key_strip_proof_v1.drawn[deck],1,__ATOMIC_RELAXED);
                 struct xz_key_strip_box box;
-                if(xz_key_strip_area(pixels,stride,model.theme,deck,&box))
+                if(xz_key_strip_area(pixels,stride,model.theme,deck,&box)){
+                    overlay_mark(box.x,box.y,box.w,box.h);
                     __atomic_add_fetch(box.kind==XZ_KEY_STRIP_PLAY?&xz_mods_key_feedback_proof_v1.play_drawn[deck]:&xz_mods_key_feedback_proof_v1.browse_drawn[deck],1,__ATOMIC_RELAXED);
+                }
             }
         }
         /* Browse header: native mode 2..9 except 6, the stock sort screen itself. Without
@@ -4830,6 +4874,7 @@ static void badge(uint16_t *pixels, uint32_t stride) {
         struct xz_browse_head head={interactive,head_pressed,head_notice_until?"SORT MENU NOT AVAILABLE ON THIS LIST":NULL};
         head_shown=0;
         if(!play&&browse_mode!=6&&xz_browse_head_render(pixels,stride,model.theme,&head)){
+            overlay_mark(XZ_BROWSE_HEAD_LEFT,0,XZ_BROWSE_HEAD_RIGHT-XZ_BROWSE_HEAD_LEFT+1,XZ_BROWSE_HEAD_Y+XZ_BROWSE_HEAD_H+2);
             head_shown=interactive;__atomic_add_fetch(&xz_mods_key_strip_proof_v1.head_drawn,1,__ATOMIC_RELAXED);
         }
     }else head_shown=0;
@@ -4853,6 +4898,9 @@ static void badge(uint16_t *pixels, uint32_t stride) {
     }
     xz_classic_key_render(&classic_keys,&model,classic_key_extra(&extra,have_extra),play&&!shown,
         xz_native_four_order(),pixels,stride);
+    for(int side=0;side<2;side++)if(classic_keys.painted>>side&1u){
+        struct xz_key_strip_box box=xz_classic_key_box(side);overlay_mark(box.x,box.y,box.w,box.h);
+    }
     dv.painted=0;badge_frame_cache.dv=0;
     if(play&&!shown&&model.ui_interface==XZ_UI_INTERFACE_CLASSIC){
         /* DECK VIEW: the button in every view, decks 3 and 4 grey while their route is down; the open picker. */
@@ -4863,7 +4911,7 @@ static void badge(uint16_t *pixels, uint32_t stride) {
         struct xz_canvas c={pixels,stride,800,480,model.theme};
         int pair=view==XZ_LAYOUT_TWO?(int)classic_pair():0;
         xz_deck_view_button_draw(c,&xz_deck_view_classic,view,ready,pair,dv.open,dv.focus==DV_FOCUS_BUTTON);
-        if(dv.open)xz_deck_view_picker_draw(c,&xz_deck_view_classic,view,ready,dv.tile);
+        if(dv.open){overlay_mark_picker();xz_deck_view_picker_draw(c,&xz_deck_view_classic,view,ready,dv.tile);}
         dv.painted=1;dv.painted_open=dv.open;dv.painted_view=view;
         badge_frame_cache.dv=1;badge_frame_cache.dv_view=view;badge_frame_cache.dv_ready=ready;badge_frame_cache.dv_pair=pair;
         badge_frame_cache.dv_open=dv.open;badge_frame_cache.dv_tile=dv.tile;badge_frame_cache.dv_focus=dv.focus==DV_FOCUS_BUTTON;
@@ -4950,7 +4998,7 @@ void xz_ui_runtime_on_source_key(int source) {
 }
 
 static int classic_mixer_present(uint16_t *pixels,size_t stride,size_t count,int eligible,int theme,
-                                const struct xz_key_strip_deck keys[2]) {
+                                const struct xz_key_strip_deck keys[2],int *out_layout,unsigned *out_pair) {
     if(!xz_classic_mixer_runtime_frame&&!xz_classic_mixer_runtime_pair_frame)return 0;
     struct xz_classic_mixer_key names[2];memset(names,0,sizeof names);
     for(int d=0;d<2;d++)if(keys&&keys[d].valid){
@@ -4962,12 +5010,22 @@ static int classic_mixer_present(uint16_t *pixels,size_t stride,size_t count,int
     if(layout==XZ_LAYOUT_TWO&&xz_classic_mixer_runtime_pair_frame){
         unsigned pair=eligible?classic_pair():0u;
         if(pair&&!xz_native_play_visible())pair=0;
-        return xz_classic_mixer_runtime_pair_frame(pixels,stride,count,eligible&&pair,theme,xz_game_milliseconds(),names,pair);
+        int drawn=xz_classic_mixer_runtime_pair_frame(pixels,stride,count,eligible&&pair,theme,xz_game_milliseconds(),names,pair);
+        if(drawn){
+            if(out_layout)*out_layout=XZ_LAYOUT_TWO;
+            if(out_pair)*out_pair=xz_classic_mixer_runtime_pair?xz_classic_mixer_runtime_pair():pair;
+        }
+        return drawn;
     }
     if(!xz_classic_mixer_runtime_frame)return 0;
     eligible=eligible&&xz_native_play_visible()&&layout!=XZ_LAYOUT_TWO&&
         order==(layout==XZ_LAYOUT_MIXER?XZ_FOUR_MIXER:XZ_FOUR_STACKED);
-    return xz_classic_mixer_runtime_frame(pixels,stride,count,eligible,theme,xz_game_milliseconds(),names);
+    int drawn=xz_classic_mixer_runtime_frame(pixels,stride,count,eligible,theme,xz_game_milliseconds(),names);
+    if(drawn){
+        if(out_layout)*out_layout=layout;
+        if(out_pair)*out_pair=0u;
+    }
+    return drawn;
 }
 /* MODERN's MODS dock keeps a known counter error in view (stock errors are never covered); CLASSIC leaves the stock
    deck area visible instead. Unknown, failed or torn reads show nothing. */
@@ -5002,9 +5060,12 @@ static int render_mods_frame_mode(uint16_t *pixels, uint32_t width,
         if(full_only)return 0;
         if(!__atomic_load_n(&visible,__ATOMIC_ACQUIRE)&&!__atomic_load_n(&shell_returning,__ATOMIC_ACQUIRE)&&
            !takeover_on_screen()&&!(xz_shell_runtime_owns&&xz_shell_runtime_owns())) {
-            int drawn=0;
+            int drawn=0,mixer_layout=XZ_LAYOUT_TWO;unsigned mixer_pair=0;
             uint32_t scene;
+            overlay_now.extent=1;
             if(badge_frame_cache.valid&&!xz_read_memory(0x3c6fc7c,&scene,4)&&scene==badge_frame_cache.scene) {
+                overlay_mark(0,0,800,XZ_TOP_BAR_H); /* as badge() */
+                if(badge_frame_cache.shortcut)overlay_mark(350,226,248,53);
                 xz_rec_band_restore(&rec_band,pixels,stride); /* first, as badge() */
                 xz_play_notice_restore(&play_notice_pixels,pixels,stride);
                 if(badge_frame_cache.shortcut)
@@ -5021,6 +5082,7 @@ static int render_mods_frame_mode(uint16_t *pixels, uint32_t width,
                     struct xz_canvas c={pixels,stride,800,480,badge_frame_cache.theme};
                     xz_deck_view_button_draw(c,&xz_deck_view_classic,badge_frame_cache.dv_view,badge_frame_cache.dv_ready,badge_frame_cache.dv_pair,
                         badge_frame_cache.dv_open,badge_frame_cache.dv_focus);
+                    if(badge_frame_cache.dv_open)overlay_mark_picker();
                     if(badge_frame_cache.dv_open)xz_deck_view_picker_draw(c,&xz_deck_view_classic,badge_frame_cache.dv_view,
                         badge_frame_cache.dv_ready,badge_frame_cache.dv_tile);
                 }
@@ -5032,10 +5094,15 @@ static int render_mods_frame_mode(uint16_t *pixels, uint32_t width,
                 }
                 drawn=1;
             }
-            if(__atomic_load_n(&xz_mods_key_feedback_proof_v1.enabled,__ATOMIC_ACQUIRE))
-                drawn|=xz_key_frame_cache_draw(&key_frame_cache,pixels,stride);
-            drawn|=classic_mixer_present(pixels,stride,(size_t)stride*height,badge_frame_cache.valid,
-                                        badge_frame_cache.theme,key_frame_cache.valid?key_frame_cache.deck:NULL);
+            if(__atomic_load_n(&xz_mods_key_feedback_proof_v1.enabled,__ATOMIC_ACQUIRE)&&
+               xz_key_frame_cache_draw(&key_frame_cache,pixels,stride)){
+                drawn=1;overlay_mark_keys(pixels,stride,key_frame_cache.theme);
+            }
+            if(classic_mixer_present(pixels,stride,(size_t)stride*height,badge_frame_cache.valid,
+                                     badge_frame_cache.theme,key_frame_cache.valid?key_frame_cache.deck:NULL,
+                                     &mixer_layout,&mixer_pair)){
+                drawn=1;overlay_mark_mixer(mixer_layout,mixer_pair);
+            }
             if(drawn){__atomic_add_fetch(&xz_mods_key_present_proof_v1.cached,1,__ATOMIC_RELAXED);return 1;}
         }
         return 0;
@@ -5183,13 +5250,18 @@ static int render_mods_frame_mode(uint16_t *pixels, uint32_t width,
             for(int i=0;i<3;i++)badge_frame_cache.colors[i]=xz_ui_model_stem_color(&model,i);
             badge(pixels,stride);result=1;
             classic=model.ui_interface==XZ_UI_INTERFACE_CLASSIC&&!takeover_on_screen();
-            classic_mixer_present(pixels,stride,(size_t)stride*height,classic,model.theme,key_strip);
+            {
+                int mixer_layout=XZ_LAYOUT_TWO;unsigned mixer_pair=0;
+                if(classic_mixer_present(pixels,stride,(size_t)stride*height,classic,model.theme,key_strip,&mixer_layout,&mixer_pair))
+                    overlay_mark_mixer(mixer_layout,mixer_pair);
+            }
         }
     }
     if(!classic&&xz_classic_mixer_runtime_hide)xz_classic_mixer_runtime_hide();
     if(result&&!touch.visible&&game_locked()==GAME_NONE&&!takeover_on_screen()){
         if(!play_key_source_valid_locked()){play_key.open=0;__atomic_store_n(&play_key_visible,0,__ATOMIC_RELEASE);}
         struct xz_play_key_view view;play_key_view_locked(&view);
+        if(play_key.open)overlay_now.extent=0;
         xz_play_key_render(&play_key,&view,pixels,stride);
         xz_play_key_published(&play_key,&play_key);
     }
@@ -5224,7 +5296,35 @@ __attribute__((visibility("default"))) void xz_mods_native_frame_v1(const uint16
     }
     pthread_mutex_unlock(&stock_counter_mutex);
 }
-static int render_mods_frame(uint16_t *pixels,uint32_t width,uint32_t height,uint32_t stride,const struct xz_vj_connection_v1 *connection){return render_mods_frame_mode(pixels,width,height,stride,connection,0);}
+/* Publishes this frame's marks once it drew; a frame that drew nothing leaves the last ones standing. */
+static void overlay_commit(void){overlay_before=overlay_last;overlay_last=overlay_now;}
+static int render_mods_frame(uint16_t *pixels,uint32_t width,uint32_t height,uint32_t stride,const struct xz_vj_connection_v1 *connection){
+    overlay_now.extent=overlay_now.count=0;
+    int drawn=render_mods_frame_mode(pixels,width,height,stride,connection,0);
+    if(drawn)overlay_commit();
+    return drawn;
+}
+__attribute__((visibility("default"))) int xz_mods_overlay_rects_v1(struct xz_mods_rect *out,int capacity){
+    if(!out||!overlay_last.extent||!overlay_before.extent)return -1;
+    int n=0;
+    const struct overlay_marks *const frames[2]={&overlay_last,&overlay_before};
+    for(int f=0;f<2;f++)for(int i=0;i<frames[f]->count;i++){
+        const struct xz_mods_rect r=frames[f]->rect[i];int held=0;
+        for(int k=0;k<n&&!held;k++)held=out[k].x1<=r.x1&&out[k].y1<=r.y1&&out[k].x2>=r.x2&&out[k].y2>=r.y2;
+        if(held)continue;
+        if(n>=capacity)return -1;
+        out[n++]=r;
+    }
+    return n;
+}
+/* Stem rows, four lanes or a DECK 3/4 half replace part of the stock waveform surface (native_wave_runtime.c). */
+__attribute__((visibility("default"))) int xz_mods_overlay_wave_v1(struct xz_mods_rect *out){
+    if(!out||!xz_ui_runtime_native_wave_visible()||xz_mods_is_off())return 0;
+    if(inline_enabled()==XZ_STEM_LAYOUT_HIDDEN&&xz_deck_layout_get()==XZ_LAYOUT_TWO&&
+       !(xz_classic_mixer_runtime_pair&&xz_classic_mixer_runtime_pair()))return 0;
+    *out=(struct xz_mods_rect){131,18,131+536-1,18+268-1};
+    return 1;
+}
 __attribute__((visibility("default"))) int xz_mods_pipeline_eligible_v1(void){
  /* A shell-owned MODERN frame makes stock_dialog_up false by contract; avoid its native poll on the consumer. */
  return __atomic_load_n(&started,__ATOMIC_ACQUIRE)&&!xz_mods_is_off()&&xz_shell_pipeline_allowed&&!__atomic_load_n(&stock_counter_classic,__ATOMIC_ACQUIRE)&&!__atomic_load_n(&visible,__ATOMIC_ACQUIRE)&&!takeover_on_screen()&&!__atomic_load_n(&play_key_visible,__ATOMIC_ACQUIRE)&&!__atomic_load_n(&classic_key_visible,__ATOMIC_ACQUIRE)&&xz_shell_pipeline_allowed();
@@ -5269,11 +5369,17 @@ __attribute__((visibility("default"))) int xz_mods_render_v1(uint16_t *pixels,ui
             pixels+(y+XZ_STOCK_COUNTER_Y)*(size_t)stride+d*400,400*sizeof *pixels);
     }
     pthread_mutex_unlock(&stock_counter_mutex);
-    int drawn=render_mods_frame(pixels,width,height,stride,connection);
+    overlay_now.extent=overlay_now.count=0;
+    int drawn=render_mods_frame_mode(pixels,width,height,stride,connection,0);
     /* Even an idle/busy renderer must publish freshly captured native error pixels. */
     for(unsigned d=0;d<2;d++)if(mask&(1u<<d))for(unsigned y=0;y<XZ_STOCK_COUNTER_H;y++)
         memcpy(pixels+(y+XZ_STOCK_COUNTER_Y)*(size_t)stride+d*400,saved[d]+y*400,400*sizeof *pixels);
-    return stock_dialog_up()?0:drawn?drawn:1;
+    if(stock_dialog_up())return 0;
+    if(!drawn){overlay_now.extent=1;overlay_now.count=0;}
+    if(overlay_now.extent)for(unsigned d=0;d<2;d++)if(mask&(1u<<d))
+        overlay_mark((int)(d*XZ_STOCK_COUNTER_W),XZ_STOCK_COUNTER_Y,XZ_STOCK_COUNTER_W,XZ_STOCK_COUNTER_H);
+    overlay_commit();
+    return drawn?drawn:1;
 }
 
 int xz_ui_runtime_start(int audio_ready, int key_ready, int stems_enabled) {

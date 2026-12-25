@@ -76,10 +76,19 @@ static uint32_t flip_count;
 static const DFBRegion *last_region;
 static int last_flags;
 static int overlay_is_active(void){return visible||vj_active;}
+static uint32_t overlay_wake_seen;
+static unsigned overlay_wakes;
+static void overlay_wake_threads(void){overlay_wakes++;}
 static void draw_probe_overlay(IDirectFBSurface *p){(void)p;probe_calls++;}
 static int draw_mods_on_surface(IDirectFBSurface *p){(void)p;return mods_render?draw_result:0;}
 static int original_primary_flip(IDirectFBSurface *p,const DFBRegion *r,int f){(void)p;last_region=r;last_flags=f;flips++;return 19;}
 static void write_runtime_stats_if_due(void){}
+/* CLASSIC's partial flips: verify_classic_flip.py. Here only which path hooked_primary_flip takes. */
+static xz_mods_overlay_rects_fn_v1 mods_overlay_rects;
+static uint32_t classic_front_stale;
+static int classic_flips;
+static int fake_rects(struct xz_mods_rect *r,int n){(void)r;(void)n;return 0;}
+static int classic_primary_flip(IDirectFBSurface *p,const DFBRegion *r,int f){(void)p;(void)r;(void)f;classic_flips++;return 23;}
 static int touch_calls,touch_type,touch_px,touch_py,send_ok=1;
 static uint32_t touch_sequence;
 typedef intptr_t ssize_t;
@@ -170,6 +179,10 @@ int main(void){
  mods_render=NULL;assert(hooked_primary_flip(&surface,&region,55)==19);assert(last_region==&region&&last_flags==55);
  mods_render=&mods_token;draw_result=0;assert(hooked_primary_flip(&surface,&region,55)==19);assert(last_region==&region&&last_flags==55);
  draw_result=1;assert(hooked_primary_flip(&surface,&region,55)==19);assert(last_region==NULL&&last_flags==(55|DSFLIP_WAITFORSYNC));
+ /* A runtime that reports its rectangles gets the CLASSIC path, and only while no overlay is up. */
+ mods_overlay_rects=fake_rects;{int previous=flips;assert(hooked_primary_flip(&surface,&region,55)==23);assert(classic_flips==1&&flips==previous&&!classic_front_stale);}
+ vj_active=1;assert(hooked_primary_flip(&surface,&region,55)==19&&classic_flips==1&&classic_front_stale==1);vj_active=0;
+ mods_overlay_rects=NULL;
  visible=1;draw_result=0;{int previous=flips;assert(hooked_primary_flip(&surface,&region,55)==DFB_OK);assert(flips==previous);}
  visible=0;mods_render=NULL;vj_active=1;
  assert(hooked_primary_flip(&surface,&region,55)==19);assert(last_region==NULL&&last_flags==(55|DSFLIP_WAITFORSYNC));
