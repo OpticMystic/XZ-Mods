@@ -339,15 +339,24 @@ static void history_rule(void) {
  memset(&h,0,sizeof h);assert(!xz_shrt_history_step(&h,1,1,5,UINT32_MAX-1000)&&xz_shrt_history_step(&h,1,1,5,59000));
  puts("PASS played marks: 60 s of play without a pause, once per load, new track starts over (HistoryRegisterer)");
 }
-/* ON AIR on DECK 1/2 (manual p.70), stock's CmnFunc_CmnInfo_IsDispMixerOnAir: display setting on and the
-   channel's byte of the mixer's on-air word (byte 3 channel 1, byte 2 channel 2) equal to 1. */
+/* ON AIR on DECK 1..4 (manual p.70), stock's CmnFunc_CmnInfo_IsDispMixerOnAir and UiGetMixerOnAir4ch:
+   display setting on and the channel's byte of the mixer's on-air word (bytes 3..0 = CH1..CH4) equal to 1. */
 static void on_air_rule(void) {
- assert(xz_shrt_on_air(0x01000000u,0,1)==1&&xz_shrt_on_air(0x01000000u,1,1)==0);
- assert(xz_shrt_on_air(0x00010000u,1,1)==1&&xz_shrt_on_air(0x00010000u,0,1)==0);
- assert(xz_shrt_on_air(0x01010000u,0,0)==0&&xz_shrt_on_air(0x01010000u,1,0)==0); /* ON AIR DISPLAY OFF */
- assert(xz_shrt_on_air(0x02000000u,0,1)==0&&xz_shrt_on_air(0x000000ffu,0,1)==0);   /* other values, other bytes */
- assert(xz_shrt_on_air(0x01010000u,0,-1)==-1&&xz_shrt_on_air(0x01010000u,2,1)==-1); /* setting unread, no channel */
- puts("PASS ON AIR: display setting and the channel's on-air byte, as stock's IsDispMixerOnAir");
+ for(unsigned mask=0;mask<16u;mask++){
+  uint32_t state=((mask&1u)?0x01000000u:0u)|((mask&2u)?0x00010000u:0u)|((mask&4u)?0x00000100u:0u)|((mask&8u)?0x00000001u:0u);
+  for(int d=0;d<4;d++){
+   assert(xz_shrt_on_air(state,d,1)==(int)((mask>>d)&1u));
+   assert(xz_shrt_on_air(state,d,0)==0);          /* UTILITY ON AIR DISPLAY OFF hides all 4 decks */
+   assert(xz_shrt_on_air(state,d,-1)==-1);        /* display setting unread */
+  }
+ }
+ /* Non-1 byte values are off on every channel, as UiGetMixerOnAir4ch. */
+ assert(xz_shrt_on_air(0x02020202u,0,1)==0&&xz_shrt_on_air(0x02020202u,1,1)==0&&
+        xz_shrt_on_air(0x02020202u,2,1)==0&&xz_shrt_on_air(0x02020202u,3,1)==0);
+ assert(xz_shrt_on_air(0xffffffffu,0,1)==0&&xz_shrt_on_air(0xffffffffu,1,1)==0&&
+        xz_shrt_on_air(0xffffffffu,2,1)==0&&xz_shrt_on_air(0xffffffffu,3,1)==0);
+ assert(xz_shrt_on_air(0x01010101u,-1,1)==-1&&xz_shrt_on_air(0x01010101u,4,1)==-1); /* out of range */
+ puts("PASS ON AIR: all 4 channels (bytes 3..0 = CH1..CH4), display OFF/unread, non-1 values and range checks");
 }
 static void hand_off(void) {
  struct xz_shrt_handoff h;memset(&h,0,sizeof h);
@@ -1023,6 +1032,42 @@ static void extra_decks(void) {
   xz_shrt_extra_map(&m,&s,parts,500000,10000);
   assert(m.deck_count==(s.route_up?4:2)&&(s.route_up||(!m.deck[2].known&&!m.deck[3].known&&!m.sides_extra)));
  }
+ /* ON AIR for DECK 3/4 (CH3 byte 1, CH4 byte 0): requires route_up, valid guarded state, and display ON. */
+ extra_snapshot(&s);
+ xz_shrt_extra_map(&m,&s,parts,500000,10000);
+ m.deck[0].known|=XZ_SHELL_KNOWN(XZ_SHELL_F_ON_AIR);m.deck[0].on_air=1;
+ m.deck[1].known|=XZ_SHELL_KNOWN(XZ_SHELL_F_ON_AIR);m.deck[1].on_air=0;
+ for(unsigned ch34=0;ch34<4u;ch34++){
+  uint32_t state=((ch34&1u)?0x00000100u:0u)|((ch34&2u)?0x00000001u:0u);
+  xz_shrt_extra_on_air(&m,1,1,state,1);
+  assert((m.deck[2].known&XZ_SHELL_KNOWN(XZ_SHELL_F_ON_AIR))&&m.deck[2].on_air==(int)(ch34&1u));
+  assert((m.deck[3].known&XZ_SHELL_KNOWN(XZ_SHELL_F_ON_AIR))&&m.deck[3].on_air==(int)((ch34>>1)&1u));
+  assert((m.deck[0].known&XZ_SHELL_KNOWN(XZ_SHELL_F_ON_AIR))&&m.deck[0].on_air==1);
+  assert((m.deck[1].known&XZ_SHELL_KNOWN(XZ_SHELL_F_ON_AIR))&&m.deck[1].on_air==0);
+ }
+ /* Non-1 bytes are off; UTILITY ON AIR DISPLAY OFF hides Decks 3 & 4; unread or invalid state clears known. */
+ xz_shrt_extra_on_air(&m,1,1,0x010102ffu,1);
+ assert((m.deck[2].known&XZ_SHELL_KNOWN(XZ_SHELL_F_ON_AIR))&&!m.deck[2].on_air&&
+        (m.deck[3].known&XZ_SHELL_KNOWN(XZ_SHELL_F_ON_AIR))&&!m.deck[3].on_air);
+ xz_shrt_extra_on_air(&m,1,1,0x01010101u,0);
+ assert((m.deck[2].known&XZ_SHELL_KNOWN(XZ_SHELL_F_ON_AIR))&&!m.deck[2].on_air&&
+        (m.deck[3].known&XZ_SHELL_KNOWN(XZ_SHELL_F_ON_AIR))&&!m.deck[3].on_air);
+ xz_shrt_extra_on_air(&m,1,1,0x01010101u,-1);
+ assert(!(m.deck[2].known&XZ_SHELL_KNOWN(XZ_SHELL_F_ON_AIR))&&!m.deck[2].on_air&&
+        !(m.deck[3].known&XZ_SHELL_KNOWN(XZ_SHELL_F_ON_AIR))&&!m.deck[3].on_air);
+ xz_shrt_extra_on_air(&m,1,1,0x01010101u,1);
+ assert(m.deck[2].on_air&&m.deck[3].on_air);
+ xz_shrt_extra_on_air(&m,1,0,0x01010101u,1);
+ assert(!(m.deck[2].known&XZ_SHELL_KNOWN(XZ_SHELL_F_ON_AIR))&&!m.deck[2].on_air&&
+        !(m.deck[3].known&XZ_SHELL_KNOWN(XZ_SHELL_F_ON_AIR))&&!m.deck[3].on_air);
+ /* Route down: CH3/CH4 do not carry DECK 3/4, whatever the mixer says. */
+ xz_shrt_extra_on_air(&m,1,1,0x01010101u,1);
+ xz_shrt_extra_on_air(&m,0,1,0x01010101u,1);
+ assert(!(m.deck[2].known&XZ_SHELL_KNOWN(XZ_SHELL_F_ON_AIR))&&!m.deck[2].on_air&&
+        !(m.deck[3].known&XZ_SHELL_KNOWN(XZ_SHELL_F_ON_AIR))&&!m.deck[3].on_air);
+ s.route_up=0;xz_shrt_extra_map(&m,&s,parts,500000,10000);xz_shrt_extra_on_air(&m,0,1,0x01010101u,1);
+ assert(m.deck_count==2&&!m.deck[2].known&&!m.deck[3].known);
+ puts("PASS DECK 3/4 ON AIR mapping: route_up, CH3/CH4 bytes, UTILITY ON AIR DISPLAY OFF and unread/invalid state");
  /* Capabilities. Two decks: LOAD when the native decks load, nothing off. */
  fx_model_full(&m,&track);m.deck_count=2;
  assert(xz_shrt_extra_caps(&m,XZ_SHELL_CAP_BROWSE|XZ_SHELL_CAP_SEEK,1,1,1,0)==(XZ_SHELL_CAP_BROWSE|XZ_SHELL_CAP_LOAD));

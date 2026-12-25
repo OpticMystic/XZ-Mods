@@ -142,7 +142,7 @@ struct xz_shell_proof {
  uint32_t timed_holds;
 };
 __attribute__((visibility("default"),used)) struct xz_shell_proof xz_mods_shell_proof_v1={.version=1,.size=sizeof(struct xz_shell_proof)};
-enum guard { G_TIME_MODE, G_QUANTIZE, G_MENU, G_LOAD, G_PLAY_FLAG, G_MENU_VISIBLE, G_CLOCK, G_SETTINGS, G_ON_AIR };
+enum guard { G_TIME_MODE, G_QUANTIZE, G_MENU, G_LOAD, G_PLAY_FLAG, G_MENU_VISIBLE, G_CLOCK, G_SETTINGS, G_ON_AIR, G_ON_AIR_4CH };
 
 static pthread_mutex_t mutex=XZ_MUTEX_INITIALIZER;
 /* Wakes the shell worker (normal priority). The display thread (MODERN frame, FIFO 26) and the stock interface
@@ -367,9 +367,12 @@ static const unsigned char load_code[16]={0xf0,0x41,0x2d,0xe9,0x00,0x40,0xa0,0xe
 static const unsigned char music_id_code[8]={0x04,0x30,0x90,0xe5,0x00,0x00,0x53,0xe3};
 static const unsigned char menu_getter_code[16]={0xf4,0x35,0x0e,0xe3,0x24,0x32,0x40,0xe3,0x14,0x00,0x93,0xe5,0x1e,0xff,0x2f,0xe1};
 static const unsigned char settings_code[16]={0x08,0x31,0x9f,0xe5,0x01,0x00,0x51,0xe3,0xf0,0x05,0x2d,0xe9,0x41,0x12,0xa0,0x13};
-/* UiGetMixerOnAir (0xc8728) and ui::MixerCpuCom::getOnairState (0x25c8e0), firmware 1.26. */
+/* UiGetMixerOnAir (0xc8728), UiGetMixerOnAir4ch (0xc87bc) and ui::MixerCpuCom::getOnairState (0x25c8e0), firmware 1.26. */
 static const unsigned char mixer_on_air_code[16]={0x88,0x30,0x9f,0xe5,0x10,0x40,0x2d,0xe9,0x00,0x40,0xa0,0xe1,0x00,0x00,0x93,0xe5};
 static const unsigned char onair_state_code[16]={0x94,0x31,0x90,0xe5,0x00,0x00,0xa0,0xe3,0x08,0xd0,0x4d,0xe2,0x53,0x14,0xe7,0xe7};
+/* UiGetMixerOnAir4ch: channel 0..3 loads byte 11, 10, 9, 8 of the stacked word (bytes 3..0). */
+static const struct { uint32_t at; unsigned char code[4]; } onair_4ch_loads[4]={
+ {0xc8838,{0x0b,0x00,0xdd,0xe5}},{0xc884c,{0x0a,0x00,0xdd,0xe5}},{0xc8874,{0x09,0x00,0xdd,0xe5}},{0xc8860,{0x08,0x00,0xdd,0xe5}}};
 #define ON_AIR_ROOT 0x1c8981cu /* UiGetMixerOnAir's literal: the object whose +0x50 is the MixerCpuCom */
 static void check_guards(void) {
  unsigned g=0;uint32_t literal;
@@ -382,7 +385,12 @@ static void check_guards(void) {
  if(code_is(0xd94a8,menu_getter_code,16))g|=1u<<G_MENU_VISIBLE;
  if(xz_arcade_native_clock_valid(plain_read,NULL))g|=1u<<G_CLOCK;
  if(code_is(0x2508dc,settings_code,16))g|=1u<<G_SETTINGS;
- if(code_is(0xc8728,mixer_on_air_code,16)&&code_is(0x25c8e0,onair_state_code,16)&&word(0xc87b8,&literal)&&literal==ON_AIR_ROOT)g|=1u<<G_ON_AIR;
+ if(code_is(0xc8728,mixer_on_air_code,16)&&code_is(0x25c8e0,onair_state_code,16)&&word(0xc87b8,&literal)&&literal==ON_AIR_ROOT){
+  g|=1u<<G_ON_AIR;
+  int ok4=1;
+  for(int i=0;i<4;i++)if(!code_is(onair_4ch_loads[i].at,onair_4ch_loads[i].code,4)){ok4=0;break;}
+  if(ok4)g|=1u<<G_ON_AIR_4CH;
+ }
  guards=g;xz_mods_shell_proof_v1.guards=g;
  for(int i=0;i<XZ_SHUT_DEFS;i++){
   const struct xz_shut_def *d=&xz_shut_defs[i];
@@ -1138,6 +1146,16 @@ static void fill_source(void) {
 }
 static int util_auto_play; /* UTILITY AUTO PLAY MODE as last read; atomic, published to decks 3/4 */
 static int util_on_air_display=-1; /* UTILITY ON AIR DISPLAY: -1 unread, 0 OFF, 1 ON; under mutex */
+static uint32_t on_air_word; /* last stable MixerCpuCom +0x194 word (bytes 3..0 = CH1..CH4); under mutex */
+static int on_air_valid; /* 1 when on_air_word came from a stable guarded read; under mutex */
+static int read_on_air_word(uint32_t *out) {
+ uint32_t root=0,mixer=0,value=0,again=0,check=0;
+ if(!has(G_ON_AIR)||!word(ON_AIR_ROOT,&root)||!pointer(root,0x54)||!word(root+0x50,&mixer)||!pointer(mixer,0x198)||
+    !word(mixer+0x194,&value)||!word(mixer+0x194,&again)||value!=again||
+    !word(ON_AIR_ROOT,&check)||check!=root||!word(root+0x50,&check)||check!=mixer)return 0;
+ *out=value;
+ return 1;
+}
 static int util_hot_cue_color=-1; /* UTILITY HOT CUE COLOR: -1 unread, 0 OFF, 1 ON; atomic, for the deck 3/4 pads */
 static int util_hot_cue_auto_load=-1; /* UTILITY HOT CUE AUTO LOAD getter value, -1 unread; atomic, for decks 3/4 */
 static int util_auto_cue_level=-1; /* UTILITY AUTO CUE LEVEL getter value (0..7 dB levels, 8 MEMORY), -1 unread */
@@ -3690,6 +3708,7 @@ static void extra_refresh_locked(uint32_t now) {
     possibly before native/model reads or a wait for the publisher. */
  uint32_t wall=now_ms(),mono=(uint32_t)(mono_us()/1000u);
  xz_shrt_extra_map(&model,&extra,extra_parts,wall,mono);
+ xz_shrt_extra_on_air(&model,extra.route_up,has(G_ON_AIR_4CH)&&on_air_valid,on_air_word,util_on_air_display);
  deck_view_route_locked(now,&route_status);
  /* 2 DECKS: a side switching deck says where it went, as the CLASSIC banner does. */
  const char *switched=xz_shrt_pair_notice(&pair_seen,&model,xz_deck_view_valid(xz_deck_layout_get()),mono);
@@ -4090,6 +4109,8 @@ static void native_sync_refresh_contended(void) {
 static void refresh_locked(uint32_t now, const struct xz_shell_runtime_frame_input *in) {
  xp_invalidate_locked();
  uint64_t began=now_us();
+ /* ON AIR (manual p.70) as stock shows it: read the mixer's 4-channel word once per refresh for all decks. */
+ on_air_valid=read_on_air_word(&on_air_word);
  for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++){
   loaded[d]=read_loaded(d);
   /* The stock player is still loading this deck's track: background copies keep off the USB (ram/budget.h). */
@@ -4143,10 +4164,10 @@ static void refresh_locked(uint32_t now, const struct xz_shell_runtime_frame_inp
    }
   }
   /* ON AIR (manual p.70) as stock shows it: its display setting and the mixer's on-air state for the channel. */
-  {uint32_t root=0,mixer=0,state=0;int on=-1;
-   if(has(G_ON_AIR)&&word(ON_AIR_ROOT,&root)&&pointer(root,0x54)&&word(root+0x50,&mixer)&&pointer(mixer,0x198)&&word(mixer+0x194,&state))
-    on=xz_shrt_on_air(state,d,util_on_air_display);
-   if(on>=0){input.on_air=on;input.known|=K(ON_AIR);}}
+  if(on_air_valid){
+   int on=xz_shrt_on_air(on_air_word,d,util_on_air_display);
+   if(on>=0){input.on_air=on;input.known|=K(ON_AIR);}
+  }
   /* Green (already played) after a minute of play, as stock registers its history: not on load. */
   {int stick=settled(&loaded[d])&&(loaded[d].device_kind==2||loaded[d].device_kind==3);
    int playing=(input.known&K(PLAYING))&&input.playing;
@@ -5490,6 +5511,7 @@ static int start_locked(void) {
  memset(mys,0,sizeof mys);memset(&mys_job,0,sizeof mys_job);memset(mys_state,0,sizeof mys_state);memset(mys_result,0,sizeof mys_result);dj_pick=-1;mys_readonly=!xz_mods_may_write();
  memset(&util,0,sizeof util);memset(cue_cache,0,sizeof cue_cache);memset(&cue_want,0,sizeof cue_want);memset(previews,0,sizeof previews);preview_want.n=0;preview_clock=0;
  util.trial=xz_shut_trial(!xz_mods_may_write(),flag("XZ_MODS_SHELL_UTILITY_WRITES"));util.poll_now=1;
+ on_air_word=0;on_air_valid=0;util_on_air_display=-1;
  check_guards();
  running=1;
  art_ctx=xz_shart_create?xz_shart_create(artwork_ready_cb,NULL):NULL;
