@@ -124,6 +124,11 @@ static volatile uint32_t present_skipped;        /* ticks with the overlay up bu
  * crossing show the previous frame for that refresh (xz_present_admit.h, the panel model and the bound). 0 restores
  * the old wait. */
 #include "xz_present_admit.h"
+#include "xz_classic_flip.h"
+/* The panel shows something other than stock's flips (a presenter copied into the scan-out, or a stock flip was
+ * held back): CLASSIC's next flip publishes the whole surface once. */
+static uint32_t classic_front_stale = 1;
+static volatile uint32_t classic_paints, classic_patches, classic_restores; /* in the stats window */
 static uint32_t present_late_limit_us = XZ_PRESENT_LATE_DEFAULT_US;
 static volatile uint32_t present_late_admitted;  /* frames copied after their blank in the window */
 static volatile uint32_t present_late_admit_max_us;
@@ -197,6 +202,8 @@ static xz_mods_native_color_fn_v1 mods_native_color;
 static xz_mods_native_surface_color_fn_v1 mods_native_surface_color;
 static xz_mods_native_style_fn_v1 mods_native_style;
 static xz_mods_full_frame_fn_v1 mods_full_frame;
+static xz_mods_overlay_rects_fn_v1 mods_overlay_rects;
+static xz_mods_overlay_wave_fn_v1 mods_overlay_wave;
 static unsigned (*mods_stock_counter_mask)(void);
 static void (*mods_native_frame)(const uint16_t *,uint32_t,uint32_t,uint32_t);
 static xz_network_address_fn_v1 mods_network_address;
@@ -381,6 +388,8 @@ static void resolve_mods_bridge(void) {
     mods_native_surface_color = (xz_mods_native_surface_color_fn_v1)dlsym(RTLD_DEFAULT, "xz_mods_native_surface_color_v1");
     mods_native_style = (xz_mods_native_style_fn_v1)dlsym(RTLD_DEFAULT, "xz_mods_native_style_v1");
     mods_full_frame = (xz_mods_full_frame_fn_v1)dlsym(RTLD_DEFAULT, "xz_mods_full_frame_v1");
+    mods_overlay_rects = (xz_mods_overlay_rects_fn_v1)dlsym(RTLD_DEFAULT, "xz_mods_overlay_rects_v1");
+    mods_overlay_wave = (xz_mods_overlay_wave_fn_v1)dlsym(RTLD_DEFAULT, "xz_mods_overlay_wave_v1");
     mods_stock_counter_mask=(unsigned(*)(void))dlsym(RTLD_DEFAULT,"xz_mods_stock_counter_mask_v1");
     mods_native_frame=(void(*)(const uint16_t*,uint32_t,uint32_t,uint32_t))dlsym(RTLD_DEFAULT,"xz_mods_native_frame_v1");
     mods_network_address = (xz_network_address_fn_v1)dlsym(RTLD_DEFAULT, "xz_mods_network_address_v1");
@@ -621,7 +630,7 @@ int ioctl(int fd, unsigned long request, ...) {
 static void write_runtime_stats_if_due(void) {
     struct timeval now;
     long elapsed_ms;
-    char line[512];
+    char line[640];
     int length;
     int fd;
     gettimeofday(&now, NULL);
@@ -635,7 +644,7 @@ static void write_runtime_stats_if_due(void) {
     length = snprintf(
         line,
         sizeof(line),
-        "window_ms=%ld flip_hz=%.1f framebuffer_present_hz=%.1f present_interval_min_ms=%.2f present_interval_max_ms=%.2f preview_draw_hz=%.1f preview_frame_hz=%.1f filmstrip_draw_hz=%.1f tick_hz=%.1f preview=%ux%u asset=%ux%u scroll=%.2f vsync=%s vsync_hz=%.1f present_late=%u timer_ticks=%u missed_vsync=%u present_skipped=%u present_hist=%u/%u/%u/%u/%u late_admitted=%u late_admit_max_us=%u late_limit_us=%u stock_floor_us=%u stock_breaths=%u\n",
+        "window_ms=%ld flip_hz=%.1f framebuffer_present_hz=%.1f present_interval_min_ms=%.2f present_interval_max_ms=%.2f preview_draw_hz=%.1f preview_frame_hz=%.1f filmstrip_draw_hz=%.1f tick_hz=%.1f preview=%ux%u asset=%ux%u scroll=%.2f vsync=%s vsync_hz=%.1f present_late=%u timer_ticks=%u missed_vsync=%u present_skipped=%u present_hist=%u/%u/%u/%u/%u late_admitted=%u late_admit_max_us=%u late_limit_us=%u stock_floor_us=%u stock_breaths=%u classic_paints=%u classic_patches=%u classic_restores=%u\n",
         elapsed_ms,
         (double)flip_count * 1000.0 / (double)elapsed_ms,
         (double)framebuffer_present_count * 1000.0 / (double)elapsed_ms,
@@ -658,7 +667,10 @@ static void write_runtime_stats_if_due(void) {
         present_skipped,
         present_hist[0], present_hist[1], present_hist[2], present_hist[3], present_hist[4],
         present_late_admitted, present_late_admit_max_us, __atomic_load_n(&present_late_limit_us, __ATOMIC_ACQUIRE),
-        __atomic_load_n(&stock_frame_floor_us, __ATOMIC_ACQUIRE), stock_breaths
+        __atomic_load_n(&stock_frame_floor_us, __ATOMIC_ACQUIRE), stock_breaths,
+        __atomic_exchange_n(&classic_paints, 0u, __ATOMIC_RELAXED),
+        __atomic_exchange_n(&classic_patches, 0u, __ATOMIC_RELAXED),
+        __atomic_exchange_n(&classic_restores, 0u, __ATOMIC_RELAXED)
     );
     if (length < 0) return;
     if ((size_t)length >= sizeof(line)) length = (int)sizeof(line) - 1;
@@ -1500,6 +1512,7 @@ static void *framebuffer_presenter(void *unused) {
                 xz_pt_copy_begin(sequence, fix.line_length == 1600u);
                 uint64_t copy_start = monotonic_us();
                 xz_frame_copy_present(mapping, fix.line_length, prepared);
+                __atomic_store_n(&classic_front_stale, 1u, __ATOMIC_RELEASE);
                 uint64_t copy_us = monotonic_us() - copy_start;
                 xz_pt_copy_end();
                 copy_total += copy_us; copy_samples++;
@@ -1637,15 +1650,78 @@ static void capture_mods_native(IDirectFBSurface *surface){
     surface->Unlock(surface);
 }
 
+/* CLASSIC with no panel, shell or VJ picture: stock owns the screen and the mods only add their controls
+ * (xz_classic_flip.h has the rules). Stock interface thread only. */
+static DFBResult classic_primary_flip(IDirectFBSurface *thiz, const DFBRegion *region, DFBSurfaceFlipFlags flags) {
+    static struct xz_classic_flip state = { .count = -1 };
+    struct xz_mods_rect stock = {0}, wave, rects[XZ_MODS_OVERLAY_RECTS];
+    const struct xz_mods_rect *bounds = NULL;
+    DFBRegion grown;
+    if (region) {
+        stock = (struct xz_mods_rect){ region->x1, region->y1, region->x2, region->y2 };
+        bounds = &stock;
+        if (mods_overlay_wave && mods_overlay_wave(&wave) && xz_classic_flip_grow(&stock, &wave)) {
+            grown = (DFBRegion){ stock.x1, stock.y1, stock.x2, stock.y2 };
+            region = &grown;
+        }
+    }
+    uint32_t now = wallclock_ms();
+    int restore = __atomic_exchange_n(&classic_front_stale, 0u, __ATOMIC_ACQ_REL) != 0;
+    int drawn = 0;
+    DFBResult result;
+    if (restore || xz_classic_flip_paints(&state, bounds, now)) {
+        capture_mods_native(thiz);
+        drawn = draw_mods_on_surface(thiz);
+        if (!drawn && mods_panel_visible()) {
+            /* A panel opened during this call; the presenter shows it. */
+            __atomic_store_n(&classic_front_stale, 1u, __ATOMIC_RELEASE);
+            return DFB_OK;
+        }
+        xz_classic_flip_paint_done(&state, drawn, rects, drawn ? mods_overlay_rects(rects, XZ_MODS_OVERLAY_RECTS) : 0, now);
+        __atomic_fetch_add(&classic_paints, 1u, __ATOMIC_RELAXED);
+    }
+    if (restore) {
+        /* BLIT keeps the back buffer the one stock and the mods go on drawing into. */
+        __atomic_fetch_add(&classic_restores, 1u, __ATOMIC_RELAXED);
+        if (drawn) (void)xz_classic_flip_extras(&state, NULL, now, rects);
+        else { state.retired_count = 0; state.unblitted = 0; }
+        return original_primary_flip(thiz, NULL, flags | DSFLIP_BLIT | DSFLIP_WAITFORSYNC);
+    }
+    if (drawn && state.count < 0) {
+        /* Promoting a partial region to whole-surface must keep DSFLIP_BLIT so it never swaps buffers behind stock. */
+        DFBSurfaceFlipFlags whole_flags = flags | (region ? DSFLIP_BLIT : 0u) | DSFLIP_WAITFORSYNC;
+        (void)xz_classic_flip_extras(&state, NULL, now, rects);
+        result = original_primary_flip(thiz, NULL, whole_flags);
+        if (!(whole_flags & DSFLIP_BLIT)) state.painted = 0;
+        return result;
+    }
+    result = original_primary_flip(thiz, region, flags);
+    if (!region && !(flags & DSFLIP_BLIT)) state.painted = 0; /* the buffers may have been swapped */
+    int extra = drawn ? xz_classic_flip_extras(&state, bounds, now, rects) : 0;
+    for (int i = 0; i < extra; ++i) {
+        const DFBRegion patch = { rects[i].x1, rects[i].y1, rects[i].x2, rects[i].y2 };
+        (void)original_primary_flip(thiz, &patch, DSFLIP_BLIT);
+        __atomic_fetch_add(&classic_patches, 1u, __ATOMIC_RELAXED);
+    }
+    return result;
+}
+
 static DFBResult hooked_primary_flip(
     IDirectFBSurface *thiz,
     const DFBRegion *region,
     DFBSurfaceFlipFlags flags
 ) {
-    capture_mods_native(thiz);
     int overlay_enabled = overlay_is_active();
     int mods_drawn;
     DFBResult result;
+    if (!overlay_enabled && mods_render && mods_overlay_rects) {
+        result = classic_primary_flip(thiz, region, flags);
+        flip_count += 1;
+        write_runtime_stats_if_due();
+        return result;
+    }
+    capture_mods_native(thiz);
+    if (overlay_enabled) __atomic_store_n(&classic_front_stale, 1u, __ATOMIC_RELEASE);
     int native_primary = diagnostic_primary_active(overlay_enabled);
     uint32_t copied_before = __atomic_load_n(&xz_kart_primary_display_proof_v1[11], __ATOMIC_RELAXED);
     if (native_primary) {
@@ -1734,6 +1810,7 @@ static void *primary_60hz_presenter(void *unused) {
                                present_frame + (size_t)row * 1600u,
                                1600u);
                     }
+                    __atomic_store_n(&classic_front_stale, 1u, __ATOMIC_RELEASE);
                     framebuffer_present_count += 1;
                 }
                 write_runtime_stats_if_due();

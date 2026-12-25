@@ -53,6 +53,11 @@ static void diagnostic_writer_release(void){}
    keeps off (no presenter started); counted so the check below can say so. */
 static unsigned paced;
 static void stock_frame_pace(void){paced++;}
+/* The receiver without a runtime that reports its painted rectangles (an older libxz-mods.so): the promoted
+   whole-surface flip this regression covers. verify_classic_flip.py covers classic_primary_flip(). */
+static void *mods_overlay_rects;
+static uint32_t classic_front_stale;
+static int classic_primary_flip(IDirectFBSurface *s,const DFBRegion *r,unsigned f){(void)s;(void)r;(void)f;assert(0);return 0;}
 '''
 checks=r'''
 int main(void){
