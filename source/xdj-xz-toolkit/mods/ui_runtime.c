@@ -3896,8 +3896,135 @@ static void refresh_mode_locked(int shell_background,int allow_aux){
 }
 static void refresh(void){refresh_mode_locked(0,1);}
 /* refresh() with its time kept in xz_mods_ui_lock_proof_v1 (caller holds ui_mutex). where: 1 owner tick, 2 presenter. */
+static int classic_refresh_closed_locked(void);
+static int classic_refresh_served_locked(uint32_t now);
+static void classic_refresh_frame_note(uint32_t us);
 static void refresh_timed(uint32_t where,int shell_background){
+    /* A closed CLASSIC frame draws from the model its worker keeps (below) and reads no provider here. */
+    int closed=where==2&&!shell_background&&classic_refresh_closed_locked();
+    if(closed&&classic_refresh_served_locked(xz_game_milliseconds()))return;
     uint32_t t0=ui_lock_mono_us();refresh_mode_locked(shell_background,!shell_background);ui_lock_proof_note(where,t0,ui_lock_mono_us(),1);
+    if(closed)classic_refresh_frame_note(ui_lock_mono_us()-t0);
+}
+
+/* ---- CLASSIC's closed frame: the model is refreshed off the stock interface thread ----
+   With no panel open the mods draw CLASSIC from inside stock's own calls on its interface thread (gui_task, RR 24
+   on core 1): the controls from its primary Flip (render_mods_frame_mode) and the stem rows from its waveform
+   unlock (render_inline). Both refreshed the model there: every provider read of ui_refresh_gather, about 1.5 ms
+   (ui_refresh_cfg), under ui_mutex, on each paint of the controls and at 20 Hz for the stem rows, and the PC
+   source reads on every waveform frame. So some of stock's frames took a model refresh longer to draw than the
+   others, ten to thirty times a second; the unmodded player does none of this work.
+   While closed CLASSIC frames keep asking, a normal-priority worker (cores 0 and 2, xz_thread.h) gathers outside
+   ui_mutex and commits under it (20 to 40 us), the split the native owner uses for MODERN
+   (xz_ui_runtime_owner_tick). A frame whose model the worker committed less than FRESH ago draws from it. A frame
+   that finds it older (the worker is not running, was kept off its cores or out of the lock) refreshes itself as
+   before, so the model is never older than it was. ui_mutex is priority-inheriting (xz_mutex.h): the stock thread
+   waits no longer than the worker's commit.
+   xz_mods_classic_cost_v1, for the display bridge's statistics line: [2] worker refreshes, [3] their summed us,
+   [4] refreshes a closed frame still ran itself, [5] their summed us, [6] frames the worker's model served. */
+#define XZ_CLASSIC_REFRESH_PERIOD_MS 50u /* the closed frame's 20 Hz */
+#define XZ_CLASSIC_REFRESH_FRESH_MS 150u
+#define XZ_CLASSIC_REFRESH_IDLE_MS 400u  /* no closed frame asked for this long: the worker rests */
+enum { XZ_CLASSIC_COST_WORKER=2,XZ_CLASSIC_COST_WORKER_US,XZ_CLASSIC_COST_FRAME,XZ_CLASSIC_COST_FRAME_US,
+       XZ_CLASSIC_COST_SERVED,XZ_CLASSIC_COST_WORDS };
+__attribute__((visibility("default"),used)) uint32_t xz_mods_classic_cost_v1[XZ_CLASSIC_COST_WORDS]={1,XZ_CLASSIC_COST_WORDS};
+static struct ui_refresh_snap classic_snap; /* the worker's own, as owner_snap is the owner's */
+static struct ui_refresh_post classic_post;
+/* Wakes the resting worker. The stock interface thread (RR 24) sets it from a frame: never a condition variable,
+   see xz_wake.h. */
+static struct xz_wake classic_refresh_wake;
+static pthread_t classic_refresh_thread;
+static int classic_refresh_running,classic_refresh_created,classic_refresh_resting;
+static uint32_t classic_refresh_want_ms; /* the last closed frame that asked, 0 none */
+static uint32_t classic_refresh_done_ms; /* the worker's last commit, 0 none */
+static void classic_refresh_frame_note(uint32_t us){
+    __atomic_add_fetch(&xz_mods_classic_cost_v1[XZ_CLASSIC_COST_FRAME],1,__ATOMIC_RELAXED);
+    __atomic_add_fetch(&xz_mods_classic_cost_v1[XZ_CLASSIC_COST_FRAME_US],us,__ATOMIC_RELAXED);
+}
+/* True when the worker has not been asked for at least IDLE_MS. Signed difference prevents a frame timestamp 1 ms
+   ahead of the worker's clock from underflowing to >= IDLE_MS and putting an active worker to sleep for 1 s. */
+static int classic_refresh_idle_at(uint32_t now,uint32_t asked){
+    return !asked||(int32_t)(now-asked)>=(int32_t)XZ_CLASSIC_REFRESH_IDLE_MS;
+}
+/* ui_mutex held. The frame the worker serves: MODERN's model belongs to the native owner, and the open panel, the
+   key controls, the games and the VJ or Doom screen refresh on their own frames with their own needs
+   (ui_refresh_cfg). */
+static int classic_refresh_closed_locked(void){
+    return !touch.visible&&!play_key.open&&game_locked()==GAME_NONE&&!takeover_on_screen()&&!shell_owns_locked();
+}
+/* ui_mutex held, on the thread drawing a closed CLASSIC frame: 1 when the worker's model serves this frame. */
+static int classic_refresh_served_locked(uint32_t now){
+    if(!__atomic_load_n(&classic_refresh_running,__ATOMIC_ACQUIRE)||!classic_refresh_closed_locked())return 0;
+    uint32_t asked=__atomic_exchange_n(&classic_refresh_want_ms,now?now:1u,__ATOMIC_SEQ_CST);
+    int was_resting=__atomic_exchange_n(&classic_refresh_resting,0,__ATOMIC_SEQ_CST);
+    if(classic_refresh_idle_at(now,asked)||was_resting)xz_wake_set(&classic_refresh_wake); /* it rests */
+    uint32_t done=__atomic_load_n(&classic_refresh_done_ms,__ATOMIC_ACQUIRE);
+    if(!done||(uint32_t)(now-done)>=XZ_CLASSIC_REFRESH_FRESH_MS)return 0;
+    __atomic_add_fetch(&xz_mods_classic_cost_v1[XZ_CLASSIC_COST_SERVED],1,__ATOMIC_RELAXED);
+    return 1;
+}
+/* The worker's one refresh: 1 when it committed. Not on a real-time thread. */
+static int classic_refresh_step(uint32_t now){
+    pthread_mutex_lock(&ui_mutex);
+    int eligible=__atomic_load_n(&started,__ATOMIC_ACQUIRE)&&!xz_mods_is_off()&&classic_refresh_closed_locked();
+    struct ui_refresh_cfg cfg={0};
+    if(eligible)cfg=ui_refresh_cfg_locked(now,0,1);
+    pthread_mutex_unlock(&ui_mutex);
+    if(!eligible)return 0;
+    uint32_t t0=ui_lock_mono_us();
+    ui_refresh_gather(&classic_snap,&cfg);
+    pthread_mutex_lock(&ui_mutex);
+    /* The panel, a game or MODERN may have taken the screen during the reads: their frames refresh for themselves. */
+    int committed=__atomic_load_n(&started,__ATOMIC_ACQUIRE)&&!xz_mods_is_off()&&classic_refresh_closed_locked();
+    if(committed){
+        ui_refresh_commit_locked(&classic_snap,&classic_post);
+        uint32_t done=xz_game_milliseconds();
+        __atomic_store_n(&classic_refresh_done_ms,done?done:1u,__ATOMIC_RELEASE);
+    }
+    pthread_mutex_unlock(&ui_mutex);
+    if(!committed)return 0;
+    ui_refresh_post_flush(&classic_post);
+    __atomic_add_fetch(&xz_mods_classic_cost_v1[XZ_CLASSIC_COST_WORKER],1,__ATOMIC_RELAXED);
+    __atomic_add_fetch(&xz_mods_classic_cost_v1[XZ_CLASSIC_COST_WORKER_US],ui_lock_mono_us()-t0,__ATOMIC_RELAXED);
+    return 1;
+}
+static void *classic_refresher(void *unused){
+    (void)unused;
+    while(__atomic_load_n(&classic_refresh_running,__ATOMIC_ACQUIRE)){
+        uint32_t ticket=xz_wake_ticket(&classic_refresh_wake);
+        uint32_t asked=__atomic_load_n(&classic_refresh_want_ms,__ATOMIC_ACQUIRE),now=xz_game_milliseconds();
+        if(classic_refresh_idle_at(now,asked)){
+            __atomic_store_n(&classic_refresh_resting,1,__ATOMIC_SEQ_CST);
+            if(__atomic_load_n(&classic_refresh_running,__ATOMIC_SEQ_CST)&&
+               __atomic_load_n(&classic_refresh_want_ms,__ATOMIC_SEQ_CST)==asked)
+                xz_wake_wait(&classic_refresh_wake,ticket,1000);
+            __atomic_store_n(&classic_refresh_resting,0,__ATOMIC_RELEASE);
+            continue;
+        }
+        classic_refresh_step(now);
+        struct timespec rest={0,(long)XZ_CLASSIC_REFRESH_PERIOD_MS*1000000L};nanosleep(&rest,NULL);
+    }
+    return NULL;
+}
+/* The worker exists where the runtime places its workers (xz_thread.h): a unit test that links this file alone has
+   no worker, keeps every frame's own refresh, and drives classic_refresh_step itself. */
+static void classic_refresh_start(void){
+    __atomic_store_n(&classic_refresh_want_ms,0,__ATOMIC_RELEASE);
+    __atomic_store_n(&classic_refresh_done_ms,0,__ATOMIC_RELEASE);
+    __atomic_store_n(&classic_refresh_resting,0,__ATOMIC_RELEASE);
+    if(!xz_worker_create)return;
+    __atomic_store_n(&classic_refresh_running,1,__ATOMIC_RELEASE);
+    if(xz_worker_create(&classic_refresh_thread,classic_refresher,NULL))__atomic_store_n(&classic_refresh_running,0,__ATOMIC_RELEASE);
+    else classic_refresh_created=1;
+}
+/* Not under ui_mutex: the worker takes it. */
+static void classic_refresh_stop(void){
+    __atomic_store_n(&classic_refresh_running,0,__ATOMIC_SEQ_CST);
+    xz_wake_set(&classic_refresh_wake);
+    if(classic_refresh_created){classic_refresh_created=0;pthread_join(classic_refresh_thread,NULL);}
+    __atomic_store_n(&classic_refresh_resting,0,__ATOMIC_RELEASE);
+    __atomic_store_n(&classic_refresh_want_ms,0,__ATOMIC_RELEASE);
+    __atomic_store_n(&classic_refresh_done_ms,0,__ATOMIC_RELEASE);
 }
 
 /* Native event owner only, after the shell owner command pass has released its mutex.
@@ -3965,8 +4092,11 @@ static int render_inline(void *context,uint16_t *pixels,size_t count,size_t stri
         for (int y=0;y<height;y++) memcpy(pixels+y*stride,cached+y*536,536*sizeof(*pixels));
         return 1;
     }
-    sdk_refresh();pc_refresh_locked();
-    if(model.deck[0].pc_stems.source!=XZ_UI_SOURCE_PC||model.deck[1].pc_stems.source!=XZ_UI_SOURCE_PC){
+    /* This runs inside stock's waveform draw. While the closed frame's worker keeps the model (SDK, PC sources and
+       every provider, classic_refresh_step), none of it is read here. */
+    int served=classic_refresh_served_locked(xz_game_milliseconds());
+    if(!served){sdk_refresh();pc_refresh_locked();}
+    if(!served&&(model.deck[0].pc_stems.source!=XZ_UI_SOURCE_PC||model.deck[1].pc_stems.source!=XZ_UI_SOURCE_PC)){
         /* Every provider read (about 1.5 ms, see ui_refresh_cfg) at the closed frame's 20 Hz, not once per stock
            waveform frame: this runs inside stock's draw. Touch and pads change the model directly. */
         static _Thread_local uint32_t local_ms;uint32_t now=xz_game_milliseconds();
@@ -5602,6 +5732,7 @@ int xz_ui_runtime_start(int audio_ready, int key_ready, int stems_enabled) {
     sdk_start();
     if(!xz_metrics_start||xz_metrics_start())xz_log("Metrics sampler unavailable; top-bar setup remains available");
     if(model.metrics_enabled&&xz_metrics_enable)xz_metrics_enable(1);
+    classic_refresh_start();
     if (xz_native_inline_start(inline_enabled,render_inline,NULL)) xz_log("Native inline stems unavailable: window ABI guard failed");
     if (xz_native_led_start()) xz_log("Native pad LED feedback unavailable");
     pthread_mutex_lock(&ui_mutex);int initial_skin=native_skin_theme_locked();pthread_mutex_unlock(&ui_mutex);
@@ -5622,6 +5753,7 @@ int xz_ui_runtime_start(int audio_ready, int key_ready, int stems_enabled) {
 }
 
 void xz_ui_runtime_stop(void) {
+    classic_refresh_stop();
     if(xz_shell_runtime_stop)xz_shell_runtime_stop();
     if(xz_metrics_stop)xz_metrics_stop();
     sdk_stop();

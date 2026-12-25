@@ -38,6 +38,18 @@ typedef int (*xz_mods_overlay_rects_fn_v1)(struct xz_mods_rect *out, int capacit
    that window. */
 typedef int (*xz_mods_overlay_wave_fn_v1)(struct xz_mods_rect *out);
 
+/* Optional counters, read by the receiver for its statistics line only (/tmp/xz_directfb_stats): what the mods' work
+   costs the stock interface thread in CLASSIC. uint32_t arrays, word 0 a version of 1.
+   xz_mods_classic_cost_v1 (ui_runtime.c), word 1 the word count: [2] model refreshes run by the worker, [3] their
+   summed microseconds, [4] refreshes a closed frame still ran on its own thread, [5] their summed microseconds,
+   [6] frames drawn from the worker's model. Running totals; the line shows each second's difference as
+   classic_refresh=[2]/[3]/[4]/[5]/[6].
+   xz_native_wave_cost_v1 (ui/native_wave_runtime.c): [1] waveform unlocks the mods worked in, [2] their summed
+   microseconds, [3] the longest, which the receiver clears each second, [4] the summed microseconds of the
+   waveform locks. The line shows classic_wave=[1]/[2]/[3]/[4].
+   The receiver's own classic_paint_us and classic_paint_max_us are the paints of the controls and the flips of
+   their rectangles (stock's flip of its own region is not counted). */
+
 /* Optional mod exports, resolved dynamically. Zero from render means no draw. */
 int xz_mods_visible_v1(void);
 int xz_mods_native_touch_v1(void);

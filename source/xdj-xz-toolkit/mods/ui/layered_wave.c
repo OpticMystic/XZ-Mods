@@ -67,11 +67,39 @@ int xz_layered_column(uint16_t *pixels,size_t stride,unsigned width,unsigned hei
  if(end==first)end=first+1;
  struct xz_layered_col col;
  if(!xz_layered_heights(data,first,end,extent,&col))return 0;
- for(unsigned d=0;d<extent;d++){
-  unsigned v=extent-d;uint16_t c=mono?rgb(v,v,v):rgb(0,v,2*v);
-  if(flags&4)c=0x3186;if(flags&10)c=0xb300;
-  int layer=xz_layered_pixel(data,&col,d);if(layer>=0)c=(uint16_t)layer;
-  pixels[(center-d)*stride+x]=c;
+ /* The pixels of xz_layered_pixel over the background, one run per layer: this is called for every waveform column
+    of every frame from inside the player's own draw (1072 a frame in CLASSIC), and a call, the layer search and, for
+    stems, a division for each of its 52 pixels cost that frame milliseconds on a processor without a divide
+    instruction. The heights are stacked (xz_layered_heights), so the core, the inner layer and the outer layer are
+    the rows 0..h[2], h[2]..h[1], h[1]..h[0] and the background the rest. ui/test_layered_column.c holds the
+    per-pixel form and compares every pixel. */
+ const unsigned top[3]={col.h[0],col.h[1],col.h[2]};
+ size_t at=(size_t)center*stride+x; /* row centre-d */
+ unsigned d=0;
+ for(int layer=2;layer>=0;layer--){
+  unsigned below=d,rows=top[layer]>below?top[layer]-below:0; /* below: where this layer starts, as in xz_layered_pixel */
+  if(!rows)continue;
+  if(data->kind==XZ_LAYERED_STEMS){
+   uint16_t c=data->colors[layer];
+   int eased=layer==2&&top[1]>top[2]&&top[2]>=4;
+   unsigned r=(c>>11)&31,g=(c>>5)&63,b=c&31,step=0,carry=0; /* step = 41*(d-below)/rows, kept without dividing */
+   for(;d<top[layer];d++,at-=stride){
+    unsigned f=256u-step;
+    if(eased&&d+2>=top[2])f=d+1==top[2]?128u:166u;
+    pixels[at]=(uint16_t)((r*f>>8)<<11|(g*f>>8)<<5|(b*f>>8));
+    for(carry+=41u;carry>=rows;carry-=rows)step++;
+   }
+  }else{
+   uint16_t c=data->colors[layer]?data->colors[layer]:layer==2?HIGH_CORE:layer==1?MID_BODY:LOW_BODY;
+   for(;d<top[layer];d++,at-=stride)pixels[at]=c;
+  }
+ }
+ if(flags&14){
+  uint16_t c=flags&10?0xb300:0x3186;
+  for(;d<extent;d++,at-=stride)pixels[at]=c;
+ }else for(;d<extent;d++,at-=stride){
+  unsigned v=extent-d;
+  pixels[at]=mono?rgb(v,v,v):rgb(0,v,2*v);
  }
  if(out)*out=col;
  return 1;
