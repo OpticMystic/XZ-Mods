@@ -45,6 +45,10 @@ static volatile uint32_t classic_paints,classic_patches,classic_restores,classic
 static uint64_t monotonic_us(void);
 static uint64_t paint_cost_us;static unsigned paint_cost_calls;
 static void classic_paint_cost(uint64_t began,uint64_t ended){assert(ended>=began);paint_cost_us+=ended-began;paint_cost_calls++;}
+/* Stock's own flip (classic_flip_cost) and its flips of the whole surface (classic_whole), for the stats line. */
+static volatile uint32_t classic_whole;
+static uint64_t flip_cost_us;static unsigned flip_cost_calls;
+static void classic_flip_cost(uint64_t began,uint64_t ended){assert(ended>=began);flip_cost_us+=ended-began;flip_cost_calls++;}
 static uint32_t classic_input_ms; /* the last touch event (xz_directfb_hook.c classic_input_seen) */
 static uint32_t xz_kart_primary_display_proof_v1[16],diagnostic_primary_logged;
 static int diagnostic_primary_active(int o){(void)o;return 0;}
@@ -280,6 +284,20 @@ int main(void){
   if(!broken&&(paints!=p||i%8==0)&&old_count==mods_count&&!memcmp(old_rect,mods_rect,sizeof(struct xz_mods_rect)*(size_t)mods_count)){check_panel("random");exact++;}
  }
  assert(exact>1000);
+ /* Stock's own flip is timed apart from the paint: once a flip, the copy of its region alone (2500 pixels here), and
+    a flip that waits for the blank shows its wait. A flip of the whole surface is counted; a region is not. */
+ {
+  mods_draw=1;two_decks();now_us+=1000000;stock_whole(DSFLIP_BLIT);now_us+=1000;
+  uint64_t took=flip_cost_us,painted=paint_cost_us;unsigned timed=flip_cost_calls,p=paints;uint32_t whole=classic_whole;
+  stock_flip(box(200,60,50,50),DSFLIP_BLIT);
+  assert(paints==p&&flip_cost_calls==timed+1&&flip_cost_us-took==2500u*344u/80000u&&classic_whole==whole);
+  took=flip_cost_us;timed=flip_cost_calls;
+  now_us=(now_us/PERIOD_US)*PERIOD_US+PERIOD_US/2;stock_flip(box(50,100,100,100),DSFLIP_BLIT|DSFLIP_WAITFORSYNC);
+  assert(paints==p+1&&flip_cost_calls==timed+1&&flip_cost_us-took>=PERIOD_US/4&&flip_cost_us-took<PERIOD_US);
+  assert(paint_cost_us>=painted+300); /* that flip's paint (300 us in the model) is kept apart from its wait */
+  stock_whole(DSFLIP_BLIT);assert(classic_whole==whole+1);
+  stock_flip(box(0,0,W,H),DSFLIP_BLIT);assert(classic_whole==whole+2);
+ }
  printf("PASS CLASSIC partial flips: stock's own regions and flags, no blank waits, unasked repaints 100 ms apart untouched and 33 ms under a finger, controls exact on the panel in %u random states, one whole flip after MODERN\n",exact);
  return 0;
 }

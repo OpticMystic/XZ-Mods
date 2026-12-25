@@ -43,7 +43,12 @@ typedef int (*xz_mods_overlay_wave_fn_v1)(struct xz_mods_rect *out);
    xz_mods_classic_cost_v1 (ui_runtime.c), word 1 the word count: [2] model refreshes run by the worker, [3] their
    summed microseconds, [4] refreshes a closed frame still ran on its own thread, [5] their summed microseconds,
    [6] frames drawn from the worker's model. Running totals; the line shows each second's difference as
-   classic_refresh=[2]/[3]/[4]/[5]/[6].
+   classic_refresh=[2]/[3]/[4]/[5]/[6]. With a word count of 9 or more: [7] refreshes that found the key master
+   gained or lost, [8] whole-screen redraws the mods asked of stock, shown as classic_master=[7]/[8]. Both are 0
+   while a track plays and nothing is pressed; a count there is the mods making stock redraw everything.
+   The receiver's own classic_whole is stock's flips of its whole surface in the window, whoever asked, and
+   classic_flip=us/max_us the time stock's own flips took (its wait for the blank and for the framebuffer's lock
+   included, the mods' paints not) and the longest one.
    xz_native_wave_cost_v1 (ui/native_wave_runtime.c): [1] waveform unlocks the mods worked in, [2] their summed
    microseconds, [3] the longest, which the receiver clears each second, [4] the summed microseconds of the
    waveform locks. The line shows classic_wave=[1]/[2]/[3]/[4].

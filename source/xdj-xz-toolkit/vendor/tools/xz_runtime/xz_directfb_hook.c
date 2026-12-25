@@ -130,6 +130,16 @@ static volatile uint32_t present_skipped;        /* ticks with the overlay up bu
 static uint32_t classic_front_stale = 1;
 static volatile uint32_t classic_paints, classic_patches, classic_restores; /* in the stats window */
 static volatile uint32_t classic_touched; /* of classic_paints: stock's region reached a painted control */
+static volatile uint32_t classic_whole;   /* stock flips of its whole surface: a redraw of the whole screen */
+/* The time stock's own flips took in the stats window, and the longest: its wait for the blank and for the
+ * framebuffer's lock (vsync_waiter holds that lock before every blank) are inside it; the mods' paints are not. */
+static volatile uint32_t classic_flip_us, classic_flip_max_us;
+static void classic_flip_cost(uint64_t began, uint64_t ended) {
+    if (ended < began || ended - began >= 1000000u) return; /* a wall-clock step */
+    uint32_t took = (uint32_t)(ended - began);
+    __atomic_fetch_add(&classic_flip_us, took, __ATOMIC_RELAXED);
+    if (took > __atomic_load_n(&classic_flip_max_us, __ATOMIC_RELAXED)) __atomic_store_n(&classic_flip_max_us, took, __ATOMIC_RELAXED);
+}
 /* What CLASSIC's paints cost the stock interface thread in the stats window: the time from the capture to the
  * painted rectangles (surface lock, the mods' render, unlock) plus the flips of the mods' own rectangles; and the
  * longest one. Stock's own flip is not counted. */
@@ -228,6 +238,7 @@ static unsigned (*mods_stock_counter_mask)(void);
 /* Optional counters the mods keep of their work on the stock interface thread in CLASSIC (ui_runtime.c
  * xz_mods_classic_cost_v1, ui/native_wave_runtime.c xz_native_wave_cost_v1): read here, for the stats line only. */
 static uint32_t *mods_classic_cost, *mods_wave_cost;
+static uint32_t *mods_master_cost; /* mods_classic_cost when it also has words 7 and 8 (mods_bridge.h) */
 static void (*mods_native_frame)(const uint16_t *,uint32_t,uint32_t,uint32_t);
 static xz_network_address_fn_v1 mods_network_address;
 static int (*mods_game_active)(void);
@@ -416,6 +427,7 @@ static void resolve_mods_bridge(void) {
     mods_stock_counter_mask=(unsigned(*)(void))dlsym(RTLD_DEFAULT,"xz_mods_stock_counter_mask_v1");
     mods_classic_cost = (uint32_t *)dlsym(RTLD_DEFAULT, "xz_mods_classic_cost_v1");
     if (mods_classic_cost && (mods_classic_cost[0] != 1u || mods_classic_cost[1] < 7u)) mods_classic_cost = NULL;
+    mods_master_cost = mods_classic_cost && mods_classic_cost[1] >= 9u ? mods_classic_cost : NULL;
     mods_wave_cost = (uint32_t *)dlsym(RTLD_DEFAULT, "xz_native_wave_cost_v1");
     if (mods_wave_cost && mods_wave_cost[0] != 1u) mods_wave_cost = NULL;
     mods_native_frame=(void(*)(const uint16_t*,uint32_t,uint32_t,uint32_t))dlsym(RTLD_DEFAULT,"xz_mods_native_frame_v1");
@@ -658,7 +670,7 @@ int ioctl(int fd, unsigned long request, ...) {
 /* A running counter of the mods' since the last stats line. Statistics writer only (one thread at a time: the
  * stock interface thread in CLASSIC, the presenter otherwise; a line from both in one window only skews a count). */
 static uint32_t classic_cost_window(const uint32_t *counters, unsigned word, unsigned slot) {
-    static uint32_t before[8];
+    static uint32_t before[10];
     if (!counters) return 0;
     uint32_t value = __atomic_load_n(&counters[word], __ATOMIC_RELAXED), delta = value - before[slot];
     before[slot] = value;
@@ -681,7 +693,7 @@ static void write_runtime_stats_if_due(void) {
     length = snprintf(
         line,
         sizeof(line),
-        "window_ms=%ld flip_hz=%.1f framebuffer_present_hz=%.1f present_interval_min_ms=%.2f present_interval_max_ms=%.2f preview_draw_hz=%.1f preview_frame_hz=%.1f filmstrip_draw_hz=%.1f tick_hz=%.1f preview=%ux%u asset=%ux%u scroll=%.2f vsync=%s vsync_hz=%.1f present_late=%u timer_ticks=%u missed_vsync=%u present_skipped=%u present_hist=%u/%u/%u/%u/%u late_admitted=%u late_admit_max_us=%u late_limit_us=%u stock_floor_us=%u stock_breaths=%u classic_paints=%u classic_patches=%u classic_restores=%u classic_touched=%u classic_paint_us=%u classic_paint_max_us=%u classic_wave=%u/%u/%u/%u classic_refresh=%u/%u/%u/%u/%u\n",
+        "window_ms=%ld flip_hz=%.1f framebuffer_present_hz=%.1f present_interval_min_ms=%.2f present_interval_max_ms=%.2f preview_draw_hz=%.1f preview_frame_hz=%.1f filmstrip_draw_hz=%.1f tick_hz=%.1f preview=%ux%u asset=%ux%u scroll=%.2f vsync=%s vsync_hz=%.1f present_late=%u timer_ticks=%u missed_vsync=%u present_skipped=%u present_hist=%u/%u/%u/%u/%u late_admitted=%u late_admit_max_us=%u late_limit_us=%u stock_floor_us=%u stock_breaths=%u classic_paints=%u classic_patches=%u classic_restores=%u classic_touched=%u classic_paint_us=%u classic_paint_max_us=%u classic_wave=%u/%u/%u/%u classic_refresh=%u/%u/%u/%u/%u classic_master=%u/%u classic_whole=%u classic_flip=%u/%u\n",
         elapsed_ms,
         (double)flip_count * 1000.0 / (double)elapsed_ms,
         (double)framebuffer_present_count * 1000.0 / (double)elapsed_ms,
@@ -716,7 +728,11 @@ static void write_runtime_stats_if_due(void) {
         classic_cost_window(mods_wave_cost, 4u, 7),
         classic_cost_window(mods_classic_cost, 2u, 2), classic_cost_window(mods_classic_cost, 3u, 3),
         classic_cost_window(mods_classic_cost, 4u, 4), classic_cost_window(mods_classic_cost, 5u, 5),
-        classic_cost_window(mods_classic_cost, 6u, 6)
+        classic_cost_window(mods_classic_cost, 6u, 6),
+        classic_cost_window(mods_master_cost, 7u, 8), classic_cost_window(mods_master_cost, 8u, 9),
+        __atomic_exchange_n(&classic_whole, 0u, __ATOMIC_RELAXED),
+        __atomic_exchange_n(&classic_flip_us, 0u, __ATOMIC_RELAXED),
+        __atomic_exchange_n(&classic_flip_max_us, 0u, __ATOMIC_RELAXED)
     );
     if (length < 0) return;
     if ((size_t)length >= sizeof(line)) length = (int)sizeof(line) - 1;
@@ -1703,6 +1719,8 @@ static DFBResult classic_primary_flip(IDirectFBSurface *thiz, const DFBRegion *r
     struct xz_mods_rect stock = {0}, wave, rects[XZ_MODS_OVERLAY_RECTS];
     const struct xz_mods_rect *bounds = NULL;
     DFBRegion grown;
+    if (!region || (region->x1 <= 0 && region->y1 <= 0 && region->x2 >= XZ_CLASSIC_SURFACE_W - 1 && region->y2 >= XZ_CLASSIC_SURFACE_H - 1))
+        __atomic_fetch_add(&classic_whole, 1u, __ATOMIC_RELAXED);
     if (region) {
         stock = (struct xz_mods_rect){ region->x1, region->y1, region->x2, region->y2 };
         bounds = &stock;
@@ -1746,7 +1764,9 @@ static DFBResult classic_primary_flip(IDirectFBSurface *thiz, const DFBRegion *r
         if (!(whole_flags & DSFLIP_BLIT)) state.painted = 0;
         return result;
     }
+    uint64_t flip_began = monotonic_us();
     result = original_primary_flip(thiz, region, flags);
+    classic_flip_cost(flip_began, monotonic_us());
     if (!region && !(flags & DSFLIP_BLIT)) state.painted = 0; /* the buffers may have been swapped */
     int extra = drawn ? xz_classic_flip_extras(&state, bounds, now, rects) : 0;
     uint64_t patches_began = extra ? monotonic_us() : 0;

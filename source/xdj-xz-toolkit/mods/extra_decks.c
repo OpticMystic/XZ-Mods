@@ -165,11 +165,13 @@ static void syo_software(const struct xz_extra_decks *s){
 #else
 #define SYO_SOFTWARE(s) ((void)0)
 #endif
-static void project_master(struct xz_extra_decks *out,uint32_t now){
+static void project_master(struct xz_extra_decks *out){
  struct xz_master_observation a={.deck=XZ_MASTER_UNKNOWN};
+ /* The clock is read after the copy. Read before it, stock's sync pass could publish in between and the unsigned
+    age of that newer stamp wrapped past the limit: a healthy master read as lost for this snapshot. */
  int valid=xz_sync_link_runtime_master_observe(&a)&&a.revision&&a.operator_epoch&&
   a.deck>=XZ_MASTER_NONE&&a.deck<=XZ_MASTER_DECK4&&
-  (uint32_t)(now-a.observed_ms)<=XZ_MASTER_MAX_AGE_MS;
+  (uint32_t)(now_ms()-a.observed_ms)<=XZ_MASTER_MAX_AGE_MS;
  if(valid&&a.deck>=XZ_MASTER_DECK3){
   const struct xz_extra_deck *d=&out->deck[a.deck-XZ_EXTRA_FIRST_DECK];
   valid=out->route_up&&d->loaded&&a.request_epoch&&a.lease_generation&&
@@ -219,7 +221,7 @@ int xz_extra_decks_snapshot_held(struct xz_extra_decks *out,struct xz_extra_anal
  out->route_up=!!(c&CONTROL_ROUTE);out->left_on_3=out->route_up&&!!(c&CONTROL_LEFT);
  out->right_on_4=out->route_up&&!!(c&CONTROL_RIGHT);
  if(xz_sync_link_runtime_poll)xz_sync_link_runtime_poll(out);
- if(xz_sync_link_runtime_master_observe&&out->master_intent.epoch)project_master(out,now_ms());
+ if(xz_sync_link_runtime_master_observe&&out->master_intent.epoch)project_master(out);
  else if(xz_sync_link_runtime_master_committed){
   for(int i=0;i<XZ_EXTRA_DECKS;i++){
    if(out->deck[i].master&&xz_sync_link_runtime_master_committed(i)){

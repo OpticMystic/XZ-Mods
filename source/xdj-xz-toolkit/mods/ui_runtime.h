@@ -26,6 +26,8 @@ int xz_ui_runtime_arcade_key(void *self,const void *input);
 /* Profile worker contract. profile_usb is called from the native list text hook for
    the selected local USB (0/1) only; it stores a value and never does I/O. */
 void xz_ui_runtime_profile_usb(unsigned slot);
+/* Stock interface thread: counts a whole-screen redraw the mods asked of stock (xz_mods_classic_cost_v1 [8]). */
+void xz_ui_runtime_stock_repainted(void);
 int xz_ui_runtime_profile_selected(void); /* -1 until a local USB is browsed */
 void xz_ui_runtime_profile_snapshot(struct xz_settings *out);
 /* Replace live preferences with a validated profile; does not queue a save. */
