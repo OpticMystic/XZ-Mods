@@ -31,9 +31,10 @@ struct xz_shell_runtime_frame_input {
  struct xz_shell_runtime_key key[XZ_SHELL_NATIVE_DECKS];
  int browse_preview; /* applied saved preference from ui_runtime, default collapsed */
  int stems_known, stems_on;   /* the STEMS overlay layout (lights the shell's STEMS header button) */
- int stem_muted_known[XZ_SHELL_NATIVE_DECKS];  /* the deck plays 3-stem local stems: stem_muted is meaningful */
- unsigned stem_muted[XZ_SHELL_NATIVE_DECKS];   /* bit 0 drums, 1 harmonics, 2 vocal */
- int stem_bypass[XZ_SHELL_NATIVE_DECKS]; /* Native stem BYPASS state. */
+ /* The stem state of all four decks; decks 3 and 4 from extra_stems.h. */
+ int stem_muted_known[XZ_SHELL_DECKS];  /* the deck plays 3-stem local stems: stem_muted is meaningful */
+ unsigned stem_muted[XZ_SHELL_DECKS];   /* bit 0 drums, 1 harmonics, 2 vocal */
+ int stem_bypass[XZ_SHELL_DECKS]; /* Stem BYPASS state. */
  int stem_rgb_known; uint32_t stem_rgb[3]; /* stem pad colours 0xRRGGBB: drums, harmonics, vocal */
  int cached;                  /* ui_runtime.c's UI lock was busy: this is the previous frame's input */
  /* DJ profiles on the sticks: dj_runtime's view, copied (entry i = view entry i). */
@@ -47,7 +48,7 @@ struct xz_shell_runtime_frame_input {
  int stem_order;
  int stems_overlay;           /* MODERN's stem layout (settings modern_stems): enum xz_shell_stem_layout */
  int rekordbox_known, rekordbox_assign[2]; /* the REKORDBOX button's press and SHIFT + press (enum xz_rekordbox_action) */
- int stem_level_known[XZ_SHELL_NATIVE_DECKS]; float stem_level[XZ_SHELL_NATIVE_DECKS][3]; /* the stem levels 0..1 (drums, harmonics, vocal) */
+ int stem_level_known[XZ_SHELL_DECKS]; float stem_level[XZ_SHELL_DECKS][3]; /* the stem levels 0..1 (drums, harmonics, vocal) */
  struct xz_shell_runtime_dj { char name[48]; int usb, stick_active, locked, damaged, has_accent; uint32_t accent; } dj[XZ_SHELL_RUNTIME_DJ];
 };
 int xz_shell_runtime_start(void);
@@ -412,7 +413,9 @@ int32_t xz_shrt_rate_from_tempo(int32_t tempo_x100);
    seek input. */
 #define XZ_SHRT_DECK_CAPS (XZ_SHELL_CAP_SEEK|XZ_SHELL_CAP_LOAD|XZ_SHELL_CAP_SET_SETTING|XZ_SHELL_CAP_GRID|\
  XZ_SHELL_CAP_GRID_EDIT|XZ_SHELL_CAP_TAG_TRACK|XZ_SHELL_CAP_STEM_MUTE|XZ_SHELL_CAP_STEM_GAIN|XZ_SHELL_CAP_STEM_BYPASS|XZ_SHELL_CAP_CUE_LIST)
-#define XZ_SHRT_EXTRA_CAPS (XZ_SHELL_CAP_SEEK|XZ_SHELL_CAP_LOAD)
+/* Stem controls show and act only while the deck's stem state is known (its track has stems). */
+#define XZ_SHRT_EXTRA_STEM_CAPS (XZ_SHELL_CAP_STEM_MUTE|XZ_SHELL_CAP_STEM_GAIN|XZ_SHELL_CAP_STEM_BYPASS)
+#define XZ_SHRT_EXTRA_CAPS (XZ_SHELL_CAP_SEEK|XZ_SHELL_CAP_LOAD|XZ_SHRT_EXTRA_STEM_CAPS)
 /* A player's wave (lane and overview columns) and beat grid, converted by the runtime into memory it keeps
    (the snapshot's arrays are the players'). */
 struct xz_shrt_extra_parts {

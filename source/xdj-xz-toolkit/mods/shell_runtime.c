@@ -1205,7 +1205,7 @@ static void fill_slots_impl_locked(int full) {
  int folders=lib&&xz_shlib_by_folder(lib);
  if(lib&&!folders)caps|=XZ_SHELL_CAP_FILTER;
  if(lib&&!folders&&!usb[browse_source].rdonly&&usb[browse_source].root[0])caps|=XZ_SHELL_CAP_PLAYLIST_EDIT|XZ_SHELL_CAP_TAG_EDIT|XZ_SHELL_CAP_HISTORY_EDIT;
- if(last_input.stem_muted_known[0]||last_input.stem_muted_known[1])caps|=XZ_SHELL_CAP_STEM_MUTE|XZ_SHELL_CAP_STEM_GAIN|XZ_SHELL_CAP_STEM_BYPASS;
+ if(last_input.stem_muted_known[0]||last_input.stem_muted_known[1]||last_input.stem_muted_known[2]||last_input.stem_muted_known[3])caps|=XZ_SHELL_CAP_STEM_MUTE|XZ_SHELL_CAP_STEM_GAIN|XZ_SHELL_CAP_STEM_BYPASS;
  if(stock_edit_ready(XZ_SHRT_CMD_GRID))caps|=XZ_SHELL_CAP_GRID|XZ_SHELL_CAP_GRID_EDIT;
  if(lib&&load_enabled&&has(G_LOAD)&&stock_edit_ready(XZ_SHRT_CMD_CUE_SEEK))caps|=XZ_SHELL_CAP_CUE_LIST;
  caps=xz_shrt_extra_caps(&model,caps,lib&&load_enabled&&has(G_LOAD),lib!=NULL,xz_runtime_deck_select_toggle!=NULL,xz_stock_needle_search!=NULL);
@@ -3420,16 +3420,16 @@ static void execute_locked(const struct xz_shell_action *out, size_t n, uint32_t
    break;
   case XZ_SHELL_ACT_STEM_GAIN:
    /* The pads' own stem level (XZ_UI_LEVEL, 0..1); a level above 0 unmutes, as on the pads. */
-   if(!(model.capabilities&XZ_SHELL_CAP_STEM_GAIN)||a->deck<0||a->deck>=XZ_SHELL_NATIVE_DECKS||a->id<0||a->id>2||a->value<0||a->value>XZ_SHELL_STEM_GAIN_MAX){refuse();break;}
+   if(!(model.capabilities&XZ_SHELL_CAP_STEM_GAIN)||a->deck<0||a->deck>=XZ_SHELL_DECKS||a->id<0||a->id>2||a->value<0||a->value>XZ_SHELL_STEM_GAIN_MAX){refuse();break;}
    ui_action_locked(XZ_UI_LEVEL,a->deck,a->id,(float)a->value/(float)XZ_SHELL_STEM_GAIN_MAX,now);
    break;
   case XZ_SHELL_ACT_STEM_BYPASS:
    /* The panel's own BYPASS (XZ_UI_BYPASS): the stem levels and pad lamps follow as on a pad press. */
-   if(!(model.capabilities&XZ_SHELL_CAP_STEM_BYPASS)||a->deck<0||a->deck>=XZ_SHELL_NATIVE_DECKS){refuse();break;}
+   if(!(model.capabilities&XZ_SHELL_CAP_STEM_BYPASS)||a->deck<0||a->deck>=XZ_SHELL_DECKS){refuse();break;}
    ui_action_locked(XZ_UI_BYPASS,a->deck,0,a->value?1.f:0.f,now);
    break;
   case XZ_SHELL_ACT_STEM_MUTE:
-   if(!(model.capabilities&XZ_SHELL_CAP_STEM_MUTE)||a->deck<0||a->deck>=XZ_SHELL_NATIVE_DECKS||a->id<0||a->id>2||stem_count>=8){refuse();break;}
+   if(!(model.capabilities&XZ_SHELL_CAP_STEM_MUTE)||a->deck<0||a->deck>=XZ_SHELL_DECKS||a->id<0||a->id>2||stem_count>=8){refuse();break;}
    stem_queue[stem_count].deck=a->deck;stem_queue[stem_count].stem=a->id;stem_queue[stem_count].value=a->value!=0;stem_count++;
    __atomic_or_fetch(&ui_requests,XZ_SHELL_UI_STEM_MUTE,__ATOMIC_ACQ_REL);ui_requests_at=now?now:1;
    break;
@@ -4472,7 +4472,9 @@ int xz_shell_runtime_frame(uint16_t *pixels, size_t stride, const struct xz_shel
  model.browse_preview=!!in->browse_preview;
  model.stems_known=in->stems_known;model.stems_on=in->stems_on;
  /* Stem mute state and pad colours from the UI model (the deck's own refresh does not read them). */
- for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++)if(in->stem_muted_known[d]){
+ int stem_decks=model.deck_count==XZ_SHELL_DECKS?XZ_SHELL_DECKS:XZ_SHELL_NATIVE_DECKS;
+ for(int d=XZ_SHELL_NATIVE_DECKS;d<XZ_SHELL_DECKS;d++)model.deck[d].known&=~(K(STEM_MUTE)|K(STEM_BYPASS)|K(STEM_GAIN));
+ for(int d=0;d<stem_decks;d++)if(in->stem_muted_known[d]){
   model.deck[d].stem_muted=(uint8_t)(in->stem_muted[d]&7u);model.deck[d].stem_bypass=in->stem_bypass[d]!=0;
   model.deck[d].known|=K(STEM_MUTE)|K(STEM_BYPASS);
  }
@@ -4492,7 +4494,7 @@ int xz_shell_runtime_frame(uint16_t *pixels, size_t stride, const struct xz_shel
  model.key_format=(int)shell.display.key_display;model.key_feedback=in->key_feedback;model.browse_traffic=in->browse_traffic;
  model.stem_layout_known=in->look_known&&in->stems_overlay>=0&&in->stems_overlay<XZ_SHELL_STEM_LAYOUTS;
  model.stem_layout=model.stem_layout_known?(enum xz_shell_stem_layout)in->stems_overlay:XZ_SHELL_STEMS_HIDDEN;
- for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++)if(in->stem_level_known[d]){
+ for(int d=0;d<stem_decks;d++)if(in->stem_level_known[d]){
   for(int i=0;i<3;i++){float v=in->stem_level[d][i];int g=(int)(v*(float)XZ_SHELL_STEM_GAIN_MAX+.5f);model.deck[d].stem_gain[i]=(uint8_t)(g<0?0:g>XZ_SHELL_STEM_GAIN_MAX?XZ_SHELL_STEM_GAIN_MAX:g);}
   model.deck[d].known|=K(STEM_GAIN);
  }

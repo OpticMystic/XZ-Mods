@@ -348,6 +348,12 @@ def main() -> None:
                     *player_defines(args),
                     "-fPIC","-fvisibility=hidden","-c",str(ROOT/"extra_player.c"),
                     "-o",str(player_object)],check=True)
+    # Its stem levels are read per block on the same workers.
+    stems34_object=args.output.resolve()/"extra-stems-vfp.o"
+    subprocess.run([compiler,"cc","-target","arm-linux-gnueabi.2.13","-mcpu=cortex_a9",
+                    "-mfloat-abi=softfp","-mfpu=vfpv3","-O2","-std=c11","-Wall","-Wextra","-Werror",
+                    "-fPIC","-fvisibility=hidden","-c",str(ROOT/"extra_stems.c"),
+                    "-o",str(stems34_object)],check=True)
     transport_object=args.output.resolve()/"usb-transport.o"
     subprocess.run([compiler,"cc","-target","arm-linux-gnueabi.2.13","-mcpu=cortex_a9",
                     "-O2","-std=c11","-Wall","-Wextra","-Werror","-fPIC","-fvisibility=hidden",
@@ -409,7 +415,7 @@ def main() -> None:
                "-fvisibility=hidden", "-Wl,--no-undefined", "-Wl,-z,nodelete",
                "-Wl,-T," + str(ROOT / "xz-relocations.ld"),
                str(ROOT / "runtime.c"), str(ROOT / "crash_record.c"), str(ROOT / "kernel_guard.c"), str(ROOT / "core_use.c"), str(ROOT / "games_gate.c"), str(ROOT / "xz_thread.c"), str(ROOT / "usb_probe.c"), str(ROOT / "usb_release.c"), str(ROOT / "cue/cue.c"), str(ROOT / "cue/native.c"),
-               str(ROOT / "deck_select.c"), str(ROOT / "extra_decks.c"), str(ROOT / "extra_cue_store.c"), str(ROOT / "tracklist.c"), str(ROOT / "tracklist_file.c"), str(ROOT / "tracklist_runtime.c"), str(ROOT / "classic_load.c"), str(ROOT / "classic_popup.c"), str(ROOT / "stock_dialog.c"),
+               str(ROOT / "deck_select.c"), str(ROOT / "extra_decks.c"), str(stems34_object), str(ROOT / "extra_cue_store.c"), str(ROOT / "tracklist.c"), str(ROOT / "tracklist_file.c"), str(ROOT / "tracklist_runtime.c"), str(ROOT / "classic_load.c"), str(ROOT / "classic_popup.c"), str(ROOT / "stock_dialog.c"),
                str(player_object), str(ROOT / "anlz_extra.c"), str(transport_object),
                str(ROOT / "doom/native_bridge.c"),
                str(ROOT / "kart/xz_kart_input.c"), str(ROOT / "kart/xz_kart_runtime.c"),

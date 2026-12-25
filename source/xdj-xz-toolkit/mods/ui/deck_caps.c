@@ -9,7 +9,8 @@
 
 /* What the software players on decks 3 and 4 run beyond the display: the shared beat jump resolver with the
    saved sizes and both pages, and the Gate Cue and Smart Cue policies from the same settings snapshot
-   (extra_player.c, ui/beat_jump.c; parity-evidence/REPORT.md fixes 1 and 3). */
+   (extra_player.c, ui/beat_jump.c; parity-evidence/REPORT.md fixes 1 and 3). Prepared stems play there too wherever
+   decks 1 and 2 have the stem engine (extra_stems.c). */
 #define XZ_DECK34_PARITY (XZ_DECK_CAN_BEAT_JUMP|XZ_DECK_CAN_GATE_CUE|XZ_DECK_CAN_SMART_CUE)
 
 static const unsigned deck34_now=XZ_DECK_CAN_DISPLAY|XZ_DECK_CAN_PLAYING_KEY|XZ_DECK_CAN_KEY_SYNC;
@@ -27,7 +28,7 @@ static unsigned engine(const struct xz_ui_model *m, int deck, uint32_t ready_bit
 unsigned xz_deck_caps(const struct xz_ui_model *m, int deck) {
  if(!m||deck<0||deck>3)return 0;
  /* Decks 3 and 4 have these whenever they play, connected now or not. */
- if(deck>=2)return deck34_now|XZ_DECK34_PARITY|(m->deck[deck].ram.supported?XZ_DECK_CAN_RAM:0u);
+ if(deck>=2)return deck34_now|XZ_DECK34_PARITY|(xz_ui_usb_engine(m)?XZ_DECK_CAN_STEMS:0u)|(m->deck[deck].ram.supported?XZ_DECK_CAN_RAM:0u);
  /* Native beat jump interception and the display settings are part of the runtime itself. */
  unsigned caps=XZ_DECK_CAN_BEAT_JUMP|XZ_DECK_CAN_PLAYING_KEY|XZ_DECK_CAN_DISPLAY;
  /* The rest light only once the runtime reports them (refresh_local's ready bits and engine states). */
@@ -45,7 +46,7 @@ const char *xz_deck_cap_reason(const struct xz_ui_model *m, int deck, unsigned f
  if(!m||deck<0||deck>3||(xz_deck_caps(m,deck)&feature))return NULL;
  if(deck>=2){
   switch(feature){
-  case XZ_DECK_CAN_STEMS:return "Decks 3 and 4 have no stems.";
+  case XZ_DECK_CAN_STEMS:return "This USB loader has no stem engine.";
   case XZ_DECK_CAN_RAM:return "The software RAM engine is missing.";
   default:return "Not on decks 3 and 4 in this version.";
   }

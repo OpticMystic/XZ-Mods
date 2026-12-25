@@ -134,6 +134,28 @@ its exact caller, scene, dimensions, pitch, and lifecycle on hardware before
 claiming the inline screen works. `xz_inline_proof_v1` and
 `xz_prepared_proof_v1` expose bounded read-only diagnostic counters.
 
+## Decks 3 and 4
+
+The software decks (`extra_player.c`) decode their own track, so the frame every output sample comes from is known.
+Their stems (`extra_stems.c`) use the same stream and store as above through `xz_oc_stream_open_owned`:
+
+- The stream lines up from the track file, opened with the deck's own reader mode, when the track loads. No played audio
+  is needed and none checks it later. A lossless track is tried at offset 0 first; an MP3 gets the full search.
+- Store only: no windows and no RAM copy of the files, so a loaded deck costs its pool share and no 12 MiB of windows.
+  The claim stays PRELOAD, so engaged decks 1 and 2 keep their priority in the arbiter.
+- With no windows, a block the store does not hold is played as a prepared stream plays one with no window: the levels
+  held for up to 1.5 s (quiet, with a stem fully muted), then the whole track. So the store takes the segment after the
+  playhead without the slide margin (`overcue_flat.h` `next_first`): with the margin a deck reached the last segment of
+  a track longer than its grant before the store had taken it. `tests/verify_extra_stems.py` plays a muted deck across
+  every segment edge of such a track, forward and in reverse.
+- The mix happens at the deck's source frames, below tempo, scratch, reverse, loops and Master Tempo, in runs of at
+  most 128 frames inside one render block. A level change moves over 128 frames as they play, in either direction; with
+  Master Tempo the stretcher mixes its cached source again and crossfades into it, without reading the file again.
+- Deck workers only call `commit`, `begin`, `hint`, `mix` and `end`: atomics, one futex wake at a load, no lock,
+  allocation, file or wait. `tests/verify_extra_stems.py` counts any such call, and compares a deck with its vocals
+  muted sample for sample with a file that has none through seeks, loops, cues, tempo, scratch and reverse.
+- Prepared OverCue sets only: no live stems, no RX3 or AZ sets, no STEMS waveform on these decks.
+
 ## Live stems (off by default, not in a release)
 
 With `XZ_MODS_LIVE_STEMS=1` (or `auto`) a track that has no prepared set on its stick can get stems from a
