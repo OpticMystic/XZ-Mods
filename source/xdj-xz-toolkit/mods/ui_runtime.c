@@ -3937,15 +3937,15 @@ int xz_ui_runtime_extra_pad(const struct xz_extra_deck_event *e) {
     /* A route that went took its releases with it. */
     uint32_t epoch=xz_extra_decks_epoch?xz_extra_decks_epoch():0;
     if(epoch!=extra_pads_epoch){extra_pads_epoch=epoch;memset(&extra_pads,0,sizeof extra_pads);}
-    struct xz_extra_stem_controls c;
-    int have=xz_extra_stems_controls(e->deck,&c),toggle;
+    struct xz_extra_stem_controls c={0};
+    int have=xz_extra_stems_controls(e->deck,&c),toggle=-1;
     int active=have&&c.on_track&&(model.enabled&XZ_UI_STEM)&&event.mode_button!=3&&
         !(model.jump.enabled&&event.pad_page==3&&event.pad>=0);
     extra_pads.bank=model.stem_bank;extra_pads.order=model.stem_order;extra_pads.count[e->deck]=3;
     if(have)extra_pads.muted[e->deck]=c.muted;
     int consumed=xz_stem_control_event(&extra_pads,&event,active,model.stem_page,model.shift_pages,&toggle);
-    if(toggle==XZ_STEM_PAD_BYPASS)(void)xz_extra_stems_set_bypass(e->deck,c.generation,!c.bypass);
-    else if(toggle>=0)(void)xz_extra_stems_set_mute(e->deck,c.generation,(unsigned)toggle,(extra_pads.muted[e->deck]>>toggle)&1u);
+    if(have&&toggle==XZ_STEM_PAD_BYPASS)(void)xz_extra_stems_set_bypass(e->deck,c.generation,!c.bypass);
+    else if(have&&toggle>=0)(void)xz_extra_stems_set_mute(e->deck,c.generation,(unsigned)toggle,(extra_pads.muted[e->deck]>>toggle)&1u);
     pthread_mutex_unlock(&ui_mutex);
     return consumed;
 }

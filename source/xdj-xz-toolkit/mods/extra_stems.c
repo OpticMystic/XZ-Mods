@@ -141,6 +141,7 @@ static uint32_t prepare(void *context, int deck, const char *path, uint32_t rate
    return token;
   }
   pthread_mutex_unlock(&lock);
+  if (!__atomic_load_n(&running, __ATOMIC_ACQUIRE)) return 0;
   xz_wake_set(&changed); nap(5); /* the worker closes one */
  }
 }
@@ -170,14 +171,23 @@ static unsigned let_go(void *unused, int slot, uint32_t stop) {
  unsigned asked = 0;
  if (slot < 1 || slot > 2) return 0;
  __atomic_add_fetch(&stick_stops[slot - 1], 1, __ATOMIC_ACQ_REL);
- pthread_mutex_lock(&lock); /* no stream is closed while it is on a track and this is held */
- for (unsigned i = 0; i < DECKS; i++) for (unsigned k = 0; k < 2; k++) {
-  struct xz_oc_stream *s = __atomic_load_n(&decks[i].track[k].stream, __ATOMIC_SEQ_CST);
-  if (!s) continue;
-  xz_oc_stream_source_gone(s, stick_prefix[slot - 1], let_go_answer, stop << 2 | (uint32_t)(slot - 1) << 1 | i);
-  asked++;
+ pthread_mutex_lock(&lock); /* no stream is closed while it is on a track or in dying[] and this is held */
+ for (unsigned i = 0; i < DECKS; i++) {
+  for (unsigned k = 0; k < 2; k++) {
+   struct xz_oc_stream *s = __atomic_load_n(&decks[i].track[k].stream, __ATOMIC_SEQ_CST);
+   if (!s) continue;
+   xz_oc_stream_source_gone(s, stick_prefix[slot - 1], let_go_answer, stop << 2 | (uint32_t)(slot - 1) << 1 | i);
+   asked++;
+  }
+  for (unsigned j = 0; j < DYING; j++) {
+   struct xz_oc_stream *s = decks[i].dying[j];
+   if (!s) continue;
+   xz_oc_stream_source_gone(s, stick_prefix[slot - 1], let_go_answer, stop << 2 | (uint32_t)(slot - 1) << 1 | i);
+   asked++;
+  }
  }
  pthread_mutex_unlock(&lock);
+ xz_wake_set(&changed);
  return asked;
 }
 
@@ -219,16 +229,18 @@ static void open_track(unsigned deck) {
 /* Takes off what no longer plays, then closes it once the deck worker is outside. */
 static void retire(unsigned deck, int all) {
  struct stem_deck *d = &decks[deck];
- struct xz_oc_stream *closing[DYING]; unsigned n = 0;
+ struct xz_oc_stream *closing[DYING + 2]; unsigned n = 0;
  pthread_mutex_lock(&lock);
+ for (unsigned i = 0; i < DYING; i++) if (d->dying[i]) { closing[n++] = d->dying[i]; d->dying[i] = NULL; }
  const struct track *now = on_deck(d);
  for (unsigned i = 0; i < 2; i++) {
   struct track *t = &d->track[i];
   if (!all && t == now) continue;
+  struct xz_oc_stream *s = __atomic_exchange_n(&t->stream, NULL, __ATOMIC_SEQ_CST);
+  if (s) closing[n++] = s;
   /* Off by the switch: the track stays offered, and opens again when stems come back. */
-  if (take_off(d, t) && all) { t->tried = 0; t->state = XZ_AUDIO_DISABLED; }
+  if (all) { t->tried = 0; t->state = XZ_AUDIO_DISABLED; }
  }
- for (unsigned i = 0; i < DYING; i++) if (d->dying[i]) { closing[n++] = d->dying[i]; d->dying[i] = NULL; }
  pthread_mutex_unlock(&lock);
  if (!n) return;
  while (load32(&d->users)) nap(1); /* a block of a deck worker: well under a pass */
@@ -266,13 +278,13 @@ void xz_extra_stems_stop(void) {
  pthread_join(worker, NULL); created = 0;
 }
 void xz_extra_stems_set_enabled(int on) {
+ int want = !!on;
  pthread_mutex_lock(&lock);
  int before = __atomic_load_n(&enabled, __ATOMIC_ACQUIRE);
- if (before && !on) for (unsigned i = 0; i < DECKS; i++) for (unsigned k = 0; k < 2; k++) neutral(&decks[i].track[k]);
+ if (before && !want) for (unsigned i = 0; i < DECKS; i++) for (unsigned k = 0; k < 2; k++) neutral(&decks[i].track[k]);
+ if (before != want) __atomic_store_n(&enabled, want, __ATOMIC_RELEASE);
  pthread_mutex_unlock(&lock);
- if (before == !!on) return;
- __atomic_store_n(&enabled, !!on, __ATOMIC_RELEASE);
- xz_wake_set(&changed);
+ if (before != want) xz_wake_set(&changed);
 }
 
 /* ---- interfaces ---- */

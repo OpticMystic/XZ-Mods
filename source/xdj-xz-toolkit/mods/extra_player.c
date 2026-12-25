@@ -958,8 +958,10 @@ static void stem_track(struct deck *d,uint32_t token){
 static void stem_begin(struct deck *d){
  struct stem_mix *m=&d->stem;
  m->block.stream=NULL;m->block.active=0;stem_forget(d);
+ for(unsigned i=0;i<XZ_XP_STEMS;i++)m->block.level[i]=1;
  if(d->stems)d->stems->begin(d->stems->context,d->index,&m->block);
- if(!m->block.stream){for(unsigned i=0;i<XZ_XP_STEMS;i++)m->applied[i]=1;m->raw_count=0;}
+ if(!m->block.active)for(unsigned i=0;i<XZ_XP_STEMS;i++)m->applied[i]=1;
+ if(!m->block.stream)m->raw_count=0;
 }
 static void stem_end(struct deck *d){
  if(d->stems)d->stems->end(d->stems->context,d->index,&d->stem.block);
@@ -1277,7 +1279,7 @@ static int render_source(struct deck *d, double rate) {
   }
   /* Other stem levels: the stretcher mixes its cached source again (stretch_read keeps the track's frames) and its next
      grain crossfades into it, so a mute is heard within a hop instead of after the whole cached lead. */
-  if(d->stem.block.stream&&memcmp(d->stem.heard,d->stem.block.level,sizeof d->stem.heard)){
+  if(memcmp(d->stem.heard,d->stem.block.level,sizeof d->stem.heard)){
    d->stretch.source_count=0;memcpy(d->stem.heard,d->stem.block.level,sizeof d->stem.heard);
   }
   d->stretch.period=loop_out>loop_in?(double)(loop_out-loop_in):0;
@@ -1954,8 +1956,9 @@ static void stem_hint(struct deck *d){
  struct xz_xp_stem_block block;d->stems->begin(d->stems->context,d->index,&block);
  if(!block.stream){m->anchored=NULL;return;}
  unsigned n=0;int32_t anchor[XZ_XP_STEM_ANCHORS]={0};
- anchor[n++]=0;anchor[n++]=(int32_t)d->cue;
- for(unsigned i=0;i<XZ_EXTRA_HOT_CUES&&n<XZ_XP_STEM_ANCHORS;i++)if(d->hot[i].set)anchor[n++]=(int32_t)d->hot[i].at;
+ anchor[n++]=0;
+ if(d->cue<=INT32_MAX)anchor[n++]=(int32_t)d->cue;
+ for(unsigned i=0;i<XZ_EXTRA_HOT_CUES&&n<XZ_XP_STEM_ANCHORS;i++)if(d->hot[i].set&&d->hot[i].at<=INT32_MAX)anchor[n++]=(int32_t)d->hot[i].at;
  /* Only news: the store must never see the list half written while nothing changed. */
  int same=m->anchored==block.stream&&m->anchors==n&&!memcmp(m->anchor,anchor,sizeof anchor);
  memcpy(m->anchor,anchor,sizeof anchor);m->anchors=n;m->anchored=block.stream;

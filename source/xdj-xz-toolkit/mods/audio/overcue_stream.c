@@ -1403,7 +1403,7 @@ size_t xz_oc_stream_mix4_trace(struct xz_oc_stream *s,float *pcm,size_t frames,i
     __atomic_store_n(&s->desired,position,__ATOMIC_RELEASE);
     {uint32_t k=s->seen_count%8u;s->seen_position[k]=position;s->seen_frames[k]=(uint32_t)frames;__atomic_store_n(&s->seen_count,s->seen_count+1u,__ATOMIC_RELAXED);}
     int expected=0;
-    if(__atomic_compare_exchange_n(&s->capture_state,&expected,1,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)){
+    if(!s->owned&&__atomic_compare_exchange_n(&s->capture_state,&expected,1,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)){
         capture_add(&s->capture,pcm,frames,position);
         __atomic_store_n(&s->capture_state,s->capture.count>=1024?2:0,__ATOMIC_RELEASE);
     }
@@ -1438,7 +1438,7 @@ size_t xz_oc_stream_mix4_trace(struct xz_oc_stream *s,float *pcm,size_t frames,i
     /* A live stream has no windows: what the store does not hold is played as the full mix, at once. */
     struct window *w=NULL;
     if(!use_flat&&!s->live){
-        w=find_window(s,&requested,at,span,switching);
+        if(!s->owned)w=find_window(s,&requested,at,span,switching);
         /* Short of a second ahead, a prepared stream's store still mixes a block it holds when no window does,
            rather than the full mix: just after a cue the windows are not decoded yet (unit, r204: PLAY a second
            after a seek, 30,283 one-frame blocks without stems while the store held them). A live stream keeps
@@ -1459,7 +1459,7 @@ size_t xz_oc_stream_mix4_trace(struct xz_oc_stream *s,float *pcm,size_t frames,i
         fallback=1;
         if(!paused_hold)__atomic_fetch_add(&s->misses,1,__ATOMIC_RELAXED);
         if(!error)__atomic_store_n(&s->state,XZ_OC_BUFFERING,__ATOMIC_RELEASE);
-        if(!error&&!s->live)w=find_window(s,&old,at,span,0);
+        if(!error&&!s->live&&!s->owned)w=find_window(s,&old,at,span,0);
         requested=old;memcpy(applied,previous,sizeof(applied));
         if(out)out[3]|=2;
         if((plan_masks(&old)||s->live)&&!w){
@@ -1575,7 +1575,7 @@ void xz_oc_stream_status(struct xz_oc_stream *s,struct xz_oc_status *out){
     }
 }
 int xz_oc_stream_neutral(const struct xz_oc_stream *s){
-    if(!s||__atomic_load_n(&s->capture_state,__ATOMIC_ACQUIRE)!=3||
+    if(!s||(!s->owned&&__atomic_load_n(&s->capture_state,__ATOMIC_ACQUIRE)!=3)||
        __atomic_load_n(&s->request_masks,__ATOMIC_ACQUIRE)||
        __atomic_load_n(&s->starved,__ATOMIC_RELAXED))return 0;
     for(unsigned r=0;r<stem_count(s);r++)if(__atomic_load_n(&s->previous_levels[r],__ATOMIC_RELAXED)!=UINT32_C(0x3f800000))return 0;
