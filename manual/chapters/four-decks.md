@@ -279,7 +279,7 @@ modern:mixer-3-2 Mixer order 3 1 2 4, left side on deck 3
 modern:browse-3-2 BROWSE: the four-deck strip shows the marks and the title on each deck
 ```
 
-Stem buttons show in a half row under a deck's waveform while the deck's track has prepared stems, on all four decks. A deck without stems shows no stem buttons and its waveform keeps the whole lane.
+Stem buttons show in a half row under a deck's waveform while the deck's track has prepared stems, on all four decks. Tap a button to mute its stem, or slide sideways on it to set the stem's level from 0 to 100 %. A deck without stems shows no stem buttons and its waveform keeps the whole lane.
 
 **STEMS** in the top bar shows or hides the stem buttons on all four lanes: one tap hides them, the next shows them. The screen says **STEM BUTTONS HIDDEN** or **STEM BUTTONS SHOWN**, and **STEMS** is lit while they show. Your 2 DECKS stem layout does not apply here and does not change. See [Stems](stems).
 
