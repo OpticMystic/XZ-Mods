@@ -372,8 +372,14 @@ static void ram_four(uint16_t *pixels){
 }
 static int unlock_hook(void *window){
     xz_native_raw_skin_before_unlock(window);
-    if(stock_dialog_up()||(xz_stock_counter_ids&&(xz_stock_counter_ids(NULL)&(1u<<(unsigned)footer.deck))))memset(&footer,0,sizeof footer);
-    if(footer.hw==(uintptr_t)window&&footer.thread==(uintptr_t)pthread_self()&&footer.pixels){
+    /* Stock unlocks every window it draws through here, several each frame. Only the unlock of the overview this
+       thread captured asks whether a stock window or a counter error has its place: until 2026-12-25 every unlock
+       asked both questions (two observations, stock_dialog.c) before it looked at the window. */
+    int footer_due=footer.pixels&&footer.hw==(uintptr_t)window&&footer.thread==(uintptr_t)pthread_self();
+    if(footer_due&&(stock_dialog_up()||(xz_stock_counter_ids&&(xz_stock_counter_ids(NULL)&(1u<<(unsigned)footer.deck))))){
+        memset(&footer,0,sizeof footer);footer_due=0;
+    }
+    if(footer_due){
         uint32_t values[16];
         if(!xz_read_memory((uint32_t)footer.gr,values,sizeof(values))&&values[7]==footer.hw&&
            (values[0]&65535)==300&&(values[0]>>16)==34&&values[2]==9){

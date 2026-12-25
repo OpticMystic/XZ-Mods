@@ -23,7 +23,7 @@ static struct fake_dfb *directfb_interface;
 #define DSFLIP_BLIT 2u
 #define DSFLIP_ONSYNC 4u
 #define DSFLIP_WAITFORSYNC 5u
-enum {W=800,H=480,PERIOD_US=16240,MOD=0x8000}; /* stock pixels are below MOD, mod pixels at or above it */
+enum {W=800,H=480,PERIOD_US=16240,MOD=0x8000,IDLE_US=(XZ_CLASSIC_FLIP_IDLE_MS+10u)*1000u}; /* stock pixels are below MOD, mod pixels at or above it */
 static uint16_t buffers[2][W*H],truth[W*H]; /* truth: what stock alone would show */
 static int front,overlay_up,mods_draw=1,wave_on;
 static uint64_t now_us=5000000;
@@ -42,7 +42,8 @@ static int framebuffer_presenter_started=1,primary_60hz_presenter_started;
 static void *mods_render=(void*)1;
 static uint32_t flip_count;
 static uint32_t classic_front_stale;
-static volatile uint32_t classic_paints,classic_patches,classic_restores;
+static volatile uint32_t classic_paints,classic_patches,classic_restores,classic_touched;
+static uint32_t classic_input_ms; /* the last touch event (xz_directfb_hook.c classic_input_seen) */
 static uint32_t xz_kart_primary_display_proof_v1[16],diagnostic_primary_logged;
 static int diagnostic_primary_active(int o){(void)o;return 0;}
 static int diagnostic_writer_claim(unsigned w){(void)w;return 1;}
@@ -118,10 +119,12 @@ static void fresh(void){
 /* A play frame as stock may publish it: the waveform, both time counters, two meters. */
 static const struct {int x,y,w,h;} play_frame[5]={{131,18,536,268},{100,350,120,40},{500,350,120,40},{700,60,80,100},{700,180,80,100}};
 struct rate {double fps;unsigned waits,paints;uint64_t copied;};
+static int touching; /* a finger on the panel: an input event before every frame */
 static struct rate play(unsigned frames,unsigned per_frame,unsigned draw_us){
  waits=paints=0;copied=0;uint64_t begun=now_us;
  for(unsigned f=0;f<frames;f++){
   uint64_t due=begun+(uint64_t)(f+1)*PERIOD_US;
+  if(touching)classic_input_ms=wallclock_ms();
   for(unsigned i=0;i<per_frame;i++){now_us+=draw_us/per_frame;stock_flip(box(play_frame[i].x,play_frame[i].y,play_frame[i].w,play_frame[i].h),DSFLIP_BLIT);}
   if(now_us<due)now_us=due; /* stock's own frame clock */
  }
@@ -139,32 +142,54 @@ int main(void){
    after[n]=play(60,n,3000);check_panel("play");
    printf("stems %s, %u flips a frame: whole-surface sync %.1f fps -> dirty regions %.1f fps (%u waits, %u paints)\n",
     stems?"shown":"hidden",n,before[n].fps,after[n].fps,after[n].waits,after[n].paints);
-   assert(!after[n].waits&&after[n].fps>61.0&&after[n].paints<=32);
+   /* Nobody touches the panel: the controls repaint every seventh frame (100 ms), not every second one. */
+   assert(!after[n].waits&&after[n].fps>61.0&&after[n].paints>=7&&after[n].paints<=11);
    assert(after[n].copied<before[n].copied/2);
   }
  }
  assert(before[3].fps<21&&before[5].fps<13);
+ /* A finger on the panel: the short period, for press feedback; ACTIVE after the last event, the long one again. */
+ wave_on=0;touching=1;struct rate touched=play(60,3,3000);check_panel("play, touched");touching=0;
+ printf("3 flips a frame: %u paints a second untouched, %u touched\n",after[3].paints,touched.paints);
+ assert(!touched.waits&&touched.fps>61.0&&touched.paints>=26&&touched.paints<=32);
+ now_us+=(uint64_t)XZ_CLASSIC_FLIP_ACTIVE_MS*1000u;
+ {struct rate later=play(60,3,3000);assert(later.paints>=7&&later.paints<=11);check_panel("play, released");}
+ assert(xz_classic_flip_period(1000,0)==XZ_CLASSIC_FLIP_IDLE_MS&&xz_classic_flip_period(1000,1000)==XZ_CLASSIC_FLIP_PERIOD_MS);
+ assert(xz_classic_flip_period(1000+XZ_CLASSIC_FLIP_ACTIVE_MS-1,1000)==XZ_CLASSIC_FLIP_PERIOD_MS);
+ assert(xz_classic_flip_period(1000+XZ_CLASSIC_FLIP_ACTIVE_MS,1000)==XZ_CLASSIC_FLIP_IDLE_MS);
+ assert(xz_classic_flip_period(900,1000)==XZ_CLASSIC_FLIP_IDLE_MS); /* a clock step back is not a touch */
 
  /* A region away from every control: stock's own call, untouched, with no paint and no capture. */
  fresh();stock_flip(box(0,0,800,18),DSFLIP_BLIT);unsigned p=paints,c=captures;
  assert(stock_flip(box(200,60,50,50),0x100)==19);
  assert(call_count==1&&!calls[0].whole&&calls[0].flags==0x100&&calls[0].region.x1==200&&calls[0].region.y2==109);
  assert(paints==p&&captures==c);check_panel("untouched region");
+ /* Still untouched 40 ms later, past the short period: nobody touched the panel, so no paint and no surface lock. */
+ classic_input_ms=0;now_us+=40000;stock_flip(box(200,60,50,50),DSFLIP_BLIT);
+ assert(call_count==1&&paints==p&&captures==c);check_panel("untouched region, 40 ms");
  /* Touching a control repaints it first, even within the period, and the panel never shows stock under it. */
- stock_flip(box(50,100,100,100),DSFLIP_BLIT);assert(paints==p+1&&captures==c+1);check_panel("over a control");
+ unsigned t=classic_touched;
+ stock_flip(box(50,100,100,100),DSFLIP_BLIT);assert(paints==p+1&&captures==c+1&&classic_touched==t+1);check_panel("over a control");
  for(unsigned i=0;i<call_count;i++)assert(!(calls[i].flags&DSFLIP_WAITFORSYNC));
  /* A control changing outside the region reaches the panel with the next due paint. */
- mods_count=4;mods_rect[3]=box(140,22,500,206);now_us+=40000;stock_flip(box(700,400,20,20),DSFLIP_BLIT);check_panel("picker opens");
- mods_count=3;now_us+=40000;stock_flip(box(700,400,20,20),DSFLIP_BLIT);check_panel("picker closes");
+ mods_count=4;mods_rect[3]=box(140,22,500,206);now_us+=IDLE_US;stock_flip(box(700,400,20,20),DSFLIP_BLIT);check_panel("picker opens");
+ assert(classic_touched==t+1); /* a paint the clock asked for */
+ mods_count=3;now_us+=IDLE_US;stock_flip(box(700,400,20,20),DSFLIP_BLIT);check_panel("picker closes");
+ /* The same change after a touch: on the panel within the short period. */
+ classic_input_ms=wallclock_ms();p=paints;
+ mods_count=4;mods_rect[3]=box(140,22,500,206);now_us+=40000;stock_flip(box(700,400,20,20),DSFLIP_BLIT);
+ assert(paints==p+1);check_panel("picker opens under a finger");
+ mods_count=3;now_us+=40000;stock_flip(box(700,400,20,20),DSFLIP_BLIT);assert(paints==p+2);check_panel("picker closes under a finger");
+ classic_input_ms=0;
  /* A new set of rectangles is copied whole even inside the period of the last large copy. */
- now_us+=40000;stock_flip(box(700,400,20,20),DSFLIP_BLIT);four_decks();stock_flip(box(300,0,20,20),DSFLIP_BLIT);check_panel("four decks at once");
+ now_us+=IDLE_US;stock_flip(box(700,400,20,20),DSFLIP_BLIT);four_decks();stock_flip(box(300,0,20,20),DSFLIP_BLIT);check_panel("four decks at once");
 
  /* The UI lock is busy: stock's call goes out as it is; the next flip repairs every control. */
  fresh();mods_draw=0;stock_flip(box(0,100,200,100),7);
  assert(call_count==1&&calls[0].flags==7&&!calls[0].whole);
  mods_draw=1;stock_flip(box(700,400,20,20),DSFLIP_BLIT);check_panel("after a busy paint");
  /* A frame whose extent is unknown is published whole, as before. */
- fresh();unknown_extent=1;now_us+=40000;stock_flip(box(700,400,20,20),DSFLIP_BLIT);
+ fresh();unknown_extent=1;now_us+=IDLE_US;stock_flip(box(700,400,20,20),DSFLIP_BLIT);
  assert(call_count==1&&calls[0].whole&&calls[0].flags==(DSFLIP_BLIT|DSFLIP_WAITFORSYNC));unknown_extent=0;
 
  /* MODERN, MODS or VJ on the panel: stock flips are held back while the presenter writes the scan-out. The first
@@ -192,7 +217,7 @@ int main(void){
  /* Large control closes inside PERIOD while stock keeps flipping another control (top bar): the
     retired rectangle must still be blitted once so no ghost stays on the panel. */
  fresh();
- mods_count=4;mods_rect[3]=box(140,22,500,206);now_us+=40000;
+ mods_count=4;mods_rect[3]=box(140,22,500,206);now_us+=IDLE_US;
  stock_flip(box(700,400,20,20),DSFLIP_BLIT);check_panel("picker open before quick close");
  mods_count=3;now_us+=5000; /* inside 33 ms PERIOD */
  stock_flip(box(0,0,800,18),DSFLIP_BLIT); /* touches top bar: repaints, picker in overlay_before only, large=0 */
@@ -201,7 +226,7 @@ int main(void){
  check_panel("picker closed inside period");
 
  /* Unknown extent on a partial flip without DSFLIP_BLIT: promotion must add DSFLIP_BLIT so it never swaps. */
- fresh();unknown_extent=1;now_us+=40000;
+ fresh();unknown_extent=1;now_us+=IDLE_US;
  {int kept=back;stock_flip(box(700,400,20,20),0);
   assert(call_count==1&&calls[0].whole&&(calls[0].flags==(DSFLIP_BLIT|DSFLIP_WAITFORSYNC))&&back==kept);}
  /* Unknown extent on a real whole-surface swap (region==NULL, flags==0): swaps and invalidates painted state. */
@@ -224,12 +249,22 @@ int main(void){
   assert(s.rect[1].x1==790&&s.rect[1].y1==470&&s.rect[1].x2==799&&s.rect[1].y2==479);
   xz_classic_flip_paint_done(&s,1,NULL,2,110);assert(s.count==-1);
   xz_classic_flip_paint_done(&s,1,dirty,-5,120);assert(s.count==-1);
+  /* Unknown rectangles, an invalid region and the whole surface all reach a control. */
+  struct xz_mods_rect away={400,300,420,320};
+  assert(xz_classic_flip_touches(&s,&away)&&xz_classic_flip_paints(&s,&away,121,XZ_CLASSIC_FLIP_IDLE_MS));
+  xz_classic_flip_paint_done(&s,1,dirty,3,130);
+  assert(!xz_classic_flip_touches(&s,&away)&&xz_classic_flip_touches(&s,NULL)&&xz_classic_flip_touches(&s,&inv));
+  assert(!xz_classic_flip_paints(&s,&away,130+XZ_CLASSIC_FLIP_IDLE_MS-1,XZ_CLASSIC_FLIP_IDLE_MS));
+  assert(xz_classic_flip_paints(&s,&away,130+XZ_CLASSIC_FLIP_IDLE_MS,XZ_CLASSIC_FLIP_IDLE_MS));
+  assert(xz_classic_flip_paints(&s,&away,130+XZ_CLASSIC_FLIP_PERIOD_MS,XZ_CLASSIC_FLIP_PERIOD_MS));
+  assert(xz_classic_flip_paints(&s,&away,129,XZ_CLASSIC_FLIP_IDLE_MS)); /* the clock stepped back */
  }
 
  /* Random stock regions, control sets, busy paints and pauses. After any flip that painted, the panel is exact. */
  fresh();srand(1);unsigned exact=0;int broken=0;
  for(int i=0;i<4000;i++){
-  if(rand()%40==0){if(rand()%2)two_decks();else four_decks();now_us+=40000;}
+  if(rand()%40==0){if(rand()%2)two_decks();else four_decks();now_us+=IDLE_US;}
+  if(rand()%300==0)classic_input_ms=rand()%2?wallclock_ms():0;
   mods_draw=rand()%25!=0;now_us+=(uint64_t)(rand()%9000);
   int w=1+rand()%300,h=1+rand()%200;p=paints;
   if(rand()%200==0)stock_whole(DSFLIP_BLIT);else stock_flip(box(rand()%(W-w),rand()%(H-h),w,h),DSFLIP_BLIT);
@@ -239,6 +274,6 @@ int main(void){
   if(!broken&&(paints!=p||i%8==0)&&old_count==mods_count&&!memcmp(old_rect,mods_rect,sizeof(struct xz_mods_rect)*(size_t)mods_count)){check_panel("random");exact++;}
  }
  assert(exact>1000);
- printf("PASS CLASSIC partial flips: stock's own regions and flags, no blank waits, controls exact on the panel in %u random states, one whole flip after MODERN\n",exact);
+ printf("PASS CLASSIC partial flips: stock's own regions and flags, no blank waits, unasked repaints 100 ms apart untouched and 33 ms under a finger, controls exact on the panel in %u random states, one whole flip after MODERN\n",exact);
  return 0;
 }

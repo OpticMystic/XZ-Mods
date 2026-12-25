@@ -82,7 +82,12 @@ struct xz_extra_route_status xz_extra_decks_route_status(void){
  struct xz_extra_route_status s={0};s.state=fixture.route_up?XZ_EXTRA_ROUTE_READY:XZ_EXTRA_ROUTE_NOT_DETECTED;return s;
 }
 static int stock_lock_fixture(void *w,void **pixels,int *pitch){assert(w==(void*)(uintptr_t)GR);*pixels=surface;*pitch=1072;return 0;}
-static int stock_unlock_fixture(void *w){assert(w==(void*)(uintptr_t)HW);return 0;}
+static int other_window; /* stock unlocks a window that is neither the waveform nor a captured overview */
+static int stock_unlock_fixture(void *w){assert(other_window||w==(void*)(uintptr_t)HW);return 0;}
+/* The stock-window observer (stock_dialog.c): each ask is 9 guarded reads, 18 system calls on the unit. */
+static unsigned dialog_asks;
+int xz_stock_dialog_active(void){dialog_asks++;return 0;}
+unsigned xz_stock_counter_ids(uint32_t out[2]){(void)out;dialog_asks++;return 0;}
 static int stem_layout(void){return stems;}
 static int render_rows(void *context,uint16_t *rows,size_t count,size_t stride,int width,int height){
  (void)context;(void)stride;(void)width;(void)height;renders++;for(size_t i=0;i<count;i++)rows[i]=0x07e0;return 1;
@@ -197,5 +202,12 @@ int main(void){
  frame(10080);assert(stock_rows(0,267)&&!xz_native_play_notice(&fixture,10080,said));
  sides(1,1,0);frame(10096);assert(banner_pixels()==plain);
  puts("PASS notices: nothing on the wave surface; a refusal reaches the top-bar text, a quiet one nowhere");
+
+ /* Stock unlocks every window it draws through the hook. One that is not an overview this thread captured goes
+    straight to stock: no stock-window observation, where every unlock used to make two. */
+ {unsigned asked=dialog_asks;other_window=1;
+  for(uintptr_t w=0x7000;w<0x7040;w+=4)assert(unlock_hook((void*)w)==0);
+  other_window=0;assert(dialog_asks==asked);}
+ puts("PASS an unrelated window's unlock asks nothing about stock windows");
  return 0;
 }
