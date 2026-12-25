@@ -27,6 +27,7 @@ extern void xz_extra_thread_load_priority(int begin,int saved[2]) __attribute__(
 /* Outside the platform branch: late_trail.h has empty stand-ins off Linux, and the Windows-host test builds
    (tests/verify_sync_engine.py, tests/verify_user_bugs36.py) compile the step that uses them. */
 #include "late_trail.h"
+#include "xz_thread.h"
 extern struct xz_late_trail xz_extra_late_trail[];
 /* One timed part of the worker's step, for the stall line (late_trail.h). */
 #define XP_PART(n) do{uint64_t part_now=xz_late_us();xz_extra_late_trail[index].part_us[n]=(uint32_t)(part_now-part_at);part_at=part_now;}while(0)
@@ -5337,9 +5338,11 @@ int xz_xp_start(struct xz_xp_players *p) {
  if (!p || p->threads || p->loader_running) return -1;
  SP_ONLY(for(unsigned i=0;i<2;i++)atomic_fetch_add(&xz_mods_xp_service_proof_v1.deck[i].counter[XP_SP_COUNTER_START_REQUESTS],1));
  atomic_store(&p->quit, 0);
- /* Start the normal-priority background loader before the RT deck workers so loads never block audio. */
+ /* Start the normal-priority background loader before the RT deck workers so loads never block audio. Placed like
+    every other worker (xz_thread.c), off the display's core: the deck workers free memory it allocated and take
+    loader_lock, and a loader preempted there holds an allocator or queue lock for as long as the display runs. */
  p->loader_running = 1;
- if (pthread_create(&p->loader_thread, NULL, loader_worker, p)) {
+ if (XZ_WORKER_CREATE(&p->loader_thread, loader_worker, p)) {
   p->loader_running = 0;
   return -1;
  }

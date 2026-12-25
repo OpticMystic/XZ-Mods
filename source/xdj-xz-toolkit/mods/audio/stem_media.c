@@ -40,6 +40,7 @@ struct xz_stem_media {
     FILE *file;
     uint32_t rate;
     uint64_t frames, position;
+    struct xz_media_identity source; /* the file at open; zero when unknown */
     uint64_t source_at; /* file offset after the decoder's last read, plus one; 0 before the first */
     /* Approximately 100 ms between seek points, at most 192 KiB per decoder. */
     drmp3_seek_point *seek_points;
@@ -80,6 +81,9 @@ int xz_media_same(const struct xz_media_identity *a, const struct xz_media_ident
     return a->device == b->device && a->inode == b->inode && a->bytes == b->bytes &&
         a->modified == b->modified && a->changed == b->changed &&
         a->modified_ns == b->modified_ns && a->changed_ns == b->changed_ns;
+}
+void xz_stem_media_source_identity(const struct xz_stem_media *m, struct xz_media_identity *id) {
+    *id = m ? m->source : (struct xz_media_identity){0};
 }
 int xz_stem_media_source_snapshot(struct xz_stem_media *m, struct xz_media_identity *id, int *fd) {
     *fd = -1;
@@ -188,6 +192,7 @@ struct xz_stem_media *xz_stem_media_open(const char *path, int untrimmed) {
     struct xz_stem_media *m = calloc(1, sizeof(*m));
     if (!m) { fclose(f); return NULL; }
     m->file = f;
+    if (!xz_media_identify(fileno(f), &m->source)) m->source = (struct xz_media_identity){0};
     unsigned channels;
     if (!memcmp(magic, "fLaC", 4)) {
         m->kind = MEDIA_FLAC; m->decoder.flac = drflac_open(media_read, flac_seek, flac_tell, f, NULL);

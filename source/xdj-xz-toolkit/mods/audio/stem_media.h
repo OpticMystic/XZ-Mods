@@ -33,6 +33,9 @@ struct xz_media_identity {
 };
 int xz_media_identify(int fd, struct xz_media_identity *);
 int xz_media_same(const struct xz_media_identity *, const struct xz_media_identity *);
+/* The source file as it was when the reader was opened; all zero when it could not be told. Remembered from the
+ * open, which is never on a real-time thread: this asks the file system nothing, so a real-time thread may call it. */
+void xz_stem_media_source_identity(const struct xz_stem_media *, struct xz_media_identity *);
 int xz_stem_media_source_snapshot(struct xz_stem_media *, struct xz_media_identity *, int *owned_fd);
 /* A close-on-exec duplicate of the source descriptor, or -1. Unlike the snapshot it asks the file system nothing
  * (an fstat on the stick waits behind the stick's whole request queue), so a real-time thread may call it. */
