@@ -22,7 +22,8 @@ enum xz_jd_setting { XZ_JD_SETTING_UNKNOWN=-1, XZ_JD_SETTING_AUTO=0, XZ_JD_SETTI
 #ifndef XZ_JD_AUTO_PREFERS_ARTWORK
 #define XZ_JD_AUTO_PREFERS_ARTWORK 0
 #endif
-/* The one place that picks the layout of a software deck. native is stock's own choice for this frame. */
+/* The one place that picks the layout of a software deck. native is stock's own choice for this frame, and stock
+ * never looks at the cover: a track without one gets the layout of the setting, as on decks 1 and 2. */
 enum xz_jd_layout xz_jd_layout_for(unsigned native,int setting,int art_shown);
 #define XZ_JD_ART_PAYLOAD 58u
 /* Stock's producer (Ui_SetJogArtworkData, 0xed8d0): a 24-bit file length, then the file, 58 bytes a packet. */
@@ -33,6 +34,12 @@ struct xz_jd_art { enum xz_jd_art_state state; const uint8_t *jpeg; uint32_t byt
 unsigned xz_jd_art_packets(uint32_t bytes); /* 0 if stock would refuse the size */
 int xz_jd_art_packet(const uint8_t *jpeg,uint32_t bytes,unsigned side,unsigned index,uint8_t out[64]);
 enum xz_jd_sync_mode { XZ_JD_SYNC_OFF=0, XZ_JD_SYNC_LOCKED=1, XZ_JD_SYNC_BLINK=2 };
+/* One cue mark as the display takes it. color: stock's palette index (xz_jd_color). */
+enum xz_jd_mark_kind { XZ_JD_MARK_NONE=0, XZ_JD_MARK_CUE=1, XZ_JD_MARK_LOOP=2 };
+struct xz_jd_mark { uint32_t ms:23, kind:2, color:7; }; /* a track is shorter than 128 minutes */
+#define XZ_JD_HOT_MARKS 8u
+#define XZ_JD_MEMORY_MARKS 10u /* stock sends the first ten */
+struct xz_jd_marks { struct xz_jd_mark hot[XZ_JD_HOT_MARKS], stored[XZ_JD_HOT_MARKS], memory[XZ_JD_MEMORY_MARKS]; };
 struct xz_jd_snapshot {
     uint64_t generation, captured_ms;
     uint32_t position_ms, length_ms;
@@ -45,8 +52,15 @@ struct xz_jd_snapshot {
     uint8_t key_code; /* Qualified native spelling code; 0 clears unknown/missing key. */
     uint8_t remain; /* Native TIME MODE flag; position remains elapsed milliseconds. */
     uint8_t held_playing; /* Transport is still PLAY while Vinyl holds its audio. */
-    uint32_t loop_in_ms, loop_out_ms;
-    uint8_t cue_known; uint32_t cue_ms; /* current cue; drawn by SIMPLE and ARTWORK */
+    uint32_t loop_in_ms, loop_out_ms; /* also the loop RELOOP returns to (loop_kept) */
+    uint8_t cue_known; uint32_t cue_ms; /* current cue */
+    uint8_t deck_modes;  /* the fields below are read; 0 keeps the packet of a source that has none (USB apps) */
+    uint8_t auto_cue, touch, cue_play, loop_kept, grid;
+    uint8_t quantize, quantize_den; /* 1, 2, 4, 8: QUANTIZE BEAT VALUE 1/n; 0 unknown */
+    uint8_t on_air, ring_flash;     /* the channel is live and ON AIR DISPLAY is on; JOG RING INDICATOR is on */
+    uint32_t slip_ms;               /* where the background plays while slip_active */
+    int16_t scan_x10;               /* SEARCH's scan speed in tenths, negative backwards; 0 not scanning */
+    struct xz_jd_marks marks;
 };
 struct xz_jd_family {
     uint8_t *bank[2];
@@ -54,6 +68,14 @@ struct xz_jd_family {
     uint32_t version, replay_version;
     uint8_t active, complete;
 };
+/* A flashing lamp starts lit when its state begins, as stock's LedStat keeps it. */
+struct xz_jd_flash { uint32_t since_ms; uint16_t half_ms; };
+enum xz_jd_flasher { XZ_JD_FLASH_PLAY, XZ_JD_FLASH_CUE, XZ_JD_FLASH_LOOP, XZ_JD_FLASH_RING, XZ_JD_FLASH_ON_AIR, XZ_JD_FLASHES };
+#define XZ_JD_MARK_FAMILIES 3u
+/* The needle while SEARCH scans, in 1/255 turns: where the scan began, the shift that keeps a speed change smooth. */
+struct xz_jd_needle { uint32_t since_ms; uint16_t scan; uint8_t from, shift; };
+/* The modes of a deck without a track; stock lights them all the same. */
+struct xz_jd_idle { uint8_t known, vinyl, slip, master_tempo, remain, auto_cue; };
 struct xz_jd {
     struct xz_jd_family family[XZ_JD_FAMILIES];
     uint64_t native_epoch, software_generation;
@@ -71,6 +93,11 @@ struct xz_jd {
     uint32_t art_bytes,art_revision;  /* the cover being sent; identity only, never its memory */
     uint16_t art_next;                /* packets already sent since the last clear */
     int8_t setting; uint8_t layout;
+    struct xz_jd_flash flash[XZ_JD_FLASHES];
+    struct xz_jd_idle idle;
+    struct xz_jd_needle needle;
+    struct xz_jd_marks marks_shown;  /* the marks the display holds, by kind of mark in marks_sent (bits) */
+    uint32_t marks_length_ms; uint8_t marks_sent;
 };
 struct xz_jd_transaction { struct xz_jd next; uint8_t frame[XZ_JD_FRAME]; int result,selected,phase_before; };
 
@@ -109,5 +136,9 @@ int xz_jd_prepare_app(struct xz_jd *,const uint8_t native_frame[XZ_JD_FRAME],
 void xz_jd_commit(struct xz_jd *,const struct xz_jd_transaction *);
 uint32_t xz_jd_crc(const uint8_t payload[144]);
 uint8_t xz_jd_key_code(const char key[8]);
+/* Stock's index for a hot cue colour (0xRRGGBB): its position in stock's table of 64, 0 when it is not there. */
+uint8_t xz_jd_color(uint32_t rgb);
+/* The number stock gives a loop length in beats (1/64 to 512): 1 when the length is no beat size. */
+uint8_t xz_jd_loop_size(uint32_t length_ms,uint32_t bpm_x100);
 void xz_jd_clear_packet(unsigned logical_deck, unsigned family, uint8_t output[64]);
 #endif

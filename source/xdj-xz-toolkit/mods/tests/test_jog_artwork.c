@@ -8,6 +8,7 @@
 #endif
 #include <assert.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,7 +42,14 @@ uint32_t xz_extra_decks_control_revision(void){return control();}
 uint32_t xz_extra_decks_epoch(void){return selection.route_epoch;}
 uint32_t xz_extra_decks_jog_content_epoch(int side){return (unsigned)side<2?content[side]:0;}
 uint64_t xz_extra_source_generation(int source){return source>=1&&source<=2?media[source-1]:0;}
-int xz_runtime_deck_selection_snapshot(struct xz_ds_selection *out){*out=selection;return 1;}
+/* As runtime.c answers: one try of the lock every deck key takes. busy_reads also refuses single reads of a frame. */
+static pthread_mutex_t selector=PTHREAD_MUTEX_INITIALIZER;
+static unsigned busy_reads,read_number;
+static _Atomic unsigned refused;
+int xz_runtime_deck_selection_snapshot(struct xz_ds_selection *out){
+ if((busy_reads>>read_number++&1u)||pthread_mutex_trylock(&selector)){atomic_fetch_add(&refused,1);return 0;}
+ *out=selection;pthread_mutex_unlock(&selector);return 1;
+}
 int xz_hook_arm(uint32_t a,const unsigned char g[8],void *r,void **p){(void)a;(void)g;(void)r;(void)p;return -1;}
 
 /* Stock's side: INFO, or once per 'native_art' frame the next packet of the stock deck's own cover. */
@@ -59,16 +67,19 @@ static void original(void *self){
 }
 
 /* ---- the display ---- */
-static struct screen { unsigned layout,art_next,art_count,art_done,art_bytes,since_info,worst_gap,clears; uint8_t art[XZ_JD_ART_MAX_BYTES+64],info[64]; } screen[2];
+static struct screen { unsigned deck,switches,art_packets,layout,art_next,art_count,art_done,art_bytes,since_info,worst_gap,clears; uint8_t art[XZ_JD_ART_MAX_BYTES+64],info[64]; } screen[2];
 static void show(unsigned side){
  const uint8_t *f=objects[side]+0x104;struct screen *s=&screen[side];uint8_t p[64];
  uint32_t crc;memcpy(&crc,f+144,4);CHECK(crc==xz_jd_crc(f));
  for(unsigned i=0;i<64;i++)p[i]=f[12+(i^3u)];
  CHECK((p[0]>>4)==side+1);CHECK((f[7]&0xcfu)==0x82u);              /* only the layout bits are ours */
  s->layout=(f[7]>>4)&3u;CHECK(s->layout<=2);
+ /* A frame of the other deck of this side: the picture shown so far belongs to nobody now. */
+ if(s->deck!=(f[0x53]>>4)){s->deck=f[0x53]>>4;s->switches++;s->art_done=s->art_count=s->art_next=0;}
  s->since_info++;
  if(p[1]==0x21){memcpy(s->info,p,64);if(s->since_info>s->worst_gap)s->worst_gap=s->since_info;s->since_info=0;}
  if(p[1]!=0x33)return;
+ s->art_packets++;
  unsigned number=p[2]|((unsigned)p[3]<<8),count=p[4]|((unsigned)p[5]<<8);
  if(number==1){
   s->art_bytes=p[6]|((unsigned)p[7]<<8)|((unsigned)p[8]<<16);s->art_done=0;s->art_next=1;s->art_count=count;
@@ -85,7 +96,7 @@ static void tick(unsigned side){
   published_at[side]=(uint32_t)sim_now;deck[side].timeline.at_ms=(uint32_t)sim_now;
   xz_jog_display_runtime_publish_deck((int)side,&deck[side],(uint32_t)sim_now);
  }
- unsigned before=slow_calls;hook(objects[side]);CHECK(slow_calls==before);
+ unsigned before=slow_calls;read_number=0;hook(objects[side]);CHECK(slow_calls==before);
  show(side);
 }
 static void ticks(unsigned side,unsigned n){while(n--)tick(side);}
@@ -116,11 +127,11 @@ static void begin(void){
 
 static void policy(void){
  for(int setting=-1;setting<=3;setting++)for(unsigned native=0;native<4;native++)for(int art=0;art<2;art++){
-  enum xz_jd_layout want=native==1?XZ_JD_LAYOUT_SIMPLE:native==2&&art?XZ_JD_LAYOUT_ARTWORK:XZ_JD_LAYOUT_INFO;
-  if(XZ_JD_AUTO_PREFERS_ARTWORK&&setting==XZ_JD_SETTING_AUTO)want=art?XZ_JD_LAYOUT_ARTWORK:XZ_JD_LAYOUT_INFO;
+  enum xz_jd_layout want=(enum xz_jd_layout)native;
+  if(XZ_JD_AUTO_PREFERS_ARTWORK&&setting==XZ_JD_SETTING_AUTO&&art)want=XZ_JD_LAYOUT_ARTWORK;
   CHECK(xz_jd_layout_for(native,setting,art)==want);
  }
- puts(XZ_JD_AUTO_PREFERS_ARTWORK?"PASS policy: AUTO prefers ARTWORK (alternative build)":"PASS policy: stock's choice for every setting, INFO for ARTWORK without a cover");
+ puts(XZ_JD_AUTO_PREFERS_ARTWORK?"PASS policy: AUTO prefers ARTWORK (alternative build)":"PASS policy: stock's choice for every setting, with or without a cover");
 }
 static void packets(void){
  static uint8_t in[XZ_JD_ART_MAX_BYTES],out[XZ_JD_ART_MAX_BYTES+64];uint8_t p[64];
@@ -144,17 +155,17 @@ static void modes(void){
   choose(side,1);screen[side].worst_gap=0;
   for(unsigned i=0;i<SENT;i++){
    tick(side);
-   if(screen[side].layout==XZ_JD_LAYOUT_ARTWORK)CHECK(screen[side].art_done); /* never half a cover */
+   CHECK(screen[side].layout==native);                        /* from the first frame, as on a stock deck */
   }
   CHECK((objects[side][0x104+0x53]>>4)==side+3);
-  CHECK(screen[side].layout==(native==2&&!with?XZ_JD_LAYOUT_INFO:native));
+  CHECK(screen[side].layout==native);
   CHECK(with?has(side,cover[side],sizeof cover[side]):!screen[side].art_done&&!screen[side].art_count);
   CHECK(screen[side].worst_gap<=8);
-  CHECK(cue_shown(side)==(screen[side].layout?65793u:0xffffffu));
+  CHECK(cue_shown(side)==65793u);
   /* The setting changes while the track is loaded: the layout follows, the cover is not sent again. */
   unsigned clears=screen[side].clears;native_layout[side]=(native+1)%3;ticks(side,20);
-  CHECK(screen[side].layout==(native_layout[side]==2&&!with?XZ_JD_LAYOUT_INFO:native_layout[side])&&screen[side].clears==clears);
-  CHECK(cue_shown(side)==(screen[side].layout?65793u:0xffffffu));
+  CHECK(screen[side].layout==native_layout[side]&&screen[side].clears==clears);
+  CHECK(cue_shown(side)==65793u);
  }
  puts("PASS modes: INFO, SIMPLE, ARTWORK on both sides, with and without a cover, changed while loaded");
 }
@@ -173,7 +184,7 @@ static void wrong_or_late(void){
   struct xz_jog_art_key good=key_of(side),bad[3]={good,good,good};bad[0].content--;bad[1].source=2;bad[2].media_generation++;
   for(unsigned i=0;i<3;i++){
    CHECK(!xz_jog_display_runtime_set_artwork((int)side,&bad[i],cover[0],500));ticks(side,60);
-   CHECK(!screen[side].art_count&&screen[side].layout==XZ_JD_LAYOUT_INFO);
+   CHECK(!screen[side].art_count&&screen[side].layout==2);
   }
   give(side,cover[side],5000);ticks(side,SENT);CHECK(has(side,cover[side],5000)&&screen[side].layout==2);
   /* The writer owns the slot for a moment: nothing is lost, cleared or sent again. */
@@ -184,9 +195,9 @@ static void wrong_or_late(void){
   /* The display is cleared for the same load (a new route, a withdrawn waveform): its cover is sent again. */
   deck[side].timeline.load_revision+=100;published_at[side]=0;ticks(side,30);CHECK(screen[side].clears==++clears&&!screen[side].art_done);
   ticks(side,SENT);CHECK(has(side,cover[side],6000)&&screen[side].layout==2);
-  /* The cover is withdrawn: gone from the display, INFO comes back. */
+  /* The cover is withdrawn: gone from the display; the layout stays the setting's, as on a stock deck. */
   CHECK(!xz_jog_display_runtime_set_artwork((int)side,NULL,NULL,0));ticks(side,12);
-  CHECK(!screen[side].art_done&&!screen[side].art_count&&screen[side].clears==clears+1&&screen[side].layout==XZ_JD_LAYOUT_INFO);
+  CHECK(!screen[side].art_done&&!screen[side].art_count&&screen[side].clears==clears+1&&screen[side].layout==2);
  }
  struct xz_jog_art_key k=key_of(0);
  CHECK(xz_jog_display_runtime_set_artwork(2,&k,cover[0],9)&&xz_jog_display_runtime_set_artwork(-1,&k,cover[0],9));
@@ -204,7 +215,8 @@ static void switching(void){
    choose(side,1);ticks(side,6);CHECK(!screen[side].art_done);        /* the stock deck's cover leaves at once */
    ticks(side,SENT);CHECK(has(side,cover[side],sizeof cover[side])&&screen[side].layout==2&&(objects[side][0x104+0x53]>>4)==side+3);
    choose(side,0);
-   for(unsigned i=0;i<60;i++){tick(side);CHECK(screen[side].layout==2);} /* stock keeps its layout while it is restored */
+   /* Stock keeps its layout while it is restored, also when the setting changes in the middle. */
+   for(unsigned i=0;i<60;i++){native_layout[side]=i>8&&i<30?1:2;tick(side);CHECK(screen[side].layout==native_layout[side]);}
    CHECK(has(side,native_jpeg[side],sizeof native_jpeg[side])&&(objects[side][0x104+0x53]>>4)==side+1);
   }
   /* The other side was never touched. */
@@ -217,20 +229,92 @@ static void unload_and_reload(void){
   begin();native_layout[side]=2;load(side,1);give(side,cover[side],sizeof cover[side]);choose(side,1);ticks(side,SENT);
   CHECK(has(side,cover[side],sizeof cover[side]));
   /* Next track, its cover still being read: the last one must not stay. */
-  load(side,1);ticks(side,12);CHECK(!screen[side].art_done&&!screen[side].art_count&&screen[side].layout==0);
+  load(side,1);ticks(side,12);CHECK(!screen[side].art_done&&!screen[side].art_count&&screen[side].layout==2);
   give(side,cover[side^1],7000);ticks(side,SENT);CHECK(has(side,cover[side^1],7000)&&screen[side].layout==2);
   /* Unloaded. */
   struct xz_extra_deck kept=deck[side];deck[side].loaded=0;published_at[side]=0;ticks(side,12);
-  CHECK(!screen[side].art_count&&screen[side].layout==0&&screen[side].info[0x13]==0);
+  CHECK(!screen[side].art_count&&screen[side].layout==2&&screen[side].info[0x13]==0);
   CHECK(!xz_jog_display_runtime_set_artwork((int)side,NULL,NULL,0)&&!jd_art_slot[side].jpeg);
   /* USB STOP: the stick's generation ends while the deck still reports its track. */
   deck[side]=kept;content[side]=kept.jog_content_epoch;give(side,cover[side],9000);published_at[side]=0;ticks(side,SENT);CHECK(has(side,cover[side],9000));
-  media[0]++;ticks(side,60);CHECK(!screen[side].art_count&&screen[side].layout==0);media[0]--;
+  media[0]++;ticks(side,60);CHECK(!screen[side].art_count&&screen[side].layout==2);media[0]--;
  }
  /* Stop frees what is held, and nothing is accepted afterwards. */
  give(1,cover[0],100);xz_jog_display_runtime_stop();CHECK(!jd_art_slot[0].jpeg&&!jd_art_slot[1].jpeg);
  struct xz_jog_art_key k=key_of(1);CHECK(xz_jog_display_runtime_set_artwork(1,&k,cover[0],100)==-1&&!jd_art_slot[1].jpeg);
  puts("PASS unload: next track, unload, USB STOP and stop leave no picture and no memory");
+}
+/* Transport: every press takes the selector's lock while frames go on. The cover is sent once and stays. */
+enum act { CUED,PLAY,PAUSE,HOT_CUE,SCRATCH };
+static void act(unsigned side,enum act a){
+ struct xz_extra_deck *d=&deck[side];int moving=a==PLAY||(a==HOT_CUE&&d->playing);
+ if(a==SCRATCH){d->held_playing=d->playing||d->held_playing;d->platter_contact=1;}else d->held_playing=d->platter_contact=0;
+ d->playing=a==PLAY||(a==HOT_CUE&&d->playing);
+ if(a==CUED||a==HOT_CUE){d->elapsed_ms=a==CUED?d->cue_ms:90000;d->timeline.source_frame=(uint64_t)d->elapsed_ms*441u/10u;}
+ if(a==SCRATCH){d->elapsed_ms-=35;d->timeline.source_frame-=1543;}
+ d->timeline.moving=moving||a==SCRATCH;d->timeline.rate_ppm=a==SCRATCH?-700000:moving?1000000:0;
+ d->timeline.flags=XZ_EXTRA_TIMELINE_ANCHOR|XZ_EXTRA_TIMELINE_RATE;d->timeline.revision++;d->timeline.transport_generation++;
+ published_at[side]=0;
+}
+static const enum act edges[]={PLAY,PAUSE,PLAY,HOT_CUE,PAUSE,HOT_CUE,PLAY,SCRATCH,SCRATCH,PLAY,PAUSE,SCRATCH,PAUSE,CUED,PLAY,CUED};
+static void transport_ready(unsigned side){
+ begin();native_layout[side]=2;load(side,(int)side+1);act(side,CUED);give(side,cover[side],sizeof cover[side]);
+ choose(side,1);ticks(side,SENT);CHECK(has(side,cover[side],sizeof cover[side])&&screen[side].layout==2&&screen[side].deck==side+3);
+}
+struct sent { unsigned switches,clears,art_packets; };
+static struct sent sent(unsigned side){return (struct sent){screen[side].switches,screen[side].clears,screen[side].art_packets};}
+static int cover_untouched(unsigned side,struct sent was){
+ const struct screen *s=&screen[side];
+ return s->deck==side+3&&s->layout==XZ_JD_LAYOUT_ARTWORK&&has(side,cover[side],sizeof cover[side])&&
+  s->switches==was.switches&&s->clears==was.clears&&s->art_packets==was.art_packets;
+}
+static void transport(void){
+ for(unsigned side=0;side<2;side++){
+  /* reads: which of the frame's three selection reads meet the key; 0 is a press that meets none. */
+  for(unsigned reads=0;reads<8;reads++){
+   transport_ready(side);struct sent was=sent(side);
+   for(unsigned i=0;i<sizeof edges/sizeof *edges;i++){
+    act(side,edges[i]);
+    for(unsigned n=0;n<40;n++){
+     busy_reads=n<3||n==20?reads:0;tick(side);busy_reads=0;   /* the press, then its release */
+     CHECK(cover_untouched(side,was));
+    }
+    CHECK((screen[side].info[2]&0x0f)==(deck[side].playing||deck[side].held_playing?0x08:deck[side].elapsed_ms==deck[side].cue_ms?0x0c:0x0a));
+   }
+  }
+  /* A lock held far beyond any key: the selection is unknown and stock's frame may go. The cover is sent again. */
+  transport_ready(side);struct sent was=sent(side);
+  busy_reads=7;ticks(side,120);CHECK(cover_untouched(side,was));ticks(side,20);busy_reads=0;
+  CHECK(screen[side].deck==side+1&&!screen[side].art_done);
+  ticks(side,SENT);CHECK(has(side,cover[side],sizeof cover[side])&&screen[side].layout==2&&screen[side].deck==side+3);
+  /* The controls went back to the stock deck behind the lock: seen by the first free read. */
+  busy_reads=7;choose(side,0);tick(side);CHECK(screen[side].deck==side+3);busy_reads=0;tick(side);CHECK(screen[side].deck==side+1);
+  /* A stock deck keeps its own display through the same presses. */
+  ticks(side,60);native_layout[side]=1;ticks(side,20);uint8_t *f=objects[side]+0x104,free_frame[XZ_JD_FRAME];memcpy(free_frame,f,sizeof free_frame);
+  for(unsigned reads=1;reads<8;reads++){
+   busy_reads=reads;tick(side);busy_reads=0;
+   for(unsigned i=0;i<144;i++)if(i!=8&&i!=9&&i!=0x4c&&i!=0x4d)CHECK(f[i]==free_frame[i]);
+  }
+ }
+ puts("PASS transport: cued, play, pause, hot cue and scratch keep the cover whichever read a key press meets");
+}
+static _Atomic int pressing;
+static void *keys(void *unused){
+ (void)unused;
+ while(atomic_load(&pressing)){pthread_mutex_lock(&selector);for(volatile unsigned n=0;n<2000;n++){}pthread_mutex_unlock(&selector);sched_yield();}
+ return NULL;
+}
+static void pressed_keys(void){
+ transport_ready(0);struct sent was=sent(0);pthread_t t;unsigned before=atomic_load(&refused);
+ atomic_store(&pressing,1);assert(!pthread_create(&t,NULL,keys,NULL));
+ /* The clock follows the reads, so a slow host never makes one busy spell outlast the bound. */
+ for(unsigned i=0;i<20000||(atomic_load(&refused)==before&&i<2000000);i++){
+  if(i%40==0)act(0,edges[i/40%(sizeof edges/sizeof *edges)]);
+  if(i%8==7)while(pthread_mutex_lock(&selector)||pthread_mutex_unlock(&selector)){}
+  tick(0);CHECK(cover_untouched(0,was));
+ }
+ atomic_store(&pressing,0);pthread_join(t,NULL);CHECK(atomic_load(&refused)>before);
+ puts("PASS key presses on another thread: no frame of the stock deck, cover never sent again");
 }
 static _Atomic int writing;
 static void *writer(void *unused){
@@ -248,6 +332,6 @@ static void contended(void){
 }
 int main(void){
  for(unsigned i=0;i<sizeof cover[0];i++){cover[0][i]=(uint8_t)(i*7u+1u);cover[1][i]=(uint8_t)(i*13u+5u);}
- policy();packets();modes();auto_follows_stock();wrong_or_late();switching();unload_and_reload();contended();
+ policy();packets();modes();auto_follows_stock();wrong_or_late();switching();transport();pressed_keys();unload_and_reload();contended();
  printf("PASS jog artwork: %u checks; no allocation, free or sleep in the serializer\n",checks);return 0;
 }

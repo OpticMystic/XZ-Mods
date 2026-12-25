@@ -388,6 +388,8 @@ On a side that controls deck 3 or 4, these controls work on that deck {experimen
 | [[MEMORY]], [[DELETE]], [[CUE/LOOP CALL]] | Store, delete and call memory points. |
 | [[TRACK SEARCH]], [[SEARCH]] | Previous and next track, and fine search. With AUTO CUE on, the new track waits at its cue. Previous and next follow the list the track was loaded from in MODERN. After a CLASSIC load the deck shows NO SAVED TRACK ORDER, and [[TRACK SEARCH]] back returns to the cue. |
 
+The [[PLAY/PAUSE]], [[CUE]], [[IN/CUE]] and [[OUT]] lamps work as on decks 1 and 2: at the cue point CUE is lit and PLAY/PAUSE flashes, and during a loop IN/CUE and OUT flash.
+
 On decks 3 and 4, TRACK SEARCH respects AUTO CUE. With AUTO CUE on, a newly loaded track waits at its cue point. With AUTO CUE off, a deck that was playing continues with the new track; a paused deck stays paused.
 
 Decks 3 and 4 load the hot cues, memory points and beat grid your DJ software exported with the track. Hot cues and memory points you set on decks 3 and 4 are saved on the music stick for those decks only. Decks 1 and 2 and your DJ software do not see them, and the exported library stays unchanged.
@@ -399,11 +401,15 @@ The display in the jog wheel shows the deck that side controls. For decks 3 and 
 | JOG DISPLAY MODE | What the display shows |
 |---|---|
 | AUTO | SIMPLE. It changes to INFO while the player's own BROWSE screen has a keyboard open. |
-| INFO | Time, BPM, tempo, key and waveform, with the track's cover. |
-| SIMPLE | The position hand and the cue mark, with a small cover in the middle. |
-| ARTWORK | The cover fills the display. A track without a cover shows INFO instead. |
+| INFO | Time, BPM, tempo, key and waveform, with the track's cover. Memory cues, stored hot cues and hot cues are marked on the waveform. During a loop the loop's length in beats replaces the time. |
+| SIMPLE | The position hand and the cue, loop and hot cue marks, with a small cover in the middle. |
+| ARTWORK | The same hand and marks over a cover that fills the display. |
 
-The cover comes from the USB the track was loaded from. It appears a moment after the track loads. Until it is there, ARTWORK shows INFO.
+The cover comes from the USB the track was loaded from. It appears a moment after the track loads. The display keeps the chosen layout for a track without a cover.
+
+SLIP, VINYL, SYNC and MASTER light around the edge as on decks 1 and 2. While you move a loop point, the position hand shows that point.
+
+The ring around the jog wheel stays lit for decks 3 and 4. With **JOG RING INDICATOR** on in UTILITY it flashes over the last 30 seconds of the track, and faster over the last 15.
 
 AUTO is the player's default. Choose INFO to see time, BPM and waveform on the jog all the time.
 
@@ -473,7 +479,7 @@ The detail panel adds a line about the reason, for example:
 - Load a new track on the master and MASTER passes to the other playing deck. The loading deck keeps SYNC on and plays its new track at the tempo the decks shared.
 - A handover never changes the tempo.
 - A master set by another player over LINK is never taken.
-- The jog displays do not show loop and hot cue marks for decks 3 and 4.
+- The jog displays show memory cues of decks 3 and 4 without the colour your DJ software gave them.
 - The MASTER and SYNC lamps follow decks 3 and 4, but in one known case with deck 3 or 4 as master a lamp can stay wrong. Go by the MASTER shown on the screen. The beat loop and slip loop pad colours are provisional.
 - Four decks, the handover of MASTER between decks 1 and 2 and decks 3 and 4, and scratching on decks 3 and 4 are experimental in this version.
 

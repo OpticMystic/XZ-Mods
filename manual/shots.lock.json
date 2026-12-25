@@ -471,7 +471,7 @@
   "source/xdj-xz-toolkit/mods/extra_player.c": "4d855d11204d990a9a4503b6d6f3b8ca0a844e204bd02983602f16d04667a895",
   "source/xdj-xz-toolkit/mods/extra_route_status.h": "f1312b6e407ec423f7d96c0ac9fa16d5155686df778755f6c9e24154a75089cb",
   "source/xdj-xz-toolkit/mods/extra_stems.c": "5cc542addfb1069788ded55783d5f35bda98eaf84f0cd046132849d322c76693",
-  "source/xdj-xz-toolkit/mods/jog_display.c": "3fdc947d2827f3dab886dbc1689535ff052e1961d2b1e8be7a753a3ed6da463d",
+  "source/xdj-xz-toolkit/mods/jog_display.c": "b7faf447d5835e532aa76afbdb3148d1f72a15fe058407db1c04f49fcd676581",
   "source/xdj-xz-toolkit/mods/key/control.c": "e9b6239df26f2368ca4dc9503e5227048a336288dc2bcbf9fa72002e00635145",
   "source/xdj-xz-toolkit/mods/ram/extra.c": "7f0784b099fa7ad7d51bc167e1de6ab95ef1ff20877f2ab03856813a5f10fa29",
   "source/xdj-xz-toolkit/mods/sdk/xz_jog_ipc_server.c": "927f101bb522fb7a4fb1b67f1db311a3fb3cb3fc7f6f3fe5cbdbef694a6bf8bc",

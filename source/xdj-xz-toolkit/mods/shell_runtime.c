@@ -56,6 +56,7 @@ extern int xz_runtime_bench_transport(int,int,int32_t) __attribute__((weak));
 #include "jog_display_runtime.h"
 #pragma weak xz_jog_display_runtime_set_artwork
 #pragma weak xz_jog_display_runtime_set_mode
+#pragma weak xz_jog_display_runtime_set_lights
 extern int xz_mods_is_off(void) __attribute__((weak));
 #include "usb_folders.h"
 #include "usb_file_info.h"
@@ -1165,7 +1166,8 @@ static void fill_source(void) {
  xz_shell_source_mark_loopback(&source_model,model.route_state);
 }
 static int util_auto_play; /* UTILITY AUTO PLAY MODE as last read; atomic, published to decks 3/4 */
-static int util_on_air_display=-1; /* UTILITY ON AIR DISPLAY: -1 unread, 0 OFF, 1 ON; under mutex */
+static int util_on_air_display=-1; /* UTILITY ON AIR DISPLAY: -1 unread, 0 OFF, 1 ON; written under mutex, atomic */
+static int util_jog_ring_indicator; /* UTILITY JOG RING INDICATOR is ON as last read; atomic */
 static uint32_t on_air_word; /* last stable MixerCpuCom +0x194 word (bytes 3..0 = CH1..CH4); under mutex */
 static int on_air_valid; /* 1 when on_air_word came from a stable guarded read; under mutex */
 static int read_on_air_word(uint32_t *out) {
@@ -1183,7 +1185,7 @@ static int util_jog_display=-1; /* UTILITY JOG DISPLAY MODE getter value (enum x
 static int util_slip_flashing=-1; /* UTILITY SLIP FLASHING: -1 unread, 0 OFF, 1 ON; atomic, for the deck 3/4 lamps */
 static int slots_ready,slots_dirty;
 static void publish_util_flags_locked(void) {
- static int idx_init,idx_nl,idx_ll,idx_ap,idx_hc,idx_sf,idx_jm,idx_oa,idx_hl,idx_al;
+ static int idx_init,idx_nl,idx_ll,idx_ap,idx_hc,idx_sf,idx_jm,idx_oa,idx_ri,idx_hl,idx_al;
  if(!idx_init){
   idx_nl=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_NEEDLE_LOCK);
   idx_ll=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_LOAD_LOCK);
@@ -1192,6 +1194,7 @@ static void publish_util_flags_locked(void) {
   idx_sf=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_SLIP_FLASHING);
   idx_jm=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_RT_JOG_DISPLAY_MODE);
   idx_oa=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_ON_AIR_DISPLAY);
+  idx_ri=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_RT_JOG_RING_INDICATOR);
   idx_hl=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_HOT_CUE_AUTO_LOAD);
   idx_al=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_AUTO_CUE_LEVEL);
   idx_init=1;
@@ -1206,7 +1209,8 @@ static void publish_util_flags_locked(void) {
  __atomic_store_n(&util_hot_cue_color,idx_hc>=0&&util.known[idx_hc]?util.raw[idx_hc]==1:-1,__ATOMIC_RELEASE);
  __atomic_store_n(&util_slip_flashing,idx_sf>=0&&util.known[idx_sf]?util.raw[idx_sf]==1:-1,__ATOMIC_RELEASE);
  __atomic_store_n(&util_jog_display,idx_jm>=0&&util.known[idx_jm]&&util.raw[idx_jm]>=0&&util.raw[idx_jm]<=3?(int)util.raw[idx_jm]:-1,__ATOMIC_RELEASE);
- util_on_air_display=idx_oa>=0&&util.known[idx_oa]?util.raw[idx_oa]==1:-1;
+ __atomic_store_n(&util_on_air_display,idx_oa>=0&&util.known[idx_oa]?util.raw[idx_oa]==1:-1,__ATOMIC_RELEASE);
+ __atomic_store_n(&util_jog_ring_indicator,idx_ri>=0&&util.known[idx_ri]&&util.raw[idx_ri]==1,__ATOMIC_RELEASE);
  __atomic_store_n(&util_hot_cue_auto_load,idx_hl>=0&&util.known[idx_hl]&&util.raw[idx_hl]>=0&&util.raw[idx_hl]<=2?(int)util.raw[idx_hl]:-1,__ATOMIC_RELEASE);
  __atomic_store_n(&util_auto_cue_level,idx_al>=0&&util.known[idx_al]&&util.raw[idx_al]>=0&&util.raw[idx_al]<=8?(int)util.raw[idx_al]:-1,__ATOMIC_RELEASE);
 }
@@ -3763,7 +3767,7 @@ static void extra_refresh_locked(uint32_t now) {
  uint32_t wall=now_ms(),mono=(uint32_t)(mono_us()/1000u);
  xz_shrt_extra_map(&model,&extra,extra_parts,wall,mono);
  deck_caps_locked();
- xz_shrt_extra_on_air(&model,extra.route_up,has(G_ON_AIR_4CH)&&on_air_valid,on_air_word,util_on_air_display);
+ xz_shrt_extra_on_air(&model,extra.route_up,has(G_ON_AIR_4CH)&&on_air_valid,on_air_word,__atomic_load_n(&util_on_air_display,__ATOMIC_RELAXED));
  deck_view_route_locked(now,&route_status);
  /* 2 DECKS: a side switching deck says where it went, as the CLASSIC banner does. */
  const char *switched=xz_shrt_pair_notice(&pair_seen,&model,xz_deck_view_valid(xz_deck_layout_get()),mono);
@@ -4007,6 +4011,11 @@ static void native_quantize_refresh(int force){
   native_quantize_den=0;
   native_quantize_known=xz_shell_model_quantize_grid(model_read,&native_quantize_den);
   native_quantize_polled=now;native_quantize_seen=1;
+  if(xz_jog_display_runtime_set_lights){
+   uint32_t state=0;int display=__atomic_load_n(&util_on_air_display,__ATOMIC_ACQUIRE),live=has(G_ON_AIR_4CH)&&read_on_air_word(&state);
+   int on[2]={live&&xz_shrt_on_air(state,2,display)==1,live&&xz_shrt_on_air(state,3,display)==1};
+   xz_jog_display_runtime_set_lights(on,__atomic_load_n(&util_jog_ring_indicator,__ATOMIC_ACQUIRE));
+  }
  }
  if(xz_extra_decks_set_quantize_grid)xz_extra_decks_set_quantize_grid(native_quantize_den,native_quantize_known);
  if(xz_extra_decks_set_auto_play)xz_extra_decks_set_auto_play(__atomic_load_n(&util_auto_play,__ATOMIC_ACQUIRE));
@@ -4221,7 +4230,7 @@ static void refresh_locked(uint32_t now, const struct xz_shell_runtime_frame_inp
   }
   /* ON AIR (manual p.70) as stock shows it: its display setting and the mixer's on-air state for the channel. */
   if(on_air_valid){
-   int on=xz_shrt_on_air(on_air_word,d,util_on_air_display);
+   int on=xz_shrt_on_air(on_air_word,d,__atomic_load_n(&util_on_air_display,__ATOMIC_RELAXED));
    if(on>=0){input.on_air=on;input.known|=K(ON_AIR);}
   }
   /* Green (already played) after a minute of play, as stock registers its history: not on load. */
@@ -5624,7 +5633,7 @@ static int start_locked(void) {
  memset(mys,0,sizeof mys);memset(&mys_job,0,sizeof mys_job);memset(mys_state,0,sizeof mys_state);memset(mys_result,0,sizeof mys_result);dj_pick=-1;mys_readonly=!xz_mods_may_write();
  memset(&util,0,sizeof util);memset(cue_cache,0,sizeof cue_cache);memset(&cue_want,0,sizeof cue_want);memset(previews,0,sizeof previews);preview_want.n=0;preview_clock=0;
  util.trial=xz_shut_trial(!xz_mods_may_write(),flag("XZ_MODS_SHELL_UTILITY_WRITES"));util.poll_now=1;
- on_air_word=0;on_air_valid=0;util_on_air_display=-1;
+ on_air_word=0;on_air_valid=0;__atomic_store_n(&util_on_air_display,-1,__ATOMIC_RELEASE);__atomic_store_n(&util_jog_ring_indicator,0,__ATOMIC_RELEASE);
  check_guards();
  running=1;
  art_ctx=xz_shart_create?xz_shart_create(artwork_ready_cb,NULL):NULL;
