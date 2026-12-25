@@ -188,13 +188,39 @@ static struct xz_stock_dialog_state poll_state(void){
  if(__atomic_exchange_n(&previous_priority,priority,__ATOMIC_ACQ_REL)!=priority&&repaint)repaint();
  return s;
 }
-int xz_stock_dialog_active(void){return poll_state().window!=0;}
+/* One observation serves the calls that follow it on the same thread within HOLD. An observation is 9 guarded reads
+   (runtime.c xz_read_memory: a pipe write and read each, 18 system calls), and in CLASSIC the stock interface thread
+   asked for one from every primary Flip (twice: xz_mods_visible_v1 and xz_mods_takeover_v1), every window unlock
+   (twice), every waveform lock and unlock and three times in every paint of the mods' controls: some twenty
+   observations and several hundred system calls in each 16 ms frame it draws, at real-time priority, where the
+   stock firmware makes none. HOLD is a quarter of a refresh, so a window is still seen in the frame that raises
+   it. Per thread: no lock, and no thread waits on another's observation. Without a clock (host fixtures) every call
+   observes, as before 2026-12-25. */
+#ifndef XZ_STOCK_DIALOG_HOLD_US
+#define XZ_STOCK_DIALOG_HOLD_US 4000u
+#endif
+#pragma weak xz_stock_dialog_clock_us
+static struct xz_stock_dialog_state held_state(void){
+#if XZ_STOCK_DIALOG_HOLD_US
+ static _Thread_local struct xz_stock_dialog_state held;
+ static _Thread_local uint64_t held_at;static _Thread_local int held_valid;
+ uint64_t (*clock)(void)=xz_stock_dialog_clock_us;
+ uint64_t now=clock?clock():0;
+ if(!now){held_valid=0;return poll_state();} /* no clock, or one that failed, never keeps an observation */
+ if(held_valid&&now>=held_at&&now-held_at<XZ_STOCK_DIALOG_HOLD_US)return held;
+ held=poll_state();held_at=clock();held_valid=held_at!=0; /* the age counts from the end of the reads */
+ return held;
+#else
+ return poll_state();
+#endif
+}
+int xz_stock_dialog_active(void){return held_state().window!=0;}
 const char *xz_stock_usb_hub_text(void){
  unsigned hub=__atomic_load_n(&shown_hub,__ATOMIC_ACQUIRE);
  return hub?usb_hub_text[hub-1]:NULL;
 }
 unsigned xz_stock_counter_ids(uint32_t out[2]){
- struct xz_stock_dialog_state s=poll_state();unsigned mask=0;
+ struct xz_stock_dialog_state s=held_state();unsigned mask=0;
  for(unsigned d=0;d<2;d++){if(out)out[d]=s.counter[d];if(xz_stock_counter_alert(s.counter[d],NULL))mask|=1u<<d;}
  return mask;
 }

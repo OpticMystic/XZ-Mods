@@ -13,11 +13,17 @@
  * The rules, all on the stock interface thread:
  *  - The stock region is flipped with the stock flags. Nothing here waits for a blank in the steady state.
  *  - A region touching a rectangle the mods painted last time is repainted first: stock may have drawn over it.
- *  - Any other region is flipped untouched (no surface lock, no paint) until the paint is PERIOD old.
+ *  - Any other region is flipped untouched (no surface lock, no paint) until the paint is old: IDLE while nobody
+ *    touches the panel, PERIOD for ACTIVE after a touch. A paint locks the surface for the CPU, renders the
+ *    controls from a refreshed model and copies them with flips of their own, all on the stock interface thread
+ *    inside a stock Flip. At PERIOD that fell on every second waveform frame, which the unmodded player never
+ *    pays; the controls' own content (REC time, metrics, a notice, the key readout) moves far slower than that.
  *  - After a paint, painted rectangles outside the stock region are copied on their own (BLIT, no wait). Large
  *    ones (the four-deck mixer) at most once a PERIOD, unless the set of rectangles changed.
  *  - The first flip after MODERN, MODS or VJ content was on the panel publishes the whole surface once. */
 #define XZ_CLASSIC_FLIP_PERIOD_MS 33u
+#define XZ_CLASSIC_FLIP_IDLE_MS 100u   /* unasked repaints while the panel is not touched */
+#define XZ_CLASSIC_FLIP_ACTIVE_MS 500u /* after a touch event the controls repaint at PERIOD: press feedback */
 #define XZ_CLASSIC_FLIP_SMALL_PIXELS 16384 /* the top band (800x18) and each key box: always copied */
 #define XZ_CLASSIC_SURFACE_W 800
 #define XZ_CLASSIC_SURFACE_H 480
@@ -71,13 +77,22 @@ static inline int xz_classic_flip_grow(struct xz_mods_rect *region, const struct
     *region = r;
     return 1;
 }
-/* Must the mods paint before this region (NULL: the whole surface) reaches the panel? */
-static inline int xz_classic_flip_paints(const struct xz_classic_flip *s, const struct xz_mods_rect *region,
-                                         uint32_t now_ms) {
-    if (!region || !xz_rect_valid(region) || !s->painted || s->count < 0 || s->retired_count > 0) return 1;
-    if ((uint32_t)(now_ms - s->painted_ms) >= XZ_CLASSIC_FLIP_PERIOD_MS) return 1; /* a clock step back repaints too */
+/* How old a paint may grow before a flip that touches no control repaints. input_ms: the last touch event, 0 none. */
+static inline uint32_t xz_classic_flip_period(uint32_t now_ms, uint32_t input_ms) {
+    return input_ms && (uint32_t)(now_ms - input_ms) < XZ_CLASSIC_FLIP_ACTIVE_MS ? XZ_CLASSIC_FLIP_PERIOD_MS
+                                                                                 : XZ_CLASSIC_FLIP_IDLE_MS;
+}
+/* Does this region (NULL: the whole surface) reach a rectangle the mods painted? Unknown rectangles: yes. */
+static inline int xz_classic_flip_touches(const struct xz_classic_flip *s, const struct xz_mods_rect *region) {
+    if (!region || !xz_rect_valid(region) || s->count < 0) return 1;
     for (int i = 0; i < s->count; ++i) if (xz_rect_meets(region, &s->rect[i])) return 1;
     return 0;
+}
+/* Must the mods paint before this region (NULL: the whole surface) reaches the panel? period_ms: xz_classic_flip_period. */
+static inline int xz_classic_flip_paints(const struct xz_classic_flip *s, const struct xz_mods_rect *region,
+                                         uint32_t now_ms, uint32_t period_ms) {
+    if (!s->painted || s->retired_count > 0 || xz_classic_flip_touches(s, region)) return 1;
+    return (uint32_t)(now_ms - s->painted_ms) >= period_ms; /* a clock step back repaints too */
 }
 /* The paint attempt's result. count < 0: painted, extent unknown. A failed attempt (busy, a stock window) keeps the
  * old rectangles and tries again on the next flip, which then publishes everything the mods paint. */

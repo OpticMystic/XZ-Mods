@@ -129,6 +129,15 @@ static volatile uint32_t present_skipped;        /* ticks with the overlay up bu
  * held back): CLASSIC's next flip publishes the whole surface once. */
 static uint32_t classic_front_stale = 1;
 static volatile uint32_t classic_paints, classic_patches, classic_restores; /* in the stats window */
+static volatile uint32_t classic_touched; /* of classic_paints: stock's region reached a painted control */
+/* wallclock_ms of the last touch event, 0 none: CLASSIC repaints its controls at the short period for a while after
+ * one (xz_classic_flip.h). Written by whichever thread reads the event, read by the stock interface thread. */
+static uint32_t classic_input_ms;
+static uint32_t wallclock_ms(void);
+static void classic_input_seen(void) {
+    uint32_t now = wallclock_ms();
+    __atomic_store_n(&classic_input_ms, now ? now : 1u, __ATOMIC_RELEASE);
+}
 static uint32_t present_late_limit_us = XZ_PRESENT_LATE_DEFAULT_US;
 static volatile uint32_t present_late_admitted;  /* frames copied after their blank in the window */
 static volatile uint32_t present_late_admit_max_us;
@@ -529,6 +538,7 @@ ssize_t read(int fd, void *buffer, size_t count) {
     }
     if (fd == raw_touch_fd && result >= 6) {
         const uint8_t *report=(const uint8_t *)buffer;
+        classic_input_seen();
         uint32_t flags=(uint32_t)report[0]|(uint32_t)report[1]<<8;
         __atomic_add_fetch(&xz_touch_ingress_proof_v1[2],1,__ATOMIC_RELAXED);
         __atomic_or_fetch(&xz_touch_ingress_proof_v1[3],flags,__ATOMIC_RELAXED);
@@ -630,7 +640,7 @@ int ioctl(int fd, unsigned long request, ...) {
 static void write_runtime_stats_if_due(void) {
     struct timeval now;
     long elapsed_ms;
-    char line[640];
+    char line[704];
     int length;
     int fd;
     gettimeofday(&now, NULL);
@@ -644,7 +654,7 @@ static void write_runtime_stats_if_due(void) {
     length = snprintf(
         line,
         sizeof(line),
-        "window_ms=%ld flip_hz=%.1f framebuffer_present_hz=%.1f present_interval_min_ms=%.2f present_interval_max_ms=%.2f preview_draw_hz=%.1f preview_frame_hz=%.1f filmstrip_draw_hz=%.1f tick_hz=%.1f preview=%ux%u asset=%ux%u scroll=%.2f vsync=%s vsync_hz=%.1f present_late=%u timer_ticks=%u missed_vsync=%u present_skipped=%u present_hist=%u/%u/%u/%u/%u late_admitted=%u late_admit_max_us=%u late_limit_us=%u stock_floor_us=%u stock_breaths=%u classic_paints=%u classic_patches=%u classic_restores=%u\n",
+        "window_ms=%ld flip_hz=%.1f framebuffer_present_hz=%.1f present_interval_min_ms=%.2f present_interval_max_ms=%.2f preview_draw_hz=%.1f preview_frame_hz=%.1f filmstrip_draw_hz=%.1f tick_hz=%.1f preview=%ux%u asset=%ux%u scroll=%.2f vsync=%s vsync_hz=%.1f present_late=%u timer_ticks=%u missed_vsync=%u present_skipped=%u present_hist=%u/%u/%u/%u/%u late_admitted=%u late_admit_max_us=%u late_limit_us=%u stock_floor_us=%u stock_breaths=%u classic_paints=%u classic_patches=%u classic_restores=%u classic_touched=%u\n",
         elapsed_ms,
         (double)flip_count * 1000.0 / (double)elapsed_ms,
         (double)framebuffer_present_count * 1000.0 / (double)elapsed_ms,
@@ -670,7 +680,8 @@ static void write_runtime_stats_if_due(void) {
         __atomic_load_n(&stock_frame_floor_us, __ATOMIC_ACQUIRE), stock_breaths,
         __atomic_exchange_n(&classic_paints, 0u, __ATOMIC_RELAXED),
         __atomic_exchange_n(&classic_patches, 0u, __ATOMIC_RELAXED),
-        __atomic_exchange_n(&classic_restores, 0u, __ATOMIC_RELAXED)
+        __atomic_exchange_n(&classic_restores, 0u, __ATOMIC_RELAXED),
+        __atomic_exchange_n(&classic_touched, 0u, __ATOMIC_RELAXED)
     );
     if (length < 0) return;
     if ((size_t)length >= sizeof(line)) length = (int)sizeof(line) - 1;
@@ -1666,10 +1677,13 @@ static DFBResult classic_primary_flip(IDirectFBSurface *thiz, const DFBRegion *r
         }
     }
     uint32_t now = wallclock_ms();
+    uint32_t period = xz_classic_flip_period(now, __atomic_load_n(&classic_input_ms, __ATOMIC_ACQUIRE));
     int restore = __atomic_exchange_n(&classic_front_stale, 0u, __ATOMIC_ACQ_REL) != 0;
     int drawn = 0;
     DFBResult result;
-    if (restore || xz_classic_flip_paints(&state, bounds, now)) {
+    if (restore || xz_classic_flip_paints(&state, bounds, now, period)) {
+        if (state.painted && state.count >= 0 && xz_classic_flip_touches(&state, bounds))
+            __atomic_fetch_add(&classic_touched, 1u, __ATOMIC_RELAXED);
         capture_mods_native(thiz);
         drawn = draw_mods_on_surface(thiz);
         if (!drawn && mods_panel_visible()) {
@@ -2254,6 +2268,7 @@ void xz_vj_touch_v1(int down, int x, int y) {
 
 static DFBResult hooked_input_get_event(IDirectFBEventBuffer *thiz, DFBEvent *event) {
     DFBResult result = original_get_input_event(thiz, event);
+    if (result == DFB_OK && event && event->clazz == DFEC_INPUT) classic_input_seen();
     if (result == DFB_OK && event && event->clazz == DFEC_INPUT && !mods_owns_native_touch()) {
         DFBInputEvent *input = &event->input;
         if (input->type == DIET_AXISMOTION && (input->flags & DIEF_AXISABS)) {

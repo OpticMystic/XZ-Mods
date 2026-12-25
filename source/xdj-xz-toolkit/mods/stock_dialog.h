@@ -25,6 +25,10 @@ struct xz_stock_dialog_state { unsigned window, usb_hub; uint32_t text_at, count
 int xz_stock_dialog_snapshot(xz_stock_dialog_read read,struct xz_stock_dialog_state *out);
 int xz_stock_dialog_observe(xz_stock_dialog_read read);
 int xz_stock_dialog_active(void);
+/* Monotonic microseconds (runtime.c). xz_stock_dialog_active and xz_stock_counter_ids reuse a thread's last
+   observation while it is younger than XZ_STOCK_DIALOG_HOLD_US (stock_dialog.c); a build without this clock
+   observes on every call. */
+uint64_t xz_stock_dialog_clock_us(void);
 /* Known error bits; out receives current IDs. Failure/unknown IDs return no bits. */
 unsigned xz_stock_counter_ids(uint32_t out[2]);
 /* The firmware's E-8307 hub text a live hub window starts with, as of the last poll, or NULL. No memory reads:
