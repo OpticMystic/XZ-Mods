@@ -506,7 +506,7 @@ ROOT="{r}"
             b'# USB_COLDPLUG_BEGIN',
             b'# EDB_REGISTRY_BEGIN',
             b'# LIVE_INSERT_BEGIN',
-            b'5d5f74ff16806aad2b2e97bac765808d',
+            b'fdb230481d1c884d1d4a18a56bd52826',
             b'5758787588f11479dbcca905f294ea69',
             b'ba080b47a9a12ec4dc11eb37807b0533',
         ):
