@@ -134,6 +134,8 @@ static void fences(void){
   reset(1025);complete();for(unsigned n=0;n<10;n++)tick(0);
   uint16_t next=jd_state[0].wave_next,seq=jd_state[0].wire_sequence;
   reads=0;flip_at=2;flip_kind=kind;tick(0);flip_at=0;
+  /* 5: the selector is only busy, as at every key press. Stock's frame would cost the display its cover. */
+  if(kind==5){assert((frame(0)[0x53]>>4)==3&&jd_state[0].wire_sequence==(uint16_t)(seq+1));continue;}
   assert(!memcmp(frame(0),original_frame[0],148));assert(jd_state[0].wave_next==next&&jd_state[0].wire_sequence==seq);
  }
  reset(1025);stop_on_copy=1;xz_jog_display_runtime_service_assets();
@@ -141,7 +143,7 @@ static void fences(void){
  reset(100000);copy_clock_step=1;memset(copies,0,sizeof copies);xz_jog_display_runtime_service_assets();
  assert(copies[0]==1&&copies[1]==1);copy_clock_step=0;
  memset(copies,0,sizeof copies);xz_jog_display_runtime_service_assets();assert(copies[0]<=64&&copies[1]<=64);
- puts("PASS final side/load/media/time/busy fences reject without cursor progress; stale producer and connector budget bounded");
+ puts("PASS final side/load/media/time fences reject without cursor progress, a busy selector does not; stale producer and connector budget bounded");
 }
 static void replacement(void){
  unsigned boundaries[]={1,37,73};

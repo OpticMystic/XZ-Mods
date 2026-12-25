@@ -43,6 +43,16 @@ stick's generation, and the serializer compares all three on every frame. They a
 freed on the next load, on unload, on USB STOP and when the runtime stops.
 Memory: one file per deck; the 99 covers of one rekordbox export were 7 to 66 KB.
 
+The cover is sent once per load, so no frame of the stock deck may reach the display
+while a side shows DECK 3 or 4: the display would drop the picture, and the adapter
+would still count it as sent. Every deck key (PLAY, CUE, pads, jog) holds the
+selector's lock for a moment, and the serializer never waits for it. When the lock is
+busy it keeps the selection it last read, for at most 250 ms (`side_selection`). If a
+stock frame does get out (selection unknown for longer, a real change at the final
+fence, a computer owning the display), the next DECK 3/4 frame starts again with the
+clears, INFO, waveform and cover (`native_frame_escaped`). That the display drops the
+picture on such a frame is inferred from the unit's behaviour, not read from its MCU.
+
 Check: `python tests/verify_jog_artwork.py --mutants` and
 `python tests/verify_shell_artwork.py --host-linux`. Not checked on a unit yet: how
 the MCU shows SIMPLE and ARTWORK for decks 3 and 4, including with the loopback cable.

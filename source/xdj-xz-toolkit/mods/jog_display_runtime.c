@@ -63,6 +63,9 @@ struct jd_side_runtime {
  int cached;
  struct jd_sample cache;
  uint64_t selection_epoch;
+ struct xz_ds_selection selection; /* the last one read, and when; see side_selection */
+ uint64_t selection_ms;
+ uint32_t selection_session;
  uint32_t content_epoch;
  int have_wave;
  struct xz_extra_wave_key wave_key;
@@ -149,6 +152,23 @@ static int selection_snapshot(struct xz_ds_selection *out){
  uint32_t c=current_control_revision();
  *out=(struct xz_ds_selection){.epoch={1,1},.deck={c&4u&&c&1u?3:1,c&4u&&c&2u?4:2},
   .route_up=!!(c&4u),.route_epoch=xz_extra_decks_epoch()};return 1;
+}
+/* Every deck key takes the selector's lock for a moment (PLAY, CUE, pads, jog). A busy selector is not a changed
+ * one: keep the last selection for a bounded time. Refusing the frame instead sends stock's own, DECK 1/2 for one
+ * frame, and the display loses DECK 3/4's cover. A change behind the lock is seen a frame later, the same race the
+ * final fence already allows. The caller holds side->busy. */
+static int side_selection(struct jd_side_runtime *side,uint32_t session,uint64_t now_ms,struct xz_ds_selection *out){
+ if(selection_snapshot(out)){
+  side->selection=*out;side->selection_ms=now_ms;side->selection_session=session;return 1;
+ }
+ if(side->selection_session!=session||now_ms<side->selection_ms||now_ms-side->selection_ms>XZ_JD_RUNTIME_FRESH_MS)return 0;
+ *out=side->selection;return 1;
+}
+/* Stock's own frame goes out while this side shows DECK 3/4: nothing sent so far can be relied on to be still on
+ * the display. The next owned frame starts again with the clears, INFO, waveform and cover. */
+static void native_frame_escaped(unsigned side_idx){
+ struct xz_jd *s=&jd_state[side_idx];
+ if(s->selected==s->physical_side+2u)s->software_generation=0;
 }
 static uint32_t current_content(unsigned side){
  if(xz_extra_decks_jog_content_epoch)return xz_extra_decks_jog_content_epoch((int)side);
@@ -755,8 +775,10 @@ static void hook_jog_assemble(void *self){
  if(!atomic_load(&jd_installed)||session!=atomic_load_explicit(&jd_session,memory_order_acquire)){
   atomic_flag_clear_explicit(&side->busy,memory_order_release);return;
  }
+ uint64_t now_ms=default_now_ms();
  struct xz_ds_selection selection;
- if(!selection_snapshot(&selection)||!selection.epoch[side_idx]){
+ if(!side_selection(side,session,now_ms,&selection)||!selection.epoch[side_idx]){
+  native_frame_escaped(side_idx);
   atomic_flag_clear_explicit(&side->busy,memory_order_release);return;
  }
  uint32_t route_epoch=selection.route_epoch;
@@ -767,7 +789,6 @@ static void hook_jog_assemble(void *self){
   side->session=session;side->route_epoch=route_epoch;side->floor_seq=0;side->cached=0;side->have_wave=0;
  }
  uint8_t *frame=(uint8_t *)self+0x104;
- uint64_t now_ms=default_now_ms();
  int app_active=!jd_mods_is_off()&&xz_jog_ipc_active&&xz_jog_ipc_active(side_idx);
  struct xz_jog_ipc_side_out ipc_out;
  if(app_active){
@@ -846,7 +867,7 @@ static void hook_jog_assemble(void *self){
    now_ms,side->have_wave?&side->wave:NULL,side->have_wave?content:0,&art,
    atomic_load_explicit(&jd_mode,memory_order_acquire),&transaction);
  if(art.state==XZ_JD_ART_READY)atomic_flag_clear_explicit(&jd_art_slot[side_idx].busy,memory_order_release);
- if(step_result==XZ_JD_UNSUPPORTED){atomic_flag_clear_explicit(&side->busy,memory_order_release);return;}
+ if(step_result==XZ_JD_UNSUPPORTED){if(!app_active)native_frame_escaped(side_idx);atomic_flag_clear_explicit(&side->busy,memory_order_release);return;}
  uint8_t *out=transaction.frame;
 #ifdef XZ_JOG_DISPLAY_PROOF
  selected_result=transaction.selected;
@@ -874,7 +895,7 @@ static void hook_jog_assemble(void *self){
  /* Preflight precedes the final clock callback, so time spent here is covered
     by the age checks. It is not the frame acceptance fence. */
  struct xz_ds_selection final_selection;
- int final_valid=selection_snapshot(&final_selection)&&final_selection.epoch[side_idx]==selection.epoch[side_idx]&&
+ int final_valid=side_selection(side,session,now_ms,&final_selection)&&final_selection.epoch[side_idx]==selection.epoch[side_idx]&&
   final_selection.deck[side_idx]==selection.deck[side_idx]&&final_selection.route_up==selection.route_up&&
   final_selection.route_epoch==route_epoch&&current_content(side_idx)==content;
  uint64_t final_now=default_now_ms();
@@ -916,7 +937,7 @@ static void hook_jog_assemble(void *self){
     qualified bounded copies/atomic reads. No clock, callback or I/O follows
     this fence before the frame and cursor commit. A later owner event may
     still race that commit; this does not make the physical send atomic. */
- final_valid=final_valid&&selection_snapshot(&final_selection)&&
+ final_valid=final_valid&&side_selection(side,session,final_now,&final_selection)&&
   final_selection.epoch[side_idx]==selection.epoch[side_idx]&&final_selection.deck[side_idx]==selection.deck[side_idx]&&
   final_selection.route_up==selection.route_up&&final_selection.route_epoch==route_epoch&&current_content(side_idx)==content;
  if(app_active)final_valid=final_valid&&!jd_mods_is_off()&&xz_jog_ipc_active&&xz_jog_ipc_active(side_idx);
@@ -933,7 +954,7 @@ static void hook_jog_assemble(void *self){
 #ifdef XZ_JOG_DISPLAY_PROOF
   copied=1;
 #endif
- }
+ }else if(!app_active)native_frame_escaped(side_idx);
 #ifdef XZ_JOG_DISPLAY_PROOF
  latch_observe(side_idx,session,ctrl,route_epoch,now_ms,why,selected_result,step_result,phase_before,out,candidate_changed,copied,read_result);
  position_observe(side_idx,session,ctrl,route_epoch,now_ms,why,have_snap,&snap,selected_result,step_result,phase_before,out,copied,read_result);
