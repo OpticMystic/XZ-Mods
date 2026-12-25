@@ -12,6 +12,7 @@
 #include <linux/fb.h>
 #include <pthread.h>
 #include "../../../mods/xz_mutex.h"
+#include "../../../mods/xz_wake.h"
 #include <sched.h>
 #include <stdarg.h>
 #include <sys/ioctl.h>
@@ -150,8 +151,23 @@ static void stock_frame_pace(void) {
 }
 /* Pacing above only runs when the stock thread draws a frame. If it loops through its event dispatch without
  * drawing (for example while it waits on a device removal), this gives the core 1 ms in every 20 ms so kernel
- * work for that core still runs. The runtime calls it from the stock event hook. */
+ * work for that core still runs. The runtime calls it from the stock event hook.
+ * Only active while the overlay owns the screen: in Classic mode gui_task already yields on stock flips,
+ * so injecting usleep(1000) every 20 ms here only adds lag to Classic UI rendering. */
+static int overlay_is_active(void);
+static uint32_t dp_state_atomic;
+static struct xz_wake overlay_wake;
+static uint32_t overlay_wake_seen;
+static void overlay_wake_threads(void) {
+    xz_wake_set(&overlay_wake);
+}
+static void overlay_wait_quiesce(unsigned ms) {
+    uint32_t ticket = xz_wake_ticket(&overlay_wake);
+    if (xz_display_threads_quiesce(overlay_is_active(), (int)__atomic_load_n(&dp_state_atomic, __ATOMIC_ACQUIRE)))
+        xz_wake_wait(&overlay_wake, ticket, ms);
+}
 void xz_stock_breath(void) {
+    if (!overlay_is_active()) return;
     if (!__atomic_load_n(&stock_frame_floor_us, __ATOMIC_ACQUIRE)) return;
     uint64_t now = monotonic_us();
     if (now >= stock_rested_us && now - stock_rested_us < 20000u) return;
@@ -743,6 +759,7 @@ static void publish_filmstrip_content(void) {
 static void mark_overlay_activity(void) {
     uint32_t stamp = wallclock_ms();
     last_activity_ms = stamp ? stamp : 1u;
+    overlay_wake_threads();
 }
 
 static int vj_overlay_is_active(void) {
@@ -1130,6 +1147,15 @@ static void *vsync_waiter(void *argument) {
         if(requested!=__atomic_load_n(&dp_waiter_applied,__ATOMIC_ACQUIRE)){
             __atomic_store_n(&dp_waiter_applied,dp_set_cpu(requested)?requested:UINT32_MAX,__ATOMIC_RELEASE);
         }
+        if (xz_display_threads_quiesce(overlay_is_active(), (int)__atomic_load_n(&dp_state_atomic, __ATOMIC_ACQUIRE))) {
+            /* Classic owns the screen: stay out of MXCFB_WAIT_FOR_VSYNC so kernel fb_info->lock is
+             * 100% free for Classic gui_task flips. Keep vsync_state (VSYNC_LOCKED) so re-entering
+             * MODERN locks onto the very next hardware blank without re-probing. */
+            last = 0;
+            last_mono = 0;
+            overlay_wait_quiesce(20u);
+            continue;
+        }
         /* The kernel holds the framebuffer's lock for the whole of this ioctl. Sitting in it back to back kept
          * the lock about 97% of the time, and this thread took it again before a waiter could run: a stock
          * flip from the interface thread (same core, lower priority) then never got it. Seen on the unit: one
@@ -1241,6 +1267,7 @@ static void vsync_start(int fd) {
  * next blank), in gettimeofday microseconds. 0 while the presenter has no timeline yet. */
 __attribute__((visibility("default"))) uint64_t xz_receiver_next_present_us_v1(void) {
     if(dp_render_request.token)return dp_render_request.target_wall_us;
+    if(xz_display_threads_quiesce(overlay_is_active(), (int)__atomic_load_n(&dp_state_atomic, __ATOMIC_ACQUIRE))) return 0;
     uint64_t query_begin = xz_pt_capture ? xz_pt_mono() : 0;
     uint32_t target_sequence = 0, target_period = 0;
     uint64_t now = monotonic_us(), at = 0;
@@ -1250,7 +1277,7 @@ __attribute__((visibility("default"))) uint64_t xz_receiver_next_present_us_v1(v
         at = vsync_last_us;
         target_sequence = vsync_sequence; target_period = (uint32_t)period;
         pthread_mutex_unlock(&vsync_mutex);
-        if (at) while (at <= now) { at += period; target_sequence++; }
+        at = xz_next_present_project(at, now, period, &target_sequence);
     } else {
         at = timer_next_us;
         if (at && at < now) at = now;
@@ -1265,6 +1292,10 @@ static uint64_t presenter_last_blank_us;     /* presenter only: wall timestamp o
 static uint64_t presenter_last_blank_mono_us;/* presenter only: mono timestamp of last presented logical blank */
 static uint32_t presenter_flywheel_run;      /* presenter only: consecutive missed-IRQ flywheel bridges */
 static int dp_state;
+static inline void dp_set_state(int s) {
+    dp_state = s;
+    __atomic_store_n(&dp_state_atomic, (uint32_t)s, __ATOMIC_RELEASE);
+}
 static void presenter_wait(uint64_t *deadline_us) {
     dp_blank.valid=0;
     xz_pt_wait_entry();
@@ -1477,6 +1508,18 @@ static void *framebuffer_presenter(void *unused) {
     uint64_t prepare_total = 0, prepare_max = 0, raw_total = 0, raw_max = 0;
     unsigned budget_samples = 0, copy_samples = 0, compose_samples = 0, render_attempts = 0, raw_patches = 0;
     for (;;) {
+        if (xz_display_threads_quiesce(overlay_is_active(), dp_state)) {
+            was_overlay = 0;
+            prepared = NULL;
+            deadline_us = 0;
+            presenter_last_blank_us = 0;
+            presenter_last_blank_mono_us = 0;
+            presenter_flywheel_run = 0;
+            xz_pt_cancel();
+            write_runtime_stats_if_due();
+            overlay_wait_quiesce(20u);
+            continue;
+        }
         if(dp_state){xz_pt_enabled=0;xz_pt_capture=0;xz_pt_cancel();__atomic_store_n(&xz_present_timing_control_v1[2],0u,__ATOMIC_RELEASE);}
         else xz_pt_begin();
         presenter_wait(&deadline_us);
@@ -1678,6 +1721,8 @@ static DFBResult hooked_primary_flip(
 ) {
     capture_mods_native(thiz);
     int overlay_enabled = overlay_is_active();
+    uint32_t prev_overlay = __atomic_exchange_n(&overlay_wake_seen, (uint32_t)(overlay_enabled != 0), __ATOMIC_ACQ_REL);
+    if (overlay_enabled && !prev_overlay) overlay_wake_threads();
     int mods_drawn;
     DFBResult result;
     int native_primary = diagnostic_primary_active(overlay_enabled);

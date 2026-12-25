@@ -12,9 +12,10 @@ void xz_layered_wave_configure(int mode, const uint32_t rgb[3]) { (void)mode; (v
 #include "../stock_dialog_fixture.h"
 #include "../stock_dialog.c"
 
-static int fixture_shell_live, fixture_shell_frames;
+static int fixture_shell_live, fixture_shell_frames, fixture_shell_calls;
 int xz_shell_runtime_show_utility(void) { return fake_shell_running ? 1 : 0; }
 int xz_shell_runtime_frame(uint16_t *pixels, size_t stride, const struct xz_shell_runtime_frame_input *in) {
+ fixture_shell_calls++;
  if (!fixture_shell_live || !in->eligible) { fake_owns = 0; return 0; }
  fake_owns = 1;
  fixture_shell_frames++;
@@ -176,6 +177,29 @@ int main(void) {
  assert(shell_returning == 0);
  fixture_shell_live = 1;
 
- puts("PASS smooth UI transitions: zero-flash MODS/games/CLASSIC->MODERN transitions, busy-lock & decline safety, zero-poll MODERN steady state");
+ /* 11. MODERN -> CLASSIC toggle (Bug #3 regression):
+  *     Once switched to CLASSIC, if shell still holds owns_flag, the first render relinquishes ownership once
+  *     (exactly 1 shell call, 0 frames drawn), and steady-state CLASSIC flips make ZERO xz_shell_runtime_frame() calls! */
+ assert(xz_mods_render_v1(frame_buf, 800, 480, 800, NULL) == 1 && fake_owns == 1);
+ struct xz_ui_action to_classic = { .kind = XZ_UI_SET_INTERFACE, .index = XZ_INTERFACE_CLASSIC };
+ apply(NULL, &to_classic, 1);
+ assert(model.ui_interface == XZ_UI_INTERFACE_CLASSIC);
+ assert(shell_returning == 0);
+ /* Simulate real shell_runtime where the shell stays running and owns_flag stays 1 until the relinquish call. */
+ fake_shell_running = 1; fake_owns = 1;
+ int frames_before = fixture_shell_frames, calls_before = fixture_shell_calls;
+ (void)xz_mods_render_v1(frame_buf, 800, 480, 800, NULL);
+ assert(fake_owns == 0 && fixture_shell_frames == frames_before && fixture_shell_calls == calls_before + 1);
+ assert(xz_mods_visible_v1() == 0 && xz_mods_full_frame_v1() == 0);
+ /* Steady-state CLASSIC: 10 consecutive renders must NOT invoke xz_shell_runtime_frame() at all. */
+ calls_before = fixture_shell_calls;
+ for (int i = 0; i < 10; i++) {
+  (void)xz_mods_render_v1(frame_buf, 800, 480, 800, NULL);
+  assert(fixture_shell_calls == calls_before && fixture_shell_frames == frames_before);
+  assert(xz_mods_visible_v1() == 0 && xz_mods_full_frame_v1() == 0);
+ }
+ fake_shell_running = 0;
+
+ puts("PASS smooth UI transitions: zero-flash MODS/games/CLASSIC->MODERN transitions, busy-lock & decline safety, zero-poll MODERN & zero-shell CLASSIC steady state");
  return 0;
 }
