@@ -10,6 +10,7 @@
 #include "extra_player.h"
 #include "extra_stems.h"
 #include "runtime.h"
+#include "recorder_state.h"
 #include "usb_release.h"
 #include "extra_thread_placement.h"
 #include "clock_compat.h"
@@ -32,6 +33,7 @@
 
 #pragma weak xz_extra_source_generation
 #pragma weak xz_core_use_report
+#pragma weak xz_recorder_state
 #pragma weak xz_ram_extra_create
 #pragma weak xz_ram_extra_destroy
 #pragma weak xz_ram_extra_player_service
@@ -860,11 +862,19 @@ static void output_gap_trail(const xz_usb_position *p,const struct xz_extra_deck
   int steady=(uint32_t)(now-seen[i].steady_at)>=500u;
   if(seen[i].valid&&seen[i].generation==q->applied_generation&&q->underrun_frames>seen[i].missing&&playing&&lines<30u){
    unsigned frames=(unsigned)(q->underrun_frames-seen[i].missing);
-   char line[96];
+   char line[160];
    int ended=steady&&deck_at_end(i);
    snprintf(line,sizeof line,ended?"DECK %d END OF TRACK: queue ran out, %u ms (%u frames)":
             steady?"DECK %d OUTPUT GAP %u ms (%u frames) while playing":"DECK %d START GAP %u ms (%u frames)",
             i+XZ_EXTRA_FIRST_DECK+1,(unsigned)((uint64_t)frames*1000u/XZ_USB_RATE),frames);
+   if(steady&&!ended){
+    /* What the deck was reading and whether MASTER REC ran: a gap that comes with REC is a read of the stick that
+       waited (USB) or this core (RAM), see stick_cores.c. Asked only when there is a gap to log. */
+    struct xz_ram_status copy;struct xz_recorder_state rec={0};
+    xz_extra_decks_ram_status((unsigned)i,&copy);
+    int known=xz_recorder_state&&!xz_recorder_state(&rec)&&rec.known;size_t at=strlen(line);
+    snprintf(line+at,sizeof line-at,", track in %s, REC %s",copy.retained_assets&XZ_RAM_AUDIO?"RAM":"USB",!known?"unknown":rec.recording?"on":"off");
+   }
    xz_log(line);lines++;
    if(steady&&!ended){
     gap_cause(i+XZ_EXTRA_FIRST_DECK+1,"deck worker",xz_extra_late_trail?&xz_extra_late_trail[i]:NULL);

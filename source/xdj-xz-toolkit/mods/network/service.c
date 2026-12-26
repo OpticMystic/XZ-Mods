@@ -20,6 +20,8 @@ extern void xz_djlink_runtime_service(void) __attribute__((weak));
 extern unsigned xz_link_runtime_service(void) __attribute__((weak));
 /* crash_record.c: re-arm the fatal-signal recorder after stock rbp installs its own handlers (about once a second). */
 extern void xz_crash_record_service(void) __attribute__((weak));
+/* stick_cores.c: the exFAT helper of every stick may leave core 0 (about once a second). */
+extern void xz_stick_cores_service(void) __attribute__((weak));
 
 struct xz_net_service {
     pthread_mutex_t mutex;
@@ -32,7 +34,7 @@ struct xz_net_service {
     struct xz_net_view view;
     int queued, active, stopping, done, cancel;
     int auto_dhcp, disable_dhcp, follow_dirty;
-    unsigned crash_tick;
+    unsigned crash_tick,stick_tick;
     uint64_t retry_at, auto_id, follow_at;
     unsigned retry_ms;
     unsigned stop_attempts;
@@ -79,6 +81,7 @@ static void *worker(void *p) {
             idle=0;
             if(xz_djlink_runtime_service){pthread_mutex_unlock(&s->mutex);xz_djlink_runtime_service();pthread_mutex_lock(&s->mutex);}
             if(xz_crash_record_service&&++s->crash_tick>=10){s->crash_tick=0;pthread_mutex_unlock(&s->mutex);xz_crash_record_service();pthread_mutex_lock(&s->mutex);}
+            if(xz_stick_cores_service&&++s->stick_tick>=10){s->stick_tick=0;pthread_mutex_unlock(&s->mutex);xz_stick_cores_service();pthread_mutex_lock(&s->mutex);}
             if(s->disable_dhcp&&!s->queued&&!s->stopping){
                 s->disable_dhcp=0;
                 if(ticket&&v.applied_known){
