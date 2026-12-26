@@ -117,6 +117,7 @@ unsigned xz_shell_model_refresh(struct xz_shell_model *m,struct xz_shell_model_s
  }
  return 0;
 }
+void xz_shell_model_set_grid(struct xz_shell_model_storage *s,int d,const struct xz_shell_beat *g,uint32_t n){(void)s;(void)d;(void)g;(void)n;}
 uint32_t xz_shell_model_caution(const struct xz_shell_model_storage *s){(void)s;return 0;}
 int xz_shell_model_fx_raw(const struct xz_shell_model_storage *s,unsigned char out[12]){(void)s;(void)out;return 0;}
 uint32_t xz_shell_model_holds(const struct xz_shell_model_storage *s){(void)s;return 0;}

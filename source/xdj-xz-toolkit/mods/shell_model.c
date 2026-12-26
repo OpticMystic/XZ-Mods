@@ -8,7 +8,7 @@
  * Serialise refresh, setters and render on the model thread. A worker hands off
  * decoded arrays to that thread; these functions are deliberately lock-free.
  * Fixed caps: title 256 UTF-16 units / 769 UTF-8 bytes, key 31 bytes,
- * grid 4096 beats, scrolling wave 32768 columns, overview 1024 columns.
+ * scrolling wave 32768 columns, overview 1024 columns. The beat grid is borrowed (shell_model.h).
  * Oversize waves are peak-binned across the ENTIRE input, preserving span_ms.
  * Inputs above 1000000 columns (the existing PWV7 reader cap) are rejected.
  *
@@ -20,15 +20,15 @@
  * int xz_shell_model_hot_cue_out(const struct xz_shell_model_storage *,
  *     int deck, int cue, int32_t *out_ms);
  * Input known bits accepted: LOADED, PLAYING, KEY (including match), KEY_SHIFT,
- * GRID, BAR_PHASE, SOURCE, ARTIST (copied, from the export by the loaded id), MEMORY_CUES (from the
+ * BAR_PHASE, SOURCE, ARTIST (copied, from the export by the loaded id), MEMORY_CUES (from the
  * track's analysis file). SOURCE maps device_kind 2/3 to USB1/USB2 (inferred).
  * The caller copies validated key/native-clock snapshots here before EVERY
  * refresh; inputs are consumed on refresh so a failed poll cannot reuse LIVE
- * bits. NULL clears input. All pointed-to data is copied, never borrowed.
+ * bits. NULL clears input. All data an input points to is copied, never borrowed.
  * Diagnostics are cumulative guard failures in R3, R4, R5, R6 order, saturating
  * at UINT32_MAX; a failed guard read counts too, once per family per refresh.
  */
-enum { TITLE_BYTES=769, KEY_BYTES=32, GRID_CAP=4096, SCROLL_CAP=32768,
+enum { TITLE_BYTES=769, KEY_BYTES=32, SCROLL_CAP=32768,
        OVERVIEW_CAP=1024, WAVE_INPUT_CAP=1000000, FRAME_BYTES=0x26c, TOTAL_BYTES=0x28,
        SETTINGS_CAP=512, RETRIES=3, SETTING_BYTES=0x8c, SETTINGS_CHUNK=29 /* entries per bulk read */,
        SETTINGS_RESCAN_MS=2000 /* the full scan runs on the present thread: keep it rare */ };
@@ -41,13 +41,13 @@ enum { TITLE_BYTES=769, KEY_BYTES=32, GRID_CAP=4096, SCROLL_CAP=32768,
 struct xz_shell_model_input {
     struct xz_shell_deck deck;
     char key[KEY_BYTES], key_original[KEY_BYTES], artist[TITLE_BYTES];
-    struct xz_shell_beat grid[GRID_CAP];
 };
 struct deck_storage {
     char title[TITLE_BYTES], identity_title[TITLE_BYTES];
     int identity_valid, identity_loaded, identity_track_known, identity_track;
     int32_t identity_total;
     struct xz_shell_model_input input;
+    const struct xz_shell_beat *grid;uint32_t grid_count; /* the caller's (xz_shell_model_set_grid) */
     struct xz_shell_column scroll[SCROLL_CAP], overview[OVERVIEW_CAP], stems[SCROLL_CAP];
     uint8_t stems_valid[(SCROLL_CAP + 7) / 8];
     int stems_partial;
@@ -334,7 +334,7 @@ void xz_shell_model_set_input(struct xz_shell_model_storage *s,int deck,const st
     if(!input){v->deck.known=0;return;}
     /* Stage before overwriting to permit a previous model deck as input. */
     struct xz_shell_deck d=*input;
-    d.known&=K(LOADED)|K(PLAYING)|K(KEY)|K(KEY_SHIFT)|K(KEY_ORIGINAL)|K(KEY_SYNC)|K(KEY_PROOF)|K(GRID)|K(BAR_PHASE)|K(SOURCE)|K(ARTIST)|K(MEMORY_CUES)|K(SOURCE_LOOK)|K(ON_AIR);
+    d.known&=K(LOADED)|K(PLAYING)|K(KEY)|K(KEY_SHIFT)|K(KEY_ORIGINAL)|K(KEY_SYNC)|K(KEY_PROOF)|K(BAR_PHASE)|K(SOURCE)|K(ARTIST)|K(MEMORY_CUES)|K(SOURCE_LOOK)|K(ON_AIR);
     if(d.known&K(ARTIST)){
         size_t n=0;if(d.artist)while(n<TITLE_BYTES&&d.artist[n])++n;
         if(!n||n>=TITLE_BYTES)d.known&=~K(ARTIST);
@@ -358,14 +358,6 @@ void xz_shell_model_set_input(struct xz_shell_model_storage *s,int deck,const st
         if(!n||n>=KEY_BYTES||d.key_cents < -50||d.key_cents>50)d.known&=~K(KEY_ORIGINAL);
         else {memmove(v->key_original,d.key_original,n+1);d.key_original=v->key_original;}
     }
-    if(d.known&K(GRID)){
-        if(!d.grid||!d.grid_count||d.grid_count>GRID_CAP)d.known&=~K(GRID);
-        else {
-            for(uint32_t i=0;i<d.grid_count;i++)if(d.grid[i].beat_in_bar<1||d.grid[i].beat_in_bar>4||
-                d.grid[i].ms<0||(i&&d.grid[i].ms<d.grid[i-1].ms)){d.known&=~K(GRID);break;}
-            if(d.known&K(GRID)){memmove(v->grid,d.grid,d.grid_count*sizeof(*d.grid));d.grid=v->grid;}
-        }
-    }
     if(d.bar_phase<1||d.bar_phase>4)d.known&=~K(BAR_PHASE);
     if(d.known&K(SOURCE)){
         if(device_kind==2)d.source=XZ_SHELL_SRC_USB1;
@@ -384,7 +376,6 @@ static void input_fields(struct xz_shell_deck *d,struct xz_shell_model_input *v)
     if(i->known&K(KEY_PROOF))d->key_proof=i->key_proof;
     if(i->known&K(KEY_SYNC))d->key_synced=!!i->key_synced;
     if(i->known&K(KEY_SHIFT))d->key_shift=i->key_shift;
-    if(i->known&K(GRID)){d->grid=i->grid;d->grid_count=i->grid_count;}
     if(i->known&K(BAR_PHASE))d->bar_phase=i->bar_phase;
     if(i->known&K(SOURCE))d->source=i->source;
     if(i->known&K(ARTIST))d->artist=i->artist;
@@ -580,6 +571,7 @@ unsigned xz_shell_model_refresh(struct xz_shell_model *m,struct xz_shell_model_s
             }else if(!transient||(uint32_t)(now_ms-v->held_at)>=HOLD_MS)v->held_valid=0;
         }
         input_fields(d,&v->input);
+        if(v->grid){d->grid=v->grid;d->grid_count=v->grid_count;d->known|=K(GRID);}
         if(have_counter&&xz_stock_counter_alert(u32(counter_ids+deck*4),&d->alert))d->known|=K(ALERT);
         else{d->known&=~K(ALERT);memset(&d->alert,0,sizeof d->alert);}
         if(identity(d,v)){changed|=1u<<deck;v->scroll_count=v->overview_count=v->stems_count=0;v->stems_partial=0;}
@@ -600,6 +592,11 @@ unsigned xz_shell_model_refresh(struct xz_shell_model *m,struct xz_shell_model_s
         m->settings.auto_cue=auto_value[0];m->settings.known|=SET(AUTO_CUE);
     }
     return changed;
+}
+void xz_shell_model_set_grid(struct xz_shell_model_storage *s,int deck,const struct xz_shell_beat *beats,uint32_t count){
+    if(!s||deck<0||deck>=XZ_SHELL_NATIVE_DECKS)return;
+    int ok=beats&&count&&count<=XZ_SHELL_GRID_CAP;
+    s->deck[deck].grid=ok?beats:NULL;s->deck[deck].grid_count=ok?count:0;
 }
 static uint32_t copy_wave(struct xz_shell_column *out,size_t cap,const struct xz_shell_column *in,size_t count,uint32_t span){
     if(!in||!count||!span||count>WAVE_INPUT_CAP)return 0;
