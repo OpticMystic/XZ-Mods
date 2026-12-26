@@ -3754,17 +3754,18 @@ static void loop_button(struct xz_xp_players *p, struct deck *d, const struct xz
    if(!d->loop.edit)loop_pad_store(p,d);
    xz_xp_notice(p,d->loop.edit?"LOOP OUT ADJUST":"LOOP ADJUST DONE");return;
   }
-  d->loop.in = d->cue;   /* p.47: LOOP IN is optional when the cue point is the IN point */
-  uint64_t out = quantize_point(d, at);
-  if (out <= d->loop.in) { xz_xp_notice(p, "LOOP OUT MUST FOLLOW LOOP IN"); return; }
-  if (d->slip && out - d->loop.in > 8u * (uint64_t)d->r->rate) { xz_xp_notice(p, "LOOP OVER 8 SECONDS"); return; }
+  /* p.47: LOOP IN is optional when the cue point is the IN point. A refused press leaves the stored loop alone: with
+     its IN moved already, RELOOP played it from the new IN to the old OUT, backwards when that lies before. */
+  uint64_t in = d->cue, out = quantize_point(d, at);
+  if (out <= in) { xz_xp_notice(p, "LOOP OUT MUST FOLLOW LOOP IN"); return; }
+  if (d->slip && out - in > 8u * (uint64_t)d->r->rate) { xz_xp_notice(p, "LOOP OVER 8 SECONDS"); return; }
   /* p.47 and p.116 ("a slight delay due to quantization"): playing forward, the loop begins where OUT is, not at
      the press. OUT snapped ahead: play on and wrap there (re-rendered only when the queue already holds audio past
      OUT). OUT behind (snapped back, or QUANTIZE off and the press already heard): land where the loop is by now,
      so the beat is kept. Before, every press jumped to IN at once: up to half a beat early or late. */
   int forward = d->state == XZ_XP_PLAYING && !reversed(d) && !d->search && !d->emergency.active;
   uint64_t land = forward ? landing_now(d, now) : 0;
-  d->loop.out = out; d->loop.valid = d->loop.active = d->loop.has_in = 1; d->loop.edit = 0;
+  d->loop.in = in; d->loop.out = out; d->loop.valid = d->loop.active = d->loop.has_in = 1; d->loop.edit = 0;
   if (d->slip) slip_begin(d, at, now);
   if (!forward) { jump(d, d->loop.in, now); start(d, now); }
   else if (land >= out) jump_keeping(d, loop_frame(d, land), now);

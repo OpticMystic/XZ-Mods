@@ -129,6 +129,15 @@ int main(int argc, char **argv) {
   EXPECT(debug(d).loop_edit == 2);
   struct xz_extra_deck_event needle = event(d, XZ_EXTRA_IN_SEEK, 1); needle.seek_ms = 1900; input(needle); step();
   EXPECT(!debug(d).loop_active && !debug(d).loop_edit);
+  /* LOOP OUT before the cue is refused, and the stored loop stays what it was: RELOOP plays that one. */
+  uint64_t stored_in = debug(d).loop_in, stored_out = debug(d).loop_out;
+  if (debug(d).state == XZ_XP_PLAYING) press(d, XZ_EXTRA_IN_PLAY);
+  needle.seek_ms = 1700; input(needle); step(); press(d, XZ_EXTRA_IN_CUE);
+  EXPECT(debug(d).cue > stored_out);
+  needle.seek_ms = 1400; input(needle); step(); press(d, XZ_EXTRA_IN_LOOP_OUT);
+  EXPECT(!debug(d).loop_active);
+  press(d, XZ_EXTRA_IN_RELOOP);
+  EXPECT(debug(d).loop_active && debug(d).loop_in == stored_in && debug(d).loop_out == stored_out);
   xz_xp_destroy(p); p = NULL;
  }
  if (failures_seen) { printf("FAIL loop adjust: %d checks failed\n", failures_seen); return 1; }

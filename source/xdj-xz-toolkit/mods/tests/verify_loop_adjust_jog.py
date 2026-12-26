@@ -21,6 +21,7 @@ SOURCES = ['extra_player.c', 'key/keyshift.c', 'key/music.c', 'key/control.c', '
            'audio/stem_mp3.c', 'audio/stem_decode.c']
 GATE = ' if (loop_edge_cuts_queue(d, heard)) jump(d, loop_frame(d, heard), now);'
 ENDS = ' if (d->loop.edit) { d->loop.edit = 0; loop_pad_store(p, d); }'
+REFUSED = 'uint64_t in = d->cue, out = quantize_point(d, at);'
 OLD = ' jump(d, loop_frame(d, heard), now);'
 
 parser = argparse.ArgumentParser(description=__doc__)
@@ -62,3 +63,11 @@ with tempfile.TemporaryDirectory(prefix='xz-loop-adjust-') as folder:
     if stuck.returncode == 0:
         raise SystemExit('An adjust that outlives its loop passed the test: the checks are not live')
     print('PASS an adjust that outlives its loop fails')
+    if source.count(REFUSED) != 1:
+        raise SystemExit('Mutation target (LOOP OUT looks before it moves IN) not found exactly once')
+    (mutant / 'extra_player.c').write_text(source.replace(REFUSED, REFUSED.replace('= d->cue', '= d->loop.in = d->cue')),
+                                           encoding='utf-8', newline='')
+    moved = build_and_run(folder, mutant / 'extra_player.c', 'loop-out-refused')
+    if moved.returncode == 0:
+        raise SystemExit('A refused LOOP OUT that moves the stored loop passed the test: the checks are not live')
+    print('PASS a refused LOOP OUT that moves the stored loop fails')
