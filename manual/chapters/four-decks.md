@@ -431,7 +431,7 @@ The display in the jog wheel shows the deck that side controls. For decks 3 and 
 | SIMPLE | The position hand and the cue, loop and hot cue marks, with a small cover in the middle. |
 | ARTWORK | The same hand and marks over a cover that fills the display. |
 
-The cover comes from the USB the track was loaded from. It appears a moment after the track loads. The display keeps the chosen layout for a track without a cover.
+The cover comes from the USB the track was loaded from, also when that is one of several sticks on a hub. It appears a moment after the track loads. The display keeps the chosen layout for a track without a cover.
 
 SLIP, VINYL, SYNC and MASTER light around the edge as on decks 1 and 2. While you move a loop point, the position hand shows that point.
 

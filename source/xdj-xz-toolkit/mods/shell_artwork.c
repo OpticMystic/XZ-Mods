@@ -5,6 +5,7 @@
 #include "shell_artwork.h"
 #include "xz_mutex.h"
 #include "xz_wake.h"
+#include "clock_compat.h"
 #include "xz_thread.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -89,6 +90,8 @@ struct cover_slot {
 struct neg_slot {
  int valid;
  uint32_t used;
+ uint64_t retry_ms; /* 0: the file is no picture; else the stick could not be read, and it is asked again from here */
+ unsigned tries;
  struct art_key key;
 };
 
@@ -102,6 +105,8 @@ struct art_req {
 
 struct file_req {
  int pending, slot;
+ unsigned tries;
+ uint64_t due_ms;
  uint64_t cookie[2];
  char usb_root[PATH_MAX_LEN], rel[REL_MAX_LEN];
 };
@@ -113,7 +118,6 @@ struct xz_shart {
  int thread_created, stopping;
  void (*on_ready)(void *);
  void *user;
-#define XZ_SHART_SLOTS 10u
  uint64_t slot_epoch[XZ_SHART_SLOTS];
  uint64_t publish_revision;
  uint32_t lru_clock, rev_clock;
@@ -132,6 +136,20 @@ struct xz_shart {
  uint16_t work_thumb[XZ_SHART_THUMB_SIDE * XZ_SHART_THUMB_SIDE];
  uint16_t work_cover[XZ_SHART_COVER_SIDE * XZ_SHART_COVER_SIDE];
 };
+
+static uint64_t mono_ms(void) {
+ struct timespec t;
+ if (xz_clock_gettime_compat(CLOCK_MONOTONIC, &t)) return 1;
+ return (uint64_t)t.tv_sec * 1000u + (uint64_t)t.tv_nsec / 1000000u + 1u; /* never 0 */
+}
+static uint64_t retry_after(unsigned tries, unsigned most_ms) {
+ unsigned ms = tries < 8 ? 250u << tries : most_ms;
+ return mono_ms() + (ms < most_ms ? ms : most_ms);
+}
+/* What an errno says about a file: that it is not there (or not ours to read), or only that the stick did not answer. */
+static int gone_for_good(int e) {
+ return e == ENOENT || e == ENOTDIR || e == ELOOP || e == EACCES || e == EPERM || e == ENAMETOOLONG || e == EINVAL;
+}
 
 static uint64_t hash_str(const char *s) {
  uint64_t h = 1469598103934665603ull;
@@ -204,9 +222,9 @@ int xz_shart_resolve_path(const char *usb_root, const char *artwork_rel, char *o
  return 0;
 #else
  char *canon_root = realpath(usb_root, NULL);
- if (!canon_root) return -1;
+ if (!canon_root) return gone_for_good(errno) ? -1 : -2;
  char *canon_file = realpath(joined, NULL);
- if (!canon_file) { free(canon_root); return -1; }
+ if (!canon_file) { int rc = gone_for_good(errno) ? -1 : -2; free(canon_root); return rc; }
  size_t crlen = strlen(canon_root), cflen = strlen(canon_file);
  int inside = 0;
  if (crlen == 1 && canon_root[0] == '/') {
@@ -270,17 +288,22 @@ static void downsample_rgb565(const unsigned char *src, int w, int h, int comp, 
  }
 }
 
-/* Reads one file inside usb_root into scratch (worker only). Its length, or -1. */
+/* Reads one file inside usb_root into scratch (worker only). Its length, -1 for no such picture file, or READ_AGAIN when
+ * the stick could not be read: that says nothing about the file. */
+enum { READ_AGAIN = -2 };
 static int read_file(struct xz_shart *ctx, const char *usb_root, const char *rel) {
  char resolved[PATH_MAX_LEN];
- if (xz_shart_resolve_path(usb_root, rel, resolved, sizeof(resolved))) {
+ int rc = xz_shart_resolve_path(usb_root, rel, resolved, sizeof(resolved));
+ if (rc) {
+  if (rc == -2) return READ_AGAIN;
   __atomic_add_fetch(&ctx->stats.invalid_paths, 1, __ATOMIC_RELAXED);
   return -1;
  }
  int fd = open(resolved, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_BINARY);
- if (fd < 0) return -1;
+ if (fd < 0) return gone_for_good(errno) ? -1 : READ_AGAIN;
  struct stat st;
- if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
+ if (fstat(fd, &st) != 0) { close(fd); return READ_AGAIN; }
+ if (!S_ISREG(st.st_mode) || st.st_size <= 0 ||
      (uint64_t)st.st_size > XZ_SHART_MAX_FILE_BYTES) {
   close(fd);
   return -1;
@@ -288,12 +311,12 @@ static int read_file(struct xz_shart *ctx, const char *usb_root, const char *rel
  size_t need = (size_t)st.st_size, got = 0;
  while (got < need) {
   ssize_t r = read(fd, ctx->scratch + got, need - got);
-  if (r < 0) { if (errno == EINTR) continue; close(fd); return -1; }
+  if (r < 0) { if (errno == EINTR) continue; close(fd); return READ_AGAIN; }
   if (r == 0) break;
   got += (size_t)r;
  }
  close(fd);
- return got == need ? (int)got : -1;
+ return got == need ? (int)got : READ_AGAIN;
 }
 
 int xz_shart_jpeg_ok(const uint8_t *b, size_t len) {
@@ -314,8 +337,9 @@ int xz_shart_jpeg_ok(const uint8_t *b, size_t len) {
  return 0;
 }
 
-/* The cover for one jog display, left in scratch. Its length, or 0. */
-static size_t jog_file(struct xz_shart *ctx, const char *usb_root, const char *rel) {
+/* The cover for one jog display, left in scratch. Its length, 0 for none, or READ_AGAIN. */
+static int jog_file(struct xz_shart *ctx, const char *usb_root, const char *rel) {
+ int none = 0;
  char big[REL_MAX_LEN + 2];
  size_t n = strlen(rel);
  for (int pass = 0; pass < 2; pass++) {
@@ -327,21 +351,22 @@ static size_t jog_file(struct xz_shart *ctx, const char *usb_root, const char *r
    name = big;
   }
   int got = read_file(ctx, usb_root, name);
+  if (got == READ_AGAIN) none = READ_AGAIN;
   if (got <= 0 || !xz_shart_jpeg_ok(ctx->scratch, (size_t)got)) continue;
   int w = 0, h = 0, comp = 0;
   unsigned char *px = stbi_load_from_memory(ctx->scratch, got, &w, &h, &comp, 0);
   if (!px) continue;
   stbi_image_free(px);
-  return (size_t)got;
+  return got;
  }
- return 0;
+ return none;
 }
 
 static int decode_file(struct xz_shart *ctx, const char *usb_root, const char *rel, int want_cover,
                        int *out_thumb, int *out_cover) {
  *out_thumb = 0; *out_cover = 0;
  int got = read_file(ctx, usb_root, rel);
- if (got <= 0) return -1;
+ if (got <= 0) return got == READ_AGAIN ? READ_AGAIN : -1;
 
  int w = 0, h = 0, comp = 0;
  if (!stbi_info_from_memory(ctx->scratch, (int)got, &w, &h, &comp) ||
@@ -415,7 +440,7 @@ static void insert_cover(struct xz_shart *ctx, const struct art_key *k, const ui
  memcpy(dst->pixels, px, sizeof(dst->pixels));
 }
 
-static void insert_neg(struct xz_shart *ctx, const struct art_key *k) {
+static void insert_neg(struct xz_shart *ctx, const struct art_key *k, int again) {
  struct neg_slot *dst = find_neg(ctx, k);
  if (!dst) {
   dst = &ctx->negs[0];
@@ -424,8 +449,10 @@ static void insert_neg(struct xz_shart *ctx, const struct art_key *k) {
    if (ctx->negs[i].used < dst->used) dst = &ctx->negs[i];
   }
   if (!dst->valid) ctx->stats.neg_entries++;
+  dst->tries = 0;
  }
  dst->valid = 1;
+ dst->retry_ms = again ? retry_after(dst->tries++, 30000u) : 0;
  dst->key = *k;
  dst->used = ++ctx->lru_clock;
 }
@@ -450,6 +477,29 @@ static int pick_request(struct xz_shart *ctx, struct art_req *out) {
  return 1;
 }
 
+/* One jog cover. Called and returns with the lock held; reads the stick and answers without it. */
+static void file_job(struct xz_shart *ctx, int lane) {
+ struct file_req job = ctx->file[lane];
+ ctx->file[lane].pending = 0;
+ uint64_t epoch = ctx->slot_epoch[job.slot];
+ xz_shart_file_fn on_file = ctx->on_file;
+ void *file_user = ctx->file_user;
+ pthread_mutex_unlock(&ctx->lock);
+ int len = jog_file(ctx, job.usb_root, job.rel);
+ pthread_mutex_lock(&ctx->lock);
+ /* The stick went while it was read: these bytes may already be another stick's file of the same name. */
+ if (epoch != ctx->slot_epoch[job.slot]) return;
+ int last = ++job.tries >= XZ_SHART_FILE_TRIES, again = len == READ_AGAIN && !last;
+ if (!again && on_file) {
+  pthread_mutex_unlock(&ctx->lock);
+  again = on_file(file_user, lane, job.cookie, len > 0 ? ctx->scratch : NULL, len > 0 ? (size_t)len : 0) && !last;
+  pthread_mutex_lock(&ctx->lock);
+ }
+ if (!again || ctx->file[lane].pending || epoch != ctx->slot_epoch[job.slot]) return;
+ job.due_ms = retry_after(job.tries - 1u, 8000u);
+ ctx->file[lane] = job;
+}
+
 static void *worker_main(void *arg) {
  struct xz_shart *ctx = arg;
  pthread_mutex_lock(&ctx->lock);
@@ -457,18 +507,8 @@ static void *worker_main(void *arg) {
   if (ctx->stopping) break;
   /* A deck's jog cover goes before list thumbnails: it was asked for by a LOAD. */
   int lane = 0;
-  while (lane < XZ_SHART_FILE_LANES && !ctx->file[lane].pending) lane++;
-  if (lane < XZ_SHART_FILE_LANES) {
-   struct file_req job = ctx->file[lane];
-   ctx->file[lane].pending = 0;
-   xz_shart_file_fn on_file = ctx->on_file;
-   void *file_user = ctx->file_user;
-   pthread_mutex_unlock(&ctx->lock);
-   size_t len = jog_file(ctx, job.usb_root, job.rel);
-   if (on_file) on_file(file_user, lane, job.cookie, len ? ctx->scratch : NULL, len);
-   pthread_mutex_lock(&ctx->lock);
-   continue;
-  }
+  while (lane < XZ_SHART_FILE_LANES && !(ctx->file[lane].pending && (!ctx->file[lane].due_ms || mono_ms() >= ctx->file[lane].due_ms))) lane++;
+  if (lane < XZ_SHART_FILE_LANES) { file_job(ctx, lane); continue; }
   struct art_req req;
   if (!pick_request(ctx, &req)) {
    xz_wake_wait_locked(&ctx->wake, &ctx->lock, 250);
@@ -492,10 +532,12 @@ static void *worker_main(void *arg) {
    if (rc == 0 && got_thumb) {
     insert_thumb(ctx, &req.key, ctx->work_thumb);
     if (got_cover) insert_cover(ctx, &req.key, ctx->work_cover);
+    struct neg_slot *was = find_neg(ctx, &req.key);
+    if (was) { was->valid = 0; if (ctx->stats.neg_entries) ctx->stats.neg_entries--; }
     ctx->stats.decodes_ok++;
     published = 1;
    } else {
-    insert_neg(ctx, &req.key);
+    insert_neg(ctx, &req.key, rc == READ_AGAIN);
     ctx->stats.decodes_fail++;
    }
    ctx->publish_revision++;
@@ -657,7 +699,8 @@ enum xz_shart_status xz_shart_query(struct xz_shart *ctx, int slot, uint64_t gen
    goto done;
   }
  }
- if (find_neg(ctx, &k)) {
+ struct neg_slot *neg = find_neg(ctx, &k);
+ if (neg && (!neg->retry_ms || mono_ms() < neg->retry_ms)) {
   status = XZ_SHART_MISS_NEG;
   goto done;
  }
@@ -679,7 +722,7 @@ void xz_shart_on_file(struct xz_shart *ctx, xz_shart_file_fn on_file, void *user
 
 int xz_shart_file(struct xz_shart *ctx, int lane, int slot, const char *usb_root, const char *artwork_rel,
                   const uint64_t cookie[2]) {
- if (!ctx || lane < 0 || lane >= XZ_SHART_FILE_LANES || slot < 0 || slot > 1 || !cookie ||
+ if (!ctx || lane < 0 || lane >= XZ_SHART_FILE_LANES || slot < 0 || slot >= XZ_SHART_SLOTS || !cookie ||
      !usb_root || !usb_root[0] || !artwork_rel || !artwork_rel[0]) return -1;
  size_t root = strlen(usb_root), rel = strlen(artwork_rel);
  if (root >= PATH_MAX_LEN || rel >= REL_MAX_LEN) return -1;
@@ -690,6 +733,8 @@ int xz_shart_file(struct xz_shart *ctx, int lane, int slot, const char *usb_root
  f->cookie[0] = cookie[0];
  f->cookie[1] = cookie[1];
  f->slot = slot;
+ f->tries = 0;
+ f->due_ms = 0;
  f->pending = 1;
  xz_wake_set(&ctx->wake);
  pthread_mutex_unlock(&ctx->lock);
