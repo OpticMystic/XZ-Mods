@@ -35,6 +35,7 @@ extern struct xz_late_trail xz_extra_late_trail[];
 #include <pthread.h>
 #include "xz_mutex.h"
 #include "xz_wake.h"
+#include "cue_preread.h"
 #include <math.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -106,6 +107,9 @@ struct reader {
  uint32_t rate;
  uint64_t frames, begin;
  int cached;
+ struct xz_preread *preread;  /* the deck's decoded cue points (cue_preread.h) */
+ int64_t media_at;            /* the frame after the last one read from media, or -1 */
+ int slot;                    /* the pre-read slot the last read came from, or -1 */
  float pcm[(CACHE + 1) * 2];
 };
 /* Immutable once published. Readers pin through a held snapshot; time alone is
@@ -406,6 +410,7 @@ struct deck {
  struct { struct analysis *a; uint32_t at; } retired[XZ_XP_RETIRE_SLOTS];
  unsigned retired_count;
  uint32_t load_seq;
+ struct xz_preread preread;
 };
 
 #define LOADER_DISPOSE_CAP 8u
@@ -425,6 +430,7 @@ struct prepared_load {
  struct xz_extra_track track;
  struct xz_stem_media *media;
  uint32_t stem_token; /* prepare()'s, for commit() */
+ struct xz_preread_track *preread;
  uint32_t rate;
  uint64_t frames;
  struct analysis *analysis;
@@ -506,6 +512,8 @@ struct xz_xp_players {
  unsigned loader_dispose_count;
  struct prepared_load *loader_free_res[LOADER_DISPOSE_CAP];
  unsigned loader_free_res_count;
+ _Atomic(struct xz_preread_track *) preread_retired; /* from the decks to the loader, which frees them */
+ uint64_t preread_serial; /* loader only */
 };
 #ifdef XZ_XP_SERVICE_PROOF
 #include "xp_service_proof.inc"
@@ -709,7 +717,8 @@ static void loader_dispose_media(struct xz_xp_players *p, struct xz_stem_media *
  else xz_stem_media_close(media);
 }
 static void retire_reader(struct xz_xp_players *p,struct deck *d){
- struct xz_stem_media *media=d->r->media;d->r->media=NULL;d->r->cached=0;
+ struct xz_stem_media *media=d->r->media;d->r->media=NULL;d->r->cached=0;d->r->media_at=d->r->slot=-1;
+ xz_preread_retire(&d->preread,&p->preread_retired);
  if(!media)return;
  if(p->ram.retire)p->ram.retire(p->ram.context,(unsigned)d->index,media);
  else loader_dispose_media(p,media);
@@ -942,13 +951,25 @@ void xz_xp_notice(struct xz_xp_players *p, const char *text) {
 }
 
 /* ---- reader: POC cache and linear interpolation, at a varying step ---- */
+/* A read that carries on where the deck's reader ended its last one belongs to that reader: its decoder is there. Any
+   other is a jump, and is copied from the decoded cue points when one of them holds it (cue_preread.h), and so is
+   what follows it to the end of the slot. */
+static int reader_read(struct reader *r, int64_t first, uint32_t count, float *out) {
+ if (r->slot >= 0 || !(r->media_at >= 0 && first <= r->media_at && r->media_at < first + (int64_t)count)) {
+  int slot = xz_preread_copy(r->preread, first, count, out);
+  if (slot >= 0) { r->slot = slot; return 0; }
+ }
+ int bad = SP_READ(r, first, count, out);
+ r->slot = -1; r->media_at = bad ? -1 : first + (int64_t)count;
+ return bad;
+}
 static int fill_cache(struct reader *r, uint64_t at) {
  if (r->cached && at >= r->begin && at < r->begin + CACHE) return 1;
  uint64_t begin = at / CACHE * CACHE;
  if (r->cached && begin == r->begin + CACHE) {
   r->pcm[0] = r->pcm[CACHE * 2]; r->pcm[1] = r->pcm[CACHE * 2 + 1];
-  if (SP_READ(r, (int64_t)(begin + 1), CACHE, r->pcm + 2)) return 0;
- } else if (SP_READ(r, (int64_t)begin, CACHE + 1, r->pcm)) return 0;
+  if (reader_read(r, (int64_t)(begin + 1), CACHE, r->pcm + 2)) return 0;
+ } else if (reader_read(r, (int64_t)begin, CACHE + 1, r->pcm)) return 0;
  r->begin = begin; r->cached = 1; return 1;
 }
 /* ---- stems: the track's frames as the DJ mixed them ---- */
@@ -1036,19 +1057,19 @@ static int sample_at(struct deck *d, uint64_t position, float out[2],int wrap_lo
  return 1;
 }
 static int stretch_track(struct deck *d,int64_t first,uint32_t count,float *out) {
- if(!d->loop.active)return SP_READ(d->r,first,count,out);
+ if(!d->loop.active)return reader_read(d->r,first,count,out);
  uint64_t length=d->loop.out-d->loop.in;
  int64_t relative=(first-(int64_t)d->loop.in)%(int64_t)length;
  if(relative<0)relative+=(int64_t)length;
  uint64_t at=d->loop.in+(uint64_t)relative;
  uint32_t done=(uint32_t)(d->loop.out-at);
  if(done>count)done=count;
- if(SP_READ(d->r,(int64_t)at,done,out))return -1;
+ if(reader_read(d->r,(int64_t)at,done,out))return -1;
  if(done==count)return 0;
  uint32_t period=count-done;
  if(period>length)period=(uint32_t)length;
  uint32_t start=done;
- if(SP_READ(d->r,(int64_t)d->loop.in,period,out+done*2))return -1;
+ if(reader_read(d->r,(int64_t)d->loop.in,period,out+done*2))return -1;
  done+=period;
  while(done<count){
   uint32_t n=count-done;if(n>period)n=period;
@@ -2184,6 +2205,7 @@ static int stored_loop_end_rate(uint32_t rate, uint64_t total_frames, int32_t ms
 static void free_prepared_load(struct prepared_load *res) {
  if (!res) return;
  if (res->media) xz_stem_media_close(res->media);
+ xz_preread_track_free(res->preread);
  if (res->analysis) free_analysis(res->analysis);
  xz_extra_order_release(res->event.load.order);
  free(res);
@@ -2357,6 +2379,7 @@ static void prepare_load(struct xz_xp_players *p, int deck_index, const struct l
  }
  const struct xz_xp_stem_service *stems = p->deck[deck_index].stems;
  if (stems) res->stem_token = stems->prepare(stems->context, deck_index, t.path, res->rate, res->frames, XZ_XP_MP3_UNTRIMMED);
+ res->preread = xz_preread_track_make(media, t.path, e->load.source, e->load.media_generation, ++p->preread_serial);
  res->ok = 1;
 done:
  if (xz_diary_busy_end) xz_diary_busy_end(mask);
@@ -2452,6 +2475,8 @@ static void commit_async_load(struct xz_xp_players *p, struct deck *d, uint32_t 
  d->r->rate = res->rate; d->r->frames = res->frames;
  d->r->cached = res->cached; d->r->begin = res->cache_begin;
  if (res->cached) memcpy(d->r->pcm, res->cache_pcm, sizeof d->r->pcm);
+ d->r->media_at = res->cached ? (int64_t)(res->cache_begin + CACHE + 1) : -1; /* where it was warmed: PLAY goes on there */
+ d->preread.track = res->preread; res->preread = NULL; d->preread.planned = 0;
  d->analysis = res->analysis; res->analysis = NULL;
  memcpy(d->hot, res->hot, sizeof d->hot);
  memcpy(d->saved_hot, res->saved_hot, sizeof d->saved_hot);
@@ -2543,6 +2568,72 @@ static void cancel_and_drain_loader(struct xz_xp_players *p, struct deck *d) {
  }
  pthread_mutex_unlock(&p->loader_lock);
 }
+/* ---- cue points decoded ahead (cue_preread.h) ---- */
+void (*xz_preread_probe)(unsigned deck, uint64_t begin, uint32_t frames, int ready);
+/* Deck's worker, a few times a second: where a button can send this deck, the most likely first. */
+static void preread_plan(struct deck *d, uint32_t now) {
+ struct xz_preread *b = &d->preread;
+ if (!b->track || !d->r->media || (b->planned && now - b->planned_at < XZ_PREREAD_PLAN_MS)) return;
+ b->planned = 1; b->planned_at = now;
+ struct xz_preread_plan plan = {.count = 0};
+ uint64_t frames = d->r->frames, at = d->pos >> 32, slack = d->r->rate / 100u;
+ xz_preread_want(&plan, d->cue, frames);
+ if (d->loop.active || d->loop.has_in) xz_preread_want(&plan, d->loop.in, frames);
+ for (unsigned i = 0; i < XZ_EXTRA_HOT_CUES; i++) if (d->hot[i].set) xz_preread_want(&plan, d->hot[i].at, frames);
+ if (d->active_loop.armed) xz_preread_want(&plan, d->active_loop.in, frames);
+ const struct memory_point *next = NULL, *back = NULL;   /* what CUE/LOOP CALL reaches from here (memory_call) */
+ for (int i = 0; i < d->memory_count; i++) {
+  const struct memory_point *m = &d->memory[i];
+  if (m->at > at + slack && (!next || m->at < next->at)) next = m;
+  if (m->at + slack < at && (!back || m->at > back->at)) back = m;
+ }
+ if (next) xz_preread_want(&plan, next->at, frames);
+ if (back) xz_preread_want(&plan, back->at, frames);
+ xz_preread_ask(b, &plan, d->r->slot);
+}
+/* One pre-read under way on the loader. It opens the track, fills the slots its deck wants and closes the track
+   again, and stops within one tile (93 ms of audio) for a load, an unload, a stick that goes, or shutdown. */
+struct preread_job { struct xz_xp_players *p; int deck; struct xz_preread_track *track; unsigned seen[XZ_EXTRA_DECKS]; };
+static int preread_track_gone(struct xz_xp_players *p, const struct xz_preread_track *t) {
+ return atomic_load_explicit(&t->hold, memory_order_acquire) ||
+        (t->generation && p->source_generation && p->source_generation((unsigned)t->source) != t->generation);
+}
+static int preread_stop(void *context) {
+ const struct preread_job *j = context;
+ if (atomic_load_explicit(&j->p->quit, memory_order_acquire) || preread_track_gone(j->p, j->track)) return 1;
+ for (unsigned i = 0; i < XZ_EXTRA_DECKS; i++)
+  if (atomic_load_explicit(&j->p->loader_cancel[i], memory_order_acquire) != j->seen[i]) return 1;
+ return 0;
+}
+static int preread_pick(struct xz_xp_players *p, struct preread_job *job) {
+ struct xz_preread_slot *best = NULL;
+ for (int i = 0; i < XZ_EXTRA_DECKS; i++) {
+  struct xz_preread_slot *s = xz_preread_next(&p->deck[i].preread, NULL);
+  if (!s || preread_track_gone(p, s->track) || (best && best->rank <= s->rank)) continue;
+  best = s; job->deck = i; job->track = s->track;
+ }
+ return best != NULL;
+}
+static void preread_run(struct preread_job *job) {
+ struct xz_preread *b = &job->p->deck[job->deck].preread;
+ struct xz_preread_track *t = job->track;
+ struct xz_stem_media *reader = xz_preread_allocate(b) ? xz_stem_media_open_indexed(t->path, XZ_XP_MP3_UNTRIMMED, t->index) : NULL;
+ if (!reader && !preread_stop(job)) xz_preread_give_up(b, t);
+ struct xz_preread_slot *s;
+ while (reader && (s = xz_preread_next(b, t))) {
+  int filled = xz_preread_fill(b, s, reader, preread_stop, job);
+  if (!filled || (filled < 0 && preread_stop(job))) break;   /* still wanted, or its stick went under the read */
+  uint64_t begin = s->begin; uint32_t frames = filled > 0 ? s->frames : 0;
+  xz_preread_settle(s, filled > 0);
+  if (xz_preread_probe) xz_preread_probe((unsigned)job->deck, begin, frames, filled > 0);
+ }
+ xz_stem_media_close(reader);
+}
+static void preread_collect(struct xz_xp_players *p) {
+ struct xz_preread *decks[XZ_EXTRA_DECKS];
+ for (int i = 0; i < XZ_EXTRA_DECKS; i++) decks[i] = &p->deck[i].preread;
+ xz_preread_collect(decks, XZ_EXTRA_DECKS, &p->preread_retired);
+}
 static void *loader_worker(void *arg) {
  struct xz_xp_players *p = arg;
 #if defined(__linux__)
@@ -2553,6 +2644,9 @@ static void *loader_worker(void *arg) {
   struct xz_stem_media *dispose_media[LOADER_DISPOSE_CAP]; unsigned dispose_n = 0;
   struct prepared_load *free_res[LOADER_DISPOSE_CAP]; unsigned free_n = 0;
   struct load_request req = {0}; int have_req = 0, req_deck = -1;
+  struct preread_job job = {.p = p};
+  preread_collect(p);
+  int have_job = preread_pick(p, &job);
   pthread_mutex_lock(&p->loader_lock);
   while (p->loader_dispose_count) dispose_media[dispose_n++] = p->loader_dispose[--p->loader_dispose_count];
   while (p->loader_free_res_count) free_res[free_n++] = p->loader_free_res[--p->loader_free_res_count];
@@ -2572,7 +2666,22 @@ static void *loader_worker(void *arg) {
     pthread_mutex_unlock(&p->loader_lock);
     break;
    }
-   xz_wake_wait_locked(&p->loader_wake, &p->loader_lock, 250);
+   /* Loads come first. Under the lock, so that cancel_and_drain_loader sees either the hold obeyed or the deck busy. */
+   if (have_job && !atomic_load_explicit(&job.track->hold, memory_order_acquire)) {
+    p->loader_busy[job.deck] = 1;
+    for (unsigned i = 0; i < XZ_EXTRA_DECKS; i++) job.seen[i] = atomic_load_explicit(&p->loader_cancel[i], memory_order_acquire);
+    pthread_mutex_unlock(&p->loader_lock);
+    preread_run(&job);
+    pthread_mutex_lock(&p->loader_lock);
+    p->loader_busy[job.deck] = 0;
+    pthread_mutex_unlock(&p->loader_lock);
+    xz_wake_set(&p->loader_done_wake);
+    continue;
+   }
+   /* The decks do not wake it for a pre-read: a wake is a system call. While a track is loaded it looks itself. */
+   unsigned nap = 250;
+   for (unsigned i = 0; i < XZ_EXTRA_DECKS; i++) if (atomic_load(&p->deck[i].published_state) != XZ_XP_EMPTY) nap = 50;
+   xz_wake_wait_locked(&p->loader_wake, &p->loader_lock, nap);
    pthread_mutex_unlock(&p->loader_lock);
    continue;
   }
@@ -4936,16 +5045,21 @@ static void unload_track(struct xz_xp_players *p,struct deck *d,uint32_t now){
 static void source_gone(struct xz_xp_players *p,struct deck *d,const struct queued_control *q,uint32_t now){
  int scheduling[2]={0,0};
  if(xz_extra_thread_load_priority)xz_extra_thread_load_priority(1,scheduling);
+ /* Before the drain: the loader has closed the track when it returns, and opens it again only without the hold. */
+ if(d->preread.track)atomic_store_explicit(&d->preread.track->hold,1,memory_order_release);
  cancel_and_drain_loader(p,d);
+ int kept=0;
  for(int slot=1;slot<=2;slot++){
   if(!(q->gone&(1u<<(slot-1))))continue;
   enum xz_xp_release what=XZ_XP_RELEASE_NOTHING;
   if(d->r->media&&track_on_slot(d,slot)){
-   if(p->ram.release&&p->ram.release(p->ram.context,(unsigned)d->index,d->r->media)>0)what=XZ_XP_RELEASE_KEPT;
+   if(p->ram.release&&p->ram.release(p->ram.context,(unsigned)d->index,d->r->media)>0){what=XZ_XP_RELEASE_KEPT;kept=1;}
    else{unload_track(p,d,now);what=XZ_XP_RELEASE_UNLOADED;}
   }
   if(p->release_answer)p->release_answer(p->release_context,d->index,slot,q->gone_stop[slot-1],what);
  }
+ /* The other stick went. A track kept in RAM keeps the cue points it has and never opens its stick again. */
+ if(!kept&&d->preread.track)atomic_store_explicit(&d->preread.track->hold,0,memory_order_release);
  if(xz_extra_thread_load_priority)xz_extra_thread_load_priority(0,scheduling);
 }
 
@@ -4968,7 +5082,9 @@ void xz_xp_step(struct xz_xp_players *p, int index) {
  if(p->ram.reading&&d->r->media){
   /* Where this deck's reader is in its file, for the track that still plays from the stick (ram/extra.h). */
   uint64_t at=xz_stem_media_source_offset(d->r->media);
-  p->ram.reading(p->ram.context,(unsigned)index,at?(uint32_t)((at-1u)>>12)+1u:0u);
+  uint32_t unit=at?(uint32_t)((at-1u)>>12)+1u:0u;
+  if(d->r->slot>=0)unit=d->preread.slot[d->r->slot].resume; /* playing a decoded cue point: where its reader goes on */
+  p->ram.reading(p->ram.context,(unsigned)index,unit);
  }
  if(p->ram.step&&d->r->media&&p->ram.step(p->ram.context,(unsigned)index,d->r->media,
     XZ_RAM_STEP_LOADED|(streaming(d->state)?XZ_RAM_STEP_PLAYING:0))<0){
@@ -5038,6 +5154,7 @@ void xz_xp_step(struct xz_xp_players *p, int index) {
  if(!d->key.desired&&fabsf(d->key.shift.ratio-1.f)<=.0001f)atomic_fetch_and(&p->key_active,~(1u<<d->index));
  XP_PART(3);
  publish(p, d, now);
+ preread_plan(d, now);
  XP_PART(4);
  SP_ONLY(struct xp_sp_private *v=&d->sp;uint32_t end=p->env.now_ms();
   uint32_t cost=sp_elapsed(end,v->step_begin,&v->clock_future);
@@ -5288,6 +5405,7 @@ struct xz_xp_players *xz_xp_create(const struct xz_xp_env *env) {
   atomic_init(&d->vinyl_level_physical,0);
   if (!(d->r = calloc(1, sizeof *d->r)) || xz_mutex_init(&d->queue_lock)) { free(d->r); break; }
   prefault_pages(d->r, sizeof *d->r);
+  d->r->preread = &d->preread; d->r->media_at = d->r->slot = -1;
  }
  if (mutexes < XZ_EXTRA_DECKS) {
   while (mutexes--) { pthread_mutex_destroy(&p->deck[mutexes].queue_lock); free(p->deck[mutexes].r); }
@@ -5312,6 +5430,7 @@ struct xz_xp_players *xz_xp_create(const struct xz_xp_env *env) {
  });
  atomic_init(&p->key_active,0);
  atomic_init(&p->quit, 0);
+ atomic_init(&p->preread_retired, NULL);
  atomic_init(&p->revision,0);
  atomic_init(&p->sync_master,-1);atomic_init(&p->sync_requests,0);
  atomic_init(&p->sync_choice_epoch,1);atomic_init(&p->sync_grid,0);
@@ -5402,6 +5521,7 @@ void xz_xp_stop(struct xz_xp_players *p) {
   struct deck *d=&p->deck[i];retire_reader(p,d);d->state=XZ_XP_EMPTY;
   publish(p,d,p->env.now_ms());
  }
+ preread_collect(p); /* no loader any more: this thread stands in for it */
 }
 
 void xz_xp_destroy(struct xz_xp_players *p) {
@@ -5423,6 +5543,8 @@ void xz_xp_destroy(struct xz_xp_players *p) {
   pthread_mutex_destroy(&d->queue_lock);
   free(d->r);
  }
+ preread_collect(p);
+ for (int i = 0; i < XZ_EXTRA_DECKS; ++i) free(p->deck[i].preread.pcm);
 #ifdef XZ_XP_SERVICE_PROOF
  if(p->sp_enabled)atomic_store(&sp_owner,0);
 #endif

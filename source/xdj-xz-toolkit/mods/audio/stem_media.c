@@ -45,6 +45,7 @@ struct xz_stem_media {
     uint64_t source_at; /* file offset after the decoder's last read, plus one; 0 before the first */
     /* Approximately 100 ms between seek points, at most 192 KiB per decoder. */
     drmp3_seek_point *seek_points;
+    int seek_borrowed; /* seek_points belongs to an xz_media_index */
     /* MP3 and AAC: fixed source-PCM tiles, at most 512 KiB. */
     float *pcm_cache;
     uint64_t cache_first[MP3_CACHE_TILES];
@@ -152,7 +153,7 @@ void xz_stem_media_close(struct xz_stem_media *m) {
     }
     if (m->file) fclose(m->file);
     free(m->pcm_cache);
-    free(m->seek_points);
+    if (!m->seek_borrowed) free(m->seek_points);
     free(m);
 }
 
@@ -207,10 +208,29 @@ static int raw_adts(FILE *f, const unsigned char *magic) {
     }
     return sync[0] == 255 && (sync[1] & 0xf6) == 0xf0;
 }
-struct xz_stem_media *xz_stem_media_open(const char *path, int untrimmed) {
-    return xz_stem_media_open_why(path, untrimmed, NULL);
+/* What an open learns by reading the whole file. Immutable once made; the seek table follows the struct. */
+struct xz_media_index {
+    struct xz_media_identity source;
+    int mp3;
+    uint64_t frames;
+    uint32_t points;
+    drmp3_seek_point point[];
+};
+struct xz_media_index *xz_stem_media_index(const struct xz_stem_media *m) {
+    if (!m || !m->source.bytes) return NULL;
+    uint32_t points = 0;
+    if (m->kind == MEDIA_MP3) {
+        /* Without its table every open would scan the file, and every seek would decode up to its target. */
+        if (!m->seek_points || !(points = m->decoder.mp3.seekPointCount)) return NULL;
+    }
+    struct xz_media_index *x = malloc(sizeof(*x) + points * sizeof(x->point[0]));
+    if (!x) return NULL;
+    x->source = m->source; x->mp3 = m->kind == MEDIA_MP3; x->frames = m->frames; x->points = points;
+    if (points) memcpy(x->point, m->seek_points, points * sizeof(x->point[0]));
+    return x;
 }
-struct xz_stem_media *xz_stem_media_open_why(const char *path, int untrimmed, int *why) {
+void xz_media_index_free(struct xz_media_index *x) { free(x); }
+static struct xz_stem_media *media_open(const char *path, int untrimmed, struct xz_media_index *index, int *why) {
     unsigned char magic[8] = {0};
     int unused, adts;
     if (!why) why = &unused;
@@ -252,7 +272,8 @@ struct xz_stem_media *xz_stem_media_open_why(const char *path, int untrimmed, in
         if (!m->decoder.aac || !xz_aac_init(m->decoder.aac, f, why)) { xz_stem_media_close(m); return NULL; }
         m->rate = m->decoder.aac->rate; channels = 2; /* mono plays on both, as on the stock decks */
         m->frames = (uint64_t)m->decoder.aac->units * XZ_AAC_FRAME;
-        allocate_cache(m);
+        if (index) m->cache_attempted = 1; /* reads whole tiles once: a PCM tile cache would only cost its 512 KiB */
+        else allocate_cache(m);
     } else if ((adts = raw_adts(f, magic)) != 0) {
         if (adts > 0) *why = XZ_MEDIA_AAC_TYPE;
         fclose(f); free(m); return NULL;
@@ -274,6 +295,15 @@ struct xz_stem_media *xz_stem_media_open_why(const char *path, int untrimmed, in
         if (untrimmed == XZ_STEM_MEDIA_STOCK_GRID && (m->decoder.mp3.isVBR || m->decoder.mp3.isCBR))
             m->lead = m->decoder.mp3.sampleRate >= 32000 ? 1152u : 576u;
         m->rate = m->decoder.mp3.sampleRate; channels = m->decoder.mp3.channels;
+        if (index) {
+            if (!index->mp3 || !drmp3_bind_seek_table(&m->decoder.mp3, index->points, index->point)) {
+                xz_stem_media_close(m); return NULL;
+            }
+            m->frames = index->frames; m->seek_points = index->point; m->seek_borrowed = 1;
+            m->position = UINT64_MAX; /* the first read seeks, as the scan's rewind does */
+            m->cache_attempted = 1; /* reads whole tiles once: a PCM tile cache would only cost its 512 KiB */
+            return m;
+        }
         m->frames = drmp3_get_pcm_frame_count(&m->decoder.mp3);
         uint64_t desired = m->frames / (m->rate / 10u);
         uint32_t count = desired > 8192u ? 8192u : desired < 2048u ? 2048u : (uint32_t)desired;
@@ -286,6 +316,20 @@ struct xz_stem_media *xz_stem_media_open_why(const char *path, int untrimmed, in
     } else { fclose(f); free(m); return NULL; }
     if (channels != 2 || m->rate < 32000 || m->rate > 96000 || !m->frames || m->frames > UINT32_MAX) {
         xz_stem_media_close(m); return NULL;
+    }
+    return m;
+}
+
+struct xz_stem_media *xz_stem_media_open(const char *path, int untrimmed) {
+    return media_open(path, untrimmed, NULL, NULL);
+}
+struct xz_stem_media *xz_stem_media_open_why(const char *path, int untrimmed, int *why) {
+    return media_open(path, untrimmed, NULL, why);
+}
+struct xz_stem_media *xz_stem_media_open_indexed(const char *path, int untrimmed, struct xz_media_index *index) {
+    struct xz_stem_media *m = index ? media_open(path, untrimmed, index, NULL) : NULL;
+    if (m && (!xz_media_same(&m->source, &index->source) || m->frames != index->frames)) {
+        xz_stem_media_close(m); m = NULL;
     }
     return m;
 }
