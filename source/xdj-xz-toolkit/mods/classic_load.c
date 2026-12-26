@@ -110,7 +110,16 @@ static int ask_row_tagged(int deck, uint32_t row, uint32_t title_flag, uint32_t 
 static int load_proc_hook(uint32_t id, void *message) {
  if(message && id == XZ_CL_MSG_ROW_TRACK) {
   uint32_t token = field(message, 0x54);
-  if ((token & 0xffff0000u) == XZ_CP_TOKEN_PREFIX) { popup_reply(token, field(message,0x24), field(message,0x28)); return 1; }
+  if ((token & 0xffff0000u) == XZ_CP_TOKEN_PREFIX) {
+   if(mods_is_off()){
+    struct xz_cp_load dropped;
+    pthread_mutex_lock(&mutex);
+    (void)xz_cp_reply(&popup_requests,token,xz_extra_decks_epoch(),field(message,0x24),field(message,0x28),xz_game_milliseconds(),&dropped);
+    pthread_mutex_unlock(&mutex);
+    return 1;
+   }
+   popup_reply(token, field(message,0x24), field(message,0x28)); return 1;
+  }
  }
  if(mods_is_off()||!message||(id!=XZ_CL_MSG_LOAD_ROW&&id!=XZ_CL_MSG_ROW_TRACK)) return stock_proc(id, message);
  struct xz_cl_message view = { .id = id };
@@ -239,7 +248,7 @@ static int popup_header_hook(void *out,uint32_t a,uint32_t total,uint32_t first,
 }
 static int loaded_music_hook(void *self,void *out,void *request) {
  uint32_t token=request?field(request,0x28):0;
- if(mods_is_off()||!__atomic_load_n(&popup_active,__ATOMIC_ACQUIRE)||reply_scope.out||
+ if(!__atomic_load_n(&popup_active,__ATOMIC_ACQUIRE)||reply_scope.out||
     (token&0xffff0000u)!=XZ_CP_TOKEN_PREFIX)return stock_loaded_music(self,out,request);
  reply_scope.out=out;reply_scope.request=request;reply_scope.token=token;
  int result=stock_loaded_music(self,out,request);
@@ -281,15 +290,22 @@ static int popup_refuse(void *context,void *message,struct xz_cp_row *rows,uint3
  stock_db_send(context,message);return 1;
 }
 static void popup_select_hook(void *self,void *context,void *message) {
- if(mods_is_off()||!__atomic_load_n(&popup_active,__ATOMIC_ACQUIRE)||!self||!message){stock_popup_select(self,context,message);return;}
+ if(!__atomic_load_n(&popup_active,__ATOMIC_ACQUIRE)||!self||!message){stock_popup_select(self,context,message);return;}
  uint32_t count,address=(uint32_t)(uintptr_t)self;uint16_t index;
  if(xz_read_memory(address+POPUP_COUNT,&count,4)||count>XZ_CP_CAPACITY||count<3){stock_popup_select(self,context,message);return;}
  memcpy(&index,(unsigned char *)message+0x78,2);
  struct xz_cp_row *rows=(struct xz_cp_row *)(uintptr_t)(address+POPUP_ROWS);
  int target=xz_cp_target(rows,count,index);
  if(target<2) {
-  if(target==0||target==1){pthread_mutex_lock(&mutex);xz_classic_load_cancel(&state,target);popup_requests.pending[target].token=0;pthread_mutex_unlock(&mutex);}
+  if(!mods_is_off()&&(target==0||target==1)){pthread_mutex_lock(&mutex);xz_classic_load_cancel(&state,target);popup_requests.pending[target].token=0;pthread_mutex_unlock(&mutex);}
   stock_popup_select(self,context,message);return;
+ }
+ if(mods_is_off()){
+  /* An already-extended popup selected LOAD TO DECK3/4 after MODS OFF: close cleanly via CANCEL. */
+  uint16_t cancel=UINT16_MAX;
+  for(uint16_t i=0;i<count;i++)if(rows[i].kind==4){cancel=i;break;}
+  if(cancel!=UINT16_MAX){unsigned char shadow[0x80];memcpy(shadow,message,sizeof shadow);memcpy(shadow+0x78,&cancel,2);stock_popup_select(self,context,shadow);}
+  return;
  }
  uint32_t row,title,epoch=xz_extra_decks_epoch(),token=0;
  uint64_t media[2];int current;

@@ -179,7 +179,11 @@ static void render_tile(const struct xz_shell_model *m, struct xz_canvas c, int 
  xz_rect(c,r.x,r.y,r.w,ICON_H,fill);
  int cx=r.x+r.w/2,cy=r.y+ICON_H/2+2;
  if(cable)icon_cable(c,cx,cy,ink);
- else if(live&&i<2&&d->logo)xz_ui_logo_draw(c,d->logo,160,cx-40,cy-40,80);
+ else if(live&&i<2&&d->logo){
+  int top_chip=current_tile(sm)==i,bot_chip=sh_source_hub_count(sm,i)>0;
+  int side=(top_chip||bot_chip)?56:80,ly=top_chip&&!bot_chip?r.y+28:top_chip&&bot_chip?r.y+24:cy-side/2;
+  xz_ui_logo_draw(c,d->logo,160,cx-side/2,ly,side);
+ }
  else if(live&&i<2&&d->profile_name&&d->profile_name[0])sh_text_fit(c,r.x+PAD,cy-8,r.w-2*PAD,d->profile_name,SH_TEXT,ink);
  else switch(slot){
  case XZ_SHELL_SRC_LINK:icon_link(c,cx,cy,ink,fill);break;

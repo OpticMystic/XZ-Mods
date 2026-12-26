@@ -1210,6 +1210,15 @@ static void extra_decks(void) {
   assert(xz_shrt_extra_action(&m,&a,0,&e)==XZ_SHRT_EXTRA_REFUSE);
   a.deck=d-2;assert(xz_shrt_extra_action(&m,&a,0,&e)==XZ_SHRT_EXTRA_NONE);
  }
+ /* Per-deck TIME MODE and QUANTIZE settings reach software decks 3 and 4 via XZ_EXTRA_IN_MODE_SET. */
+ for(int d=2;d<4;d++){
+  a=(struct xz_shell_action){XZ_SHELL_ACT_SET_SETTING,d,XZ_SHELL_TIME_REMAIN,XZ_SHELL_SET_TIME_MODE};
+  assert(xz_shrt_extra_action(&m,&a,0,&e)==XZ_SHRT_EXTRA_INPUT&&e.deck==d-2&&e.kind==XZ_EXTRA_IN_MODE_SET&&e.pressed&&
+         e.hot_cue==XZ_EXTRA_MODE_REMAIN*2+1);
+  a.value=XZ_SHELL_TIME_ELAPSED;
+  assert(xz_shrt_extra_action(&m,&a,0,&e)==XZ_SHRT_EXTRA_INPUT&&e.deck==d-2&&e.kind==XZ_EXTRA_IN_MODE_SET&&e.pressed&&
+         e.hot_cue==XZ_EXTRA_MODE_REMAIN*2+0);
+ }
  /* DECK 3/4 with stems on its track: mute, level and BYPASS go the way decks 1 and 2 go; the other deck still refuses. */
  m.deck[2].known|=XZ_SHELL_KNOWN(XZ_SHELL_F_STEM_MUTE);
  {static const enum xz_shell_action_kind stem[]={XZ_SHELL_ACT_STEM_MUTE,XZ_SHELL_ACT_STEM_GAIN,XZ_SHELL_ACT_STEM_BYPASS};

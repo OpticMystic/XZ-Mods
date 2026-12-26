@@ -489,6 +489,19 @@ int xz_shell_model_quantize_grid(xz_shell_read_fn read,unsigned *denominator){
        !settings(read,list,&count)||!setting(list,count,0x62,&value)||value<0x30||value>0x33)return 0;
     *denominator=1u<<(0x33u-value);return 1;
 }
+int xz_shell_model_time_modes(xz_shell_read_fn read,int remain_out[XZ_SHELL_NATIVE_DECKS]){
+    struct setting_pair list[SETTINGS_CAP];uint32_t count=0,failures=0;
+    if(!read||!remain_out||!guard(read,addresses[1],guards[1],&failures)||
+       !settings(read,list,&count))return 0;
+    int tmp[XZ_SHELL_NATIVE_DECKS]={0,0};
+    for(unsigned d=0;d<XZ_SHELL_NATIVE_DECKS;d++){
+        uint32_t value=0;
+        if(!setting(list,count,0x10000003u+d,&value)||(value!=0x100u&&value!=0x101u))return 0;
+        tmp[d]=value==0x101u;
+    }
+    for(unsigned d=0;d<XZ_SHELL_NATIVE_DECKS;d++)remain_out[d]=tmp[d];
+    return 1;
+}
 unsigned xz_shell_model_refresh(struct xz_shell_model *m,struct xz_shell_model_storage *s,xz_shell_read_fn read,uint32_t now_ms){
     int ok[4],auto_known[2]={0,0},auto_value[2]={0,0};unsigned changed=0;
     struct setting_pair list[SETTINGS_CAP];uint32_t count=0;

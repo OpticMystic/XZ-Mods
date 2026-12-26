@@ -149,7 +149,14 @@ int main(void){
  assert(amber>30);
  for(int yy=0;yy<480;yy++)for(int xx=0;xx<807;xx++)if(yy<311||xx>=800)assert(pixels[yy*807+xx]==0x5a5a);
  down.placeholders=0;down.extra=&extra;extra.route_up=0;assert(!xz_classic_mixer_draw(pixels,807,807*480,&down));extra.route_up=1;
- puts("classic_mixer: geometry, guards, known fields, position, parity, padding, channels 3 1 2 4 in both orders and NOT CONNECTED channels PASS");return 0;
+ /* Hub guest drives (sources 3..10) carry physical_source 1 or 2 and must project as USB1/USB2, never LINK/PC/--. */
+ extra.deck[0].known|=E(SOURCE);
+ for(int hub_src=3;hub_src<=10;hub_src++){
+  extra.deck[0].source=hub_src;extra.deck[0].physical_source=(hub_src&1)?1:2;
+  struct panel hp=project(&v,2);
+  assert(hp.source_known&&hp.source==extra.deck[0].physical_source);
+ }
+ puts("classic_mixer: geometry, guards, known fields, position, parity, padding, channels 3 1 2 4 in both orders, hub USB1/USB2 projection and NOT CONNECTED channels PASS");return 0;
 }
 
 

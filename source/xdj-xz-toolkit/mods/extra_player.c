@@ -2017,6 +2017,12 @@ static struct analysis *load_analysis(const char *dir, struct xz_anlz_extra *ext
 }
 
 /* Each pass: where the store has to be ready. The deck's own head, its cue and its hot cues, exactly. */
+static void stem_anchor_add(int32_t anchor[XZ_XP_STEM_ANCHORS],unsigned *n,uint64_t frame){
+ if(*n>=XZ_XP_STEM_ANCHORS||frame>INT32_MAX)return;
+ int32_t v=(int32_t)frame;
+ for(unsigned i=0;i<*n;i++)if(anchor[i]==v)return;
+ anchor[(*n)++]=v;
+}
 static void stem_hint(struct deck *d){
  if(!d->stems||!loaded(d->state))return;
  struct stem_mix *m=&d->stem;
@@ -2024,9 +2030,19 @@ static void stem_hint(struct deck *d){
  struct xz_xp_stem_block block;d->stems->begin(d->stems->context,d->index,&block);
  if(!block.stream){m->anchored=NULL;return;}
  unsigned n=0;int32_t anchor[XZ_XP_STEM_ANCHORS]={0};
- anchor[n++]=0;
- if(d->cue<=INT32_MAX)anchor[n++]=(int32_t)d->cue;
- for(unsigned i=0;i<XZ_EXTRA_HOT_CUES&&n<XZ_XP_STEM_ANCHORS;i++)if(d->hot[i].set&&d->hot[i].at<=INT32_MAX)anchor[n++]=(int32_t)d->hot[i].at;
+ stem_anchor_add(anchor,&n,d->cue);
+ uint64_t at=d->pos>>32,slack=d->r->rate/100u;
+ const struct memory_point *next=NULL,*back=NULL;
+ for(int i=0;i<d->memory_count;i++){
+  const struct memory_point *mp=&d->memory[i];
+  if(mp->at>at+slack&&(!next||mp->at<next->at))next=mp;
+  if(mp->at+slack<at&&(!back||mp->at>back->at))back=mp;
+ }
+ if(next)stem_anchor_add(anchor,&n,next->at);
+ if(back)stem_anchor_add(anchor,&n,back->at);
+ if(d->active_loop.armed)stem_anchor_add(anchor,&n,d->active_loop.in);
+ for(unsigned i=0;i<XZ_EXTRA_HOT_CUES&&n<XZ_XP_STEM_ANCHORS;i++)if(d->hot[i].set)stem_anchor_add(anchor,&n,d->hot[i].at);
+ stem_anchor_add(anchor,&n,0);
  /* Only news: the store must never see the list half written while nothing changed. */
  int same=m->anchored==block.stream&&m->anchors==n&&!memcmp(m->anchor,anchor,sizeof anchor);
  memcpy(m->anchor,anchor,sizeof anchor);m->anchors=n;m->anchored=block.stream;
@@ -5132,12 +5148,16 @@ static int track_goes(const struct deck *d,const struct gone_stick *g){
 }
 /* One stick of several goes: is this deck's load, running or done and not taken over yet, from it? A load that has not
    found its file yet will not find it: the stick's mounts are hidden before the decks are asked. */
+static const char *gone_prefix(const struct gone_stick *g){
+ return g->port?(g->slot==1?"/media/usb1/":g->slot==2?"/media/usb2/":""):g->stick;
+}
 static int load_goes(struct xz_xp_players *p,const struct deck *d,const struct gone_stick *g){
- if(g->port)return 1;
+ const char *prefix=gone_prefix(g);
  pthread_mutex_lock(&p->loader_lock);
  const struct prepared_load *done=p->loader_done[d->index];
- int on=(p->loader_busy[d->index]&&xz_usb_on_stick(p->loader_path[d->index],g->stick))||
-        (done&&xz_usb_on_stick(done->track.path,g->stick));
+ int on=(p->loader_has_req[d->index]&&g->port&&p->loader_req[d->index].event.load.source==g->slot)||
+        (p->loader_busy[d->index]&&(!p->loader_path[d->index][0]?g->port!=0:xz_usb_on_stick(p->loader_path[d->index],prefix)))||
+        (done&&((g->port&&(done->track.source==g->slot||done->track.physical_source==g->slot))||xz_usb_on_stick(done->track.path,prefix)));
  pthread_mutex_unlock(&p->loader_lock);
  return on;
 }
@@ -5176,7 +5196,7 @@ static void unload_track(struct xz_xp_players *p,struct deck *d,uint32_t now){
 static int preread_goes(const struct deck *d,const struct gone_stick *g){
  const struct xz_preread_track *t=d->preread.track;
  if(!t)return 0;
- return g->port||xz_usb_on_stick(t->path,g->stick);
+ return (g->port&&t->source==g->slot)||xz_usb_on_stick(t->path,gone_prefix(g));
 }
 static void source_gone(struct xz_xp_players *p,struct deck *d,uint32_t now){
  int scheduling[2]={0,0};
@@ -5535,7 +5555,7 @@ struct xz_xp_players *xz_xp_create(const struct xz_xp_env *env) {
   d->tempo_range = 10;
   d->sync.master_deck=-1;
   d->active_pad = d->slip_pad = -1;
-  d->vinyl = !!env->start_in_vinyl; d->quantize = !!env->start_with_quantize;
+  d->vinyl = !!env->start_in_vinyl; d->quantize = !!env->start_with_quantize; d->remain = 0;
   d->auto_cue = 1; d->loop_pad = -1;
   d->mode_target[0]=d->quantize;d->mode_target[1]=d->remain;d->mode_target[2]=d->auto_cue;
   xz_stretch_reset(&d->stretch);key_history_reset(d);
@@ -5580,6 +5600,13 @@ struct xz_xp_players *xz_xp_create(const struct xz_xp_env *env) {
  atomic_init(&p->native_intent,XZ_MASTER_NONE);atomic_init(&p->explicit_intent,0);p->master_admitted=1;
  for(int i=0;i<XZ_EXTRA_DECKS;i++)p->view[i].jog_content_epoch=advance_jog_content_epoch(i);
  return p;
+}
+void xz_xp_set_start_remain(struct xz_xp_players *p, int on) {
+ if (!p || p->threads || p->loader_running) return;
+ for (int i = 0; i < XZ_EXTRA_DECKS; ++i) {
+  p->deck[i].remain = !!on;
+  p->deck[i].mode_target[1] = !!on;
+ }
 }
 
 static void pause_ms(unsigned ms) { struct timespec t = {0, (long)ms * 1000000L}; nanosleep(&t, NULL); }

@@ -450,7 +450,7 @@ int32_t xz_shrt_rate_from_tempo(int32_t tempo_x100);
  XZ_SHELL_CAP_GRID_EDIT|XZ_SHELL_CAP_TAG_TRACK|XZ_SHELL_CAP_STEM_MUTE|XZ_SHELL_CAP_STEM_GAIN|XZ_SHELL_CAP_STEM_BYPASS|XZ_SHELL_CAP_CUE_LIST)
 /* Stem controls show and act only while the deck's stem state is known (its track has stems). */
 #define XZ_SHRT_EXTRA_STEM_CAPS (XZ_SHELL_CAP_STEM_MUTE|XZ_SHELL_CAP_STEM_GAIN|XZ_SHELL_CAP_STEM_BYPASS)
-#define XZ_SHRT_EXTRA_CAPS (XZ_SHELL_CAP_SEEK|XZ_SHELL_CAP_LOAD|XZ_SHRT_EXTRA_STEM_CAPS)
+#define XZ_SHRT_EXTRA_CAPS (XZ_SHELL_CAP_SEEK|XZ_SHELL_CAP_LOAD|XZ_SHELL_CAP_SET_SETTING|XZ_SHRT_EXTRA_STEM_CAPS)
 /* A player's wave (lane and overview columns) and beat grid, converted by the runtime into memory it keeps
    (the snapshot's arrays are the players'). */
 struct xz_shrt_extra_parts {

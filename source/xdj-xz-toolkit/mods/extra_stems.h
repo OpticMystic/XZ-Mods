@@ -21,7 +21,7 @@
 
 /* ---- the player's side (extra_player.c), as a table so the player links without the stem engine ---- */
 #define XZ_XP_STEMS 4
-#define XZ_XP_STEM_ANCHORS 11u
+#define XZ_XP_STEM_ANCHORS 12u
 struct xz_xp_stem_block {
  void *stream;                 /* held from begin() to end(); NULL: no stems, the block is the track itself */
  float level[XZ_XP_STEMS];     /* what the DJ asked for, read once for the block */

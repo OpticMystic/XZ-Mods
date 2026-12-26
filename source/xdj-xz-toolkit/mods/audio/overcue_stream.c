@@ -550,6 +550,7 @@ static int files_on(const struct xz_oc_stream *s,const char *prefix){
     return !copied;
 }
 static void close_files(struct xz_oc_stream *s){
+    if(s->media){xz_stem_media_close(s->media);s->media=NULL;if(s->file_align==1)s->file_align=-1;}
     if(s->foreign)xz_foreign_release_audio(s->foreign);else xz_oc_assets_release_audio(&s->assets);
     s->files_closed=1;
 }
@@ -602,7 +603,11 @@ static void keep_service(struct xz_oc_stream *s){
 }
 /* Worker: what this stream does about a stick that goes. */
 static int let_go(struct xz_oc_stream *s,const char *prefix){
-    if(xz_usb_on_stick(s->source,prefix))xz_oc_source_check_stop(&s->assets); /* its file is on that stick, whatever the stems hold */
+    if(xz_usb_on_stick(s->source,prefix)){
+        xz_oc_source_check_stop(&s->assets); /* its file is on that stick, whatever the stems hold */
+        if(s->media){xz_stem_media_close(s->media);s->media=NULL;}
+        if(s->file_align==0||s->file_align==1)s->file_align=-1;
+    }
     if(s->source_gone||!files_on(s,prefix)){
         snprintf(s->gone_why,sizeof s->gone_why,"%s",s->source_gone?"already let go":"no open stem file on it");
         return XZ_OC_GONE_NOTHING;

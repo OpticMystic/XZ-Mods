@@ -13,6 +13,8 @@ int xz_hook_arm(uint32_t address,const unsigned char expected[8],void *replaceme
 uint32_t xz_extra_decks_control_revision(void){return 0;}
 uint32_t xz_extra_decks_epoch(void){return 3;}
 
+static int sim_mods_off;
+int xz_mods_is_off(void){return sim_mods_off;}
 static uint64_t sim_now_ms;
 static uint32_t sim_ctrl;
 static uint16_t sim_seq[2];
@@ -190,6 +192,34 @@ int main(void){
   assert(get32(frame+144)==xz_jd_crc(frame));
  }
  assert(xz_jog_display_runtime_state(0)->phase==XZ_JD_NATIVE);
- puts("PASS runtime Jog LCD bridge: bounded Deck 3/4 timeline projection, EXTRA_CLEAR/EXTRA, stale guard, and NATIVE_CLEAR/REPLAY restoration");
+
+ /* Long set >= 128 minutes (3 hours) keeps Deck 3/4 Jog INFO + physical transport LEDs alive instead of blacking out. */
+ {
+  struct xz_extra_deck long_set=make_extra_deck(10500,(uint64_t)44100*9000,1000000,1);
+  long_set.total_ms=180*60000; /* 3h 00m */
+  long_set.known|=XZ_EXTRA_KNOWN(XZ_EXTRA_F_TIME_MODE)|XZ_EXTRA_KNOWN(XZ_EXTRA_F_CUE);
+  long_set.remain=1;long_set.cue_ms=170*60000;
+  struct xz_jd_snapshot ls;
+  assert(xz_jog_display_snapshot_from_deck(0,&long_set,10500,&ls));
+  assert(ls.status_known&&!ls.paused&&ls.vinyl_mode&&ls.length_ms==128u*60000u-1u);
+  /* Remaining time 30m 00s encoded cleanly on wire. */
+  assert(ls.length_ms-ls.position_ms==30u*60000u);
+  sim_now_ms=10500;
+  xz_jog_display_runtime_publish_deck(0,&long_set,10500);
+  sim_ctrl|=1u;
+  for(unsigned i=0;i<6;i++)assemble_hook(jog_left);
+  assert(xz_jog_display_runtime_state(0)->phase==XZ_JD_EXTRA&&!xz_jog_display_runtime_state(0)->unavailable);
+  assert((frame[0x53]>>4)==3&&(frame[5]&1u)==1u); /* PLAY LED lit on 3-hour set! */
+  /* Activating MODS OFF while Left side is on Deck 3 restores Native Deck 1 Jog LCD & hardware LEDs. */
+  sim_mods_off=1;
+  for(unsigned i=0;i<5;i++){
+   assemble_hook(jog_left);
+   assert((frame[0x53]>>4)==1&&!(frame[2]&0xc0u));
+  }
+  for(unsigned i=0;i<12&&xz_jog_display_runtime_state(0)->phase!=XZ_JD_NATIVE;i++)assemble_hook(jog_left);
+  assert(xz_jog_display_runtime_state(0)->phase==XZ_JD_NATIVE&&(frame[0x53]>>4)==1);
+  sim_mods_off=0;sim_ctrl&=~1u;
+ }
+ puts("PASS runtime Jog LCD bridge: bounded Deck 3/4 timeline projection, >=128m long sets, MODS OFF native restoration, EXTRA_CLEAR/EXTRA, stale guard, and NATIVE_CLEAR/REPLAY restoration");
  return 0;
 }

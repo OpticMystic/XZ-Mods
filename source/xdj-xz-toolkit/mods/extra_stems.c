@@ -152,12 +152,24 @@ static int outdated(const struct stem_deck *d, uint32_t token) {
 }
 
 /* USB STOP or a pulled stick (usb_release.h), as audio/runtime.c does it for decks 1 and 2. */
+#include "usb_release.h"
+#pragma weak xz_usb_release_part
 static const char *const stick_prefix[2] = {"/media/usb1/", "/media/usb2/"};
 static uint32_t stick_stops[2];
+#define STOPS_KEPT 8u
+static char stick_ring[2][STOPS_KEPT][XZ_UR_POINT];
+static const char *stick_asked[2][STOPS_KEPT];
 static int holder = -1;
 static int stick_of(const char *path) {
  for (int i = 0; i < 2; i++) if (!strncmp(path, stick_prefix[i], strlen(stick_prefix[i]))) return i + 1;
  return 0;
+}
+static const char *stick_text(int slot, uint32_t begun) {
+ char stick[XZ_UR_POINT];
+ if (!xz_usb_release_part || xz_usb_release_part(slot, stick) == XZ_UR_PART_PORT) return stick_prefix[slot - 1];
+ char *dst = stick_ring[slot - 1][begun % STOPS_KEPT];
+ snprintf(dst, XZ_UR_POINT, "%s", stick);
+ return dst;
 }
 static void let_go_answer(uint32_t token, int outcome, const char *why) {
  int slot = (int)((token >> 1) & 1u) + 1; uint32_t stop = token >> 2;
@@ -172,19 +184,23 @@ static unsigned let_go(void *unused, int slot, uint32_t stop) {
  (void)unused;
  unsigned asked = 0;
  if (slot < 1 || slot > 2) return 0;
- __atomic_add_fetch(&stick_stops[slot - 1], 1, __ATOMIC_ACQ_REL);
+ uint32_t begun = __atomic_load_n(&stick_stops[slot - 1], __ATOMIC_RELAXED);
+ const char *stick = stick_text(slot, begun);
+ __atomic_store_n(&stick_asked[slot - 1][begun % STOPS_KEPT], stick, __ATOMIC_RELAXED);
+ __atomic_store_n(&stick_stops[slot - 1], begun + 1u, __ATOMIC_RELEASE);
+ xz_oc_index_cache_invalidate(stick);
  pthread_mutex_lock(&lock); /* no stream is closed while it is on a track or in dying[] and this is held */
  for (unsigned i = 0; i < DECKS; i++) {
   for (unsigned k = 0; k < 2; k++) {
    struct xz_oc_stream *s = __atomic_load_n(&decks[i].track[k].stream, __ATOMIC_SEQ_CST);
    if (!s) continue;
-   xz_oc_stream_source_gone(s, stick_prefix[slot - 1], let_go_answer, stop << 2 | (uint32_t)(slot - 1) << 1 | i);
+   xz_oc_stream_source_gone(s, stick, let_go_answer, stop << 2 | (uint32_t)(slot - 1) << 1 | i);
    asked++;
   }
   for (unsigned j = 0; j < DYING; j++) {
    struct xz_oc_stream *s = decks[i].dying[j];
    if (!s) continue;
-   xz_oc_stream_source_gone(s, stick_prefix[slot - 1], let_go_answer, stop << 2 | (uint32_t)(slot - 1) << 1 | i);
+   xz_oc_stream_source_gone(s, stick, let_go_answer, stop << 2 | (uint32_t)(slot - 1) << 1 | i);
    asked++;
   }
  }
@@ -230,8 +246,17 @@ static void open_track(unsigned deck) {
    const int32_t start = 0;
    xz_oc_stream_anchors(s, &start, 1);
    __atomic_store_n(&t->stream, s, __ATOMIC_SEQ_CST);
-   if (slot && __atomic_load_n(&stick_stops[slot - 1], __ATOMIC_ACQUIRE) != stops)
-    xz_oc_stream_source_gone(s, stick_prefix[slot - 1], let_go_answer, (uint32_t)(slot - 1) << 1 | deck);
+   if (slot) {
+    uint32_t now_stops = __atomic_load_n(&stick_stops[slot - 1], __ATOMIC_ACQUIRE);
+    if (now_stops != stops) {
+     if (now_stops - stops > STOPS_KEPT)
+      xz_oc_stream_source_gone(s, stick_prefix[slot - 1], let_go_answer, (uint32_t)(slot - 1) << 1 | deck);
+     else for (uint32_t st = stops; st != now_stops; ++st) {
+      const char *stick = __atomic_load_n(&stick_asked[slot - 1][st % STOPS_KEPT], __ATOMIC_RELAXED);
+      xz_oc_stream_source_gone(s, stick ? stick : stick_prefix[slot - 1], let_go_answer, (uint32_t)(slot - 1) << 1 | deck);
+     }
+    }
+   }
    s = NULL;
   }
  }

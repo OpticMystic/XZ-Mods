@@ -2734,10 +2734,13 @@ static void mods_panel_toggle_locked(void){
    screen to stock visibly for the stock action. Every other press reaches UiKey_rekordbox, whose hook runs
    the latched action once and calls stock only for the stock action. In CLASSIC the shell is stopped, so the
    hook alone acts. Without the onKey hook (or a stale latch) the handler hook decides itself. */
+static int mods_off_clear_bar;
+extern int xz_shell_runtime_needle_locked(void) __attribute__((weak));
 static void mods_off_set_locked(int off){
     off=!!off;
     if(__atomic_load_n(&mods_off,__ATOMIC_ACQUIRE)==off)return;
     if(off){
+        __atomic_store_n(&mods_off_clear_bar,model.ui_interface==XZ_UI_INTERFACE_CLASSIC&&!takeover_on_screen(),__ATOMIC_RELEASE);
         enum game game=game_locked();
         if(game!=GAME_NONE)game_to_menu_locked(game);
         xz_doom_nav(XZ_GAME_NAV_QUIT);
@@ -4713,7 +4716,8 @@ static void four_seek(int deck, int x, int mixer) {
     int refusal=XZ_EXTRA_DETAIL_NOTICE_UNAVAILABLE;
     struct xz_extra_decks now;
     if(deck>=0&&deck<XZ_EXTRA_DECKS&&xz_extra_decks_snapshot&&xz_extra_deck_input&&xz_extra_decks_snapshot(&now)){
-        refusal=xz_extra_detail_seek_refusal(&now.deck[deck]);
+        int lock=!xz_shell_runtime_needle_locked||xz_shell_runtime_needle_locked();
+        refusal=xz_extra_detail_seek_refusal_mode(&now.deck[deck],lock);
         if(refusal==XZ_EXTRA_DETAIL_NOTICE_NONE){
             struct xz_extra_deck_event event;memset(&event,0,sizeof(event));
             event.deck=deck;event.kind=XZ_EXTRA_IN_SEEK;event.pressed=1;
@@ -5607,8 +5611,13 @@ static int render_mods_frame_mode(uint16_t *pixels, uint32_t width,
             classic=model.ui_interface==XZ_UI_INTERFACE_CLASSIC&&!takeover_on_screen();
             {
                 int mixer_layout=XZ_LAYOUT_TWO;unsigned mixer_pair=0;
-                if(classic_mixer_present(pixels,stride,(size_t)stride*height,classic,model.theme,key_strip,&mixer_layout,&mixer_pair))
+                if(classic_mixer_present(pixels,stride,(size_t)stride*height,classic,model.theme,key_strip,&mixer_layout,&mixer_pair)){
                     overlay_mark_mixer(mixer_layout,mixer_pair);
+                    if(mixer_layout!=XZ_LAYOUT_TWO){
+                        classic_keys.shown=classic_keys.painted=0;
+                        __atomic_store_n(&classic_key_visible,0,__ATOMIC_RELEASE);
+                    }
+                }
             }
         }
     }
@@ -5636,7 +5645,7 @@ static uint16_t stock_counter_pixels[2][XZ_STOCK_COUNTER_W*XZ_STOCK_COUNTER_H];
 static uint32_t stock_counter_cached_ids[2];
 static unsigned stock_counter_valid;
 __attribute__((visibility("default"))) unsigned xz_mods_stock_counter_mask_v1(void){
-    if(!__atomic_load_n(&stock_counter_classic,__ATOMIC_ACQUIRE))return 0;
+    if(xz_mods_is_off()||!__atomic_load_n(&stock_counter_classic,__ATOMIC_ACQUIRE))return 0;
     return stock_counter_mask(NULL);
 }
 __attribute__((visibility("default"))) void xz_mods_native_frame_v1(const uint16_t *pixels,uint32_t width,uint32_t height,uint32_t stride){
@@ -5705,7 +5714,14 @@ struct counter_saved { uint16_t pixels[2][XZ_STOCK_COUNTER_W*XZ_STOCK_COUNTER_H]
 XZ_DRAW_SLOT_POOL(struct counter_saved,counter_saved)
 __attribute__((visibility("default"))) int xz_mods_render_v1(uint16_t *pixels,uint32_t width,
         uint32_t height,uint32_t stride,const struct xz_vj_connection_v1 *connection){
-    if(!__atomic_load_n(&started,__ATOMIC_ACQUIRE)||xz_mods_is_off())return 0;
+    if(!__atomic_load_n(&started,__ATOMIC_ACQUIRE))return 0;
+    if(xz_mods_is_off()){
+        if(pixels&&width==800&&height==480&&stride>=800&&stride<=16384&&
+           __atomic_exchange_n(&mods_off_clear_bar,0,__ATOMIC_ACQ_REL)){
+            for(unsigned y=0;y<XZ_TOP_BAR_H;y++)memset(pixels+(size_t)y*stride,0,800*sizeof *pixels);
+        }
+        return 0;
+    }
     if(!pixels||width!=800||height!=480||stride<800||stride>16384)return 0;
     int classic=__atomic_load_n(&stock_counter_classic,__ATOMIC_ACQUIRE);
     static _Thread_local unsigned previous_mask;

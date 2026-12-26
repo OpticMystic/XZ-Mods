@@ -798,6 +798,16 @@ enum xz_shrt_extra_route xz_shrt_extra_action(const struct xz_shell_model *m, co
   if(lock&&(m->deck[a->deck].needle_locked||m->deck[a->deck].playing))return XZ_SHRT_EXTRA_REFUSE;
   e->kind=XZ_EXTRA_IN_SEEK;e->seek_ms=a->value;return XZ_SHRT_EXTRA_INPUT;
  }
+ if(a->kind==XZ_SHELL_ACT_SET_SETTING&&(caps&XZ_SHELL_CAP_SET_SETTING)){
+  if(a->id==XZ_SHELL_SET_TIME_MODE&&(a->value==XZ_SHELL_TIME_REMAIN||a->value==XZ_SHELL_TIME_ELAPSED)){
+   e->kind=XZ_EXTRA_IN_MODE_SET;e->hot_cue=XZ_EXTRA_MODE_REMAIN*2+(a->value==XZ_SHELL_TIME_REMAIN);
+   return XZ_SHRT_EXTRA_INPUT;
+  }
+  if(a->id==XZ_SHELL_SET_QUANTIZE&&(a->value==0||a->value==1)){
+   e->kind=XZ_EXTRA_IN_MODE_SET;e->hot_cue=XZ_EXTRA_MODE_QUANTIZE*2+a->value;
+   return XZ_SHRT_EXTRA_INPUT;
+  }
+ }
  return XZ_SHRT_EXTRA_REFUSE;
 }
 const char *xz_shrt_pair_notice(struct xz_shrt_pair_seen *seen, const struct xz_shell_model *m, int deck_view, uint32_t now_ms) {
@@ -921,7 +931,7 @@ uint32_t xz_shrt_bin_columns_masked(const uint8_t *bands, uint32_t count, const 
  return n;
 }
 int xz_shrt_history_step(struct xz_shrt_history *h, int playing, int source, uint32_t track_id, uint32_t now_ms) {
- if(source<1||source>2||!track_id){*h=(struct xz_shrt_history){0};return 0;}
+ if(source<1||source>XZ_EXTRA_MAX_SOURCES||!track_id){*h=(struct xz_shrt_history){0};return 0;}
  if(h->source!=source||h->track_id!=track_id)*h=(struct xz_shrt_history){.source=source,.track_id=track_id};
  if(h->registered)return 0;
  if(!playing){h->running=0;return 0;}

@@ -205,12 +205,13 @@ void xz_four_number_box(struct xz_canvas c,int x,int y,unsigned number){
    while that side's controls drive the deck. more adds the arrow that says touching the lane opens the
    deck's detail. Returns the width from x 3. */
 static int tag(struct xz_canvas c,unsigned number,int lit,int more){
- int x=3+XZ_FOUR_NUMBER_BOX+1,w=xz_text_width(c,"DECK",1,12)+10+(more?7:0);
+ const char *word=xz_l10n_authored("DECK");
+ int x=3+XZ_FOUR_NUMBER_BOX+1,w=xz_text_width(c,word,1,12)+10+(more?7:0);
  uint32_t ink=lit?0x0a1626:0xb4bcc4;
  xz_four_number_box(c,3,2,number);
  if(lit)xz_rect(c,x,2,w,13,0x9cc8ff);
  else{xz_rect(c,x,2,w,13,0x1c2632);xz_border(c,x,2,w,13,0x55606c);}
- xz_text(c,x+5,4,xz_l10n_authored("DECK"),1,12,ink);
+ xz_text(c,x+5,4,word,1,12,ink);
  if(more)for(int i=0;i<4;i++)xz_rect(c,x+w-9+i,5+i,1,7-2*i,ink);
  return x-3+w;
 }
@@ -245,8 +246,9 @@ static void readout(struct xz_canvas c,unsigned number,const struct xz_extra_dec
   int w=xz_text_width(c,key,1,20);
   if(right-w>=left){xz_text(c,right-w,21,key,1,20,xz_extra_key_ink(d,INK));right-=w+6;}
  }
- if((d->known&K(SOURCE))&&(d->source==1||d->source==2)){
-  const char *usb=d->source==1?"USB1":"USB2";int w=xz_text_width(c,usb,1,8);
+ int phys=d->physical_source?d->physical_source:d->source;
+ if((d->known&K(SOURCE))&&(phys==1||phys==2)){
+  const char *usb=phys==1?"USB1":"USB2";int w=xz_text_width(c,usb,1,8);
   if(right-w>=left)xz_text(c,right-w,21,usb,1,8,LABEL);
  }
  /* Line 3: REMAIN or TIME and A.CUE, as the native panel labels them; tempo, its range (or TEMPO RESET) and MT. */

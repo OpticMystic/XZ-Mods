@@ -13,7 +13,7 @@ static inline int xz_usb_on_stick(const char *path, const char *stick) {
  if (!n || strncmp(path, stick, n)) return 0;
  if (stick[n - 1] == '/') return 1;
  const char *s = path + n;
- while (*s >= '0' && *s <= '9') s++;
+ if (!(stick[n - 1] >= '0' && stick[n - 1] <= '9')) while (*s >= '0' && *s <= '9') s++;
  return !*s || *s == '/';
 }
 #endif

@@ -139,12 +139,12 @@ static inline void xz_theme_triangle(struct xz_theme_surface s,struct xz_theme_r
    output so RGB565 does not band. Two cache slots cover the light/dark pair. */
 #define XZ_THEME_MESH_W 400
 #define XZ_THEME_MESH_H 240
-struct xz_theme_mesh { int theme; uint8_t rgb[XZ_THEME_MESH_W*XZ_THEME_MESH_H*3]; };
+struct xz_theme_mesh { int valid; int theme; uint8_t rgb[XZ_THEME_MESH_W*XZ_THEME_MESH_H*3]; };
 static inline const struct xz_theme_mesh *xz_theme_mesh_grid(int theme,uint32_t base,const uint32_t pool[4]) {
- static struct xz_theme_mesh cache[2]={{-1,{0}},{-1,{0}}};
+ static struct xz_theme_mesh cache[2];
  static unsigned next;
- for(unsigned i=0;i<2;i++)if(cache[i].theme==theme)return &cache[i];
- struct xz_theme_mesh *m=&cache[next++&1];m->theme=theme;
+ for(unsigned i=0;i<2;i++)if(cache[i].valid&&cache[i].theme==theme)return &cache[i];
+ struct xz_theme_mesh *m=&cache[next++&1];m->theme=theme;m->valid=1;
  static const int centers[4][3]={{60,50,240},{340,40,220},{300,215,250},{90,220,210}};
  for(int y=0;y<XZ_THEME_MESH_H;y++)for(int x=0;x<XZ_THEME_MESH_W;x++){
   int acc[3]={(int)((base>>16)&255)<<8,(int)((base>>8)&255)<<8,(int)(base&255)<<8};

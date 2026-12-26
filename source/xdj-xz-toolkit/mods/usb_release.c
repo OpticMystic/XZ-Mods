@@ -371,11 +371,19 @@ static int read_text(const char *path, char *buffer, size_t cap) {
 }
 /* /proc/self/mountinfo, or /proc/mounts where a kernel shows an empty mountinfo. */
 static int mounts_now(int slot, struct xz_ur_mount *out, int cap) {
- char text[16384];
- int n = read_text("/proc/self/mountinfo", text, sizeof text);
- if (n > 0 && strstr(text, " - ")) return xz_ur_parse_mounts(text, (size_t)n, slot, out, cap);
- n = read_text("/proc/mounts", text, sizeof text);
- return n < 0 ? -1 : xz_ur_parse_mounts(text, (size_t)n, slot, out, cap);
+ enum { TEXT_CAP = 32768 };
+ char *text = malloc(TEXT_CAP);
+ if (!text) return -1;
+ int n = read_text("/proc/self/mountinfo", text, TEXT_CAP);
+ if (n > 0 && strstr(text, " - ")) {
+  int rc = xz_ur_parse_mounts(text, (size_t)n, slot, out, cap);
+  free(text);
+  return rc;
+ }
+ n = read_text("/proc/mounts", text, TEXT_CAP);
+ int rc = n < 0 ? -1 : xz_ur_parse_mounts(text, (size_t)n, slot, out, cap);
+ free(text);
+ return rc;
 }
 static void log_line(void *ctx, const char *line) { (void)ctx; xz_log(line); }
 static int raw_umount2(void *ctx, const char *target, int flags) {

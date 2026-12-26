@@ -1914,18 +1914,22 @@ static void classic_compose_end(IDirectFBSurface *surface) {
  * (xz_classic_flip.h has the rules). Stock interface thread only. */
 static DFBResult classic_primary_flip(IDirectFBSurface *thiz, const DFBRegion *region, DFBSurfaceFlipFlags flags) {
     static struct xz_classic_flip state = { .count = -1 };
-    struct xz_mods_rect stock = {0}, wave, rects[XZ_MODS_OVERLAY_RECTS];
+    struct xz_mods_rect stock = {0}, unclipped_stock = {0}, wave, rects[XZ_MODS_OVERLAY_RECTS];
     const struct xz_mods_rect *bounds = NULL;
-    DFBRegion grown;
+    DFBRegion grown, unclipped_grown;
+    const DFBRegion *unclipped_region = region;
+    int clipped = 0;
     if (!region || (region->x1 <= 0 && region->y1 <= 0 && region->x2 >= XZ_CLASSIC_SURFACE_W - 1 && region->y2 >= XZ_CLASSIC_SURFACE_H - 1))
         __atomic_fetch_add(&classic_whole, 1u, __ATOMIC_RELAXED);
     if (region) {
         stock = (struct xz_mods_rect){ region->x1, region->y1, region->x2, region->y2 };
         bounds = &stock;
         if (mods_overlay_wave && mods_overlay_wave(&wave) && xz_classic_flip_grow(&stock, &wave)) {
-            grown = (DFBRegion){ stock.x1, stock.y1, stock.x2, stock.y2 };
-            region = &grown;
+            unclipped_grown = (DFBRegion){ stock.x1, stock.y1, stock.x2, stock.y2 };
+            region = &unclipped_grown;
+            unclipped_region = region;
         }
+        unclipped_stock = stock;
     }
     uint32_t now = wallclock_ms();
     stock_flipped_ms = now ? now : 1u; /* stock is publishing its own frames: xz_stock_breath leaves it alone */
@@ -1945,6 +1949,7 @@ static DFBResult classic_primary_flip(IDirectFBSurface *thiz, const DFBRegion *r
             stock = left;
             grown = (DFBRegion){ stock.x1, stock.y1, stock.x2, stock.y2 };
             region = &grown;
+            clipped = 1;
             __atomic_fetch_add(&classic_clipped, 1u, __ATOMIC_RELAXED);
         }
     }
@@ -1972,6 +1977,11 @@ static DFBResult classic_primary_flip(IDirectFBSurface *thiz, const DFBRegion *r
             /* A panel opened during this call; the presenter shows it. */
             __atomic_store_n(&classic_front_stale, 1u, __ATOMIC_RELEASE);
             return DFB_OK;
+        }
+        if (!drawn && clipped) {
+            /* Mods yielded (MODS OFF or stock dialog): do not clip out owned rectangles from stock's repaint. */
+            stock = unclipped_stock;
+            region = unclipped_region;
         }
         xz_classic_flip_paint_done(&state, drawn, rects, drawn ? mods_overlay_rects(rects, XZ_MODS_OVERLAY_RECTS) : 0, now);
         if (drawn && mods_overlay_owned) {

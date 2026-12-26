@@ -229,19 +229,17 @@ extern enum xz_ur_part xz_usb_release_part(int,char [XZ_UR_POINT]) __attribute__
 static int stems_holder = -1;
 static const char *const stick_prefix[2] = {"/media/usb1/", "/media/usb2/"};
 static uint32_t stick_stops[2]; /* atomics: stops begun per slot, for a stream that opens while one begins */
-#define STOPS_KEPT 4u
+#define STOPS_KEPT 8u
+static char stick_ring[2][STOPS_KEPT][XZ_UR_POINT];
 static const char *stick_asked[2][STOPS_KEPT]; /* atomics: what each of the slot's latest stops was about */
-/* The stop's port, or one stick of it, as text that stays for good (a stream reads it later, on its worker). Called
- * inside the ask only, so by one thread at a time. Drive names are few; NULL once the table is full. */
-static const char *stick_text(int slot)
+/* The stop's port, or one stick of it, in a per-slot ring so hot-swaps never exhaust a fixed table. */
+static const char *stick_text(int slot, uint32_t begun)
 {
-    static char kept[64][XZ_UR_POINT];
-    static unsigned count;
     char stick[XZ_UR_POINT];
     if (!xz_usb_release_part || xz_usb_release_part(slot, stick) == XZ_UR_PART_PORT) return stick_prefix[slot - 1];
-    for (unsigned i = 0; i < count; ++i) if (!strcmp(kept[i], stick)) return kept[i];
-    if (count == sizeof(kept) / sizeof(*kept)) return NULL;
-    return strcpy(kept[count++], stick);
+    char *dst = stick_ring[slot - 1][begun % STOPS_KEPT];
+    snprintf(dst, XZ_UR_POINT, "%s", stick);
+    return dst;
 }
 static int stick_of(const char *path)
 {
@@ -266,9 +264,9 @@ static unsigned stems_let_go(void *unused, int slot, uint32_t stop)
 {
     (void)unused;
     unsigned asked = 0;
-    const char *stick = stick_text(slot);
-    if (!stick) return 0;
+    if (slot < 1 || slot > 2) return 0;
     uint32_t begun = __atomic_load_n(&stick_stops[slot - 1], __ATOMIC_RELAXED);
+    const char *stick = stick_text(slot, begun);
     __atomic_store_n(&stick_asked[slot - 1][begun % STOPS_KEPT], stick, __ATOMIC_RELAXED);
     __atomic_store_n(&stick_stops[slot - 1], begun + 1u, __ATOMIC_RELEASE);
     xz_oc_index_cache_invalidate(stick);
