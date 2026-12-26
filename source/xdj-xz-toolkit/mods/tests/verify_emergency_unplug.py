@@ -49,20 +49,19 @@ MUTANTS = [
 
 
 def flags(root: Path, sanitizer: str) -> list[str]:
-    return ["gcc", "-std=gnu11", "-O1", "-g", "-UNDEBUG", "-pthread", "-ffunction-sections", "-fdata-sections",
+    return ["gcc", "-std=gnu11", "-O1", "-U_FORTIFY_SOURCE", "-g", "-UNDEBUG", "-pthread", "-ffunction-sections", "-fdata-sections",
             "-fsanitize=" + sanitizer, "-fno-sanitize-recover=all", "-Wall", "-Wextra", "-Werror",
             "-Wno-misleading-indentation", "-Wno-format-truncation", "-Wno-unused-function", "-Wno-unused-parameter",
             "-DXZ_XP_TEST_RENDER_HOOK", "-I" + str(root), "-I" + str(root / "audio"), "-I" + str(root / "ram")]
 
 
-def compile_all(out: Path, root: Path, sanitizer: str, units: list[str]) -> dict[str, str]:
+def compile_all(out: Path, root: Path, sanitizer: str, units: list[str], *more: str) -> dict[str, str]:
     out.mkdir(parents=True, exist_ok=True)
 
     def one(unit: str) -> tuple[str, str]:
         target = out / (unit.replace("/", "_") + ".o")
         extra = ["-Dopen=xz_test_open"] if unit == RELEASE else []
-        # The route test links two functions of extra_decks.c; the rest of that file is not part of it.
-        subprocess.run([*flags(root, sanitizer), *extra, "-c", str(root / unit), "-o", str(target)], check=True)
+        subprocess.run([*flags(root, sanitizer), *extra, *more, "-c", str(root / unit), "-o", str(target)], check=True)
         return unit, str(target)
 
     with ThreadPoolExecutor(max_workers=6) as pool:
@@ -123,10 +122,10 @@ def mutants(out: Path, objects: dict[str, str], wav: Path) -> None:
         tree = folder / "tree"
         mutated_tree(tree, name, original.replace(text.encode(), other.encode()))
         if name == PLAYER:
-            changed = {**objects, **compile_all(folder, tree, sanitizer, ["tests/ram_player_engine.c"])}
+            changed = {**objects, **compile_all(folder, tree, sanitizer, ["tests/ram_player_engine.c"], "-w")}
             binary = link(folder, "test", sanitizer, [changed[u] for u in UNITS])
             return what, run(sanitizer, binary, fixture(folder, "work"), wav, quiet=True)
-        built = compile_all(folder, tree, sanitizer, [RELEASE, "tests/test_unplug_route.c"])
+        built = compile_all(folder, tree, sanitizer, [RELEASE, "tests/test_unplug_route.c"], "-w")
         return what, run(sanitizer, link(folder, "test", sanitizer, list(built.values())), quiet=True)
 
     with ThreadPoolExecutor(max_workers=4) as pool:
