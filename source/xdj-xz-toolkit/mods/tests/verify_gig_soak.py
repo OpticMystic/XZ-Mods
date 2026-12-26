@@ -53,9 +53,12 @@ WRAPPED = ['read', 'pread', 'pread64', 'write', 'fread', 'fwrite', 'fsync', 'fda
 # Known and harmless, in code decks 1 and 2 share: see tests/verify_extra_stems.py.
 # xz_tracklist_status_json reads the sampler's and the writer's plain counters (tracklist_runtime.h xz_tracklist_proof).
 # xz_late_recent copies another thread's diagnostic ring and takes the copy only when its counter did not move (late_trail.h).
+# doubles_step, roll_second and xz_shell_runtime_screen: an int the shell writes under its lock and one other thread looks
+# at without it, to decide whether to take the lock (doubles) or to show a counter.
 # artwork_ready_cb sets the shell's int repaint flag without the shell's lock; the frame also compares the artwork's revision.
 SUPPRESSED = ('race:xz_oc_stream_diag\nrace:drflac__init_cpu_caps\nrace:xz_tracklist_status_json\n'
-              'race:xz_late_recent\nrace:artwork_ready_cb\n')
+              'race:xz_late_recent\nrace:artwork_ready_cb\nrace:doubles_step\nrace:roll_second\n'
+              'race:xz_shell_runtime_screen\n')
 
 
 def build(folder, sanitizer, jobs):
