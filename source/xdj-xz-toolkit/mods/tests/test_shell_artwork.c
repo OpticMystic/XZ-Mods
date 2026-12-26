@@ -82,11 +82,12 @@ static void write_solid_jpg(const char *path, int w, int h, unsigned char r, uns
 /* The files for the jog displays: which one is taken, and what is refused. */
 static struct { int calls, lane; uint64_t cookie[2]; size_t len; uint8_t bytes[XZ_SHART_MAX_FILE_BYTES]; } jog;
 static int jog_flag;
-static void on_jog_file(void *user, int lane, const uint64_t cookie[2], const uint8_t *bytes, size_t len) {
+static int on_jog_file(void *user, int lane, const uint64_t cookie[2], const uint8_t *bytes, size_t len) {
  assert(user == &jog && (bytes != NULL) == (len != 0) && len <= sizeof(jog.bytes));
  jog.calls++; jog.lane = lane; jog.cookie[0] = cookie[0]; jog.cookie[1] = cookie[1]; jog.len = len;
  if (len) memcpy(jog.bytes, bytes, len);
  __atomic_store_n(&jog_flag, 1, __ATOMIC_RELEASE);
+ return 0;
 }
 static size_t slurp(const char *path, uint8_t *out, size_t cap) {
  FILE *f = fopen(path, "rb");
@@ -166,7 +167,7 @@ static void test_jog_files(struct xz_shart *ctx, const char *usb, const char *su
  bent[most - 1] = 0xff; bent[most] = 0xd9; assert(!xz_shart_jpeg_ok(bent, most + 1));
  uint64_t cookie[2] = { 0, 0 };
  assert(xz_shart_file(NULL, 0, 0, usb, rel, cookie) == -1 && xz_shart_file(ctx, 2, 0, usb, rel, cookie) == -1);
- assert(xz_shart_file(ctx, 0, 2, usb, rel, cookie) == -1 && xz_shart_file(ctx, 0, 0, "", rel, cookie) == -1);
+ assert(xz_shart_file(ctx, 0, XZ_SHART_SLOTS, usb, rel, cookie) == -1 && xz_shart_file(ctx, 0, 0, "", rel, cookie) == -1);
  assert(xz_shart_file(ctx, 0, 0, usb, "", cookie) == -1 && xz_shart_file(ctx, 0, 0, usb, rel, NULL) == -1);
  xz_shart_on_file(ctx, NULL, NULL);
  puts("PASS jog cover files: 240x240 first, listed file next, damaged, foreign, oversize and CMYK files refused");

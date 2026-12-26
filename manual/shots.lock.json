@@ -475,7 +475,7 @@
   "source/xdj-xz-toolkit/mods/key/control.c": "e9b6239df26f2368ca4dc9503e5227048a336288dc2bcbf9fa72002e00635145",
   "source/xdj-xz-toolkit/mods/ram/extra.c": "7f0784b099fa7ad7d51bc167e1de6ab95ef1ff20877f2ab03856813a5f10fa29",
   "source/xdj-xz-toolkit/mods/sdk/xz_jog_ipc_server.c": "927f101bb522fb7a4fb1b67f1db311a3fb3cb3fc7f6f3fe5cbdbef694a6bf8bc",
-  "source/xdj-xz-toolkit/mods/shell_artwork.c": "b3225fd5ae3e89d4b7ff9695bbf001cf90ca1a1db7fb6e5b0c4c93a4a52fe796",
+  "source/xdj-xz-toolkit/mods/shell_artwork.c": "c97637e8bd4c6bedfd3a072ceb0851a73f2f3038ff22bb7b0fcebcd2b4399d7a",
   "source/xdj-xz-toolkit/mods/shell_library.c": "59a0103f2361eaae3187a5463896cff6a37a702c8c0069af8187fe6852341793",
   "source/xdj-xz-toolkit/mods/shell_playlists.h": "517c492234ac6b720dda2daeb669acbc29b331d5ef160120d08fe728b1dba898",
   "source/xdj-xz-toolkit/mods/stock_dialog.c": "736c15d0caee9f5d248e235c513d075b058410c48c0f8fa3a01f3b28df03e30e",

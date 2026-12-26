@@ -94,6 +94,20 @@ test (`DBSA_imgfile_size_chk`, 0x1a9238: at most 800x800, not CMYK) and refuses 
 file without an end marker. The bytes are tagged with the load, the stick and the
 stick's generation, and the serializer compares all three on every frame. They are
 freed on the next load, on unload, on USB STOP and when the runtime stops.
+This works for every drive slot (`shell_media.h`), so also for each stick on a hub.
+
+When the cover does not come at once:
+
+- A read that failed says nothing about the file: the worker tries again, 250 ms later
+  and then at doubling intervals, eight times in about 25 seconds. The same happens when the
+  display kept the slot busy. A newer load takes the lane from a waiting retry. The
+  browse thumbnails work the same way for as long as they are drawn.
+- A file still being read when its stick goes is dropped (`slot_epoch`): the next stick
+  mounts at the same path and names its files alike.
+- A track the library did not know, or knew without a cover, is looked up once more when
+  a newer library of that stick is installed (Device Library Plus is read after the
+  export).
+
 Memory: one file per deck; the 99 covers of one rekordbox export were 7 to 66 KB.
 
 The cover is sent once per load, so no frame of the stock deck may reach the display
@@ -107,7 +121,8 @@ clears, INFO, waveform and cover (`native_frame_escaped`). That the display drop
 picture on such a frame is inferred from the unit's behaviour, not read from its MCU.
 
 Check: `python tests/verify_jog_artwork.py --mutants` and
-`python tests/verify_shell_artwork.py --host-linux`; with the stock player at hand also
+`python tests/verify_shell_artwork.py --host-linux`, and
+`python tests/verify_hub_artwork.py --mutants` for several sticks; with the stock player at hand also
 `python tests/stock_jog_vectors.py RBP --check`. Not checked on a unit yet: that the MCU
 draws the marks, the ring and the lamps from these bytes for DECK 3 and 4 as it does for
 DECK 1 and 2, including with the loopback cable.
