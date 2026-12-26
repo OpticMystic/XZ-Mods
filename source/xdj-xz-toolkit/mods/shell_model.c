@@ -378,6 +378,7 @@ static void input_fields(struct xz_shell_deck *d,struct xz_shell_model_input *v)
     const struct xz_shell_deck *i=&v->deck;
     if(i->known&K(LOADED))d->loaded=!!i->loaded;
     if(i->known&K(PLAYING))d->playing=!!i->playing;
+    d->platter_held=(i->known&K(PLAYING))&&i->platter_held; /* an input is used once: never a stale hold */
     if(i->known&K(KEY)){d->key=i->key;d->key_matches_master=!!i->key_matches_master;}
     if(i->known&K(KEY_ORIGINAL)){d->key_original=i->key_original;d->key_cents=i->key_cents;}
     if(i->known&K(KEY_PROOF))d->key_proof=i->key_proof;

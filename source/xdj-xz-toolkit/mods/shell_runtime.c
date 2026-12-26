@@ -4195,6 +4195,7 @@ static void refresh_locked(uint32_t now, const struct xz_shell_runtime_frame_inp
    engine[d].manual=(clock_ok&&clock.manual)||
     ((clock.observed&XZ_ARCADE_CLOCK_TRANSPORT)&&(clock.jog_touching||clock.requested_playing!=clock.effective_playing))||
     ((clock.observed&XZ_ARCADE_CLOCK_RAMP)&&clock.ramp_active);
+   input.platter_held=(clock.observed&XZ_ARCADE_CLOCK_PLATTER)&&clock.platter_held;
   }else xp_reset_position((unsigned)d);
   if(clock_ok){
    engine[d].ok=1;engine[d].position_frames=clock.position_frames;engine[d].position_ms=clock.position_ms;engine[d].speed=clock.speed;

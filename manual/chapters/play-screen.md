@@ -219,7 +219,7 @@ The SHORTCUT screen with quantize, waveform and time settings for both decks.
 
 Which rows you can change depends on what the player lets XZ Mods write. A locked row shows its value and the reason it is read-only. A short [[MENU]] on SHORTCUT opens MODS.
 
-NEEDLE LOCK appears in PLAYER SETTINGS when the player reports it. LOCK prevents a waveform touch from searching a playing deck; when it refuses a touch, the NEEDLE LOCK mark on that deck's overview lights. Pause the deck to search, or choose UNLOCK when that setting is writable.
+NEEDLE LOCK appears in PLAYER SETTINGS when the player reports it. LOCK prevents a waveform touch from searching a playing deck; when it refuses a touch, the NEEDLE LOCK mark on that deck's overview lights. To search, pause the deck, or hold its platter with [[VINYL]] on, or choose UNLOCK when that setting is writable.
 
 ```gallery {modern}
 modern:settings-shortcut-full HOT CUE AUTO LOAD has choices; QUANTIZE BEAT VALUE and AUTO CUE LEVEL are read-only in this fixture

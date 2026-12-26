@@ -91,7 +91,7 @@ Every input path was checked:
 | D43 | Slip pause / scratch / hot cue (4 beats) / reverse (8 beats) | 58-60 | works | works | n/a | `extra_player.c:2575-2692` | H |
 | D44 | Slip loop (manual, BEAT LOOP, SLIP LOOP pads; 8 s limit) | 61-62 | works | works | n/a | `extra_player.c:2583` | H |
 | D45 | SLIP canceled by a load | 60 | works | works | n/a | EXTRA_DECKS.md SLIP | H |
-| D46 | Needle search; NEEDLE LOCK LOCK/UNLOCK | 63 | **broken** in MODERN (the shell replaced the stock screen and never built it): no SEEK for decks 1/2 in any state (controls report, proven by host test); CLASSIC is stock | implemented, unit check pending: follows UTILITY LOCK/UNLOCK (was refused while playing whatever the setting) | see S13 | `shell_runtime_core.c:620-626`, `test_shell_runtime.c:915-930` | H |
+| D46 | Needle search; NEEDLE LOCK LOCK/UNLOCK | 63 | implemented, unit check pending: MODERN's overview touch goes to stock's own key handler (0x4128, `onKey_NeedleSearch` 0x28cce0), which applies NEEDLE LOCK. With LOCK it also searches a playing deck held or turned by the platter in VINYL mode, as stock does; CLASSIC is stock | implemented, unit check pending: follows UTILITY LOCK/UNLOCK (was refused while playing whatever the setting) | see S13 | `bench_keys.c` `run_needle`, `shell_runtime_core.c` `xz_shrt_extra_caps` / `xz_shrt_extra_action`, `shell/shell_play.c` `sh_needle_locked`, `test_shell_runtime.c`, `shell/test_parity.c` | H |
 | D47 | SYNC (tempo and beat); off restores via fader | 64 | works (with decks 3/4: `sync_link_runtime.c`) | partly: after a jump, hot cue, loop exit or SLIP return a synced deck 3/4 now lands on the beat in one jump (implemented, unit check pending; was 33.5 ms off, then a second jump or a 1 % trim for ~3 s); open: U-T1 loopback latency, U-T2 quantum | works | timing report, `tests/test_jump_landing.c` | M |
 | D48 | MASTER | 64 | works | works | works | EXTRA_DECKS.md MASTER | H |
 | D49 | Instant Doubles: SYNC held 1 s | 65 | works | partly: only from the other software deck | n/a | EXTRA_DECKS.md | H |
@@ -153,7 +153,7 @@ reads or changes those controls. CH3/CH4 carry decks 3/4 when the input selector
 | S10 | TAG TRACK/REMOVE (track, folder, playlist, loaded track; held removes) | 68, 86-88 | | | partly: works on lists (sidecar, S5); on PLAY it hands off to the stock screen with DECK 1/2 active; with DECK 3/4 active it is kept from stock (stock would tag its own deck's track) and the top bar says so, until deck 3/4 tracks can reach stock's TAG LIST (N12) | `shell_runtime_core.c` `xz_shrt_key_verdict`, `test_shell_runtime.c` | M |
 | S11 | Rotary selector: select, push, Letter Jump / Page Jump (held) | 76, 80 | | | works | `shell/shell_browse.c:758` | M |
 | S12 | Track menu (LOAD TO DECK1/2, CUE/LOOP LIST, CANCEL) | 81-82 | | | partly: LOAD TO DECK works; **CUE/LOOP LIST never appears**: `XZ_SHELL_CAP_CUE_LIST` is never set on the unit | `shell/shell_browse.c:965`, `shell_runtime.c:934-940` | H |
-| S13 | Needle search on the waveform; NEEDLE LOCK | 63 | | | **broken** for decks 1/2: `XZ_SHELL_CAP_SEEK` is off for them (`shell_runtime_core.c:589-598`) and the runtime has no SEEK handler; fix needs a unit capture of stock key 0x4128 (controls report section 3) | `shell/BACKLOG.md:38` | H |
+| S13 | Needle search on the waveform; NEEDLE LOCK | 63 | | | implemented for decks 1/2, unit check pending: `XZ_SHELL_CAP_SEEK` is on when stock's handler matches firmware 1.26, and `XZ_SHRT_CMD_NEEDLE` runs it on UiMain. No unit capture of key 0x4128 was needed: the handler and its key record were read in the 1.26 `rbp`. MODERN refuses only what stock refuses: running `onKey_NeedleSearch` for every play, lock and jog state gives a refusal only with LOCK on a playing deck whose jog state (player +0xec4) is not 1, 2 or 3 | `shell_runtime.c`, `arcade/native_clock.c` `platter_getters` | H |
 | S14 | SHORTCUT (TRACK, PLAYLIST, SEARCH, MATCHING, settings, DECK SELECT, MY SETTINGS) | 68, 129 | | | works | `shell/shell_settings.c` | M |
 | S15 | TRACK FILTER; held: conditions; MASTER DECK import | 68, 79 | | | works (FILTER panel) | `shell_runtime.c:937` | M |
 | S16 | Key match (green key icon) | 79 | | | works (key traffic lights) | `key/traffic.c` | M |
@@ -220,10 +220,10 @@ A stock function that a MODERN screen replaced and left out counts as broken by 
 
 | Status | 0.6.0 as released | This branch | Rows on this branch |
 |---|---|---|---|
-| works | 67 | 74 | |
+| works | 67 | 76 | |
 | partly | 21 | 21 | |
 | missing | 4 | 2 | D33, D59 |
-| broken | 13 | 8 | D6 (decks 1/2), D46, D50, D52, S7, S13, S24, S28 |
+| broken | 13 | 6 | D6 (decks 1/2), D50, D52, S7, S24, S28 |
 | not checked | 2 | 2 | D61, S20 |
 | n/a | 1 | 1 | D15 |
 
@@ -243,8 +243,9 @@ waits for a decision.
    controls report traces it to MODERN loading decks 1/2 with message 0x40e (stock's duplicate load); its unit
    check separates the causes. The same root probably breaks Super Fast Track Search on decks 1/2 (D6) and may
    skip stock's hot-cue bank request (D38).]
-3. **Needle search on decks 1/2 in MODERN** (D46, S13): never built. [Unit: capture stock key 0x4128 in CLASSIC,
-   then carry MODERN's SEEK to stock's own handler. Decks 3/4 now follow LOCK/UNLOCK: implemented.]
+3. **Needle search on decks 1/2 in MODERN** (D46, S13). [Implemented: MODERN's SEEK runs stock's own
+   0x4128 handler. Decks 3/4 follow LOCK/UNLOCK. Unit: touch the overview with LOCK while a playing deck's platter is
+   held in VINYL mode, and let go of the screen before the platter.]
 4. **Beat jump and deck 3/4 SYNC** (D41, D47). [Implemented: deck 3/4 jumps land on the beat. Unit: U-T1 to U-T4.]
 5. **Super Fast Track Search** (D6). [Implemented on decks 3/4. Decks 1/2: unit, see 2.]
 6. **HOT CUE AUTO LOAD** (D38). [Decks 3/4 follow it, stock default included (owner, 2026-11-23): implemented.
@@ -295,3 +296,5 @@ yet. What to try on the unit for each: `C:\xzb\fb1123\parity-REPORT.md`.
 | AUTO CUE LEVEL dB levels on decks 3/4 (D54), calibrated to stock on the unit | implemented, measured (r100: 12 of 15 within 3 ms) | `044bdc72`, `c6d11c3a` |
 | Super Fast Search on decks 3/4 at stock's measured speed (D4) | implemented, measured (r105: within 3% of stock at speed 1.0 and 4.0) | `eba52b24`, `a56de09b` |
 | AUTO CUE and MASTER TEMPO on decks 3/4 from the same-side stock deck (N15, owner decision) | implemented, seen in the unit log | `8cb7e4a5` |
+| Needle search on decks 1/2 in MODERN through stock's own key handler (D46, S13) | implemented, unit check pending | `88a81e90` |
+| NEEDLE LOCK on decks 1/2 in MODERN lets a playing deck held in VINYL mode search, as stock does (D46, S13) | implemented, unit check pending | `fix/modern-needle-search` |

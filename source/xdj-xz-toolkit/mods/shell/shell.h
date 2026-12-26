@@ -194,6 +194,7 @@ struct xz_shell_deck {
  int tempo_range;                    /* percent; 100 = WIDE */
  int master_tempo, master, sync, playing, cue_standby;
  int needle_locked;
+ int platter_held;                   /* DECK 1/2: held or turned in VINYL mode; stays playing, but NEEDLE LOCK lets go */
  enum xz_shell_sync_status sync_status;
  int sync_master_deck;
  uint32_t master_scope;             /* bits for decks governed by this master; 12 means software3/4 only */
