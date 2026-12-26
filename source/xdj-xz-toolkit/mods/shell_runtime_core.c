@@ -529,6 +529,62 @@ int64_t xz_shrt_native_display_step(struct xz_shrt_position *p,uint32_t target){
  p->display.shown_us=raw+p->display.phase_us;return p->display.shown_us;
 }
 
+void xz_shrt_jog_sample(struct xz_shrt_jog *j,int64_t us,uint64_t at,const double *rate){
+ if(!at)return;
+ if(rate){j->count=1;j->sample[0].at=at;j->sample[0].us=us;j->rate=*rate;return;}
+ if(j->count){
+  uint64_t last=j->sample[j->count-1].at;
+  if(at<=last&&last-at<=100000u)return; /* the same reading again */
+  /* A gap or a jump (cue, loop) starts a new history. The speed stays: a loop goes round at the speed it had. */
+  if(at<last||at-last>100000u)j->count=0,j->rate=0;
+  /* Twice in a row it is no jump but a spin. */
+  else if(j->count>1&&fabs((double)(us-j->sample[j->count-1].us)-j->rate*(double)(at-last))>XZ_SHRT_POSITION_SNAP_MS*1000.)j->count=0;
+ }
+ if(j->count==XZ_SHRT_JOG_SAMPLES){memmove(j->sample,j->sample+1,sizeof j->sample-sizeof *j->sample);j->count--;}
+ j->sample[j->count].at=at;j->sample[j->count++].us=us;
+ if(j->count<2)return;
+ int n=j->count-1,first=n-1;
+ while(first>0&&at-j->sample[first-1].at<=XZ_SHRT_JOG_WINDOW_US)first--;
+ double newest=(double)(us-j->sample[n-1].us)/(double)(at-j->sample[n-1].at);
+ double window=(double)(us-j->sample[first].us)/(double)(at-j->sample[first].at);
+ /* The window evens out the reading's grain; a hand that slows, turns or throws the platter shows in the newest. */
+ j->rate=newest*window<=0||fabs(newest)<fabs(window)*.5||fabs(newest-window)>XZ_SHRT_JOG_TURN?newest:window;
+}
+int64_t xz_shrt_jog_step(struct xz_shrt_jog *j,uint64_t target){
+ if(!j->count)return j->shown_us;
+ const uint64_t at=j->sample[j->count-1].at;const int64_t us=j->sample[j->count-1].us;
+ uint64_t lead=target>at?target-at:0;
+ if(lead>XZ_SHRT_DISPLAY_STEP_MS*1000u)lead=XZ_SHRT_DISPLAY_STEP_MS*1000u;
+ double ideal=(double)us+j->rate*(double)lead;
+ if(j->shown&&target<=j->shown_at&&j->shown_at-target<100000u)return j->shown_us;
+ if(!j->shown||target-j->shown_at>100000u||target<j->shown_at){ideal=(double)us;j->shown=1;}
+ else{
+  double predicted=(double)j->shown_us+j->rate*(double)(target-j->shown_at),error=ideal-predicted,size=fabs(error);
+  if(size<=XZ_SHRT_POSITION_SNAP_MS*1000.){
+   /* Small errors in motion are the reading's grain and go slowly; at rest, or with a known speed, it is exact. */
+   double gain=j->rate==0||j->count==1?.5:size/16000.;if(gain<.125)gain=.125;if(gain>.5)gain=.5;
+   if(j->rate!=0||size>500.)ideal=predicted+error*gain;
+  }
+ }
+ j->active=1;j->shown_at=target;j->shown_us=(int64_t)llround(ideal);return j->shown_us;
+}
+void xz_shrt_jog_carry(struct xz_shrt_jog *j,const struct xz_shrt_position *p,uint64_t near_us){
+ if(j->active||!p->display.valid||!near_us)return;
+ j->shown_at=(uint64_t)((int64_t)(near_us/1000u)+(int32_t)(p->display.at-(uint32_t)(near_us/1000u)))*1000u;
+ j->shown_us=p->display.shown_us;j->shown=1;
+}
+void xz_shrt_jog_release(struct xz_shrt_jog *j,struct xz_shrt_position *p,uint64_t target){
+ if(j->active&&j->shown&&target>=j->shown_at&&target-j->shown_at<=100000u){ /* the last frame, not one from before a break */
+  int64_t us=j->shown_us-(int64_t)(j->rate*(double)(j->shown_at%1000u));
+  p->display.valid=1;p->display.at=(uint32_t)(j->shown_at/1000u);p->display.rate=(int32_t)(j->rate*1000000.);
+  p->display.raw_us=p->display.shown_us=us;p->display.phase_us=0;
+ }
+ j->active=j->shown=0;
+}
+int xz_shrt_jog_irregular(const struct xz_shrt_jog *j,int32_t rate_ppm){
+ return j->active&&j->count>1&&rate_ppm>0&&fabs(j->rate*1000000.-rate_ppm)>(double)XZ_SHRT_RATE_TOLERANCE_PPM*rate_ppm/1000000.;
+}
+
 void xz_shrt_frame_mark(struct xz_shrt_frames *f, uint64_t now_us) {
  if(f->last_us&&now_us>f->last_us){
   uint64_t gap=now_us-f->last_us;

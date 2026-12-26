@@ -177,13 +177,15 @@ static struct { uint32_t start, frames, calls, flips, skipped, busy, pump, ticks
 /* Playhead and motion per deck (model thread), the caution debounce, header-button requests for
    ui_runtime.c, the MENU key passed to stock, and the LOAD confirmation read a second later. */
 static struct xz_shrt_position position[XZ_SHELL_NATIVE_DECKS];
+static struct xz_shrt_jog jog_view[XZ_SHELL_DECKS]; /* the drawn position of a deck moved by hand (shell_runtime.h) */
 static uint32_t xp_revision=1,xp_source_fence[2];
 static void xp_apply_locked(void);
 static void xp_invalidate_locked(void);
 static void xp_cancel_pending(void);
 static void xp_update_allowed_locked(void);
 static int xp_touch_allowed_locked(void);
-static void xp_reset_position(unsigned d){xp_invalidate_locked();xp_source_fence[d]++;xz_shrt_position_reset(position+d);}
+static void xp_reset_observed(unsigned d){xp_invalidate_locked();xp_source_fence[d]++;xz_shrt_position_reset(position+d);}
+static void xp_reset_position(unsigned d){xp_reset_observed(d);memset(jog_view+d,0,sizeof *jog_view);} /* another source: no movement carries over */
 static struct xz_shrt_motion motion[XZ_SHELL_NATIVE_DECKS];
 static struct xz_shrt_caution caution_state;
 /* The audio engine's position and speed per deck, read in this refresh (model thread). */
@@ -323,10 +325,10 @@ static unsigned native_input_mask(void) {
 }
 static void native_observed_position(int d,struct xz_shell_deck *deck,int32_t source_ms,uint32_t source_at,int32_t ui_ms) {
  int32_t clamped=source_ms;
- xp_reset_position((unsigned)d);
+ xp_reset_observed((unsigned)d); /* the same source: jog_view keeps the drawn position */
  position[d].valid=1;position[d].base_us=(int64_t)clamped*1000;position[d].base_at=source_at;
  position[d].read_at=source_at;position[d].read_ms=ui_ms;
- deck->elapsed_ms=clamped;deck->elapsed_at_ms=0;
+ deck->elapsed_ms=clamped;deck->elapsed_fraction_ms=0;deck->elapsed_at_ms=0;
 }
 /* The stock UTILITY items (shell_utility.h). raw/known are written on the owner tick under the mutex.
    trial: a RAM trial (writes.h: read-only flag without the loader's boot marker), where nothing may be saved.
@@ -4252,9 +4254,20 @@ static void refresh_locked(uint32_t now, const struct xz_shell_runtime_frame_inp
    diff=(int32_t)((int64_t)engine[d].position_ms-ui_now);
    if(diff<ENGINE_AGREE_MS&&diff> -ENGINE_AGREE_MS){source_ms=(int32_t)engine[d].position_ms;source_at=engine[d].at_ms?engine[d].at_ms:1;rate=engine_rate;from_engine=1;}
   }
+  if(from_engine){
+   xz_shrt_jog_carry(&jog_view[d],&position[d],engine[d].observed_mono_us);
+   /* The player says when the platter stops the deck and when it lets go: the speed of that instant is known (none,
+      or the pitch speed with no ramp), two readings before it could be measured. */
+   double edge=k->playing?rate/1000000.:0;
+   int known=jog_view[d].count&&jog_view[d].playing!=!!k->playing&&!(k->playing&&engine[d].manual);
+   xz_shrt_jog_sample(&jog_view[d],(int64_t)engine[d].position_frames*1000000/44100,engine[d].observed_mono_us,known?&edge:NULL);
+   jog_view[d].playing=!!k->playing;
+  }else jog_view[d].count=0;
   /* A jog hold, scratch or brake moves the engine position at a speed other than the pitch speed: the
-     playhead then follows each engine reading with no extrapolation (and the model refreshes every frame). */
-  if((input_follow>>d&1u)||engine[d].manual){native_observed_position(d,k,source_ms,source_at,ui_ms);following|=1u<<d;}
+     playhead then follows each engine reading at the speed the readings show (jog_view, drawn below), the model
+     refreshes every frame, and this lasts until the deck runs at its pitch speed again (in a loop, whose jumps are no
+     speed, only as long as the hand does). */
+  if((input_follow>>d&1u)||engine[d].manual||(from_engine&&k->playing&&!((k->known&K(LOOP))&&k->loop.active)&&xz_shrt_jog_irregular(&jog_view[d],rate))){native_observed_position(d,k,source_ms,source_at,ui_ms);following|=1u<<d;}
   else if(!k->playing&&!from_engine&&position[d].valid&&ui_ms==position[d].read_ms){
    int64_t ms=(position[d].base_us+(position[d].base_us<0?-500:500))/1000;
    k->elapsed_ms=ms<INT32_MIN?INT32_MIN:ms>INT32_MAX?INT32_MAX:(int32_t)ms;k->elapsed_at_ms=(input_follow>>d&1u)?0:(position[d].base_at?position[d].base_at:1);
@@ -4388,6 +4401,31 @@ static int menu_render_frame_locked(uint16_t *pixels,size_t stride) {
  look_publish_locked();
  xz_l10n_frame(last_input.controller_locale);
  return xz_shell_render_frame(&shell,&model,pixels,stride)?1:-1;
+}
+/* A position already at the frame's instant: the renderer adds nothing. */
+static void draw_at(struct xz_shell_deck *k,double ms){k->elapsed_ms=(int32_t)ms;k->elapsed_fraction_ms=ms-k->elapsed_ms;k->elapsed_at_ms=0;}
+/* DECK 3/4 under the platter. Each touch and release starts a new generation whose speed is not known until its first
+   block is heard: the ordinary projection fell back to the anchor at once, waited there, and jumped ahead when the
+   speed came. The follower takes over at the touch and gives the lane back once it is
+   where the ordinary projection (*at, when projected) puts it. 0: draw the projection. */
+static int extra_jog_position(struct xz_shrt_jog *j,const struct xz_extra_deck *s,uint64_t target_us,int projected,double *at){
+ const struct xz_extra_timeline *t=&s->timeline;
+ int held=s->platter_contact||s->held_playing||(!s->playing&&!s->cue_play&&t->moving);
+ double us;uint64_t stamp;
+ double rate=t->moving&&(t->flags&XZ_EXTRA_TIMELINE_RATE)?t->rate_ppm/1000000.:0; /* measured on whole blocks: exact */
+ uint32_t stamp_ms=t->at_ms?t->at_ms:s->elapsed_at_ms;
+ stamp=(uint64_t)((int64_t)(target_us/1000u)+(int32_t)(stamp_ms-(uint32_t)(target_us/1000u)))*1000u+500u;
+ if(!xz_extra_project_display_us(s,stamp,&us))us=s->elapsed_ms;
+ if(stamp_ms)xz_shrt_jog_sample(j,(int64_t)(us*1000.),stamp,&rate);
+ if(!j->count)return 0;
+ if(!held&&!j->active){
+  j->shown=projected;j->shown_at=target_us;if(projected)j->shown_us=(int64_t)(*at*1000.);
+  return 0;
+ }
+ if(held)j->held_at=target_us;
+ double shown=xz_shrt_jog_step(j,target_us)/1000.;
+ if(!held&&projected&&target_us-j->held_at>XZ_SHRT_JOG_HOLD_US&&fabs(shown-*at)<1.){j->active=0;j->shown_us=(int64_t)(*at*1000.);return 0;}
+ *at=shown;return 1;
 }
 int xz_shell_runtime_frame(uint16_t *pixels, size_t stride, const struct xz_shell_runtime_frame_input *in) {
  if(!__atomic_load_n(&enabled,__ATOMIC_ACQUIRE)||!in||!pixels||stride<XZ_SHELL_WIDTH)return 0;
@@ -4533,6 +4571,10 @@ int xz_shell_runtime_frame(uint16_t *pixels, size_t stride, const struct xz_shel
  uint64_t native_target_us=native_target_valid&&target_lead_us>=0&&target_lead_us<100000?target_mono+(uint64_t)target_lead_us:0;
  for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++){
   struct xz_shrt_position *p=&position[d];struct xz_shell_deck *k=&model.deck[d];
+  if((follow_bits>>d&1u)&&native_target_us&&jog_view[d].count){
+   draw_at(k,xz_shrt_jog_step(&jog_view[d],native_target_us)/1000.);p->display.valid=0;continue;
+  }
+  xz_shrt_jog_release(&jog_view[d],p,native_target_us);
   if((native_target_valid||p->display.valid)&&!engine[d].manual&&p->native_seen&&k->playing&&p->native_rate>0){
    int64_t us=native_target_valid?xz_shrt_native_display_step(p,native_target):p->display.shown_us;
    k->elapsed_ms=(int32_t)(us/1000);k->elapsed_fraction_ms=us/1000.-k->elapsed_ms;k->elapsed_at_ms=model.clock_ms;k->playback_projection_age_ms=XZ_SHELL_TIMELINE_EXTRAPOLATE_MS;
@@ -4545,8 +4587,12 @@ int xz_shell_runtime_frame(uint16_t *pixels, size_t stride, const struct xz_shel
  if(native_target_us&&!extra_draw_old(model.clock_ms))for(int i=0;i<XZ_EXTRA_DECKS&&XZ_EXTRA_FIRST_DECK+i<model.deck_count;i++){
   struct xz_shell_deck *k=&model.deck[XZ_EXTRA_FIRST_DECK+i];const struct xz_extra_deck *s=&extra.deck[i];
   double at;
-  if(!(k->known&K(LOADED))||!k->loaded||!(s->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_TIMELINE))||
-     !xz_extra_project_display_us(s,native_target_us,&at))continue;
+  if(!(k->known&K(LOADED))||!k->loaded||!(s->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_TIMELINE))){
+   memset(&jog_view[XZ_EXTRA_FIRST_DECK+i],0,sizeof *jog_view);continue;
+  }
+  int projected=xz_extra_project_display_us(s,native_target_us,&at);
+  if(extra_jog_position(&jog_view[XZ_EXTRA_FIRST_DECK+i],s,native_target_us,projected,&at)){draw_at(k,at);k->known|=K(ELAPSED);continue;}
+  if(!projected)continue;
   k->elapsed_ms=(int32_t)at;k->elapsed_fraction_ms=at-k->elapsed_ms;k->known|=K(ELAPSED);
   k->elapsed_at_ms=model.clock_ms?model.clock_ms:1;k->playback_projection_age_ms=XZ_SHELL_TIMELINE_EXTRAPOLATE_MS;
  }
