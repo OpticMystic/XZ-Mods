@@ -1,6 +1,6 @@
 #define RBP_SHA "3a7c6c507ea67b2484d0cbc58136a495374c8ede5eeef1ffdffcfe86c7a3dae3"
-#define RUNTIME_SHA "9e9a2f479c00ea6b82fe3f71190061e1acb5b1c231e35cb289b780e39a9b0543"
-#define RECEIVER_SHA "3189dfb022a9879be797334c783656ac9366db5bd570a873613013c10896a953"
+#define RUNTIME_SHA "11db3e1446977cd89b759099b099cf8b9ab566e9164cf5341fdcb5b7de0832cc"
+#define RECEIVER_SHA "2b218a9037d30e649ee1a398c4f8e4710eb4946c452059f4e1882585e2525b7f"
 #define MODULE_SHA "19f44ded027304d3ea62a84c4e325bb422949c2cf2eeaa6e49e40d3f1c635101"
 #define KERNEL_RELEASE "3.0.101-2790-gc248ed7-svn2808"
 static const struct kernel_crc { const char *name; unsigned int value; } kernel_crcs[] = {
