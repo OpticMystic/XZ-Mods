@@ -31,6 +31,11 @@ RATE = 44100
 MAX_FRAMES = (4096 * 131072 // 4) * 147 // 320
 IO_FRAMES = 65536
 STAGE_WEIGHTS = {"load-model": 5, "separate": 85, "postprocess": 10}
+PARTS = ("vocals", "drums", "bass", "harmonics")
+# Bass needs a model trained on all four sources alike. A checkpoint fine-tuned on drums also puts out a bass, but a
+# far weaker one, so a preset without such a model gets one more pass. engines.py downloads that model's weights.
+FOUR_SOURCE_MODELS = ("htdemucs", "umxhq")
+BASS_PASS = {"model": "htdemucs", "sources": ["bass"]}
 
 
 class DiskBuffers:
@@ -135,8 +140,8 @@ def encode_parts(mix, estimates, parts, work=None):
     frames = len(mix)
     if not 0 < frames <= MAX_FRAMES:
         raise ValueError("Invalid frame count or OverCue page budget exceeded")
-    if not parts or not set(parts) <= {"vocals", "drums", "harmonics"} or any(name not in estimates for name in parts if name != "harmonics"):
-        raise ValueError("Parts must be drawn from vocals, drums and harmonics with their estimates present")
+    if not parts or not set(parts) <= set(PARTS) or any(name not in estimates for name in parts if name != "harmonics"):
+        raise ValueError("Parts must be drawn from vocals, drums, bass and harmonics with their estimates present")
     m = checked_audio(mix, frames, "mix")
     sources = {name: checked_audio(audio, frames, name) for name, audio in estimates.items()}
     result = {}
@@ -276,7 +281,7 @@ class UmxSeparator:
         tensor = self.torch.from_numpy(np.ascontiguousarray(chunks.transpose(0, 2, 1))).to(self.device)
         with self.torch.inference_mode():
             estimates = self.separator.to_dict(self.separator(tensor))
-        return {name: estimates[name].cpu().numpy().transpose(0, 2, 1) for name in ("vocals", "drums")}
+        return {name: audio.cpu().numpy().transpose(0, 2, 1) for name, audio in estimates.items()}
 
 
 class HtDemucsSeparator:
@@ -310,7 +315,7 @@ class HtDemucsSeparator:
         with self.torch.inference_mode():
             out = self.model(tensor)
         out = out.cpu().numpy() * np.float32(self.scale) + np.float32(self.offset)
-        return {name: out[:, self.sources.index(name)].transpose(0, 2, 1) for name in ("vocals", "drums")}
+        return {name: out[:, index].transpose(0, 2, 1) for index, name in enumerate(self.sources)}
 
 
 class MelBandSeparator:
@@ -426,6 +431,13 @@ class Session:
                 needed -= set(item["sources"])
         if needed:
             raise ValueError(f"Preset {self.preset_id} cannot produce {sorted(needed)}")
+        if "bass" in parts:
+            for index, item in enumerate(selected):
+                if item["model"] in FOUR_SOURCE_MODELS:
+                    selected[index] = {**item, "sources": [*item["sources"], "bass"]}
+                    break
+            else:
+                selected.append(BASS_PASS)
         return selected
 
     def run_pass(self, item, mix, work, progress, timing):
@@ -451,8 +463,8 @@ class Session:
 
     def separate(self, request, work):
         source, output_dir, parts = Path(request["input"]), Path(request["output_dir"]), list(request["parts"])
-        if not parts or len(set(parts)) != len(parts) or not set(parts) <= {"vocals", "drums", "harmonics"}:
-            raise ValueError("Parts must be distinct names from vocals, drums and harmonics")
+        if not parts or len(set(parts)) != len(parts) or not set(parts) <= set(PARTS):
+            raise ValueError("Parts must be distinct names from vocals, drums, bass and harmonics")
         if output_dir.exists() and any(output_dir.iterdir()):
             raise ValueError("Output directory must be empty")
         passes = self.passes_for(parts)
@@ -470,7 +482,7 @@ class Session:
         progress.stage("postprocess", 0, "Encoding stems")
         # Drums always leave the remainder; vocals only when the caller asked for them (instrumental imports have none).
         encoded = encode_parts(mix, {name: audio for name, audio in estimates.items() if name == "drums" or name in parts}, parts, work)
-        result = write_output(output_dir, encoded, len(mix), self.preset_id, self.registry, self.versions, source_hash, self.device)
+        result = write_output(output_dir, encoded, len(mix), self.preset_id, self.registry, self.versions, source_hash, self.device, passes)
         if sha256_file(source) != source_hash:
             raise ValueError("Source file changed during inference")
         timing["postprocess_seconds"] = time.monotonic() - started
@@ -482,14 +494,14 @@ class Session:
         return result
 
 
-def write_output(output_dir, parts, frames, preset_id, registry, versions, source_hash, device):
-    if not parts or not set(parts) <= {"harmonics", "vocals", "drums"} or not 0 < frames <= MAX_FRAMES:
-        raise ValueError("Output must contain bounded stem parts named vocals, drums or harmonics")
+def write_output(output_dir, parts, frames, preset_id, registry, versions, source_hash, device, passes=()):
+    if not parts or not set(parts) <= set(PARTS) or not 0 < frames <= MAX_FRAMES:
+        raise ValueError("Output must contain bounded stem parts named vocals, drums, bass or harmonics")
     for name, (pcm, gain) in parts.items():
         if pcm.shape != (frames, 2) or pcm.dtype != np.dtype("<i2") or not np.isfinite(gain) or gain <= 0:
             raise ValueError(f"Invalid encoded part: {name}")
     preset = registry["presets"][preset_id]
-    separators = {item["model"]: registry["separators"][item["model"]] for item in preset["passes"]}
+    separators = {item["model"]: registry["separators"][item["model"]] for item in (*preset["passes"], *passes)}
     identity = {"preset": preset_id, "definition": preset, "separators": separators,
         "model_hashes": {name: registry["models"][name]["sha256"] for record in separators.values() for name in record["weights"]},
         "code": {record["code"]: registry["code"][record["code"]]["commit"] for record in separators.values() if record.get("code")},

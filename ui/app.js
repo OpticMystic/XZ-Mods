@@ -19,7 +19,7 @@ const batchLimit=100,batchFormat='xz-stem-batch/1';
 let stemSelection=new Map(),stemSelectionKey=null,stemBatch=null;
 let stemPhase='idle',stemBusy=false,stemDrives=[],stemVolume=null,stemFilter='all',stemQuery='',stemSearchTimer=null,stemConfirm=null,stemEngine=null;
 const stemOpen=new Set(),stemChecks=new Map(),stemFresh=new Set();
-let stemRowsById=new Map(),eng=null,imp=null,stemRates=new Map(),playersDraft=null;
+let stemRowsById=new Map(),eng=null,imp=null,stemRates=new Map(),stemCounts=new Map(),playersDraft=null,bassDraft=false;
 let usbInspection=null;
 // Library repair: the inspection is the only basis for a repair or undo, and it is dropped whenever the chosen USB changes.
 let repairInspection=null,repairDiscovery=null;
@@ -374,14 +374,21 @@ const ST={
   'players.mixed':'{n} tracks on this USB have stems for the XDJ-XZ only. Select them in the list and choose Prepare to make them for both.',
   'players.mixedOne':'1 track on this USB has stems for the XDJ-XZ only. Select it in the list and choose Prepare to make it for both.',
   'players.note':'XZ Mods remembers this for {usb}. It applies to stems you prepare or import from now on. Stems already on the USB stay as they are.','players.save':'Save',
+  'players.bass':'Four stems, with the bass on its own','players.bass.line':'On decks 1 and 2, pad D mutes the bass. Decks 3 and 4 and players running OverCue play these tracks without stems.',
+  'players.bass.more':'The XZ reads four stems from the USB while the track plays, so a mute takes a moment longer, and it shows no stem waveforms for them. Stems you import stay in three parts.',
+  'players.bass.download':'{preset} downloads one more model for this the first time, {bytes}.',
+  'players.three':'{n} tracks on this USB have three stems. To add the bass, select them in the list and choose Prepare.','players.threeOne':'1 track on this USB has three stems. To add the bass, select it in the list and choose Prepare.',
+  'players.xzFour':'XDJ-XZ, four stems',
   'search.placeholder':'Search title or artist','filter.all':'All','filter.missing':'Missing','filter.ready':'Ready','filter.cant':'Can\'t prepare','filter.selected':'Selected','pager':'Showing {from} to {to} of {total}',
   'pill.missing':'Missing','pill.ready':'Ready','pill.verified':'Verified','pill.new':'New','pill.damaged':'Damaged','pill.unavailable':'No audio file','pill.unsupported':'Not yet','pill.error':'Can\'t read',
   'pill.queued':'Queued','pill.running':'Preparing {pct}%','pill.failed':'Failed','pill.cancelled':'Cancelled','pill.notStarted':'Not started',
   'sub.unavailable':'Export it to the USB again','sub.unsupported':'{format} support is coming','sub.reused':'Reused existing stems','sub.damaged':'The check failed',
+  'sub.fourStems':'Four stems','sub.threeStems':'Three stems','drawer.four':'Drums, instruments, vocals and bass, for the XDJ-XZ on decks 1 and 2.','drawer.three':'Three stems. Prepare again gives the bass its own stem.',
   'sub.xzOnly':'XDJ-XZ only','drawer.forXz':'Made for the XDJ-XZ. Players running OverCue play this track without stems.','drawer.forBoth':'Made for the XDJ-XZ and players running OverCue.',
   'size.estimateTitle':'Estimated, between {low} and {high}','size.unsupportedTitle':'What it would need once {format} is supported',
   'stage.decode':'Reading the track','stage.load-model':'Loading the stem engine','stage.separate-vocals':'Separating vocals','stage.separate-drums':'Separating drums','stage.postprocess':'Balancing the parts',
   'stage.render':'Mixing the 7 stem mixes','stage.pack':'Writing to the USB','stage.verify':'Checking the result',
+  'stage.models':'Getting the model for the bass','stage.separate-bass':'Separating the bass','stage.renderFour':'Encoding the four stems',
   'progress.line':'Preparing {i} of {n} · {title} · {stage} · {pct}% · {eta}','eta.minutes':'about {m} min left','eta.hours':'about {h} h {m} min left','eta.underMinute':'under a minute left','eta.firstRun':'Timing this computer, {elapsed} so far',
   'done.all':'Done in {time} · {n} prepared · {bytes} written','done.someFailed':'Done in {time} · {ok} prepared · {failed} failed · {bytes} written','done.cancelled':'Cancelled · {ok} prepared and kept · {left} not started',
   'done.unplugged':'The USB was disconnected. {ok} tracks are prepared and nothing was left half-written. Plug it back in to continue.','done.full':'The USB is full. {ok} tracks are prepared; {left} did not fit.',
@@ -392,11 +399,11 @@ const ST={
   'drawer.regenerate':'Made from an MP3 before XZ Mods 0.3.0-preview.2, so these stems start 25 ms early against the player. The XDJ-XZ lines them up live; the stem waveforms and other players do not. Prepare again fixes it.',
   'drawer.compat':'Also works with stems prepared by OverCue Desktop.','drawer.overcueRate':'There, choose the 44.1 kHz FLAC stems in Settings. The XZ has them ready sooner and does less work while it plays.',
   'drawer.unavailable':'The audio file for this track is not on the USB. Export it to this USB again from your DJ software, then check again.',
-  'drawer.unsupported':'{format} tracks cannot be prepared or imported yet. To use stems with this track, export it as WAV, AIFF, FLAC or MP3. It would need about {bytes}.','drawer.running':'{stage}. Step {k} of 8, started {elapsed} ago.',
+  'drawer.unsupported':'{format} tracks cannot be prepared or imported yet. To use stems with this track, export it as WAV, AIFF, FLAC or MP3. It would need about {bytes}.','drawer.running':'{stage}. Step {k} of 8, started {elapsed} ago.','drawer.runningFour':'{stage}. Step {k} of 9, started {elapsed} ago.',
   'drawer.replaceAsk':'Replace the stems for {title}? The current stems stay until the new ones pass their check.','drawer.replace':'Replace','drawer.keep':'Keep',
   'drawer.verify':'Verify','drawer.verifyAgain':'Verify again','drawer.importReplace':'Import stems to replace','drawer.prepareAgain':'Prepare again','drawer.importElsewhere':'Import stems made elsewhere',
   'drawer.checkAgain':'Check again','drawer.retryTrack':'Retry this track',
-  'verify.mixes':'{ok} stem mixes verified','verify.pages':'{n} audio pages','verify.pagesAll':'Every audio page','verify.identity':'Matches this track','verify.timing':'In time ({r} match)',
+  'verify.stems':'{ok} stems verified','verify.samples':'Every sample','verify.mixes':'{ok} stem mixes verified','verify.pages':'{n} audio pages','verify.pagesAll':'Every audio page','verify.identity':'Matches this track','verify.timing':'In time ({r} match)',
   'empty.noUsb.title':'Connect your music USB','empty.noUsb.body':'Plug in the USB your DJ software exports your music to. XZ Mods finds it and lists its tracks.','empty.noUsb.action':'Connect a USB',
   'empty.noLib.title':'No exported music on {usb}','empty.noLib.body':'Export tracks to this USB from your DJ software, then check again.','empty.noLib.action':'Check again','empty.noLib.other':'Choose another USB',
   'empty.badLib.title':'This USB\'s library can\'t be read','empty.badLib.body':'XZ Mods can check it and repair common damage.','empty.badLib.action':'Check and repair library',
@@ -443,6 +450,7 @@ const ST={
   'imp.fail.usb.line':'Plug {usb} back in and write again. Your files and choices are kept.','imp.fail.usb.action':'Write again'
 };
 const STAGES=[['decode',3],['load-model',5],['separate-vocals',40],['separate-drums',30],['postprocess',4],['render',8],['pack',7],['verify',3]];
+const FOUR_STAGES=STAGES.flatMap(stage=>stage[0]==='separate-drums'?[stage,['separate-bass',15]]:[stage]);
 const PRESETS={balanced:{name:'Balanced',models:'Mel-Band RoFormer vocals, HT Demucs drums'},fast:{name:'Fast',models:'HT Demucs'},light:{name:'Light',models:'Open-Unmix HQ'}};
 const FORMATS={wav:'WAV',flac:'FLAC',mp3:'MP3',aif:'AIFF',aiff:'AIFF',m4a:'AAC',aac:'AAC',mp4:'AAC',ogg:'OGG'};
 const DONE_STATES=new Set(['prepared','reused','failed','cancelled']);
@@ -455,7 +463,9 @@ const ROW_STATES={
   error:{pill:'error',word:'pill.error',tone:'bad'},queued:{pill:'queued',word:'pill.queued',select:true,locked:true},running:{pill:'running',word:'pill.running',select:true,locked:true,tone:'run'},
   new:{pill:'ready',word:'pill.ready',tag:'pill.new',done:true},reused:{pill:'ready',word:'pill.ready',done:true},
   // Ready on the XZ, but this USB is set for players running OverCue too: selectable so a batch can make them for both.
-  xzonly:{pill:'ready',word:'pill.ready',select:true,tone:'warn'},failed:{pill:'failed',word:'pill.failed',select:true,tone:'bad'},
+  xzonly:{pill:'ready',word:'pill.ready',select:true,tone:'warn'},
+  // Ready with three stems on a USB set for four: selectable, so a batch can add the bass, but Select all leaves it.
+  three:{pill:'ready',word:'pill.ready',select:true},failed:{pill:'failed',word:'pill.failed',select:true,tone:'bad'},
   cancelled:{pill:'cancelled',word:'pill.cancelled',select:true},notStarted:{pill:'cancelled',word:'pill.notStarted',select:true}
 };
 
@@ -466,7 +476,7 @@ const stemsApi={
     return {raw:data,key:libraryKey(data),volume:data.volume,identity:data.identity,total:data.total,matched:data.matched,offset:data.offset,pageSize:data.page_size,
       free:data.free_bytes,size:data.total_bytes,indexBytes:data.index_bytes||0,stemsBytes:data.summary?.stems_bytes??null,counts:data.summary?.counts||null,
       observations:data.size_model?.learned?data.size_model.observations:0,indexError:data.index_error||null,readOnly:data.read_only===true,loaderOk:data.loader_ok,
-      sizeRate:data.size_model?.sample_rate||44100,rates:data.summary?.stem_sample_rates||null,overcueIndex:data.summary?.overcue_index_v2===true,
+      sizeRate:data.size_model?.sample_rate||44100,sizeCount:data.size_model?.stem_count||3,fourStemTracks:data.summary?.four_stem_tracks||0,rates:data.summary?.stem_sample_rates||null,overcueIndex:data.summary?.overcue_index_v2===true,
       tracks:data.tracks.map(stemsApi.track)};
   },
   track(row){
@@ -475,7 +485,7 @@ const stemsApi={
       status:row.stem_status,detail:row.detail||'',canGenerate:Boolean(row.can_generate),canVerify:Boolean(row.can_verify),format:formatOf(row.file_path),
       sampleRate:row.sample_rate||null,bitrate:row.bitrate||null,estimate:{bytes:estimate.bytes??row.estimated_bytes??0,low:estimate.low_bytes??0,high:estimate.high_bytes??0},
       storedBytes:row.stored_bytes??null,producer:row.producer||null,preparedAt:row.prepared_at||null,preset:row.preset||null,
-      timeline:row.timeline||null,needsRegeneration:row.needs_regeneration===true,stemRate:row.stem_sample_rate??null};
+      timeline:row.timeline||null,needsRegeneration:row.needs_regeneration===true,stemRate:row.stem_sample_rate??null,stemCount:row.stem_count??null};
   },
   noLibrary(state){return state.error_code==='no_library'||/^No exported music library/.test(state.error||'');},
   progress(state){
@@ -489,11 +499,13 @@ const stemsApi={
   },
   didNotFit(item){return item.code==='usb_full'||/not enough usb space/i.test(item.error||'');},
   verify(result){
+    if(result.stem_count===4)return {stems:result.verified_stems??0,mixes:0,pages:result.all_audio_verified===true,pageCount:null,identity:result.source_identity_verified===true,correlation:null,
+      ok:result.verified_stems===4&&result.all_audio_verified===true&&result.source_identity_verified===true};
     const check={mixes:result.verified_mixes??0,pages:result.all_pages_verified===true,pageCount:result.verified_pages??null,identity:result.source_identity_verified===true,correlation:result.alignment_correlation??null};
     return {...check,ok:Number.isInteger(check.mixes)&&check.mixes>=4&&check.mixes<=7&&check.pages&&check.identity};
   },
   engine(plan){
-    const device=plan.device||'cpu',presets=(plan.presets||[]).map(preset=>typeof preset==='string'?{id:preset}:{id:preset.id||preset.name,secondsPerTrack:preset.seconds_per_track??null,installed:preset.installed===true,downloadBytes:preset.download_bytes??null});
+    const device=plan.device||'cpu',presets=(plan.presets||[]).map(preset=>typeof preset==='string'?{id:preset}:{id:preset.id||preset.name,secondsPerTrack:preset.seconds_per_track??null,installed:preset.installed===true,downloadBytes:preset.download_bytes??null,bassBytes:preset.four_stem_download_bytes||0});
     return {supported:plan.supported!==false,device,deviceName:plan.device_name||'',vram:plan.vram_bytes||0,cpuName:plan.cpu_name||'',cpuCores:plan.cpu_cores||0,ram:plan.ram_bytes||0,
       unsupportedGpu:plan.unsupported_gpu_name||'',recommended:plan.recommended||(device==='cpu'?'fast':'balanced'),presets:presets.length?presets:Object.keys(PRESETS).map(id=>({id})),
       download:plan.download_bytes_estimate??null,parts:plan.parts||[],drive:plan.data_drive||'',driveFree:plan.data_free_bytes??null,installed:plan.installed_preset||null,testSeconds:plan.test_seconds??null};
@@ -536,10 +548,16 @@ function engineReady(){return Boolean(stemEngine?.supported&&stemEngine.installe
 function stemsSupported(){return stemEngine?.supported!==false;}
 // Which players a USB's stems are made for: 'xz' (44.1 kHz) or 'both' (also players running OverCue, 96 kHz). The choice
 // belongs to the USB, so it is remembered per volume serial. Until the DJ chooses, a USB with OverCue's index-v2 gets both.
-function playersKey(lib){const id=lib?.identity||{};return 'xz-stem-players:'+(id.serial?id.filesystem+':'+id.serial:String(id.path||lib?.volume||''));}
+function playersKey(lib,prefix='xz-stem-players:'){const id=lib?.identity||{};return prefix+(id.serial?id.filesystem+':'+id.serial:String(id.path||lib?.volume||''));}
 function storedPlayers(lib){try{const value=localStorage.getItem(playersKey(lib));return value==='xz'||value==='both'?value:null;}catch{return null;}}
 function stemPlayers(lib=stemLibrary){return storedPlayers(lib)||(lib?.overcueIndex?'both':'xz');}
 function stemRate(lib=stemLibrary){return stemPlayers(lib)==='both'?96000:44100;}
+// Four stems give the bass its own pad. Only the XZ reads them, so a USB set for both players always gets three.
+function storedBass(lib){try{return localStorage.getItem(playersKey(lib,'xz-stem-count:'))==='4';}catch{return false;}}
+function stemCount(lib=stemLibrary){return stemPlayers(lib)==='xz'&&storedBass(lib)?4:3;}
+// What every request about a USB says of its stems. Three is the backend's default, so it is not sent.
+function stemOptions(rate,count){return {stem_sample_rate:rate,...(count===4?{stem_count:4}:{})};}
+function threeOnly(track){return stemCount()===4&&track.stemCount===3&&track.producer==='xz-mods'&&track.canGenerate;}
 function xzOnly(track){return stemRate()===96000&&track.stemRate===44100&&track.producer==='xz-mods'&&track.canGenerate;}
 function driveName(volume){
   const drive=stemDrives.find(item=>item.volume===volume),short=String(volume||'').replace(/[\\/]+$/,'');
@@ -575,7 +593,8 @@ function plainButton(label,action,options={}){
 function selectionSummary(){
   const lib=stemLibrary,items=[...stemSelection.values()],n=items.length;
   const bytes=items.reduce((sum,item)=>sum+item.estimate.bytes,0),low=items.reduce((sum,item)=>sum+item.estimate.low,0),high=items.reduce((sum,item)=>sum+item.estimate.high,0);
-  const remaining=lib.free-bytes,room=Math.max(0,Math.floor(((lib.indexBytes>INDEX_LIMIT?16*MiB:INDEX_LIMIT)-lib.indexBytes)/INDEX_ENTRY_BYTES));
+  // Four-stem sets are not listed in the stem index.
+  const remaining=lib.free-bytes,room=stemCount(lib)===4?Infinity:Math.max(0,Math.floor(((lib.indexBytes>INDEX_LIMIT?16*MiB:INDEX_LIMIT)-lib.indexBytes)/INDEX_ENTRY_BYTES));
   const fit=!n?'none':room<n?'index':remaining<0?'over':remaining<Math.max(TIGHT_FLOOR,lib.size*0.05)?'tight':'ok';
   let fitCount=n;
   if(fit==='index'||fit==='over'){let used=0;fitCount=0;for(const item of items){if(fitCount>=room||used+item.estimate.bytes>lib.free)break;used+=item.estimate.bytes;fitCount++;}}
@@ -588,21 +607,21 @@ function rowState(track){
   const key=stemSelectionKey+'\n'+track.id,check=stemChecks.get(key),item=stemBatch?.key===stemSelectionKey?stemBatch.byId.get(track.id):null;
   if(track.status==='present'&&check&&!check.ok)return 'damaged';
   if(track.status==='present'&&stemFresh.has(key))return 'new';
-  if(track.status==='present'&&check&&!(item&&xzOnly(track)))return 'verified';
+  if(track.status==='present'&&check&&!(item&&(xzOnly(track)||threeOnly(track))))return 'verified';
   if(item){
     if(item.state==='running')return stemBatch.running?'running':'cancelled';
     if(item.state==='queued')return stemBatch.running?'queued':'notStarted';
     if(item.state==='prepared')return 'new';
     if(item.state in ROW_STATES)return item.state;
   }
-  if(track.status==='present')return xzOnly(track)?'xzonly':'ready';
+  if(track.status==='present')return xzOnly(track)?'xzonly':threeOnly(track)?'three':'ready';
   return ROW_STATES[track.status]?track.status:'error';
 }
 function canSelect(track,state){return stemsSupported()&&Boolean(ROW_STATES[state].select)&&(state!=='missing'||track.canGenerate);}
 // Rows Select all picks: tracks without stems, and stems that play on the XZ only when this USB is set for both players.
 function needsStems(track){const state=rowState(track);return (state==='missing'||state==='xzonly')&&canSelect(track,state);}
 function batchItem(id){return stemBatch?.key===stemSelectionKey?stemBatch.byId.get(id):null;}
-function stageLabel(item){return ST['stage.'+item?.stage]||item?.message||'';}
+function stageLabel(item){return (item?.stage==='render'&&stemBatch?.count===4?ST['stage.renderFour']:'')||ST['stage.'+item?.stage]||item?.message||'';}
 function trackPct(id){return Math.round((stemBatch?.fractions.get(id)||0)*100);}
 function sourceText(track){return [track.format+(track.bitrate?' '+Math.round(track.bitrate/1000)+' kbps':''),track.sampleRate?track.sampleRate/1000+' kHz':''].filter(Boolean).join(', ');}
 function dateText(seconds){return new Date(seconds*1000).toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'});}
@@ -652,7 +671,7 @@ function engineLine(){
     plainButton(ST['engine.change'],()=>openEngineWizard('choose'),{text:true,key:'engine-change',title:XZText('Opens setup at Choose quality'),disabled:stemWorkLocked()}));
 }
 function playersLine(){
-  const name=stemPlayers()==='both'?ST['players.both']:ST['players.xz'];
+  const name=stemPlayers()==='both'?ST['players.both']:stemCount()===4?ST['players.xzFour']:ST['players.xz'];
   return el('span',{class:'st-engine',dataset:{key:'players-line'}},...emphasis(t('players.line',{players:'\u0000'}),name),' · ',
     plainButton(ST['engine.change'],openPlayersDialog,{key:'players-change',text:true,disabled:stemWorkLocked()}));
 }
@@ -716,7 +735,7 @@ function visibleStemTracks(){
 }
 function sizeCell(track,state){
   const estimate=track.estimate,cell=(text,kind,title)=>el('td',{class:'st-size',dataset:{kind},title,text});
-  if(ROW_STATES[state].done||state==='damaged'||state==='xzonly')return track.storedBytes!==null?cell(mb(track.storedBytes)):cell('≈ '+mb(estimate.bytes),'estimate');
+  if(ROW_STATES[state].done||state==='damaged'||state==='xzonly'||state==='three')return track.storedBytes!==null?cell(mb(track.storedBytes)):cell('≈ '+mb(estimate.bytes),'estimate');
   if(state==='unsupported')return cell('≈ '+mb(estimate.bytes),'none',t('size.unsupportedTitle',{format:track.format}));
   if(state==='unavailable'||state==='error')return cell('–','none');
   return cell('≈ '+mb(estimate.bytes),'estimate',t('size.estimateTitle',{low:mb(estimate.low),high:mb(estimate.high)}));
@@ -724,11 +743,13 @@ function sizeCell(track,state){
 function rowSub(track,state){
   const item=batchItem(track.id);
   const text={damaged:ST['sub.damaged'],unavailable:ST['sub.unavailable'],unsupported:t('sub.unsupported',{format:track.format}),
-    error:track.detail,running:stageLabel(item),reused:ST['sub.reused'],failed:item?.error||'',missing:track.canGenerate?'':track.detail,xzonly:ST['sub.xzOnly']}[state];
+    error:track.detail,running:stageLabel(item),reused:ST['sub.reused'],failed:item?.error||'',missing:track.canGenerate?'':track.detail,xzonly:ST['sub.xzOnly'],three:ST['sub.threeStems'],ready:track.stemCount===4?ST['sub.fourStems']:''}[ROW_STATES[state].done&&state!=='reused'?'ready':state];
   if(!text&&ROW_STATES[state].done&&track.needsRegeneration)return el('span',{class:'st-sub',dataset:{tone:'warn'},text:ST['sub.regenerate']});
   return text?el('span',{class:'st-sub',dataset:{tone:ROW_STATES[state].tone},text}):null;
 }
 function verifyChips(check){
+  if(check.stems!==undefined)return el('ul',{class:'st-verify'},el('li',{dataset:{ok:String(check.stems===4)},text:t('verify.stems',{ok:check.stems})}),
+    el('li',{dataset:{ok:String(check.pages)},text:ST['verify.samples']}),el('li',{dataset:{ok:String(check.identity)},text:ST['verify.identity']}));
   return el('ul',{class:'st-verify'},el('li',{dataset:{ok:String(Number.isInteger(check.mixes)&&check.mixes>=4&&check.mixes<=7)},text:t('verify.mixes',{ok:check.mixes})}),
     el('li',{dataset:{ok:String(check.pages)},text:check.pageCount?t('verify.pages',{n:check.pageCount.toLocaleString('en-US')}):ST['verify.pagesAll']}),
     el('li',{dataset:{ok:String(check.identity)},text:ST['verify.identity']}),check.correlation===null?null:el('li',{text:t('verify.timing',{r:check.correlation.toFixed(3)})}));
@@ -746,11 +767,12 @@ function stemDrawer(track,state){
   if(state==='missing'||state==='queued'||state==='cancelled'||state==='notStarted'){
     facts.push(path,el('p',{text:t('drawer.source',{format:sourceText(track),bytes:mb(estimate.bytes),low:mb(estimate.low),high:mb(estimate.high)})}),track.format==='MP3'?el('p',{text:ST['drawer.mp3']}):null);
     if(state==='missing')actions.push(withAction(action('drawer.importElsewhere','import'),'import'));
-  }else if(ROW_STATES[state].done||state==='damaged'||state==='xzonly'){
+  }else if(ROW_STATES[state].done||state==='damaged'||state==='xzonly'||state==='three'){
     // Only a USB set for both players needs to know which stems serve which: the XZ plays both kinds.
     const players=stemRate()!==96000?null:track.stemRate===44100?ST['drawer.forXz']:track.stemRate===96000?ST['drawer.forBoth']:null;
-    facts.push(el('p',{text:provenance(track)}),players?el('p',{class:state==='xzonly'?'st-regen':null,text:players}):null,
-      check?verifyChips(check):el('p',{text:ST['drawer.unchecked']}),el('p',{class:'st-compat',text:ST['drawer.compat']}),el('p',{class:'st-compat',text:ST['drawer.overcueRate']}));
+    const four=track.stemCount===4;
+    facts.push(el('p',{text:provenance(track)}),four?el('p',{text:ST['drawer.four']}):state==='three'?el('p',{text:ST['drawer.three']}):null,players?el('p',{class:state==='xzonly'?'st-regen':null,text:players}):null,
+      check?verifyChips(check):el('p',{text:ST['drawer.unchecked']}),four?null:el('p',{class:'st-compat',text:ST['drawer.compat']}),four?null:el('p',{class:'st-compat',text:ST['drawer.overcueRate']}));
     if(track.needsRegeneration)facts.splice(1,0,el('p',{class:'st-regen',text:ST['drawer.regenerate']}));
     if(track.canVerify&&state!=='damaged')actions.push(withAction(action(check?'drawer.verifyAgain':'drawer.verify','verify'),'verify'));
     actions.push(withAction(action('drawer.importReplace','import'),'import'));
@@ -759,8 +781,8 @@ function stemDrawer(track,state){
   else if(state==='unsupported')facts.push(el('p',{text:t('drawer.unsupported',{format:track.format,bytes:mb(estimate.bytes)})}),path);
   else if(state==='error'){facts.push(el('p',{text:track.detail}),path);actions.push(withAction(action('drawer.checkAgain','check'),'check'));}
   else if(state==='running'){
-    const step=STAGES.findIndex(([id])=>id===item.stage)+1,label=stageLabel(item);
-    facts.push(el('p',{},...(step?emphasis(t('drawer.running',{stage:'\u0000',k:step,elapsed:clock((Date.now()-(stemBatch.since.get(track.id)||Date.now()))/1000)}),label):[label])),path);
+    const step=stemStages().findIndex(([id])=>id===item.stage)+1,label=stageLabel(item);
+    facts.push(el('p',{},...(step?emphasis(t(stemStages()===STAGES?'drawer.running':'drawer.runningFour',{stage:'\u0000',k:step,elapsed:clock((Date.now()-(stemBatch.since.get(track.id)||Date.now()))/1000)}),label):[label])),path);
   }else if(state==='failed'){facts.push(el('p',{},el('b',{class:'st-reason',text:item.error})),path);actions.push(withAction(action('drawer.retryTrack','retry'),'retry'));}
   if(stemConfirm===track.id)facts.push(el('div',{class:'st-confirm'},t('drawer.replaceAsk',{title:track.title}),
     withAction(plainButton(ST['drawer.replace'],null,{key:'replace:'+track.id,disabled:locked}),'replace'),withAction(plainButton(ST['drawer.keep'],null,{key:'keep:'+track.id}),'keep')));
@@ -816,16 +838,24 @@ function renderStems(){
   $('stem-connect-check').disabled=stemWorkLocked()||!stemVolume;
 }
 function renderStemLibrary(data){stemDrives=stemDrives.some(drive=>drive.volume===data.volume)?stemDrives:[...stemDrives,{volume:data.volume,label:data.volume}];stemVolume=data.volume;applyStemLibrary(stemsApi.library(data));renderStems();}
+// Selected tracks on other pages keep the size they were listed with: scale it when the USB gets another kind of stems.
+function rescaleSelection(before,lib){
+  if(before?.key!==lib.key||before.sizeRate===lib.sizeRate&&before.sizeCount===lib.sizeCount)return;
+  const perSecond=rows=>rows.reduce((sum,track)=>sum+track.estimate.bytes,0)/rows.reduce((sum,track)=>sum+track.duration,0);
+  const factor=perSecond(lib.tracks.filter(track=>track.duration>0))/perSecond(before.tracks.filter(track=>track.duration>0));
+  if(Number.isFinite(factor))for(const [id,track] of stemSelection)stemSelection.set(id,{...track,estimate:Object.fromEntries(Object.entries(track.estimate).map(([key,bytes])=>[key,bytes*factor]))});
+}
 function applyStemLibrary(lib){
   if(lib.key!==stemSelectionKey){stemSelection.clear();stemOpen.clear();stemConfirm=null;stemSelectionKey=lib.key;}
+  rescaleSelection(stemLibrary,lib);
   for(const track of lib.tracks)if(stemSelection.has(track.id))stemSelection.set(track.id,track);
-  stemLibrary=lib;stemPhase=lib.indexError?'badlib':lib.total===0?'empty':'ready';stemRates.set(lib.volume,stemRate(lib));
+  stemLibrary=lib;stemPhase=lib.indexError?'badlib':lib.total===0?'empty':'ready';stemRates.set(lib.volume,stemRate(lib));stemCounts.set(lib.volume,stemCount(lib));
   if(stemBatch&&!stemBatch.running&&stemBatch.key===lib.key){stemBatch.refreshed=true;if(stemBatch.ending?.kind==='wrongUsb')stemBatch.ending.kind='unplugged';}
 }
 function resetStemView(){stemFilter='all';stemQuery='';$('stem-search').value='';stemOpen.clear();stemConfirm=null;}
 async function browseStemLibrary(volume,offset=0,again=false){
   if(!volume||stemLibraryLoading||activeJob!==null||appUpdating)return;
-  stemLibraryLoading=true;const query=stemQuery,request={method:stemsApi.methods.browse,volume,offset:Math.max(0,offset),query,stem_sample_rate:stemRates.get(volume)||44100};
+  stemLibraryLoading=true;const query=stemQuery,request={method:stemsApi.methods.browse,volume,offset:Math.max(0,offset),query,...stemOptions(stemRates.get(volume)||44100,stemCounts.get(volume))};
   if(FILTER_STATUS[stemFilter])request.status=FILTER_STATUS[stemFilter];
   try{
     const result=await run(request,'Reading USB music');
@@ -834,7 +864,7 @@ async function browseStemLibrary(volume,offset=0,again=false){
     if(result.ok)applyStemLibrary(stemsApi.library(result.result));else{stemLibrary=null;stemPhase=stemsApi.noLibrary(result)?'nolib':'badlib';}
   }finally{stemLibraryLoading=false;renderStems();}
   // Sizes are estimated at the rate this USB's stems are made at, which is known once its identity has been read.
-  if(!again&&stemLibrary?.volume===volume&&stemLibrary.sizeRate!==stemRate())return browseStemLibrary(volume,stemLibrary.offset,true);
+  if(!again&&stemLibrary?.volume===volume&&(stemLibrary.sizeRate!==stemRate()||stemLibrary.sizeCount!==stemCount()))return browseStemLibrary(volume,stemLibrary.offset,true);
   if(query!==stemQuery&&stemLibrary&&stemFilter!=='selected')await browseStemLibrary(stemLibrary.volume,0);
 }
 async function loadStemEngine(){
@@ -877,10 +907,11 @@ async function startStemBatch(entries){
   const items=[],seen=new Set();
   for(const entry of entries){if(seen.has(entry.id)||items.length>=batchLimit)continue;seen.add(entry.id);items.push({id:entry.id,title:entry.title,artist:entry.artist,duration:entry.duration,estimate:entry.estimate,state:'queued',stage:'',message:'',error:'',code:null});}
   if(!items.length)return;
-  stemBatch={key:lib.key,volume:lib.volume,items,byId:new Map(items.map(item=>[item.id,item])),running:true,cancelRequested:false,refreshed:false,dismissed:false,ending:null,
+  const count=stemCount(lib);
+  stemBatch={key:lib.key,volume:lib.volume,count,bassPass:count===4&&stemEngine.installed==='balanced',items,byId:new Map(items.map(item=>[item.id,item])),running:true,cancelRequested:false,refreshed:false,dismissed:false,ending:null,
     started:Date.now(),stemsBefore:lib.stemsBytes,floor:0,eta:null,etaAt:0,firstId:null,since:new Map(),fractions:new Map()};
   renderStems();
-  const batch=stemBatch,state=await run({method:stemsApi.methods.batch,volume:lib.volume,expected_identity:lib.identity,track_ids:items.map(item=>item.id),preset:stemEngine.installed,stem_sample_rate:stemRate()},
+  const batch=stemBatch,state=await run({method:stemsApi.methods.batch,volume:lib.volume,expected_identity:lib.identity,track_ids:items.map(item=>item.id),preset:stemEngine.installed,...stemOptions(stemRate(),count)},
     'Preparing stems for '+plural(items.length,'track'),$('st-primary'),applyStemBatchState);
   if(!state){stemBatch=null;renderStems();return;}
   applyStemBatchState(state);batch.running=false;batch.cancelRequested=false;
@@ -903,9 +934,11 @@ function batchEnding(batch,end){
   if(count('failed'))return {kind:'someFailed',ok,failed:count('failed')};
   return {kind:'all',ok};
 }
+// Balanced separates the bass in a pass of its own.
+function stemStages(){return stemBatch?.bassPass?FOUR_STAGES:STAGES;}
 function stageFraction(stage,pct,first){
-  const index=STAGES.findIndex(([id])=>id===stage);if(index<0)return null;
-  const weights=STAGES.map(([id,weight])=>id==='load-model'&&!first?0:weight),total=weights.reduce((sum,weight)=>sum+weight,0);
+  const stages=stemStages(),index=stages.findIndex(([id])=>id===stage);if(index<0)return null;
+  const weights=stages.map(([id,weight])=>id==='load-model'&&!first?0:weight),total=weights.reduce((sum,weight)=>sum+weight,0);
   return (weights.slice(0,index).reduce((sum,weight)=>sum+weight,0)+weights[index]*Math.min(100,Math.max(0,pct||0))/100)/total;
 }
 // Remaining time for the whole batch: the backend ETA when it sends one, else the engine test or the tracks finished so far.
@@ -936,7 +969,7 @@ function applyStemBatchState(state){
 }
 async function continueStemBatch(){
   const batch=stemBatch,remaining=batch.items.filter(item=>item.state!=='prepared'&&item.state!=='reused');
-  const result=await run({method:stemsApi.methods.browse,volume:batch.volume,offset:0,query:'',stem_sample_rate:stemRates.get(batch.volume)||44100},'Reading USB music');
+  const result=await run({method:stemsApi.methods.browse,volume:batch.volume,offset:0,query:'',...stemOptions(stemRates.get(batch.volume)||44100,stemCounts.get(batch.volume))},'Reading USB music');
   if(!result?.ok)return;
   stemVolume=batch.volume;resetStemView();applyStemLibrary(stemsApi.library(result.result));
   if(stemLibrary.key===batch.key)await startStemBatch(remaining);else{batch.ending={...batch.ending,kind:'wrongUsb'};batch.dismissed=false;renderStems();}
@@ -953,7 +986,7 @@ async function verifyStemTrack(track,origin){
 }
 async function prepareStemsAgain(track,origin){
   if(!engineReady()){openEngineWizard('check',()=>prepareStemsAgain(track,origin),{label:ST['drawer.prepareAgain']});return;}
-  const lib=stemLibrary,result=await run({method:stemsApi.methods.single,volume:lib.volume,expected_identity:lib.identity,file_path:track.filePath,preset:stemEngine.installed,stem_sample_rate:stemRate()},'Preparing stems: '+track.title,origin);
+  const lib=stemLibrary,result=await run({method:stemsApi.methods.single,volume:lib.volume,expected_identity:lib.identity,file_path:track.filePath,preset:stemEngine.installed,...stemOptions(stemRate(),stemCount())},'Preparing stems: '+track.title,origin);
   if(!result?.ok)return;
   stemConfirm=null;stemChecks.delete(lib.key+'\n'+track.id);stemFresh.add(lib.key+'\n'+track.id);
   await browseStemLibrary(lib.volume,lib.offset);
@@ -996,18 +1029,24 @@ $('st-import').onclick=()=>openImportWizard(null);
 // Which players will use this USB: one choice per USB, used by every prepare, batch and import on it.
 function openPlayersDialog(){
   if(!stemLibrary||stemWorkLocked())return;
-  playersDraft=stemPlayers();renderPlayersDialog();$('st-players').showModal();
+  playersDraft=stemPlayers();bassDraft=storedBass(stemLibrary);renderPlayersDialog();$('st-players').showModal();
 }
 function renderPlayersDialog(){
   const lib=stemLibrary,dialog=$('st-players'),focused=dialog.contains(document.activeElement)?document.activeElement.dataset.key:null;
   const option=(id,name,line,detail)=>el('label',{class:'st-preset'},
     el('input',{type:'radio',name:'st-players',value:id,checked:playersDraft===id,dataset:{key:'players:'+id},onchange:()=>{playersDraft=id;renderPlayersDialog();}}),
     el('strong',{text:name}),el('span',{text:line}),el('small',{text:detail}));
-  const xzOnlyCount=Number(lib.rates?.['44100'])||0;
+  const xzOnlyCount=Number(lib.rates?.['44100'])||0,threeCount=Math.max(0,xzOnlyCount-lib.fourStemTracks);
+  const bassBytes=stemEngine?.presets.find(preset=>preset.id===stemEngine.installed)?.bassBytes||0;
   dialog.replaceChildren(...[el('h2',{id:'st-players-title',text:ST['players.title']}),
     el('div',{class:'st-presets',role:'radiogroup','aria-labelledby':'st-players-title'},
       option('xz',ST['players.xz'],ST['players.xz.line'],ST['players.xz.detail']),
       option('both',ST['players.both'],ST['players.both.line'],ST['players.both.detail'])),
+    playersDraft==='xz'?el('label',{class:'st-preset st-bass'},el('input',{type:'checkbox',checked:bassDraft,dataset:{key:'players:bass'},onchange:event=>{bassDraft=event.target.checked;renderPlayersDialog();}}),
+      el('strong',{text:ST['players.bass']}),el('span',{text:ST['players.bass.line']})):null,
+    playersDraft==='xz'&&bassDraft?el('p',{class:'fine',text:ST['players.bass.more']}):null,
+    playersDraft==='xz'&&bassDraft&&bassBytes?el('p',{class:'fine',text:t('players.bass.download',{preset:presetName(stemEngine.installed),bytes:mb(bassBytes)})}):null,
+    playersDraft==='xz'&&bassDraft&&threeCount?el('p',{text:threeCount===1?ST['players.threeOne']:t('players.three',{n:threeCount})}):null,
     lib.overcueIndex&&!storedPlayers(lib)?el('p',{text:ST['players.found']}):null,
     playersDraft==='both'&&xzOnlyCount?el('p',{class:'st-regen',text:xzOnlyCount===1?ST['players.mixedOne']:t('players.mixed',{n:xzOnlyCount})}):null,
     el('p',{class:'fine',text:t('players.note',{usb:driveName(lib.volume)})}),
@@ -1018,9 +1057,14 @@ function renderPlayersDialog(){
 function savePlayers(){
   const lib=stemLibrary,dialog=$('st-players');dialog.close();
   if(!lib||!playersDraft)return;
-  const changed=playersDraft!==stemPlayers(lib);
-  try{localStorage.setItem(playersKey(lib),playersDraft);}catch{}
-  stemRates.set(lib.volume,stemRate(lib));
+  const before=stemPlayers(lib)+stemCount(lib);
+  try{
+    localStorage.setItem(playersKey(lib),playersDraft);
+    // The bass choice waits, unused, while the USB is set for both players.
+    if(bassDraft)localStorage.setItem(playersKey(lib,'xz-stem-count:'),'4');else localStorage.removeItem(playersKey(lib,'xz-stem-count:'));
+  }catch{}
+  const changed=before!==stemPlayers(lib)+stemCount(lib);
+  stemRates.set(lib.volume,stemRate(lib));stemCounts.set(lib.volume,stemCount(lib));
   // A remembered choice that matches the USB's default still counts: the default no longer applies to it.
   if(!changed){renderStems();return;}
   for(const track of [...stemSelection.values()])if(track.status==='present')stemSelection.delete(track.id);

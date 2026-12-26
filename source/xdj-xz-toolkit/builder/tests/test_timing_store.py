@@ -100,6 +100,27 @@ class TimingStoreTests(DataRootTest):
         with self.assertRaisesRegex(ValueError, 'preset'):
             engines.estimate_separation_seconds('nope', FRAMES, device='cpu')
 
+    def test_bass_runs_have_their_own_timings_and_start_from_the_three_stem_ones(self):
+        parts = ('vocals', 'harmonics', 'bass')
+        # Balanced runs one more pass for the bass (cost 1 on top of 3 + 1); Fast already has it.
+        self.assertAlmostEqual(engines.estimate_separation_seconds('balanced', FRAMES, device='cuda', parts=parts), self.prior('cuda') * 1.25)
+        self.assertAlmostEqual(engines.estimate_separation_seconds('fast', FRAMES, device='cuda', parts=parts),
+                               engines.estimate_separation_seconds('fast', FRAMES, device='cuda'))
+        timing = {'frames': FRAMES, 'load_seconds': 2.0, 'separate_seconds': 50.0, 'postprocess_seconds': 4.0}
+        before = engines.estimate_separation_seconds('balanced', FRAMES, device='cuda')
+        engines.record_timing('balanced', 'cuda', timing, parts)
+        self.assertAlmostEqual(engines.estimate_separation_seconds('balanced', FRAMES, device='cuda', parts=parts), 56.0)
+        self.assertAlmostEqual(engines.estimate_separation_seconds('balanced', FRAMES, device='cuda'), before)
+
+    def test_four_stems_are_written_faster_than_the_three_stem_mixes(self):
+        parts = ('vocals', 'harmonics', 'bass')
+        engines.record_publish_timing(FRAMES, 0.2 * 180)
+        self.assertAlmostEqual(engines.estimate_publish_seconds(FRAMES, four=True), 0.2 * 180)
+        engines.record_publish_timing(FRAMES, 0.05 * 180, four=True)
+        self.assertAlmostEqual(engines.estimate_publish_seconds(FRAMES), 0.2 * 180)
+        self.assertAlmostEqual(engines.estimate_track_seconds('fast', FRAMES, 'cuda', parts=parts),
+                               engines.estimate_separation_seconds('fast', FRAMES, 'cuda', False, parts) + 0.05 * 180)
+
 
 class PlannedDeviceTests(DataRootTest):
     def marker(self, preset, device, mtime):

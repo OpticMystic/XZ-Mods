@@ -49,6 +49,14 @@ MODEL_FILE = 'stem-size-model.json'
 WAVEFORM_COLUMNS_PER_SECOND = 150
 WAVEFORM_HEADER = 28 + 24
 WAVEFORM_STEMS = 3
+# Four Ogg Vorbis stems (four_stem_pack.py), all four together. The music decides: a sparse track takes far less than
+# a dense one, so the band is wider than for FLAC until this computer has written some. The prior is the median of the
+# 50 test excerpts of MUSDB18-7s (99,000 to 135,000 for nine in ten).
+FOUR_STEM_PRIOR = 113000
+FOUR_STEM_RANGE = (2000, 400000)
+FOUR_STEM_SPREAD = 0.35
+FOUR_STEM_HEADER = 4500
+FOUR_STEM_MODEL_FILE = 'four-stem-size-model.json'
 
 
 def _rate(rate):
@@ -189,6 +197,65 @@ def estimate_selection(estimates, free_bytes, index_bytes=0, reserve_bytes=64 * 
 def required_free_bytes(frames_44100, model=None, rate=None):
     """Space to demand before preparing one track: the high estimate plus a margin."""
     return estimate_track(frames_44100, model, rate=rate)['high_bytes'] + 16 * 1024 * 1024
+
+
+class FourStemModel:
+    """Bytes per second of audio for a whole four-stem set (Ogg Vorbis): the median of this computer's sets."""
+
+    def __init__(self, rates=()):
+        self.rates = list(rates)[-MAX_SAMPLES:]
+
+    @classmethod
+    def load(cls, data_root):
+        try:
+            values = json.loads((Path(data_root) / FOUR_STEM_MODEL_FILE).read_text(encoding='utf-8'))['bytes_per_second']
+            return cls(float(v) for v in values if isinstance(v, (int, float)) and FOUR_STEM_RANGE[0] <= v <= FOUR_STEM_RANGE[1])
+        except (OSError, ValueError, KeyError, TypeError):
+            return cls()
+
+    def observations(self):
+        return len(self.rates)
+
+    def rate(self):
+        return statistics.median(self.rates) if self.rates else FOUR_STEM_PRIOR
+
+
+def estimate_four_stems(frames_44100, model=None):
+    """estimate_track's figures for a four-stem set."""
+    model = model or FourStemModel()
+    frames = int(frames_44100)
+    total = _cluster(MANIFEST_BYTES) + 4 * _cluster(frames / 44100 * model.rate() / 4 + FOUR_STEM_HEADER)
+    return {'frames_44100': frames, 'sample_rate': 44100, 'stem_count': 4, 'role_frames': frames,
+            'fits_format': frames <= MAX_SOURCE_FRAMES, 'bytes': total,
+            'low_bytes': int(total * (1 - FOUR_STEM_SPREAD)), 'high_bytes': int(total * (1 + FOUR_STEM_SPREAD)),
+            'learned': model.observations() > 0, 'observations': model.observations()}
+
+
+def required_four_stem_bytes(frames_44100, data_root):
+    return estimate_four_stems(frames_44100, FourStemModel.load(data_root))['high_bytes'] + 16 * 1024 * 1024
+
+
+def observe_four_stems(stored_bytes, frames, data_root):
+    """Learn from a set just written to a USB. Short or implausible sets, and a failed save, are ignored."""
+    if frames < 30 * 44100:
+        return False
+    rate = round(stored_bytes / (frames / 44100))
+    if not FOUR_STEM_RANGE[0] <= rate <= FOUR_STEM_RANGE[1]:
+        return False
+    path = Path(data_root) / FOUR_STEM_MODEL_FILE
+    rates = (FourStemModel.load(data_root).rates + [rate])[-MAX_SAMPLES:]
+    try:
+        handle, pending = tempfile.mkstemp(prefix='.size-model.', suffix='.tmp', dir=path.parent)
+        os.close(handle)
+        try:
+            Path(pending).write_text(json.dumps({'version': 1, 'bytes_per_second': rates}), encoding='utf-8')
+            os.replace(pending, path)
+        finally:
+            if Path(pending).exists():
+                Path(pending).unlink()
+        return True
+    except OSError:
+        return False
 
 
 def _cluster(value):

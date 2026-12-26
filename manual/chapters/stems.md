@@ -5,6 +5,8 @@ settings: stems, stems_overlay, modern_stems, stem_order, stem_drums_color, stem
 
 Stems split a track into its parts so you can mute them live. XZ Mods plays three stems per track: **VOCALS**, **HARMONICS** (everything melodic that is not a voice) and **DRUMS**. You mute them from the pads or from buttons on the screen, change their levels by sliding, and switch back to the whole track with **BYPASS**. Stems work on decks 1 and 2. Decks 3 and 4 have no stems.
 
+The XZ Mods app can also make **four** stems for a USB you play on the XDJ-XZ only: the bass comes out of HARMONICS and gets its own mute, on pad D. See [Four stems](#four-stems).
+
 > **Note.** MODERN labels the harmonics stem **INST** and the vocals stem **VOCAL** on its stem buttons. They are the same stems.
 
 ## Prepare stems
@@ -16,6 +18,17 @@ The player cannot split a track itself. You prepare stems on your computer, once
 3. On the player, load the original track through the normal browser and wait a moment for its stems to load.
 
 A track without prepared stems plays as normal. Its stem buttons say why, and the button at their end tells you what to do (see [Stem readiness](#stem-readiness)).
+
+### Four stems
+
+Turn them on in the app, for each USB: under **Stems for**, choose **Change**, then tick **Four stems, with the bass on its own**. See [Which players use this USB](desktop-app#which-players-use-this-usb).
+
+On the player, a four-stem track differs from a three-stem one:
+
+- Pads A, B and C mute vocals, harmonics and drums in your STEM ORDER. Pad D mutes the bass. BYPASS stays on the screen.
+- The XZ reads the four stems from the USB while the track plays and does not copy them into memory, so a mute is heard a moment after you press the pad.
+- The waveform stays 3-BAND: four stems carry no waveform data.
+- Only decks 1 and 2 of the XDJ-XZ play them. Players running OverCue play the track without stems.
 
 ### Stems from OverCue Desktop
 

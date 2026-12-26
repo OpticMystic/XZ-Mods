@@ -221,6 +221,7 @@ Twelve tracks selected and the stem engine set up.
 | Failed | Preparing stopped, with the reason under it | Fix the reason, then **Retry** |
 | Damaged | Verify found a broken stem page | Select it and prepare it again |
 | Prepare again | Made by an older version | Open the details and choose **Prepare again** |
+| Ready, Three stems | The USB is set for four stems and this track has three | Nothing, or select it and prepare it again to add the bass |
 | Ready, XDJ-XZ only | Stems play on the XZ, but this USB is set for players running OverCue too | Select it and prepare it again for both |
 
 A batch holds up to 100 tracks. The estimate turns orange when space gets tight and red when the selection does not fit. The button then reads **Prepare N that fit** and prepares the tracks in order until the next one would not fit.
@@ -251,6 +252,19 @@ The line under the engine says which players the stems on this USB are for. Most
 |---|---|
 | XDJ-XZ | Smaller stems at 44.1 kHz, the rate the XZ plays at. Players running OverCue play these tracks without stems |
 | XDJ-XZ and OverCue players | 96 kHz stems that both kinds of player use. They take about 40% more space on the USB |
+
+With **XDJ-XZ**, you can also tick **Four stems, with the bass on its own**. It is off until you tick it.
+
+| | Three stems | Four stems |
+|---|---|---|
+| Stems | Vocals, harmonics, drums | Vocals, harmonics without the bass, drums, bass |
+| Pad D on decks 1 and 2 | BYPASS | Mutes the bass. BYPASS stays on the screen |
+| Muting | At once, when the stems are in memory | A moment later: the XZ reads the stems from the USB while the track plays |
+| Stem waveforms | Yes | No. The XZ shows 3-BAND |
+| Players running OverCue | No stems, or 96 kHz stems with the other choice | No stems |
+| Kept on the USB as | FLAC, without loss | Ogg Vorbis, a compressed format |
+
+Tracks that already have three stems keep them and show **Three stems** under Ready. The box in the header leaves them out: select the ones you want and choose **Prepare**. Going back works the same way, with **Prepare again** in a track's details. Stems you import always have three parts. With the Balanced quality, the app downloads one more model the first time it makes four stems, about 80 MB, and each track takes longer because the bass has a pass of its own.
 
 The app remembers the choice for each USB. A USB that OverCue has set up for its players starts on both. The choice applies to stems you prepare or import from then on. Stems already on the USB stay as they are, and the XZ plays both kinds. With both chosen, a track whose stems are for the XZ alone shows **XDJ-XZ only** under Ready, and its details say so. Select those tracks, or use the box in the header, and prepare them to make stems for both.
 
