@@ -515,6 +515,12 @@ def main() -> None:
                     str(vendor / "tools/xz_runtime/xz_directfb_hook.c"), "-ldl", "-pthread",
                     "-o", str(receiver)], check=True)
     result["display_bridge"] = inspect(receiver)
+    attacher = args.output.resolve() / "xz-attach"
+    subprocess.run([compiler, "cc", "-target", "arm-linux-musleabi", "-mcpu=cortex_a9", "-marm", "-static",
+                    "-O2", "-s", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I" + str(ROOT),
+                    str(ROOT / "attach/xz_attach.c"), str(ROOT / "attach/bootstrap.S"), str(ROOT / "xz_md5.c"),
+                    "-o", str(attacher)], check=True)
+    result["attacher_sha256"] = hashlib.sha256(attacher.read_bytes()).hexdigest()
     common = [compiler, "cc", "-target", "arm-linux-gnueabi.2.13", "-mcpu=cortex_a9",
               "-O2", "-UNDEBUG", "-s", "-std=c11", "-Wall", "-Wextra", "-Werror"]
     tests = {
