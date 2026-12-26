@@ -6,8 +6,8 @@ by the player's reader (mods/audio/foreign_stems.c through tests/test_foreign_st
 compared with the audio it was made from, and the playback worker plays all sixteen mute combinations.
 
 Run with an interpreter that has NumPy, SciPy and soundfile. The player's reader builds for Linux and Windows. On a Mac,
-or to check the player's own ARM build, name a --target and a --runner that starts its programs, such as
-``--target arm-linux-musleabi --runner qemu-arm``.
+or to check an ARM build with the player's C library version, name a --target and a --runner that starts its programs:
+``--target arm-linux-gnueabi.2.13 --runner "qemu-arm -L /usr/arm-linux-gnueabi"``.
 """
 import argparse
 import importlib.util
@@ -108,7 +108,7 @@ def main():
         for script, name in (('build_overcue_check.py', 'xz-overcue-check'), ('build_audio_helper.py', 'xz-audio-helper')):
             subprocess.run([sys.executable, str(TOOLKIT / 'builder' / script), '--zig', zig, '--output', str(resources / (name + suffix))], check=True)
         reader = root / ('xz-foreign-reader' + ('' if args.target else suffix))
-        target = ['-target', args.target, '-static'] if args.target else []
+        target = ['-target', args.target] if args.target else []
         if (args.target or '').startswith('arm-'):
             target.append('-mcpu=cortex_a9')
         subprocess.run([zig, 'cc', *target, '-std=c11', '-O2', '-UNDEBUG', '-Wall', '-Wextra', '-Werror', '-Wno-misleading-indentation',

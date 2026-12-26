@@ -40,12 +40,12 @@ function installMock() {
     const matched = fx.tracks.filter(track => (!status || (status === 'cant' ? ['unsupported', 'unavailable', 'error'].includes(track.stem_status) : track.stem_status === status)) && (track.title + ' ' + track.artist).toLowerCase().includes(query));
     const offset = Math.min(request.offset || 0, Math.max(0, Math.floor((matched.length - 1) / 40) * 40));
     return { volume: request.volume, identity: { serial: 'fixture-' + request.volume }, total: fx.tracks.length, matched: matched.length, offset, page_size: 40, free_bytes: fx.free, total_bytes: fx.total,
-      index_bytes: fx.indexBytes, summary: { counts: counts(), stems_bytes: fx.stemsBytes, tracks: fx.tracks.length }, size_model: { learned: true, observations: 14 }, tracks: matched.slice(offset, offset + 40), index_error: null };
+      index_bytes: fx.indexBytes, summary: { counts: counts(), stems_bytes: fx.stemsBytes, tracks: fx.tracks.length }, size_model: { learned: true, observations: 14, stem_count: request.stem_count || 3 }, tracks: matched.slice(offset, offset + 40), index_error: null };
   };
   const enginePlan = () => mode === 'intelmac' ? { supported: false, device: 'cpu' } : mode === 'cpu'
     ? { device: 'cpu', cpu_name: 'Intel Core i5-8500', cpu_cores: 6, ram_bytes: 16 * GiB, presets: [{ id: 'balanced', seconds_per_track: 480 }, { id: 'fast', seconds_per_track: 240 }, { id: 'light' }], installed_preset: fx.installed, download_bytes_estimate: 0.6 * GiB }
     : { device: 'cuda', device_name: 'NVIDIA GeForce RTX 4070 Ti SUPER', vram_bytes: 16 * GiB, recommended: 'balanced', download_bytes_estimate: 2.4 * GiB, installed_preset: fx.installed,
-        presets: [{ id: 'balanced', seconds_per_track: 60 }, { id: 'fast', seconds_per_track: 30 }, { id: 'light' }], parts: [{ id: 'runtime', bytes: 1.9 * GiB }, { id: 'models', bytes: 520 * MiB }], data_drive: 'C:', data_free_bytes: 212 * GiB };
+        presets: [{ id: 'balanced', seconds_per_track: 60, four_stem_download_bytes: 84141911 }, { id: 'fast', seconds_per_track: 30 }, { id: 'light' }], parts: [{ id: 'runtime', bytes: 1.9 * GiB }, { id: 'models', bytes: 520 * MiB }], data_drive: 'C:', data_free_bytes: 212 * GiB };
   const batchItems = (ids, done, current) => ids.map((id, index) => ({ id: String(id), title: fx.byId(id).title, artist: fx.byId(id).artist,
     state: index < done ? 'prepared' : index === done ? current : 'queued', stage: index < done ? 'complete' : index === done ? fx.batch.stage : 'waiting' }));
   const plans = {
@@ -65,7 +65,8 @@ function installMock() {
       case 'browse_stem_library': return { running: false, ok: true, result: browse(request) };
       case 'plan_engine_setup': return { running: false, ok: true, result: enginePlan() };
       case 'list_mod_versions': return { running: false, ok: true, result: { format: 'xz-mod-versions/1', versions: [{ id: 'v1', label: 'Fixture build' }], selected: { id: 'v1', pinned: true, revision: 1 }, bundled_id: 'v1' } };
-      case 'inspect_overcue': return { running: false, ok: true, result: { format: 'overcue-stems/4', verified_mixes: 4, layout: 'four-file', all_pages_verified: true, source_identity_verified: true } };
+      case 'inspect_overcue': if (fx.fourVerify) return { running: false, ok: true, result: fx.fourVerify };
+        return { running: false, ok: true, result: { format: 'overcue-stems/4', verified_mixes: 4, layout: 'four-file', all_pages_verified: true, source_identity_verified: true } };
       case 'plan_stem_import': return { running: false, ok: true, result: importPlan(request) };
       case 'import_grouped_stems': fx.lastImport = request; Object.assign(fx.tracks.find(track => track.file_path === request.file_path), { stem_status: 'present', stored_bytes: 534 * MiB, producer: 'xz-mods', can_verify: true }); return { running: false, ok: true, result: { format: 'overcue-index/1', stored_bytes: 534 * MiB, verified_mixes: 7, all_pages_verified: true, source_identity_verified: true } };
       case 'setup_engine':
@@ -360,6 +361,41 @@ try {
   await evaluate(`fx.batch={aborted:true,done:2}`);
   await waitFor(`stemBatch&&!stemBatch.running&&stemBatch.ending`, 'unplugged');
   await check(`txt('#st-bar .st-summary')==='The USB was disconnected. 2 tracks are prepared and nothing was left half-written. Plug it back in to continue.'&&Boolean(button('Continue'))`, 'USB unplugged mid-batch: nothing half-written, Continue');
+
+  // Four stems: a choice per USB, for the XDJ-XZ only, off until the DJ turns it on.
+  await open('cuda');
+  await waitFor(ready, 'library before four stems');
+  await check(`fx.requests.every(request=>!('stem_count' in request))&&txt('[data-key="players-line"]')==='Stems for XDJ-XZ · Change'`, 'four stems are off by default and requests say nothing of them');
+  await evaluate(`Object.assign(fx.byId(1),{stem_count:3,stem_sample_rate:44100});Object.assign(fx.byId(2),{stem_count:3,stem_sample_rate:44100});Object.assign(fx.byId(3),{stem_count:4,stem_sample_rate:44100,timeline:null,needs_regeneration:false,preset:null});document.querySelector('[data-key="players-change"]').click()`);
+  await check(`!document.querySelector('[data-key="players:bass"]').checked&&!document.getElementById('st-players').innerText.includes('downloads')`, 'the players dialog offers the bass, unticked');
+  await evaluate(`document.querySelector('[data-key="players:both"]').click()`);
+  await check(`!document.querySelector('[data-key="players:bass"]')`, 'not for a USB that OverCue players use too');
+  await evaluate(`document.querySelector('[data-key="players:xz"]').click();document.querySelector('[data-key="players:bass"]').focus();document.querySelector('[data-key="players:bass"]').click()`);
+  await check(`document.activeElement?.dataset.key==='players:bass'&&document.getElementById('st-players').innerText.includes('Balanced downloads one more model for this the first time, 80 MB.')`, 'ticked: names the one download it needs');
+  await shot('stems-four-players');
+  await evaluate(`button('Save').click()`);
+  await waitFor(ready + `&&stemLibrary.sizeCount===4`, 'list read again for four stems');
+  await check(`fx.requests.at(-1).method==='browse_stem_library'&&fx.requests.at(-1).stem_count===4&&fx.requests.at(-1).stem_sample_rate===44100&&txt('[data-key="players-line"]')==='Stems for XDJ-XZ, four stems · Change'`, 'saved: the list is read for four stems');
+  await check(`(()=>{const row=id=>document.querySelector('#stem-tracks tr[data-id="'+id+'"]');return txt('#stem-tracks tr[data-id="1"] .st-sub')==='Three stems'&&row(1).querySelector('input[data-pick]')&&!row(2).querySelector('input[data-pick]')
+    &&txt('#stem-tracks tr[data-id="3"] .st-sub')==='Four stems'&&!row(3).querySelector('input[data-pick]');})()`, 'our three-stem track can be picked, another app\'s and a four-stem one cannot');
+  await evaluate(`document.getElementById('st-select-all').click()`);
+  await check(`stemSelection.size>30&&!stemSelection.has('1')`, 'Select all leaves tracks that already have three stems');
+  await evaluate(`document.getElementById('st-select-all').click();document.querySelector('#stem-tracks tr[data-id="1"] input[data-pick]').click();fx.batch={done:0,stage:'separate-bass',pct:50};button('Prepare 1 track').click()`);
+  await waitFor(`stemBatch?.running&&txt('#st-bar .st-progress-line').includes('Separating the bass')`, 'the bass pass is running');
+  await check(`fx.requests.at(-1).method==='generate_library_stem_batch'&&fx.requests.at(-1).stem_count===4&&fx.requests.at(-1).track_ids.join()==='1'`, 'the batch asks for four stems');
+  await evaluate(`fx.batch={done:0,stage:'render',pct:50}`);
+  await waitFor(`txt('#st-bar .st-progress-line').includes('Encoding the four stems')`, 'the encoding stage');
+  await evaluate(`Object.assign(fx.byId(1),{stem_count:4});fx.batch={final:true,failed:[]}`);
+  await waitFor(ready + `&&stemBatch?.ending&&!stemBatch.running`, 'the four-stem batch is done');
+  await evaluate(`fx.fourVerify={format:'four-stems/1',stem_count:4,verified_stems:4,all_audio_verified:true,source_identity_verified:true};document.querySelector('#stem-tracks tr[data-id="3"] .st-open-button').click()`);
+  await check(`txt('#stem-tracks tr.st-drawer[data-for="3"]').includes('Drums, instruments, vocals and bass, for the XDJ-XZ on decks 1 and 2.')&&!document.querySelector('#stem-tracks tr.st-drawer[data-for="3"] .st-compat')`, 'its details name the four stems and claim nothing about OverCue');
+  await evaluate(`button('Verify',document.querySelector('#stem-tracks tr.st-drawer[data-for="3"]')).click()`);
+  await waitFor(`document.querySelector('#stem-tracks tr.st-drawer[data-for="3"] .st-verify')`, 'four stems verified');
+  await check(`[...document.querySelectorAll('#stem-tracks tr.st-drawer[data-for="3"] .st-verify li')].map(li=>li.textContent+li.dataset.ok).join('|')==='4 stems verifiedtrue|Every sampletrue|Matches this tracktrue'&&txt('#stem-tracks tr[data-id="3"] .st-pill').startsWith('Ready')`, 'Verify reports the four stems');
+  await shot('stems-four-list');
+  await evaluate(`document.querySelector('[data-key="players-change"]').click();document.querySelector('[data-key="players:bass"]').click();button('Save').click()`);
+  await waitFor(ready + `&&stemLibrary.sizeCount===3`, 'three stems again');
+  await check(`!('stem_count' in fx.requests.at(-1))&&txt('[data-key="players-line"]')==='Stems for XDJ-XZ · Change'&&!document.querySelector('#stem-tracks tr[data-id="2"] .st-sub')`, 'turned off: three-stem requests as before');
 
   const files = ['ui/app.js', 'ui/index.html', 'ui/style.css'];
   const blocks = await evaluate(`(document.getElementById('stems').innerText+document.getElementById('st-engine').innerText+document.getElementById('st-import-wiz').innerText)`);
