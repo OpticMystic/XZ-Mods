@@ -756,10 +756,14 @@ function gamesChooser(){
 }
 function liveInsertChoice(){
   if(!writesLoader())return null;
-  return el('label',{class:'check wz-live-insert'},
-    el('input',{type:'checkbox',id:'wz-live-insert-now',checked:W.liveInsert==='now'?true:null,onchange:event=>{W.liveInsert=event.target.checked?'now':'wait';render();}}),
-    el('span',{},el('span',{text:XZText('Restart a running XZ on plug-in')}),
-      el('small',{text:XZText('Off by default: keeps playback going until the next start.')})));
+  const choices=[['wait',XZText('Leave it alone until it is switched on again'),XZText('Playback goes on without XZ Mods.')],
+    ['attach',XZText('Load XZ Mods without restarting (experimental)'),XZText('Playback goes on. Stems and key wait until both decks are stopped.')],
+    ['attach-full',XZText('Load XZ Mods without restarting, sound included (experimental)'),XZText('Playback goes on while the sound path changes too. Not for a performance.')],
+    ['now',XZText('Restart it with XZ Mods'),XZText('Playback stops.')]];
+  return el('label',{class:'wz-live-insert'},XZText('When the USB is plugged into a running XZ'),
+    el('select',{id:'wz-live-insert',onchange:event=>{W.liveInsert=event.target.value;render();}},
+      ...choices.map(([id,text])=>el('option',{value:id,selected:id===W.liveInsert?true:null,text}))),
+    el('small',{text:choices.find(([id])=>id===W.liveInsert)[2]}));
 }
 function safeLine(){return el('p',{class:'wz-safe'},icon('check'),XZText('Music, playlists and prepared stems are never touched.'));}
 function stepReview(){

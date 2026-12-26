@@ -71,7 +71,7 @@ if a.runtime_bundle:
     copy(a.runtime_bundle/'libxz-receiver.so',runtime/'libxz-receiver.so')
     (runtime/'source.zip').unlink(missing_ok=True)
     if (a.runtime_bundle/'xz-doom').is_file():copy(a.runtime_bundle/'xz-doom',runtime/'xz-doom')
-    for name in ('xz-updater','xz-runtime-smoke','ota-trust.json'):
+    for name in ('xz-updater','xz-runtime-smoke','ota-trust.json','xz-attach','live-attach.sh'):
         if (a.runtime_bundle/name).is_file():copy(a.runtime_bundle/name,runtime/name)
     if (a.runtime_bundle/'settings-schema.json').is_file():copy(a.runtime_bundle/'settings-schema.json',runtime/'settings-schema.json')
     if (a.runtime_bundle/'branding').is_dir():
@@ -82,6 +82,8 @@ else:
     if (a.runtime_build/'doom/xz-doom').is_file():copy(a.runtime_build/'doom/xz-doom',runtime/'xz-doom')
     if (a.runtime_build/'ota/xz-updater').is_file():copy(a.runtime_build/'ota/xz-updater',runtime/'xz-updater')
     copy(a.runtime_build/'runtime-smoke',runtime/'xz-runtime-smoke')
+    copy(a.runtime_build/'xz-attach',runtime/'xz-attach')
+    copy(TOOLKIT/'vendor/tools/xz_runtime/live-attach.sh',runtime/'live-attach.sh')
 if a.doom_wad:
     wad=a.doom_wad.read_bytes()
     if len(wad)>64*1024*1024 or wad[:4]!=b'IWAD':raise ValueError('Expected an IWAD no larger than 64 MiB')
@@ -106,6 +108,8 @@ elif (runtime/'doom1.wad').is_file():
     'private_doom_wad_sha256':digest(runtime/'doom1.wad') if (runtime/'doom1.wad').is_file() else None,
     'ota_updater_sha256':digest(runtime/'xz-updater') if (runtime/'xz-updater').is_file() else None,
     'ota_runtime_smoke_sha256':digest(runtime/'xz-runtime-smoke') if (runtime/'xz-runtime-smoke').is_file() else None,
+    'live_attach_sha256':digest(runtime/'xz-attach') if (runtime/'xz-attach').is_file() else None,
+    'live_attach_script_sha256':digest(runtime/'live-attach.sh') if (runtime/'live-attach.sh').is_file() else None,
     'vjtools_connection':True,'vjtools_required':False},indent=2)+'\n')
 copy(a.runtime_bundle/'bootstrap.sh' if a.runtime_bundle else TOOLKIT/'vendor/tools/xz_runtime/orchestrator.sh',resources/'bootstrap.sh')
 for name in ('inference.py','overcue_roles.py','overcue_flac_pack.py','grouped_stems.py','resample_source.py','stem_align.py','stem_waveforms.py','live_stems_worker.py','models.json'):copy(TOOLKIT/'builder'/name,resources/'inference'/name)

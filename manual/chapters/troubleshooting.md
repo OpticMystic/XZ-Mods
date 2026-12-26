@@ -102,6 +102,9 @@ modern:play-notice-long The longest notice takes two lines in the top bar
 | KEY SHIFT REFUSED: AUDIO LOAD TOO HIGH | The measured audio workload leaves too little headroom for a new shift. Current shifts keep running. Check SYSTEM READOUT and retry when the load falls. See [Keys and KEY SYNC](performance#keys-and-key-sync) |
 | THIS DECK IS MASTER | KEY SYNC matches a deck to the master. Make another deck the master first |
 | A player warning such as E-8307: USB ACCESS ERROR | The player raised its own warning window. MODERN says it once in the player's words and keeps working. See [The player's own warnings](#the-player-s-own-warnings) |
+| XZ MODS LOADED. FOR STEMS AND KEY STOP BOTH DECKS, THEN LOAD | The USB was plugged into a running XZ. Stop both decks once, then load a track to get its stems and key. See [When the XZ is already on](desktop-app#when-the-xz-is-already-on) {experimental} |
+| XZ MODS LOADED. DECK 3/4 AND THE LOADING PICTURE NEED A RESTART | The rest runs. Switch the XZ off and on with the USB in when you want four decks {experimental} |
+| XZ MODS LOADED IN PART: RESTART THE XZ FOR THE REST | Some parts did not load into the running XZ. Switch it off and on with the USB in {experimental} |
 | THIS DJ PROFILE CANNOT BE READ | Make the profile again in the XZ Mods app. See [Connect and DJ profiles](connect#when-a-profile-will-not-save-or-show) |
 
 ## Errors on a deck

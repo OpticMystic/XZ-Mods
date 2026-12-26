@@ -548,13 +548,16 @@ try {
   await click('Next');
   await view('flow', 'review');
   await check(`(()=>{const box=document.getElementById('wz-eject-auto');return box&&!box.checked&&txt('.wz-eject-auto').startsWith('Eject the USB when writing finishes')&&(document.querySelector('.wz-eject-auto').compareDocumentPosition(document.getElementById('wz-write'))&Node.DOCUMENT_POSITION_FOLLOWING);})()`, 'the review offers Eject the USB when writing finishes, unticked by default, just above Write to USB');
-  await check(`(()=>{const live=document.getElementById('wz-live-insert-now');return live&&!live.checked&&txt('.wz-live-insert').startsWith('Restart a running XZ on plug-in');})()`, 'the review offers Restart a running XZ on plug-in, unticked by default');
-  await evaluate(`document.getElementById('wz-live-insert-now').click()`);
-  await check(`document.getElementById('wz-live-insert-now')?.checked===true`, 'Restart a running XZ on plug-in can be ticked');
+  const pickLive = id => evaluate(`(()=>{const live=document.getElementById('wz-live-insert');live.value='${id}';live.dispatchEvent(new Event('change'));})()`);
+  await check(`(()=>{const live=document.getElementById('wz-live-insert');return live&&live.value==='wait'&&[...live.options].map(o=>o.value).join()==='wait,attach,attach-full,now'&&txt('.wz-live-insert').startsWith('When the USB is plugged into a running XZ');})()`, 'the review asks what a running XZ does, and leaves it alone by default');
+  for (const [id, note] of [['attach', 'Stems and key wait until both decks are stopped'], ['attach-full', 'Not for a performance'], ['now', 'Playback stops']]) {
+    await pickLive(id);
+    await check(`document.getElementById('wz-live-insert')?.value==='${id}'&&txt('.wz-live-insert small').includes('${note}')`, 'a running XZ: ' + id + ' can be chosen and says what it does');
+  }
   await check(`setupWizard.newGames().length===0&&!plan().some(line=>/game/i.test(line))&&Boolean(button('Add free games'))`, 'a fresh install left as it is plans no games');
   await click('Write to USB');
   await view('flow', 'done');
-  await check(`(()=>{const writes=fx.written.filter(r=>r.method==='prepare_usb');return writes.length===1&&writes[0].live_insert==='now'&&Array.isArray(writes[0].games)&&writes[0].games.length===0&&!fx.written.some(r=>r.method==='prepare_games_usb')&&!txt('.wz-done').includes('Games on USB')&&Object.values(fx.games).every(on=>!on);})()`, 'a fresh install left as it is sends an empty games list and copies no games, and forwards live_insert=now when ticked');
+  await check(`(()=>{const writes=fx.written.filter(r=>r.method==='prepare_usb');return writes.length===1&&writes[0].live_insert==='now'&&Array.isArray(writes[0].games)&&writes[0].games.length===0&&!fx.written.some(r=>r.method==='prepare_games_usb')&&!txt('.wz-done').includes('Games on USB')&&Object.values(fx.games).every(on=>!on);})()`, 'a fresh install left as it is sends an empty games list and copies no games, and forwards live_insert=now when chosen');
   await check(`button('Eject USB')?.classList.contains('primary')&&button('Done').classList.contains('secondary')&&!(fx.ejects||[]).length&&!document.getElementById('job-panel').checkVisibility()`, 'done offers Eject USB as the main action; with the box unticked nothing ejects by itself');
   await shot('09-done-eject-offer');
   await evaluate(`fx.failEject=true`);
@@ -721,7 +724,7 @@ try {
   await view('device');
   await evaluate(`tile('games').click()`);
   await view('flow', 'review');
-  await check(`txt('.wz-flow-title h2')==='Add games'&&Boolean(document.querySelector('.wz-games-change .games'))&&!gameBox('chex')&&txt('.wz-games-change .games-row[data-id=chex] .tree-badge')==='On USB'&&button('Write to USB').disabled&&txt('.wz-flow-body .notice').startsWith('Nothing to write yet')&&!document.getElementById('wz-live-insert-now')`, 'Games tile: Add games opens on the review with the chooser; nothing to write until a game is ticked');
+  await check(`txt('.wz-flow-title h2')==='Add games'&&Boolean(document.querySelector('.wz-games-change .games'))&&!gameBox('chex')&&txt('.wz-games-change .games-row[data-id=chex] .tree-badge')==='On USB'&&button('Write to USB').disabled&&txt('.wz-flow-body .notice').startsWith('Nothing to write yet')&&!document.getElementById('wz-live-insert')`, 'Games tile: Add games opens on the review with the chooser; nothing to write until a game is ticked');
   await click('Add all free games');
   await check(`plan().join('|')==='Add 2 free games: Doom shareware and Freedoom Phase 2'&&!button('Write to USB').disabled`, 'Add all plans the two missing games and nothing else');
   await evaluate(`window.__mark=fx.requests.length`);
