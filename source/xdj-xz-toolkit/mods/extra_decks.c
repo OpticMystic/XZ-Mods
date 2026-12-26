@@ -9,6 +9,7 @@
 #include "extra_decks.h"
 #include "extra_player.h"
 #include "runtime.h"
+#include "usb_release.h"
 #include "extra_thread_placement.h"
 #include "clock_compat.h"
 #include <dirent.h>
@@ -39,9 +40,12 @@
 #pragma weak xz_xp_set_source_generation
 #pragma weak xz_xp_set_release_answer
 #pragma weak xz_xp_release_source
+#pragma weak xz_xp_release_stick
 #pragma weak xz_ram_extra_source_gone
+#pragma weak xz_ram_extra_stick_gone
 extern int xz_usb_release_holder(const char *,unsigned (*)(void *,int,uint32_t),void *) __attribute__((weak));
 extern void xz_usb_release_answer(int,int,uint32_t) __attribute__((weak));
+extern enum xz_ur_part xz_usb_release_part(int,char [XZ_UR_POINT]) __attribute__((weak));
 #pragma weak xz_extra_resolve_track_checked
 #pragma weak xz_extra_resolve_track
 #pragma weak xz_extra_native_master_bpm
@@ -960,7 +964,13 @@ static unsigned decks_let_go(void *unused,int slot,uint32_t stop){
  (void)unused;
  struct xz_xp_players *p=__atomic_load_n(&players,__ATOMIC_ACQUIRE);
  if(!p||!route.started||!xz_xp_release_source)return 0;
- /* First the copies: one being handed back to the stick right now must stay in RAM. */
+ /* One stick of a hub, or the whole port. First the copies: one being handed back to the stick right now must stay
+    in RAM. */
+ char stick[XZ_UR_POINT];
+ if(xz_usb_release_part&&xz_xp_release_stick&&xz_usb_release_part(slot,stick)!=XZ_UR_PART_PORT){
+  pthread_mutex_lock(&ram_lock);if(ram&&xz_ram_extra_stick_gone)xz_ram_extra_stick_gone(ram,stick);pthread_mutex_unlock(&ram_lock);
+  return xz_xp_release_stick(p,slot,stick,stop);
+ }
  pthread_mutex_lock(&ram_lock);if(ram&&xz_ram_extra_source_gone)xz_ram_extra_source_gone(ram,(unsigned)slot);pthread_mutex_unlock(&ram_lock);
  return xz_xp_release_source(p,slot,stop);
 }
