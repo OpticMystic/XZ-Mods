@@ -79,6 +79,99 @@ static void write_solid_jpg(const char *path, int w, int h, unsigned char r, uns
  free(px);
 }
 
+/* The files for the jog displays: which one is taken, and what is refused. */
+static struct { int calls, lane; uint64_t cookie[2]; size_t len; uint8_t bytes[XZ_SHART_MAX_FILE_BYTES]; } jog;
+static int jog_flag;
+static void on_jog_file(void *user, int lane, const uint64_t cookie[2], const uint8_t *bytes, size_t len) {
+ assert(user == &jog && (bytes != NULL) == (len != 0) && len <= sizeof(jog.bytes));
+ jog.calls++; jog.lane = lane; jog.cookie[0] = cookie[0]; jog.cookie[1] = cookie[1]; jog.len = len;
+ if (len) memcpy(jog.bytes, bytes, len);
+ __atomic_store_n(&jog_flag, 1, __ATOMIC_RELEASE);
+}
+static size_t slurp(const char *path, uint8_t *out, size_t cap) {
+ FILE *f = fopen(path, "rb");
+ assert(f);
+ size_t n = fread(out, 1, cap, f);
+ fclose(f);
+ return n;
+}
+static void spill(const char *path, const uint8_t *bytes, size_t n) {
+ FILE *f = fopen(path, "wb");
+ assert(f && fwrite(bytes, 1, n, f) == n);
+ fclose(f);
+}
+static size_t ask(struct xz_shart *ctx, int lane, const char *usb, const char *rel, uint64_t tag) {
+ uint64_t cookie[2] = { tag, ~tag };
+ __atomic_store_n(&jog_flag, 0, __ATOMIC_RELEASE);
+ int rc;
+ while ((rc = xz_shart_file(ctx, lane, 0, usb, rel, cookie)) == -2) msleep(1);
+ assert(rc == 0);
+ for (int i = 0; i < 1000 && !__atomic_load_n(&jog_flag, __ATOMIC_ACQUIRE); i++) msleep(5);
+ assert(__atomic_load_n(&jog_flag, __ATOMIC_ACQUIRE) && jog.lane == lane && jog.cookie[0] == tag && jog.cookie[1] == ~tag);
+ return jog.len;
+}
+static void test_jog_files(struct xz_shart *ctx, const char *usb, const char *subdir) {
+ static uint8_t small[XZ_SHART_MAX_FILE_BYTES], big[XZ_SHART_MAX_FILE_BYTES], bent[XZ_SHART_MAX_FILE_BYTES];
+ char a[512], m[512];
+ snprintf(a, sizeof(a), "%s/a1.jpg", subdir);
+ snprintf(m, sizeof(m), "%s/a1_m.jpg", subdir);
+ write_solid_jpg(a, 80, 80, 200, 10, 10);
+ write_solid_jpg(m, 240, 240, 10, 200, 10);
+ size_t ns = slurp(a, small, sizeof(small)), nb = slurp(m, big, sizeof(big));
+ assert(xz_shart_jpeg_ok(small, ns) && xz_shart_jpeg_ok(big, nb));
+ const char *rel = "/PIONEER/Artwork/a1.jpg";
+ xz_shart_on_file(ctx, on_jog_file, &jog);
+ /* The 240x240 file beside the listed one, unchanged; the listed one when it is missing or damaged. */
+ assert(ask(ctx, 0, usb, rel, 11) == nb && !memcmp(jog.bytes, big, nb));
+ spill(m, big, nb / 2);
+ assert(ask(ctx, 1, usb, rel, 12) == ns && !memcmp(jog.bytes, small, ns));
+ memcpy(bent, big, nb); memset(bent + 160, 0, 200); /* tables wiped: the markers no longer line up */
+ spill(m, bent, nb);
+ assert(ask(ctx, 1, usb, rel, 13) == ns);
+ assert(remove(m) == 0 && ask(ctx, 0, usb, rel, 14) == ns);
+ /* Nothing usable: an answer without bytes, never a guess. */
+ spill(a, small, ns - 2);
+ assert(ask(ctx, 0, usb, rel, 15) == 0);
+ assert(ask(ctx, 0, usb, "/PIONEER/Artwork/none.jpg", 16) == 0);
+ assert(ask(ctx, 0, usb, "/PIONEER/Artwork/../../outside.jpg", 17) == 0);
+ assert(ask(ctx, 0, usb, "/PIONEER/Artwork/red.png", 18) == 0);
+ assert(ask(ctx, 0, usb, "/PIONEER/Artwork/huge.png", 19) == 0);
+ write_solid_jpg(a, 801, 40, 1, 2, 3);
+ assert(ask(ctx, 0, usb, rel, 20) == 0);
+ write_solid_jpg(a, 800, 40, 1, 2, 3);
+ assert(ask(ctx, 0, usb, rel, 21) > 0);
+ /* The header rules, on every truncation and every damaged byte of the headers (sanitizers watch the bounds). */
+ for (size_t n = 0; n < ns; n++) {
+  uint8_t *exact = malloc(n ? n : 1);
+  assert(exact);
+  memcpy(exact, small, n);
+  if (n >= 4) { exact[n - 2] = 0xff; exact[n - 1] = 0xd9; }
+  (void)xz_shart_jpeg_ok(exact, n);
+  assert(n >= 200 || !xz_shart_jpeg_ok(exact, n < 4 ? n : 4));
+  free(exact);
+ }
+ size_t sof = 2;
+ while (!(small[sof + 1] >= 0xc0 && small[sof + 1] <= 0xc3)) sof += 2u + (((size_t)small[sof + 2] << 8) | small[sof + 3]);
+ for (size_t i = 0; i < sof + 12; i++) for (int v = 0; v < 256; v++) {
+  uint8_t was = small[i];
+  small[i] = (uint8_t)v; (void)xz_shart_jpeg_ok(small, ns); small[i] = was;
+ }
+ small[sof + 9] = 4; assert(!xz_shart_jpeg_ok(small, ns)); /* CMYK */
+ small[sof + 9] = 3; small[sof + 5] = 0; small[sof + 6] = 0; assert(!xz_shart_jpeg_ok(small, ns)); /* no height */
+ /* The largest file stock's packets can carry, and one byte more. */
+ memset(bent, 0, sizeof(bent));
+ memcpy(bent, big, nb - 2);
+ size_t most = 4784u * 58u - 3u;
+ bent[most - 2] = 0xff; bent[most - 1] = 0xd9; assert(xz_shart_jpeg_ok(bent, most));
+ bent[most - 1] = 0xff; bent[most] = 0xd9; assert(!xz_shart_jpeg_ok(bent, most + 1));
+ uint64_t cookie[2] = { 0, 0 };
+ assert(xz_shart_file(NULL, 0, 0, usb, rel, cookie) == -1 && xz_shart_file(ctx, 2, 0, usb, rel, cookie) == -1);
+ assert(xz_shart_file(ctx, 0, 2, usb, rel, cookie) == -1 && xz_shart_file(ctx, 0, 0, "", rel, cookie) == -1);
+ assert(xz_shart_file(ctx, 0, 0, usb, "", cookie) == -1 && xz_shart_file(ctx, 0, 0, usb, rel, NULL) == -1);
+ xz_shart_on_file(ctx, NULL, NULL);
+ puts("PASS jog cover files: 240x240 first, listed file next, damaged, foreign, oversize and CMYK files refused");
+}
+
 static uint32_t pixels_checksum(const uint16_t *p, size_t n) {
  uint32_t h = 2166136261u;
  for (size_t i = 0; i < n; i++) { h ^= p[i]; h *= 16777619u; }
@@ -200,6 +293,8 @@ int main(int argc, char **argv) {
                         thumb, sizeof(thumb)/sizeof(*thumb), &rev, &side) == XZ_SHART_MISS_NEG);
  assert(xz_shart_stats(ctx, &st2) == 0 && st2.invalid_paths >= 1);
 #endif
+
+ test_jog_files(ctx, usb, subdir);
 
  /* 5. LRU eviction beyond 64 thumbs and 8 covers + slot invalidation. */
  for (uint32_t i = 0; i < 72; i++) {

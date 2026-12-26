@@ -156,6 +156,8 @@ struct xz_extra_deck {
  int held_playing;                     /* a vinyl hold that resumes playback on release */
  int platter_contact;                  /* physical TOP contact, distinct from released coast */
  int slip_active;                      /* SLIP: playback continues silently in the background */
+ int scan_x10;                         /* SEARCH held while playing: the scan speed in tenths, negative backwards; 0 no scan */
+ int32_t slip_ms;                      /* where that background is, while slip_active; the jog display's marks use it */
  const struct xz_extra_beat *grid; uint32_t grid_count;
  struct xz_extra_wave wave;
  struct xz_extra_timeline timeline;

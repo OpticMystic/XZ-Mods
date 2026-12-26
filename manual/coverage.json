@@ -593,6 +593,11 @@
    "why": "MODERN album artwork decoding, LRU cache and toggle"
   },
   {
+   "path": "source/xdj-xz-toolkit/mods/jog_display.c",
+   "chapter": "four-decks",
+   "why": "what the jog displays show for decks 3 and 4: JOG DISPLAY MODE, the cover, the cue and loop marks, the ring and the PLAY, CUE and LOOP lamps (drawn by the jog hardware, so no figure)"
+  },
+  {
    "path": "source/xdj-xz-toolkit/mods/sdk/xz_jog_ipc_server.c",
    "chapter": "extras",
    "why": "foreground USB app jog-wheel LCD IPC server"

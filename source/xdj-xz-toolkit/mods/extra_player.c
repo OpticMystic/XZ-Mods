@@ -1627,6 +1627,7 @@ static int segment_at_wire(const struct sync_clock *c,uint64_t wire,double *phas
  }
  return 0;
 }
+static uint64_t slip_frame(const struct deck *d, uint32_t now);
 static void publish(struct xz_xp_players *p, struct deck *d, uint32_t now) {
  struct xz_master_observation actual={.deck=XZ_MASTER_UNKNOWN};
  if(p->master_observer)copy_master(p,&actual);
@@ -1685,6 +1686,7 @@ static void publish(struct xz_xp_players *p, struct deck *d, uint32_t now) {
  if (loaded(s)) {
   v.playing = streaming(s) && s != XZ_XP_SCRATCHING;
   v.cue_play = s == XZ_XP_SAMPLING;
+  if (s == XZ_XP_PLAYING && d->search) v.scan_x10 = d->search * (int)lround((d->fast_search.active ? d->fast_search.rate : XZ_XP_SCAN_RATE) * 10.);
   v.held_playing = s == XZ_XP_SCRATCHING && streaming(d->scratch.resume);
   v.platter_contact = s == XZ_XP_SCRATCHING && d->scratch.contact;
   v.slip_active = d->slip_bg.active;
@@ -1715,6 +1717,11 @@ static void publish(struct xz_xp_players *p, struct deck *d, uint32_t now) {
     v.timeline.completed_beat_age_frames=d->output.beat_age;v.timeline.completed_beat_ms=d->output.beat_ms;
     v.timeline.flags|=XZ_EXTRA_TIMELINE_BEAT_HISTORY;
    }
+  }
+  if(v.slip_active){
+   v.slip_ms=to_ms(d,slip_frame(d,now));
+   /* In a slip pause only this moves: twenty steps a second, not a new view on every pass. */
+   if(!v.timeline.moving)v.slip_ms-=v.slip_ms%50;
   }
   v.known|=XZ_EXTRA_KNOWN(XZ_EXTRA_F_TIMELINE)|XZ_EXTRA_KNOWN(XZ_EXTRA_F_KEY_STATE);
   struct xz_deck_key *k=&v.key_state;
@@ -3526,6 +3533,11 @@ static void slip_begin(struct deck *d, uint64_t at, uint32_t now) {
  double rate = (d->sync_rate_active ? d->sync_rate : nominal(d)) * (d->reverse ? -1.0 : 1.0);
  d->slip_bg.active = 1; d->slip_bg.anchor = at; d->slip_bg.at = now; d->slip_bg.rate = rate;
  d->slip_bg.reverse_ms = 0;
+}
+/* Where the background is by now, for the readouts. */
+static uint64_t slip_frame(const struct deck *d, uint32_t now) {
+ double at = (double)d->slip_bg.anchor + (double)(uint32_t)(now - d->slip_bg.at) / 1000.0 * d->slip_bg.rate * d->r->rate;
+ return at < 0 ? 0 : at > (double)d->r->frames ? d->r->frames : (uint64_t)at;
 }
 static void slip_return(struct deck *d, uint32_t now) {
  if (!d->slip_bg.active) return;
