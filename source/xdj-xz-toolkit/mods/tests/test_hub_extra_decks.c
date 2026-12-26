@@ -25,7 +25,11 @@ static uint64_t hub_cue_generation(unsigned source) { return hub_generation(NULL
 
 /* Track 100 + i: one file per format, on the drive that is source 3 + i (3..6 behind USB 1's hub, 7..10 behind USB 2's). */
 static char format_path[XZ_EXTRA_MAX_SOURCES][640]; static int formats;
+/* A load can be held while it looks for its file: 1 armed, 2 a load waits there. */
+static atomic_int resolve_gate;
 static int hub_resolve(int source, uint32_t id, uint64_t generation, struct xz_extra_track *out) {
+ int armed = 1;
+ if (atomic_compare_exchange_strong(&resolve_gate, &armed, 2)) while (atomic_load(&resolve_gate) == 2) { struct timespec t = {0, 1000000}; nanosleep(&t, NULL); }
  if (id >= 100 && id < 100u + (unsigned)formats) {
   if (source != 3 + (int)(id - 100u) || generation != hub_generation(NULL, (unsigned)source)) return -1;
   int rc = resolve(1, 1, out);
@@ -307,6 +311,38 @@ static void test_running_load(void) {
  puts("PASS a load from a sibling finishes while another stick is pulled; a load from the pulled stick ends with it");
 }
 
+/* DECK 3 plays from one stick and loads from another when the first one goes: the load is not that stick's. It was
+   dropped without a word, by the wait for the cue pre-read of the track that goes (case 0), and by a USB STOP of the
+   other port while it still looked for its file (case 1). A load from the port that stops does end (case 2). */
+static void threaded_load(int source, uint32_t id) {
+ struct xz_extra_deck_event e = event(0, XZ_EXTRA_IN_LOAD, 1);
+ e.load.source = source; e.load.track_id = id; e.load.media_generation = hub_generation(NULL, (unsigned)source);
+ assert(xz_xp_input(p, &e));
+}
+static int comes(int source, unsigned ms) {
+ struct xz_extra_decks now; uint64_t deadline = wall_ms() + ms;
+ do { real_nap(); xz_xp_read(p, &now); if (now.deck[0].loaded && now.deck[0].source == source) return 1; } while (wall_ms() < deadline);
+ return 0;
+}
+static void test_load_from_another_stick(void) {
+ for (int stop = 0; stop < 3; stop++) {
+  fresh_players(NULL); xz_xp_set_release_answer(p, NULL, NULL); assert(!xz_xp_start(p));
+  /* 0: plays A, loads B, A is pulled. 1: plays C (USB 2), loads A, USB 2 stops. 2: plays C, loads B, USB 1 stops. */
+  int from = stop ? 2 : 1, to = stop == 1 ? 1 : 3;
+  threaded_load(from, stop ? 3 : 1); assert(comes(from, 10000));
+  atomic_store(&resolve_gate, 1); threaded_load(to, to == 1 ? 1 : 2);
+  for (uint64_t deadline = wall_ms() + 10000; atomic_load(&resolve_gate) != 2; real_nap()) assert(wall_ms() < deadline);
+  if (!stop) { stick_goes(NULL, stick_a, 120); atomic_store(&hub_gen[0], 0); }
+  else assert(xz_xp_release_source(p, stop == 1 ? 2 : 1, 120u + (uint32_t)stop) == 2);
+  for (int i = 0; i < 50; i++) real_nap(); /* the deck's worker has the request; it may wait for the loader */
+  atomic_store(&resolve_gate, 0);
+  if (stop < 2) { if (!comes(to, 5000)) { fprintf(stderr, "case %d: the load from source %d was dropped when the stick of source %d went\n", stop, to, from); assert(0); } }
+  else assert(!comes(to, 600));
+  xz_xp_stop(p); xz_xp_destroy(p); p = NULL;
+ }
+ puts("PASS a load goes on when the stick of the deck's present track, or the other port, goes; one from the port that stops ends");
+}
+
 int main(int argc, char **argv) {
  assert(argc >= 3 && argc <= 3 + XZ_EXTRA_MAX_SOURCES - 2); assert(!pthread_mutex_init(&f.lock, NULL));
  snprintf(fixtures, sizeof fixtures, "%s", argv[1]);
@@ -335,6 +371,7 @@ int main(int argc, char **argv) {
  test_sibling_plays_on(a_dir, b_dir);
  test_sibling_with_ram(a_dir, b_dir);
  test_running_load();
+ test_load_from_another_stick();
  for (int i = 3; i < argc; i++, formats++) {
   snprintf(d, sizeof d, "%s/sd%c1", i - 3 < 4 ? usb1_dir : usb2_dir, 'k' + i - 3); mkdir(d, 0755);
   snprintf(format_path[formats], sizeof format_path[0], "%s/track%s", d, strrchr(argv[i], '.')); copy_file(argv[i], format_path[formats]);

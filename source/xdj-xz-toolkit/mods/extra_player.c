@@ -511,6 +511,7 @@ struct xz_xp_players {
  struct load_request loader_req[XZ_EXTRA_DECKS];
  int loader_has_req[XZ_EXTRA_DECKS];
  int loader_busy[XZ_EXTRA_DECKS];
+ int loader_prereading[XZ_EXTRA_DECKS]; /* loader_lock: what keeps loader_busy is a cue pre-read, not a load */
  char loader_path[XZ_EXTRA_DECKS][192]; /* loader_lock: the file of the load running for the deck, "" not found yet */
  int loader_disposing;
  struct prepared_load *loader_done[XZ_EXTRA_DECKS];
@@ -2565,6 +2566,20 @@ static void cancel_and_drain_loader(struct xz_xp_players *p, struct deck *d) {
  }
  pthread_mutex_unlock(&p->loader_lock);
 }
+/* The same for a track whose pre-read has its hold: the loader closes that track's file. A load of the deck from another
+   stick goes on, and while the loader works on it no pre-read runs and nothing is waited for. */
+static void drain_preread(struct xz_xp_players *p, struct deck *d) {
+ if (!p->loader_running) return;
+ xz_wake_set(&p->loader_wake);
+ pthread_mutex_lock(&p->loader_lock);
+ while (p->loader_prereading[d->index] ||
+        (!p->loader_busy[d->index] && !p->loader_has_req[d->index] &&
+         (p->loader_dispose_count || p->loader_free_res_count || p->loader_disposing))) {
+  xz_wake_set(&p->loader_wake);
+  xz_wake_wait_locked(&p->loader_done_wake, &p->loader_lock, 20);
+ }
+ pthread_mutex_unlock(&p->loader_lock);
+}
 /* ---- cue points decoded ahead (cue_preread.h) ---- */
 void (*xz_preread_probe)(unsigned deck, uint64_t begin, uint32_t frames, int ready);
 /* Deck's worker, a few times a second: where a button can send this deck, the most likely first. */
@@ -2665,12 +2680,12 @@ static void *loader_worker(void *arg) {
    }
    /* Loads come first. Under the lock, so that cancel_and_drain_loader sees either the hold obeyed or the deck busy. */
    if (have_job && !atomic_load_explicit(&job.track->hold, memory_order_acquire)) {
-    p->loader_busy[job.deck] = 1;
+    p->loader_busy[job.deck] = p->loader_prereading[job.deck] = 1;
     for (unsigned i = 0; i < XZ_EXTRA_DECKS; i++) job.seen[i] = atomic_load_explicit(&p->loader_cancel[i], memory_order_acquire);
     pthread_mutex_unlock(&p->loader_lock);
     preread_run(&job);
     pthread_mutex_lock(&p->loader_lock);
-    p->loader_busy[job.deck] = 0;
+    p->loader_busy[job.deck] = p->loader_prereading[job.deck] = 0;
     pthread_mutex_unlock(&p->loader_lock);
     xz_wake_set(&p->loader_done_wake);
     continue;
@@ -5000,12 +5015,21 @@ static int track_goes(const struct deck *d,const struct gone_stick *g){
 }
 /* One stick of several goes: is this deck's load, running or done and not taken over yet, from it? A load that has not
    found its file yet will not find it: the stick's mounts are hidden before the decks are asked. */
+static const char *gone_prefix(const struct gone_stick *g){
+ return g->port?(g->slot==1?"/media/usb1/":g->slot==2?"/media/usb2/":""):g->stick;
+}
+/* The port of a LOAD's source: 1 and 2 themselves, then four more drives a port (shell_media.h). */
+static int source_port(int source){return source<=2?source:source<=6?1:2;}
 static int load_goes(struct xz_xp_players *p,const struct deck *d,const struct gone_stick *g){
- if(g->port)return 1;
+ const char *prefix=gone_prefix(g);
  pthread_mutex_lock(&p->loader_lock);
  const struct prepared_load *done=p->loader_done[d->index];
- int on=(p->loader_busy[d->index]&&xz_usb_on_stick(p->loader_path[d->index],g->stick))||
-        (done&&xz_usb_on_stick(done->track.path,g->stick));
+ /* The request a busy loader took is still in loader_req, unless a later one waits there: that one is asked about too. */
+ int from_port=g->port&&source_port(p->loader_req[d->index].event.load.source)==g->slot;
+ int on=(p->loader_has_req[d->index]&&from_port)||
+        (p->loader_busy[d->index]&&!p->loader_prereading[d->index]&&
+         (!p->loader_path[d->index][0]?from_port:xz_usb_on_stick(p->loader_path[d->index],prefix)))||
+        (done&&((g->port&&(done->track.source==g->slot||done->track.physical_source==g->slot))||xz_usb_on_stick(done->track.path,prefix)));
  pthread_mutex_unlock(&p->loader_lock);
  return on;
 }
@@ -5047,28 +5071,34 @@ static int preread_goes(const struct deck *d,const struct gone_stick *g){
  return (g->port&&t->source==g->slot)||xz_usb_on_stick(t->path,gone_prefix(g));
 }
 static void source_gone(struct xz_xp_players *p,struct deck *d,uint32_t now){
- int scheduling[2]={0,0};
- if(xz_extra_thread_load_priority)xz_extra_thread_load_priority(1,scheduling);
- int kept=0,held=0;
+ int scheduling[2]={0,0},dropped=0,kept=0,held=0;
  for(unsigned i=0;i<d->going_count;i++){
   const struct gone_stick *g=&d->going[i];
   /* Before the drain: the loader has closed the track when it returns, and opens it again only without the hold. */
-  if(preread_goes(d,g)){
+  int preread=preread_goes(d,g),load=load_goes(p,d,g);
+  if(preread){
    atomic_store_explicit(&d->preread.track->hold,1,memory_order_release);
    held=1;
   }
-  if(held||load_goes(p,d,g))cancel_and_drain_loader(p,d);
+  if(preread||load){
+   if(!dropped&&xz_extra_thread_load_priority){xz_extra_thread_load_priority(1,scheduling);dropped=1;}
+   /* Only a load from what goes ends with it: the deck may be loading from another stick at this moment. */
+   if(load)cancel_and_drain_loader(p,d);else drain_preread(p,d);
+  }
   enum xz_xp_release what=XZ_XP_RELEASE_NOTHING;
   if(d->r->media&&track_goes(d,g)){
    if(p->ram.release&&p->ram.release(p->ram.context,(unsigned)d->index,d->r->media)>0){what=XZ_XP_RELEASE_KEPT;kept=1;}
-   else{unload_track(p,d,now);what=XZ_XP_RELEASE_UNLOADED;}
+   else{
+    if(!dropped&&xz_extra_thread_load_priority){xz_extra_thread_load_priority(1,scheduling);dropped=1;}
+    unload_track(p,d,now);what=XZ_XP_RELEASE_UNLOADED;
+   }
   }
   if(p->release_answer)p->release_answer(p->release_context,d->index,g->slot,g->stop,what);
  }
  /* The other stick went. A track kept in RAM keeps the cue points it has and never opens its stick again. */
  if(held&&!kept&&d->preread.track)atomic_store_explicit(&d->preread.track->hold,0,memory_order_release);
  d->going_count=0;
- if(xz_extra_thread_load_priority)xz_extra_thread_load_priority(0,scheduling);
+ if(dropped&&xz_extra_thread_load_priority)xz_extra_thread_load_priority(0,scheduling);
 }
 
 void xz_xp_step(struct xz_xp_players *p, int index) {
