@@ -158,6 +158,41 @@ SOFT_FLOAT_HELPERS = {"__aeabi_" + name for name in (
     "cfcmpeq", "cfcmple", "cfrcmple", "i2f", "ui2f", "f2iz", "f2uiz", "f2d", "d2f")}
 
 
+def check_float_object(target: pathlib.Path, name: str, arithmetic: tuple[str, ...], neon_minimum: int = 0) -> tuple[int, int]:
+    """Reject an object with the hard-float call ABI, a symbol glibc 2.13 lacks, single-precision arithmetic in software,
+    no instruction of `arithmetic` or fewer than neon_minimum NEON float instructions. Returns both counts."""
+    with target.open("rb") as stream:
+        elf = ELFFile(stream)
+        if elf.elfclass != 32 or elf["e_machine"] != "EM_ARM" or elf["e_flags"] & 0x400:
+            raise ValueError(name + " object must use the ARM32 base calling convention")
+        symbols = elf.get_section_by_name(".symtab")
+        undefined = {s.name for s in symbols.iter_symbols() if s["st_shndx"] == "SHN_UNDEF" and s.name}
+        # fopen64 (stem_decode.c asks for 64-bit offsets) is in glibc 2.13; the stat family of a newer glibc is not.
+        foreign = sorted(n for n in undefined if n.endswith(("_time64", "_chk")) or
+                         n.startswith(("__isoc23_", "__stack_chk", "__clock_gettime64")) or
+                         n in {"fcntl64", "fstat64", "lstat64", "stat64", "fstatfs64"})
+        if foreign:
+            raise ValueError(f"{name} object needs symbols the unit's glibc 2.13 lacks: {foreign}")
+        soft = sorted(undefined & SOFT_FLOAT_HELPERS)
+        if soft:
+            raise ValueError(f"{name} arithmetic fell back to software floating point: {soft}")
+        decoder = Cs(CS_ARCH_ARM, CS_MODE_ARM)
+        hardware = neon = 0
+        for symbol in symbols.iter_symbols():
+            if symbol["st_info"]["type"] != "STT_FUNC" or not isinstance(symbol["st_shndx"], int):
+                continue
+            section = elf.get_section(symbol["st_shndx"])
+            start = symbol["st_value"] - section["sh_addr"]
+            for instruction in decoder.disasm(section.data()[start:start + symbol["st_size"]], symbol["st_value"]):
+                hardware += instruction.mnemonic.startswith(arithmetic)
+                neon += ".f32" in instruction.mnemonic and instruction.op_str.startswith(("q", "d"))
+        if not hardware:
+            raise ValueError(name + " object contains no verified VFP arithmetic")
+        if neon < neon_minimum:
+            raise ValueError(f"{name} object has {neon} NEON float instructions; its NEON code was expected")
+    return hardware, neon
+
+
 def build_audio_neon(output: pathlib.Path, arm_gcc: str | None, wsl_distro: str, name: str, target_name: str,
                      arithmetic: tuple[str, ...], neon_minimum: int = 0, flags: tuple[str, ...] = ()) -> dict:
     """One audio source by ARM GCC with VFP/NEON in the base (softfp) calling convention, so it links with the zig
@@ -188,35 +223,7 @@ def build_audio_neon(output: pathlib.Path, arm_gcc: str | None, wsl_distro: str,
         "-U_TIME_BITS", "-U_FILE_OFFSET_BITS", "-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=0", "-fno-stack-protector",
         "-mcpu=cortex-a9", "-marm", "-mfpu=neon", "-mfloat-abi=softfp", "-O2", "-std=c11", "-Wall", "-Wextra", "-Werror",
         "-fPIC", "-fvisibility=hidden", "-ffp-contract=off", *flags, "-c", source_arg, "-o", target_arg], check=True)
-    with target.open("rb") as stream:
-        elf = ELFFile(stream)
-        if elf.elfclass != 32 or elf["e_machine"] != "EM_ARM" or elf["e_flags"] & 0x400:
-            raise ValueError(name + " object must use the ARM32 base calling convention")
-        symbols = elf.get_section_by_name(".symtab")
-        undefined = {s.name for s in symbols.iter_symbols() if s["st_shndx"] == "SHN_UNDEF" and s.name}
-        # fopen64 (stem_decode.c asks for 64-bit offsets) is in glibc 2.13; the stat family of a newer glibc is not.
-        foreign = sorted(n for n in undefined if n.endswith(("_time64", "_chk")) or
-                         n.startswith(("__isoc23_", "__stack_chk", "__clock_gettime64")) or
-                         n in {"fcntl64", "fstat64", "lstat64", "stat64", "fstatfs64"})
-        if foreign:
-            raise ValueError(f"{name} object needs symbols the unit's glibc 2.13 lacks: {foreign}")
-        soft = sorted(undefined & SOFT_FLOAT_HELPERS)
-        if soft:
-            raise ValueError(f"{name} arithmetic fell back to software floating point: {soft}")
-        decoder = Cs(CS_ARCH_ARM, CS_MODE_ARM)
-        hardware = neon = 0
-        for symbol in symbols.iter_symbols():
-            if symbol["st_info"]["type"] != "STT_FUNC" or not isinstance(symbol["st_shndx"], int):
-                continue
-            section = elf.get_section(symbol["st_shndx"])
-            start = symbol["st_value"] - section["sh_addr"]
-            for instruction in decoder.disasm(section.data()[start:start + symbol["st_size"]], symbol["st_value"]):
-                hardware += instruction.mnemonic.startswith(arithmetic)
-                neon += ".f32" in instruction.mnemonic and instruction.op_str.startswith(("q", "d"))
-        if not hardware:
-            raise ValueError(name + " object contains no verified VFP arithmetic")
-        if neon < neon_minimum:
-            raise ValueError(f"{name} object has {neon} NEON float instructions; its NEON code was expected")
+    hardware, neon = check_float_object(target, name, arithmetic, neon_minimum)
     return {"object": target.name, "sha256": hashlib.sha256(target.read_bytes()).hexdigest(), "compiler": version,
             "vfp_arithmetic_instructions": hardware, "neon_float_instructions": neon,
             "calling_convention": "ARM base ABI", "floating_point": "NEON/VFPv3",
@@ -234,6 +241,20 @@ AUDIO_OBJECTS = {
     "transport": dict(name="audio/usb_transport/usb_transport.c", target_name="usb-transport.o", arithmetic=("vcvt.s32.f32",),
                       flags=("-DNDEBUG", "-Dclock_gettime=xz_usb_clock_gettime")),
 }
+
+# Display/model math only. VFP instructions keep the stock soft-float call ABI; preserve IEEE precision and prohibit
+# multiply/add contraction. Without these flags zig 0.14 and later make a library call of every operation.
+DISPLAY_MATH_SOURCES = ("shell/shell_wave.c", "shell_runtime.c", "shell_runtime_core.c", "arcade/native_clock.c", "ui/cable_anim.c")
+
+
+def build_display_math(compiler: str, output: pathlib.Path, source: str, flags: tuple[str, ...] = ()) -> pathlib.Path:
+    target = output / (pathlib.Path(source).stem + "-display-vfp.o")
+    subprocess.run([compiler, "cc", "-target", "arm-linux-gnueabi.2.13", "-mcpu=cortex_a9",
+                    "-mfloat-abi=softfp", "-mfpu=vfpv3", "-ffp-contract=off", "-O2", "-std=c11",
+                    "-Wall", "-Wextra", "-Werror", "-fPIC", "-fvisibility=hidden", *flags,
+                    "-c", str(ROOT / source), "-o", str(target)], check=True)
+    check_float_object(target, source, ("vadd.f", "vsub.f", "vmul.f", "vdiv.f"))
+    return target
 
 
 RUNTIME_IMAGE_BASE = 0x26000000
@@ -417,19 +438,10 @@ def main() -> None:
                         "-fPIC", "-fvisibility=hidden", "-c", str(ROOT / "arcade" / (name + ".c")),
                         "-o", str(target)], check=True)
         lab_objects.append(str(target))
-    # Display/model math only. VFP instructions keep the stock soft-float call ABI;
-    # preserve IEEE precision and prohibit multiply/add contraction.
-    display_math_sources = ("shell/shell_wave.c", "shell_runtime.c", "shell_runtime_core.c", "arcade/native_clock.c")
-    display_math_objects = []
-    for source in display_math_sources:
-        target = args.output.resolve() / (pathlib.Path(source).stem + "-display-vfp.o")
-        subprocess.run([compiler, "cc", "-target", "arm-linux-gnueabi.2.13", "-mcpu=cortex_a9",
-                        "-mfloat-abi=softfp", "-mfpu=vfpv3", "-ffp-contract=off", "-O2", "-std=c11",
-                        "-Wall", "-Wextra", "-Werror", "-fPIC", "-fvisibility=hidden",
-                        *player_defines(args),  # TRACK SEARCH's jog step in shell_runtime.c uses the player's counts
-                        *(["-DXZ_SYNC_OBSERVATION=1"] if args.sync_observation else []),
-                        "-c", str(ROOT / source), "-o", str(target)], check=True)
-        display_math_objects.append(str(target))
+    # TRACK SEARCH's jog step in shell_runtime.c uses the player's counts.
+    display_math_flags = (*player_defines(args), *(["-DXZ_SYNC_OBSERVATION=1"] if args.sync_observation else []))
+    display_math_objects = [str(build_display_math(compiler, args.output.resolve(), source, display_math_flags))
+                            for source in DISPLAY_MATH_SOURCES]
     diary_version = args.diary_version
     if diary_version is None:
         release_source = ROOT.parents[2] / "release-source.json"
@@ -459,7 +471,7 @@ def main() -> None:
                str(ROOT / "live_stems.c"),
                # REC mark: the shared poller (the recorder seam, recorder_state.c, is linked with ram/removal.c below).
                str(ROOT / "recorder_poll.c"),
-               str(ROOT / "diary/format.c"), str(ROOT / "diary/store.c"), str(ROOT / "diary/runtime.c"), str(ROOT / "pc_control/stems.c"), str(ROOT / "pc_control/native.c"), str(ROOT / "pc_control/wave.c"), *(str(ROOT / "ui" / name) for name in UI_SOURCES), str(ROOT / "ui/native_touch.c"),
+               str(ROOT / "diary/format.c"), str(ROOT / "diary/store.c"), str(ROOT / "diary/runtime.c"), str(ROOT / "pc_control/stems.c"), str(ROOT / "pc_control/native.c"), str(ROOT / "pc_control/wave.c"), *(str(ROOT / "ui" / name) for name in UI_SOURCES if name != "cable_anim.c"), display_math_objects[4], str(ROOT / "ui/native_touch.c"),
                str(ROOT / "ui/stem_pads.c"), str(ROOT / "ui/beat_jump.c"),
                str(ROOT / "ui/native_led.c"),
                str(ROOT / "ui/native_wave.c"),
