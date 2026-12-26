@@ -1510,6 +1510,17 @@ static void jump(struct deck *d, uint64_t frame, uint32_t now) {
  }
  xz_stretch_reset(&d->stretch);
 }
+/* From now until audio submitted now is heard, from one transport observation. */
+static double wire_lead_seconds(uint64_t submitted,uint64_t completed,uint32_t observed_ms,uint32_t now){
+ if(!submitted||submitted<completed)return 0;
+ /* The pump publishes its submitted count up to ~10 ms before that audio is committed (the same reason the SYNC
+    snap adds sync_landing_delay): the age of the observation plus one pump turn, as there. With 1.5 ms alone the
+    unit still landed 9-11 ms late (r93, run_unit.py jump rows). */
+ uint32_t age=now-observed_ms;
+ double delay=observed_ms&&age<=50u?((double)age+1.5)/1000.:.0015;
+ double seconds=(double)(submitted-completed)/XZ_USB_RATE+delay;
+ return seconds>.25?0:seconds;   /* not a plausible queue: keep the old aim */
+}
 /* Where a playing deck will be when a jump made now starts to sound. The frames already submitted to the wire
    cannot be recalled, and the new audio starts one pump turn after them (sync_landing_delay aims a SYNC snap
    the same way). A jump aimed from heard_now landed that much late, about 30 ms on the unit: the deck fell
@@ -1518,15 +1529,7 @@ static void jump(struct deck *d, uint64_t frame, uint32_t now) {
    position is not running (right after another jump, paused, scratching) this is heard_now, as before. */
 static double landing_seconds(const struct deck *d,uint32_t now){
  if(d->state!=XZ_XP_PLAYING||!d->timeline_valid||d->need_flush||!d->r->rate)return 0;
- uint64_t submitted=d->sync_wire_submitted,completed=d->lead_wire_completed;
- if(!submitted||submitted<completed)return 0;
- /* The pump publishes its submitted count up to ~10 ms before that audio is committed (the same reason the SYNC
-    snap adds sync_landing_delay): the age of the observation plus one pump turn, as there. With 1.5 ms alone the
-    unit still landed 9-11 ms late (r93, run_unit.py jump rows). */
- uint32_t age=now-d->lead_observed_ms;
- double delay=d->lead_observed_ms&&age<=50u?((double)age+1.5)/1000.:.0015;
- double seconds=(double)(submitted-completed)/XZ_USB_RATE+delay;
- return seconds>.25?0:seconds;   /* not a plausible queue: keep the old aim */
+ return wire_lead_seconds(d->sync_wire_submitted,d->lead_wire_completed,d->lead_observed_ms,now);
 }
 static uint64_t landing_now(const struct deck *d,uint32_t now){
  uint64_t heard=heard_now(d,now);
@@ -2255,6 +2258,7 @@ static int loader_cancelled(struct xz_xp_players *p, int deck_index, uint32_t se
 static void set_notice_text(char out[64], const char *text) {
  snprintf(out, 64, "%s", text);
 }
+static uint64_t doubles_warm_frame(struct xz_xp_players *p, const struct load_request *req, const struct prepared_load *res);
 /* Off-RT load preparation: resolves track metadata, opens & pre-faults media, parses analysis/cues,
    computes AUTO CUE, and pre-warms initial PCM tiles at cue while the playing deck keeps streaming at RR 59. */
 static void prepare_load(struct xz_xp_players *p, int deck_index, const struct load_request *req, struct prepared_load *res) {
@@ -2400,11 +2404,14 @@ static void prepare_load(struct xz_xp_players *p, int deck_index, const struct l
  }
  if (loader_cancelled(p, deck_index, req->seq)) goto done;
  {
-  uint64_t begin = res->cue / CACHE * CACHE;
+  /* Instant Doubles starts where the source plays, not at the cue: read that place here, or the real-time worker's
+     first read asks the stick while the source plays on. */
+  uint64_t first = req->doubles ? doubles_warm_frame(p, req, res) : res->cue;
+  uint64_t begin = first / CACHE * CACHE;
   if (!xz_stem_media_read(media, (int64_t)begin, CACHE + 1, res->cache_pcm)) {
    res->cached = 1; res->cache_begin = begin;
   }
-  xz_stem_media_warm(media, res->cue, 4u);
+  xz_stem_media_warm(media, first, 4u);
  }
  const struct xz_xp_stem_service *stems = p->deck[deck_index].stems;
  if (stems) res->stem_token = stems->prepare(stems->context, deck_index, t.path, res->rate, res->frames, XZ_XP_MP3_UNTRIMMED);
@@ -2452,6 +2459,7 @@ static void submit_async_load(struct xz_xp_players *p, struct deck *d, const str
    plays, forward, without its loop. Here the master may be DECK 1/2 (DOUBLES_NATIVE) or the other software deck; with no
    master the other software deck is copied, as before. */
 #define DOUBLES_NATIVE (-1)
+#define DOUBLES_USUAL_LEAD_S .0335 /* 16 URBs of 8 packets and one pump turn; only where the wire cannot be read */
 struct doubles_state {
  double at_ms, rate;
  int32_t tempo_x100;
@@ -2511,18 +2519,60 @@ static int doubles_read(struct xz_xp_players *p, const struct xz_extra_deck_even
  out->playing = view.playing || view.held_playing; out->loop = view.loop.active;
  return 1;
 }
-static void doubles_take(struct deck *d, const struct doubles_state *from, uint32_t now) {
- int range = from->tempo_range ? from->tempo_range : d->tempo_range;
- if (!from->tempo_range) while (abs(from->tempo_x100) > range * 100 && range < 100) range = range < 10 ? 10 : range < 16 ? 16 : 100;
- d->tempo_range = range; d->tempo_x100 = from->tempo_x100; d->tempo_revision++;
+/* The source frame that is heard lead seconds from now, within the source's loop. */
+static uint64_t doubles_frame(const struct doubles_state *from, double lead, uint32_t rate, uint64_t frames) {
+ double at = from->at_ms;
+ if (from->playing) at += lead * 1000. * from->rate * (from->reverse ? -1. : 1.);
+ double frame = at * rate / 1000.;
+ if (from->loop && from->loop_out > from->loop_in && from->loop_out <= frames) {
+  double in = (double)from->loop_in, length = (double)(from->loop_out - from->loop_in);
+  if (from->reverse ? frame < in && from->at_ms * rate / 1000. >= in : frame >= (double)from->loop_out) {
+   frame = in + fmod(frame - in, length); if (frame < in) frame += length;
+  }
+ }
+ return frame <= 0 ? 0 : frame >= (double)frames ? frames : (uint64_t)llround(frame);
+}
+/* Loader thread: about where the copy will start. */
+static uint64_t doubles_warm_frame(struct xz_xp_players *p, const struct load_request *req, const struct prepared_load *res) {
+ struct doubles_state from;
+ return doubles_read(p, &req->event, req->doubles_peer, req->doubles_source_rev, &from)
+  ? doubles_frame(&from, DOUBLES_USUAL_LEAD_S, res->rate, res->frames) : res->cue;
+}
+/* How long after now the first frame submitted now is heard: the audio already on the USB wire, silence for a deck that
+   was stopped, plays first. Read here because a stopped deck does not follow the wire (landing_seconds is for one that plays). */
+static double doubles_lead(struct xz_xp_players *p, struct deck *d) {
+ xz_usb_position wire; memset(&wire, 0, sizeof wire);
+ for (int tries = 0; tries < 3; tries++) if (SP_POSITION(p, d, &wire) == XZ_USB_OK && wire.wire_observed_at_us)
+  return wire_lead_seconds(wire.wire_submitted_frames, wire.wire_completed_frames,
+                           (uint32_t)(wire.wire_observed_at_us / 1000u), p->env.now_ms());
+ return DOUBLES_USUAL_LEAD_S;
+}
+/* The copy is on the deck: join the source. Stock aims at the master's place plus the time gone since it was read, and starts
+   only once its reader is ready there (BeatSync::duplicateMaster, firmware 1.26 0x4ed78); so does this: the read that may ask
+   the stick comes first, then the source is read again and the jump aimed at where it will be when this deck is heard.
+   Aimed at where the source was, the copy played one wire queue (about 33 ms) behind it, plus that read. */
+static void doubles_join(struct xz_xp_players *p, struct deck *d, const struct xz_extra_deck_event *e, int peer, uint32_t revision,
+                         uint32_t now) {
+ struct doubles_state from;
+ /* The loader has read this place already. Where it has not (no loader thread, or a long wait), the source may leave the
+    block that was read while the stick answered: look again. */
+ for (int tries = 0; tries < 3 && doubles_read(p, e, peer, revision, &from) && from.playing; tries++) {
+  uint64_t first = doubles_frame(&from, doubles_lead(p, d), d->r->rate, d->r->frames);
+  if (d->r->cached && first >= d->r->begin && first < d->r->begin + CACHE) break;
+  (void)fill_cache(d->r, first); xz_stem_media_warm(d->r->media, first, 4u);
+ }
+ if (!doubles_read(p, e, peer, revision, &from)) { xz_xp_notice(p, "DOUBLES SOURCE CHANGED"); return; }
+ int range = from.tempo_range ? from.tempo_range : d->tempo_range;
+ if (!from.tempo_range) while (abs(from.tempo_x100) > range * 100 && range < 100) range = range < 10 ? 10 : range < 16 ? 16 : 100;
+ d->tempo_range = range; d->tempo_x100 = from.tempo_x100; d->tempo_revision++;
  d->tempo_position = (int32_t)((int64_t)d->tempo_x100 * XZ_EXTRA_TEMPO_SPAN / (d->tempo_range * 100));
  d->tempo_reset = 0; d->tempo_fader_known = 0;
- d->reverse = from->reverse; d->sync_rate = from->rate; d->sync_rate_active = 1;
- if (from->loop && from->loop_out > from->loop_in && from->loop_out <= d->r->frames) {
-  d->loop.in = from->loop_in; d->loop.out = from->loop_out; d->loop.has_in = d->loop.valid = d->loop.active = 1;
+ d->reverse = from.reverse; d->sync_rate = from.rate; d->sync_rate_active = 1;
+ if (from.loop && from.loop_out > from.loop_in && from.loop_out <= d->r->frames) {
+  d->loop.in = from.loop_in; d->loop.out = from.loop_out; d->loop.has_in = d->loop.valid = d->loop.active = 1;
  }
- jump(d, from->at_ms > 0 ? (uint64_t)(from->at_ms * d->r->rate / 1000.) : 0, now);
- if (from->playing) start(d, now);
+ jump(d, doubles_frame(&from, from.playing ? doubles_lead(p, d) : 0, d->r->rate, d->r->frames), now);
+ if (from.playing) start(d, now);
 }
 static void commit_async_load(struct xz_xp_players *p, struct deck *d, uint32_t now) {
  if (!atomic_load_explicit(&p->loader_ready[d->index], memory_order_acquire)) return;
@@ -2612,9 +2662,7 @@ static void commit_async_load(struct xz_xp_players *p, struct deck *d, uint32_t 
  xz_extra_order_retain(order); xz_extra_order_release(d->order); d->order = order;
  d->order_index = res->event.load.order_index; d->order_epoch = res->event.load.route_epoch;
  if (res->doubles) {
-  struct doubles_state from;
-  if (!doubles_read(p, &res->event, res->doubles_peer, res->doubles_source_rev, &from)) xz_xp_notice(p, "DOUBLES SOURCE CHANGED");
-  else doubles_take(d, &from, now);
+  doubles_join(p, d, &res->event, res->doubles_peer, res->doubles_source_rev, now);
  } else if (res->auto_play) {
   if (d->cue) { d->cue = d->auto_cue_at = 0; jump(d, 0, now); d->state = XZ_XP_CUED; }
   start(d, now);
@@ -4410,9 +4458,7 @@ static void command(struct xz_xp_players *p, struct deck *d, const struct xz_ext
   source.deck=d->index;
   if(p->loader_running){submit_async_load(p,d,&source,source.load.media_generation!=0,0,1,peer,source_revision,0);return;}
   if(!load(p,d,&source,now,source.load.media_generation!=0))return;
-  struct doubles_state from;
-  if(!doubles_read(p,&source,peer,source_revision,&from)){xz_xp_notice(p,"DOUBLES SOURCE CHANGED");return;}
-  doubles_take(d,&from,now);
+  doubles_join(p,d,&source,peer,source_revision,now);
   return;
  }
  if(e->kind==XZ_EXTRA_IN_HOT_CUE&&d->pad_mode==XZ_EXTRA_PAD_CALL){

@@ -425,14 +425,15 @@ int xz_runtime_beat_jump(int deck,int beats) {
     return result;
 }
 
-/* Private test control, on the established native UI owner thread only. */
+/* Stock's seek (3, ms) and PLAY/PAUSE (1; value 0 pause, 1 as the PLAY key, 2 play at full speed at once: without the
+   VINYL SPEED ADJUST spin-up, as stock starts its own duplicate, 0x4f36c). On the established native UI owner thread only. */
 int xz_runtime_bench_transport(int deck,int operation,int32_t value){
  static const unsigned char play_pause_code[32]={0xf0,0x47,0x2d,0xe9,0x01,0x50,0xa0,0xe1,0xa8,0x70,0x9f,0xe5,0x02,0x40,0xa0,0xe1,0x03,0x60,0xa0,0xe1,0x20,0x80,0xdd,0xe5,0x00,0x00,0x97,0xe5,0x00,0x00,0x50,0xe3};
  static const unsigned char seek_code[32]={0xf0,0x41,0x2d,0xe9,0x01,0x50,0xa0,0xe1,0x98,0x60,0x9f,0xe5,0x02,0x40,0xa0,0xe1,0x00,0x00,0x96,0xe5,0x00,0x00,0x50,0xe3,0x03,0x00,0x00,0x0a,0x05,0x10,0xa0,0xe1};
  static const unsigned char get_code[32]={0xf8,0x40,0x2d,0xe9,0x01,0x50,0xa0,0xe1,0x90,0x40,0x9f,0xe5,0x00,0x00,0x94,0xe5,0x00,0x00,0x50,0xe3,0x02,0x00,0x00,0x0a,0x05,0x10,0xa0,0xe1,0xf8,0x40,0xbd,0xe8};
  if(!installed||observer||!native.verified||(unsigned)deck>=2)return -1;
  if(operation!=1&&operation!=3)return -2;
- if((operation==1&&(value<0||value>1))||(operation==3&&value<0))return -2;
+ if((operation==1&&(value<0||value>2))||(operation==3&&value<0))return -2;
  if(pthread_mutex_trylock(&cue_mutex))return -3;
  int blocked=native.input_blocked[deck];pthread_mutex_unlock(&cue_mutex);
  if(blocked)return -4;
@@ -451,12 +452,27 @@ int xz_runtime_bench_transport(int deck,int operation,int32_t value){
   if(!*(volatile uint32_t *)(uintptr_t)0x10e9688u)return -7;
   int playing=((int(*)(void*,int))(uintptr_t)0x400b0u)(NULL,deck);
   if(playing!=0&&playing!=1)return -8;
-  if(playing==value)return 0;
+  if(playing==(value!=0))return 0;
  }
  if(!*(volatile uint32_t *)(uintptr_t)0x10e9688u)return -7;
  int accepted=operation==3?((int(*)(void*,int,int32_t))address)(NULL,deck,value):
-  ((int(*)(void*,int,int,int,int))address)(NULL,deck,value?0:1,1,0);
+  ((int(*)(void*,int,int,int,int))address)(NULL,deck,value?0:1,value!=2,0);
  return accepted?0:-6;
+}
+/* SYNC of DECK 1/2 as its key sets it (ui::PlayerInnards::onKey_Sync, 0x28be28): on 1/0 sets it, -1 reads it. Returns
+   the state before (0/1), negative when refused. Same thread and singleton rule as above. */
+int xz_runtime_deck_sync(int deck,int on){
+ static const unsigned char set_code[32]={0xf0,0x41,0x2d,0xe9,0x01,0x50,0xa0,0xe1,0x98,0x60,0x9f,0xe5,0x02,0x40,0xa0,0xe1,0x00,0x00,0x96,0xe5,0x00,0x00,0x50,0xe3,0x03,0x00,0x00,0x0a,0x05,0x10,0xa0,0xe1};
+ static const unsigned char get_code[32]={0xf8,0x40,0x2d,0xe9,0x01,0x50,0xa0,0xe1,0x90,0x40,0x9f,0xe5,0x00,0x00,0x94,0xe5,0x00,0x00,0x50,0xe3,0x02,0x00,0x00,0x0a,0x05,0x10,0xa0,0xe1,0xf8,0x40,0xbd,0xe8};
+ unsigned char code[32];uint32_t tail;
+ if(!installed||observer||!native.verified||(unsigned)deck>=2||on< -1||on>1)return -1;
+ if(xz_read_memory(0x4617cu,code,sizeof code)||memcmp(code,get_code,sizeof code)||xz_read_memory(0x4619cu,&tail,4)||tail!=0xea0016b2u||
+    xz_read_memory(0x460c4u,code,sizeof code)||memcmp(code,set_code,sizeof code)||xz_read_memory(0x460ecu,&tail,4)||tail!=0xea0016dau)return -5;
+ if(!*(volatile uint32_t *)(uintptr_t)0x10e9688u)return -7;
+ int was=((int(*)(void*,int))(uintptr_t)0x4617cu)(NULL,deck);
+ if(was!=0&&was!=1)return -8;
+ if(on>=0&&on!=was)((void(*)(void*,int,int))(uintptr_t)0x460c4u)(NULL,deck,on);
+ return was;
 }
 
 /* DECK 3 / DECK 4 (deck_select.h). The firmware's key task and the global key hook both route here. */

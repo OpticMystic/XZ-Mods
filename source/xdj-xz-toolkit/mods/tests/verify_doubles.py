@@ -1,10 +1,14 @@
 """Instant Doubles between DECK 1/2 and DECK 3/4 (manual p.65), both directions, on host, ASan/UBSan, TSan and ARM.
 
 Usage: python mods/tests/verify_doubles.py --out FOLDER
-test_doubles_player.c runs the real DECK 3/4 player, test_doubles_shell.c the real shell runtime. Needs gcc,
+test_doubles_player.c runs the real DECK 3/4 player, test_doubles_landing.c measures where its copy is heard against the
+master, test_doubles_shell.c runs the real shell runtime against a stock deck. Needs gcc,
 arm-linux-gnueabi-gcc and qemu-arm (WSL Ubuntu on Windows). Nothing touches a device.
 """
 import argparse
+import math
+import struct
+import wave
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
@@ -24,6 +28,15 @@ from shell_sources import SHELL_SOURCES  # noqa: E402
 data = args.out / 'data'
 data.mkdir(exist_ok=True)
 fixtures(data)
+# The landing test needs room to play: the same set with a 20 s track.
+long_data = args.out / 'data-long'
+long_data.mkdir(exist_ok=True)
+fixtures(long_data)
+with wave.open(str(long_data / '44100.wav'), 'wb') as output:
+    output.setnchannels(2)
+    output.setsampwidth(2)
+    output.setframerate(44100)
+    output.writeframes(b''.join(struct.pack('<hh', v, v) for v in (round(16384 * math.sin(2 * math.pi * 440 * n / 44100)) for n in range(20 * 44100))))
 
 
 def linux(path):
@@ -57,16 +70,17 @@ def case(job):
              '-Wno-misleading-indentation', '-Wno-format-truncation', '-I' + linux(root), *SANITIZE[target]]
     obj, binary = linux(args.out / f'{test}-{target}.o'), linux(args.out / f'{test}-{target}')
     source = linux(root / f'tests/test_doubles_{test}.c')
-    if test == 'player':
-        run([*flags, '-DXZ_XP_TEST_RENDER_HOOK', source, *(linux(root / name) for name in PLAYER), '-pthread', '-lm', '-o', binary])
-        return f'{test} {target}: ' + run([*runner, binary, linux(data)])
+    if test in ('player', 'landing'):
+        wrap = ['-Wl,--wrap=xz_stem_media_read,--wrap=xz_stem_media_warm'] if test == 'landing' else []
+        run([*flags, *wrap, '-DXZ_XP_TEST_RENDER_HOOK', source, *(linux(root / name) for name in PLAYER), '-pthread', '-lm', '-o', binary])
+        return f'{test} {target}: ' + run([*runner, binary, linux(long_data if test == 'landing' else data)])
     run([*flags, '-c', source, '-o', obj])
     run([prefix + 'objcopy', '--remove-section=.init_array', '--remove-section=.fini_array', obj])
     run([*flags, '-Wl,--gc-sections', obj, *(linux(root / name) for name in SHELL), '-pthread', '-ldl', '-lm', '-o', binary])
     return f'{test} {target}: ' + run([*runner, binary])
 
 
-jobs = [('player', t) for t in ('host', 'asan', 'tsan', 'arm')] + [('shell', t) for t in ('host', 'asan', 'arm')]
+jobs = [(test, t) for test in ('player', 'landing') for t in ('host', 'asan', 'tsan', 'arm')] + [('shell', t) for t in ('host', 'asan', 'arm')]
 jobs = [job for job in jobs if args.only in '-'.join(job)]
 with ThreadPoolExecutor(len(jobs)) as pool:
     for line in pool.map(case, jobs):
