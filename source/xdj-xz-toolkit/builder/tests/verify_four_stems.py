@@ -157,6 +157,9 @@ def main():
                 if rate == 44100 and channels == 2 and frames > 250000:  # The playback test reads the track as stereo.
                     print('  ' + player(source, '4').stdout.decode().strip())
 
+            timings = engines.read_timings()
+            assert engines.FOUR_STEM_PUBLISH_KEY in timings and 'publish/44100' not in timings, timings
+
             # The same track with three stems again: OverCue stems, and no leftover set.
             source = usb / paths[1][1:]
             engine.stems = music(cases[0][3], 44100, 1)

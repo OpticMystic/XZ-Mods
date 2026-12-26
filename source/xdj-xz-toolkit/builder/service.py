@@ -94,11 +94,12 @@ def _as_wav(path,target,job):
 
 def prepare_four_stems(track,parts,separation_id,job,work,mix):
     """The separated vocals, bass and remainder as one four-stem set: only the XDJ-XZ reads it, at 44.1 kHz."""
+    import time
     from . import four_stems,stem_estimate
-    from .engines import data_root
+    from .engines import data_root,record_publish_timing
     from .stem_import import import_python
     if usb.sha(track.source)!=track.sha256:raise ValueError('The track changed while stems were being prepared')
-    packed=work/'four-stems'
+    started=time.time();packed=work/'four-stems'
     job.progress('render','Encoding four stems for the XDJ-XZ. Your original track is unchanged.')
     argv=[import_python(job,resources()),'-I',resources()/'inference'/'four_stem_pack.py','--mix',mix,'--output-dir',packed]
     for option,name in (('vocals','vocals'),('other','harmonics'),('bass','bass')):
@@ -106,6 +107,7 @@ def prepare_four_stems(track,parts,separation_id,job,work,mix):
     job.run(argv)
     receipt=four_stems.publish(track.usb_root,track.file_path,track.source,track.sha256,packed,separation_id,VERSION,job,resources())
     stem_estimate.observe_four_stems(receipt['stored_bytes'],receipt['frames'],data_root())
+    record_publish_timing(track.frames,time.time()-started,four=True)
     return {'format':four_stems.FORMAT,'beta':True,'usb_root':str(track.usb_root),'file_path':track.file_path,
         'track_id':track.track_id,**receipt,'alignment_verified':False,'separation_id':separation_id}
 

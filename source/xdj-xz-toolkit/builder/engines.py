@@ -222,6 +222,7 @@ TEST_SECONDS=30
 PUBLISH_KEY='publish/any'
 # Publish timings per stem sample rate. 'publish/any' predates 44.1 kHz stems, so it holds the 96 kHz runs.
 PUBLISH_KEYS={96000:PUBLISH_KEY,44100:'publish/44100'}
+FOUR_STEM_PUBLISH_KEY='publish/four-stems'
 PUBLISH_PRIOR_RATE=0.2
 
 def machine_facts():
@@ -252,27 +253,28 @@ def machine_facts():
     except (OSError,ValueError,AttributeError):pass
     return {'cpu_name':name,'cpu_cores':os.cpu_count() or 0,'ram_bytes':ram}
 
-def record_publish_timing(frames,seconds,sample_rate=44100):
+def record_publish_timing(frames,seconds,sample_rate=44100,four=False):
     """Seconds per source second for the role render, FLAC pages, verification and waveforms at one stem
-    sample rate, last TIMING_RUNS runs."""
-    if not frames or seconds<=0 or sample_rate not in PUBLISH_KEYS:return
-    store=read_timings();entry=store.setdefault(PUBLISH_KEYS[sample_rate],{'rates':[]})
+    sample rate, or for encoding, writing and checking four stems, last TIMING_RUNS runs."""
+    key=FOUR_STEM_PUBLISH_KEY if four else PUBLISH_KEYS.get(sample_rate)
+    if not frames or seconds<=0 or key is None:return
+    store=read_timings();entry=store.setdefault(key,{'rates':[]})
     entry['rates']=(entry.get('rates',[])+[seconds/(frames/44100)])[-TIMING_RUNS:];entry['updated']=time.time()
     path=timing_store();temporary=path.with_suffix('.tmp')
     temporary.write_text(json.dumps(store,indent=2),encoding='utf-8');os.replace(temporary,path)
 
-def estimate_publish_seconds(frames,sample_rate=44100):
-    """Until this computer has timed a 44.1 kHz run, its 96 kHz runs stand in: they take longer, so the
-    first estimates err high rather than low."""
+def estimate_publish_seconds(frames,sample_rate=44100,four=False):
+    """Until this computer has timed a 44.1 kHz run, its 96 kHz runs stand in, and for four stems its three-stem
+    runs: they take longer, so the first estimates err high rather than low."""
     store=read_timings()
-    for key in (PUBLISH_KEYS.get(sample_rate,PUBLISH_KEY),PUBLISH_KEY):
+    for key in (*([FOUR_STEM_PUBLISH_KEY] if four else []),PUBLISH_KEYS.get(sample_rate,PUBLISH_KEY),PUBLISH_KEY):
         rates=store.get(key,{}).get('rates')
         if rates:return statistics.median(rates)*frames/44100
     return PUBLISH_PRIOR_RATE*frames/44100
 
 def estimate_track_seconds(preset,frames,device=None,include_load=False,rate=44100,parts=('vocals','harmonics')):
     """Expected wall-clock for one track through separation and publication at stem sample rate ``rate``."""
-    return estimate_separation_seconds(preset,frames,device,include_load,parts)+estimate_publish_seconds(frames,rate)
+    return estimate_separation_seconds(preset,frames,device,include_load,parts)+estimate_publish_seconds(frames,rate,'bass' in parts)
 
 def last_test_seconds():
     try:return json.loads((data_root()/'engine-test.json').read_text(encoding='utf-8')).get('seconds')

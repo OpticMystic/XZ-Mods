@@ -112,6 +112,15 @@ class TimingStoreTests(DataRootTest):
         self.assertAlmostEqual(engines.estimate_separation_seconds('balanced', FRAMES, device='cuda', parts=parts), 56.0)
         self.assertAlmostEqual(engines.estimate_separation_seconds('balanced', FRAMES, device='cuda'), before)
 
+    def test_four_stems_are_written_faster_than_the_three_stem_mixes(self):
+        parts = ('vocals', 'harmonics', 'bass')
+        engines.record_publish_timing(FRAMES, 0.2 * 180)
+        self.assertAlmostEqual(engines.estimate_publish_seconds(FRAMES, four=True), 0.2 * 180)
+        engines.record_publish_timing(FRAMES, 0.05 * 180, four=True)
+        self.assertAlmostEqual(engines.estimate_publish_seconds(FRAMES), 0.2 * 180)
+        self.assertAlmostEqual(engines.estimate_track_seconds('fast', FRAMES, 'cuda', parts=parts),
+                               engines.estimate_separation_seconds('fast', FRAMES, 'cuda', False, parts) + 0.05 * 180)
+
 
 class PlannedDeviceTests(DataRootTest):
     def marker(self, preset, device, mtime):
