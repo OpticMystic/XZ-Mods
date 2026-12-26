@@ -8,6 +8,10 @@
 #define FAAD_DISABLE_DRC
 #define FAAD_DISABLE_DAB
 #define COMMON_PREFIX faad_
+/* A C library in strict mode hides M_PI, and stb_vorbis then leaves its own behind, in single precision. The decoder's
+ * tables need it whole: with that one, one sample in two thousand was rounded the other way than in the desktop app. */
+#undef M_PI
+#define M_PI 3.14159265358979323846
 #include "vendor/faad3/sfb_tables.c"
 #include "vendor/faad3/fft.c"
 #include "vendor/faad3/bits.c"

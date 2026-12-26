@@ -739,7 +739,13 @@ static int file_estimate(struct xz_oc_stream *s,const struct deck_capture *captu
                           double *scale_out,double *score_out,int *missing){
     if(!s->live&&!s->file_shift&&(xz_stem_media_lossless(s->media)||(xz_stem_media_aac(s->media)&&whole_length(s)))){
         int got=align_estimate_within(s,capture,FILE_REACH,offset_out,scale_out,score_out,missing);
-        if(got<0||*missing||(got&&fabs(*offset_out)<=1))return got;
+        if(got<0||*missing)return got;
+        if(got&&fabs(*offset_out)<=1){
+            /* Low-bitrate AAC holds bands of noise the decoder makes up, other noise after a seek than when the set was
+               made. That blurs the match by a fraction of a frame; the place itself is known. */
+            if(xz_stem_media_aac(s->media)&&fabs(*offset_out)<=0.5)*offset_out=0;
+            return got;
+        }
     }
     return align_estimate(s,capture,offset_out,scale_out,score_out,missing);
 }

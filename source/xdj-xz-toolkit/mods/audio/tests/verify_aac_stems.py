@@ -134,7 +134,7 @@ def make(root, helper):
     count = -(-(len(full) // 2) * 44100 // 48000) * 2
     resampled = samples((run([*FFMPEG, '-i', wide / 'decoded.wav', '-ar', 44100, '-f', 's16le', 'pipe:1']) + bytes(8192))[:count * 2])
     bundle(wide, split(resampled), name='full.m4a')
-    case('48 kHz', wide, 'play', wide / 'deck.s16', '-', 0, 60, 'quick')
+    case('48 kHz', wide, 'play', wide / 'deck.s16', '-', 0, 0, 'quick')
     # Low bitrate with noise substitution, whose noise differs on every decoder: ffmpeg's stands in for the stock deck.
     low = root / 'low'
     tone = run([*FFMPEG, '-f', 'lavfi', '-i', 'aevalsrc=0.3*sin(440*t*(1+t/9))+0.05*random(0)|0.3*sin(557*t*(1+t/7))+0.05*random(1):s=44100:d=11',
@@ -143,7 +143,7 @@ def make(root, helper):
     bundle(low, split(full), name='full.m4a')
     run([*FFMPEG, '-ignore_editlist', 1, '-i', path, '-map', '0:a:0', '-c', 'copy', '-f', 'adts', low / 'units.adts'])
     (low / 'deck.s16').write_bytes(run([*FFMPEG, '-i', low / 'units.adts', '-f', 's16le', 'pipe:1']))
-    case('low bitrate, noise substitution', low, 'play', low / 'deck.s16', '-', 0, 50, 'any')
+    case('low bitrate, noise substitution', low, 'play', low / 'deck.s16', '-', 0, 0, 'any')
     # The file is another one: by its size at the open, by its hash once the stems play.
     grown = root / 'grown'
     shutil.copytree(app, grown)

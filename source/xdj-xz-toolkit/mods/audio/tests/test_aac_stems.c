@@ -32,6 +32,17 @@ static int16_t *load(const char *path, size_t *count) {
     *count = (size_t)bytes / 4; return pcm;
 }
 static struct xz_oc_status status(void) { struct xz_oc_status now; xz_oc_stream_status(s, &now); return now; }
+/* What decks 3 and 4 decode is what the desktop app decoded for the set, bit for bit. */
+static void same_decode(const char *path) {
+    struct xz_stem_media *m = xz_stem_media_open(path, XZ_STEM_MEDIA_STOCK_GRID); assert(m);
+    static float pcm[4096 * 2];
+    for (size_t at = 0, n; at < frames; at += n) {
+        n = frames - at < 4096 ? frames - at : 4096;
+        assert(!xz_stem_media_read(m, (int64_t)at, n, pcm));
+        for (size_t i = 0; i < n * 2; i++) assert(pcm[i] * 32768.f == deck[at * 2 + i]);
+    }
+    xz_stem_media_close(m);
+}
 /* One block of the deck through the mix. The largest error against want (what must be heard), in LSB of 16 bits. */
 static float block(int64_t at, const float levels[3], const int16_t *want) {
     float pcm[BLOCK * 2], worst = 0;
@@ -123,6 +134,7 @@ int main(int argc, char **argv) {
         assert(argc == 8);
         size_t count = 0;
         if (strcmp(argv[4], "-")) { rest = load(argv[4], &count); assert(count == frames); }
+        if (rest) same_decode(argv[2]);
         open_deck(argv[2], 1); play(argv[5], argv[6], !strcmp(argv[7], "quick"));
         puts("PASS deck 1/2 stems of an M4A");
     }
