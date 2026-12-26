@@ -42,6 +42,18 @@ int main(int argc,char **argv){
         xz_oc_stream_close(stream);puts("PASS OverCue priority with a matching AZ set present");return 0;
     }
     struct xz_foreign_stems *set=xz_foreign_open(argv[1],error,sizeof(error));
+    if(!strcmp(argv[2],"export")){  /* Every frame of every role, block by block: role 0 first. */
+        if(!set){fprintf(stderr,"Open failed: %s\n",error);return 4;}
+#ifdef _WIN32
+        assert(_setmode(_fileno(stdout),_O_BINARY)!=-1);
+#endif
+        uint64_t frames=xz_foreign_frames(set);float out[BLOCK*2];
+        for(unsigned r=0;r<xz_foreign_stem_count(set);r++)for(uint64_t at=0;at<frames;at+=BLOCK){
+            size_t n=frames-at<BLOCK?(size_t)(frames-at):BLOCK;
+            assert(!xz_foreign_read(set,1u<<r,(int64_t)at,n,out));
+            if(fwrite(out,sizeof(float),n*2,stdout)!=n*2)return 5;
+        }xz_foreign_close(set);return 0;
+    }
     if(!strcmp(argv[2],"reject")){if(set){fprintf(stderr,"Unexpected accepted fixture\n");xz_foreign_close(set);return 3;}puts(error);return 0;}
     if(!set){fprintf(stderr,"Open failed: %s\n",error);return 4;}
     unsigned count=(unsigned)atoi(argv[2]);assert(xz_foreign_stem_count(set)==count);assert(xz_foreign_rate(set)==44100);

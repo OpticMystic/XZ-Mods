@@ -65,8 +65,8 @@ def _error_code(exc):
 class BatchClock:
     """Time left for the batch from this machine's learned rates and each running track's overall progress."""
 
-    def __init__(self, preset, items, frames_by_id, rate=overcue_writer.DEFAULT_SAMPLE_RATE):
-        self.preset, self.items, self.frames_by_id, self.rate = preset, items, frames_by_id, rate
+    def __init__(self, preset, items, frames_by_id, rate=overcue_writer.DEFAULT_SAMPLE_RATE, parts=('vocals', 'harmonics')):
+        self.preset, self.items, self.frames_by_id, self.rate, self.parts = preset, items, frames_by_id, rate, parts
         self.device = None
 
     def seconds(self):
@@ -76,7 +76,7 @@ class BatchClock:
                 continue
             frames = self.frames_by_id.get(item['id'], 0)
             try:
-                estimate = engines.estimate_track_seconds(self.preset, frames, self.device, include_load=not loaded, rate=self.rate)
+                estimate = engines.estimate_track_seconds(self.preset, frames, self.device, include_load=not loaded, rate=self.rate, parts=self.parts)
             except ValueError:
                 return None
             loaded = True
@@ -164,7 +164,8 @@ def generate(request, job, resources):
     items = [{'id': str(track['id']), 'title': _short(track['title'], 80),
               'artist': _short(track['artist'], 40), 'state': 'queued', 'stage': 'waiting'} for track in tracks]
     current = None
-    clock = BatchClock(preset, items, {str(track['id']): int(track['duration'] * 44100) for track in tracks}, rate)
+    clock = BatchClock(preset, items, {str(track['id']): int(track['duration'] * 44100) for track in tracks}, rate,
+                       four_stems.PARTS if count == 4 else ('vocals', 'harmonics'))
     try:
         job.progress('batch', f'{len(items)} tracks queued', eta_seconds=clock.seconds(), batch=_report(items, eta=clock.seconds()))
         with engines.Engine(preset, job, resources) as engine:

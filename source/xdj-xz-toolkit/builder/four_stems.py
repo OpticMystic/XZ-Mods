@@ -27,6 +27,7 @@ ROLES = ("drums", "other", "vocals", "bass")
 FILES = {role: f"{role}.ogg" for role in ROLES}
 SAMPLE_RATE = 44100
 COUNTS = (3, 4)
+PARTS = ("vocals", "harmonics", "bass")  # What the separation is asked for; drums are what is left of the track.
 NAME = re.compile(r"[0-9a-f]{16}")
 STAGING = ".xz-mods-staging-"
 REPLACED = ".xz-mods-replaced-"

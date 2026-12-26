@@ -14,6 +14,8 @@ import wave
 
 import numpy as np
 
+from builder import engines
+
 ADAPTER = Path(__file__).resolve().parents[1] / "inference.py"
 spec = importlib.util.spec_from_file_location("xz_builder_inference", ADAPTER)
 inference = importlib.util.module_from_spec(spec)
@@ -208,19 +210,23 @@ class PostprocessTests(unittest.TestCase):
         np.testing.assert_allclose(audio["harmonics"], other, atol=1e-4)
         np.testing.assert_allclose(mix - audio["vocals"] - audio["harmonics"] - audio["bass"], drums, atol=2e-4)
 
-    def test_bass_comes_from_a_model_the_preset_already_runs(self):
+    def test_bass_comes_from_a_model_trained_on_all_four_sources(self):
         registry = inference.manifest()
-        for preset, model in (("balanced", "htdemucs-ft-drums"), ("fast", "htdemucs"), ("umxhq", "umxhq")):
+        for preset, extra in (("balanced", True), ("fast", False), ("umxhq", False)):
             session = object.__new__(inference.Session)
             session.registry, session.preset_id, session.preset = registry, preset, registry["presets"][preset]
             three = session.passes_for(["vocals", "harmonics"])
             four = session.passes_for(["vocals", "harmonics", "bass"])
             self.assertEqual(three, registry["presets"][preset]["passes"])
-            self.assertEqual([{k: v for k, v in item.items() if k != "also"} for item in four], three)
-            self.assertEqual([item["model"] for item in four if item.get("also") == ["bass"]], [model])
-        session.preset = {"passes": [{"model": "melband-roformer-kj-vocals", "sources": ["vocals", "drums"]}]}
-        with self.assertRaisesRegex(ValueError, "bass"):
-            session.passes_for(["vocals", "bass"])
+            # Vocals and drums always come from the preset's own passes.
+            self.assertEqual([[s for s in item["sources"] if s != "bass"] for item in four[:len(three)]], [item["sources"] for item in three])
+            self.assertEqual([item["model"] for item in four if "bass" in item["sources"]], ["umxhq" if preset == "umxhq" else "htdemucs"])
+            self.assertEqual(len(four), len(three) + extra)
+            self.assertEqual(session.passes_for(["vocals", "harmonics"]), three)
+            # The app fetches exactly the weights this adds.
+            self.assertEqual(engines.bass_weights(registry, preset), registry["separators"]["htdemucs"]["weights"] if extra else [])
+        self.assertEqual(inference.PARTS[2], "bass")
+        self.assertLessEqual({inference.BASS_PASS["model"]}, set(inference.FOUR_SOURCE_MODELS))
 
     def test_a_pass_estimates_bass_only_when_asked(self):
         mix = np.arange(74, dtype=np.float32).reshape(37, 2) / 100
@@ -230,11 +236,10 @@ class PostprocessTests(unittest.TestCase):
         session.registry, session.device = registry, "cpu"
         session.separator = lambda name, progress: model
         progress = inference.Progress(lambda event: None, registry["presets"]["fast"]["passes"], registry)
-        for also, names in (({}, {"vocals", "drums"}), ({"also": ["bass"]}, {"vocals", "drums", "bass"})):
-            item = {"model": "htdemucs", "sources": ["vocals", "drums"], **also}
-            estimates = session.run_pass(item, mix, None, progress, {"load_seconds": 0, "separate_seconds": 0})
-            self.assertEqual(set(estimates), names)
-            np.testing.assert_allclose(estimates["drums"], mix * 0.5, atol=1e-6)
+        for sources in (["vocals", "drums"], ["vocals", "drums", "bass"], ["bass"]):
+            estimates = session.run_pass({"model": "htdemucs", "sources": sources}, mix, None, progress, {"load_seconds": 0, "separate_seconds": 0})
+            self.assertEqual(list(estimates), sources)
+            np.testing.assert_allclose(estimates[sources[-1]], mix * (0.25 if sources[-1] == "bass" else 0.5), atol=1e-6)
 
     def test_invalid_shapes_nonfinite_and_budget(self):
         mix = np.zeros((3, 2))
@@ -302,6 +307,9 @@ class PostprocessTests(unittest.TestCase):
             self.assertEqual([s["name"] for s in drums["stems"]], ["drums", "harmonics"])
             four = inference.write_output(root / "four", {**parts, "bass": parts["vocals"]}, 3, "fast", registry, {}, "x", "cpu")
             self.assertEqual([s["name"] for s in four["stems"]], ["harmonics", "vocals", "bass"])
+            extra = inference.write_output(root / "extra", {**parts, "bass": parts["vocals"]}, 3, "balanced", registry, {"numpy": "test"}, "a"*64, "cuda", [inference.BASS_PASS])
+            self.assertEqual(set(extra["identity"]["model_hashes"]), {*a["identity"]["model_hashes"], "955717e8-8726e21a.th"})
+            self.assertNotEqual(extra["model_id"], a["model_id"])
             with self.assertRaisesRegex(ValueError, "bounded"):
                 inference.write_output(root / "bad", {"other": parts["vocals"]}, 3, "fast", registry, {}, "x", "cpu")
 

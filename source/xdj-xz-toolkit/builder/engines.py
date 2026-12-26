@@ -145,6 +145,15 @@ def preset_artifacts(catalog,preset):
         if record.get('code'):code[record['code']]=catalog['code'][record['code']]
     return weights,code
 
+# As in inference.py: a model of the preset that separates bass well, or one more model for four stems.
+FOUR_SOURCE_MODELS=('htdemucs','umxhq')
+BASS_MODEL='htdemucs'
+
+def bass_weights(catalog,preset):
+    """Weight files a preset needs beyond its own to give bass a stem of its own."""
+    if any(item['model'] in FOUR_SOURCE_MODELS for item in catalog['presets'][preset]['passes']):return []
+    return list(catalog['separators'][BASS_MODEL]['weights'])
+
 def plan_engine_setup(request,job,resources):
     """What setup would install for this preset on this machine, before anything is downloaded.
 
@@ -185,7 +194,10 @@ def plan_engine_setup(request,job,resources):
         presets.append({'id':candidate,'name':definition.get('title',candidate),
             'installed':runtime_ready and previous.get('registry_sha256')==identity and previous.get('torch_flavour')==accelerator['torch_flavour']
                         and not model_bytes and not code_missing,
-            'download_bytes':model_bytes,'marker_time':marker.stat().st_mtime if marker.is_file() else 0,
+            'download_bytes':model_bytes,
+            'four_stem_download_bytes':sum(catalog['models'][name]['bytes'] for name in bass_weights(catalog,candidate)
+                                           if not artifact_present(catalog['models'][name],base/'models')),
+            'marker_time':marker.stat().st_mtime if marker.is_file() else 0,
             'seconds_per_track':round(estimate_track_seconds(candidate,TRACK_FRAMES,accelerator['device']))})
     ready=[entry for entry in presets if entry['installed']]
     installed_preset=max(ready,key=lambda entry:entry['marker_time'])['id'] if ready else None
@@ -258,9 +270,9 @@ def estimate_publish_seconds(frames,sample_rate=44100):
         if rates:return statistics.median(rates)*frames/44100
     return PUBLISH_PRIOR_RATE*frames/44100
 
-def estimate_track_seconds(preset,frames,device=None,include_load=False,rate=44100):
+def estimate_track_seconds(preset,frames,device=None,include_load=False,rate=44100,parts=('vocals','harmonics')):
     """Expected wall-clock for one track through separation and publication at stem sample rate ``rate``."""
-    return estimate_separation_seconds(preset,frames,device,include_load)+estimate_publish_seconds(frames,rate)
+    return estimate_separation_seconds(preset,frames,device,include_load,parts)+estimate_publish_seconds(frames,rate)
 
 def last_test_seconds():
     try:return json.loads((data_root()/'engine-test.json').read_text(encoding='utf-8')).get('seconds')
@@ -378,15 +390,19 @@ def planned_device(preset=None):
         except ValueError:continue
     return 'cpu'
 
-def estimate_separation_seconds(preset,frames,device=None,include_load=True):
-    """Median of this machine's recent runs for the preset and device, or the registry prior before any run."""
+def estimate_separation_seconds(preset,frames,device=None,include_load=True,parts=('vocals','harmonics')):
+    """Median of this machine's recent runs for the preset and device, or the registry prior before any run.
+    Until this machine has timed a bass run, its three-stem figure stands in, raised by the cost of the extra pass."""
     catalog=registry()
     if preset not in catalog['presets']:raise ValueError('Unknown separation preset')
     device=device or planned_device(preset)
-    definition=catalog['presets'][preset];entry=read_timings().get(f'{preset}/{device}',{})
+    definition=catalog['presets'][preset];store=read_timings();entry=store.get(timing_key(preset,device,parts),{});scale=1
+    if 'bass' in parts and not entry.get('rates'):
+        entry=store.get(f'{preset}/{device}',{});passes=sum(catalog['separators'][item['model']]['cost'] for item in definition['passes'])
+        if bass_weights(catalog,preset):scale+=catalog['separators'][BASS_MODEL]['cost']/passes
     rate=statistics.median(entry['rates']) if entry.get('rates') else definition['prior_seconds_per_source_second'].get(device,definition['prior_seconds_per_source_second']['cpu'])
     load=statistics.median(entry['loads']) if entry.get('loads') else definition['prior_load_seconds'].get(device,definition['prior_load_seconds']['cpu'])
-    return rate*frames/44100+(load if include_load else 0)
+    return scale*(rate*frames/44100+(load if include_load else 0))
 
 def cpu_threads():return str(max(1,min(8,(os.cpu_count() or 2)//2)))
 
@@ -394,7 +410,7 @@ class Engine:
     """One set-up runtime and one worker process; models stay loaded for every track separated through it."""
     def __init__(self,preset,job,resources,locked=False):
         self.preset,self.job,self.resources=preset,job,resources
-        self.lock=None if locked else engine_lock();self.worker=None;self.state=None
+        self.lock=None if locked else engine_lock();self.worker=None;self.state=None;self.bass_ready=False
     def __enter__(self):
         if self.lock:self.lock.__enter__()
         try:
@@ -421,6 +437,11 @@ class Engine:
             if event.get('event')=='progress':
                 stage=event.get('stage','separate');details={key:event[key] for key in ('pct','overall','device','fallback') if key in event}
                 self.job.progress(stage,event.get('message',''),**details)
+        if 'bass' in parts and not self.bass_ready:
+            catalog=registry()
+            for name in bass_weights(catalog,self.preset):
+                self.job.progress('models','Checking the model for the bass stem');download(catalog['models'][name],Path(self.state['models']),self.job)
+            self.bass_ready=True
         final=self.worker.request({'op':'separate','input':str(source_wav),'output_dir':str(output_dir),'parts':list(parts)},forward)
         if final['event']!='done':raise RuntimeError(final.get('error','Separation failed'))
         result=json.loads(Path(final['result']).read_text(encoding='utf-8'))
@@ -449,8 +470,8 @@ def separate(request,job,resources,engine=None):
 
 def _separate(track,request,job,engine):
     from .overcue_writer import requested_rate
-    from .four_stems import requested_count
-    rate=requested_rate(request);names=('vocals','harmonics','bass') if requested_count(request)==4 else ('vocals','harmonics')
+    from .four_stems import PARTS,requested_count
+    rate=requested_rate(request);names=PARTS if requested_count(request)==4 else ('vocals','harmonics')
     require_scratch(track.frames,rate)
     with tempfile.TemporaryDirectory(prefix='xz-separate-',dir=data_root()) as temporary:
         temporary=Path(temporary)

@@ -32,8 +32,10 @@ MAX_FRAMES = (4096 * 131072 // 4) * 147 // 320
 IO_FRAMES = 65536
 STAGE_WEIGHTS = {"load-model": 5, "separate": 85, "postprocess": 10}
 PARTS = ("vocals", "drums", "bass", "harmonics")
-# These models put out all four sources in one run, so bass costs no further pass and no further download.
-FOUR_SOURCE_FAMILIES = ("htdemucs", "umx")
+# Bass needs a model trained on all four sources alike. A checkpoint fine-tuned on drums also puts out a bass, but a
+# far weaker one, so a preset without such a model gets one more pass. engines.py downloads that model's weights.
+FOUR_SOURCE_MODELS = ("htdemucs", "umxhq")
+BASS_PASS = {"model": "htdemucs", "sources": ["bass"]}
 
 
 class DiskBuffers:
@@ -427,16 +429,15 @@ class Session:
             if needed & set(item["sources"]):
                 selected.append(item)
                 needed -= set(item["sources"])
-        if "bass" in parts:
-            # Taken from the last selected pass that can give it: the drums model in every preset.
-            for index in reversed(range(len(selected))):
-                if self.registry["separators"][selected[index]["model"]]["family"] in FOUR_SOURCE_FAMILIES:
-                    selected[index] = {**selected[index], "also": ["bass"]}
-                    break
-            else:
-                needed.add("bass")
         if needed:
             raise ValueError(f"Preset {self.preset_id} cannot produce {sorted(needed)}")
+        if "bass" in parts:
+            for index, item in enumerate(selected):
+                if item["model"] in FOUR_SOURCE_MODELS:
+                    selected[index] = {**item, "sources": [*item["sources"], "bass"]}
+                    break
+            else:
+                selected.append(BASS_PASS)
         return selected
 
     def run_pass(self, item, mix, work, progress, timing):
@@ -452,7 +453,7 @@ class Session:
             def report(done, total):
                 progress.stage(stage, 100 * done / total, f"{record['title']}: chunk {done} of {total}", cost=record["cost"], device=self.device)
             report(0, 1)
-            estimates = overlap_inference(mix, model.infer, [*item["sources"], *item.get("also", ())], record["chunk_frames"], record["hop_frames"],
+            estimates = overlap_inference(mix, model.infer, item["sources"], record["chunk_frames"], record["hop_frames"],
                                           work=work, prefix=item["model"], batch=batch, on_progress=report)
             timing["separate_seconds"] += time.monotonic() - started
             return estimates
@@ -481,7 +482,7 @@ class Session:
         progress.stage("postprocess", 0, "Encoding stems")
         # Drums always leave the remainder; vocals only when the caller asked for them (instrumental imports have none).
         encoded = encode_parts(mix, {name: audio for name, audio in estimates.items() if name == "drums" or name in parts}, parts, work)
-        result = write_output(output_dir, encoded, len(mix), self.preset_id, self.registry, self.versions, source_hash, self.device)
+        result = write_output(output_dir, encoded, len(mix), self.preset_id, self.registry, self.versions, source_hash, self.device, passes)
         if sha256_file(source) != source_hash:
             raise ValueError("Source file changed during inference")
         timing["postprocess_seconds"] = time.monotonic() - started
@@ -493,14 +494,14 @@ class Session:
         return result
 
 
-def write_output(output_dir, parts, frames, preset_id, registry, versions, source_hash, device):
+def write_output(output_dir, parts, frames, preset_id, registry, versions, source_hash, device, passes=()):
     if not parts or not set(parts) <= set(PARTS) or not 0 < frames <= MAX_FRAMES:
         raise ValueError("Output must contain bounded stem parts named vocals, drums, bass or harmonics")
     for name, (pcm, gain) in parts.items():
         if pcm.shape != (frames, 2) or pcm.dtype != np.dtype("<i2") or not np.isfinite(gain) or gain <= 0:
             raise ValueError(f"Invalid encoded part: {name}")
     preset = registry["presets"][preset_id]
-    separators = {item["model"]: registry["separators"][item["model"]] for item in preset["passes"]}
+    separators = {item["model"]: registry["separators"][item["model"]] for item in (*preset["passes"], *passes)}
     identity = {"preset": preset_id, "definition": preset, "separators": separators,
         "model_hashes": {name: registry["models"][name]["sha256"] for record in separators.values() for name in record["weights"]},
         "code": {record["code"]: registry["code"][record["code"]]["commit"] for record in separators.values() if record.get("code")},
