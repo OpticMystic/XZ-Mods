@@ -201,6 +201,7 @@ struct xz_oc_stream {
     int64_t moved_at; uint32_t moved_ms; /* worker only: the deck's position last seen, and when it last changed */
     int short_flag, yield_next; /* worker only: counted in live_short; the next pass yields to a deck that is short */
     int onair_flag; /* worker only: counted in onair_short */
+    int critical_flag; /* worker only: counted in onair_critical */
     int urgent_flag; /* worker only: counted in stems_urgent */
     uint32_t check_wait_ms; /* worker only: when a full check capture began to wait for the store (check_waits) */
     struct xz_oc_flat *retired; /* worker only: a store given up for a new alignment; freed at close (readers may hold it) */
@@ -438,6 +439,10 @@ static int live_short;
    ran out: deck 1 played 1.75 s without its stems; in another run deck 2 came down to 0.13 s. */
 static int onair_short;
 #define XZ_OC_ONAIR_FLOOR_S 12u
+/* Those of them with less than XZ_OC_ONAIR_CRITICAL_S ahead (atomic). Only for these does a deck at its cue point wait
+   with its first two seconds of stems; a deck that is merely below the floor keeps gaining while those are built. */
+static int onair_critical;
+#define XZ_OC_ONAIR_CRITICAL_S 3u
 /* Prepared streams needing urgent USB priority to prime <3 s on air or <2 s at cue (atomic).
    ram/cache.c pauses non-urgent bulk copy pieces while > 0, keeping playing consumer pieces flowing. */
 static int stems_urgent, stems_opening;
@@ -1476,6 +1481,7 @@ static void *stream_worker(void *context){
         diag_say(s,aligned);
         if(gone_serve(s)){
             if(s->onair_flag){__atomic_sub_fetch(&onair_short,1,__ATOMIC_RELAXED);s->onair_flag=0;}
+            if(s->critical_flag){__atomic_sub_fetch(&onair_critical,1,__ATOMIC_RELAXED);s->critical_flag=0;}
             if(s->urgent_flag){__atomic_sub_fetch(&stems_urgent,1,__ATOMIC_RELAXED);s->urgent_flag=0;}
             diag_phase(s,1);struct timespec rest={0,20000000};nanosleep(&rest,NULL);continue;
         }
@@ -1563,7 +1569,7 @@ static void *stream_worker(void *context){
         int store_first=s->store_first&&!s->flat_failed&&!s->foreign;
         /* On air and short: the deck plays (its position moved in the last half second) and its store holds less
            than XZ_OC_ONAIR_FLOOR_S ahead, short of the track's end. */
-        int on_air_short=0;
+        int on_air_short=0,on_air_critical=0;
         {
             int64_t desired=__atomic_load_n(&s->desired,__ATOMIC_ACQUIRE);uint32_t now=worker_ms();
             if(desired!=s->moved_at){s->moved_at=desired;s->moved_ms=now?now:1u;}
@@ -1573,8 +1579,13 @@ static void *stream_worker(void *context){
                 uint64_t lead=0,behind=0;xz_oc_flat_reach(flat,desired,reverse,&lead,&behind);
                 int to_end=lead&&(reverse?(uint64_t)desired<=lead:(uint64_t)desired+lead>=flat->frames);
                 on_air_short=!to_end&&lead<(uint64_t)s->rate*XZ_OC_ONAIR_FLOOR_S;
-            }
+                on_air_critical=!to_end&&lead<(uint64_t)s->rate*XZ_OC_ONAIR_CRITICAL_S;
+            }else if(aligned&&store_first&&!s->flat&&desired>=0&&s->moved_ms&&(uint32_t)(now-s->moved_ms)<500u)
+                /* Playing and lined up, but without a store yet: the shortest of all. Counted as not short it stood
+                   back, and so never made its store, until the other playing deck was 12 s ahead. */
+                on_air_short=on_air_critical=1;
             if(on_air_short!=s->onair_flag){__atomic_add_fetch(&onair_short,on_air_short?1:-1,__ATOMIC_RELAXED);s->onair_flag=on_air_short;}
+            if(on_air_critical!=s->critical_flag){__atomic_add_fetch(&onair_critical,on_air_critical?1:-1,__ATOMIC_RELAXED);s->critical_flag=on_air_critical;}
         }
         int cue_short=0;
         if(store_first&&!s->flat_failed&&!s->flat_released&&
@@ -1658,8 +1669,9 @@ static void *stream_worker(void *context){
             __atomic_store_n(&s->waiting_ram,s->ram_only&&!s->pinned&&s->pin_tried,__ATOMIC_RELAXED);
             if(s->ram_only&&!s->pinned){diag_phase(s,5);struct timespec wait={0,50000000};nanosleep(&wait,NULL);continue;}
         }
-        /* Paused, or further ahead: the store stands back while another prepared deck is on air and short. */
-        int stand_back=!on_air_short&&__atomic_load_n(&onair_short,__ATOMIC_RELAXED)>0;
+        /* Paused, or further ahead: the store stands back while another prepared deck is on air and short (at the cue
+           point, for its first two seconds: only while that deck is nearly out). */
+        int stand_back=!on_air_short&&__atomic_load_n(cue_short?&onair_critical:&onair_short,__ATOMIC_RELAXED)>0;
         if(aligned&&!stand_back&&flat_service(s)<0){__atomic_store_n(&s->state,XZ_OC_ERROR,__ATOMIC_RELEASE);break;}
         const struct xz_oc_flat *flat=aligned&&!s->flat_failed&&!s->flat_yielding?s->flat:NULL;
         unsigned flat_grant=flat?xz_stem_pool_grant(flat->holder):0;
@@ -1732,6 +1744,7 @@ static void *stream_worker(void *context){
     }
     if(s->short_flag){__atomic_sub_fetch(&live_short,1,__ATOMIC_RELAXED);s->short_flag=0;}
     if(s->onair_flag){__atomic_sub_fetch(&onair_short,1,__ATOMIC_RELAXED);s->onair_flag=0;}
+    if(s->critical_flag){__atomic_sub_fetch(&onair_critical,1,__ATOMIC_RELAXED);s->critical_flag=0;}
     if(s->urgent_flag){__atomic_sub_fetch(&stems_urgent,1,__ATOMIC_RELAXED);s->urgent_flag=0;}
     /* Stopped on an error: a stick that goes is still answered, by closing the files, until the stream closes. */
     while(__atomic_load_n(&s->running,__ATOMIC_ACQUIRE)){

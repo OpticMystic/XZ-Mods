@@ -291,9 +291,9 @@ static void test_reason(void) {
   d->stem_state=(uint8_t)row[i].state;
   render(&u,&m,pixels);memcpy(other,pixels,sizeof other);
   struct xz_shell_rect r=xz_shell_stem_row(&m,deck);
-  struct xz_canvas c={other,XZ_SHELL_WIDTH,XZ_SHELL_HEIGHT,XZ_SHELL_WIDTH};
+  struct xz_canvas c={.p=other,.stride=XZ_SHELL_WIDTH,.width=XZ_SHELL_WIDTH,.height=XZ_SHELL_HEIGHT,.theme=0};
   xz_rect(c,r.x,r.y,r.w,r.h,SH_BLACK);
-  assert(!memcmp(pixels,other,sizeof other)==0);
+  assert(memcmp(pixels,other,sizeof other)!=0);
   sh_text_center(c,r.x+r.w/2,r.y+(r.h-SH_CAP_SMALL)/2,row[i].text,SH_SMALL,0x5a5a5a);
   assert(!memcmp(pixels,other,sizeof other));
   /* Buttons as soon as they can work, whatever the state still says. */
