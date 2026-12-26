@@ -40,8 +40,8 @@ to build source.
 5. Or use the beta stem builder in **Prepare stems > Build stems in XZ Mods**.
    It writes the same [open OverCue format](https://github.com/OverCue-gg/overcue-stems-format)
    under `CDJMODS` and never replaces stems OverCue made. Export the track from
-   your DJ software first. It must be a 44.1 kHz stereo WAV or FLAC file in the USB's
-   `Contents` folder. Choose that track, choose an engine, then click
+   your DJ software first. It must be a WAV, AIFF, FLAC, MP3 or AAC (M4A) file in the
+   USB's `Contents` folder. Choose that track, choose an engine, then click
    **Prepare stems**. Separation runs on the CPU, one track at a time, with
    bounded model windows and disk-backed audio buffers. Generate and Import write
    lossless FLAC pages. Temporary disk space replaces full-track RAM allocations;
@@ -187,9 +187,11 @@ and Look for USBs again. If no USB is found, Connect a USB walks you through
 finding or choosing one.
 
 Each track shows a status you can read at a glance. Missing has no stems yet.
-Ready has stems on the USB. Not yet means the format (AIFF or AAC) is not
+Ready has stems on the USB. Not yet means the format, such as OGG, is not
 supported yet. No audio file means the track file is not on the USB; export it
-again from your DJ software. MP3, WAV and FLAC tracks all prepare the same way. The
+again from your DJ software. WAV, AIFF, FLAC, MP3 and AAC
+(M4A) tracks all prepare the same way. An M4A with Apple Lossless, HE-AAC or copy
+protection stops with the reason; export it as WAV, AIFF or FLAC. The
 Format column shows which one a track is, and the Size column shows its
 estimated size on the USB. Use the tabs to show only Missing, Ready or Can't
 prepare tracks, and the search box to find a title or artist.

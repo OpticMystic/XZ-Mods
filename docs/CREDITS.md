@@ -85,7 +85,7 @@ notices. The final desktop package can include additional dependencies.
 | miniz and jsmn | `miniz-MIT.txt`, `jsmn-MIT.txt` |
 | SHA-256 implementation | `sha256-public-domain.txt` |
 | Monocypher | `Monocypher-BSD-CC0.txt` |
-| FAAD3 (AAC on decks 3 and 4), Nils Schimmelmann | `FAAD3-LGPL-2.1.txt`; retain its source (`mods/audio/vendor/faad3`) with the runtime's source |
+| FAAD3 (AAC on decks 3 and 4, and in the desktop app's `xz-audio-helper`), Nils Schimmelmann | `FAAD3-LGPL-2.1.txt`; retain its source (`mods/audio/vendor/faad3`) with the runtime's and the helper's source |
 | Python | `Python-PSF.txt` |
 | OpenSSL | `OpenSSL-4.0.0-APACHE.txt` |
 | uv | `uv-LICENSE-MIT`, `uv-LICENSE-APACHE` |

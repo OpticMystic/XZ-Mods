@@ -12,8 +12,9 @@ Stems split a track into its parts so you can mute them live. XZ Mods plays thre
 The player cannot split a track itself. You prepare stems on your computer, once per track, and they travel on the USB beside your music.
 
 1. Prepare the stems in the XZ Mods app on your computer, or in OverCue Desktop. See [The XZ Mods app](desktop-app).
-2. Keep the stems on the same USB as the music. Your original files and the library your DJ software exported stay unchanged.
-3. On the player, load the original track through the normal browser and wait a moment for its stems to load.
+2. Your tracks can be WAV, AIFF, FLAC, MP3 or AAC (M4A). Stems work the same with all of them, on every deck.
+3. Keep the stems on the same USB as the music. Your original files and the library your DJ software exported stay unchanged.
+4. On the player, load the original track through the normal browser and wait a moment for its stems to load.
 
 A track without prepared stems plays as normal. Its stem buttons say why, and the button at their end tells you what to do (see [Stem readiness](#stem-readiness)).
 
