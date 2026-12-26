@@ -14,6 +14,15 @@ struct xz_stem_media *xz_stem_media_open(const char *path, int untrimmed);
  * as measured by the live stems alignment). It was 2 on feat/060-stems-server, which is STOCK_GRID here. */
 #define XZ_STEM_MEDIA_UNTRIMMED_ALL 3
 void xz_stem_media_close(struct xz_stem_media *);
+/* A second reader of a file one reader is already open on, without reading the whole file again (an MP3's length and
+ * seek table come from a scan of all of it). Not on a real-time thread. The index is a copy, for MP3 at most 192 KiB
+ * of seek table: take it while the first reader is still its opener's. NULL: the file has none to give. The second
+ * reader has the same timeline and samples (open it with the same untrimmed), borrows the index until it is closed,
+ * and is refused when the file at path is no longer the one that was indexed. */
+struct xz_media_index;
+struct xz_media_index *xz_stem_media_index(const struct xz_stem_media *);
+void xz_media_index_free(struct xz_media_index *);
+struct xz_stem_media *xz_stem_media_open_indexed(const char *path, int untrimmed, struct xz_media_index *);
 uint32_t xz_stem_media_rate(const struct xz_stem_media *);
 uint64_t xz_stem_media_frames(const struct xz_stem_media *);
 /* Frames of silence read in front of the file (STOCK_GRID: a Xing/Info frame); 0 otherwise. */
