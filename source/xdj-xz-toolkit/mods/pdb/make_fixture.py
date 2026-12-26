@@ -216,8 +216,9 @@ def make_ext(categories=EXT_CATEGORIES, tags=EXT_TAGS, links=EXT_LINKS):
         struct.pack_into("<IIII", pages[0], 28 + i * 16, kind, 0, first, last)
     return b"".join(pages)
 
-def make_many(count, artists=500, albums=900, genres=40):
-    """A large library: count tracks with made-up names, 8 track rows a page, for arena and time limits."""
+def make_many(count, artists=500, albums=900, genres=40, artwork=False):
+    """A large library: count tracks with made-up names, 8 track rows a page, for arena and time limits.
+    artwork: track n has the cover /PIONEER/Artwork/<n - 1, five digits>.jpg."""
     global PAGE
     PAGE = 4096
     pages = [bytearray(PAGE)]
@@ -232,11 +233,13 @@ def make_many(count, artists=500, albums=900, genres=40):
     chain(0, [track(dict(id=i + 1, title=f"Large library track {i:06d}", artist=1 + i % artists,
                          album=1 + i % albums, genre=1 + i % genres, key=1 + i % 24, color=i % 9,
                          path=f"/Contents/Artist {i % artists}/Album {i % albums}/{i:06d}.mp3", bpm=9000 + i % 9000,
-                         duration=200 + i % 200, rating=i % 6, number=i % 20, artwork=0)) for i in range(count)], 8)
+                         duration=200 + i % 200, rating=i % 6, number=i % 20, artwork=i + 1 if artwork else 0)) for i in range(count)], 8)
     chain(1, [named(1, g + 1, f"Genre {g}") for g in range(genres)], 60)
     chain(2, [named(2, a + 1, f"Artist name {a}") for a in range(artists)], 60)
     chain(3, [named(3, a + 1, f"Album name {a}") for a in range(albums)], 50)
     chain(5, [named(5, k + 1, f"{k % 12 + 1}{'AB'[k // 12]}") for k in range(24)], 60)
+    if artwork:
+        chain(13, [named(13, i + 1, f"/PIONEER/Artwork/{i:05d}.jpg") for i in range(count)], 60)
     struct.pack_into("<III", pages[0], 4, PAGE, len(tables), len(pages))
     for i, (kind, first, last) in enumerate(tables):
         struct.pack_into("<IIII", pages[0], 28 + i * 16, kind, 0, first, last)

@@ -74,6 +74,19 @@ int main(void) {
  clears=shown[0].clears;media_published[0]=0;tick();assert(shown[0].clears>clears&&asked.n==10);media_published[0]=7;tick();assert(asked.n==11);
  clears=shown[1].clears;extras.deck[1].loaded=0;tick();assert(shown[1].clears>clears&&asked.n==11);
 
+ /* A newer library of the same stick (Device Library Plus is read after the export) names the cover, or the track itself,
+    that the first one lacked: asked once more. One that names nothing new, or replaces one that did, asks for nothing. */
+ track.artwork_path=0;deck(0,1,47,9);tick();tick();assert(asked.n==11);
+ __atomic_add_fetch(&jog_art_library[0],1,__ATOMIC_RELEASE);tick();tick();assert(asked.n==11);
+ track.artwork_path=5;tick();assert(asked.n==11);
+ __atomic_add_fetch(&jog_art_library[0],1,__ATOMIC_RELEASE);tick();tick();assert(asked.n==12&&asked.cookie[0]==(1ull<<32|9u));
+ __atomic_add_fetch(&jog_art_library[0],1,__ATOMIC_RELEASE);tick();tick();assert(asked.n==12);
+ /* Every drive slot of two hubs. */
+ for(int slot=2;slot<XZ_SHMEDIA_SLOTS;slot++){
+  stick(slot,20u+(uint32_t)slot);deck(1,slot+1,48,10u+(uint32_t)slot);tick();
+  assert(asked.n==11u+(unsigned)slot&&asked.slot==slot&&asked.lane==1&&asked.cookie[1]==20u+(uint32_t)slot&&asked.cookie[0]>>32==(uint64_t)slot+1);
+ }
+
  /* UTILITY: the getter's value reaches the jog display; unread or odd values stay unknown. */
  int at=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_RT_JOG_DISPLAY_MODE);
  assert(at>=0&&!strcmp(xz_shut_defs[at].key,"JogDisplayMode")&&xz_shut_defs[at].count==4);
