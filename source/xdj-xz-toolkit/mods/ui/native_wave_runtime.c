@@ -424,8 +424,11 @@ static int unlock_hook(void *window){
            (values[0]&65535)==300&&(values[0]>>16)==34&&values[2]==9){
             for(int y=0;y<34;y++)memcpy(footer_scratch+y*300,(unsigned char*)footer.pixels+y*footer.pitch,600);
             int layered=xz_layered_overview(footer_scratch,(unsigned)footer.deck);
-            if(xz_mods_native_style_v1())xz_native_skin_wave_pixels(footer_scratch,300,34,footer.deck);
-            if(layered)xz_layered_overview_restore(footer_scratch);
+            /* Only a theme's map changes a layer pixel; without one there is nothing to put back. */
+            if(xz_mods_native_style_v1()){
+                xz_native_skin_wave_pixels(footer_scratch,300,34,footer.deck);
+                if(layered)xz_layered_overview_restore(footer_scratch);
+            }
             xz_classic_mixer_native_overview(footer.deck,footer_scratch,300u*34u,footer.x,footer.y);
             for(int y=0;y<34;y++)memcpy((unsigned char*)footer.pixels+y*footer.pitch,footer_scratch+y*300,600);
             __atomic_fetch_add(&xz_native_wave_skin_v1[2],1,__ATOMIC_RELAXED);

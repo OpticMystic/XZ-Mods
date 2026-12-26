@@ -27,7 +27,7 @@ static inline int xz_display_thread_create(pthread_t *thread,
     pthread_attr_destroy(&attributes);
     return error;
 }
-struct xz_display_report { unsigned kind; size_t length; char text[1024]; }; /* the stats line: about 800 */
+struct xz_display_report { unsigned kind; size_t length; char text[1152]; }; /* the stats line: about 800 */
 static struct xz_display_report xz_display_report_queue[XZ_DISPLAY_REPORT_CAPACITY];
 static pthread_mutex_t xz_display_report_mutex = XZ_MUTEX_INITIALIZER;
 static unsigned xz_display_report_read, xz_display_report_count;

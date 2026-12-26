@@ -2,6 +2,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "classic_mixer_runtime.h"
 #include "classic_mixer.h"
+#include "layered_wave.h"
 #include "classic_column.h"
 #include "layout_cycle.h"
 #include "native_wave_runtime.h"
@@ -18,6 +19,7 @@ static int stock_window_up(void){return xz_stock_dialog_active&&xz_stock_dialog_
 #include <string.h>
 
 #define OVERVIEW_PIXELS (300u*34u)
+#define XZ_CLASSIC_TITLE_BYTES 769 /* shell_model.c TITLE_BYTES */
 static pthread_mutex_t state_mutex=XZ_MUTEX_INITIALIZER;
 static pthread_mutex_t overview_mutex=XZ_MUTEX_INITIALIZER;
 static struct xz_shell_model_storage *storage;
@@ -28,6 +30,32 @@ static unsigned drawn_pair; /* 2 DECKS: the sides whose halves the last frame dr
 static struct { uint16_t pixels[OVERVIEW_PIXELS]; uint32_t sequence; int x,y; } captured[2];
 static uint16_t overview[2][OVERVIEW_PIXELS];
 static uint32_t overview_sequence[2],invalidated_sequence[2];
+/* The four-deck channels' overviews as the band shows them (classic_mixer.h), made once and copied on every paint. */
+static uint16_t native_fit[2][XZ_CLASSIC_FIT_PIXELS],extra_fit[XZ_EXTRA_DECKS][XZ_CLASSIC_FIT_PIXELS];
+static uint32_t native_fit_sequence[2];
+static struct {const void *columns;uint32_t count,span_ms,normalization,epoch;uint16_t colors[3];} extra_fit_key[XZ_EXTRA_DECKS];
+/* ---- the native decks' model, gathered off the stock interface thread ----
+   A paint draws decks 1 and 2 from this model, at most 100 ms old: 75 guarded reads (150 system calls) ten times a
+   second, until 2026-12-26 from inside that paint, which runs in stock's own Flip (gui_task, RR 24). While paints
+   keep asking, ui_runtime.c's CLASSIC worker (normal priority, cores 0 and 2) gathers it and hands it over through
+   three buffers and one atomic exchange: the worker fills its own, swaps it with the mailbox, the paint swaps its own
+   for a full one. Nobody waits, a snapshot is never read while it is written, and there is no lock a preempted
+   worker could hold against a paint (the paint gives up on state_mutex when it is taken, and would lose the band).
+   A paint that has had nothing from the worker for FRESH gathers for itself as before, so the model is never older
+   than it was. storage has one user at a time: gathering. */
+#define NATIVE_PERIOD_MS 75u  /* the worker comes by every 50 ms: about every second time */
+#define NATIVE_FRESH_MS 150u
+#define NATIVE_ASKED_MS 400u  /* no paint asked for this long: the worker leaves it */
+struct native_snapshot {struct xz_shell_model model;char title[XZ_SHELL_NATIVE_DECKS][XZ_CLASSIC_TITLE_BYTES];};
+static struct native_snapshot native_slot[3];
+#define NATIVE_FULL 4u
+static unsigned native_mail=1,native_back=0,native_front=2; /* mail: slot | FULL; back: the gatherer's; front: the paint's */
+static unsigned native_changed;                             /* decks whose track changed since a paint last looked */
+static uint32_t native_asked_ms,native_worker_ms,native_gathered_ms;
+static int gathering;
+static char native_title[XZ_SHELL_NATIVE_DECKS][XZ_CLASSIC_TITLE_BYTES];
+/* [0] version, [1] gathers by the worker, [2] gathers a paint still ran itself: the statistics line's classic_native. */
+__attribute__((visibility("default"),used)) uint32_t xz_classic_native_cost_v1[3]={1};
 static unsigned pending_invalidation;
 
 static int native_read(uintptr_t address,void *out,size_t count){
@@ -64,6 +92,9 @@ int xz_classic_mixer_runtime_visible(void){return __atomic_load_n(&visible,__ATO
 void xz_classic_mixer_runtime_stop(void){
  xz_classic_mixer_runtime_hide();
  pthread_mutex_lock(&state_mutex);free(storage);storage=NULL;refreshed=0;memset(&native,0,sizeof native);
+ /* The worker was joined first (ui_runtime.c classic_refresh_stop). */
+ native_mail=1;native_back=0;native_front=2;native_changed=0;native_asked_ms=native_worker_ms=native_gathered_ms=0;
+ memset(native_fit_sequence,0,sizeof native_fit_sequence);memset(extra_fit_key,0,sizeof extra_fit_key);
  pthread_mutex_unlock(&state_mutex);
 }
 void xz_classic_mixer_native_overview(int deck,const uint16_t *pixels,size_t count,int x,int y){
@@ -81,20 +112,73 @@ int xz_classic_mixer_runtime_native_point(int deck,int local_x,int local_y,int *
  if(valid){*x=captured[deck].x+local_x;*y=captured[deck].y+local_y;}
  pthread_mutex_unlock(&overview_mutex);return valid;
 }
-/* The guarded native model at most ten times a second (state_mutex held); the changed decks. */
-static unsigned refresh_native(uint32_t now,const struct xz_classic_mixer_key keys[2]){
- unsigned changed=0;
- if(!refreshed||(uint32_t)(now-refreshed_at)>=100u){
-  for(int d=0;d<2;d++){
-   struct xz_shell_deck input={0};
-   if(keys&&keys[d].valid&&keys[d].effective[0]){input.known=XZ_SHELL_KNOWN(XZ_SHELL_F_KEY);input.key=keys[d].effective;}
-   unsigned device=loaded_device(d);if(device)input.known|=XZ_SHELL_KNOWN(XZ_SHELL_F_SOURCE);
-   xz_shell_model_set_input(storage,d,&input,device);
-  }
-  changed=xz_shell_model_refresh(&native,storage,native_read,now);
-  refreshed=1;refreshed_at=now;
+/* Keeps what the band shows of a deck. The rest points into storage, which its next user changes. */
+static void native_keep(struct xz_shell_model *to,char title[][XZ_CLASSIC_TITLE_BYTES],const struct xz_shell_model *from){
+ *to=*from;
+ for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++){
+  struct xz_shell_deck *k=&to->deck[d];const char *text=k->title;
+  if(text)snprintf(title[d],XZ_CLASSIC_TITLE_BYTES,"%s",text);
+  k->title=text?title[d]:NULL;
+  k->artist=k->key=k->key_original=NULL;k->grid=NULL;k->grid_count=0;k->artwork=NULL;k->artwork_side=0;k->stems_valid=NULL;
+  memset(&k->wave,0,sizeof k->wave);memset(&k->overview,0,sizeof k->overview);memset(&k->stems,0,sizeof k->stems);
  }
- return changed;
+}
+/* One gather into the back buffer and out through the mailbox. 0 when another thread is at it. */
+static int native_gather(uint32_t now){
+ int idle=0;
+ if(!__atomic_compare_exchange_n(&gathering,&idle,1,0,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED))return 0;
+ static struct xz_shell_model model; /* gathering */
+ for(int d=0;d<2;d++){
+  struct xz_shell_deck input={0};
+  unsigned device=loaded_device(d);if(device)input.known|=XZ_SHELL_KNOWN(XZ_SHELL_F_SOURCE);
+  xz_shell_model_set_input(storage,d,&input,device);
+ }
+ unsigned changed=xz_shell_model_refresh(&model,storage,native_read,now);
+ native_keep(&native_slot[native_back].model,native_slot[native_back].title,&model);
+ __atomic_fetch_or(&native_changed,changed,__ATOMIC_RELEASE);
+ native_back=__atomic_exchange_n(&native_mail,native_back|NATIVE_FULL,__ATOMIC_ACQ_REL)&3u;
+ __atomic_store_n(&native_gathered_ms,now?now:1u,__ATOMIC_RELEASE);
+ __atomic_store_n(&gathering,0,__ATOMIC_RELEASE);
+ return 1;
+}
+int xz_classic_mixer_runtime_refresh(uint32_t now){
+ uint32_t asked=__atomic_load_n(&native_asked_ms,__ATOMIC_ACQUIRE),gathered=__atomic_load_n(&native_gathered_ms,__ATOMIC_ACQUIRE);
+ if(!asked||(int32_t)(now-asked)>=(int32_t)NATIVE_ASKED_MS||(gathered&&(uint32_t)(now-gathered)<NATIVE_PERIOD_MS)||!native_gather(now))return 0;
+ __atomic_store_n(&native_worker_ms,now?now:1u,__ATOMIC_RELEASE);
+ __atomic_fetch_add(&xz_classic_native_cost_v1[1],1,__ATOMIC_RELAXED);
+ return 1;
+}
+/* The native model a paint draws, at most a tenth of a second old (state_mutex held); the changed decks. */
+static unsigned refresh_native(uint32_t now,const struct xz_classic_mixer_key keys[2]){
+ __atomic_store_n(&native_asked_ms,now?now:1u,__ATOMIC_RELEASE);
+ uint32_t worker=__atomic_load_n(&native_worker_ms,__ATOMIC_ACQUIRE);
+ int served=worker&&(int32_t)(now-worker)<(int32_t)NATIVE_FRESH_MS;
+ if(!served&&(!refreshed||(uint32_t)(now-refreshed_at)>=100u)&&native_gather(now)){
+  refreshed=1;refreshed_at=now;
+  __atomic_fetch_add(&xz_classic_native_cost_v1[2],1,__ATOMIC_RELAXED);
+ }
+ if(__atomic_load_n(&native_mail,__ATOMIC_ACQUIRE)&NATIVE_FULL){
+  native_front=__atomic_exchange_n(&native_mail,native_front,__ATOMIC_ACQ_REL)&3u;
+  native_keep(&native,native_title,&native_slot[native_front].model);
+ }
+ /* The key names come with the paint, from the UI model it draws everything else from. */
+ for(int d=0;d<2;d++){
+  int known=keys&&keys[d].valid&&keys[d].effective[0];uint64_t bit=XZ_SHELL_KNOWN(XZ_SHELL_F_KEY);
+  native.deck[d].key=known?keys[d].effective:NULL;
+  native.deck[d].known=known?native.deck[d].known|bit:native.deck[d].known&~bit;
+ }
+ return __atomic_exchange_n(&native_changed,0u,__ATOMIC_ACQ_REL);
+}
+/* DECK 3/4's whole-track wave as its channel shows it: remade when the track or a band colour changes. A deck without
+   an identity for its track (epoch 0) is drawn from its samples, as before. */
+static const uint16_t *extra_fitted(const struct xz_extra_deck *x,int side){
+ const struct xz_extra_wave *w=&x->wave;
+ if(!x->loaded||!(x->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_WAVE))||!w->columns||!w->count||!x->jog_content_epoch)return NULL;
+ __typeof__(extra_fit_key[0]) key;memset(&key,0,sizeof key);
+ key.columns=w->columns;key.count=w->count;key.span_ms=w->span_ms;key.normalization=w->normalization;key.epoch=x->jog_content_epoch;
+ xz_layered_band_colors(key.colors);
+ if(memcmp(&key,&extra_fit_key[side],sizeof key)){xz_classic_mixer_fit_wave(w,extra_fit[side],188);memcpy(&extra_fit_key[side],&key,sizeof key);}
+ return extra_fit[side];
 }
 /* 2 DECKS following the sides: the halves of the sides that both the wave (pair) and this snapshot put on DECK 3
    or 4, mapped through the active theme like the stock halves beside them, their number boxes in their own
@@ -175,8 +259,13 @@ int xz_classic_mixer_runtime_frame(uint16_t *pixels,size_t stride,size_t count,i
  struct xz_classic_mixer_view view={.native=native.deck,.extra=&extra,.now_ms=now,.theme=theme,.layout=layout,.placeholders=!live};
  for(int d=0;d<2;d++){
   uint64_t loaded=XZ_SHELL_KNOWN(XZ_SHELL_F_LOADED);
-  if((native.deck[d].known&loaded)&&native.deck[d].loaded&&overview_sequence[d])view.native_overview[d]=overview[d];
+  if((native.deck[d].known&loaded)&&native.deck[d].loaded&&overview_sequence[d]){
+   view.native_overview[d]=overview[d];
+   if(native_fit_sequence[d]!=overview_sequence[d]){xz_classic_mixer_fit_native(overview[d],native_fit[d],188);native_fit_sequence[d]=overview_sequence[d];}
+   view.fitted[d]=native_fit[d];
+  }
  }
+ if(live)for(int side=0;side<XZ_EXTRA_DECKS;side++)view.fitted[2+side]=extra_fitted(&extra.deck[side],side);
  int drawn=xz_classic_mixer_draw(pixels,stride,count,&view);
  if(drawn){
   /* The band's top rows and the side column are the mod's too, repainted with it every frame, so stock

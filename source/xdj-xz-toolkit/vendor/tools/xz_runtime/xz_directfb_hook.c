@@ -12,6 +12,7 @@
 #include <linux/fb.h>
 #include <pthread.h>
 #include "../../../mods/xz_mutex.h"
+#include "../../../mods/xz_wake.h"
 #include <sched.h>
 #include <stdarg.h>
 #include <sys/ioctl.h>
@@ -115,6 +116,10 @@ static volatile uint32_t framebuffer_present_count;
 enum { VSYNC_PROBING, VSYNC_LOCKED, VSYNC_UNAVAILABLE };
 static volatile uint32_t vsync_state = VSYNC_UNAVAILABLE;
 static volatile uint32_t vsync_count;            /* blanks in the current stats window */
+/* The display threads' rest in CLASSIC (display_rest_note): 1 while the vsync waiter stays out of the ioctl, written by
+ * the presenter alone, and the presenter's looks for an overlay in the current stats window. */
+static uint32_t display_rest;
+static volatile uint32_t display_rest_polls;
 static volatile uint32_t present_late_count;     /* present intervals over 20 ms in the window */
 static volatile uint32_t present_timer_ticks;    /* presenter ticks paced by the timer, not a blank */
 static volatile uint32_t present_missed_vsync;   /* blanks that passed between two presents beyond the first */
@@ -261,6 +266,7 @@ static unsigned (*mods_stock_counter_mask)(void);
 static uint32_t *mods_classic_cost, *mods_wave_cost;
 static uint32_t *mods_master_cost; /* mods_classic_cost when it also has words 7 and 8 (mods_bridge.h) */
 static uint32_t *mods_hold_cost;   /* and words 9 and 10 */
+static uint32_t *mods_native_cost, *mods_sync_cost; /* xz_classic_native_cost_v1, xz_mods_sync_poll_v1 */
 static void (*mods_native_frame)(const uint16_t *,uint32_t,uint32_t,uint32_t);
 static xz_network_address_fn_v1 mods_network_address;
 static int (*mods_game_active)(void);
@@ -454,6 +460,10 @@ static void resolve_mods_bridge(void) {
     mods_hold_cost = mods_classic_cost && mods_classic_cost[1] >= 11u ? mods_classic_cost : NULL;
     mods_wave_cost = (uint32_t *)dlsym(RTLD_DEFAULT, "xz_native_wave_cost_v1");
     if (mods_wave_cost && mods_wave_cost[0] != 1u) mods_wave_cost = NULL;
+    mods_native_cost = (uint32_t *)dlsym(RTLD_DEFAULT, "xz_classic_native_cost_v1");
+    if (mods_native_cost && mods_native_cost[0] != 1u) mods_native_cost = NULL;
+    mods_sync_cost = (uint32_t *)dlsym(RTLD_DEFAULT, "xz_mods_sync_poll_v1");
+    if (mods_sync_cost && mods_sync_cost[0] != 1u) mods_sync_cost = NULL;
     mods_native_frame=(void(*)(const uint16_t*,uint32_t,uint32_t,uint32_t))dlsym(RTLD_DEFAULT,"xz_mods_native_frame_v1");
     mods_network_address = (xz_network_address_fn_v1)dlsym(RTLD_DEFAULT, "xz_mods_network_address_v1");
 }
@@ -694,7 +704,7 @@ int ioctl(int fd, unsigned long request, ...) {
 /* A running counter of the mods' since the last stats line. Statistics writer only (one thread at a time: the
  * stock interface thread in CLASSIC, the presenter otherwise; a line from both in one window only skews a count). */
 static uint32_t classic_cost_window(const uint32_t *counters, unsigned word, unsigned slot) {
-    static uint32_t before[12];
+    static uint32_t before[17];
     if (!counters) return 0;
     uint32_t value = __atomic_load_n(&counters[word], __ATOMIC_RELAXED), delta = value - before[slot];
     before[slot] = value;
@@ -703,7 +713,7 @@ static uint32_t classic_cost_window(const uint32_t *counters, unsigned word, uns
 static void write_runtime_stats_if_due(void) {
     struct timeval now;
     long elapsed_ms;
-    char line[1024]; /* as xz_display_reports.h: a line the queue cannot hold is dropped */
+    char line[1152]; /* as xz_display_reports.h: a line the queue cannot hold is dropped */
     int length;
     int fd;
     gettimeofday(&now, NULL);
@@ -717,7 +727,7 @@ static void write_runtime_stats_if_due(void) {
     length = snprintf(
         line,
         sizeof(line),
-        "window_ms=%ld flip_hz=%.1f framebuffer_present_hz=%.1f present_interval_min_ms=%.2f present_interval_max_ms=%.2f preview_draw_hz=%.1f preview_frame_hz=%.1f filmstrip_draw_hz=%.1f tick_hz=%.1f preview=%ux%u asset=%ux%u scroll=%.2f vsync=%s vsync_hz=%.1f present_late=%u timer_ticks=%u missed_vsync=%u present_skipped=%u present_hist=%u/%u/%u/%u/%u late_admitted=%u late_admit_max_us=%u late_limit_us=%u stock_floor_us=%u stock_breaths=%u classic_paints=%u classic_patches=%u classic_restores=%u classic_touched=%u classic_paint_us=%u classic_paint_max_us=%u classic_wave=%u/%u/%u/%u classic_refresh=%u/%u/%u/%u/%u classic_master=%u/%u classic_hold=%u/%u classic_whole=%u classic_flip=%u/%u classic_hidden=%u/%u breaths_spared=%u\n",
+        "window_ms=%ld flip_hz=%.1f framebuffer_present_hz=%.1f present_interval_min_ms=%.2f present_interval_max_ms=%.2f preview_draw_hz=%.1f preview_frame_hz=%.1f filmstrip_draw_hz=%.1f tick_hz=%.1f preview=%ux%u asset=%ux%u scroll=%.2f vsync=%s vsync_hz=%.1f present_late=%u timer_ticks=%u missed_vsync=%u present_skipped=%u present_hist=%u/%u/%u/%u/%u late_admitted=%u late_admit_max_us=%u late_limit_us=%u stock_floor_us=%u stock_breaths=%u classic_paints=%u classic_patches=%u classic_restores=%u classic_touched=%u classic_paint_us=%u classic_paint_max_us=%u classic_wave=%u/%u/%u/%u classic_refresh=%u/%u/%u/%u/%u classic_master=%u/%u classic_hold=%u/%u classic_whole=%u classic_flip=%u/%u classic_hidden=%u/%u breaths_spared=%u display_rest=%u/%u classic_native=%u/%u sync_poll=%u/%u/%u\n",
         elapsed_ms,
         (double)flip_count * 1000.0 / (double)elapsed_ms,
         (double)framebuffer_present_count * 1000.0 / (double)elapsed_ms,
@@ -760,7 +770,10 @@ static void write_runtime_stats_if_due(void) {
         __atomic_exchange_n(&classic_flip_max_us, 0u, __ATOMIC_RELAXED),
         __atomic_exchange_n(&classic_hidden, 0u, __ATOMIC_RELAXED),
         __atomic_exchange_n(&classic_clipped, 0u, __ATOMIC_RELAXED),
-        stock_breaths_spared
+        stock_breaths_spared,
+        __atomic_load_n(&display_rest, __ATOMIC_ACQUIRE), display_rest_polls,
+        classic_cost_window(mods_native_cost, 1u, 12), classic_cost_window(mods_native_cost, 2u, 13),
+        classic_cost_window(mods_sync_cost, 1u, 14), classic_cost_window(mods_sync_cost, 2u, 15), classic_cost_window(mods_sync_cost, 3u, 16)
     );
     if (length < 0) return;
     if ((size_t)length >= sizeof(line)) length = (int)sizeof(line) - 1;
@@ -783,6 +796,7 @@ static void write_runtime_stats_if_due(void) {
     present_late_admit_max_us = 0;
     stock_breaths = 0;
     stock_breaths_spared = 0;
+    display_rest_polls = 0;
     memset((void *)present_hist, 0, sizeof(present_hist));
     present_interval_min_ms = 0.0f;
     present_interval_max_ms = 0.0f;
@@ -1203,6 +1217,50 @@ static void display_home(int *cpu, int *priority) {
     if (core && core[0] >= '0' && core[0] <= '2' && !core[1]) *cpu = core[0] - '0';
     if (level) { long value = strtol(level, NULL, 10); if (value >= 1 && value <= 40) *priority = (int)value; }
 }
+/* ---- the display threads rest while stock publishes CLASSIC ----
+ * With no overlay up (no MODERN, MODS, game or VJ picture) the presenter shows nothing and nobody asks when the next
+ * blank is, yet until 2026-12-26 both threads ran for every blank there, above the stock interface thread (RR 24) on
+ * its own core: the waiter (FIFO 27) woke twice and sat in the vsync ioctl for the last 4 ms before every blank, the
+ * presenter (FIFO 26) woke once. The kernel holds the framebuffer's lock for that whole ioctl, so a stock flip that
+ * needs the lock in those 4 ms (a quarter of the time) slept until the blank, and one that then waits for a blank
+ * itself had just missed it and slept a whole refresh more. A CLASSIC frame has several flips; the unmodded player
+ * has no such neighbour.
+ *  - After XZ_DISPLAY_REST_AFTER_MS without an overlay the presenter parks the waiter outside the ioctl (xz_wake.h;
+ *    no condition variable) and only looks every XZ_DISPLAY_REST_POLL_US whether an overlay is up.
+ *  - An overlay ends the rest: the waiter goes straight into the ioctl and the presenter waits for the first blank it
+ *    reports. Opening MODS or MODERN from CLASSIC starts at most one poll later than it did; from the first blank on
+ *    everything is as before. The proven cadence and its period are kept, the old blank is forgotten, so nothing
+ *    counts the rest as missed blanks or runs a timeline across it.
+ * Not before the cadence is proven at boot, and not while the opt-in pipeline runs. */
+#ifndef XZ_DISPLAY_REST_AFTER_MS
+#define XZ_DISPLAY_REST_AFTER_MS 500u
+#endif
+#ifndef XZ_DISPLAY_REST_POLL_US
+#define XZ_DISPLAY_REST_POLL_US 33000u
+#endif
+static uint32_t display_idle_ms;             /* presenter only: when it last saw an overlay go, 0 while one is up */
+static struct xz_wake display_wake;          /* the presenter ends the rest: the waiter may enter the ioctl again */
+/* The waiter, between blanks: 1 when it was parked, so what it remembers of the last blank is void. */
+static int vsync_waiter_rests(void) {
+    if (!__atomic_load_n(&display_rest, __ATOMIC_ACQUIRE)) return 0;
+    pthread_mutex_lock(&vsync_mutex);
+    vsync_last_us = vsync_last_mono_us = 0; /* no timeline: xz_receiver_next_present_us_v1 answers 0 */
+    pthread_mutex_unlock(&vsync_mutex);
+    for (;;) {
+        uint32_t ticket = xz_wake_ticket(&display_wake);
+        if (!__atomic_load_n(&display_rest, __ATOMIC_ACQUIRE)) break;
+        xz_wake_wait(&display_wake, ticket, 1000);
+    }
+    return 1;
+}
+/* The presenter, after each look at the overlay in its loop. */
+static void display_rest_note(int overlay, uint32_t now_ms, int busy) {
+    if (overlay || busy) { display_idle_ms = 0; return; }
+    if (!display_idle_ms) { display_idle_ms = now_ms ? now_ms : 1u; return; }
+    if ((uint32_t)(now_ms - display_idle_ms) < XZ_DISPLAY_REST_AFTER_MS ||
+        __atomic_load_n(&vsync_state, __ATOMIC_ACQUIRE) == VSYNC_PROBING) return;
+    __atomic_store_n(&display_rest, 1u, __ATOMIC_RELEASE);
+}
 /* How long before the expected blank the waiter enters the ioctl (and takes the framebuffer lock). */
 #define XZ_VSYNC_LOCK_WINDOW_US 4000u
 static void *vsync_waiter(void *argument) {
@@ -1226,6 +1284,7 @@ static void *vsync_waiter(void *argument) {
         if(requested!=__atomic_load_n(&dp_waiter_applied,__ATOMIC_ACQUIRE)){
             __atomic_store_n(&dp_waiter_applied,dp_set_cpu(requested)?requested:UINT32_MAX,__ATOMIC_RELEASE);
         }
+        if (vsync_waiter_rests()) { last = last_mono = 0; instant = 0; }
         /* The kernel holds the framebuffer's lock for the whole of this ioctl. Sitting in it back to back kept
          * the lock about 97% of the time, and this thread took it again before a waiter could run: a stock
          * flip from the interface thread (same core, lower priority) then never got it. Seen on the unit: one
@@ -1361,6 +1420,21 @@ static uint64_t presenter_last_blank_us;     /* presenter only: wall timestamp o
 static uint64_t presenter_last_blank_mono_us;/* presenter only: mono timestamp of last presented logical blank */
 static uint32_t presenter_flywheel_run;      /* presenter only: consecutive missed-IRQ flywheel bridges */
 static int dp_state;
+/* The presenter at rest: 1 while no overlay is up, after one poll's sleep. When one is, the waiter runs again and the
+ * presenter keeps no blank from before the rest: the next one it returns for is the first the waiter reports. */
+static int display_resting(void) {
+    if (!__atomic_load_n(&display_rest, __ATOMIC_ACQUIRE)) return 0;
+    usleep(XZ_DISPLAY_REST_POLL_US);
+    display_rest_polls += 1;
+    if (!overlay_is_active()) return 1;
+    presenter_last_blank_us = presenter_last_blank_mono_us = 0;
+    presenter_flywheel_run = 0;
+    presenter_admitted_sequence = __atomic_load_n(&vsync_sequence, __ATOMIC_ACQUIRE);
+    display_idle_ms = 0;
+    __atomic_store_n(&display_rest, 0u, __ATOMIC_RELEASE);
+    xz_wake_set(&display_wake);
+    return 0;
+}
 static void presenter_wait(uint64_t *deadline_us) {
     dp_blank.valid=0;
     xz_pt_wait_entry();
@@ -1566,10 +1640,12 @@ static void *framebuffer_presenter(void *unused) {
     uint64_t prepare_total = 0, prepare_max = 0, raw_total = 0, raw_max = 0;
     unsigned budget_samples = 0, copy_samples = 0, compose_samples = 0, render_attempts = 0, raw_patches = 0;
     for (;;) {
+        if (!dp_state && display_resting()) { presented_sequence = 0; continue; }
         if(dp_state){xz_pt_enabled=0;xz_pt_capture=0;xz_pt_cancel();__atomic_store_n(&xz_present_timing_control_v1[2],0u,__ATOMIC_RELEASE);}
         else xz_pt_begin();
         presenter_wait(&deadline_us);
         int overlay_enabled = overlay_is_active();
+        display_rest_note(overlay_enabled, wallclock_ms(), dp_state || xz_dp_load(&dp_waiter_requested) != xz_dp_load(&dp_waiter_applied));
         if(dp_state){
             prepared=NULL;
             if(dp_state==1)dp_consume(mapping,fix.line_length,overlay_enabled,&presented_sequence);

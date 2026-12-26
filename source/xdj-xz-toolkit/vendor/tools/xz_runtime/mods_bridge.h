@@ -68,7 +68,15 @@ typedef int (*xz_mods_overlay_owned_fn_v1)(struct xz_mods_rect *out, int capacit
    100 a second and classic_paints 27; before, each was a classic_touched paint, 120 a second. Not measured on a
    unit. 0/0 in 2 DECKS with both sides on decks 1 and 2.
    breaths_spared beside stock_breaths: the 1 ms event-loop rests not taken because stock was publishing CLASSIC
-   frames. While a deck plays in CLASSIC, stock_breaths is 0 and breaths_spared about 45; in MODERN it is 0. */
+   frames. While a deck plays in CLASSIC, stock_breaths is 0 and breaths_spared about 45; in MODERN it is 0.
+   display_rest=resting/looks: 1 while the display threads rest because stock publishes CLASSIC, and how often the
+   presenter looked whether an overlay is up (about 30 a second). vsync_hz and timer_ticks are 0 then, and
+   classic_flip's longest time no longer holds a wait for the vsync waiter. 0/0 in MODERN and with MODS open.
+   classic_native=worker/own (xz_classic_native_cost_v1): gathers of decks 1 and 2 for the four-deck band by the
+   CLASSIC worker (about 10 a second) and by a paint on stock's thread (0 while the worker runs).
+   sync_poll=polls/reads/rested (xz_mods_sync_poll_v1): full reads of the stock clock on stock's thread, their
+   guarded reads, and polls reduced to the load fence because nobody follows that clock. With a DECK 3/4 on SYNC or
+   LINK on about 28/1500/0, otherwise about 12/600/18; until 2026-12-26 about 30 polls of 126 reads, always. */
 
 /* Optional mod exports, resolved dynamically. Zero from render means no draw. */
 int xz_mods_visible_v1(void);

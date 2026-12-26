@@ -119,6 +119,7 @@ static uint32_t ram_debug_sample_ms;
 #pragma weak xz_classic_mixer_runtime_native_point
 #pragma weak xz_classic_mixer_runtime_pair_frame
 #pragma weak xz_classic_mixer_runtime_pair
+#pragma weak xz_classic_mixer_runtime_refresh
 #pragma weak xz_extra_detail_notice_text
 #include "ui/layout_cycle.h"
 #include "ui/deck_view.h"
@@ -3824,6 +3825,8 @@ static int classic_refresh_step(uint32_t now){
     pthread_mutex_unlock(&ui_mutex);
     if(!committed)return 0;
     ui_refresh_post_flush(&classic_post);
+    /* The four-deck band's own model of decks 1 and 2, for the paints that ask (ui/classic_mixer_runtime.c). */
+    if(xz_classic_mixer_runtime_refresh)(void)xz_classic_mixer_runtime_refresh(xz_game_milliseconds());
     __atomic_add_fetch(&xz_mods_classic_cost_v1[XZ_CLASSIC_COST_WORKER],1,__ATOMIC_RELAXED);
     __atomic_add_fetch(&xz_mods_classic_cost_v1[XZ_CLASSIC_COST_WORKER_US],ui_lock_mono_us()-t0,__ATOMIC_RELAXED);
     return 1;
