@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 static int fault, stage, source;
 static uint32_t copied, cancel_at;
@@ -53,7 +54,10 @@ int main(int argc,char **argv){
   enum xz_ram_reason r=xz_ram_file_prepare(&f,source,&id,&copy);
   if(!fault){assert(r==XZ_RAM_OK&&copied==sizeof bytes&&!memcmp(bytes,f.mapping,sizeof bytes));}
   else assert(r!=XZ_RAM_OK);
+  /* A descriptor that outlives the file's owner, as a deleted /dev/shm file does on the unit: no page may stay. */
+  int spy=f.fd>=0?dup(f.fd):-1;
   xz_ram_file_dispose(&f);xz_ram_file_dispose(&f);
+  if(spy>=0){struct stat s;assert(!fstat(spy,&s)&&!s.st_blocks&&!s.st_size);close(spy);}
   struct xz_ram_usage u;xz_ram_usage(&u);assert(!u.original_pending&&!u.original_held);
  }
  fault=0;

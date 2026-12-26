@@ -113,7 +113,7 @@ if args.suite in ('all', 'native'):
         copied.write_text(source.replace('"/tmp/', '"' + linux(out) + '/'))
         binary = out / ('test-native-' + name)
         run('link-native-' + name, flags + ['-fno-pie', '-no-pie', linux(copied), *(linux(ROOT / x) for x in sources), '-o', linux(binary)])
-        modes = ['', '--auto', '--presentation', '--scalars', '--display-assets', '--stop-key'] if name == 'runtime' else ['']
+        modes = ['', '--auto', '--presentation', '--scalars', '--display-assets', '--stop-key', '--leak'] if name == 'runtime' else ['']
         for mode in modes:
             run('native-' + name + mode, [linux(binary), *([mode] if mode else [])])
 print('PASS source-only RAM suite ' + args.suite, flush=True)

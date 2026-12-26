@@ -317,8 +317,60 @@ static int fault_read(void *opaque, uint32_t offset, void *out, uint32_t count)
 }
 static int fault_cancelled(void *opaque) { struct fault *fault = opaque; return fault->mode == 2 && fault->copied >= 128; }
 static void fault_progress(void *opaque, uint32_t copied) { ((struct fault *)opaque)->copied = copied; }
+/* --leak: on the unit a deleted /dev/shm file can outlive its last descriptor, so a RAM file must be empty when the worker
+ * lets go of it. Another descriptor of the file, held here, stands in for whatever keeps it there. */
+static int ram_file_open(void) /* a descriptor of the one RAM file open in this process, or -1 */
+{
+    int found = -1;
+    for (int fd = 3; fd < 256 && found < 0; ++fd) {
+        char link[64], name[128]; ssize_t n;
+        snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+        if ((n = readlink(link, name, sizeof(name) - 1)) <= 0) continue;
+        name[n] = 0;
+        if (strstr(name, "/xz-ram-track-")) found = dup(fd);
+    }
+    return found;
+}
+static long held_bytes(int fd) { struct stat s; assert(!fstat(fd, &s)); return (long)s.st_blocks * 512; }
+static void emptied(int spy, const char *when)
+{
+    for (unsigned i = 0; i < 2000 && held_bytes(spy); ++i) usleep(1000);
+    if (held_bytes(spy)) { fprintf(stderr, "FAIL %ld bytes stay in /dev/shm after %s\n", held_bytes(spy), when); assert(0); }
+    close(spy);
+}
 int main(int argc, char **argv)
 {
+    if(argc==2&&!strcmp(argv[1],"--leak")){
+        snprintf(test_path,sizeof(test_path),"/tmp/xz-ram-leak-%ld",(long)getpid());
+        for (size_t i = 0; i < sizeof(fixture); ++i) fixture[i] = (unsigned char)(i * 73 + i / 256);
+        assert(!xz_ram_start());fixture_write(sizeof(fixture));
+        /* RELEASE: the decoder is back on the stick. */
+        bind_deck(0);assert(!xz_ram_request(0));wait_state(0,XZ_RAM_READY);
+        int spy=dup(fileno(files[0]));assert(spy>=0&&held_bytes(spy)>=(long)sizeof(fixture));
+        assert(!xz_ram_release(0));wait_state(0,XZ_RAM_EMPTY);emptied(spy,"RELEASE");
+        /* CANCEL in the middle of a copy. */
+        assert(!xz_ram_request(0));
+        for(spy=-1;spy<0;)spy=ram_file_open();
+        assert(!xz_ram_cancel(0));wait_state(0,XZ_RAM_EMPTY);emptied(spy,"CANCEL");
+        /* A new load: until the stock closes the old FILE its decoder may still read from it, and reads the track. */
+        assert(!xz_ram_request(0));wait_state(0,XZ_RAM_READY);
+        spy=dup(fileno(files[0]));assert(spy>=0);
+        xz_ram_invalidate(0);usleep(700000);
+        unsigned char out[4096];
+        assert(pread(fileno(files[0]),out,sizeof(out),100000)==(ssize_t)sizeof(out)&&!memcmp(out,fixture+100000,sizeof(out)));
+        fclose(files[0]);files[0]=NULL;emptied(spy,"a new load");
+        /* The same with the descriptor's number in use again at once, by the next track. */
+        bind_deck(0);assert(!xz_ram_request(0));wait_state(0,XZ_RAM_READY);
+        spy=dup(fileno(files[0]));assert(spy>=0);
+        bind_deck(0);emptied(spy,"a load that reuses the descriptor");
+        assert(!xz_ram_request(0));wait_state(0,XZ_RAM_READY);seek_stream(0,777);
+        assert(read_hook(stream[0],out,sizeof(out))==sizeof(out)&&!memcmp(out,fixture+777,sizeof(out)));
+        /* Stopped with the decoder on its RAM file: the player reads on. */
+        xz_ram_stop();assert(ram_file_open()>=0);
+        assert(pread(fileno(files[0]),out,sizeof(out),5000)==(ssize_t)sizeof(out)&&!memcmp(out,fixture+5000,sizeof(out)));
+        fclose(files[0]);unlink(test_path);
+        puts("PASS every RAM file is empty when nothing reads it any more, and not before");return 0;
+    }
     if(argc==2&&!strcmp(argv[1],"--display-assets")){
         snprintf(test_path,sizeof(test_path),"/tmp/xz-ram-display-assets-%ld",(long)getpid());
         for(unsigned d=0;d<2;d++){fixture_music[d][0]=2u<<8|1u<<16;fixture_music[d][1]=2+d;}
