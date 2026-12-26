@@ -263,6 +263,20 @@ class PublishTests(UsbCase):
         self.publish(other)
         self.assertEqual(self.folders(), sorted([mine, theirs]))
 
+    def test_three_stems_left_half_deleted_do_not_stay_on_the_usb(self):
+        track = self.track('Track.wav', b'original audio' * 9000)
+        leftover = self.usb / 'CDJMODS/stems/.xz-mods-staging-replaced-0123456789abcdef-1'
+        def stop_while_deleting():
+            leftover.mkdir(parents=True, exist_ok=True)
+            (leftover / 'stems-sidecar-full-mix.s16le.pgz').write_bytes(b'half')
+        stop_while_deleting()
+        self.publish(track)
+        self.assertFalse(leftover.exists())
+        self.three(track)
+        stop_while_deleting()
+        self.assertTrue(four_stems.resume(self.usb, *track, self.job, self.resources)['reused'])
+        self.assertFalse(leftover.exists())
+
 
 class CoexistenceTests(UsbCase):
     """The player asks for a set only when no OverCue entry names the track, by path or by audio."""

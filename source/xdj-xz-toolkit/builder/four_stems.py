@@ -133,7 +133,10 @@ def _require_replaceable(root, sets, source):
 
 
 def _sweep(base):
-    """Finish or undo what an interrupted run left; only XZ Mods creates these names, and only under the USB lock."""
+    """Finish or undo what an interrupted run left; only XZ Mods creates these names, and only under the USB lock.
+    A run can also stop while it deletes the three stems it replaced, which only this app would ever find."""
+    mods = base.parent / "CDJMODS"
+    writer._sweep(mods, mods / "stems")
     for leftover in sorted(base.glob(REPLACED + "*")):
         published = base / leftover.name[len(REPLACED):]
         if NAME.fullmatch(published.name) and not published.exists():
@@ -279,6 +282,7 @@ def resume(root, file_path, source, source_sha256, job, resources):
     except (OSError, ValueError, RuntimeError):
         return None
     with exclusive_lock(cache._safe_path(mods / ".xz-mods.lock"), BUSY):
+        _sweep(found[0].folder.parent)
         removed = writer.remove_entries(mods, file_path, source_sha256, job)
     return {"set": found[0].folder.name, "frames": checked["frames"], "reused": True, "replaced_previous": bool(removed),
             "verified": True, "stem_count": 4, "page_codec": "vorbis", "sample_rate": SAMPLE_RATE, "waveforms": False,
