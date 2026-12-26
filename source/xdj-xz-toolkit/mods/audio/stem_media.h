@@ -17,8 +17,11 @@ void xz_stem_media_close(struct xz_stem_media *);
 /* A second reader of a file one reader is already open on, without reading the whole file again (an MP3's length and
  * seek table come from a scan of all of it). Not on a real-time thread. The index is a copy, for MP3 at most 192 KiB
  * of seek table: take it while the first reader is still its opener's. NULL: the file has none to give. The second
- * reader has the same timeline and samples (open it with the same untrimmed), borrows the index until it is closed,
- * and is refused when the file at path is no longer the one that was indexed. */
+ * reader has the same timeline and samples (open it with the same untrimmed), and is refused when the file at path is
+ * no longer the one that was indexed.
+ * An MP3's index is not copied but shared: xz_stem_media_open itself finds the one of a reader that is still open on
+ * the same file with the same untrimmed, or that somebody still holds, and then does not scan the file (the stem
+ * alignment of a deck, Instant Doubles). */
 struct xz_media_index;
 struct xz_media_index *xz_stem_media_index(const struct xz_stem_media *);
 void xz_media_index_free(struct xz_media_index *);

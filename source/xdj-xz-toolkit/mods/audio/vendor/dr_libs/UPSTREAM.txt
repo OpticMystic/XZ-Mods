@@ -4,3 +4,5 @@ dr_mp3.h added 2026-10-10 from the same commit (sha256 997b7ee18de6e6b81e2a83f1e
 Also linked into the native runtime from 2026-10-12 for RX3 original-reference
 decoding on the stem worker. Its ARM object keeps software-float code generation
 because LLVM 21 crashes with softfp; the Vorbis decoder and mixer use VFP.
+dr_mp3.h, 2026-12-27: drmp3_scan(), drmp3_scan_seek_points() and drmp3_scan_free() give the length and the seek table
+from one pass over the file (upstream takes three), and init seeks over an ID3v2 tag instead of reading it.
