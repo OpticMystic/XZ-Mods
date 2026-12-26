@@ -63,10 +63,18 @@ and never wait for disk or the worker. This allows immediate loop returns while
 the forward windows refill. A loop changed or recalled without preparation time
 can still require buffering; the hardware acceptance must check for audible gaps.
 
+## How the stem worker waits
+
+Each stream has one worker. What it acts on wakes it (`struct xz_wake` in the stream): a jump, other levels, a loop, the
+anchors, a full capture, a stick that goes, the close. What moves on by itself, the playhead towards the edge of the
+store or the pool's grant, it looks at in steps that double from 1 to 20 ms. It used to look every millisecond while the
+store did not hold the whole track, 750 to 820 times a second for each deck. `tests/verify_mp3_stems.py` counts.
+
 ## What a load waits for
 
 A deck's stems open as soon as its track is loaded: the stock player's load record says so (`ram/budget.h`
-`xz_ram_native_loads_settled`), or six seconds have passed when nobody read it. A set the catalog names by the track's
+`xz_ram_native_loads_settled`), or six seconds have passed when nobody read it. A load on decks 3 and 4 says itself when
+it has the stick and when it is done with it (`xz_ram_track_load_begin` and `_end`), on the loader's thread too. A set the catalog names by the track's
 own path then needs only its four page tables, and the RAM copies of the decks' own files stand back until the store
 is two seconds ahead (`xz_oc_stems_opening`, `xz_oc_stems_urgent`). Each deck has its own preparation worker, and the
 decks share one read of the catalog. A second deck does not wait until the first has its twelve seconds of store: at
@@ -159,8 +167,12 @@ Their stems (`extra_stems.c`) use the same stream and store as above through `xz
 
 - The stream lines up from the track file, opened with the deck's own reader mode, when the track loads. No played audio
   is needed and none checks it later. A lossless track is tried at offset 0 first; an MP3 gets the full search.
+  An MP3 is not read through again for this: the stream uses the length and the seek table of the deck's own reader
+  (`stem_media.c` `index_find`).
 - Store only: no windows and no RAM copy of the files, so a loaded deck costs its pool share and no 12 MiB of windows.
-  The claim stays PRELOAD, so engaged decks 1 and 2 keep their priority in the arbiter.
+  Its claim is ENGAGED while a level is off unity and for two minutes after, as on decks 1 and 2, and the first deck to
+  engage keeps its store. (Until 2026-12-27 it stayed PRELOAD, and a deck 1 or 2 that began to use its stems took
+  segments from a deck 3 or 4 in the middle of a mix.)
 - With no windows, a block the store does not hold is played as a prepared stream plays one with no window: the levels
   held for up to 1.5 s (quiet, with a stem fully muted), then the whole track. So the store takes the segment after the
   playhead without the slide margin (`overcue_flat.h` `next_first`): with the margin a deck reached the last segment of
@@ -169,8 +181,8 @@ Their stems (`extra_stems.c`) use the same stream and store as above through `xz
 - The mix happens at the deck's source frames, below tempo, scratch, reverse, loops and Master Tempo, in runs of at
   most 128 frames inside one render block. A level change moves over 128 frames as they play, in either direction; with
   Master Tempo the stretcher mixes its cached source again and crossfades into it, without reading the file again.
-- Deck workers only call `commit`, `begin`, `hint`, `mix` and `end`: atomics, one futex wake at a load, no lock,
-  allocation, file or wait. `tests/verify_extra_stems.py` counts any such call, and compares a deck with its vocals
+- Deck workers only call `commit`, `begin`, `hint`, `mix` and `end`: atomics, one futex wake at a load, a jump or a
+  level change, no lock, allocation, file or wait. `tests/verify_extra_stems.py` counts any such call, and compares a deck with its vocals
   muted sample for sample with a file that has none through seeks, loops, cues, tempo, scratch and reverse.
 - Prepared OverCue sets only: no live stems, no RX3 or AZ sets, no STEMS waveform on these decks.
 
