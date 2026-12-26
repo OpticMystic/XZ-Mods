@@ -468,7 +468,7 @@
   "source/xdj-xz-toolkit/mods/diary/format.c": "40801cad49bcbd9568af8ec7be2558f2d528af8811d139e19cc5daaceaa7c7f8",
   "source/xdj-xz-toolkit/mods/diary/runtime.c": "2ff57574b8b2cd82b0a715d7e675a1f353a65a81c4f13b1da6ca67e9985a9904",
   "source/xdj-xz-toolkit/mods/diary/store.c": "3e67c942c2fc84acbf74e89f9f10030f806693771d944c1b7fc440202036c6ac",
-  "source/xdj-xz-toolkit/mods/extra_player.c": "11ecb3f78278a5b5a80246a2d677944ca57257e6d72fba3fb6a6936fee30cc2d",
+  "source/xdj-xz-toolkit/mods/extra_player.c": "61be19eea0cf65b492938308c95a250d7e7d68054d4f91059bcf8ddeeb52f967",
   "source/xdj-xz-toolkit/mods/extra_route_status.h": "f1312b6e407ec423f7d96c0ac9fa16d5155686df778755f6c9e24154a75089cb",
   "source/xdj-xz-toolkit/mods/key/control.c": "e9b6239df26f2368ca4dc9503e5227048a336288dc2bcbf9fa72002e00635145",
   "source/xdj-xz-toolkit/mods/ram/extra.c": "7f0784b099fa7ad7d51bc167e1de6ab95ef1ff20877f2ab03856813a5f10fa29",
