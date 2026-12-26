@@ -13,6 +13,7 @@ extern void xz_extra_thread_load_priority(int begin,int saved[2]) __attribute__(
 #include "extra_player.h"
 #include "extra_timeline_projection.h"
 #include "anlz_extra.h"
+#include "usb_stick.h"
 #include "shell_analysis.h"
 #include "audio/stem_media.h"
 #include "audio/stretch.h"
@@ -78,7 +79,7 @@ static atomic_uint order_live;
 unsigned xz_extra_order_live(void){return atomic_load(&order_live);}
 struct xz_extra_order *xz_extra_order_create(int source,uint64_t media_generation,
  const uint32_t *ids,const uint8_t *kinds,uint32_t count,uint8_t track_kind){
- if(source<1||source>2||!media_generation||!ids||!kinds||!count||count>XZ_EXTRA_ORDER_ROWS)return NULL;
+ if(source<1||source>XZ_EXTRA_MAX_SOURCES||!media_generation||!ids||!kinds||!count||count>XZ_EXTRA_ORDER_ROWS)return NULL;
  unsigned live=atomic_load(&order_live);
  do {if(live>=XZ_EXTRA_ORDER_SLOTS)return NULL;}while(!atomic_compare_exchange_weak(&order_live,&live,live+1));
  struct xz_extra_order *o=malloc(sizeof *o+(size_t)count*sizeof *ids);
@@ -198,9 +199,11 @@ struct sync_clock {
 #define SOURCE_SLOTS 1u
 #define QUEUE_SLOTS (XZ_XP_QUEUE + RELEASE_SLOTS + MODE_SLOTS + SOURCE_SLOTS)
 #define CONTROL_BUDGET (XZ_XP_QUEUE + 3u) /* Preserve the existing per-pass bound. */
-/* gone: bit 0 USB 1, bit 1 USB 2, the stop numbers in gone_stop. Such an entry carries no deck event. */
+/* gone: such an entry carries no deck event; what goes is in the deck's gone list. */
 struct queued_control { struct xz_extra_deck_event event; uint32_t epoch, at, master_choice, operator_epoch; struct xz_performance_settings settings; int jump_beats;
- unsigned gone; uint32_t gone_stop[2]; };
+ unsigned gone; };
+/* A port ("/media/usbN/", every stick on it) or one stick (usb_stick.h) that goes. */
+struct gone_stick { int slot, port; uint32_t stop; char stick[192]; };
 static unsigned release_bit(const struct xz_extra_deck_event *e) {
  if(e->kind==XZ_EXTRA_IN_HOT_CUE)
   return e->hot_cue>=0&&e->hot_cue<XZ_EXTRA_HOT_CUES?1u<<(4u+(unsigned)e->hot_cue):0u;
@@ -225,7 +228,8 @@ struct deck {
  pthread_mutex_t queue_lock;
  struct queued_control queue[QUEUE_SLOTS];
  unsigned head, count, release_owed;
- unsigned source_queued, source_at; /* queue_lock: a stick-gone entry waits at ring index source_at */
+ unsigned source_queued; /* queue_lock: a stick-gone entry waits in the ring */
+ struct gone_stick gone[XZ_XP_GONE_STICKS]; unsigned gone_count; /* queue_lock: what that entry is about */
  unsigned mode_pending[MODE_SLOTS];
  int mode_target[MODE_SLOTS];
  uint32_t queue_epoch;
@@ -234,6 +238,7 @@ struct deck {
  struct xz_performance_settings command_settings; int command_jump_beats; /* worker only */
  atomic_int published_state;
  /* Worker only below. */
+ struct gone_stick going[XZ_XP_GONE_STICKS]; unsigned going_count; /* of the stick-gone entry just taken */
  enum xz_xp_state state;
  struct reader *r;
  uint64_t pos;                      /* render head, source frames x 2^32 */
@@ -473,6 +478,7 @@ struct xz_xp_players {
  struct load_request loader_req[XZ_EXTRA_DECKS];
  int loader_has_req[XZ_EXTRA_DECKS];
  int loader_busy[XZ_EXTRA_DECKS];
+ char loader_path[XZ_EXTRA_DECKS][192]; /* loader_lock: the file of the load running for the deck, "" not found yet */
  int loader_disposing;
  struct prepared_load *loader_done[XZ_EXTRA_DECKS];
  struct xz_stem_media *loader_dispose[LOADER_DISPOSE_CAP];
@@ -633,22 +639,36 @@ void xz_xp_set_source_generation(struct xz_xp_players *p,uint64_t (*generation)(
 void xz_xp_set_release_answer(struct xz_xp_players *p,xz_xp_release_answer answer,void *context){
  if(p&&!p->threads){p->release_answer=answer;p->release_context=context;}
 }
-unsigned xz_xp_release_source(struct xz_xp_players *p,int slot,uint32_t stop){
- if(!p||(slot!=1&&slot!=2))return 0;
+static unsigned release_stick(struct xz_xp_players *p,int slot,int port,const char *stick,uint32_t stop){
+ if(!p||(slot!=1&&slot!=2)||!stick||!*stick||strlen(stick)>=sizeof ((struct gone_stick *)0)->stick)return 0;
  unsigned asked=0;
  for(int i=0;i<XZ_EXTRA_DECKS;i++){
   struct deck *d=&p->deck[i];
   pthread_mutex_lock(&d->queue_lock);
   /* One entry per deck at most: a second stick joins the entry still waiting, so both are answered from it. */
-  struct queued_control *q=d->source_queued?&d->queue[d->source_at]:NULL;
-  if(!q&&d->count<QUEUE_SLOTS){
-   d->source_at=(d->head+d->count)%QUEUE_SLOTS;q=&d->queue[d->source_at];
-   *q=(struct queued_control){.at=p->env.now_ms()};d->count++;d->source_queued=1;
+  if(!d->source_queued&&d->count<QUEUE_SLOTS){
+   d->queue[(d->head+d->count)%QUEUE_SLOTS]=(struct queued_control){.at=p->env.now_ms(),.gone=1};
+   d->count++;d->source_queued=1;d->gone_count=0;
   }
-  if(q){q->gone|=1u<<(slot-1);q->gone_stop[slot-1]=stop;asked++;}
+  if(d->source_queued){
+   /* A newer stop of the same port or stick takes the older one's place: only the newest is waited for. */
+   unsigned at=0;while(at<d->gone_count&&(d->gone[at].slot!=slot||strcmp(d->gone[at].stick,stick)))at++;
+   if(at<XZ_XP_GONE_STICKS){
+    d->gone[at]=(struct gone_stick){.slot=slot,.port=port,.stop=stop};
+    snprintf(d->gone[at].stick,sizeof d->gone[at].stick,"%s",stick);
+    if(at==d->gone_count)d->gone_count++;
+    asked++;
+   }
+  }
   pthread_mutex_unlock(&d->queue_lock);
  }
  return asked;
+}
+unsigned xz_xp_release_source(struct xz_xp_players *p,int slot,uint32_t stop){
+ return release_stick(p,slot,1,slot==1?"/media/usb1/":"/media/usb2/",stop);
+}
+unsigned xz_xp_release_stick(struct xz_xp_players *p,int slot,const char *stick,uint32_t stop){
+ return release_stick(p,slot,0,stick,stop);
 }
 static void prefault_pages(void *base, size_t bytes) {
  volatile unsigned char *p = (volatile unsigned char *)base;
@@ -1647,6 +1667,7 @@ static void publish(struct xz_xp_players *p, struct deck *d, uint32_t now) {
   snprintf(v.artist, sizeof v.artist, "%s", d->track.artist);
   snprintf(v.key, sizeof v.key, "%s", d->track.key);
   v.source = d->track.source;
+  v.physical_source = d->track.physical_source;
   v.track_id = d->track.track_id;
   v.tempo_x100 = d->tempo_x100;
   v.tempo_range = d->tempo_range;
@@ -2063,6 +2084,10 @@ static void prepare_load(struct xz_xp_players *p, int deck_index, const struct l
   set_notice_text(res->notice, e->load.media_generation ? "SOURCE CHANGED / LOAD REFUSED" : "TRACK NOT FOUND");
   goto done;
  }
+ /* Its head names the stick; a stick that goes from here on finds this load by it. */
+ pthread_mutex_lock(&p->loader_lock);
+ snprintf(p->loader_path[deck_index], sizeof p->loader_path[deck_index], "%.*s", (int)sizeof p->loader_path[deck_index] - 1, t.path);
+ pthread_mutex_unlock(&p->loader_lock);
  if (loader_cancelled(p, deck_index, req->seq)) goto done;
  if (e->load.route_epoch && e->load.route_epoch != p->env.sink.link(p->env.sink.ctx)) {
   set_notice_text(res->notice, "ROUTE CHANGED / LOAD REFUSED");
@@ -2388,7 +2413,7 @@ static void *loader_worker(void *arg) {
     int i = (int)((rr + k) % XZ_EXTRA_DECKS);
     if (p->loader_has_req[i]) {
      req = p->loader_req[i]; p->loader_has_req[i] = 0;
-     p->loader_busy[i] = 1; have_req = 1; req_deck = i; rr = (unsigned)(i + 1);
+     p->loader_busy[i] = 1; p->loader_path[i][0] = 0; have_req = 1; req_deck = i; rr = (unsigned)(i + 1);
      break;
     }
    }
@@ -4408,6 +4433,7 @@ static void command(struct xz_xp_players *p, struct deck *d, const struct xz_ext
 }
 
 static int take(struct xz_xp_players *p,struct deck *d, struct queued_control *q) {
+ /* The gone list travels with its entry, under the same lock. */
  pthread_mutex_lock(&d->queue_lock);
  SP_ONLY(d->sp.queue_depth=d->count;if(d->count>d->sp.queue_max)d->sp.queue_max=d->count);
  int got = d->count > 0;
@@ -4420,7 +4446,7 @@ static int take(struct xz_xp_players *p,struct deck *d, struct queued_control *q
   else if (q->epoch==d->epoch && q->event.kind == XZ_EXTRA_IN_LOAD &&
       d->retired_count >= XZ_XP_RETIRE_SLOTS) got = 0;
   else { d->head = (d->head + 1) % QUEUE_SLOTS; d->count--;
-   if(q->gone)d->source_queued=0;
+   if(q->gone){d->source_queued=0;d->going_count=d->gone_count;memcpy(d->going,d->gone,sizeof d->going);}
    else if(q->event.kind==XZ_EXTRA_IN_MODE_SET)d->mode_pending[q->event.hot_cue/2]--;
    SP_ONLY(d->sp.controls++;d->sp.last_arrival=q->at;d->sp.arrival_seen=1); }
  }
@@ -4713,11 +4739,21 @@ render_ready:
 }
 
 /* ---- a stick that goes (USB STOP or pulled, usb_release.h) ---- */
-static int path_on_slot(const char *path,int slot){
- static const char media[]="/media/usb";
- return !strncmp(path,media,sizeof media-1)&&path[sizeof media-1]=='0'+slot&&path[sizeof media]=='/';
+/* The whole port goes by its number too: the drives of a hub are sources 3 and up, their physical_source is the port. */
+static int track_goes(const struct deck *d,const struct gone_stick *g){
+ return (g->port&&(d->track.source==g->slot||d->track.physical_source==g->slot))||xz_usb_on_stick(d->track.path,g->stick);
 }
-static int track_on_slot(const struct deck *d,int slot){return d->track.source==slot||path_on_slot(d->track.path,slot);}
+/* One stick of several goes: is this deck's load, running or done and not taken over yet, from it? A load that has not
+   found its file yet will not find it: the stick's mounts are hidden before the decks are asked. */
+static int load_goes(struct xz_xp_players *p,const struct deck *d,const struct gone_stick *g){
+ if(g->port)return 1;
+ pthread_mutex_lock(&p->loader_lock);
+ const struct prepared_load *done=p->loader_done[d->index];
+ int on=(p->loader_busy[d->index]&&xz_usb_on_stick(p->loader_path[d->index],g->stick))||
+        (done&&xz_usb_on_stick(done->track.path,g->stick));
+ pthread_mutex_unlock(&p->loader_lock);
+ return on;
+}
 /* The deck's track is on the stick and no complete RAM copy plays it: unload, as the stock decks are unloaded at
    USB STOP. Audio stops at once (the queued output is flushed), the deck shows empty, and the file goes to the RAM
    service (or is closed) like the reader a LOAD replaces. Settings of the deck (modes, tempo, SYNC) stay. */
@@ -4747,21 +4783,22 @@ static void unload_track(struct xz_xp_players *p,struct deck *d,uint32_t now){
  retire(d,now);
  memset(&d->track,0,sizeof d->track);d->media_generation=0;
 }
-/* On the deck's worker, in queue order. Answers once per stick named in the entry. Like a load, this is not audio
+/* On the deck's worker, in queue order. Answers once per port or stick of the entry. Like a load, this is not audio
    (an unload, a file handed over, a log line): it runs at normal priority. */
-static void source_gone(struct xz_xp_players *p,struct deck *d,const struct queued_control *q,uint32_t now){
+static void source_gone(struct xz_xp_players *p,struct deck *d,uint32_t now){
  int scheduling[2]={0,0};
  if(xz_extra_thread_load_priority)xz_extra_thread_load_priority(1,scheduling);
- cancel_and_drain_loader(p,d);
- for(int slot=1;slot<=2;slot++){
-  if(!(q->gone&(1u<<(slot-1))))continue;
+ for(unsigned i=0;i<d->going_count;i++){
+  const struct gone_stick *g=&d->going[i];
+  if(load_goes(p,d,g))cancel_and_drain_loader(p,d);
   enum xz_xp_release what=XZ_XP_RELEASE_NOTHING;
-  if(d->r->media&&track_on_slot(d,slot)){
+  if(d->r->media&&track_goes(d,g)){
    if(p->ram.release&&p->ram.release(p->ram.context,(unsigned)d->index,d->r->media)>0)what=XZ_XP_RELEASE_KEPT;
    else{unload_track(p,d,now);what=XZ_XP_RELEASE_UNLOADED;}
   }
-  if(p->release_answer)p->release_answer(p->release_context,d->index,slot,q->gone_stop[slot-1],what);
+  if(p->release_answer)p->release_answer(p->release_context,d->index,g->slot,g->stop,what);
  }
+ d->going_count=0;
  if(xz_extra_thread_load_priority)xz_extra_thread_load_priority(0,scheduling);
 }
 
@@ -4816,7 +4853,7 @@ void xz_xp_step(struct xz_xp_players *p, int index) {
  struct queued_control q;
  /* Fixed queue-capacity budget: producers cannot prolong a worker drain indefinitely. */
  for(unsigned controls=0;controls<CONTROL_BUDGET&&take(p,d,&q);controls++) {
-  if(q.gone){source_gone(p,d,&q,now);continue;} /* any route: the stick goes whether or not audio flows */
+  if(q.gone){source_gone(p,d,now);continue;} /* any route: the stick goes whether or not audio flows */
   /* Keep the captured route gate across LOAD's potentially blocking resolver. */
   if(q.event.kind==XZ_EXTRA_IN_LOAD&&!q.event.load.route_epoch)q.event.load.route_epoch=q.epoch;
   if(q.epoch && q.epoch==d->epoch && q.epoch==s->link(s->ctx)){

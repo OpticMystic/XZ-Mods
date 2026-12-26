@@ -324,6 +324,15 @@ unsigned xz_shrt_queue_drop_source(struct xz_shrt_queue *q,uint8_t device_kind) 
  }
  q->count=kept;q->dropped+=before-kept;return before-kept;
 }
+unsigned xz_shrt_queue_drop_generation(struct xz_shrt_queue *q,uint32_t generation) {
+ unsigned kept=0,before=q->count;
+ for(unsigned i=0;i<before;i++){
+  struct xz_shrt_command c=q->c[(q->head+i)%XZ_SHRT_QUEUE];
+  if(c.kind==XZ_SHRT_CMD_LOAD&&c.media_generation==generation)continue;
+  q->c[(q->head+kept++)%XZ_SHRT_QUEUE]=c;
+ }
+ q->count=kept;q->dropped+=before-kept;return before-kept;
+}
 
 const char *const xz_shrt_quantize_choices[4]={"1/8","1/4","1/2","1"};
 int xz_shrt_quantize_index(int den) { return den==8?0:den==4?1:den==2?2:den==1?3:-1; }
@@ -562,7 +571,8 @@ static void map_deck(struct xz_shell_deck *d, const struct xz_extra_deck *s, con
  d->known=SK(LOADED);d->loaded=!!s->loaded;
  if(EK(TITLE)){d->title=s->title;d->known|=SK(TITLE);}
  if(EK(ARTIST)&&s->artist[0]){d->artist=s->artist;d->known|=SK(ARTIST);}
- if(EK(SOURCE)&&(s->source==1||s->source==2)){d->source=s->source==1?XZ_SHELL_SRC_USB1:XZ_SHELL_SRC_USB2;d->known|=SK(SOURCE);}
+ int phys=s->physical_source?s->physical_source:s->source;
+ if(EK(SOURCE)&&(phys==1||phys==2)){d->source=phys==1?XZ_SHELL_SRC_USB1:XZ_SHELL_SRC_USB2;d->known|=SK(SOURCE);}
  if(EK(ELAPSED)){
   d->elapsed_ms=s->elapsed_ms;d->known|=SK(ELAPSED);
   uint32_t age=mono_now-s->elapsed_at_ms;
@@ -695,7 +705,7 @@ enum xz_shrt_extra_route xz_shrt_extra_action(const struct xz_shell_model *m, co
  if(m->deck_count!=XZ_SHELL_NATIVE_DECKS+XZ_EXTRA_DECKS)return XZ_SHRT_EXTRA_REFUSE;
  uint32_t caps=m->capabilities&~m->deck[a->deck].caps_off;
  memset(e,0,sizeof *e);e->deck=i;e->pressed=1;
- if(a->kind==XZ_SHELL_ACT_LOAD&&(caps&XZ_SHELL_CAP_LOAD)&&a->id>0&&(browse_slot==0||browse_slot==1)){
+ if(a->kind==XZ_SHELL_ACT_LOAD&&(caps&XZ_SHELL_CAP_LOAD)&&a->id>0&&(browse_slot>=0&&browse_slot<XZ_EXTRA_MAX_SOURCES)){
   e->kind=XZ_EXTRA_IN_LOAD;e->load.source=browse_slot+1;e->load.track_id=(uint32_t)a->id;
   return XZ_SHRT_EXTRA_INPUT;
  }
