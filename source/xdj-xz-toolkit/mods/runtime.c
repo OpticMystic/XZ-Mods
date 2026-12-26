@@ -54,6 +54,7 @@ static int kart_display_ready(void) { return xz_sdk_host_foreground() && xz_mods
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include "xz_md5.h"
 #include "xz_mutex.h"
 #include <sched.h>
 #include <stdint.h>
@@ -221,22 +222,16 @@ static int range_protection(uintptr_t address, size_t length) {
 }
 
 static int known_application(void) {
-    char path[256], command[96], digest[80];
+    char path[256], digest[33];
     ssize_t size = readlink("/proc/self/exe", path, sizeof(path) - 1);
-    FILE *result;
     if (size < 0 || size >= (ssize_t)sizeof(path) - 1) return 0;
     path[size] = 0;
     if (strcmp(path, "/root/pdj/rbp") != 0) return 0;
-    /* Resolve the parent's executable, not /proc/self/exe in the checksum child.
-     * The path contains only our numeric PID, never an environment string. */
-    snprintf(command, sizeof(command), "/bin/busybox md5sum /proc/%ld/exe", (long)getpid());
-    result = popen(command, "r");
-    if (!result) return 0;
-    int read_ok = fgets(digest, sizeof(digest), result) != NULL;
-    int exit_status = pclose(result);
-    if (!read_ok || exit_status != 0) return 0;
-    return strncmp(digest, "627f39fbabb0b47f2d45f4aeac7e5899 ", 33) == 0
-        || strncmp(digest, "6a7ccb454e52afa26a73f3380706c9ca ", 33) == 0;
+    /* Hash the running image itself, not whatever file the path names by now. Done in this process: popen
+     * would fork the player and needs a shell and busybox (xz_spawn.h). */
+    if (!xz_md5_file("/proc/self/exe", digest)) return 0;
+    return strcmp(digest, "627f39fbabb0b47f2d45f4aeac7e5899") == 0
+        || strcmp(digest, "6a7ccb454e52afa26a73f3380706c9ca") == 0;
 }
 
 int xz_hook_slot(uint32_t address, uint32_t expected, void *replacement, void **original) {
