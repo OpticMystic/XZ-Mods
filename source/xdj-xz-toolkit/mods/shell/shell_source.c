@@ -251,7 +251,9 @@ static void render_tile(const struct xz_shell_model *m, struct xz_canvas c, int 
    if(ux+sh_text_width(c,unit,SH_SMALL)+8<=r.x+r.w-PAD-sh_text_width(c,text,SH_SMALL))
     sh_text_right(c,r.x+r.w-PAD,y+24,text,SH_SMALL,SH_DIM);
    uint64_t used=d->free_bytes<d->total_bytes?d->total_bytes-d->free_bytes:0;
-   int bw=r.w-2*PAD,fill_w=(int)((double)used*bw/(double)d->total_bytes);
+   uint64_t num=used,den=d->total_bytes;int bw=r.w-2*PAD;
+   while(bw>0&&num>UINT64_MAX/(uint64_t)bw){num>>=8;den>>=8;}
+   int fill_w=bw>0&&den?(int)(num*(uint64_t)bw/den):0;
    xz_rect(c,r.x+PAD,y+40,bw,4,SH_RAIL);
    xz_rect(c,r.x+PAD,y+40,fill_w,4,d->free_bytes*10<d->total_bytes?SH_RED:SH_DIM);
   }

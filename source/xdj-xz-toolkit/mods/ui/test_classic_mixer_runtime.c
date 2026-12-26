@@ -339,6 +339,88 @@ int main(void){
  assert(!active_holds&&acquires==releases);
  puts("PASS 2 DECKS pair frame: only halves both the wave and the snapshot put on DECK 3/4, repaint when a half goes back, route loss / not eligible / caution / four-deck hide, theme map with boxes kept, holds balanced");
  fixture_layout=XZ_LAYOUT_FOUR;
+ /* Smooth motion-gated Deck 1/2 clock projection between 75 ms worker gathers:
+    - advances MM:SS.FF on every 33 ms paint once two consecutive gathers confirm forward playback;
+    - clamps small negative gather jitter so .FF never flickers backwards;
+    - never triggers END prematurely before native elapsed_ms reaches total_ms;
+    - stops projecting with zero drift as soon as native elapsed_ms stops advancing (pause/cue). */
+ {
+  static uint16_t prev_clock[28*188],cur_clock[28*188];
+  xz_classic_mixer_runtime_stop();assert(!xz_classic_mixer_runtime_start());
+  uint32_t t=300000;uint32_t f0=frame(0);
+  put16(f0+0x22,0); /* 0.00% tempo (1.0x) */
+  put32(f0+0xc,50000);
+  assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,t,keys));
+  assert(!native_clock[0].moving); /* single sample after >150 ms gap never extrapolates */
+  for(int r=0;r<28;r++)memcpy(prev_clock+r*188,pixels+(311+67+r)*800+206,188*sizeof *pixels);
+  assert(xz_classic_mixer_runtime_draw());
+  assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,t+33,keys));
+  assert(xz_classic_mixer_runtime_draw());
+  assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,t+66,keys));
+  for(int r=0;r<28;r++)memcpy(cur_clock+r*188,pixels+(311+67+r)*800+206,188*sizeof *pixels);
+  assert(!memcmp(prev_clock,cur_clock,sizeof prev_clock));
+
+  /* Second gather at t+75 confirms playback: worker draws for t+75, t+108, t+141 must advance .FF every 33 ms. */
+  put32(f0+0xc,50075);
+  assert(xz_classic_mixer_runtime_refresh(t+75));
+  assert(xz_classic_mixer_runtime_draw()); /* finishes t+66 request & consumes t+75 mail */
+  assert(native_clock[0].moving&&native_projected_ms(0,t+75)==50075);
+  assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,t+75,keys));
+  assert(xz_classic_mixer_runtime_draw()); /* draws picture for t+75 (50.07) */
+  assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,t+108,keys)); /* shows t+75 (50.07), asks t+108 */
+  for(int r=0;r<28;r++)memcpy(prev_clock+r*188,pixels+(311+67+r)*800+206,188*sizeof *pixels);
+  assert(xz_classic_mixer_runtime_draw()); /* draws picture for t+108 (50.10) */
+  assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,t+141,keys)); /* shows t+108 (50.10), asks t+141 */
+  for(int r=0;r<28;r++)memcpy(cur_clock+r*188,pixels+(311+67+r)*800+206,188*sizeof *pixels);
+  assert(memcmp(prev_clock,cur_clock,sizeof prev_clock)!=0); /* 50.07 -> 50.10 (.FF advanced between gathers!) */
+  memcpy(prev_clock,cur_clock,sizeof prev_clock);
+  assert(xz_classic_mixer_runtime_draw()); /* draws picture for t+141 (50.14) */
+  assert(native_clock[0].shown_ms==50141);
+  assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,t+149,keys)); /* shows t+141 (50.14), asks t+149 */
+  for(int r=0;r<28;r++)memcpy(cur_clock+r*188,pixels+(311+67+r)*800+206,188*sizeof *pixels);
+  assert(memcmp(prev_clock,cur_clock,sizeof prev_clock)!=0); /* 50.10 -> 50.14 */
+
+  /* Gather at t+150 arrives slightly behind t+149's projected 50149: monotonic guard prevents backward .01 flicker. */
+  assert(xz_classic_mixer_runtime_draw()); /* draws picture for t+149 (shown_ms = 50149) */
+  assert(native_clock[0].shown_ms==50149);
+  put32(f0+0xc,50146);
+  assert(xz_classic_mixer_runtime_refresh(t+150));
+  assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,t+150,keys));
+  assert(xz_classic_mixer_runtime_draw()); /* draws picture for t+150 with new 50146 gather -> clamped to 50149 */
+  assert(native_clock[0].moving&&native_clock[0].shown_ms==50149);
+  assert(native_projected_ms(0,t+183)==50179);
+
+  /* Active loop wrap (2200..4400 ms) wraps smoothly without dropping moving. */
+  put32(f0+0xc,4300);
+  assert(xz_classic_mixer_runtime_refresh(t+230));
+  assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,t+230,keys));
+  assert(xz_classic_mixer_runtime_draw());
+  put32(f0+0xc,4375);
+  assert(xz_classic_mixer_runtime_refresh(t+305));
+  assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,t+305,keys));
+  assert(xz_classic_mixer_runtime_draw());
+  assert(native_clock[0].moving);
+  int32_t wrapped_ms=native_projected_ms(0,t+355);
+  assert(wrapped_ms==2225);
+
+  /* Near end-of-track (total 240000 ms): projection clamps to total_ms - 1 until native transport hits total_ms. */
+  put32(f0+0xc,239900);
+  assert(xz_classic_mixer_runtime_refresh(t+400));
+  assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,t+400,keys));
+  assert(xz_classic_mixer_runtime_draw());
+  put32(f0+0xc,239975);
+  assert(xz_classic_mixer_runtime_refresh(t+475));
+  assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,t+475,keys));
+  assert(xz_classic_mixer_runtime_draw());
+  assert(native_clock[0].moving&&native_projected_ms(0,t+530)==239999);
+
+  /* Pause: native elapsed_ms stops changing -> moving clears immediately and never drifts. */
+  assert(xz_classic_mixer_runtime_refresh(t+550));
+  assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,t+550,keys));
+  assert(xz_classic_mixer_runtime_draw());
+  assert(!native_clock[0].moving&&native_projected_ms(0,t+620)==239975);
+  put16(f0+0x22,(unsigned)-125);put32(f0+0xc,32000);
+ }
  xz_classic_mixer_runtime_stop();
  assert(!xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,1500,keys));
  assert(!active_holds&&acquires==releases);

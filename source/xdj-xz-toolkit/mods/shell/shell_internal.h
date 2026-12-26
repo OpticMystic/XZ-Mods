@@ -262,6 +262,10 @@ void sh_wave_overview(struct xz_canvas c, struct xz_shell_rect r, const struct x
 int sh_stem_wave_ready(const struct xz_shell_deck *d);
 void sh_deck_lane(struct xz_canvas c, struct xz_shell_rect r, int amp, const struct xz_shell *u, const struct xz_shell_model *m, const struct xz_shell_deck *d, int64_t first_px, int pps);
 void sh_deck_overview(struct xz_canvas c, struct xz_shell_rect r, const struct xz_shell *u, const struct xz_shell_model *m, const struct xz_shell_deck *d, int played_x);
+void sh_deck_overview_box(struct xz_canvas c, struct xz_shell_rect box, int top_pad, int rail_after, const struct xz_shell *u, const struct xz_shell_model *m, int deck, int draw, int played_x);
+/* Elapsed playback position rounded to microseconds inside the VFP waveform unit, so the screen files stay integer-only. */
+int64_t sh_elapsed_us(const struct xz_shell_model *m, int deck);
+int64_t sh_elapsed_us_pos(const struct xz_shell_model *m, int deck);
 /* The four-deck view's status strip under the non-play screens (shell_wave.c): four compact quarters in
    band. Returns 0 and draws nothing for a two-deck model, whose screens draw their own halves.
    sh_strip_cell is a deck's touch target in the strip: a half of band for two decks (a NULL model), a

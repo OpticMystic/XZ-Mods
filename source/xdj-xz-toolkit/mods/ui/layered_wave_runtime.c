@@ -446,35 +446,51 @@ static void XZ_WAVE_ABI column(unsigned deck,unsigned x,unsigned first,unsigned 
   __atomic_store_n(&zoom_background,bg,__ATOMIC_RELAXED);
  }
 }
-/* Rows d above the centre line, then their mirror below it. */
-static unsigned row_of(unsigned deck,unsigned r){return r<EXTENT?CENTER(deck)-r:CENTER(deck)+1+(r-EXTENT);}
 void xz_layered_wave_protect(const uint16_t *pixels){xz_layered_wave_protect_decks(pixels,3u);}
 void xz_layered_wave_protect_decks(const uint16_t *pixels,unsigned decks){
  struct layered_buffers *b=layered_buffers_held();
  if(!b)return;
  memset(b->keep,0,sizeof(b->keep));
  if(!b->drawn.any||!pixels)return;
- for(unsigned deck=0;deck<2;deck++)if(decks&(1u<<deck))for(unsigned x=0;x<WIDTH;x++){
-  int pri=b->drawn.col[deck][x].valid;
-  const struct xz_layered_col *c=pri?&b->drawn.col[deck][x]:&b->drawn.fb_col[deck][x];
-  if(!c->valid)continue;
-  const struct xz_layered_data *look=pri?&b->drawn.look[deck]:&b->drawn.fallback_look[deck];
-  for(unsigned r=0;r<2*EXTENT;r++){
-   int want=xz_layered_pixel(look,c,r%EXTENT);
-   if(want>=0&&pixels[row_of(deck,r)*WIDTH+x]==(uint16_t)want)b->keep[deck][x][r/8]|=(uint8_t)(1u<<(r%8));
+ for(unsigned deck=0;deck<2;deck++)if(decks&(1u<<deck)){
+  unsigned cy=CENTER(deck);
+  for(unsigned x=0;x<WIDTH;x++){
+   int pri=b->drawn.col[deck][x].valid;
+   const struct xz_layered_col *c=pri?&b->drawn.col[deck][x]:&b->drawn.fb_col[deck][x];
+   if(!c->valid)continue;
+   const struct xz_layered_data *look=pri?&b->drawn.look[deck]:&b->drawn.fallback_look[deck];
+   uint16_t want[EXTENT];
+   unsigned n=xz_layered_span_pixels(look,c,want,EXTENT);
+   uint8_t *kp=b->keep[deck][x];
+   for(unsigned d=0;d<n;d++){
+    uint16_t w=want[d];
+    if(pixels[(cy-d)*WIDTH+x]==w)kp[d>>3]|=(uint8_t)(1u<<(d&7u));
+    unsigned r2=EXTENT+d;
+    if(pixels[(cy+1u+d)*WIDTH+x]==w)kp[r2>>3]|=(uint8_t)(1u<<(r2&7u));
+   }
   }
  }
 }
 void xz_layered_wave_restore(uint16_t *pixels){
  const struct layered_buffers *b=layered_buffers_held();
  if(!b||!b->drawn.any||!pixels)return;
- for(unsigned deck=0;deck<2;deck++)for(unsigned x=0;x<WIDTH;x++){
-  int pri=b->drawn.col[deck][x].valid;
-  const struct xz_layered_col *c=pri?&b->drawn.col[deck][x]:&b->drawn.fb_col[deck][x];
-  if(!c->valid)continue;
-  const struct xz_layered_data *look=pri?&b->drawn.look[deck]:&b->drawn.fallback_look[deck];
-  for(unsigned r=0;r<2*EXTENT;r++)if(b->keep[deck][x][r/8]&(1u<<(r%8)))
-   pixels[row_of(deck,r)*WIDTH+x]=(uint16_t)xz_layered_pixel(look,c,r%EXTENT);
+ for(unsigned deck=0;deck<2;deck++){
+  unsigned cy=CENTER(deck);
+  for(unsigned x=0;x<WIDTH;x++){
+   int pri=b->drawn.col[deck][x].valid;
+   const struct xz_layered_col *c=pri?&b->drawn.col[deck][x]:&b->drawn.fb_col[deck][x];
+   if(!c->valid)continue;
+   const struct xz_layered_data *look=pri?&b->drawn.look[deck]:&b->drawn.fallback_look[deck];
+   uint16_t want[EXTENT];
+   unsigned n=xz_layered_span_pixels(look,c,want,EXTENT);
+   const uint8_t *kp=b->keep[deck][x];
+   for(unsigned d=0;d<n;d++){
+    uint16_t w=want[d];
+    if(kp[d>>3]&(1u<<(d&7u)))pixels[(cy-d)*WIDTH+x]=w;
+    unsigned r2=EXTENT+d;
+    if(kp[r2>>3]&(1u<<(r2&7u)))pixels[(cy+1u+d)*WIDTH+x]=w;
+   }
+  }
  }
 }
 /* Stock cue marks are full-height 0xf800 columns with black borders; keep them and their borders. */
@@ -495,22 +511,24 @@ int xz_layered_overview(uint16_t *pixels,unsigned deck){
   else for(unsigned k=0;k<3;k++)b->overview.look.colors[k]=__atomic_load_n(&colors[k],__ATOMIC_RELAXED);
   b->overview.fallback_look=p->fallback_data;b->overview.fallback_look.bands=NULL;
   xz_layered_band_colors(b->overview.fallback_look.colors);
+  uint8_t is_cue[OVERVIEW_W];
+  for(unsigned x=0;x<OVERVIEW_W;x++)is_cue[x]=(uint8_t)cue_column(pixels,x);
   for(unsigned x=0;x<OVERVIEW_W;x++){
    struct xz_layered_col *c=&b->overview.col[x],*fc=&b->overview.fb_col[x];c->valid=0;fc->valid=0;
-   if(cue_column(pixels,x)||cue_column(pixels,x+1)||(x&&cue_column(pixels,x-1)))continue;
+   if(is_cue[x]||(x+1<OVERVIEW_W&&is_cue[x+1])||(x&&is_cue[x-1]))continue;
    if(p->over[x].valid){
     *c=p->over[x];
-    for(unsigned d=0;d<OVERVIEW_H;d++){
-     int layer=xz_layered_pixel(&b->overview.look,c,d);
-     pixels[(OVERVIEW_H-1-d)*OVERVIEW_W+x]=layer<0?0:(uint16_t)layer;
-    }
+    uint16_t want[OVERVIEW_H];
+    unsigned n=xz_layered_span_pixels(&b->overview.look,c,want,OVERVIEW_H);
+    for(unsigned d=0;d<n;d++)pixels[(OVERVIEW_H-1-d)*OVERVIEW_W+x]=want[d];
+    for(unsigned d=n;d<OVERVIEW_H;d++)pixels[(OVERVIEW_H-1-d)*OVERVIEW_W+x]=0;
     b->overview.any=1;
    }else if(p->over_fb[x].valid){
     *fc=p->over_fb[x];
-    for(unsigned d=0;d<OVERVIEW_H;d++){
-     int layer=xz_layered_pixel(&b->overview.fallback_look,fc,d);
-     pixels[(OVERVIEW_H-1-d)*OVERVIEW_W+x]=layer<0?0:(uint16_t)layer;
-    }
+    uint16_t want[OVERVIEW_H];
+    unsigned n=xz_layered_span_pixels(&b->overview.fallback_look,fc,want,OVERVIEW_H);
+    for(unsigned d=0;d<n;d++)pixels[(OVERVIEW_H-1-d)*OVERVIEW_W+x]=want[d];
+    for(unsigned d=n;d<OVERVIEW_H;d++)pixels[(OVERVIEW_H-1-d)*OVERVIEW_W+x]=0;
     b->overview.any=1;
    }
   }
@@ -527,10 +545,9 @@ void xz_layered_overview_restore(uint16_t *pixels){
   const struct xz_layered_col *c=pri?&b->overview.col[x]:&b->overview.fb_col[x];
   if(!c->valid)continue;
   const struct xz_layered_data *look=pri?&b->overview.look:&b->overview.fallback_look;
-  for(unsigned d=0;d<OVERVIEW_H;d++){
-   int layer=xz_layered_pixel(look,c,d);
-   if(layer>=0)pixels[(OVERVIEW_H-1-d)*OVERVIEW_W+x]=(uint16_t)layer;
-  }
+  uint16_t want[OVERVIEW_H];
+  unsigned n=xz_layered_span_pixels(look,c,want,OVERVIEW_H);
+  for(unsigned d=0;d<n;d++)pixels[(OVERVIEW_H-1-d)*OVERVIEW_W+x]=want[d];
  }
 }
 int xz_layered_wave_start(void){

@@ -114,6 +114,7 @@ uint32_t xz_blend(uint32_t a, uint32_t b, unsigned amount256);
 void xz_rect(struct xz_canvas c, int x, int y, int w, int h, uint32_t color);
 void xz_border(struct xz_canvas c, int x, int y, int w, int h, uint32_t color);
 void xz_plot(struct xz_canvas c, int x, int y, uint32_t color, int alpha255);
+void xz_blit_alpha(struct xz_canvas c, int left, int top, int width, int height, const unsigned char *cov, uint32_t color);
 /* Atlas text, or the 5x7 pixel font when xz_theme_pixel_text(c.theme). */
 void xz_text(struct xz_canvas c, int x, int y, const char *s, int scale, int limit, uint32_t color);
 void xz_pixel_text(struct xz_canvas c, int x, int y, const char *s, int dot, int limit, uint32_t color);

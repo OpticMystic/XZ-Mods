@@ -557,22 +557,49 @@ static void render_columns(const struct xz_shell *u, const struct xz_shell_model
   if(i)xz_rect(c,k->x,COL_Y,1,COL_H,SH_CHROME);
  }
 }
+static inline uint16_t pv_rgb565(uint32_t col) {
+ return (uint16_t)(((col>>8)&0xf800)|((col>>5)&0x7e0)|((col>>3)&31));
+}
+static inline int pv_div255(unsigned u) { return (int)((u+1u+(u>>8))>>8); }
+static inline void pv_vspan(struct xz_canvas c, int x, int y0, int y1, uint16_t ink) {
+ if(y0<0)y0=0;
+ if(y1>c.height)y1=c.height;
+ if(y0>=y1)return;
+ uint16_t *p=c.p+(size_t)y0*c.stride+(size_t)x;
+ for(int yy=y0;yy<y1;yy++,p+=c.stride)*p=ink;
+}
 static void render_preview_cell(struct xz_canvas c, const struct xz_shell_browse_row *r, const struct col *k, int y) {
- if(!rknown(r,XZ_SHELL_RF_PREVIEW)||!r->preview||!r->preview_count)return;
+ if(!c.p||!rknown(r,XZ_SHELL_RF_PREVIEW)||!r->preview||!r->preview_count)return;
  const uint32_t *band=sh_wave_band_rgb();
  int x0=k->x+4,w=k->w-8,h=ROW_H-8,base=y+ROW_H-4;
+ if(w<=0||h<=0||base<=0||base-h>=c.height)return;
+ uint16_t b0=pv_rgb565(band[0]),b1=pv_rgb565(band[1]),b2=pv_rgb565(band[2]);
+ uint32_t count=r->preview_count,uw=(uint32_t)w;
+ uint32_t step_q=count/uw,step_r=count%uw,from=0,rem=0;
  for(int x=0;x<w;x++){
-  uint32_t from=(uint32_t)((uint64_t)x*r->preview_count/(uint32_t)w),to=(uint32_t)((uint64_t)(x+1)*r->preview_count/(uint32_t)w);
-  if(to<=from)to=from+1;
-  int v[3]={0,0,0};
-  for(uint32_t i=from;i<to&&i<r->preview_count;i++){
-   v[0]=sh_max(v[0],r->preview[i].low);v[1]=sh_max(v[1],r->preview[i].mid);v[2]=sh_max(v[2],r->preview[i].high);
+  rem+=step_r;
+  uint32_t next_to=from+step_q;
+  if(rem>=uw){rem-=uw;next_to++;}
+  uint32_t to=next_to<=from?from+1u:next_to;
+  int px=x0+x;
+  if(px>=0&&px<c.width&&from<count){
+   uint32_t end=to<count?to:count;
+   int v0=0,v1=0,v2=0;
+   for(uint32_t i=from;i<end;i++){
+    const struct xz_shell_column *q=&r->preview[i];
+    if(q->low>v0)v0=q->low;
+    if(q->mid>v1)v1=q->mid;
+    if(q->high>v2)v2=q->high;
+   }
+   /* As the flagship's list preview: blue body, amber edge above it, white tips where highs lead.
+      Disjoint spans write each touched pixel once in the exact painter's order (hh, then hm, then hl). */
+   int hh=pv_div255((unsigned)(v2*h)),hm=pv_div255((unsigned)(v1*h)),hl=pv_div255((unsigned)((v0*h*4)/5));
+   if(hl>0)pv_vspan(c,px,base-hl,base,b0);
+   if(hm>hl)pv_vspan(c,px,base-hm,base-hl,b1);
+   int top_cov=hm>hl?hm:hl;
+   if(hh>top_cov)pv_vspan(c,px,base-hh,base-top_cov,b2);
   }
-  /* As the flagship's list preview: blue body, amber edge above it, white tips where highs lead. */
-  int hh=v[2]*h/255,hm=v[1]*h/255,hl=v[0]*h*4/5/255;
-  if(hh)xz_rect(c,x0+x,base-hh,1,hh,band[2]);
-  if(hm)xz_rect(c,x0+x,base-hm,1,hm,band[1]);
-  if(hl)xz_rect(c,x0+x,base-hl,1,hl,band[0]);
+  from=next_to;
  }
 }
 static void deck_badge(struct xz_canvas c, int x, int y, int deck, uint32_t fill, uint32_t ink) {
@@ -1652,10 +1679,8 @@ static void strip_overview(const struct xz_shell *u, const struct xz_shell_model
  int32_t e=xz_shell_elapsed_now(m,deck);
  int timed=e>=0&&sh_has(d,XZ_SHELL_F_TOTAL)&&d->total_ms>0;
  int ph=timed?x+(int)((int64_t)e*(w-1)/d->total_ms):-1;
- if(timed&&deck<2){int64_t us=(int64_t)(xz_shell_elapsed_precise(m,deck)*1000+.5);ph=x+(int)(us*(w-1)/((int64_t)d->total_ms*1000));}
- xz_rect(c,x,y,w,h,SH_BLACK);
- xz_rect(c,x,y+h-1,w,1,SH_RAIL);
- sh_deck_overview(c,(struct xz_shell_rect){x,y,w,h},u,m,d,ph);
+ if(timed&&deck<2){int64_t us=sh_elapsed_us_pos(m,deck);ph=x+(int)(us*(w-1)/((int64_t)d->total_ms*1000));}
+ sh_deck_overview_box(c,(struct xz_shell_rect){x,y,w,h},0,0,u,m,deck,1,ph);
  if(ph>=0){
   int remain=time_mode_of(m,d)==XZ_SHELL_TIME_REMAIN;
   xz_rect(c,x,y+h+1,ph-x,2,remain?SH_RED:SH_WHITE);

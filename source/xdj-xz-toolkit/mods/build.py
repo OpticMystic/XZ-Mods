@@ -152,10 +152,14 @@ def build_stream_neon(output: pathlib.Path, arm_gcc: str | None, wsl_distro: str
             "neon_multiply_adds": neon, "source_sha256": hashlib.sha256(source.read_bytes()).hexdigest()}
 
 
-# Single-precision helpers of the ARM run-time ABI: an object that imports one does that operation in software.
+# Single- and double-precision arithmetic helpers of the ARM run-time ABI: an object that imports one does that
+# operation in software. 64-bit integer <-> double helpers (l2d, ul2d, d2lz, d2ulz) are omitted because ARMv7 VFPv3
+# provides only 32-bit vcvt instructions and uses compiler-rt for 64-bit integer conversions.
 SOFT_FLOAT_HELPERS = {"__aeabi_" + name for name in (
     "fadd", "fsub", "frsub", "fmul", "fdiv", "fcmpeq", "fcmplt", "fcmple", "fcmpge", "fcmpgt", "fcmpun",
-    "cfcmpeq", "cfcmple", "cfrcmple", "i2f", "ui2f", "f2iz", "f2uiz", "f2d", "d2f")}
+    "cfcmpeq", "cfcmple", "cfrcmple", "i2f", "ui2f", "f2iz", "f2uiz", "f2d", "d2f",
+    "dadd", "dsub", "drsub", "dmul", "ddiv", "dcmpeq", "dcmplt", "dcmple", "dcmpge", "dcmpgt", "dcmpun",
+    "cdcmpeq", "cdcmple", "cdrcmple", "i2d", "ui2d", "d2iz", "d2uiz")}
 
 
 def check_float_object(target: pathlib.Path, name: str, arithmetic: tuple[str, ...], neon_minimum: int = 0) -> tuple[int, int]:
@@ -244,16 +248,21 @@ AUDIO_OBJECTS = {
 
 # Display/model math only. VFP instructions keep the stock soft-float call ABI; preserve IEEE precision and prohibit
 # multiply/add contraction. Without these flags zig 0.14 and later make a library call of every operation.
-DISPLAY_MATH_SOURCES = ("shell/shell_wave.c", "shell_runtime.c", "shell_runtime_core.c", "arcade/native_clock.c", "ui/cable_anim.c")
+DISPLAY_MATH_SOURCES = (
+    "shell/shell_wave.c", "shell_runtime.c", "shell_runtime_core.c", "arcade/native_clock.c",
+    "ui/cable_anim.c", "ui/extra_lane.c", "jog_display_runtime.c", "ui_runtime.c",
+    "ui/stem_rows.c", "ui/ui.c", "ui/ui_draw.c", "ui/native_skin_runtime.c",
+)
 
 
 def build_display_math(compiler: str, output: pathlib.Path, source: str, flags: tuple[str, ...] = ()) -> pathlib.Path:
-    target = output / (pathlib.Path(source).stem + "-display-vfp.o")
+    stem = source.replace("/", "_").removesuffix(".c")
+    target = output / (stem + "-display-vfp.o")
     subprocess.run([compiler, "cc", "-target", "arm-linux-gnueabi.2.13", "-mcpu=cortex_a9",
                     "-mfloat-abi=softfp", "-mfpu=vfpv3", "-ffp-contract=off", "-O2", "-std=c11",
                     "-Wall", "-Wextra", "-Werror", "-fPIC", "-fvisibility=hidden", *flags,
                     "-c", str(ROOT / source), "-o", str(target)], check=True)
-    check_float_object(target, source, ("vadd.f", "vsub.f", "vmul.f", "vdiv.f"))
+    check_float_object(target, source, ("vadd.f", "vsub.f", "vmul.f", "vdiv.f", "vcmp.f", "vsqrt.f"))
     return target
 
 
@@ -446,16 +455,24 @@ def main() -> None:
                         "-fPIC", "-fvisibility=hidden", "-c", str(ROOT / "arcade" / (name + ".c")),
                         "-o", str(target)], check=True)
         lab_objects.append(str(target))
-    # TRACK SEARCH's jog step in shell_runtime.c uses the player's counts.
-    display_math_flags = (*player_defines(args), *(["-DXZ_SYNC_OBSERVATION=1"] if args.sync_observation else []))
-    display_math_objects = [str(build_display_math(compiler, args.output.resolve(), source, display_math_flags))
-                            for source in DISPLAY_MATH_SOURCES]
     diary_version = args.diary_version
     if diary_version is None:
         release_source = ROOT.parents[2] / "release-source.json"
         diary_version = json.loads(release_source.read_text())["version"] if release_source.is_file() else "unknown"
     if not re.fullmatch(r"unknown|[0-9]+\.[0-9]+\.[0-9]+(?:-[a-z0-9.]+)?(?:\+[a-z0-9.]+)?", diary_version):
         raise ValueError("Invalid diary build version")
+    # TRACK SEARCH's jog step in shell_runtime.c uses the player's counts; ui_runtime and jog_display_runtime share the
+    # main link's diary/proof flags so every VFP display object matches the runtime's exact configuration.
+    display_math_flags = (
+        '-DXZ_DIARY_VERSION="' + diary_version + '"', "-pthread",
+        *player_defines(args),
+        *(["-DXZ_JOG_DISPLAY_PROOF"] if args.jog_display_proof else []),
+        *(["-DXZ_SYNC_OBSERVATION=1"] if args.sync_observation else []),
+    )
+    display_math_map = {source: str(build_display_math(compiler, args.output.resolve(), source, display_math_flags))
+                        for source in DISPLAY_MATH_SOURCES}
+    def src_or_vfp(rel: str) -> str:
+        return display_math_map.get(rel, str(ROOT / rel))
     command = [compiler, "cc", "-target", "arm-linux-gnueabi.2.13", "-mcpu=cortex_a9",
                '-DXZ_DIARY_VERSION="' + diary_version + '"',
                "-O2", "-s", "-std=c11", "-Wall", "-Wextra", "-Werror", "-fPIC", "-shared",
@@ -468,32 +485,32 @@ def main() -> None:
                str(ROOT / "kart/xz_kart_input.c"), str(ROOT / "kart/xz_kart_runtime.c"),
                *(str(ROOT / "sdk" / name) for name in SDK_SOURCES),
                str(ROOT / "arcade/arcade.c"),str(ROOT / "arcade/render.c"),
-               str(ROOT / "arcade/input.c"),str(ROOT / "arcade/clock.c"),display_math_objects[3],
+               str(ROOT / "arcade/input.c"),str(ROOT / "arcade/clock.c"),src_or_vfp("arcade/native_clock.c"),
                str(ROOT / "arcade/wave_rider_source.c"),str(ROOT / "arcade/wave_rider_runtime.c"),
                *lab_objects, str(ROOT / "arcade/rhythm_lab_runtime.c"),
                str(ROOT / "doom/wad_catalog.c"),
                str(ROOT / "ota/native_update.c"),
                str(ROOT / "support/native_support.c"), str(ROOT / "support/loader_identity.c"),
                *(str(ROOT / "network" / name) for name in ("lease.c", "service.c", "linux.c", "linux_os.c", "runtime.c", "follow.c", "fns_guard.c")),
-               str(ROOT / "ui_runtime.c"), str(ROOT / "metrics_runtime.c"),
+               src_or_vfp("ui_runtime.c"), str(ROOT / "metrics_runtime.c"),
                str(ROOT / "live_stems.c"),
                # REC mark: the shared poller (the recorder seam, recorder_state.c, is linked with ram/removal.c below).
                str(ROOT / "recorder_poll.c"),
-               str(ROOT / "diary/format.c"), str(ROOT / "diary/store.c"), str(ROOT / "diary/runtime.c"), str(ROOT / "pc_control/stems.c"), str(ROOT / "pc_control/native.c"), str(ROOT / "pc_control/wave.c"), *(str(ROOT / "ui" / name) for name in UI_SOURCES if name != "cable_anim.c"), display_math_objects[4], str(ROOT / "ui/native_touch.c"),
+               str(ROOT / "diary/format.c"), str(ROOT / "diary/store.c"), str(ROOT / "diary/runtime.c"), str(ROOT / "pc_control/stems.c"), str(ROOT / "pc_control/native.c"), str(ROOT / "pc_control/wave.c"), *(src_or_vfp("ui/" + name) for name in UI_SOURCES), str(ROOT / "ui/native_touch.c"),
                str(ROOT / "ui/stem_pads.c"), str(ROOT / "ui/beat_jump.c"),
                str(ROOT / "ui/native_led.c"),
                str(ROOT / "ui/native_wave.c"),
                str(ROOT / "ui/native_wave_runtime.c"),
-               str(ROOT / "ui/extra_lane.c"), str(ROOT / "ui/extra_detail.c"),
+               src_or_vfp("ui/extra_lane.c"), str(ROOT / "ui/extra_detail.c"),
                str(ROOT / "ui/classic_mixer.c"), str(ROOT / "ui/classic_mixer_runtime.c"), str(ROOT / "ui/classic_column.c"),
                str(ROOT / "ui/layered_wave.c"), str(ROOT / "ui/layered_wave_source.c"), str(layered_object),
-               str(ROOT / "ui/native_skin_runtime.c"),
+               src_or_vfp("ui/native_skin_runtime.c"),
                str(ROOT / "ui/native_raw_skin.c"),
                str(ROOT / "ui/native_window_keys.c"),
                # FLAGSHIP source closure shares its small UI renderers with UI_SOURCES.
-               *(str(ROOT / "shell" / name) for name in SHELL_SOURCES if name != "shell_wave.c" and name not in {"../ui/" + item for item in UI_SOURCES}),
-               str(ROOT / "xz_bench_control.c"), str(ROOT / "bench_keys.c"), str(ROOT / "bench_lights.c"), str(ROOT / "master_lights.c"), str(ROOT / "shell_model.c"), display_math_objects[1], display_math_objects[2], display_math_objects[0], str(ROOT / "sync_native.c"),
-               str(ROOT / "sync_link_plan.c"), str(ROOT / "sync_link_runtime.c"), str(ROOT / "jog_display.c"), str(ROOT / "jog_display_wave.c"), str(ROOT / "jog_display_runtime.c"),
+               *(src_or_vfp("shell/" + name) for name in SHELL_SOURCES if name != "shell_wave.c" and name not in {"../ui/" + item for item in UI_SOURCES}),
+               str(ROOT / "xz_bench_control.c"), str(ROOT / "bench_keys.c"), str(ROOT / "bench_lights.c"), str(ROOT / "master_lights.c"), str(ROOT / "shell_model.c"), src_or_vfp("shell_runtime.c"), src_or_vfp("shell_runtime_core.c"), src_or_vfp("shell/shell_wave.c"), str(ROOT / "sync_native.c"),
+               str(ROOT / "sync_link_plan.c"), str(ROOT / "sync_link_runtime.c"), str(ROOT / "jog_display.c"), str(ROOT / "jog_display_wave.c"), src_or_vfp("jog_display_runtime.c"),
                str(ROOT / "djlink_facts.c"), str(ROOT / "djlink_runtime.c"),
                str(ROOT / "link_clock.c"), str(ROOT / "link_policy.c"), str(ROOT / "link_runtime.c"),
                str(ROOT / "stockdb.c"), str(ROOT / "shell_library.c"), str(ROOT / "shell_artwork.c"), str(ROOT / "usb_folders.c"), str(ROOT / "usb_file_info.c"), str(ROOT / "shell_analysis.c"), str(ROOT / "shell_playlists.c"), str(ROOT / "shell_utility.c"), str(ROOT / "shell_mysettings.c"), str(ROOT / "my_settings.c"), str(ROOT / "pdb/pdb.c"), str(ROOT / "onelib/onelib.c"), str(ROOT / "onelib/onelib_crypto.c"), str(ROOT / "plus_rows.c"), str(ROOT / "plus_rows_hook.c"),
@@ -548,14 +565,21 @@ def main() -> None:
         hashlib.sha256((ROOT / "audio/vendor/dr_libs/dr_mp3.h").read_bytes()).hexdigest()}
     result["audio_objects"] = {key: built for key, built in audio_builds.items() if key != "mp3"}
     vendor = ROOT.parent / "vendor"
+    receiver_object = args.output.resolve() / "xz_directfb_hook-display-vfp.o"
+    subprocess.run([compiler, "cc", "-target", "arm-linux-gnueabi.2.13", "-mcpu=cortex_a9",
+                    "-mfloat-abi=softfp", "-mfpu=vfpv3", "-ffp-contract=off",
+                    "-O2", "-Wall", "-Wextra", "-Werror", "-std=gnu99", "-fPIC", "-pthread",
+                    "-I" + str(vendor / "build/dfb-generated"),
+                    "-I" + str(vendor / "build/directfb-1.4-src/include"),
+                    "-I" + str(vendor / "build/directfb-1.4-src/lib"),
+                    "-c", str(vendor / "tools/xz_runtime/xz_directfb_hook.c"),
+                    "-o", str(receiver_object)], check=True)
+    check_float_object(receiver_object, "xz_directfb_hook.c", ("vadd.f", "vsub.f", "vmul.f", "vdiv.f"))
     receiver = args.output.resolve() / "libxz-directfb-mods-test.so"
     subprocess.run([compiler, "cc", "-target", "arm-linux-gnueabi.2.13", "-mcpu=cortex_a9",
                     "-O2", "-s", "-Wall", "-Wextra", "-Werror", "-std=gnu99", "-fPIC", "-shared",
                     "-Wl,-z,nodelete", "-Wl,-T," + str(ROOT / "xz-relocations.ld"),
-                    "-I" + str(vendor / "build/dfb-generated"),
-                    "-I" + str(vendor / "build/directfb-1.4-src/include"),
-                    "-I" + str(vendor / "build/directfb-1.4-src/lib"),
-                    str(vendor / "tools/xz_runtime/xz_directfb_hook.c"), "-ldl", "-pthread",
+                    str(receiver_object), "-ldl", "-pthread",
                     "-o", str(receiver)], check=True)
     result["display_bridge"] = inspect(receiver)
     common = [compiler, "cc", "-target", "arm-linux-gnueabi.2.13", "-mcpu=cortex_a9",
