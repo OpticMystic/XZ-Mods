@@ -46,6 +46,15 @@ In the first 40 seconds of uptime the loader therefore stops that stock player b
 `Boot window: stopped stock rbp PID <pid> before staging`. If staging then fails, it starts the stock player again.
 Later than that, or when another loader already ran, the player is left alone until staging is verified.
 
+`apl_start` also starts the eXtremeDB registry daemon (`/usr/bin/edb_streamd`, TCP 12523) before `rbp`. The loader stops
+that one with the player it belonged to (GitHub #6), so before every player it launches it starts a new one the same
+way and logs `EDB_REGISTRY: started /usr/bin/edb_streamd (PID <pid>)`. A player that finds no daemon forks itself to be
+one. On a unit `ps` must list one `./rbp` and one `edb_streamd`.
+
+A second XZ Mods stick waits while the first loader works, not for the notification worker it leaves running for 45
+seconds. That worker's script path, `/dev/shm/xz-loader-gen-<pid>/autoexec.sh`, tells the two apart. Leftovers of loaders
+0.6 to 0.8 (`/dev/shm/xz-loader-<pid>/`) are still waited for: their early-boot check restarts the player.
+
 ## Recovery behavior
 
 The worker is embedded in the canonical `vendor/tools/xz_runtime/orchestrator.sh`

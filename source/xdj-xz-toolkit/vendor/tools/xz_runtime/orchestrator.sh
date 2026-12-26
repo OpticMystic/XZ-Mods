@@ -10,10 +10,12 @@ export PATH="/usr/sbin:/usr/bin:/sbin:/bin:/root/pdj:$PATH"
 # background subshell below (the coldplug watcher, the early-boot verifier) is a fork that kept that descriptor
 # and /mnt/iso busy, so the image's loop device stayed for the whole power-on and USB STOP could not unmount the
 # stick. Any failure here runs the script from /mnt/iso as before.
+# "gen" in the name tells later loaders that what this one leaves running never restarts a player over them
+# (legacy_loader_running).
 case "$0" in
     /dev/shm/xz-loader-*/autoexec.sh) rm -rf "${0%/autoexec.sh}" 2>/dev/null ;;
     autoexec.sh|*/autoexec.sh)
-        XZ_LOADER_RAM="/dev/shm/xz-loader-$$"
+        XZ_LOADER_RAM="/dev/shm/xz-loader-gen-$$"
         if mkdir "$XZ_LOADER_RAM" 2>/dev/null && cat "$0" > "$XZ_LOADER_RAM/autoexec.sh" 2>/dev/null && cd /; then
             exec /bin/sh "$XZ_LOADER_RAM/autoexec.sh" "$@"
         fi
@@ -28,6 +30,8 @@ export XZ_MODS_DECK_INPUT_TRACE=1
 OUT="$USB/XZ_RUNTIME"
 LOG="$OUT/session.txt"
 RBP="/root/pdj/rbp"
+# As stock apl_start exports it: rbp takes edb_streamd and kill_daemon from here. udev, which runs this loader, has none.
+export EDB_BIN="/usr/bin"
 RBP_NEXT="/root/pdj/rbp.xzmod"
 RBP_REAL="/root/pdj/rbp.elf"
 RBP_WRAP_NEXT="/root/pdj/rbp.wrap.next"
@@ -264,7 +268,11 @@ legacy_loader_running() { # [proc root] [shm root]
     case "$#" in 0) return 1 ;; esac
     # head, not cat: its "==> file <==" headers keep a command line without a final NUL (a process that rewrote
     # its title) apart from the next one. No header can match the pattern.
-    head -n 1000000 "$@" 2>/dev/null | tr '\000' '\n' 2>/dev/null | grep -qE '(^|/)autoexec\.sh$' 2>/dev/null
+    # What a finished loader of this kind (xz-loader-gen-*) leaves running does not count: its USB watcher runs for
+    # 45 s, and a second stick waited all of them. A working one holds LOADER_LOCK, and its early-boot verifier checks
+    # EARLY_BOOT_GEN_FILE before it restarts anything. Loaders 0.6 to 0.8 (xz-loader-<pid>) have no such check.
+    head -n 1000000 "$@" 2>/dev/null | tr '\000' '\n' 2>/dev/null | grep -E '(^|/)autoexec\.sh$' 2>/dev/null |
+        grep -qvE '/xz-loader-gen-[0-9]+/autoexec\.sh$' 2>/dev/null
 }
 
 acquire_loader_lock() {
@@ -573,12 +581,13 @@ usb_coldplug_start() {
 
 # EDB_REGISTRY_BEGIN
 # Pro DJ Link browsing (GitHub #6): stock rbp registers its database server as "RemoteDBServer" with the
-# eXtremeDB registry daemon on TCP 12523. rbp starts that daemon once (fork, or exec of $EDB_BIN/edb_streamd),
-# and it outlives rbp. The daemon answers a second registration under a name it already holds with the old port
-# (edb_demon_main), so a player started after the first was killed never gets a database server: the registry
-# keeps pointing at the dead player's port and other players freeze when they browse this unit's USB. Stock rbp
-# stops the daemon itself on link-down ($EDB_BIN/kill_daemon); a killed rbp cannot. Before starting a player,
-# stop a registry the dead one left behind; the new player starts its own.
+# eXtremeDB registry daemon on TCP 12523. Stock apl_start starts that daemon ($EDB_BIN/edb_streamd) before rbp; an
+# rbp that finds none starts one itself, once (fork, then exec of $EDB_BIN/edb_streamd). Either outlives rbp. The
+# daemon answers a second registration under a name it already holds with the old port (edb_demon_main), so a
+# player started after the first was killed never gets a database server: the registry keeps pointing at the dead
+# player's port and other players freeze when they browse this unit's USB. Stock rbp stops the daemon itself on
+# link-down ($EDB_BIN/kill_daemon); a killed rbp cannot. Before starting a player, stop a registry the dead one left
+# behind, then start a new one as apl_start does (start_edb_registry).
 edb_registry_pids() ( # [proc root] [port]: PIDs holding a listening TCP socket on the port
     er_proc=${1:-/proc}
     er_port=:$(printf '%04X' "${2:-12523}")
@@ -695,6 +704,20 @@ stop_stale_edb_registry() { # [proc root] [port]
     done
     [ -z "$er_left" ] || kill -KILL $er_left 2>/dev/null
     log "EDB_REGISTRY: stopped the registry the previous player left (PID(s)$(printf ' %s' $er_pids), TCP ${2:-12523})."
+}
+
+start_edb_registry() {
+    # The new player must find a daemon, as at a stock boot: one that finds none forks itself (edb_demon_start
+    # 0x38dba4) with its whole memory, waits a second, and without EDB_BIN the copy never execs but stays as the
+    # daemon, a second ./rbp for the whole power-on. Not waited for: the daemon listens long before the player has
+    # started up. If another registry kept the port, this one exits by itself.
+    if [ ! -x "$EDB_BIN/edb_streamd" ]; then
+        log "EDB_REGISTRY: $EDB_BIN/edb_streamd is missing; the player starts its own."
+        return 0
+    fi
+    # Core 0, as in apl_start. No descriptor of the udev RUN chain may stay open in it.
+    taskset 0x1 "$EDB_BIN/edb_streamd" </dev/null >/dev/null 2>&1 &
+    log "EDB_REGISTRY: started $EDB_BIN/edb_streamd (PID $!)."
 }
 # EDB_REGISTRY_END
 
@@ -904,6 +927,7 @@ launch_runtime_rbp() {
     fi
     stop_stale_edb_registry
     cd /root/pdj || return 1
+    start_edb_registry
     if [ -f "$HOOK_RAM" ]; then
         if [ -n "$MODS_MODE" ]; then
             MODS_OBSERVE=0

@@ -20,6 +20,10 @@ grep -q '^    stop_stale_edb_registry$' "$LOADER" || { echo "FAIL: launch_runtim
 # Every path that starts a player goes through launch_runtime_rbp, and the call comes before the launch.
 awk '/^launch_runtime_rbp\(\) \{/{f=1} f&&/stop_stale_edb_registry/{s=NR} f&&/\.\/rbp /{if(!s){print "late"}; exit}' \
     "$LOADER" | grep -q late && { echo "FAIL: registry stop comes after the launch"; exit 1; }
+# ... and between the two the loader starts a new registry, or the player forks itself to be one.
+awk '/^launch_runtime_rbp\(\) \{/{f=1} f&&/^    stop_stale_edb_registry$/{s=NR} f&&/^    start_edb_registry$/{if(s)n=NR}
+     f&&/\.\/rbp /{exit !n}' "$LOADER" || { echo "FAIL: launch_runtime_rbp starts no registry before the player"; exit 1; }
+grep -q '^export EDB_BIN="/usr/bin"$' "$LOADER" || { echo "FAIL: EDB_BIN is not exported as apl_start does"; exit 1; }
 
 PORT=$(python3 -c 'import socket;s=socket.socket();s.bind(("0.0.0.0",0));print(s.getsockname()[1])')
 OTHER=$(python3 -c 'import socket;s=socket.socket();s.bind(("0.0.0.0",0));print(s.getsockname()[1])')
@@ -65,6 +69,19 @@ EOF
 ln -s 'socket:[4242]' "$FIX/101/fd/7"; ln -s '/dev/null' "$FIX/101/fd/0"
 ln -s 'socket:[4243]' "$FIX/202/fd/9"
 ln -s 'socket:[4244]' "$FIX/303/fd/11"
+
+# Stands in for /usr/bin/edb_streamd, which exits when the port is taken (run under qemu-arm: "Address already in use").
+mkdir "$WORK/edb"
+cat > "$WORK/edb/edb_streamd" <<EOF
+#!$(command -v python3)
+import socket, time
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("0.0.0.0", $PORT)); s.listen(4)
+open("$WORK/ready.$PORT", "w").close()
+while True:
+    time.sleep(1)
+EOF
+chmod 755 "$WORK/edb/edb_streamd"
 
 SHELLS=""
 for s in dash bash "busybox sh"; do
@@ -134,6 +151,28 @@ for sh_cmd in ${SHELLS#|}; do
     # 5. nothing left behind
     out=$(run "$sh_cmd" "stop_stale_edb_registry /proc $PORT")
     check "$name/none" 'echo "$out" | grep -q "no registry left behind"' "no registry: logged, nothing killed"
+
+    # 6. the dead player's registry is replaced by a new daemon, on core 0, holding nothing of the caller's
+    reg=$(listener "$PORT")
+    rm -f "$WORK/ready.$PORT"
+    out=$(run "$sh_cmd" "EDB_BIN='$WORK/edb'; stop_stale_edb_registry /proc $PORT; start_edb_registry")
+    new=$(echo "$out" | sed -n 's/.*started .*edb_streamd (PID \([0-9]*\)).*/\1/p')
+    PIDS="$PIDS $new"
+    i=0; while [ ! -f "$WORK/ready.$PORT" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    rm -f "$WORK/ready.$PORT" # or the next shell's first listener() returns before it listens
+    got=$(run "$sh_cmd" "edb_registry_pids /proc $PORT" | tr '\n' ' ')
+    check "$name/start" '! alive "$reg" && [ -n "$new" ] && [ "$got" = "$new " ]' "a new daemon holds the port (PID $new, port held by '$got')"
+    check "$name/start-core" 'grep -q "^Cpus_allowed_list:[[:space:]]*0$" "/proc/$new/status"' "on core 0"
+    check "$name/start-fds" '[ "$(for fd in 0 1 2; do readlink "/proc/$new/fd/$fd"; done | sort -u)" = /dev/null ]' "no descriptor of the udev chain"
+    # 7. a registry that stayed keeps the port: the second daemon goes by itself
+    out=$(run "$sh_cmd" "EDB_BIN='$WORK/edb'; start_edb_registry")
+    second=$(echo "$out" | sed -n 's/.*(PID \([0-9]*\)).*/\1/p')
+    i=0; while alive "$second" && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    check "$name/start-twice" 'alive "$new" && ! alive "$second"' "one daemon, the first"
+    kill -KILL "$new" 2>/dev/null
+    # 8. no daemon on the unit: the player is started all the same
+    out=$(run "$sh_cmd" "EDB_BIN='$WORK/none'; start_edb_registry && echo went-on")
+    check "$name/start-missing" 'echo "$out" | grep -q "is missing" && echo "$out" | grep -q went-on' "logged, not fatal"
     IFS='|'
 done
 IFS=$IFS_SAVE

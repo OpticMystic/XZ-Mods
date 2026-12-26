@@ -548,6 +548,13 @@ proc 51 '/bin/sh\000./autoexec.sh\000'; yes "legacy loader next to a pinned one"
 fresh; mkdir "$P/50"; proc 51 'sh\000autoexec.sh\000'; yes "a process that exited during the scan"
 fresh; proc 50 'sh\000autoexec.sh\000'; mkdir "$S/xz-boot-payload-5"; yes "a pinned loader with a similar PID"
 fresh; proc 50 'sh\000autoexec.sh\000'; : > "$S/xz-boot-payload-50"; yes "a file is not a pinned payload"
+# What a finished loader leaves running never restarts a player, and says so in its name; loaders 0.6 to 0.8, whose
+# early-boot verifier restarts one after 25 s without a look, are still waited for.
+fresh; proc 50 '/bin/sh\000/dev/shm/xz-loader-gen-41/autoexec.sh\000/media/usb1/sda1\000'; no "watcher of a finished loader"
+proc 51 '/bin/sh\000/dev/shm/xz-loader-gen-7/autoexec.sh\000/media/usb2/sdb1\000'; no "two of them"
+proc 52 '/bin/sh\000/dev/shm/xz-loader-44/autoexec.sh\000/media/usb2/sdb1\000'; yes "a released loader's verifier"
+rm -r "$P/52"; proc 52 '/bin/sh\000./autoexec.sh\000/media/usb2/sdb1\000'; yes "legacy loader next to leftovers"
+fresh; proc 50 '/bin/sh\000/x/xz-loader-gen-/autoexec.sh\000'; yes "a similar directory"
 # Nothing left to read must not leave the pipeline waiting on stdin.
 rm -rf "$P"; mkdir -p "$P"; no "empty /proc"
 proc "$$" 'sh\000autoexec.sh\000'; no "only this loader"
@@ -567,12 +574,49 @@ PATH="$ROOT/count:$PATH"
 no "150 daemons"
 PATH=$saved
 runs=$(sort "$ROOT/runs" | tr '\n' ' ')
-[ "$runs" = "grep head tr " ] || { echo "commands run: $runs"; exit 1; }
+if [ -d "$ROOT/count" ]; then
+    [ "$runs" = "grep grep head tr " ] || { echo "commands run: $runs"; exit 1; }
+fi
 '''
         for name, cmd, path_ov in self._shells():
             with self.subTest(shell=name):
                 res = self._run_sh(cmd, body, path_ov)
                 self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+
+    @staticmethod
+    def _cmdline(path):
+        try:
+            return path.read_bytes()
+        except OSError:
+            return b''
+
+    @unittest.skipUnless(os.path.isdir('/proc/self/fd'), 'needs /proc')
+    def test_second_stick_does_not_wait_for_the_first_loaders_watcher(self):
+        """A first loader, run from its RAM copy as on the unit, exits and leaves its USB watcher: the real scan of the
+        real /proc must let the next loader through at once. It waited out the watcher's 45 seconds."""
+        text = LOADER.read_text(encoding='utf-8')
+        block = lambda name: text.split(f'# {name}_BEGIN\n', 1)[1].split(f'# {name}_END', 1)[0]
+        for name, cmd, path_ov in self._shells():
+            with self.subTest(shell=name), tempfile.TemporaryDirectory(prefix='xz-second-stick-') as td:
+                first = Path(td) / 'autoexec.sh'
+                first.write_text('#!/bin/sh\n' + block('LOADER_RAM') + block('USB_COLDPLUG') +
+                                 'usb_coldplug_start "$2"\nexit 0\n', newline='\n')
+                player = subprocess.Popen(['sleep', '60'])
+                try:
+                    subprocess.run([*cmd, './autoexec.sh', '/media/usb1/sda1', str(player.pid)], cwd=td, check=True,
+                                   stdin=subprocess.DEVNULL, timeout=10)
+                    mark = b'/autoexec.sh\0/media/usb1/sda1\0' + str(player.pid).encode()
+                    self.assertTrue([p for p in Path('/proc').glob('[0-9]*/cmdline') if mark in self._cmdline(p)],
+                                    'the first loader left no watcher: nothing is tested')
+                    res = self._run_sh(cmd, """
+sleep() { echo "waited"; exit 9; }
+acquire_loader_lock || exit 8
+[ "$LOADER_LOCK_OWNED" = 1 ] && [ -d "$LOADER_LOCK" ] || exit 7
+""", path_ov)
+                    self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+                finally:
+                    player.kill()
+                    player.wait()  # the watcher sees its player gone and ends
 
     def test_stage_verified_file_and_network_pair_atomicity(self):
         good = b'verified-ram-binary'
@@ -1066,7 +1110,7 @@ class BootFlowTest(unittest.TestCase):
     interpreter: readlink and the RUNTIME_PROOF helpers are answered by fixtures that check the PID instead."""
 
     PLAYER = """#!/bin/sh
-echo "$$ kind=KIND args=$* preload=${XZ_TEST_PRELOAD:-${LD_PRELOAD:-none}} boot=${XZ_MODS_BOOT_RUNTIME:-none}" >> "ROOT/launches"
+echo "$$ kind=KIND args=$* preload=${XZ_TEST_PRELOAD:-${LD_PRELOAD:-none}} boot=${XZ_MODS_BOOT_RUNTIME:-none} edb_bin=${EDB_BIN:-none}" >> "ROOT/launches"
 echo "launch-KIND" >> "ROOT/events"
 echo $$ >> "ROOT/pids"
 while :; do sleep 0.2; done
@@ -1077,15 +1121,19 @@ while :; do sleep 0.2; done
 
     def run_boot(self, shell_cmd, path_override, *, uptime='6.10 3.00', stock=True, policy='wait', applied=False,
                  hook_in_ram=False, break_payload='', signal_loader=False, stock_late=False, cold=False,
-                 foreign_exe=False):
+                 foreign_exe=False, edb=True):
         md5 = FastBootStagingTest._md5
         text = LOADER.read_text(encoding='utf-8')
         with tempfile.TemporaryDirectory(prefix='bootflow-', dir='/tmp') as td:
             root = Path(td)
             r = root.as_posix()
             for d in ('pdj', 'shm', 'tmp', 'gui', 'usb/XZ_RUNTIME', 'bin', 'payload/tools', 'payload/gui',
-                      'fakeproc'):
+                      'fakeproc', 'edb'):
                 (root / d).mkdir(parents=True)
+            if edb:
+                (root / 'edb/edb_streamd').write_text(
+                    f'#!/bin/sh\necho $$ >> "{r}/edb_pids"\nwhile :; do sleep 0.2; done\n')
+                (root / 'edb/edb_streamd').chmod(0o755)
             (root / 'fakeproc/uptime').write_text(uptime + '\n')
             pay = root / 'payload'
 
@@ -1117,6 +1165,7 @@ while :; do sleep 0.2; done
             text = text.replace('PAYLOAD_ROOT="/dev/shm/xz-boot-payload-$$"', f'PAYLOAD_ROOT="{r}/payload"', 1)
             moved = {'/root/pdj': '/pdj', '/dev/shm': '/shm', '/root/gui/pset/imagedata': '/gui', '/tmp/xz': '/tmp/xz'}
             text = re.sub('|'.join(map(re.escape, moved)), lambda m: r + moved[m.group()], text)
+            text = text.replace('export EDB_BIN="/usr/bin"', f'export EDB_BIN="{r}/edb"', 1)
             # The players must be found by PID in the real /proc, and only the clock comes from the fixture.
             text = text.replace('"${1:-/proc}/uptime"', f'"{r}/fakeproc/uptime"')
             if path_override:
@@ -1139,6 +1188,7 @@ wait_for_rbp_ready() {{ return 0; }}
 verify_running_rbp() {{ command kill -0 "$1" && echo "verified $1" >> "{r}/events"; }}
 edb_registry_pids() {{ echo "registry-scan live=$(live_player && echo 1 || echo 0)" >> "{r}/events"; }}
 usb_coldplug_start() {{ echo "coldplug" >> "{r}/events"; }}
+taskset() {{ echo "taskset $*" >> "{r}/events"; shift; exec "$@"; }}
 stage_auto_bridge() {{ return 0; }}
 fw_printenv() {{ printf 'ti_tsc=1\\njoglcd=rt\\nrootfs=ubifs\\n'; }}
 configure_vj_network() {{ :; }}
@@ -1197,7 +1247,13 @@ i=0; while [ ! -s {r}/pids ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
                         continue
                     if state != 'Z':
                         alive.append(line)
+                # The registry is started without a wait: give it time to say so.
+                deadline = time.time() + 5
+                while ('EDB_REGISTRY: started' in '\n'.join(read('usb/XZ_RUNTIME/session.txt'))
+                       and not read('edb_pids') and time.time() < deadline):
+                    time.sleep(0.05)
                 return {
+                    'edb_running': [p for p in read('edb_pids') if os.path.isdir('/proc/' + p)],
                     'rc': res.returncode, 'events': read('events'), 'launches': read('launches'), 'alive': alive,
                     'log': '\n'.join(read('usb/XZ_RUNTIME/session.txt')), 'err': res.stderr,
                     'rbp_is_stock': (root / 'pdj/rbp').read_text() == stock_src,
@@ -1206,7 +1262,7 @@ i=0; while [ ! -s {r}/pids ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
                     'pdj': sorted(p.name for p in (root / 'pdj').iterdir()),
                 }
             finally:
-                for pid in ((root / 'pids').read_text().split() if (root / 'pids').exists() else []):
+                for pid in [p for f in ('pids', 'edb_pids') if (root / f).exists() for p in (root / f).read_text().split()]:
                     try:
                         os.kill(int(pid), 9)
                     except OSError:
@@ -1249,6 +1305,31 @@ i=0; while [ ! -s {r}/pids ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
             self.assertIn('Boot window: stopped stock rbp PID', got['log'])
             self.assertNotIn('Early boot:', got['log'])
         self.each_shell(check)
+
+    def assert_registry_before_player(self, got, player):
+        """As stock apl_start: one edb_streamd, on core 0, before the player, which knows where it is. Without it the
+        player forks itself and the copy stays as the registry for the whole power-on."""
+        self.assertEqual(len(got['edb_running']), 1, got['dump'])
+        started = [e for e in got['events'] if e.startswith('taskset 0x1 ') and e.endswith('/edb/edb_streamd')]
+        self.assertEqual(len(started), 1, got['dump'])
+        self.assertRegex(got['alive'][0], f'kind={player} .* edb_bin=/.*/edb$')
+        log = got['log']
+        self.assertIn('rbp PID=', log[log.index('EDB_REGISTRY: started'):], got['dump'])
+        # Never before the old one is stopped, which would take the new one with it.
+        self.assertLess(max(i for i, e in enumerate(got['events']) if e.startswith('registry-scan')),
+                        got['events'].index(started[0]), got['dump'])
+
+    def test_registry_daemon_runs_before_every_player_the_loader_starts(self):
+        for scenario in ({}, {'uptime': '300.00 1.00', 'policy': 'now'}):
+            with self.subTest(**scenario):
+                self.each_shell(lambda got: (self.assert_patched_runs(got),
+                                             self.assert_registry_before_player(got, 'patched')), **scenario)
+        with self.subTest('stock player given back'):
+            self.each_shell(lambda got: self.assert_registry_before_player(got, 'stock'), break_payload='rbp.patched')
+
+    def test_unit_without_the_registry_daemon_still_boots(self):
+        self.each_shell(lambda got: (self.assert_patched_runs(got), self.assertFalse(got['edb_running'], got['dump']),
+                                     self.assertIn('edb_streamd is missing', got['log'])), edb=False)
 
     def test_last_second_of_the_window(self):
         self.each_shell(lambda got: (self.assert_patched_runs(got), self.assertIn('early-kill', got['dump'])),
@@ -1315,6 +1396,8 @@ i=0; while [ ! -s {r}/pids ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
             self.assertFalse([e for e in got['events'] if 'kill' in e], got['dump'])
             self.assertIn('Early boot: patched rbp installed before apl_start', got['log'])
             self.assertIn('Early boot wrapper succeeded', got['log'])
+            # apl_start has started the registry itself by then.
+            self.assertFalse(got['edb_running'], got['dump'])
         self.each_shell(check, stock=False, cold=True)
 
     def test_player_reaped_between_pidof_and_stat_is_gone(self):
@@ -1346,6 +1429,7 @@ for fd in "$@"; do pid=${fd%/fd}; echo "${pid##*/} (daemon) S 1" > "$pid/stat"; 
 ln -s 'socket:[4242]' "$P/150/fd/7"; ln -s 'socket:[4243]' "$P/150/fd/8"; ln -s 'socket:[4243]' "$P/151/fd/8"
 ln -s '/tmp/a b (deleted)' "$P/152/fd/9"
 echo '180 (rbp) S 1' > "$P/180/stat"; ln -s "$RBP" "$P/180/exe"; : > "$RBP"; chmod 755 "$RBP"
+case "$(command -v ls)" in /*) ;; *) exit 0 ;; esac
 for tool in ls awk sed cut readlink printf; do
     case "$(command -v "$tool")" in /*) real=$(command -v "$tool") ;; *) continue ;; esac
     printf '#!/bin/sh\necho %s >> "%s"\nexec "%s" "$@"\n' "$tool" "$ROOT/runs" "$real" > "$ROOT/count/$tool"
