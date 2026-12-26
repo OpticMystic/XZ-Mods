@@ -339,7 +339,7 @@ class LiveInsertPolicyTest(unittest.TestCase):
                 state = states.get(pid, 'S')
                 (pdir / 'stat').write_text(f'{pid} (rbp) {state} ' + '0 ' * 18 + '123 0\n', newline='\n')
             loader = LOADER.read_text()
-            live_player_src = 'live_player() {' + loader.split('live_player() {', 1)[1].split('\n# LIVE_INSERT_BEGIN', 1)[0]
+            live_player_src = 'rbp_pid_gone() {' + loader.split('rbp_pid_gone() {', 1)[1].split('\n# LIVE_INSERT_BEGIN', 1)[0]
             policy_src = loader.split('# LIVE_INSERT_BEGIN\n', 1)[1].split('# LIVE_INSERT_END', 1)[0]
             script = root / 'run.sh'
             script.write_text(
@@ -405,6 +405,10 @@ class LiveInsertPolicyTest(unittest.TestCase):
         self.assertLess(defer, net)
         self.assertLess(defer, telnet)
         self.assertLess(defer, kill)
+        early = main.index('\nstop_stock_player_early\n')
+        self.assertLess(telnet, early)
+        self.assertLess(early, stage)
+        self.assertLess(stage, kill)
 
 
 class FastBootStagingTest(unittest.TestCase):
@@ -1051,6 +1055,324 @@ if apply_branding_pack "$PAYLOAD_ROOT/branding" "$GUI_TARGET"; then exit 120; fi
         for name, cmd, path_ov in self._shells():
             with self.subTest(shell=name):
                 res = self._run_sh(cmd, body, path_ov)
+                self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+
+
+@unittest.skipUnless(os.path.isdir('/proc/self'), 'runs real processes against a Linux /proc')
+class BootFlowTest(unittest.TestCase):
+    """Run the loader's own main sequence, from pinned payload to exit, with real processes as players.
+
+    Only paths and hardware commands are replaced. The player is a shell script, so its /proc exe link is the
+    interpreter: readlink and the RUNTIME_PROOF helpers are answered by fixtures that check the PID instead."""
+
+    PLAYER = """#!/bin/sh
+echo "$$ kind=KIND args=$* preload=${XZ_TEST_PRELOAD:-${LD_PRELOAD:-none}} boot=${XZ_MODS_BOOT_RUNTIME:-none}" >> "ROOT/launches"
+echo "launch-KIND" >> "ROOT/events"
+echo $$ >> "ROOT/pids"
+while :; do sleep 0.2; done
+"""
+
+    def _shells(self):
+        return FastBootStagingTest()._shells()
+
+    def run_boot(self, shell_cmd, path_override, *, uptime='6.10 3.00', stock=True, policy='wait', applied=False,
+                 hook_in_ram=False, break_payload='', signal_loader=False, stock_late=False, cold=False,
+                 foreign_exe=False):
+        md5 = FastBootStagingTest._md5
+        text = LOADER.read_text(encoding='utf-8')
+        with tempfile.TemporaryDirectory(prefix='bootflow-', dir='/tmp') as td:
+            root = Path(td)
+            r = root.as_posix()
+            for d in ('pdj', 'shm', 'tmp', 'gui', 'usb/XZ_RUNTIME', 'bin', 'payload/tools', 'payload/gui',
+                      'fakeproc'):
+                (root / d).mkdir(parents=True)
+            (root / 'fakeproc/uptime').write_text(uptime + '\n')
+            pay = root / 'payload'
+
+            def member(name, data):
+                path = pay / name
+                path.write_bytes(data)
+                Path(str(path) + '.md5').write_text(f'{md5(data)}  {path.name}\n')
+
+            stock_src = self.PLAYER.replace('KIND', 'stock').replace('ROOT', r)
+            patched_src = self.PLAYER.replace('KIND', 'patched').replace('ROOT', r)
+            (root / 'pdj/rbp').write_text(stock_src)
+            (root / 'pdj/rbp').chmod(0o755)
+            member('rbp.patched', patched_src.encode())
+            for name in ('libxz-directfb-hook.so', 'libxz-mods.so', 'xz-network-udhcpc', 'xz-network-lease-event',
+                         'xz-doom'):
+                member('tools/' + name, name.encode() * 8)
+            member('gui/imagedata.dat', b'GUI' * 64)
+            (pay / 'mods-mode').write_text('experimental\n')
+            (pay / 'live-insert').write_text(policy + '\n')
+            (root / 'gui/imagedata.dat').write_bytes(b'STOCKGUI')
+            if break_payload:
+                (pay / (break_payload + '.md5')).write_text('0' * 32 + '  broken\n')
+            if applied:
+                (root / 'tmp/xz_mod_applied').write_text('0' * 32 + '\n')
+            if hook_in_ram:
+                (root / 'shm/libxz-directfb-hook.so').write_text('left by another loader')
+
+            text = text.split('# LOADER_RAM_BEGIN\n', 1)[0] + text.split('# LOADER_RAM_END\n', 1)[1]
+            text = text.replace('PAYLOAD_ROOT="/dev/shm/xz-boot-payload-$$"', f'PAYLOAD_ROOT="{r}/payload"', 1)
+            moved = {'/root/pdj': '/pdj', '/dev/shm': '/shm', '/root/gui/pset/imagedata': '/gui', '/tmp/xz': '/tmp/xz'}
+            text = re.sub('|'.join(map(re.escape, moved)), lambda m: r + moved[m.group()], text)
+            # The players must be found by PID in the real /proc, and only the clock comes from the fixture.
+            text = text.replace('"${1:-/proc}/uptime"', f'"{r}/fakeproc/uptime"')
+            if path_override:
+                text = text.replace(f'export PATH="/usr/sbin:/usr/bin:/sbin:/bin:{r}/pdj:$PATH"',
+                                    f'export PATH="{path_override}"', 1)
+            fixtures = f'''
+pin_own_payload() {{ :; }}
+# Only this test's players: other suites on the host may run their own.
+pidof() {{
+    po_out=""
+    for po_pid in $(cat "{r}/pids" 2>/dev/null); do [ -d "/proc/$po_pid" ] && po_out="$po_out $po_pid"; done
+    [ -n "$po_out" ] && echo $po_out
+}}
+kill_players() {{ for ka in $(pidof rbp); do command kill -9 $ka; done; }}
+killall() {{ echo "killall $*" >> "{r}/events"; kill_players; }}
+kill() {{ [ "$1" != -9 ] || echo "early-kill $2" >> "{r}/events"; command kill "$@"; }}
+readlink() {{ echo "{'/usr/bin/other' if foreign_exe else r + '/pdj/rbp'}"; }}
+rbp_is_hooked_and_verified() {{ grep -q "^$1 kind=patched .*boot={md5(b'libxz-mods.so' * 8)}:experimental" "{r}/launches"; }}
+wait_for_rbp_ready() {{ return 0; }}
+verify_running_rbp() {{ command kill -0 "$1" && echo "verified $1" >> "{r}/events"; }}
+edb_registry_pids() {{ echo "registry-scan live=$(live_player && echo 1 || echo 0)" >> "{r}/events"; }}
+usb_coldplug_start() {{ echo "coldplug" >> "{r}/events"; }}
+stage_auto_bridge() {{ return 0; }}
+fw_printenv() {{ printf 'ti_tsc=1\\njoglcd=rt\\nrootfs=ubifs\\n'; }}
+configure_vj_network() {{ :; }}
+usb_gadget_snapshot() {{ :; }}
+network_snapshot() {{ :; }}
+sync() {{ :; }}
+mount() {{ [ "$1" != --bind ] || cp "$2" "$3"; }}
+umount() {{ :; }}
+losetup() {{ return 1; }}
+cp() {{
+    case "$1" in *rbp.patched)
+        echo "staging live=$(live_player && echo 1 || echo 0)" >> "{r}/events"
+        {'command kill -TERM $$; sleep 1' if signal_loader else ':'}
+        {f'"{r}/start_stock"' if stock_late else ':'}
+    ;; esac
+    command cp "$@"
+}}
+'''
+            marker = 'log "=== XDJ-XZ Diagnostic Native Loader v3'
+            self.assertEqual(text.count(marker), 1)
+            text = text.replace(marker, fixtures + marker, 1)
+            # The fake .so files cannot be preloaded: keep what the loader asked for, under a name ld.so ignores.
+            text = text.replace('LD_PRELOAD="$HOOK_RAM', 'XZ_TEST_PRELOAD="$HOOK_RAM').replace(
+                'export LD_PRELOAD=$q_preload', 'export XZ_TEST_PRELOAD=$q_preload')
+            script = root / 'autoexec-under-test.sh'
+            script.write_text(text, newline='\n')
+            # Stock apl_start: absolute path, both options, in the background, never respawned.
+            start = root / 'start_stock'
+            start.write_text(f"""#!/bin/sh
+cd {r}/pdj
+{r}/pdj/rbp -t -r </dev/null >/dev/null 2>&1 &
+i=0; while [ ! -s {r}/pids ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+""")
+            start.chmod(0o755)
+            env = dict(os.environ)
+            if path_override:
+                env['PATH'] = path_override
+            subprocess.run([*shell_cmd, '-n', script.as_posix()], check=True)
+            try:
+                if stock:
+                    subprocess.run([start.as_posix()], check=True, timeout=15)
+                res = subprocess.run([*shell_cmd, script.as_posix(), f'{r}/usb'], env=env, text=True,
+                                     stdin=subprocess.DEVNULL, capture_output=True, timeout=40)
+                if cold:
+                    subprocess.run([start.as_posix()], check=True, timeout=15)
+                    deadline = time.time() + 15
+                    while time.time() < deadline and 'verified' not in (root / 'events').read_text():
+                        time.sleep(0.1)
+                read = lambda name: (root / name).read_text().splitlines() if (root / name).exists() else []
+                alive = []
+                for line in read('launches'):
+                    pid = line.split()[0]
+                    try:
+                        state = Path(f'/proc/{pid}/stat').read_text().rsplit(') ', 1)[1][0]
+                    except OSError:
+                        continue
+                    if state != 'Z':
+                        alive.append(line)
+                return {
+                    'rc': res.returncode, 'events': read('events'), 'launches': read('launches'), 'alive': alive,
+                    'log': '\n'.join(read('usb/XZ_RUNTIME/session.txt')), 'err': res.stderr,
+                    'rbp_is_stock': (root / 'pdj/rbp').read_text() == stock_src,
+                    'lock_left': (root / 'tmp/xz_mod_loader_lock').exists() or (root / 'tmp/xz_mod_applying').exists(),
+                    'hook_left': (root / 'shm/libxz-directfb-hook.so').exists(),
+                    'pdj': sorted(p.name for p in (root / 'pdj').iterdir()),
+                }
+            finally:
+                for pid in ((root / 'pids').read_text().split() if (root / 'pids').exists() else []):
+                    try:
+                        os.kill(int(pid), 9)
+                    except OSError:
+                        pass
+                time.sleep(0.05)
+
+    def each_shell(self, check, **scenario):
+        for name, cmd, path_ov in self._shells():
+            with self.subTest(shell=name):
+                got = self.run_boot(cmd, path_ov, **scenario)
+                got['dump'] = '\n'.join([*got['events'], *got['launches'], got['log'], got['err']])
+                check(got)
+
+    def assert_patched_runs(self, got):
+        self.assertEqual(got['rc'], 0, got['dump'])
+        self.assertEqual(len(got['alive']), 1, got['dump'])
+        self.assertIn('kind=patched args=-t -r preload=/', got['alive'][0])
+        self.assertIn('libxz-mods.so boot=', got['alive'][0])
+        self.assertFalse(got['lock_left'], got['dump'])
+        self.assertEqual(got['pdj'], ['rbp'], got['dump'])
+
+    def assert_late_kill(self, got):
+        self.assertNotIn('early-kill', got['dump'])
+        self.assertIn('staging live=1', got['events'], got['dump'])
+        self.assertLess(got['events'].index('staging live=1'), got['events'].index('killall -9 rbp'), got['dump'])
+        self.assertIn('Live insertion: replacing running rbp', got['log'])
+
+    def test_booting_stock_player_is_stopped_before_staging(self):
+        def check(got):
+            self.assert_patched_runs(got)
+            kills = [e for e in got['events'] if 'kill' in e]
+            self.assertEqual(len(kills), 1, got['dump'])
+            self.assertEqual(kills[0], 'early-kill ' + got['launches'][0].split()[0], got['dump'])
+            self.assertLess(got['events'].index(kills[0]),
+                            next(i for i, e in enumerate(got['events']) if e.startswith('staging')), got['dump'])
+            # The registry goes once that player is dead, and before the new one starts.
+            self.assertIn('registry-scan live=0', got['events'], got['dump'])
+            self.assertNotIn('registry-scan live=1', got['events'], got['dump'])
+            self.assertLess(got['events'].index('registry-scan live=0'), got['events'].index('launch-patched'))
+            self.assertIn('Boot window: stopped stock rbp PID', got['log'])
+            self.assertNotIn('Early boot:', got['log'])
+        self.each_shell(check)
+
+    def test_last_second_of_the_window(self):
+        self.each_shell(lambda got: (self.assert_patched_runs(got), self.assertIn('early-kill', got['dump'])),
+                        uptime='40.99 1.00')
+
+    def test_no_kill_after_the_window(self):
+        def check(got):
+            self.assertEqual(got['rc'], 0, got['dump'])
+            self.assertFalse([e for e in got['events'] if 'kill' in e or 'staging' in e], got['dump'])
+            self.assertEqual(len(got['launches']), 1, got['dump'])
+            self.assertEqual(len(got['alive']), 1, got['dump'])
+            self.assertTrue(got['rbp_is_stock'])
+            self.assertIn('LIVE_INSERT_DEFER', got['log'])
+        for uptime in ('41.00 1.00', '7200.00 1.00', 'garbage'):
+            self.each_shell(check, uptime=uptime)
+
+    def test_live_insert_now_keeps_the_music_until_staging_is_verified(self):
+        self.each_shell(lambda got: (self.assert_patched_runs(got), self.assert_late_kill(got)),
+                        uptime='300.00 1.00', policy='now')
+
+    def test_only_the_untouched_stock_player_is_stopped_early(self):
+        for scenario in ({'hook_in_ram': True}, {'foreign_exe': True}, {'applied': True, 'policy': 'now'}):
+            with self.subTest(**scenario):
+                self.each_shell(lambda got: (self.assert_patched_runs(got), self.assert_late_kill(got)), **scenario)
+
+    def test_failed_staging_gives_the_stock_player_back(self):
+        def check(got):
+            self.assertEqual(got['rc'], 1, got['dump'])
+            self.assertIn('early-kill', got['dump'])
+            self.assertEqual(len(got['launches']), 2, got['dump'])
+            self.assertEqual(len(got['alive']), 1, got['dump'])
+            self.assertIn('kind=stock args=-t -r preload=none boot=none', got['alive'][0])
+            self.assertIn('coldplug', got['events'], got['dump'])
+            self.assertIn('starting the player again without mods', got['log'])
+            self.assertTrue(got['rbp_is_stock'], got['dump'])
+            self.assertEqual(got['pdj'], ['rbp'], got['dump'])
+            self.assertFalse(got['lock_left'] or got['hook_left'], got['dump'])
+        for member in ('rbp.patched', 'tools/libxz-mods.so', 'tools/xz-network-udhcpc'):
+            with self.subTest(broken=member):
+                self.each_shell(check, break_payload=member)
+        with self.subTest(broken='signal'):
+            self.each_shell(check, signal_loader=True)
+
+    def test_failed_staging_outside_the_early_stop_touches_nothing(self):
+        def check(got):
+            self.assertEqual(got['rc'], 1, got['dump'])
+            self.assertFalse([e for e in got['events'] if 'kill' in e], got['dump'])
+            self.assertEqual(len(got['launches']), 1, got['dump'])
+            self.assertEqual(len(got['alive']), 1, got['dump'])
+        self.each_shell(check, uptime='300.00 1.00', policy='now', break_payload='rbp.patched')
+
+    def test_player_that_appears_during_staging_is_replaced_late(self):
+        def check(got):
+            self.assert_patched_runs(got)
+            self.assertNotIn('early-kill', got['dump'])
+            self.assertIn('killall -9 rbp', got['events'], got['dump'])
+        self.each_shell(check, stock=False, stock_late=True)
+
+    def test_cold_boot_wrapper_fires_when_the_loader_is_first(self):
+        # Never seen on a unit: apl_start starts the wrapper, which becomes the one and only player.
+        def check(got):
+            self.assert_patched_runs(got)
+            self.assertEqual(len(got['launches']), 1, got['dump'])
+            self.assertFalse([e for e in got['events'] if 'kill' in e], got['dump'])
+            self.assertIn('Early boot: patched rbp installed before apl_start', got['log'])
+            self.assertIn('Early boot wrapper succeeded', got['log'])
+        self.each_shell(check, stock=False, cold=True)
+
+    def test_player_reaped_between_pidof_and_stat_is_gone(self):
+        body = r'''
+P="$ROOT/proc"; mkdir -p "$P/77"
+pidof() { echo 77; }
+echo '77 (rbp) S 1 0' > "$P/77/stat"; live_player "$P" || exit 11
+[ "$(live_player_pid "$P")" = 77 ] || exit 12
+echo '77 (rbp) Z 1 0' > "$P/77/stat"; if live_player "$P"; then exit 13; fi
+# There but unreadable: never call a player dead that may be playing.
+: > "$P/77/stat"; live_player "$P" || exit 14
+rm -r "$P/77"; if live_player "$P"; then exit 15; fi
+if live_player_pid "$P"; then exit 16; fi
+'''
+        for name, cmd, path_ov in self._shells():
+            with self.subTest(shell=name):
+                res = FastBootStagingTest()._run_sh(cmd, body, path_ov)
+                self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+
+    def test_early_stop_and_registry_scan_do_not_fork_per_process(self):
+        body = r'''
+P="$ROOT/proc"; mkdir -p "$P/net" "$ROOT/count" "$ROOT/pdj"
+printf 'h\n 0: 00000000:30EB 00000000:0000 0A 0:0 0:0 0 0 0 4242 1\n 1: 00000000:30EB 00000000:0000 0A 0:0 0:0 0 0 0 4243 1\n' > "$P/net/tcp"
+echo '6.10 3.00' > "$P/uptime"
+set --
+i=100; while [ "$i" -lt 220 ]; do set -- "$@" "$P/$i/fd"; i=$((i + 1)); done
+mkdir -p "$@"
+for fd in "$@"; do pid=${fd%/fd}; echo "${pid##*/} (daemon) S 1" > "$pid/stat"; : > "$fd/0"; done
+ln -s 'socket:[4242]' "$P/150/fd/7"; ln -s 'socket:[4243]' "$P/150/fd/8"; ln -s 'socket:[4243]' "$P/151/fd/8"
+ln -s '/tmp/a b (deleted)' "$P/152/fd/9"
+echo '180 (rbp) S 1' > "$P/180/stat"; ln -s "$RBP" "$P/180/exe"; : > "$RBP"; chmod 755 "$RBP"
+for tool in ls awk sed cut readlink printf; do
+    case "$(command -v "$tool")" in /*) real=$(command -v "$tool") ;; *) continue ;; esac
+    printf '#!/bin/sh\necho %s >> "%s"\nexec "%s" "$@"\n' "$tool" "$ROOT/runs" "$real" > "$ROOT/count/$tool"
+    chmod 755 "$ROOT/count/$tool"
+done
+saved=$PATH; PATH="$ROOT/count:$PATH"
+got=$(edb_registry_pids "$P" | sort -n | tr '\n' ' ')
+[ "$got" = "150 151 " ] || { echo "registry: $got"; exit 21; }
+runs=$(grep -v printf "$ROOT/runs" | sort | tr '\n' ' ')
+[ "$runs" = "awk awk ls " ] || { echo "scan ran: $runs"; exit 22; }
+: > "$ROOT/runs"
+pidof() { echo 180; }
+kill() { echo "$*" >> "$ROOT/kills"; }
+stop_stale_edb_registry() { :; }
+stop_stock_player_early "$P" || exit 23
+wait
+[ "$(cat "$ROOT/kills")" = "-9 180" ] || { cat "$ROOT/kills"; exit 24; }
+runs=$(sort "$ROOT/runs" | tr '\n' ' ')
+[ "$runs" = "cut readlink sed " ] || { echo "early stop ran: $runs"; exit 25; }
+# Outside the window it costs no process at all.
+: > "$ROOT/runs"; echo '41.00 1.00' > "$P/uptime"
+if stop_stock_player_early "$P"; then exit 26; fi
+[ ! -s "$ROOT/runs" ] || { cat "$ROOT/runs"; exit 27; }
+'''
+        for name, cmd, path_ov in self._shells():
+            with self.subTest(shell=name):
+                res = FastBootStagingTest()._run_sh(cmd, body, path_ov)
                 self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
 
 

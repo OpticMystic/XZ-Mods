@@ -71,6 +71,8 @@ RBP_VERIFIED_MD5=""
 RBP_WRAPPER_INSTALLED=0
 PAYLOAD_HANDED_OFF=0
 BG_PIDS=""
+STOCK_STOPPED=0
+STOCK_EDB_PID=""
 
 mkdir -p "$OUT" 2>/dev/null
 
@@ -193,6 +195,7 @@ cleanup_payload() {
             rm -f "/dev/shm/$cp_g.next"
         done
     fi
+    restore_stock_player
     if [ "$LOADER_LOCK_OWNED" = 1 ]; then
         rm -f "$APPLYING_FLAG"
         rmdir "$LOADER_LOCK" 2>/dev/null
@@ -579,33 +582,49 @@ usb_coldplug_start() {
 edb_registry_pids() ( # [proc root] [port]: PIDs holding a listening TCP socket on the port
     er_proc=${1:-/proc}
     er_port=:$(printf '%04X' "${2:-12523}")
-    er_inodes=$(awk -v p="$er_port" 'NR > 1 && $4 == "0A" && substr($2, length($2) - 4) == p {print $10}' \
+    er_inodes=$(awk -v p="$er_port" 'NR > 1 && $4 == "0A" && substr($2, length($2) - 4) == p {printf "%s ", $10}' \
         "$er_proc/net/tcp" 2>/dev/null)
     [ -n "$er_inodes" ] || exit 0
-    for er_fd in "$er_proc"/[0-9]*/fd; do
-        er_links=$(ls -l "$er_fd" 2>/dev/null) || continue
-        for er_inode in $er_inodes; do
-            case "$er_links" in
-                *"socket:[$er_inode]"*) er_pid=${er_fd%/fd}; echo "${er_pid##*/}"; break;;
-            esac
-        done
-    done
+    # One ls for every descriptor, not one per process: this runs on each boot. -d keeps ls out of directories.
+    ls -ld "$er_proc"/[0-9]*/fd/* 2>/dev/null | awk -v want="$er_inodes" '
+        BEGIN {n = split(want, w, " "); for (i = 1; i <= n; i++) sock["socket:[" w[i] "]"] = 1}
+        ($NF in sock) {n = split($(NF - 2), part, "/"); pid = part[n - 2]; if (!(pid in seen)) {seen[pid] = 1; print pid}}'
 )
+
+rbp_pid_gone() { # <pid> <proc root>: a zombie, or reaped since pidof listed it
+    # An empty state alone used to count as running: a killed player reaped between pidof and the read looked alive,
+    # and stop_stale_edb_registry left its registry up. Unit session.txt: "a player is running" in the same second
+    # as the kill, in 11 of 12 boots.
+    case "$(sed 's/.*) //' "$2/$1/stat" 2>/dev/null | cut -d' ' -f1)" in
+        Z) return 0 ;;
+        '') [ ! -e "$2/$1/stat" ] ;;
+        *) return 1 ;;
+    esac
+}
 
 live_player() { # a running rbp, not a zombie a dead one leaves until its parent reaps it (busybox pidof lists those)
     lp_proc="${1:-/proc}"
     for lp_pid in $(pidof rbp 2>/dev/null); do
-        [ "$(sed 's/.*) //' "$lp_proc/$lp_pid/stat" 2>/dev/null | cut -d' ' -f1)" = Z ] || return 0
+        rbp_pid_gone "$lp_pid" "$lp_proc" || return 0
     done
     return 1
 }
 
 # LIVE_INSERT_BEGIN
+BOOT_WINDOW_S=40
+
+read_uptime_s() { # [proc root]: whole seconds in UPTIME_S, without a fork; huge when unreadable, so never "booting"
+    UPTIME_S=""
+    { read -r UPTIME_S ru_rest; } 2>/dev/null < "${1:-/proc}/uptime"
+    UPTIME_S=${UPTIME_S%%.*}
+    case "$UPTIME_S" in ''|*[!0-9]*) UPTIME_S=999999 ;; esac
+}
+
 live_insert_should_defer() { # <payload_root> <applied_flag> [proc_root] [boot_window_s]
     li_payload="$1"
     li_applied="$2"
     li_proc="${3:-/proc}"
-    li_window="${4:-40}"
+    li_window="${4:-$BOOT_WINDOW_S}"
     li_policy=$(head -n 1 "$li_payload/live-insert" 2>/dev/null | tr -cd 'a-z')
     [ "$li_policy" = "now" ] && return 1
     [ -n "$li_policy" ] || li_policy="wait"
@@ -614,10 +633,8 @@ live_insert_should_defer() { # <payload_root> <applied_flag> [proc_root] [boot_w
         log "LIVE_INSERT_DEFER: another XZ Mods runtime is already running; leaving playback untouched until next power cycle (policy=$li_policy)."
         return 0
     fi
-    li_up=$(awk 'NR == 1 && $1 ~ /^[0-9]+(\.[0-9]+)?$/ { print int($1) }' "$li_proc/uptime" 2>/dev/null)
-    case "$li_up" in
-        ''|*[!0-9]*) li_up=999999;;
-    esac
+    read_uptime_s "$li_proc"
+    li_up=$UPTIME_S
     if [ "$li_up" -gt "$li_window" ]; then
         log "LIVE_INSERT_DEFER: player already running (uptime=${li_up}s > ${li_window}s); leaving playback untouched until next power cycle (policy=$li_policy)."
         return 0
@@ -684,7 +701,7 @@ stop_stale_edb_registry() { # [proc root] [port]
 live_player_pid() { # [proc_root]: print first non-zombie rbp PID
     lpp_proc="${1:-/proc}"
     for lpp_pid in $(pidof rbp 2>/dev/null); do
-        if [ "$(sed 's/.*) //' "$lpp_proc/$lpp_pid/stat" 2>/dev/null | cut -d' ' -f1)" != Z ]; then
+        if ! rbp_pid_gone "$lpp_pid" "$lpp_proc"; then
             echo "$lpp_pid"
             return 0
         fi
@@ -710,6 +727,44 @@ rbp_is_hooked_and_verified() { # <pid> [proc_root]
     fi
     [ -n "$SOURCE_MD5" ] && [ "$(file_md5 "$rhv_proc/$rhv_pid/exe")" = "$SOURCE_MD5" ]
 }
+
+# EARLY_STOP_BEGIN
+# Stock apl_start starts rbp and only then attaches the USB-A hub, so on a normal boot the player is already up when
+# this loader runs (unit session.txt: every one of 22 cold boots replaced a running player, none got here first).
+# That player is always replaced, so stop it before staging: its teardown overlaps the copies and it no longer
+# competes with them for the cores and the UBIFS image pack. Only inside the boot window, only the first load of
+# this power-on, and only the untouched stock player. Every other case keeps the player until staging is verified.
+stop_stock_player_early() { # [proc root]
+    ses_proc="${1:-/proc}"
+    # A hook in RAM or an applied flag means a loader ran before this one: that player may not be the stock one.
+    [ ! -f "$APPLIED_FLAG" ] && [ ! -f "$HOOK_RAM" ] && [ ! -f "$RBP_REAL" ] && [ -x "$RBP" ] || return 1
+    read_uptime_s "$ses_proc"
+    [ "$UPTIME_S" -le "$BOOT_WINDOW_S" ] || return 1
+    ses_pid=$(live_player_pid "$ses_proc") || return 1
+    [ "$(readlink "$ses_proc/$ses_pid/exe" 2>/dev/null)" = "$RBP" ] || return 1
+    # Set first: a signal right after the kill must still bring a player back.
+    STOCK_STOPPED=1
+    if ! kill -9 "$ses_pid" 2>/dev/null; then
+        STOCK_STOPPED=0
+        return 1
+    fi
+    log "Boot window: stopped stock rbp PID $ses_pid before staging (uptime=${UPTIME_S}s)."
+    # The wait for the dead player and the stop of its registry overlap staging; launch_runtime_rbp joins this.
+    ( stop_stale_edb_registry ) &
+    STOCK_EDB_PID=$!
+    return 0
+}
+
+restore_stock_player() {
+    # Called on every loader exit. The loader leaves a working player when a load fails: if it stopped the stock one
+    # and never started a replacement, start $RBP again (still the stock binary until staging is verified), unhooked.
+    [ "$STOCK_STOPPED" = 1 ] || return 0
+    log "Boot window: the load did not complete; starting the player again without mods."
+    rm -f "$HOOK_RAM" "$MODS_RAM"
+    MODS_MODE=""
+    launch_runtime_rbp || log "FAILED: Could not start the player again."
+}
+# EARLY_STOP_END
 
 install_rbp_coldboot_wrapper() {
     # RAM-only self-replacing tmpfs wrapper for cold boot: stages the verified ELF at RBP_REAL
@@ -843,6 +898,10 @@ launch_runtime_rbp() {
     fi
     rm -f "$RBP_WRAP_NEXT"
     [ "$RBP_OPTIONS_COLLECTED" = 1 ] || collect_rbp_options
+    if [ -n "$STOCK_EDB_PID" ]; then
+        wait "$STOCK_EDB_PID" 2>/dev/null
+        STOCK_EDB_PID=""
+    fi
     stop_stale_edb_registry
     cd /root/pdj || return 1
     if [ -f "$HOOK_RAM" ]; then
@@ -863,6 +922,7 @@ launch_runtime_rbp() {
         RBP_LAUNCH_PID=$!
         log "Launched candidate rbp PID=$RBP_LAUNCH_PID flags=[$tsc_option $joglcd_option $nfs_options]."
     fi
+    STOCK_STOPPED=0
     usb_coldplug_start "$RBP_LAUNCH_PID"
     return 0
 }
@@ -1348,7 +1408,7 @@ stage_optional_assets() {
     RBP_VERIFIED_INODE=""
     RBP_VERIFIED_MD5=""
     rm -f "$STAGE_STATE"/*.ok "$STAGE_STATE/gui.fresh_bind" "$STAGE_STATE/rbp.md5" "$STAGE_STATE/rbp.inode" "$STAGE_STATE/mods.env"
-    # Stage boot-critical RAM assets in parallel across the 4 Cortex-A9 cores before touching live rbp.
+    # Stage boot-critical RAM assets in parallel across the 4 Cortex-A9 cores before installing anything.
     ( LOG="$STAGE_STATE/rbp.log"; stage_rbp_binary ) &
     PID_RBP=$!
     ( LOG="$STAGE_STATE/libs.log"; stage_core_libs ) &
@@ -1458,7 +1518,9 @@ fi
 
 start_telnet
 
-# Stage rbp, libraries, helpers, and GUI pack in RAM before modifying live rbp.
+# Stage rbp, libraries, helpers, and GUI pack in RAM. A stock player still booting is stopped first; any other
+# player is left alone until staging is verified.
+stop_stock_player_early
 if ! stage_optional_assets; then
     rm -f "$RBP_NEXT" "$APPLYING_FLAG"
     sync
@@ -1512,7 +1574,7 @@ if [ -n "$OLD_PID" ] && [ "$OTA_TRIAL" = 0 ] && [ -f "$APPLIED_FLAG" ] &&
         exit 0
     fi
 fi
-if [ -z "$OLD_PID" ]; then
+if [ -z "$OLD_PID" ] && [ "$STOCK_STOPPED" = 0 ]; then
     # Cold boot before apl_start: install a self-replacing RAM-only wrapper when hooks are staged
     # so apl_start boots the first (and only) rbp directly with LD_PRELOAD, avoiding a mid-boot restart.
     if [ -f "$HOOK_RAM" ] && [ "$OTA_TRIAL" = 0 ] && install_rbp_coldboot_wrapper; then
@@ -1640,8 +1702,12 @@ fi
 rm -f "$RBP_REAL" "$RBP_WRAP_NEXT"
 log "Installed rbp in tmpfs: md5=$SOURCE_MD5"
 
-log "Live insertion: replacing running rbp PID(s) $OLD_PID."
-killall -9 rbp 2>/dev/null
+if [ -n "$OLD_PID" ]; then
+    log "Live insertion: replacing running rbp PID(s) $OLD_PID."
+    killall -9 rbp 2>/dev/null
+else
+    log "Boot window: starting the patched rbp in place of the stock player."
+fi
 
 if ! launch_runtime_rbp; then
     log "FAILED: Could not launch patched rbp."
