@@ -199,6 +199,17 @@ int xz_classic_mixer_runtime_refresh(uint32_t now){
  __atomic_fetch_add(&xz_classic_native_cost_v1[1],1,__ATOMIC_RELAXED);
  return 1;
 }
+/* The clocks of a picture the worker draws, state_mutex held: where decks 1 and 2 are now, read from stock's own stat
+   frame. The model is gathered every 75 ms or more, a picture is drawn every 33. Working the time out from the last
+   gather's tempo ran on after a pause until the next gather and then jumped back by up to 88 ms; a position that is
+   read stops, loops and ends where the deck does. A deck that cannot be read keeps the gathered position. */
+static void native_positions(void){
+ uint64_t need=XZ_SHELL_KNOWN(XZ_SHELL_F_LOADED)|XZ_SHELL_KNOWN(XZ_SHELL_F_ELAPSED)|XZ_SHELL_KNOWN(XZ_SHELL_F_TOTAL);
+ for(unsigned d=0;d<XZ_SHELL_NATIVE_DECKS;d++){
+  struct xz_shell_deck *k=&native.deck[d];
+  if((k->known&need)==need&&k->loaded)xz_shell_model_elapsed(native_read,d,k->total_ms,&k->elapsed_ms);
+ }
+}
 /* The native model a paint draws, at most a tenth of a second old (state_mutex held); the changed decks. */
 static unsigned refresh_native(uint32_t now,const struct xz_classic_mixer_key keys[2]){
  __atomic_store_n(&native_asked_ms,now?now:1u,__ATOMIC_RELEASE);
@@ -275,14 +286,15 @@ int xz_classic_mixer_runtime_pair_frame(uint16_t *pixels,size_t stride,size_t co
  return 1;
 }
 /* The band and the side column of a four-deck layout. state_mutex held. 1 drawn, 0 not, -1 a stock window has the
-   screen. */
+   screen. positions: read decks 1 and 2's position for this picture (the worker; a paint draws what was gathered). */
 static int band_draw(uint16_t *pixels,size_t stride,size_t count,int theme,int layout,uint32_t now,
- const struct xz_classic_mixer_key keys[2]){
+ const struct xz_classic_mixer_key keys[2],int positions){
  struct xz_extra_decks extra={0};struct xz_extra_analysis_hold hold={0};
  /* DECK VIEW alone chooses four channels; decks 3 and 4 are live only with their route up. */
  int live=xz_extra_decks_snapshot_held(&extra,&hold)&&!(xz_native_four_card_success&&xz_native_four_card_success(now));
  unsigned changed=refresh_native(now,keys);
  if(stock_window_up()){xz_extra_decks_release_analysis(&extra,&hold);return -1;}
+ if(positions)native_positions();
  pending_invalidation|=changed;
  if(!pthread_mutex_trylock(&overview_mutex)){
   for(int d=0;d<2;d++){
@@ -351,7 +363,7 @@ int xz_classic_mixer_runtime_draw(void){
  }
  __typeof__(&picture[0]) next=&picture[picture_front^1u]; /* the painter moves front only on READY */
  pthread_mutex_lock(&state_mutex);
- next->valid=storage&&band_draw(next->pixels,800,PICTURE_PIXELS,picture_ask.theme,picture_ask.layout,picture_ask.now,picture_ask.keys)>0;
+ next->valid=storage&&band_draw(next->pixels,800,PICTURE_PIXELS,picture_ask.theme,picture_ask.layout,picture_ask.now,picture_ask.keys,1)>0;
  pthread_mutex_unlock(&state_mutex);
  next->layout=picture_ask.layout;next->theme=picture_ask.theme;next->at=picture_ask.now;
  __atomic_fetch_add(&xz_classic_band_cost_v1[3],1,__ATOMIC_RELAXED);
@@ -372,7 +384,7 @@ int xz_classic_mixer_runtime_frame(uint16_t *pixels,size_t stride,size_t count,i
  int drawn=0,fresh=buffers&&have->valid&&have->layout==layout&&have->theme==theme&&(int32_t)(now-have->at)<(int32_t)PICTURE_FRESH_MS;
  if(!fresh){
   if(!pthread_mutex_trylock(&state_mutex)){
-   drawn=storage?band_draw(pixels,stride,count,theme,layout,now,keys):0;
+   drawn=storage?band_draw(pixels,stride,count,theme,layout,now,keys,0):0;
    pthread_mutex_unlock(&state_mutex);
    if(drawn>0){
     __atomic_fetch_add(&xz_classic_band_cost_v1[2],1,__ATOMIC_RELAXED);
