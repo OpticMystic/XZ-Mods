@@ -16,7 +16,9 @@ The files keep their upstream LF line endings.
 Build note. The transport calls `clock_gettime`, which glibc 2.13 exports only from librt, and the
 runtime library may not depend on librt. `mods/build.py` compiles the unchanged source with
 `-Dclock_gettime=xz_usb_clock_gettime`; `mods/extra_decks.c` defines that function as the direct
-`SYS_clock_gettime` system call the rest of the runtime already uses.
+`SYS_clock_gettime` system call the rest of the runtime already uses. It is compiled by ARM GCC with VFP in the
+base calling convention (`AUDIO_OBJECTS`): the per-sample packing to 24 bits was software float under zig.
+`mods/tests/verify_audio_objects.py` checks that both builds pack every sampled float to the same bytes.
 
 `mods/verify_extra_player.py` runs `tests/test_usb_transport.c` under WSL gcc with
 AddressSanitizer and UndefinedBehaviorSanitizer when WSL is present.
