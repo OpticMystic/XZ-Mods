@@ -474,7 +474,7 @@
   "source/xdj-xz-toolkit/mods/ram/extra.c": "dc2e1180e1e9279626a258a4d69c3e9c9067d3adfc7bdf57ed5bece2a5b9ca91",
   "source/xdj-xz-toolkit/mods/sdk/xz_jog_ipc_server.c": "927f101bb522fb7a4fb1b67f1db311a3fb3cb3fc7f6f3fe5cbdbef694a6bf8bc",
   "source/xdj-xz-toolkit/mods/shell_artwork.c": "b4a6b67980bfaf8f131ea7e425e62eb4385d3163c873dc54b4a8d7af308cb758",
-  "source/xdj-xz-toolkit/mods/shell_library.c": "59a0103f2361eaae3187a5463896cff6a37a702c8c0069af8187fe6852341793",
+  "source/xdj-xz-toolkit/mods/shell_library.c": "e4b4d602f41af84cd7050321da93135fba036ccb9bff2bda614c497be44cf63a",
   "source/xdj-xz-toolkit/mods/shell_playlists.h": "517c492234ac6b720dda2daeb669acbc29b331d5ef160120d08fe728b1dba898",
   "source/xdj-xz-toolkit/mods/stock_dialog.c": "108d5d8dce8cb0608ea603c8ad5b01eeb312bbf7c4e4ff9f998a931100f05c2c",
   "source/xdj-xz-toolkit/mods/ui/band_colors.h": "c59403473f12e654965dcf1c2fe387bbe8362bf13d73f820ecaa4afab588b61c",

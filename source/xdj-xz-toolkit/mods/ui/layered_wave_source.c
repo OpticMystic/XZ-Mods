@@ -8,7 +8,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 #include <time.h>
+#pragma weak xz_track_analysis
 
 #define MAX_ANALYSIS (8u*1024u*1024u)
 #define MAX_SAMPLES 1000000u
@@ -129,9 +131,28 @@ uint32_t xz_wave_normalization_masked(const uint8_t *bands,uint32_t count,unsign
 
 void xz_wave_load_free(struct xz_wave_load *w){if(w){free(w->bands);memset(w,0,sizeof(*w));}}
 
-/* Track path -> ANLZ folder, built by reading each analysis file's PPTH once per USB. */
+static uint64_t mix(uint64_t h,uint64_t v){h^=v+0x9e3779b97f4a7c15ull+(h<<6)+(h>>2);return h;}
+uint64_t xz_wave_analysis_signature(const char *root){
+ char base[PATH_CAP],group[PATH_CAP];struct stat st;uint64_t h=0,groups=0;
+ if(snprintf(base,sizeof(base),"%s/PIONEER/USBANLZ",root)>=(int)sizeof(base)||stat(base,&st))return 0;
+ h=mix(h,(uint64_t)st.st_dev);h=mix(h,(uint64_t)st.st_mtime);
+ DIR *top=opendir(base);
+ for(struct dirent *g;top&&(g=readdir(top));){
+  if(g->d_name[0]=='.'||snprintf(group,sizeof(group),"%s/%s",base,g->d_name)>=(int)sizeof(group)||stat(group,&st))continue;
+  /* Order-independent: readdir order is not guaranteed to repeat. */
+  groups+=mix(xz_layered_path_hash(g->d_name),(uint64_t)st.st_mtime);
+ }
+ if(top)closedir(top);
+ h=mix(h,groups);
+ return h?h:1;
+}
+/* Track path -> ANLZ folder, for a track no mounted library lists (xz_track_analysis): built by reading each
+ * analysis file's PPTH, so it costs one open per track on the stick. Once per USB; again only when a lookup
+ * misses and the stick's analysis really changed (looked at every 15 s at most). A track without analysis used
+ * to start the whole search again every 15 s for as long as it stayed on the deck. */
+#define SIGNATURE_CHECK_S 15
 struct index_entry{uint64_t hash;char *dir;};
-static _Thread_local struct {char root[PATH_CAP];struct index_entry *e;size_t n,cap;time_t built;} idx;
+static _Thread_local struct {char root[PATH_CAP];struct index_entry *e;size_t n,cap;time_t checked;uint64_t signature;} idx;
 
 void xz_wave_index_reset(void){
  for(size_t i=0;i<idx.n;i++)free(idx.e[i].dir);
@@ -158,7 +179,8 @@ static int dat_path(const char *dir,char *path,size_t cap,char *track,size_t tra
 }
 static void index_build(const char *root){
  xz_wave_index_reset();
- snprintf(idx.root,sizeof(idx.root),"%s",root);idx.built=time(NULL);
+ /* The signature first: a file written during the search shows as a change at the next look. */
+ snprintf(idx.root,sizeof(idx.root),"%s",root);idx.signature=xz_wave_analysis_signature(root);idx.checked=time(NULL);
  char base[PATH_CAP],group[PATH_CAP],dir[PATH_CAP],path[PATH_CAP],track[PATH_CAP];
  if(snprintf(base,sizeof(base),"%s/PIONEER/USBANLZ",root)>=(int)sizeof(base))return;
  DIR *top=opendir(base);if(!top)return;
@@ -173,10 +195,17 @@ static void index_build(const char *root){
  }
  closedir(top);
 }
+static int analysis_changed(const char *root){
+ time_t now=time(NULL);
+ if(now>=idx.checked&&now-idx.checked<SIGNATURE_CHECK_S)return 0;
+ idx.checked=now;
+ return xz_wave_analysis_signature(root)!=idx.signature;
+}
 static int find_analysis(const char *root,const char *track,char *dir,size_t cap){
  uint64_t hash=xz_layered_path_hash(track);char path[PATH_CAP],found[PATH_CAP];
  for(int pass=0;pass<2;pass++){
-  if(strcmp(idx.root,root)||(pass&&time(NULL)-idx.built>=15))index_build(root);
+  if(strcmp(idx.root,root))index_build(root);
+  else if(pass){if(!analysis_changed(root))return -1;index_build(root);}
   for(size_t i=0;i<idx.n;i++)
    if(idx.e[i].hash==hash&&!dat_path(idx.e[i].dir,path,sizeof(path),found,sizeof(found))&&!strcasecmp(found,track)){
     if(snprintf(dir,cap,"%s",idx.e[i].dir)>=(int)cap)return -1;
@@ -194,8 +223,11 @@ static int split(const char *source,char *root,size_t cap,const char **track){
 int xz_wave_load_three_band(const char *source,struct xz_wave_load *out){
  memset(out,0,sizeof(*out));
  char root[PATH_CAP],dir[PATH_CAP],path[PATH_CAP];const char *track;
- if(!source||split(source,root,sizeof(root),&track)||find_analysis(root,track,dir,sizeof(dir))||
-    snprintf(path,sizeof(path),"%s/ANLZ0000.2EX",dir)>=(int)sizeof(path))return -1;
+ if(!source)return -1;
+ int listed=xz_track_analysis?xz_track_analysis(source,dir,sizeof(dir)):1;
+ if(listed<0)return -1;
+ if(listed&&(split(source,root,sizeof(root),&track)||find_analysis(root,track,dir,sizeof(dir))))return -1;
+ if(snprintf(path,sizeof(path),listed?"%s/ANLZ0000.2EX":"%s.2EX",dir)>=(int)sizeof(path))return -1;
  size_t n=0,at;uint32_t count;uint8_t *file=read_file(path,MAX_ANALYSIS,&n);
  if(!file)return -1;
  if(xz_anlz_section(file,n,"PWV7",3,&at,&count)||!(out->bands=malloc((size_t)count*3))){free(file);return -1;}

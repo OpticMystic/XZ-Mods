@@ -118,6 +118,8 @@ int xz_shlib_playlist_is_folder(const struct xz_shlib *, uint32_t id);
 /* Worker only: the playlists (not folders) merged with edits, for ADD TO PLAYLIST. Names are copied. */
 struct xz_shlib_playlist_ref { uint32_t id; char name[XZ_SHELL_NAME_MAX]; int32_t tracks; };
 int xz_shlib_playlist_refs(struct xz_shlib *, const struct xz_shpl_set *, struct xz_shlib_playlist_ref *out, int capacity);
+/* The most rows xz_shlib_playlist_refs can write: the capacity that never cuts the list short. */
+int xz_shlib_playlist_refs_most(const struct xz_shlib *, const struct xz_shpl_set *);
 
 /* ---- Device Library Plus (PIONEER/rekordbox/exportLibrary.db, read by mods/onelib) ----
    A stick can carry both rekordbox libraries, listing different tracks. One row per file: a track both list keeps its

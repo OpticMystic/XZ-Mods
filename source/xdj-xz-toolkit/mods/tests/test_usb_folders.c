@@ -570,7 +570,7 @@ int main(int argc,char **argv) {
  reset();
  openers_stop();
  for(int s=0;s<2;s++){analysis_drop(s);xz_shpl_free(&edits[s]);}
- pthread_mutex_lock(&resolver_lock);for(int s=0;s<2;s++)if(own[s].lib||own[s].index)own_drop(s);pthread_mutex_unlock(&resolver_lock);
+ pthread_mutex_lock(&resolver_lock);for(int s=0;s<2;s++)if(own[s].lib)own_drop(s);pthread_mutex_unlock(&resolver_lock);
  drain_retired();
  puts("PASS a USB stick without a rekordbox library in MODERN");
  return 0;

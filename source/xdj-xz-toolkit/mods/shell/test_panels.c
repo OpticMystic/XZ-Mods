@@ -340,6 +340,32 @@ static void test_playlist_editing(void) {
  puts("PASS playlist editing: NEW with the keyboard, RENAME, two-step DELETE, ADD, REMOVE, MOVE by encoder and touch");
 }
 
+/* ADD TO PLAYLIST has no row limit: a library of 500 playlists offers them all, by encoder and by touch. */
+static void test_many_playlists(void) {
+ enum { MANY=500 };
+ struct xz_shell u;struct xz_shell_model m;struct xz_shell_browse_model b;
+ static struct xz_shell_playlist_ref many[MANY];static char names[MANY][16];
+ for(int i=0;i<MANY;i++){snprintf(names[i],sizeof names[i],"SET %03d",i+1);many[i]=(struct xz_shell_playlist_ref){(uint32_t)(9000+i),names[i],i%7?i:-1};}
+ model(&m,&b);
+ bx_tracks(&b,&lib,XZ_SHELL_BROWSE);bx_panels(&b,&lib);b.edit=XZ_SHELL_EDIT_TRACKS;b.edit_playlist=7;b.depth=1;
+ b.playlists=many;b.playlist_count=MANY;
+ for(int touch=0;touch<2;touch++){
+  xz_shell_init(&u);xz_shell_browse_reset();press(&u,&m,XZ_SHELL_KEY_BROWSE);push(&u,&m);turn(&u,&m,4);
+  press(&u,&m,XZ_SHELL_KEY_MENU);run_to(&u,&m,"ADD");
+  assert(u.panel.page==1);
+  turn(&u,&m,MANY+50);
+  assert(u.panel.cursor==MANY&&"ADD_TO_PLAYLIST_REACHES_THE_LAST");
+  render_checked(&u,&m,buffer_a);
+  if(touch){
+   /* the row above the last one, where it is drawn */
+   int row=u.panel.cursor-u.panel.scroll-1;
+   assert(tap(&u,&m,xz_shell_browse_rect(&u,&m,XZ_SHELL_BR_PANEL_ROW,row))==1);
+  }else assert(push(&u,&m)==1);
+  assert(out[0].kind==XZ_SHELL_ACT_PLAYLIST&&out[0].id==XZ_SHELL_PL_ADD_TRACK&&u.edit.playlist==many[MANY-1-touch].id&&u.edit.track==lib.tracks[4].id);
+ }
+ puts("PASS ADD TO PLAYLIST offers 500 playlists: the last by encoder, the one before by touch");
+}
+
 /* FILTER: panel rows build the request; the chip shows it and clears it with one touch. */
 static void test_filter(void) {
  struct xz_shell u;struct xz_shell_model m;struct xz_shell_browse_model b;
@@ -578,6 +604,7 @@ int main(int argc,char **argv) {
  test_panel_keys_are_probe_safe();
  test_menu_panel();
  test_playlist_editing();
+ test_many_playlists();
  test_filter();
  test_stem_buttons();
  test_key_wheel();

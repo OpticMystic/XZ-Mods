@@ -192,6 +192,8 @@ enum xz_shell_browse_region {
 };
 struct xz_shell_rect xz_shell_browse_rect(const struct xz_shell *, const struct xz_shell_model *, enum xz_shell_browse_region, int index);
 int xz_shell_browse_rows_visible(const struct xz_shell *);
+/* The list row the top screen draws first, with this model's list: its own place, or the remembered one it reopens at. */
+int xz_shell_browse_first_row(const struct xz_shell *, const struct xz_shell_browse_model *);
 /* Keyboard: XZ_SHELL_BROWSE_KEYS keys; the label of key i. */
 #define XZ_SHELL_BROWSE_KEYS 40
 const char *xz_shell_browse_key_label(int index);

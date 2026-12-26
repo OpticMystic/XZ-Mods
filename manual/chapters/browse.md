@@ -196,7 +196,7 @@ Tap **PLAYLIST** in the BROWSE category rail, or on the SHORTCUT screen, to open
 | NEW PLAYLIST | Makes a playlist in the folder that is open. Type its name on the keyboard |
 | RENAME | Renames the highlighted playlist |
 | DELETE | Deletes the highlighted playlist. Push again to confirm |
-| ADD TO PLAYLIST | Adds the highlighted track to a playlist you pick |
+| ADD TO PLAYLIST | Adds the highlighted track to a playlist you pick. Every playlist on the USB is listed |
 | REMOVE FROM PLAYLIST | Takes the highlighted track out of the playlist |
 | MOVE TRACK | Picks up a track. Turn the encoder to move it, push to drop it |
 

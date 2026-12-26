@@ -66,27 +66,37 @@ int xz_shana_build(const char *root, struct xz_shana **out, uint32_t *files) {
  }
  *out=a;return 0;
 }
+/* A database analysis path ("/PIONEER/USBANLZ/P016/0001A2B3/ANLZ0000.DAT") as group "P016" and folder
+   "0001A2B3/ANLZ0000". 0, or -1 when it is not a path rekordbox writes. */
+static int database_folder(const char *path, char group[16], char folder[40]) {
+ const char prefix[]="/PIONEER/USBANLZ/";
+ if(!path||strncmp(path,prefix,sizeof prefix-1))return -1;
+ const char *g=path+sizeof prefix-1,*slash=strchr(g,'/');
+ if(!slash||slash==g||(size_t)(slash-g)>=16)return -1;
+ const char *name=slash+1,*end=strchr(name,'/');
+ if(!end||end==name||(size_t)(end-name)>=24||strlen(end)!=13||strncmp(end,"/ANLZ",5)||strcmp(end+9,".DAT"))return -1;
+ for(int k=5;k<9;k++)if(end[k]<'0'||end[k]>'9')return -1;
+ for(const char *s=g;s<end;s++)if(*s!='/'&&!((*s>='A'&&*s<='Z')||(*s>='a'&&*s<='z')||(*s>='0'&&*s<='9')))return -1;
+ memcpy(group,g,(size_t)(slash-g));group[slash-g]=0;
+ size_t folder_len=(size_t)(end-name)+9;memcpy(folder,name,folder_len);folder[folder_len]=0;
+ return 0;
+}
 int xz_shana_build_paths(const char *root,const struct xz_shana_path *paths,size_t count,struct xz_shana **out) {
  if(!root||!out||(count&&!paths))return -1;
  *out=NULL;struct xz_shana *a=calloc(1,sizeof *a);
  if(!a||snprintf(a->root,sizeof a->root,"%s",root)>=(int)sizeof a->root){free(a);return -1;}
- const char prefix[]="/PIONEER/USBANLZ/";
  for(size_t i=0;i<count;i++){
-  const char *path=paths[i].analysis_file,*track=paths[i].track;
-  if(!path||!track||!track[0]||strncmp(path,prefix,sizeof prefix-1))continue;
-  const char *g=path+sizeof prefix-1,*slash=strchr(g,'/');
-  if(!slash||slash==g||(size_t)(slash-g)>=16)continue;
-  const char *name=slash+1,*end=strchr(name,'/');
-  if(!end||end==name||(size_t)(end-name)>=24||strlen(end)!=13||strncmp(end,"/ANLZ",5)||strcmp(end+9,".DAT"))continue;
-  int suffix=1;for(int k=5;k<9;k++)if(end[k]<'0'||end[k]>'9')suffix=0;if(!suffix)continue;
-  int safe=1;
-  for(const char *s=g;s<end;s++)if(*s!='/'&&!((*s>='A'&&*s<='Z')||(*s>='a'&&*s<='z')||(*s>='0'&&*s<='9')))safe=0;
-  if(!safe)continue;
-  char group[16],folder[40];memcpy(group,g,(size_t)(slash-g));group[slash-g]=0;
-  size_t folder_len=(size_t)(end-name)+9;memcpy(folder,name,folder_len);folder[folder_len]=0;
+  const char *track=paths[i].track;char group[16],folder[40];
+  if(!track||!track[0]||database_folder(paths[i].analysis_file,group,folder))continue;
   if(add(a,xz_layered_path_hash(track),group,folder)){xz_shana_free(a);return -1;}
  }
  *out=a;return 0;
+}
+int xz_shana_locate(const char *root, const struct xz_shana_path *row, char *dir, size_t cap) {
+ char group[16],folder[40],found[PATH_CAP];
+ if(!root||!row||!row->track||!row->track[0]||!dir||database_folder(row->analysis_file,group,folder))return -1;
+ if(snprintf(dir,cap,"%s/PIONEER/USBANLZ/%s/%s",root,group,folder)>=(int)cap)return -1;
+ return !head_path(dir,found,sizeof found)&&!strcasecmp(found,row->track)?0:-1;
 }
 void xz_shana_free(struct xz_shana *a) { if(a){free(a->e);free(a);} }
 const char *xz_shana_root(const struct xz_shana *a) { return a?a->root:""; }
@@ -134,18 +144,7 @@ int xz_shana_split(const char *source, char *root, size_t cap, const char **trac
 /* ---- signature ---- */
 static uint64_t mix(uint64_t h, uint64_t v) { h^=v+0x9e3779b97f4a7c15ull+(h<<6)+(h>>2);return h; }
 uint64_t xz_shana_signature(const char *root) {
- char base[PATH_CAP],group[PATH_CAP];struct stat st;uint64_t h=0,groups=0;int any=0;
- if(snprintf(base,sizeof base,"%s/PIONEER/USBANLZ",root)<(int)sizeof base&&!stat(base,&st)){
-  any=1;h=mix(h,(uint64_t)st.st_dev);h=mix(h,(uint64_t)st.st_mtime);
-  DIR *top=opendir(base);
-  for(struct dirent *g;top&&(g=readdir(top));){
-   if(g->d_name[0]=='.'||snprintf(group,sizeof group,"%s/%s",base,g->d_name)>=(int)sizeof group||stat(group,&st))continue;
-   /* Order-independent: readdir order is not guaranteed to repeat. */
-   groups+=mix(xz_layered_path_hash(g->d_name),(uint64_t)st.st_mtime);
-  }
-  if(top)closedir(top);
-  h=mix(h,groups);
- }
+ char base[PATH_CAP];struct stat st;uint64_t h=xz_wave_analysis_signature(root);int any=h!=0;
  if(snprintf(base,sizeof base,"%s/CDJMODS/index.json",root)<(int)sizeof base&&!stat(base,&st)){
   any=1;h=mix(h,(uint64_t)st.st_mtime);h=mix(h,(uint64_t)st.st_size);
  }

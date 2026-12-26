@@ -890,6 +890,10 @@ const char *xz_shlib_playlist_name(const struct xz_shlib *L, uint32_t id) {
  const struct node *n=L?find_node(L->playlists,L->playlist_count,id):NULL;
  return n?xz_shlib_text(L,n->name):"";
 }
+int xz_shlib_playlist_refs_most(const struct xz_shlib *L, const struct xz_shpl_set *edits) {
+ uint64_t n=(uint64_t)(L?L->playlist_count:0)+(edits?edits->n:0);
+ return n>INT32_MAX/256?INT32_MAX/256:(int)n; /* a block of these always fits a 32-bit size */
+}
 int xz_shlib_playlist_refs(struct xz_shlib *L, const struct xz_shpl_set *edits, struct xz_shlib_playlist_ref *out, int capacity) {
  int n=0;
  for(uint32_t i=0;L&&i<L->playlist_count&&n<capacity;i++){

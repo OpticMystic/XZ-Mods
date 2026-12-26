@@ -260,6 +260,9 @@ static struct sess session(const struct xz_shell *u, const struct xz_shell_brows
  return r;
 }
 
+int xz_shell_browse_first_row(const struct xz_shell *u, const struct xz_shell_browse_model *b) {
+ return list_screen(xz_shell_screen(u))?session(u,b).scroll:0;
+}
 const struct xz_shell_browse_row *xz_shell_browse_highlight(const struct xz_shell *u, const struct xz_shell_model *m) {
  enum xz_shell_screen s=xz_shell_screen(u);
  if(!list_screen(s))return NULL;
@@ -978,14 +981,7 @@ static int menu_items(const struct xz_shell *u, const struct xz_shell_model *m, 
  int n=0;
  if(!matches(b,s))return 0;
  const struct xz_shell_browse_row *r=highlight_row(u,m);
- if(u->panel.page==PAGE_ADD){
-  n=add(out,n,PK_HEAD,0,xz_l10n_authored("ADD TO PLAYLIST"));
-  if(bknown(b,XZ_SHELL_BF_PLAYLISTS)&&b->playlists)for(int i=0;i<b->playlist_count&&n<MAX_PITEMS;i++){
-   n=add(out,n,PK_ADD_TO,i,b->playlists[i].name?b->playlists[i].name:"---");
-   if(b->playlists[i].tracks>=0)snprintf(out[n-1].text,sizeof out[n-1].text,"%d",(int)sh_min(b->playlists[i].tracks,99999));
-  }
-  return n;
- }
+ if(u->panel.page==PAGE_ADD)return add(out,n,PK_HEAD,0,xz_l10n_authored("ADD TO PLAYLIST")); /* the playlists: panel_list */
  if(u->panel.page==PAGE_NEW||u->panel.page==PAGE_RENAME||u->panel.page==PAGE_TAG_PLAYLIST)return add(out,n,PK_SAVE,0,xz_l10n_authored("SAVE"));
  if(u->panel.page>=PAGE_CUES)return cue_items(u,m,out);
  const int armed_at=u->panel.armed?u->panel.cursor:-1;
@@ -1236,12 +1232,32 @@ static int panel_items(const struct xz_shell *u, const struct xz_shell_model *m,
  if(u->panel.kind==XZ_SHELL_PANEL_MENU)return menu_items(u,m,out);
  return 0;
 }
-static int selectable_item(const struct pitem *it) { return it->kind!=PK_HEAD&&it->kind!=PK_NOTE&&it->kind!=PK_MY_STATE; }
+/* The open panel's rows: the ones built for it (at most MAX_PITEMS), then, on ADD TO PLAYLIST, every playlist of the
+   stick. Those are made one at a time as they are drawn or chosen, so their number has no limit and costs nothing. */
+struct plist { int n, fixed; const struct xz_shell_playlist_ref *playlists; struct pitem item[MAX_PITEMS]; };
+static void panel_list(const struct xz_shell *u, const struct xz_shell_model *m, struct plist *l) {
+ const struct xz_shell_browse_model *b=m->browse;
+ l->n=l->fixed=panel_items(u,m,l->item);l->playlists=NULL;
+ if(u->panel.kind==XZ_SHELL_PANEL_MENU&&u->panel.page==PAGE_ADD&&l->fixed&&bknown(b,XZ_SHELL_BF_PLAYLISTS)&&b->playlists&&b->playlist_count>0){
+  l->playlists=b->playlists;l->n+=b->playlist_count;
+ }
+}
+static struct pitem panel_item(const struct plist *l, int i) {
+ if(i<l->fixed)return l->item[i];
+ const struct xz_shell_playlist_ref *p=&l->playlists[i-l->fixed];
+ struct pitem it={PK_ADD_TO,i-l->fixed,p->name?p->name:"---","",0,0,NULL};
+ if(p->tracks>=0)snprintf(it.text,sizeof it.text,"%d",(int)sh_min(p->tracks,99999));
+ return it;
+}
+static int selectable_item(const struct plist *l, int i) {
+ enum pk k=i<l->fixed?l->item[i].kind:PK_ADD_TO;
+ return k!=PK_HEAD&&k!=PK_NOTE&&k!=PK_MY_STATE;
+}
 /* The panel cursor on a selectable row: the stored one, else the first. -1 when there is none. */
-static int panel_cursor(const struct xz_shell *u, const struct pitem *items, int n) {
+static int panel_cursor(const struct xz_shell *u, const struct plist *l) {
  int c=u->panel.cursor;
- if(c>=0&&c<n&&selectable_item(&items[c]))return c;
- for(int i=0;i<n;i++)if(selectable_item(&items[i]))return i;
+ if(c>=0&&c<l->n&&selectable_item(l,c))return c;
+ for(int i=0;i<l->n;i++)if(selectable_item(l,i))return i;
  return -1;
 }
 /* MY SETTINGS keeps its foot for what the focused row does. */
@@ -1277,8 +1293,8 @@ static void check_box(struct xz_canvas c, int x, int y, int on, uint32_t ink) {
  if(on)xz_rect(c,x+3,y+3,8,8,ink);
 }
 static void render_panel(const struct xz_shell *u, const struct xz_shell_model *m, struct xz_canvas c) {
- struct pitem items[MAX_PITEMS];
- int n=panel_items(u,m,items),cur=panel_cursor(u,items,n),sc=panel_scroll(u,cur,n);
+ struct plist l;panel_list(u,m,&l);
+ int n=l.n,cur=panel_cursor(u,&l),sc=panel_scroll(u,cur,n);
  int x0=PANEL_X,y0=HEAD_H,h=STRIP_Y-HEAD_H;
  xz_rect(c,x0,y0,INFO_W,h,SH_CHROME);
  xz_rect(c,x0,y0,1,h,SH_BLACK);
@@ -1307,7 +1323,7 @@ static void render_panel(const struct xz_shell *u, const struct xz_shell_model *
  struct xz_canvas body=xz_sub(c,x0+1,y0+PANEL_HEAD,INFO_W-1,h-PANEL_HEAD);
  int rows=panel_rows(u);
  for(int row=0;row<rows&&sc+row<n;row++){
-  const struct pitem *it=&items[sc+row];
+  const struct pitem shown=panel_item(&l,sc+row),*it=&shown;
   int y=row*PANEL_ROW,w=INFO_W-1;
   if(it->kind==PK_HEAD){
    sh_text_fit(body,12,y+16,w-24,it->label,SH_SMALL,SH_DIM);
@@ -1373,11 +1389,12 @@ static void render_panel(const struct xz_shell *u, const struct xz_shell_model *
   uint32_t value_ink=focused?ink:it->kind==PK_PROFILE?(it->on>0?SH_WHITE:SH_DIM):it->on>0?SH_KEY_AMBER:SH_DIM;
   if(tw)sh_text_fit(body,right-tw-(it->kind==PK_F_COLOR?20:0),y+(PANEL_ROW-(vface==SH_TEXT?SH_CAP_TEXT:SH_CAP_SMALL))/2-1,tw,it->text,vface,value_ink);
  }
- if(rows<PANEL_ROWS&&cur>=0&&items[cur].help){
+ const char *help=rows<PANEL_ROWS&&cur>=0?panel_item(&l,cur).help:NULL;
+ if(help){
   /* what the focused row does */
   int hy=rows*PANEL_ROW;
   char lines[4][SH_WRAP_CHARS];
-  int k=sh_wrap(items[cur].help,INFO_W-26,lines,4);
+  int k=sh_wrap(help,INFO_W-26,lines,4);
   xz_rect(body,0,hy,INFO_W-1,HELP_ROWS*PANEL_ROW,SH_BLACK);
   xz_rect(body,12,hy+3,INFO_W-25,1,SH_RAIL);
   for(int i=0;i<k;i++)sh_text(body,12,hy+10+i*14,lines[i],SH_SMALL,0xd8d8d8);
@@ -1585,29 +1602,31 @@ static size_t dial_bound(struct xz_shell *u, int to, int delta, struct xz_shell_
  return apply_filter(u,out,n);
 }
 static size_t panel_turn(struct xz_shell *u, const struct xz_shell_model *m, int delta, struct xz_shell_action out[XZ_SHELL_ACTIONS]) {
- struct pitem items[MAX_PITEMS];
- int n=panel_items(u,m,items),cur=panel_cursor(u,items,n);
+ struct plist l;panel_list(u,m,&l);
+ int n=l.n,cur=panel_cursor(u,&l);
  if(cur<0)return 0;
- if(u->panel.armed&&(items[cur].kind==PK_F_FROM||items[cur].kind==PK_F_TO))return dial_bound(u,items[cur].kind==PK_F_TO,delta,out,0);
+ enum pk kind=panel_item(&l,cur).kind;
+ if(u->panel.armed&&(kind==PK_F_FROM||kind==PK_F_TO))return dial_bound(u,kind==PK_F_TO,delta,out,0);
  int step=delta>0?1:-1;
  for(int k=delta>0?delta:-delta;k>0;k--){
   int next=cur+step;
-  while(next>=0&&next<n&&!selectable_item(&items[next]))next+=step;
+  while(next>=0&&next<n&&!selectable_item(&l,next))next+=step;
   if(next<0||next>=n)break;
   cur=next;
  }
  if(cur!=u->panel.cursor)u->panel.armed=0;
  u->panel.cursor=cur;
  u->panel.scroll=panel_scroll(u,cur,n);
- if(cur>0&&u->panel.scroll==cur&&!selectable_item(&items[cur-1]))u->panel.scroll=cur-1;
+ if(cur>0&&u->panel.scroll==cur&&!selectable_item(&l,cur-1))u->panel.scroll=cur-1;
  return 0;
 }
 static size_t panel_push(struct xz_shell *u, const struct xz_shell_model *m, struct xz_shell_action out[XZ_SHELL_ACTIONS]) {
- struct pitem items[MAX_PITEMS];
- int n=panel_items(u,m,items),cur=panel_cursor(u,items,n);
+ struct plist l;panel_list(u,m,&l);
+ int cur=panel_cursor(u,&l);
  if(cur<0)return 0;
  u->panel.cursor=cur;
- return activate_item(u,m,&items[cur],out,0);
+ struct pitem it=panel_item(&l,cur);
+ return activate_item(u,m,&it,out,0);
 }
 static size_t panel_touch(struct xz_shell *u, const struct xz_shell_model *m, int x, int y, struct xz_shell_action out[XZ_SHELL_ACTIONS]) {
  if(y<HEAD_H+PANEL_HEAD){
@@ -1615,13 +1634,14 @@ static size_t panel_touch(struct xz_shell *u, const struct xz_shell_model *m, in
   return 0;
  }
  if(naming(u))return 0;
- struct pitem items[MAX_PITEMS];
- int n=panel_items(u,m,items),cur=panel_cursor(u,items,n),sc=panel_scroll(u,cur,n);
+ struct plist l;panel_list(u,m,&l);
+ int n=l.n,cur=panel_cursor(u,&l),sc=panel_scroll(u,cur,n);
  int row=(y-HEAD_H-PANEL_HEAD)/PANEL_ROW,i=sc+row;
- if(row>=panel_rows(u)||i<0||i>=n||!selectable_item(&items[i]))return 0;
+ if(row>=panel_rows(u)||i<0||i>=n||!selectable_item(&l,i))return 0;
  if(i!=cur)u->panel.armed=0;
  u->panel.cursor=i;
- return activate_item(u,m,&items[i],out,0);
+ struct pitem it=panel_item(&l,i);
+ return activate_item(u,m,&it,out,0);
 }
 
 static void render_keyboard(const struct xz_shell *u, struct xz_canvas c, const struct sess *v) {
@@ -1963,6 +1983,17 @@ static size_t request_window(const struct xz_shell_browse_model *b, enum xz_shel
  st.last_request=start;
  return op(out,n,XZ_SHELL_BROWSE_REQUEST_WINDOW,start);
 }
+/* The list is being made: no rows, no total. The view already holds the place it will open at (BACK), and a clamp to the
+   nothing there is now would send it to the top. */
+static int being_made(const struct xz_shell_browse_model *b, enum xz_shell_screen s) {
+ return matches(b,s)&&!bknown(b,XZ_SHELL_BF_TOTAL)&&!b->rows;
+}
+/* The last action opens another list: the model still holds the one being left, whose length says nothing about it. */
+static int leaves_list(const struct xz_shell_action *out, size_t n) {
+ if(!n||out[n-1].kind!=XZ_SHELL_ACT_BROWSE)return 0;
+ int o=out[n-1].id;
+ return o==XZ_SHELL_BROWSE_OPEN||o==XZ_SHELL_BROWSE_UP||o==XZ_SHELL_BROWSE_TOP||o==XZ_SHELL_BROWSE_CATEGORY;
+}
 static size_t turn(struct xz_shell *u, const struct xz_shell_model *m, int delta, struct xz_shell_action out[XZ_SHELL_ACTIONS], size_t n) {
  enum xz_shell_screen s=xz_shell_screen(u);
  const struct xz_shell_browse_model *b=m->browse;
@@ -1970,6 +2001,7 @@ static size_t turn(struct xz_shell *u, const struct xz_shell_model *m, int delta
  int rows=xz_shell_browse_rows_visible(u);
  int32_t limit=row_limit(b,s);
  st.touched=-1;
+ if(being_made(b,s))return n;
  if(st.jump){
   if(matches(b,s)&&b->letters&&b->letter_count>0){
    int at=0;
@@ -2297,7 +2329,7 @@ static size_t list_input(struct xz_shell *u, const struct xz_shell_model *m, con
  case XZ_SHELL_ENCODER_PUSH:n=push(u,m,out,0);break;
  case XZ_SHELL_ENCODER_HOLD:st.jump=!st.jump;st.touched=-1;break;
  }
- if(u->depth!=depth||xz_shell_screen(u)!=s)return n;
+ if(u->depth!=depth||xz_shell_screen(u)!=s||being_made(b,s)||leaves_list(out,n))return n;
  int rows=xz_shell_browse_rows_visible(u);
  clamp_view(&v->cursor,&v->scroll,row_limit(b,s),rows);
  n=request_window(b,s,v,rows,out,n);

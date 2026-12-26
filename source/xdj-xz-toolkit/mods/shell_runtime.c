@@ -488,10 +488,9 @@ static struct list_edit { int slot; enum list_edit_kind kind; int op; uint32_t v
 static unsigned le_count;
 static struct { int slot; struct xz_shell_playlist_edit e; } pl_queue[PL_QUEUE];
 static unsigned pl_head, pl_count;
-#define PL_REFS 128
-static struct xz_shlib_playlist_ref refs[2][PL_REFS];
-static int ref_count[2];
-static struct xz_shell_playlist_ref playlist_refs[PL_REFS];
+/* Every playlist of the stick, whatever their number: one block the worker builds (publish_refs), the shell's rows
+   first and the names they point at behind them. Swapped under the mutex, freed after it. */
+static struct { int n; struct xz_shell_playlist_ref *list; } refs[2];
 static struct { int deck, stem, value; } stem_queue[8];
 static unsigned stem_count;
 static void publish_refs(int slot);
@@ -852,6 +851,7 @@ static uint32_t open_folder(int slot) {
  }
  return 0;
 }
+/* The window starts over; fill_browse moves it to the rows on screen once the new list is there. */
 static void list_rebuild(struct list_slot *ls) { ls->wanted++;ls->window_start=0;ls->keep_shown=0;xz_wake_set(&wake); }
 static void choose_source(void) {
  if(browse_source>=0&&usb[browse_source].lib)return;
@@ -899,6 +899,11 @@ static struct cue_cache *cue_find(int slot, uint32_t id) {
 static struct preview *preview_find(int slot, uint32_t id) {
  for(int i=0;i<PREVIEW_CACHE;i++)if(previews[i].state&&previews[i].slot==slot&&previews[i].id==id)return &previews[i];
  return NULL;
+}
+/* Under mutex. "This track has none" was the older index's answer: with a new one the rows ask again. */
+static void forget_none_locked(int slot) {
+ for(int i=0;i<PREVIEW_CACHE;i++)if(previews[i].state<0&&previews[i].slot==slot)previews[i].state=0;
+ for(int i=0;i<CUE_CACHE;i++)if(cue_cache[i].state<0&&cue_cache[i].slot==slot)cue_cache[i].state=0;
 }
 /* Under mutex. The browse stick's MY TAGs for the FILTER panel (exportExt.pdb, shell_library.h): the tags that
    carry tracks, in rekordbox's order, at most 32 (the shell's bit mask). Names are copied: the library may go. */
@@ -977,8 +982,18 @@ static void fill_browse(struct xz_shlib *lib) {
  browse.sort_column=(enum xz_shell_browse_column)l->sort_column;browse.sort_descending=l->sort_descending;
  if(l->letter_count){browse.letters=l->letters;browse.letter_count=l->letter_count;}
  int32_t start=ls->window_start;
+ /* The rows on screen are always in the window. A rebuilt list (BACK, TAG TRACK, an edit, a filter) starts its window
+    at 0 while the screen returns to its place deep in the list; the shell asks for a window on input only, so those
+    rows stayed blank until the DJ touched something. */
+ if(view>=0){
+  int on_top=view==shell.depth-1,shown=xz_shell_browse_rows_visible(&shell);
+  int32_t top=on_top?xz_shell_browse_first_row(&shell,&browse):shell.stack[view].scroll,end=top+shown;
+  if(end>l->total)end=l->total;
+  if(end>top&&(top<start||end>start+XZ_SHELL_BROWSE_WINDOW))start=top-(XZ_SHELL_BROWSE_WINDOW-shown)/2;
+ }
  if(start>l->total-XZ_SHELL_BROWSE_WINDOW)start=l->total-XZ_SHELL_BROWSE_WINDOW;
  if(start<0)start=0;
+ ls->window_start=start;
  uint32_t on_deck[2]={0,0};unsigned on_known=0;
  for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++)if(loaded[d].known){
   on_known|=1u<<d;
@@ -1048,9 +1063,7 @@ static void fill_browse(struct xz_shlib *lib) {
   if(e&&(e->created||e->renamed||e->has_tracks))rows[i].known|=1u<<XZ_SHELL_RF_EDITED;
  }
  if(model.capabilities&XZ_SHELL_CAP_PLAYLIST_EDIT){
-  int n=ref_count[browse_source];
-  for(int i=0;i<n;i++)playlist_refs[i]=(struct xz_shell_playlist_ref){refs[browse_source][i].id,refs[browse_source][i].name,refs[browse_source][i].tracks};
-  browse.playlists=playlist_refs;browse.playlist_count=n;browse.known|=BF(PLAYLISTS);
+  browse.playlists=refs[browse_source].list;browse.playlist_count=refs[browse_source].n;browse.known|=BF(PLAYLISTS);
  }
 }
 static void fill_extra_info(void) {
@@ -1448,6 +1461,7 @@ static void analysis_build(int slot, const char *why) {
  struct xz_shana *old=analysis[slot].index;analysis[slot].index=next;
  struct xz_shana_stems *old_stems=analysis[slot].stems;analysis[slot].stems=stems;
  pthread_mutex_unlock(&analysis_lock);
+ forget_none_locked(slot);
  if(refreshed)fill_slots_locked();dirty_flag=1;
  pthread_mutex_unlock(&mutex);
  xz_shana_free(old);xz_shana_stems_free(old_stems);
@@ -1475,12 +1489,23 @@ static void folder_analysis(int slot) {
  pthread_mutex_lock(&mutex);pthread_mutex_lock(&analysis_lock);
  struct xz_shana *old=analysis[slot].index;analysis[slot].index=next;analysis[slot].tracks=count;
  pthread_mutex_unlock(&analysis_lock);
+ forget_none_locked(slot);
  if(refreshed)fill_slots_locked();dirty_flag=1;
  pthread_mutex_unlock(&mutex);
  xz_shana_free(old);
  analysis[slot].build_us=mono_us()-t;analysis[slot].builds++;
  if(debug){char line[160];snprintf(line,sizeof line,"SHELL_ANALYSIS: usb%d reason=folder_walk entries=%u build_ms=%u builds=%u",
   slot+1,xz_shana_count(next),(unsigned)(analysis[slot].build_us/1000u),analysis[slot].builds);xz_log(line);}
+}
+/* Worker, mutex held (released around a build). A row's preview or cue list can be read: the slot's index is there. Without
+   one every lookup misses, and that miss used to be kept as "this track has none" for as long as the stick stayed in. The
+   index is built here when the first list's own build has not come round (a DJ on PLAYLIST or SEARCH, BROWSE never opened);
+   one that could not be built is tried again after SIGNATURE_CHECK_MS, and the wish stays. */
+static int analysis_ready_locked(int slot) {
+ if(analysis[slot].index)return 1;
+ if(!analysis[slot].root[0]||(!analysis[slot].pending&&mono_us()-analysis[slot].built_us<(uint64_t)SIGNATURE_CHECK_MS*1000u))return 0;
+ pthread_mutex_unlock(&mutex);analysis_build(slot,"first_row");lock_as("worker");
+ return analysis[slot].index!=NULL;
 }
 /* Caller holds the shell mutex; the worker has sole write access to analysis. */
 static void analysis_drop(int slot) {
@@ -2267,7 +2292,8 @@ static void scan_usb(void) {
   usb[slot].free_bytes=free_bytes;usb[slot].total_bytes=total_bytes;usb[slot].rdonly=rdonly;
   snprintf(usb[slot].root,sizeof usb[slot].root,"%s",next?root:"");
   /* This stick's playlist edits: read from its sidecar below, or gone with it. */
-  xz_shpl_free(&edits[slot]);ref_count[slot]=0;
+  xz_shpl_free(&edits[slot]);
+  struct xz_shell_playlist_ref *old_refs=refs[slot].list;refs[slot].list=NULL;refs[slot].n=0;
   if(!same_mount){for(unsigned i=0;i<played_n;)if(played[i].kind==2+slot)played[i]=played[--played_n];else i++;}
   if(!found)usb_mounted_ms[slot]=0;else if(!same_mount)usb_mounted_ms[slot]=now_ms()|1u;
   for(int k=0;k<XZ_SHELL_NATIVE_DECKS;k++)
@@ -2279,6 +2305,7 @@ static void scan_usb(void) {
   if(refreshed)fill_slots_locked();
   dirty_flag=1;
   pthread_mutex_unlock(&mutex);
+  free(old_refs);
   drain_retired();
   /* The analysis index and stem map belong to the stick, not to export.pdb (the deck writes its history
      there): keep them while the same stick stays mounted with the same analysis, rebuild on a new
@@ -2323,28 +2350,28 @@ static void scan_usb(void) {
 }
 
 /* ---- DECK 3 / DECK 4: the players' resolver and master BPM (extra_decks.h; the players' worker) ----
-   While the shell has the stick's library and analysis index (FLAGSHIP), the row is copied from them under
-   their locks. Otherwise (CLASSIC, where the shell does not run, or before its first scan) the resolver
-   keeps its own copy per stick, opened on the first LOAD, reopened when export.pdb changes and dropped when
-   the stick goes; once the shell serves a stick fully, that copy is dropped. Lock order: mutex, then
-   analysis_lock; resolver_lock is never held with either. */
+   While the shell has the stick's library (FLAGSHIP), the row is copied from it under its lock. Otherwise
+   (CLASSIC, where the shell does not run, or before its first scan) the resolver keeps its own copy per
+   stick, opened on the first LOAD, reopened when export.pdb changes and dropped when the stick goes; once
+   the shell serves a stick, that copy is dropped. The analysis folder is the row's own analysis path, checked
+   by opening that one file (xz_shana_locate): never a search of the stick, which opened a file per track of
+   the library before the first LOAD on DECK 3/4 went on. Lock order: mutex, then analysis_lock;
+   resolver_lock is never held with either. */
 #define RESOLVER_ARENA ((size_t)1u<<20)  /* the reader only: no list is built from this copy */
 static pthread_mutex_t resolver_lock=XZ_MUTEX_INITIALIZER;
-static struct { char db[1024], root[1024]; struct stat st; struct xz_shmedia media; struct xz_shlib *lib; struct xz_shana *index; uint64_t signature, checked_us; } own[2];
-static void own_drop_index(int slot) { xz_shana_free(own[slot].index);own[slot].index=NULL;own[slot].signature=0; }
-static void own_drop(int slot) { xz_shlib_free(own[slot].lib);own_drop_index(slot);memset(&own[slot],0,sizeof own[slot]); }
+static struct { char db[1024], root[1024]; struct stat st; struct xz_shmedia media; struct xz_shlib *lib; } own[2];
+static void own_drop(int slot) { xz_shlib_free(own[slot].lib);memset(&own[slot],0,sizeof own[slot]); }
 static void own_forget(int slot) {
  pthread_mutex_lock(&resolver_lock);
- if(own[slot].lib||own[slot].index)own_drop(slot);
+ if(own[slot].lib)own_drop(slot);
  pthread_mutex_unlock(&resolver_lock);
 }
 /* The stick's export as mounted now, or NULL. resolver_lock held. */
 static struct xz_shlib *own_library(int slot) {
  struct xz_shmedia media;int found=current_media(slot,&media);
  const char *path=media.database,*root=media.root;struct stat st=media.file;
- if(!found){if(own[slot].lib||own[slot].index)own_drop(slot);return NULL;}
+ if(!found){if(own[slot].lib)own_drop(slot);return NULL;}
  if(own[slot].lib&&xz_shmedia_same(&own[slot].media,&media))return own[slot].lib;
- if(!xz_shmedia_same_mount(&own[slot].media,&media))own_drop_index(slot);
  xz_shlib_free(own[slot].lib);own[slot].lib=NULL;
  struct xz_shlib *lib=NULL;struct stat after;
  if(xz_shlib_open(path,RESOLVER_ARENA,&lib)||!safe_file(path,&after)||!same_file(&st,&after)||!media_still_current(slot,&media)){xz_shlib_free(lib);return NULL;}
@@ -2352,22 +2379,41 @@ static struct xz_shlib *own_library(int slot) {
  snprintf(own[slot].db,sizeof own[slot].db,"%s",path);snprintf(own[slot].root,sizeof own[slot].root,"%s",root);
  return lib;
 }
-/* The track's ANLZ folder from the resolver's own index of root. resolver_lock held. 0 = found. */
-static int own_analysis(int slot, const char *root, const char *track, char *dir, size_t cap) {
- if(strcmp(own[slot].root,root)){own_drop_index(slot);snprintf(own[slot].root,sizeof own[slot].root,"%s",root);}
- uint64_t now=mono_us();
- if(!own[slot].index){
-  uint32_t files=0;
-  own[slot].signature=xz_shana_signature(root);own[slot].checked_us=now;
-  if(xz_shana_build(root,&own[slot].index,&files))own[slot].index=NULL;
+/* A database analysis path is under 80 characters (shell_analysis.c); a longer one is not rekordbox's and finds nothing. */
+#define ANALYSIS_FILE 96
+/* The rows of lib that name the file at track (its path below the stick's root): how many, with the first max rows'
+   analysis paths. A walk of the rows in memory, no reads. The lock that keeps lib is held. */
+static int track_analysis_rows(const struct xz_shlib *lib, const char *track, char (*file)[ANALYSIS_FILE], int max) {
+ int n=0;
+ for(uint32_t i=0,count=xz_shlib_track_count(lib);i<count&&n<max;i++){
+  const struct xz_shlib_track *t=xz_shlib_track_at(lib,i);
+  if(!strcasecmp(xz_shlib_text(lib,t->file_path),track))snprintf(file[n++],ANALYSIS_FILE,"%s",xz_shlib_text(lib,t->analysis_path));
  }
- if(!xz_shana_find(own[slot].index,track,dir,cap))return 0;
- /* A miss rebuilds only when the stick's analysis really changed, as the shell's own index does. */
- if(now-own[slot].checked_us<(uint64_t)SIGNATURE_CHECK_MS*1000u)return -1;
- own[slot].checked_us=now;
- if(xz_shana_signature(root)==own[slot].signature)return -1;
- own_drop_index(slot);
- return own_analysis(slot,root,track,dir,cap);
+ return n;
+}
+/* CLASSIC's own waveforms and the arcade's (ui/layered_wave_source.h; their worker threads). They know a deck by its
+   file only, and searched every analysis file on the stick for it. */
+int xz_track_analysis(const char *source, char *base, size_t cap) {
+ if(!source||!base||!cap)return 1;
+ for(int slot=0;slot<2;slot++){
+  struct xz_shmedia media;if(!current_media(slot,&media))continue;
+  size_t root=strlen(media.root);
+  if(!root||strncmp(source,media.root,root)||source[root]!='/')continue;
+  char file[2][ANALYSIS_FILE];int rows=0;
+  pthread_mutex_lock(&mutex);
+  const struct xz_shlib *lib=usb[slot].lib;
+  if(lib&&xz_shmedia_same_mount(&usb[slot].media,&media)&&usb[slot].generation==media.generation)rows=track_analysis_rows(lib,source+root,file,2);
+  else lib=NULL;
+  pthread_mutex_unlock(&mutex);
+  if(!lib){
+   pthread_mutex_lock(&resolver_lock);
+   rows=track_analysis_rows(own_library(slot),source+root,file,2);
+   pthread_mutex_unlock(&resolver_lock);
+  }
+  for(int i=0;i<rows;i++)if(!xz_shana_locate(media.root,&(struct xz_shana_path){source+root,file[i]},base,cap))return 0;
+  return rows?-1:1;
+ }
+ return 1;
 }
 static void set_anlz(struct xz_extra_track *out, const char *dir) {
  if(strlen(dir)<sizeof out->anlz_dir)snprintf(out->anlz_dir,sizeof out->anlz_dir,"%s",dir);
@@ -2380,7 +2426,7 @@ int xz_extra_resolve_track(int source, uint32_t track_id, struct xz_extra_track 
  struct xz_shmedia current;if(!current_media(slot,&current)){
   pthread_mutex_lock(&mutex);scan_soon=1;xz_wake_set(&wake);pthread_mutex_unlock(&mutex);return -1;
  }
- char track[1024]="",root[1024]="",dir[1024];
+ char track[1024]="",root[1024]="",file[ANALYSIS_FILE]="",dir[1024];
  pthread_mutex_lock(&mutex);
  struct xz_shlib *lib=usb[slot].lib;
  if(lib&&(!xz_shmedia_same_mount(&usb[slot].media,&current)||usb[slot].generation!=current.generation)){lib=NULL;scan_soon=1;xz_wake_set(&wake);}
@@ -2389,6 +2435,7 @@ int xz_extra_resolve_track(int source, uint32_t track_id, struct xz_extra_track 
   const struct xz_shlib_track *t=xz_shlib_track(lib,track_id);
   if(t){
    snprintf(track,sizeof track,"%s",xz_shlib_text(lib,t->file_path));snprintf(root,sizeof root,"%s",usb[slot].root);
+   snprintf(file,sizeof file,"%s",xz_shlib_text(lib,t->analysis_path));
    rc=xz_shrt_extra_track(out,source,track_id,root,track,xz_shlib_text(lib,t->title),xz_shlib_text(lib,t->artist),
     xz_shlib_text(lib,t->key),t->bpm_x100);
    if(!rc)out->autoload_hot_cues=t->autoload_hot_cues;
@@ -2397,15 +2444,8 @@ int xz_extra_resolve_track(int source, uint32_t track_id, struct xz_extra_track 
  pthread_mutex_unlock(&mutex);
  if(shell_lib){
   if(rc)return -1;
-  int indexed=0,found=0;
-  pthread_mutex_lock(&analysis_lock);
-  if(analysis[slot].index&&!strcmp(analysis[slot].root,root)){indexed=1;found=!xz_shana_find(analysis[slot].index,track,dir,sizeof dir);}
-  pthread_mutex_unlock(&analysis_lock);
-  pthread_mutex_lock(&resolver_lock);
-  if(indexed){if(own[slot].lib||own[slot].index)own_drop(slot);}
-  else found=!own_analysis(slot,root,track,dir,sizeof dir);
-  pthread_mutex_unlock(&resolver_lock);
-  if(found)set_anlz(out,dir);
+  own_forget(slot);
+  if(!xz_shana_locate(root,&(struct xz_shana_path){track,file},dir,sizeof dir))set_anlz(out,dir);
   return 0;
  }
  pthread_mutex_lock(&resolver_lock);
@@ -2416,9 +2456,10 @@ int xz_extra_resolve_track(int source, uint32_t track_id, struct xz_extra_track 
   rc=xz_shrt_extra_track(out,source,track_id,root,track,xz_shlib_text(lib,t->title),xz_shlib_text(lib,t->artist),
    xz_shlib_text(lib,t->key),t->bpm_x100);
   if(!rc)out->autoload_hot_cues=t->autoload_hot_cues;
-  if(!rc&&!own_analysis(slot,root,track,dir,sizeof dir))set_anlz(out,dir);
+  snprintf(file,sizeof file,"%s",xz_shlib_text(lib,t->analysis_path));
  }
  pthread_mutex_unlock(&resolver_lock);
+ if(t&&!rc&&!xz_shana_locate(root,&(struct xz_shana_path){track,file},dir,sizeof dir))set_anlz(out,dir);
  return rc;
 }
 /* Title and artist by rekordbox id, for the tracklist (tracklist_runtime.c, its writer thread). Copied from the
@@ -2470,14 +2511,25 @@ int xz_extra_resolve_track_checked(int source,uint32_t id,uint64_t generation,st
    edit applies to the authoritative set under the lock, the set is written to the stick atomically, and
    on a refused write the set goes back to what is on the stick and the shell says why. */
 static void publish_refs(int slot) {
- struct xz_shpl_set copy;struct xz_shlib_playlist_ref out[PL_REFS];int n=0;
+ struct xz_shpl_set copy;struct xz_shell_playlist_ref *list=NULL;int n=0;
  pthread_mutex_lock(&mutex);struct xz_shlib *lib=usb[slot].lib;int ok=!xz_shpl_copy(&copy,&edits[slot]);pthread_mutex_unlock(&mutex);
  if(!ok)return;
- if(lib)n=xz_shlib_playlist_refs(lib,&copy,out,PL_REFS);
+ int most=xz_shlib_playlist_refs_most(lib,&copy);
+ if(most>0){
+  if(!(list=malloc((size_t)most*(sizeof *list+sizeof(struct xz_shlib_playlist_ref))))){xz_shpl_free(&copy);return;} /* the list shown stays */
+  struct xz_shlib_playlist_ref *names=(struct xz_shlib_playlist_ref *)(void *)(list+most);
+  n=xz_shlib_playlist_refs(lib,&copy,names,most);
+  for(int i=0;i<n;i++)list[i]=(struct xz_shell_playlist_ref){names[i].id,names[i].name,names[i].tracks};
+ }
  xz_shpl_free(&copy);
  pthread_mutex_lock(&mutex);
- if(usb[slot].lib==lib){memcpy(refs[slot],out,(size_t)n*sizeof *out);ref_count[slot]=n;if(refreshed)fill_slots_locked();dirty_flag=1;}
+ if(usb[slot].lib==lib){
+  struct xz_shell_playlist_ref *old=refs[slot].list;refs[slot].list=list;refs[slot].n=n;list=old;
+  if(refreshed)fill_slots_locked();
+  dirty_flag=1;
+ }
  pthread_mutex_unlock(&mutex);
+ free(list);
 }
 /* TAG LIST and HISTORY edits: applied to a copy of the stick's sidecar set, saved, then swapped in (or
    dropped with a notice when the stick refused the write). Worker only. */
@@ -2545,7 +2597,11 @@ static void run_list_edit(const struct list_edit *j) {
  else if(j->kind==LE_HISTORY&&j->op==XZ_SHELL_HISTORY_DELETE)snprintf(text,sizeof text,"HISTORY DELETED");
  if(text[0])notice_locked(now_ms(),text);
  xz_shpl_free(&before);
- for(int k=0;k<L_COUNT;k++)if(lists[k].requested&&lists[k].source==j->slot)list_rebuild(&lists[k]);
+ for(int k=0;k<L_COUNT;k++)if(lists[k].requested&&lists[k].source==j->slot){
+  /* A tag changes a mark on the rows, not the rows, everywhere but on the TAG LIST: they stay on screen meanwhile. */
+  int keep=j->kind==LE_TAG&&k!=L_TAG&&lists[k].result&&(lists[k].built==lists[k].wanted||lists[k].keep_shown);
+  list_rebuild(&lists[k]);lists[k].keep_shown=keep;
+ }
  if(refreshed)fill_slots_locked();
  dirty_flag=1;
  pthread_mutex_unlock(&mutex);
@@ -2806,56 +2862,62 @@ static void *worker(void *unused) {
   }
   if(!worked&&(finfo_want.pending||fload_unread_locked()>=0))worked=finfo_job();
   if(!worked&&cue_want.pending&&cue_want.slot>=0&&usb[cue_want.slot].lib){
-   int slot=cue_want.slot;uint32_t id=cue_want.id;cue_want.pending=0;
-   if(!cue_find(slot,id)){
-    struct xz_shmedia media=usb[slot].media;
-    struct xz_shlib *lib=usb[slot].lib;const struct xz_shlib_track *t=xz_shlib_track(lib,id);
-    char track[1024];snprintf(track,sizeof track,"%s",t?xz_shlib_text(lib,t->file_path):"");
-    pthread_mutex_unlock(&mutex);
-    static struct xz_shana_cue got[CUE_POINTS];char dir[1024];int n=-1;
-    if(track[0]&&analysis[slot].index&&!xz_shana_find(analysis[slot].index,track,dir,sizeof dir))n=xz_shana_cue_list(dir,got,CUE_POINTS);
-    int live=media_still_current(slot,&media);
-    lock_as("worker");
-    if(!live)scan_soon=1;
-    if(live&&usb[slot].lib==lib&&!cue_find(slot,id)){
-     struct cue_cache *c=&cue_cache[0];
-     for(int i=0;i<CUE_CACHE;i++){if(!cue_cache[i].state){c=&cue_cache[i];break;}if(cue_cache[i].used<c->used)c=&cue_cache[i];}
-     c->slot=slot;c->id=id;c->state=n>=0?1:-1;c->n=n>0?n:0;c->used=++preview_clock;if(n>0)memcpy(c->c,got,(size_t)n*sizeof *got);
-     if(refreshed)fill_slots_locked();
-     dirty_flag=1;
+   int want_slot=cue_want.slot;
+   if(analysis_ready_locked(want_slot)&&cue_want.pending&&cue_want.slot==want_slot&&usb[want_slot].lib&&analysis[want_slot].index){
+    int slot=want_slot;uint32_t id=cue_want.id;cue_want.pending=0;
+    if(!cue_find(slot,id)){
+     struct xz_shmedia media=usb[slot].media;
+     struct xz_shlib *lib=usb[slot].lib;const struct xz_shlib_track *t=xz_shlib_track(lib,id);
+     char track[1024];snprintf(track,sizeof track,"%s",t?xz_shlib_text(lib,t->file_path):"");
+     pthread_mutex_unlock(&mutex);
+     static struct xz_shana_cue got[CUE_POINTS];char dir[1024];int n=-1;
+     if(track[0]&&!xz_shana_find(analysis[slot].index,track,dir,sizeof dir))n=xz_shana_cue_list(dir,got,CUE_POINTS);
+     int live=media_still_current(slot,&media);
+     lock_as("worker");
+     if(!live)scan_soon=1;
+     if(live&&usb[slot].lib==lib&&!cue_find(slot,id)){
+      struct cue_cache *c=&cue_cache[0];
+      for(int i=0;i<CUE_CACHE;i++){if(!cue_cache[i].state){c=&cue_cache[i];break;}if(cue_cache[i].used<c->used)c=&cue_cache[i];}
+      c->slot=slot;c->id=id;c->state=n>=0?1:-1;c->n=n>0?n:0;c->used=++preview_clock;if(n>0)memcpy(c->c,got,(size_t)n*sizeof *got);
+      if(refreshed)fill_slots_locked();
+      dirty_flag=1;
+     }
     }
+    worked=1;
    }
-   worked=1;
   }
   if(!worked&&preview_want.n&&preview_want.slot>=0&&usb[preview_want.slot].lib){
-   int slot=preview_want.slot;uint32_t id=preview_want.id[--preview_want.n];
-   if(!preview_find(slot,id)){
-    struct xz_shmedia media=usb[slot].media;
-    struct xz_shlib *lib=usb[slot].lib;
-    const struct xz_shlib_track *t=xz_shlib_track(lib,id);
-    char track[1024];snprintf(track,sizeof track,"%s",t?xz_shlib_text(lib,t->file_path):"");
-    pthread_mutex_unlock(&mutex);
-    /* Only this thread changes the analysis index and frees libraries. */
-    struct xz_shell_column col[PREVIEW_COLS];uint32_t n=0;char dir[1024];uint8_t *bands=NULL;uint32_t count=0;
-    if(track[0]&&analysis[slot].index&&!xz_shana_find(analysis[slot].index,track,dir,sizeof dir)&&!xz_shana_preview(dir,&bands,&count)){
-     struct xz_shell_column *binned=bin_columns(bands,count,PREVIEW_COLS,band_peak(bands,count),&n);
-     if(binned&&n<=PREVIEW_COLS)memcpy(col,binned,(size_t)n*sizeof *col);else n=0;
-     free(binned);
+   int want_slot=preview_want.slot;
+   if(analysis_ready_locked(want_slot)&&preview_want.n&&preview_want.slot==want_slot&&usb[want_slot].lib&&analysis[want_slot].index){
+    int slot=want_slot;uint32_t id=preview_want.id[--preview_want.n];
+    if(!preview_find(slot,id)){
+     struct xz_shmedia media=usb[slot].media;
+     struct xz_shlib *lib=usb[slot].lib;
+     const struct xz_shlib_track *t=xz_shlib_track(lib,id);
+     char track[1024];snprintf(track,sizeof track,"%s",t?xz_shlib_text(lib,t->file_path):"");
+     pthread_mutex_unlock(&mutex);
+     /* Only this thread changes the analysis index and frees libraries. */
+     struct xz_shell_column col[PREVIEW_COLS];uint32_t n=0;char dir[1024];uint8_t *bands=NULL;uint32_t count=0;
+     if(track[0]&&!xz_shana_find(analysis[slot].index,track,dir,sizeof dir)&&!xz_shana_preview(dir,&bands,&count)){
+      struct xz_shell_column *binned=bin_columns(bands,count,PREVIEW_COLS,band_peak(bands,count),&n);
+      if(binned&&n<=PREVIEW_COLS)memcpy(col,binned,(size_t)n*sizeof *col);else n=0;
+      free(binned);
+     }
+     free(bands);
+     int live=media_still_current(slot,&media);
+     lock_as("worker");
+     if(!live)scan_soon=1;
+     if(live&&usb[slot].lib==lib&&!preview_find(slot,id)){
+      struct preview *p=&previews[0];
+      for(int i=0;i<PREVIEW_CACHE;i++){if(!previews[i].state){p=&previews[i];break;}if(previews[i].used<p->used)p=&previews[i];}
+      p->slot=slot;p->id=id;p->state=n?1:-1;p->n=n;p->used=++preview_clock;memcpy(p->col,col,(size_t)n*sizeof *col);
+      preview_reads++;
+      if(refreshed)fill_slots_locked();
+      dirty_flag=1;
+     }
     }
-    free(bands);
-    int live=media_still_current(slot,&media);
-    lock_as("worker");
-    if(!live)scan_soon=1;
-    if(live&&usb[slot].lib==lib&&!preview_find(slot,id)){
-     struct preview *p=&previews[0];
-     for(int i=0;i<PREVIEW_CACHE;i++){if(!previews[i].state){p=&previews[i];break;}if(previews[i].used<p->used)p=&previews[i];}
-     p->slot=slot;p->id=id;p->state=n?1:-1;p->n=n;p->used=++preview_clock;memcpy(p->col,col,(size_t)n*sizeof *col);
-     preview_reads++;
-     if(refreshed)fill_slots_locked();
-     dirty_flag=1;
-    }
+    worked=1;
    }
-   worked=1;
   }
   if(!worked){
    if(now-last_scan<1000u&&1000u-(now-last_scan)<wait_ms)wait_ms=1000u-(now-last_scan);
@@ -5520,6 +5582,7 @@ static void stop_locked(void) {
  model.browse=NULL;model.source=NULL;model.info=NULL;model.settings_screen=NULL;model.mods=NULL;model.my_settings=NULL;model.help=NULL;
  for(int k=0;k<L_COUNT;k++){retire_list(lists[k].result);xz_extra_order_release(lists[k].order);lists[k].order=NULL;lists[k].result=NULL;}
  for(int i=0;i<2;i++){if(usb[i].lib&&retired.libs<4)retired.lib[retired.libs++]=usb[i].lib;usb[i].lib=NULL;}
+ for(int i=0;i<2;i++){free(refs[i].list);refs[i].list=NULL;refs[i].n=0;} /* model.browse is gone: nothing points at them */
  for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++){free_wave(d);prefetch_drop(d);}
  for(int i=0;i<2;i++)analysis_drop(i); /* the worker has stopped: nothing else uses them */
  free(storage);storage=NULL;refreshed=0;
