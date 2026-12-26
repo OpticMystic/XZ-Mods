@@ -4,7 +4,7 @@ Run on Linux, or Windows with an existing Ubuntu WSL toolchain. No dependency in
 from pathlib import Path
 import argparse,hashlib,json,subprocess,sys,shutil
 HERE=Path(__file__).resolve().parent
-ap=argparse.ArgumentParser();ap.add_argument('--source',type=Path,default=HERE.parents[1]);ap.add_argument('--build-dir',type=Path,required=True);ap.add_argument('--arch',choices=['host','arm'],required=True);ap.add_argument('--expect-red',action='store_true');ap.add_argument('--mode',choices=['positive','negative','coherence','uncertainty','refusal','fence','master','prefence','drawing','observation','completion','boundary','guards','all'],default='all');a=ap.parse_args()
+ap=argparse.ArgumentParser();ap.add_argument('--source',type=Path,default=HERE.parents[1]);ap.add_argument('--build-dir',type=Path,required=True);ap.add_argument('--arch',choices=['host','arm'],required=True);ap.add_argument('--expect-red',action='store_true');ap.add_argument('--mode',choices=['positive','negative','coherence','uncertainty','refusal','fence','master','prefence','drawing','observation','completion','boundary','guards','idle','all'],default='all');a=ap.parse_args()
 src=a.source.resolve();build=a.build_dir.resolve();build.mkdir(parents=True,exist_ok=True)
 if src==build or src in build.parents:raise SystemExit('Build directory must be outside source tree')
 def linux(p):
@@ -35,7 +35,7 @@ for name in ['runtime_adapter','shell_adapter','native_adapter','integration']:
 sources=['extra_player.c','key/keyshift.c','key/music.c','key/control.c','anlz_extra.c','shell_analysis.c','ui/layered_wave_source.c','ui/layered_wave.c','audio/stem_media.c','audio/stem_mp3.c','audio/stem_decode.c','deck_select.c','settings.c','shell_runtime_core.c','sync_native.c','arcade/native_clock.c']
 binary=build/'integration';run([cc,*flags,'-Wl,--gc-sections',*objects,*[linux(src/n) for n in sources],'-lm','-o',linux(binary)])
 results={}
-for mode in ['positive','negative','coherence','uncertainty','refusal','fence','master','prefence','drawing','observation','completion','boundary','guards'] if a.mode=='all' else [a.mode]:
+for mode in ['positive','negative','coherence','uncertainty','refusal','fence','master','prefence','drawing','observation','completion','boundary','guards','idle'] if a.mode=='all' else [a.mode]:
  result=run([*(['qemu-arm','-L','/usr/arm-linux-gnueabi'] if a.arch=='arm' else []),linux(binary),linux(data),mode],1 if a.expect_red else 0)
  assert 'RESULT checks=' in result.stdout,'Missing assertion summary'
  if a.expect_red:assert 'FAIL ' in result.stderr,'Expected behavioral RED, not a tool/process failure'

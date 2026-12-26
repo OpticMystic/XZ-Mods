@@ -50,6 +50,9 @@ static int transformed, drawn_layout, observed, observe_only, focus_verified;
 /* Four decks: route_up from the draw thread's snapshot at the wave lock; four_drawn is the drawn
    lane order + 1 after a successful four-deck frame, the geometry touches map against. */
 static int route_up, four_drawn;
+/* The sides that snapshot put on DECK 3 or 4 (bit 0 left, bit 1 right), 0 with the route down: what 2 DECKS has
+   to draw in this window for decks 3 and 4. */
+static unsigned two_wanted;
 static _Thread_local int four_frame_order,four_frame_layout;
 /* The DECK 3/4 detail panel (extra_detail.h): the touch thread opens, switches and closes it, and raises
    a refusal as (sequence << 8) | notice; the draw thread reads both once per four-deck frame. */
@@ -99,6 +102,23 @@ void xz_native_ram_notice_set(unsigned mask){__atomic_store_n(&ram_mask,mask&15u
 static void ram_four(uint16_t *pixels);
 struct xz_inline_proof { uint32_t version,captures,frames,skipped; };
 __attribute__((visibility("default"))) struct xz_inline_proof xz_inline_proof_v1={1,0,0,0};
+/* What the waveform lock and unlock below add to stock's own draw on its interface thread, for the display bridge's
+   statistics line: [1] unlocks of a captured waveform surface, [2] their summed microseconds in that hook (the
+   scene check, the lane layout, the stem rows, the theme), [3] the longest, which the reader may clear, [4] the
+   summed microseconds of the waveform locks (the DECK 3/4 snapshot, the scene check, the layered waveform's start).
+   The layered waveform's columns, drawn between the two inside stock's own loop, are not timed. */
+__attribute__((visibility("default"))) uint32_t xz_native_wave_cost_v1[5]={1};
+static uint32_t cost_us(void){
+ struct timespec t;if(xz_clock_gettime_compat(CLOCK_MONOTONIC,&t))return 0;
+ return (uint32_t)((uint64_t)t.tv_sec*1000000u+(uint64_t)t.tv_nsec/1000u);
+}
+static void cost_note(uint32_t began){
+ uint32_t took=cost_us()-began;
+ if(!began||took>=1000000u)return;
+ __atomic_fetch_add(&xz_native_wave_cost_v1[1],1,__ATOMIC_RELAXED);
+ __atomic_fetch_add(&xz_native_wave_cost_v1[2],took,__ATOMIC_RELAXED);
+ if(took>__atomic_load_n(&xz_native_wave_cost_v1[3],__ATOMIC_RELAXED))__atomic_store_n(&xz_native_wave_cost_v1[3],took,__ATOMIC_RELAXED);
+}
 
 static int word(uint32_t address,uint32_t *out){return xz_read_memory(address,out,4);}
 static int play_scene(struct xz_native_wave_scene *s){
@@ -119,9 +139,15 @@ static int play_scene(struct xz_native_wave_scene *s){
 }
 /* DECK VIEW 4 DECKS draws four lanes whether or not decks 3 and 4 are up. */
 static int four_view(void){return !mods_is_off()&&xz_deck_layout_get()!=XZ_LAYOUT_TWO;}
+/* Whether the mods have anything to draw in the waveform window, and then the guarded look at the play scene (8
+   reads, and a stock-window observation of 9 more when the last is older than 4 ms). Until 2026-12-26 a connected
+   loopback route alone counted as something to draw: with decks 3 and 4 running and both sides on decks 1 and 2,
+   every waveform frame looked at the scene at its lock and again at its unlock (16 to 34 guarded reads, 32 to 68
+   system calls a frame on the stock interface thread), captured the surface and started the layered waveform, to
+   draw nothing. Only a side on DECK 3 or 4 puts a software lane in 2 DECKS. */
 static int scene(struct xz_native_wave_scene *s){
  return ((requested&&requested())||xz_mods_native_style_v1()||xz_layered_wave_active()||
-         __atomic_load_n(&route_up,__ATOMIC_ACQUIRE)||four_view()||
+         __atomic_load_n(&two_wanted,__ATOMIC_ACQUIRE)||four_view()||
          __atomic_load_n(&ram_mask,__ATOMIC_ACQUIRE))&&play_scene(s);
 }
 static void ready_route(int up,uint32_t now){
@@ -233,10 +259,15 @@ static int lock_hook(void *window,void **pixels,int *pitch){
         }else __atomic_fetch_add(&xz_native_wave_skin_v1[3],1,__ATOMIC_RELAXED);
     }
     int captured_extra=0;
+    uint32_t cost_began=result==0&&caller==0x1fd058?cost_us():0;
     if(result==0&&caller==0x1fd058){
         xz_extra_decks_release_analysis(&extra,&extra_hold);extra_hold_window=0;
         int up=xz_extra_decks_snapshot_held(&extra,&extra_hold)!=0;uint32_t now=monotonic_ms();
         __atomic_store_n(&route_up,up,__ATOMIC_RELEASE);
+        __atomic_store_n(&two_wanted,up?(extra.left_on_3?1u:0u)|(extra.right_on_4?2u:0u):0u,__ATOMIC_RELEASE);
+        /* 2 DECKS: the next four-deck view starts without a card to wipe away (the unlock below does the same
+           for the frames it captures; a 2 DECKS frame with nothing to draw is no longer captured). */
+        if(xz_deck_layout_get()==XZ_LAYOUT_TWO)card_route_seen=0;
         ready_route(up,now);
     }
     struct xz_native_wave_scene current;
@@ -251,6 +282,10 @@ static int lock_hook(void *window,void **pixels,int *pitch){
             xz_log("INLINE_WAVE_PROOF: native play scene=2 window=536x268 at=131,18 pitch=1072 caller=1fd058");
     }
     if(result==0&&caller==0x1fd058&&!captured_extra)xz_extra_decks_release_analysis(&extra,&extra_hold);
+    if(cost_began){
+        uint32_t took=cost_us()-cost_began;
+        if(took<1000000u)__atomic_fetch_add(&xz_native_wave_cost_v1[4],took,__ATOMIC_RELAXED);
+    }
     return result;
 }
 static void style_main_wave(uint16_t *pixels,uint32_t count){
@@ -269,7 +304,11 @@ static uint32_t monotonic_ms(void){
 static void card_prepare(uint32_t now){
  uint32_t success=card_success_step(four_frame_live,now);
  card_frame=(struct xz_route_card_input){0};card_frame.focus=-1;
- if(four_frame_live&&!success){card_shown_last=0;return;}
+ /* Route up and no success wipe running: no card. READY with no ready_at_ms is the one input the card calls
+    hidden (route_card.c xz_route_card_visible); the zeroed input is state 0, NO_ENGINE, which it draws. Until
+    2026-12-26 that is what every live four-deck frame did: "FOUR DECKS ARE NOT AVAILABLE" over the lanes of
+    two running decks, with the card published for touch in place of their lanes and tags. */
+ if(four_frame_live&&!success){card_frame.state=XZ_EXTRA_ROUTE_READY;card_shown_last=0;return;}
  card_status=xz_extra_decks_route_status();
  int state=four_frame_live?XZ_EXTRA_ROUTE_READY:card_status.state==XZ_EXTRA_ROUTE_READY?XZ_EXTRA_ROUTE_STARTING:(int)card_status.state;
  if(!card_shown_last||state!=card_state_last)card_since=now?now:1;
@@ -372,15 +411,24 @@ static void ram_four(uint16_t *pixels){
 }
 static int unlock_hook(void *window){
     xz_native_raw_skin_before_unlock(window);
-    if(stock_dialog_up()||(xz_stock_counter_ids&&(xz_stock_counter_ids(NULL)&(1u<<(unsigned)footer.deck))))memset(&footer,0,sizeof footer);
-    if(footer.hw==(uintptr_t)window&&footer.thread==(uintptr_t)pthread_self()&&footer.pixels){
+    /* Stock unlocks every window it draws through here, several each frame. Only the unlock of the overview this
+       thread captured asks whether a stock window or a counter error has its place: until 2026-12-25 every unlock
+       asked both questions (two observations, stock_dialog.c) before it looked at the window. */
+    int footer_due=footer.pixels&&footer.hw==(uintptr_t)window&&footer.thread==(uintptr_t)pthread_self();
+    if(footer_due&&(stock_dialog_up()||(xz_stock_counter_ids&&(xz_stock_counter_ids(NULL)&(1u<<(unsigned)footer.deck))))){
+        memset(&footer,0,sizeof footer);footer_due=0;
+    }
+    if(footer_due){
         uint32_t values[16];
         if(!xz_read_memory((uint32_t)footer.gr,values,sizeof(values))&&values[7]==footer.hw&&
            (values[0]&65535)==300&&(values[0]>>16)==34&&values[2]==9){
             for(int y=0;y<34;y++)memcpy(footer_scratch+y*300,(unsigned char*)footer.pixels+y*footer.pitch,600);
             int layered=xz_layered_overview(footer_scratch,(unsigned)footer.deck);
-            if(xz_mods_native_style_v1())xz_native_skin_wave_pixels(footer_scratch,300,34,footer.deck);
-            if(layered)xz_layered_overview_restore(footer_scratch);
+            /* Only a theme's map changes a layer pixel; without one there is nothing to put back. */
+            if(xz_mods_native_style_v1()){
+                xz_native_skin_wave_pixels(footer_scratch,300,34,footer.deck);
+                if(layered)xz_layered_overview_restore(footer_scratch);
+            }
             xz_classic_mixer_native_overview(footer.deck,footer_scratch,300u*34u,footer.x,footer.y);
             for(int y=0;y<34;y++)memcpy((unsigned char*)footer.pixels+y*footer.pitch,footer_scratch+y*300,600);
             __atomic_fetch_add(&xz_native_wave_skin_v1[2],1,__ATOMIC_RELAXED);
@@ -391,6 +439,7 @@ static int unlock_hook(void *window){
       if(mods_is_off()){
         xz_native_wave_reset(&pair);
       }else{
+        uint32_t cost_began=cost_us();
         xz_layered_wave_end();
         struct xz_native_wave_scene current;int drawn=0;
         /* Four decks hide the stem rows; the saved layout returns on the first frame after. DECK VIEW alone
@@ -427,6 +476,7 @@ static int unlock_hook(void *window){
         __atomic_store_n(&transformed,drawn&&inline_rows,__ATOMIC_RELEASE);
         if(drawn)__atomic_fetch_add(&xz_inline_proof_v1.frames,1,__ATOMIC_RELAXED);
         else __atomic_fetch_add(&xz_inline_proof_v1.skipped,1,__ATOMIC_RELAXED);
+        cost_note(cost_began);
       }
     }
     if(extra_hold_window==(uintptr_t)window){

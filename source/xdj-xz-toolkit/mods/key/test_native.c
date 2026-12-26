@@ -7,14 +7,14 @@
 #include <stdio.h>
 #include <string.h>
 struct region {uint32_t address;size_t size;unsigned char data[0xf00];};
-static struct region regions[12];static int torn;static unsigned key_reads;
+static struct region regions[12];static int torn; /* the first copies of the key text that tear */static unsigned key_reads;
 static void put32(unsigned char *p,uint32_t v){memcpy(p,&v,4);}
 static void put64(unsigned char *p,double v){memcpy(p,&v,8);}
 static int memory(void *unused,uint32_t address,void *out,size_t n){
     (void)unused;
     for(unsigned i=0;i<12;i++)if(address>=regions[i].address&&(uint64_t)address+n<=regions[i].address+regions[i].size){
         memcpy(out,regions[i].data+address-regions[i].address,n);
-        if(address==0x224e19c&&++key_reads==2&&torn)((unsigned char*)out)[0x22]^=1;
+        if(address==0x224e19c&&!(++key_reads&1)&&key_reads/2<=(unsigned)torn)((unsigned char*)out)[0x22]^=1;
         return 0;
     }
     return -1;
@@ -45,7 +45,10 @@ int main(void){
     regions[7].data[0xea2]=1;assert(xz_key_native_snapshot(1,&snapshot)&&snapshot.master_tempo);
     put32(regions[11].data+16,1);assert(xz_key_native_snapshot(0,&snapshot)&&!snapshot.master);
     put32(regions[11].data+16,0);
-    key_reads=0;torn=1;assert(!xz_key_native_snapshot(0,&snapshot));torn=0;
+    /* Stock wrote a field between the two copies: read once more, and refused only when that tears too. */
+    key_reads=0;torn=1;assert(xz_key_native_snapshot(0,&snapshot)&&key_reads==4&&snapshot.master&&snapshot.original.root==9);
+    key_reads=0;torn=2;assert(!xz_key_native_snapshot(0,&snapshot)&&key_reads==4);torn=0;
+    key_reads=0;assert(xz_key_native_snapshot(0,&snapshot)&&key_reads==2);
     regions[6].data[0xe66]=0;assert(!xz_key_native_snapshot(0,&snapshot));regions[6].data[0xe66]=1;
     regions[10].data[0x20]=8;assert(!xz_key_native_snapshot(0,&snapshot));regions[10].data[0x20]=2;
     put64(regions[8].data+0x30,9);assert(!xz_key_native_snapshot(0,&snapshot));put64(regions[8].data+0x30,0);
