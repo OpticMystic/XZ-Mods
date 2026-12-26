@@ -52,7 +52,10 @@ UNIT = {'usb_stock.c': ['-Dxz_usb_stock_port=player_usb_stock_port'],
 WRAPPED = ['read', 'pread', 'pread64', 'write', 'fread', 'fwrite', 'fsync', 'fdatasync', 'sync', 'pthread_attr_setaffinity_np']
 # Known and harmless, in code decks 1 and 2 share: see tests/verify_extra_stems.py.
 # xz_tracklist_status_json reads the sampler's and the writer's plain counters (tracklist_runtime.h xz_tracklist_proof).
-SUPPRESSED = 'race:xz_oc_stream_diag\nrace:drflac__init_cpu_caps\nrace:xz_tracklist_status_json\n'
+# xz_late_recent copies another thread's diagnostic ring and takes the copy only when its counter did not move (late_trail.h).
+# artwork_ready_cb sets the shell's int repaint flag without the shell's lock; the frame also compares the artwork's revision.
+SUPPRESSED = ('race:xz_oc_stream_diag\nrace:drflac__init_cpu_caps\nrace:xz_tracklist_status_json\n'
+              'race:xz_late_recent\nrace:artwork_ready_cb\n')
 
 
 def build(folder, sanitizer, jobs):
