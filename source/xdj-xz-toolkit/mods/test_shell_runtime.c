@@ -340,13 +340,14 @@ static void history_rule(void) {
  puts("PASS played marks: 60 s of play without a pause, once per load, new track starts over (HistoryRegisterer)");
 }
 /* ON AIR on DECK 1/2 (manual p.70), stock's CmnFunc_CmnInfo_IsDispMixerOnAir: display setting on and the
-   channel's byte of the mixer's on-air word (byte 3 channel 1, byte 2 channel 2) equal to 1. */
+   channel's byte of the mixer's on-air word (byte 3 channel 1 ... byte 0 channel 4, UiGetMixerOnAir4ch 0xc87bc) equal to 1. */
 static void on_air_rule(void) {
  assert(xz_shrt_on_air(0x01000000u,0,1)==1&&xz_shrt_on_air(0x01000000u,1,1)==0);
  assert(xz_shrt_on_air(0x00010000u,1,1)==1&&xz_shrt_on_air(0x00010000u,0,1)==0);
  assert(xz_shrt_on_air(0x01010000u,0,0)==0&&xz_shrt_on_air(0x01010000u,1,0)==0); /* ON AIR DISPLAY OFF */
  assert(xz_shrt_on_air(0x02000000u,0,1)==0&&xz_shrt_on_air(0x000000ffu,0,1)==0);   /* other values, other bytes */
- assert(xz_shrt_on_air(0x01010000u,0,-1)==-1&&xz_shrt_on_air(0x01010000u,2,1)==-1); /* setting unread, no channel */
+ assert(xz_shrt_on_air(0x01010000u,0,-1)==-1&&xz_shrt_on_air(0x01010000u,4,1)==-1); /* setting unread, no channel */
+ for(int d=0;d<4;d++)for(int of=0;of<4;of++)assert(xz_shrt_on_air(0x01000000u>>(8*of),d,1)==(d==of));
  puts("PASS ON AIR: display setting and the channel's on-air byte, as stock's IsDispMixerOnAir");
 }
 static void hand_off(void) {

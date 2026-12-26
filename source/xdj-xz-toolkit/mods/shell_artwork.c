@@ -58,6 +58,8 @@ enum {
  COVER_CAP = 8,
  NEG_CAP = 64,
  QUEUE_CAP = 48,
+ JOG_MAX_DIM = 800,
+ JOG_MAX_BYTES = 4784 * 58 - 3, /* what stock's jog packets can carry (jog_display.h XZ_JD_ART_MAX_BYTES) */
  PATH_MAX_LEN = 1024,
  REL_MAX_LEN = 256
 };
@@ -98,6 +100,12 @@ struct art_req {
  uint32_t stamp;
 };
 
+struct file_req {
+ int pending, slot;
+ uint64_t cookie[2];
+ char usb_root[PATH_MAX_LEN], rel[REL_MAX_LEN];
+};
+
 struct xz_shart {
  pthread_mutex_t lock;
  struct xz_wake wake;
@@ -116,6 +124,9 @@ struct xz_shart {
  int queue_count;
  int inflight_valid;
  struct art_req inflight;
+ struct file_req file[XZ_SHART_FILE_LANES];
+ xz_shart_file_fn on_file;
+ void *file_user;
  struct xz_shart_stats stats;
  uint8_t scratch[XZ_SHART_MAX_FILE_BYTES];
  uint16_t work_thumb[XZ_SHART_THUMB_SIDE * XZ_SHART_THUMB_SIDE];
@@ -259,9 +270,8 @@ static void downsample_rgb565(const unsigned char *src, int w, int h, int comp, 
  }
 }
 
-static int decode_file(struct xz_shart *ctx, const char *usb_root, const char *rel, int want_cover,
-                       int *out_thumb, int *out_cover) {
- *out_thumb = 0; *out_cover = 0;
+/* Reads one file inside usb_root into scratch (worker only). Its length, or -1. */
+static int read_file(struct xz_shart *ctx, const char *usb_root, const char *rel) {
  char resolved[PATH_MAX_LEN];
  if (xz_shart_resolve_path(usb_root, rel, resolved, sizeof(resolved))) {
   __atomic_add_fetch(&ctx->stats.invalid_paths, 1, __ATOMIC_RELAXED);
@@ -283,7 +293,55 @@ static int decode_file(struct xz_shart *ctx, const char *usb_root, const char *r
   got += (size_t)r;
  }
  close(fd);
- if (got != need) return -1;
+ return got == need ? (int)got : -1;
+}
+
+int xz_shart_jpeg_ok(const uint8_t *b, size_t len) {
+ if (!b || len < 4 || len > JOG_MAX_BYTES || b[0] != 0xff || b[1] != 0xd8 || b[len - 2] != 0xff || b[len - 1] != 0xd9) return 0;
+ for (size_t at = 2; at + 4 <= len;) {
+  if (b[at] != 0xff) return 0;
+  unsigned marker = b[at + 1];
+  size_t size = ((size_t)b[at + 2] << 8) | b[at + 3];
+  if (size < 2 || size > len - at - 2) return 0;
+  if (marker >= 0xc0 && marker <= 0xc3) {
+   if (size < 8) return 0;
+   unsigned h = ((unsigned)b[at + 5] << 8) | b[at + 6], w = ((unsigned)b[at + 7] << 8) | b[at + 8], parts = b[at + 9];
+   return w && h && w <= JOG_MAX_DIM && h <= JOG_MAX_DIM && (parts == 1 || parts == 3);
+  }
+  if (marker < 0xc4 || marker == 0xda) return 0; /* picture data before any frame header */
+  at += 2 + size;
+ }
+ return 0;
+}
+
+/* The cover for one jog display, left in scratch. Its length, or 0. */
+static size_t jog_file(struct xz_shart *ctx, const char *usb_root, const char *rel) {
+ char big[REL_MAX_LEN + 2];
+ size_t n = strlen(rel);
+ for (int pass = 0; pass < 2; pass++) {
+  const char *name = rel;
+  if (!pass) {
+   /* Stock turns "a12.jpg" into "a12_m.jpg" (DBSMain_GetDBImgPath, 0x111364). */
+   if (n < 5 || rel[n - 4] != '.') continue;
+   snprintf(big, sizeof(big), "%.*s_m%s", (int)(n - 4), rel, rel + n - 4);
+   name = big;
+  }
+  int got = read_file(ctx, usb_root, name);
+  if (got <= 0 || !xz_shart_jpeg_ok(ctx->scratch, (size_t)got)) continue;
+  int w = 0, h = 0, comp = 0;
+  unsigned char *px = stbi_load_from_memory(ctx->scratch, got, &w, &h, &comp, 0);
+  if (!px) continue;
+  stbi_image_free(px);
+  return (size_t)got;
+ }
+ return 0;
+}
+
+static int decode_file(struct xz_shart *ctx, const char *usb_root, const char *rel, int want_cover,
+                       int *out_thumb, int *out_cover) {
+ *out_thumb = 0; *out_cover = 0;
+ int got = read_file(ctx, usb_root, rel);
+ if (got <= 0) return -1;
 
  int w = 0, h = 0, comp = 0;
  if (!stbi_info_from_memory(ctx->scratch, (int)got, &w, &h, &comp) ||
@@ -397,6 +455,20 @@ static void *worker_main(void *arg) {
  pthread_mutex_lock(&ctx->lock);
  for (;;) {
   if (ctx->stopping) break;
+  /* A deck's jog cover goes before list thumbnails: it was asked for by a LOAD. */
+  int lane = 0;
+  while (lane < XZ_SHART_FILE_LANES && !ctx->file[lane].pending) lane++;
+  if (lane < XZ_SHART_FILE_LANES) {
+   struct file_req job = ctx->file[lane];
+   ctx->file[lane].pending = 0;
+   xz_shart_file_fn on_file = ctx->on_file;
+   void *file_user = ctx->file_user;
+   pthread_mutex_unlock(&ctx->lock);
+   size_t len = jog_file(ctx, job.usb_root, job.rel);
+   if (on_file) on_file(file_user, lane, job.cookie, len ? ctx->scratch : NULL, len);
+   pthread_mutex_lock(&ctx->lock);
+   continue;
+  }
   struct art_req req;
   if (!pick_request(ctx, &req)) {
    xz_wake_wait_locked(&ctx->wake, &ctx->lock, 250);
@@ -483,6 +555,7 @@ static void purge_slot_locked(struct xz_shart *ctx, int slot) {
   if (ctx->queue[i].key.slot != slot) ctx->queue[kept++] = ctx->queue[i];
  }
  ctx->queue_count = kept;
+ for (int i = 0; i < XZ_SHART_FILE_LANES; i++) if (ctx->file[i].slot == slot) ctx->file[i].pending = 0;
 }
 
 void xz_shart_invalidate_slot(struct xz_shart *ctx, int slot) {
@@ -594,6 +667,33 @@ enum xz_shart_status xz_shart_query(struct xz_shart *ctx, int slot, uint64_t gen
 done:
  pthread_mutex_unlock(&ctx->lock);
  return status;
+}
+
+void xz_shart_on_file(struct xz_shart *ctx, xz_shart_file_fn on_file, void *user) {
+ if (!ctx) return;
+ pthread_mutex_lock(&ctx->lock);
+ ctx->on_file = on_file;
+ ctx->file_user = user;
+ pthread_mutex_unlock(&ctx->lock);
+}
+
+int xz_shart_file(struct xz_shart *ctx, int lane, int slot, const char *usb_root, const char *artwork_rel,
+                  const uint64_t cookie[2]) {
+ if (!ctx || lane < 0 || lane >= XZ_SHART_FILE_LANES || slot < 0 || slot > 1 || !cookie ||
+     !usb_root || !usb_root[0] || !artwork_rel || !artwork_rel[0]) return -1;
+ size_t root = strlen(usb_root), rel = strlen(artwork_rel);
+ if (root >= PATH_MAX_LEN || rel >= REL_MAX_LEN) return -1;
+ if (pthread_mutex_trylock(&ctx->lock) != 0) return -2;
+ struct file_req *f = &ctx->file[lane];
+ memcpy(f->usb_root, usb_root, root + 1);
+ memcpy(f->rel, artwork_rel, rel + 1);
+ f->cookie[0] = cookie[0];
+ f->cookie[1] = cookie[1];
+ f->slot = slot;
+ f->pending = 1;
+ xz_wake_set(&ctx->wake);
+ pthread_mutex_unlock(&ctx->lock);
+ return 0;
 }
 
 uint64_t xz_shart_revision(const struct xz_shart *ctx) {
