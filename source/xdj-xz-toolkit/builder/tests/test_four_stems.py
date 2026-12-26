@@ -27,7 +27,7 @@ class CheckerJob(QuietJob):
     """Answers for xz-overcue-check --stem; verify_four_stems.py runs the real one."""
 
     def __init__(self):
-        self.checked, self.fail, self.cancel_at = [], None, None
+        self.checked, self.fail, self.cancel_at, self.frames = [], None, None, FRAMES
 
     def progress(self, stage, message, **details):
         if stage == self.cancel_at:
@@ -37,7 +37,7 @@ class CheckerJob(QuietJob):
         self.checked.append(Path(argv[2]).name)
         if self.fail == Path(argv[2]).name:
             raise RuntimeError("Stem file failed the player's Ogg Vorbis check.")
-        return json.dumps({'verified': True, 'frames': FRAMES})
+        return json.dumps({'verified': True, 'frames': self.frames})
 
 
 def packed(folder, seed=0):
@@ -179,6 +179,14 @@ class PublishTests(UsbCase):
         self.assertNotEqual(new, old)
         self.assertEqual(self.folders(), sorted([kept, new]))
 
+    def test_a_set_that_cannot_take_its_place_gives_it_back(self):
+        track = self.track('Track.wav', b'original audio' * 9000)
+        self.publish(track)
+        before = self.snapshot()
+        with patch.object(four_stems, '_place', side_effect=OSError('No space left on device')), self.assertRaisesRegex(OSError, 'No space'):
+            self.publish(track, seed=9)
+        self.assertEqual(self.snapshot(), before)
+
     def test_a_copy_of_the_older_file_keeps_its_set(self):
         track, copy = self.track('Track.wav', b'first tags' * 9000), self.track('Copy.wav', b'first tags' * 9000)
         old = self.publish(track)['set']
@@ -232,7 +240,18 @@ class PublishTests(UsbCase):
         with self.assertRaisesRegex(RuntimeError, 'Ogg Vorbis'):
             self.publish(track)
         self.assertEqual(self.snapshot(), before)
-        self.job.fail = None
+        self.job.fail, self.job.frames = None, FRAMES - 1
+        with self.assertRaisesRegex(ValueError, 'length'):
+            self.publish(track)
+        self.assertEqual(self.snapshot(), before)
+        self.job.frames = FRAMES
+        def flipped(pairs, job, copy=writer.copy_with_progress):
+            copy(pairs, job)
+            data = pairs[0][1].read_bytes()
+            pairs[0][1].write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+        with patch.object(writer, 'copy_with_progress', flipped), self.assertRaisesRegex(ValueError, 'changed while'):
+            self.publish(track)
+        self.assertEqual(self.snapshot(), before)
         for stage in ('pack', 'verify'):
             self.job.cancel_at = stage
             with self.assertRaises(Cancelled):
@@ -318,7 +337,7 @@ class CoexistenceTests(UsbCase):
         for action in (lambda: four_stems.check_writable(self.usb, track[0], track[1], track[2]), lambda: self.publish(track)):
             with self.assertRaisesRegex(ValueError, writer.REFUSAL[:20]):
                 action()
-            self.assertEqual({k: v for k, v in self.snapshot().items() if not k.startswith('STEMS')}, before)
+            self.assertEqual(self.snapshot(), before)
 
     def test_a_run_cut_before_the_index_change_is_finished_without_separating_again(self):
         track = self.track('Track.wav', b'original audio' * 9000)
