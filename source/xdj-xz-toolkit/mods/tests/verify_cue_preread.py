@@ -87,7 +87,7 @@ MUTANTS = {
     'jump-reads-the-file': ('extra_player.c', 'if (slot >= 0) { r->slot = slot; return 0; }', '(void)slot;', b'decoded for the point at'),
     'never-planned': ('extra_player.c', ' preread_plan(d, now);\n', ' (void)preread_plan;\n', b'timeout'),
     'old-track-still-counts': ('cue_preread.h', ' || s->serial != b->track->serial ||\n      from', ' ||\n      from', b'xz_preread_copy(&bank, (int64_t)cue[2], 16, slot) < 0'),
-    'no-hold-at-stop': ('extra_player.c', 'if(d->preread.track)atomic_store_explicit(&d->preread.track->hold,1,memory_order_release);\n', '\n',
+    'no-hold-at-stop': ('extra_player.c', 'atomic_store_explicit(&d->preread.track->hold,1,memory_order_release);\n', '\n',
                         b'atomic_load(&second_opens) == answer[1].opens'),
 }
 

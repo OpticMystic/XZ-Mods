@@ -246,6 +246,8 @@ enum { SH_KEY_SYNC_BLINK_MS=500 };
 static inline int sh_key_sync_lit(uint32_t clock_ms) { return !((clock_ms/SH_KEY_SYNC_BLINK_MS)&1); }
 /* NEEDLE LOCK holds for this deck now: set, and the deck plays (shell_play.c). */
 int sh_needle_locked(const struct xz_shell_model *, const struct xz_shell_deck *);
+void sh_play_prepare(void);
+void sh_wave_prepare(void);
 /* BROWSE with its category rail holding the encoder (shell_browse.c). */
 int sh_browse_at_root(const struct xz_shell *);
 /* Waveforms (shell_wave.c). A lane is mirrored about the middle of r, amp px each way at full scale;

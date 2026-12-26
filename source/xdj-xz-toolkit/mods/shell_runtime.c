@@ -6154,8 +6154,12 @@ int xz_shell_runtime_follow_interface(int modern) {
   * depends on candidate(eligible,theme). No wave request is needed by the native clock publisher. */
  return __atomic_load_n(&enabled,__ATOMIC_ACQUIRE)?0:xz_shell_runtime_start();
 }
+extern void sh_play_prepare(void) __attribute__((weak));
+extern void sh_wave_prepare(void) __attribute__((weak));
 static int start_locked(void) {
  if(__atomic_load_n(&enabled,__ATOMIC_ACQUIRE))return 0;
+ if(sh_play_prepare)sh_play_prepare();
+ if(sh_wave_prepare)sh_wave_prepare();
  /* Load by id is on unless XZ_MODS_SHELL_LOAD_BY_ID=0 (proven on the deck for USB2; see SHELL_LOAD_CHECK). */
  {const char *v=getenv("XZ_MODS_SHELL_LOAD_BY_ID");load_enabled=!(v&&!strcmp(v,"0"));}debug=flag("XZ_MODS_SHELL_DEBUG");{const char *v=getenv("XZ_MODS_STOCK_EDITS");stock_edits=!v?1:!strcmp(v,"0")?0:!strcmp(v,"1")?2:1;}
  next_present=(uint64_t(*)(void))dlsym(RTLD_DEFAULT,"xz_receiver_next_present_us_v1");

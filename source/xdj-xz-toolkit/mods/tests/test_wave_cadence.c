@@ -107,7 +107,6 @@ int xz_native_position_clock_read_timed(xz_arcade_memory_read r,void *p,unsigned
    scheduling, frame-time selection, and renderer are unchanged own C. */
 void xz_shell_model_set_input(struct xz_shell_model_storage *s,int d,const struct xz_shell_deck *i,unsigned kind){(void)s;(void)kind;if(i&&d>=0&&d<2)platter_input[d]=i->platter_held;}
 void xz_shell_model_set_wave(struct xz_shell_model_storage *s,int d,const struct xz_shell_column *a,size_t n,uint32_t span,const struct xz_shell_column *b,size_t bn,uint32_t bs){(void)s;(void)d;(void)a;(void)n;(void)span;(void)b;(void)bn;(void)bs;}
-void xz_shell_model_set_stems_partial(struct xz_shell_model_storage *s,int d,const struct xz_shell_column *a,const uint8_t *v,size_t n,uint32_t span){(void)s;(void)d;(void)a;(void)v;(void)n;(void)span;}
 void xz_shell_model_set_stems(struct xz_shell_model_storage *s,int d,const struct xz_shell_column *a,size_t n,uint32_t span){(void)s;(void)d;(void)a;(void)n;(void)span;}
 void xz_shell_model_set_stems_partial(struct xz_shell_model_storage *s,int d,const struct xz_shell_column *a,const uint8_t *v,size_t n,uint32_t span){(void)s;(void)d;(void)a;(void)v;(void)n;(void)span;}
 unsigned xz_shell_model_refresh(struct xz_shell_model *m,struct xz_shell_model_storage *s,xz_shell_read_fn r,uint32_t at){

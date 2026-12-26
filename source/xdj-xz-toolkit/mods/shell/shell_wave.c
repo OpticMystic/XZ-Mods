@@ -10,6 +10,7 @@
 #include "shell_internal.h"
 #include "shell_axis.h"
 #include "../ui/deck_colour.h"
+#include "../xz_draw_slots.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -90,20 +91,28 @@ static void band_max(const struct xz_shell_wave *w, uint32_t from, uint32_t to, 
  }
  out[0]=low;out[1]=mid;out[2]=high;
 }
-static const int16_t *scale_table_for(int size) {
- enum { SCALE_CACHE=4 };
- static _Thread_local struct { int valid,size; int16_t table[256]; } cache[SCALE_CACHE];
- static _Thread_local unsigned next_slot;
- for(int i=0;i<SCALE_CACHE;i++)if(cache[i].valid&&cache[i].size==size)return cache[i].table;
- int slot=(int)(next_slot++&(SCALE_CACHE-1));
- int16_t *t=cache[slot].table;
+enum { SCALE_CACHE=4 };
+struct wave_scale_cache {
+ struct { int valid,size; int16_t table[256]; } entry[SCALE_CACHE];
+ unsigned next_slot;
+};
+XZ_DRAW_SLOT_POOL(struct wave_scale_cache, wave_scale_cache)
+void sh_wave_prepare(void) { wave_scale_cache_prepare(1); }
+static void scale_table_fill(int size, int16_t *t) {
  if(size<=0){for(int v=0;v<256;v++)t[v]=(int16_t)(v*size/255);}
  else{
   int q=0,rem=0;t[0]=0;
   for(int v=1;v<256;v++){rem+=size;while(rem>=255){rem-=255;q++;}t[v]=(int16_t)q;}
  }
- cache[slot].size=size;cache[slot].valid=1;
- return t;
+}
+static const int16_t *scale_table_for(int size, int16_t fallback[256]) {
+ struct wave_scale_cache *c=wave_scale_cache();
+ if(!c){scale_table_fill(size,fallback);return fallback;}
+ for(int i=0;i<SCALE_CACHE;i++)if(c->entry[i].valid&&c->entry[i].size==size)return c->entry[i].table;
+ int slot=(int)(c->next_slot++&(SCALE_CACHE-1));
+ scale_table_fill(size,c->entry[slot].table);
+ c->entry[slot].size=size;c->entry[slot].valid=1;
+ return c->entry[slot].table;
 }
 
 /* 65536/sum for the sum of three stems, 1..765. */
@@ -205,7 +214,8 @@ static void lane_range(struct lane_sampler *s,uint64_t *from,uint64_t *to){
 static void wave_lane_axis(struct xz_canvas c, struct xz_shell_rect r, int amp, const struct xz_shell_wave *w, enum xz_shell_wave_color mode, int64_t first_px, struct sh_wave_axis axis) {
  struct span_canvas s;
  if(!w->columns||!w->count||!w->span_ms||axis.pps<=0||!clip(c,r.x,r.y,r.w,r.h,&s))return;
- const int16_t *scale=scale_table_for(amp);
+ int16_t scale_fb[256];
+ const int16_t *scale=scale_table_for(amp,scale_fb);
  int cy=r.y+r.h/2;
  int64_t source_start=sh_axis_px(axis,0),start=first_px+s.x0-r.x;
  if(start<source_start)start=source_start;
@@ -225,7 +235,8 @@ void sh_wave_lane(struct xz_canvas c, struct xz_shell_rect r, int amp, const str
 void sh_wave_overview(struct xz_canvas c, struct xz_shell_rect r, const struct xz_shell_wave *w, enum xz_shell_wave_color mode, int played_x) {
  struct span_canvas s;
  if(!w->columns||!w->count||r.w<=0||!clip(c,r.x,r.y,r.w,r.h,&s))return;
- const int16_t *scale=scale_table_for(r.h);
+ int16_t scale_fb[256];
+ const int16_t *scale=scale_table_for(r.h,scale_fb);
  uint64_t cpp=((uint64_t)w->count<<16)/(uint64_t)r.w;
  if(!cpp)cpp=1;
  for(int x=s.x0;x<s.x1;x++){
@@ -329,7 +340,8 @@ static void stem_lane(const struct xz_shell_model *m, const struct xz_shell_deck
  struct span_canvas s;
  if(axis.pps<=0||!clip(c,r.x,r.y,r.w,r.h,&s))return;
  struct stem_ink k;stem_inks(m,d,0,&k);
- const int16_t *scale=scale_table_for(amp);
+ int16_t scale_fb[256];
+ const int16_t *scale=scale_table_for(amp,scale_fb);
  int cy=r.y+r.h/2,prev[3]={-1,-1,-1};
  int64_t source_start=sh_axis_px(axis,0),start=first_px+s.x0-r.x;
  if(start<source_start)start=source_start;
@@ -368,7 +380,8 @@ static void stem_overview(const struct xz_shell_model *m, const struct xz_shell_
  struct span_canvas s;
  if(r.w<=0||!clip(c,r.x,r.y,r.w,r.h,&s))return;
  struct stem_ink k[2];stem_inks(m,d,0,&k[0]);stem_inks(m,d,1,&k[1]);
- const int16_t *scale=scale_table_for(r.h);
+ int16_t scale_fb[256];
+ const int16_t *scale=scale_table_for(r.h,scale_fb);
  uint64_t cpp=((uint64_t)w->count<<16)/(uint64_t)r.w;
  if(!cpp)cpp=1;
  int have_fb=valid&&sh_has(d,XZ_SHELL_F_OVERVIEW)&&d->overview.columns&&d->overview.count;

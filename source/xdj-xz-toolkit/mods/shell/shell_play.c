@@ -18,6 +18,7 @@
 #include "../ui/ram_notice.h"
 #include "../ui/rec_mark.h"
 #include "../ui/tempo_text.h"
+#include "../xz_draw_slots.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -1057,7 +1058,11 @@ struct ov_cache_entry {
  struct ov_cache_key key;
  uint16_t pixels[OV_CACHE_W*OV_CACHE_H];
 };
-static _Thread_local struct ov_cache_entry ov_cache[XZ_SHELL_DECKS];
+struct ov_cache_bank {
+ struct ov_cache_entry deck[XZ_SHELL_DECKS];
+};
+XZ_DRAW_SLOT_POOL(struct ov_cache_bank, ov_cache_bank)
+void sh_play_prepare(void) { ov_cache_bank_prepare(1); }
 static uint32_t wave_fingerprint(const struct xz_shell_wave *w) {
  uint32_t h=2166136261u^w->count;
  if(!w->columns||!w->count)return h;
@@ -1097,7 +1102,8 @@ static void render_overview(const struct play_layout *L, const struct xz_shell *
  int use_stems=loaded&&wmode==XZ_SHELL_WAVE_STEMS&&sh_stem_wave_ready(d);
  int cacheable=loaded&&(unsigned)deck<XZ_SHELL_DECKS&&ov.w>0&&ov.w<=OV_CACHE_W&&ov.h>1&&ov.h<=OV_CACHE_H&&
   (use_stems?!d->stems_valid:(sh_has(d,XZ_SHELL_F_OVERVIEW)&&d->overview.columns&&d->overview.count));
- if(cacheable){
+ struct ov_cache_bank *ov_bank=cacheable?ov_cache_bank():NULL;
+ if(ov_bank){
   const struct xz_shell_wave *w=use_stems?&d->stems:&d->overview;
   int ph_rel=ph<ov.x?-1:ph>ov.x+ov.w?ov.w:ph-ov.x;
   struct ov_cache_key key={0};
@@ -1108,7 +1114,7 @@ static void render_overview(const struct play_layout *L, const struct xz_shell *
    key.stem_muted=sh_has(d,XZ_SHELL_F_STEM_MUTE)?(d->stem_muted&7):0;
    for(int i=0;i<3;i++)key.colors[i]=sh_stem_bright(m,i);
   }else for(int i=0;i<3;i++)key.colors[i]=m->wave_band_rgb[i];
-  struct ov_cache_entry *e=&ov_cache[deck];
+  struct ov_cache_entry *e=&ov_bank->deck[deck];
   if(!e->valid||memcmp(&e->key,&key,sizeof key)!=0){
    struct xz_canvas tmp={e->pixels,(size_t)ov.w,ov.w,ov.h,c.theme};
    xz_rect(tmp,0,0,ov.w,ov.h,SH_BLACK);
