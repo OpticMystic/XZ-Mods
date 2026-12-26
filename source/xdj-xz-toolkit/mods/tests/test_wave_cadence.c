@@ -77,10 +77,13 @@ int xz_read_memory(uint32_t a,void *p,size_t n){(void)a;(void)p;(void)n;return -
 /* The shell reads stock positions through the timed position clock, which brackets the source read with the
    caller's observation clock. Here the read takes its cost, then the position is sampled at one instant that is
    both ends of the bracket, stamped by the runtime's own clock (which reads fake_us). */
+static int platter_observed,platter_state,platter_input[2];
 int xz_native_position_clock_read_timed(xz_arcade_memory_read r,void *p,unsigned d,struct xz_arcade_track_clock *c,xz_arcade_observation_clock stamp,void *clock_ctx){
  (void)r;(void)p;fake_us+=(unsigned)read_cost[d]*1000u;memset(c,0,sizeof *c);
  uint32_t at=(uint32_t)(fake_us/1000u);if(coarse_native)at=1000+(at-1000)/66*66;
  c->position_ms=(uint32_t)source_at((int)d,at);c->speed=(float)rate_at((int)d)/1e6f;c->playing=native_moving;c->track=d+1;
+ if(platter_observed)c->observed|=XZ_ARCADE_CLOCK_PLATTER;
+ c->platter_held=(unsigned)platter_state;
  /* As the stock engine reports it: 44.1 kHz frames (the shell steps its position from these). */
  c->position_frames=(uint32_t)((uint64_t)c->position_ms*441u/10u);
  if(native_ok&&stamp)c->position_observed_begin_us=c->position_observed_end_us=stamp(clock_ctx);
@@ -88,9 +91,10 @@ int xz_native_position_clock_read_timed(xz_arcade_memory_read r,void *p,unsigned
 }
 /* Producer seams only. The complete refresh, clock conversion, smoother,
    scheduling, frame-time selection, and renderer are unchanged own C. */
-void xz_shell_model_set_input(struct xz_shell_model_storage *s,int d,const struct xz_shell_deck *i,unsigned kind){(void)s;(void)d;(void)i;(void)kind;}
+void xz_shell_model_set_input(struct xz_shell_model_storage *s,int d,const struct xz_shell_deck *i,unsigned kind){(void)s;(void)kind;if(i&&d>=0&&d<2)platter_input[d]=i->platter_held;}
 void xz_shell_model_set_wave(struct xz_shell_model_storage *s,int d,const struct xz_shell_column *a,size_t n,uint32_t span,const struct xz_shell_column *b,size_t bn,uint32_t bs){(void)s;(void)d;(void)a;(void)n;(void)span;(void)b;(void)bn;(void)bs;}
 void xz_shell_model_set_stems(struct xz_shell_model_storage *s,int d,const struct xz_shell_column *a,size_t n,uint32_t span){(void)s;(void)d;(void)a;(void)n;(void)span;}
+void xz_shell_model_set_stems_partial(struct xz_shell_model_storage *s,int d,const struct xz_shell_column *a,const uint8_t *v,size_t n,uint32_t span){(void)s;(void)d;(void)a;(void)v;(void)n;(void)span;}
 unsigned xz_shell_model_refresh(struct xz_shell_model *m,struct xz_shell_model_storage *s,xz_shell_read_fn r,uint32_t at){
  (void)s;(void)r;fake_us+=(unsigned)model_cost*1000u;memset(m,0,sizeof *m);m->clock_ms=at;
  for(int d=0;d<2;d++){
@@ -246,6 +250,12 @@ int main(int argc,char **argv){
   reset();wave_job[0].request.track_id=1164;wave_job[0].request.device_kind=3;
   wave_job[0].request.media.generation=usb[1].generation-1;refresh_locked(1000,&in);
   check(!(model.deck[0].known&K(WAVE)),"USB replacement invalidates cached waveform immediately");
+  /* The platter hold NEEDLE LOCK asks about reaches the model only with its evidence. */
+  for(int seen=0;seen<2;seen++)for(int held=0;held<2;held++){
+   reset();platter_observed=seen;platter_state=held;platter_input[0]=platter_input[1]=-1;refresh_locked(1000,&in);
+   check(platter_input[0]==(seen&&held)&&platter_input[1]==(seen&&held),"platter hold reaches both stock decks' model input");
+  }
+  platter_observed=platter_state=0;
   printf("%s waveform retention checks=%u failures=%u\n",failures?"RED":"PASS",checks,failures);return !!failures;
  }
 

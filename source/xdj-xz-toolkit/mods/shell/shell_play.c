@@ -1516,9 +1516,10 @@ static size_t activate(struct xz_shell *u, int deck, struct xz_shell_action out[
  u->deck=deck;
  return emit(out,n,(struct xz_shell_action){XZ_SHELL_ACT_ACTIVE_DECK,deck,0,0});
 }
-/* NEEDLE LOCK (XZ manual p.123): while LOCK is set the overview searches only on a paused deck. */
+/* NEEDLE LOCK (XZ manual pp.63, 123): while LOCK is set the overview searches only on a paused deck, or on one held
+   by the platter in VINYL mode, as stock's own handler does. */
 int sh_needle_locked(const struct xz_shell_model *m, const struct xz_shell_deck *d) {
- return m->settings.needle_lock_known&&m->settings.needle_lock&&sh_has(d,XZ_SHELL_F_PLAYING)&&d->playing;
+ return m->settings.needle_lock_known&&m->settings.needle_lock&&sh_has(d,XZ_SHELL_F_PLAYING)&&d->playing&&!d->platter_held;
 }
 static size_t seek(struct xz_shell *u, const struct xz_shell_model *m, int deck, int x, struct xz_shell_action out[XZ_SHELL_ACTIONS], size_t n) {
  const struct xz_shell_deck *d=&m->deck[deck];
