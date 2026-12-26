@@ -37,6 +37,7 @@ extern void xz_extra_decks_native_master_selected(unsigned native_deck);
 extern int xz_mods_takeover_v1(void);
 extern void xz_shell_runtime_notice(const char *text) __attribute__((weak));
 extern int xz_shell_runtime_owns(void) __attribute__((weak));
+extern int xz_shell_runtime_double(int deck) __attribute__((weak));
 extern void xz_shell_runtime_native_input(int side,uint32_t monotonic_ms) __attribute__((weak));
 extern void xz_shell_runtime_native_contact(int side,uint32_t monotonic_ms,int pressed) __attribute__((weak));
 extern const char *xz_ui_runtime_build_label(void) __attribute__((weak)); /* ui_runtime.c: "0.6.1 r90" */
@@ -497,6 +498,13 @@ static int deck_outcome(const struct xz_ds_outcome *outcome, int left, int right
     return outcome->verdict != XZ_DS_PASS && !outcome->also_stock;
 }
 
+/* Instant Doubles on a side driving DECK 1/2: 1 when DECK 3/4 is the master, so the copy is made for stock (shell_runtime.h). */
+static int stock_deck_doubles(const struct xz_ds_outcome *outcome,int side,int on_extra,uint16_t code,unsigned op,int shift){
+    return xz_shell_runtime_double&&
+        xz_deck_select_stock_doubles(outcome,on_extra,code,op,shift,xz_shell_runtime_owns&&xz_shell_runtime_owns())&&
+        xz_shell_runtime_double(side);
+}
+
 static int deck_route(void *self, const void *input) {
     struct xz_ds_key key;
     if (!xz_ds_key_decode(self, input, &key)) return 0;
@@ -521,6 +529,7 @@ static int deck_route(void *self, const void *input) {
         (left?1u:0u)|(right?2u:0u)|(route.route_up?4u:0u)|(route.available?8u:0u),input_ms);
     if(outcome.verdict==XZ_DS_PASS&&key.code==0x4306&&key.op<=3&&xz_shell_runtime_native_contact)
         xz_shell_runtime_native_contact(key.side,input_ms,key.op==0);
+    if(stock_deck_doubles(&outcome,key.side,key.side?right:left,key.code,key.op,key.shift))return 1;
     int r = deck_outcome(&outcome, left, right, route.available, key.code);
     if (outcome.toggled) (void)xz_extra_decks_snapshot(&feedback);
     return r;
@@ -581,6 +590,7 @@ int xz_runtime_deck_global_key(uint16_t code, unsigned channel, unsigned operati
         }
         return to == XZ_DS_LOAD_SHELL ? XZ_RUNTIME_KEY_SHELL_LOAD + side : to == XZ_DS_LOAD_SWALLOW;
     }
+    if(stock_deck_doubles(&outcome,(int)channel-1,channel==1?left:right,code,operation,0))return 1;
     int r = deck_outcome(&outcome, left, right, route.available, code);
     if (outcome.toggled) (void)xz_extra_decks_snapshot(&feedback);
     return r;
@@ -673,6 +683,7 @@ int xz_runtime_deck_global_input(void *self, const void *input) {
         (left?1u:0u)|(right?2u:0u)|(route.route_up?4u:0u)|(route.available?8u:0u),input_ms);
     if(outcome.verdict==XZ_DS_PASS&&key.code==0x4306&&key.op<=3&&xz_shell_runtime_native_contact)
      xz_shell_runtime_native_contact(key.side,input_ms,key.op==0);
+    if(stock_deck_doubles(&outcome,key.side,key.side?right:left,key.code,key.op,key.shift))return 1;
     return deck_outcome(&outcome,left,right,route.available,key.code);
 }
 

@@ -57,6 +57,9 @@ void xz_shell_runtime_stop(void);
    CLASSIC. The stop happens off the caller's thread; drawing ends at once. Safe under the UI lock. */
 int xz_shell_runtime_follow_interface(int modern);
 /* ui_runtime.c's key hook: TRACK SEARCH 0x4212/0x4213 and the jog 0x4305 of a side driving DECK 1/2. 1 = taken. */
+/* Instant Doubles asked for on DECK 1/2 (deck 0/1): 1 when a DECK 3/4 is the sync master and its track is on its way to
+   that deck, so stock must not see the key; 0 when the copy is stock's own (its master is DECK 1/2, or none). */
+int xz_shell_runtime_double(int deck);
 int xz_shell_runtime_track_search(uint16_t code, unsigned channel, unsigned op, int32_t delta);
 /* Lock-free: the shell owns the screen now. */
 int xz_shell_runtime_owns(void);

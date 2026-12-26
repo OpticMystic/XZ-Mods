@@ -451,6 +451,33 @@ static void test_load_routes(void) {
   assert(o.verdict==XZ_DS_DELIVER&&o.event.kind==XZ_EXTRA_IN_INSTANT_DOUBLES);
   xz_deck_select_global_key(&d,2,XZ_DS_KEY_LOAD,2,now);
  }
+ /* Stock's key input sends the second press as operation 1 (unit, r130): Instant Doubles on the software deck, never on
+    the stock deck of that side, whichever way the first press went; its release is swallowed with it. */
+ {
+ struct xz_ds_outcome o;
+ for(int side=0;side<2;side++)for(size_t r=0;r<sizeof(routes)/sizeof(routes[0]);r++){
+  unsigned channel=(unsigned)side+1;reset(1);assert(double_press(side));
+  assert(xz_deck_select_global_key(&d,channel,XZ_DS_KEY_LOAD,0,now).verdict==XZ_DS_LOAD);
+  xz_deck_select_load_route(&d,side,routes[r]);xz_deck_select_global_key(&d,channel,XZ_DS_KEY_LOAD,2,now+50);
+  o=xz_deck_select_global_key(&d,channel,XZ_DS_KEY_LOAD,1,now+200);
+  assert(o.verdict==XZ_DS_DELIVER&&o.event.kind==XZ_EXTRA_IN_INSTANT_DOUBLES&&o.event.deck==side&&o.event.pressed);
+  assert(!xz_deck_select_stock_doubles(&o,1,XZ_DS_KEY_LOAD,1,0,0));
+  assert(xz_deck_select_global_key(&d,channel,XZ_DS_KEY_LOAD,2,now+250).verdict==XZ_DS_SWALLOW);
+  assert(xz_deck_select_global_key(&d,channel,XZ_DS_KEY_LOAD,1,now+300).verdict==XZ_DS_PASS); /* the pair is used up */
+ }
+ /* On a side driving DECK 1/2 the same two keys pass to stock, and are the ones that ask for Instant Doubles there. */
+ reset(1);
+ for(unsigned channel=1;channel<=2;channel++){
+  assert(xz_deck_select_global_key(&d,channel,XZ_DS_KEY_LOAD,0,now).verdict==XZ_DS_PASS);xz_deck_select_global_key(&d,channel,XZ_DS_KEY_LOAD,2,now);
+  o=xz_deck_select_global_key(&d,channel,XZ_DS_KEY_LOAD,1,now);assert(o.verdict==XZ_DS_PASS);
+  assert(xz_deck_select_stock_doubles(&o,0,XZ_DS_KEY_LOAD,1,0,0)&&!xz_deck_select_stock_doubles(&o,0,XZ_DS_KEY_LOAD,1,0,1));
+  assert(!xz_deck_select_stock_doubles(&o,0,XZ_DS_KEY_LOAD,0,0,0)&&!xz_deck_select_stock_doubles(&o,1,XZ_DS_KEY_LOAD,1,0,0));
+  struct xz_ds_key k={.side=(int)channel-1,.code=0x4313,.op=0};assert(xz_deck_select_key(&d,&k,now).verdict==XZ_DS_PASS);
+  k.op=1;o=xz_deck_select_key(&d,&k,now+1000);
+  assert(o.verdict==XZ_DS_PASS&&xz_deck_select_stock_doubles(&o,0,k.code,k.op,0,1)&&!xz_deck_select_stock_doubles(&o,0,k.code,k.op,1,1));
+  k.op=2;assert(xz_deck_select_key(&d,&k,now+1100).verdict==XZ_DS_PASS);
+ }
+ }
  /* A route given with no LOAD down changes nothing. */
  reset(1);
  assert(double_press(LEFT));

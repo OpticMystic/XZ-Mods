@@ -176,6 +176,10 @@ uint32_t xz_xp_jog_content_epoch(int deck); /* process-lifetime atomic acquire; 
 uint32_t xz_xp_revision(const struct xz_xp_players *); /* atomic, no locks/IO */
 /* Install only before starting workers. The callback copies a publisher-owned cache; no native I/O. */
 void xz_xp_set_native_sync_clock(struct xz_xp_players *,int (*)(struct xz_sync_native_snapshot *));
+/* The native master's clock together with the track it plays (the same cache), for Instant Doubles from DECK 1/2.
+   Without it Instant Doubles copies the other software deck only. Install only before starting workers. */
+struct xz_sync_native_load;
+void xz_xp_set_native_source(struct xz_xp_players *,int (*)(struct xz_sync_native_snapshot *,struct xz_sync_native_load *));
 /* Install before workers start. Read runs only during load; write must enqueue. */
 void xz_xp_set_ram_service(struct xz_xp_players *, const struct xz_ram_player_service *);
 void xz_xp_set_source_generation(struct xz_xp_players *, uint64_t (*)(unsigned));

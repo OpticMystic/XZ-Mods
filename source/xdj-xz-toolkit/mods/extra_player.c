@@ -486,6 +486,7 @@ struct xz_xp_players {
  atomic_int auto_cue_level; /* UTILITY AUTO CUE LEVEL getter value +1: 1..8 = -78..-36 dB, 9 MEMORY; 0 unread = MEMORY */
  atomic_int vinyl_speed_mode; /* UTILITY VINYL SPEED ADJUST: 0 TOUCH & RELEASE, 1 TOUCH (pre-poll default), 2 RELEASE */
  int (*native_sync_clock)(struct xz_sync_native_snapshot *);
+ int (*native_source)(struct xz_sync_native_snapshot *, struct xz_sync_native_load *);
  xz_cue_read_fn cue_read;xz_cue_write_fn cue_write;
  struct sync_clock clock[XZ_EXTRA_DECKS]; /* copies only, protected by publish_lock */
  xz_usb_position sync_position;
@@ -667,6 +668,9 @@ void xz_xp_set_master_observer(struct xz_xp_players *p,xz_master_observer observ
 }
 void xz_xp_set_native_sync_clock(struct xz_xp_players *p,int (*read)(struct xz_sync_native_snapshot *)){
  if(p&&!p->threads)p->native_sync_clock=read;
+}
+void xz_xp_set_native_source(struct xz_xp_players *p,int (*read)(struct xz_sync_native_snapshot *,struct xz_sync_native_load *)){
+ if(p&&!p->threads)p->native_source=read;
 }
 void xz_xp_set_ram_service(struct xz_xp_players *p,const struct xz_ram_player_service *ram){
  if(p&&!p->threads)p->ram=ram?*ram:(struct xz_ram_player_service){0};
@@ -2418,6 +2422,83 @@ static void submit_async_load(struct xz_xp_players *p, struct deck *d, const str
  if (old_order) xz_extra_order_release(old_order);
  if (old_done) free_prepared_load(old_done);
 }
+/* Instant Doubles (manual p.65). Stock copies the sync master's track (Sentinel, firmware 1.26 0xae324: GetSyncMasterPlayerNo),
+   or the other local deck's when the pressed deck is the master itself; the copy starts at the source's position, playing if it
+   plays, forward, without its loop. Here the master may be DECK 1/2 (DOUBLES_NATIVE) or the other software deck; with no
+   master the other software deck is copied, as before. */
+#define DOUBLES_NATIVE (-1)
+struct doubles_state {
+ double at_ms, rate;
+ int32_t tempo_x100;
+ int tempo_range, reverse, playing;   /* tempo_range 0: the smallest range that holds tempo_x100 */
+ int loop; uint64_t loop_in, loop_out;
+};
+static int doubles_from_native(struct xz_xp_players *p) {
+ if (!p->native_source) return 0;
+ if (p->master_observer) {
+  struct xz_master_observation actual;
+  copy_master(p, &actual);
+  return actual.deck == 0 || actual.deck == 1;
+ }
+ struct xz_sync_native_snapshot clock; struct xz_sync_native_load load;
+ return atomic_load(&p->sync_master) < 0 && p->native_source(&clock, &load);
+}
+/* The master's track as a LOAD for this deck; 0 while the master is changing its track or plays one that is not on a USB stick. */
+static int doubles_native_load(struct xz_xp_players *p, const struct deck *d, struct xz_extra_deck_event *out) {
+ struct xz_sync_native_snapshot clock; struct xz_sync_native_load load;
+ memset(out, 0, sizeof *out);
+ if (!p->native_source(&clock, &load)) return 0;
+ out->kind = XZ_EXTRA_IN_LOAD; out->pressed = 1;
+ out->load.source = load.source; out->load.track_id = load.track_id;
+ out->load.media_generation = load.media_generation; out->load.route_epoch = d->epoch;
+ return 1;
+}
+/* Where the source is now, or 0 when it no longer holds the track that was loaded for the copy. */
+static int doubles_read(struct xz_xp_players *p, const struct xz_extra_deck_event *e, int peer, uint32_t revision,
+                        struct doubles_state *out) {
+ memset(out, 0, sizeof *out);
+ if (peer == DOUBLES_NATIVE) {
+  struct xz_sync_native_snapshot clock; struct xz_sync_native_load load;
+  if (!p->native_source || !p->native_source(&clock, &load) || load.source != e->load.source || load.track_id != e->load.track_id ||
+      load.media_generation != e->load.media_generation) return 0;
+  /* The clock is read every 33 ms. One that has stood for longer than a second no longer says where the deck is. */
+  uint32_t age = p->env.now_ms() - clock.captured_ms;
+  if (age > 1000u) return 0;
+  out->at_ms = clock.position_frames / 44.1;
+  if (clock.playing) out->at_ms += ((double)age - (double)clock.output_latency_us / 1000.) * (double)clock.speed;
+  out->rate = (double)clock.speed; out->tempo_x100 = (int32_t)lround((out->rate - 1.) * 10000.);
+  out->playing = clock.playing;
+  return 1;
+ }
+ pthread_mutex_lock(&p->publish_lock);
+ struct xz_extra_deck_event current = p->duplicate_source[peer];
+ struct xz_extra_deck view = p->view[peer];
+ out->rate = p->duplicate_rate[peer];
+ out->loop_in = p->duplicate_loop_in[peer]; out->loop_out = p->duplicate_loop_out[peer];
+ pthread_mutex_unlock(&p->publish_lock);
+ if (!view.loaded || view.timeline.load_revision != revision || current.load.source != e->load.source ||
+     current.load.track_id != e->load.track_id || current.load.media_generation != e->load.media_generation ||
+     current.load.route_epoch != e->load.route_epoch) return 0;
+ out->at_ms = view.elapsed_ms;
+ uint32_t now = p->env.now_ms();
+ if ((uint32_t)(now - view.timeline.at_ms) <= 150u) xz_extra_project_ms_limit(&view, now, 150u, &out->at_ms);
+ out->tempo_range = view.tempo_range; out->tempo_x100 = view.tempo_x100; out->reverse = view.reverse;
+ out->playing = view.playing || view.held_playing; out->loop = view.loop.active;
+ return 1;
+}
+static void doubles_take(struct deck *d, const struct doubles_state *from, uint32_t now) {
+ int range = from->tempo_range ? from->tempo_range : d->tempo_range;
+ if (!from->tempo_range) while (abs(from->tempo_x100) > range * 100 && range < 100) range = range < 10 ? 10 : range < 16 ? 16 : 100;
+ d->tempo_range = range; d->tempo_x100 = from->tempo_x100; d->tempo_revision++;
+ d->tempo_position = (int32_t)((int64_t)d->tempo_x100 * XZ_EXTRA_TEMPO_SPAN / (d->tempo_range * 100));
+ d->tempo_reset = 0; d->tempo_fader_known = 0;
+ d->reverse = from->reverse; d->sync_rate = from->rate; d->sync_rate_active = 1;
+ if (from->loop && from->loop_out > from->loop_in && from->loop_out <= d->r->frames) {
+  d->loop.in = from->loop_in; d->loop.out = from->loop_out; d->loop.has_in = d->loop.valid = d->loop.active = 1;
+ }
+ jump(d, from->at_ms > 0 ? (uint64_t)(from->at_ms * d->r->rate / 1000.) : 0, now);
+ if (from->playing) start(d, now);
+}
 static void commit_async_load(struct xz_xp_players *p, struct deck *d, uint32_t now) {
  if (!atomic_load_explicit(&p->loader_ready[d->index], memory_order_acquire)) return;
  if (d->retired_count >= XZ_XP_RETIRE_SLOTS) return;
@@ -2506,32 +2587,9 @@ static void commit_async_load(struct xz_xp_players *p, struct deck *d, uint32_t 
  xz_extra_order_retain(order); xz_extra_order_release(d->order); d->order = order;
  d->order_index = res->event.load.order_index; d->order_epoch = res->event.load.route_epoch;
  if (res->doubles) {
-  int peer = res->doubles_peer;
-  pthread_mutex_lock(&p->publish_lock);
-  struct xz_extra_deck_event current = p->duplicate_source[peer];
-  struct xz_extra_deck source_view = p->view[peer];
-  double source_rate = p->duplicate_rate[peer];
-  uint64_t loop_in = p->duplicate_loop_in[peer], loop_out = p->duplicate_loop_out[peer];
-  int same = source_view.loaded && source_view.timeline.load_revision == res->doubles_source_rev &&
-   current.load.source == res->event.load.source && current.load.track_id == res->event.load.track_id &&
-   current.load.media_generation == res->event.load.media_generation && current.load.route_epoch == res->event.load.route_epoch;
-  pthread_mutex_unlock(&p->publish_lock);
-  if (!same) {
-   xz_xp_notice(p, "DOUBLES SOURCE CHANGED");
-  } else {
-   double at = source_view.elapsed_ms;
-   if ((uint32_t)(p->env.now_ms() - source_view.timeline.at_ms) <= 150u)
-    xz_extra_project_ms_limit(&source_view, p->env.now_ms(), 150u, &at);
-   d->tempo_range = source_view.tempo_range; d->tempo_x100 = source_view.tempo_x100; d->tempo_revision++;
-   d->tempo_position = (int32_t)((int64_t)d->tempo_x100 * XZ_EXTRA_TEMPO_SPAN / (d->tempo_range * 100));
-   d->tempo_reset = 0; d->tempo_fader_known = 0;
-   d->reverse = source_view.reverse; d->sync_rate = source_rate; d->sync_rate_active = 1;
-   if (source_view.loop.active && loop_out > loop_in && loop_out <= d->r->frames) {
-    d->loop.in = loop_in; d->loop.out = loop_out; d->loop.has_in = d->loop.valid = d->loop.active = 1;
-   }
-   jump(d, at > 0 ? (uint64_t)(at * d->r->rate / 1000.) : 0, now);
-   if (source_view.playing || source_view.held_playing) start(d, now);
-  }
+  struct doubles_state from;
+  if (!doubles_read(p, &res->event, res->doubles_peer, res->doubles_source_rev, &from)) xz_xp_notice(p, "DOUBLES SOURCE CHANGED");
+  else doubles_take(d, &from, now);
  } else if (res->auto_play) {
   if (d->cue) { d->cue = d->auto_cue_at = 0; jump(d, 0, now); d->state = XZ_XP_CUED; }
   start(d, now);
@@ -4313,32 +4371,23 @@ static void command(struct xz_xp_players *p, struct deck *d, const struct xz_ext
     e->kind==XZ_EXTRA_IN_TRACK_NEXT||e->kind==XZ_EXTRA_IN_TRACK_PREV||e->kind==XZ_EXTRA_IN_REVERSE))d->hot_rsv.active=0;
  if(e->kind==XZ_EXTRA_IN_INSTANT_DOUBLES){
   if(!e->pressed)return;
-  int peer=1-d->index;struct xz_extra_deck_event source;struct xz_extra_deck source_view;
-  pthread_mutex_lock(&p->publish_lock);source=p->duplicate_source[peer];source_view=p->view[peer];pthread_mutex_unlock(&p->publish_lock);
-  if(!source.load.track_id||!source_view.loaded){xz_xp_notice(p,"LOAD OTHER SOFTWARE DECK FIRST");return;}
-  uint32_t source_revision=source_view.timeline.load_revision;
+  int peer=1-d->index;struct xz_extra_deck_event source;uint32_t source_revision=0;
+  if(doubles_from_native(p)){
+   if(!doubles_native_load(p,d,&source)){xz_xp_notice(p,"DOUBLES: MASTER TRACK NOT READY");return;}
+   peer=DOUBLES_NATIVE;
+  }else{
+   int source_loaded;
+   pthread_mutex_lock(&p->publish_lock);
+   source=p->duplicate_source[peer];source_loaded=p->view[peer].loaded;source_revision=p->view[peer].timeline.load_revision;
+   pthread_mutex_unlock(&p->publish_lock);
+   if(!source.load.track_id||!source_loaded){xz_xp_notice(p,"LOAD OTHER SOFTWARE DECK FIRST");return;}
+  }
   source.deck=d->index;
   if(p->loader_running){submit_async_load(p,d,&source,source.load.media_generation!=0,0,1,peer,source_revision,0);return;}
   if(!load(p,d,&source,now,source.load.media_generation!=0))return;
-  pthread_mutex_lock(&p->publish_lock);
-  struct xz_extra_deck_event current=p->duplicate_source[peer];source_view=p->view[peer];
-  double source_rate=p->duplicate_rate[peer];
-  uint64_t loop_in=p->duplicate_loop_in[peer],loop_out=p->duplicate_loop_out[peer];
-  int same=source_view.loaded&&source_view.timeline.load_revision==source_revision&&
-   current.load.source==source.load.source&&current.load.track_id==source.load.track_id&&
-   current.load.media_generation==source.load.media_generation&&current.load.route_epoch==source.load.route_epoch;
-  pthread_mutex_unlock(&p->publish_lock);
-  if(!same){xz_xp_notice(p,"DOUBLES SOURCE CHANGED");return;}
-  double at=source_view.elapsed_ms;
-  if((uint32_t)(p->env.now_ms()-source_view.timeline.at_ms)<=150u)
-   xz_extra_project_ms_limit(&source_view,p->env.now_ms(),150u,&at);
-  d->tempo_range=source_view.tempo_range;d->tempo_x100=source_view.tempo_x100;d->tempo_revision++;
-  d->tempo_position=(int32_t)((int64_t)d->tempo_x100*XZ_EXTRA_TEMPO_SPAN/(d->tempo_range*100));d->tempo_reset=0;d->tempo_fader_known=0;
-  d->reverse=source_view.reverse;d->sync_rate=source_rate;d->sync_rate_active=1;
-  if(source_view.loop.active&&loop_out>loop_in&&loop_out<=d->r->frames){
-   d->loop.in=loop_in;d->loop.out=loop_out;d->loop.has_in=d->loop.valid=d->loop.active=1;
-  }
-  jump(d,at>0?(uint64_t)(at*d->r->rate/1000.):0,now);if(source_view.playing||source_view.held_playing)start(d,now);
+  struct doubles_state from;
+  if(!doubles_read(p,&source,peer,source_revision,&from)){xz_xp_notice(p,"DOUBLES SOURCE CHANGED");return;}
+  doubles_take(d,&from,now);
   return;
  }
  if(e->kind==XZ_EXTRA_IN_HOT_CUE&&d->pad_mode==XZ_EXTRA_PAD_CALL){
