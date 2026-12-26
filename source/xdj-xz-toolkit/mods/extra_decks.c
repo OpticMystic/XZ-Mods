@@ -41,11 +41,13 @@
 #pragma weak xz_xp_set_release_answer
 #pragma weak xz_xp_release_source
 #pragma weak xz_xp_release_stick
+#pragma weak xz_xp_stick_pulled
 #pragma weak xz_ram_extra_source_gone
 #pragma weak xz_ram_extra_stick_gone
 extern int xz_usb_release_holder(const char *,unsigned (*)(void *,int,uint32_t),void *) __attribute__((weak));
 extern void xz_usb_release_answer(int,int,uint32_t) __attribute__((weak));
 extern enum xz_ur_part xz_usb_release_part(int,char [XZ_UR_POINT]) __attribute__((weak));
+extern int xz_usb_release_pulled(void) __attribute__((weak));
 #pragma weak xz_extra_resolve_track_checked
 #pragma weak xz_extra_resolve_track
 #pragma weak xz_extra_native_master_bpm
@@ -967,18 +969,20 @@ static unsigned decks_let_go(void *unused,int slot,uint32_t stop){
  /* One stick of a hub, or the whole port. First the copies: one being handed back to the stick right now must stay
     in RAM. */
  char stick[XZ_UR_POINT];
+ int pulled=xz_xp_stick_pulled&&xz_usb_release_pulled&&xz_usb_release_pulled(); /* nobody chose to end the track: it loops */
  if(xz_usb_release_part&&xz_xp_release_stick&&xz_usb_release_part(slot,stick)!=XZ_UR_PART_PORT){
   pthread_mutex_lock(&ram_lock);if(ram&&xz_ram_extra_stick_gone)xz_ram_extra_stick_gone(ram,stick);pthread_mutex_unlock(&ram_lock);
-  return xz_xp_release_stick(p,slot,stick,stop);
+  return pulled?xz_xp_stick_pulled(p,slot,stick,stop):xz_xp_release_stick(p,slot,stick,stop);
  }
  pthread_mutex_lock(&ram_lock);if(ram&&xz_ram_extra_source_gone)xz_ram_extra_source_gone(ram,(unsigned)slot);pthread_mutex_unlock(&ram_lock);
- return xz_xp_release_source(p,slot,stop);
+ return pulled?xz_xp_stick_pulled(p,slot,NULL,stop):xz_xp_release_source(p,slot,stop);
 }
 static void deck_let_go(void *unused,int deck,int slot,uint32_t stop,enum xz_xp_release what){
  (void)unused;
  char line[200];
  snprintf(line,sizeof line,"USB_RELEASE: DECK %d, USB %d: %s",deck+3,slot,
           what==XZ_XP_RELEASE_KEPT?"its track plays on from its RAM copy; every file it had on the stick is closed":
+          what==XZ_XP_RELEASE_LOOPED?"its track was on the stick and not in RAM: its last four beats loop from memory, its files are let go":
           what==XZ_XP_RELEASE_UNLOADED?"its track was on the stick and not in RAM: unloaded, its file closed":
           "nothing loaded from this stick; kept as it is");
  xz_log(line);

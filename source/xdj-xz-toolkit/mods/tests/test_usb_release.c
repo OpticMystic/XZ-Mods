@@ -329,13 +329,21 @@ static void test_stick_names(void) {
  assert(xz_usb_on_stick("/media/usb1/sdb1/x", "/media/usb1/") && !xz_usb_on_stick("/media/usb2/sdb1/x", "/media/usb1/"));
  assert(!xz_usb_on_stick("/media/usb1/sdb1/x", "") && !xz_usb_on_stick("/media/usb1/sdb1/x", NULL) && !xz_usb_on_stick(NULL, "/media/usb1/"));
 }
-static enum xz_ur_part seen_part; static char seen_stick[XZ_UR_POINT];
-static unsigned ask_part(void *c, int slot, uint32_t stop) { (void)c; (void)slot; (void)stop; seen_part = board.part; strcpy(seen_stick, board.stick); return 0; }
+static enum xz_ur_part seen_part; static char seen_stick[XZ_UR_POINT]; static int seen_pulled;
+static unsigned ask_part(void *c, int slot, uint32_t stop) { (void)c; (void)slot; (void)stop; seen_part = board.part; seen_pulled = board.pulled; strcpy(seen_stick, board.stick); return 0; }
 static void test_part_asked(void) {
  memset(&board, 0, sizeof board);
  assert(!xz_ur_board_add(&board, "holder", ask_part, NULL));
  assert(xz_ur_board_ask_stick(&board, 1, XZ_UR_PART_OTHER, "/media/usb1/sdb", 0) && seen_part == XZ_UR_PART_OTHER && !strcmp(seen_stick, "/media/usb1/sdb"));
  assert(xz_ur_board_ask(&board, 2, 0) && seen_part == XZ_UR_PART_PORT && !strcmp(seen_stick, "/media/usb2/")); /* USB STOP: the whole port again */
+ /* A pull is said for one ask only: the next stop is a stop again. */
+ assert(!seen_pulled); board.pulled = 1;
+ assert(xz_ur_board_ask_stick(&board, 1, XZ_UR_PART_STICK, "/media/usb1/sdc", 0) && seen_pulled);
+ assert(xz_ur_board_ask(&board, 1, 0) && !seen_pulled);
+ struct xz_ur_mount m[2] = {{.source = "/dev/sdzx1"}, {.source = "/dev/sdzy1"}};
+ assert(xz_ur_all_pulled("/tmp", m, 2) && xz_ur_all_pulled("/tmp", m, 0)); /* no such disk below /tmp */
+ assert(!xz_ur_all_pulled("/tmp", m, -1) && !xz_ur_all_pulled("/nowhere", m, 2)); /* unknown: not a pull */
+ strcpy(m[1].source, "/dev/loop0"); assert(!xz_ur_all_pulled("/tmp", m, 2));
 }
 static char notices[8][XZ_UR_POINT]; static int nnotices, notice_fails;
 static int k_notice(void *c, int slot, const char *text) {

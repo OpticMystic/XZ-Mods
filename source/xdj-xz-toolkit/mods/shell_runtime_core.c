@@ -645,6 +645,8 @@ static void map_deck(struct xz_shell_deck *d, const struct xz_extra_deck *s, con
    d->loop_edit.endpoint=s->loop.edit==2;d->loop_edit.ms=s->loop.edit==2?s->loop.out_ms:s->loop.in_ms;d->known|=SK(LOOP_EDIT);
   }
  }
+ /* The banner stays while the loop does: it says why the deck repeats itself, and its button opens BROWSE. */
+ if(EK(KEY_STATE)){d->alert.kind=xz_extra_emergency(s)?XZ_SHELL_ALERT_EMERGENCY_LOOP:XZ_SHELL_ALERT_NONE;d->known|=SK(ALERT);}
  if(EK(GRID)&&p->grid&&p->grid_n){d->grid=p->grid;d->grid_count=p->grid_n;d->known|=SK(GRID);}
  if(EK(WAVE)&&p->scroll&&p->scroll_n&&p->span_ms){
   d->wave=(struct xz_shell_wave){p->scroll,p->scroll_n,p->span_ms};d->known|=SK(WAVE);

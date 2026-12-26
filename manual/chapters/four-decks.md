@@ -84,8 +84,18 @@ Open the list of sticks and eject the one that leaves ([how](browse#several-stic
 
 - A deck 3 or 4 track from that stick plays on when it is fully in memory. Otherwise the deck is emptied, as with **USB STOP**.
 - The stick marked **DECKS 1/2** cannot be ejected alone. **USB STOP** on its port stops **every** stick on the hub.
-- If a stick is pulled without ejecting it, only its own tracks end. If it was the **DECKS 1/2** stick, decks 1 and 2 are emptied unless their tracks are fully in memory, and the player takes over another stick on that hub by itself after a moment. It can choose only while no more than three partitions are left on that hub (most sticks have one, an XZ Mods stick has two). With more, decks 1 and 2 wait until another stick leaves.
+- If a stick is pulled without ejecting it, only its own tracks are affected. A deck 3 or 4 that plays from it goes on: with the whole track when it is fully in memory, otherwise with an [emergency loop](#if-a-stick-is-pulled-while-it-plays). If it was the **DECKS 1/2** stick, decks 1 and 2 are emptied unless their tracks are fully in memory, and the player takes over another stick on that hub by itself after a moment. It can choose only while no more than three partitions are left on that hub (most sticks have one, an XZ Mods stick has two). With more, decks 1 and 2 wait until another stick leaves.
 - Do not pull a stick that records or that a playing track still reads from.
+
+### If a stick is pulled while it plays {experimental}
+
+A deck 3 or 4 whose track is fully in memory plays on as if nothing had happened. A deck that still reads from the stick repeats its last four beats, on the beat, so the music does not stop. MODERN shows a red **EMERGENCY LOOP** band with **CHOOSE TRACK** on that deck for as long as it loops. CLASSIC names the deck in the top bar.
+
+- Load a track from another stick to end the loop. A load that was already under way when the stick left ends it too.
+- [[PLAY]] or [[CUE]] pauses the loop, and [[PLAY]] starts it again. The other deck controls do nothing until you load a track.
+- Plugging the stick in again does not bring the track back. Load it again.
+- The deck needs four beats of normal playing first. If it has just started, jumped or been scratched, or if it is paused, in reverse or slowing down, there is no loop: the deck is emptied.
+- **USB STOP** and **EJECT** do not start the loop. They empty a deck that still reads from the stick.
 
 ## The 4 DECKS page in MODS
 
@@ -474,6 +484,7 @@ The detail panel adds a line about the reason, for example:
 - Decks 1 and 2 must be stopped or paused while decks 3 and 4 start.
 - A deck 3 or 4 track from a hub stick that is not marked **DECKS 1/2** is not written to HISTORY and has no track information on LINK.
 - Keep the music stick connected while you play. A deck 3 or 4 track is copied into the player's memory as soon as it is loaded, starting where the deck plays, when there is room ([RAM tracks](performance#ram-tracks)). Until that copy is complete the deck reads the stick.
+- A stick pulled out while deck 3 or 4 plays from it: see [If a stick is pulled while it plays](#if-a-stick-is-pulled-while-it-plays).
 - **USB STOP** on the music stick: a deck 3 or 4 track that is fully in memory keeps playing. A track that still reads from that stick stops at once and the deck is emptied. Stop or let such a deck finish before you press USB STOP.
 - Decks 3 and 4 play WAV, AIFF, FLAC, MP3 and Ogg Vorbis files. AAC and M4A files do not play on decks 3 and 4.
 - A deck 3 or 4 master reads MASTER when decks 1 and 2 can follow it too, and 3/4 MASTER when it drives decks 3 and 4 only.

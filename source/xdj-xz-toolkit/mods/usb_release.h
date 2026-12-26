@@ -51,6 +51,11 @@ int xz_ur_under(const char *path, const char *mount);
 int xz_ur_parse_mounts(const char *text, size_t length, int slot, struct xz_ur_mount *out, int cap);
 /* The loop device a source names ("/dev/loop3" -> 3), else -1. */
 int xz_ur_loop_index(const char *source);
+/* 1 unless source is /dev/sd<disk>[<part>], sysblock exists, and the device's sysfs node is gone (a pulled stick). */
+int xz_ur_source_attached(const char *sysblock, const char *source);
+/* 1 when no mount of the slot has its device left (or none is mounted): a pull, whoever reports it. A USB STOP finds
+   a stick still in its port. count < 0 (mounts unreadable): 0. */
+int xz_ur_all_pulled(const char *sysblock, const struct xz_ur_mount *mounts, int count);
 
 /* Mounts hidden from the shell while a stop runs. */
 struct xz_ur_hide { struct xz_ur_mount mount; uint32_t at_ms; int used; };
@@ -78,6 +83,7 @@ enum xz_ur_part { XZ_UR_PART_PORT, XZ_UR_PART_STICK, XZ_UR_PART_OTHER };
 struct xz_ur_board {
  struct xz_ur_holder holder[XZ_UR_HOLDERS]; int holders; uint32_t serial; struct xz_ur_asked slot[2];
  enum xz_ur_part part; char stick[XZ_UR_POINT]; /* of the stop being asked */
+ int pulled; /* set by the asker for the next ask only: the stick is out already, nobody stopped or ejected it */
 };
 /* Registers a holder once; its index, or -1 when the board is full. Not concurrent with ask. */
 int xz_ur_board_add(struct xz_ur_board *, const char *name, xz_ur_ask ask, void *ctx);
@@ -134,6 +140,8 @@ int xz_usb_release_eject(const char *mount);
 /* Only inside a holder's ask: what the stop is about, and the stick (usb_stick.h) in out; the port's own prefix for
    XZ_UR_PART_PORT. */
 enum xz_ur_part xz_usb_release_part(int slot, char out[XZ_UR_POINT]);
+/* Only inside a holder's ask: 1 when what goes was pulled, 0 for a USB STOP or an eject (DECK 3/4 loop on a pull). */
+int xz_usb_release_pulled(void);
 /* 1 when the partition is mounted and no stop, pull or eject is taking it away. */
 int xz_usb_release_mounted(const char *point);
 /* "mount <path>" to the notice node stock reads for the slot, as udev writes it. 0 written, else -errno. */

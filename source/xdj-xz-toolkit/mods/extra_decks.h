@@ -166,6 +166,11 @@ struct xz_extra_deck {
  uint32_t track_id;                   /* rekordbox id of the loaded track in its stick's export, set with source; 0 empty */
  int cue_play;                        /* CUE held at the cue point: plays until CUE is released (Cue Sampler) */
 };
+/* 1 while the deck is in its Emergency Loop (EXTRA_DECKS.md): the track's last four beats again and again from memory,
+   playing or paused, until a LOAD replaces them. */
+static inline int xz_extra_emergency(const struct xz_extra_deck *d){
+ return d&&d->loaded&&(d->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_KEY_STATE))&&d->key_state.audio_state==XZ_KEY_AUDIO_EMERGENCY;
+}
 
 /* What pads A..H do, chosen by the HOT CUE / BEAT LOOP / SLIP LOOP / BEAT JUMP buttons (manual pp.52-62).
    NONE is SHIFT + HOT CUE (CALL): the pads do nothing on a software deck. */

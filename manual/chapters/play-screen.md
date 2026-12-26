@@ -189,7 +189,7 @@ modern:play-notice-long The longest notice takes two lines
 modern:play-notice-expired The same screen once the notice has gone
 ```
 
-If a deck cannot go on, its lane turns red and names the problem, for example **EMERGENCY LOOP** (the deck loops until you load a track) or **CANNOT READ THE TRACK** with the player's error code. Tap **CHOOSE TRACK** on the red band to make that deck active and open BROWSE.
+If a deck cannot go on, its lane turns red and names the problem, for example **EMERGENCY LOOP** (the deck repeats its last four beats until you load a track, see [If a stick is pulled while it plays](four-decks#if-a-stick-is-pulled-while-it-plays)) or **CANNOT READ THE TRACK** with the player's error code. Tap **CHOOSE TRACK** on the red band to make that deck active and open BROWSE.
 
 ```gallery {modern}
 modern:parity-alert-emergency EMERGENCY LOOP on deck 2
