@@ -112,6 +112,25 @@ int main(void)
     before = walks;
     xz_stick_cores_service();
     assert(!held && walks == before && cores(bystander) == 1u);
+
+    /* Three exFAT sticks on a USB hub mounting one after another inside WALK_EVERY_MS: sticks 2 and 3 must leave
+       core 0 at once without waiting five seconds behind stick 1's walk. */
+    stick[0] = spawn("mount.exfat-fuse");
+    table(ROOT_ROW B);
+    xz_stick_cores_service();
+    assert(held == 1 && cores(stick[0]) == 5u);
+    stick[1] = spawn("mount.exfat-fuse");
+    table(ROOT_ROW B C);
+    xz_stick_cores_service();
+    assert(held == 2 && cores(stick[1]) == 5u);
+    stick[2] = spawn("mount.exfat-fuse");
+    table(ROOT_ROW B C D);
+    xz_stick_cores_service();
+    assert(held == 3 && cores(stick[2]) == 5u);
+    for (int i = 0; i < 3; i++) finish(stick[i]);
+    table(ROOT_ROW);
+    xz_stick_cores_service();
+    assert(!held);
     finish(bystander);
     puts("PASS stick helpers: every exFAT stick may use cores 0 and 2, swaps and the A/B switch are followed, FAT32 costs no walk");
     return 0;

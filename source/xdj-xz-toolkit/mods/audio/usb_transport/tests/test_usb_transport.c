@@ -474,6 +474,58 @@ static void test_jump_fade(void) {
     }
     printf("JUMP-FADE cost (host): a steady slot %.0f ns, the slot after a jump (fade) %.0f ns\n", plain / runs, faded / runs);
     dispose(t);
+    /* Boundary jumps (0 or <64 unread old frames in queue while sounding) and mid-fade back-to-back jumps must still
+       crossfade over 64 frames from the current wire level rather than snapping in 0..k samples. */
+    {
+        const double normal = .5 * (6.283185307179586 * 1000. / 44100.), top = 1.5707963267948966;
+        float b[512];
+        for (unsigned left_old = 0; left_old <= 3; left_old += 3) {
+            xz_usb_transport *jb = fixture(); store32(&jb->state, XZ_USB_RUNNING); jb->fade_limit = FADE_FRAMES;
+            unsigned pulled = 256 - left_old;
+            sine(a, 256, top - (6.283185307179586 * 1000. / 44100.) * (pulled - 1));
+            assert(xz_usb_transport_submit(jb, XZ_USB_DECK_3, 1, a, 256, 256) == XZ_USB_OK);
+            memset(wire, 0, sizeof wire);
+            struct contribution c1 = {.generation = 1};
+            take_frames(jb, 0, &c1, wire, pulled, 0); assert(c1.frames == pulled);
+            sine(b, 256, -top);
+            uint32_t gen = 0;
+            assert(xz_usb_transport_flush_and_submit(jb, XZ_USB_DECK_3, 1, b, 256, 512, &gen) == XZ_USB_OK && gen == 2);
+            struct contribution c2 = {.generation = 2};
+            take_frames(jb, 0, &c2, wire + pulled * OUT_BYTES, 200, pulled); assert(c2.frames == 200);
+            int32_t prev = unpack(wire + 12); double worst = 0;
+            for (unsigned i = 1; i < pulled + 200; ++i) {
+                int32_t v = unpack(wire + i * OUT_BYTES + 12);
+                double st = fabs((double)v - prev) / 8388608.; prev = v;
+                if (st > worst) worst = st;
+            }
+            assert(worst <= 1.35 * normal);
+            for (unsigned i = 64; i < 200; ++i) {
+                int32_t want = (int32_t)lrintf(b[2 * i] * 8388608.f), got = unpack(wire + (pulled + i) * OUT_BYTES + 12);
+                assert(abs(want - got) <= 2);
+            }
+            dispose(jb);
+        }
+        /* Double jump mid-fade (fade_at == 22): second jump fades cleanly from current wire level. */
+        xz_usb_transport *dj = fixture(); store32(&dj->state, XZ_USB_RUNNING); dj->fade_limit = FADE_FRAMES;
+        sine(a, 256, top - (6.283185307179586 * 1000. / 44100.) * 99);
+        assert(xz_usb_transport_submit(dj, XZ_USB_DECK_3, 1, a, 256, 256) == XZ_USB_OK);
+        memset(wire, 0, sizeof wire);
+        struct contribution d1 = {.generation = 1}; take_frames(dj, 0, &d1, wire, 100, 0);
+        sine(b, 256, -top); uint32_t g2 = 0, g3 = 0;
+        assert(xz_usb_transport_flush_and_submit(dj, XZ_USB_DECK_3, 1, b, 256, 512, &g2) == XZ_USB_OK && g2 == 2);
+        struct contribution d2 = {.generation = 2}; take_frames(dj, 0, &d2, wire + 100 * OUT_BYTES, 22, 100);
+        sine(a, 256, top);
+        assert(xz_usb_transport_flush_and_submit(dj, XZ_USB_DECK_3, 2, a, 256, 768, &g3) == XZ_USB_OK && g3 == 3);
+        struct contribution d3 = {.generation = 3}; take_frames(dj, 0, &d3, wire + 122 * OUT_BYTES, 200, 122);
+        int32_t prev = unpack(wire + 12); double worst = 0;
+        for (unsigned i = 1; i < 322; ++i) {
+            int32_t v = unpack(wire + i * OUT_BYTES + 12);
+            double st = fabs((double)v - prev) / 8388608.; prev = v;
+            if (st > worst) worst = st;
+        }
+        assert(worst <= 1.35 * normal);
+        dispose(dj);
+    }
     puts("PASS jump fade: no step at a generation switch while the old audio sounds, exact new audio after 64 frames");
 }
 /* Underrun: the queue runs dry while a deck sounds, and is refilled. The wire of both decks is kept as it goes out,

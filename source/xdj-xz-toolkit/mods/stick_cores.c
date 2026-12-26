@@ -46,7 +46,7 @@
 #define WALK_EVERY_MS 5000u
 
 static struct { int pid; unsigned mask; } helper[HELPERS];
-static unsigned held;
+static unsigned held, last_mounts;
 static uint32_t walked_at;
 static int walked;
 
@@ -114,10 +114,12 @@ void xz_stick_cores_service(void)
         if (is_helper(pid)) i++;
         else helper[i] = helper[--held];
     }
-    if (held < helper_mounts() && (!walked || (uint32_t)(now - walked_at) >= WALK_EVERY_MS)) {
+    unsigned mounts = helper_mounts();
+    if (held < mounts && (!walked || mounts > last_mounts || (uint32_t)(now - walked_at) >= WALK_EVERY_MS)) {
         walked = 1; walked_at = now;
         walk();
     }
+    last_mounts = mounts;
     for (unsigned i = 0; i < held; i++) {
         if (helper[i].mask == want) continue;
         cpu_set_t set;

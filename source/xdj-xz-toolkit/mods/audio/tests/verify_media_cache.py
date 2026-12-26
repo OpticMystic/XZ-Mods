@@ -38,6 +38,16 @@ def fixtures(out,ffmpeg):
         return (part(0xa0000000) if header else b'')+payload+part(0x80000000 if header else 0)
     for name,data in [('ape-v1.mp3',tag(1000,False,item,1)),('ape-v2.mp3',tag(2000,True,item*800,800)),('ape-v2-noheader.mp3',tag(2000,False,item*800,800))]:(root/name).write_bytes(base+data)
     malformed=bytearray(tag(2000,True,item,1));struct.pack_into('<I',malformed,len(malformed)-20,0xffffffff);(root/'malformed-tail.mp3').write_bytes(base+malformed)
+    high=bytearray(base)
+    for marker in (b'LAME',b'Lame'):
+        pos=high.find(marker)
+        if pos>=0 and pos+24<=len(high):
+            high[pos:pos+4]=b'Lavc'
+            pad=((high[pos+22]&0x0f)<<8)|high[pos+23]
+            val=(2400<<12)|pad
+            high[pos+21]=(val>>16)&0xff;high[pos+22]=(val>>8)&0xff;high[pos+23]=val&0xff
+            break
+    (root/'high-delay.mp3').write_bytes(high)
     return root
 
 def main():
@@ -70,8 +80,8 @@ def main():
         if a.expect_failure=='ape-tail':report['results']['negative-ape-tail']=command([seek,root/'ape-v2.mp3','0'],out,'negative-ape-tail',(5,6,12))
         else:report['results']['negative-seek-cursor']=command([failure,root/'cbr.mp3'],out,'negative-seek-cursor',(7,))
     else:
-        for name in ('cbr.mp3','vbr.mp3','ape-v1.mp3','ape-v2.mp3','ape-v2-noheader.mp3'):
-            for raw in (0,1):
+        for name in ('cbr.mp3','vbr.mp3','high-delay.mp3','ape-v1.mp3','ape-v2.mp3','ape-v2-noheader.mp3'):
+            for raw in (0,1,2):
                 key=name+'-raw'+str(raw);report['results'][key]=command([seek,root/name,str(raw)],out,key)
         report['results']['seek-failure']=command([failure,root/'cbr.mp3'],out,'seek-failure')
         oom=build('oom',tests/'test_media_seek_regression.c',['-DXZ_TEST_ALLOC_FAILURES',tests/'test_media_allocation.c','-Wl,--wrap=calloc','-Wl,--wrap=malloc']);report['results']['oom']=command([oom,root/'cbr.mp3','0'],out,'oom')

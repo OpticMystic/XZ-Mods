@@ -598,10 +598,18 @@ static void route_bridge_retry(void) {
  char *const argv[]={(char *)detach,(char *)script,NULL};
  char *const envp[]={(char *)"PATH=/sbin:/usr/sbin:/bin:/usr/bin",NULL};
  /* detach does not close descriptors and the helper lives for the whole power-on: give it none of the
-    player's (a track or export.pdb on a stick would stay open and USB STOP could not unmount it). */
+    player's (a track or export.pdb on a stick would stay open and USB STOP could not unmount it). Also drop
+    connector's SCHED_RR 60 / Core 2 RT placement so xz-auto-bridge never starves RR 59 deck workers. */
  long open_max=sysconf(_SC_OPEN_MAX);int last=open_max>3&&open_max<65536?(int)open_max:1024;
+ struct sched_param normal_sched={0};
+ cpu_set_t worker_cpus;CPU_ZERO(&worker_cpus);CPU_SET(0,&worker_cpus);CPU_SET(2,&worker_cpus);
  pid_t child=vfork();
- if(!child){for(int fd=3;fd<last;fd++)close(fd);execve(detach,argv,envp);_exit(127);}
+ if(!child){
+  (void)syscall(SYS_sched_setscheduler,0,SCHED_OTHER,&normal_sched);
+  (void)syscall(SYS_sched_setaffinity,0,sizeof worker_cpus,&worker_cpus);
+  for(int fd=3;fd<last;fd++)close(fd);
+  execve(detach,argv,envp);_exit(127);
+ }
  int status=0;
  if(child>0)while(waitpid(child,&status,0)<0&&errno==EINTR){}
  xz_log(child>0&&WIFEXITED(status)&&!WEXITSTATUS(status)?"DECK 3/4 route: RETRY started the four-deck helper again":
@@ -1003,7 +1011,15 @@ static void deck_let_go(void *unused,int deck,int slot,uint32_t stop,enum xz_xp_
  xz_log(line);
  if(xz_usb_release_answer)xz_usb_release_answer(release_holder,slot,stop);
 }
-static void deck_worker_enter(int deck) { xz_extra_thread_place(deck ? "deck4" : "deck3"); }
+static void deck_worker_enter(int deck) {
+#if defined(__arm__) && defined(__ARM_FP)
+ unsigned fpscr;
+ __asm__ volatile("vmrs %0, fpscr" : "=r"(fpscr));
+ fpscr |= 1u << 24;
+ __asm__ volatile("vmsr fpscr, %0" : : "r"(fpscr));
+#endif
+ xz_extra_thread_place(deck ? "deck4" : "deck3");
+}
 static void cue_store_notice(const char *message){
  struct xz_xp_players *p=__atomic_load_n(&players,__ATOMIC_ACQUIRE);if(p)xz_xp_notice(p,message);
 }

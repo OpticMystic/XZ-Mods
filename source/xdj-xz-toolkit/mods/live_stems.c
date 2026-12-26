@@ -75,6 +75,7 @@ static pthread_mutex_t lifecycle = XZ_MUTEX_INITIALIZER; /* start, stop and the 
 static int running; /* atomic */
 static pthread_t service;
 static struct ls_bus *bus; /* atomic pointer: the service thread maps and unmaps it */
+static uint32_t bus_users; /* atomic: active source_have / source_page readers holding bus */
 static void (*wake)(void);
 static struct xz_live_test_ops ops;
 static struct {
@@ -149,10 +150,18 @@ static int helper_fresh(const struct ls_bus_helper *helper, uint64_t now)
  return helper->heartbeat_us >= now || now - helper->heartbeat_us < XZ_LIVE_STALE_HEARTBEAT_US;
 }
 
-static int source_have(void *context, unsigned role, uint32_t first, uint32_t count)
+static struct ls_bus *bus_acquire(void)
 {
- const struct live_reader *r = context;
- const struct ls_bus *b = __atomic_load_n(&bus, __ATOMIC_ACQUIRE);
+ __atomic_add_fetch(&bus_users, 1, __ATOMIC_ACQ_REL);
+ struct ls_bus *b = __atomic_load_n(&bus, __ATOMIC_ACQUIRE);
+ if (!b) __atomic_sub_fetch(&bus_users, 1, __ATOMIC_ACQ_REL);
+ return b;
+}
+
+static void bus_release(void) { __atomic_sub_fetch(&bus_users, 1, __ATOMIC_RELEASE); }
+
+static int source_have_bus(const struct ls_bus *b, const struct live_reader *r, unsigned role, uint32_t first, uint32_t count)
+{
  if (!b || role >= LS_FILES) return 0;
  const struct ls_bus_pages *pages = &b->pages[r->deck];
  if (__atomic_load_n(&pages->generation, __ATOMIC_ACQUIRE) != r->generation) return 0;
@@ -161,20 +170,31 @@ static int source_have(void *context, unsigned role, uint32_t first, uint32_t co
  return 1;
 }
 
+static int source_have(void *context, unsigned role, uint32_t first, uint32_t count)
+{
+ const struct live_reader *r = context;
+ const struct ls_bus *b = bus_acquire();
+ if (!b) return 0;
+ int ok = source_have_bus(b, r, role, first, count);
+ bus_release();
+ return ok;
+}
+
 static int source_page(void *context, unsigned role, uint32_t index, struct xz_oc_page *entry, unsigned char *compressed, uint32_t capacity)
 {
  const struct live_reader *r = context;
  struct live_deck *d = &decks[r->deck];
- struct ls_bus *b = __atomic_load_n(&bus, __ATOMIC_ACQUIRE);
- if (!b || !__atomic_load_n(&running, __ATOMIC_ACQUIRE)) return -1;
+ struct ls_bus *b = bus_acquire();
+ if (!b) return -1;
+ if (!__atomic_load_n(&running, __ATOMIC_ACQUIRE)) { bus_release(); return -1; }
  struct ls_bus_session session;
- if (!session_copy(b, r->deck, &session)) return 1;
- if (session.generation != r->generation) return -1; /* another track is loaded */
- if (session.state == LS_ERROR || session.state == LS_REFUSED || memcmp(session.bundle, r->bundle, 17)) return -1;
- if (!source_have(context, role, index, 1)) return 1;
+ if (!session_copy(b, r->deck, &session)) { bus_release(); return 1; }
+ if (session.generation != r->generation) { bus_release(); return -1; } /* another track is loaded */
+ if (session.state == LS_ERROR || session.state == LS_REFUSED || memcmp(session.bundle, r->bundle, 17)) { bus_release(); return -1; }
+ if (!source_have_bus(b, r, role, index, 1)) { bus_release(); return 1; }
  uint32_t idle = 0;
  /* One page at a time per deck. A stream that is being closed and its successor may both be here. */
- if (!__atomic_compare_exchange_n(&d->slot_busy, &idle, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return 1;
+ if (!__atomic_compare_exchange_n(&d->slot_busy, &idle, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) { bus_release(); return 1; }
  struct ls_bus_page *slot = &b->page[r->deck];
  uint32_t seq = ++d->slot_seq;
  slot->generation = r->generation;
@@ -205,6 +225,7 @@ static int source_page(void *context, unsigned role, uint32_t index, struct xz_o
  }
  if (waited > __atomic_load_n(&d->waited_ms_max, __ATOMIC_RELAXED)) __atomic_store_n(&d->waited_ms_max, waited, __ATOMIC_RELAXED);
  __atomic_store_n(&d->slot_busy, 0, __ATOMIC_RELEASE);
+ bus_release();
  return result;
 }
 
@@ -430,8 +451,11 @@ static int bus_create(void)
  int fd = open(XZ_LIVE_BUS, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
  if (fd < 0) return 0;
  struct ls_bus *map = MAP_FAILED;
- if (!ftruncate(fd, 0) && !ftruncate(fd, (off_t)sizeof(struct ls_bus)))
-  map = xz_lowzone_mmap(sizeof(struct ls_bus), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+ if (!ftruncate(fd, 0) && !ftruncate(fd, (off_t)sizeof(struct ls_bus))) {
+  int falloc = posix_fallocate(fd, 0, (off_t)sizeof(struct ls_bus));
+  if (!falloc || falloc == EOPNOTSUPP || falloc == EINVAL)
+   map = xz_lowzone_mmap(sizeof(struct ls_bus), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+ }
  close(fd);
  if (map == MAP_FAILED) return 0;
  pthread_mutex_lock(&state_mutex);
@@ -454,9 +478,9 @@ static void bus_destroy(void)
  struct ls_bus *map = __atomic_exchange_n(&bus, NULL, __ATOMIC_ACQ_REL);
  if (!map) return;
  __atomic_store_n(&map->header.magic, 0, __ATOMIC_RELEASE);
- /* A stream worker inside source_page loaded the pointer before the exchange: let it finish its nap. */
- for (unsigned waited = 0; waited < 50; waited++) {
-  int busy = 0;
+ /* A stream worker inside source_have or source_page took bus_users before the exchange: let it finish. */
+ for (unsigned waited = 0; waited < 600; waited++) {
+  int busy = (int)__atomic_load_n(&bus_users, __ATOMIC_ACQUIRE);
   for (unsigned d = 0; d < LIVE_DECKS; d++) busy |= (int)__atomic_load_n(&decks[d].slot_busy, __ATOMIC_ACQUIRE);
   if (!busy) break;
   struct timespec nap = {0, 2000000};

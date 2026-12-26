@@ -1037,6 +1037,7 @@ static inline int16_t pcm_to_s16(float v)
     /* Clamp, then let the FPU round: adding 1.5*2^23 leaves the rounded
      * integer in the low mantissa bits. Straight-line float ops and one
      * narrowing, so the loops vectorise where copysign + convert did not. */
+    if (!(v == v)) return 0;
     v = v < 32767.0f ? v : 32767.0f;
     v = v > -32768.0f ? v : -32768.0f;
     v += 12582912.0f;
@@ -1360,6 +1361,9 @@ FAADAPI faad_status faad_decode_frame(faad_decoder *decoder,
     }
 
     if (!saw_end || bs.overread) decode_success = false;
+    for (uint32_t c = 0; decode_success && c < ch_idx; c++)
+        for (int i = 0; i < FRAME_LEN_LONG; i++)
+            if (!isfinite(decoder->spec[c][i])) { decode_success = false; break; }
 #if MAX_CHANNELS >= 3
     if (decode_success && have_coupling
         && coupling_spectrum(decoder, coupling_targets, coupling_target_count) != FAAD_OK)

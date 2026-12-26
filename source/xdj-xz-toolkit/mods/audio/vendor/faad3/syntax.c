@@ -68,6 +68,7 @@ static faad_status decode_section_data(BitReader *bs, ICSInfo *ics)
             uint32_t len = run_field;
             /* A run_field equal to max_run escapes: another one follows and adds on. */
             while (run_field == max_run) {
+                if (bs->overread || len > MAX_SFB) return FAAD_ERR_DECODE_FAILED;
                 run_field = bits_get(bs, sect_bits);
                 len += run_field;
             }
@@ -210,6 +211,7 @@ faad_status decode_ics(BitReader *bs, struct faad_decoder *dec, ICSInfo *ics, fl
 
     ics->gain_control_present = bits_get(bs, 1);
     if (ics->gain_control_present) {
+        return FAAD_ERR_DECODE_FAILED;
     }
 
 #ifdef FAAD_STATS

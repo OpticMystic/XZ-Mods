@@ -30,7 +30,9 @@ struct xz_aac {
     faad_decoder *decoder;
     uint32_t *offset;
     uint16_t *bytes;
-    uint32_t units, rate;
+    int borrowed;
+    uint32_t units, rate, asc_len;
+    unsigned char asc[64];
     uint32_t held, next;          /* the unit in pcm, and the unit the decoder's history is ready for */
     uint64_t at;                  /* file position after the last read, or UINT64_MAX */
     int16_t pcm[XZ_AAC_FRAME * 2];
@@ -116,8 +118,26 @@ static const unsigned char *xz_mp4_config(const unsigned char *p, size_t bytes, 
 
 static void xz_aac_close(struct xz_aac *a) {
     faad_decoder_close(&a->decoder);
-    free(a->offset); free(a->bytes);
+    if (!a->borrowed) { free(a->offset); free(a->bytes); }
     a->offset = NULL; a->bytes = NULL;
+}
+
+static int xz_aac_open_config(struct xz_aac *a, const unsigned char *config, uint32_t length, int *why) {
+    faad_config options;
+    faad_stream_info info = {.struct_size = sizeof info};
+    if (faad_config_init(&options, sizeof options) != FAAD_OK) return 0;
+    options.stream_format = FAAD_STREAM_RAW;
+    /* 16 bits, rounded and clipped as the stock decoder's output is: the same file, the same samples on every deck. */
+    options.output_format = FAAD_OUTPUT_16BIT;
+    if (faad_decoder_open(&options, config, length, &a->decoder) != FAAD_OK ||
+        faad_decoder_get_info(a->decoder, &info) != FAAD_OK) return 0;
+    if (info.object_type != FAAD_OBJ_LC) { *why = XZ_MEDIA_HE_AAC; return 0; }
+    if (info.frame_samples != XZ_AAC_FRAME || !info.channels || info.channels > 2 || info.sample_rate < 32000 ||
+        info.max_output_bytes > sizeof a->pcm) return 0;
+    a->rate = info.sample_rate;
+    if (length <= sizeof a->asc) { memcpy(a->asc, config, length); a->asc_len = length; }
+    *why = XZ_MEDIA_UNREADABLE;
+    return 1;
 }
 
 /* Opens the decoder from the sample description. */
@@ -140,20 +160,7 @@ static int xz_aac_describe(struct xz_aac *a, const struct xz_mp4_box *stsd, unsi
     uint32_t length = 0;
     const unsigned char *config = xz_mp4_config(esds, bytes, &length);
     if (!config || !length) return 0;
-    faad_config options;
-    faad_stream_info info = {.struct_size = sizeof info};
-    if (faad_config_init(&options, sizeof options) != FAAD_OK) return 0;
-    options.stream_format = FAAD_STREAM_RAW;
-    /* 16 bits, rounded and clipped as the stock decoder's output is: the same file, the same samples on every deck. */
-    options.output_format = FAAD_OUTPUT_16BIT;
-    if (faad_decoder_open(&options, config, length, &a->decoder) != FAAD_OK ||
-        faad_decoder_get_info(a->decoder, &info) != FAAD_OK) return 0;
-    if (info.object_type != FAAD_OBJ_LC) { *why = XZ_MEDIA_HE_AAC; return 0; }
-    if (info.frame_samples != XZ_AAC_FRAME || !info.channels || info.channels > 2 || info.sample_rate < 32000 ||
-        info.max_output_bytes > sizeof a->pcm) return 0;
-    a->rate = info.sample_rate;
-    *why = XZ_MEDIA_UNREADABLE;
-    return 1;
+    return xz_aac_open_config(a, config, length, why);
 }
 
 /* Where every access unit is. A file cut short keeps the units it still has. */
@@ -274,5 +281,14 @@ static int xz_aac_init(struct xz_aac *a, FILE *file, int *why) {
         return xz_aac_read(a, 0, 1, first) == 1; /* also touches every buffer reading uses */
     }
     return 0;
+}
+
+static int xz_aac_init_indexed(struct xz_aac *a, FILE *file, uint32_t units, const unsigned char *asc,
+                               uint32_t asc_len, uint32_t *offset, uint16_t *bytes, int *why) {
+    a->file = file; a->held = a->next = XZ_AAC_NONE; a->at = UINT64_MAX;
+    if (!units || !asc || !asc_len || !offset || !bytes || !xz_aac_open_config(a, asc, asc_len, why)) return 0;
+    a->offset = offset; a->bytes = bytes; a->borrowed = 1; a->units = units;
+    memset(a->unit, 0, sizeof a->unit);
+    return 1;
 }
 #endif

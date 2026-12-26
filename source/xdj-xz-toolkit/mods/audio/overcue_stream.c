@@ -71,35 +71,45 @@ struct deck_capture {
 };
 /* The capture is one run of `frames` frames from `position`, already in pcm (the track file's decode). */
 static void capture_whole(struct deck_capture *c,int64_t position,size_t frames){
-    c->runs=1;c->stray=0;c->count=frames;c->low=position;c->high=position+(int64_t)frames;
+    __atomic_store_n(&c->runs,1u,__ATOMIC_RELAXED);c->stray=0;
+    __atomic_store_n(&c->count,frames,__ATOMIC_RELAXED);
+    __atomic_store_n(&c->low,position,__ATOMIC_RELAXED);
+    __atomic_store_n(&c->high,position+(int64_t)frames,__ATOMIC_RELAXED);
     c->run[0]=(struct capture_run){position,0,(uint32_t)frames};
 }
 /* Audio thread, holding the capture (its state 1): one block of the deck's track. */
 static void capture_add(struct deck_capture *c,const float *pcm,size_t frames,int64_t position){
-    if(!c->count)c->runs=0;
-    if(c->count>=CAPTURE||!frames)return;
+    size_t cur_count=__atomic_load_n(&c->count,__ATOMIC_RELAXED);
+    unsigned cur_runs=__atomic_load_n(&c->runs,__ATOMIC_RELAXED);
+    if(!cur_count){cur_runs=0;__atomic_store_n(&c->runs,0u,__ATOMIC_RELAXED);}
+    if(cur_count>=CAPTURE||!frames)return;
     int64_t end=position+(int64_t)frames;
-    if(c->runs){
-        struct capture_run *last=&c->run[c->runs-1];
+    if(cur_runs){
+        int64_t cur_low=__atomic_load_n(&c->low,__ATOMIC_RELAXED);
+        int64_t cur_high=__atomic_load_n(&c->high,__ATOMIC_RELAXED);
+        struct capture_run *last=&c->run[cur_runs-1];
         int64_t last_end=last->position+(int64_t)last->count;
-        if(position>=last->position&&position<=last_end&&end>last_end&&last->at+last->count==c->count){
+        if(position>=last->position&&position<=last_end&&end>last_end&&last->at+last->count==cur_count){
             size_t skip=(size_t)(last_end-position),n=frames-skip;
-            if(n>CAPTURE-c->count)n=CAPTURE-c->count;
-            memcpy(c->pcm+c->count*2,pcm+skip*2,n*2*sizeof(float));
-            last->count+=(uint32_t)n;c->count+=n;
-            if(last_end+(int64_t)n>c->high)c->high=last_end+(int64_t)n;
+            if(n>CAPTURE-cur_count)n=CAPTURE-cur_count;
+            memcpy(c->pcm+cur_count*2,pcm+skip*2,n*2*sizeof(float));
+            last->count+=(uint32_t)n;
+            __atomic_store_n(&c->count,cur_count+n,__ATOMIC_RELAXED);
+            if(last_end+(int64_t)n>cur_high)__atomic_store_n(&c->high,last_end+(int64_t)n,__ATOMIC_RELAXED);
             c->stray=0;return;
         }
-        for(unsigned k=0;k<c->runs;k++)
+        for(unsigned k=0;k<cur_runs;k++)
             if(position>=c->run[k].position&&end<=c->run[k].position+(int64_t)c->run[k].count){c->stray=0;return;}
-        int64_t low=position<c->low?position:c->low,high=end>c->high?end:c->high;
+        int64_t low=position<cur_low?position:cur_low,high=end>cur_high?end:cur_high;
         if(high-low<=CAPTURE_SPAN){
-            if(c->runs>=CAPTURE_RUNS)return;
-            size_t n=frames;if(n>CAPTURE-c->count)n=CAPTURE-c->count;
-            memcpy(c->pcm+c->count*2,pcm,n*2*sizeof(float));
-            c->run[c->runs++]=(struct capture_run){position,(uint32_t)c->count,(uint32_t)n};
-            c->count+=n;c->low=low;
-            if(position+(int64_t)n>c->high)c->high=position+(int64_t)n;
+            if(cur_runs>=CAPTURE_RUNS)return;
+            size_t n=frames;if(n>CAPTURE-cur_count)n=CAPTURE-cur_count;
+            memcpy(c->pcm+cur_count*2,pcm,n*2*sizeof(float));
+            c->run[cur_runs]=(struct capture_run){position,(uint32_t)cur_count,(uint32_t)n};
+            __atomic_store_n(&c->runs,cur_runs+1u,__ATOMIC_RELAXED);
+            __atomic_store_n(&c->count,cur_count+n,__ATOMIC_RELAXED);
+            __atomic_store_n(&c->low,low,__ATOMIC_RELAXED);
+            if(position+(int64_t)n>cur_high)__atomic_store_n(&c->high,position+(int64_t)n,__ATOMIC_RELAXED);
             c->stray=0;return;
         }
         if(++c->stray<CAPTURE_STRAY)return;
@@ -107,7 +117,11 @@ static void capture_add(struct deck_capture *c,const float *pcm,size_t frames,in
     size_t n=frames<CAPTURE?frames:CAPTURE;
     memcpy(c->pcm,pcm,n*2*sizeof(float));
     c->run[0]=(struct capture_run){position,0,(uint32_t)n};
-    c->runs=1;c->count=n;c->low=position;c->high=position+(int64_t)n;c->stray=0;
+    __atomic_store_n(&c->runs,1u,__ATOMIC_RELAXED);
+    __atomic_store_n(&c->count,n,__ATOMIC_RELAXED);
+    __atomic_store_n(&c->low,position,__ATOMIC_RELAXED);
+    __atomic_store_n(&c->high,position+(int64_t)n,__ATOMIC_RELAXED);
+    c->stray=0;
 }
 #define MIX_CACHE_FRAMES 512u
 struct mix_frame {int64_t position,window_first;uint32_t epoch;float native[2],raw[2],mixed[2];};
@@ -140,6 +154,8 @@ struct xz_oc_stream {
     float held_source, last_output[2];
     int last_output_valid;
     double offset, scale;
+    uint64_t published_offset, published_scale;
+    int published_ready;
     int confirmations, attempts;
     int reverse, direction_run; /* audio-thread writer */
     int64_t last_position;
@@ -166,8 +182,10 @@ struct xz_oc_stream {
     uint8_t klass; uint32_t order; /* worker only: the pool class asked for, and the claim taken when it last rose */
     uint32_t store_held, store_grant, store_need, store_class, store_lead_ms, store_behind_ms; /* worker writes */
     int stems_whole; /* worker writes: the stems need nothing more from the stick (whole store, or a RAM copy) */
-    /* A stick that goes (xz_oc_stream_source_gone): the request is written before gone_asked rises. */
-    const char *gone_prefix; xz_oc_gone_done gone_done; uint32_t gone_token, gone_asked;
+    /* A stick that goes (xz_oc_stream_source_gone): lock-free FIFO queue so simultaneous multi-stick/hub
+       releases never overwrite an unanswered request. */
+    struct { char prefix[192]; xz_oc_gone_done done; uint32_t token, ready; } gone_q[8];
+    uint32_t gone_asked;
     uint32_t gone_seen; /* worker, then close: the last request answered */
     int source_gone; /* worker only: 1 the files are closed and the whole store plays on (KEPT); 2 the stems ended */
     int files_closed; /* worker only */
@@ -349,12 +367,34 @@ static int window_has(const struct window *w,const struct xz_oc_plan *p){
     for(unsigned r=0;r<3;r++)if(p->mask[r]&&p->mask[r]!=(w->masks&15)&&p->mask[r]!=((w->masks>>4)&15)&&p->mask[r]!=((w->masks>>8)&15))return 0;
     return 1;
 }
+static double stream_offset(const struct xz_oc_stream *s){
+    if(!__atomic_load_n(&s->published_ready,__ATOMIC_ACQUIRE))return 0.0;
+    uint64_t bits=__atomic_load_n(&s->published_offset,__ATOMIC_RELAXED);
+    double v;memcpy(&v,&bits,8);return v;
+}
+static double stream_scale(const struct xz_oc_stream *s){
+    if(!__atomic_load_n(&s->published_ready,__ATOMIC_ACQUIRE))return 1.0;
+    uint64_t bits=__atomic_load_n(&s->published_scale,__ATOMIC_RELAXED);
+    double v;memcpy(&v,&bits,8);return v;
+}
+static void publish_alignment(struct xz_oc_stream *s){
+    uint64_t ob,sb;memcpy(&ob,&s->offset,8);memcpy(&sb,&s->scale,8);
+    __atomic_store_n(&s->published_offset,ob,__ATOMIC_RELAXED);
+    __atomic_store_n(&s->published_scale,sb,__ATOMIC_RELAXED);
+    __atomic_store_n(&s->published_ready,1,__ATOMIC_RELEASE);
+}
+static void prefault_stream(struct xz_oc_stream *s){
+    volatile unsigned char *p=(volatile unsigned char *)s;
+    for(size_t off=0;off<sizeof(*s);off+=4096u)p[off]=0;
+    p[sizeof(*s)-1u]=0;
+}
 struct render_plan {float source,gain[3];unsigned active[3],slot[3];};
 static struct render_plan render_plan(const struct xz_oc_stream *s,const struct window *w,const struct xz_oc_plan *p){
     struct render_plan out={.source=p->source};
+    double scale=stream_scale(s);
     for(unsigned r=0;r<3;r++)if(p->mask[r]){
         out.active[r]=1;out.slot[r]=p->mask[r]==(w->masks&15)?0:p->mask[r]==((w->masks>>4)&15)?1:2;
-        out.gain[r]=(float)(s->scale*p->gain[r]/(s->foreign?1:xz_oc_mix_gain(&s->assets,p->mask[r])));
+        out.gain[r]=(float)(scale*p->gain[r]/(s->foreign?1:xz_oc_mix_gain(&s->assets,p->mask[r])));
     }
     return out;
 }
@@ -455,7 +495,7 @@ static int flat_service(struct xz_oc_stream *s){
     if(!flat){
         if(s->flat_retry_ms&&(uint32_t)(now-s->flat_retry_ms)<5000u)return 0;
         s->flat_retry_ms=now?now:1u;
-        if(!xz_oc_flat_need(s->rate,stem_rate(s),stem_frames(s),s->offset)){s->flat_failed=1;return 0;}
+        if(!xz_oc_flat_need(s->rate,stem_rate(s),stem_frames(s),s->offset)){__atomic_store_n(&s->flat_failed,1,__ATOMIC_RELAXED);return 0;}
         /* No pool holder free, or no memory for the tables: the windows play and the store is asked for again. */
         flat=xz_oc_flat_create(s->rate,stem_rate(s),stem_frames(s),s->offset,3,flat_read,s);
         if(!flat)return 0;
@@ -491,7 +531,7 @@ static int flat_service(struct xz_oc_stream *s){
     unsigned grant=xz_stem_pool_grant(flat->holder);
     if(step<0){
         /* A stem file cannot be read: nothing more can be built, so the pool gets every segment back. */
-        s->flat_failed=1;
+        __atomic_store_n(&s->flat_failed,1,__ATOMIC_RELAXED);
         struct xz_stem_want none={XZ_STEM_IDLE,0,0,0};xz_stem_pool_want(flat->holder,&none);
         for(uint32_t g=0;g<flat->segments;g++)xz_oc_flat_drop(flat,g);
         grant=0;
@@ -516,7 +556,7 @@ static int flat_service(struct xz_oc_stream *s){
     else if(s->store_first&&!s->flat_failed&&!s->live&&!s->owned){
         if(!s->flat_refused_ms)s->flat_refused_ms=now?now:1u;
         if((uint32_t)(now-s->flat_refused_ms)>=30000u){
-            s->store_first=0;
+            __atomic_store_n(&s->store_first,0,__ATOMIC_RELAXED);
             if(xz_log)xz_log("STEMS store still refused after 30 s: the stem files go to RAM and the windows play");
         }
     }
@@ -566,12 +606,12 @@ static void end_stems(struct xz_oc_stream *s){
             for(uint32_t g=0;g<flat->segments;g++)if(!xz_oc_flat_drop(flat,g))left=1;
             if(!left)break;
         }
-        s->flat_failed=1;
+        __atomic_store_n(&s->flat_failed,1,__ATOMIC_RELAXED);
         __atomic_store_n(&s->store_held,__atomic_load_n(&flat->held,__ATOMIC_RELAXED),__ATOMIC_RELAXED);
         __atomic_store_n(&s->store_grant,0,__ATOMIC_RELAXED);__atomic_store_n(&s->store_class,XZ_STEM_IDLE,__ATOMIC_RELAXED);
         __atomic_store_n(&s->flat_built_now,__atomic_load_n(&flat->built,__ATOMIC_ACQUIRE),__ATOMIC_RELAXED);
     }
-    close_files(s);s->flat_released=0;s->source_gone=2;
+    close_files(s);s->flat_released=0;__atomic_store_n(&s->source_gone,2,__ATOMIC_RELAXED);
     ram_bytes_publish(s);
 }
 /* Worker: a store that holds the whole track built keeps it for the life of the stream. It asks the pool for exactly
@@ -580,7 +620,7 @@ static void keep_store(struct xz_oc_stream *s){
     struct xz_oc_flat *flat=s->flat;
     struct xz_stem_want fixed={XZ_STEM_ENGAGED,(uint16_t)flat->segments,(uint16_t)flat->segments,0};
     xz_stem_pool_want(flat->holder,&fixed);
-    close_files(s);s->flat_released=1;s->source_gone=1;
+    close_files(s);s->flat_released=1;__atomic_store_n(&s->source_gone,1,__ATOMIC_RELAXED);
     __atomic_store_n(&s->store_class,XZ_STEM_ENGAGED,__ATOMIC_RELAXED);
     __atomic_store_n(&s->state,XZ_OC_READY,__ATOMIC_RELEASE);
     ram_bytes_publish(s);
@@ -635,14 +675,15 @@ static void source_check(struct xz_oc_stream *s){
 /* Worker: answers a stick request if one waits. 1 while the stream has let go (the rest of the worker then has
    nothing to do: a kept store is only watched, ended stems are over). */
 static int gone_serve(struct xz_oc_stream *s){
-    uint32_t asked=__atomic_load_n(&s->gone_asked,__ATOMIC_ACQUIRE);
-    if(asked!=s->gone_seen){
-        const char *prefix=__atomic_load_n(&s->gone_prefix,__ATOMIC_RELAXED);
-        xz_oc_gone_done done=__atomic_load_n(&s->gone_done,__ATOMIC_RELAXED);
-        uint32_t token=__atomic_load_n(&s->gone_token,__ATOMIC_RELAXED);
-        s->gone_seen=asked;
-        int outcome=let_go(s,prefix);
-        if(done)done(token,outcome,s->gone_why);
+    while(s->gone_seen!=__atomic_load_n(&s->gone_asked,__ATOMIC_ACQUIRE)){
+        uint32_t want=s->gone_seen+1u;
+        uint32_t idx=(want-1u)%8u;
+        uint32_t ready=__atomic_load_n(&s->gone_q[idx].ready,__ATOMIC_ACQUIRE);
+        if(ready<want)break;
+        s->gone_seen=want;
+        if(ready!=want)continue;
+        int outcome=let_go(s,s->gone_q[idx].prefix);
+        if(s->gone_q[idx].done)s->gone_q[idx].done(s->gone_q[idx].token,outcome,s->gone_why);
     }
     if(s->source_gone==1)keep_service(s);
     return s->source_gone!=0;
@@ -1263,7 +1304,7 @@ static int align_estimate_within(struct xz_oc_stream *s,const struct deck_captur
     free(reference);
     if(got<0)return -1;
     s->attempts++;
-    s->diag_best=(float)best_score;
+    {float best_f=(float)best_score;__atomic_store(&s->diag_best,&best_f,__ATOMIC_RELAXED);}
     if(!got){__atomic_add_fetch(&s->diag_weak,1,__ATOMIC_RELAXED);return 0;}
     *offset_out=offset;*scale_out=scale;*score_out=best_score;
     return 1;
@@ -1287,11 +1328,19 @@ static int file_estimate(struct xz_oc_stream *s,const struct deck_capture *captu
 /* Two estimates at places at least 512 frames apart that agree (within 1.25 frames and 8 % of level): aligned, at
    their mean. 1 aligned now; 0 not yet. */
 static int confirm(struct xz_oc_stream *s,double offset,double scale,double best_score,int64_t position){
-    if(!s->confirmations||fabs(s->offset-offset)>1.25||fabs(s->scale-scale)>s->scale*0.08){
-        s->confirmations=1;s->offset=offset;s->scale=scale;s->previous_position=position;s->score=(float)best_score;return 0;
+    int conf=__atomic_load_n(&s->confirmations,__ATOMIC_RELAXED);
+    float sc=(float)best_score;
+    if(!conf||fabs(s->offset-offset)>1.25||fabs(s->scale-scale)>s->scale*0.08){
+        __atomic_store_n(&s->confirmations,1,__ATOMIC_RELAXED);
+        s->offset=offset;s->scale=scale;s->previous_position=position;
+        __atomic_store(&s->score,&sc,__ATOMIC_RELAXED);
+        return 0;
     }
     if(llabs(position-s->previous_position)<512)return 0;
-    s->offset=(s->offset+offset)*0.5;s->scale=(s->scale+scale)*0.5;s->score=(float)best_score;s->confirmations++;
+    s->offset=(s->offset+offset)*0.5;s->scale=(s->scale+scale)*0.5;
+    __atomic_store(&s->score,&sc,__ATOMIC_RELAXED);
+    __atomic_store_n(&s->confirmations,conf+1,__ATOMIC_RELAXED);
+    publish_alignment(s);
     return 1;
 }
 static int align(struct xz_oc_stream *s){
@@ -1338,10 +1387,11 @@ static int file_align_step(struct xz_oc_stream *s){
            r146, track with a LAME tag: deck 12290688 frames, file 12289536, offsets 29.400 and 1181.400). The
            difference is taken at the start; the playing deck's check catches it if it lay at the end. */
         uint64_t file_frames=xz_stem_media_frames(s->media);
-        int64_t difference=s->deck_frames?(int64_t)s->deck_frames-(int64_t)file_frames:0;
+        uint64_t deck_frames=__atomic_load_n(&s->deck_frames,__ATOMIC_RELAXED);
+        int64_t difference=deck_frames?(int64_t)deck_frames-(int64_t)file_frames:0;
         s->file_shift=difference>=-8192&&difference<=8192?difference:0;
         snprintf(line,sizeof line,"lining up from the track file from deck frame %lld (file %llu frames, deck %llu: read %lld frames later)",
-                 (long long)s->file_base,(unsigned long long)file_frames,(unsigned long long)s->deck_frames,(long long)s->file_shift);
+                 (long long)s->file_base,(unsigned long long)file_frames,(unsigned long long)deck_frames,(long long)s->file_shift);
         file_say(s,line);
     }
     if(s->file_try>=FILE_PLACES){
@@ -1366,12 +1416,13 @@ static int file_align_step(struct xz_oc_stream *s){
             s->file_try++;
             if(got&&confirm(s,offset,scale,score,at)){
                 s->file_align=2;__atomic_store_n(&s->aligned_from,XZ_OC_ALIGNED_FILE,__ATOMIC_RELAXED);result=1;
-                snprintf(line,sizeof line,"lined up from the track file: offset %.3f deck frames, level %.3f, score %.4f",s->offset,s->scale,s->score);
+                {float sc;__atomic_load(&s->score,&sc,__ATOMIC_RELAXED);
+                 snprintf(line,sizeof line,"lined up from the track file: offset %.3f deck frames, level %.3f, score %.4f",s->offset,s->scale,sc);}
                 file_say(s,line);file_close(s);
             }
         }
     }
-    s->capture.count=0;
+    __atomic_store_n(&s->capture.count,0,__ATOMIC_RELAXED);
     __atomic_store_n(&s->capture_state,result>0?3:0,__ATOMIC_RELEASE);
     /* An owned stream needs no check by the playing deck: the file it lined up from is what the deck reads. */
     if(result>0&&!s->owned){__atomic_store_n(&s->verify_state,0,__ATOMIC_RELEASE);__atomic_store_n(&s->verify_wanted,1,__ATOMIC_RELEASE);}
@@ -1384,11 +1435,13 @@ static void flat_retire(struct xz_oc_stream *s){
     if(!flat)return;
     __atomic_store_n(&s->flat,NULL,__ATOMIC_SEQ_CST);
     struct xz_stem_want none={XZ_STEM_IDLE,0,0,0};xz_stem_pool_want(flat->holder,&none);
+    int left=0;
     for(unsigned tries=0;tries<25;tries++){
-        int left=0;
+        left=0;
         for(uint32_t g=0;g<flat->segments;g++)if(!xz_oc_flat_drop(flat,g))left=1;
         if(!left)break;
     }
+    if(!left&&flat->holder>=0){xz_stem_pool_leave(flat->holder);flat->holder=-1;}
     if(s->retired){xz_oc_flat_destroy(flat);} /* never reached: a track is lined up again at most once */
     else s->retired=flat;
     s->flat_released=0;s->flat_retry_ms=0;
@@ -1415,7 +1468,8 @@ static int file_check(struct xz_oc_stream *s){
             __atomic_store_n(&s->verify_wanted,0,__ATOMIC_RELEASE);
             __atomic_store_n(&s->checked_milli,(int32_t)lround(offset*1000),__ATOMIC_RELAXED);__atomic_store_n(&s->aligned_from,XZ_OC_ALIGNED_FILE_CORRECTED,__ATOMIC_RELAXED);
             flat_retire(s);
-            s->confirmations=0;s->file_align=-1;s->capture.count=0;
+            __atomic_store_n(&s->confirmations,0,__ATOMIC_RELAXED);s->file_align=-1;
+            __atomic_store_n(&s->capture.count,0,__ATOMIC_RELAXED);
             __atomic_store_n(&s->capture_state,0,__ATOMIC_RELEASE); /* the audio thread captures; align() takes over */
             again=1;
         }else{s->verify_differed=1;s->verify_other=offset;}
@@ -1424,7 +1478,7 @@ static int file_check(struct xz_oc_stream *s){
         file_say(s,"the playing deck gave no clear check of the track file's alignment in 40 tries; kept");
         __atomic_store_n(&s->verify_wanted,0,__ATOMIC_RELEASE);
     }
-    s->verify.count=0;__atomic_store_n(&s->verify_state,0,__ATOMIC_RELEASE);
+    __atomic_store_n(&s->verify.count,0,__ATOMIC_RELAXED);__atomic_store_n(&s->verify_state,0,__ATOMIC_RELEASE);
     return again;
 }
 /* Worker, prepared stream: 1 while the playing deck's check (file_check) should wait for the store. Its estimate
@@ -1461,17 +1515,24 @@ static void diag_say(struct xz_oc_stream *s,int aligned){
     if(aligned||!xz_log||!since||(uint32_t)(now-since)<10000u||(s->diag_said_ms&&(uint32_t)(now-s->diag_said_ms)<15000u))return;
     s->diag_said_ms=now?now:1u;
     char seen[160];size_t used=0;seen[0]=0;
-    uint32_t newest=__atomic_load_n(&s->seen_count,__ATOMIC_RELAXED);
+    uint32_t newest=__atomic_load_n(&s->seen_count,__ATOMIC_ACQUIRE);
     for(uint32_t k=newest>6u?newest-6u:0u;k<newest&&used<sizeof seen;k++){
-        int n=snprintf(seen+used,sizeof seen-used," %lld+%u",(long long)s->seen_position[k%8u],(unsigned)s->seen_frames[k%8u]);
+        int64_t sp=__atomic_load_n(&s->seen_position[k%8u],__ATOMIC_RELAXED);
+        uint32_t sf=__atomic_load_n(&s->seen_frames[k%8u],__ATOMIC_RELAXED);
+        int n=snprintf(seen+used,sizeof seen-used," %lld+%u",(long long)sp,(unsigned)sf);
         if(n<0)break;used+=(size_t)n;
     }
+    float best_f;__atomic_load(&s->diag_best,&best_f,__ATOMIC_RELAXED);
+    int64_t cap_low=__atomic_load_n(&s->capture.low,__ATOMIC_RELAXED),cap_high=__atomic_load_n(&s->capture.high,__ATOMIC_RELAXED);
     char line[480];snprintf(line,sizeof line,"STEMS wait: phase %d for %u s; capture %d (%u frames in %u runs over %lld), last blocks%s; estimates %u (no full mix %u, no clear peak %u, best %.4f), "
         "confirmations %d, store_first %d ram_only %d pinned %d pin_tried %d live %d gone %d, USB waiters %u, USB busy %d",
         __atomic_load_n(&s->diag_phase,__ATOMIC_RELAXED),(unsigned)((uint32_t)(now-since)/1000u),__atomic_load_n(&s->capture_state,__ATOMIC_ACQUIRE),
-        (unsigned)s->capture.count,s->capture.runs,(long long)(s->capture.high-s->capture.low),seen,__atomic_load_n(&s->diag_estimates,__ATOMIC_RELAXED),__atomic_load_n(&s->diag_missing,__ATOMIC_RELAXED),
-        __atomic_load_n(&s->diag_weak,__ATOMIC_RELAXED),(double)s->diag_best,s->confirmations,s->store_first,s->ram_only,s->pinned,s->pin_tried,s->live,
-        s->source_gone,__atomic_load_n(&xz_oc_usb_waiting,__ATOMIC_RELAXED),xz_ram_track_load_busy?xz_ram_track_load_busy():-1);
+        (unsigned)__atomic_load_n(&s->capture.count,__ATOMIC_RELAXED),__atomic_load_n(&s->capture.runs,__ATOMIC_RELAXED),(long long)(cap_high-cap_low),seen,
+        __atomic_load_n(&s->diag_estimates,__ATOMIC_RELAXED),__atomic_load_n(&s->diag_missing,__ATOMIC_RELAXED),
+        __atomic_load_n(&s->diag_weak,__ATOMIC_RELAXED),(double)best_f,__atomic_load_n(&s->confirmations,__ATOMIC_RELAXED),
+        __atomic_load_n(&s->store_first,__ATOMIC_RELAXED),s->ram_only,__atomic_load_n(&s->pinned,__ATOMIC_RELAXED),
+        __atomic_load_n(&s->pin_tried,__ATOMIC_RELAXED),s->live,
+        __atomic_load_n(&s->source_gone,__ATOMIC_RELAXED),__atomic_load_n(&xz_oc_usb_waiting,__ATOMIC_RELAXED),xz_ram_track_load_busy?xz_ram_track_load_busy():-1);
     xz_log(line);
 }
 static void *stream_worker(void *context){
@@ -1497,7 +1558,7 @@ static void *stream_worker(void *context){
                     if(s->aligned_from!=XZ_OC_ALIGNED_FILE_CORRECTED)__atomic_store_n(&s->aligned_from,XZ_OC_ALIGNED_PLAYING,__ATOMIC_RELAXED);
                     file_close(s);if(s->file_align>=0&&s->file_align!=2)s->file_align=-1;
                 }
-                else { s->capture.count=0; __atomic_store_n(&s->capture_state,0,__ATOMIC_RELEASE); }
+                else { __atomic_store_n(&s->capture.count,0,__ATOMIC_RELAXED); __atomic_store_n(&s->capture_state,0,__ATOMIC_RELEASE); }
             }
             /* Not playing (or not yet lined up while it plays): the track file lines it up. */
             if(!aligned){
@@ -1641,7 +1702,7 @@ static void *stream_worker(void *context){
                 if(s->aligned_from!=XZ_OC_ALIGNED_FILE_CORRECTED)__atomic_store_n(&s->aligned_from,XZ_OC_ALIGNED_PLAYING,__ATOMIC_RELAXED);
                 file_close(s);if(s->file_align==0||s->file_align==1)s->file_align=-1;
             }
-            else { s->capture.count=0; __atomic_store_n(&s->capture_state,0,__ATOMIC_RELEASE); }
+            else { __atomic_store_n(&s->capture.count,0,__ATOMIC_RELAXED); __atomic_store_n(&s->capture_state,0,__ATOMIC_RELEASE); }
         }
         /* Not playing (or not lined up yet while it plays): the track file lines it up, as for a live stream, so
            levels set before PLAY apply from its first block; the playing deck's audio then checks it (file_check).
@@ -1660,11 +1721,11 @@ static void *stream_worker(void *context){
             uint32_t now=worker_ms();
             int due=!s->pin_tried||(uint32_t)(now-s->pin_retry_ms)>=5000u;
             if(due&&!(xz_ram_track_load_busy&&xz_ram_track_load_busy())&&!pthread_mutex_trylock(&pin_turn)){
-                s->pin_tried=1;s->pin_retry_ms=now?now:1u;
+                __atomic_store_n(&s->pin_tried,1,__ATOMIC_RELAXED);s->pin_retry_ms=now?now:1u;
                 int pinned=xz_oc_assets_pin_polled(&s->assets,pin_poll,s);
                 pthread_mutex_unlock(&pin_turn);
                 if(pinned<0){__atomic_store_n(&s->state,XZ_OC_ERROR,__ATOMIC_RELEASE);break;}
-                if(pinned>0){s->pinned=1;ram_bytes_publish(s);}
+                if(pinned>0){__atomic_store_n(&s->pinned,1,__ATOMIC_RELAXED);ram_bytes_publish(s);}
             }
             __atomic_store_n(&s->waiting_ram,s->ram_only&&!s->pinned&&s->pin_tried,__ATOMIC_RELAXED);
             if(s->ram_only&&!s->pinned){diag_phase(s,5);struct timespec wait={0,50000000};nanosleep(&wait,NULL);continue;}
@@ -1757,7 +1818,7 @@ enum open_failure { OPEN_PERMANENT, OPEN_RESOURCE };
 static struct xz_oc_stream *stream_open_kind(const char *path,uint32_t rate,int owned_media,uint64_t deck_frames,char *error,size_t capacity,enum open_failure *failure,int (*cancelled)(void *),void *context){
     *failure=OPEN_PERMANENT;
     if(rate<32000||rate>96000){snprintf(error,capacity,"Unsupported XZ reader rate");return NULL;}
-    struct xz_oc_stream *s=calloc(1,sizeof(*s));if(!s){int saved=errno;if(saved==ENOMEM)*failure=OPEN_RESOURCE;snprintf(error,capacity,"STEM STREAM ALLOCATION FAILED: bytes=%zu errno=%d",sizeof(*s),saved);return NULL;}s->rate=rate;s->published=-1;s->loop_published=-1;s->loop_start=-1;s->last_position=-1;s->state=XZ_OC_ALIGNING;
+    struct xz_oc_stream *s=calloc(1,sizeof(*s));if(!s){int saved=errno;if(saved==ENOMEM)*failure=OPEN_RESOURCE;snprintf(error,capacity,"STEM STREAM ALLOCATION FAILED: bytes=%zu errno=%d",sizeof(*s),saved);return NULL;}prefault_stream(s);s->rate=rate;s->published=-1;s->loop_published=-1;s->loop_start=-1;s->last_position=-1;s->state=XZ_OC_ALIGNING;
     snprintf(s->source,sizeof s->source,"%s",path);
     const struct xz_oc_open_options options={cancelled,context,1};
     if(xz_oc_open_with(path,&s->assets,error,capacity,&options)){
@@ -1853,6 +1914,7 @@ struct xz_oc_stream *xz_oc_stream_open_live(const struct xz_oc_live *live,uint32
     else if(!(s=calloc(1,sizeof(*s))))snprintf(error,capacity,"STEM STREAM ALLOCATION FAILED: bytes=%zu errno=%d",sizeof(*s),errno);
     else if(live_assets_open(&s->assets,live)){snprintf(error,capacity,"Live stems description is not usable");free(s);s=NULL;}
     if(!s){if(live&&live->source&&live->source->release)live->source->release(live->context);return NULL;}
+    prefault_stream(s);
     s->rate=rate;s->published=-1;s->loop_published=-1;s->loop_start=-1;s->last_position=-1;s->state=XZ_OC_ALIGNING;
     snprintf(s->source,sizeof s->source,"%s",source?source:"");
     s->live=1;s->live_source=live->source;s->live_context=live->context;s->deck_frames=live->deck_frames;
@@ -1867,10 +1929,10 @@ struct xz_oc_stream *xz_oc_stream_open_live(const struct xz_oc_live *live,uint32
 }
 void xz_oc_stream_close(struct xz_oc_stream *s){
     if(!s)return;if(s->running){__atomic_store_n(&s->running,0,__ATOMIC_RELEASE);pthread_join(s->worker,NULL);}
-    if(__atomic_load_n(&s->gone_asked,__ATOMIC_ACQUIRE)!=s->gone_seen){
-        xz_oc_gone_done done=__atomic_load_n(&s->gone_done,__ATOMIC_RELAXED);
-        s->gone_seen=__atomic_load_n(&s->gone_asked,__ATOMIC_ACQUIRE);
-        if(done)done(__atomic_load_n(&s->gone_token,__ATOMIC_RELAXED),XZ_OC_GONE_CLOSED,"its track was unloaded");
+    while(s->gone_seen!=__atomic_load_n(&s->gone_asked,__ATOMIC_ACQUIRE)){
+        uint32_t want=++s->gone_seen,idx=(want-1u)%8u;
+        if(__atomic_load_n(&s->gone_q[idx].ready,__ATOMIC_ACQUIRE)==want&&s->gone_q[idx].done)
+            s->gone_q[idx].done(s->gone_q[idx].token,XZ_OC_GONE_CLOSED,"its track was unloaded");
     }
     if(!s->live&&!s->owned){
 #if defined(__arm__) && defined(__linux__)
@@ -1886,10 +1948,12 @@ void xz_oc_stream_close(struct xz_oc_stream *s){
 }
 void xz_oc_stream_source_gone(struct xz_oc_stream *s,const char *prefix,xz_oc_gone_done done,uint32_t token){
     if(!s)return;
-    __atomic_store_n(&s->gone_prefix,prefix,__ATOMIC_RELAXED);
-    __atomic_store_n(&s->gone_done,done,__ATOMIC_RELAXED);
-    __atomic_store_n(&s->gone_token,token,__ATOMIC_RELAXED);
-    __atomic_add_fetch(&s->gone_asked,1,__ATOMIC_RELEASE);
+    uint32_t ticket=__atomic_fetch_add(&s->gone_asked,1,__ATOMIC_RELAXED)+1u;
+    uint32_t idx=(ticket-1u)%8u;
+    snprintf(s->gone_q[idx].prefix,sizeof s->gone_q[idx].prefix,"%s",prefix?prefix:"");
+    s->gone_q[idx].done=done;
+    s->gone_q[idx].token=token;
+    __atomic_store_n(&s->gone_q[idx].ready,ticket,__ATOMIC_RELEASE);
 }
 size_t xz_oc_stream_ram_bytes(const struct xz_oc_stream *s){return s?__atomic_load_n(&s->ram_bytes,__ATOMIC_ACQUIRE):0;}
 size_t xz_oc_stream_window_bytes(const struct xz_oc_stream *s){return s?__atomic_load_n(&s->window_bytes,__ATOMIC_ACQUIRE):0;}
@@ -1927,10 +1991,11 @@ static struct window *find_window(struct xz_oc_stream *s,const struct xz_oc_plan
 struct flat_render {float source,gain[3];size_t single[3];unsigned count;};
 static struct flat_render flat_plan(const struct xz_oc_stream *s,const struct xz_oc_plan *p){
     struct flat_render out={.source=p->source};
+    double scale=stream_scale(s);
     for(unsigned r=0;r<3;r++)if(p->mask[r]){
         unsigned single=p->mask[r]==1?0:p->mask[r]==2?1:2;
         out.single[out.count]=(size_t)single*XZ_OC_FLAT_SINGLE;
-        out.gain[out.count++]=(float)(s->scale*p->gain[r]/xz_oc_mix_gain(&s->assets,p->mask[r])/32768.0);
+        out.gain[out.count++]=(float)(scale*p->gain[r]/xz_oc_mix_gain(&s->assets,p->mask[r])/32768.0);
     }
     return out;
 }
@@ -1977,7 +2042,7 @@ static size_t flat_mix(struct xz_oc_stream *s,const struct xz_oc_flat *flat,cons
 }
 void xz_oc_stream_track_frames(struct xz_oc_stream *s,uint64_t deck_frames){
     if(!s||s->live||!deck_frames||__atomic_load_n(&s->file_ready,__ATOMIC_ACQUIRE))return;
-    s->deck_frames=deck_frames;
+    __atomic_store_n(&s->deck_frames,deck_frames,__ATOMIC_RELAXED);
     __atomic_store_n(&s->file_ready,1,__ATOMIC_RELEASE);
 }
 size_t xz_oc_stream_mix4_trace(struct xz_oc_stream *s,float *pcm,size_t frames,int64_t position,const float levels[4],uint32_t out[16]){
@@ -2004,11 +2069,14 @@ size_t xz_oc_stream_mix4_trace(struct xz_oc_stream *s,float *pcm,size_t frames,i
     int live_wanted=s->live&&(plan_masks(&requested)||requested.source!=1);
     __atomic_store_n(&s->request_masks,plan_masks(&requested)|(live_wanted?1u<<12:0u),__ATOMIC_RELEASE);
     __atomic_store_n(&s->desired,position,__ATOMIC_RELEASE);
-    {uint32_t k=s->seen_count%8u;s->seen_position[k]=position;s->seen_frames[k]=(uint32_t)frames;__atomic_store_n(&s->seen_count,s->seen_count+1u,__ATOMIC_RELAXED);}
+    {uint32_t sc=__atomic_load_n(&s->seen_count,__ATOMIC_RELAXED),k=sc%8u;
+     __atomic_store_n(&s->seen_position[k],position,__ATOMIC_RELAXED);
+     __atomic_store_n(&s->seen_frames[k],(uint32_t)frames,__ATOMIC_RELAXED);
+     __atomic_store_n(&s->seen_count,sc+1u,__ATOMIC_RELEASE);}
     int expected=0;
     if(!s->owned&&__atomic_compare_exchange_n(&s->capture_state,&expected,1,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)){
         capture_add(&s->capture,pcm,frames,position);
-        __atomic_store_n(&s->capture_state,s->capture.count>=1024?2:0,__ATOMIC_RELEASE);
+        __atomic_store_n(&s->capture_state,__atomic_load_n(&s->capture.count,__ATOMIC_RELAXED)>=1024?2:0,__ATOMIC_RELEASE);
     }
     /* Stems lined up from the track file: the deck's own audio, once it plays, checks them (file_check). The same
        copy as the capture above, into its own buffer, only until the check is done. */
@@ -2016,7 +2084,7 @@ size_t xz_oc_stream_mix4_trace(struct xz_oc_stream *s,float *pcm,size_t frames,i
         int idle=0;
         if(__atomic_compare_exchange_n(&s->verify_state,&idle,1,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)){
             capture_add(&s->verify,pcm,frames,position);
-            __atomic_store_n(&s->verify_state,s->verify.count>=CAPTURE?2:0,__ATOMIC_RELEASE);
+            __atomic_store_n(&s->verify_state,__atomic_load_n(&s->verify.count,__ATOMIC_RELAXED)>=CAPTURE?2:0,__ATOMIC_RELEASE);
         }
     }
     int aligned=__atomic_load_n(&s->capture_state,__ATOMIC_ACQUIRE)==3;
@@ -2024,7 +2092,7 @@ size_t xz_oc_stream_mix4_trace(struct xz_oc_stream *s,float *pcm,size_t frames,i
     float previous[4]={1,1,1,1},applied[4]={1,1,1,1};
     for(unsigned r=0;r<stem_count(s);r++){uint32_t bits=__atomic_load_n(&s->previous_levels[r],__ATOMIC_RELAXED);memcpy(previous+r,&bits,4);applied[r]=levels[r];}
     struct xz_oc_plan old; stream_plan(s,previous,&old);
-    double at=aligned?((double)position+s->offset)*stem_rate(s)/s->rate:0;
+    double at=aligned?((double)position+stream_offset(s))*stem_rate(s)/s->rate:0;
     double span=(double)(frames-1)*stem_rate(s)/s->rate;
     struct xz_oc_flat *flat=aligned?__atomic_load_n(&s->flat,__ATOMIC_SEQ_CST):NULL;
     const int16_t *bases[XZ_OC_FLAT_BLOCK_CHUNKS];
@@ -2142,20 +2210,27 @@ size_t xz_oc_stream_mix4_trace(struct xz_oc_stream *s,float *pcm,size_t frames,i
 void xz_oc_stream_diag(struct xz_oc_stream *s,int32_t out[12]){
     memset(out,0,12*sizeof(int32_t));if(!s)return;
     uint32_t since=__atomic_load_n(&s->diag_since_ms,__ATOMIC_RELAXED);
+    float best_f;__atomic_load(&s->diag_best,&best_f,__ATOMIC_RELAXED);
     out[0]=__atomic_load_n(&s->diag_phase,__ATOMIC_RELAXED);out[1]=since?(int32_t)(worker_ms()-since):0;
-    out[2]=__atomic_load_n(&s->capture_state,__ATOMIC_ACQUIRE);out[3]=(int32_t)s->capture.count;
-    out[4]=(int32_t)__atomic_load_n(&s->diag_estimates,__ATOMIC_RELAXED);out[5]=s->confirmations;
+    out[2]=__atomic_load_n(&s->capture_state,__ATOMIC_ACQUIRE);out[3]=(int32_t)__atomic_load_n(&s->capture.count,__ATOMIC_RELAXED);
+    out[4]=(int32_t)__atomic_load_n(&s->diag_estimates,__ATOMIC_RELAXED);out[5]=__atomic_load_n(&s->confirmations,__ATOMIC_RELAXED);
     out[6]=(int32_t)__atomic_load_n(&s->diag_missing,__ATOMIC_RELAXED);out[7]=(int32_t)__atomic_load_n(&s->diag_weak,__ATOMIC_RELAXED);
-    out[8]=(int32_t)lroundf(s->diag_best*1000000.0f);
-    out[9]=(s->store_first?1:0)|(s->ram_only?2:0)|(s->pinned?4:0)|(s->pin_tried?8:0)|(s->live?16:0)|(s->source_gone?32:0)|
-           (s->foreign?64:0)|(s->flat_failed?128:0)|(__atomic_load_n(&s->engaged,__ATOMIC_RELAXED)?256:0);
+    out[8]=(int32_t)lroundf(best_f*1000000.0f);
+    out[9]=(__atomic_load_n(&s->store_first,__ATOMIC_RELAXED)?1:0)|(s->ram_only?2:0)|
+           (__atomic_load_n(&s->pinned,__ATOMIC_RELAXED)?4:0)|(__atomic_load_n(&s->pin_tried,__ATOMIC_RELAXED)?8:0)|
+           (s->live?16:0)|(__atomic_load_n(&s->source_gone,__ATOMIC_RELAXED)?32:0)|
+           (s->foreign?64:0)|(__atomic_load_n(&s->flat_failed,__ATOMIC_RELAXED)?128:0)|
+           (__atomic_load_n(&s->engaged,__ATOMIC_RELAXED)?256:0);
     out[10]=(int32_t)__atomic_load_n(&xz_oc_usb_waiting,__ATOMIC_RELAXED);
     out[11]=xz_ram_track_load_busy?xz_ram_track_load_busy():-1;
 }
 void xz_oc_stream_status(struct xz_oc_stream *s,struct xz_oc_status *out){
     memset(out,0,sizeof(*out));if(!s){out->state=XZ_OC_ERROR;return;}
     out->state=__atomic_load_n(&s->state,__ATOMIC_ACQUIRE);
-    if(__atomic_load_n(&s->capture_state,__ATOMIC_ACQUIRE)==3){out->lag=(int)lround(s->offset);out->correlation=s->score;}
+    if(__atomic_load_n(&s->capture_state,__ATOMIC_ACQUIRE)==3){
+        float sc;__atomic_load(&s->score,&sc,__ATOMIC_RELAXED);
+        out->lag=(int)lround(stream_offset(s));out->correlation=sc;
+    }
     out->starve_fallback=__atomic_load_n(&s->starve_fallback,__ATOMIC_RELAXED);
     out->starvation=__atomic_load_n(&s->starved,__ATOMIC_RELAXED);
     out->starve_runs=__atomic_load_n(&s->starve_runs,__ATOMIC_RELAXED);
@@ -2173,12 +2248,13 @@ void xz_oc_stream_status(struct xz_oc_stream *s,struct xz_oc_status *out){
     out->stems_whole=__atomic_load_n(&s->stems_whole,__ATOMIC_RELAXED);
     xz_oc_stream_diag(s,out->diag);
     if(__atomic_load_n(&s->capture_state,__ATOMIC_ACQUIRE)==3){
-        out->aligned_from=__atomic_load_n(&s->aligned_from,__ATOMIC_RELAXED);out->aligned_offset=(float)s->offset;
+        out->aligned_from=__atomic_load_n(&s->aligned_from,__ATOMIC_RELAXED);out->aligned_offset=(float)stream_offset(s);
         out->checked_offset=(float)__atomic_load_n(&s->checked_milli,__ATOMIC_RELAXED)/1000.0f;
     }
 }
 int xz_oc_stream_neutral(const struct xz_oc_stream *s){
     if(!s||(!s->owned&&__atomic_load_n(&s->capture_state,__ATOMIC_ACQUIRE)!=3)||
+       __atomic_load_n(&s->verify_wanted,__ATOMIC_ACQUIRE)||
        __atomic_load_n(&s->request_masks,__ATOMIC_ACQUIRE)||
        __atomic_load_n(&s->starved,__ATOMIC_RELAXED))return 0;
     for(unsigned r=0;r<stem_count(s);r++)if(__atomic_load_n(&s->previous_levels[r],__ATOMIC_RELAXED)!=UINT32_C(0x3f800000))return 0;
@@ -2203,7 +2279,10 @@ void xz_oc_stream_trace_state(struct xz_oc_stream *s,uint32_t out[10]){
     out[1]=__atomic_load_n(&s->misses,__ATOMIC_RELAXED);
     out[2]=(uint32_t)__atomic_load_n(&s->state,__ATOMIC_ACQUIRE)|((uint32_t)__atomic_load_n(&s->starved,__ATOMIC_RELAXED)<<16);
     int slot=__atomic_load_n(&s->published,__ATOMIC_SEQ_CST);out[3]=(uint32_t)slot;
-    if(__atomic_load_n(&s->capture_state,__ATOMIC_ACQUIRE)==3){memcpy(out+4,&s->scale,8);memcpy(out+6,&s->offset,8);}
+    if(__atomic_load_n(&s->capture_state,__ATOMIC_ACQUIRE)==3){
+        double scale=stream_scale(s),offset=stream_offset(s);
+        memcpy(out+4,&scale,8);memcpy(out+6,&offset,8);
+    }
     if(slot>=0&&slot<4){struct window *w=&s->window[slot];if(window_acquire(w)){memcpy(out+8,&w->first,8);window_release(w);}}
 }
 int xz_oc_stream_has_wave(const struct xz_oc_stream *s,unsigned role){return s&&!s->foreign&&role<3&&s->assets.wave_count[role]>0;}

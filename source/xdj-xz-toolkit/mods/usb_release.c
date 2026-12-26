@@ -8,9 +8,29 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mount.h>
+#include <sys/stat.h>
 #ifndef MNT_DETACH
 #define MNT_DETACH 2
 #endif
+
+int xz_ur_source_attached(const char *sysblock, const char *source) {
+ if (!sysblock || !source || strncmp(source, "/dev/sd", 7)) return 1;
+ const char *s = source + 7;
+ while (*s >= 'a' && *s <= 'z') s++;
+ if (s == source + 7) return 1;
+ const char *part = s;
+ while (*s >= '0' && *s <= '9') s++;
+ if (*s) return 1;
+ struct stat st;
+ if (stat(sysblock, &st) || !S_ISDIR(st.st_mode)) return 1;
+ char disk[32], node[512];
+ size_t n = (size_t)(part - (source + 5));
+ if (n >= sizeof disk) return 1;
+ memcpy(disk, source + 5, n); disk[n] = 0;
+ int len = s == part ? snprintf(node, sizeof node, "%s/%s", sysblock, disk) :
+                       snprintf(node, sizeof node, "%s/%s/%s", sysblock, disk, source + 5);
+ return len > 0 && (size_t)len < sizeof node && !stat(node, &st);
+}
 
 int xz_ur_slot_of(const char *point) {
  static const char media[] = "/media/usb";
@@ -138,9 +158,12 @@ int xz_ur_hidden(const struct xz_ur_hidden_set *set, uint32_t now, const char *p
 
 /* ---- holders that let go on their own threads ---- */
 int xz_ur_board_add(struct xz_ur_board *b, const char *name, xz_ur_ask ask, void *ctx) {
- if (!b || !ask || b->holders >= XZ_UR_HOLDERS) return -1;
- b->holder[b->holders] = (struct xz_ur_holder){name ? name : "holder", ask, ctx};
- return b->holders++;
+ if (!b || !ask) return -1;
+ int cur = __atomic_load_n(&b->holders, __ATOMIC_RELAXED);
+ if (cur >= XZ_UR_HOLDERS) return -1;
+ b->holder[cur] = (struct xz_ur_holder){name ? name : "holder", ask, ctx};
+ __atomic_store_n(&b->holders, cur + 1, __ATOMIC_RELEASE);
+ return cur;
 }
 
 uint32_t xz_ur_board_ask(struct xz_ur_board *b, int slot, uint32_t now) {
@@ -157,12 +180,16 @@ uint32_t xz_ur_board_ask_stick(struct xz_ur_board *b, int slot, enum xz_ur_part 
  if (!stop) stop = ++b->serial;
  /* The new stop is published before anyone is asked: an answer can come before ask() returns its count, and the
     count added afterwards nets it out. An answer to the older stop no longer matches and is dropped. */
- for (int h = 0; h < XZ_UR_HOLDERS; h++) { __atomic_store_n(&a->waiting[h], 0, __ATOMIC_RELAXED); a->asked[h] = 0; }
- a->at_ms = now;
+ for (int h = 0; h < XZ_UR_HOLDERS; h++) {
+  __atomic_store_n(&a->waiting[h], 0, __ATOMIC_RELAXED);
+  __atomic_store_n(&a->asked[h], 0, __ATOMIC_RELAXED);
+ }
+ __atomic_store_n(&a->at_ms, now, __ATOMIC_RELAXED);
  __atomic_store_n(&a->stop, stop, __ATOMIC_RELEASE);
- for (int h = 0; h < b->holders; h++) {
+ int holders = __atomic_load_n(&b->holders, __ATOMIC_ACQUIRE);
+ for (int h = 0; h < holders; h++) {
   unsigned n = b->holder[h].ask(b->holder[h].ctx, slot, stop);
-  a->asked[h] = n;
+  __atomic_store_n(&a->asked[h], n, __ATOMIC_RELEASE);
   __atomic_add_fetch(&a->waiting[h], (int)n, __ATOMIC_ACQ_REL);
  }
  return stop;
@@ -196,18 +223,19 @@ int xz_ur_board_settle(const struct xz_ur_board *b, const struct xz_ur_env *e, i
  if (!b || !e || (slot != 1 && slot != 2) || !__atomic_load_n(&b->slot[slot - 1].stop, __ATOMIC_ACQUIRE)) return 0;
  const struct xz_ur_asked *a = &b->slot[slot - 1];
  for (;;) {
-  int waiting = 0;
-  for (int h = 0; h < b->holders; h++) waiting += xz_ur_board_waiting(b, slot, h) > 0;
-  uint32_t spent = e->now_ms(e->ctx) - a->at_ms;
+  int waiting = 0, holders = __atomic_load_n(&b->holders, __ATOMIC_ACQUIRE);
+  for (int h = 0; h < holders; h++) waiting += xz_ur_board_waiting(b, slot, h) > 0;
+  uint32_t spent = e->now_ms(e->ctx) - __atomic_load_n(&a->at_ms, __ATOMIC_RELAXED);
   if (!waiting || spent >= XZ_UR_ANSWER_MS) {
-   for (int h = 0; h < b->holders; h++) {
+   for (int h = 0; h < holders; h++) {
     int left = xz_ur_board_waiting(b, slot, h);
+    unsigned asked = __atomic_load_n(&a->asked[h], __ATOMIC_ACQUIRE);
     if (left)
      say(e, "USB_RELEASE: slot %d: %s: %d of %u part(s) did not let go within %u ms; the unmount goes on", slot,
-         b->holder[h].name, left, a->asked[h], XZ_UR_ANSWER_MS);
+         b->holder[h].name, left, asked, XZ_UR_ANSWER_MS);
     else
      say(e, "USB_RELEASE: slot %d: %s: %u part(s) answered, %lu ms after the stop began", slot, b->holder[h].name,
-         a->asked[h], (unsigned long)spent);
+         asked, (unsigned long)spent);
    }
    return waiting;
   }
@@ -552,7 +580,7 @@ static int hide_stick(int slot, const char *stick) {
 static int stick_mounted(int slot, const char *stick) {
  struct xz_ur_mount m[XZ_UR_MOUNTS];
  int n = mounts_now(slot, m, XZ_UR_MOUNTS);
- for (int i = 0; i < n; i++) if (xz_usb_on_stick(m[i].point, stick)) return 1;
+ for (int i = 0; i < n; i++) if (xz_usb_on_stick(m[i].point, stick) && xz_ur_source_attached("/sys/block", m[i].source)) return 1;
  return n < 0; /* unreadable: not seen gone */
 }
 static void ask_stick(int slot, enum xz_ur_part part, const char *stick) {
@@ -567,7 +595,9 @@ int xz_usb_release_mounted(const char *point) {
  int slot = xz_ur_slot_of(point), n = slot ? mounts_now(slot, m, XZ_UR_MOUNTS) : 0, found = 0;
  pthread_mutex_lock(&hide_lock);
  for (int i = 0; i < n; i++)
-  if (!strcmp(m[i].point, point)) found = !xz_ur_hidden(&hidden_set, mono_ms(), point, m[i].id, m[i].major, m[i].minor);
+  if (!strcmp(m[i].point, point))
+   found = xz_ur_source_attached("/sys/block", m[i].source) &&
+           !xz_ur_hidden(&hidden_set, mono_ms(), point, m[i].id, m[i].major, m[i].minor);
  pthread_mutex_unlock(&hide_lock);
  return found;
 }

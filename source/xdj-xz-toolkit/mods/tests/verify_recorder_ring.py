@@ -53,7 +53,8 @@ with ThreadPoolExecutor(5) as pool:
     host = pool.submit(case, "host", "gcc", ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"])
     arm = pool.submit(case, "arm", "arm-linux-gnueabi-gcc", ["-march=armv7-a"], ["qemu-arm", "-L", "/usr/arm-linux-gnueabi"],
                       arguments=["emulated"])
-    tsan = pool.submit(case, "tsan", "gcc", ["-fsanitize=thread"], arguments=["together"])
+    tsan = pool.submit(case, "tsan", "gcc", ["-fsanitize=thread"],
+                       (["setarch", "-R"] if shutil.which("setarch") else []), arguments=["together"])
     untouched = pool.submit(mutant, "untouched", "(void)__atomic_compare_exchange_n(word, &value, value, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED);", "(void)value;")
     forked = pool.submit(mutant, "forked", "MADV_DONTFORK);", "MADV_NORMAL);")
 for name, job in (("host", host), ("arm", arm)):
@@ -65,8 +66,9 @@ if "unexpected memory mapping" in r.stderr:
     print("tsan SKIPPED: this machine does not let it start")
 else:
     # The audio thread's plain copy against the worker's exchange is the point of the test; anything else is not expected.
-    races = re.findall(r"SUMMARY: ThreadSanitizer: (.*)", r.stderr)
-    assert all("xz_recorder_ring_ready" in race or " audio" in race for race in races), r.stderr[-3000:]
+    blocks = re.findall(r"WARNING: ThreadSanitizer:.*?SUMMARY: ThreadSanitizer: [^\n]*", r.stderr, re.S)
+    assert all("xz_recorder_ring_ready" in b and ("audio" in b or "record" in b) for b in blocks), r.stderr[-3000:]
+    races = blocks
     assert "PASS recorder ring" in r.stdout, r.stdout + r.stderr[-3000:]
     print("tsan: only the intended meeting of the copy and the exchange" if races else "tsan: clean")
 for name, job, message in (("untouched", untouched, "FAIL the audio thread still takes page faults"), ("forked", forked, "FAIL a later fork brings the page faults back")):
@@ -77,7 +79,7 @@ for name, job, message in (("untouched", untouched, "FAIL the audio thread still
 build = (root / "build.py").read_text(encoding="utf8")
 assert '"recorder_ring.c"' in build and '"stock_gap.c"' in build, "not linked into the runtime"
 # A fork of the player is what write-protects the ring (xz_spawn.h): nothing linked into it may spawn without attributes.
-for source in ("network/linux_os.c", "ota/native_update.c", "sdk/xz_sdk_host.c", "support/native_support.c"):
+for source in ("doom/native_bridge.c", "network/linux_os.c", "ota/native_update.c", "sdk/xz_sdk_host.c", "support/native_support.c"):
     text = (root / source).read_text(encoding="utf8")
     assert "xz_spawn_without_copy(&attributes)" in text and not re.search(r"posix_spawn\([^;]*&actions,\s*NULL", text), source + " forks the player"
 print("PASS recorder ring")

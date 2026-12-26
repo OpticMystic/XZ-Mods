@@ -4493,7 +4493,7 @@ static drmp3_bool32 drmp3_seek_to_pcm_frame__seek_table(drmp3* pMP3, drmp3_uint6
         if (priorSeekPointIndex > 0) priorSeekPointIndex -= 1;
         seekPoint = pMP3->pSeekPoints[priorSeekPointIndex];
     } else {
-        seekPoint.seekPosInBytes     = 0;
+        seekPoint.seekPosInBytes     = pMP3->streamStartOffset;
         seekPoint.pcmFrameIndex      = 0;
         seekPoint.mp3FramesToDiscard = 0;
         seekPoint.pcmFramesToDiscard = 0;
@@ -4533,7 +4533,11 @@ static drmp3_bool32 drmp3_seek_to_pcm_frame__seek_table(drmp3* pMP3, drmp3_uint6
     if (frameIndex < pMP3->currentPCMFrame) {
         return DRMP3_FALSE; /* Damaged/reservoir-starved preroll crossed the target. */
     }
-    leftoverFrames = frameIndex - pMP3->currentPCMFrame;
+    if (pMP3->currentPCMFrame < pMP3->delayInPCMFrames && frameIndex >= pMP3->delayInPCMFrames) {
+        leftoverFrames = frameIndex - pMP3->delayInPCMFrames;
+    } else {
+        leftoverFrames = frameIndex - pMP3->currentPCMFrame;
+    }
     return drmp3_seek_forward_by_pcm_frames__brute_force(pMP3, leftoverFrames);
 }
 
@@ -4708,7 +4712,7 @@ DRMP3_API drmp3_bool32 drmp3_calculate_seek_points(drmp3* pMP3, drmp3_uint32* pS
     /* If there's less than DRMP3_SEEK_LEADING_MP3_FRAMES+1 frames we just report 1 seek point which will be the very start of the stream. */
     if (totalMP3FrameCount < DRMP3_SEEK_LEADING_MP3_FRAMES+1) {
         seekPointCount = 1;
-        pSeekPoints[0].seekPosInBytes     = 0;
+        pSeekPoints[0].seekPosInBytes     = pMP3->streamStartOffset;
         pSeekPoints[0].pcmFrameIndex      = 0;
         pSeekPoints[0].mp3FramesToDiscard = 0;
         pSeekPoints[0].pcmFramesToDiscard = 0;
@@ -4771,8 +4775,16 @@ DRMP3_API drmp3_bool32 drmp3_calculate_seek_points(drmp3* pMP3, drmp3_uint32* pS
                     /* The next seek point is in the current MP3 frame. */
                     pSeekPoints[iSeekPoint].seekPosInBytes     = mp3FrameInfo[0].bytePos;
                     pSeekPoints[iSeekPoint].pcmFrameIndex      = nextTargetPCMFrame;
-                    pSeekPoints[iSeekPoint].mp3FramesToDiscard = DRMP3_SEEK_LEADING_MP3_FRAMES;
-                    pSeekPoints[iSeekPoint].pcmFramesToDiscard = (drmp3_uint16)(nextTargetPCMFrame - mp3FrameInfo[DRMP3_SEEK_LEADING_MP3_FRAMES-1].pcmFrameIndex);
+                    if (nextTargetPCMFrame >= mp3FrameInfo[DRMP3_SEEK_LEADING_MP3_FRAMES-1].pcmFrameIndex) {
+                        pSeekPoints[iSeekPoint].mp3FramesToDiscard = DRMP3_SEEK_LEADING_MP3_FRAMES;
+                        pSeekPoints[iSeekPoint].pcmFramesToDiscard = (drmp3_uint16)(nextTargetPCMFrame - mp3FrameInfo[DRMP3_SEEK_LEADING_MP3_FRAMES-1].pcmFrameIndex);
+                    } else if (DRMP3_SEEK_LEADING_MP3_FRAMES >= 2 && nextTargetPCMFrame >= mp3FrameInfo[0].pcmFrameIndex) {
+                        pSeekPoints[iSeekPoint].mp3FramesToDiscard = 1;
+                        pSeekPoints[iSeekPoint].pcmFramesToDiscard = (drmp3_uint16)(nextTargetPCMFrame - mp3FrameInfo[0].pcmFrameIndex);
+                    } else {
+                        pSeekPoints[iSeekPoint].mp3FramesToDiscard = 0;
+                        pSeekPoints[iSeekPoint].pcmFramesToDiscard = 0;
+                    }
                     break;
                 } else {
                     size_t i;

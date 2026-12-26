@@ -24,6 +24,9 @@ enum xz_media_refusal {
 /* As xz_stem_media_open; *why (may be NULL) is set to an xz_media_refusal when it returns NULL. */
 struct xz_stem_media *xz_stem_media_open_why(const char *path, int untrimmed, int *why);
 void xz_stem_media_close(struct xz_stem_media *);
+/* Intrusive LIFO retirement list so real-time callers never fall back to closing stick descriptors inline. */
+void xz_stem_media_dispose_push(struct xz_stem_media **head, struct xz_stem_media *media);
+void xz_stem_media_close_list(struct xz_stem_media *head);
 /* A second reader of a file one reader is already open on, without reading the whole file again (an MP3's length and
  * seek table come from a scan of all of it). Not on a real-time thread. The index is a copy, for MP3 at most 192 KiB
  * of seek table: take it while the first reader is still its opener's. NULL: the file has none to give. The second

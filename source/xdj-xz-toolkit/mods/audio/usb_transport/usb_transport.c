@@ -283,6 +283,11 @@ static void gap_end(xz_usb_transport *t, struct deck_queue *q) {
 static void take_frames(xz_usb_transport *t, unsigned d, struct contribution *c, uint8_t *out, unsigned frames, uint64_t wire_start) {
     struct deck_queue *q = &t->queue[d];
     unsigned filled = 0, scanned = 0;
+    if (t->fade_limit && !q->gap && q->sent_generation && q->sent_generation != c->generation && q->fade_at) {
+        for (unsigned ch = 0; ch < 2; ++ch)
+            for (unsigned n = 0; n < t->fade_limit; ++n) pack24(q->fade_pcm + n * 6 + ch * 3, q->level[ch]);
+        q->fade_frames = t->fade_limit; q->fade_at = 0;
+    }
     while (filled < frames && scanned < BLOCKS) {
         unsigned read = load32(&q->read), write = load32(&q->write);
         if (read == write) break;
@@ -301,6 +306,13 @@ static void take_frames(xz_usb_transport *t, unsigned d, struct contribution *c,
         unsigned count = b->frames - q->offset;
         if (count > frames - filled) count = frames - filled;
         if (count && q->gap) gap_end(t, q);
+        else if (count && t->fade_limit && q->sent_generation && q->sent_generation != b->generation && q->fade_frames < t->fade_limit) {
+            uint8_t hold[6];
+            if (q->fade_frames) memcpy(hold, q->fade_pcm + (q->fade_frames - 1) * 6, 6);
+            else { pack24(hold, q->level[0]); pack24(hold + 3, q->level[1]); }
+            for (unsigned n = q->fade_frames; n < t->fade_limit; ++n) memcpy(q->fade_pcm + n * 6, hold, 6);
+            q->fade_frames = t->fade_limit; q->fade_at = 0;
+        }
         for (unsigned n = 0; n < count; ++n) {
             uint8_t *to = out + (filled + n) * OUT_BYTES + (4 + 2*d) * 3;
             const uint8_t *from = b->pcm + (q->offset + n) * 6;
@@ -449,8 +461,9 @@ static int service(xz_usb_transport *t) {
         if (capture) {
             /* Each packet's data starts at its 1024-byte slot of the URB buffer. */
             unsigned filled = load32(&t->capture_filled);
+            int full = 0;
             for (unsigned i = 0; i < PACKETS; ++i) {
-                if (filled + counts[i] > t->capture_capacity) { atomic_store_explicit(&t->capture, NULL, memory_order_release); break; }
+                if (filled + counts[i] > t->capture_capacity) { full = 1; break; }
                 if (t->capture_width == IN_BYTES)
                     memcpy(capture + (size_t)filled * IN_BYTES, s->data + i * 1024u, (size_t)counts[i] * IN_BYTES);
                 else
@@ -460,6 +473,7 @@ static int service(xz_usb_transport *t) {
                 filled += counts[i];
             }
             store32(&t->capture_filled, filled);
+            if (full) atomic_store_explicit(&t->capture, NULL, memory_order_release);
         }
         struct slot *next = &t->output[((unsigned)(s - t->input) + 1) % DEPTH];
         if (next->clock_generation != next->used_generation) ++t->live.feedback_replaced;

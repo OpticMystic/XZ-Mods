@@ -71,7 +71,12 @@ void apply_ms_stereo(CPEInfo *cpe, float * restrict spec_l, float * restrict spe
                 if (pns_l) {
                     /* §4.6.13.3: ms_used on a PNS band means correlated noise:
                      * the right channel reuses the left vector at its own level. */
-                    float gain = powf(2.0f, 0.25f * (float)(cpe->ics[1].scalefactors[g][sfb] - ics->scalefactors[g][sfb]));
+                    int nrg_l = ics->scalefactors[g][sfb], nrg_r = cpe->ics[1].scalefactors[g][sfb];
+                    if (nrg_l < -120) nrg_l = -120;
+                    if (nrg_l > 120) nrg_l = 120;
+                    if (nrg_r < -120) nrg_r = -120;
+                    if (nrg_r > 120) nrg_r = 120;
+                    float gain = powf(2.0f, 0.25f * (float)(nrg_r - nrg_l));
                     for (int k = 0; k < len; k++) r_ptr[k] = l_ptr[k] * gain;
                 } else {
                     for (int k = 0; k < len; k++) {

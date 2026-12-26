@@ -68,11 +68,16 @@ static long faults(void)
 long xz_recorder_ring_ready(void *ring, size_t bytes)
 {
     uintptr_t from = (uintptr_t)ring, to = from + bytes, inside = (from + PAGE - 1) & ~(uintptr_t)(PAGE - 1);
+    uintptr_t end = to & ~(uintptr_t)(PAGE - 1);
     long before = faults();
-    /* Whole pages only. malloc maps a block this large on its own, 8 bytes into its first page: that page is the ring's too. */
-    if ((from & (PAGE - 1)) == 2 * sizeof(size_t)) inside = from & ~(uintptr_t)(PAGE - 1);
-    if (inside < (to & ~(uintptr_t)(PAGE - 1)))
-        (void)madvise((void *)inside, (to & ~(uintptr_t)(PAGE - 1)) - inside, MADV_DONTFORK);
+    /* Whole pages only. malloc maps a block this large on its own, 8 bytes into its first page: its first and last
+       pages are the ring's too. */
+    if ((from & (PAGE - 1)) == 2 * sizeof(size_t)) {
+        inside = from & ~(uintptr_t)(PAGE - 1);
+        end = (to + PAGE - 1) & ~(uintptr_t)(PAGE - 1);
+    }
+    if (inside < end)
+        (void)madvise((void *)inside, end - inside, MADV_DONTFORK);
     /* A write that changes nothing. The audio thread may be recording into the ring meanwhile: when it writes the same
        word first, the exchange fails, its value stays and the page is just as ready. */
     for (uintptr_t at = (from + 3) & ~(uintptr_t)3; at + 4 <= to; at = (at & ~(uintptr_t)(PAGE - 1)) + PAGE) {

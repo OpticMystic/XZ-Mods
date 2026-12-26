@@ -42,6 +42,7 @@ struct xz_ram_extra {
     struct xz_wake wake; /* wakes the worker; never a condition variable, see xz_wake.h */
     pthread_t thread;
     struct session *deck[2], *retired;
+    struct xz_stem_media *retired_media;
     unsigned retired_count;
     uint64_t serial;
     int stop;
@@ -211,6 +212,13 @@ static void *work(void *context) {
     setpriority(PRIO_PROCESS, 0, XZ_RAM_COPY_NICE); /* this thread only; see budget.h */
     for (;;) {
         pthread_mutex_lock(&p->lock);
+        if (p->retired_media) {
+            struct xz_stem_media *media = p->retired_media;
+            p->retired_media = NULL;
+            pthread_mutex_unlock(&p->lock);
+            xz_stem_media_close_list(media);
+            continue;
+        }
         struct session *s = p->retired;
         if (s) {
             p->retired = s->next;
@@ -302,18 +310,17 @@ static void retire(void *context, unsigned deck, struct xz_stem_media *media) {
     struct xz_ram_extra *p = context;
     pthread_mutex_lock(&p->lock);
     struct session *s = p->deck[deck];
-    if(s){++s->request;s->cancelled=1;s->queued=0;}
-    /* Lifecycle only: bound the retired queue even if a source read is blocked. */
-    while (p->retired_count >= 8) {   /* the worker empties the queue; look again shortly */
-        pthread_mutex_unlock(&p->lock); xz_wake_set(&p->wake);
-        struct timespec nap = {0, 2000000}; nanosleep(&nap, NULL);
-        pthread_mutex_lock(&p->lock);
-    }
     if (s) {
+        ++s->request; s->cancelled = 1; s->queued = 0;
         s->retired = 1; ++s->request; s->media = media;
         s->next = p->retired; p->retired = s; ++p->retired_count; p->deck[deck] = NULL;
         pthread_mutex_unlock(&p->lock); xz_wake_set(&p->wake);
-    } else { pthread_mutex_unlock(&p->lock); xz_stem_media_close(media); }
+    } else if (media) {
+        xz_stem_media_dispose_push(&p->retired_media, media);
+        pthread_mutex_unlock(&p->lock); xz_wake_set(&p->wake);
+    } else {
+        pthread_mutex_unlock(&p->lock);
+    }
 }
 static void bind(void *context, unsigned deck, struct xz_stem_media *media, unsigned source,
                  uint32_t track, uint64_t generation, const char *path, unsigned assets) {
@@ -434,7 +441,12 @@ static void gone(struct xz_ram_extra *p, unsigned source, const char *stick) {
     pthread_mutex_lock(&p->lock);
     for (unsigned i = 0; i < 2; ++i) {
         struct session *s = p->deck[i];
-        if (s && ((source && s->status.key.source == source) || xz_usb_on_stick(s->path, stick)) && s->attached && !s->failed) keep_for_good(s);
+        if (!s || !((source && s->status.key.source == source) || xz_usb_on_stick(s->path, stick))) continue;
+        if (s->attached && !s->failed) keep_for_good(s);
+        else {
+            s->gone = s->cancelled = 1; ++s->request; s->queued = s->prepared = 0;
+            if (s->busy || s->source_fd >= 0 || s->old_fd >= 0 || s->restore_fd >= 0) s->cleanup = 1;
+        }
     }
     pthread_mutex_unlock(&p->lock); xz_wake_set(&p->wake);
 }
@@ -503,5 +515,6 @@ void xz_ram_extra_destroy(struct xz_ram_extra *p) {
     pthread_mutex_lock(&p->lock); p->stop = 1; pthread_mutex_unlock(&p->lock);
     xz_wake_set(&p->wake); xz_wake_set(&p->lead_wake);
     pthread_join(p->thread, NULL); pthread_join(p->lead_thread, NULL);
+    xz_stem_media_close_list(p->retired_media);
     pthread_mutex_destroy(&p->lock); free(p);
 }
