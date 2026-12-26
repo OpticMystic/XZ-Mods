@@ -31,6 +31,9 @@ RATE = 44100
 MAX_FRAMES = (4096 * 131072 // 4) * 147 // 320
 IO_FRAMES = 65536
 STAGE_WEIGHTS = {"load-model": 5, "separate": 85, "postprocess": 10}
+PARTS = ("vocals", "drums", "bass", "harmonics")
+# These models put out all four sources in one run, so bass costs no further pass and no further download.
+FOUR_SOURCE_FAMILIES = ("htdemucs", "umx")
 
 
 class DiskBuffers:
@@ -135,8 +138,8 @@ def encode_parts(mix, estimates, parts, work=None):
     frames = len(mix)
     if not 0 < frames <= MAX_FRAMES:
         raise ValueError("Invalid frame count or OverCue page budget exceeded")
-    if not parts or not set(parts) <= {"vocals", "drums", "harmonics"} or any(name not in estimates for name in parts if name != "harmonics"):
-        raise ValueError("Parts must be drawn from vocals, drums and harmonics with their estimates present")
+    if not parts or not set(parts) <= set(PARTS) or any(name not in estimates for name in parts if name != "harmonics"):
+        raise ValueError("Parts must be drawn from vocals, drums, bass and harmonics with their estimates present")
     m = checked_audio(mix, frames, "mix")
     sources = {name: checked_audio(audio, frames, name) for name, audio in estimates.items()}
     result = {}
@@ -276,7 +279,7 @@ class UmxSeparator:
         tensor = self.torch.from_numpy(np.ascontiguousarray(chunks.transpose(0, 2, 1))).to(self.device)
         with self.torch.inference_mode():
             estimates = self.separator.to_dict(self.separator(tensor))
-        return {name: estimates[name].cpu().numpy().transpose(0, 2, 1) for name in ("vocals", "drums")}
+        return {name: audio.cpu().numpy().transpose(0, 2, 1) for name, audio in estimates.items()}
 
 
 class HtDemucsSeparator:
@@ -310,7 +313,7 @@ class HtDemucsSeparator:
         with self.torch.inference_mode():
             out = self.model(tensor)
         out = out.cpu().numpy() * np.float32(self.scale) + np.float32(self.offset)
-        return {name: out[:, self.sources.index(name)].transpose(0, 2, 1) for name in ("vocals", "drums")}
+        return {name: out[:, index].transpose(0, 2, 1) for index, name in enumerate(self.sources)}
 
 
 class MelBandSeparator:
@@ -424,6 +427,14 @@ class Session:
             if needed & set(item["sources"]):
                 selected.append(item)
                 needed -= set(item["sources"])
+        if "bass" in parts:
+            # Taken from the last selected pass that can give it: the drums model in every preset.
+            for index in reversed(range(len(selected))):
+                if self.registry["separators"][selected[index]["model"]]["family"] in FOUR_SOURCE_FAMILIES:
+                    selected[index] = {**selected[index], "also": ["bass"]}
+                    break
+            else:
+                needed.add("bass")
         if needed:
             raise ValueError(f"Preset {self.preset_id} cannot produce {sorted(needed)}")
         return selected
@@ -441,7 +452,7 @@ class Session:
             def report(done, total):
                 progress.stage(stage, 100 * done / total, f"{record['title']}: chunk {done} of {total}", cost=record["cost"], device=self.device)
             report(0, 1)
-            estimates = overlap_inference(mix, model.infer, item["sources"], record["chunk_frames"], record["hop_frames"],
+            estimates = overlap_inference(mix, model.infer, [*item["sources"], *item.get("also", ())], record["chunk_frames"], record["hop_frames"],
                                           work=work, prefix=item["model"], batch=batch, on_progress=report)
             timing["separate_seconds"] += time.monotonic() - started
             return estimates
@@ -451,8 +462,8 @@ class Session:
 
     def separate(self, request, work):
         source, output_dir, parts = Path(request["input"]), Path(request["output_dir"]), list(request["parts"])
-        if not parts or len(set(parts)) != len(parts) or not set(parts) <= {"vocals", "drums", "harmonics"}:
-            raise ValueError("Parts must be distinct names from vocals, drums and harmonics")
+        if not parts or len(set(parts)) != len(parts) or not set(parts) <= set(PARTS):
+            raise ValueError("Parts must be distinct names from vocals, drums, bass and harmonics")
         if output_dir.exists() and any(output_dir.iterdir()):
             raise ValueError("Output directory must be empty")
         passes = self.passes_for(parts)
@@ -483,8 +494,8 @@ class Session:
 
 
 def write_output(output_dir, parts, frames, preset_id, registry, versions, source_hash, device):
-    if not parts or not set(parts) <= {"harmonics", "vocals", "drums"} or not 0 < frames <= MAX_FRAMES:
-        raise ValueError("Output must contain bounded stem parts named vocals, drums or harmonics")
+    if not parts or not set(parts) <= set(PARTS) or not 0 < frames <= MAX_FRAMES:
+        raise ValueError("Output must contain bounded stem parts named vocals, drums, bass or harmonics")
     for name, (pcm, gain) in parts.items():
         if pcm.shape != (frames, 2) or pcm.dtype != np.dtype("<i2") or not np.isfinite(gain) or gain <= 0:
             raise ValueError(f"Invalid encoded part: {name}")

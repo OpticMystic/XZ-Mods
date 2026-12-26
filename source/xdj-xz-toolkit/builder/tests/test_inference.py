@@ -197,6 +197,45 @@ class PostprocessTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "estimates present"):
             inference.encode_parts(mix, {"drums": drums}, ("vocals",))
 
+    def test_encode_parts_bass_leaves_the_other_instruments_as_remainder(self):
+        rng = np.random.default_rng(3)
+        vocals, drums, bass, other = (rng.uniform(-0.2, 0.2, (500, 2)) for _ in range(4))
+        mix = vocals + drums + bass + other
+        parts = inference.encode_parts(mix, {"vocals": vocals, "drums": drums, "bass": bass}, ("vocals", "harmonics", "bass"))
+        self.assertEqual(list(parts), ["vocals", "harmonics", "bass"])
+        audio = {name: pcm.astype(np.float64) / 32767 / gain for name, (pcm, gain) in parts.items()}
+        np.testing.assert_allclose(audio["bass"], bass, atol=1e-4)
+        np.testing.assert_allclose(audio["harmonics"], other, atol=1e-4)
+        np.testing.assert_allclose(mix - audio["vocals"] - audio["harmonics"] - audio["bass"], drums, atol=2e-4)
+
+    def test_bass_comes_from_a_model_the_preset_already_runs(self):
+        registry = inference.manifest()
+        for preset, model in (("balanced", "htdemucs-ft-drums"), ("fast", "htdemucs"), ("umxhq", "umxhq")):
+            session = object.__new__(inference.Session)
+            session.registry, session.preset_id, session.preset = registry, preset, registry["presets"][preset]
+            three = session.passes_for(["vocals", "harmonics"])
+            four = session.passes_for(["vocals", "harmonics", "bass"])
+            self.assertEqual(three, registry["presets"][preset]["passes"])
+            self.assertEqual([{k: v for k, v in item.items() if k != "also"} for item in four], three)
+            self.assertEqual([item["model"] for item in four if item.get("also") == ["bass"]], [model])
+        session.preset = {"passes": [{"model": "melband-roformer-kj-vocals", "sources": ["vocals", "drums"]}]}
+        with self.assertRaisesRegex(ValueError, "bass"):
+            session.passes_for(["vocals", "bass"])
+
+    def test_a_pass_estimates_bass_only_when_asked(self):
+        mix = np.arange(74, dtype=np.float32).reshape(37, 2) / 100
+        registry = inference.manifest()
+        model = mock.Mock(infer=lambda chunks: {name: chunks * scale for name, scale in (("drums", 0.5), ("bass", 0.25), ("other", 0.1), ("vocals", 0.15))})
+        session = object.__new__(inference.Session)
+        session.registry, session.device = registry, "cpu"
+        session.separator = lambda name, progress: model
+        progress = inference.Progress(lambda event: None, registry["presets"]["fast"]["passes"], registry)
+        for also, names in (({}, {"vocals", "drums"}), ({"also": ["bass"]}, {"vocals", "drums", "bass"})):
+            item = {"model": "htdemucs", "sources": ["vocals", "drums"], **also}
+            estimates = session.run_pass(item, mix, None, progress, {"load_seconds": 0, "separate_seconds": 0})
+            self.assertEqual(set(estimates), names)
+            np.testing.assert_allclose(estimates["drums"], mix * 0.5, atol=1e-6)
+
     def test_invalid_shapes_nonfinite_and_budget(self):
         mix = np.zeros((3, 2))
         with self.assertRaisesRegex(ValueError, "exactly"):
@@ -261,8 +300,10 @@ class PostprocessTests(unittest.TestCase):
             self.assertNotEqual(a["model_id"], d["model_id"])
             drums = inference.write_output(root / "drums", {"drums": parts["vocals"], "harmonics": parts["harmonics"]}, 3, "fast", registry, {}, "x", "cpu")
             self.assertEqual([s["name"] for s in drums["stems"]], ["drums", "harmonics"])
+            four = inference.write_output(root / "four", {**parts, "bass": parts["vocals"]}, 3, "fast", registry, {}, "x", "cpu")
+            self.assertEqual([s["name"] for s in four["stems"]], ["harmonics", "vocals", "bass"])
             with self.assertRaisesRegex(ValueError, "bounded"):
-                inference.write_output(root / "bad", {"bass": parts["vocals"]}, 3, "fast", registry, {}, "x", "cpu")
+                inference.write_output(root / "bad", {"other": parts["vocals"]}, 3, "fast", registry, {}, "x", "cpu")
 
 
 class ProgressTests(unittest.TestCase):
