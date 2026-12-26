@@ -162,10 +162,10 @@ def quick_status(root,track,prepared,index_error,sets=(),count=3):
     if index_error:return 'error'
     if not source.is_file():return 'unavailable'
     if track['file_path'] in prepared:return 'present'
-    # XZ Mods' own sets name their track, so only another app's set needs the audio file read.
+    # XZ Mods' own sets name their track. The audio file is read only for another app's set or one made for a copy.
     if sets:
         size=source.stat().st_size;same=[item for item in sets if item.size==size]
-        if any(item.file_path==track['file_path'] for item in same) or four_stems.playable([item for item in same if not item.ours],source,count):
+        if any(item.file_path==track['file_path'] for item in same) or four_stems.playable(same,source,count):
             return 'present'
     return 'missing' if source.suffix.lower() in cache.SUPPORTED_SUFFIXES else 'unsupported'
 

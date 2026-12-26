@@ -396,6 +396,13 @@ class LibraryTests(UsbCase):
             broken = stem_library.stem_status(self.usb, {'id': 2, 'file_path': four[0], 'sample_rate': 44100}, self.index(), None, four_stems.read_sets(self.usb), 4)
         self.assertEqual(broken['stem_status'], 'error')
 
+    def test_a_copy_of_a_prepared_track_counts_as_prepared(self):
+        track, copy = self.track('Track.wav', b'original audio' * 9000), self.track('Copy.wav', b'original audio' * 9000)
+        self.publish(track)
+        for count in (3, 4):
+            _, summary = self.rows((track, copy), count)
+            self.assertEqual((summary['counts']['present'], summary['counts']['missing']), (2, 0))
+
     def test_batch_upgrades_only_xz_mods_three_stems(self):
         ours = {'stem_count': 3, 'producer': 'xz-mods', 'can_generate': True}
         self.assertTrue(stem_batch.upgrade_count(ours, 4))
