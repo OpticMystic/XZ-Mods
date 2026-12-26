@@ -59,7 +59,7 @@ with tempfile.TemporaryDirectory(prefix='xz-loop-adjust-') as folder:
     if source.count(ENDS) != 1:
         raise SystemExit('Mutation target (the end of the adjust with its loop) not found exactly once')
     (mutant / 'extra_player.c').write_text(source.replace(ENDS, ''), encoding='utf-8', newline='')
-    stuck = build_and_run(folder, mutant / 'extra_player.c', 'loop-adjust-stuck')
+    stuck = build_and_run(folder, mutant / 'extra_player.c', 'loop-adjust-stuck', ['-Wno-unused-parameter'])
     if stuck.returncode == 0:
         raise SystemExit('An adjust that outlives its loop passed the test: the checks are not live')
     print('PASS an adjust that outlives its loop fails')
