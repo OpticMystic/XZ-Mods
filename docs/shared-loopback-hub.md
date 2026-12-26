@@ -23,11 +23,38 @@ also has `shared_hub=1`, and `xz-auto-bridge` selects it when a hub, but no dire
 Sequence: bind `2-1.2`; the stick (`2-1.2.a`) mounts through stock; the cable's own hub appears as `2-1.2.b`; bind
 it; its audio device `2-1.2.b.c` becomes `/dev/shm/xz-four-deck/usb-audio`. Both binds wait for decks 1 and 2 to stop.
 
+## Several guest sticks on the hub
+
+Up to five sticks per port, in either or both ports. The kernel module is unchanged; what is new is in the mods and the
+bridge.
+
+- **Gate** (`mods/shell_media.h`): the mods read `xz_hub_depth`'s parameters. `shared_hub=1` gives USB 1's hub in
+  `shared_hub_devnum` and USB 2's in `music_hub_devnum`; with a direct cable the hub is in the port opposite
+  `loopback_port`. Each port has its own five drive slots, and a drive keeps its slot while it is mounted.
+- **Stock's stick** (`mods/usb_stock.h`): stock works from one stick per port. The mods read which one from its
+  `UsbMountManager`, firmware 1.26 only, and never write there. Decks 1 and 2, the CLASSIC browser, HISTORY and LINK
+  follow that stick; a deck 1/2 LOAD from another one is refused before stock hears of it. Decks 3 and 4 play from all.
+- **A pulled stick** (`mods/usb_release.h`): only that stick's mounts are hidden and only its tracks are let go. USB STOP
+  still takes the whole port, as in stock.
+- **Hand-over**: stock does not look for another stick after a pull; it waits for a mount notice. When it has let go of
+  the pulled one, the mods write one `mount <path>` to `/proc/udev_usbN` for the first library still on stock's list.
+  Stock chooses nothing from a list of more than four partitions, the notice included, so with four or more left nothing
+  is sent until one goes. The notice node queues each write as one record (`fs/proc/udev_usb.c` in the kernel source).
+- **EJECT** in the list of sticks: releases, syncs and unmounts one stick that is not stock's, and takes it off stock's
+  list with `umount <path>`.
+- **Bridge**: 16 mounted partitions instead of 8. With `shared_hub=1` a guest partition of an unsupported kind is left
+  out of the check and named in `bridge.log` (`SKIPPED_GUEST_PARTITION sdd2 UNSUPPORTED_MUSIC_MOUNT`); the main stick's
+  still blocks.
+
+A guest stick with an XZ Mods loader of its own runs that loader on insert (the stock udev rule). Loaders with
+the live-insert change (#14) leave a running player alone; an older one can restart it.
+
 ## Release step
 
 `orchestrator.sh` pins the MD5 of the packaged helper and module. A package with this change needs both rebuilt
 (`build-module.sh`, `build_bridge.py`) and the pins and quad profile refreshed together. Until then the loader
-rejects the new files.
+rejects the new files. The bridge changed again here (several sticks), the module did not. The pins in this branch are
+the old ones on purpose.
 
 ## Check on a player
 
@@ -48,3 +75,14 @@ Expect `READY_CH3_CH4`, `2b73:002e` at `2-1.2.x`, `refcnt` 2, the main stick und
 3. Four decks play from both sticks for 30 minutes while REC runs to USB 2; listen for dropouts on CH3 and CH4.
 4. Swap the guest stick while the main stick plays. Decks 3 and 4 and the recording must not stop.
 5. Pull the cable from the hub and put it back. The guest stick must stay mounted.
+
+With several sticks on the hub (cable and guests A, B, C in USB 1, main stick in USB 2):
+
+6. All three are in the USB 1 list in SOURCE, one marked DECKS 1/2. `grep SHELL_USB` in the mods log names the same one.
+7. Decks 3 and 4 play tracks from B and C with grid, cues, waveform and jog display. A deck 1 or 2 load from them is refused.
+8. Pull a stick that is not marked while decks 3 and 4 play from the others: no dropout on any deck, the list drops it.
+9. Pull the marked one while B plays on deck 3: deck 3 and REC go on, decks 1 and 2 empty (or play on from RAM), and
+   within a few seconds USB 1 shows another stick in the CLASSIC browser. The log has one `SHELL_USB_HANDOVER` line.
+10. EJECT B from the list while C plays: SAFE TO REMOVE, `grep sdX /proc/mounts` is empty, C plays on. Then USB STOP on
+    USB 1 stops the rest.
+11. Free memory with four full libraries open (`/proc/meminfo`), and 30 minutes on four decks from three sticks with REC.

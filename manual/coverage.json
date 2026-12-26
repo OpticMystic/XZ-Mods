@@ -588,6 +588,11 @@
    "why": "playlists stored on the USB"
   },
   {
+   "path": "source/xdj-xz-toolkit/mods/usb_stock.c",
+   "chapter": "four-decks",
+   "why": "which stick of a hub decks 1 and 2 play from, and what the player takes over after a pull"
+  },
+  {
    "path": "source/xdj-xz-toolkit/mods/shell_artwork.c",
    "chapter": "browse",
    "why": "MODERN album artwork decoding, LRU cache and toggle"
