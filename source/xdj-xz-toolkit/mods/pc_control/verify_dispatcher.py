@@ -25,8 +25,11 @@ program='''#define _GNU_SOURCE
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
-'''+source[hook_start:hook_end]+'\n'+hook_declaration+'''
+'''+(args.source.resolve().parent/'ram/abi.h').read_text()+source[hook_start:hook_end]+'\n'+hook_declaration+'''
 static unsigned code_hook_count;static int application_verified=1;
+/* The cold start; attach/tests covers the player that already runs. */
+static int xz_attach_hot(void){return 0;}
+static int xz_hot_code(uint32_t a,const unsigned char *g,void *r,void **o){(void)a;(void)g;(void)r;(void)o;return -1;}
 '''+function('range_protection')+'\n'+function('xz_hook_arm')+'''
 int main(void){
  const uint32_t addresses[5]={0xe52d0,0xe8194,0xe8604,0x27a3f4,0x1fab28};

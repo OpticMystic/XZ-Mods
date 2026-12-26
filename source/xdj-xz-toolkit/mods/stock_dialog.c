@@ -15,13 +15,15 @@ static int stable(xz_stock_dialog_read read,uint32_t at,void *out,size_t n){
  return memcmp(out,again,n)?2:0;
 }
 /* The prologue as the firmware ships it, or as xz_hook_arm (runtime.c) leaves it once our own hook owns the entry:
-   ldr pc,[pc,#-4] and the hook's address over the first 8 bytes, the rest untouched. ui/native_raw_skin.c hooks both
+   ldr pc,[pc,#-4] and the hook's address over the first 8 bytes, the rest untouched; or, armed in a running player
+   (hot_hook.c), one ARM branch over the first 4. ui/native_raw_skin.c hooks both
    caution draws since 2026-10-29 (preview.22.13.3); before this the observer saw a mismatch there, failed open and
    never saw a player window or a deck's counter error again. */
 static int guard(xz_stock_dialog_read read,uint32_t at,const unsigned char expected[16]){
  static const unsigned char hooked[4]={0x04,0xf0,0x1f,0xe5};
  unsigned char actual[16];if(read(at,actual,sizeof actual))return 1;
  if(!memcmp(actual,expected,sizeof actual))return 0;
+ if(actual[3]==0xea&&!memcmp(actual+4,expected+4,12))return 0;
  return !memcmp(actual,hooked,4)&&!memcmp(actual+8,expected+8,8)?0:2;
 }
 /* Firmware-1.26 English STR_CHAR_DEV_UNSUPPORTED texts the kernel's hub refusal raises (the loopback cable's hub at

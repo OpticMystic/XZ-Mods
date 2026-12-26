@@ -13,6 +13,8 @@
 #include "native_raw_skin.h"
 #include "native_window_keys.h"
 #include "../runtime.h"
+extern int xz_attach_hot(void) __attribute__((weak)); /* attach_runtime.h; absent in the host tests */
+extern void xz_native_window_keys_collect(void) __attribute__((weak)); /* native_window_keys.c; same */
 #include <pthread.h>
 #include "../xz_thread.h"
 #include "../xz_mutex.h"
@@ -373,6 +375,8 @@ static int event_hook(void *self){
   owner_thread=pthread_self();atomic_store_explicit(&owner_ready,1,memory_order_release);
  }
  if(!owner())return stock_event(self);
+ static int windows_known;
+ if(!windows_known){windows_known=1;if(xz_attach_hot&&xz_attach_hot()&&xz_native_window_keys_collect)xz_native_window_keys_collect();}
  if(xz_stock_breath)xz_stock_breath();
  thread_text.event_depth++;INC(eventcalls);
  if(xz_shell_runtime_owner_tick)xz_shell_runtime_owner_tick();

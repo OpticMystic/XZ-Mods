@@ -345,6 +345,15 @@ static volatile int hidg_traced;
 #define XZ_TOUCH_RAW_RIGHT 772
 
 #define XZ_RBP_PRIMARY_SURFACE_GLOBAL ((volatile IDirectFBSurface **)0x1c8a1d4u)
+/* Where the 1.26 player's drawing code (DS_HW_Core_*) keeps its DirectFB interface and its 55 surfaces. The first
+ * surface is the one the display layer gave it, the others are off screen. */
+#define XZ_RBP_DIRECTFB_GLOBAL 0x1af8cd4u
+#define XZ_RBP_SURFACE_TABLE 0x1af8478u
+struct rbp_surface {
+    uint32_t width, height, used, format, reserved, layer, index;
+    IDirectFBSurface *surface;
+    uint32_t image;
+};
 
 struct mxcfb_gbl_alpha {
     int enable;
@@ -2349,8 +2358,10 @@ static void hook_primary_surface(IDirectFBSurface *surface, const char *source) 
     hook_native_surface_style(surface);
     if (!surface || surface->Flip == hooked_primary_flip) return;
     primary_surface = surface;
+    /* In a running player another thread may call Flip at this moment: it must not find the hook without the
+     * function the hook calls. */
     original_primary_flip = surface->Flip;
-    surface->Flip = hooked_primary_flip;
+    __atomic_store_n(&surface->Flip, hooked_primary_flip, __ATOMIC_SEQ_CST);
     log_line(source);
 }
 
@@ -2400,6 +2411,91 @@ static DFBResult hooked_get_display_layer(
     return result;
 }
 
+static void start_display(void) {
+    xz_screen_start();
+    if (!primary_poll_started) {
+        pthread_t thread;
+        primary_poll_started = 1;
+        if (pthread_create(&thread, NULL, poll_rbp_primary_surface, NULL) == 0) {
+            pthread_detach(thread);
+        } else {
+            log_line("ERROR primary surface poll thread failed");
+        }
+    }
+    const char *vj_network = getenv("XZ_VJ_NETWORK");
+    int network_enabled = !(vj_network && strcmp(vj_network, "0") == 0);
+    if (!network_enabled) log_line("VJ_NETWORK_DISABLED: local display and diagnostics remain active");
+    if (network_enabled && !listener_started) {
+        pthread_t listener;
+        listener_started = 1;
+        if (pthread_create(&listener, NULL, vjfs_listener, NULL) == 0) {
+            pthread_detach(listener);
+        } else {
+            log_line("ERROR VJFS listener thread failed");
+        }
+    }
+    if (network_enabled && !discovery_started) {
+        pthread_t discovery;
+        discovery_started = 1;
+        if (pthread_create(&discovery, NULL, vj_discovery_listener, NULL) == 0) {
+            pthread_detach(discovery);
+        } else {
+            discovery_started = 0;
+            log_line("ERROR VJ discovery thread failed");
+        }
+    }
+    /*
+     * Render into rbp's real DirectFB primary backbuffer in
+     * hooked_primary_flip(). The separate /dev/fb1 foreground-page
+     * presenter produced correct framebuffer memory but DISP3 FG stayed at
+     * yoffset=0 on this kernel, so the LCD never composited page 1. The
+     * primary surface is the display path the stock UI already proves.
+     */
+    if (!framebuffer_presenter_started) {
+        pthread_t framebuffer_thread;
+        framebuffer_presenter_started = 1;
+        if (xz_display_thread_create(&framebuffer_thread, framebuffer_presenter, NULL) == 0) {
+            pthread_detach(framebuffer_thread);
+        } else {
+            framebuffer_presenter_started = 0;
+            log_line("ERROR framebuffer presenter thread failed");
+        }
+    }
+    /* v30 visibility control: use only the stock-proven primary Flip()
+     * path. Independent presenter experiments targeted non-visible
+     * buffers on this firmware and remain disabled until surface
+     * ownership can be proven. */
+    if (0 && !primary_60hz_presenter_started) {
+        pthread_t presenter;
+        primary_60hz_presenter_started = 1;
+        if (pthread_create(&presenter, NULL, primary_60hz_presenter, NULL) == 0) {
+            pthread_detach(presenter);
+        } else {
+            primary_60hz_presenter_started = 0;
+            log_line("ERROR primary 60Hz presenter thread failed");
+        }
+    }
+    log_line("PRIMARY_SURFACE_COMPOSITOR_ENABLED");
+}
+
+/* Loaded into a player that already has its screen (mods/attach_runtime.c): DirectFBCreate was called long ago, so
+ * the interface and the screen are the player's own objects, found where it keeps them. Each function pointer is one
+ * word, written after the function it replaces is known. Surfaces made before are styled when the runtime sees them
+ * on the thread that draws them (xz_vj_skin_surface_v1): this thread cannot know that one is not being freed. 0 started. */
+__attribute__((visibility("default"))) int xz_receiver_attach_v1(void) {
+    IDirectFB *live = *(IDirectFB *volatile *)XZ_RBP_DIRECTFB_GLOBAL;
+    const struct rbp_surface *screen = (const struct rbp_surface *)XZ_RBP_SURFACE_TABLE;
+    if (!live || directfb_interface) return -1;
+    if (screen->used != 1 || screen->layer || screen->index || screen->width != 800 || screen->height != 480 || !screen->surface) return -2;
+    pthread_once(&mods_bridge_once, resolve_mods_bridge);
+    directfb_interface = live;
+    original_create_surface = live->CreateSurface;
+    __atomic_store_n(&live->CreateSurface, hooked_create_surface, __ATOMIC_SEQ_CST);
+    hook_primary_surface(screen->surface, "RUNNING_PLAYER_SCREEN_HOOKED");
+    start_display();
+    return 0;
+}
+
 DFBResult DirectFBCreate(IDirectFB **ret_interface) {
     static DirectFBCreateFn real_create;
     DFBResult result;
@@ -2423,70 +2519,7 @@ DFBResult DirectFBCreate(IDirectFB **ret_interface) {
         original_get_input_device = (*ret_interface)->GetInputDevice;
         (*ret_interface)->GetInputDevice = hooked_get_input_device;
         log_line("DIRECTFB_INTERFACE_HOOKED");
-        xz_screen_start();
-        if (!primary_poll_started) {
-            pthread_t thread;
-            primary_poll_started = 1;
-            if (pthread_create(&thread, NULL, poll_rbp_primary_surface, NULL) == 0) {
-                pthread_detach(thread);
-            } else {
-                log_line("ERROR primary surface poll thread failed");
-            }
-        }
-        const char *vj_network = getenv("XZ_VJ_NETWORK");
-        int network_enabled = !(vj_network && strcmp(vj_network, "0") == 0);
-        if (!network_enabled) log_line("VJ_NETWORK_DISABLED: local display and diagnostics remain active");
-        if (network_enabled && !listener_started) {
-            pthread_t listener;
-            listener_started = 1;
-            if (pthread_create(&listener, NULL, vjfs_listener, NULL) == 0) {
-                pthread_detach(listener);
-            } else {
-                log_line("ERROR VJFS listener thread failed");
-            }
-        }
-        if (network_enabled && !discovery_started) {
-            pthread_t discovery;
-            discovery_started = 1;
-            if (pthread_create(&discovery, NULL, vj_discovery_listener, NULL) == 0) {
-                pthread_detach(discovery);
-            } else {
-                discovery_started = 0;
-                log_line("ERROR VJ discovery thread failed");
-            }
-        }
-        /*
-         * Render into rbp's real DirectFB primary backbuffer in
-         * hooked_primary_flip(). The separate /dev/fb1 foreground-page
-         * presenter produced correct framebuffer memory but DISP3 FG stayed at
-         * yoffset=0 on this kernel, so the LCD never composited page 1. The
-         * primary surface is the display path the stock UI already proves.
-         */
-        if (!framebuffer_presenter_started) {
-            pthread_t framebuffer_thread;
-            framebuffer_presenter_started = 1;
-            if (xz_display_thread_create(&framebuffer_thread, framebuffer_presenter, NULL) == 0) {
-                pthread_detach(framebuffer_thread);
-            } else {
-                framebuffer_presenter_started = 0;
-                log_line("ERROR framebuffer presenter thread failed");
-            }
-        }
-        /* v30 visibility control: use only the stock-proven primary Flip()
-         * path. Independent presenter experiments targeted non-visible
-         * buffers on this firmware and remain disabled until surface
-         * ownership can be proven. */
-        if (0 && !primary_60hz_presenter_started) {
-            pthread_t presenter;
-            primary_60hz_presenter_started = 1;
-            if (pthread_create(&presenter, NULL, primary_60hz_presenter, NULL) == 0) {
-                pthread_detach(presenter);
-            } else {
-                primary_60hz_presenter_started = 0;
-                log_line("ERROR primary 60Hz presenter thread failed");
-            }
-        }
-        log_line("PRIMARY_SURFACE_COMPOSITOR_ENABLED");
+        start_display();
     }
     return result;
 }

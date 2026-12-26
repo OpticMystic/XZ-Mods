@@ -19,8 +19,9 @@ from shell.shell_sources import SHELL_SOURCES
 
 ROOT = pathlib.Path(__file__).resolve().parent
 
-# No PT_TLS segment (xz_emutls.c), so that the library can also be loaded into a running player.
-ATTACHABLE = ["-femulated-tls"]
+# The library can also be loaded into a running player (attach_runtime.h): no PT_TLS segment (xz_emutls.c), and
+# settings that are read from the attach file before the environment.
+ATTACHABLE = ["-femulated-tls", "-Dgetenv=xz_mods_getenv"]
 EMUTLS_VARIABLES = 96  # VARIABLES in xz_emutls.c
 
 
@@ -415,7 +416,7 @@ def main() -> None:
                "-fvisibility=hidden", *ATTACHABLE, "-Wl,--no-undefined", "-Wl,-z,nodelete",
                "-Wl,-T," + str(ROOT / "xz-relocations.ld"),
                str(ROOT / "runtime.c"), str(ROOT / "crash_record.c"), str(ROOT / "kernel_guard.c"), str(ROOT / "core_use.c"), str(ROOT / "games_gate.c"), str(ROOT / "xz_thread.c"), str(ROOT / "xz_md5.c"), str(ROOT / "xz_emutls.c"),
-               str(ROOT / "usb_probe.c"), str(ROOT / "usb_release.c"), str(ROOT / "cue/cue.c"), str(ROOT / "cue/native.c"),
+               str(ROOT / "hot_hook.c"), str(ROOT / "attach_plan.c"), str(ROOT / "attach_runtime.c"), str(ROOT / "usb_probe.c"), str(ROOT / "usb_release.c"), str(ROOT / "cue/cue.c"), str(ROOT / "cue/native.c"),
                str(ROOT / "deck_select.c"), str(ROOT / "extra_decks.c"), str(ROOT / "extra_cue_store.c"), str(ROOT / "tracklist.c"), str(ROOT / "tracklist_file.c"), str(ROOT / "tracklist_runtime.c"), str(ROOT / "classic_load.c"), str(ROOT / "classic_popup.c"), str(ROOT / "stock_dialog.c"),
                str(player_object), str(ROOT / "anlz_extra.c"), str(transport_object),
                str(ROOT / "doom/native_bridge.c"),

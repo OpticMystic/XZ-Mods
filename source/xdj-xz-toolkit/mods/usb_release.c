@@ -514,4 +514,7 @@ __attribute__((visibility("default"))) int umount2(const char *target, int flags
  return 0;
 }
 __attribute__((visibility("default"))) int umount(const char *target) { return umount2(target, 0); }
+/* In a player that was already running the plain names lead to libc: attach_runtime.c needs these two by their own. */
+extern __attribute__((alias("umount2"), visibility("hidden"))) int xz_own_umount2(const char *target, int flags);
+extern __attribute__((alias("umount"), visibility("hidden"))) int xz_own_umount(const char *target);
 #endif

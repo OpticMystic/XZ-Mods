@@ -8,6 +8,7 @@
 #include "encoder_push.h"
 #include "settings.h"
 #include "ui/deck_view.h"
+#include "attach_plan.h"
 #include "ui/extra_lane.h"
 #include <stdint.h>
 #include <string.h>
@@ -643,8 +644,12 @@ static void map_deck(struct xz_shell_deck *d, const struct xz_extra_deck *s, con
 }
 #undef EK
 #undef SK
+extern int xz_attach_missing(unsigned group) __attribute__((weak)); /* attach_runtime.h; absent in the host tests */
 static void map_master(struct xz_shell_model *m,const struct xz_extra_decks *s,uint32_t now){
  if(!s||!s->master_intent.epoch)return;
+ /* Attached to a running player, SyncMgr::sync is not observed before the audio group is armed: the player's own
+    flag, already in the model, stays. */
+ if(xz_attach_missing&&xz_attach_missing(XZ_ATTACH_AUDIO))return;
  const struct xz_master_observation *a=&s->master_actual;
  int known=a->revision&&a->operator_epoch&&a->deck>=XZ_MASTER_NONE&&a->deck<=XZ_MASTER_DECK4&&
   (uint32_t)(now-a->observed_ms)<=XZ_MASTER_MAX_AGE_MS;

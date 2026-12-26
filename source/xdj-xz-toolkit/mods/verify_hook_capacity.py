@@ -6,6 +6,7 @@ here=Path(__file__).resolve().parent
 parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--output',type=Path,required=True);parser.add_argument('--firmware',type=Path,default=here.parent/'vendor/decrypted_iso/pdj/extracted/pdj/rbp');args=parser.parse_args();out=args.output.resolve();out.mkdir(parents=True,exist_ok=True)
 source=(here/'runtime.c').read_text();start=source.index('int xz_hook_arm(');end=source.index('int xz_runtime_beat_jump(',start);hook=source[start:end]
 structure=source[source.index('struct code_hook {'):source.index('struct pad_trace_record')]
+hot='/* The cold start; attach/tests covers the player that already runs. */\nstatic int xz_attach_hot(void){return 0;}\nstatic int xz_hot_code(uint32_t a,const unsigned char *g,void *r,void **o){(void)a;(void)g;(void)r;(void)o;return -1;}\n'
 protection=source[source.index('static int range_protection('):source.index('static int known_application(')]
 addresses=set(int(a,16) for a in re.findall(r'address\s*==\s*(0x[0-9a-f]+)',hook));addresses.update(int(a,16) for a in re.findall(r'\{(0x[0-9a-f]+),\{',hook));addresses.update(int(a,16) for a in re.findall(r'\{(0x[0-9a-f]+),\{',(here/'ram/abi.h').read_text()))
 firmware=args.firmware;assert hashlib.sha256(firmware.read_bytes()).hexdigest() in {'6571c40b0523954d4091a4649f8200c4c615492fc37bae7f86cc89c6289510d2','3a7c6c507ea67b2484d0cbc58136a495374c8ede5eeef1ffdffcfe86c7a3dae3'}
@@ -13,7 +14,7 @@ with firmware.open('rb') as f:
  elf=ELFFile(f);text=elf.get_section_by_name('.text');data=text.data();base=text['sh_addr']
 entries=','.join('{'+hex(a)+',{'+','.join(hex(b) for b in data[a-base:a-base+8])+'}}' for a in sorted(addresses))
 headers='#define _GNU_SOURCE\n#include <assert.h>\n#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <sys/mman.h>\n#include <unistd.h>\n'
-c=headers+(here/'ram/abi.h').read_text()+'\nstatic int application_verified=1;\n'+structure+protection+hook
+c=headers+(here/'ram/abi.h').read_text()+'\nstatic int application_verified=1;\n'+structure+protection+hot+hook
 c+='static const struct {uint32_t address;unsigned char guard[8];} entries[]={'+entries+'};\n'
 c+=r"""
 int main(void){
