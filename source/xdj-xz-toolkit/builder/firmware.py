@@ -115,14 +115,17 @@ def verify_image(data,key,expected):
     finally:iso.close()
     return {'bytes':len(data),'verified_files':len(expected),'volume':'UsbAuto'}
 
-LIVE_INSERT_MODES = ('wait', 'now')
+# What a USB does when it is plugged into an XZ that already runs: leave it until the next power-on, load into the
+# running player (docs/live-attach.md; -full includes the audio path while tracks play), or restart the player.
+LIVE_INSERT_MODES = ('wait', 'attach', 'attach-full', 'now')
+LIVE_ATTACH_FILES = ('xz-attach', 'live-attach.sh')
 DEFAULT_LIVE_INSERT = 'wait'
 
 def normalize_live_insert(value=None):
     if value is None:
         return DEFAULT_LIVE_INSERT
     if not isinstance(value, str) or value not in LIVE_INSERT_MODES:
-        raise ValueError("Live insertion policy must be 'wait' or 'now'")
+        raise ValueError("Live insertion policy must be 'wait', 'attach', 'attach-full' or 'now'")
     return value
 
 def stage_payload(tree,application,runtime,receiver,bootstrap,live_insert=DEFAULT_LIVE_INSERT):
@@ -145,7 +148,14 @@ def stage_payload(tree,application,runtime,receiver,bootstrap,live_insert=DEFAUL
         if source.is_file():
             files['tools/'+name]=source.read_bytes()
             files['tools/'+name+'.md5']=(hashlib.md5(files['tools/'+name]).hexdigest()+'  '+name+'\n').encode('ascii')
+    for name in LIVE_ATTACH_FILES:
+        source=Path(runtime).parent/name
+        if source.is_file():
+            files['tools/'+name]=source.read_bytes().replace(b'\r\n',b'\n') if name.endswith('.sh') else source.read_bytes()
+            files['tools/'+name+'.md5']=(hashlib.md5(files['tools/'+name]).hexdigest()+'  '+name+'\n').encode('ascii')
     files.update(quad)
+    if mode.startswith('attach') and any('tools/'+name not in files for name in LIVE_ATTACH_FILES):
+        raise ValueError('This mods version cannot load into a running XZ. Choose another version, or leave a running XZ alone.')
     for name,data in files.items():
         target=tree/name;target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(data)
     return files

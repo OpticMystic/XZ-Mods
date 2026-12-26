@@ -52,6 +52,9 @@ static int kart_display_ready(void) { return xz_sdk_host_foreground() && xz_mods
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include "xz_md5.h"
+#include "attach_runtime.h"
+#include "hot_hook.h"
 #include "xz_mutex.h"
 #include <sched.h>
 #include <stdint.h>
@@ -210,22 +213,16 @@ static int range_protection(uintptr_t address, size_t length) {
 }
 
 static int known_application(void) {
-    char path[256], command[96], digest[80];
+    char path[256], digest[33];
     ssize_t size = readlink("/proc/self/exe", path, sizeof(path) - 1);
-    FILE *result;
     if (size < 0 || size >= (ssize_t)sizeof(path) - 1) return 0;
     path[size] = 0;
     if (strcmp(path, "/root/pdj/rbp") != 0) return 0;
-    /* Resolve the parent's executable, not /proc/self/exe in the checksum child.
-     * The path contains only our numeric PID, never an environment string. */
-    snprintf(command, sizeof(command), "/bin/busybox md5sum /proc/%ld/exe", (long)getpid());
-    result = popen(command, "r");
-    if (!result) return 0;
-    int read_ok = fgets(digest, sizeof(digest), result) != NULL;
-    int exit_status = pclose(result);
-    if (!read_ok || exit_status != 0) return 0;
-    return strncmp(digest, "627f39fbabb0b47f2d45f4aeac7e5899 ", 33) == 0
-        || strncmp(digest, "6a7ccb454e52afa26a73f3380706c9ca ", 33) == 0;
+    /* Hash the running image itself, not whatever file the path names by now. Done in this process: popen
+     * would fork the player and needs a shell and busybox (xz_spawn.h). */
+    if (!xz_md5_file("/proc/self/exe", digest)) return 0;
+    return strcmp(digest, "627f39fbabb0b47f2d45f4aeac7e5899") == 0
+        || strcmp(digest, "6a7ccb454e52afa26a73f3380706c9ca") == 0;
 }
 
 int xz_hook_slot(uint32_t address, uint32_t expected, void *replacement, void **original) {
@@ -236,6 +233,12 @@ int xz_hook_slot(uint32_t address, uint32_t expected, void *replacement, void **
     if (protection < 0 || !(protection & PROT_READ)) return -1;
     uint32_t *slot = (uint32_t *)(uintptr_t)address;
     if (*slot != expected) return -1;
+    if (xz_attach_hot()) {
+        __atomic_store_n(original, (void *)(uintptr_t)expected, __ATOMIC_SEQ_CST);
+        if (xz_hot_word(address, expected, (uint32_t)(uintptr_t)replacement)) { *original = NULL; return -1; }
+        *owner = replacement;
+        return 0;
+    }
     long size = sysconf(_SC_PAGESIZE);
     if (size <= 0) return -1;
     uintptr_t page = address - address % (uintptr_t)size;
@@ -374,6 +377,8 @@ int xz_hook_arm(uint32_t address, const unsigned char expected[8],
     int protection = range_protection(address, 8);
     if (protection < 0 || !(protection & PROT_READ) ||
         memcmp((void *)(uintptr_t)address, guard, 8) != 0) return -1;
+    /* A player that is already running: one word, written later while its threads are held (hot_hook.h). */
+    if (xz_attach_hot()) return xz_hot_code(address, guard, replacement, original);
     long page_size = sysconf(_SC_PAGESIZE);
     if (page_size <= 0) return -1;
     uint32_t *trampoline = mmap(NULL, (size_t)page_size, PROT_READ | PROT_WRITE,
@@ -733,12 +738,18 @@ unsigned xz_runtime_cue_flags(void) {
     return result;
 }
 
-__attribute__((constructor)) static void start(void) {
-    if (!enabled("XZ_MODS_ENABLE") || !known_application()) return;
+extern unsigned xz_emutls_key(void) __attribute__((weak)); /* xz_emutls.c; not in the host tests */
+static int start_result = XZ_ATTACH_START_REFUSED;
+static void start_runtime(void) {
     application_verified = 1;
     if (xz_ui_runtime_build_label) {
         char line[80];
         snprintf(line, sizeof line, "XZ_MODS_BUILD %s", xz_ui_runtime_build_label());
+        xz_log(line);
+    }
+    if (xz_emutls_key && !xz_attach_hot()) { /* the attach says it before it asks for a start */
+        char line[60];
+        snprintf(line, sizeof line, "THREAD_STORAGE key %u", xz_emutls_key());
         xz_log(line);
     }
     memory_fd = open("/proc/self/mem", O_RDONLY | O_CLOEXEC);
@@ -758,6 +769,16 @@ __attribute__((constructor)) static void start(void) {
     xz_deck_select_init(&deck_select);
     long page_size = sysconf(_SC_PAGESIZE);
     if (page_size <= 0) return;
+    if (xz_attach_hot()) {
+        stock_key = (int (*)(void *, const void *))(uintptr_t)*key_slot;
+        slot_protection = protection;
+        if (xz_hot_word(0x479090, 0x28e88c, (uint32_t)(uintptr_t)physical_key)) {
+            xz_log("REFUSED: the physical-key entry cannot be registered in the running player");
+            return;
+        }
+        native.verified = 1;
+        goto installed;
+    }
     uintptr_t page = (uintptr_t)key_slot - (uintptr_t)key_slot % (uintptr_t)page_size;
     if (mprotect((void *)page, (size_t)page_size, protection | PROT_WRITE) != 0) {
         xz_log("REFUSED: cannot change vtable protection");
@@ -774,7 +795,9 @@ __attribute__((constructor)) static void start(void) {
         xz_log("REFUSED: could not restore original page protection");
         return;
     }
+installed:
     installed = 1;
+    start_result = XZ_ATTACH_OK;
     xz_log(observer ? "OBSERVER installed; stock dispatch retained" : "EXPERIMENTAL gate/smart cue adapter installed");
     if (observer) return;
     {
@@ -837,6 +860,14 @@ __attribute__((constructor)) static void start(void) {
           xz_log("Device Library Plus on decks 1/2 unavailable: database guard or hook slot refused (MODERN refuses those loads)"); }
     { extern int xz_classic_load_start(void); if (xz_classic_load_start()) xz_log("Classic LOAD into DECK 3/4 unavailable: guard or hook slot refused"); }
 }
+
+__attribute__((constructor)) static void start(void) {
+    if (enabled("XZ_MODS_ENABLE") && known_application()) start_runtime();
+}
+/* The same start in a player that is already running (attach_runtime.c). */
+int xz_runtime_started(void) { return application_verified; }
+int xz_runtime_player_known(void) { return known_application(); }
+int xz_runtime_attach_start(void) { start_runtime(); return start_result; }
 
 __attribute__((destructor)) static void stop(void) {
     int bench_quiet=!xz_shell_runtime_bench_gate||xz_shell_runtime_bench_gate(0);

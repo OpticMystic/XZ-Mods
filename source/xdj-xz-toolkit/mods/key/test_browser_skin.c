@@ -19,7 +19,7 @@ static const uint16_t native_title[]={'N','i','g','h','t',' ','D','r','i','v','e
 static uint32_t draw_spy(void *window,void *font,const uint16_t *text,uint32_t meta,
     uint32_t a,uint32_t b,const void *clip,int32_t x,int32_t y,uint32_t flags,uint32_t language){
     assert(window==window_fixture&&font==(void*)3&&clip==(void*)4&&x==12&&y==17&&a==19&&b==23&&flags==29&&language==31);
-    assert(text==native_title&&meta==0x1000b&&!key_prefix_color);draws++;return 0x1234;
+    assert(text==native_title&&meta==0x1000b&&!thread_text.key_prefix_color);draws++;return 0x1234;
 }
 static uint32_t line_spy(void *window,void *font,const uint16_t *text,uint32_t meta,
     uint32_t a,uint32_t b,const void *clip,int32_t x,int32_t y,uint32_t flags,uint32_t language){
@@ -34,7 +34,7 @@ int main(int argc,char **argv){
     struct xz_playing_key current={.key={0,0}};xz_key_browser_master(&current,XZ_KEY_CAMELOT);
     xz_key_browser_scope(1,1,XZ_KEY_CAMELOT,0);stock_wstring=draw_spy;memset(window_fixture+0x74,0x11,16);
     assert(wstring_hook(window_fixture,(void*)3,native_title,0x1000b,19,23,(void*)4,12,17,29,31)==0x1234);
-    assert(draws==1&&!wstring_depth&&packing_exponent==0);
+    assert(draws==1&&!thread_text.wstring_depth&&thread_text.packing_exponent==0);
     for(unsigned i=0;i<16;i++)assert(window_fixture[0x74+i]==0x11);
     xz_key_browser_scope(0,0,0,-1);
     uint16_t stock[3]={'9','A',0};xz_key_line_publish(1,"> 10A -22c");stock_wstring=line_spy;

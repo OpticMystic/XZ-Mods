@@ -48,6 +48,11 @@ def prepare(toolkit, bundle):
                         ('doom_sha256', 'xz-doom'), ('ota_updater_sha256', 'xz-updater'),
                         ('ota_runtime_smoke_sha256', 'xz-runtime-smoke'), ('settings_schema_sha256', 'settings-schema.json')):
         record[field] = digest(runtime / name)
+    for field, name in (('live_attach_sha256', 'xz-attach'), ('live_attach_script_sha256', 'live-attach.sh')):
+        (runtime / name).unlink(missing_ok=True)
+        if (bundle / name).is_file():  # bundles made before live attach have neither
+            shutil.copyfile(bundle / name, runtime / name)
+            record[field] = digest(runtime / name)
     (runtime / 'manifest.json').write_text(json.dumps(record, indent=2) + '\n')
     shutil.copyfile(bundle / 'bootstrap.sh', resources / 'bootstrap.sh')
     shutil.copytree(bundle / 'branding', resources / 'branding', dirs_exist_ok=True)

@@ -31,6 +31,24 @@ class FirmwareTests(unittest.TestCase):
             self.assertEqual(firmware.stage_payload(root/'now',b'app',runtime,receiver,bootstrap,live_insert='now')['live-insert'],b'now\n')
             with self.assertRaises(ValueError):
                 firmware.stage_payload(root/'bad',b'app',runtime,receiver,bootstrap,live_insert='later')
+    def test_live_attach_needs_its_two_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary)
+            (root/'runtime').mkdir()
+            runtime=root/'runtime'/'runtime.so';runtime.write_bytes(b'fixture-runtime')
+            receiver=root/'runtime'/'receiver.so';receiver.write_bytes(b'fixture-receiver')
+            bootstrap=root/'bootstrap.sh';bootstrap.write_bytes(b'#!/bin/sh\necho fixture\n')
+            (root/'runtime'/'xz-attach').write_bytes(b'\x7fELF\r\n')
+            for mode in ('attach','attach-full'):
+                with self.assertRaisesRegex(ValueError,'cannot load into a running XZ'):
+                    firmware.stage_payload(root/('no-'+mode),b'app',runtime,receiver,bootstrap,live_insert=mode)
+            (root/'runtime'/'live-attach.sh').write_bytes(b'# script\r\n')
+            for mode in ('attach','attach-full'):
+                files=firmware.stage_payload(root/mode,b'app',runtime,receiver,bootstrap,live_insert=mode)
+                self.assertEqual(files['live-insert'],mode.encode()+b'\n')
+                self.assertEqual(files['tools/xz-attach'],b'\x7fELF\r\n')
+                self.assertEqual(files['tools/live-attach.sh'],b'# script\n')
+                self.assertTrue(files['tools/xz-attach.md5'].endswith(b'  xz-attach\n'))
     def test_unknown_firmware_rejected(self):
         with self.assertRaises(ValueError):firmware.patched_application(b'unknown')
     def test_empty_key_rejected(self):

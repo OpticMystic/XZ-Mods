@@ -80,6 +80,18 @@ void xz_native_window_keys_forget(void *gr)
     xz_native_skin_forget_core(word_at((const void*)hw,0x98));
     KEY_INC(forgotten);
 }
+/* Attached to a running player (attach_runtime.c): its windows were made before the setter hooks, so they are read
+ * once here, by the thread that owns them, from the player's own two tables. */
+void xz_native_window_keys_collect(void)
+{
+    for(uint32_t gr=UINT32_C(0x1adb0d8);gr<UINT32_C(0x1adf0d8);gr+=64){
+        const void *window=(const void *)(uintptr_t)gr;
+        if(!xz_window_key_gr_valid(gr,word_at(window,0x18)))continue;
+        uint32_t hw=word_at(window,0x1c);
+        if(hw<UINT32_C(0x1afaef0)||hw>=UINT32_C(0x1b04f90)||(hw-UINT32_C(0x1afaef0))%0xa0)continue;
+        capture((void *)(uintptr_t)hw);
+    }
+}
 int xz_native_window_keys_start(void)
 {
     /* Constructor/loader-thread API; hooks remain valid for runtime lifetime. */

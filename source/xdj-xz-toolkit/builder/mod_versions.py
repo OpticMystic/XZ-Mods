@@ -107,7 +107,8 @@ def _payload(resources):
         _need(_hash(path) == manifest.get(field), f'Mod bundle integrity failed: {name}')
     for name, field in (('xz-doom', 'doom_sha256'), ('xz-updater', 'ota_updater_sha256'),
                         ('xz-runtime-smoke', 'ota_runtime_smoke_sha256'),
-                        ('settings-schema.json', 'settings_schema_sha256')):
+                        ('settings-schema.json', 'settings_schema_sha256'),
+                        ('xz-attach', 'live_attach_sha256'), ('live-attach.sh', 'live_attach_script_sha256')):
         if manifest.get(field):
             _need(_hash(resources / 'runtime' / name) == manifest[field], f'Mod bundle integrity failed: {name}')
     if manifest.get('source_zip_sha256'):

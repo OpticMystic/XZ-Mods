@@ -49,15 +49,15 @@ static int fill_spy(void *core,const void *rect){(void)core;(void)rect;return 1;
 static int lock_spy(void *core,void **pixels,int *pitch){(void)core;*pixels=sidebar_buffer+1;*pitch=264;return sidebar_lock_result;}
 static int unlock_spy(void *core){(void)core;sidebar_unlocks++;return 1;}
 static int text_spy(void *core,unsigned font,const char *text,uint32_t color,const int *point){
- (void)core;(void)font;(void)text;(void)color;assert(point[1]==5&&title_ink==1);
+ (void)core;(void)font;(void)text;(void)color;assert(point[1]==5&&thread_text.title_ink==1);
  assert((xz_mods_native_surface_color_v1(0x1234,0xffffffff)&0xffffff)==0);return 37;
 }
 static int expected_title_mode;static uint32_t expected_title_paper,expected_title_ink;
 static int semantic_text_spy(void *core,unsigned font,const char *text,uint32_t color,const int *point){
  (void)core;(void)font;(void)text;(void)color;(void)point;
- assert(title_ink==expected_title_mode);
- if(title_ink==1){
-  assert(title_background==expected_title_paper&&title_foreground==expected_title_ink);
+ assert(thread_text.title_ink==expected_title_mode);
+ if(thread_text.title_ink==1){
+  assert(thread_text.title_background==expected_title_paper&&thread_text.title_foreground==expected_title_ink);
   uint32_t expected=xz_native_title_rgba(0xffffffff,expected_title_ink,fixture_key_state,fixture_key);
   assert(xz_mods_native_surface_color_v1(0x1234,0xffffffff)==expected);
  }else assert(xz_mods_native_surface_color_v1(0x1234,0xffffffff)==rgba_map_keyed(0xffffffff,active_map(),fixture_key_state,fixture_key));
@@ -133,11 +133,11 @@ int main(void){
  for(unsigned alpha=0;alpha<256;alpha++)assert(xz_mods_native_surface_color_v1(0x1234,alpha<<24)==alpha<<24);
  assert(rgba565(rgba_map_keyed(0xffffffff,active_map(),1,0))!=0);
  assert((rgba_map_keyed(0x7fffffff,active_map(),1,0)>>24)==0x7f);
- fixture_key_state=-1;title_ink=1;
+ fixture_key_state=-1;thread_text.title_ink=1;
  assert(xz_mods_native_surface_color_v1(0x1234,0xffabcdef)==0xffabcdef);
  fixture_key_state=1;fixture_key=0xf81f;
  assert(xz_mods_native_surface_color_v1(0x1234,0xffff00ff)==0xffff00ff);
- title_ink=2;assert(xz_mods_native_surface_color_v1(0x1234,0xffff00ff)==0xffff00ff);title_ink=0;
+ thread_text.title_ink=2;assert(xz_mods_native_surface_color_v1(0x1234,0xffff00ff)==0xffff00ff);thread_text.title_ink=0;
  fixture_key_state=-1;stock_image=fallback_spy;
  assert(image_hook(fixture_core,source_descriptor,(void*)2)==0x3abc);
  assert(xz_mods_native_surface_color_v1(0x1234,0xff123456)==0xff123456);fixture_key_state=0;
@@ -158,7 +158,7 @@ int main(void){
  assert(sidebar_buffer[1+233*132+5]==xz_theme_rgb565(XZ_LCARS_NATIVE_VIOLET));
  sidebar_lock_result=0;assert(fill_rect_hook(sidebar_core,sidebar_rect)==1&&sidebar_unlocks==1);
  uint32_t title_core[8]={400,172};int point[2]={32,5};native_title_record_core(title_core,649);stock_draw_text=text_spy;
- assert(draw_text_hook(title_core,0,"REAL TRACK",0xffffffff,point)==37&&!title_ink);
+ assert(draw_text_hook(title_core,0,"REAL TRACK",0xffffffff,point)==37&&!thread_text.title_ink);
  /* Real draw scopes restore the prior role and never recolor body text. */
  stock_draw_text=semantic_text_spy;
  const int semantic_themes[]={9,14,13,11,16,17,18};
@@ -169,14 +169,14 @@ int main(void){
    native_title_record_core(title_core,layout?(deck?726:725):(deck?687:649));
    assert(xz_native_title_colors(semantic_themes[i],deck,&expected_title_paper,&expected_title_ink));
    expected_title_mode=1;point[1]=5;
-   assert(draw_text_hook(title_core,0,"REAL TRACK",0xffffffff,point)==38&&!title_ink);
+   assert(draw_text_hook(title_core,0,"REAL TRACK",0xffffffff,point)==38&&!thread_text.title_ink);
    expected_title_mode=0;point[1]=51;
-   assert(draw_text_hook(title_core,0,"120.0",0xffffffff,point)==38&&!title_ink);
+   assert(draw_text_hook(title_core,0,"120.0",0xffffffff,point)==38&&!thread_text.title_ink);
   }
  }
  atomic_store(&active_theme,XZ_THEME_LCARS);
  uint32_t unrelated_core[8]={400,172};point[1]=5;expected_title_mode=0;
- assert(draw_text_hook(unrelated_core,0,"UNRELATED",0xffffffff,point)==38&&!title_ink);
+ assert(draw_text_hook(unrelated_core,0,"UNRELATED",0xffffffff,point)==38&&!thread_text.title_ink);
  uint32_t wrong_layout[8]={400,70};native_title_record_core(wrong_layout,649);
  assert(native_title_deck_for_core(wrong_layout)==-1);
  struct skin_snapshot *stock=request_and_prepare(0);assert(stock&&!stock->pack&&!stock->lut&&publish_snapshot(stock));owner_epoch(repaint_spy);

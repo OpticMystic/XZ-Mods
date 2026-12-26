@@ -138,6 +138,21 @@ Ready to write, with the games list open and games ticked. Under the list, a lin
 
 Games are off unless you add them. A fresh USB gets no games, and the checklist lists none, until you press **Add free games** and tick the ones you want. Doom shareware, Chex Quest and Freedoom Phase 2 are free downloads that the app checks and copies to `VJTOOLS\Games` on the USB. Beat Arcade, Wave Rider, Rhythm Lab and Static Surfer are built into the loader. They start once a free game is on the USB. An update keeps the games the USB already has and adds none on its own. Under the checklist, **Eject the USB when writing finishes** ejects it for you so you can take it straight to the XZ.
 
+### When the XZ is already on
+
+**When the USB is plugged into a running XZ** says what happens if you plug this USB into a player that is already on. A USB that is in when you switch the player on always starts XZ Mods.
+
+| Choice | On a running XZ |
+|---|---|
+| Leave it alone until it is switched on again | Nothing changes. Playback goes on without XZ Mods. This is the choice unless you pick another |
+| Load XZ Mods without restarting {experimental} | Playback goes on and XZ Mods appears after a few seconds. Stems and key work once both decks have been stopped, for tracks you load after that |
+| Load XZ Mods without restarting, sound included {experimental} | The same, but you need not stop the decks: stems and key work for the next track you load |
+| Restart it with XZ Mods | The player restarts. Playback stops |
+
+> **Caution.** The two experimental choices change the player while it runs. They have not been tried on a real XDJ-XZ. Do not use them for a performance.
+
+After loading without a restart, DECK 3/4 and the loading picture still need the next start. To turn loading off without the app, put an empty file named `XZ_NO_ATTACH` at the top of the USB. If a load does not finish, the USB turns it off by itself: delete `XZ_RUNTIME/live-attach-unfinished` on the USB to allow it again.
+
 Press **Write to USB** in the bar under the checklist. If a newer build needs a setting changed on the USB, the app first asks in **Adjust USB settings for this version**. It saves a copy of the settings file first and puts it back if the loader write fails.
 
 ```figure app:install-done XZ Mods app · Install XZ Mods

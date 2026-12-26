@@ -6,6 +6,7 @@
 #error Shell runtime acceptance requires active assertions
 #endif
 #include "shell_runtime.h"
+#include "attach_plan.h"
 #include "encoder_push.h"
 #include "shell/shell_source.h"
 #include "ui/deck_layout.h"
@@ -880,6 +881,22 @@ static void extra_snapshot(struct xz_extra_decks *s) {
  }
  s->deck[1].loop.out_ms=8125;                                 /* a quarter beat */
 }
+static int audio_missing;
+int xz_attach_missing(unsigned group){return group==XZ_ATTACH_AUDIO&&audio_missing;}
+/* Attached to a running player: until the audio group is armed nobody observes the master, and the flag the
+   player's own deck frame gave stays. Armed, or after a cold start, no observation means no master. */
+static void attached_master(void) {
+ struct xz_shell_model m;struct xz_extra_decks s;struct xz_shrt_extra_parts parts[XZ_EXTRA_DECKS];
+ memset(parts,0,sizeof parts);memset(&s,0,sizeof s);s.master_intent.epoch=1;s.master_actual.deck=XZ_MASTER_UNKNOWN;
+ for(audio_missing=0;audio_missing<2;audio_missing++){
+  fx_model_full(&m,&track);
+  m.deck[0].master=1;m.deck[0].known|=XZ_SHELL_KNOWN(XZ_SHELL_F_MASTER);
+  xz_shrt_extra_map(&m,&s,parts,500000,10000);
+  assert(m.deck[0].master==audio_missing);
+  assert(!!(m.deck[0].known&XZ_SHELL_KNOWN(XZ_SHELL_F_MASTER))==audio_missing);
+ }
+ audio_missing=0;
+}
 static void extra_decks(void) {
  struct xz_shell_model m;struct xz_extra_decks s;struct xz_extra_deck_event e;
  struct xz_shrt_extra_parts parts[XZ_EXTRA_DECKS];memset(parts,0,sizeof parts);
@@ -1264,7 +1281,7 @@ static void extra_decks(void) {
 int main(int argc, char **argv) {
  assert(argc==2);
  fx_track_build(&track,1);
- key_table();verdicts();load_verdicts();contacts();touches();pushes();timed_holds();history_rule();on_air_rule();hand_off();playhead();commands();writable_settings();extra_decks();library(argv[1]);my_tags(argv[1]);
+ key_table();verdicts();load_verdicts();contacts();touches();pushes();timed_holds();history_rule();on_air_rule();hand_off();playhead();commands();writable_settings();attached_master();extra_decks();library(argv[1]);my_tags(argv[1]);
  puts("PASS shell runtime");
  return 0;
 }

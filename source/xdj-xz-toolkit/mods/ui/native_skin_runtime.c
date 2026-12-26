@@ -13,6 +13,8 @@
 #include "native_raw_skin.h"
 #include "native_window_keys.h"
 #include "../runtime.h"
+extern int xz_attach_hot(void) __attribute__((weak)); /* attach_runtime.h; absent in the host tests */
+extern void xz_native_window_keys_collect(void) __attribute__((weak)); /* native_window_keys.c; same */
 #include <pthread.h>
 #include "../xz_thread.h"
 #include "../xz_mutex.h"
@@ -46,12 +48,13 @@ static unsigned char *original_pack;
 static size_t pack_size;
 static uint32_t original_base,backend_table[4];
 static struct skin_snapshot *active_snapshot,*pending_snapshot,*retired;
-static _Thread_local unsigned event_depth,wstring_depth,packing_exponent;
-static _Thread_local uint32_t key_prefix_color;
+/* What this thread is drawing. One variable: thread-locals are emulated (../xz_emutls.c), so each look at one is a call,
+   and the functions that run for every pixel of text take the address once. */
+static _Thread_local struct thread_text {
+ unsigned event_depth,wstring_depth,packing_exponent;uint32_t key_prefix_color;
+ int native_owner,text_key_state,title_ink;uint32_t title_background,title_foreground;uint16_t text_key;
+} thread_text;
 static void (*stock_list_text)(unsigned,unsigned);
-static _Thread_local int native_owner;
-static _Thread_local int text_key_state;
-static _Thread_local uint16_t text_key;
 static _Alignas(64) uint16_t keyed_image[800*480];
 static int (*stock_event)(void *);
 static uint32_t (*stock_image)(void *,const void *,const void *);
@@ -62,8 +65,6 @@ static uint32_t (*stock_glyph)(void*,uint32_t,uint32_t,void*,void*);
 
 struct native_title_core {uintptr_t core;int deck;};
 static struct native_title_core native_title_cores[8];
-static _Thread_local int title_ink;
-static _Thread_local uint32_t title_background,title_foreground;
 static int native_title_deck_for_core(void *core){
  uint32_t w,h;if(!core)return -1;memcpy(&w,core,4);memcpy(&h,(unsigned char*)core+4,4);
  if(w!=400||(h!=172&&h!=70))return -1;
@@ -87,24 +88,26 @@ static int (*stock_fill_rect)(void *,const void *);
 static int (*lcars_lock)(void*,void**,int*)=(int(*)(void*,void**,int*))(uintptr_t)0x1592bc;
 static int (*lcars_unlock)(void*)=(int(*)(void*))(uintptr_t)0x159330;
 static int (*stock_draw_text)(void *,unsigned,const char *,uint32_t,const int *);
-static int owner(void){
- if(native_owner)return 1;
- if(atomic_load_explicit(&owner_ready,memory_order_acquire)&&pthread_equal(pthread_self(),owner_thread)){native_owner=1;return 1;}
+static int owner_of(struct thread_text *t){
+ if(t->native_owner)return 1;
+ if(atomic_load_explicit(&owner_ready,memory_order_acquire)&&pthread_equal(pthread_self(),owner_thread)){t->native_owner=1;return 1;}
  return 0;
 }
+static int owner(void){return owner_of(&thread_text);}
 #ifndef _WIN32
 extern int xz_mods_is_off(void) __attribute__((weak));
 static inline int mods_is_off(void){return xz_mods_is_off&&xz_mods_is_off();}
 #else
 static inline int mods_is_off(void){return 0;}
 #endif
-static int current_theme(void){return owner()&&!mods_is_off()?atomic_load_explicit(&active_theme,memory_order_relaxed):0;}
+static int current_theme_of(struct thread_text *t){return owner_of(t)&&!mods_is_off()?atomic_load_explicit(&active_theme,memory_order_relaxed):0;}
+static int current_theme(void){return current_theme_of(&thread_text);}
 static void title_scope(void *core,int y){
  pthread_mutex_lock(&cache_mutex);int deck=native_title_deck_for_core(core);pthread_mutex_unlock(&cache_mutex);
  int theme=current_theme();
  if(deck<0)return;
- if(y>=0&&y<30&&xz_native_title_colors(theme,deck,&title_background,&title_foreground))title_ink=1;
- else title_ink=theme==XZ_THEME_LCARS&&deck==1?2:0;
+ if(y>=0&&y<30&&xz_native_title_colors(theme,deck,&thread_text.title_background,&thread_text.title_foreground))thread_text.title_ink=1;
+ else thread_text.title_ink=theme==XZ_THEME_LCARS&&deck==1?2:0;
 }
 static int fill_rect_hook(void *core,const void *rect){
  int result=stock_fill_rect(core,rect);
@@ -125,24 +128,25 @@ static int fill_rect_hook(void *core,const void *rect){
  return result;
 }
 static int draw_text_hook(void *core,unsigned font,const char *text,uint32_t color,const int *point){
- int saved=title_ink;uint32_t saved_background=title_background,saved_foreground=title_foreground;int adjusted[2];const int *destination=point;
+ int saved=thread_text.title_ink;uint32_t saved_background=thread_text.title_background,saved_foreground=thread_text.title_foreground;int adjusted[2];const int *destination=point;
  if(current_theme()&&core&&point){
   title_scope(core,point[1]);
   if(current_theme()==XZ_THEME_LCARS){
    uint32_t cw,ch;memcpy(&cw,core,4);memcpy(&ch,(unsigned char*)core+4,4);
-   if(cw==128&&ch==295&&xz_lcars_source_row(point[1])&&point[0]>=24&&point[0]<=40){adjusted[0]=40;adjusted[1]=point[1];destination=adjusted;if(point[1]>=160)title_ink=2;}
+   if(cw==128&&ch==295&&xz_lcars_source_row(point[1])&&point[0]>=24&&point[0]<=40){adjusted[0]=40;adjusted[1]=point[1];destination=adjusted;if(point[1]>=160)thread_text.title_ink=2;}
   }
  }
- int result=stock_draw_text(core,font,text,color,destination);title_ink=saved;title_background=saved_background;title_foreground=saved_foreground;return result;
+ int result=stock_draw_text(core,font,text,color,destination);thread_text.title_ink=saved;thread_text.title_background=saved_background;thread_text.title_foreground=saved_foreground;return result;
 }
 /* active_snapshot is swapped only by consume_pending() on the owner thread, and
    current_theme() is 0 off that thread, so this unlocked read never races the
    swap. The worker frees a snapshot only after the owner retired it, so the
    returned LUT outlives every hook that reads it. */
-static const uint16_t *active_map(void){
- if(!current_theme()||!active_snapshot)return NULL;
+static const uint16_t *active_map_of(struct thread_text *t){
+ if(!current_theme_of(t)||!active_snapshot)return NULL;
  return active_snapshot->lut;
 }
+static const uint16_t *active_map(void){return active_map_of(&thread_text);}
 int xz_native_skin_on_owner_thread(void){return owner();}
 __attribute__((visibility("default"))) int xz_mods_native_style_v1(void){return current_theme();}
 static uint32_t rgba_map(uint32_t rgba,const void *context){
@@ -153,7 +157,7 @@ static uint32_t rgba_map(uint32_t rgba,const void *context){
 }
 __attribute__((visibility("default"))) uint32_t xz_mods_native_color_v1(uint32_t rgba){
  const uint16_t *lut=active_map();if(!lut)return rgba;
- INC(colors);if(title_ink==1)return xz_native_title_rgba(rgba,title_foreground,0,0);return rgba_map(rgba,lut);
+ INC(colors);if(thread_text.title_ink==1)return xz_native_title_rgba(rgba,thread_text.title_foreground,0,0);return rgba_map(rgba,lut);
 }
 static uint16_t rgba565(uint32_t c){return (uint16_t)(((c&255)>>3)<<11|(((c>>8)&255)>>2)<<5|(((c>>16)&255)>>3));}
 static uint32_t rgba_map_keyed(uint32_t rgba,const uint16_t *lut,int state,uint16_t key){
@@ -169,8 +173,8 @@ __attribute__((visibility("default"))) uint32_t xz_mods_native_surface_color_v1(
  const uint16_t *lut=active_map();if(!lut)return rgba;
  uint16_t key=0;int state=xz_native_window_key(surface,&key);
  if(state<0||(state>0&&rgba565(rgba)==key))return rgba;
- INC(colors);if(title_ink==1)return xz_native_title_rgba(rgba,title_foreground,state,key);uint32_t mapped=rgba_map_keyed(rgba,lut,state,key);
- if(title_ink==2){uint16_t p=xz_lcars_deck_tint((uint16_t)(((mapped&255)>>3)<<11|(((mapped>>8)&255)>>2)<<5|(((mapped>>16)&255)>>3)),1);if(state>0&&p==key)p^=1;mapped=(mapped&0xff000000u)|((p>>11)*255u/31u)|((((p>>5)&63)*255u/63u)<<8)|(((p&31)*255u/31u)<<16);}
+ INC(colors);if(thread_text.title_ink==1)return xz_native_title_rgba(rgba,thread_text.title_foreground,state,key);uint32_t mapped=rgba_map_keyed(rgba,lut,state,key);
+ if(thread_text.title_ink==2){uint16_t p=xz_lcars_deck_tint((uint16_t)(((mapped&255)>>3)<<11|(((mapped>>8)&255)>>2)<<5|(((mapped>>16)&255)>>3)),1);if(state>0&&p==key)p^=1;mapped=(mapped&0xff000000u)|((p>>11)*255u/31u)|((((p>>5)&63)*255u/63u)<<8)|(((p&31)*255u/31u)<<16);}
  return mapped;
 }
 __attribute__((visibility("default"))) void xz_mods_native_pixels_v1(uint16_t *pixels,uint32_t count){
@@ -190,27 +194,29 @@ void xz_native_skin_wave_pixels(uint16_t *pixels,unsigned width,unsigned height,
  else xz_mods_native_pixels_v1(pixels,width*height);
 }
 static uint32_t argb_pixel(uint32_t coverage,uint32_t color,uint8_t *dest,uint32_t opaque){
- if(key_prefix_color){uint32_t rgba=(color&0xff000000u)|((key_prefix_color>>16)&255)|(key_prefix_color&0xff00)|((key_prefix_color&255)<<16);return ((xz_native_text_pixel_fn)(uintptr_t)0x157c60)(coverage,rgba,dest,opaque);}
- const uint16_t *lut=active_map();
+ struct thread_text *t=&thread_text;
+ if(t->key_prefix_color){uint32_t rgba=(color&0xff000000u)|((t->key_prefix_color>>16)&255)|(t->key_prefix_color&0xff00)|((t->key_prefix_color&255)<<16);return ((xz_native_text_pixel_fn)(uintptr_t)0x157c60)(coverage,rgba,dest,opaque);}
+ const uint16_t *lut=active_map_of(t);
  struct xz_native_text_map m={lut,NULL,NULL};
- if(lut&&title_ink==1){
+ if(lut&&t->title_ink==1){
   uint16_t raw=0;uint32_t result=((xz_native_text_pixel_fn)(uintptr_t)0x157c60)(coverage,color,(uint8_t*)&raw,opaque);
-  if(result==1){uint16_t pixel=xz_native_title_pixel(raw,title_background,title_foreground,text_key_state>0,text_key);memcpy(dest,&pixel,2);}return result;
+  if(result==1){uint16_t pixel=xz_native_title_pixel(raw,t->title_background,t->title_foreground,t->text_key_state>0,t->text_key);memcpy(dest,&pixel,2);}return result;
  }
- uint32_t result=xz_native_text_argb16_keyed((xz_native_text_pixel_fn)(uintptr_t)0x157c60,lut?&m:NULL,text_key_state>0,text_key,coverage,color,dest,opaque);
- if(lut&&title_ink==2&&result==1){uint16_t pixel;memcpy(&pixel,dest,2);if(!(text_key_state>0&&pixel==text_key)){pixel=xz_lcars_deck_tint(pixel,1);if(text_key_state>0&&pixel==text_key)pixel^=1;memcpy(dest,&pixel,2);}}
+ uint32_t result=xz_native_text_argb16_keyed((xz_native_text_pixel_fn)(uintptr_t)0x157c60,lut?&m:NULL,t->text_key_state>0,t->text_key,coverage,color,dest,opaque);
+ if(lut&&t->title_ink==2&&result==1){uint16_t pixel;memcpy(&pixel,dest,2);if(!(t->text_key_state>0&&pixel==t->text_key)){pixel=xz_lcars_deck_tint(pixel,1);if(t->text_key_state>0&&pixel==t->text_key)pixel^=1;memcpy(dest,&pixel,2);}}
  return result;
 }
 static uint32_t clut_pixel(uint32_t coverage,uint32_t color,uint8_t *dest,uint32_t opaque){
- if(key_prefix_color){uint32_t rgba=(color&0xff000000u)|((key_prefix_color>>16)&255)|(key_prefix_color&0xff00)|((key_prefix_color&255)<<16);return ((xz_native_text_pixel_fn)(uintptr_t)0x157bb8)(coverage,rgba,dest,opaque);}
- const uint16_t *lut=active_map();
- uint32_t mapped=lut?rgba_map_keyed(color,lut,text_key_state,text_key):color;
- if(lut&&title_ink==1)mapped=xz_native_title_rgba(color,title_foreground,text_key_state,text_key);
+ struct thread_text *t=&thread_text;
+ if(t->key_prefix_color){uint32_t rgba=(color&0xff000000u)|((t->key_prefix_color>>16)&255)|(t->key_prefix_color&0xff00)|((t->key_prefix_color&255)<<16);return ((xz_native_text_pixel_fn)(uintptr_t)0x157bb8)(coverage,rgba,dest,opaque);}
+ const uint16_t *lut=active_map_of(t);
+ uint32_t mapped=lut?rgba_map_keyed(color,lut,t->text_key_state,t->text_key):color;
+ if(lut&&t->title_ink==1)mapped=xz_native_title_rgba(color,t->title_foreground,t->text_key_state,t->text_key);
  return ((xz_native_text_pixel_fn)(uintptr_t)0x157bb8)(coverage,mapped,dest,opaque);
 }
 static xz_native_text_pixel_fn gamma_hook(uint32_t a,uint32_t b,uint32_t c,uint32_t d){
  xz_native_text_pixel_fn result=stock_gamma(a,b,c,d);
- if((!current_theme()&&!key_prefix_color)||!wstring_depth||text_key_state<0)return result;
+ if((!current_theme()&&!thread_text.key_prefix_color)||!thread_text.wstring_depth||thread_text.text_key_state<0)return result;
  INC(gamma);
  if((uintptr_t)result==0x157c60)return argb_pixel;
  if((uintptr_t)result==0x157bb8)return clut_pixel;
@@ -218,13 +224,13 @@ static xz_native_text_pixel_fn gamma_hook(uint32_t a,uint32_t b,uint32_t c,uint3
 }
 static uint32_t wstring_hook(void *window,void *font,const uint16_t *text,uint32_t meta,
  uint32_t a,uint32_t b,const void *clip,int32_t x,int32_t y,uint32_t flags,uint32_t language){
- unsigned saved=packing_exponent;int saved_key_state=text_key_state;uint16_t saved_key=text_key;
- int saved_ink=title_ink;uint32_t saved_background=title_background,saved_foreground=title_foreground;
- packing_exponent=(meta>>16)&255;wstring_depth++;text_key_state=0;
+ unsigned saved=thread_text.packing_exponent;int saved_key_state=thread_text.text_key_state;uint16_t saved_key=thread_text.text_key;
+ int saved_ink=thread_text.title_ink;uint32_t saved_background=thread_text.title_background,saved_foreground=thread_text.title_foreground;
+ thread_text.packing_exponent=(meta>>16)&255;thread_text.wstring_depth++;thread_text.text_key_state=0;
  if(current_theme()&&window){
   uint32_t core;memcpy(&core,(unsigned char*)window+0x98,4);
   if(core)title_scope((void*)(uintptr_t)core,y);
-  if(core){uint32_t surface;memcpy(&surface,(void*)(uintptr_t)(core+0x1c),4);text_key_state=xz_native_window_key(surface,&text_key);}
+  if(core){uint32_t surface;memcpy(&surface,(void*)(uintptr_t)(core+0x1c),4);thread_text.text_key_state=xz_native_window_key(surface,&thread_text.text_key);}
  }
  if(current_theme())INC(text);
  /* Stock text passes through unchanged. Browse rows and the play key line are set by
@@ -233,17 +239,17 @@ static uint32_t wstring_hook(void *window,void *font,const uint16_t *text,uint32
     the title cell is not a table column. Key and header UI is drawn on the final frame
     by ui/key_strip.c instead. */
  uint32_t result=stock_wstring(window,font,text,meta,a,b,clip,x,y,flags,language);
- wstring_depth--;packing_exponent=saved;text_key_state=saved_key_state;text_key=saved_key;title_ink=saved_ink;title_background=saved_background;title_foreground=saved_foreground;return result;
+ thread_text.wstring_depth--;thread_text.packing_exponent=saved;thread_text.text_key_state=saved_key_state;thread_text.text_key=saved_key;thread_text.title_ink=saved_ink;thread_text.title_background=saved_background;thread_text.title_foreground=saved_foreground;return result;
 }
 static uint32_t glyph_hook(void *font,uint32_t character,uint32_t encoding,void *descriptor,void *metrics){
  int theme=current_theme();
  struct xz_native_text_glyph_scope scope={0};
  unsigned char before[28];
- if(xz_theme_font(theme)==XZ_FONT_PIXEL&&wstring_depth&&text_key_state>=0&&font&&descriptor){
+ if(xz_theme_font(theme)==XZ_FONT_PIXEL&&thread_text.wstring_depth&&thread_text.text_key_state>=0&&font&&descriptor){
   uint32_t index;memcpy(&index,(unsigned char*)font+28,4);
   if(index<4&&backend_table[index]==0x206fac){
    memcpy(before,descriptor,sizeof(before));scope.enabled=1;scope.inside_wstring=1;
-   scope.backend=backend_table[index];scope.packing_exponent=packing_exponent;
+   scope.backend=backend_table[index];scope.packing_exponent=thread_text.packing_exponent;
    scope.supplied_data=(uint8_t*)(uintptr_t)xz_asset_u32(before);scope.supplied_capacity=xz_asset_u32(before+4);
   }
  }
@@ -363,19 +369,21 @@ static void list_text_hook(unsigned column,unsigned row){
 }
 static int event_hook(void *self){
  uintptr_t caller=(uintptr_t)__builtin_return_address(0);
- if(caller!=0x18ab20||(uintptr_t)self!=0x1b2cc84||*(const uint32_t*)self!=0x3ea424||event_depth)
+ if(caller!=0x18ab20||(uintptr_t)self!=0x1b2cc84||*(const uint32_t*)self!=0x3ea424||thread_text.event_depth)
   return stock_event(self);
  if(!atomic_load_explicit(&owner_ready,memory_order_relaxed)){
   owner_thread=pthread_self();atomic_store_explicit(&owner_ready,1,memory_order_release);
  }
  if(!owner())return stock_event(self);
+ static int windows_known;
+ if(!windows_known){windows_known=1;if(xz_attach_hot&&xz_attach_hot()&&xz_native_window_keys_collect)xz_native_window_keys_collect();}
  if(xz_stock_breath)xz_stock_breath();
- event_depth++;INC(eventcalls);
+ thread_text.event_depth++;INC(eventcalls);
  if(xz_shell_runtime_owner_tick)xz_shell_runtime_owner_tick();
  if(xz_ui_runtime_owner_tick)xz_ui_runtime_owner_tick();
  owner_epoch(native_repaint);
  if(xz_key_browser_repaint())native_repaint();
- int result=stock_event(self);event_depth--;return result;
+ int result=stock_event(self);thread_text.event_depth--;return result;
 }
 static void free_snapshot(struct skin_snapshot *s){if(s){free(s->wave_lut);free(s->lut);free(s->pack);free(s);}}
 static int publish_snapshot(struct skin_snapshot *s){

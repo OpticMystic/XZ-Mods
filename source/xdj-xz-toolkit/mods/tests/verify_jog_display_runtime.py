@@ -14,7 +14,7 @@ a.out.mkdir(parents=True,exist_ok=True)
 root=Path(__file__).resolve().parents[1]
 
 # Guard constructor ordering without executing any native/runtime boundary.
-startup=(root/'runtime.c').read_text().split('__attribute__((constructor)) static void start(void) {',1)[1].split('__attribute__((destructor))',1)[0]
+startup=(root/'runtime.c').read_text().split('static void start_runtime(void) {',1)[1].split('__attribute__((destructor))',1)[0]
 assert startup.index('xz_jog_display_runtime_start()')<startup.index('xz_extra_decks_start()')
 assert startup.index('xz_extra_decks_start()')<startup.index('xz_sync_link_runtime_start()')
 print('PASS source constructor installs Jog before players/connector; native constructor not executed',flush=True)

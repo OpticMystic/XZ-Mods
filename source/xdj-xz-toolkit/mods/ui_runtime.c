@@ -160,6 +160,7 @@ static uint32_t ram_debug_sample_ms;
 #pragma weak xz_shell_runtime_selector_push
 #pragma weak xz_shell_runtime_take_ui_requests
 #pragma weak xz_shell_runtime_notice
+extern int xz_attach_hot(void) __attribute__((weak)); /* attach_runtime.h; absent in the host tests */
 #pragma weak xz_shell_runtime_will_refresh
 #pragma weak xz_shell_runtime_take_stem_mute
 #pragma weak xz_shell_runtime_take_mods_page
@@ -4524,6 +4525,12 @@ static void touch_hook_impl(void *self, const struct xz_touch_status *status, co
 
 static void touch_hook(void *self,const struct xz_touch_status *status,const void *mode){
  if(!__atomic_load_n(&started,__ATOMIC_ACQUIRE)){touch_hook_impl(self,status,mode);return;}
+ /* Armed in a running player: a finger that was already down keeps its whole contact with stock. */
+ static int first_look=1;
+ if(first_look){
+  uint32_t down;memcpy(&down,(const unsigned char *)self+4,4);first_look=0;
+  if(down&&xz_attach_hot&&xz_attach_hot()){pthread_mutex_lock(&ui_mutex);stock_dialog_contact=1;pthread_mutex_unlock(&ui_mutex);}
+ }
  struct xz_touch_diagnostic *d=&xz_mods_touch_diagnostic_v1;
  uint32_t words[3],previous;memcpy(words,status,sizeof words);memcpy(&previous,(const unsigned char *)self+4,4);
  __atomic_add_fetch(&xz_mods_touch_words_v1[2],1,__ATOMIC_RELAXED);

@@ -679,6 +679,8 @@ stage_optional_assets() {
         done
     fi
 
+    [ "$XZ_LIVE_ATTACH" != 1 ] || return 0 # live-attach.sh: the running player already has its pictures open
+
     if [ ! -f "$SOURCE_GUI" ]; then
         if [ ! -f "$PAYLOAD_ROOT/branding/apply.sh" ]; then
             log "No custom GUI pack in this payload."
@@ -796,6 +798,7 @@ if [ -f "$APPLIED_FLAG" ]; then
 fi
 
 if live_insert_should_defer "$PAYLOAD_ROOT" "$APPLIED_FLAG"; then
+    [ ! -f "$PAYLOAD_ROOT/tools/live-attach.sh" ] || . "$PAYLOAD_ROOT/tools/live-attach.sh"
     sync
     exit 0
 fi

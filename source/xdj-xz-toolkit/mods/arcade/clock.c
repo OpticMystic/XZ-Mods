@@ -53,4 +53,7 @@ __attribute__((visibility("default"))) ssize_t recvfrom(int fd,void *p,size_t n,
     ssize_t result=stock_recvfrom?stock_recvfrom(fd,p,n,flags,a,len):syscall(SYS_recvfrom,fd,p,n,flags,a,len);
     int saved=errno;if(result==96&&n>=96)observe(p,96);errno=saved;return result;
 }
+/* For attach_runtime.c, as in usb_release.c. */
+extern __attribute__((alias("sendto"),visibility("hidden"))) ssize_t xz_own_sendto(int fd,const void *p,size_t n,int flags,const struct sockaddr *a,socklen_t len);
+extern __attribute__((alias("recvfrom"),visibility("hidden"))) ssize_t xz_own_recvfrom(int fd,void *p,size_t n,int flags,struct sockaddr *a,socklen_t *len);
 #endif

@@ -72,6 +72,8 @@ Every step of the app is in [The XZ Mods app](desktop-app#usb). To add stems to 
 
 If you use a separate loader stick, keep it in until XZ Mods has started. Keep the USB with your music and stems in while you play.
 
+If the XDJ-XZ is already on when you plug the USB in, playback goes on and XZ Mods waits for the next start. The app has [other choices](desktop-app#when-the-xz-is-already-on).
+
 ### MODERN on first start {modern}
 
 MODERN draws the whole play screen. The player's controls work as before, and the top bar adds a few buttons.
