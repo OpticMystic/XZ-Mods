@@ -6,11 +6,12 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import wave
 
-from builder import cache, four_stems, managed_usb, overcue_index_v2, overcue_writer as writer, stem_batch, stem_estimate, stem_library
+from builder import cache, engines, four_stems, managed_usb, overcue_index_v2, overcue_writer as writer, service, stem_batch, stem_estimate, stem_library
 from builder.jobs import Cancelled
 from builder.tests.test_overcue_writer import QuietJob, render_roles
 
@@ -350,6 +351,25 @@ class CoexistenceTests(UsbCase):
             writer.remove_entries(self.usb / 'CDJMODS', track[0], track[2], job)
         self.assertEqual(index.read_bytes(), theirs)
         self.assertEqual(len(list((self.usb / 'CDJMODS/stems').iterdir())), 1)
+
+    def test_a_request_for_four_checks_the_usb_before_it_separates(self):
+        track, theirs = self.track('Track.wav', b'original audio' * 9000), self.track('Theirs.wav', b'another track' * 9000)
+        self.foreign(theirs[1])
+        self.three(track)
+        self.publish(track)
+        self.three(track)
+        def separate(asked):
+            path, source, sha = asked
+            located = SimpleNamespace(usb_root=self.usb, file_path=path, source=source, sha256=sha, track_id=1, frames=FRAMES)
+            with patch.object(service, 'locate_track', return_value=located), patch.object(engines, '_separate', side_effect=AssertionError('separated')):
+                return engines.separate({'source': str(source), 'preset': 'fast', 'stem_count': 4}, self.job, self.resources, engine=object())
+        with self.assertRaisesRegex(ValueError, 'Another app'):
+            separate(theirs)
+        # The set of an earlier run is still good: only the three stems are left to remove.
+        self.assertTrue(separate(track)['reused'])
+        self.assertIsNotNone(four_stems.playing(track[1]))
+        with patch.object(shutil, 'disk_usage', return_value=SimpleNamespace(free=1000)), self.assertRaisesRegex(ValueError, 'Not enough USB space'):
+            separate(self.track('New.wav', b'new track' * 9000))
 
     def test_a_run_cut_before_the_index_change_is_finished_without_separating_again(self):
         track = self.track('Track.wav', b'original audio' * 9000)

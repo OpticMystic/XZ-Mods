@@ -182,6 +182,22 @@ class BatchTests(unittest.TestCase):
                          [(str(self.root / self.mapping[1].lstrip('/')), 96000)])
         self.assertEqual(len(self.job.commands), 2)
 
+    def test_four_stem_batch_asks_for_four_and_reuses_only_four(self):
+        ours = {'stem_status': 'present', 'producer': 'xz-mods', 'can_generate': True, 'stem_sample_rate': 44100}
+        states = {1: {'stem_status': 'missing', 'can_generate': True}, 2: {**ours, 'stem_count': 3}, 3: {**ours, 'stem_count': 4}}
+        self.request['stem_count'] = 4
+        asked, checked = [], []
+        with patch.object(stem_library, 'stem_status', side_effect=lambda root, track, index, error, sets, count: states[track['id']]), \
+                patch.object(stem_batch.four_stems, 'matching', return_value=['set']), \
+                patch.object(stem_batch.four_stems, 'verify', side_effect=lambda item, job, resources: checked.append(item)):
+            result = self.generate(lambda request, job, resources: asked.append((Path(request['source']).name, request['stem_count'])) or {})
+        self.assertEqual((result['prepared'], result['reused'], result['failed']), (2, 1, 0))
+        self.assertEqual(asked, [('Track 1.wav', 4), ('Track 2.wav', 4)])
+        self.assertEqual((checked, self.job.commands), (['set'], []))
+        with patch.object(stem_batch.engines, 'separate', return_value={}) as separate:
+            stem_library.generate({**self.request, 'file_path': self.mapping[1]}, self.job, self.resources)
+        self.assertEqual(separate.call_args.args[0]['stem_count'], 4)
+
     def test_xz_batch_reuses_present_stems_at_either_rate(self):
         for rate in (44100, 96000):
             with self.subTest(rate=rate):
