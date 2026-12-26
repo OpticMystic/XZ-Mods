@@ -47,7 +47,9 @@ static struct {const void *columns;uint32_t count,span_ms,normalization,epoch;ui
 #define NATIVE_PERIOD_MS 75u  /* the worker comes by every 50 ms: about every second time */
 #define NATIVE_FRESH_MS 150u
 #define NATIVE_ASKED_MS 400u  /* no paint asked for this long: the worker leaves it */
-struct native_snapshot {struct xz_shell_model model;char title[XZ_SHELL_NATIVE_DECKS][XZ_CLASSIC_TITLE_BYTES];};
+struct native_snapshot {struct xz_shell_model model;char title[XZ_SHELL_NATIVE_DECKS][XZ_CLASSIC_TITLE_BYTES];uint32_t at_ms;};
+struct native_deck_clock {int valid,moving;int32_t sample_ms,shown_ms;uint32_t sample_at_ms;};
+static struct native_deck_clock native_clock[XZ_SHELL_NATIVE_DECKS];
 static struct native_snapshot native_slot[3];
 #define NATIVE_FULL 4u
 static unsigned native_mail=1,native_back=0,native_front=2; /* mail: slot | FULL; back: the gatherer's; front: the paint's */
@@ -144,6 +146,7 @@ void xz_classic_mixer_runtime_stop(void){
  pthread_mutex_lock(&state_mutex);free(storage);__atomic_store_n(&storage,NULL,__ATOMIC_RELEASE);refreshed=0;memset(&native,0,sizeof native);
  /* The worker was joined first (ui_runtime.c classic_refresh_stop). */
  native_mail=1;native_back=0;native_front=2;native_changed=0;native_asked_ms=native_worker_ms=native_gathered_ms=0;
+ memset(native_clock,0,sizeof native_clock);
  memset(native_fit_sequence,0,sizeof native_fit_sequence);memset(extra_fit_key,0,sizeof extra_fit_key);
  pthread_mutex_unlock(&state_mutex);
  picture_forget(); /* its buffers stay for the next start, as the players do */
@@ -186,6 +189,7 @@ static int native_gather(uint32_t now){
  }
  unsigned changed=xz_shell_model_refresh(&model,storage,native_read,now);
  native_keep(&native_slot[native_back].model,native_slot[native_back].title,&model);
+ native_slot[native_back].at_ms=now;
  __atomic_fetch_or(&native_changed,changed,__ATOMIC_RELEASE);
  native_back=__atomic_exchange_n(&native_mail,native_back|NATIVE_FULL,__ATOMIC_ACQ_REL)&3u;
  __atomic_store_n(&native_gathered_ms,now?now:1u,__ATOMIC_RELEASE);
@@ -199,6 +203,64 @@ int xz_classic_mixer_runtime_refresh(uint32_t now){
  __atomic_fetch_add(&xz_classic_native_cost_v1[1],1,__ATOMIC_RELAXED);
  return 1;
 }
+/* Motion-gated native deck clock projection between 75 ms gathers: advances MM:SS.FF smoothly at 30 Hz only after
+   two consecutive gathers on the same track confirm forward playback at the deck's tempo, and never drifts at rest. */
+static void native_clock_step(int d,const struct xz_shell_deck *k,uint32_t at_ms,int track_changed){
+ struct native_deck_clock *c=&native_clock[d];
+ uint64_t need=XZ_SHELL_KNOWN(XZ_SHELL_F_LOADED)|XZ_SHELL_KNOWN(XZ_SHELL_F_ELAPSED);
+ if((k->known&need)!=need||!k->loaded){memset(c,0,sizeof *c);return;}
+ if(track_changed||!c->valid){
+  c->valid=1;c->moving=0;c->sample_ms=c->shown_ms=k->elapsed_ms;c->sample_at_ms=at_ms;return;
+ }
+ int32_t dt=(int32_t)(at_ms-c->sample_at_ms);
+ if(dt==0&&k->elapsed_ms==c->sample_ms)return;
+ if(dt<=0||dt>300){
+  c->moving=0;c->sample_ms=c->shown_ms=k->elapsed_ms;c->sample_at_ms=at_ms;return;
+ }
+ int32_t tempo=(k->known&XZ_SHELL_KNOWN(XZ_SHELL_F_TEMPO))?k->tempo_x100:0;
+ int32_t rate=10000+tempo;if(rate>40000)rate=40000;
+ int32_t de=k->elapsed_ms-c->sample_ms;
+ int wrapped=0;
+ if(de<0&&(k->known&XZ_SHELL_KNOWN(XZ_SHELL_F_LOOP))&&k->loop.active&&k->loop.out_ms>k->loop.in_ms&&
+    c->sample_ms>=k->loop.in_ms&&c->sample_ms<=k->loop.out_ms&&
+    k->elapsed_ms>=k->loop.in_ms&&k->elapsed_ms<c->sample_ms){
+  de=(k->loop.out_ms-c->sample_ms)+(k->elapsed_ms-k->loop.in_ms);
+  wrapped=1;
+ }
+ int32_t expected=rate>0?(int32_t)(((uint32_t)dt*(uint32_t)rate)/10000u):0;
+ int32_t err=de-expected;if(err<0)err=-err;
+ if(rate>0&&de>0&&err<=expected/4+25){
+  c->moving=1;
+  if(wrapped||k->elapsed_ms>c->shown_ms)c->shown_ms=k->elapsed_ms;
+ }else{
+  c->moving=0;c->shown_ms=k->elapsed_ms;
+ }
+ c->sample_ms=k->elapsed_ms;c->sample_at_ms=at_ms;
+}
+static int32_t native_projected_ms(int d,uint32_t now){
+ const struct xz_shell_deck *k=&native.deck[d];
+ struct native_deck_clock *c=&native_clock[d];
+ uint64_t need=XZ_SHELL_KNOWN(XZ_SHELL_F_LOADED)|XZ_SHELL_KNOWN(XZ_SHELL_F_ELAPSED);
+ if(!c->valid||!c->moving||(k->known&need)!=need||!k->loaded)return k->elapsed_ms;
+ uint32_t age=now-c->sample_at_ms;
+ if(age>NATIVE_FRESH_MS)return k->elapsed_ms;
+ int32_t tempo=(k->known&XZ_SHELL_KNOWN(XZ_SHELL_F_TEMPO))?k->tempo_x100:0;
+ int32_t rate=10000+tempo;if(rate<=0)return c->sample_ms;if(rate>40000)rate=40000;
+ int32_t proj=c->sample_ms+(int32_t)(((uint32_t)age*(uint32_t)rate)/10000u);
+ if((k->known&XZ_SHELL_KNOWN(XZ_SHELL_F_LOOP))&&k->loop.active&&k->loop.out_ms>k->loop.in_ms&&
+    c->sample_ms>=k->loop.in_ms&&c->sample_ms<k->loop.out_ms&&proj>=k->loop.out_ms){
+  int32_t span=k->loop.out_ms-k->loop.in_ms;
+  if(span>=50){while(proj>=k->loop.out_ms)proj-=span;}
+  else proj=k->loop.in_ms+(proj-k->loop.in_ms)%span;
+  c->shown_ms=proj;
+  return proj;
+ }
+ if((k->known&XZ_SHELL_KNOWN(XZ_SHELL_F_TOTAL))&&k->total_ms>0&&c->sample_ms<k->total_ms&&proj>=k->total_ms)
+  proj=k->total_ms-1;
+ if(proj<c->shown_ms&&c->shown_ms-proj<=35)proj=c->shown_ms;
+ else c->shown_ms=proj;
+ return proj;
+}
 /* The native model a paint draws, at most a tenth of a second old (state_mutex held); the changed decks. */
 static unsigned refresh_native(uint32_t now,const struct xz_classic_mixer_key keys[2]){
  __atomic_store_n(&native_asked_ms,now?now:1u,__ATOMIC_RELEASE);
@@ -208,9 +270,18 @@ static unsigned refresh_native(uint32_t now,const struct xz_classic_mixer_key ke
   refreshed=1;refreshed_at=now;
   __atomic_fetch_add(&xz_classic_native_cost_v1[2],1,__ATOMIC_RELAXED);
  }
+ int got_mail=0;uint32_t snap_at=0;
  if(__atomic_load_n(&native_mail,__ATOMIC_ACQUIRE)&NATIVE_FULL){
   native_front=__atomic_exchange_n(&native_mail,native_front,__ATOMIC_ACQ_REL)&3u;
   native_keep(&native,native_title,&native_slot[native_front].model);
+  snap_at=native_slot[native_front].at_ms;
+  got_mail=1;
+ }
+ unsigned changed=__atomic_exchange_n(&native_changed,0u,__ATOMIC_ACQ_REL);
+ if(got_mail){
+  for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++)native_clock_step(d,&native.deck[d],snap_at,(changed&(1u<<d))!=0);
+ }else if(changed){
+  for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++)if(changed&(1u<<d))memset(&native_clock[d],0,sizeof native_clock[d]);
  }
  /* The key names come with the paint, from the UI model it draws everything else from. */
  for(int d=0;d<2;d++){
@@ -218,7 +289,7 @@ static unsigned refresh_native(uint32_t now,const struct xz_classic_mixer_key ke
   native.deck[d].key=known?keys[d].effective:NULL;
   native.deck[d].known=known?native.deck[d].known|bit:native.deck[d].known&~bit;
  }
- return __atomic_exchange_n(&native_changed,0u,__ATOMIC_ACQ_REL);
+ return changed;
 }
 /* DECK 3/4's whole-track wave as its channel shows it: remade when the track or a band colour changes. A deck without
    an identity for its track (epoch 0) is drawn from its samples, as before. */
@@ -298,7 +369,9 @@ static int band_draw(uint16_t *pixels,size_t stride,size_t count,int theme,int l
   for(int d=0;d<2;d++)if(pending_invalidation&(1u<<d))overview_sequence[d]=0;
  }
  if(changed)xz_native_skin_request_repaint();
- struct xz_classic_mixer_view view={.native=native.deck,.extra=&extra,.now_ms=now,.theme=theme,.layout=layout,.placeholders=!live};
+ struct xz_shell_deck native_shown[XZ_SHELL_NATIVE_DECKS]={native.deck[0],native.deck[1]};
+ for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++)native_shown[d].elapsed_ms=native_projected_ms(d,now);
+ struct xz_classic_mixer_view view={.native=native_shown,.extra=&extra,.now_ms=now,.theme=theme,.layout=layout,.placeholders=!live};
  for(int d=0;d<2;d++){
   uint64_t loaded=XZ_SHELL_KNOWN(XZ_SHELL_F_LOADED);
   if((native.deck[d].known&loaded)&&native.deck[d].loaded&&overview_sequence[d]){

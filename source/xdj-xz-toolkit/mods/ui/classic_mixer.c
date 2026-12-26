@@ -63,7 +63,8 @@ void xz_classic_mixer_fit_wave(const struct xz_extra_wave *w,uint16_t *out,size_
   struct xz_layered_data data={(const uint8_t *)sample,samples,w->normalization?w->normalization:765,XZ_LAYERED_THREE_BAND,{0,0,0}};
   xz_layered_band_colors(data.colors);
   struct xz_layered_col col;xz_layered_heights(&data,0,samples,32,&col);
-  for(unsigned y=0;y<32;y++){int color=xz_layered_pixel(&data,&col,31-y);if(color>=0)out[(size_t)(1+y)*stride+x]=(uint16_t)color;}
+  uint16_t span[32];unsigned n=xz_layered_span_pixels(&data,&col,span,32);
+  for(unsigned d=0;d<n;d++)out[(size_t)(32-d)*stride+x]=span[d];
  }
 }
 static void overview(struct xz_canvas c,const struct xz_classic_mixer_view *v,int id,struct panel p){
@@ -101,16 +102,13 @@ static void overview(struct xz_canvas c,const struct xz_classic_mixer_view *v,in
   if(p.total_known&&p.total>0&&p.time_known){int64_t e=p.elapsed;if(e<0)e=0;if(e>p.total)e=p.total;int x=6+(int)(e*187/p.total);xz_rect(c,x,129,1,34,WHITE);}
  }else text(c,6,140,188,"--",1,GRAY);
 }
-/* Stock shell's antialiased 28px digits, clipped to each 188px value area. */
+/* Stock shell's antialiased 28px digits, clipped once per glyph into each 188px value area. */
 static void digits(struct xz_canvas c,int x,int y,const char *s,int big,int end,uint32_t color){
  const char *charset=XZ_SHELL_FONT_CHARSET;
  for(;*s;s++){const char *at=strchr(charset,*s);if(!at)continue;
   const struct xz_shell_glyph *g=(big?xz_shell_font_big:xz_shell_font_bpm)+(at-charset);
   if(x+g->advance>end)break;
-  /* More than half of a digit's box is empty; a call for each of those pixels was a fifth of the band's paint. */
-  const unsigned char *coverage=&xz_shell_font_coverage[g->offset];
-  for(unsigned row=0;row<g->height;row++)for(unsigned col=0;col<g->width;col++,coverage++)
-   if(*coverage)xz_plot(c,x+g->x+(int)col,y+g->y+(int)row,color,*coverage);
+  xz_blit_alpha(c,x+g->x,y+g->y,(int)g->width,(int)g->height,&xz_shell_font_coverage[g->offset],color);
   x+=g->advance;
  }
 }
@@ -153,7 +151,8 @@ static void half_overview(struct xz_canvas c,const struct xz_extra_deck *d,struc
    struct xz_layered_data data={(const uint8_t *)sample,samples,w->normalization?w->normalization:765,XZ_LAYERED_THREE_BAND,{0,0,0}};
    xz_layered_band_colors(data.colors);
    struct xz_layered_col col;xz_layered_heights(&data,0,samples,H,&col);
-   for(unsigned y=0;y<H;y++){int color=xz_layered_pixel(&data,&col,H-1-y);if(color>=0)c.p[(size_t)(Y+y)*c.stride+X+x]=(uint16_t)color;}
+   uint16_t span[H];unsigned n=xz_layered_span_pixels(&data,&col,span,H);
+   for(unsigned yd=0;yd<n;yd++)c.p[(size_t)(Y+H-1-yd)*c.stride+X+x]=span[yd];
   }
  }else{text(c,X,Y+12,W,p.loaded?"NO WAVEFORM YET":"NO TRACK",1,GRAY);}
  xz_rect(c,X,BAR,W,3,0x5a5a5a);
