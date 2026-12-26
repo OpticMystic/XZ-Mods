@@ -512,6 +512,13 @@ struct xz_ds_outcome xz_deck_select_global_key(struct xz_deck_select *d, unsigne
    out.event.pressed = 1;
    return out;
   }
+  /* Stock's key input times the double press itself: the second press within 500 ms arrives as operation 1, not 0
+     (unit, r130). Until this was handled it fell through to the shell, which doubled onto the side's stock deck. */
+  if(op==1&&!s->load_down&&s->target==XZ_DS_EXTRA&&s->load_previous&&(uint32_t)(now-s->load_at)<1000u){
+   s->load_down=1;s->load=XZ_DS_LOAD_SWALLOW;s->load_previous=0;other_key(s);
+   out.verdict=XZ_DS_DELIVER;out.event.deck=side;
+   out.event.kind=XZ_EXTRA_IN_INSTANT_DOUBLES;out.event.pressed=1;return out;
+  }
   if(!s->load_down) return out;
   out.verdict = s->load == XZ_DS_LOAD_STOCK ? XZ_DS_PASS : XZ_DS_SWALLOW;
   if(op == 2 || op == 3) s->load_down = 0;
@@ -522,4 +529,8 @@ struct xz_ds_outcome xz_deck_select_global_key(struct xz_deck_select *d, unsigne
   out.verdict = XZ_DS_SWALLOW;
  }
  return out;
+}
+int xz_deck_select_stock_doubles(const struct xz_ds_outcome *outcome, int on_extra, uint16_t code, unsigned op, int shift, int shell_owns) {
+ if(op!=1||outcome->verdict!=XZ_DS_PASS||on_extra)return 0;
+ return code==XZ_DS_KEY_LOAD?!shell_owns:code==0x4313&&!shift;
 }

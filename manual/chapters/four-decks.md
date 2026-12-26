@@ -381,6 +381,7 @@ On a side that controls deck 3 or 4, these controls work on that deck {experimen
 | Jog | Turn the side while the deck plays to bend its speed. The faster you turn, the more it bends, so a gentle nudge moves it only a little. With VINYL on, scratch on the platter top. For a backspin, spin the platter and let go: the deck follows the platter until it stops, then plays on. |
 | [[TEMPO RANGE]], [[TEMPO RESET]], [[MASTER TEMPO]] | Tempo range up to WIDE, original speed, and key lock while the tempo moves. |
 | [[SYNC]], [[MASTER]] | Follow the master deck's tempo, and with QUANTIZE its beat. Make this deck the master. See [SYNC on decks 3 and 4](#sync-on-decks-3-and-4). |
+| [[SYNC]] held, [[LOAD]] twice | Instant Doubles: the master deck's track, at its position. See [Instant Doubles](#instant-doubles). |
 | [[SHIFT]] + [[SYNC]], [[MASTER TEMPO]] | KEY SYNC to the master deck, and back to the deck's own key. See [Keys and KEY SYNC](performance#keys-and-key-sync). |
 | [[DECK QUANTIZE]] | Cue, loop and hot cue points land on the beat. [[DECK QUANTIZE]] switches every deck. [[SHIFT]] + [[DECK QUANTIZE]] switches only this side's deck. |
 | [[MEMORY]], [[DELETE]], [[CUE/LOOP CALL]] | Store, delete and call memory points. |
@@ -389,6 +390,18 @@ On a side that controls deck 3 or 4, these controls work on that deck {experimen
 On decks 3 and 4, TRACK SEARCH respects AUTO CUE. With AUTO CUE on, a newly loaded track waits at its cue point. With AUTO CUE off, a deck that was playing continues with the new track; a paused deck stays paused.
 
 Decks 3 and 4 load the hot cues, memory points and beat grid your DJ software exported with the track. Hot cues and memory points you set on decks 3 and 4 are saved on the music stick for those decks only. Decks 1 and 2 and your DJ software do not see them, and the exported library stays unchanged.
+
+### Instant Doubles {experimental}
+
+Instant Doubles puts the master deck's track on another deck, at the same place, playing if the master plays. It works between all four decks: from deck 1 or 2 to deck 3 or 4, and back.
+
+- Hold [[SYNC]] for a second on the deck that should take the track. Or press [[LOAD]] twice, quickly.
+- The track comes from the deck that is MASTER. If you press on the master itself, it takes the track of the other deck of its pair: 1 and 2, or 3 and 4.
+- Between the pairs (1 and 2, 3 and 4) the copy plays forward, and a running loop is not copied. From deck 3 to 4 or back, loop and reverse are copied too.
+- Holding [[SYNC]] also switches SYNC, as every press does. With SYNC on, the copy stays on the master's beat. Without it, line the two decks up by ear.
+- The first press of a double [[LOAD]] loads the highlighted track, and the second replaces it.
+- LOAD LOCK counts here too: a playing deck 1 or 2 takes no track.
+- **DOUBLES: MASTER TRACK NOT READY** means the master is still loading, or its track does not come from a music stick in this player. **DOUBLES SOURCE CHANGED** means the master got another track meanwhile. The new track is loaded, but it waits at its cue.
 
 ### SYNC on decks 3 and 4 {experimental}
 

@@ -46,6 +46,8 @@ extern void xz_usb_release_answer(int,int,uint32_t) __attribute__((weak));
 #pragma weak xz_extra_resolve_track
 #pragma weak xz_extra_native_master_bpm
 #pragma weak xz_extra_native_sync_clock
+#pragma weak xz_extra_native_sync_source
+#pragma weak xz_xp_set_native_source
 extern void xz_xp_native_master_selected(struct xz_xp_players *,unsigned) __attribute__((weak));
 extern void xz_xp_set_quantize_grid(struct xz_xp_players *,unsigned,int) __attribute__((weak));
 extern void xz_xp_set_auto_play(struct xz_xp_players *,int) __attribute__((weak));
@@ -999,6 +1001,7 @@ int xz_extra_decks_start(void) {
  (void)xz_cues_worker_start(xz_extra_resolve_track_checked,cue_store_notice,"/media/usb1","/media/usb2");
  xz_xp_set_cue_store(p,xz_cues_restore,xz_cues_enqueue);
  if(xz_extra_native_sync_clock)xz_xp_set_native_sync_clock(p,xz_extra_native_sync_clock);
+ if(xz_xp_set_native_source&&xz_extra_native_sync_source)xz_xp_set_native_source(p,xz_extra_native_sync_source);
  if(xz_xp_set_key_owner_reader)xz_xp_set_key_owner_reader(p,xz_key_owner_current);
  if(xz_xp_set_master_observer&&xz_sync_link_runtime_master_observe)
   xz_xp_set_master_observer(p,xz_sync_link_runtime_master_observe);

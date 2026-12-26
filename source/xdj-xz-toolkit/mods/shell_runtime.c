@@ -258,6 +258,7 @@ static struct xz_shell_ableton ableton_glance(void) {
 #pragma weak xz_extra_decks_set_auto_play
 #pragma weak xz_extra_decks_snapshot
 #pragma weak xz_extra_decks_epoch
+extern int xz_sync_link_runtime_master_committed(int deck_index) __attribute__((weak));
 #pragma weak xz_extra_decks_set_hot_cue_auto_load
 #pragma weak xz_extra_decks_set_auto_cue_level
 extern void xz_native_led_set_hot_cue_color(int on) __attribute__((weak));
@@ -592,6 +593,11 @@ static int stock_edit_ready(int what);
    press and runs from the owner tick once 600 ms have passed and the deck is not loading (at most 4 s), replacing
    that load as stock's double press does. */
 static struct { int armed; uint32_t at; } dup_wait[2];
+/* Instant Doubles onto DECK 1/2 from a DECK 3/4 that is the sync master (doubles_step). Mutex; stage is also read without it. */
+enum { DBL_OFF, DBL_ASKED, DBL_LOADING, DBL_AIMED };
+static struct { int stage, soft, away, tries, playing; uint32_t id, generation, revision, until, start; int32_t target; uint8_t kind; } dbl[2];
+static int software_master(void);
+static void double_ask_locked(int d, int soft);
 static uint32_t dup_count[2][3]; /* armed, posted to stock, stock accepted (bench op 31 deck page) */
 static int run_stock_edit(const struct xz_shrt_command *c);
 static struct { int pending; uint32_t track, ms, until; } cue_seek[2];
@@ -3801,6 +3807,17 @@ int xz_extra_native_sync_clock(struct xz_sync_native_snapshot *out) {
  SYO_INC(CACHE_OK);SYO_CACHE(out,now,age,1);
  return 1;
 }
+int xz_extra_native_sync_source(struct xz_sync_native_snapshot *clock,struct xz_sync_native_load *load) {
+ if(!clock||!load)return 0;
+ pthread_mutex_lock(&native_sync_mutex);
+ *clock=native_sync_cache;
+ int kind=native_sync_fast.load.device_kind;
+ int ok=clock->available&&clock->source_revision&&native_sync_fast.valid&&(kind==2||kind==3)&&native_sync_fast.load.id&&
+  native_sync_fast.native_deck==clock->native_deck&&native_sync_fast.source_revision==clock->source_revision;
+ *load=(struct xz_sync_native_load){kind-1,native_sync_fast.load.id,native_sync_fast.media_generation};
+ pthread_mutex_unlock(&native_sync_mutex);
+ return ok;
+}
 static uint64_t native_sync_now(void *unused) { (void)unused;return mono_checked_us(); }
 static void native_sync_clear(void) {
  SYO_INC(NATIVE_CLEAR);
@@ -5077,6 +5094,7 @@ static void ts_forget_locked(int d) { xz_extra_order_release(ts_list[d].order);m
 /* A MODERN LOAD to DECK 1/2 from a list: keep that list (the order the worker built for it) for TRACK SEARCH. */
 static void ts_remember_locked(int d, const struct xz_shell_action *a) {
  if(d<0||d>=XZ_SHELL_NATIVE_DECKS)return;
+ dbl[d].stage=DBL_OFF; /* the DJ chose another track */
  ts_forget_locked(d);
  if(browse_source<0)return;
  struct list_slot *ls=&lists[shown_list(NULL)];
@@ -5144,6 +5162,14 @@ int xz_shell_runtime_track_search(uint16_t code, unsigned channel, unsigned op, 
  pthread_mutex_unlock(&mutex);
  return o.swallow;
 }
+/* Mutex, before a LOAD of a track that does not come from a list on screen: 1 post it, 0 look again next tick (a file of a
+   stick listed by folder: the worker reads its header first), -1 refused, said on screen. A row only in Device Library
+   Plus goes to stock's database seam first, as MODERN's LOAD does. */
+static int load_ready_locked(int slot, uint32_t id, uint32_t now) {
+ if(folder_file(slot,id)&&!finfo_find(slot,id)){finfo_ask_locked(slot,id);return 0;}
+ if(xz_shlib_is_plus_id(id)&&plus_offer_locked(slot,id)){notice_locked(now,plus_refusal(slot));return -1;}
+ return 1;
+}
 /* Owner tick, mutex held: the row the jog rested on loads. */
 static void ts_tick_locked(uint32_t now) {
  for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++){
@@ -5160,10 +5186,8 @@ static void ts_tick_locked(uint32_t now) {
   if(!word(TOTAL_WK+0x1610u+(uint32_t)d*0x60u,&state)||state==7||state==9)continue;
   int slot=ts_post[d].slot;
   if(slot<0||slot>1||!usb[slot].generation){ts_post[d].pending=0;continue;}
-  /* A file of a stick listed by folder: its header first (the worker reads it), then the post. */
-  if(folder_file(slot,ts_post[d].id)&&!finfo_find(slot,ts_post[d].id)){finfo_ask_locked(slot,ts_post[d].id);continue;}
-  /* A row only in Device Library Plus goes to stock's database seam first, as MODERN's LOAD does. */
-  if(xz_shlib_is_plus_id(ts_post[d].id)&&plus_offer_locked(slot,ts_post[d].id)){ts_post[d].pending=0;notice_locked(now,plus_refusal(slot));continue;}
+  int ready=load_ready_locked(slot,ts_post[d].id,now);
+  if(ready<=0){if(ready<0)ts_post[d].pending=0;continue;}
   struct xz_shrt_command c={XZ_SHRT_CMD_LOAD,d,0,ts_post[d].id,(uint8_t)(slot+2),now,usb[slot].generation};
   queue_command(&c);ts_count[d][3]++;
   ts_list[d].asked_ms=now;
@@ -5181,6 +5205,125 @@ static void ts_play_step(uint32_t now) {
   else if(settled(&l)&&l.id==ts_play[d].track){ts_play[d].pending=0;go=1;}
   pthread_mutex_unlock(&mutex);
   if(go&&xz_runtime_bench_transport)xz_runtime_bench_transport(d,1,1);
+ }
+}
+/* ---- Instant Doubles onto DECK 1/2 from DECK 3/4 (manual p.65) ----
+   Stock copies the sync master's track (Sentinel, firmware 1.26 0xae324). When DECK 3/4 holds master, stock finds that
+   master in its LINK player table without a track and does nothing, so the copy is made here with the calls MODERN already
+   makes on these decks: LOAD by id, then stock's seek and play. The deck is set up paused a little ahead of the source
+   and starts when the source gets there, so the seek's own time does not show. Reverse and loops are not copied, as on
+   the player; SYNC stays as the press left it and then holds the beat. */
+#define DBL_LEAD_MS 300u     /* the seek's read from the stick has this long before the deck starts */
+#define DBL_OFF_MS 60        /* a source (or this deck) farther than this from the plan is aimed at again */
+#define DBL_TRIES 4
+static struct xz_extra_decks dbl_view; /* owner tick only */
+static uint32_t dbl_now(void) { return (uint32_t)(mono_us()/1000u); } /* the clock DECK 3/4 positions are stamped in */
+static int software_master(void) {
+ for(int i=0;i<XZ_EXTRA_DECKS;i++)if(xz_sync_link_runtime_master_committed&&xz_sync_link_runtime_master_committed(i))return i;
+ return -1;
+}
+static void double_ask_locked(int d, int soft) {
+ memset(&dbl[d],0,sizeof dbl[d]);dbl[d].soft=soft;dbl[d].until=dbl_now()+5000u;
+ __atomic_store_n(&dbl[d].stage,DBL_ASKED,__ATOMIC_RELEASE);
+}
+int xz_shell_runtime_double(int deck) {
+ if((unsigned)deck>=XZ_SHELL_NATIVE_DECKS||!__atomic_load_n(&enabled,__ATOMIC_ACQUIRE)||!load_enabled||!has(G_LOAD)||
+    !xz_runtime_bench_transport||!xz_extra_decks_snapshot)return 0;
+ int soft=software_master();
+ if(soft<0)return 0;
+ lock_as("double");double_ask_locked(deck,soft);pthread_mutex_unlock(&mutex);
+ return 1;
+}
+static void double_end_locked(int d, const char *why) { dbl[d].stage=DBL_OFF;if(why)notice_locked(now_ms(),why); }
+/* Where the source plays at now, ahead ms later; the running loop is folded in. */
+static double double_source_ms(const struct xz_extra_deck *x, uint32_t now, uint32_t ahead) {
+ double at=x->elapsed_ms;
+ (void)xz_extra_project_ms_limit(x,now,150u,&at);
+ if(x->playing)at+=(double)ahead*(x->timeline.moving?x->timeline.rate_ppm/1e6:1.+x->tempo_x100/1e4);
+ if(x->loop.active&&x->loop.out_ms>x->loop.in_ms&&at>=x->loop.out_ms)at=x->loop.in_ms+fmod(at-x->loop.in_ms,(double)x->loop.out_ms-x->loop.in_ms);
+ return at<0?0:at>INT32_MAX?INT32_MAX:at;
+}
+static int double_near(double a, double b) { return fabs(a-b)<=DBL_OFF_MS; }
+/* One step for deck d; x is the source, NULL when it cannot be read. Returns the stock transport operation to run with
+   *value (3 seek, 1 play), or 0. double_did_locked hears how it went. */
+static int double_step_locked(int d, const struct xz_extra_deck *x, uint32_t now, int32_t *value) {
+ struct loaded l=read_loaded(d);
+ if((int32_t)(now-dbl[d].until)>=0){
+  char text[48];snprintf(text,sizeof text,"DECK %d DID NOT LOAD THE TRACK",d+1);
+  double_end_locked(d,dbl[d].stage==DBL_ASKED?text:NULL);return 0; /* a posted LOAD that failed is reported by its own check */
+ }
+ if(!x||!x->loaded||!x->track_id||(x->source!=1&&x->source!=2)||
+    (dbl[d].stage!=DBL_ASKED&&x->timeline.load_revision!=dbl[d].revision)){
+  double_end_locked(d,dbl[d].stage==DBL_ASKED?"DOUBLES: MASTER TRACK NOT READY":"DOUBLES SOURCE CHANGED");return 0;
+ }
+ if(dbl[d].stage==DBL_ASKED){
+  int slot=x->source-1;
+  if(!l.known||l.state==7||l.state==9)return 0;
+  if(!usb[slot].generation||usb[slot].generation!=(uint32_t)x->timeline.media_generation){double_end_locked(d,"USB SOURCE CHANGED: SELECT TRACK AGAIN");return 0;}
+  int ready=load_ready_locked(slot,x->track_id,now_ms());
+  if(ready<=0){if(ready<0)double_end_locked(d,NULL);return 0;}
+  struct xz_shrt_command c={XZ_SHRT_CMD_LOAD,d,0,x->track_id,(uint8_t)(slot+2),now_ms(),usb[slot].generation};
+  ts_post[d].pending=ts_play[d].pending=cue_seek[d].pending=fload[d].pending=0;
+  queue_command(&c);
+  dbl[d].id=x->track_id;dbl[d].kind=c.device_kind;dbl[d].revision=x->timeline.load_revision;
+  dbl[d].until=now+10000u;dbl[d].stage=DBL_LOADING;return 0;
+ }
+ int here=settled(&l)&&l.id==dbl[d].id&&l.device_kind==dbl[d].kind;
+ if(dbl[d].stage==DBL_LOADING){
+  /* The same track may be on the deck already: it has to be seen leaving first. */
+  if(l.known&&!here)dbl[d].away=1;
+  if(!here||!dbl[d].away)return 0;
+  dbl[d].until=now+DBL_TRIES*DBL_LEAD_MS+1500u;
+ }else{
+  if(!here){double_end_locked(d,NULL);return 0;}   /* another LOAD took the deck */
+  if((int32_t)(now-dbl[d].start)<0)return 0;
+  struct xz_arcade_track_clock clock={0};
+  int read=xz_native_position_clock_read_timed(plain_read,NULL,(unsigned)d,&clock,NULL,NULL);
+  int off=(read&&!double_near(clock.position_ms,dbl[d].target))||x->playing!=dbl[d].playing||
+   !double_near(double_source_ms(x,now,0),dbl[d].playing?dbl[d].target+(double)(uint32_t)(now-dbl[d].start)*(1.+x->tempo_x100/1e4):dbl[d].target);
+  if(!off||dbl[d].tries>=DBL_TRIES){
+   if(!x->playing){double_end_locked(d,NULL);return 0;}
+   *value=1;return 1;
+  }
+ }
+ dbl[d].playing=x->playing;dbl[d].start=now+DBL_LEAD_MS;
+ *value=dbl[d].target=(int32_t)double_source_ms(x,now,DBL_LEAD_MS);
+ return 3;
+}
+static void double_did_locked(int d, int operation, int rc) {
+ if(rc)return;                       /* refused (a key held on the deck): the next tick tries again until dbl.until */
+ if(operation==1)dbl[d].stage=DBL_OFF;
+ else{dbl[d].stage=DBL_AIMED;dbl[d].tries++;}
+}
+/* Owner tick, without the mutex. */
+static void doubles_step(void) {
+ int seen=0;
+ for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++){
+  if(!__atomic_load_n(&dbl[d].stage,__ATOMIC_ACQUIRE))continue;
+  if(!seen)seen=xz_extra_decks_snapshot(&dbl_view)?1:-1;
+  lock_as("double");
+  int32_t value=0;uint32_t id=dbl[d].id;
+  int operation=dbl[d].stage?double_step_locked(d,seen>0?&dbl_view.deck[dbl[d].soft]:NULL,dbl_now(),&value):0;
+  pthread_mutex_unlock(&mutex);
+  if(!operation)continue;
+  int rc=xz_runtime_bench_transport(d,operation,value);
+  lock_as("double");if(dbl[d].stage&&dbl[d].id==id)double_did_locked(d,operation,rc);pthread_mutex_unlock(&mutex);
+  if(debug){char line[120];snprintf(line,sizeof line,"SHELL_DOUBLES: deck=%d from=%d track_id=%u operation=%d value=%d result=%d",
+   d+1,dbl[d].soft+3,id,operation,(int)value,rc);xz_log(line);}
+ }
+}
+/* Owner tick, mutex held: LOAD's second press in MODERN, once the load of the first one is over (dup_wait). */
+static void dup_wait_locked(uint32_t now) {
+ for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++){
+  uint32_t state=0;
+  if(!dup_wait[d].armed||(uint32_t)(now-dup_wait[d].at)<600u)continue;
+  if((uint32_t)(now-dup_wait[d].at)>4000u){dup_wait[d].armed=0;continue;}
+  if(word(TOTAL_WK+0x1610u+(uint32_t)d*0x60u,&state)&&state!=7&&state!=9){
+   dup_wait[d].armed=0;
+   int soft=xz_runtime_bench_transport&&xz_extra_decks_snapshot&&load_enabled&&has(G_LOAD)?software_master():-1;
+   if(soft>=0){double_ask_locked(d,soft);continue;}
+   struct xz_shrt_command c={XZ_SHRT_CMD_DUPLICATE,d,0,0,0,now,0};queue_command(&c);
+  }
  }
 }
 #include "bench_keys.h"
@@ -5312,7 +5455,7 @@ void xz_shell_runtime_owner_tick(void) {
   __atomic_sub_fetch(&bench_active,1u,__ATOMIC_SEQ_CST);
  }
  uint32_t now=now_ms();
- ts_play_step(now);cue_seek_step(now);
+ ts_play_step(now);cue_seek_step(now);doubles_step();
  SYO_REC(OWNER,2,1,1,now);
  struct xz_shrt_command commands[XZ_SHRT_QUEUE];unsigned n=0;int pump=0;
  /* A frame holds the lock for its render; the tick tries again on the next native event. */
@@ -5327,15 +5470,7 @@ void xz_shell_runtime_owner_tick(void) {
  int cable_back=cable_tick_locked(now);
  ts_tick_locked(now);
  fload_sweep_locked(now);
- for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++){
-  uint32_t state=0;
-  if(!dup_wait[d].armed||(uint32_t)(now-dup_wait[d].at)<600u)continue;
-  if((uint32_t)(now-dup_wait[d].at)>4000u){dup_wait[d].armed=0;continue;}
-  if(word(TOTAL_WK+0x1610u+(uint32_t)d*0x60u,&state)&&state!=7&&state!=9){
-   dup_wait[d].armed=0;
-   struct xz_shrt_command c={XZ_SHRT_CMD_DUPLICATE,d,0,0,0,now,0};queue_command(&c);
-  }
- }
+ dup_wait_locked(now);
  struct { int due,tries,attempt;uint32_t id,before,generation;uint8_t kind; } due_checks[XZ_SHELL_NATIVE_DECKS];
  memset(due_checks,0,sizeof due_checks);
  for(int k=0;k<XZ_SHELL_NATIVE_DECKS;k++){

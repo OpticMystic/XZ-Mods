@@ -94,8 +94,8 @@ Every input path was checked:
 | D46 | Needle search; NEEDLE LOCK LOCK/UNLOCK | 63 | **broken** in MODERN (the shell replaced the stock screen and never built it): no SEEK for decks 1/2 in any state (controls report, proven by host test); CLASSIC is stock | implemented, unit check pending: follows UTILITY LOCK/UNLOCK (was refused while playing whatever the setting) | see S13 | `shell_runtime_core.c:620-626`, `test_shell_runtime.c:915-930` | H |
 | D47 | SYNC (tempo and beat); off restores via fader | 64 | works (with decks 3/4: `sync_link_runtime.c`) | partly: after a jump, hot cue, loop exit or SLIP return a synced deck 3/4 now lands on the beat in one jump (implemented, unit check pending; was 33.5 ms off, then a second jump or a 1 % trim for ~3 s); open: U-T1 loopback latency, U-T2 quantum | works | timing report, `tests/test_jump_landing.c` | M |
 | D48 | MASTER | 64 | works | works | works | EXTRA_DECKS.md MASTER | H |
-| D49 | Instant Doubles: SYNC held 1 s | 65 | works | partly: only from the other software deck | n/a | EXTRA_DECKS.md | H |
-| D50 | Instant Doubles: LOAD pressed twice | 65 | **broken** in MODERN (LOAD is a list-only key, shell/shell.c:445; a second press reloads the highlighted row); works in CLASSIC | partly (other software deck only) | broken | `shell/shell.c:445`, `shell/shell_browse.c:2168-2174` | M |
+| D49 | Instant Doubles: SYNC held 1 s | 65 | works; from a DECK 3/4 master too, unit check pending | works: from the sync master, DECK 1/2 included (stock's rule), unit check pending | n/a | `extra_player.c` `doubles_*`, `shell_runtime.c` `doubles_step`, `tests/verify_doubles.py` | H |
+| D50 | Instant Doubles: LOAD pressed twice | 65 | works: broken in MODERN in 0.6.0 (a second press reloaded the highlighted row), fixed in 0.6.2 (`XZ_SHRT_CMD_DUPLICATE`); from a DECK 3/4 master too, unit check pending | works, as D49; until then the second press, which stock sends as operation 1, doubled onto the stock deck of that side | works | `deck_select.c` `xz_deck_select_global_key`, `shell_runtime.c` `dup_wait_locked` | H |
 | D51 | TEMPO RESET | 35 | works | works | works | | H |
 | D52 | Loading while another deck plays starts at the playing track's position / with SYNC on | 113 | **broken** (user reports; diagnosis pending: controls) | | | | L |
 | D53 | AUTO CUE (TIME MODE held 1 s; SHIFT: one deck) | 116 | works | works | works (A. CUE) | EXTRA_DECKS.md TIME MODE / AUTO CUE | H |
@@ -218,10 +218,10 @@ A stock function that a MODERN screen replaced and left out counts as broken by 
 
 | Status | 0.6.0 as released | This branch | Rows on this branch |
 |---|---|---|---|
-| works | 67 | 74 | |
-| partly | 21 | 21 | |
+| works | 67 | 76 | |
+| partly | 21 | 20 | |
 | missing | 4 | 2 | D33, D59 |
-| broken | 13 | 8 | D6 (decks 1/2), D46, D50, D52, S7, S13, S24, S28 |
+| broken | 13 | 7 | D6 (decks 1/2), D46, D52, S7, S13, S24, S28 |
 | not checked | 2 | 2 | D61, S20 |
 | n/a | 1 | 1 | D15 |
 
@@ -254,8 +254,8 @@ waits for a decision.
 10. **REVERB / PITCH parameter in the BEAT FX readout** (X7). [Implemented.]
 11. **GRID ADJUST in MODERN** (S24). [Unit: needs stock's grid-edit calls for decks 1/2; decks 3/4 have no grid
     edit. CLASSIC has it.]
-12. **Instant Doubles by LOAD pressed twice in MODERN** (D50). [Unit: what stock does with the browser open is
-    unobserved; passing LOAD to the hidden stock browser would load stock's own cursor row. SYNC held 1 s works.]
+12. **Instant Doubles by LOAD pressed twice in MODERN** (D50). [Implemented in 0.6.2 on decks 1/2; doubles between
+    decks 1/2 and 3/4 (D49, D50) implemented after 0.8.0. Unit: how closely the copy starts on the beat with SYNC off.]
 13. **CUE/LOOP LIST in the track menu** (S12). [Unit for decks 1/2 (loading at a memory point needs a stock call);
     decks 3/4 would need a new "call memory point" event; how stock leaves the deck (paused, loop set) is
     unobserved.]
