@@ -86,3 +86,24 @@ With several sticks on the hub (cable and guests A, B, C in USB 1, main stick in
 10. EJECT B from the list while C plays: SAFE TO REMOVE, `grep sdX /proc/mounts` is empty, C plays on. Then USB STOP on
     USB 1 stops the rest.
 11. Free memory with four full libraries open (`/proc/meminfo`), and 30 minutes on four decks from three sticks with REC.
+
+## Dropouts when REC starts
+
+Stock's REC only copies the master signal: it cannot clip or change what is heard, and its writer runs on core 0. An
+exFAT stick is read through a helper process of its own (`mount.exfat-fuse`), which stock pins to core 0 as well. The
+mods used to let one of those helpers use core 2 too; with several sticks the others stayed on core 0, where REC takes
+from the little time they get. `mods/stick_cores.c` now covers every stick. FAT32 sticks have no helper.
+
+Not verified on hardware. Four decks from three sticks on the hub, REC to USB 2, over telnet:
+
+```sh
+grep /media/usb /proc/mounts                      # fuseblk = exFAT (has a helper), vfat = FAT32 (has none)
+for p in $(pidof mount.exfat-fuse); do echo $p $(grep Cpus_allowed_list /proc/$p/status); done    # expect 0,2 for each
+grep -E "STICK helper|OUTPUT GAP|GAP CAUSE|CORE STALL" <the mods log>
+```
+
+- `OUTPUT GAP ... track in USB, REC on`: a read of the stick waited. Repeat with `touch /dev/shm/xz-stick-cores.off`
+  (stock's placement, within two seconds) and without it: the gaps must follow the file.
+- `track in RAM, REC on`: not the stick. The `CORE STALL` and `CORE USE` lines name what held core 2.
+- Crackle with no `OUTPUT GAP` line, or on decks 1 and 2 as well: not decks 3 and 4. Note which channels, and whether
+  the recording has it too.

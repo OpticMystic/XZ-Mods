@@ -33,6 +33,9 @@ long __wrap_syscall(long number,...){
         return __real_syscall(number,word,op,value,limit,NULL,0);
     }
     assert(number==SYS_clock_gettime);int clock=va_arg(ap,int);void *out=va_arg(ap,void *);va_end(ap);assert(clock==CLOCK_MONOTONIC);return __real_syscall(number,clock,out);}
+/* stick_cores.c rides the worker: it must be called without any network command, DHCP or LIVE STEMS. */
+static unsigned stick_passes;
+void xz_stick_cores_service(void){__atomic_add_fetch(&stick_passes,1,__ATOMIC_RELAXED);}
 static uint64_t clock_ms(void *p){return __atomic_load_n(&((struct fake *)p)->ms,__ATOMIC_ACQUIRE);}
 static enum xz_net_result inventory(void *p,const struct xz_net_control *c,struct xz_net_snapshot *out,struct xz_net_error *e){
     (void)e;struct fake *f=p;if(__atomic_exchange_n(&f->fail_inventory,0,__ATOMIC_ACQ_REL))return XZ_NET_NEEDS_BACKEND;
@@ -185,4 +188,13 @@ static void automatic(void){
     assert(f.state.adapter[0].address_count==1&&f.state.adapter[0].address[0].ip.octet[0]==169);
     xz_net_linux_destroy(linux);test_interface="fixture0";
 }
-int main(void){automatic();validation();for(unsigned i=0;i<15;i++)scenario(i);puts("PASS real service/Linux backend: MODS DHCP follows the stock address (stock DHCP left alone, link-local looks, a lease replaces link-local, off and stop give it back), additive apply, priority advertisement, native preservation/conflict, conditional rollback failure/retry, lost ACK retained truthfully, DHCP lease/renewal/timeout/missing client, periodic stale-state invalidation, a late periodic check keeps the lease and an expired lease is given up, failed live VERIFY/DETECT cleanup, reserved cancellation, monotonic waits, strict boundaries");}
+static void sticks(void){
+    struct fake f;init(&f);
+    struct xz_net_linux_io io={&f,clock_ms,inventory,address,route,route_present,start,poll_client,stop};struct xz_net_linux *linux;struct xz_net_backend b;assert(!xz_net_linux_create(&linux,&b,&io));
+    struct xz_net_service *service;unsigned before=__atomic_load_n(&stick_passes,__ATOMIC_RELAXED);assert(!xz_net_service_start(&service,&b));
+    /* Ten waits of 100 ms a pass: the second one shows it goes on. */
+    for(unsigned i=0;i<500&&__atomic_load_n(&stick_passes,__ATOMIC_RELAXED)<before+2;i++){struct timespec t={0,10000000};nanosleep(&t,NULL);}
+    assert(__atomic_load_n(&stick_passes,__ATOMIC_RELAXED)>=before+2);assert(!f.adds&&!f.starts);
+    assert(!xz_net_service_stop(service,clock_ms(&f)+10000));xz_net_linux_destroy(linux);
+}
+int main(void){sticks();automatic();validation();for(unsigned i=0;i<15;i++)scenario(i);puts("PASS real service/Linux backend: MODS DHCP follows the stock address (stock DHCP left alone, link-local looks, a lease replaces link-local, off and stop give it back), additive apply, priority advertisement, native preservation/conflict, conditional rollback failure/retry, lost ACK retained truthfully, DHCP lease/renewal/timeout/missing client, periodic stale-state invalidation, a late periodic check keeps the lease and an expired lease is given up, failed live VERIFY/DETECT cleanup, reserved cancellation, monotonic waits, strict boundaries");}
