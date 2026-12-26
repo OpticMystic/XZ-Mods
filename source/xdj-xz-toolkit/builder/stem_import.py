@@ -10,7 +10,7 @@ import stat
 import tempfile
 import time
 import zipfile
-from . import cache,engines,usb,overcue_writer,stem_estimate,stem_roles_map
+from . import cache,engines,four_stems,usb,overcue_writer,stem_estimate,stem_roles_map
 
 AUDIO_SUFFIXES=('.wav','.flac','.aif','.aiff','.ogg','.mp3')
 # Audio people export stems in that the import cannot read: named, never silently skipped (GitHub #1).

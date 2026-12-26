@@ -50,8 +50,9 @@ WAVEFORM_COLUMNS_PER_SECOND = 150
 WAVEFORM_HEADER = 28 + 24
 WAVEFORM_STEMS = 3
 # Four Ogg Vorbis stems (four_stem_pack.py), all four together. The music decides: a sparse track takes far less than
-# a dense one, so the band is wider than for FLAC until this computer has written some.
-FOUR_STEM_PRIOR = 90000
+# a dense one, so the band is wider than for FLAC until this computer has written some. The prior is the median of the
+# 50 test excerpts of MUSDB18-7s (99,000 to 135,000 for nine in ten).
+FOUR_STEM_PRIOR = 113000
 FOUR_STEM_RANGE = (2000, 400000)
 FOUR_STEM_SPREAD = 0.35
 FOUR_STEM_HEADER = 4500

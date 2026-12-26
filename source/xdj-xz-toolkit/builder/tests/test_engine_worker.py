@@ -169,6 +169,26 @@ class EngineSeparateTests(unittest.TestCase):
             {'stage': 'separate', 'message': ''}])
         record.assert_called_once_with('balanced', 'cuda', self.timing, ('vocals', 'harmonics'))
 
+    def test_bass_fetches_its_model_once_and_only_when_asked(self):
+        engine = self.engine([], self.done())
+        engine.bass_ready, engine.state = False, {'models': str(self.root / 'models')}
+        catalog = engines.registry()
+        parts = ('vocals', 'harmonics', 'bass')
+        with mock.patch('builder.engines.record_timing') as record, mock.patch('builder.engines.download') as download:
+            engine.separate(self.root / 'source.wav', self.output, ('vocals', 'harmonics'))
+            download.assert_not_called()
+            download.side_effect = ConnectionError('offline')
+            with self.assertRaisesRegex(ConnectionError, 'offline'):
+                engine.separate(self.root / 'source.wav', self.output, parts)
+            self.assertEqual(len(engine.worker.payloads), 1)  # Nothing is separated without the model.
+            download.reset_mock(side_effect=True)
+            engine.separate(self.root / 'source.wav', self.output, parts)
+            engine.separate(self.root / 'source.wav', self.output, parts)
+        self.assertEqual([call.args for call in download.call_args_list],
+                         [(catalog['models'][name], self.root / 'models', self.job) for name in catalog['separators']['htdemucs']['weights']])
+        self.assertEqual(engine.worker.payloads[-1]['parts'], list(parts))
+        record.assert_called_with('balanced', 'cuda', self.timing, parts)
+
     def test_stem_hash_mismatch_is_refused(self):
         self.result['stems'][0]['sha256'] = '0' * 64
         engine = self.engine([], self.done())
