@@ -150,7 +150,7 @@ static int create_bus(void)
  unlink(XZ_DJLINK_BUS);
  int fd = open(XZ_DJLINK_BUS, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
  if (fd < 0) return 0;
- if (ftruncate(fd, sizeof(struct djl_bus))) {
+ if (ftruncate(fd, sizeof(struct djl_bus)) || posix_fallocate(fd, 0, sizeof(struct djl_bus)) != 0) {
   close(fd);
   unlink(XZ_DJLINK_BUS);
   return 0;
@@ -279,6 +279,11 @@ static void external_master(int device, const char *what)
  say(line);
 }
 
+#pragma weak xz_extra_decks_load_locked
+extern int xz_extra_decks_load_locked(int);
+#pragma weak xz_ui_runtime_notice
+extern void xz_ui_runtime_notice(const char *);
+
 static void act(const struct djl_bus_command *c)
 {
  sup.commands++;
@@ -294,6 +299,11 @@ static void act(const struct djl_bus_command *c)
  case DJL_CMD_LOAD:
   if (!load_ref_ok(&c->track)) {
    sup.loads_rejected++;
+   return;
+  }
+  if (xz_extra_decks_load_locked && xz_extra_decks_load_locked(e.deck)) {
+   sup.loads_refused++;
+   if (xz_ui_runtime_notice) xz_ui_runtime_notice(e.deck ? "LOAD LOCK: DECK 4 IS PLAYING" : "LOAD LOCK: DECK 3 IS PLAYING");
    return;
   }
   e.kind = XZ_EXTRA_IN_LOAD;

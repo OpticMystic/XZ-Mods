@@ -116,6 +116,10 @@ void xz_xp_set_quantize_grid(struct xz_xp_players *,unsigned denominator,int kno
 /* UTILITY AUTO PLAY MODE (manual pp.40, 120): on, a track played to its end loads and plays the next track of
    the order it was browsed in, from its start, until the last one. Any thread; one atomic store. */
 void xz_xp_set_auto_play(struct xz_xp_players *,int on);
+/* UTILITY LOAD LOCK (manual p.120; stock default UNLOCK): on, a playing deck refuses a new track across
+   LOAD, Instant Doubles, TRACK SEARCH and Pro DJ Link. Any thread; one atomic store. */
+void xz_xp_set_load_lock(struct xz_xp_players *,int on);
+int xz_xp_deck_load_locked(const struct xz_xp_players *,int deck);
 /* UTILITY HOT CUE AUTO LOAD (manual p.55), as the stock getter returns it. Until set: rekordbox SETTING, the stock
    default. OFF: a load leaves the pads empty (HOT CUE CALL still calls the stored cues). ON: every load and track
    search calls the track's hot cues up. rekordbox SETTING: only tracks rekordbox flagged, and not on a track search

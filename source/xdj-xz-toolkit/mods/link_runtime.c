@@ -156,7 +156,7 @@ static int create_shm(void)
  unlink(XZ_LINK_SHM_PATH);
  int fd = open(XZ_LINK_SHM_PATH, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
  if (fd < 0) return 0;
- if (ftruncate(fd, sizeof(struct xz_link_shm))) {
+ if (ftruncate(fd, sizeof(struct xz_link_shm)) || posix_fallocate(fd, 0, sizeof(struct xz_link_shm)) != 0) {
   close(fd);
   unlink(XZ_LINK_SHM_PATH);
   return 0;

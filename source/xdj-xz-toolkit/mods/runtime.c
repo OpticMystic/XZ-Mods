@@ -646,7 +646,10 @@ int xz_runtime_deck_global_input(void *self, const void *input) {
      if(physical_priority(self,input))return 1;
     }
     struct xz_extra_route route=xz_extra_decks_route();
+    struct xz_extra_decks feedback;
+    int have_feedback=route.route_up&&(key.code==XZ_DS_KEY_SHIFT||key.code==XZ_DS_KEY_TEMPO)&&xz_extra_decks_snapshot(&feedback);
     pthread_mutex_lock(&deck_mutex);
+    if(have_feedback)xz_deck_select_feedback(&deck_select,&feedback);
     xz_deck_select_route_instance(&deck_select,route.route_up,xz_extra_decks_epoch());
     uint32_t input_ms=xz_game_milliseconds();
     struct xz_ds_outcome outcome=xz_deck_select_global_player(&deck_select,&key,input_ms);

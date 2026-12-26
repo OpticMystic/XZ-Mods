@@ -712,11 +712,11 @@ static void route_media_tests(void) {
         for(unsigned count=1;count<=2;count++) {
             hub_media_fixture(music,count);mock_loopback(cable,0,0);n=native_fixture();r=(struct route_binding){0};
             CHECK(route_binding_admit(&r,&n)==ADMIT_READY);CHECK(route_binding_check(&r));
-            /* Sysfs removal can precede the native mount-table update. */
+            /* Sysfs removal can precede the native mount-table update: detached dead mounts are skipped without wedging inventory. */
             strcpy(find("/sys/class/block/sdc1")->path,"/removed/block/sdc1");
             CHECK(route_binding_check(&r));CHECK(r.state==BINDING_ACTIVE);
             const char *pending_reason;
-            CHECK(!music_inventory(music,&pending_reason));
+            CHECK(music_inventory(music,&pending_reason));
             m_close(n.memory);
         }
         for(unsigned change=0;change<7;change++) {
@@ -741,7 +741,7 @@ static void route_media_tests(void) {
     puts("PASS actual route no-stick start, late media/removal, 1/2 hub drives, bad/racy inventory, stopped admission, same-port reconnect and permanent wrong-port retirement");
 }
 static void music_hub_service_tests(void) {
-    for(unsigned music=1;music<=2;music++)for(unsigned change=0;change<14;change++) {
+    for(unsigned music=1;music<=2;music++)for(unsigned change=0;change<15;change++) {
         fixture_port(music);txt("/proc/self/mountinfo",no_music_mounts);setup_music_hub(music,change==5);mock_loopback(3-music,0,0);
         struct native n=native_fixture();struct route_binding r={0};CHECK(route_binding_admit(&r,&n)==ADMIT_READY);
         module_fixture(3-music,11);struct music_hub attempted[2]; memset(attempted, 0, sizeof(attempted));const char *reason;char path[256];
@@ -757,10 +757,12 @@ static void music_hub_service_tests(void) {
         if(change==11)fault=12;
         /* KOBJ_ADD precedes configuration, so this attribute is initially empty. */
         if(change==12){snprintf(path,sizeof(path),USB "%s/bNumInterfaces",xz_quad_port(music)->usb);txt(path,"");}
-        if(change==13){txt("/proc/self/mountinfo","50 20 0:42 / /media/usb2/sdz1 rw - fuseblk /dev/sdz1 rw\n");}
+        if(change==13){txt("/proc/self/mountinfo","50 20 0:42 / /media/usb2/sdz1 rw - ext4 /dev/sdz1 rw\n");}
+        /* Detached dead FUSE mount from an earlier hot-unplug must be skipped instead of wedging hub bind. */
+        if(change==14){txt("/proc/self/mountinfo","50 20 0:42 / /media/usb2/sdz1 rw - fuseblk /dev/sdz1 rw\n");}
         int ok=service_music_hub(&n,&r,attempted,&reason);
         CHECK(ok);
-        CHECK(bind_writes==(change==0||change==7));
+        CHECK(bind_writes==(change==0||change==7||change==14));
         CHECK(r.state==BINDING_ACTIVE);
         if(change==0) {
             snprintf(path,sizeof(path),"%s:1.0",xz_quad_port(music)->usb);CHECK(!strcmp(last_bind,path));

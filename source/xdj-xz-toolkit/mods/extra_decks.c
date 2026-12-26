@@ -53,6 +53,8 @@ extern enum xz_ur_part xz_usb_release_part(int,char [XZ_UR_POINT]) __attribute__
 extern void xz_xp_native_master_selected(struct xz_xp_players *,unsigned) __attribute__((weak));
 extern void xz_xp_set_quantize_grid(struct xz_xp_players *,unsigned,int) __attribute__((weak));
 extern void xz_xp_set_auto_play(struct xz_xp_players *,int) __attribute__((weak));
+extern void xz_xp_set_load_lock(struct xz_xp_players *,int) __attribute__((weak));
+extern int xz_xp_deck_load_locked(const struct xz_xp_players *,int) __attribute__((weak));
 extern void xz_xp_set_hot_cue_auto_load(struct xz_xp_players *,int) __attribute__((weak));
 extern void xz_xp_set_auto_cue_level(struct xz_xp_players *,int) __attribute__((weak));
 extern void xz_xp_set_vinyl_speed_mode(struct xz_xp_players *,int) __attribute__((weak));
@@ -331,6 +333,14 @@ void xz_extra_decks_set_hot_cue_auto_load(int mode){
  struct xz_xp_players *p=__atomic_load_n(&players,__ATOMIC_ACQUIRE);
  if(p&&xz_xp_set_hot_cue_auto_load)xz_xp_set_hot_cue_auto_load(p,mode);
 }
+void xz_extra_decks_set_load_lock(int on){
+ struct xz_xp_players *p=__atomic_load_n(&players,__ATOMIC_ACQUIRE);
+ if(p&&xz_xp_set_load_lock)xz_xp_set_load_lock(p,on);
+}
+int xz_extra_decks_load_locked(int deck){
+ struct xz_xp_players *p=__atomic_load_n(&players,__ATOMIC_ACQUIRE);
+ return p&&xz_xp_deck_load_locked?xz_xp_deck_load_locked(p,deck):0;
+}
 void xz_extra_decks_set_vinyl_speed_mode(int mode){
  struct xz_xp_players *p=__atomic_load_n(&players,__ATOMIC_ACQUIRE);
  if(p&&xz_xp_set_vinyl_speed_mode)xz_xp_set_vinyl_speed_mode(p,mode);
@@ -392,6 +402,40 @@ static void stock_vinyl_poll(void){
   if(raw_val<=255u&&xz_xp_seed_vinyl_level){
    int32_t level=(int32_t)(((int64_t)raw_val*2*XZ_EXTRA_TEMPO_SPAN+127)/255-XZ_EXTRA_TEMPO_SPAN);
    xz_xp_seed_vinyl_level(p,(int)ch,level);
+  }
+ }
+#endif
+}
+/* Lock-free guarded reader for stock UTILITY LOAD LOCK (id 0x60) so CLASSIC UI and Pro DJ Link remote loads
+   observe LOAD LOCK changes within 250 ms even when MODERN's utility poll is inactive. */
+static void stock_load_lock_poll(void){
+#if defined(__linux__) && defined(__arm__) && !defined(XZ_PLACEMENT_CONNECTOR_TEST)
+ struct xz_xp_players *p=__atomic_load_n(&players,__ATOMIC_ACQUIRE);
+ if(!p||!xz_read_memory||!xz_xp_set_load_lock)return;
+ static int checked,ok;
+ static uint32_t cached_slot;
+ if(!checked){
+  checked=1;
+  static const unsigned char g_load_lock[32]={
+   0x18,0x30,0x9f,0xe5,0x00,0x00,0x93,0xe5,0x00,0x00,0x50,0xe3,0x1e,0xff,0x2f,0x01,
+   0x38,0x00,0x90,0xe5,0x00,0x00,0x50,0xe3,0x1e,0xff,0x2f,0x01,0x61,0x06,0x06,0xea};
+  unsigned char buf[32];
+  if(!xz_read_memory(0xc9248u,buf,32)&&!memcmp(buf,g_load_lock,32))ok=1;
+ }
+ if(!ok)return;
+ uint32_t settings=0,list=0,count=0,id=0,val=0;
+ if(xz_read_memory(0x1c8a404u,&settings,4)||settings<0x10000u||
+    xz_read_memory(settings+0x164u,&list,4)||xz_read_memory(settings+0x16cu,&count,4)||
+    !list||list<0x10000u||!count||count>512u)return;
+ if(cached_slot<count&&!xz_read_memory(list+cached_slot*0x8cu,&id,4)&&id==0x60u){
+  if(!xz_read_memory(list+cached_slot*0x8cu+0x88u,&val,4)&&(val==0u||val==1u))xz_xp_set_load_lock(p,(int)val);
+  return;
+ }
+ for(uint32_t i=0;i<count;i++){
+  if(!xz_read_memory(list+i*0x8cu,&id,4)&&id==0x60u){
+   cached_slot=i;
+   if(!xz_read_memory(list+i*0x8cu+0x88u,&val,4)&&(val==0u||val==1u))xz_xp_set_load_lock(p,(int)val);
+   return;
   }
  }
 #endif
@@ -931,7 +975,7 @@ static void *connector(void *unused) {
   route_check_status(1,XZ_USB_OK,attempted);
   if (p.state == XZ_USB_RUNNING) {
    if(rank_tick%20u==0u)rank=connector_rank_read();
-   if(rank_tick%5u==0u)stock_vinyl_poll();
+   if(rank_tick%5u==0u){stock_vinyl_poll();stock_load_lock_poll();}
    rank_tick++;
    connector_priority(rank);
    CONNECTOR_PART(0);

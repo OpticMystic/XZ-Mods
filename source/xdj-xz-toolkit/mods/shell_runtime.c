@@ -268,6 +268,8 @@ static struct xz_shell_ableton ableton_glance(void) {
 #pragma weak xz_extra_decks_route
 #pragma weak xz_extra_decks_set_quantize_grid
 #pragma weak xz_extra_decks_set_auto_play
+#pragma weak xz_extra_decks_set_load_lock
+#pragma weak xz_extra_decks_load_locked
 #pragma weak xz_extra_decks_snapshot
 #pragma weak xz_extra_decks_epoch
 #pragma weak xz_extra_decks_set_hot_cue_auto_load
@@ -1309,11 +1311,37 @@ static void fill_source(void) {
  xz_shell_source_mark_loopback(&source_model,model.route_state);
 }
 static int util_auto_play; /* UTILITY AUTO PLAY MODE as last read; atomic, published to decks 3/4 */
+static int util_load_lock; /* UTILITY LOAD LOCK as last read; atomic, published to decks 3/4 */
 static int util_on_air_display=-1; /* UTILITY ON AIR DISPLAY: -1 unread, 0 OFF, 1 ON; under mutex */
 static int util_hot_cue_color=-1; /* UTILITY HOT CUE COLOR: -1 unread, 0 OFF, 1 ON; atomic, for the deck 3/4 pads */
 static int util_hot_cue_auto_load=-1; /* UTILITY HOT CUE AUTO LOAD getter value, -1 unread; atomic, for decks 3/4 */
 static int util_auto_cue_level=-1; /* UTILITY AUTO CUE LEVEL getter value (0..7 dB levels, 8 MEMORY), -1 unread */
 static int util_slip_flashing=-1; /* UTILITY SLIP FLASHING: -1 unread, 0 OFF, 1 ON; atomic, for the deck 3/4 lamps */
+static void publish_util_flags_locked(void) {
+ /* NEEDLE LOCK for the play screen (an overview touch does not seek while it is set and the deck plays). */
+ int nl=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_NEEDLE_LOCK);
+ model.settings.needle_lock_known=nl>=0&&util.known[nl];
+ model.settings.needle_lock=nl>=0&&util.known[nl]&&util.raw[nl]==1;
+ /* LOAD LOCK for every LOAD the shell and decks 3/4 receive (stock's own receiver refuses decks 1/2 too). */
+ int ll=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_LOAD_LOCK);
+ int load_lock=ll>=0&&util.known[ll]&&util.raw[ll]==1;
+ model.settings.load_lock=load_lock;
+ __atomic_store_n(&util_load_lock,load_lock,__ATOMIC_RELEASE);
+ if(xz_extra_decks_set_load_lock)xz_extra_decks_set_load_lock(load_lock);
+ /* AUTO PLAY MODE for decks 3/4 (manual p.120; choices OFF, ON). Sent with the quantize grid on every refresh. */
+ int ap=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHRT_UTIL_ID(3));
+ __atomic_store_n(&util_auto_play,ap>=0&&util.known[ap]&&util.raw[ap]==1,__ATOMIC_RELEASE);
+ int hc=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_HOT_CUE_COLOR);
+ __atomic_store_n(&util_hot_cue_color,hc>=0&&util.known[hc]?util.raw[hc]==1:-1,__ATOMIC_RELEASE);
+ int sf=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_SLIP_FLASHING);
+ __atomic_store_n(&util_slip_flashing,sf>=0&&util.known[sf]?util.raw[sf]==1:-1,__ATOMIC_RELEASE);
+ int oa=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_ON_AIR_DISPLAY);
+ util_on_air_display=oa>=0&&util.known[oa]?util.raw[oa]==1:-1;
+ int hl=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_HOT_CUE_AUTO_LOAD);
+ __atomic_store_n(&util_hot_cue_auto_load,hl>=0&&util.known[hl]&&util.raw[hl]>=0&&util.raw[hl]<=2?(int)util.raw[hl]:-1,__ATOMIC_RELEASE);
+ int al=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_AUTO_CUE_LEVEL);
+ __atomic_store_n(&util_auto_cue_level,al>=0&&util.known[al]&&util.raw[al]>=0&&util.raw[al]<=8?(int)util.raw[al]:-1,__ATOMIC_RELEASE);
+}
 static void fill_settings(void) {
  const struct xz_shell_settings *s=&model.settings;
  setting_items[0]=(struct xz_shell_setting_item){XZ_SHELL_ITEM_TIME_MODE,XZ_SHELL_SETTING_CAT_DJ_SETTING,"TIME MODE",time_choices,2,
@@ -1330,26 +1358,7 @@ static void fill_settings(void) {
   setting_notes[n++]=NULL;
  }
  settings_model=(struct xz_shell_settings_model){(uint32_t)n,setting_items,setting_notes};
- /* NEEDLE LOCK for the play screen (an overview touch does not seek while it is set and the deck plays). */
- int nl=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_NEEDLE_LOCK);
- model.settings.needle_lock_known=nl>=0&&util.known[nl];
- model.settings.needle_lock=nl>=0&&util.known[nl]&&util.raw[nl]==1;
- /* LOAD LOCK for every LOAD the shell sends (stock's own receiver refuses decks 1/2 too; DECK 3/4 only here). */
- int ll=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_LOAD_LOCK);
- model.settings.load_lock=ll>=0&&util.known[ll]&&util.raw[ll]==1;
- /* AUTO PLAY MODE for decks 3/4 (manual p.120; choices OFF, ON). Sent with the quantize grid on every refresh. */
- int ap=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHRT_UTIL_ID(3));
- __atomic_store_n(&util_auto_play,ap>=0&&util.known[ap]&&util.raw[ap]==1,__ATOMIC_RELEASE);
- int hc=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_HOT_CUE_COLOR);
- __atomic_store_n(&util_hot_cue_color,hc>=0&&util.known[hc]?util.raw[hc]==1:-1,__ATOMIC_RELEASE);
- int sf=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_SLIP_FLASHING);
- __atomic_store_n(&util_slip_flashing,sf>=0&&util.known[sf]?util.raw[sf]==1:-1,__ATOMIC_RELEASE);
- int oa=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_ON_AIR_DISPLAY);
- util_on_air_display=oa>=0&&util.known[oa]?util.raw[oa]==1:-1;
- int hl=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_HOT_CUE_AUTO_LOAD);
- __atomic_store_n(&util_hot_cue_auto_load,hl>=0&&util.known[hl]&&util.raw[hl]>=0&&util.raw[hl]<=2?(int)util.raw[hl]:-1,__ATOMIC_RELEASE);
- int al=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_AUTO_CUE_LEVEL);
- __atomic_store_n(&util_auto_cue_level,al>=0&&util.known[al]&&util.raw[al]>=0&&util.raw[al]<=8?(int)util.raw[al]:-1,__ATOMIC_RELEASE);
+ publish_util_flags_locked();
 }
 static int util_writable_any(void) {
  for(int i=0;i<XZ_SHUT_DEFS;i++)if(!xz_shut_reason(&xz_shut_defs[i],util.get_ok[i],util.set_ok[i],util.trial))return 1;
@@ -2331,6 +2340,9 @@ static void read_drive_dj(int slot,const char *root) {
  pthread_mutex_unlock(&mutex);
  free(stick);
 }
+/* Stock lost the stick it worked from (atomic, set on its UI thread): once it has let go of it and another stick is
+   mounted on that port, one mount notice makes it take that one over (usb_stock.h). USB STOP takes it back. */
+static int handover_due[2];
 /* Worker. A drive of a hub that was there and is not: decks 3/4 and the stems let go of its files (usb_release.h).
    Stock reports the stick it worked from itself, the moment it is told (ram/removal.c); of the others it says nothing. */
 static void stick_seen(int slot,int found,const struct xz_shmedia *media) {
@@ -2338,13 +2350,12 @@ static void stick_seen(int slot,int found,const struct xz_shmedia *media) {
  int phys=slot_physical(slot);
  if(found){size_t n=strlen(media->root)+1;if(n<=sizeof was[0])memcpy(was[slot],media->root,n);return;}
  if(media->probe_error||!was[slot][0])return;
- if(xz_usb_release_stick_gone&&stock_stick[phys].known&&strcmp(stock_stick[phys].root,was[slot]))
+ int hub=((__atomic_load_n(&media_hub_ports,__ATOMIC_ACQUIRE)>>phys)&1u)||slot>=XZ_SHMEDIA_PHYSICAL_SLOTS;
+ if(xz_usb_release_stick_gone&&(stock_stick[phys].known?strcmp(stock_stick[phys].root,was[slot])!=0:
+    (hub||!__atomic_load_n(&handover_due[phys],__ATOMIC_ACQUIRE))))
   xz_usb_release_stick_gone(phys+1,was[slot],0);
  was[slot][0]=0;
 }
-/* Stock lost the stick it worked from (atomic, set on its UI thread): once it has let go of it and another stick is
-   mounted on that port, one mount notice makes it take that one over (usb_stock.h). USB STOP takes it back. */
-static int handover_due[2];
 void xz_shell_runtime_usb_pulled(int slot,int due) {
  if(slot!=1&&slot!=2)return;
  __atomic_store_n(&handover_due[slot-1],due,__ATOMIC_RELEASE);
@@ -3037,7 +3048,7 @@ static void *worker(void *unused) {
     if(rc==MS_OK||rc==MS_ERR_DURABILITY){mys[slot]=job;notice_locked(now_ms(),done);}
     else{
      char text[48];
-     snprintf(text,sizeof text,rc==MS_ERR_READ_ONLY?"USB %d IS LOCKED: NOT SAVED":"USB %d: SETTINGS NOT SAVED",slot+1);
+     snprintf(text,sizeof text,rc==MS_ERR_READ_ONLY?"%s IS LOCKED: NOT SAVED":"%s: SETTINGS NOT SAVED",slot_display_name(slot));
      notice_locked(now_ms(),text);
     }
     if(refreshed)fill_slots_locked();
@@ -3482,7 +3493,7 @@ static void my_settings_load(int source, int deck, uint32_t now) {
   }
   queue_command(&c);applied++;
  }
- snprintf(text,sizeof text,"LOADED USB %d: %d APPLIED, %d NOT",slot+1,applied,not_applied);
+ snprintf(text,sizeof text,"LOADED %s: %d APPLIED, %d NOT",slot_display_name(slot),applied,not_applied);
  notice_locked(now,text);
  mys_state[slot]=applied?XZ_SHELL_MY_DONE:XZ_SHELL_MY_FAILED;snprintf(mys_result[slot],sizeof mys_result[slot],"%s",text);
  if(debug){char line[160];snprintf(line,sizeof line,"SHELL_MYSETTINGS: usb%d load deck=%d applied=%d not_applied=%d",slot+1,deck+1,applied,not_applied);xz_log(line);}
@@ -3504,7 +3515,10 @@ static void my_settings_save(int source, uint32_t now, const struct xz_shms_file
   xz_shms_capture(&mys_job.f,xz_shut_defs,XZ_SHUT_DEFS,util.raw,util.known,time_known,model.deck[d].time_mode==XZ_SHELL_TIME_REMAIN);
   kinds=0;for(int k=0;k<MS_KIND_COUNT;k++)if(mys_job.f.state[k]==XZ_SHMS_OK)kinds|=1u<<k;
  }
- mys_job.slot=slot;mys_job.kinds=kinds;snprintf(mys_job.done,sizeof mys_job.done,done,slot+1);mys_job.pending=1;
+ mys_job.slot=slot;mys_job.kinds=kinds;
+ if(done)snprintf(mys_job.done,sizeof mys_job.done,"%s",done);
+ else snprintf(mys_job.done,sizeof mys_job.done,"SAVED TO %s",slot_display_name(slot));
+ mys_job.pending=1;
  xz_wake_set(&wake);
 }
 /* Only immutable pointer/ordinal selection under the UI mutex. The worker already copied IDs. */
@@ -3579,7 +3593,10 @@ static void execute_locked(const struct xz_shell_action *out, size_t n, uint32_t
    if(route==XZ_SHRT_EXTRA_INPUT&&xz_extra_deck_input(&player))continue;
    refuse();
    if(a->kind==XZ_SHELL_ACT_LOAD){
-    if(route==XZ_SHRT_EXTRA_REFUSE)snprintf(text,sizeof text,"%s",browse_source<0?"NO USB TRACK LIST TO LOAD FROM":"THIS ROW CANNOT BE LOADED");
+    if(xz_shell_deck_load_locked(&model,a->deck)||
+       (xz_extra_decks_load_locked&&xz_extra_decks_load_locked(a->deck-XZ_EXTRA_FIRST_DECK)))
+     snprintf(text,sizeof text,"%s",xz_shell_load_lock_notice(a->deck));
+    else if(route==XZ_SHRT_EXTRA_REFUSE)snprintf(text,sizeof text,"%s",browse_source<0?"NO USB TRACK LIST TO LOAD FROM":"THIS ROW CANNOT BE LOADED");
     else snprintf(text,sizeof text,"DECK %d DID NOT TAKE THE TRACK",a->deck+1);
     notice_locked(now,text);
    }else if(a->kind==XZ_SHELL_ACT_SEEK&&route==XZ_SHRT_EXTRA_INPUT){
@@ -3747,7 +3764,7 @@ static void execute_locked(const struct xz_shell_action *out, size_t n, uint32_t
   case XZ_SHELL_ACT_ZOOM:save_display(XZ_SHELL_ITEM_WAVE_ZOOM,a->value);break; /* live zoom, queued for USB */
   case XZ_SHELL_ACT_MY_SETTINGS:
    if(a->id==XZ_SHELL_MY_LOAD)my_settings_load(a->value,a->deck,now);
-   else if(a->id==XZ_SHELL_MY_SAVE)my_settings_save(a->value,now,NULL,0,"SAVED TO USB %d");
+   else if(a->id==XZ_SHELL_MY_SAVE)my_settings_save(a->value,now,NULL,0,NULL);
    else refuse();
    break;
   case XZ_SHELL_ACT_TAG_LIST:case XZ_SHELL_ACT_HISTORY:{
@@ -3799,7 +3816,8 @@ static void execute_locked(const struct xz_shell_action *out, size_t n, uint32_t
    if(slot<0||!usb[slot].lib){refuse();break;}
    edited=mys[slot];
    if(xz_shms_set(&edited,a->id,a->value,&kind)){refuse();notice_locked(now,"THAT SETTING CANNOT CHANGE HERE");break;}
-   my_settings_save(a->deck,now,&edited,1u<<kind,"USB %d: SETTING SAVED");
+   char text[48];snprintf(text,sizeof text,"%s: SETTING SAVED",slot_display_name(slot));
+   my_settings_save(a->deck,now,&edited,1u<<kind,text);
    break;
   }
   case XZ_SHELL_ACT_SET_RATING:
@@ -4273,6 +4291,7 @@ static void native_quantize_refresh(int force){
  }
  if(xz_extra_decks_set_quantize_grid)xz_extra_decks_set_quantize_grid(native_quantize_den,native_quantize_known);
  if(xz_extra_decks_set_auto_play)xz_extra_decks_set_auto_play(__atomic_load_n(&util_auto_play,__ATOMIC_ACQUIRE));
+ if(xz_extra_decks_set_load_lock)xz_extra_decks_set_load_lock(__atomic_load_n(&util_load_lock,__ATOMIC_ACQUIRE));
  if(xz_native_led_set_hot_cue_color)xz_native_led_set_hot_cue_color(__atomic_load_n(&util_hot_cue_color,__ATOMIC_ACQUIRE));
  {int sf=__atomic_load_n(&util_slip_flashing,__ATOMIC_ACQUIRE);
   if(sf>=0&&xz_native_led_set_slip_flashing)xz_native_led_set_slip_flashing(sf);}

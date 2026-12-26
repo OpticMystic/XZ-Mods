@@ -87,6 +87,14 @@ def bundle_name(pcm_sha256):
     return hashlib.sha256(("three-part/1:" + ":".join(pcm_sha256[role] for role in ROLES)).encode()).hexdigest()[:16]
 
 
+def flac_bundle_name(codec, pcm_sha256, table_sha256):
+    """First 16 hex of SHA-256('three-part/2:' + codec + ':' + role PCM digests + ':' + role table digests)."""
+    return hashlib.sha256(
+        ("three-part/2:" + codec + ":" + ":".join(pcm_sha256[role] for role in ROLES) + ":" +
+         ":".join(table_sha256[role] for role in ROLES)).encode()
+    ).hexdigest()[:16]
+
+
 def pack_role(raw, target, check=lambda: None):
     """Stream raw s16le into OVPGZ001: big-endian header and table, independent zlib pages."""
     size = Path(raw).stat().st_size
@@ -612,8 +620,7 @@ def _publish(usb_root, file_path, track_id, source_sha256, source_codec, roles_d
     pcm = {role: result["roles"][role]["sha256"] for role in ROLES}
     prepared_tables = {role: verify_role(packed / role_file(role), pcm[role], frames, rate) for role in ROLES} if packed else None
     codec = profile["page_codec"] if packed else 'zlib'
-    bundle = hashlib.sha256(('three-part/2:' + codec + ':' + ':'.join(pcm[role] for role in ROLES) + ':' +
-                            ':'.join(prepared_tables[role] for role in ROLES)).encode()).hexdigest()[:16] if packed else bundle_name(pcm)
+    bundle = flac_bundle_name(codec, pcm, prepared_tables) if packed else bundle_name(pcm)
     mods = cache._safe_path(Path(usb_root) / "CDJMODS")
     mods.mkdir(exist_ok=True)
     stems = cache._safe_path(mods / "stems")

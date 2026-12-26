@@ -19,11 +19,38 @@
 #include <ucontext.h>
 #include <unistd.h>
 
+#ifndef CRASH_LOG
 #define CRASH_LOG "/dev/shm/xz-crash.log"
+#endif
 static const int watched[] = {SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGABRT, SIGFPE};
 #define WATCHED (int)(sizeof watched / sizeof watched[0])
 static struct sigaction previous[WATCHED];
 static int records;
+static volatile sig_atomic_t fatal_latch;
+
+static uintptr_t context_pc(const void *context)
+{
+    if (!context) return 0;
+    const ucontext_t *uc = (const ucontext_t *)context;
+#if defined(__arm__)
+    return (uintptr_t)uc->uc_mcontext.arm_pc;
+#elif defined(__x86_64__) && defined(REG_RIP)
+    return (uintptr_t)uc->uc_mcontext.gregs[REG_RIP];
+#elif defined(__i386__) && defined(REG_EIP)
+    return (uintptr_t)uc->uc_mcontext.gregs[REG_EIP];
+#elif defined(__aarch64__)
+    return (uintptr_t)uc->uc_mcontext.pc;
+#else
+    (void)uc;
+    return 0;
+#endif
+}
+
+static int is_sync_fault(int sig, const siginfo_t *si)
+{
+    if (sig != SIGSEGV && sig != SIGBUS && sig != SIGILL && sig != SIGFPE && sig != SIGTRAP) return 0;
+    return !si || si->si_code > 0;
+}
 
 static char *hex(char *p, uint32_t v)
 {
@@ -85,20 +112,34 @@ static void on_signal(int sig, siginfo_t *si, void *context)
     for (int i = 0; i < WATCHED; i++) if (watched[i] == sig) index = i;
     if (__atomic_add_fetch(&records, 1, __ATOMIC_RELAXED) <= 8) write_record("CRASH", sig, si, context);
     if (index < 0) return;
+    uintptr_t pc_before = context_pc(context);
+    int sync_fault = is_sync_fault(sig, si);
     const struct sigaction *was = &previous[index];
-    if (was->sa_flags & SA_SIGINFO) { if (was->sa_sigaction) { was->sa_sigaction(sig, si, context); return; } }
-    else if (was->sa_handler != SIG_DFL && was->sa_handler != SIG_IGN) { was->sa_handler(sig); return; }
-    else if (was->sa_handler == SIG_IGN) return;
-    /* Default action: put it back and let the fault (or abort's re-raise) end the process as before. */
+    if (was->sa_flags & SA_SIGINFO) {
+        if (was->sa_sigaction && was->sa_sigaction != on_signal) {
+            was->sa_sigaction(sig, si, context);
+            /* Stock rbp's exception handler siglongjmps on its registered thread, but returns on every other
+             * thread with arm_pc unchanged; returning here would re-execute the faulting instruction forever. */
+            if (sig != SIGABRT && (!sync_fault || (pc_before && context_pc(context) != pc_before))) return;
+        }
+    } else if (was->sa_handler != SIG_DFL && was->sa_handler != SIG_IGN) {
+        was->sa_handler(sig);
+        if (!sync_fault && sig != SIGABRT) return;
+    } else if (was->sa_handler == SIG_IGN) {
+        if (!sync_fault && sig != SIGABRT) return;
+    }
+    /* Default action: latch against 1 Hz re-arming, put SIG_DFL back, and let the fault end the process. */
+    __atomic_store_n(&fatal_latch, 1, __ATOMIC_RELEASE);
     struct sigaction def; memset(&def, 0, sizeof def); def.sa_handler = SIG_DFL; sigemptyset(&def.sa_mask);
     sigaction(sig, &def, NULL);
-    if (sig == SIGABRT || sig == SIGTRAP || sig == SIGFPE) raise(sig);
+    if (sig == SIGABRT || sig == SIGTRAP || sig == SIGFPE || (si && si->si_code <= 0)) raise(sig);
 }
 
 static void on_exit_record(void) { write_record("EXIT", 0, NULL, NULL); }
 
 void xz_crash_record_service(void)
 {
+    if (__atomic_load_n(&fatal_latch, __ATOMIC_ACQUIRE)) return;
     for (int i = 0; i < WATCHED; i++) {
         struct sigaction now;
         if (sigaction(watched[i], NULL, &now)) continue;

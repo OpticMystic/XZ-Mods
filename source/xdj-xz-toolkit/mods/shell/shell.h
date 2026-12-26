@@ -158,6 +158,7 @@ struct xz_shell_deck {
  int tempo_range;                    /* percent; 100 = WIDE */
  int master_tempo, master, sync, playing, cue_standby;
  int needle_locked;
+ int held_playing;                   /* DECK 3/4: held or scratching during playback; playing=0 for NEEDLE LOCK, still LOAD LOCKed */
  enum xz_shell_sync_status sync_status;
  int sync_master_deck;
  uint32_t master_scope;             /* bits for decks governed by this master; 12 means software3/4 only */
@@ -389,6 +390,14 @@ struct xz_shell_model {
  /* ABLETON LINK on PLAY, from the Link runtime's published glance (link_runtime.h). Zero (known 0): no control. */
  struct xz_shell_ableton ableton;
 };
+
+static inline int xz_shell_deck_load_locked(const struct xz_shell_model *m, int deck) {
+ return m&&m->settings.load_lock&&(unsigned)deck<4u&&(m->deck[deck].playing||m->deck[deck].held_playing);
+}
+static inline const char *xz_shell_load_lock_notice(int deck) {
+ static const char *const text[4]={"LOAD LOCK: DECK 1 IS PLAYING","LOAD LOCK: DECK 2 IS PLAYING","LOAD LOCK: DECK 3 IS PLAYING","LOAD LOCK: DECK 4 IS PLAYING"};
+ return text[deck&3];
+}
 
 enum xz_shell_event_kind {
  XZ_SHELL_TOUCH_DOWN, XZ_SHELL_TOUCH_MOVE, XZ_SHELL_TOUCH_UP,

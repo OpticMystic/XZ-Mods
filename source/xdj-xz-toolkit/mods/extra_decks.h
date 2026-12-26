@@ -213,6 +213,9 @@ int xz_extra_decks_jump_snapshot(int deck,struct xz_jump_snapshot *);
 void xz_extra_decks_set_quantize_grid(unsigned denominator,int known);
 /* UTILITY AUTO PLAY MODE for decks 3 and 4 (manual p.120), as the shell reads it; lock-free. */
 void xz_extra_decks_set_auto_play(int on);
+/* UTILITY LOAD LOCK for decks 3 and 4 (manual p.120), as the shell reads it; lock-free. */
+void xz_extra_decks_set_load_lock(int on);
+int xz_extra_decks_load_locked(int deck);
 /* UTILITY HOT CUE AUTO LOAD for decks 3 and 4 (manual p.55), the stock getter's value: 0 OFF, 1 ON, 2 rekordbox
    SETTING (the stock default, used until a value is published); lock-free. */
 void xz_extra_decks_set_hot_cue_auto_load(int mode);

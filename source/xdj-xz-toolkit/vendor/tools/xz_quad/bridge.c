@@ -260,6 +260,17 @@ static void guest_skipped(const char *block, const char *reason)
     log_line(line);
 }
 
+static int block_attached(const char *block)
+{
+    char path[128];
+    struct stat st;
+    if (strncmp(block, "/dev/sd", 7) || strlen(block) > 40) return 0;
+    for (const char *p = block + 7; *p; p++) if (!isalnum((unsigned char)*p)) return 0;
+    snprintf(path, sizeof(path), "/sys/class/block/%s", block + 5);
+    if (stat(path, &st) == 0) return 1;
+    return errno != ENOENT;
+}
+
 /* fields[dash] is "-". Ordinary sd partitions, including later partitions, mounted where the stock udev rule puts
  * them; sysfs corroborates below. */
 static int music_line(char *const *fields, unsigned n, unsigned dash, const struct xz_quad_port *port)
@@ -316,8 +327,14 @@ static enum admission_result music_mount(struct observation *o, unsigned *mount_
             }
             ok = 0; break;
         }
-        if (++matches > MUSIC_PARTITIONS || (scope == MUSIC_ONE && matches != 1)) { ok = 0; break; }
         const char *kind = fields[dash + 1], *block = fields[dash + 2];
+        /* A hot-unplugged stick whose FUSE/VFS mount lingered after udev's single umount failed EBUSY has no
+         * sysfs block node left; skip the dead mount in inventory scans so it cannot wedge 4-deck admission. */
+        if (scope != MUSIC_ONE && !block_attached(block)) {
+            guest_skipped(block, "DETACHED_MUSIC_MOUNT");
+            continue;
+        }
+        if (++matches > MUSIC_PARTITIONS || (scope == MUSIC_ONE && matches != 1)) { ok = 0; break; }
         if (matches - 1 != selected) continue;
         strcpy(o->source, block); strcpy(o->mount, fields[4]); strcpy(o->kind, kind);
         o->music_port = port->top;
@@ -857,6 +874,11 @@ static int music_inventory(unsigned music_port, const char **reason)
             struct observation guest;
             memset(&guest, 0, sizeof(guest));
             const char *mounted;
+            if (!strcmp(media[i].reason, "UNSUPPORTED_MUSIC_TOPOLOGY") &&
+                (music_mount(&guest, &major_number, &minor_number, &mounted, i, scope) != ADMIT_READY ||
+                 guest.mount_count != probe.mount_count)) {
+                *reason = "RACE_MUSIC_INVENTORY"; ok = 0; break;
+            }
             if (scope == MUSIC_ALL_GUESTS && partition_unsupported(media[i].reason) &&
                 music_mount(&guest, &major_number, &minor_number, &mounted, i, scope) == ADMIT_READY &&
                 guest.mount_count == probe.mount_count && guest_partition(guest.source, xz_quad_port(guest.music_port))) {

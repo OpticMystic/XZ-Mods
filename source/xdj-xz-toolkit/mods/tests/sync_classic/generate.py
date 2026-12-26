@@ -101,7 +101,7 @@ static struct {uint32_t token,epoch;uint64_t target_wall;} xp_request;
 static uint32_t xp_active,xp_epoch;
 static int xp_steady_locked(void){return 1;}
 static void xp_apply_locked(void){}
-static int util_auto_play,util_hot_cue_color=-1,util_hot_cue_auto_load=-1,util_slip_flashing=-1;
+static int util_auto_play,util_load_lock,util_hot_cue_color=-1,util_hot_cue_auto_load=-1,util_slip_flashing=-1;
 extern void xz_native_led_set_hot_cue_color(int on) __attribute__((weak));
 extern void xz_native_led_set_slip_flashing(int on) __attribute__((weak));
 static uint32_t bench_gate,bench_active;
@@ -130,6 +130,7 @@ static void cue_seek_step(uint32_t now){(void)now;}
 struct xz_shrt_command;
 static int run_stock_edit(const struct xz_shrt_command *c){(void)c;return -1;}
 #pragma weak xz_extra_decks_set_auto_play
+#pragma weak xz_extra_decks_set_load_lock
 #pragma weak xz_extra_decks_set_hot_cue_auto_load
 
 '''

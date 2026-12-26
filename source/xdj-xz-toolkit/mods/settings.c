@@ -1,4 +1,7 @@
 /* SPDX-License-Identifier: MIT */
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE
+#endif
 #define _POSIX_C_SOURCE 200809L
 #include "settings.h"
 #include "ui/themes.h"
@@ -228,8 +231,8 @@ int xz_settings_find_usb(unsigned slot, char out[1024]) {
     if(slot>1||!out)return -1;
     char prefix[32];snprintf(prefix,sizeof(prefix),"/media/usb%u/",slot+1);
     FILE *mounts=setmntent("/proc/mounts","r");if(!mounts)return -1;
-    struct mntent *entry;int best=0;out[0]=0;
-    while((entry=getmntent(mounts))) {
+    struct mntent storage,*entry;char mnt_buf[4096];int best=0;out[0]=0;
+    while((entry=getmntent_r(mounts,&storage,mnt_buf,sizeof(mnt_buf)))!=NULL) {
         if(strncmp(entry->mnt_dir,prefix,strlen(prefix))||strlen(entry->mnt_dir)>=1024)continue;
         struct stat st;char path[1060];int score=1;
         snprintf(path,sizeof(path),"%s/PIONEER/rekordbox/export.pdb",entry->mnt_dir);

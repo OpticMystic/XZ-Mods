@@ -52,6 +52,7 @@ struct xz_stem_media {
     unsigned cache_next, cache_attempted;
     /* XZ_STEM_MEDIA_STOCK_GRID: silent frames before the decoded audio (an MP3 Xing/Info frame's samples). */
     uint32_t lead;
+    struct xz_stem_media *dispose_next;
 };
 
 static size_t media_read(void *f, void *out, size_t bytes) { return fread(out, 1, bytes, f); }
@@ -90,8 +91,7 @@ int xz_stem_media_source_snapshot(struct xz_stem_media *m, struct xz_media_ident
     *fd = -1;
 #ifndef _WIN32
     if (!m || !xz_media_identify(fileno(m->file), id)) return 0;
-    *fd = dup(fileno(m->file));
-    if (*fd >= 0 && fcntl(*fd, F_SETFD, FD_CLOEXEC)) { close(*fd); *fd = -1; }
+    *fd = fcntl(fileno(m->file), F_DUPFD_CLOEXEC, 0);
 #else
     (void)m; (void)id;
 #endif
@@ -100,9 +100,7 @@ int xz_stem_media_source_snapshot(struct xz_stem_media *m, struct xz_media_ident
 int xz_stem_media_source_dup(struct xz_stem_media *m) {
 #ifndef _WIN32
     if (!m) return -1;
-    int fd = dup(fileno(m->file));
-    if (fd >= 0 && fcntl(fd, F_SETFD, FD_CLOEXEC)) { close(fd); fd = -1; }
-    return fd;
+    return fcntl(fileno(m->file), F_DUPFD_CLOEXEC, 0);
 #else
     (void)m; return -1;
 #endif
@@ -127,7 +125,7 @@ int xz_stem_media_replace_file(struct xz_stem_media *m, const struct xz_media_id
      * offset (above). */
     int moved = fcntl(prepared, flags & FD_CLOEXEC ? F_DUPFD_CLOEXEC : F_DUPFD, 0);
     if (moved < 0) return 0;
-    m->file->_fileno = moved; *old_fd = target;
+    m->file->_fileno = moved; clearerr(m->file); *old_fd = target;
     return 1;
 #else
     *old_fd = dup(target);
@@ -153,6 +151,19 @@ void xz_stem_media_close(struct xz_stem_media *m) {
     free(m->pcm_cache);
     if (!m->seek_borrowed) free(m->seek_points);
     free(m);
+}
+void xz_stem_media_dispose_push(struct xz_stem_media **head, struct xz_stem_media *m) {
+    if (!head || !m) return;
+    m->dispose_next = *head;
+    *head = m;
+}
+void xz_stem_media_close_list(struct xz_stem_media *head) {
+    while (head) {
+        struct xz_stem_media *next = head->dispose_next;
+        head->dispose_next = NULL;
+        xz_stem_media_close(head);
+        head = next;
+    }
 }
 
 /* Which encoder wrote an MP3's Xing/Info tag extension: drmp3_init reports the tag (from "Xing"/"Info") during the
