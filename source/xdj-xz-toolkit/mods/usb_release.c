@@ -582,10 +582,11 @@ int xz_usb_release_mounted(const char *point) {
  return found;
 }
 
+/* Pulls reported lately, under hide_lock. Both reporters see the same pull a moment apart: the second one has nothing to
+   add. A stick that was mounted again since (xz_usb_release_hidden) can be pulled again: that is another pull. */
+static struct { char stick[XZ_UR_POINT]; uint32_t at_ms; } last[4];
+static unsigned next;
 void xz_usb_release_stick_gone(int slot, const char *mount, int from_stock) {
- /* Both reporters see the same pull a moment apart: the second one has nothing to add. */
- static struct { char stick[XZ_UR_POINT]; uint32_t at_ms; } last[4];
- static unsigned next;
  char stick[XZ_UR_POINT];
  if (xz_ur_stick_of(mount, stick) != slot) {
   if (from_stock) xz_usb_release_begin(slot); /* stock let go of a stick it cannot name: the port, as before */
@@ -640,6 +641,7 @@ int xz_usb_release_hidden(const char *point, unsigned long mount_id, unsigned lo
  unsigned minor = (unsigned)((dev & 0xffu) | ((dev >> 12) & ~0xffu));
  pthread_mutex_lock(&hide_lock);
  int hidden = xz_ur_hidden(&hidden_set, mono_ms(), point, mount_id, major, minor);
+ for (int i = 0; i < 4 && !hidden; i++) if (last[i].stick[0] && xz_usb_on_stick(point, last[i].stick)) last[i].stick[0] = 0;
  pthread_mutex_unlock(&hide_lock);
  return hidden;
 }
