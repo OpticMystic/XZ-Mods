@@ -1853,8 +1853,9 @@ static void own_forget(int slot);
    (xz_thread.c), a 2 MiB stack, no real-time thread involved:
    only the worker and the openers take open_lock, never together with mutex. */
 enum { OPEN_IDLE, OPEN_POSTED, OPEN_RUNNING, OPEN_DONE };
-/* The runtime is LD_PRELOADed: its static TLS (about 0.8 MiB) lives in every thread's stack mapping, so a smaller stack
-   makes pthread_create fail in the player (r174 had no openers: 256 KiB). 2 MiB, else the default size. */
+/* The runtime is LD_PRELOADed: its static TLS lives in every thread's stack mapping. While that was about 0.8 MiB a
+   smaller stack made pthread_create fail in the player (r174 had no openers: 256 KiB); it is a few KiB since
+   xz_draw_slots.h, and the size stays. 2 MiB, else the default size. */
 #define OPENER_STACK ((size_t)2u<<20)
 static pthread_mutex_t open_lock=XZ_MUTEX_INITIALIZER;
 static int openers_running;

@@ -438,8 +438,7 @@ static unsigned tracklist_let_go(void *unused,int slot,uint32_t stop){
 
 /* Cores 0 and 2 (as XZ_WORKER_CREATE, but never core 1, the display's), with a 2 MiB stack instead of the 8 MiB
    default: this player runs out of address space before RAM (memory note xz-address-space-layout). glibc 2.13 takes
-   the runtime's static TLS (about 0.8 MiB) out of the same allocation and refuses a stack smaller than that, so
-   2 MiB leaves about 1.2 MiB. No fallback to the default stack: a refused thread leaves the feature off. */
+   the runtime's static TLS (a few KiB, xz_draw_slots.h) out of the same allocation. No fallback to the default stack: a refused thread leaves the feature off. */
 static int worker(pthread_t *thread,void *(*entry)(void *)){
  pthread_attr_t a;
  if(pthread_attr_init(&a))return -1;

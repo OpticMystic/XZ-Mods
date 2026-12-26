@@ -14,9 +14,10 @@
  * display deadline: producers only try the short queue lock and never write. */
 #define XZ_DISPLAY_REPORT_CAPACITY 8u
 #define XZ_DISPLAY_REPORT_STACK_BYTES (2u * 1024u * 1024u)
-/* The preloaded mods currently reserve about 817 KiB of static TLS per thread.
- * Two MiB leaves over one MiB for these display call chains while avoiding
- * the default eight-MiB reservation. Native application threads are untouched. */
+/* The preloaded mods' static TLS comes out of this stack. It was about 817 KiB
+ * per thread before mods/xz_draw_slots.h; two MiB still leaves over one MiB for
+ * these display call chains if it returns, and avoids the default eight-MiB
+ * reservation. Native application threads are untouched. */
 static inline int xz_display_thread_create(pthread_t *thread,
                                            void *(*entry)(void *), void *argument) {
     pthread_attr_t attributes;

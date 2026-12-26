@@ -57,6 +57,7 @@ extern int xz_sync_link_runtime_master_observe(struct xz_master_observation *) _
 #include "key/native_browse.h"
 #include "ui/key_strip.h"
 #include "ui/key_frame_cache.h"
+#include "xz_draw_slots.h"
 #include "ui/transient_notice.h"
 #include "ui/play_notice.h"
 /* Root's native browse operations. Weak so UI tests link without the stock ABI. */
@@ -1318,13 +1319,13 @@ static _Thread_local struct {
     int dv,dv_view,dv_ready,dv_open,dv_tile,dv_focus,dv_pair; /* the DECK VIEW button and picker badge() painted */
     struct xz_rec_reading rec; /* the REC mark's last reading, in xz_game_milliseconds() */
 } badge_frame_cache;
-/* The stock pixels under the REC mark on CLASSIC's band (ui/rec_mark.h), restored when it stops. */
-static _Thread_local struct xz_rec_band_pixels rec_band;
 static struct xz_ui_transient_notice async_notice;
-static _Thread_local struct xz_ui_notice_pixels notice_pixels;
-/* CLASSIC's play-screen notice in the top bar's METRICS columns (ui/play_notice.h), never over the lanes: what it
-   covered, and the sentence badge() last drew, which a busy frame repeats for at most 250 ms. */
-static _Thread_local struct xz_play_notice_pixels play_notice_pixels;
+/* The stock pixels badge() covered, restored when it stops, for each thread that presents CLASSIC frames
+   (xz_draw_slots.h): under the REC mark on CLASSIC's band (ui/rec_mark.h), the MODS badge's notice, and the
+   play-screen notice in the top bar's METRICS columns (ui/play_notice.h), never over the lanes. */
+struct badge_covered { struct xz_rec_band_pixels rec_band; struct xz_ui_notice_pixels notice; struct xz_play_notice_pixels play_notice; };
+XZ_DRAW_SLOT_POOL(struct badge_covered,badge_covered)
+/* The play-screen sentence badge() last drew, which a busy frame repeats for at most 250 ms. */
 static _Thread_local struct { char text[XZ_NATIVE_PLAY_NOTICE_BYTES]; uint32_t at; int theme; } play_notice_cache;
 #pragma weak xz_native_play_notice
 /* A STEMS button notice where the DJ is looking: the shell's own notice in MODERN, the badge in CLASSIC or over
@@ -4134,15 +4135,17 @@ void xz_ui_runtime_owner_tick(void){
     }
 }
 static int inline_enabled(void) { return __atomic_load_n(&started,__ATOMIC_ACQUIRE)?__atomic_load_n(&inline_requested,__ATOMIC_ACQUIRE):XZ_STEM_LAYOUT_HIDDEN; }
+/* The last stem rows a wave-drawing thread painted, repeated while the model is busy (xz_draw_slots.h). */
+struct inline_cache { uint16_t pixels[536*XZ_WAVE_INLINE_HEIGHT]; int valid,height,layout; };
+XZ_DRAW_SLOT_POOL(struct inline_cache,inline_cache)
 static int render_inline(void *context,uint16_t *pixels,size_t count,size_t stride,int width,int height) {
     (void)context;
-    static _Thread_local uint16_t cached[536*XZ_WAVE_INLINE_HEIGHT];
-    static _Thread_local int cached_valid,cached_height,cached_layout;
     if(!xz_ui_runtime_native_wave_visible())return 0;
     if (!pixels || width!=536 || (height!=XZ_WAVE_INLINE_HEIGHT&&height!=XZ_WAVE_HALF_CONTROL_HEIGHT*2) || stride<536 || stride>count/(size_t)height) return 0;
+    struct inline_cache *cache=inline_cache();
     if (pthread_mutex_trylock(&ui_mutex) != 0) {
-        if (!cached_valid || cached_layout!=inline_enabled() || cached_height!=height) return 0;
-        for (int y=0;y<height;y++) memcpy(pixels+y*stride,cached+y*536,536*sizeof(*pixels));
+        if (!cache || !cache->valid || cache->layout!=inline_enabled() || cache->height!=height) return 0;
+        for (int y=0;y<height;y++) memcpy(pixels+y*stride,cache->pixels+y*536,536*sizeof(*pixels));
         return 1;
     }
     /* This runs inside stock's waveform draw. While the closed frame's worker keeps the model (SDK, PC sources and
@@ -4181,10 +4184,10 @@ static int render_inline(void *context,uint16_t *pixels,size_t count,size_t stri
         int needle=left+(int)(progress*(float)(n-1));
         for(int y=center-4;y<=center+4;y++)pixels[(size_t)y*stride+(size_t)needle]=0xffff;
     }
-    if (result) {
-        for (int y=0;y<height;y++) memcpy(cached+y*536,pixels+y*stride,536*sizeof(*pixels));
-        cached_valid=1;cached_height=height;cached_layout=model.stems_overlay;
-    } else cached_valid=0;
+    if (cache && result) {
+        for (int y=0;y<height;y++) memcpy(cache->pixels+y*536,pixels+y*stride,536*sizeof(*pixels));
+        cache->valid=1;cache->height=height;cache->layout=model.stems_overlay;
+    } else if (cache) cache->valid=0;
     pthread_mutex_unlock(&ui_mutex);return result;
 }
 
@@ -5131,13 +5134,15 @@ static void overlay_mark_mixer(int layout,unsigned pair){
     }
 }
 static void badge(uint16_t *pixels, uint32_t stride) {
+    struct badge_covered *covered=badge_covered();
+    if(!covered)return; /* nowhere to keep the pixels it covers: the stock band stays */
     int shown=takeover_on_screen();
     /* The top bar's controls, notices, readouts and their restores all stay on its rows (top_bar.h). */
     overlay_now.extent=1;overlay_mark(0,0,800,XZ_TOP_BAR_H);
     if(shortcut_visible())overlay_mark(350,226,248,53); /* shortcut_wave.c */
     /* The REC mark's last paint comes off first, so nothing else this frame is compared against it. */
-    xz_rec_band_restore(&rec_band,pixels,stride);
-    xz_play_notice_restore(&play_notice_pixels,pixels,stride);
+    xz_rec_band_restore(&covered->rec_band,pixels,stride);
+    xz_play_notice_restore(&covered->play_notice,pixels,stride);
     __atomic_store_n(&xz_mods_key_feedback_proof_v1.enabled,!!model.key_feedback,__ATOMIC_RELAXED);
     shortcut_wave(pixels, stride);
     int play=xz_native_play_visible();
@@ -5167,13 +5172,13 @@ static void badge(uint16_t *pixels, uint32_t stride) {
         }
     }else head_shown=0;
     if(!shown)xz_ui_render_ram_debug(pixels,stride,model.theme,model.ram_debug&&!model.metrics_enabled,model.ram_debug_valid,model.ram_free_mib);
-    xz_ui_notice_restore(&notice_pixels,pixels,stride);
+    xz_ui_notice_restore(&covered->notice,pixels,stride);
     xz_ui_render_native_buttons(pixels,stride,model.theme,xz_classic_stems_lamp(model.stems_overlay,xz_deck_layout_get()!=XZ_LAYOUT_TWO),
         model.connection.enabled&&model.connection.connected&&(shown||play),shown);
     xz_ui_render_live_dot(pixels,stride,model.theme,model.live_sign);
     badge_frame_cache.live=model.live_sign;
     badge_frame_cache.notice=async_notice;
-    if(!shown)xz_ui_notice_badge(pixels,stride,model.theme,&async_notice,xz_game_milliseconds(),&notice_pixels);
+    if(!shown)xz_ui_notice_badge(pixels,stride,model.theme,&async_notice,xz_game_milliseconds(),&covered->notice);
     xz_metrics_draw(pixels,stride,model.theme,model.metrics_enabled,&model.metrics,xz_game_milliseconds());
     struct xz_extra_decks extra;int have_extra=play_key_extra_locked(&extra);
     {   /* CLASSIC play: the route-up or players' notice over the METRICS readout, not over the lanes. */
@@ -5182,7 +5187,7 @@ static void badge(uint16_t *pixels, uint32_t stride) {
             xz_native_play_notice(have_extra?&extra:NULL,now,said):NULL;
         snprintf(play_notice_cache.text,sizeof play_notice_cache.text,"%s",text?text:"");
         play_notice_cache.at=now;play_notice_cache.theme=model.theme;
-        xz_play_notice_draw(pixels,stride,model.theme,text,&play_notice_pixels);
+        xz_play_notice_draw(pixels,stride,model.theme,text,&covered->play_notice);
     }
     xz_classic_key_render(&classic_keys,&model,classic_key_extra(&extra,have_extra),play&&!shown,
         xz_native_four_order(),pixels,stride);
@@ -5210,7 +5215,7 @@ static void badge(uint16_t *pixels, uint32_t stride) {
         uint32_t now=xz_game_milliseconds();
         badge_frame_cache.rec=xz_recorder_reading(now);
         struct xz_rec_view v=xz_rec_view_at(&badge_frame_cache.rec,now);
-        xz_rec_band_draw(pixels,stride,model.theme,model.connection.enabled&&model.connection.connected&&(shown||play),&v,&rec_band);
+        xz_rec_band_draw(pixels,stride,model.theme,model.connection.enabled&&model.connection.connected&&(shown||play),&v,&covered->rec_band);
     }
     /* A busy frame can replay the key strip but not a slot's own tile: only painted slots keep the frame back. */
     __atomic_store_n(&classic_key_visible,!!classic_keys.painted,__ATOMIC_RELEASE);
@@ -5349,23 +5354,23 @@ static int render_mods_frame_mode(uint16_t *pixels, uint32_t width,
         if(!__atomic_load_n(&visible,__ATOMIC_ACQUIRE)&&!__atomic_load_n(&shell_returning,__ATOMIC_ACQUIRE)&&
            !takeover_on_screen()&&!(xz_shell_runtime_owns&&xz_shell_runtime_owns())) {
             int drawn=0,mixer_layout=XZ_LAYOUT_TWO;unsigned mixer_pair=0;
-            uint32_t scene;
+            uint32_t scene;struct badge_covered *covered=badge_covered_held();
             overlay_now.extent=1;
-            if(badge_frame_cache.valid&&!xz_read_memory(0x3c6fc7c,&scene,4)&&scene==badge_frame_cache.scene) {
+            if(covered&&badge_frame_cache.valid&&!xz_read_memory(0x3c6fc7c,&scene,4)&&scene==badge_frame_cache.scene) {
                 overlay_mark(0,0,800,XZ_TOP_BAR_H); /* as badge() */
                 if(badge_frame_cache.shortcut)overlay_mark(350,226,248,53);
-                xz_rec_band_restore(&rec_band,pixels,stride); /* first, as badge() */
-                xz_play_notice_restore(&play_notice_pixels,pixels,stride);
+                xz_rec_band_restore(&covered->rec_band,pixels,stride); /* first, as badge() */
+                xz_play_notice_restore(&covered->play_notice,pixels,stride);
                 if(badge_frame_cache.shortcut)
                     xz_ui_render_shortcut_wave(pixels,stride,badge_frame_cache.selected,badge_frame_cache.colors);
-                xz_ui_notice_restore(&notice_pixels,pixels,stride);
+                xz_ui_notice_restore(&covered->notice,pixels,stride);
                 xz_ui_render_native_buttons(pixels,stride,badge_frame_cache.theme,badge_frame_cache.layout,
                     badge_frame_cache.vj,badge_frame_cache.takeover);
                 xz_ui_render_live_dot(pixels,stride,badge_frame_cache.theme,badge_frame_cache.live);
-                xz_ui_notice_badge(pixels,stride,badge_frame_cache.theme,&badge_frame_cache.notice,xz_game_milliseconds(),&notice_pixels);
+                xz_ui_notice_badge(pixels,stride,badge_frame_cache.theme,&badge_frame_cache.notice,xz_game_milliseconds(),&covered->notice);
                 xz_metrics_draw(pixels,stride,badge_frame_cache.theme,badge_frame_cache.metrics_enabled,&badge_frame_cache.metrics,xz_game_milliseconds());
                 if(play_notice_cache.text[0]&&xz_game_milliseconds()-play_notice_cache.at<250u)
-                    xz_play_notice_draw(pixels,stride,play_notice_cache.theme,play_notice_cache.text,&play_notice_pixels);
+                    xz_play_notice_draw(pixels,stride,play_notice_cache.theme,play_notice_cache.text,&covered->play_notice);
                 if(badge_frame_cache.dv){
                     struct xz_canvas c={pixels,stride,800,480,badge_frame_cache.theme};
                     xz_deck_view_button_draw(c,&xz_deck_view_classic,badge_frame_cache.dv_view,badge_frame_cache.dv_ready,badge_frame_cache.dv_pair,
@@ -5378,7 +5383,7 @@ static int render_mods_frame_mode(uint16_t *pixels, uint32_t width,
                     xz_ui_render_ram_debug(pixels,stride,badge_frame_cache.theme,badge_frame_cache.ram_debug&&!badge_frame_cache.metrics_enabled,badge_frame_cache.ram_valid,badge_frame_cache.ram_free_mib);
                 {   /* The REC mark from the cached reading: no seam read while the UI lock is busy. */
                     struct xz_rec_view v=xz_rec_view_at(&badge_frame_cache.rec,xz_game_milliseconds());
-                    xz_rec_band_draw(pixels,stride,badge_frame_cache.theme,badge_frame_cache.vj,&v,&rec_band);
+                    xz_rec_band_draw(pixels,stride,badge_frame_cache.theme,badge_frame_cache.vj,&v,&covered->rec_band);
                 }
                 drawn=1;
             }
@@ -5633,6 +5638,9 @@ __attribute__((visibility("default"))) int xz_mods_pipeline_prepare_v1(uint16_t 
  return drawn&&staged&&xz_mods_pipeline_eligible_v1();
 }
 __attribute__((visibility("default"))) int xz_mods_pipeline_accept_v1(uint32_t token,uint32_t epoch,uint64_t mono){return xz_shell_pipeline_accept&&xz_mods_pipeline_eligible_v1()&&xz_shell_pipeline_accept(token,epoch,mono);}
+/* The stock error pixels put back over a CLASSIC frame, per presenting thread (xz_draw_slots.h). */
+struct counter_saved { uint16_t pixels[2][XZ_STOCK_COUNTER_W*XZ_STOCK_COUNTER_H]; };
+XZ_DRAW_SLOT_POOL(struct counter_saved,counter_saved)
 __attribute__((visibility("default"))) int xz_mods_render_v1(uint16_t *pixels,uint32_t width,
         uint32_t height,uint32_t stride,const struct xz_vj_connection_v1 *connection){
     if(!__atomic_load_n(&started,__ATOMIC_ACQUIRE)||xz_mods_is_off())return 0;
@@ -5657,7 +5665,9 @@ __attribute__((visibility("default"))) int xz_mods_render_v1(uint16_t *pixels,ui
     }
     previous_mask=mask;
     if(!mask||!classic)return render_mods_frame(pixels,width,height,stride,connection);
-    static _Thread_local uint16_t saved[2][XZ_STOCK_COUNTER_W*XZ_STOCK_COUNTER_H];
+    struct counter_saved *own=counter_saved();
+    if(!own)return 0; /* nowhere to keep the player's error pixels: leave the frame to it */
+    uint16_t (*saved)[XZ_STOCK_COUNTER_W*XZ_STOCK_COUNTER_H]=own->pixels;
     pthread_mutex_lock(&stock_counter_mutex);
     for(unsigned d=0;d<2;d++)if(mask&(1u<<d)){
         if((stock_counter_valid&(1u<<d))&&stock_counter_cached_ids[d]==ids[d])memcpy(saved[d],stock_counter_pixels[d],sizeof saved[d]);
@@ -5688,6 +5698,8 @@ int xz_ui_runtime_start(int audio_ready, int key_ready, int stems_enabled) {
     static const unsigned char link_guard[8] = {0x70,0x40,0x2d,0xe9,0x00,0x50,0xa0,0xe1};
     static const unsigned char rekordbox_guard[8] = {0x38,0x40,0x2d,0xe9,0x00,0x50,0xa0,0xe1};
     if (started) return 0;
+    /* Here, not on the real-time drawing threads: the presenter and the stock interface thread both draw badges. */
+    badge_covered_prepare(2);inline_cache_prepare(1);counter_saved_prepare(1);
     memset(&play_key,0,sizeof play_key);classic_keys.shown=classic_keys.painted=0;play_key_dirty=play_key_back_contact=play_key_raw_down=0;
     __atomic_store_n(&play_key_visible,0,__ATOMIC_RELEASE);__atomic_store_n(&classic_key_visible,0,__ATOMIC_RELEASE);
     __atomic_store_n(&shell_returning,0,__ATOMIC_RELEASE);
