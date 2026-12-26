@@ -223,7 +223,8 @@ static void *work(void *context) {
         if (s) {
             p->retired = s->next;
             pthread_mutex_unlock(&p->lock);
-            xz_stem_media_close(s->media); dispose_candidate(s); free(s);
+            if (s->media) xz_stem_media_close(s->media);
+            dispose_candidate(s); free(s);
             pthread_mutex_lock(&p->lock); --p->retired_count;
             pthread_mutex_unlock(&p->lock); continue;
         }
@@ -311,10 +312,20 @@ static void retire(void *context, unsigned deck, struct xz_stem_media *media) {
     pthread_mutex_lock(&p->lock);
     struct session *s = p->deck[deck];
     if (s) {
-        ++s->request; s->cancelled = 1; s->queued = 0;
-        s->retired = 1; ++s->request; s->media = media;
+        int close_now = s->gone && !s->busy;
+        int fds[3] = {-1, -1, -1};
+        if (close_now) {
+            fds[0] = s->source_fd; fds[1] = s->old_fd; fds[2] = s->restore_fd;
+            s->source_fd = s->old_fd = s->restore_fd = -1;
+        }
+        s->cancelled = 1; s->queued = 0;
+        s->retired = 1; ++s->request; s->media = close_now ? NULL : media;
         s->next = p->retired; p->retired = s; ++p->retired_count; p->deck[deck] = NULL;
         pthread_mutex_unlock(&p->lock); xz_wake_set(&p->wake);
+        if (close_now) {
+            xz_stem_media_close(media);
+            for (int i = 0; i < 3; ++i) close_owned(&fds[i]);
+        }
     } else if (media) {
         xz_stem_media_dispose_push(&p->retired_media, media);
         pthread_mutex_unlock(&p->lock); xz_wake_set(&p->wake);
@@ -457,11 +468,28 @@ void xz_ram_extra_source_gone(struct xz_ram_extra *p, unsigned slot) {
 void xz_ram_extra_stick_gone(struct xz_ram_extra *p, const char *stick) { gone(p, 0, stick); }
 static int release(void *context, unsigned deck, struct xz_stem_media *media) {
     struct xz_ram_extra *p = context;
+    int fds[3] = {-1, -1, -1};
     pthread_mutex_lock(&p->lock);
     struct session *s = p->deck[deck];
     int kept = s && s->media == media && s->attached && !s->failed;
-    if (kept) keep_for_good(s);
+    if (s && s->media == media) {
+        if (kept) keep_for_good(s);
+        else { s->gone = 1; ++s->request; s->cancelled = 1; s->queued = 0; }
+        for (int tries = 0; s->busy && tries < 250; ++tries) {
+            pthread_mutex_unlock(&p->lock); xz_wake_set(&p->wake);
+            struct timespec nap = {0, 2000000}; nanosleep(&nap, NULL);
+            pthread_mutex_lock(&p->lock);
+            s = p->deck[deck];
+            if (!s || s->media != media) break;
+        }
+        if (kept && s && s->media == media && !s->busy) {
+            fds[0] = s->source_fd; fds[1] = s->old_fd; fds[2] = s->restore_fd;
+            s->source_fd = s->old_fd = s->restore_fd = -1;
+            s->cleanup = 0;
+        }
+    }
     pthread_mutex_unlock(&p->lock);
+    for (int i = 0; i < 3; ++i) close_owned(&fds[i]);
     if (kept) xz_wake_set(&p->wake);
     return kept;
 }

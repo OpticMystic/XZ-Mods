@@ -119,6 +119,8 @@ static void test_valid_and_input(void){
  fixture();struct guarded_storage s=allocate();struct xz_shell_model m={0};
  m.capabilities=XZ_SHELL_CAP_BROWSE;m.link_known=1;m.link_connected=1;
  assert(xz_shell_model_refresh(&m,s.storage,read_memory,123)==3);assert_native(&m);assert(m.clock_ms==123);
+ {int rem[2]={0,0};assert(xz_shell_model_time_modes(read_memory,rem)&&rem[0]==1&&rem[1]==1);
+  assert(!xz_shell_model_time_modes(NULL,rem)&&!xz_shell_model_time_modes(read_memory,NULL));}
  assert(m.capabilities==XZ_SHELL_CAP_BROWSE&&m.link_known&&m.link_connected);
  assert(xz_shell_model_caution(s.storage)==0x144);uint32_t diagnostic[4];xz_shell_model_diagnostics(s.storage,diagnostic);
  for(unsigned i=0;i<4;i++)assert(!diagnostic[i]&&guard_reads[i]==1);
@@ -327,6 +329,9 @@ static void test_invalid_data(void){
  xz_shell_model_refresh(&m,s.storage,read_memory,0);assert(!(m.deck[0].known&(K(TOTAL)|K(BPM)|K(LOOP)|K(HOT_CUES))));
  int32_t out=0;assert(!xz_shell_model_hot_cue_out(s.storage,0,0,&out));
  fixture();put32(0x3201088+0x8c*2,0x100);*at(frame(1)+0x2e,1)=0x80;
+ {int rem[2]={-1,-1};assert(xz_shell_model_time_modes(read_memory,rem)&&rem[0]==1&&rem[1]==0);
+  put32(0x3201088+0x8c*2,0x102);assert(!xz_shell_model_time_modes(read_memory,rem));
+  put32(0x3201088+0x8c*2,0x100);}
  xz_shell_model_refresh(&m,s.storage,read_memory,0);assert(m.deck[1].time_mode==XZ_SHELL_TIME_ELAPSED);
  assert(!(m.settings.known&(S(TIME_MODE)|S(AUTO_CUE))));
  assert((m.deck[0].known&K(AUTO_CUE))&&m.deck[0].auto_cue);

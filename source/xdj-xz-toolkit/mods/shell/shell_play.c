@@ -69,7 +69,7 @@ static const struct play_layout two_deck={
  .tag_h=23, .tag_text_dy=4, .phase_dy=10, .source_y=28,
  .key_rule_y=46, .key_caption_y=47, .key_name_y=69, .key_original_y=99, .column_q=0,
  .tick_h=10, .edge=12, .alert_h=52,
- .grid_dy=28, .grid_h=44, .grid_right=XZ_SHELL_WIDTH-8, .grid_in_stem_row=0,
+ .grid_dy=28, .grid_h=44, .grid_right=710, .grid_in_stem_row=0,
  .pad_row_y=264, .pad_row_h=28, .stem_rows_half=0,
  .strip={.y=292, .h=188, .x0=2, .pitch=XZ_SHELL_WIDTH/2, .w=XZ_SHELL_WIDTH/2-4, .pad=8,
   .badge_y=5, .badge_w=44, .badge_h=20, .title_y=6, .title_artist_y=1, .artist_y=19, .artwork=1, .rule_y=29,
@@ -463,9 +463,9 @@ static int alert_on(const struct xz_shell_deck *d);
 static int ram_card_on(const struct xz_shell_deck *d);
 static void render_alert(const struct play_layout *L, const struct xz_shell_model *m, struct xz_canvas c, const struct xz_shell_deck *d, int deck);
 static int grid_edit_shown(const struct xz_shell *u, const struct xz_shell_model *m, int deck);
-static void render_grid_buttons(const struct play_layout *L, const struct xz_shell_model *m, struct xz_canvas c, int deck);
+static void render_grid_buttons(const struct play_layout *L, const struct xz_shell *u, const struct xz_shell_model *m, struct xz_canvas c, int deck);
 static void render_stem_row(const struct xz_shell *, const struct xz_shell_model *m, struct xz_canvas c, int deck);
-static struct xz_shell_rect grid_button(const struct play_layout *L, const struct xz_shell_model *m, int deck, int i);
+static struct xz_shell_rect grid_button(const struct play_layout *L, const struct xz_shell *u, const struct xz_shell_model *m, int deck, int i);
 static void render_top(const struct xz_shell *u, const struct xz_shell_model *m, struct xz_canvas c) {
  struct chip chips[3];top_chips(chips);
  xz_rect(c,0,0,c.width,TOP_H,SH_CHROME);
@@ -601,7 +601,7 @@ static int same_key(const char *a, const char *b) {
  a=sh_key_text(a,XZ_SHELL_KEY_CLASSIC,x,sizeof x);b=sh_key_text(b,XZ_SHELL_KEY_CLASSIC,y,sizeof y);
  return a&&b&&!strcmp(a,b);
 }
-static void render_key(const struct play_layout *L, const struct xz_shell *u, const struct xz_shell_model *m, struct xz_canvas c, const struct xz_shell_deck *d, int ly) {
+static int render_key(const struct play_layout *L, const struct xz_shell *u, const struct xz_shell_model *m, struct xz_canvas c, const struct xz_shell_deck *d, int ly, int vinyl_col) {
  struct xz_shell_deck original;
  if(m->mods_settings_known&&!m->key_feedback){
   original=*d;
@@ -614,7 +614,7 @@ static void render_key(const struct play_layout *L, const struct xz_shell *u, co
   if(sh_has(d,XZ_SHELL_F_KEY_SYNC)&&d->key_synced)sh_chip(c,6,y+2,"KEY SYNC",SH_BLUE,SH_WHITE,0);
   else sh_text(c,6,y+5,(sh_has(d,XZ_SHELL_F_KEY_PROOF)&&d->key_proof<0)?"TRACK KEY":"KEY",SH_SMALL,SH_DIM);
  }
- if(!sh_has(d,XZ_SHELL_F_KEY)||!d->key||!*d->key){sh_num(c,6,ny,"--",SH_NUM_MID,0x5a5a5a);return;}
+ if(!sh_has(d,XZ_SHELL_F_KEY)||!d->key||!*d->key){sh_num(c,6,ny,"--",SH_NUM_MID,0x5a5a5a);return 0;}
  /* The master's own key is the reference, so plain. */
  int is_master=sh_has(d,XZ_SHELL_F_MASTER)&&d->master;
  uint32_t ink=is_master||(sh_has(d,XZ_SHELL_F_KEY_PROOF)&&d->key_proof<0)?SH_WHITE:sh_key_ink_cents(m,d->key,sh_has(d,XZ_SHELL_F_KEY_ORIGINAL)?d->key_cents:0,d->key_matches_master,SH_WHITE);
@@ -638,10 +638,20 @@ static void render_key(const struct play_layout *L, const struct xz_shell *u, co
  if(sh_num_drawable(SH_NUM_KEY,shown)&&sh_num_width(SH_NUM_KEY,shown)<=room)sh_num(c,6,ny,shown,SH_NUM_KEY,ink);
  else sh_text_fit(c,6,ny+(sh_num_cap(SH_NUM_KEY)-SH_CAP_TEXT)/2,room,shown,SH_TEXT,ink);
  if(analysed&&d->key_original&&*d->key_original&&!same_key(d->key,d->key_original)){
-  int w=sh_text_width(c,"ORIGINAL",SH_SMALL)+5;
-  sh_text(c,6,ly+L->key_original_y,"ORIGINAL",SH_SMALL,SH_DIM);
-  sh_text_fit(c,6+w,ly+L->key_original_y,KEY_RIGHT-6-w,sh_key_text(d->key_original,sh_key_display(u,m),from,sizeof from),SH_SMALL,SH_WHITE);
+  const char *orig=sh_key_text(d->key_original,sh_key_display(u,m),from,sizeof from);
+  int right=KEY_RIGHT;
+  if(vinyl_col){
+   const char *vtag="VINYL";
+   sh_text_right(c,KEY_RIGHT,ly+L->key_original_y,vtag,SH_SMALL,d->vinyl?SH_WHITE:SH_DIM);
+   right-=sh_text_width(c,vtag,SH_SMALL)+4;
+  }
+  const char *cap=vinyl_col?"ORIG":"ORIGINAL";
+  int w=sh_text_width(c,cap,SH_SMALL)+(vinyl_col?4:5);
+  sh_text(c,6,ly+L->key_original_y,cap,SH_SMALL,SH_DIM);
+  sh_text_fit(c,6+w,ly+L->key_original_y,sh_max(0,right-6-w),orig,SH_SMALL,SH_WHITE);
+  return 1;
  }
+ return 0;
 }
 static void render_column(const struct play_layout *L, const struct xz_shell *u, const struct xz_shell_model *m, struct xz_canvas c, int deck) {
  const struct xz_shell_deck *d=&m->deck[deck];
@@ -684,8 +694,8 @@ static void render_column(const struct play_layout *L, const struct xz_shell *u,
  }
  sh_usb_icon(c,7,ly+L->source_y+1,source_ink);
  sh_text_fit(c,24,ly+L->source_y,KEY_RIGHT-24-q_w,source,SH_TEXT,source_ink);
- render_key(L,u,m,c,d,ly);
- if(sh_deck_count(m)==4&&deck>=2&&sh_has(d,XZ_SHELL_F_VINYL))
+ int vinyl_col=sh_deck_count(m)==4&&deck>=2&&sh_has(d,XZ_SHELL_F_VINYL);
+ if(!render_key(L,u,m,c,d,ly,vinyl_col)&&vinyl_col)
   sh_text(c,6,ly+L->key_original_y,d->vinyl?"VINYL ON":"VINYL OFF",SH_SMALL,d->vinyl?SH_WHITE:SH_DIM);
 }
 
@@ -809,7 +819,21 @@ static void render_loop_edit(struct xz_canvas c, const struct lane_view *v, cons
 static int fx_on_deck(const struct xz_shell_model *m, int deck) {
  const struct xz_shell_fx *f=&m->fx;
  if(!fx_on(f)||!fx_has(f,XZ_SHELL_FX_F_CHANNEL))return 0;
- return f->channel==XZ_SHELL_FX_CH_MASTER||(f->channel==XZ_SHELL_FX_CH_1&&deck==0)||(f->channel==XZ_SHELL_FX_CH_2&&deck==1);
+ return f->channel==XZ_SHELL_FX_CH_MASTER||(f->channel==XZ_SHELL_FX_CH_1&&deck==0)||(f->channel==XZ_SHELL_FX_CH_2&&deck==1)||
+  (sh_deck_count(m)==4&&((f->channel==XZ_SHELL_FX_CH_3&&deck==2)||(f->channel==XZ_SHELL_FX_CH_4&&deck==3)));
+}
+static struct xz_shell_rect zoom_box_for(const struct xz_shell *u, const struct xz_shell_model *m);
+static struct xz_shell_rect on_air_rect(const struct play_layout *L, const struct xz_shell *u, const struct xz_shell_model *m, int deck) {
+ const struct xz_shell_deck *d=&m->deck[deck];
+ if(!sh_has(d,XZ_SHELL_F_ON_AIR)||!d->on_air)return (struct xz_shell_rect){0,0,0,0};
+ struct xz_shell_rect band=wave_band(L,u,m,deck);
+ int w=sh_text_width(measure,"ON AIR",SH_SMALL)+12;
+ struct xz_shell_rect r={WAVE_X+WAVE_W-w-4,band.y+3,w,16};
+ if(deck==zoom_deck(m)){
+  struct xz_shell_rect zb=zoom_box_for(u,m);
+  if(r.x<zb.x+zb.w&&r.x+r.w>zb.x&&r.y<zb.y+zb.h&&r.y+r.h>zb.y)r.x=zb.x-w-4;
+ }
+ return r;
 }
 /* Where the track would be without the slip move, advanced like elapsed; -1 when not shown. */
 static int32_t slip_now(const struct xz_shell_model *m, const struct xz_shell_deck *d) {
@@ -854,7 +878,14 @@ static void render_lane(const struct play_layout *L, const struct xz_shell *u, c
   if(sh_deck_wave_color(u,d)==XZ_SHELL_WAVE_STEMS&&!sh_stem_wave_ready(d)){
    int state=sh_has(d,XZ_SHELL_F_STEM_STATE)?d->stem_state:XZ_SHELL_STEMS_NONE;
    const char *hint=(state==XZ_SHELL_STEMS_LOADING||live_note_level(d)==1)?"LOADING STEMS...":"NO STEMS";
-   lane_caption(c,WAVE_X+WAVE_W-6-sh_text_width(c,hint,SH_SMALL),ly+lh-tick_h-SH_CAP_SMALL-6,hint,SH_DIM);
+   int hy=ly+lh-tick_h-SH_CAP_SMALL-6,right_x=WAVE_X+WAVE_W-6;
+   if(deck==zoom_deck(m)){
+    struct xz_shell_rect zb=zoom_box_for(u,m);
+    if(hy+SH_CAP_SMALL+3>=zb.y&&hy-1<zb.y+zb.h)right_x=sh_min(right_x,zb.x-6);
+   }
+   struct xz_shell_rect oa=on_air_rect(L,u,m,deck);
+   if(oa.w&&hy+SH_CAP_SMALL+3>=oa.y&&hy-1<oa.y+oa.h)right_x=sh_min(right_x,oa.x-6);
+   lane_caption(c,right_x-sh_text_width(c,hint,SH_SMALL),hy,hint,SH_DIM);
   }
   if(sh_has(d,XZ_SHELL_F_GRID)&&d->grid&&d->grid_count){
    uint32_t begin=sh_axis_lower(d->grid,d->grid_count,first);
@@ -931,7 +962,12 @@ static void render_lane(const struct play_layout *L, const struct xz_shell *u, c
      sh_text(c,cx+9,cy,text,SH_SMALL,SH_WHITE);
      if(next_comment){
       int lx=cx+tw+13,right_edge=WAVE_X+WAVE_W-4;
-      if(sh_has(d,XZ_SHELL_F_ON_AIR)&&d->on_air)right_edge-=sh_text_width(c,"ON AIR",SH_SMALL)+16;
+      struct xz_shell_rect oa=on_air_rect(L,u,m,deck);
+      if(oa.w&&cy+SH_CAP_SMALL+3>=oa.y&&cy-1<oa.y+oa.h)right_edge=sh_min(right_edge,oa.x-4);
+      if(deck==zoom_deck(m)){
+       struct xz_shell_rect zb=zoom_box_for(u,m);
+       if(cy+SH_CAP_SMALL+3>=zb.y&&cy-1<zb.y+zb.h)right_edge=sh_min(right_edge,zb.x-4);
+      }
       int max_w=sh_min(160,right_edge-lx-4);
       char label[XZ_SHELL_CUE_COMMENT+4];
       int lw=fit_cue_comment(c,next_comment,XZ_SHELL_CUE_COMMENT,max_w,label,sizeof label);
@@ -962,11 +998,13 @@ static void render_lane(const struct play_layout *L, const struct xz_shell *u, c
   int h=xz_ram_notice_height(lh,tick_h);
   xz_ram_notice_draw(c,WAVE_X,ly+(lh-h)/2,WAVE_W,h);
  }
- /* ON AIR: the channel is live on the master (XZ manual p.70), red on the lane's top right. */
- if(sh_has(d,XZ_SHELL_F_ON_AIR)&&d->on_air){
-  int w=sh_text_width(c,"ON AIR",SH_SMALL)+12;
-  xz_rect(c,WAVE_X+WAVE_W-w-4,ly+3,w,16,SH_RED);
-  sh_text(c,WAVE_X+WAVE_W-w+2,ly+6,"ON AIR",SH_SMALL,SH_WHITE);
+ /* ON AIR: the channel is live on the master (XZ manual p.70), red on the lane's top right (shifted left of ZOOM/GRID when needed). */
+ {
+  struct xz_shell_rect oa=on_air_rect(L,u,m,deck);
+  if(oa.w){
+   xz_rect(c,oa.x,oa.y,oa.w,oa.h,SH_RED);
+   sh_text(c,oa.x+6,oa.y+3,"ON AIR",SH_SMALL,SH_WHITE);
+  }
  }
  if(title_h){
   const char *title=sh_has(d,XZ_SHELL_F_TITLE)&&d->title?d->title:"---";
@@ -975,8 +1013,8 @@ static void render_lane(const struct play_layout *L, const struct xz_shell *u, c
  }
  if(alert_on(d))render_alert(L,m,c,d,deck);
  int grid=grid_edit_shown(u,m,deck);
- if(grid)render_grid_buttons(L,m,c,deck);
- if(!grid||!L->grid_in_stem_row)render_stem_row(u,m,c,deck);
+ if(grid)render_grid_buttons(L,u,m,c,deck);
+ if(!alert_on(d)&&(!grid||!L->grid_in_stem_row))render_stem_row(u,m,c,deck);
 }
 /* ---- persistent deck conditions and GRID mode buttons ---- */
 static int ram_card_on(const struct xz_shell_deck *d) {
@@ -1008,30 +1046,40 @@ static int grid_edit_shown(const struct xz_shell *u, const struct xz_shell_model
  return u->grid_mode&&sh_play_active_deck(u,m)==deck&&(caps&XZ_SHELL_CAP_GRID_EDIT)&&(caps&XZ_SHELL_CAP_GRID)
   &&sh_has(d,XZ_SHELL_F_LOADED)&&d->loaded&&!alert_on(d);
 }
-/* A GRID button's touch target, below a stem row at the top of the band. */
-static struct xz_shell_rect grid_button(const struct play_layout *L, const struct xz_shell_model *m, int deck, int i) {
+/* A GRID button's touch target, clamped inside the waveform band in 2-deck view so it never overlaps a stem row or title. */
+static struct xz_shell_rect grid_button(const struct play_layout *L, const struct xz_shell *u, const struct xz_shell_model *m, int deck, int i) {
  struct xz_shell_rect r=xz_shell_play_rect(m,(enum xz_shell_play_region)(XZ_SHELL_R_GRID_RESET+i),deck),row=xz_shell_stem_row(m,deck);
- if(row.h&&row.y==lane_y(L,m,deck))r.y+=row.h;
+ if(L->grid_in_stem_row){
+  if(row.h&&row.y==lane_y(L,m,deck))r.y+=row.h;
+  return r;
+ }
+ struct xz_shell_rect band=wave_band(L,u,m,deck);
+ if(r.y<band.y)r.y=band.y;
+ if(band.h>=r.h&&r.y+r.h>band.y+band.h)r.y=band.y+band.h-r.h;
+ else if(r.y+r.h>lane_y(L,m,deck)+L->lane_h)r.y=lane_y(L,m,deck)+L->lane_h-r.h;
  return r;
 }
-static void render_grid_buttons(const struct play_layout *L, const struct xz_shell_model *m, struct xz_canvas c, int deck) {
+static void render_grid_buttons(const struct play_layout *L, const struct xz_shell *u, const struct xz_shell_model *m, struct xz_canvas c, int deck) {
  static const char *const label[3]={"RESET","SNAP","SHIFT"};
  for(int i=0;i<3;i++){
-  struct xz_shell_rect r=grid_button(L,m,deck,i);
+  struct xz_shell_rect r=grid_button(L,u,m,deck,i);
   r.y+=r.h-L->grid_h;r.h=L->grid_h;
   xz_rect(c,r.x,r.y,r.w,r.h,0x1c1c1c);
   xz_border(c,r.x,r.y,r.w,r.h,SH_BLUE);
   sh_text_center(c,r.x+r.w/2,r.y+(r.h-SH_CAP_SMALL)/2,label[i],SH_SMALL,SH_WHITE);
  }
 }
-/* The ZOOM/GRID box sits at the foot of the lowest deck's waveform, above a stem row there. */
-static struct xz_shell_rect zoom_box(const struct xz_shell_model *m) {
- struct xz_shell_rect r=xz_shell_play_rect(m,XZ_SHELL_R_ZOOM,0),row=xz_shell_stem_row(m,zoom_deck(m));
- if(row.h)r.y-=stem_buttons(m,zoom_deck(m))?sh_max(row.h,HIT_H):row.h;
+/* The ZOOM/GRID box sits at the foot of the lowest deck's waveform, above a stem row's 44 px target there. */
+static struct xz_shell_rect zoom_box_for(const struct xz_shell *u, const struct xz_shell_model *m) {
+ const struct play_layout *L=layout_of(m);
+ int zdeck=zoom_deck(m);
+ struct xz_shell_rect r=xz_shell_play_rect(m,XZ_SHELL_R_ZOOM,0),row=xz_shell_stem_row(m,zdeck);
+ if(L->grid_in_stem_row&&u&&grid_edit_shown(u,m,zdeck))row.h=0;
+ if(row.h&&!alert_on(&m->deck[zdeck]))r.y-=stem_buttons(m,zdeck)?sh_max(row.h,HIT_H):row.h;
  return r;
 }
 static void render_zoom(const struct xz_shell *u, const struct xz_shell_model *m, struct xz_canvas c) {
- struct xz_shell_rect r=zoom_box(m);
+ struct xz_shell_rect r=zoom_box_for(u,m);
  int grid=(sh_deck_caps(m,sh_play_active_deck(u,m))&XZ_SHELL_CAP_GRID)!=0;
  int zw=sh_text_width(c,"ZOOM",SH_SMALL)+8,gw=sh_text_width(c,"GRID",SH_SMALL)+8;
  int x=grid?r.x:r.x+r.w-zw;
@@ -1097,8 +1145,9 @@ static void render_overview(const struct play_layout *L, const struct xz_shell *
  int scale_y=bar_y+5;
  if(timed){
   int step=1;
-  while((int64_t)60000*step*(ov.w-1)/d->total_ms<44&&step<64)step*=2;
-  for(int32_t t=0;t<=d->total_ms;t+=30000){
+  while((int64_t)60000*step*(ov.w-1)/d->total_ms<44&&step<512)step*=2;
+  int32_t tick_step=step>=64?(int32_t)step*30000:30000;
+  for(int32_t t=0;t<=d->total_ms;t+=tick_step){
    int32_t at=mode==XZ_SHELL_TIME_REMAIN?d->total_ms-t:t;
    int x=overview_x(ov,at,d->total_ms),minute=(t/60000);
    int label=t%60000==0&&minute>0&&minute%step==0;
@@ -1232,6 +1281,7 @@ static void render_strip(const struct play_layout *L, const struct xz_shell *u, 
    if(d->sync_status!=XZ_SHELL_SYNC_MASTER){
     const char *label=xz_shell_sync_label(d->sync_status,d->sync_master_deck);
     int limited=d->sync_status==XZ_SHELL_SYNC_RATE_LIMIT||d->sync_status==XZ_SHELL_SYNC_EXTERNAL_MASTER||d->sync_status==XZ_SHELL_SYNC_NO_BPM;
+    if(L==&two_deck&&mx+sh_text_width(c,label,SH_SMALL)+10>sx+S->bpm_dx-2&&d->sync_status==XZ_SHELL_SYNC_EXTERNAL_MASTER)label="EXT";
     sh_chip(c,mx,my,label,limited?SH_LOOP:SH_BLUE,SH_WHITE,0);
    }
   }else sh_chip(c,mx,my,"SYNC",SH_BLUE,SH_WHITE,0);
@@ -1633,7 +1683,8 @@ static size_t activate(struct xz_shell *u, int deck, struct xz_shell_action out[
 /* NEEDLE LOCK (XZ manual pp.63, 123): while LOCK is set the overview searches only on a paused deck, or on one held
    by the platter in VINYL mode, as stock's own handler does. */
 int sh_needle_locked(const struct xz_shell_model *m, const struct xz_shell_deck *d) {
- return m->settings.needle_lock_known&&m->settings.needle_lock&&sh_has(d,XZ_SHELL_F_PLAYING)&&d->playing&&!d->platter_held;
+ return m->settings.needle_lock_known&&m->settings.needle_lock&&
+  (d->needle_locked||(sh_has(d,XZ_SHELL_F_PLAYING)&&d->playing&&!d->platter_held));
 }
 static size_t seek(struct xz_shell *u, const struct xz_shell_model *m, int deck, int x, struct xz_shell_action out[XZ_SHELL_ACTIONS], size_t n) {
  const struct xz_shell_deck *d=&m->deck[deck];
@@ -1759,6 +1810,7 @@ static int stem_button_at(const struct xz_shell *u, const struct xz_shell_model 
  const struct play_layout *L=layout_of(m);
  for(int slot=0;slot<sh_play_deck_count(m);slot++){
   int deck=sh_play_deck(m,slot);
+  if(alert_on(&m->deck[deck]))continue;
   if(L->grid_in_stem_row&&grid_edit_shown(u,m,deck))continue;
   if(sh_inside(xz_shell_bypass_button(u,m,deck),x,y))return 1;
   for(int stem=0;stem<3;stem++)if(sh_inside(xz_shell_stem_button(u,m,deck,stem),x,y))return 1;
@@ -1796,12 +1848,28 @@ static size_t touch_down(struct xz_shell *u, const struct xz_shell_model *m, int
  if(y<TOP_H)return 0;
  for(int slot=0;slot<sh_play_deck_count(m);slot++){
   int deck=sh_play_deck(m,slot);
+  if(alert_on(&m->deck[deck])&&sh_inside(xz_shell_play_rect(m,XZ_SHELL_R_ALERT_BUTTON,deck),x,y)){
+   n=activate(u,deck,out,n);
+   return n+sh_key(u,m,XZ_SHELL_KEY_BROWSE,deck,out+n);
+  }
+  if(grid_edit_shown(u,m,deck))for(int i=0;i<3;i++)
+   if(sh_inside(grid_button(L,u,m,deck,i),x,y))
+    return emit(out,n,(struct xz_shell_action){XZ_SHELL_ACT_GRID_EDIT,deck,0,i});
+ }
+ if(sh_inside(zoom_box_for(u,m),x,y)){
+  if(sh_deck_caps(m,sh_play_active_deck(u,m))&XZ_SHELL_CAP_GRID)u->grid_mode=!u->grid_mode;
+  return 0;
+ }
+ for(int slot=0;slot<sh_play_deck_count(m);slot++){
+  int deck=sh_play_deck(m,slot);
+  if(alert_on(&m->deck[deck]))continue;
   if(L->grid_in_stem_row&&grid_edit_shown(u,m,deck))continue;
   if(sh_inside(xz_shell_bypass_button(u,m,deck),x,y))
    return emit(out,n,(struct xz_shell_action){XZ_SHELL_ACT_STEM_BYPASS,deck,!m->deck[deck].stem_bypass,0});
  }
  for(int slot=0;slot<sh_play_deck_count(m);slot++)for(int stem=0;stem<3;stem++){
   int deck=sh_play_deck(m,slot);
+  if(alert_on(&m->deck[deck]))break;
   if(L->grid_in_stem_row&&grid_edit_shown(u,m,deck))break;
   if(!sh_inside(xz_shell_stem_button(u,m,deck,stem),x,y))continue;
   if(!pad_row(m)){
@@ -1814,20 +1882,6 @@ static size_t touch_down(struct xz_shell *u, const struct xz_shell_model *m, int
   }
   int muted=(m->deck[deck].stem_muted>>stem)&1;
   return emit(out,n,(struct xz_shell_action){XZ_SHELL_ACT_STEM_MUTE,deck,!muted,stem});
- }
- for(int slot=0;slot<sh_play_deck_count(m);slot++){
-  int deck=sh_play_deck(m,slot);
-  if(alert_on(&m->deck[deck])&&sh_inside(xz_shell_play_rect(m,XZ_SHELL_R_ALERT_BUTTON,deck),x,y)){
-   n=activate(u,deck,out,n);
-   return n+sh_key(u,m,XZ_SHELL_KEY_BROWSE,deck,out+n);
-  }
-  if(grid_edit_shown(u,m,deck))for(int i=0;i<3;i++)
-   if(sh_inside(grid_button(L,m,deck,i),x,y))
-    return emit(out,n,(struct xz_shell_action){XZ_SHELL_ACT_GRID_EDIT,deck,0,i});
- }
- if(sh_inside(zoom_box(m),x,y)){
-  if(sh_deck_caps(m,sh_play_active_deck(u,m))&XZ_SHELL_CAP_GRID)u->grid_mode=!u->grid_mode;
-  return 0;
  }
  for(int slot=0;slot<sh_play_deck_count(m);slot++){
   int deck=sh_play_deck(m,slot);

@@ -224,6 +224,7 @@ int xz_settings_save(const char *usb,const struct xz_settings *s) {
     unsigned long mount_id=usb&&!strncmp(usb,"/media/",7)?xz_settings_mount_id(usb):0;
     return xz_settings_save_mount(usb,mount_id,s);
 }
+extern int xz_usb_release_hidden(const char *point, unsigned long id, unsigned long long dev) __attribute__((weak));
 int xz_settings_find_usb(unsigned slot, char out[1024]) {
     if(slot>1||!out)return -1;
     char prefix[32];snprintf(prefix,sizeof(prefix),"/media/usb%u/",slot+1);
@@ -231,6 +232,7 @@ int xz_settings_find_usb(unsigned slot, char out[1024]) {
     struct mntent *entry;int best=0;out[0]=0;
     while((entry=getmntent(mounts))) {
         if(strncmp(entry->mnt_dir,prefix,strlen(prefix))||strlen(entry->mnt_dir)>=1024)continue;
+        if(xz_usb_release_hidden&&xz_usb_release_hidden(entry->mnt_dir,0,0))continue;
         struct stat st;char path[1060];int score=1;
         snprintf(path,sizeof(path),"%s/PIONEER/rekordbox/export.pdb",entry->mnt_dir);
         if(!lstat(path,&st)&&S_ISREG(st.st_mode))score=2;

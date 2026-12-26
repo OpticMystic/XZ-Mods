@@ -71,7 +71,8 @@ int xz_anlz_beat_grid(const uint8_t *f, size_t n, struct xz_extra_beat **grid, u
  uint32_t at=0,head,total;
  if(!section(f,n,"PQTZ",&at,&head,&total)||head<24)return -1;
  uint32_t c=be32(f+at+20);
- if(!c||c>GRID_CAP||(uint64_t)c*8>total-head)return -1;
+ if(!c||(uint64_t)c*8>total-head)return -1;
+ if(c>GRID_CAP)c=GRID_CAP;
  struct xz_extra_beat *g=calloc((size_t)c,sizeof(*g));
  if(!g)return -1;
  const uint8_t *e=f+at+head;

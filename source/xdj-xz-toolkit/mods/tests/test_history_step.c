@@ -31,6 +31,14 @@ int main(void) {
  CHECK(run(&h,0,0,0,&t,1000)==0);CHECK(run(&h,1,2,43,&t,61000)==1);
  /* No track id (resolver gave none): never. */
  struct xz_shrt_history z={0};CHECK(run(&z,1,1,0,&t,120000)==0);
+ /* Multi-guest USB hub slots 3..10 register after 60 s; out-of-range sources never register. */
+ for(int src=3;src<=XZ_EXTRA_MAX_SOURCES;src++){
+  struct xz_shrt_history hub={0};
+  CHECK(run(&hub,1,src,100u+(uint32_t)src,&t,59500)==0);
+  CHECK(run(&hub,1,src,100u+(uint32_t)src,&t,1000)==1);
+  CHECK(run(&hub,1,src,100u+(uint32_t)src,&t,60000)==0);
+ }
+ {struct xz_shrt_history bad={0};CHECK(run(&bad,1,XZ_EXTRA_MAX_SOURCES+1,99,&t,120000)==0);}
  /* Clock wrap. */
  struct xz_shrt_history w={0};uint32_t u=UINT32_MAX-30000u;CHECK(run(&w,1,1,7,&u,61000)==1);
  if(failures){fprintf(stderr,"%d failures\n",failures);return 1;}

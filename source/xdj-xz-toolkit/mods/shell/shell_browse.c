@@ -103,7 +103,10 @@ static int window_has_tracks(const struct xz_shell_browse_model *b, enum xz_shel
  for(int i=0;i<b->window_count&&i<XZ_SHELL_BROWSE_WINDOW;i++)if(row_at(b,s,b->window_start+i)&&b->rows[i].kind==XZ_SHELL_ROW_TRACK)return 1;
  return 0;
 }
-static int layout_columns(const struct xz_shell_browse_model *b, enum xz_shell_screen s, int preview, struct col out[MAX_COLS]) {
+static int title_min_for(const struct xz_shell_model *m) {
+ return m&&sh_deck_count(m)==4?260:TITLE_MIN;
+}
+static int layout_columns(const struct xz_shell_browse_model *b, enum xz_shell_screen s, int preview, int min_title, struct col out[MAX_COLS]) {
  int kinds[MAX_COLS],n=0,have_title=0,seen[COL_KINDS]={0};
  if(preview&&window_has_tracks(b,s)){kinds[n++]=COL_PREVIEW;seen[COL_PREVIEW]=1;}
  int first=n;
@@ -127,7 +130,7 @@ static int layout_columns(const struct xz_shell_browse_model *b, enum xz_shell_s
  for(size_t d=0;;){
   int used=0;
   for(int i=0;i<n;i++)used+=col_width[kinds[i]];
-  if(width-used>=TITLE_MIN||d>=sizeof drop_order/sizeof *drop_order)break;
+  if(width-used>=min_title||d>=sizeof drop_order/sizeof *drop_order)break;
   int k=drop_order[d++];
   for(int i=0;i<n;i++)if(kinds[i]==k){for(int j=i;j<n-1;j++)kinds[j]=kinds[j+1];n--;break;}
  }
@@ -140,8 +143,8 @@ static int layout_columns(const struct xz_shell_browse_model *b, enum xz_shell_s
  }
  return n;
 }
-static struct col title_col(const struct xz_shell_browse_model *b, enum xz_shell_screen s, int preview) {
- struct col cols[MAX_COLS];int n=layout_columns(b,s,preview,cols);
+static struct col title_col(const struct xz_shell_browse_model *b, enum xz_shell_screen s, int preview, int min_title) {
+ struct col cols[MAX_COLS];int n=layout_columns(b,s,preview,min_title,cols);
  for(int i=0;i<n;i++)if(cols[i].kind==XZ_SHELL_COL_TITLE)return cols[i];
  return (struct col){XZ_SHELL_COL_TITLE,list_x(s),list_w(s)};
 }
@@ -202,7 +205,7 @@ struct xz_shell_rect xz_shell_browse_rect(const struct xz_shell *u, const struct
   if(s!=XZ_SHELL_BROWSE||index<0||index>=RAIL_SLOTS)return none;
   return (struct xz_shell_rect){0,HEAD_H+index*RAIL_ITEM,RAIL_W,RAIL_ITEM};
  case XZ_SHELL_BR_COLUMN:{
-  struct col cols[MAX_COLS];int n=layout_columns(b,s,m&&m->browse_preview,cols);
+  struct col cols[MAX_COLS];int n=layout_columns(b,s,m&&m->browse_preview,title_min_for(m),cols);
   if(index<0||index>=n)return none;
   /* 36 px drawn, padded up to 44 into the header's lower margin. */
   return (struct xz_shell_rect){cols[index].x,HEAD_HIT,cols[index].w,LIST_Y-HEAD_HIT};
@@ -217,7 +220,7 @@ struct xz_shell_rect xz_shell_browse_rect(const struct xz_shell *u, const struct
   if(u->browse_resume||different_media(u,b)||index<0||index>sh_deck_count(m)||!v->focus||st.touched<0||st.touched!=v->cursor||i<0||i>=rows)return none;
   const struct xz_shell_browse_row *t_row=row_at(b,s,st.touched);
   if(!t_row||t_row->kind!=XZ_SHELL_ROW_TRACK)return none;
-  struct col t=title_col(b,s,m&&m->browse_preview);
+  struct col t=title_col(b,s,m&&m->browse_preview,title_min_for(m));
   int right=t.x+t.w-6,x=right-LOAD_W-sh_deck_count(m)*LOAD_DECK_W;
   int y=LIST_Y+i*ROW_H;
   if(index==0)return (struct xz_shell_rect){x,y,LOAD_W,ROW_H};
@@ -785,7 +788,8 @@ static void render_info_pane(const struct xz_shell *u, const struct xz_shell_mod
   case 5:known=rknown(r,XZ_SHELL_RF_PLAYED);if(known){snprintf(text,sizeof text,"%s",r->played?"PLAYED":"NOT PLAYED");if(r->played)ink=SH_GREEN;}break;
   case 6:
    known=rknown(r,XZ_SHELL_RF_ON_DECK);
-   if(known&&(r->on_deck&3)){
+   unsigned deck_mask=(1u<<sh_deck_count(m))-1u;
+   if(known&&(r->on_deck&deck_mask)){
     for(int d=sh_deck_count(m)-1;d>=0;d--)if((r->on_deck>>d)&1){right-=14;deck_badge(c,right,y+1,d,SH_BLUE,SH_WHITE);right-=4;}
     continue;
    }
@@ -876,7 +880,7 @@ static void render_list(const struct xz_shell *u, const struct xz_shell_model *m
   if(panel_open(u))render_panel(u,m,c);
   return;
  }
- struct col cols[MAX_COLS];int n=layout_columns(b,s,m->browse_preview,cols);
+ struct col cols[MAX_COLS];int n=layout_columns(b,s,m->browse_preview,title_min_for(m),cols);
  int rows=xz_shell_browse_rows_visible(u);
  render_columns(u,m,c,cols,n);
  for(int i=0;i<rows;i++)render_row(u,m,c,cols,n,v->scroll+i,LIST_Y+i*ROW_H,v);
@@ -2114,7 +2118,7 @@ static size_t touch_down(struct xz_shell *u, const struct xz_shell_model *m, int
   u->grab.to=row;v->cursor=row;
   return n;
  }
- struct col cols[MAX_COLS];int count=layout_columns(b,s,m->browse_preview,cols);
+ struct col cols[MAX_COLS];int count=layout_columns(b,s,m->browse_preview,title_min_for(m),cols);
  for(int i=0;i<count;i++)if(sh_inside(xz_shell_browse_rect(u,m,XZ_SHELL_BR_COLUMN,i),x,y)){
   if(cols[i].kind==COL_PREVIEW||!matches(b,s))return n;
   int desc=bknown(b,XZ_SHELL_BF_SORT)&&(int)b->sort_column==cols[i].kind?!b->sort_descending:0;

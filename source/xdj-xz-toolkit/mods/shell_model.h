@@ -91,6 +91,10 @@ int xz_shell_model_title(xz_shell_read_fn read, unsigned deck, char *out, size_t
  * zero and clears *denominator; this does not infer a deck's QUANTIZE on/off. */
 int xz_shell_model_quantize_grid(xz_shell_read_fn read, unsigned *denominator);
 
+/* Qualified stock TIME MODE for native decks 1 and 2 (settings 0x10000003 and 0x10000004: 0x101 = REMAIN,
+ * 0x100 = ELAPSED). Returns 1 with remain_out[0..1] set to 0/1 when both are stably read; 0 otherwise. */
+int xz_shell_model_time_modes(xz_shell_read_fn read, int remain_out[XZ_SHELL_NATIVE_DECKS]);
+
 /* Hot cue OUT time (loop hot cues); returns 0 when not known. */
 int xz_shell_model_hot_cue_out(const struct xz_shell_model_storage *storage, int deck, int cue, int32_t *out_ms);
 #endif

@@ -38,7 +38,8 @@ static struct panel project(const struct xz_classic_mixer_view *v,int id){
  p.load_known=1;p.loaded=d->loaded;p.title_known=EK(TITLE);p.title=d->title;p.remain=d->remain;p.time_known=EK(TIME_MODE)&&xz_extra_lane_position_ms(d,v->now_ms,&p.elapsed);p.total=d->total_ms;p.total_known=EK(TOTAL);
  p.bpm_known=EK(BPM);p.bpm=d->bpm_x100;p.tempo_known=EK(TEMPO);p.tempo=d->tempo_x100;p.range_known=EK(TEMPO_RANGE);p.range=d->tempo_range;p.mt_known=EK(MASTER_TEMPO);p.mt=d->master_tempo;p.quant_known=EK(QUANTIZE);p.quant=d->quantize;
  /* These software modes are value-owned snapshot fields, not native guesses. */
- p.acue_known=EK(TIME_MODE);p.acue=d->auto_cue;p.master_known=EK(MASTER);p.master=p.master_known&&d->master;p.master_scope=d->master_scope;p.source_known=EK(SOURCE);p.source=d->source;p.key_known=EK(KEY);p.key=xz_extra_key_text(d);p.key_color=xz_extra_key_ink(d,WHITE);xz_extra_key_label(d,p.key_label,sizeof p.key_label);p.loop=EK(LOOP)&&d->loop.active;p.slip=d->slip;p.rev=d->reverse;p.call=d->pad_mode==XZ_EXTRA_PAD_CALL;
+ int phys=d->physical_source?d->physical_source:d->source;
+ p.acue_known=EK(TIME_MODE);p.acue=d->auto_cue;p.master_known=EK(MASTER);p.master=p.master_known&&d->master;p.master_scope=d->master_scope;p.source_known=EK(SOURCE);p.source=phys==1||phys==2?phys:0;p.key_known=EK(KEY);p.key=xz_extra_key_text(d);p.key_color=xz_extra_key_ink(d,WHITE);xz_extra_key_label(d,p.key_label,sizeof p.key_label);p.loop=EK(LOOP)&&d->loop.active;p.slip=d->slip;p.rev=d->reverse;p.call=d->pad_mode==XZ_EXTRA_PAD_CALL;
  if(!p.master)xz_extra_sync_chip(d,p.sync,sizeof p.sync);
  if(EK(WAVE))p.wave=&d->wave;
 #undef EK

@@ -146,6 +146,25 @@ int main(int argc,char **argv){
 
  /* The third stick is pulled: it is reported, alone, and the libraries of the others stay as they are. */
  deck_holds(0,2,102);assert(deck_slot(0,&loaded[0])==2&&deck_library_slot(0,&loaded[0])==2&&xz_extra_native_source(0,1,102)==3);
+ /* Regression: forget_root("/media/usb1/sda1") must not drop a prefetched wave on "/media/usb1/sda10/...". */
+ snprintf(prefetch[1].path,sizeof prefetch[1].path,"/media/usb1/sda10/PIONEER/USBANLZ/P001/00001234/ANLZ0000.EXT");
+ forget_root("/media/usb1/sda1");
+ assert(!strcmp(prefetch[1].path,"/media/usb1/sda10/PIONEER/USBANLZ/P001/00001234/ANLZ0000.EXT"));
+ forget_root("/media/usb1/sda10");
+ assert(!prefetch[1].path[0]);
+ /* Regression: Instant Doubles native->extra sync source resolves hub slot 2 (source 3 = USB 1B), not port kind-1 (1). */
+ {
+  pthread_mutex_lock(&native_sync_mutex);
+  native_sync_cache=(struct xz_sync_native_snapshot){.available=1,.native_deck=0,.master_id=0,.source_revision=7};
+  int nslot=deck_slot(0,&loaded[0]);
+  native_sync_fast.valid=1;native_sync_fast.native_deck=0;native_sync_fast.source=nslot>=0?nslot+1:0;
+  native_sync_fast.load=loaded[0];native_sync_fast.source_revision=7;
+  native_sync_fast.media_generation=nslot>=0?usb[nslot].generation:0;
+  pthread_mutex_unlock(&native_sync_mutex);
+  struct xz_sync_native_snapshot snap;struct xz_sync_native_load nload;
+  assert(xz_extra_native_sync_source(&snap,&nload)==1&&nload.source==3&&nload.track_id==102&&nload.media_generation==usb[2].generation);
+  native_sync_clear();
+ }
  struct xz_shlib *first=usb[0].lib,*second=usb[2].lib;uint32_t first_generation=usb[0].generation;
  char left[256];snprintf(left,sizeof left,"%s",root_of(0,2));pull(0,2);stock_drop(0,left);look();
  assert(gones==1&&gone[0].slot==1&&!gone[0].from_stock&&!strcmp(gone[0].mount,left));

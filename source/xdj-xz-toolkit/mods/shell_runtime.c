@@ -1370,6 +1370,8 @@ static int util_hot_cue_auto_load=-1; /* UTILITY HOT CUE AUTO LOAD getter value,
 static int util_auto_cue_level=-1; /* UTILITY AUTO CUE LEVEL getter value (0..7 dB levels, 8 MEMORY), -1 unread */
 static int util_jog_display=-1; /* UTILITY JOG DISPLAY MODE getter value (enum xz_jd_setting), -1 unread; atomic */
 static int util_slip_flashing=-1; /* UTILITY SLIP FLASHING: -1 unread, 0 OFF, 1 ON; atomic, for the deck 3/4 lamps */
+static int util_needle_lock=-1; /* UTILITY NEEDLE LOCK: -1 unread (defaults to LOCK), 0 UNLOCK, 1 LOCK; atomic */
+int xz_shell_runtime_needle_locked(void) { return __atomic_load_n(&util_needle_lock,__ATOMIC_ACQUIRE)!=0; }
 static int slots_ready,slots_dirty;
 static void publish_util_flags_locked(void) {
  static int idx_init,idx_nl,idx_ll,idx_ap,idx_hc,idx_sf,idx_jm,idx_oa,idx_ri,idx_hl,idx_al;
@@ -1389,6 +1391,7 @@ static void publish_util_flags_locked(void) {
  /* NEEDLE LOCK for the play screen (an overview touch does not seek while it is set and the deck plays). */
  model.settings.needle_lock_known=idx_nl>=0&&util.known[idx_nl];
  model.settings.needle_lock=idx_nl>=0&&util.known[idx_nl]&&util.raw[idx_nl]==1;
+ __atomic_store_n(&util_needle_lock,idx_nl>=0&&util.known[idx_nl]?util.raw[idx_nl]==1:-1,__ATOMIC_RELEASE);
  /* LOAD LOCK for every LOAD the shell sends (stock's own receiver refuses decks 1/2 too; DECK 3/4 only here). */
  model.settings.load_lock=idx_ll>=0&&util.known[idx_ll]&&util.raw[idx_ll]==1;
  /* AUTO PLAY MODE for decks 3/4 (manual p.120; choices OFF, ON). Sent with the quantize grid on every refresh. */
@@ -2032,9 +2035,10 @@ static int media_still_current(int slot,const struct xz_shmedia *expected) {
 /* Everything the worker holds for a stick that went away: prefetched waves for decks that came from it. */
 static void forget_root(const char *root) {
  size_t n=strlen(root);
+ while(n>1&&root[n-1]=='/')n--;
  for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++){
   if(!n)continue;
-  if(prefetch[d].path[0]&&!strncmp(prefetch[d].path,root,n))prefetch_drop(d);
+  if(prefetch[d].path[0]&&!strncmp(prefetch[d].path,root,n)&&(prefetch[d].path[n]=='/'||!prefetch[d].path[n]))prefetch_drop(d);
  }
 }
 static void own_forget(int slot);
@@ -3580,7 +3584,7 @@ static void my_settings_load(int source, int deck, uint32_t now) {
   struct xz_shrt_command c;
   if(steps[i].def==XZ_SHMS_STEP_TIME_MODE){
    if(!has(G_TIME_MODE)){not_applied++;continue;}
-   c=(struct xz_shrt_command){XZ_SHRT_CMD_TIME_MODE,deck,steps[i].arg,0,0,now,0};
+   c=(struct xz_shrt_command){XZ_SHRT_CMD_TIME_MODE,-1,steps[i].arg,0,0,now,0};
   }else{
    int u=steps[i].def;
    if(xz_shut_reason(&xz_shut_defs[u],util.get_ok[u],util.set_ok[u],util.trial)){not_applied++;continue;}
@@ -4190,7 +4194,7 @@ static struct {uint32_t at;int master;unsigned mask;} native_sync_other;
  * without discarding the retained source qualification. */
 static int native_sync_requalify;
 static struct {
- int valid,native_deck;
+ int valid,native_deck,source;
  struct loaded load;
  uint32_t track,source_revision;
  uint64_t media_generation;
@@ -4257,10 +4261,12 @@ int xz_extra_native_sync_source(struct xz_sync_native_snapshot *clock,struct xz_
  if(!clock||!load)return 0;
  pthread_mutex_lock(&native_sync_mutex);
  *clock=native_sync_cache;
- int kind=native_sync_fast.load.device_kind;
- int ok=clock->available&&clock->source_revision&&native_sync_fast.valid&&(kind==2||kind==3)&&native_sync_fast.load.id&&
+ int kind=native_sync_fast.load.device_kind,src=native_sync_fast.source;
+ int resolved=src>0?src:(src==0&&(kind==2||kind==3))?kind-1:0;
+ int ok=clock->available&&clock->source_revision&&native_sync_fast.valid&&(kind==2||kind==3)&&
+  resolved>=1&&resolved<=XZ_SHMEDIA_SLOTS&&native_sync_fast.load.id&&
   native_sync_fast.native_deck==clock->native_deck&&native_sync_fast.source_revision==clock->source_revision;
- *load=(struct xz_sync_native_load){kind-1,native_sync_fast.load.id,native_sync_fast.media_generation};
+ *load=(struct xz_sync_native_load){resolved,native_sync_fast.load.id,native_sync_fast.media_generation};
  pthread_mutex_unlock(&native_sync_mutex);
  return ok;
 }
@@ -4558,7 +4564,7 @@ static void native_sync_refresh_locked(void) {
  if(next.available&&next.source_revision&&(unsigned)next.native_deck<2){
   int d=next.native_deck;int slot=deck_slot(d,&native_sync_source[d].load);
   native_sync_fast.valid=native_sync_source[d].valid;
-  native_sync_fast.native_deck=d;native_sync_fast.load=native_sync_source[d].load;
+  native_sync_fast.native_deck=d;native_sync_fast.source=slot>=0?slot+1:-1;native_sync_fast.load=native_sync_source[d].load;
   native_sync_fast.track=next.track_identity;native_sync_fast.source_revision=next.source_revision;
   native_sync_fast.media_generation=slot>=0?native_sync_source[d].media.generation:0;
  }
@@ -5508,10 +5514,19 @@ static uint32_t debug_load_lock(void) {
 }
 static int run_command(const struct xz_shrt_command *c,struct native_sync_load_boundary *boundary) {
  switch(c->kind){
- case XZ_SHRT_CMD_TIME_MODE:
+ case XZ_SHRT_CMD_TIME_MODE:{
+  extern void xz_shell_runtime_native_time_override(uint32_t monotonic_ms);
   if(!code_is(0xca308,set_time_mode_code,16))return -1;
+  if(c->deck>=0)xz_shell_runtime_native_time_override(now_ms());
   for(int ch=1;ch<=2;ch++)if(c->deck<0||c->deck==ch-1)((void(*)(int,int))(uintptr_t)0xca308)(ch-1,c->value?1:0); /* UiSetKeyTimeMode: 0 = channel 1, else channel 2 */
+  if(c->deck<0){
+   for(int ed=0;ed<XZ_EXTRA_DECKS;ed++){
+    struct xz_extra_deck_event ev={.deck=ed,.kind=XZ_EXTRA_IN_MODE_SET,.pressed=1,.hot_cue=XZ_EXTRA_MODE_REMAIN*2+!!c->value};
+    (void)xz_extra_deck_input(&ev);
+   }
+  }
   return 0;
+ }
  case XZ_SHRT_CMD_QUANTIZE_BEAT:
   if(c->value<0||c->value>3||!code_is(0xc9304,set_quantize_code,16))return -1;
   ((void(*)(int))(uintptr_t)0xc9304)(c->value);
@@ -5961,8 +5976,15 @@ int xz_shell_runtime_bench_gate(int on){
 static const unsigned char history_code[16]={0x01,0x30,0x40,0xe2,0xf0,0x41,0x2d,0xe9,0x01,0x00,0x53,0xe3,0x08,0xd0,0x4d,0xe2};
 static struct xz_shrt_history history[XZ_EXTRA_DECKS];
 static struct xz_extra_decks history_snapshot; /* owner tick only */
+#pragma weak xz_shell_model_time_modes
 static uint32_t history_polled_ms;
 static uint32_t side_seeded[XZ_EXTRA_DECKS]; /* route epoch whose AUTO CUE / MASTER TEMPO came from the stock side */
+static uint32_t time_seeded_epoch;
+static int prev_native_remain[XZ_SHELL_NATIVE_DECKS];
+static uint32_t native_time_override_ms;
+void xz_shell_runtime_native_time_override(uint32_t monotonic_ms) {
+ __atomic_store_n(&native_time_override_ms,monotonic_ms?monotonic_ms:1u,__ATOMIC_RELEASE);
+}
 struct xz_history_proof { uint32_t posted, refused, guard_failed, last_track, last_deck, gated, last_status, last_jailbreak; };
 __attribute__((visibility("default"),used)) struct xz_history_proof xz_mods_history_proof_v1;
 /* TAG TRACK for DECK 3/4 (owner rule: the stick's own TAG LIST). Stock's own database service tags by track id
@@ -5996,6 +6018,7 @@ static void tag_extra_locked(uint32_t now,int d) {
  if(j){j->slot=slot;j->track=x->track_id;}
  if(!j||pthread_attr_init(&a)){free(j);__atomic_store_n(&tag_job_busy,0,__ATOMIC_RELEASE);return;}
  pthread_attr_setdetachstate(&a,PTHREAD_CREATE_DETACHED);
+ (void)pthread_attr_setstacksize(&a,256u*1024u);
  if(pthread_create(&t,&a,tag_job_run,j)){free(j);__atomic_store_n(&tag_job_busy,0,__ATOMIC_RELEASE);}
  pthread_attr_destroy(&a);
 }
@@ -6043,6 +6066,9 @@ static void history_tick(uint32_t now) {
   const struct xz_extra_deck *x=&history_snapshot.deck[d];
   int source=x->loaded?x->source:0;
   if(!xz_shrt_history_step(&history[d],x->loaded&&x->playing,source,x->track_id,now))continue;
+  if(source>=1&&source<=XZ_SHMEDIA_SLOTS&&!pthread_mutex_trylock(&mutex)){
+   played_add(source-1,x->track_id);slots_dirty=1;dirty_flag=1;pthread_mutex_unlock(&mutex);
+  }
   /* Stock writes the history of the sticks it works from, by port. */
   source=stock_port_of(source);if(!source)continue;
   int guard=code_is(0x2af84c,history_code,16),rc=-1;
@@ -6070,6 +6096,52 @@ static void history_tick(uint32_t now) {
     start (a new DECK 3/4 instance), after which the DJ's presses rule. */
  uint32_t epoch=xz_extra_decks_epoch?xz_extra_decks_epoch():0;
  if(!epoch||!history_snapshot.route_up)return;
+ /* TIME MODE (manual p.42; MYSETTING2.DAT player.time_mode): stock persists TIME MODE across power-off and applies
+    MYSETTING2.DAT to channels 1 and 2, whereas decks 3/4 have no stock setting slot. Seed decks 3/4 from stock on
+    every route start (in CLASSIC and MODERN alike via xz_shell_model_time_modes), and follow later device-wide
+    stock TIME MODE changes (MYSETTING2.DAT load or unshifted TIME MODE press) while preserving per-deck
+    SHIFT+TIME MODE overrides. */
+ {
+  int native_remain[XZ_SHELL_NATIVE_DECKS]={0,0};
+  int have_time=xz_shell_model_time_modes&&xz_shell_model_time_modes(model_read,native_remain);
+  if(!have_time){
+   lock_as("tick");
+   if((model.deck[0].known&K(TIME_MODE))&&(model.deck[1].known&K(TIME_MODE))){
+    native_remain[0]=model.deck[0].time_mode==XZ_SHELL_TIME_REMAIN;
+    native_remain[1]=model.deck[1].time_mode==XZ_SHELL_TIME_REMAIN;
+    have_time=1;
+   }
+   pthread_mutex_unlock(&mutex);
+  }
+  if(have_time){
+   if(time_seeded_epoch!=epoch){
+    int all_ok=1;
+    for(int d=0;d<XZ_EXTRA_DECKS;d++){
+     const struct xz_extra_deck *x=&history_snapshot.deck[d];
+     struct xz_extra_deck_event tm={.deck=d,.kind=XZ_EXTRA_IN_MODE_SET,.pressed=1,.hot_cue=XZ_EXTRA_MODE_REMAIN*2+!!native_remain[d]};
+     if(x->remain!=!!native_remain[d]&&!xz_extra_deck_input(&tm))all_ok=0;
+    }
+    if(all_ok){
+     time_seeded_epoch=epoch;
+     prev_native_remain[0]=native_remain[0];prev_native_remain[1]=native_remain[1];
+    }
+   }else if(native_remain[0]!=prev_native_remain[0]||native_remain[1]!=prev_native_remain[1]){
+    uint32_t ov=__atomic_load_n(&native_time_override_ms,__ATOMIC_ACQUIRE);
+    int per_deck=ov&&(uint32_t)(now-ov)<1500u;
+    if(!per_deck&&native_remain[0]==native_remain[1]){
+     int all_ok=1;
+     for(int d=0;d<XZ_EXTRA_DECKS;d++){
+      const struct xz_extra_deck *x=&history_snapshot.deck[d];
+      struct xz_extra_deck_event tm={.deck=d,.kind=XZ_EXTRA_IN_MODE_SET,.pressed=1,.hot_cue=XZ_EXTRA_MODE_REMAIN*2+!!native_remain[0]};
+      if(x->remain!=!!native_remain[0]&&!xz_extra_deck_input(&tm))all_ok=0;
+     }
+     if(all_ok){prev_native_remain[0]=native_remain[0];prev_native_remain[1]=native_remain[1];}
+    }else{
+     prev_native_remain[0]=native_remain[0];prev_native_remain[1]=native_remain[1];
+    }
+   }
+  }
+ }
  for(int d=0;d<XZ_EXTRA_DECKS;d++){
   if(side_seeded[d]==epoch)continue;
   int known,auto_cue,mt;
@@ -6093,10 +6165,24 @@ static void history_tick(uint32_t now) {
  }
 }
 #include "bench_adapter.h"
+static void cancel_deferred_native_locked(void) {
+ struct xz_shrt_command drop;
+ while(xz_shrt_queue_pop(&queue,&drop)){}
+ for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++){
+  __atomic_store_n(&dbl[d].stage,DBL_OFF,__ATOMIC_RELEASE);
+  dup_wait[d].armed=0;
+  ts_post[d].pending=ts_post[d].posted=0;
+  __atomic_store_n(&ts_play[d].pending,0,__ATOMIC_RELEASE);
+  __atomic_store_n(&cue_seek[d].pending,0,__ATOMIC_RELEASE);
+  fload[d].pending=load_check[d].pending=load_again[d].pending=0;
+ }
+}
 void xz_shell_runtime_owner_tick(void) {
  SYO_INC(OWNER_TICK);
- if(!__atomic_load_n(&enabled,__ATOMIC_ACQUIRE)){
-  for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++)if(dbl_sync[d].held){dbl_sync[d].held=0;(void)xz_runtime_deck_sync(d,0);} /* CLASSIC took over mid-copy */
+ int off=xz_mods_is_off&&xz_mods_is_off();
+ if(!__atomic_load_n(&enabled,__ATOMIC_ACQUIRE)||off){
+  for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++)if(dbl_sync[d].held){dbl_sync[d].held=0;(void)xz_runtime_deck_sync(d,0);} /* CLASSIC or MODS OFF took over mid-copy */
+  if(off&&!pthread_mutex_trylock(&mutex)){cancel_deferred_native_locked();pthread_mutex_unlock(&mutex);}
   SYO_INC(OWNER_DISABLED);SYO_REC(OWNER,2,0,0,0);return;
  }
  SYO_INC(OWNER_ENABLED);
@@ -6275,7 +6361,13 @@ int xz_shell_runtime_start(void) { pthread_mutex_lock(&lifecycle);int rc=start_l
 void xz_shell_runtime_stop(void) { pthread_mutex_lock(&lifecycle);stop_locked();pthread_mutex_unlock(&lifecycle); }
 int xz_shell_runtime_follow_interface(int modern) {
  __atomic_store_n(&interface_modern,!!modern,__ATOMIC_RELEASE);
- if(!modern){pthread_mutex_lock(&mutex);memset(&push_state,0,sizeof push_state);set_owns(0);pthread_mutex_unlock(&mutex);}
+ if(!modern){
+  pthread_mutex_lock(&mutex);
+  memset(&push_state,0,sizeof push_state);
+  if(xz_mods_is_off&&xz_mods_is_off())cancel_deferred_native_locked();
+  set_owns(0);
+  pthread_mutex_unlock(&mutex);
+ }
  /* The shared control worker must keep media incarnations current in CLASSIC too. Drawing still
   * depends on candidate(eligible,theme). No wave request is needed by the native clock publisher. */
  return __atomic_load_n(&enabled,__ATOMIC_ACQUIRE)?0:xz_shell_runtime_start();

@@ -32,7 +32,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define XZ_UR_MOUNTS 16
+#define XZ_UR_MOUNTS 32
 #define XZ_UR_POINT 192
 #define XZ_UR_RETRY_MS 3000u /* per stock request; stock's lazy fallback comes at 10 s */
 #define XZ_UR_STEP_MS 100u

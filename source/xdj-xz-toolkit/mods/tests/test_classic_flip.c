@@ -241,6 +241,13 @@ int main(void){
   mods_draw=0;now_us+=IDLE_US;stock_flip(box(700,60,20,20),DSFLIP_BLIT);hidden=classic_hidden;
   stock_flip(box(100,350,120,40),DSFLIP_BLIT);assert(call_count==1&&classic_hidden==hidden);
   mods_draw=1;stock_flip(box(100,350,120,40),DSFLIP_BLIT);check_panel("after a failed paint");
+  /* MODS OFF or stock dialog yielding inside OWNED period on a bounded full-screen stock repaint {0,0,800,480}:
+     must un-clip the region so the retired 4-deck mixer band & column are overwritten immediately. */
+  mods_draw=0;mods_count=0;
+  stock_flip(box(0,0,W,H),DSFLIP_BLIT);
+  assert(call_count==1&&calls[0].region.x1==0&&calls[0].region.y1==0&&calls[0].region.x2==W-1&&calls[0].region.y2==H-1);
+  check_panel("mods yielded inside owned period");
+  mods_draw=1;four_decks();now_us+=IDLE_US;stock_flip(box(700,60,20,20),DSFLIP_BLIT);check_panel("four decks restored");
   /* The band going away (2 DECKS again): its rectangle is restored and copied, and counter flips reach the panel. */
   two_decks();now_us+=IDLE_US;stock_flip(box(700,60,20,20),DSFLIP_BLIT);now_us+=IDLE_US;stock_flip(box(700,60,20,20),DSFLIP_BLIT);
   hidden=classic_hidden;stock_flip(box(100,350,120,40),DSFLIP_BLIT);

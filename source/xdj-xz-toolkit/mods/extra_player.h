@@ -100,8 +100,8 @@ struct xz_xp_env {
  int32_t (*master_bpm)(void);                                      /* NULL: SYNC has no master */
  void (*worker_enter)(int deck); /* Optional; called once inside each owned worker, never by step/input. */
  int (*resolve_checked)(int source, uint32_t track_id, uint64_t media_generation, struct xz_extra_track *out);
- /* Start-up modes. The runtime starts in VINYL mode with QUANTIZE on, as the stock decks do; zero keeps
-    the older CDJ-mode, unquantized start for embedders that do not set them. */
+ /* Start-up modes. The runtime starts in VINYL mode with QUANTIZE on, as the stock decks do; zero keeps the older
+    CDJ-mode, unquantized start for embedders that do not set them. */
  int start_in_vinyl;
  int start_with_quantize;
 };
@@ -113,6 +113,8 @@ struct xz_xp_players;
 void xz_xp_set_performance_settings(struct xz_xp_players *,const struct xz_performance_settings *);
 int xz_xp_jump_snapshot(struct xz_xp_players *,int deck,struct xz_jump_snapshot *);
 void xz_xp_set_quantize_grid(struct xz_xp_players *,unsigned denominator,int known);
+/* Pre-start TIME MODE default (1 = REMAIN, matching Pioneer stock decks; 0 = ELAPSED). Call before xz_xp_start. */
+void xz_xp_set_start_remain(struct xz_xp_players *,int on);
 /* UTILITY AUTO PLAY MODE (manual pp.40, 120): on, a track played to its end loads and plays the next track of
    the order it was browsed in, from its start, until the last one. Any thread; one atomic store. */
 void xz_xp_set_auto_play(struct xz_xp_players *,int on);

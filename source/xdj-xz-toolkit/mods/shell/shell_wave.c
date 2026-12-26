@@ -675,7 +675,12 @@ static void quarter(const struct xz_shell *u, const struct xz_shell_model *m, st
   snprintf(text,sizeof text,"%s%02d:%02d",shown<0?"-":"",(int)min,(int)sec);
  }
  else snprintf(text,sizeof text,"--:--");
- sh_text(c,tx+sh_text_width(c,"REMAIN",SH_SMALL)+3,y+Q_TIME_Y,text,SH_TEXT,time_known?SH_WHITE:SH_DIM);
+ int time_x=tx+sh_text_width(c,"REMAIN",SH_SMALL)+3,tw=sh_text_width(c,text,SH_TEXT);
+ if(time_x+tw>px-2){
+  int alt_x=tx+sh_text_width(c,caption,SH_SMALL)+3;
+  if(alt_x+tw<=px-2)sh_text(c,alt_x,y+Q_TIME_Y,text,SH_TEXT,time_known?SH_WHITE:SH_DIM);
+  else sh_text(c,alt_x,y+Q_TIME_Y+5,text,SH_SMALL,time_known?SH_WHITE:SH_DIM);
+ }else sh_text(c,time_x,y+Q_TIME_Y,text,SH_TEXT,time_known?SH_WHITE:SH_DIM);
  /* BPM box at the right edge, the mini overview under the time */
  int master=sh_has(d,XZ_SHELL_F_MASTER)&&d->master;
  uint32_t ink=master?SH_RED:SH_WHITE;

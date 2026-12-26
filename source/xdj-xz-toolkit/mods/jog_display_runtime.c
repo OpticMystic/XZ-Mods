@@ -317,7 +317,8 @@ static struct xz_jd_art borrow_art(unsigned index,const struct xz_extra_deck *d)
 static void adopt_wave(unsigned index,uint32_t session){
  struct jd_side_runtime *side=&jd_side[index];const struct xz_extra_deck *d=&side->cache.deck;
  struct xz_extra_wave_key key=sample_wave_key(d);
- if(!(d->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_WAVE))||!key.column_count||!media_current(&key)){side->have_wave=0;return;}
+ if(!(d->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_WAVE))||!key.column_count||!media_current(&key)||
+    (uint32_t)d->total_ms>=128u*60000u){side->have_wave=0;return;}
  /* The LCD maps the reduced overview onto INFO length. Bound endpoint
     disagreement by one represented column, rather than one high-resolution
     analysis sample. Exact load/media/content identity is checked separately. */
@@ -404,12 +405,13 @@ static struct xz_jd_mark mark_from(const struct xz_extra_cue *c,uint32_t length_
  uint8_t color=loop&&(c->rgb&0xffffffu)==XZ_ANLZ_LOOP_RGB?36u:xz_jd_color(c->rgb&0xffffffu);
  return (struct xz_jd_mark){.ms=((uint32_t)c->ms>length_ms?0u:(uint32_t)c->ms)&0x7fffffu,.kind=loop?XZ_JD_MARK_LOOP:XZ_JD_MARK_CUE,.color=color&0x7fu};
 }
+#define XZ_JD_WIRE_MAX_MS (128u*60000u-1u)
 int xz_jog_display_snapshot_from_deck(int deck_index,const struct xz_extra_deck *d,uint64_t now_ms,struct xz_jd_snapshot *out){
  if(!d||!out||deck_index<0||deck_index>=XZ_EXTRA_DECKS)return 0;
  memset(out,0,sizeof *out);
- if(!d->loaded||d->total_ms<=0||(uint32_t)d->total_ms>=128u*60000u)return 0;
- uint32_t length_ms=(uint32_t)d->total_ms;
- uint32_t pos_ms=d->elapsed_ms>0?(uint32_t)d->elapsed_ms:0u;
+ if(!d->loaded||d->total_ms<=0)return 0;
+ uint32_t real_length_ms=(uint32_t)d->total_ms;
+ uint32_t real_pos_ms=d->elapsed_ms>0?(uint32_t)d->elapsed_ms:0u;
  uint64_t cap_ms=now_ms;
  if((d->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_TIMELINE))&&(d->timeline.flags&XZ_EXTRA_TIMELINE_ANCHOR)&&d->timeline.source_rate){
   uint32_t now32=(uint32_t)now_ms;
@@ -426,16 +428,26 @@ int xz_jog_display_snapshot_from_deck(int deck_index,const struct xz_extra_deck 
    double span=(double)d->loop.out_ms-(double)d->loop.in_ms;
    double rel=base_ms-(double)d->loop.in_ms;
    /* Supported tracks fit in 32-bit milliseconds; corrupt anchors must not stall the serializer. */
-   if(rel>=4294967296.)return 0;
+   if(rel>=4294967296.||span>=4294967296.)return 0;
    uint32_t whole=(uint32_t)rel;
    base_ms=(double)d->loop.in_ms+(double)(whole%(uint32_t)span)+(rel-(double)whole);
   }
   if(base_ms<0.)base_ms=0.;
-  if(base_ms>(double)length_ms)base_ms=(double)length_ms;
-  pos_ms=(uint32_t)(base_ms+.5);
+  if(base_ms>(double)real_length_ms)base_ms=(double)real_length_ms;
+  real_pos_ms=(uint32_t)(base_ms+.5);
   cap_ms=d->playing&&age32<=XZ_JD_RUNTIME_FRESH_MS?now_ms-age32:now_ms;
  }
- if(pos_ms>length_ms)pos_ms=length_ms;
+ if(real_pos_ms>real_length_ms)real_pos_ms=real_length_ms;
+ uint32_t length_ms=real_length_ms,pos_ms=real_pos_ms;
+ int remain_mode=(d->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_TIME_MODE))&&d->remain;
+ if(real_length_ms>XZ_JD_WIRE_MAX_MS){
+  length_ms=XZ_JD_WIRE_MAX_MS;
+  uint32_t left_ms=real_length_ms-real_pos_ms;
+  if(!left_ms)pos_ms=XZ_JD_WIRE_MAX_MS;
+  else if(remain_mode&&left_ms<=XZ_JD_WIRE_MAX_MS)pos_ms=XZ_JD_WIRE_MAX_MS-left_ms;
+  else if(left_ms<=30000u)pos_ms=XZ_JD_WIRE_MAX_MS-left_ms;
+  else pos_ms=real_pos_ms<XZ_JD_WIRE_MAX_MS?real_pos_ms:XZ_JD_WIRE_MAX_MS-1u;
+ }
  uint8_t range=(uint8_t)d->tempo_range;
  if(range!=0&&range!=6&&range!=10&&range!=16&&range!=100)range=10;
  int32_t tempo=d->tempo_x100;
@@ -443,12 +455,15 @@ int xz_jog_display_snapshot_from_deck(int deck_index,const struct xz_extra_deck 
  if(tempo>32767)tempo=32767;
  uint64_t gen=((uint64_t)(d->timeline.route_epoch?d->timeline.route_epoch:1u)<<32)|
               (uint64_t)(d->timeline.load_revision?d->timeline.load_revision:1u);
- uint32_t cue_ms=d->cue_ms>0?(uint32_t)d->cue_ms:0u;
- uint8_t cue_known=(uint8_t)((d->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_CUE))&&d->cue_ms>=0&&cue_ms<=length_ms);
- uint8_t cued=(uint8_t)(!d->playing&&pos_ms==cue_ms);
+ uint32_t real_cue_ms=d->cue_ms>0?(uint32_t)d->cue_ms:0u;
+ uint8_t cue_known=(uint8_t)((d->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_CUE))&&d->cue_ms>=0&&real_cue_ms<=real_length_ms);
+ uint32_t cue_ms=real_cue_ms<=length_ms?real_cue_ms:length_ms;
+ uint8_t cued=(uint8_t)(!d->playing&&real_pos_ms==real_cue_ms);
  uint8_t sync_mode=!d->sync.requested?XZ_JD_SYNC_OFF:
   d->sync.locked&&!d->sync.offset?XZ_JD_SYNC_LOCKED:XZ_JD_SYNC_BLINK; /* a kept nudge offset flashes (S4) */
  int loop_span=d->loop.out_ms>d->loop.in_ms&&d->loop.in_ms>=0;
+ uint32_t lin_ms=loop_span?(uint32_t)d->loop.in_ms:0u,lout_ms=loop_span?(uint32_t)d->loop.out_ms:0u;
+ if(lin_ms>length_ms||lout_ms>length_ms){lin_ms=0u;lout_ms=loop_span?1u:0u;}
  uint8_t loop_active=(uint8_t)(d->loop.active&&loop_span),loop_kept=(uint8_t)(!d->loop.active&&d->loop.stored&&loop_span);
  int bpm_known=!!(d->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_BPM));
  uint16_t bpm=bpm_known&&d->bpm_x100>0&&d->bpm_x100<65535?(uint16_t)d->bpm_x100:0u;
@@ -478,8 +493,8 @@ int xz_jog_display_snapshot_from_deck(int deck_index,const struct xz_extra_deck 
   .track_bpm_x100=track_bpm,
   .key_code=(d->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_KEY))?xz_jd_key_code(d->key):0,
   .remain=(uint8_t)((d->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_TIME_MODE))&&d->remain),
-  .loop_in_ms=loop_active||loop_kept?(uint32_t)d->loop.in_ms:0u,
-  .loop_out_ms=loop_active||loop_kept?(uint32_t)d->loop.out_ms:0u,
+  .loop_in_ms=loop_active||loop_kept?lin_ms:0u,
+  .loop_out_ms=loop_active||loop_kept?lout_ms:0u,
   .cue_known=cue_known,
   .cue_ms=cue_known?cue_ms:0u,
   .deck_modes=1,
@@ -490,7 +505,7 @@ int xz_jog_display_snapshot_from_deck(int deck_index,const struct xz_extra_deck 
   .grid=(uint8_t)!!(d->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_GRID)),
   .quantize=(uint8_t)((d->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_QUANTIZE))&&d->quantize),
   .quantize_den=(uint8_t)(d->quantize_den<=8u?d->quantize_den:0u),
-  .slip_ms=d->slip_active&&d->slip_ms>0?(uint32_t)d->slip_ms:0u,
+  .slip_ms=d->slip_active&&d->slip_ms>0?((uint32_t)d->slip_ms<=length_ms?(uint32_t)d->slip_ms:length_ms):0u,
   .scan_x10=(int16_t)(d->scan_x10>1000?1000:d->scan_x10<-1000?-1000:d->scan_x10)
  };
  if(d->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_HOT_CUES))for(unsigned i=0;i<XZ_JD_HOT_MARKS;i++){
@@ -845,8 +860,9 @@ static void hook_jog_assemble(void *self){
  uint32_t ctrl=(current_control_revision()&8u)|(selection.route_up?4u:0u)|
   (selection.deck[0]==3?1u:0u)|(selection.deck[1]==4?2u:0u);
 #endif
- int route_up=selection.route_up;
- int on_extra=!app_active&&route_up&&selection.deck[side_idx]==(int)channel+2;
+ int mods_off=jd_mods_is_off();
+ int route_up=!mods_off&&selection.route_up;
+ int on_extra=!mods_off&&!app_active&&route_up&&selection.deck[side_idx]==(int)channel+2;
  struct jd_sample sample;
  int read_result=JD_READ_EMPTY;
  struct xz_jd_snapshot snap;
@@ -953,7 +969,7 @@ static void hook_jog_assemble(void *self){
  }
  /* Refresh after the final clock callback: an operator event can invalidate
     the cached publication without waiting for the 50 ms connector tick. */
- if(!app_active&&xz_sync_link_runtime_master_observe){
+ if(!mods_off&&!app_active&&xz_sync_link_runtime_master_observe){
   struct xz_master_observation actual={.deck=XZ_MASTER_UNKNOWN};
   int known=xz_sync_link_runtime_master_observe(&actual)&&display_master_current(&actual,final_now);
   if(on_extra)display_master_frame(&transaction,known&&have_snap&&display_extra_master(side_idx,&side->cache,&actual,final_now),have_snap&&snap.grid);
@@ -982,7 +998,7 @@ static void hook_jog_assemble(void *self){
     qualified bounded copies/atomic reads. No clock, callback or I/O follows
     this fence before the frame and cursor commit. A later owner event may
     still race that commit; this does not make the physical send atomic. */
- final_valid=final_valid&&side_selection(side,session,final_now,&final_selection)&&
+ final_valid=final_valid&&!jd_mods_is_off()==!mods_off&&side_selection(side,session,final_now,&final_selection)&&
   final_selection.epoch[side_idx]==selection.epoch[side_idx]&&final_selection.deck[side_idx]==selection.deck[side_idx]&&
   final_selection.route_up==selection.route_up&&final_selection.route_epoch==route_epoch&&current_content(side_idx)==content;
  if(app_active)final_valid=final_valid&&!jd_mods_is_off()&&xz_jog_ipc_active&&xz_jog_ipc_active(side_idx);

@@ -40,6 +40,7 @@ extern int xz_shell_runtime_owns(void) __attribute__((weak));
 extern int xz_shell_runtime_double(int deck) __attribute__((weak));
 extern void xz_shell_runtime_native_input(int side,uint32_t monotonic_ms) __attribute__((weak));
 extern void xz_shell_runtime_native_contact(int side,uint32_t monotonic_ms,int pressed) __attribute__((weak));
+extern void xz_shell_runtime_native_time_override(uint32_t monotonic_ms) __attribute__((weak));
 extern const char *xz_ui_runtime_build_label(void) __attribute__((weak)); /* ui_runtime.c: "0.6.1 r90" */
 /* classic_load.c: arms a one-shot divert of stock's next load for that side to DECK 3 / 4. 1 when armed. */
 extern int xz_classic_load_divert_arm(int side) __attribute__((weak));
@@ -580,9 +581,14 @@ int xz_runtime_deck_global_key(uint16_t code, unsigned channel, unsigned operati
     struct xz_ds_key trace_key={.side=(int)channel-1,.code=code,.op=operation};
     trace_key.shift=deck_select.side[channel-1].phase==XZ_DS_DOWN_ONCE||
         deck_select.side[channel-1].phase==XZ_DS_DOWN_TWICE||deck_select.side[channel-1].phase==XZ_DS_MODIFIER;
+    int native_shift_time=code==0x430b&&(operation==2||operation==3)&&
+        deck_select.side[channel-1].time_down&&!deck_select.side[channel-1].time_held&&
+        deck_select.side[channel-1].time_shift&&deck_select.side[channel-1].target==XZ_DS_NATIVE;
     struct xz_ds_outcome outcome = xz_deck_select_global_key(&deck_select, channel, code, operation, input_ms);
     int left = deck_select.side[0].target == XZ_DS_EXTRA, right = deck_select.side[1].target == XZ_DS_EXTRA;
     pthread_mutex_unlock(&deck_mutex);
+    if(native_shift_time&&outcome.verdict==XZ_DS_PASS&&xz_shell_runtime_native_time_override)
+        xz_shell_runtime_native_time_override(input_ms);
     xz_deck_input_trace_write_motion(&xz_mods_deck_input_trace_v1,&deck_input_motion,&trace_key,XZ_DECK_TRACE_GLOBAL_KEY,outcome.verdict,
         (left?1u:0u)|(right?2u:0u)|(route.route_up?4u:0u)|(route.available?8u:0u),input_ms);
     /* Native MASTER requests return the software group to the effective native master.

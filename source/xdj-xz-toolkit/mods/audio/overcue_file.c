@@ -152,6 +152,7 @@ static void hash_cache_evict_path(const char *path) {
     }
     HASH_CACHE_UNLOCK();
 }
+#include "../usb_stick.h"
 static int stat_same_version(const struct stat *a, const struct stat *b) {
     return a->st_dev == b->st_dev && a->st_ino == b->st_ino && a->st_size == b->st_size &&
            a->st_mtim.tv_sec == b->st_mtim.tv_sec && a->st_mtim.tv_nsec == b->st_mtim.tv_nsec &&
@@ -161,7 +162,7 @@ static void hash_cache_invalidate(const char *prefix) {
     size_t plen = prefix ? strlen(prefix) : 0;
     HASH_CACHE_LOCK();
     for (unsigned i = 0; i < XZ_OC_HASH_CACHE_CAP; i++) {
-        if (hash_cache[i].valid && (!plen || !strncmp(hash_cache[i].path, prefix, plen))) {
+        if (hash_cache[i].valid && (!plen || xz_usb_on_stick(hash_cache[i].path, prefix))) {
             hash_cache[i].valid = 0;
         }
     }
@@ -1058,7 +1059,7 @@ void xz_oc_index_cache_invalidate(const char *prefix) {
     index_cache_gen++;
     index_cache_invalidations++;
     for (unsigned i = 0; i < XZ_OC_INDEX_CACHE_CAP; i++) {
-        if (index_cache[i].valid && (!plen || !strncmp(index_cache[i].path, prefix, plen))) {
+        if (index_cache[i].valid && (!plen || xz_usb_on_stick(index_cache[i].path, prefix))) {
             drop[dropped++] = index_cache[i].index;
             index_cache[i].valid = 0;
             index_cache[i].index = NULL;
