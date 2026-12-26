@@ -124,6 +124,11 @@ int main(int argc, char **argv) {
   EXPECT(in_turn.heard_ms >= in_turn.wall_ms * 0.8 && in_turn.played_ms >= in_turn.wall_ms * 0.95);
   hold(d, XZ_EXTRA_IN_LOOP_IN, 1); hold(d, XZ_EXTRA_IN_LOOP_IN, 0);
   EXPECT(!debug(d).loop_edit && debug(d).loop_active);
+  /* A needle search out of the loop ends the adjust with the loop: no edge is under adjustment without one. */
+  hold(d, XZ_EXTRA_IN_LOOP_OUT, 1); hold(d, XZ_EXTRA_IN_LOOP_OUT, 0);
+  EXPECT(debug(d).loop_edit == 2);
+  struct xz_extra_deck_event needle = event(d, XZ_EXTRA_IN_SEEK, 1); needle.seek_ms = 1900; input(needle); step();
+  EXPECT(!debug(d).loop_active && !debug(d).loop_edit);
   xz_xp_destroy(p); p = NULL;
  }
  if (failures_seen) { printf("FAIL loop adjust: %d checks failed\n", failures_seen); return 1; }

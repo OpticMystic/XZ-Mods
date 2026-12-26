@@ -3669,6 +3669,12 @@ static void loop_pad_store(struct xz_xp_players *p,struct deck *d) {
  h->at = d->loop.in; h->end = d->loop.out;d->saved_hot[d->loop_pad]=*h;
  struct xz_cue_edit edit={.kind=XZ_CUE_EDIT_HOT,.pad=(unsigned)d->loop_pad,.point=saved_hot(d,h)};cue_save(p,d,&edit);
 }
+/* The deck leaves its loop without a loop button: LOOP IN / OUT ADJUST ends with it, and the moved edge is kept as when
+   the adjust ends by itself. */
+static void loop_left(struct xz_xp_players *p,struct deck *d) {
+ d->loop.active = 0;
+ if (d->loop.edit) { d->loop.edit = 0; loop_pad_store(p, d); }
+}
 /* CUE/LOOP CALL outside loop playback (p.51): the stored point before (back) or after (forward) the
    position; the track jumps there and pauses. A memory loop is set, so PLAY starts loop playback. */
 static void memory_call(struct xz_xp_players *p, struct deck *d, int forward, uint32_t now) {
@@ -4369,7 +4375,7 @@ static void command(struct xz_xp_players *p, struct deck *d, const struct xz_ext
     d->gate.held&=~(1u<<e->hot_cue);
     const struct hot *latest=&d->hot[d->gate.latest];
     if(!d->gate.held&&!d->gate.latched&&latest->set&&latest->at==d->gate.at){
-     pause_at_heard(d,now);d->loop.active=0;d->ramp.active=0;
+     pause_at_heard(d,now);loop_left(p,d);d->ramp.active=0;
      d->slip_bg.active=0;d->slip_pad=-1;d->pad_hold=PAD_HOLD_NONE;
      jump(d,d->gate.at,now);d->state=XZ_XP_CUED;
     }
@@ -4693,7 +4699,7 @@ static void command(struct xz_xp_players *p, struct deck *d, const struct xz_ext
  case XZ_EXTRA_IN_SEEK: {
   if(d->sync.requested){d->sync_hold=1;d->sync.locked=0;}
   uint64_t to = to_frames(d, e->seek_ms);
-  if (d->loop.active && (to < d->loop.in || to >= d->loop.out)) d->loop.active = 0;
+  if (d->loop.active && (to < d->loop.in || to >= d->loop.out)) loop_left(p, d);
   jump(d, to, now);
   if (!streaming(d->state)) d->state = to >= d->r->frames ? XZ_XP_ENDED : XZ_XP_CUED;
   break;
