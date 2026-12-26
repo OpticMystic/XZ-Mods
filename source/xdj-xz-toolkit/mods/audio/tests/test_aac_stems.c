@@ -62,7 +62,7 @@ static void play(const char *offset, const char *tolerance, int quick) {
     long milli = lround((double)now.aligned_offset * 1000);
     printf("  lined up from the file while cued: %.3f frames, score %.5f, %d estimates\n", (double)now.aligned_offset, (double)now.correlation, (int)now.diag[4]);
     assert(labs(milli - atol(offset)) <= atol(tolerance));
-    if (quick) assert(now.diag[4] == 2); /* one short look at each of two places, no search */
+    if (quick) assert(now.diag[4] == 2); /* the first two places settle it */
     /* Unity is the deck's own audio, bit for bit, while the playing deck checks the alignment. */
     int64_t at = 0;
     for (int i = 0; i < 4000; i++, at += BLOCK) {

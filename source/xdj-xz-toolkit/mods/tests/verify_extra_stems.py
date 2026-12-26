@@ -80,7 +80,7 @@ def bundle(root, parts, lead=0, name='full.wav'):
     return folder
 
 
-MADE = '3'
+MADE = '4'
 
 
 def make(folder, helper):
@@ -135,6 +135,17 @@ def make(folder, helper):
             write_wav(m4a.with_name('novox.wav'), add(drums, harmonics))
             for r, pcm in enumerate((drums, harmonics, vocal, full)):
                 (folder / f'aac/part{r}.s16').write_bytes(pcm.tobytes())
+    bar = array.array('h')
+    bar.frombytes(rng.randbytes(512 * 4))
+    loop = folder / 'aacloop/Contents/a/full.m4a'
+    loop.parent.mkdir(parents=True)
+    subprocess.run([*ffmpeg, '-f', 's16le', '-ar', '44100', '-ac', '2', '-i', 'pipe:0', '-c:a', 'aac', '-b:a', '256k', '-aac_pns', '0', str(loop)],
+                   input=array.array('h', (v >> 2 for v in bar * 1000)).tobytes(), check=True)
+    subprocess.run([str(helper), 'convert', str(loop), str(folder / 'aacloop.wav')], check=True, capture_output=True)
+    full = array.array('h')
+    full.frombytes((folder / 'aacloop.wav').read_bytes()[44:])
+    third = array.array('h', (v // 3 for v in full))
+    bundle(folder / 'aacloop', (array.array('h', (f - 2 * t for f, t in zip(full, third))), third, third), name='full.m4a')
     # A track longer than the store may hold (the test lowers the pool), and the same without its vocals.
     long = []
     for r in range(3):

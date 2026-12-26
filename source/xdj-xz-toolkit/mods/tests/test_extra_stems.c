@@ -118,8 +118,8 @@ static char pulled[80]; /* a copy of the M4A that this run may empty; its set is
 static int resolve(int source,uint32_t id,struct xz_extra_track *o){
  const char *const file[]={"","one/Contents/a/full.wav","one/Contents/a/novox.wav","late/Contents/a/full.wav","bad/Contents/a/full.wav","mp3/Contents/a/full.mp3",
   "long/Contents/a/full.wav","long/Contents/a/novox.wav","aac/Contents/a/full.m4a","aac/Contents/a/novox.wav","aactrim/Contents/a/full.m4a",
-  pulled};
- if(id<1||id>11)return -1;
+  pulled,"aacloop/Contents/a/full.m4a"};
+ if(id<1||id>12)return -1;
  memset(o,0,sizeof *o);o->source=source;o->track_id=id;o->track_bpm_x100=12000;
  snprintf(o->path,sizeof o->path,"%s/%s",root,file[id]);snprintf(o->title,sizeof o->title,"T%u",id);return 0;
 }
@@ -355,8 +355,11 @@ static void aac(void){
  load(0,10);load(1,9);ready(0);xz_extra_stems_get_status(0,&s);
  printf("  a set without the encoder's delay: lined up at the load, %.3f frames\n",(double)s.aligned_milli/1000);
  assert(s.aligned_from==XZ_OC_ALIGNED_FILE&&s.aligned_milli==-1024000);
+ /* A track that repeats every 512 frames fits its set at every repeat. The set is as long as the track, so the start is
+    the right one; before that was asked, this deck never got its stems. */
+ load(0,12);ready(0);xz_extra_stems_get_status(0,&s);assert(s.aligned_from==XZ_OC_ALIGNED_FILE&&!s.aligned_milli);
  load(0,8);load(1,9);ready(0);xz_extra_stems_get_status(0,&s);c=stems(0);
- assert(s.aligned_from==XZ_OC_ALIGNED_FILE&&!s.aligned_milli&&s.stem_diag[4]==2); /* one short look at each of two places */
+ assert(s.aligned_from==XZ_OC_ALIGNED_FILE&&!s.aligned_milli);
  /* The slider: half the vocals is the mean of the track and the track without them. BYPASS: the track, bit for bit. */
  assert(xz_extra_stems_set_level(0,c.generation,2,.5f)&&stems(0).level[2]==.5f);
  both(XZ_EXTRA_IN_SEEK,4000);run(10);both(XZ_EXTRA_IN_PLAY,0);run(60);
@@ -376,7 +379,7 @@ static void aac(void){
  run(20);forget();both(XZ_EXTRA_IN_PLAY,0);run(400);same("Instant Doubles, both muted",15000);
  both(XZ_EXTRA_IN_BEAT_JUMP,4);run(200);same("beat jump on both",8000);
  both(XZ_EXTRA_IN_PLAY,0);run(200);
- printf("PASS M4A: both kinds of set, slider, BYPASS bit for bit, Instant Doubles\n");
+ printf("PASS M4A: both kinds of set, a loop as a track, slider, BYPASS bit for bit, Instant Doubles\n");
  /* The stick goes while the vocals are muted: the emergency loop repeats four beats of what was heard, still muted. */
  char name[700],data[4096];size_t n;
  snprintf(pulled,sizeof pulled,"aac/Contents/a/pulled-%ld.m4a",(long)getpid());

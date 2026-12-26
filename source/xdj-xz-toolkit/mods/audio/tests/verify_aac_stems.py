@@ -91,7 +91,7 @@ def make(root, helper):
 
     def case(name, folder, mode, *arguments):
         cases[name] = [mode, folder / 'Contents/a/full.m4a', *arguments]
-    # As the desktop app makes a set: from this decode, so at offset 0, found with one short look at two places.
+    # As the desktop app makes a set: from this decode, so at offset 0, settled by the first two places.
     app = root / 'app'
     path, full = track(app, helper, noise(1, 44100 * 11))
     size = path.stat().st_size
