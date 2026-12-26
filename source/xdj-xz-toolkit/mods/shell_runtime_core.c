@@ -151,7 +151,7 @@ static int ts_prev_row(const struct xz_shrt_ts_list *l, uint32_t from, uint32_t 
 }
 static int ts_list_ok(const struct xz_shrt_ts_list *l) { return l&&l->known&&l->id&&l->count&&l->index<l->count; }
 struct xz_shrt_ts_out xz_shrt_ts_key(struct xz_shrt_ts_deck *d, const struct xz_shrt_ts_list *l, int next, int pressed, uint32_t now) {
- struct xz_shrt_ts_out o={0,XZ_SHRT_TS_NONE,0};
+ struct xz_shrt_ts_out o={0,XZ_SHRT_TS_NONE,0,0};
  if(!d)return o;
  if(!pressed){
   /* The release follows its press; a jog-chosen row loads at once. */
@@ -174,9 +174,10 @@ struct xz_shrt_ts_out xz_shrt_ts_key(struct xz_shrt_ts_deck *d, const struct xz_
  return o;                                       /* once: stock returns to the start of the current track */
 }
 struct xz_shrt_ts_out xz_shrt_ts_jog(struct xz_shrt_ts_deck *d, const struct xz_shrt_ts_list *l, int32_t delta, int32_t step_ticks, uint32_t now) {
- struct xz_shrt_ts_out o={0,XZ_SHRT_TS_NONE,0};
+ struct xz_shrt_ts_out o={0,XZ_SHRT_TS_NONE,0,0};
  if(!d||!d->held||!ts_list_ok(l)||step_ticks<=0)return o;
  o.swallow=1;                                    /* held over the list: the jog picks tracks, it does not scratch */
+ if(!d->swallowed)d->swallowed=o.release=1;      /* stock still has the key down: it must let go before a load */
  d->ticks+=delta;
  int32_t steps=d->ticks/step_ticks;
  if(!steps)return o;
@@ -189,7 +190,7 @@ struct xz_shrt_ts_out xz_shrt_ts_jog(struct xz_shrt_ts_deck *d, const struct xz_
  return o;
 }
 struct xz_shrt_ts_out xz_shrt_ts_tick(struct xz_shrt_ts_deck *d, uint32_t now) {
- struct xz_shrt_ts_out o={0,XZ_SHRT_TS_NONE,0};
+ struct xz_shrt_ts_out o={0,XZ_SHRT_TS_NONE,0,0};
  if(!d||!d->pending||(uint32_t)(now-d->at)<XZ_SHRT_TS_SETTLE_MS)return o;
  d->pending=0;d->ticks=0;o.act=XZ_SHRT_TS_LOAD;o.row=d->target;
  return o;

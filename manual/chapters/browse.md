@@ -86,6 +86,14 @@ modern:browse-touched-load-off Loading not available on this list: the row highl
 modern:browse-touched-load-off-notice SELECT A TRACK, THEN PRESS LOAD
 ```
 
+### Stepping through the list from the deck {modern}
+
+[[TRACK SEARCH]] follows the list a track was loaded from. Forward loads the next track. Back returns to the start of the track, and back twice quickly loads the previous one.
+
+To go further, hold [[TRACK SEARCH]] in either direction and turn the jog. Each eighth of a turn moves one track, and a notice counts along, such as **TRACK 5 OF 48**. Stop turning for a moment, or let go of the button, and the deck loads the track you stopped on. The tracks you passed are not loaded.
+
+A playing deck 1 or 2 plays the new track as soon as it is loaded, and a paused one waits at its cue. Decks 3 and 4 follow [AUTO CUE](four-decks#what-decks-3-and-4-can-do). With **LOAD LOCK** on, pause deck 1 or 2 first.
+
 ### INFO panel {modern}
 
 Press [[INFO]] or tap **INFO** to open a panel with the highlighted track's details beside the list. The list narrows to make room. Tracks with exported artwork on the USB also show album cover thumbnails in MODERN track lists, the INFO panel, the INFO screen and play deck headers, unless **ALBUM ARTWORK** is set to **HIDE** in MODERN UTILITY (**DISPLAY (LCD)**).

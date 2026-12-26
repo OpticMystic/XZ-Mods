@@ -5065,14 +5065,17 @@ static void cue_seek_step(uint32_t now) {
 #else
 #define TS_STEP_TICKS ((int32_t)(6480/8)) /* stock playengine::JogPulse JOG_MAX_COUNT; build.py passes the same */
 #endif
-/* valid: the deck holds (or is loading) the track this list gave it; only a settled different track clears it. */
-static struct { struct xz_extra_order *order; uint32_t index, track, from, asked_ms; int slot, valid; } ts_list[XZ_SHELL_NATIVE_DECKS];
+/* valid: the deck holds (or is loading) the track this list gave it; only a settled different track clears it.
+   from: the track the deck still shows until stock starts the load, from_row its row (TS_NO_ROW: not from this list). */
+#define TS_NO_ROW UINT32_MAX
+static struct { struct xz_extra_order *order; uint32_t index, track, from, from_row, asked_ms; int slot, valid; } ts_list[XZ_SHELL_NATIVE_DECKS];
 static struct xz_shrt_ts_deck ts_deck[XZ_SHELL_NATIVE_DECKS];
 /* Counters for the bench (op 31 deck page): keys seen, jog turns seen, jog turns used, loads asked. */
 static uint32_t ts_count[XZ_SHELL_NATIVE_DECKS][4];
+static int ts_playing[XZ_SHELL_NATIVE_DECKS]; /* the deck played when TRACK SEARCH was pressed */
 static uint32_t ts_held_mask; /* atomic: a side with TRACK SEARCH held over MODERN's list takes its jog */
 static struct { int pending; uint32_t track, until; } ts_play[XZ_SHELL_NATIVE_DECKS];
-static struct { int pending, playing, slot, posted; uint32_t id, posted_ms, posted_id; } ts_post[XZ_SHELL_NATIVE_DECKS];
+static struct { int pending, playing, slot, posted; uint32_t id, posted_ms, posted_id, posted_row; } ts_post[XZ_SHELL_NATIVE_DECKS];
 static void ts_forget_locked(int d) { xz_extra_order_release(ts_list[d].order);memset(&ts_list[d],0,sizeof ts_list[d]); }
 /* A MODERN LOAD to DECK 1/2 from a list: keep that list (the order the worker built for it) for TRACK SEARCH. */
 static void ts_remember_locked(int d, const struct xz_shell_action *a) {
@@ -5085,6 +5088,7 @@ static void ts_remember_locked(int d, const struct xz_shell_action *a) {
     !xz_extra_order_matches(ls->order,browse_source+1,usb[browse_source].generation,row,(uint32_t)a->id))return;
  xz_extra_order_retain(ls->order);
  {struct loaded was=read_loaded(d);ts_list[d].from=settled(&was)?was.id:0;ts_list[d].asked_ms=now_ms();}
+ ts_list[d].from_row=ts_post[d].posted_row=TS_NO_ROW;
  ts_list[d].order=ls->order;ts_list[d].index=row;ts_list[d].track=(uint32_t)a->id;ts_list[d].slot=browse_source;ts_list[d].valid=1;
 }
 static uint32_t ts_row_id(const void *ctx, uint32_t row) { return xz_extra_order_id(ctx,row); }
@@ -5098,10 +5102,31 @@ static void ts_view_locked(int d, struct xz_shrt_ts_list *l) {
  /* A deck still loading keeps the last answer: right after a step (or stock's own back-to-start reload) the next
     press or jog turn must still move through the list (unit, 2026-11-25: back twice and held + jog failed). */
  /* Until stock starts a load asked for (3 s), the deck still shows the track it is leaving. */
- int leaving=ts_list[d].from&&now.id==ts_list[d].from&&(uint32_t)(now_ms()-ts_list[d].asked_ms)<3000u;
- if(settled(&now)&&!leaving)ts_list[d].valid=now.id==ts_list[d].track&&now.device_kind==(uint8_t)(slot+2);
+ int leaving=ts_post[d].pending||(ts_list[d].from&&now.id==ts_list[d].from&&(uint32_t)(now_ms()-ts_list[d].asked_ms)<3000u);
+ uint32_t row=ts_list[d].index;
+ if(settled(&now)&&!leaving){
+  /* Stock refused the load (LOAD LOCK on a playing deck), or has not come to it: the deck still holds the row it had, so
+     the list goes on from there. The row asked for is kept, in case it still comes. */
+  int stays=now.id!=ts_list[d].track&&now.id==ts_list[d].from&&ts_list[d].from_row!=TS_NO_ROW;
+  if(stays)row=ts_list[d].from_row;
+  ts_list[d].valid=(stays||now.id==ts_list[d].track)&&now.device_kind==(uint8_t)(slot+2);
+ }
  if(!ts_list[d].valid)return;
- l->known=1;l->index=ts_list[d].index;l->count=xz_extra_order_count(o);l->id=ts_row_id;l->ctx=o;
+ l->known=1;l->index=row;l->count=xz_extra_order_count(o);l->id=ts_row_id;l->ctx=o;
+}
+/* mutex held. The deck plays, or will once the track TRACK SEARCH loaded is in. */
+static int ts_deck_playing(int d) {
+ return ((model.deck[d].known&K(PLAYING))&&model.deck[d].playing)||__atomic_load_n(&ts_play[d].pending,__ATOMIC_ACQUIRE);
+}
+/* Stock's own TRACK SEARCH is at work on the deck: its key is down or not yet read as up (PnlCom_RcvTrackSearch's record,
+   0x2249590 + deck*84: +8 the back key, +32 the state), or its task still loads the current track again (0x2229ac8 +
+   deck*32). It refuses a load by id until then (shell_runtime.h xz_shrt_ts_*). The two addresses are read from the literals
+   of the functions that decide it; on other code this says no, and the load goes out as before. */
+#define TS_STOCK_WAIT_MS 2000u /* a load is posted anyway after this, for stock to answer */
+static int ts_stock_busy(int d) {
+ uint32_t panel,task,back,state,run;
+ if(!word(0xc7e44u,&panel)||panel!=0x2249590u||!word(0xa9518u,&task)||task!=0x2229ac8u)return 0;
+ return word(panel+(uint32_t)d*84u+8u,&back)&&word(panel+(uint32_t)d*84u+32u,&state)&&word(task+(uint32_t)d*32u,&run)&&(back||state||run);
 }
 static void ts_act_locked(int d, const struct xz_shrt_ts_out *o, uint32_t now) {
  char text[40];
@@ -5113,13 +5138,19 @@ static void ts_act_locked(int d, const struct xz_shrt_ts_out *o, uint32_t now) {
   uint32_t id=xz_extra_order_id(ts_list[d].order,o->row);int slot=ts_list[d].slot;
   if(!id||slot<0||slot>1||!usb[slot].generation)return;
   /* As stock's TRACK SEARCH: a playing deck plays the new track, a paused one waits at its cue (AUTO CUE). */
-  int playing=(model.deck[d].known&K(PLAYING))&&model.deck[d].playing;
+  struct loaded on=read_loaded(d);
+  int playing=ts_deck_playing(d)||(!settled(&on)&&ts_playing[d]); /* a loading deck shows no play state */
   /* The load itself goes out from the owner tick once the deck is not loading (ts_post_locked): MODERN's LOAD
      refuses a loading deck, so a second step right after the first was lost (unit, r108: TRACK SEARCH held + jog
      stopped one row short). Only the latest target is kept; the steps in between never load. */
-  if(!ts_post[d].pending)ts_post[d].playing=playing;
+  int passed=ts_post[d].pending;
+  if(!passed)ts_post[d].playing=playing;
   ts_post[d].pending=1;ts_post[d].id=id;ts_post[d].slot=slot;
-  ts_list[d].from=ts_list[d].track;ts_list[d].asked_ms=now;
+  __atomic_store_n(&ts_play[d].pending,0,__ATOMIC_RELEASE); /* the track passed on the way does not start first */
+  /* What the deck shows until stock starts this load: the track it holds, or the one it is still loading. */
+  if(!settled(&on)||(on.id==ts_list[d].track&&!passed)){ts_list[d].from=ts_list[d].track;ts_list[d].from_row=ts_list[d].index;}
+  else if(on.id!=ts_list[d].from){ts_list[d].from=on.id;ts_list[d].from_row=TS_NO_ROW;}
+  ts_list[d].asked_ms=now;
   ts_list[d].index=o->row;ts_list[d].track=id;ts_list[d].valid=1;
  }
 }
@@ -5131,18 +5162,26 @@ int xz_shell_runtime_track_search(uint16_t code, unsigned channel, unsigned op, 
  uint32_t now=now_ms();
  lock_as("track_search");
  struct xz_shrt_ts_list l;ts_view_locked(d,&l);
- struct xz_shrt_ts_out o={0,XZ_SHRT_TS_NONE,0};
+ struct xz_shrt_ts_out o={0,XZ_SHRT_TS_NONE,0,0};
  ts_count[d][code==0x4305?1:0]++;
- if(code==0x4305)o=xz_shrt_ts_jog(&ts_deck[d],&l,delta,TS_STEP_TICKS,now);
- if(code==0x4305&&o.swallow)ts_count[d][2]++;
- else if(op==1)o.swallow=ts_deck[d].swallowed;          /* a hold follows its press */
- else o=xz_shrt_ts_key(&ts_deck[d],&l,code==0x4212,op==0,now);
- if(ts_deck[d].held&&l.known)__atomic_or_fetch(&ts_held_mask,1u<<d,__ATOMIC_ACQ_REL);
+ if(code==0x4305){                                      /* never a key: a turn over no list must not end the hold */
+  o=xz_shrt_ts_jog(&ts_deck[d],&l,delta,TS_STEP_TICKS,now);ts_count[d][2]+=(uint32_t)o.swallow;
+ }else if(op==1)o.swallow=ts_deck[d].swallowed;          /* a hold follows its press */
+ else{
+  if(op==0){
+   ts_playing[d]=ts_deck_playing(d);
+   /* A press starts from the row the deck holds; the one stock did not load is given up. */
+   if(l.known&&l.index!=ts_list[d].index){ts_list[d].index=l.index;ts_list[d].track=ts_list[d].from;}
+  }
+  o=xz_shrt_ts_key(&ts_deck[d],&l,code==0x4212,op==0,now);
+ }
+ /* Held over the list until the key is up: a moment without a list (a load on its way) must not end it. */
+ if(ts_deck[d].held)__atomic_or_fetch(&ts_held_mask,1u<<d,__ATOMIC_ACQ_REL);
  else __atomic_and_fetch(&ts_held_mask,~(1u<<d),__ATOMIC_ACQ_REL);
  ts_act_locked(d,&o,now);
  if(o.act!=XZ_SHRT_TS_NONE)dirty_flag=1;
  pthread_mutex_unlock(&mutex);
- return o.swallow;
+ return o.release?XZ_SHELL_TS_TAKEN_RELEASE:o.swallow;
 }
 /* Owner tick, mutex held: the row the jog rested on loads. */
 static void ts_tick_locked(uint32_t now) {
@@ -5158,6 +5197,7 @@ static void ts_tick_locked(uint32_t now) {
    if(!settled(&l)||l.id!=ts_post[d].posted_id)continue;
   }
   if(!word(TOTAL_WK+0x1610u+(uint32_t)d*0x60u,&state)||state==7||state==9)continue;
+  if((uint32_t)(now-ts_list[d].asked_ms)<TS_STOCK_WAIT_MS&&ts_stock_busy(d))continue;
   int slot=ts_post[d].slot;
   if(slot<0||slot>1||!usb[slot].generation){ts_post[d].pending=0;continue;}
   /* A file of a stick listed by folder: its header first (the worker reads it), then the post. */
@@ -5168,7 +5208,9 @@ static void ts_tick_locked(uint32_t now) {
   queue_command(&c);ts_count[d][3]++;
   ts_list[d].asked_ms=now;
   ts_play[d].pending=ts_post[d].playing;ts_play[d].track=ts_post[d].id;ts_play[d].until=now+15000u;
-  ts_post[d].pending=0;ts_post[d].posted=1;ts_post[d].posted_ms=now;ts_post[d].posted_id=ts_post[d].id;
+  /* The deck shows the track passed on the way until stock starts this load. */
+  {struct loaded on=read_loaded(d);if(settled(&on)&&ts_post[d].posted&&on.id==ts_post[d].posted_id){ts_list[d].from=on.id;ts_list[d].from_row=ts_post[d].posted_row;}}
+  ts_post[d].pending=0;ts_post[d].posted=1;ts_post[d].posted_ms=now;ts_post[d].posted_id=ts_post[d].id;ts_post[d].posted_row=ts_list[d].index;
  }
 }
 /* Owner tick, without the mutex: a deck that was playing plays the track TRACK SEARCH loaded, once it is in. */

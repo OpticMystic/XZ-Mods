@@ -27,7 +27,14 @@ int xz_read_memory(uint32_t address,void *out,size_t n){
 int xz_runtime_deck_early_key(uint16_t code){return code==0x4305||code==0x4306||code==0x4101||code==0x4102;}
 int xz_runtime_deck_games_pending(void){return xz_ui_runtime_arcade_input_pending();}
 int xz_runtime_deck_global_input(void *self,const void *input){(void)input;entry_calls++;entry_self=self;return xz_runtime_deck_games_pending()&&!self?0:entry_take;}
-static void stock_entry(void *self,const void *input){(void)self;(void)input;entry_stock++;}
+static unsigned char entry_got[8][24];
+static void stock_entry(void *self,const void *input){(void)self;memcpy(entry_got[entry_stock%8],input,24);entry_stock++;}
+/* TRACK SEARCH held + jog on DECK 1/2 (shell_runtime.h xz_shrt_ts_*): what the shell answers for the jog. */
+static int track_answer;static int32_t track_delta;
+int xz_shell_runtime_track_search(uint16_t code,unsigned channel,unsigned op,int32_t delta){
+ if(code!=0x4305||op!=4)return 0;
+ assert(channel==1||channel==2);track_delta=delta;return track_answer;
+}
 int main(void){
  unsigned char input[24]={0};uint16_t code=0x4305;memcpy(input+8,&code,2);input[10]=1;input[11]=4;
  xz_ui_init(&ui);xz_native_touch_init(&touch,&ui,&model,apply,NULL);started=1;stock_global_key=stock_entry;entry_ui_locks=0;
@@ -66,6 +73,22 @@ int main(void){
   assert(xz_ui_runtime_arcade_input_pending());input[11]=2;
   assert(xz_ui_runtime_arcade_key(innards,input));assert(!xz_ui_runtime_arcade_input_pending());
  }
+ /* The jog that takes TRACK SEARCH back over: stock gets that key's release on the same side, once, and never the turn; the
+    player's own input object is as it was. Every other answer gives stock the turn itself or nothing. */
+ entry_take=0;
+ for(unsigned side=1;side<3;side++)for(track_answer=0;track_answer<3;track_answer++){
+  unsigned char turn[32];for(unsigned i=0;i<sizeof turn;i++)turn[i]=(unsigned char)(0xa0+i);
+  code=0x4305;memcpy(turn+8,&code,2);turn[10]=(unsigned char)side;turn[11]=0x34;int32_t delta=-810;memcpy(turn+12,&delta,4);
+  unsigned char before[32];memcpy(before,turn,sizeof turn);entry_stock=0;
+  menu_back_key_hook(NULL,turn);
+  assert(track_delta==-810&&!memcmp(before,turn,sizeof turn)&&entry_stock==(track_answer!=1));
+  if(!track_answer)assert(!memcmp(entry_got[0],before,24));
+  if(track_answer==XZ_SHELL_TS_TAKEN_RELEASE){
+   uint16_t up;memcpy(&up,entry_got[0]+8,2);static const unsigned char zero[12];
+   assert(up==0x4213&&entry_got[0][10]==side&&entry_got[0][11]==0x32&&!memcmp(entry_got[0]+12,zero,12)&&!memcmp(entry_got[0],before,8));
+  }
+ }
+ puts("PASS TRACK SEARCH back held + jog: stock gets the key's release from the real key hook, not the turn");
  puts("PASS actual UI global jog entry: 1000 each music JOG/PLAY/CUE, zero native reads/UI locks; native pass; game open/guarded read/close");
  return 0;
 }
