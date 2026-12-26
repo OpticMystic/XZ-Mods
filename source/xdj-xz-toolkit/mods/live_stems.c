@@ -9,7 +9,6 @@ extern uint32_t xz_audio_live_stem_wave_delivered(int) __attribute__((weak)); /*
 #include "clock_compat.h"
 #include "xz_mutex.h"
 #include "ram/lowzone.h"
-#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -552,59 +551,6 @@ static void supervise(uint64_t now)
  say(sup.child > 0 ? "helper started" : "helper could not be started");
 }
 
-/* Round 6 (2026-11-27, r155 with the owner's OverCue Desktop): every READ of the unit's Link file service opens, reads
-   and closes the file through the stick's exFAT FUSE daemon, one thread that the stock system pins to core 0 (init's
-   affinity), and core 0 stays 97-100 % busy with the stock real-time UI threads. Under four-deck play a READ then waits
-   past OverCue's resend timer (about 100 ms): it sent 22,875 READ calls for 6,317 answered READs (3.6 a READ, idle
-   1.46), the duplicates multiplied the service's work and OverCue gave up when a READ took 1.5-3.3 s ("track fetch" /
-   "export.pdb fetch" failed, deck refused). The daemon may also run on core 2 (the I/O core: NFS threads RR 39, the USB
-   host interrupt); it stays below every real-time thread there. Checked every 5 s on the service thread (a stick
-   remount starts a new daemon); one process name read per check while the daemon lives. Off for an A/B on one player:
-   the file /dev/shm/xz-stick-cores.off (back to core 0 within 5 s). Linux only. */
-static void stick_daemon_cores(uint64_t now)
-{
-#if defined(__linux__) && defined(__arm__)
- static uint64_t at_us;
- static int pid, applied_mask;
- if (now < at_us) return;
- at_us = now + 5000000u;
- int off = access("/dev/shm/xz-stick-cores.off", F_OK) == 0, want = off ? 1 : 5;
- char path[64], name[32];
- if (pid) {
-  snprintf(path, sizeof path, "/proc/%d/comm", pid);
-  FILE *f = fopen(path, "re");
-  int alive = f && fgets(name, sizeof name, f) && !strncmp(name, "mount.exfat-fus", 15);
-  if (f) fclose(f);
-  if (!alive) pid = applied_mask = 0;
- }
- if (!pid) {
-  DIR *dir = opendir("/proc");
-  struct dirent *e;
-  while (dir && (e = readdir(dir)) && !pid) {
-   if (e->d_name[0] < '1' || e->d_name[0] > '9') continue;
-   snprintf(path, sizeof path, "/proc/%s/comm", e->d_name);
-   FILE *f = fopen(path, "re");
-   if (f && fgets(name, sizeof name, f) && !strncmp(name, "mount.exfat-fus", 15)) pid = atoi(e->d_name);
-   if (f) fclose(f);
-  }
-  if (dir) closedir(dir);
- }
- if (!pid || applied_mask == want) return;
- cpu_set_t set;
- CPU_ZERO(&set);
- CPU_SET(0, &set);
- if (want & 4) CPU_SET(2, &set);
- if (!sched_setaffinity(pid, sizeof set, &set)) {
-  applied_mask = want;
-  char line[96];
-  snprintf(line, sizeof line, "stick daemon %d may run on %s", pid, want & 4 ? "cores 0 and 2" : "core 0 (stock)");
-  say(line);
- }
-#else
- (void)now;
-#endif
-}
-
 /* ram/budget.c: a track loads on some deck (stock decks 1/2 and DECK 3/4 mark it). Round 6 (2026-11-27, r154 with the
    owner's OverCue Desktop): deck 2's ask was fetched while DECK 4 loaded and OverCue's job failed ("track fetch") at
    that moment. The helper holds a deck's first ask while this stands, so the provider reads the stick after the load. */
@@ -700,7 +646,6 @@ static void *service_main(void *unused)
    prio_tick();
    progress_tick();
   }
-  stick_daemon_cores(now);
   struct timespec nap = {0, 100000000};
   nanosleep(&nap, NULL);
  }
