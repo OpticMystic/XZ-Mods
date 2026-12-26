@@ -76,7 +76,23 @@ typedef int (*xz_mods_overlay_owned_fn_v1)(struct xz_mods_rect *out, int capacit
    CLASSIC worker (about 10 a second) and by a paint on stock's thread (0 while the worker runs).
    sync_poll=polls/reads/rested (xz_mods_sync_poll_v1): full reads of the stock clock on stock's thread, their
    guarded reads, and polls reduced to the load fence because nobody follows that clock. With a DECK 3/4 on SYNC or
-   LINK on about 28/1500/0, otherwise about 12/600/18; until 2026-12-26 about 30 polls of 126 reads, always. */
+   LINK on about 28/1500/0, otherwise about 12/600/18; until 2026-12-26 about 30 polls of 126 reads, always.
+
+   How stock's frames fit the panel (the receiver's own, xz_classic_pace.h). Stock flips its whole surface once a frame
+   and waits for a blank with it, so classic_whole is every flip, classic_paints one a frame, classic_hidden 0/0.
+   classic_pace=2/3/4/5+: this second's frames by the blanks they took, flip to flip. 30/0/0/0 is stock's own full
+   rate, 30.8 a second; a frame under 3 is one at 20.5, under 4 at 15.4, under 5+ at 12.3 or less.
+   classic_work=us/max_us/cpu_us: the time between flips (stock's drawing with the mods' lanes in it, stock's sleep up
+   to 16 ms) and the processor time in it. Per frame, divide by classic_whole. A frame must stay under about 28000.
+   us far above cpu_us with frames over 16 ms: other threads had the core or stock waited; us near cpu_us: drawing.
+   classic_scroll=frames/us (xz_layered_wave_proof_v1 [7], [8]): the waveform surface from lock to unlock, stock's
+   loop and the mods' columns. classic_wave has the mods' share after it (lanes of decks 3 and 4, stem rows).
+   classic_band=copied/own/drawn (xz_classic_band_cost_v1): four-deck paints that copied the worker's picture, paints
+   that drew the band on stock's thread, pictures the worker drew. With the worker well: 30/0/30.
+   stock_columns (xz_layered_stock_columns_v1): waveform columns stock drew itself, 0 with 3-BAND or STEMS on both decks,
+   about 33000 with stock's own waveform.
+   classic_under=blits/kpixels/replayed (xz_classic_compose.h): stock's copies cut short under rectangles the mods own,
+   the thousand pixels not copied, and parts copied after all because the band left the screen. 0/0/0 with two decks. */
 
 /* Optional mod exports, resolved dynamically. Zero from render means no draw. */
 int xz_mods_visible_v1(void);

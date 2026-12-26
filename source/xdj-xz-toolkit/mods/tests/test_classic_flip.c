@@ -12,10 +12,13 @@
 #ifdef NDEBUG
 #error CLASSIC flip acceptance requires active assertions
 #endif
+#include <pthread.h>
 #include "xz_classic_flip.h"
+#include "xz_classic_pace.h"
 typedef int DFBResult;typedef unsigned DFBSurfaceFlipFlags;
 typedef struct {int x1,y1,x2,y2;} DFBRegion;
 typedef struct {int unused;} IDirectFBSurface;
+typedef struct {int x,y,w,h;} DFBRectangle;
 struct fake_dfb {void (*WaitIdle)(struct fake_dfb*);};
 static struct fake_dfb *directfb_interface;
 #define DFB_OK 0
@@ -100,6 +103,11 @@ static int original_primary_flip(IDirectFBSurface *s,const DFBRegion *region,uns
  uint64_t pixels=(uint64_t)(r.x2-r.x1+1)*(uint64_t)(r.y2-r.y1+1);copied+=pixels;now_us+=pixels*344u/80000u;
  return 19;
 }
+#include "xz_classic_compose.h"
+static struct xz_classic_compose classic_compose;static struct xz_classic_pace classic_pace;
+static pthread_t compose_thread;static int compose_thread_known;
+static unsigned (*mods_stock_counter_mask)(void);
+static DFBResult (*original_primary_blit)(IDirectFBSurface *,IDirectFBSurface *,const DFBRectangle *,int,int); /* test_classic_compose.c has the blits */
 #include "classic_flip_source.inc"
 
 static IDirectFBSurface surface;

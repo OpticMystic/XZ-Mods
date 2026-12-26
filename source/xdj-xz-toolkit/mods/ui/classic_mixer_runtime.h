@@ -21,6 +21,10 @@ int xz_classic_mixer_runtime_pair_frame(uint16_t *,size_t stride,size_t count,in
 /* CLASSIC's worker (ui_runtime.c classic_refresh_step), never a real-time thread: gathers the native decks' model for
    the paints that asked in the last 400 ms, when the last gather is 75 ms old. 1 when it did. */
 int xz_classic_mixer_runtime_refresh(uint32_t now_ms);
+/* The same worker: draws the band and side column the last four-deck paint asked for, for a later paint to copy. 1 when
+   it had something to do. _asked: 1 while a picture is wanted and nobody is drawing it (the painter wakes the worker). */
+int xz_classic_mixer_runtime_draw(void);
+int xz_classic_mixer_runtime_asked(void);
 /* The sides the last pair frame drew (0 after hide). */
 unsigned xz_classic_mixer_runtime_pair(void);
 void xz_classic_mixer_runtime_hide(void);

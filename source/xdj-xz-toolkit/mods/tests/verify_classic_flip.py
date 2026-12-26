@@ -40,10 +40,12 @@ for text, pattern in (
 
 with tempfile.TemporaryDirectory(prefix='xz-classic-flip-') as folder:
     (Path(folder) / 'classic_flip_source.inc').write_text(
-        extract('static DFBResult classic_primary_flip(') + extract('static DFBResult hooked_primary_flip('))
+        extract('static void classic_compose_end(') + extract('static DFBResult classic_primary_flip(') + extract('static DFBResult hooked_primary_flip('))
     binary = Path(folder) / 'flip.exe'
     compiler = [args.zig, 'cc', '-fsanitize=undefined'] if args.zig else ['gcc', '-fsanitize=address,undefined']
-    subprocess.run([*compiler, '-fno-sanitize-recover=all', '-std=c11', '-O2', '-g', '-UNDEBUG', '-Wall', '-Wextra',
-                    '-Werror', '-I', str(runtime), '-I', folder, str(here / 'test_classic_flip.c'), '-o', str(binary)],
-                   check=True)
-    subprocess.run([str(binary)], check=True)
+    (Path(folder) / 'classic_blit_source.inc').write_text(extract('static DFBResult hooked_primary_blit('))
+    for test in ('test_classic_flip.c', 'test_classic_compose.c'):
+        subprocess.run([*compiler, '-fno-sanitize-recover=all', '-std=gnu11', '-O2', '-g', '-UNDEBUG', '-Wall', '-Wextra',
+                        '-Werror', '-I', str(runtime), '-I', folder, str(here / test), '-pthread', '-o', str(binary)],
+                       check=True)
+        subprocess.run([str(binary)], check=True)

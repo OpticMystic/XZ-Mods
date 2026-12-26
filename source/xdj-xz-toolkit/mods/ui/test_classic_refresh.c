@@ -39,6 +39,19 @@ static unsigned calls(void){
 }
 static void present(void){assert(xz_mods_render_v1(frame,800,480,800,NULL));}
 static int inline_rows(void){return render_inline(NULL,rows,sizeof rows/sizeof *rows,536,536,XZ_WAVE_INLINE_HEIGHT);}
+/* The four-deck band's hand-over (classic_mixer_runtime.c) as the paint and the worker use it: a paint asks, the
+   worker draws. */
+static int band_asks,band_asked;static unsigned band_drawn;
+int xz_classic_mixer_runtime_frame(uint16_t *p,size_t stride,size_t count,int eligible,int theme,uint32_t now,const struct xz_classic_mixer_key keys[2]){
+ (void)p;(void)stride;(void)count;(void)eligible;(void)theme;(void)now;(void)keys;
+ if(band_asks)__atomic_store_n(&band_asked,1,__ATOMIC_RELEASE);
+ return 0;
+}
+int xz_classic_mixer_runtime_asked(void){return __atomic_load_n(&band_asked,__ATOMIC_ACQUIRE);}
+int xz_classic_mixer_runtime_draw(void){
+ if(!__atomic_exchange_n(&band_asked,0,__ATOMIC_ACQ_REL))return 0;
+ __atomic_add_fetch(&band_drawn,1,__ATOMIC_RELEASE);return 1;
+}
 static uint32_t cost(unsigned word){return __atomic_load_n(&xz_mods_classic_cost_v1[word],__ATOMIC_RELAXED);}
 static void advance(uint32_t ms){__atomic_store_n(&test_now,test_now+ms,__ATOMIC_RELAXED);}
 int main(void){
@@ -95,6 +108,29 @@ int main(void){
   model.deck[0].muted=0;assert(inline_rows()&&!memcmp(unmuted,rows,sizeof rows));
  }
 
+ /* The rows are drawn when something in them changed, else ten times a second, and copied in between: the pixels a
+    fresh drawing has. */
+ {
+  static uint16_t shown[sizeof rows/sizeof *rows];
+  assert(classic_refresh_step(fixture_refresh_clock())&&inline_rows());
+  unsigned drawn=inline_rows_drawn,frames=0;
+  for(int i=0;i<60;i++){
+   advance(33);if(i%3==2)assert(classic_refresh_step(fixture_refresh_clock()));
+   memset(rows,0xa5,sizeof rows);assert(inline_rows());frames++;memcpy(shown,rows,sizeof rows);
+   assert(xz_ui_inline_render(&inline_ui,&model,rows,sizeof rows/sizeof *rows,536,536,XZ_WAVE_INLINE_HEIGHT));
+  }
+  drawn=inline_rows_drawn-drawn;
+  if(drawn>frames/2){fprintf(stderr,"FAIL the stem rows are drawn again on %u of %u waveform frames with nothing changed\n",drawn,frames);assert(0);}
+  assert(drawn>=frames*33/(XZ_INLINE_ROWS_MS+50)); /* and never older than the limit */
+  /* A mute, a level, a theme and a loading bar show with the next frame. */
+  drawn=inline_rows_drawn;model.deck[1].muted=2u;assert(inline_rows()&&inline_rows_drawn==drawn+1);
+  model.deck[1].muted=0;assert(inline_rows()&&inline_rows_drawn==drawn+2);
+  model.deck[0].levels[1]*=.5f;assert(inline_rows()&&inline_rows_drawn==drawn+3);
+  assert(inline_rows()&&inline_rows_drawn==drawn+3);
+  model.deck[0].levels[1]*=2.f;assert(inline_rows()&&inline_rows_drawn==drawn+4);
+  model.deck[0].stem_loading=1;for(int i=0;i<4;i++)assert(inline_rows()&&inline_rows_drawn==drawn+5+(unsigned)i);
+  model.deck[0].stem_loading=0;assert(inline_rows()&&inline_rows_drawn==drawn+9);assert(inline_rows()&&inline_rows_drawn==drawn+9);
+ }
  /* A worker that stopped committing (starved, or kept out of the lock) never leaves a frame with an old model:
     past FRESH the frame refreshes itself again. */
  advance(XZ_CLASSIC_REFRESH_FRESH_MS);
@@ -167,6 +203,18 @@ int main(void){
  before=fixture_pc_role_reads;pthread_mutex_lock(&ui_mutex);
  int served=classic_refresh_served_locked(test_now);
  pthread_mutex_unlock(&ui_mutex);assert(served&&fixture_pc_role_reads==before);
+ /* A paint that wants the band's next picture wakes the worker for it: forty paints of a 30 Hz screen get forty
+    pictures, each long before the next paint, not one at each of the model's refreshes. */
+ {
+  unsigned drawn=0,late=0;band_asks=1;xz_deck_layout_set(XZ_LAYOUT_FOUR);
+  for(int i=0;i<40;i++){
+   advance(33);present();
+   int waited=0;for(;waited<500&&__atomic_load_n(&band_drawn,__ATOMIC_ACQUIRE)==drawn;waited++){struct timespec nap={0,1000000};nanosleep(&nap,NULL);}
+   assert(__atomic_load_n(&band_drawn,__ATOMIC_ACQUIRE)==drawn+1);drawn++;late+=waited>20;
+  }
+  band_asks=0;xz_deck_layout_set(XZ_LAYOUT_TWO);
+  if(late>8){fprintf(stderr,"FAIL %u of 40 paints waited for the worker's next turn: it is not woken for the band\n",late);assert(0);}
+ }
  /* No frame for longer than IDLE: the worker stops refreshing. */
  advance(XZ_CLASSIC_REFRESH_IDLE_MS+1);
  {

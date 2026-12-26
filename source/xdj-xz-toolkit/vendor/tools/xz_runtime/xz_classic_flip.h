@@ -10,6 +10,15 @@
  * because a control might lie outside the region. DSFLIP_WAITFORSYNC blocks the stock interface thread until the
  * next blank, so n flips a frame took n refreshes: 3 to 5 flips made a 61.6 Hz screen run at 12 to 20.
  *
+ * What firmware 1.26 does (read from its code on 2026-12-26; the paragraph above and the partial-flip rules below
+ * were written from an assumption): its only Flip on this surface is DS_HW_UpdateScreen's, once a frame, for the whole
+ * surface with DSFLIP_WAITFORSYNC. DirectFB runs without hardware there and keeps the back buffer in system memory
+ * (DLBM_BACKSYSTEM), so that flip waits for the blank and copies all of it; the back buffer never moves. Every stock
+ * frame therefore paints the controls once, the four-deck band with them, and none of the region rules is reached:
+ * classic_whole counts every flip, classic_hidden stays 0/0. They stay for a stock player that does flip regions.
+ * What a frame may cost, and what a frame that costs more loses: xz_classic_pace.h. What stock need not copy under
+ * the band: xz_classic_compose.h.
+ *
  * The rules, all on the stock interface thread:
  *  - The stock region is flipped with the stock flags. Nothing here waits for a blank in the steady state.
  *  - A region touching a rectangle the mods painted last time is repainted first: stock may have drawn over it.

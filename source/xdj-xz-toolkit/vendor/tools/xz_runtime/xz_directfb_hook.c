@@ -96,6 +96,7 @@ static ReadFn original_read;
 static WriteFn original_write;
 static IoctlFn original_ioctl;
 static FlipFn original_primary_flip;
+static DFBResult (*original_primary_blit)(IDirectFBSurface *, IDirectFBSurface *, const DFBRectangle *, int, int);
 typedef DFBResult (*SurfaceColorFn)(IDirectFBSurface *,uint8_t,uint8_t,uint8_t,uint8_t);
 typedef DFBResult (*SurfaceStringFn)(IDirectFBSurface *,const char *,int,int,int,DFBSurfaceTextFlags);
 static SurfaceColorFn original_surface_color, original_surface_clear;
@@ -130,6 +131,13 @@ static volatile uint32_t present_skipped;        /* ticks with the overlay up bu
  * the old wait. */
 #include "xz_present_admit.h"
 #include "xz_classic_flip.h"
+#include "xz_classic_compose.h"
+#include "xz_classic_pace.h"
+/* Stock interface thread only (compose_thread: the first thread that flips in CLASSIC). */
+static struct xz_classic_compose classic_compose;
+static struct xz_classic_pace classic_pace;
+static pthread_t compose_thread;
+static int compose_thread_known;
 /* The panel shows something other than stock's flips (a presenter copied into the scan-out, or a stock flip was
  * held back): CLASSIC's next flip publishes the whole surface once. */
 static uint32_t classic_front_stale = 1;
@@ -267,6 +275,7 @@ static uint32_t *mods_classic_cost, *mods_wave_cost;
 static uint32_t *mods_master_cost; /* mods_classic_cost when it also has words 7 and 8 (mods_bridge.h) */
 static uint32_t *mods_hold_cost;   /* and words 9 and 10 */
 static uint32_t *mods_native_cost, *mods_sync_cost; /* xz_classic_native_cost_v1, xz_mods_sync_poll_v1 */
+static uint32_t *mods_scroll_cost, *mods_band_cost, *mods_stock_columns; /* xz_layered_wave_proof_v1, xz_classic_band_cost_v1, xz_layered_stock_columns_v1 */
 static void (*mods_native_frame)(const uint16_t *,uint32_t,uint32_t,uint32_t);
 static xz_network_address_fn_v1 mods_network_address;
 static int (*mods_game_active)(void);
@@ -464,6 +473,11 @@ static void resolve_mods_bridge(void) {
     if (mods_native_cost && mods_native_cost[0] != 1u) mods_native_cost = NULL;
     mods_sync_cost = (uint32_t *)dlsym(RTLD_DEFAULT, "xz_mods_sync_poll_v1");
     if (mods_sync_cost && mods_sync_cost[0] != 1u) mods_sync_cost = NULL;
+    mods_scroll_cost = (uint32_t *)dlsym(RTLD_DEFAULT, "xz_layered_wave_proof_v1");
+    if (mods_scroll_cost && mods_scroll_cost[0] != 2u) mods_scroll_cost = NULL;
+    mods_band_cost = (uint32_t *)dlsym(RTLD_DEFAULT, "xz_classic_band_cost_v1");
+    if (mods_band_cost && mods_band_cost[0] != 1u) mods_band_cost = NULL;
+    mods_stock_columns = (uint32_t *)dlsym(RTLD_DEFAULT, "xz_layered_stock_columns_v1");
     mods_native_frame=(void(*)(const uint16_t*,uint32_t,uint32_t,uint32_t))dlsym(RTLD_DEFAULT,"xz_mods_native_frame_v1");
     mods_network_address = (xz_network_address_fn_v1)dlsym(RTLD_DEFAULT, "xz_mods_network_address_v1");
 }
@@ -704,7 +718,7 @@ int ioctl(int fd, unsigned long request, ...) {
 /* A running counter of the mods' since the last stats line. Statistics writer only (one thread at a time: the
  * stock interface thread in CLASSIC, the presenter otherwise; a line from both in one window only skews a count). */
 static uint32_t classic_cost_window(const uint32_t *counters, unsigned word, unsigned slot) {
-    static uint32_t before[17];
+    static uint32_t before[23];
     if (!counters) return 0;
     uint32_t value = __atomic_load_n(&counters[word], __ATOMIC_RELAXED), delta = value - before[slot];
     before[slot] = value;
@@ -713,7 +727,7 @@ static uint32_t classic_cost_window(const uint32_t *counters, unsigned word, uns
 static void write_runtime_stats_if_due(void) {
     struct timeval now;
     long elapsed_ms;
-    char line[1152]; /* as xz_display_reports.h: a line the queue cannot hold is dropped */
+    char line[1408]; /* as xz_display_reports.h: a line the queue cannot hold is dropped */
     int length;
     int fd;
     gettimeofday(&now, NULL);
@@ -727,7 +741,7 @@ static void write_runtime_stats_if_due(void) {
     length = snprintf(
         line,
         sizeof(line),
-        "window_ms=%ld flip_hz=%.1f framebuffer_present_hz=%.1f present_interval_min_ms=%.2f present_interval_max_ms=%.2f preview_draw_hz=%.1f preview_frame_hz=%.1f filmstrip_draw_hz=%.1f tick_hz=%.1f preview=%ux%u asset=%ux%u scroll=%.2f vsync=%s vsync_hz=%.1f present_late=%u timer_ticks=%u missed_vsync=%u present_skipped=%u present_hist=%u/%u/%u/%u/%u late_admitted=%u late_admit_max_us=%u late_limit_us=%u stock_floor_us=%u stock_breaths=%u classic_paints=%u classic_patches=%u classic_restores=%u classic_touched=%u classic_paint_us=%u classic_paint_max_us=%u classic_wave=%u/%u/%u/%u classic_refresh=%u/%u/%u/%u/%u classic_master=%u/%u classic_hold=%u/%u classic_whole=%u classic_flip=%u/%u classic_hidden=%u/%u breaths_spared=%u display_rest=%u/%u classic_native=%u/%u sync_poll=%u/%u/%u\n",
+        "window_ms=%ld flip_hz=%.1f framebuffer_present_hz=%.1f present_interval_min_ms=%.2f present_interval_max_ms=%.2f preview_draw_hz=%.1f preview_frame_hz=%.1f filmstrip_draw_hz=%.1f tick_hz=%.1f preview=%ux%u asset=%ux%u scroll=%.2f vsync=%s vsync_hz=%.1f present_late=%u timer_ticks=%u missed_vsync=%u present_skipped=%u present_hist=%u/%u/%u/%u/%u late_admitted=%u late_admit_max_us=%u late_limit_us=%u stock_floor_us=%u stock_breaths=%u classic_paints=%u classic_patches=%u classic_restores=%u classic_touched=%u classic_paint_us=%u classic_paint_max_us=%u classic_wave=%u/%u/%u/%u classic_refresh=%u/%u/%u/%u/%u classic_master=%u/%u classic_hold=%u/%u classic_whole=%u classic_flip=%u/%u classic_hidden=%u/%u breaths_spared=%u display_rest=%u/%u classic_native=%u/%u sync_poll=%u/%u/%u classic_pace=%u/%u/%u/%u classic_work=%u/%u/%u classic_scroll=%u/%u classic_band=%u/%u/%u stock_columns=%u classic_under=%u/%u/%u\n",
         elapsed_ms,
         (double)flip_count * 1000.0 / (double)elapsed_ms,
         (double)framebuffer_present_count * 1000.0 / (double)elapsed_ms,
@@ -773,7 +787,13 @@ static void write_runtime_stats_if_due(void) {
         stock_breaths_spared,
         __atomic_load_n(&display_rest, __ATOMIC_ACQUIRE), display_rest_polls,
         classic_cost_window(mods_native_cost, 1u, 12), classic_cost_window(mods_native_cost, 2u, 13),
-        classic_cost_window(mods_sync_cost, 1u, 14), classic_cost_window(mods_sync_cost, 2u, 15), classic_cost_window(mods_sync_cost, 3u, 16)
+        classic_cost_window(mods_sync_cost, 1u, 14), classic_cost_window(mods_sync_cost, 2u, 15), classic_cost_window(mods_sync_cost, 3u, 16),
+        classic_pace.frames[0], classic_pace.frames[1], classic_pace.frames[2], classic_pace.frames[3],
+        classic_pace.work_us, classic_pace.work_max_us, classic_pace.cpu_us,
+        classic_cost_window(mods_scroll_cost, 7u, 17), classic_cost_window(mods_scroll_cost, 8u, 18),
+        classic_cost_window(mods_band_cost, 1u, 19), classic_cost_window(mods_band_cost, 2u, 20), classic_cost_window(mods_band_cost, 3u, 21),
+        classic_cost_window(mods_stock_columns, 0u, 22),
+        classic_compose.blits, classic_compose.pixels / 1000u, classic_compose.replays
     );
     if (length < 0) return;
     if ((size_t)length >= sizeof(line)) length = (int)sizeof(line) - 1;
@@ -797,6 +817,8 @@ static void write_runtime_stats_if_due(void) {
     stock_breaths = 0;
     stock_breaths_spared = 0;
     display_rest_polls = 0;
+    xz_pace_window(&classic_pace);
+    classic_compose.blits = classic_compose.pixels = classic_compose.replays = 0;
     memset((void *)present_hist, 0, sizeof(present_hist));
     present_interval_min_ms = 0.0f;
     present_interval_max_ms = 0.0f;
@@ -1817,6 +1839,18 @@ static void capture_mods_native(IDirectFBSurface *surface){
     surface->Unlock(surface);
 }
 
+static DFBResult hooked_primary_blit(IDirectFBSurface *thiz, IDirectFBSurface *source, const DFBRectangle *from, int x, int y) {
+    if (!classic_compose.owned_count || !compose_thread_known || !pthread_equal(compose_thread, pthread_self()))
+        return original_primary_blit(thiz, source, from, x, y);
+    return xz_compose_draw(&classic_compose, thiz, source, from, x, y, original_primary_blit);
+}
+/* Stock's own picture goes back under the mods' rectangles: before anything but a CLASSIC paint of them uses the back
+ * buffer. */
+static void classic_compose_end(IDirectFBSurface *surface) {
+    if (!compose_thread_known || !pthread_equal(compose_thread, pthread_self())) return;
+    if (classic_compose.count) xz_compose_replay(&classic_compose, surface, original_primary_blit);
+    classic_compose.owned_count = 0;
+}
 /* CLASSIC with no panel, shell or VJ picture: stock owns the screen and the mods only add their controls
  * (xz_classic_flip.h has the rules). Stock interface thread only. */
 static DFBResult classic_primary_flip(IDirectFBSurface *thiz, const DFBRegion *region, DFBSurfaceFlipFlags flags) {
@@ -1859,8 +1893,22 @@ static DFBResult classic_primary_flip(IDirectFBSurface *thiz, const DFBRegion *r
         uint64_t paint_began = monotonic_us();
         if (state.painted && state.count >= 0 && xz_classic_flip_touches(&state, bounds))
             __atomic_fetch_add(&classic_touched, 1u, __ATOMIC_RELAXED);
+        /* A counter error is stock's picture: the capture needs all of it. */
+        if (classic_compose.count && mods_stock_counter_mask && mods_stock_counter_mask()) classic_compose_end(thiz);
         capture_mods_native(thiz);
         drawn = draw_mods_on_surface(thiz);
+        struct xz_mods_rect covers[XZ_MODS_OVERLAY_RECTS];
+        int covering = drawn && mods_overlay_owned ? mods_overlay_owned(covers, XZ_MODS_OVERLAY_RECTS) : 0;
+        if (classic_compose.count && !xz_compose_covered(&classic_compose, covers, covering)) {
+            /* The band is not on this paint: what stock drew under the last one shows, and the paint goes over it. */
+            classic_compose_end(thiz);
+            if (drawn) {
+                drawn = draw_mods_on_surface(thiz);
+                covering = drawn && mods_overlay_owned ? mods_overlay_owned(covers, XZ_MODS_OVERLAY_RECTS) : 0;
+            }
+        }
+        if (!compose_thread_known) { compose_thread = pthread_self(); compose_thread_known = 1; }
+        if (pthread_equal(compose_thread, pthread_self())) xz_compose_own(&classic_compose, covers, original_primary_blit ? covering : 0);
         if (!drawn && mods_panel_visible()) {
             /* A panel opened during this call; the presenter shows it. */
             __atomic_store_n(&classic_front_stale, 1u, __ATOMIC_RELEASE);
@@ -1913,11 +1961,15 @@ static DFBResult hooked_primary_flip(
     int mods_drawn;
     DFBResult result;
     if (!overlay_enabled && mods_render && mods_overlay_rects) {
+        xz_pace_enter(&classic_pace, monotonic_us(), xz_pace_thread_us());
         result = classic_primary_flip(thiz, region, flags);
+        xz_pace_leave(&classic_pace, monotonic_us(), xz_pace_thread_us());
         flip_count += 1;
         write_runtime_stats_if_due();
         return result;
     }
+    classic_compose_end(thiz);
+    classic_pace.left_us = 0;
     capture_mods_native(thiz);
     if (overlay_enabled) __atomic_store_n(&classic_front_stale, 1u, __ATOMIC_RELEASE);
     int native_primary = diagnostic_primary_active(overlay_enabled);
@@ -2602,6 +2654,12 @@ __attribute__((visibility("default"))) void xz_vj_skin_surface_v1(uint32_t surfa
     hook_native_surface_style((IDirectFBSurface *)(uintptr_t)surface);
 }
 
+/* One original for every primary surface, as for the flip: they are interfaces of one library. */
+static void hook_primary_blit(IDirectFBSurface *surface) {
+    if (!surface->Blit || surface->Blit == hooked_primary_blit) return;
+    original_primary_blit = surface->Blit;
+    surface->Blit = hooked_primary_blit;
+}
 static DFBResult hooked_create_surface(
     IDirectFB *thiz,
     const DFBSurfaceDescription *desc,
@@ -2616,6 +2674,7 @@ static DFBResult hooked_create_surface(
         primary_surface = *ret_interface;
         original_primary_flip = primary_surface->Flip;
         primary_surface->Flip = hooked_primary_flip;
+        hook_primary_blit(primary_surface);
         log_line("PRIMARY_SURFACE_HOOKED");
     }
     return result;
@@ -2627,6 +2686,7 @@ static void hook_primary_surface(IDirectFBSurface *surface, const char *source) 
     primary_surface = surface;
     original_primary_flip = surface->Flip;
     surface->Flip = hooked_primary_flip;
+    hook_primary_blit(surface);
     log_line(source);
 }
 

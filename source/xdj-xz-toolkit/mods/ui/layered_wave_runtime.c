@@ -72,6 +72,8 @@ static _Thread_local uint8_t keep[2][WIDTH][(2*EXTENT+7)/8];
  * [7] frames timed, [8] summed lock-to-unlock us, [9] worst us (stock drawing included, any mode),
  * [10] overview fills seen, [11] overview fills drawn */
 __attribute__((visibility("default"))) uint32_t xz_layered_wave_proof_v1[12]={2};
+/* Columns stock drew itself, any waveform mode (column below); 0 a second while both decks show 3-BAND or STEMS. */
+__attribute__((visibility("default"),used)) uint32_t xz_layered_stock_columns_v1;
 static _Thread_local long frame_began;
 /* Native zoom: the first sample a frame drew at columns 0, 268 (the playhead) and 535, per deck.
    Near a track's start or end the stock clamps one side, which only shortens that side's span, so
@@ -398,29 +400,39 @@ int xz_layered_wave_native_columns(unsigned deck){
  if(deck>=2||!stock_column)return -1;
  return (int)native_columns[deck];
 }
+/* The 3-BAND or STEMS column over the EXTENT rows above the centre line. 1 when every one of them was written, 0 with
+   none touched. */
+static int layered_column(unsigned deck,unsigned x,unsigned first,unsigned end,unsigned bg){
+ if(!frame.active||deck>=2||!frame.deck[deck]||x>=WIDTH)return 0;
+ const struct prepared *p=frame.deck[deck];
+ if(first>=p->data.count||first>UINT32_MAX/16||frame.flags[deck]>UINT32_MAX-first*16-12)return 0;
+ uint8_t flags;
+ if(frame.direct[deck])flags=((const volatile uint8_t *)(uintptr_t)frame.flags[deck])[first*16+12];
+ else if(xz_read_memory(frame.flags[deck]+first*16+12,&flags,1))return 0;
+ int ready=block_ready(p,first,end);
+ if(!ready&&!(p->fallback.bands&&first<p->fallback_data.count))return 0;
+ struct xz_layered_data look=ready?p->data:p->fallback_data;
+ memcpy(look.colors,ready?drawn.look[deck].colors:drawn.fallback_look[deck].colors,sizeof(look.colors));
+ int done=xz_layered_column(frame.pixels,WIDTH,WIDTH,268,x,CENTER(deck),EXTENT,&look,first,end,flags,bg==1,
+  ready?&drawn.col[deck][x]:&drawn.fb_col[deck][x]);
+ if(done)drawn.any=1;
+ __atomic_fetch_add(&xz_layered_wave_proof_v1[done?2:3],1,__ATOMIC_RELAXED);
+ return done;
+}
+/* Stock's ui_PlayMode_Wave_SetUpData, once per column: it writes the EXTENT pixels above the centre line and nothing
+   else (every write of the function in firmware 1.26, observed in an emulator), a call for each background pixel:
+   1.6 to 1.8 million instructions a frame for both decks. A layered column writes the same pixels again, all of them,
+   so until 2026-12-26 a 3-BAND or STEMS frame paid for a waveform nobody saw, with two decks as with four. Stock
+   draws only the columns the layered waveform does not. */
 static void XZ_WAVE_ABI column(unsigned deck,unsigned x,unsigned first,unsigned end,unsigned bg,float scale){
- stock_column(deck,x,first,end,bg,scale);
+ if(!layered_column(deck,x,first,end,bg)){
+  stock_column(deck,x,first,end,bg,scale);
+  __atomic_fetch_add(&xz_layered_stock_columns_v1,1,__ATOMIC_RELAXED);
+ }
  if(deck<2&&end>first&&native_columns[deck]<WIDTH)native_columns[deck]++;
  if(deck<2)for(unsigned k=0;k<3;k++)if(x==zoom_x[k]){
   zoom.first[deck][k]=first;zoom.seen[deck]|=(uint8_t)(1u<<k);
   __atomic_store_n(&zoom_background,bg,__ATOMIC_RELAXED);
- }
- if(!frame.active||deck>=2||!frame.deck[deck]||x>=WIDTH)return;
- const struct prepared *p=frame.deck[deck];
- if(first>=p->data.count||first>UINT32_MAX/16||frame.flags[deck]>UINT32_MAX-first*16-12)return;
- uint8_t flags;
- if(frame.direct[deck])flags=((const volatile uint8_t *)(uintptr_t)frame.flags[deck])[first*16+12];
- else if(xz_read_memory(frame.flags[deck]+first*16+12,&flags,1))return;
- if(block_ready(p,first,end)){
-  struct xz_layered_data look=p->data;memcpy(look.colors,drawn.look[deck].colors,sizeof(look.colors));
-  if(xz_layered_column(frame.pixels,WIDTH,WIDTH,268,x,CENTER(deck),EXTENT,&look,first,end,flags,bg==1,&drawn.col[deck][x])){
-   drawn.any=1;__atomic_fetch_add(&xz_layered_wave_proof_v1[2],1,__ATOMIC_RELAXED);
-  }else __atomic_fetch_add(&xz_layered_wave_proof_v1[3],1,__ATOMIC_RELAXED);
- }else if(p->fallback.bands&&first<p->fallback_data.count){
-  struct xz_layered_data look=p->fallback_data;memcpy(look.colors,drawn.fallback_look[deck].colors,sizeof(look.colors));
-  if(xz_layered_column(frame.pixels,WIDTH,WIDTH,268,x,CENTER(deck),EXTENT,&look,first,end,flags,bg==1,&drawn.fb_col[deck][x])){
-   drawn.any=1;__atomic_fetch_add(&xz_layered_wave_proof_v1[2],1,__ATOMIC_RELAXED);
-  }else __atomic_fetch_add(&xz_layered_wave_proof_v1[3],1,__ATOMIC_RELAXED);
  }
 }
 /* Rows d above the centre line, then their mirror below it. */
