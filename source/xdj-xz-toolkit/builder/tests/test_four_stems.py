@@ -179,6 +179,19 @@ class PublishTests(UsbCase):
         self.assertNotEqual(new, old)
         self.assertEqual(self.folders(), sorted([kept, new]))
 
+    def test_a_copy_of_the_older_file_keeps_its_set(self):
+        track, copy = self.track('Track.wav', b'first tags' * 9000), self.track('Copy.wav', b'first tags' * 9000)
+        old = self.publish(track)['set']
+        self.assertEqual(four_stems.playing(copy[1]).folder.name, old)
+        retagged = self.track('Track.wav', b'other tags' * 9001)
+        new = self.publish(retagged)['set']
+        self.assertEqual(self.folders(), sorted([old, new]))
+        self.assertEqual(four_stems.playing(copy[1]).folder.name, old)
+        # The same when the changed track gets three stems.
+        again = self.track('Track.wav', b'third tags' * 9002)
+        self.assertEqual(four_stems.remove(self.usb, again[0], again[1]), [new])
+        self.assertEqual(four_stems.playing(copy[1]).folder.name, old)
+
     def test_another_app_s_set_is_never_replaced(self):
         track = self.track('Track.wav', b'original audio' * 9000)
         theirs = self.foreign(track[1])

@@ -144,6 +144,27 @@ def _sweep(base):
         shutil.rmtree(cache._safe_path(leftover))
 
 
+def _superseded(root, item, found, file_path):
+    """An XZ Mods set to delete once this track has new stems: one that matches its audio file, or one made for the
+    same path before the file changed. A copy of the older file elsewhere on the USB still plays with the latter."""
+    return item.ours and (item in found or item.file_path == file_path and not _plays(root, item))
+
+
+def _plays(root, item):
+    """Whether an audio file on the USB matches this set. Only files of its size are read; doubt keeps the set."""
+    def unreadable(error):
+        raise error
+    try:
+        for folder, _, names in os.walk(Path(root) / "Contents", onerror=unreadable):
+            for name in names:
+                path = Path(folder) / name
+                if path.stat().st_size == item.size and fingerprint(path)[0] == item.fingerprint:
+                    return True
+    except (OSError, ValueError):
+        return True
+    return False
+
+
 def _place(staging, target):
     """Give a checked set its final name in one rename. cache._publish_new copies file by file on a USB without
     exclusive rename (FAT32 on macOS), and unplugging it then would leave part of a set under the final name, which
@@ -196,8 +217,7 @@ def publish(root, file_path, source, source_sha256, packed, separation, version,
         writer.check_removable(root, file_path, source_sha256)
         sets = read_sets(root)
         found = _require_replaceable(root, sets, source)
-        # A retagged file has another fingerprint: XZ Mods' older set for the same path can never match again.
-        stale = [item for item in sets if item.ours and (item in found or item.file_path == file_path)]
+        stale = [item for item in sets if _superseded(root, item, found, file_path)]
         target = base / value[8:]
         staging = Path(tempfile.mkdtemp(prefix=STAGING, dir=base))
         try:
@@ -276,7 +296,7 @@ def remove(root, file_path, source):
         sets = read_sets(root)
         found = matching(sets, source)
         for item in sets:
-            if item.ours and (item in found or item.file_path == file_path):
+            if _superseded(root, item, found, file_path):
                 _delete(item)
                 removed.append(item.folder.name)
     return removed
