@@ -88,6 +88,9 @@ int main(void){
    [XZ_AUDIO_PREPARED_ERROR]=XZ_SHELL_STEMS_FAILED};
   for(int s=0;s<=XZ_AUDIO_PREPARED_ERROR;s++){audio_status[0].state=XZ_AUDIO_CACHE_MISSING;audio_status[1].state=(enum xz_audio_state)s;
    shell_frame_input_locked(&in);assert(in.stem_state[1]==want[s]&&in.stem_state[0]==XZ_SHELL_STEMS_NONE&&!in.stem_state[2]&&!in.stem_state[3]);}
+  fake[0].state=XZ_AUDIO_LOADING_TRACK;fake[1].state=XZ_AUDIO_CACHE_MISSING;
+  shell_frame_input_locked(&in);assert(in.stem_state[2]==XZ_SHELL_STEMS_LOADING&&in.stem_state[3]==XZ_SHELL_STEMS_NONE);
+  fake[0].state=fake[1].state=0;
   model.enabled=0;audio_status[1].state=XZ_AUDIO_LOADING_TRACK;shell_frame_input_locked(&in);assert(!in.stem_state[1]);model.enabled=XZ_UI_STEM;}
  stems_set_enabled(1);assert(fake_enabled==1);stems_set_enabled(0);assert(!fake_enabled);
  pthread_mutex_unlock(&ui_mutex);

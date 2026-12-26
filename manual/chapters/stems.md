@@ -233,7 +233,7 @@ modern:stems-custom-colours Amber drums, cyan harmonics and pink vocals on half 
 modern:stems-waveform-two-tone-wide The STEMS waveform zoomed out
 modern:stems-waveform-two-tone-close The STEMS waveform zoomed in
 modern:play-stems-zoom-in The STEMS waveform at full zoom on the play screen
-modern:play-stems-deck2-not-ready Deck 2's stems not loaded yet: it draws 3-BAND and says NO STEM WAVE YET
+modern:play-stems-deck2-not-ready Deck 2 without a stem waveform: it draws 3-BAND and says NO STEMS (or LOADING STEMS... while loading)
 ```
 
 ## Stem readiness

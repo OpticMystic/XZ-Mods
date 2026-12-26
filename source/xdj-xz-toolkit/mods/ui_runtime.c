@@ -2263,7 +2263,10 @@ static void shell_frame_input_locked(struct xz_shell_runtime_frame_input *in){
     }
     if(xz_extra_stems_controls)for(int d=0;d<2;d++){
         struct xz_extra_stem_controls c;
-        if(!xz_extra_stems_controls(d,&c)||!c.on_track)continue;
+        if(!xz_extra_stems_controls(d,&c))continue;
+        struct xz_audio_status es={.state=c.state};
+        in->stem_state[d+2]=shell_stem_state(&es);
+        if(!c.on_track)continue;
         in->stem_muted_known[d+2]=in->stem_level_known[d+2]=1;
         in->stem_muted[d+2]=c.muted;in->stem_bypass[d+2]=c.bypass;
         for(int i=0;i<3;i++)in->stem_level[d+2][i]=c.level[i];
