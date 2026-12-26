@@ -64,10 +64,30 @@ struct xz_oc_assets {
     unsigned char *wave[3];
     uint32_t wave_count[3];
     unsigned source_hash_verified, pair_files;
+    /* xz_oc_open_with defer_source_hash: the source file's SHA-256 is still to be compared (xz_oc_source_check). */
+    int source_hash_pending;
+    unsigned char source_sha[32];
+    struct xz_oc_source_check *source_check;
 };
 /* Worker-only immutable USB reader. Opens only the source's exact indexed bundle,
  * verifies source identity, metadata/table hashes, and each decoded page. */
 int xz_oc_open(const char *source, struct xz_oc_assets *, char *error, size_t capacity);
+/* xz_oc_open for a deck that waits for its stems.
+ * cancelled (may be NULL): asked while a whole source file is hashed, the one long read an open can make.
+ * defer_source_hash: when the catalog names this very path, do not read the whole track (tens of MB, at the stick's
+ * 2.7 MB/s) before the stems may be used. A size in the catalog that differs refuses the set at once; otherwise
+ * source_hash_pending is set and the owner calls xz_oc_source_check when the stick is idle. Until then the stems are
+ * held to what the stream asks of every set: the full mix must match the track's audio (correlation above 0.995 at
+ * two places) before a stem is heard. A set found by content instead of path is always hashed first. */
+struct xz_oc_open_options { int (*cancelled)(void *); void *context; int defer_source_hash; };
+int xz_oc_open_with(const char *source, struct xz_oc_assets *, char *error, size_t capacity, const struct xz_oc_open_options *);
+/* Owning worker: reads and hashes one more piece (128 KiB) of the source. 0 more to do; 1 done or nothing to do;
+ * -1 the file is not the one the stems were made from; -2 it could not be read to the end (no verdict). */
+int xz_oc_source_check(struct xz_oc_assets *, const char *source);
+/* Gives the check up and closes its file (the stick goes, or the stream closes). */
+void xz_oc_source_check_stop(struct xz_oc_assets *);
+/* Worker only: 1 when the catalog of source's stick names exactly this path. Reads the catalog, no track or stem. */
+int xz_oc_listed(const char *source);
 int xz_oc_assets_pin(struct xz_oc_assets *);
 /* 1 where the RAM pin service exists (the unit); 0 in host builds, which read the files directly. */
 int xz_oc_assets_pin_supported(void);
@@ -81,6 +101,11 @@ void xz_oc_assets_release_audio(struct xz_oc_assets *);
 /* Worker-only bundle lookup. A missing exact path falls back to the complete
  * source SHA-256; no stem audio is decoded. Conflicting identities are refused. */
 int xz_oc_bundle(const char *source, char *folder, size_t capacity);
+/* Invalidate cached CDJMODS/index.json (and source SHA-256 cache) entries whose path starts with
+ * prefix (e.g. "/media/usb1/"), or all entries when prefix is NULL or empty. Worker/control threads only. */
+void xz_oc_index_cache_invalidate(const char *prefix);
+struct xz_oc_index_cache_stats { uint64_t hits, misses, invalidations; size_t slots_used, entries, bytes; };
+void xz_oc_index_cache_stats(struct xz_oc_index_cache_stats *out);
 /* 0 the frames; -1 the file cannot be read. A live file can also answer 1: a page is not published yet, the
  * frames are not written, ask again later. */
 int xz_oc_read(struct xz_oc_file *, int64_t first, size_t frames, int16_t *stereo);
@@ -105,6 +130,10 @@ int xz_oc_plan_levels(const float levels[3], struct xz_oc_plan *);
 int xz_oc_plan_levels4(const float levels[4], struct xz_oc_plan *);
 /* Call only on an owned background worker, never a native/audio thread. */
 int xz_oc_worker_schedule(void);
+/* A deck's stems are being opened (1, then 0). While any deck's are, xz_oc_stems_urgent() is 1 and the RAM copies of
+ * the tracks (ram/cache.c) leave the stick to it, as they do while a stream builds its first seconds. */
+void xz_oc_stems_opening(int on);
+int xz_oc_stems_urgent(void);
 
 struct xz_oc_stream;
 enum xz_oc_state { XZ_OC_ALIGNING, XZ_OC_READY, XZ_OC_BUFFERING, XZ_OC_ERROR };
@@ -142,6 +171,12 @@ struct xz_oc_stream *xz_oc_stream_open(const char *source, uint32_t rate, char *
  * a page and none is fetched for the block being played. source is the track's path, for the log. On failure
  * the source's release was called. */
 struct xz_oc_stream *xz_oc_stream_open_live(const struct xz_oc_live *, uint32_t rate, const char *source, char *error, size_t capacity);
+/* A software deck's stream (DECK 3/4): the deck decodes its track itself, through xz_stem_media_open(source, media), and
+ * passes xz_oc_stream_mix4_trace the exact frame of that decode, so the stems are lined up from the file at the load
+ * and never from played audio. Prepared OverCue sets only. Store only: no windows and no RAM copy of the files, so an
+ * open costs the pool's share and little else; where the store is not built a mix waits as a prepared stream's does
+ * with no window. */
+struct xz_oc_stream *xz_oc_stream_open_owned(const char *source, uint32_t rate, uint64_t deck_frames, int media, char *error, size_t capacity);
 /* Seconds of built store ahead of the playhead before a live stream's stems switch in. Prepared stems use one
  * second; a provider slower than playback would otherwise switch them in and out several times a second. */
 #define XZ_OC_LIVE_LEAD_S 4u
@@ -193,6 +228,7 @@ const char *xz_oc_stream_format(const struct xz_oc_stream *);
 int xz_oc_stream_has_wave(const struct xz_oc_stream *, unsigned role);
 int xz_oc_stream_neutral(const struct xz_oc_stream *);
 size_t xz_oc_stream_ram_bytes(const struct xz_oc_stream *);
+size_t xz_oc_stream_window_bytes(const struct xz_oc_stream *);
 void xz_oc_stream_position(struct xz_oc_stream *,int32_t);
 void xz_oc_stream_paused(struct xz_oc_stream *,int paused);
 /* The store, for the stem waveform drawn from it (stem_wave.h). Worker threads only, never the audio thread.

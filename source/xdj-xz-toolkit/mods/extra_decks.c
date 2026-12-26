@@ -8,6 +8,7 @@
 #include "sync_observation.h"
 #include "extra_decks.h"
 #include "extra_player.h"
+#include "extra_stems.h"
 #include "runtime.h"
 #include "extra_thread_placement.h"
 #include "clock_compat.h"
@@ -36,6 +37,10 @@
 #pragma weak xz_ram_extra_status
 #pragma weak xz_ram_extra_command
 #pragma weak xz_xp_set_ram_service
+#pragma weak xz_xp_set_stem_service
+#pragma weak xz_extra_stems_service
+#pragma weak xz_extra_stems_start
+#pragma weak xz_extra_stems_stop
 #pragma weak xz_xp_set_source_generation
 #pragma weak xz_xp_set_release_answer
 #pragma weak xz_xp_release_source
@@ -979,6 +984,7 @@ static void cue_store_notice(const char *message){
  struct xz_xp_players *p=__atomic_load_n(&players,__ATOMIC_ACQUIRE);if(p)xz_xp_notice(p,message);
 }
 
+static void stems_stop(void){if(xz_extra_stems_stop)xz_extra_stems_stop();}
 int xz_extra_decks_start(void) {
  const char *enabled = getenv("XZ_MODS_FOUR_DECK");
  if (route.started || (enabled && !strcmp(enabled, "0"))) return 0;
@@ -995,6 +1001,8 @@ int xz_extra_decks_start(void) {
    pthread_mutex_lock(&ram_lock);ram=service;pthread_mutex_unlock(&ram_lock);
   }
  }
+ if(xz_xp_set_stem_service&&xz_extra_stems_service&&xz_extra_stems_start&&!xz_extra_stems_start())
+  xz_xp_set_stem_service(p,xz_extra_stems_service());
  if(xz_xp_set_source_generation&&xz_extra_source_generation)xz_xp_set_source_generation(p,cue_generation);
  (void)xz_cues_worker_start(xz_extra_resolve_track_checked,cue_store_notice,"/media/usb1","/media/usb2");
  xz_xp_set_cue_store(p,xz_cues_restore,xz_cues_enqueue);
@@ -1003,14 +1011,14 @@ int xz_extra_decks_start(void) {
  if(xz_xp_set_master_observer&&xz_sync_link_runtime_master_observe)
   xz_xp_set_master_observer(p,xz_sync_link_runtime_master_observe);
  if(xz_xp_set_release_answer)xz_xp_set_release_answer(p,deck_let_go,NULL);
- if (xz_xp_start(p)) { xz_cues_worker_stop();xz_xp_destroy(p); ram_stop(); return -1; }
+ if (xz_xp_start(p)) { xz_cues_worker_stop();xz_xp_destroy(p); stems_stop(); ram_stop(); return -1; }
  __atomic_store_n(&route.quit, 0, __ATOMIC_RELEASE);
  __atomic_store_n(&route.published, 0, __ATOMIC_RELEASE);
  route_events_init();
  if (pthread_create(&route.thread, NULL, connector, NULL)) {
   route_events_close();
   xz_cues_worker_stop();
-  xz_xp_destroy(p); ram_stop();
+  xz_xp_destroy(p); stems_stop(); ram_stop();
   return -1;
  }
  __atomic_store_n(&players, p, __ATOMIC_RELEASE);
@@ -1030,6 +1038,7 @@ void xz_extra_decks_stop(void) {
  pthread_join(route.thread, NULL);
  pthread_mutex_lock(&route_wake_lock);route_events_close();pthread_mutex_unlock(&route_wake_lock);
  xz_xp_stop(players);
+ stems_stop();
  ram_stop();
  xz_cues_worker_stop();
  route.started = 0;

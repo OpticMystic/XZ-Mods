@@ -130,5 +130,29 @@ int main(void) {
     assert(xz_ram_track_load_busy());
     xz_ram_copy_unlock();
     assert(!xz_ram_track_load_busy());
+    /* A stock load's window ends when the load is seen to end, never before it was seen. */
+    assert(!xz_ram_track_load_window());
+    xz_ram_native_loads_settled();
+    xz_ram_native_load_begin();
+    assert(xz_ram_track_load_window());
+    xz_ram_native_loads_settled();                      /* the player has not said "loading" yet */
+    assert(xz_ram_track_load_window());
+    xz_ram_track_loading_seen();
+    assert(xz_ram_track_load_window());
+    xz_ram_native_loads_settled();
+    assert(!xz_ram_track_load_window() && !xz_ram_track_load_busy());
+    xz_ram_track_loading_seen();                        /* loading after all (another record): the window is back */
+    assert(xz_ram_track_load_window());
+    xz_ram_native_loads_settled();
+    assert(!xz_ram_track_load_window());
+    xz_ram_native_load_begin();                         /* the other deck: a new load, not ended by the old one */
+    assert(xz_ram_track_load_window());
+    xz_ram_native_loads_settled();
+    assert(xz_ram_track_load_window());
+    xz_ram_track_loading_seen(); xz_ram_native_loads_settled();
+    assert(!xz_ram_track_load_window());
+    xz_ram_track_load_begin();                          /* DECK 3/4: the stock decks' state does not end it */
+    xz_ram_track_loading_seen(); xz_ram_native_loads_settled();
+    assert(xz_ram_track_load_window());
     puts("PASS shared original/assets ledger: boundaries, page rounding, 24 deck orders, pending/held, concurrent admission, reclaimable Active(file), copy_pause");
 }

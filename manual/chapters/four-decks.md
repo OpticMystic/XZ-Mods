@@ -279,12 +279,13 @@ modern:mixer-3-2 Mixer order 3 1 2 4, left side on deck 3
 modern:browse-3-2 BROWSE: the four-deck strip shows the marks and the title on each deck
 ```
 
-Stem buttons show in a half row under a deck's waveform, only for decks 1 and 2 and only while the deck's track has prepared stems. Decks 3 and 4 have no stems. A deck without stems shows no stem buttons and its waveform keeps the whole lane.
+Stem buttons show in a half row under a deck's waveform while the deck's track has prepared stems, on all four decks. Tap a button to mute its stem, or slide sideways on it to set the stem's level from 0 to 100 %. A deck without stems shows no stem buttons and its waveform keeps the whole lane.
 
 **STEMS** in the top bar shows or hides the stem buttons on all four lanes: one tap hides them, the next shows them. The screen says **STEM BUTTONS HIDDEN** or **STEM BUTTONS SHOWN**, and **STEMS** is lit while they show. Your 2 DECKS stem layout does not apply here and does not change. See [Stems](stems).
 
 ```gallery {modern}
-modern:play-4deck-stems-shown Stem buttons on decks 1 and 2. STEMS is lit
+modern:play-4deck-stems-all Tracks with stems on all four decks, drums muted on deck 3
+modern:play-4deck-stems-shown Tracks with stems on decks 1 and 2 only. STEMS is lit
 modern:play-4deck-stems-hidden One tap of STEMS: the stem buttons are hidden and every waveform has its whole lane
 modern:play-4deck-stems-deck2-none Deck 2's track has no prepared stems: no stem buttons, the whole lane
 modern:play-4deck-stems-bypass BYPASS on deck 2
@@ -365,7 +366,8 @@ Decks 3 and 4 are software players. They follow the player's own controls on the
 | Waveform colours, key notation, titles | Yes | Yes |
 | Playing key | Yes | Yes |
 | Key sync and key shift | Yes | Yes. Both can shift together; new shifts check measured audio headroom. |
-| Stems | Yes, with USB stems set up | No. Decks 3 and 4 have no stems. |
+| Prepared stems | Yes, with USB stems set up | Yes, with USB stems set up. In CLASSIC, from the pads only. See [Stems](stems). |
+| Live stems from a computer | Yes | No |
 | RAM tracks | Yes | Yes, while the loopback cable is connected. See [RAM tracks](performance#ram-tracks). |
 | Hot cues, memory points and beat grid from your library | Yes | Yes |
 
@@ -375,7 +377,7 @@ On a side that controls deck 3 or 4, these controls work on that deck {experimen
 |---|---|
 | [[PLAY/PAUSE]], [[CUE]] | Play and pause, back cue and cue audition. With VINYL on, pause brakes to a stop at the VINYL SPEED ADJUST rate. |
 | [[HOT CUE]], [[BEAT LOOP]], [[SLIP LOOP]], [[BEAT JUMP]] | Set the pad mode of deck 3 or 4. Deck 1 or 2 on that side keeps its own mode. |
-| Pads | Hot cues, beat loops, slip loops and beat jumps, as on decks 1 and 2. |
+| Pads | Hot cues, beat loops, slip loops and beat jumps, as on decks 1 and 2. While the deck's track has stems, the [stem pads](stems#stem-pads) mute them. |
 | [[IN/CUE]], [[OUT]], [[RELOOP/EXIT]] | Manual loops, reloop and exit. During a loop, press [[IN/CUE]] or [[OUT]] and turn the jog to move that end of the loop; the loop keeps playing while you turn. |
 | [[SLIP]], [[DIRECTION REV]], [[VINYL]] | Slip, reverse and vinyl mode. |
 | Jog | Turn the side while the deck plays to bend its speed. The faster you turn, the more it bends, so a gentle nudge moves it only a little. With VINYL on, scratch on the platter top. For a backspin, spin the platter and let go: the deck follows the platter until it stops, then plays on. |

@@ -458,6 +458,11 @@
    "why": "software deck SYNC engage, tempo and beat alignment"
   },
   {
+   "path": "source/xdj-xz-toolkit/mods/extra_stems.c",
+   "chapter": "stems",
+   "why": "prepared stems on decks 3 and 4: mutes, levels, BYPASS and what a new track resets"
+  },
+  {
    "path": "source/xdj-xz-toolkit/mods/ui/menu_key.c",
    "chapter": "mods-menu",
    "why": "what MENU does on each screen"

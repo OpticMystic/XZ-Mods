@@ -145,6 +145,9 @@ void xz_xp_set_master_observer(struct xz_xp_players *,xz_master_observer);
 void xz_xp_set_key_owner_reader(struct xz_xp_players *,int (*)(int,struct xz_key_owner *));
 void xz_xp_native_master_selected(struct xz_xp_players *,unsigned native_deck);
 struct xz_xp_players *xz_xp_create(const struct xz_xp_env *env);
+/* Prepared stems (extra_stems.h). Install before the workers start; without it the decks play their tracks as they are. */
+struct xz_xp_stem_service;
+void xz_xp_set_stem_service(struct xz_xp_players *, const struct xz_xp_stem_service *);
 void xz_xp_destroy(struct xz_xp_players *);
 /* The two workers, each calling xz_xp_step for its deck. Without them a test steps by hand. */
 int xz_xp_start(struct xz_xp_players *);

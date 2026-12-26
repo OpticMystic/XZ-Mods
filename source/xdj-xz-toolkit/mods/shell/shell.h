@@ -84,12 +84,16 @@ enum xz_shell_field {
  XZ_SHELL_F_KEY_PROOF,
  XZ_SHELL_F_RAM_ONLY,
  XZ_SHELL_F_LIVE_NOTE,
+ XZ_SHELL_F_STEM_STATE,
  XZ_SHELL_FIELD_COUNT
 };
 /* The deck carries the 3-stem waveform layer (struct xz_shell_deck stems, XZ_SHELL_F_STEM_WAVE). */
 #define XZ_SHELL_HAS_STEM_WAVE 1
 #define XZ_SHELL_KNOWN(field) ((uint64_t)1<<(field))
 
+/* Why a deck shows no stem buttons (XZ_SHELL_F_STEM_STATE): its stems are still being looked up or loaded, the look
+   finished and there are none, or it found a set that cannot be used. */
+enum xz_shell_stem_state { XZ_SHELL_STEMS_NONE, XZ_SHELL_STEMS_LOADING, XZ_SHELL_STEMS_FAILED };
 enum xz_shell_source { XZ_SHELL_SRC_NONE, XZ_SHELL_SRC_USB1, XZ_SHELL_SRC_USB2, XZ_SHELL_SRC_LINK, XZ_SHELL_SRC_COMPUTER };
 /* A deck condition that stays on screen until the runtime clears it (XZ manual p.50 emergency loop,
    p.131 E-8302 / E-8304 / E-8305): the deck shows a banner with the code, one line, and one button into
@@ -102,7 +106,7 @@ enum xz_shell_hot_cue_auto_load { XZ_SHELL_HCAL_OFF, XZ_SHELL_HCAL_ON, XZ_SHELL_
 /* The stem buttons on PLAY, the MODERN interface's own setting (modern_stems; CLASSIC keeps stems_overlay):
    HIDDEN, rows
    below each deck's waveform (full 48 px, half 24 px), or rows at the outside edges (above deck 1,
-   below deck 2). Full rows are faders: slide a stem button sideways to set its level. */
+   below deck 2). The rows are faders: slide a stem button sideways to set its level. */
 enum xz_shell_stem_layout { XZ_SHELL_STEMS_HIDDEN, XZ_SHELL_STEMS_BELOW_FULL, XZ_SHELL_STEMS_BELOW_HALF,
  XZ_SHELL_STEMS_OUTSIDE_FULL, XZ_SHELL_STEMS_OUTSIDE_HALF, XZ_SHELL_STEMS_PADS, XZ_SHELL_STEM_LAYOUTS };
 /* PADS: small stem buttons in each deck's pad row beside its hot-cue lamps, no rows. The STEMS button steps
@@ -200,6 +204,7 @@ struct xz_shell_deck {
                                         its DRUMS / VOCAL / INST mute buttons */
  uint8_t stem_bypass;                /* XZ_SHELL_F_STEM_BYPASS: 1 while the deck plays the original track over
                                         its stems (the BYPASS button lit; the mutes are kept for its release) */
+ uint8_t stem_state;                 /* XZ_SHELL_F_STEM_STATE: enum xz_shell_stem_state; read while there are no buttons */
  int slip;                           /* XZ_SHELL_F_SLIP: SLIP is on */
  int32_t slip_ms;                    /* XZ_SHELL_F_SLIP_POSITION: where the track would be without the slip
                                         move (the ghost playhead), read at slip_at_ms like elapsed_ms */
@@ -450,7 +455,7 @@ enum xz_shell_action_kind {
                               to deck at that memory point (CUE/LOOP LIST). Needs XZ_SHELL_CAP_CUE_LIST */
  XZ_SHELL_ACT_GRID_EDIT,   /* deck, id = enum xz_shell_grid_op. Needs XZ_SHELL_CAP_GRID_EDIT */
  XZ_SHELL_ACT_STEM_GAIN,   /* deck, id = stem (0 drums, 1 harmonics, 2 vocal), value = 0..XZ_SHELL_STEM_GAIN_MAX.
-                              Sent while a full-row stem button is slid; needs XZ_SHELL_CAP_STEM_GAIN */
+                              Sent while a stem row button is slid; needs XZ_SHELL_CAP_STEM_GAIN */
  XZ_SHELL_ACT_DECK_SELECT,  /* deck = the side (0: DECK 1 / 3, 1: DECK 2 / 4): that side's deck controls switch to
                               its other deck, as SHIFT pressed twice does (SHORTCUT DECK SELECT). Needs
                               XZ_SHELL_CAP_DECK_SELECT */
