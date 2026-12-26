@@ -95,6 +95,9 @@ int main(int argc,char **argv){
  for(int y=18;y<286;y+=3)for(int x=131;x<667;x+=5)assert(!covers(x,y));
  /* Nor is stock's bottom deck strip (BPM and its orange MASTER badge): no paint or patch of the mods reaches it. */
  for(int y=XZ_CLASSIC_HALF_PANEL_Y;y<480;y++)for(int x=0;x<800;x+=2)assert(!covers(x,y));
+ /* And none of 2 DECKS' rectangles is the mods' alone (xz_mods_overlay_owned_v1): every stock flip stays stock's. */
+ assert(xz_mods_overlay_owned_v1(r,XZ_MODS_OVERLAY_RECTS)==0);
+ assert(xz_mods_overlay_owned_v1(NULL,XZ_MODS_OVERLAY_RECTS)==0&&xz_mods_overlay_owned_v1(r,0)==0);
  /* LOAD ERR on MODS appears and goes: both frames report the band it changes. */
  xz_ui_notice_set(&async_notice,"LOAD FAILED",xz_game_milliseconds());scene("load notice");
  async_notice.text[0]=0;assert(paint("load notice gone",0)>0);
@@ -107,9 +110,33 @@ int main(int argc,char **argv){
  test_window=2;native_play=1;stock_repaint();paint("shortcut gone",0);assert(covers(350,226));
  /* Four decks, then 2 DECKS with each side on DECK 3 or 4. */
  mixer_on=1;xz_deck_layout_set(XZ_LAYOUT_FOUR);scene("four decks");assert(covers(799,479)&&covers(0,309)&&covers(129,22));
+ /* The band and the side column are the mods' alone: reported as owned with the bounds of their rectangles, on
+    a frame drawn with the UI lock free and on one drawn from the caches while it is busy. */
+ for(int busy=0;busy<2;busy++){
+  struct xz_mods_rect own[XZ_MODS_OVERLAY_RECTS];
+  assert(paint("four decks owned",busy)>0);
+  int n=xz_mods_overlay_rects_v1(r,XZ_MODS_OVERLAY_RECTS),owned=xz_mods_overlay_owned_v1(own,XZ_MODS_OVERLAY_RECTS);
+  assert(owned==2&&own[0].x1==0&&own[0].y1==XZ_CLASSIC_HALF_PANEL_Y&&own[0].x2==799&&own[0].y2==479);
+  assert(own[1].x1==XZ_CLASSIC_COLUMN_X&&own[1].y1==XZ_CLASSIC_COLUMN_Y&&own[1].x2==XZ_CLASSIC_COLUMN_X+XZ_CLASSIC_COLUMN_W-1&&
+         own[1].y2==XZ_CLASSIC_COLUMN_Y+XZ_CLASSIC_COLUMN_H-1);
+  for(int k=0;k<owned;k++){int same=0;for(int i=0;i<n;i++)same|=!memcmp(&own[k],&r[i],sizeof own[k]);assert(same);}
+  assert(xz_mods_overlay_owned_v1(own,1)==1); /* a short list is filled, never overrun */
+ }
  mixer_on=0;xz_deck_layout_set(XZ_LAYOUT_TWO);fixture_pair_paint=paint_halves;
- for(fixture_two_pair=1;fixture_two_pair<4;fixture_two_pair++)scene("pair");
+ for(fixture_two_pair=1;fixture_two_pair<4;fixture_two_pair++){
+  scene("pair");
+  /* Each side on DECK 3 or 4 owns its half of the bottom strip and of the column; a stock side owns nothing. */
+  struct xz_mods_rect own[XZ_MODS_OVERLAY_RECTS];int owned=xz_mods_overlay_owned_v1(own,XZ_MODS_OVERLAY_RECTS);
+  assert(owned==2*((int)(fixture_two_pair&1u)+(int)(fixture_two_pair>>1&1u)));
+  for(int k=0;k<owned;k+=2){
+   int side=fixture_two_pair==2u?1:k/2;
+   assert(own[k].x1==xz_classic_half_panel_x(side)&&own[k].x2==xz_classic_half_panel_x(side)+399&&own[k].y1==XZ_CLASSIC_HALF_PANEL_Y&&own[k].y2==479);
+   assert(own[k+1].x1==XZ_CLASSIC_COLUMN_X&&own[k+1].y1==xz_classic_column_half_y(side)&&
+          own[k+1].y2==xz_classic_column_half_y(side)+xz_classic_column_half_h(side)-1);
+  }
+ }
  fixture_two_pair=0;fixture_pair_paint=NULL;stock_repaint();paint("halves gone",0);assert(covers(799,479));
+ assert(xz_mods_overlay_owned_v1(r,XZ_MODS_OVERLAY_RECTS)==0); /* the frame that restored them owns nothing */
  assert(paint("halves gone",0)>0&&!covers(799,479));
  /* The browse header cells over a synthetic stock header (key_strip.c xz_browse_head_present). */
  native_play=0;stock_repaint();
@@ -128,6 +155,7 @@ int main(int argc,char **argv){
  touch.visible=1;__atomic_store_n(&visible,1,__ATOMIC_RELEASE);
  assert(xz_mods_render_v1(back,800,480,800,NULL)&&xz_mods_overlay_rects_v1(r,XZ_MODS_OVERLAY_RECTS)==-1);
  assert(!xz_mods_overlay_wave_v1(r));
+ assert(xz_mods_overlay_owned_v1(r,XZ_MODS_OVERLAY_RECTS)==0); /* nor does it own a rectangle */
  touch.visible=0;__atomic_store_n(&visible,0,__ATOMIC_RELEASE);stock_repaint();
  assert(xz_mods_render_v1(back,800,480,800,NULL)&&xz_mods_overlay_rects_v1(r,XZ_MODS_OVERLAY_RECTS)==-1);
  assert(xz_mods_render_v1(back,800,480,800,NULL)&&xz_mods_overlay_rects_v1(r,XZ_MODS_OVERLAY_RECTS)>0);

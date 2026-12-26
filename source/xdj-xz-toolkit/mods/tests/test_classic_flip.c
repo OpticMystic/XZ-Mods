@@ -40,7 +40,7 @@ static int framebuffer_presenter_started=1,primary_60hz_presenter_started;
 static void *mods_render=(void*)1;
 static uint32_t flip_count;
 static uint32_t classic_front_stale;
-static volatile uint32_t classic_paints,classic_patches,classic_restores,classic_touched;
+static volatile uint32_t classic_paints,classic_patches,classic_restores,classic_touched,classic_hidden,classic_clipped;
 /* The paint's cost on the stock interface thread (xz_directfb_hook.c classic_paint_cost): the model's clock here. */
 static uint64_t monotonic_us(void);
 static uint64_t paint_cost_us;static unsigned paint_cost_calls;
@@ -50,6 +50,7 @@ static volatile uint32_t classic_whole;
 static uint64_t flip_cost_us;static unsigned flip_cost_calls;
 static void classic_flip_cost(uint64_t began,uint64_t ended){assert(ended>=began);flip_cost_us+=ended-began;flip_cost_calls++;}
 static uint32_t classic_input_ms; /* the last touch event (xz_directfb_hook.c classic_input_seen) */
+static uint32_t stock_flipped_ms; /* stock's last CLASSIC flip (xz_directfb_hook.c, read by xz_stock_breath) */
 static uint32_t xz_kart_primary_display_proof_v1[16],diagnostic_primary_logged;
 static int diagnostic_primary_active(int o){(void)o;return 0;}
 static int diagnostic_writer_claim(unsigned w){(void)w;return 1;}
@@ -77,6 +78,15 @@ static int report(struct xz_mods_rect *out,int capacity){
  old_count=mods_count;memcpy(old_rect,mods_rect,sizeof old_rect);return n;
 }
 static xz_mods_overlay_rects_fn_v1 mods_overlay_rects=report;
+/* The rectangles the mods own (xz_mods_overlay_owned_v1): the four-deck band and side column, painted whole on
+   every paint as draw_mods_on_surface does for every rectangle here. owned_from: the first of them, 0 none. */
+static int owned_from;
+static int owned_report(struct xz_mods_rect *out,int capacity){
+ int n=0;if(!owned_from||unknown_extent)return 0;
+ for(int i=owned_from;i<mods_count;i++){assert(n<capacity);out[n++]=mods_rect[i];}
+ return n;
+}
+static xz_mods_overlay_owned_fn_v1 mods_overlay_owned=owned_report;
 static int wave_window(struct xz_mods_rect *r){*r=(struct xz_mods_rect){131,18,666,285};return wave_on;}
 static xz_mods_overlay_wave_fn_v1 mods_overlay_wave=wave_window;
 static int original_primary_flip(IDirectFBSurface *s,const DFBRegion *region,unsigned flags){
@@ -115,8 +125,8 @@ static void check_panel(const char *what){
   if(!ok){fprintf(stderr,"FAIL %s: panel %d,%d shows %04x (stock %04x, mods %d)\n",what,x,y,p,truth[y*W+x],in_mods(x,y));assert(0);}
  }
 }
-static void two_decks(void){mods_count=3;mods_rect[0]=box(0,0,800,18);mods_rect[1]=box(4,119,107,35);mods_rect[2]=box(4,262,107,35);}
-static void four_decks(void){mods_count=3;mods_rect[0]=box(0,0,800,18);mods_rect[1]=box(0,309,800,171);mods_rect[2]=box(0,22,130,287);}
+static void two_decks(void){mods_count=3;owned_from=0;mods_rect[0]=box(0,0,800,18);mods_rect[1]=box(4,119,107,35);mods_rect[2]=box(4,262,107,35);}
+static void four_decks(void){mods_count=3;owned_from=1;mods_rect[0]=box(0,0,800,18);mods_rect[1]=box(0,309,800,171);mods_rect[2]=box(0,22,130,287);}
 static void fresh(void){
  memset(buffers,0,sizeof buffers);memset(truth,0,sizeof truth);front=0;overlay_up=0;mods_draw=1;wave_on=0;unknown_extent=0;old_count=0;
  classic_front_stale=1;two_decks();now_us+=1000000;stock_whole(DSFLIP_BLIT);check_panel("start");now_us+=1000000;
@@ -164,6 +174,107 @@ int main(void){
  assert(xz_classic_flip_period(1000+XZ_CLASSIC_FLIP_ACTIVE_MS-1,1000)==XZ_CLASSIC_FLIP_PERIOD_MS);
  assert(xz_classic_flip_period(1000+XZ_CLASSIC_FLIP_ACTIVE_MS,1000)==XZ_CLASSIC_FLIP_IDLE_MS);
  assert(xz_classic_flip_period(900,1000)==XZ_CLASSIC_FLIP_IDLE_MS); /* a clock step back is not a touch */
+
+ /* Four decks: the band and the side column are the mods' alone, over stock's deck panels, where stock goes on
+    drawing both time counters in every frame. Those flips are dropped: no paint, no copy. The band is painted and
+    copied every OWNED period, the panel never shows stock under it, and nothing waits for a blank. A runtime
+    without the owned report (and this code before 2026-12-26) painted before each one: 120 paints a second. */
+ {
+  fresh();four_decks();now_us+=IDLE_US;stock_flip(box(700,60,20,20),DSFLIP_BLIT);check_panel("four decks");
+  struct rate four[6];
+  for(unsigned n=1;n<=5;n++){
+   uint32_t hidden=classic_hidden,touched=classic_touched;
+   four[n]=play(60,n,3000);check_panel("four decks play");
+   unsigned counters=n>=3?2u:n==2?1u:0u; /* play_frame: the second and third flips are the counters, inside the band */
+   printf("four decks, %u flips a frame: %.1f fps, %u paints a second, %u counter flips dropped\n",n,four[n].fps,four[n].paints,classic_hidden-hidden);
+   assert(!four[n].waits&&four[n].fps>61.0);
+   assert(four[n].paints<=33); /* at most one each OWNED period */
+   if(counters){
+    assert(four[n].paints>=24);                       /* the band's clocks still move thirty times a second */
+    assert(classic_hidden-hidden>=60u*counters-33u);  /* every counter flip but the ones a due paint took */
+    assert(classic_touched-touched<=33u);
+   }
+  }
+  /* The same play with the owned report absent: every counter flip repaints, as it did. */
+  mods_overlay_owned=NULL;now_us+=IDLE_US;stock_flip(box(700,60,20,20),DSFLIP_BLIT);
+  struct rate old=play(60,3,3000);check_panel("four decks, no owned report");
+  printf("four decks, 3 flips a frame, no owned report: %u paints a second\n",old.paints);
+  assert(old.paints>=110&&four[3].paints*3u<old.paints&&four[3].copied<old.copied);
+  mods_overlay_owned=owned_report;
+  /* One dropped flip: no call reaches DirectFB, nothing is painted or captured, the panel keeps the band. */
+  now_us+=IDLE_US;stock_flip(box(700,60,20,20),DSFLIP_BLIT);
+  unsigned p=paints,c=captures;uint32_t hidden=classic_hidden;
+  assert(stock_flip(box(100,350,120,40),DSFLIP_BLIT)==DFB_OK&&!call_count&&paints==p&&captures==c&&classic_hidden==hidden+1);
+  check_panel("counter under the band");
+  /* A region across the band's top edge: only the part above the band goes out, with no paint. */
+  uint32_t clipped=classic_clipped;
+  stock_flip(box(300,290,100,60),DSFLIP_BLIT);
+  assert(call_count==1&&!calls[0].whole&&calls[0].region.y1==290&&calls[0].region.y2==308&&calls[0].region.x1==300&&calls[0].region.x2==399);
+  assert(paints==p&&classic_clipped==clipped+1);check_panel("across the band's edge");
+  /* A region across the column's right edge: the part beside the column. */
+  stock_flip(box(100,100,100,50),DSFLIP_BLIT);
+  assert(call_count==1&&calls[0].region.x1==130&&calls[0].region.x2==199&&calls[0].region.y1==100&&calls[0].region.y2==149&&paints==p);
+  check_panel("across the column's edge");
+  /* The corner where band and column meet: both are taken out, the rest is still one rectangle. */
+  stock_flip(box(120,300,30,20),DSFLIP_BLIT);
+  assert(paints==p&&call_count==1&&calls[0].region.x1==130&&calls[0].region.x2==149&&calls[0].region.y1==300&&calls[0].region.y2==308);
+  check_panel("corner of band and column");
+  /* A region that also reaches a control the mods do not own is painted first, as before. */
+  stock_flip(box(100,350,120,40),DSFLIP_BLIT);assert(paints==p);
+  stock_flip(box(100,10,120,400),DSFLIP_BLIT);assert(paints==p+1);check_panel("top bar and band"); /* the top bar is a control */
+  /* A flip that waits for the blank is stock's pace: it is never dropped. */
+  p=paints;stock_flip(box(100,350,120,40),DSFLIP_BLIT|DSFLIP_WAITFORSYNC);
+  assert(call_count>=1&&paints==p+1&&(calls[0].flags&DSFLIP_WAITFORSYNC)==DSFLIP_WAITFORSYNC);check_panel("waiting flip under the band");
+  /* The whole surface is never dropped, and after a paint that failed nothing is. */
+  p=paints;stock_whole(DSFLIP_BLIT);assert(paints==p+1&&call_count>=1&&calls[0].whole);check_panel("whole under the band");
+  mods_draw=0;now_us+=IDLE_US;stock_flip(box(700,60,20,20),DSFLIP_BLIT);hidden=classic_hidden;
+  stock_flip(box(100,350,120,40),DSFLIP_BLIT);assert(call_count==1&&classic_hidden==hidden);
+  mods_draw=1;stock_flip(box(100,350,120,40),DSFLIP_BLIT);check_panel("after a failed paint");
+  /* The band going away (2 DECKS again): its rectangle is restored and copied, and counter flips reach the panel. */
+  two_decks();now_us+=IDLE_US;stock_flip(box(700,60,20,20),DSFLIP_BLIT);now_us+=IDLE_US;stock_flip(box(700,60,20,20),DSFLIP_BLIT);
+  hidden=classic_hidden;stock_flip(box(100,350,120,40),DSFLIP_BLIT);
+  assert(call_count==1&&classic_hidden==hidden&&calls[0].region.x1==100&&calls[0].region.y2==389);check_panel("two decks again");
+  /* The rules themselves. */
+  struct xz_classic_flip s={.count=-1};
+  struct xz_mods_rect r[3]={{0,0,799,17},{0,309,799,479},{0,22,129,308}},own[2]={{0,309,799,479},{0,22,129,308}};
+  struct xz_mods_rect in={100,350,219,389},q;
+  q=in;assert(xz_classic_flip_outside(&s,&q)==1); /* nothing painted yet */
+  xz_classic_flip_paint_done(&s,1,r,3,1000);q=in;assert(xz_classic_flip_outside(&s,&q)==1&&!s.owned); /* none owned */
+  assert(xz_classic_flip_cadence(&s,1000,0)==XZ_CLASSIC_FLIP_IDLE_MS);
+  xz_classic_flip_own(&s,own,2);assert(s.owned==6u);q=in;assert(xz_classic_flip_outside(&s,&q)==0);
+  assert(xz_classic_flip_cadence(&s,1000,0)==XZ_CLASSIC_FLIP_OWNED_MS&&xz_classic_flip_cadence(&s,1000,1000)==XZ_CLASSIC_FLIP_PERIOD_MS);
+  q=(struct xz_mods_rect){0,300,799,479};assert(xz_classic_flip_outside(&s,&q)==2&&q.y1==300&&q.y2==308&&q.x1==130&&q.x2==799);
+  q=(struct xz_mods_rect){0,400,799,500};assert(xz_classic_flip_outside(&s,&q)==1); /* not a valid panel region: left alone */
+  q=(struct xz_mods_rect){200,100,300,200};assert(xz_classic_flip_outside(&s,&q)==1&&q.x1==200);
+  /* An owned rectangle that covers neither a whole side of the region nor all of it leaves no single rectangle:
+     the region stays, and the flip repaints first. */
+  {
+   struct xz_classic_flip h={.count=-1};struct xz_mods_rect half[2]={{0,0,799,17},{0,309,399,479}};
+   xz_classic_flip_paint_done(&h,1,half,2,1000);xz_classic_flip_own(&h,half+1,1);assert(h.owned==2u);
+   q=(struct xz_mods_rect){300,300,500,389};assert(xz_classic_flip_outside(&h,&q)==1&&q.x1==300&&q.y1==300&&q.x2==500&&q.y2==389);
+   assert(xz_classic_flip_touches(&h,&q));
+   q=(struct xz_mods_rect){300,350,500,389};assert(xz_classic_flip_outside(&h,&q)==2&&q.x1==400&&q.x2==500&&q.y1==350);
+   q=(struct xz_mods_rect){20,320,380,470};assert(xz_classic_flip_outside(&h,&q)==0);
+  }
+  /* An owned rectangle the paint did not report with those bounds is not owned; a later paint forgets them. */
+  struct xz_mods_rect other[1]={{0,310,799,479}};xz_classic_flip_own(&s,other,1);assert(!s.owned);
+  xz_classic_flip_own(&s,own,2);assert(s.owned==6u);xz_classic_flip_paint_done(&s,1,r,3,1100);assert(!s.owned);
+  xz_classic_flip_own(&s,own,2);xz_classic_flip_paint_done(&s,0,NULL,0,1200);q=in;assert(!s.owned&&xz_classic_flip_outside(&s,&q)==1);
+  xz_classic_flip_paint_done(&s,1,r,-1,1300);xz_classic_flip_own(&s,own,2);assert(!s.owned); /* unknown extent */
+  xz_classic_flip_own(&s,NULL,2);assert(!s.owned);
+  puts("PASS four decks: stock's flips under the band and column are dropped or cut to what shows, the band repaints 30 times a second instead of on every counter flip");
+ }
+
+ /* Every CLASSIC flip, dropped ones too, tells xz_stock_breath that stock is publishing its own frames; a flip
+    held back for MODERN or MODS does not (stock_frame_pace rests the thread there). */
+ {
+  fresh();four_decks();now_us+=IDLE_US;stock_flip(box(700,60,20,20),DSFLIP_BLIT);
+  stock_flipped_ms=0;now_us+=3000;uint32_t at=wallclock_ms();stock_flip(box(200,60,50,50),DSFLIP_BLIT);assert(stock_flipped_ms==at);
+  now_us+=3000;at=wallclock_ms();uint32_t hidden=classic_hidden;
+  stock_flip(box(100,350,120,40),DSFLIP_BLIT);assert(classic_hidden==hidden+1&&stock_flipped_ms==at);
+  overlay_up=1;now_us+=50000;stock_flip(box(200,60,50,50),DSFLIP_BLIT);assert(stock_flipped_ms==at);overlay_up=0;
+  two_decks();
+ }
 
  /* A region away from every control: stock's own call, untouched, with no paint and no capture. */
  fresh();stock_flip(box(0,0,800,18),DSFLIP_BLIT);unsigned p=paints,c=captures;

@@ -37,6 +37,11 @@ typedef int (*xz_mods_overlay_rects_fn_v1)(struct xz_mods_rect *out, int capacit
 /* Optional, lock-free: 1 while the mods draw into the stock waveform window (stem rows, DECK 3/4 lanes); *out is
    that window. */
 typedef int (*xz_mods_overlay_wave_fn_v1)(struct xz_mods_rect *out);
+/* Optional, same thread as the render, after xz_mods_overlay_rects_v1: those of its rectangles that are the mods'
+   alone. The last frame painted every pixel of each from the mods' own model and every later frame does so again
+   (the four-deck band and side column, a DECK 3/4 half over its stock deck panel), so nothing stock draws inside
+   one is meant to reach the panel. Returns their count, 0 when there is none. A runtime without it owns none. */
+typedef int (*xz_mods_overlay_owned_fn_v1)(struct xz_mods_rect *out, int capacity);
 
 /* Optional counters, read by the receiver for its statistics line only (/tmp/xz_directfb_stats): what the mods' work
    costs the stock interface thread in CLASSIC. uint32_t arrays, word 0 a version of 1.
@@ -56,7 +61,14 @@ typedef int (*xz_mods_overlay_wave_fn_v1)(struct xz_mods_rect *out);
    microseconds, [3] the longest, which the receiver clears each second, [4] the summed microseconds of the
    waveform locks. The line shows classic_wave=[1]/[2]/[3]/[4].
    The receiver's own classic_paint_us and classic_paint_max_us are the paints of the controls and the flips of
-   their rectangles (stock's flip of its own region is not counted). */
+   their rectangles (stock's flip of its own region is not counted).
+   Since 2026-12-26, also the receiver's own: classic_hidden=dropped/cut, stock flips that lay inside a rectangle
+   the mods own (xz_mods_overlay_owned_v1) and were dropped, and those cut down to the part outside one. In the
+   play frame of tests/test_classic_flip.c (two counter flips a frame under the four-deck band) dropped is about
+   100 a second and classic_paints 27; before, each was a classic_touched paint, 120 a second. Not measured on a
+   unit. 0/0 in 2 DECKS with both sides on decks 1 and 2.
+   breaths_spared beside stock_breaths: the 1 ms event-loop rests not taken because stock was publishing CLASSIC
+   frames. While a deck plays in CLASSIC, stock_breaths is 0 and breaths_spared about 45; in MODERN it is 0. */
 
 /* Optional mod exports, resolved dynamically. Zero from render means no draw. */
 int xz_mods_visible_v1(void);
@@ -67,6 +79,7 @@ int xz_mods_takeover_v1(void);
 int xz_mods_full_frame_v1(void);
 int xz_mods_overlay_rects_v1(struct xz_mods_rect *out, int capacity);
 int xz_mods_overlay_wave_v1(struct xz_mods_rect *out);
+int xz_mods_overlay_owned_v1(struct xz_mods_rect *out, int capacity);
 /* Optional transactional full-PLAY pipeline. No ABI change to render_v1. */
 struct xz_pipeline_request_v1 { uint32_t version,size,token,epoch; uint64_t target_wall_us; };
 typedef int (*xz_mods_pipeline_eligible_fn_v1)(void);

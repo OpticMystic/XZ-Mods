@@ -131,6 +131,9 @@ static uint32_t classic_front_stale = 1;
 static volatile uint32_t classic_paints, classic_patches, classic_restores; /* in the stats window */
 static volatile uint32_t classic_touched; /* of classic_paints: stock's region reached a painted control */
 static volatile uint32_t classic_whole;   /* stock flips of its whole surface: a redraw of the whole screen */
+/* Stock flips that lay inside a rectangle the mods own (the four-deck band, a DECK 3/4 half): dropped, with no paint
+ * and no copy; and those cut down to the part outside one. Before 2026-12-26 each was a classic_touched paint. */
+static volatile uint32_t classic_hidden, classic_clipped;
 /* The time stock's own flips took in the stats window, and the longest: its wait for the blank and for the
  * framebuffer's lock (vsync_waiter holds that lock before every blank) are inside it; the mods' paints are not. */
 static volatile uint32_t classic_flip_us, classic_flip_max_us;
@@ -174,6 +177,7 @@ static uint32_t stock_frame_floor_us = XZ_STOCK_FRAME_FLOOR_US;
 static uint64_t monotonic_us(void);
 static uint64_t stock_rested_us;          /* stock interface thread only: when it last slept here */
 static volatile uint32_t stock_breaths;   /* rests taken from the event loop in the stats window */
+static volatile uint32_t stock_breaths_spared; /* rests not taken there because stock was publishing CLASSIC frames */
 static void stock_frame_pace(void) {
     static uint64_t previous; /* stock interface thread only */
     uint32_t floor = __atomic_load_n(&stock_frame_floor_us, __ATOMIC_ACQUIRE);
@@ -185,11 +189,27 @@ static void stock_frame_pace(void) {
 }
 /* Pacing above only runs when the stock thread draws a frame. If it loops through its event dispatch without
  * drawing (for example while it waits on a device removal), this gives the core 1 ms in every 20 ms so kernel
- * work for that core still runs. The runtime calls it from the stock event hook. */
+ * work for that core still runs. The runtime calls it from the stock event hook.
+ *
+ * Not while stock publishes its own frames in CLASSIC. There its flips reach DirectFB and it keeps its own frame
+ * clock, as the unmodded player does; stock_frame_pace never runs (classic_primary_flip returns before it), so
+ * stock_rested_us never moved and this slept 1 ms in every 20 ms of every CLASSIC frame, about 47 times a second,
+ * before the event stock was about to handle: a sleep the unmodded player does not take, on the thread that draws
+ * the waveform. A stock thread that stops publishing (the loop this is for) is rested again XZ_STOCK_BREATH_FLIP_MS
+ * after its last flip. */
+#ifndef XZ_STOCK_BREATH_FLIP_MS
+#define XZ_STOCK_BREATH_FLIP_MS 100u
+#endif
+static uint32_t stock_flipped_ms; /* stock interface thread only: its last CLASSIC flip (wallclock_ms), 0 none */
 void xz_stock_breath(void) {
     if (!__atomic_load_n(&stock_frame_floor_us, __ATOMIC_ACQUIRE)) return;
     uint64_t now = monotonic_us();
     if (now >= stock_rested_us && now - stock_rested_us < 20000u) return;
+    /* monotonic_us and wallclock_ms read the same clock: this is wallclock_ms() without a second call. */
+    if (stock_flipped_ms && (uint32_t)((uint32_t)(now / 1000u) - stock_flipped_ms) < XZ_STOCK_BREATH_FLIP_MS) {
+        stock_breaths_spared += 1;
+        return;
+    }
     usleep(1000);
     stock_rested_us = monotonic_us();
     stock_breaths += 1;
@@ -234,6 +254,7 @@ static xz_mods_native_style_fn_v1 mods_native_style;
 static xz_mods_full_frame_fn_v1 mods_full_frame;
 static xz_mods_overlay_rects_fn_v1 mods_overlay_rects;
 static xz_mods_overlay_wave_fn_v1 mods_overlay_wave;
+static xz_mods_overlay_owned_fn_v1 mods_overlay_owned;
 static unsigned (*mods_stock_counter_mask)(void);
 /* Optional counters the mods keep of their work on the stock interface thread in CLASSIC (ui_runtime.c
  * xz_mods_classic_cost_v1, ui/native_wave_runtime.c xz_native_wave_cost_v1): read here, for the stats line only. */
@@ -425,6 +446,7 @@ static void resolve_mods_bridge(void) {
     mods_full_frame = (xz_mods_full_frame_fn_v1)dlsym(RTLD_DEFAULT, "xz_mods_full_frame_v1");
     mods_overlay_rects = (xz_mods_overlay_rects_fn_v1)dlsym(RTLD_DEFAULT, "xz_mods_overlay_rects_v1");
     mods_overlay_wave = (xz_mods_overlay_wave_fn_v1)dlsym(RTLD_DEFAULT, "xz_mods_overlay_wave_v1");
+    mods_overlay_owned = (xz_mods_overlay_owned_fn_v1)dlsym(RTLD_DEFAULT, "xz_mods_overlay_owned_v1");
     mods_stock_counter_mask=(unsigned(*)(void))dlsym(RTLD_DEFAULT,"xz_mods_stock_counter_mask_v1");
     mods_classic_cost = (uint32_t *)dlsym(RTLD_DEFAULT, "xz_mods_classic_cost_v1");
     if (mods_classic_cost && (mods_classic_cost[0] != 1u || mods_classic_cost[1] < 7u)) mods_classic_cost = NULL;
@@ -695,7 +717,7 @@ static void write_runtime_stats_if_due(void) {
     length = snprintf(
         line,
         sizeof(line),
-        "window_ms=%ld flip_hz=%.1f framebuffer_present_hz=%.1f present_interval_min_ms=%.2f present_interval_max_ms=%.2f preview_draw_hz=%.1f preview_frame_hz=%.1f filmstrip_draw_hz=%.1f tick_hz=%.1f preview=%ux%u asset=%ux%u scroll=%.2f vsync=%s vsync_hz=%.1f present_late=%u timer_ticks=%u missed_vsync=%u present_skipped=%u present_hist=%u/%u/%u/%u/%u late_admitted=%u late_admit_max_us=%u late_limit_us=%u stock_floor_us=%u stock_breaths=%u classic_paints=%u classic_patches=%u classic_restores=%u classic_touched=%u classic_paint_us=%u classic_paint_max_us=%u classic_wave=%u/%u/%u/%u classic_refresh=%u/%u/%u/%u/%u classic_master=%u/%u classic_hold=%u/%u classic_whole=%u classic_flip=%u/%u\n",
+        "window_ms=%ld flip_hz=%.1f framebuffer_present_hz=%.1f present_interval_min_ms=%.2f present_interval_max_ms=%.2f preview_draw_hz=%.1f preview_frame_hz=%.1f filmstrip_draw_hz=%.1f tick_hz=%.1f preview=%ux%u asset=%ux%u scroll=%.2f vsync=%s vsync_hz=%.1f present_late=%u timer_ticks=%u missed_vsync=%u present_skipped=%u present_hist=%u/%u/%u/%u/%u late_admitted=%u late_admit_max_us=%u late_limit_us=%u stock_floor_us=%u stock_breaths=%u classic_paints=%u classic_patches=%u classic_restores=%u classic_touched=%u classic_paint_us=%u classic_paint_max_us=%u classic_wave=%u/%u/%u/%u classic_refresh=%u/%u/%u/%u/%u classic_master=%u/%u classic_hold=%u/%u classic_whole=%u classic_flip=%u/%u classic_hidden=%u/%u breaths_spared=%u\n",
         elapsed_ms,
         (double)flip_count * 1000.0 / (double)elapsed_ms,
         (double)framebuffer_present_count * 1000.0 / (double)elapsed_ms,
@@ -735,7 +757,10 @@ static void write_runtime_stats_if_due(void) {
         classic_cost_window(mods_hold_cost, 9u, 10), classic_cost_window(mods_hold_cost, 10u, 11),
         __atomic_exchange_n(&classic_whole, 0u, __ATOMIC_RELAXED),
         __atomic_exchange_n(&classic_flip_us, 0u, __ATOMIC_RELAXED),
-        __atomic_exchange_n(&classic_flip_max_us, 0u, __ATOMIC_RELAXED)
+        __atomic_exchange_n(&classic_flip_max_us, 0u, __ATOMIC_RELAXED),
+        __atomic_exchange_n(&classic_hidden, 0u, __ATOMIC_RELAXED),
+        __atomic_exchange_n(&classic_clipped, 0u, __ATOMIC_RELAXED),
+        stock_breaths_spared
     );
     if (length < 0) return;
     if ((size_t)length >= sizeof(line)) length = (int)sizeof(line) - 1;
@@ -757,6 +782,7 @@ static void write_runtime_stats_if_due(void) {
     present_late_admitted = 0;
     present_late_admit_max_us = 0;
     stock_breaths = 0;
+    stock_breaths_spared = 0;
     memset((void *)present_hist, 0, sizeof(present_hist));
     present_interval_min_ms = 0.0f;
     present_interval_max_ms = 0.0f;
@@ -1733,10 +1759,26 @@ static DFBResult classic_primary_flip(IDirectFBSurface *thiz, const DFBRegion *r
         }
     }
     uint32_t now = wallclock_ms();
-    uint32_t period = xz_classic_flip_period(now, __atomic_load_n(&classic_input_ms, __ATOMIC_ACQUIRE));
+    stock_flipped_ms = now ? now : 1u; /* stock is publishing its own frames: xz_stock_breath leaves it alone */
+    uint32_t period = xz_classic_flip_cadence(&state, now, __atomic_load_n(&classic_input_ms, __ATOMIC_ACQUIRE));
     int restore = __atomic_exchange_n(&classic_front_stale, 0u, __ATOMIC_ACQ_REL) != 0;
     int drawn = 0;
     DFBResult result;
+    if (bounds && !restore && state.owned && (uint32_t)(now - state.painted_ms) < period) {
+        /* Stock drew under a rectangle the mods own and no paint is due: that part has nothing to show. */
+        struct xz_mods_rect left = stock;
+        int outside = xz_classic_flip_outside(&state, &left);
+        if (!outside && !(flags & DSFLIP_WAIT)) { /* a flip that waits for the blank keeps its wait */
+            __atomic_fetch_add(&classic_hidden, 1u, __ATOMIC_RELAXED);
+            return DFB_OK;
+        }
+        if (outside == 2) {
+            stock = left;
+            grown = (DFBRegion){ stock.x1, stock.y1, stock.x2, stock.y2 };
+            region = &grown;
+            __atomic_fetch_add(&classic_clipped, 1u, __ATOMIC_RELAXED);
+        }
+    }
     if (restore || xz_classic_flip_paints(&state, bounds, now, period)) {
         uint64_t paint_began = monotonic_us();
         if (state.painted && state.count >= 0 && xz_classic_flip_touches(&state, bounds))
@@ -1749,6 +1791,10 @@ static DFBResult classic_primary_flip(IDirectFBSurface *thiz, const DFBRegion *r
             return DFB_OK;
         }
         xz_classic_flip_paint_done(&state, drawn, rects, drawn ? mods_overlay_rects(rects, XZ_MODS_OVERLAY_RECTS) : 0, now);
+        if (drawn && mods_overlay_owned) {
+            struct xz_mods_rect owned[XZ_MODS_OVERLAY_RECTS];
+            xz_classic_flip_own(&state, owned, mods_overlay_owned(owned, XZ_MODS_OVERLAY_RECTS));
+        }
         __atomic_fetch_add(&classic_paints, 1u, __ATOMIC_RELAXED);
         classic_paint_cost(paint_began, monotonic_us());
     }
