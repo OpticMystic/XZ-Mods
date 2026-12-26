@@ -4921,6 +4921,12 @@ static int preread_goes(const struct deck *d,const struct gone_stick *g){
  if(!t)return 0;
  return (g->port&&t->source==g->slot)||xz_usb_on_stick(t->path,gone_prefix(g));
 }
+/* Before a drain: the loader has closed the track when that returns, and opens it again only without the hold. */
+static int preread_hold(struct deck *d,const struct gone_stick *g){
+ if(!preread_goes(d,g))return 0;
+ atomic_store_explicit(&d->preread.track->hold,1,memory_order_release);
+ return 1;
+}
 /* The deck plays on as an Emergency Loop: it was in one (a read of the going stick failed first), or the stick was
    pulled under a playing deck that has no complete RAM copy. The loop is in memory, so every file of the track goes
    as at a LOAD. Audio runs: nothing here waits for the loader, whose open files on a pulled stick end by themselves;
@@ -4935,7 +4941,7 @@ static int loops_on(struct xz_xp_players *p,struct deck *d,const struct gone_sti
   }
   if(!emergency_loop(p,d))return 0;
  }
- if(preread_goes(d,g))atomic_store_explicit(&d->preread.track->hold,1,memory_order_release);
+ (void)preread_hold(d,g);
  if(load_goes(p,d,g))cancel_loader(p,d); /* a LOAD from another stick goes on: it ends this loop */
  if(p->ram.invalidate)p->ram.invalidate(p->ram.context,(unsigned)d->index);
  retire_reader(p,d);
@@ -4950,11 +4956,7 @@ static void source_gone(struct xz_xp_players *p,struct deck *d,uint32_t now){
    if(p->release_answer)p->release_answer(p->release_context,d->index,g->slot,g->stop,XZ_XP_RELEASE_LOOPED);
    continue;
   }
-  /* Before the drain: the loader has closed the track when it returns, and opens it again only without the hold. */
-  if(preread_goes(d,g)){
-   atomic_store_explicit(&d->preread.track->hold,1,memory_order_release);
-   held=1;
-  }
+  if(preread_hold(d,g))held=1;
   if(held||load_goes(p,d,g)){
    if(!dropped&&xz_extra_thread_load_priority){xz_extra_thread_load_priority(1,scheduling);dropped=1;}
    cancel_and_drain_loader(p,d);
