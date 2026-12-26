@@ -201,11 +201,17 @@ static void plate_modes(void){
   case 13:d.source=2;break;
   case 14:snprintf(d.artist,sizeof d.artist,"Someone Else");break;
   case 15:d.pad_mode=XZ_EXTRA_PAD_BEAT_JUMP;break;
-  default:d.tempo_x100=-333;break;
+  default:d.bpm_x100=12340;break;
   }
   draw_lane(&d);
   if(!changed_in(0,PLATE,0,63)){fprintf(stderr,"mode change %d drew nothing\n",change);assert(0);}
  }
+ /* Pitch/tempo scales the real-time waveform axis as well as updating the plate's tempo readout. */
+ d=base;keep(&d);d.tempo_x100=-333;draw_lane(&d);
+ assert(changed_in(0,536,0,63)>100);
+ {unsigned right_changed=0;
+  for(unsigned r=0;r<64;r++)for(unsigned x=PLATE;x<536;x++)right_changed+=at(0,r,x)!=copy[r*STRIDE+x];
+  assert(right_changed>100);}
  /* Never a guess: with their bits clear, hidden key, source, artist, range, QUANTIZE, VINYL and MT draw nothing. */
  d=base;d.known&=~(K(KEY)|K(SOURCE)|K(ARTIST)|K(TEMPO_RANGE)|K(QUANTIZE)|K(VINYL)|K(MASTER_TEMPO));keep(&d);
  snprintf(d.key,sizeof d.key,"3B");d.source=2;snprintf(d.artist,sizeof d.artist,"Hidden");d.tempo_range=100;

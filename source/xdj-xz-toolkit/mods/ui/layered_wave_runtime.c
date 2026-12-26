@@ -72,17 +72,37 @@ static _Thread_local long frame_began;
    Near a track's start or end the stock clamps one side, which only shortens that side's span, so
    the zoom is the longer side. Background mode 1 (grey) until a frame is seen. */
 static const unsigned zoom_x[3]={0,268,WIDTH-1};
-static _Thread_local struct {uint32_t first[2][3];uint8_t seen[2];} zoom;
-static uint32_t zoom_column_us,zoom_background=1;
+static _Thread_local struct {uint32_t first[2][3];float scale[2];uint8_t seen[2];} zoom;
+static uint32_t zoom_column_us,zoom_background=1,zoom_deck_ns[2],zoom_playhead_sample[2];
+static unsigned zoom_seen_mask,zoom_playhead_mask;
 static void zoom_fold(void){
+ unsigned seen_mask=0,ph_mask=0;
  for(unsigned d=0;d<2;d++){
   const uint32_t *f=zoom.first[d];
+  if(zoom.seen[d]&2u){
+   __atomic_store_n(&zoom_playhead_sample[d],f[1],__ATOMIC_RELAXED);
+   ph_mask|=1u<<d;
+  }
   if(zoom.seen[d]!=7||f[1]<f[0]||f[2]<f[1]||f[2]-f[0]>150u*600u)continue;
   uint32_t a=(uint32_t)((uint64_t)(f[1]-f[0])*1000000u/150u/(zoom_x[1]-zoom_x[0]));
   uint32_t b=(uint32_t)((uint64_t)(f[2]-f[1])*1000000u/150u/(zoom_x[2]-zoom_x[1]));
   if(a<b)a=b;
   if(a)__atomic_store_n(&zoom_column_us,a,__ATOMIC_RELAXED);
+  uint64_t sa=(uint64_t)(f[1]-f[0])*(zoom_x[2]-zoom_x[1]);
+  uint64_t sb=(uint64_t)(f[2]-f[1])*(zoom_x[1]-zoom_x[0]);
+  double spc=sa>=sb?(double)(f[1]-f[0])/(double)(zoom_x[1]-zoom_x[0]):(double)(f[2]-f[1])/(double)(zoom_x[2]-zoom_x[1]);
+  if(zoom.scale[d]>=0.25f&&zoom.scale[d]<=64.0f){
+   double diff=(double)zoom.scale[d]-spc;if(diff<0)diff=-diff;
+   if(diff<=0.02)spc=(double)zoom.scale[d];
+  }
+  uint32_t ns=spc>0.0?(uint32_t)(spc*(1000000000.0/150.0)+0.5):0;
+  if(ns){
+   __atomic_store_n(&zoom_deck_ns[d],ns,__ATOMIC_RELAXED);
+   seen_mask|=1u<<d;
+  }
  }
+ if(seen_mask)__atomic_store_n(&zoom_seen_mask,seen_mask,__ATOMIC_RELAXED);
+ __atomic_store_n(&zoom_playhead_mask,ph_mask,__ATOMIC_RELAXED);
  memset(&zoom,0,sizeof(zoom));
 }
 static long now_us(void){struct timeval t;gettimeofday(&t,NULL);return t.tv_sec*1000000L+t.tv_usec;}
@@ -330,6 +350,16 @@ void xz_layered_wave_view(uint32_t *column_us,unsigned *background){
  if(column_us)*column_us=__atomic_load_n(&zoom_column_us,__ATOMIC_RELAXED);
  if(background)*background=__atomic_load_n(&zoom_background,__ATOMIC_RELAXED);
 }
+void xz_layered_wave_deck_view(struct xz_layered_wave_deck_zoom *out){
+ if(!out)return;
+ for(unsigned d=0;d<2;d++){
+  out->column_ns[d]=__atomic_load_n(&zoom_deck_ns[d],__ATOMIC_RELAXED);
+  out->playhead_sample[d]=__atomic_load_n(&zoom_playhead_sample[d],__ATOMIC_RELAXED);
+ }
+ out->seen_mask=__atomic_load_n(&zoom_seen_mask,__ATOMIC_RELAXED);
+ out->playhead_mask=__atomic_load_n(&zoom_playhead_mask,__ATOMIC_RELAXED);
+ out->background=__atomic_load_n(&zoom_background,__ATOMIC_RELAXED);
+}
 const struct xz_layered_col *xz_layered_wave_drawn(unsigned deck,struct xz_layered_data *look){
  if(deck>=2||!drawn.any)return NULL;
  if(look)*look=drawn.look[deck];
@@ -380,7 +410,7 @@ static void XZ_WAVE_ABI column(unsigned deck,unsigned x,unsigned first,unsigned 
  stock_column(deck,x,first,end,bg,scale);
  if(deck<2&&end>first&&native_columns[deck]<WIDTH)native_columns[deck]++;
  if(deck<2)for(unsigned k=0;k<3;k++)if(x==zoom_x[k]){
-  zoom.first[deck][k]=first;zoom.seen[deck]|=(uint8_t)(1u<<k);
+  zoom.first[deck][k]=first;zoom.scale[deck]=scale;zoom.seen[deck]|=(uint8_t)(1u<<k);
   __atomic_store_n(&zoom_background,bg,__ATOMIC_RELAXED);
  }
  if(!frame.active||deck>=2||!frame.deck[deck]||x>=WIDTH)return;
