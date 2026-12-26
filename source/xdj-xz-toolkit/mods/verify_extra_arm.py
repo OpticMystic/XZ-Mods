@@ -39,12 +39,12 @@ def main():
     for name, sources, flags in (
         ("stretch", [ROOT / "test_extra_stretch.c"], ["-mfloat-abi=softfp", "-mfpu=vfpv3"]),
         ("aiff", [ROOT / "audio/tests/test_aiff.c"], []),
-        ("seek", [args.build / "stem-media-vfp.o", ROOT / "audio/stem_mp3.c",
-                  ROOT / "audio/stem_decode.c", ROOT / "audio/tests/test_media_seek.c"], []),
-        ("player", [reference, args.build / "stem-media-vfp.o",
+        ("seek", [args.build / "stem-media-vfp.o", ROOT / "xz_emutls.c", ROOT / "audio/stem_mp3.c",
+                  ROOT / "audio/stem_decode.c", ROOT / "audio/tests/test_media_seek.c"], ["-DXZ_EMUTLS_ARENA=0x10000"]),
+        ("player", [reference, args.build / "stem-media-vfp.o", ROOT / "xz_emutls.c",
                     *[ROOT / name for name in ("key/keyshift.c", "key/music.c", "key/control.c", "deck_select.c", "anlz_extra.c", "shell_analysis.c", "ui/layered_wave_source.c",
                                                "ui/layered_wave.c", "audio/stem_mp3.c",
-                                               "audio/stem_decode.c", "test_extra_player.c")]], []),
+                                               "audio/stem_decode.c", "test_extra_player.c")]], ["-DXZ_EMUTLS_ARENA=0x10000"]),
     ):
         binary = args.output / name
         subprocess.run([*base, *flags, *map(str, sources), "-lm", "-o", str(binary)], check=True)

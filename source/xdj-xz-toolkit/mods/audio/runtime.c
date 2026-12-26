@@ -67,7 +67,28 @@ struct deck_state {
     struct xz126_deck_source live_source;
 };
 static struct deck_state decks[DECKS];
-static _Thread_local struct xz_audio_batch *source_batch;
+/* The batch the calling thread is inside, or NULL. Not a thread-local: this library can be loaded into a player that
+ * is already running, and there the first touch of a thread-local allocates memory, here on the audio thread. A
+ * thread that finds no free seat plays without a batch: stream_hook then takes the publication itself. */
+#define BATCH_SEATS 4
+static struct { uintptr_t owner; struct xz_audio_batch *batch; } batch_seat[BATCH_SEATS];
+static struct xz_audio_batch *current_batch(void){
+    uintptr_t self=(uintptr_t)pthread_self();
+    for(unsigned i=0;i<BATCH_SEATS;i++)if(__atomic_load_n(&batch_seat[i].owner,__ATOMIC_ACQUIRE)==self)return batch_seat[i].batch;
+    return NULL;
+}
+static void set_current_batch(struct xz_audio_batch *batch){
+    uintptr_t self=(uintptr_t)pthread_self(),none;
+    for(unsigned i=0;i<BATCH_SEATS;i++)if(__atomic_load_n(&batch_seat[i].owner,__ATOMIC_ACQUIRE)==self){
+        batch_seat[i].batch=batch;
+        if(!batch)__atomic_store_n(&batch_seat[i].owner,0,__ATOMIC_RELEASE);
+        return;
+    }
+    for(unsigned i=0;batch&&i<BATCH_SEATS;i++){
+        none=0;
+        if(__atomic_compare_exchange_n(&batch_seat[i].owner,&none,self,0,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED)){batch_seat[i].batch=batch;return;}
+    }
+}
 static pthread_mutex_t control_mutex = XZ_MUTEX_INITIALIZER;
 static pthread_mutex_t lifecycle_mutex = XZ_MUTEX_INITIALIZER;
 /* Wakes the stem worker (normal priority). The load and unload hooks run on the stock Player threads
@@ -145,7 +166,7 @@ static void release(struct deck_state *deck)
     __atomic_fetch_sub(&deck->users, 1, __ATOMIC_SEQ_CST);
 }
 void xz_audio_batch_begin(int index,int32_t position,struct xz_audio_batch *batch){
-    memset(batch,0,sizeof(*batch));batch->previous=source_batch;source_batch=batch;
+    memset(batch,0,sizeof(*batch));batch->previous=current_batch();set_current_batch(batch);
     if(index<0||index>=DECKS||!__atomic_load_n(&running,__ATOMIC_ACQUIRE)||
        !__atomic_load_n(&enabled,__ATOMIC_ACQUIRE))return;
     struct deck_state *deck=&decks[index];
@@ -156,7 +177,7 @@ void xz_audio_batch_begin(int index,int32_t position,struct xz_audio_batch *batc
     batch->deck=deck;batch->publication=p;batch->generation=gen;
 }
 void xz_audio_batch_end(struct xz_audio_batch *batch){
-    source_batch=batch->previous;
+    set_current_batch(batch->previous);
     if(batch->publication)release(batch->deck);
     batch->publication=NULL;
 }
@@ -540,6 +561,7 @@ static uint32_t stream_hook(void *self, int32_t position, void *buffer, uint32_t
         __atomic_load_n(&enabled, __ATOMIC_ACQUIRE) && self && buffer &&
         frames && frames <= 65536) {
         if(!reader)reader = native_word((uint32_t)(uintptr_t)self + 4);
+        struct xz_audio_batch *source_batch=current_batch();
         if(source_batch&&source_batch->publication){
             struct publication *candidate=source_batch->publication;struct deck_state *owner=source_batch->deck;
             if(candidate->reader==reader&&candidate->generation==__atomic_load_n(&owner->generation,__ATOMIC_SEQ_CST)&&

@@ -19,6 +19,10 @@ from shell.shell_sources import SHELL_SOURCES
 
 ROOT = pathlib.Path(__file__).resolve().parent
 
+# No PT_TLS segment (xz_emutls.c), so that the library can also be loaded into a running player.
+ATTACHABLE = ["-femulated-tls"]
+EMUTLS_VARIABLES = 96  # VARIABLES in xz_emutls.c
+
 
 def player_defines(args) -> list[str]:
     """Keep the separate player object and shared build on one profile."""
@@ -272,6 +276,8 @@ def inspect(path: pathlib.Path) -> dict:
         if elf["e_type"] == "ET_DYN" and not nodelete:
             raise ValueError("Hook library must remain mapped after dlclose")
         allowed = {"libc.so.6", "libm.so.6", "libpthread.so.0", "libdl.so.2", "ld-linux.so.3"}
+        if elf["e_type"] == "ET_DYN" and any(s["p_type"] == "PT_TLS" for s in elf.iter_segments()):
+            raise ValueError("Thread-locals must be emulated (xz_emutls.c): a PT_TLS segment cannot be added to a running player")
         if set(libraries) - allowed:
             raise ValueError(f"Unexpected runtime dependencies: {libraries}")
         imports = [s.name for s in elf.get_section_by_name(".dynsym").iter_symbols()
@@ -329,7 +335,7 @@ def main() -> None:
     audio_runtime_object=args.output.resolve()/"audio-runtime-vfp.o"
     subprocess.run([compiler,"cc","-target","arm-linux-gnueabi.2.13","-mcpu=cortex_a9",
                     "-mfloat-abi=softfp","-mfpu=vfpv3","-O2","-std=c11","-Wall","-Wextra","-Werror",
-                    "-fPIC","-fvisibility=hidden","-c",str(ROOT/"audio/runtime.c"),
+                    "-fPIC","-fvisibility=hidden",*ATTACHABLE,"-c",str(ROOT/"audio/runtime.c"),
                     "-o",str(audio_runtime_object)],check=True)
     # The live STEMS waveform (audio/stem_wave.c) on its own nice-19 worker: NEON, by ARM GCC (build_stem_wave_neon).
     stem_wave_build=build_stem_wave_neon(args.output.resolve(),args.arm_gcc,args.wsl_distro)
@@ -338,7 +344,7 @@ def main() -> None:
     media_object=args.output.resolve()/"stem-media-vfp.o"
     subprocess.run([compiler,"cc","-target","arm-linux-gnueabi.2.13","-mcpu=cortex_a9",
                     "-mfloat-abi=softfp","-mfpu=vfpv3","-O2","-std=c11","-Wall","-Wextra","-Werror",
-                    "-fPIC","-fvisibility=hidden","-c",str(ROOT/"audio/stem_media.c"),
+                    "-fPIC","-fvisibility=hidden",*ATTACHABLE,"-c",str(ROOT/"audio/stem_media.c"),
                     "-o",str(media_object)],check=True)
     # DECK 3/4: the resampler runs per output frame, so VFP like the stem decoder. The transport copy stays
     # byte-identical; glibc 2.13 keeps clock_gettime in librt, so it calls extra_decks.c's syscall instead.
@@ -346,7 +352,7 @@ def main() -> None:
     subprocess.run([compiler,"cc","-target","arm-linux-gnueabi.2.13","-mcpu=cortex_a9",
                     "-mfloat-abi=softfp","-mfpu=vfpv3","-O2","-std=c11","-Wall","-Wextra","-Werror",
                     *player_defines(args),
-                    "-fPIC","-fvisibility=hidden","-c",str(ROOT/"extra_player.c"),
+                    "-fPIC","-fvisibility=hidden",*ATTACHABLE,"-c",str(ROOT/"extra_player.c"),
                     "-o",str(player_object)],check=True)
     transport_object=args.output.resolve()/"usb-transport.o"
     subprocess.run([compiler,"cc","-target","arm-linux-gnueabi.2.13","-mcpu=cortex_a9",
@@ -358,7 +364,7 @@ def main() -> None:
     layered_object = args.output.resolve() / "layered-wave-runtime.o"
     subprocess.run([compiler, "cc", "-target", "arm-linux-gnueabi.2.13", "-mcpu=cortex_a9",
                     "-mfloat-abi=softfp", "-mfpu=neon", "-O2", "-std=c11", "-Wall", "-Wextra", "-Werror",
-                    "-fPIC", "-fvisibility=hidden", "-c", str(ROOT / "ui/layered_wave_runtime.c"),
+                    "-fPIC", "-fvisibility=hidden", *ATTACHABLE, "-c", str(ROOT / "ui/layered_wave_runtime.c"),
                     "-o", str(layered_object)], check=True)
     # The XZ has VFPv3. Software floating point exceeded a 512-frame audio
     # deadline on the controller; softfp keeps the stock register-call ABI.
@@ -392,7 +398,7 @@ def main() -> None:
         target = args.output.resolve() / (pathlib.Path(source).stem + "-display-vfp.o")
         subprocess.run([compiler, "cc", "-target", "arm-linux-gnueabi.2.13", "-mcpu=cortex_a9",
                         "-mfloat-abi=softfp", "-mfpu=vfpv3", "-ffp-contract=off", "-O2", "-std=c11",
-                        "-Wall", "-Wextra", "-Werror", "-fPIC", "-fvisibility=hidden",
+                        "-Wall", "-Wextra", "-Werror", "-fPIC", "-fvisibility=hidden", *ATTACHABLE,
                         *player_defines(args),  # TRACK SEARCH's jog step in shell_runtime.c uses the player's counts
                         *(["-DXZ_SYNC_OBSERVATION=1"] if args.sync_observation else []),
                         "-c", str(ROOT / source), "-o", str(target)], check=True)
@@ -406,9 +412,10 @@ def main() -> None:
     command = [compiler, "cc", "-target", "arm-linux-gnueabi.2.13", "-mcpu=cortex_a9",
                '-DXZ_DIARY_VERSION="' + diary_version + '"',
                "-O2", "-s", "-std=c11", "-Wall", "-Wextra", "-Werror", "-fPIC", "-shared",
-               "-fvisibility=hidden", "-Wl,--no-undefined", "-Wl,-z,nodelete",
+               "-fvisibility=hidden", *ATTACHABLE, "-Wl,--no-undefined", "-Wl,-z,nodelete",
                "-Wl,-T," + str(ROOT / "xz-relocations.ld"),
-               str(ROOT / "runtime.c"), str(ROOT / "crash_record.c"), str(ROOT / "kernel_guard.c"), str(ROOT / "core_use.c"), str(ROOT / "games_gate.c"), str(ROOT / "xz_thread.c"), str(ROOT / "xz_md5.c"), str(ROOT / "usb_probe.c"), str(ROOT / "usb_release.c"), str(ROOT / "cue/cue.c"), str(ROOT / "cue/native.c"),
+               str(ROOT / "runtime.c"), str(ROOT / "crash_record.c"), str(ROOT / "kernel_guard.c"), str(ROOT / "core_use.c"), str(ROOT / "games_gate.c"), str(ROOT / "xz_thread.c"), str(ROOT / "xz_md5.c"), str(ROOT / "xz_emutls.c"),
+               str(ROOT / "usb_probe.c"), str(ROOT / "usb_release.c"), str(ROOT / "cue/cue.c"), str(ROOT / "cue/native.c"),
                str(ROOT / "deck_select.c"), str(ROOT / "extra_decks.c"), str(ROOT / "extra_cue_store.c"), str(ROOT / "tracklist.c"), str(ROOT / "tracklist_file.c"), str(ROOT / "tracklist_runtime.c"), str(ROOT / "classic_load.c"), str(ROOT / "classic_popup.c"), str(ROOT / "stock_dialog.c"),
                str(player_object), str(ROOT / "anlz_extra.c"), str(transport_object),
                str(ROOT / "doom/native_bridge.c"),
@@ -471,6 +478,9 @@ def main() -> None:
         command.insert(command.index("-o"), str(ROOT / "plustrace.c"))
     command[2:2] = player_defines(args)
     link_at_low_base(command, destination)
+    thread_locals = len(set(re.findall(r"__emutls_v\.\S+", destination.with_suffix(".map").read_text())))
+    if not 0 < thread_locals <= EMUTLS_VARIABLES:
+        raise ValueError(f"{thread_locals} thread-local variables, xz_emutls.c has room for {EMUTLS_VARIABLES}")
     result = inspect(destination)
     result["jog_display_proof"] = args.jog_display_proof
     result["xp_service_proof"] = args.xp_service_proof
@@ -497,6 +507,7 @@ def main() -> None:
     subprocess.run([compiler, "cc", "-target", "arm-linux-gnueabi.2.13", "-mcpu=cortex_a9",
                     "-O2", "-s", "-Wall", "-Wextra", "-Werror", "-std=gnu99", "-fPIC", "-shared",
                     "-Wl,-z,nodelete", "-Wl,-T," + str(ROOT / "xz-relocations.ld"),
+                    "-femulated-tls", "-DXZ_EMUTLS_ARENA=0x10000", str(ROOT / "xz_emutls.c"),
                     "-I" + str(vendor / "build/dfb-generated"),
                     "-I" + str(vendor / "build/directfb-1.4-src/include"),
                     "-I" + str(vendor / "build/directfb-1.4-src/lib"),

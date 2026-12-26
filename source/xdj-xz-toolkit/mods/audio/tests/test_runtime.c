@@ -300,10 +300,10 @@ static void enabled_stream_test(void)
 
     struct xz_audio_batch batch,nested;xz_audio_batch_begin(0,0,&batch);assert(decks[0].users==1);
     float batched[8];assert(stream_hook(memory,0,batched,4)==0x12345678);assert(decks[0].users==1);
-    xz_audio_batch_begin(-1,0,&nested);assert(source_batch==&nested);xz_audio_batch_end(&nested);assert(source_batch==&batch);
+    xz_audio_batch_begin(-1,0,&nested);assert(current_batch()==&nested);xz_audio_batch_end(&nested);assert(current_batch()==&batch);
     __atomic_add_fetch(&decks[0].generation,1,__ATOMIC_SEQ_CST);
     assert(stream_hook(memory,0,batched,4)==0x12345678);assert(batched[0]==.75f);
-    xz_audio_batch_end(&batch);assert(!source_batch&&!decks[0].users);decks[0].mixed=2;
+    xz_audio_batch_end(&batch);assert(!current_batch()&&!decks[0].users);decks[0].mixed=2;
 
     ready_publication(&p, memory);
     *(unsigned char *)(uintptr_t)(stream_reader + 0x69) = 0;
