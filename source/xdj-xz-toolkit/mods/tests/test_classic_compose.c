@@ -34,6 +34,8 @@ static uint32_t wallclock_ms(void){return (uint32_t)(now_us/1000u);}
 static uint64_t monotonic_us(void){return now_us;}
 static int overlay_up,panel_visible;
 static int overlay_is_active(void){return overlay_up;}
+static uint32_t overlay_wake_seen;
+static void overlay_wake_threads(void){}
 static int mods_panel_visible(void){return panel_visible;}
 static int framebuffer_presenter_started=1,primary_60hz_presenter_started;
 static void *mods_render=(void*)1;
