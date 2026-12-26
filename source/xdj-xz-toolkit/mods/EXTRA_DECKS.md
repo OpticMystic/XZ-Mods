@@ -180,6 +180,8 @@ as unverified. Synthetic pitch tests do not establish subjective music quality.
 - AAC-LC in MP4/M4A plays through `audio/aac_reader.h` and the vendored FAAD3
   decoder (`audio/vendor/faad3/UPSTREAM.md`), on the stock player's untrimmed
   timeline. ALAC, HE-AAC, protected and raw ADTS files are refused by name.
+  Prepared stems work on an M4A as on a FLAC (`audio/OVERCUE.md`): mutes, levels,
+  BYPASS, Instant Doubles and the emergency loop, sample for sample.
   Emulated and host-tested only: play the same M4A on a stock deck and on
   deck 3 and 4, check the beat grids line up and listen for dropouts with all
   four decks on AAC.

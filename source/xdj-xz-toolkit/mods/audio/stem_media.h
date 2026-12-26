@@ -30,6 +30,9 @@ uint64_t xz_stem_media_frames(const struct xz_stem_media *);
 uint32_t xz_stem_media_lead(const struct xz_stem_media *);
 /* 1 for a format that decodes to the samples it was made from (WAV, AIFF, FLAC). */
 int xz_stem_media_lossless(const struct xz_stem_media *);
+/* 1 for AAC in MP4/M4A. The desktop app makes a set from this same decode (builder/audio_helper.c), so its stems start
+ * where the track does and are as long; a set made from another decoder's audio lacks the encoder's delay in front. */
+int xz_stem_media_aac(const struct xz_stem_media *);
 int xz_stem_media_read(struct xz_stem_media *, int64_t first, size_t frames, float *stereo);
 /* Pre-decode up to tiles MP3 or AAC PCM cache tiles starting at logical frame first. Off-RT loader path only;
  * no-op for formats without an internal PCM tile cache. */

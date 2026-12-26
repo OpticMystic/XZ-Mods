@@ -133,6 +133,18 @@ milliseconds, well inside the measured search of 8,192 native frames each way.
 Old, regenerated and realigned bundles therefore all align without reading the
 policy field. The stream test checks a 2,257-frame offset at 44.1 kHz.
 
+AAC (M4A) tracks have an encoder delay in front (1,024 frames in FFmpeg's files, 2,112 in Apple's). All four decks play
+it: the stock player and `aac_reader.h` ignore the MP4 edit list. The desktop app decodes with that same reader and
+trims nothing, so its sets start at offset 0 and are as long as the track. Such a set is looked for at offset 0 first,
+as for a lossless track; a track that repeats within the search has no other way to be placed. A set made from a
+trimmed decode is shorter, and the full search finds it 1,024 or 2,112 frames early. HE-AAC, Apple Lossless and raw ADTS
+files are not read: such a track on decks 1 and 2 can still use a set from another tool, lined up from the playing deck.
+`tests/verify_aac_stems.py` covers decks 1 and 2, `../tests/verify_extra_stems.py` decks 3 and 4.
+
+The desktop app writes `source_size` in each catalog entry. The player refuses a set whose size differs before it
+opens a stem, and does not hash a track that no entry can match by size. Sets prepared by earlier versions have no
+size; preparing such a track again adds it.
+
 The native playback strip uses the qualified 536x268 waveform window. Both
 scrolling waveforms retain their cue bands; a 64-row strip adds deck selection,
 bypass, three toggles, levels, and prepared waveform overviews. Native waveform
@@ -158,7 +170,8 @@ The software decks (`extra_player.c`) decode their own track, so the frame every
 Their stems (`extra_stems.c`) use the same stream and store as above through `xz_oc_stream_open_owned`:
 
 - The stream lines up from the track file, opened with the deck's own reader mode, when the track loads. No played audio
-  is needed and none checks it later. A lossless track is tried at offset 0 first; an MP3 gets the full search.
+  is needed and none checks it later. A lossless track is tried at offset 0 first, and so is an M4A whose
+  set is as long as the track; an MP3 gets the full search.
 - Store only: no windows and no RAM copy of the files, so a loaded deck costs its pool share and no 12 MiB of windows.
   The claim stays PRELOAD, so engaged decks 1 and 2 keep their priority in the arbiter.
 - With no windows, a block the store does not hold is played as a prepared stream plays one with no window: the levels
@@ -208,6 +221,7 @@ python3 mods/audio/tests/verify_overcue.py --cc gcc --sanitizer address
 python3 mods/audio/tests/verify_overcue.py --cc 'gcc -fno-pie -no-pie' --sanitizer thread
 python3 mods/audio/tests/verify_runtime.py
 python3 mods/audio/tests/verify_stem_pool.py --cc gcc
+python3 mods/audio/tests/verify_aac_stems.py --cc gcc --arm
 python3 mods/ui/verify_runtime_controls.py
 ```
 

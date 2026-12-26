@@ -289,6 +289,7 @@ uint32_t xz_stem_media_rate(const struct xz_stem_media *m) { return m ? m->rate 
 uint64_t xz_stem_media_frames(const struct xz_stem_media *m) { return m ? m->frames + m->lead : 0; }
 uint32_t xz_stem_media_lead(const struct xz_stem_media *m) { return m ? m->lead : 0; }
 int xz_stem_media_lossless(const struct xz_stem_media *m) { return m && (m->kind == MEDIA_WAV || m->kind == MEDIA_AIFF || m->kind == MEDIA_FLAC); }
+int xz_stem_media_aac(const struct xz_stem_media *m) { return m && m->kind == MEDIA_AAC; }
 uint64_t xz_stem_media_source_offset(const struct xz_stem_media *m) { return m ? m->source_at : 0; }
 
 static int media_read_uncached(struct xz_stem_media *m, int64_t first, size_t frames, float *out) {
