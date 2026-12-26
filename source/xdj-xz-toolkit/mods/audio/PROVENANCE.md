@@ -133,3 +133,11 @@ simultaneous voices, immediate roll/boundary suppression, frame-exact roll place
 and the paused transport clock. Loop wrapping uses `fmod` and beat differences use
 double subtraction to avoid undefined integer conversion/overflow outside native
 position ranges; the oracle verifies ordinary source positions retain upstream results.
+
+# AAC-LC in MP4/M4A
+
+`aac_reader.h` reads the container and `vendor/faad3` decodes; `vendor/faad3/UPSTREAM.md` has the source, the licence
+(LGPL-2.1-or-later) and why the decoder inside the player is not used. `tests/verify_aac.py` checks samples against
+FFmpeg, the untrimmed stock timeline, seeks, four decks at once, refusals and damaged files; with `--rbp` it also
+compares each clip with the player's own decoder under qemu-arm. `tests/fixtures/apple-aac-lc.m4a` is a synthetic clip
+made for these tests and encoded with Apple's encoder (`afconvert -d aac -b 128000`).

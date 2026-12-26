@@ -611,6 +611,15 @@ int64_t xz_xp_first_sound(struct xz_stem_media *m,uint64_t frames,uint32_t rate,
  }
  return -1;
 }
+/* What the deck says when xz_stem_media_open_why refuses a track. */
+static const char *refused_notice(int why,int next){
+ switch(why){
+ case XZ_MEDIA_ALAC:return "ALAC NOT SUPPORTED ON DECK 3/4";
+ case XZ_MEDIA_HE_AAC:return "HE-AAC NOT SUPPORTED ON DECK 3/4";
+ case XZ_MEDIA_AAC_TYPE:return "AAC TYPE NOT SUPPORTED ON DECK 3/4";
+ default:return next?"NEXT TRACK CANNOT BE READ":"TRACK CANNOT BE READ";
+ }
+}
 static int hot_cue_auto_load(struct xz_xp_players *p){
  int stored=atomic_load_explicit(&p->hot_cue_auto_load,memory_order_acquire);
  return stored?stored-1:XZ_XP_HOT_CUE_AUTO_LOAD_LIBRARY;
@@ -1830,10 +1839,10 @@ static int load_inner(struct xz_xp_players *p, struct deck *d, const struct xz_e
  if(e->load.route_epoch && e->load.route_epoch != p->env.sink.link(p->env.sink.ctx)) { xz_xp_notice(p,"ROUTE CHANGED / LOAD REFUSED"); return 0; }
  t.path[sizeof t.path - 1] = t.anlz_dir[sizeof t.anlz_dir - 1] = t.title[sizeof t.title - 1] = 0;
  t.artist[sizeof t.artist - 1] = t.key[sizeof t.key - 1] = 0;
- struct xz_stem_media *prepared=NULL;
+ struct xz_stem_media *prepared=NULL;int why=XZ_MEDIA_UNREADABLE;
  if(next){
-  prepared=xz_stem_media_open(t.path,XZ_XP_MP3_UNTRIMMED);
-  if(!prepared){xz_xp_notice(p,"NEXT TRACK CANNOT BE READ");return 0;}
+  prepared=xz_stem_media_open_why(t.path,XZ_XP_MP3_UNTRIMMED,&why);
+  if(!prepared){xz_xp_notice(p,refused_notice(why,1));return 0;}
   float first[XZ_USB_BLOCK_FRAMES*2];
   if(!xz_stem_media_frames(prepared)||xz_stem_media_read(prepared,0,XZ_USB_BLOCK_FRAMES,first)){
    xz_stem_media_close(prepared);xz_xp_notice(p,"NEXT TRACK CANNOT BE READ");return 0;
@@ -1874,8 +1883,8 @@ static int load_inner(struct xz_xp_players *p, struct deck *d, const struct xz_e
  publish(p, d, now);
  retire_reader(p,d);
  retire(d, now);
- struct xz_stem_media *media = prepared?prepared:xz_stem_media_open(t.path, XZ_XP_MP3_UNTRIMMED);
- if (!media) { xz_extra_order_release(d->order);d->order=NULL;d->state = XZ_XP_ERROR; xz_xp_notice(p, "TRACK CANNOT BE READ"); return 0; }
+ struct xz_stem_media *media = prepared?prepared:xz_stem_media_open_why(t.path, XZ_XP_MP3_UNTRIMMED, &why);
+ if (!media) { xz_extra_order_release(d->order);d->order=NULL;d->state = XZ_XP_ERROR; xz_xp_notice(p, refused_notice(why, 0)); return 0; }
  d->r->media = media; d->r->rate = xz_stem_media_rate(media); d->r->frames = xz_stem_media_frames(media);
  struct xz_anlz_extra extra;
  d->analysis = load_analysis(t.anlz_dir, &extra);
@@ -2070,9 +2079,10 @@ static void prepare_load(struct xz_xp_players *p, int deck_index, const struct l
  }
  t.path[sizeof t.path - 1] = t.anlz_dir[sizeof t.anlz_dir - 1] = t.title[sizeof t.title - 1] = 0;
  t.artist[sizeof t.artist - 1] = t.key[sizeof t.key - 1] = 0;
- struct xz_stem_media *media = xz_stem_media_open(t.path, XZ_XP_MP3_UNTRIMMED);
+ int why = XZ_MEDIA_UNREADABLE;
+ struct xz_stem_media *media = xz_stem_media_open_why(t.path, XZ_XP_MP3_UNTRIMMED, &why);
  if (!media) {
-  set_notice_text(res->notice, req->next ? "NEXT TRACK CANNOT BE READ" : "TRACK CANNOT BE READ");
+  set_notice_text(res->notice, refused_notice(why, req->next));
   goto done;
  }
  if (req->next) {
