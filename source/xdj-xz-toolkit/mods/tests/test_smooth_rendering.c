@@ -6,11 +6,14 @@
  * 4. Overview cache hit & invalidation on playhead advance, wave color change, and track mutation.
  * 5. O(N) sh_text_fit parity and localized (l10n) rendering determinism.
  * 6. shell_model.c large settings table fast-path (fewer reads, immediate update, fail-closed tear, 2 s rescan)
- *    and hoisted single counter read + cached counter guard. */
+ *    and hoisted single counter read + cached counter guard.
+ * 7. INFO rating stars: the baked masks draw exactly what the float rasteriser they replaced drew, for every
+ *    rating state. verify_smooth_rendering.py also compiles shell_info.c with floating point forbidden. */
 #include "shell_model.h"
 #include "stock_counter.h"
 #include "shell/shell.h"
 #include "shell/shell_internal.h"
+#include "shell/shell_info.h"
 #include "shell/fixtures.h"
 #include "ui/ui_skin.h"
 #include "ui/theme_draw.h"
@@ -193,6 +196,110 @@ static void test_text_fit_and_l10n(void) {
  puts("PASS sh_text_fit O(N) UTF-8 boundary safety, negative-clip text, and divide-free cached l10n rendering");
 }
 
+/* The INFO star rasteriser the baked masks came from: 4x4 samples per pixel, inner radius 0.45. */
+enum { STAR_ROW = 40, STAR_R = 13 };
+static int ref_in_star(float px, float py, const float vx[10], const float vy[10]) {
+ int inside = 0;
+ for (int i = 0, j = 9; i < 10; j = i++)
+  if ((vy[i] > py) != (vy[j] > py) && px < (vx[j] - vx[i]) * (py - vy[i]) / (vy[j] - vy[i]) + vx[i]) inside = !inside;
+ return inside;
+}
+static int ref_star_hits(int cx, int cy, int r, int x, int y) {
+ float vx[10], vy[10];
+ int hits = 0;
+ for (int i = 0; i < 10; i++) {
+  float radius = (float)r * (i & 1 ? 0.45f : 1.0f);
+  vx[i] = (float)cx + 0.5f + radius * (float)xz_cos1024(i * 36 - 90) / 1024.0f;
+  vy[i] = (float)cy + 0.5f + radius * (float)xz_sin1024(i * 36 - 90) / 1024.0f;
+ }
+ for (int sy = 0; sy < 4; sy++) for (int sx = 0; sx < 4; sx++)
+  hits += ref_in_star((float)x + (sx + 0.5f) / 4.0f, (float)y + (sy + 0.5f) / 4.0f, vx, vy);
+ return hits;
+}
+static void ref_star(struct xz_canvas c, int cx, int cy, int r, uint32_t color) {
+ for (int y = cy - r - 1; y <= cy + r + 1; y++) for (int x = cx - r - 1; x <= cx + r + 1; x++) {
+  int hits = ref_star_hits(cx, cy, r, x, y);
+  if (hits) xz_plot(c, x, y, color, hits * 255 / 16);
+ }
+}
+static void print_star_masks(void) {
+ for (int r = STAR_R; r >= STAR_R - 2; r -= 2) {
+  fprintf(stderr, "coverage for radius %d (shell_info.c, blank edges trimmed):\n", r);
+  for (int y = -r - 1; y <= r + 1; y++) {
+   for (int x = -r - 1; x <= r + 1; x++) {
+    int hits = ref_star_hits(36, 276, r, 36 + x, 276 + y);
+    fputc(hits ? 'A' + hits - 1 : '.', stderr);
+   }
+   fputc('\n', stderr);
+  }
+ }
+}
+
+static void test_info_rating_stars(void) {
+ static struct fx_track trk;
+ static struct xz_shell_info_model im;
+ static uint16_t got[800 * 480], ref[800 * 480], distinct[32][STAR_ROW * 240];
+ struct xz_shell u;
+ struct xz_shell_model m;
+ struct xz_shell_event info = { XZ_SHELL_KEY, 0, 0, 0, XZ_SHELL_KEY_INFO, -1 };
+ struct xz_shell_action out[XZ_SHELL_ACTIONS];
+ int frames = 0, seen = 0;
+ fx_track_build(&trk, 7);
+ fx_model_full(&m, &trk);
+ m.info = &im;
+ m.capabilities |= XZ_SHELL_CAP_BROWSE;
+ /* No links: the rating is the only value that can take focus. */
+ im.deck[0].loaded = 1;
+ im.deck[0].track_id = 1;
+ /* Every rating, one past each end, each read only, writable and writable with focus; then no rating at all. */
+ for (int rating = -1; rating <= XZ_SHELL_RATING_MAX + 2; rating++) for (int mode = 0; mode < 3; mode++) {
+  int rated = rating <= XZ_SHELL_RATING_MAX + 1, focus = rated && mode == 2;
+  struct xz_shell_info_track *t = &im.deck[0];
+  t->known = XZ_SHELL_KNOWN(XZ_SHELL_I_LOADED) | XZ_SHELL_KNOWN(XZ_SHELL_I_TRACK_ID) |
+             (rated ? XZ_SHELL_KNOWN(XZ_SHELL_I_RATING) : 0);
+  t->rating = rating;
+  t->rating_writable = mode > 0;
+  xz_shell_init(&u);
+  xz_shell_input(&u, &m, &info, out);
+  assert(xz_shell_screen(&u) == XZ_SHELL_INFO);
+  u.stack[u.depth - 1].focus = 1; /* the DECK 1 tab */
+  u.stack[u.depth - 1].cursor = focus;
+  assert(xz_shell_render(&u, &m, got, 800));
+
+  uint32_t bg = focus ? SH_BLUE : SH_BLACK;
+  struct xz_canvas c = { ref, 800, 800, 480, XZ_THEME_FLAGSHIP };
+  xz_rect(c, 0, 0, 800, 480, bg);
+  int top = 480, bottom = 0, left = 800, right = 0;
+  for (int i = 0; i < XZ_SHELL_RATING_MAX; i++) {
+   struct xz_shell_rect s = xz_shell_info_rect(XZ_SHELL_INFO_R_STAR, i);
+   int cx = s.x + s.w / 2, cy = s.y + s.h / 2 - 2;
+   uint32_t edge = !rated ? SH_RAIL : mode ? SH_DIM : 0x6e6e6e;
+   if (rated && i < rating) ref_star(c, cx, cy, STAR_R, SH_WHITE);
+   else { ref_star(c, cx, cy, STAR_R, edge); ref_star(c, cx, cy, STAR_R - 2, bg); }
+   left = sh_min(left, cx - STAR_R - 1); right = sh_max(right, cx + STAR_R + 2);
+   top = sh_min(top, cy - STAR_R - 1); bottom = sh_max(bottom, cy + STAR_R + 2);
+  }
+  assert(right - left <= 240 && bottom - top <= STAR_ROW);
+  static uint16_t row[STAR_ROW * 240];
+  memset(row, 0, sizeof(row));
+  for (int y = top; y < bottom; y++) {
+   if (memcmp(got + y * 800 + left, ref + y * 800 + left, (size_t)(right - left) * sizeof *got)) {
+    fprintf(stderr, "INFO stars differ from the rasteriser: rating %d, mode %d, row %d\n", rating, mode, y);
+    print_star_masks();
+    abort();
+   }
+   memcpy(row + (y - top) * 240, got + y * 800 + left, (size_t)(right - left) * sizeof *got);
+  }
+  int k = 0;
+  while (k < seen && memcmp(distinct[k], row, sizeof(row))) k++;
+  if (k == seen) { assert(seen < 32); memcpy(distinct[seen++], row, sizeof(row)); }
+  frames++;
+ }
+ /* 0..5 stars read only, writable and focused, less the shared all-white "5 stars" of the first two, plus unrated. */
+ assert(seen == 6 * 3 - 1 + 1);
+ printf("PASS INFO rating stars: bit-exact against the float rasteriser in %d states (%d distinct)\n", frames, seen);
+}
+
 /* ---- shell_model.c large-table settings fast-path + hoisted counter test ---- */
 enum { LARGE_SETTINGS = 200 };
 static unsigned char large_mem[LARGE_SETTINGS * 0x8c];
@@ -345,6 +452,7 @@ int main(void) {
  test_3band_disjoint_bit_exact();
  test_overview_cache_invalidation();
  test_text_fit_and_l10n();
+ test_info_rating_stars();
  test_shell_model_fast_settings();
  puts("test_smooth_rendering: all checks passed");
  return 0;
