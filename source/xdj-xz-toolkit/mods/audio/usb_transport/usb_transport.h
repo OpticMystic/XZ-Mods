@@ -80,7 +80,8 @@ xz_usb_result xz_usb_transport_flush(xz_usb_transport *, xz_usb_deck, uint32_t *
 
 /* Nonblocking coherent cached snapshot. Counters/tags belong to applied_generation.
  * Tags advance only when a whole source block reaches that stage. Underrun
- * silence advances wire time, never source counters. USB completion is not an
+ * silence (its first 64 frames are the last sample decaying to zero) advances
+ * wire time and the underrun count, never source counters. USB completion is not an
  * audible-position measurement. Snapshot may lag the worker by a publication
  * interval (normally 10 ms). On AGAIN only state/fault/errno/requested_generation
  * are valid; retain the last successful counters. */
