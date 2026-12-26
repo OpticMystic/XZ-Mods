@@ -57,7 +57,20 @@ Once the USB loader is running, you can bring up decks 3 and 4 with only the loo
 
 To connect several music sticks, put one high-speed USB 2.0 hub in the top port opposite the loopback cable. Stop or pause decks 1 and 2 while a newly connected hub starts. Connect the sticks to that hub and choose the sources the player makes available. The hub does not add more decks or source buttons.
 
-Connect the loopback cable directly to the player, never through the music hub. Do not connect a second hub behind the first. Check that your hub and drives have enough power; use the hub's own power supply if it has one. Keep any drive that holds a playing track connected.
+Do not connect a second hub behind the first. Check that your hub and drives have enough power; use the hub's own power supply if it has one. Keep any drive that holds a playing track connected.
+
+### The cable and a guest stick on one hub {experimental}
+
+The loopback cable and a music stick can share one top port through a USB hub. Your own stick, with the USB loader, your music and your recordings, then stays in the other top port for the whole set, and a second DJ plugs a stick into the hub.
+
+1. Use a high-speed USB 2.0 hub **with its own power supply**. On a hub without one, the player does not start sticks that ask for more than 100 mA, and most do.
+2. Put your own stick directly in **USB 2** and the hub in **USB 1**. The two ports can also be swapped.
+3. Plug the loopback cable from the **rear USB socket** and the guest stick into the hub.
+4. Leave decks 1 and 2 stopped or paused until **DECKS 3 AND 4 ARE READY**. The hub starts first, then the cable and the stick behind it.
+
+The guest stick is an ordinary **USB 1** stick: the player reads its library, beat grids, cues and waveforms as if it were plugged in directly. Use one guest stick at a time on this hub. You can change it during the set; stop its tracks and use **USB STOP** first.
+
+Until the hub has started, the player sees nothing that is plugged into it. If decks 1 and 2 play, the hub waits for them to stop. If you move the cable to a hub after decks 3 and 4 have run without one, the card can ask you to unplug the hub for five seconds and connect it again.
 
 ## The 4 DECKS page in MODS
 
@@ -116,7 +129,7 @@ You can drive the card with the encoder. While the card shows, push the encoder 
 
 | Card title | What it means | What to do |
 |---|---|---|
-| NO CABLE FOUND | The XZ does not see the loopback cable. | Connect the cable directly to either top port. Music goes in the other port and is optional for startup. Press **RESCAN** to check at once. |
+| NO CABLE FOUND | The XZ does not see the loopback cable. | Connect the cable directly to either top port, or to a powered USB hub in one. Music is optional for startup. Press **RESCAN** to check at once. |
 | LOOKING FOR THE CABLE... | A check runs now. The button reads **SCANNING**. | Wait a moment. |
 | STARTING DECKS 3 AND 4 | The cable is found and the audio input is starting. | Wait a few seconds. The card's sentence says which step is running. |
 | STOP DECKS 1 AND 2 | Decks 3 and 4 or a newly connected music hub wait for decks 1 and 2 to stop. | Stop or pause decks 1 and 2. The card changes by itself. |
@@ -144,7 +157,7 @@ When the route comes up in a four-deck view, the card in the lanes of decks 3 an
 
 When you unplug the loopback cable in MODERN, decks 3 and 4 go silent. After about a second and a half the play screen goes back to **2 DECKS**, and a side that plays deck 3 or deck 4 goes back to deck 1 or deck 2. A drop shorter than that changes nothing. When you plug the cable in again, the play screen switches to four decks again. In CLASSIC the view stays as it is. Decks 3 and 4 work as described here.
 
-When you connect a music hub with the loopback cable in, stop or pause decks 1 and 2 and let the hub finish connecting. A hub in the loopback port, a second hub behind the first, or a hub that does not support high-speed USB 2.0 does not work. Remove that hub or connect the music stick directly.
+When you connect a music hub with the loopback cable in, stop or pause decks 1 and 2 and let the hub finish connecting. A second hub behind the first, or a hub that does not support high-speed USB 2.0, does not work. Some hubs with seven or more sockets are two hubs in one case, and devices in some of their sockets are not found; use a smaller hub. To put the cable itself on a hub, see [The cable and a guest stick on one hub](#the-cable-and-a-guest-stick-on-one-hub).
 
 ## DECK VIEW
 
