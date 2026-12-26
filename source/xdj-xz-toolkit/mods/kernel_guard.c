@@ -50,7 +50,7 @@
 #define XZ_GUARD_CEILING 90
 #define XZ_GUARD_THREADS 192u
 #define XZ_GUARD_HELD 96u
-#define XZ_GUARD_STACK_BYTES (1280u * 1024u) /* above the runtime's static thread-local block */
+#define XZ_GUARD_STACK_BYTES (1280u * 1024u) /* ample: the runtime's static thread-local block is a few KiB (xz_draw_slots.h) */
 #define XZ_GUARD_STATS "/dev/shm/xz-guard-stats"
 #define XZ_GUARD_CONTROL "/dev/shm/xz-guard-control"
 
