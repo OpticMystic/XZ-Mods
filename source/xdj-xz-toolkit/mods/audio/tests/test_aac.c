@@ -130,12 +130,23 @@ void __wrap_free(void *p) { heap_calls++; __real_free(p); }
 static int quiet(const char *path) {
     static float out[8192];
     struct xz_stem_media *m = xz_stem_media_open(path, XZ_STEM_MEDIA_STOCK_GRID);
-    assert(m && heap_calls);
+    unsigned full_open_calls = heap_calls;
+    assert(m && full_open_calls);
     heap_calls = 0;
     uint64_t all = xz_stem_media_frames(m);
     for (uint64_t at = 0; at < all; at += 4096) assert(!xz_stem_media_read(m, (int64_t)at, 4096, out));
     for (unsigned i = 0; i < 200; ++i) assert(!xz_stem_media_read(m, (int64_t)(rnd() % all), 4096, out));
     assert(!heap_calls);
+    struct xz_media_index *idx = xz_stem_media_index(m);
+    assert(idx);
+    heap_calls = 0;
+    struct xz_stem_media *m2 = xz_stem_media_open_indexed(path, XZ_STEM_MEDIA_STOCK_GRID, idx);
+    assert(m2 && heap_calls < full_open_calls);
+    float cmp[8192];
+    assert(!xz_stem_media_read(m, 4096, 2048, out) && !xz_stem_media_read(m2, 4096, 2048, cmp));
+    assert(!memcmp(out, cmp, 2048 * 2 * sizeof(float)));
+    xz_stem_media_close(m2);
+    xz_media_index_free(idx);
     xz_stem_media_close(m);
     puts("PASS reading and seeking never touch the heap");
     return 0;
@@ -267,8 +278,83 @@ static int frames(const char *path, uint32_t seed, unsigned count) {
     printf("PASS %u damaged units: %u decoded, %u concealed, %u refused, slowest %.2f ms\n", count, ok, concealed, failed, slowest * 1e3);
     return 0;
 }
+static int regress(const char *m4a_path, const char *adts_path) {
+    /* 1. Indexed AAC open shares MP4 sample tables and produces bit-exact samples across random seeks. */
+    struct xz_stem_media *m1 = xz_stem_media_open(m4a_path, XZ_STEM_MEDIA_STOCK_GRID);
+    assert(m1);
+    struct xz_media_index *idx = xz_stem_media_index(m1);
+    assert(idx);
+    struct xz_stem_media *m2 = xz_stem_media_open_indexed(m4a_path, XZ_STEM_MEDIA_STOCK_GRID, idx);
+    assert(m2 && xz_stem_media_frames(m1) == xz_stem_media_frames(m2));
+    static float a[4096 * 2], b[4096 * 2];
+    uint64_t total = xz_stem_media_frames(m1);
+    for (uint64_t pos = 0; pos + 2048 <= total; pos += 7777) {
+        assert(!xz_stem_media_read(m1, (int64_t)pos, 2048, a));
+        assert(!xz_stem_media_read(m2, (int64_t)pos, 2048, b));
+        assert(!memcmp(a, b, 2048 * 2 * sizeof(float)));
+    }
+    xz_stem_media_close(m2);
+    xz_media_index_free(idx);
+    xz_stem_media_close(m1);
+
+    /* 2. Corrupt CPE M/S PNS extreme delta, TNS AR blowup, and all-0xFF section escape never emit NaN/Inf or
+       poison overlap[] / prev_spec[] into +32767 DC pops on the following valid frame. */
+    FILE *f = fopen(adts_path, "rb");
+    assert(f);
+    unsigned char adts[65536];
+    size_t bytes = fread(adts, 1, sizeof adts, f);
+    fclose(f);
+    unsigned u0_len = ((adts[3] & 3u) << 11) | ((unsigned)adts[4] << 3) | (adts[5] >> 5);
+    assert(u0_len > 7 && u0_len < bytes);
+    const unsigned char *valid_unit = adts + 7;
+    unsigned valid_len = u0_len - 7;
+    unsigned u1_off = u0_len;
+    unsigned u1_len = ((adts[u1_off + 3] & 3u) << 11) | ((unsigned)adts[u1_off + 4] << 3) | (adts[u1_off + 5] >> 5);
+    assert(u1_len > 7 && u1_off + u1_len <= bytes);
+    const unsigned char *valid_unit2 = adts + u1_off + 7;
+    unsigned valid_len2 = u1_len - 7;
+
+    static const uint8_t cfg[2] = {0x12, 0x10};
+    /* Syntactically valid CPE with M/S=ALL, band 0 cb=13 (PNS) on both channels, nrg_l = -256, nrg_r = +255 (delta +511 > 508), ID_END. */
+    /* Bits: ID_CPE(001) tag(0000) common(1) res(0) seq(00) shape(0) max_sfb(000001) pred(0) ms_mask(10)
+       ics0: gain(00000000) cb(1101) run(00001) pns0(000000000 -> -256) pulse(0) tns(0) gain_ctl(0)
+       ics1: gain(00000000) cb(1101) run(00001) pns1(111111111 -> +255) pulse(0) tns(0) gain_ctl(0) ID_END(111) */
+    static const uint8_t pns_blowup[] = {0x21, 0x00, 0xb0, 0x06, 0x88, 0x00, 0x01, 0xa2, 0x3f, 0xe3, 0x80};
+    static unsigned char all_ff[2048];
+    memset(all_ff, 0xff, sizeof all_ff);
+
+    for (int out_fmt = 0; out_fmt < 2; ++out_fmt) {
+        faad_config opt;
+        assert(!faad_config_init(&opt, sizeof opt));
+        opt.stream_format = FAAD_STREAM_RAW;
+        opt.output_format = out_fmt ? FAAD_OUTPUT_FLOAT : FAAD_OUTPUT_16BIT;
+        faad_decoder *d = NULL;
+        assert(!faad_decoder_open(&opt, cfg, 2, &d));
+        float pcm_f[2048];
+        int16_t pcm_s[2048];
+        void *buf = out_fmt ? (void *)pcm_f : (void *)pcm_s;
+        uint32_t cap = out_fmt ? sizeof pcm_f : sizeof pcm_s, used = 0, written = 0, flags = 0;
+        assert(faad_decode_frame(d, valid_unit, valid_len, &used, buf, cap, &written, &flags) == FAAD_OK);
+        assert(faad_decode_frame(d, pns_blowup, sizeof pns_blowup, &used, buf, cap, &written, &flags) == FAAD_OK);
+        if (out_fmt) for (unsigned i = 0; i < 2048; ++i) assert(isfinite(pcm_f[i]));
+        assert(faad_decode_frame(d, valid_unit2, valid_len2, &used, buf, cap, &written, &flags) == FAAD_OK);
+        if (out_fmt) {
+            for (unsigned i = 0; i < 2048; ++i) assert(isfinite(pcm_f[i]));
+        } else {
+            unsigned railed = 0;
+            for (unsigned i = 0; i < 2048; ++i) railed += pcm_s[i] == 32767;
+            assert(railed < 64);
+        }
+        (void)faad_decode_frame(d, all_ff, sizeof all_ff, &used, buf, cap, &written, &flags);
+        if (out_fmt && written) for (unsigned i = 0; i < 2048; ++i) assert(isfinite(pcm_f[i]));
+        faad_decoder_close(&d);
+    }
+    puts("PASS AAC indexed open shares tables and corrupt PNS/escape units emit finite samples without DC state poisoning");
+    return 0;
+}
 int main(int argc, char **argv) {
     assert(argc >= 3);
+    if (!strcmp(argv[1], "regress")) return regress(argv[2], argv[3]);
     if (!strcmp(argv[1], "pcm")) return pcm(argv[2], argv[3]);
     if (!strcmp(argv[1], "seek")) return seek(argv[2], argc > 3 ? strtof(argv[3], NULL) : 0);
     if (!strcmp(argv[1], "decks")) return decks(argc - 2, argv + 2);

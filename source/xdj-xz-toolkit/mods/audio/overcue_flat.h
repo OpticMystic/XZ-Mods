@@ -400,9 +400,10 @@ static inline void xz_oc_flat_slide_limit(struct xz_oc_flat *f, unsigned grant, 
         else if (best_missing == UINT32_MAX || f->place[s] < f->place[best_missing]) best_missing = s;
     }
     int can_take = !take_places || (best_missing != UINT32_MAX && f->place[best_missing] < take_places);
+    unsigned margin = best_missing != UINT32_MAX && f->place[best_missing] > (f->next_first ? 1u : 0u) ? 1u : 0u;
     if (held > grant) { if (!(keep_near && f->place[worst] < 2u) && xz_oc_flat_drop(f, worst)) held--; }
-    else if (can_take && best_missing != UINT32_MAX && f->place[best_missing] + 2 <= grant && worst != UINT32_MAX &&
-             f->place[worst] >= grant + (f->place[best_missing] > (f->next_first ? 1u : 0u) ? 1u : 0u)) {
+    else if (can_take && best_missing != UINT32_MAX && f->place[best_missing] + 1u + margin <= grant && worst != UINT32_MAX &&
+             f->place[worst] >= grant + margin) {
         if (xz_oc_flat_drop(f, worst)) held--;
     }
     if (can_take && held < grant && best_missing != UINT32_MAX) {

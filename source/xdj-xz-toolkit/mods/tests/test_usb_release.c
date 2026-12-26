@@ -8,8 +8,15 @@
 #include <fcntl.h>
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mount.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#ifdef _REENTRANT
+#include <pthread.h>
+#include <time.h>
+#endif
 
 /* ---- a fake kernel ---- */
 struct part { const char *point; int mounted; uint32_t busy_until; int loop_holds; int busy_forever; };
@@ -383,7 +390,77 @@ static void test_cloexec(void) {
 #endif
 }
 
+#ifdef _REENTRANT
+struct settle_race {
+ struct xz_ur_board board;
+ uint32_t pending_stop;
+ int quit;
+};
+static uint32_t race_now(void *c) { (void)c; return 1000; }
+static void race_sleep(void *c, unsigned ms) {
+ (void)c; (void)ms;
+ struct timespec t = {0, 200000};
+ nanosleep(&t, NULL);
+}
+static void race_log(void *c, const char *line) { (void)c; (void)line; }
+static unsigned race_ask(void *c, int slot, uint32_t stop) {
+ struct settle_race *r = c;
+ (void)slot;
+ __atomic_store_n(&r->pending_stop, stop, __ATOMIC_RELEASE);
+ return 1;
+}
+static void *race_responder(void *arg) {
+ struct settle_race *r = arg;
+ uint32_t last = 0;
+ while (!__atomic_load_n(&r->quit, __ATOMIC_ACQUIRE)) {
+  uint32_t stop = __atomic_load_n(&r->pending_stop, __ATOMIC_ACQUIRE);
+  if (stop && stop != last) {
+   xz_ur_board_answer(&r->board, 0, 1, stop);
+   last = stop;
+  }
+  struct timespec t = {0, 50000};
+  nanosleep(&t, NULL);
+ }
+ return NULL;
+}
+#endif
+static void test_pulled_sysfs_and_concurrent_settle(void) {
+ char dir[] = "/tmp/xz-ur-sys-XXXXXX";
+ assert(mkdtemp(dir));
+ char disk[128], part[160];
+ snprintf(disk, sizeof disk, "%s/sdd", dir);
+ snprintf(part, sizeof part, "%s/sdd/sdd1", dir);
+ assert(!mkdir(disk, 0700) && !mkdir(part, 0700));
+ assert(xz_ur_source_attached(dir, "/dev/sdd1") == 1);
+ assert(xz_ur_source_attached(dir, "/dev/sdd") == 1);
+ assert(xz_ur_source_attached(dir, "/dev/loop2") == 1);
+ /* Hot-unplugged exFAT/busy stick: sysfs partition disappears while mountinfo still lists /dev/sdd1. */
+ assert(!rmdir(part));
+ assert(xz_ur_source_attached(dir, "/dev/sdd1") == 0);
+ assert(!rmdir(disk));
+ assert(xz_ur_source_attached(dir, "/dev/sdd") == 0);
+ assert(!rmdir(dir));
+ assert(xz_ur_source_attached(dir, "/dev/sdd1") == 1); /* host without sysblock falls back safely */
+
+#ifdef _REENTRANT
+ struct settle_race r;
+ memset(&r, 0, sizeof r);
+ assert(xz_ur_board_add(&r.board, "DECK 3/4", race_ask, &r) == 0);
+ struct xz_ur_env cenv = {0};
+ cenv.now_ms = race_now; cenv.sleep_ms = race_sleep; cenv.log = race_log;
+ pthread_t th;
+ assert(!pthread_create(&th, NULL, race_responder, &r));
+ for (unsigned i = 0; i < 40; i++) {
+  assert(xz_ur_board_ask_stick(&r.board, 1, XZ_UR_PART_OTHER, "/media/usb1/sdd", 1000));
+  assert(xz_ur_board_settle(&r.board, &cenv, 1) == 0);
+ }
+ __atomic_store_n(&r.quit, 1, __ATOMIC_RELEASE);
+ assert(!pthread_join(th, NULL));
+#endif
+}
+
 int main(void) {
+ test_pulled_sysfs_and_concurrent_settle();
  test_cloexec();
  test_names();
  test_stick_names();

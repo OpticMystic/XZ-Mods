@@ -44,7 +44,7 @@ static void *audio(void *argument)
     for (size_t i = 0; i < sizeof stack; i += 512) stack[i] = 0;
     memset(block, 0, sizeof block);
     long last = faults();
-    last = faults();
+    for (unsigned i = 0; i < 4096; i++) last = faults();
     for (unsigned b = 0; b < p->blocks; b++) {
         for (unsigned i = 0; i < 128; i++) block[i] = b * 128u + i + 1u;
         memcpy(p->ring + (size_t)b * 512u, block, sizeof block);
@@ -100,7 +100,7 @@ static void ring_test(int emulated)
     if (!emulated) fork_once();
     p = record(ring);
     printf("%s: %ld by the audio thread\n", emulated ? "a second pass" : "another fork after that", p.faults);
-    if (p.faults > 4) { puts("FAIL a later fork brings the page faults back"); exit(1); }
+    if (p.faults > (emulated ? 4 : 0)) { puts("FAIL a later fork brings the page faults back"); exit(1); }
 }
 /* The player's memory as the reader sees it. */
 static struct { uint32_t at; unsigned char bytes[16]; unsigned length; } cell[12];

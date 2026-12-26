@@ -123,6 +123,8 @@ int main(int argc, char **argv) {
  UNTIL(__atomic_load_n(&entered_worker[0], __ATOMIC_RELAXED) && __atomic_load_n(&entered_worker[1], __ATOMIC_RELAXED));
  load_track(0, 1); press_play(0);
  load_track(1, 2); press_play(1);         /* while DECK 3 plays */
+ /* Rapid burst exceeding the historical 8-slot dispose cap: RT deck threads still never close or stat stick files. */
+ for (unsigned burst = 0; burst < 12; burst++) load_track((int)(burst & 1u), (burst % 4u) + 1u);
  load_track(0, 3); press_play(0);         /* over a playing deck: the old track is retired, the new one cued (AUTO CUE) */
  load_track(1, 4); press_play(1);
  for (unsigned d = 0; d < 2; d++) {       /* the copy takes its descriptor and is attached under the playing deck */

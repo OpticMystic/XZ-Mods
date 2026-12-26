@@ -251,7 +251,8 @@ def main():
         print(f"PASS {count} files refused with their reason", flush=True)
 
         share = max(2, args.jobs // 2)
-        jobs = [[*test, "decks", *(files[t] for t in ("lc44", "apple", "lc48", "mono44"))], [*test, "race", files["apple"]]]
+        jobs = [[*test, "regress", files["lc44"], work / "lc44.adts"],
+                [*test, "decks", *(files[t] for t in ("lc44", "apple", "lc48", "mono44"))], [*test, "race", files["apple"]]]
         if (work / "heap").exists():
             jobs.append([work / "heap", "quiet", files["apple"]])
         jobs += [[*test, "frames", work / f"{('lc44', 'low44')[n % 2]}.adts", n + 1, args.units // share] for n in range(share)]

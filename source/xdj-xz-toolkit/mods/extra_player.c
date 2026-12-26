@@ -115,7 +115,7 @@ struct reader {
 };
 /* Immutable once published. Readers pin through a held snapshot; time alone is
    not a lifetime guarantee. Collection stays on the player/lifecycle owner. */
-struct analysis { struct xz_extra_column *columns; uint32_t count, span_ms, normalization; struct xz_extra_beat *grid; uint32_t grid_count; atomic_uint readers; };
+struct analysis { struct xz_extra_column *columns; uint32_t count, span_ms, normalization; struct xz_extra_beat *grid; uint32_t grid_count; atomic_uint readers; struct analysis *dispose_next; };
 struct hot { int set; uint64_t at; uint32_t rgb; uint64_t end; int loop; }; /* loop: at..end */
 struct memory_point { uint64_t at, end; int loop; uint32_t rgb; int32_t saved_ms,saved_end_ms; char comment[XZ_EXTRA_CUE_COMMENT]; };
 /* Accepted output provenance. Worker-owned, bounded, no render-time allocation. */
@@ -427,6 +427,7 @@ struct load_request {
  int auto_cue, auto_cue_db, auto_cue_memory_fallback, hot_cue_auto_load_mode;
 };
 struct prepared_load {
+ struct prepared_load *dispose_next;
  uint32_t seq;
  struct xz_extra_deck_event event;
  int ok, next, auto_play, doubles, doubles_peer, was_playing, saved_cues_invalid;
@@ -515,10 +516,9 @@ struct xz_xp_players {
  char loader_path[XZ_EXTRA_DECKS][192]; /* loader_lock: the file of the load running for the deck, "" not found yet */
  int loader_disposing;
  struct prepared_load *loader_done[XZ_EXTRA_DECKS];
- struct xz_stem_media *loader_dispose[LOADER_DISPOSE_CAP];
- unsigned loader_dispose_count;
- struct prepared_load *loader_free_res[LOADER_DISPOSE_CAP];
- unsigned loader_free_res_count;
+ struct xz_stem_media *loader_dispose;
+ struct prepared_load *loader_free_res;
+ struct analysis *loader_free_analysis;
  _Atomic(struct xz_preread_track *) preread_retired; /* from the decks to the loader, which frees them */
  uint64_t preread_serial; /* loader only */
 };
@@ -730,15 +730,10 @@ static __attribute__((noinline)) void prefault_stack(void) {
 static void loader_dispose_media(struct xz_xp_players *p, struct xz_stem_media *media) {
  if (!media) return;
  if (!p->loader_running) { xz_stem_media_close(media); return; }
- int queued = 0;
  pthread_mutex_lock(&p->loader_lock);
- if (p->loader_dispose_count < LOADER_DISPOSE_CAP) {
-  p->loader_dispose[p->loader_dispose_count++] = media;
-  queued = 1;
- }
+ xz_stem_media_dispose_push(&p->loader_dispose, media);
  pthread_mutex_unlock(&p->loader_lock);
- if (queued) xz_wake_set(&p->loader_wake);
- else xz_stem_media_close(media);
+ xz_wake_set(&p->loader_wake);
 }
 static void retire_reader(struct xz_xp_players *p,struct deck *d){
  struct xz_stem_media *media=d->r->media;d->r->media=NULL;d->r->cached=0;d->r->media_at=d->r->slot=-1;
@@ -1730,14 +1725,31 @@ static void retire(struct deck *d, uint32_t now) {
  d->analysis = NULL;
 }
 static void free_analysis(struct analysis *a) { if (a) { free(a->columns); free(a->grid); free(a); } }
-static void collect(struct deck *d, uint32_t now) {
+static void free_analysis_list(struct analysis *a) {
+ while (a) {
+  struct analysis *next = a->dispose_next;
+  a->dispose_next = NULL;
+  free_analysis(a);
+  a = next;
+ }
+}
+static void collect(struct xz_xp_players *p, struct deck *d, uint32_t now) {
  unsigned kept = 0;
+ int woke = 0;
  for (unsigned i = 0; i < d->retired_count; ++i) {
   if (now - d->retired[i].at >= XZ_XP_RETIRE_MS &&
-      !atomic_load_explicit(&d->retired[i].a->readers,memory_order_acquire)) free_analysis(d->retired[i].a);
-  else d->retired[kept++] = d->retired[i];
+      !atomic_load_explicit(&d->retired[i].a->readers,memory_order_acquire)) {
+   if (!p->loader_running) free_analysis(d->retired[i].a);
+   else if (!pthread_mutex_trylock(&p->loader_lock)) {
+    d->retired[i].a->dispose_next = p->loader_free_analysis;
+    p->loader_free_analysis = d->retired[i].a;
+    pthread_mutex_unlock(&p->loader_lock);
+    woke = 1;
+   } else d->retired[kept++] = d->retired[i];
+  } else d->retired[kept++] = d->retired[i];
  }
  d->retired_count = kept;
+ if (woke) xz_wake_set(&p->loader_wake);
 }
 
 static double wrapped_beat(double phase){phase=fmod(phase,1.);return phase<0?phase+1:phase;}
@@ -2238,18 +2250,22 @@ static void free_prepared_load(struct prepared_load *res) {
  xz_extra_order_release(res->event.load.order);
  free(res);
 }
+static void free_prepared_load_list(struct prepared_load *res) {
+ while (res) {
+  struct prepared_load *next = res->dispose_next;
+  res->dispose_next = NULL;
+  free_prepared_load(res);
+  res = next;
+ }
+}
 static void loader_recycle_res(struct xz_xp_players *p, struct prepared_load *res) {
  if (!res) return;
  if (!p->loader_running) { free_prepared_load(res); return; }
- int queued = 0;
  pthread_mutex_lock(&p->loader_lock);
- if (p->loader_free_res_count < LOADER_DISPOSE_CAP) {
-  p->loader_free_res[p->loader_free_res_count++] = res;
-  queued = 1;
- }
+ res->dispose_next = p->loader_free_res;
+ p->loader_free_res = res;
  pthread_mutex_unlock(&p->loader_lock);
- if (queued) xz_wake_set(&p->loader_wake);
- else free_prepared_load(res);
+ xz_wake_set(&p->loader_wake);
 }
 static int loader_cancelled(struct xz_xp_players *p, int deck_index, uint32_t seq) {
  return atomic_load_explicit(&p->quit, memory_order_acquire) ||
@@ -2445,14 +2461,13 @@ static void submit_async_load(struct xz_xp_players *p, struct deck *d, const str
  old_done = p->loader_done[d->index];
  p->loader_done[d->index] = NULL;
  atomic_store_explicit(&p->loader_ready[d->index], 0, memory_order_release);
- if (old_done && p->loader_free_res_count < LOADER_DISPOSE_CAP) {
-  p->loader_free_res[p->loader_free_res_count++] = old_done;
-  old_done = NULL;
+ if (old_done) {
+  old_done->dispose_next = p->loader_free_res;
+  p->loader_free_res = old_done;
  }
  pthread_mutex_unlock(&p->loader_lock);
  xz_wake_set(&p->loader_wake);
  if (old_order) xz_extra_order_release(old_order);
- if (old_done) free_prepared_load(old_done);
 }
 /* Instant Doubles (manual p.65). Stock copies the sync master's track (Sentinel, firmware 1.26 0xae324: GetSyncMasterPlayerNo),
    or the other local deck's when the pressed deck is the master itself; the copy starts at the source's position, playing if it
@@ -2693,7 +2708,7 @@ static void cancel_and_drain_loader(struct xz_xp_players *p, struct deck *d) {
  if (drop_done) free_prepared_load(drop_done);
  xz_wake_set(&p->loader_wake);
  pthread_mutex_lock(&p->loader_lock);
- while (p->loader_busy[d->index] || p->loader_dispose_count || p->loader_free_res_count || p->loader_disposing) {
+ while (p->loader_busy[d->index] || p->loader_dispose || p->loader_free_res || p->loader_free_analysis || p->loader_disposing) {
   xz_wake_set(&p->loader_wake);
   xz_wake_wait_locked(&p->loader_done_wake, &p->loader_lock, 20);
  }
@@ -2772,16 +2787,19 @@ static void *loader_worker(void *arg) {
 #endif
  unsigned rr = 0;
  for (;;) {
-  struct xz_stem_media *dispose_media[LOADER_DISPOSE_CAP]; unsigned dispose_n = 0;
-  struct prepared_load *free_res[LOADER_DISPOSE_CAP]; unsigned free_n = 0;
+  struct xz_stem_media *dispose_media = NULL;
+  struct prepared_load *free_res = NULL;
+  struct analysis *free_anlz = NULL;
   struct load_request req = {0}; int have_req = 0, req_deck = -1;
   struct preread_job job = {.p = p};
   preread_collect(p);
   int have_job = preread_pick(p, &job);
   pthread_mutex_lock(&p->loader_lock);
-  while (p->loader_dispose_count) dispose_media[dispose_n++] = p->loader_dispose[--p->loader_dispose_count];
-  while (p->loader_free_res_count) free_res[free_n++] = p->loader_free_res[--p->loader_free_res_count];
-  if (dispose_n || free_n) p->loader_disposing = 1;
+  dispose_media = p->loader_dispose; p->loader_dispose = NULL;
+  free_res = p->loader_free_res; p->loader_free_res = NULL;
+  free_anlz = p->loader_free_analysis; p->loader_free_analysis = NULL;
+  int have_dispose = dispose_media || free_res || free_anlz;
+  if (have_dispose) p->loader_disposing = 1;
   if (!atomic_load_explicit(&p->quit, memory_order_acquire)) {
    for (unsigned k = 0; k < XZ_EXTRA_DECKS; ++k) {
     int i = (int)((rr + k) % XZ_EXTRA_DECKS);
@@ -2792,7 +2810,7 @@ static void *loader_worker(void *arg) {
     }
    }
   }
-  if (!dispose_n && !free_n && !have_req) {
+  if (!have_dispose && !have_req) {
    if (atomic_load_explicit(&p->quit, memory_order_acquire)) {
     pthread_mutex_unlock(&p->loader_lock);
     break;
@@ -2817,9 +2835,10 @@ static void *loader_worker(void *arg) {
    continue;
   }
   pthread_mutex_unlock(&p->loader_lock);
-  if (dispose_n || free_n) {
-   for (unsigned i = 0; i < dispose_n; ++i) xz_stem_media_close(dispose_media[i]);
-   for (unsigned i = 0; i < free_n; ++i) free_prepared_load(free_res[i]);
+  if (have_dispose) {
+   xz_stem_media_close_list(dispose_media);
+   free_prepared_load_list(free_res);
+   free_analysis_list(free_anlz);
    pthread_mutex_lock(&p->loader_lock);
    p->loader_disposing = 0;
    pthread_mutex_unlock(&p->loader_lock);
@@ -5179,9 +5198,7 @@ static int preread_goes(const struct deck *d,const struct gone_stick *g){
  return g->port||xz_usb_on_stick(t->path,g->stick);
 }
 static void source_gone(struct xz_xp_players *p,struct deck *d,uint32_t now){
- int scheduling[2]={0,0};
- if(xz_extra_thread_load_priority)xz_extra_thread_load_priority(1,scheduling);
- int kept=0,held=0;
+ int scheduling[2]={0,0},dropped=0,kept=0,held=0;
  for(unsigned i=0;i<d->going_count;i++){
   const struct gone_stick *g=&d->going[i];
   /* Before the drain: the loader has closed the track when it returns, and opens it again only without the hold. */
@@ -5189,18 +5206,24 @@ static void source_gone(struct xz_xp_players *p,struct deck *d,uint32_t now){
    atomic_store_explicit(&d->preread.track->hold,1,memory_order_release);
    held=1;
   }
-  if(held||load_goes(p,d,g))cancel_and_drain_loader(p,d);
+  if(held||load_goes(p,d,g)){
+   if(!dropped&&xz_extra_thread_load_priority){xz_extra_thread_load_priority(1,scheduling);dropped=1;}
+   cancel_and_drain_loader(p,d);
+  }
   enum xz_xp_release what=XZ_XP_RELEASE_NOTHING;
   if(d->r->media&&track_goes(d,g)){
    if(p->ram.release&&p->ram.release(p->ram.context,(unsigned)d->index,d->r->media)>0){what=XZ_XP_RELEASE_KEPT;kept=1;}
-   else{unload_track(p,d,now);what=XZ_XP_RELEASE_UNLOADED;}
+   else{
+    if(!dropped&&xz_extra_thread_load_priority){xz_extra_thread_load_priority(1,scheduling);dropped=1;}
+    unload_track(p,d,now);what=XZ_XP_RELEASE_UNLOADED;
+   }
   }
   if(p->release_answer)p->release_answer(p->release_context,d->index,g->slot,g->stop,what);
  }
  /* The other stick went. A track kept in RAM keeps the cue points it has and never opens its stick again. */
  if(held&&!kept&&d->preread.track)atomic_store_explicit(&d->preread.track->hold,0,memory_order_release);
  d->going_count=0;
- if(xz_extra_thread_load_priority)xz_extra_thread_load_priority(0,scheduling);
+ if(dropped&&xz_extra_thread_load_priority)xz_extra_thread_load_priority(0,scheduling);
 }
 
 void xz_xp_step(struct xz_xp_players *p, int index) {
@@ -5217,7 +5240,7 @@ void xz_xp_step(struct xz_xp_players *p, int index) {
   v->last_start=now;v->have_start=1;
   if(gap==XP_SP_UNKNOWN||gap>=8)sp_history(d,now,2));
  if (d->loop.edit && now - d->loop.edit_at >= 10000u) { d->loop.edit = 0; loop_pad_store(p,d); }
- collect(d, now);
+ collect(p, d, now);
  uint32_t link = s->link(s->ctx);
  if(p->ram.reading&&d->r->media){
   /* Where this deck's reader is in its file, for the track that still plays from the stick (ram/extra.h). */
@@ -5590,6 +5613,14 @@ static void *worker(void *arg) {
  const struct worker *w = arg;
  struct xz_late_trail *late = &xz_extra_late_trail[w->index];
  prefault_stack();
+#if defined(__arm__) && defined(__ARM_FP)
+ {
+  unsigned fpscr;
+  __asm__ volatile("vmrs %0, fpscr" : "=r"(fpscr));
+  fpscr |= 1u << 24;
+  __asm__ volatile("vmsr fpscr, %0" : : "r"(fpscr));
+ }
+#endif
  if (w->p->env.worker_enter) w->p->env.worker_enter(w->index);
  while (!atomic_load(&w->p->quit)) {
   struct deck *turn_deck = &w->p->deck[w->index];
@@ -5655,8 +5686,9 @@ void xz_xp_stop(struct xz_xp_players *p) {
   p->loader_done[i] = NULL;
   atomic_store_explicit(&p->loader_ready[i], 0, memory_order_release);
  }
- while (p->loader_dispose_count) xz_stem_media_close(p->loader_dispose[--p->loader_dispose_count]);
- while (p->loader_free_res_count) free_prepared_load(p->loader_free_res[--p->loader_free_res_count]);
+ xz_stem_media_close_list(p->loader_dispose); p->loader_dispose = NULL;
+ free_prepared_load_list(p->loader_free_res); p->loader_free_res = NULL;
+ free_analysis_list(p->loader_free_analysis); p->loader_free_analysis = NULL;
  if(p->ram.retire)for(unsigned i=0;i<XZ_EXTRA_DECKS;i++){
   struct deck *d=&p->deck[i];retire_reader(p,d);d->state=XZ_XP_EMPTY;
   publish(p,d,p->env.now_ms());

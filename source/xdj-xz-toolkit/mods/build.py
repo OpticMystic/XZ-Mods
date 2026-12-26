@@ -234,7 +234,8 @@ _FLOAT_ARITHMETIC = ("vadd.f32", "vsub.f32", "vmul.f32", "vmla.f32")
 # NDEBUG where zig built the source before: it sets that at -O2, and an assertion must not become able to abort the
 # player. GCC makes one fixed-point vcvt of the scale and conversion in the transport's pack_block.
 AUDIO_OBJECTS = {
-    "mp3": dict(name="audio/stem_mp3.c", target_name="stem-mp3-neon.o", arithmetic=_FLOAT_ARITHMETIC, neon_minimum=100),
+    "mp3": dict(name="audio/stem_mp3.c", target_name="stem-mp3-neon.o", arithmetic=_FLOAT_ARITHMETIC, neon_minimum=100,
+                flags=("-DNDEBUG",)),
     "decode": dict(name="audio/stem_decode.c", target_name="stem-decode-neon.o", arithmetic=_FLOAT_ARITHMETIC,
                    neon_minimum=16, flags=("-DNDEBUG",)),
     "mix": dict(name="audio/stem_mix.c", target_name="stem-mix-vfp.o", arithmetic=_FLOAT_ARITHMETIC, flags=("-DNDEBUG",)),

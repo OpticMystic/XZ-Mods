@@ -51,6 +51,8 @@ int xz_ur_under(const char *path, const char *mount);
 int xz_ur_parse_mounts(const char *text, size_t length, int slot, struct xz_ur_mount *out, int cap);
 /* The loop device a source names ("/dev/loop3" -> 3), else -1. */
 int xz_ur_loop_index(const char *source);
+/* 1 unless source is /dev/sd<disk>[<part>], sysblock exists, and the device's sysfs node is gone (a pulled stick). */
+int xz_ur_source_attached(const char *sysblock, const char *source);
 
 /* Mounts hidden from the shell while a stop runs. */
 struct xz_ur_hide { struct xz_ur_mount mount; uint32_t at_ms; int used; };

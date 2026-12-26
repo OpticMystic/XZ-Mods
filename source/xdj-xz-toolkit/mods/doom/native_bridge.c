@@ -10,6 +10,7 @@
 #include "../usb_probe.h"
 #include "../games_gate.h"
 #include "../xz_mutex.h"
+#include "../xz_spawn.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -217,7 +218,9 @@ int xz_doom_launch(void) {
     if(base.chex){args[argc++]="-gameversion";args[argc++]="chex";args[argc++]="-deh";args[argc++]=patch;}
     args[argc++]="-warp";if(family!=XZ_WAD_DOOM2)args[argc++]=episode;args[argc++]=number;
     args[argc++]="-xz-seconds";args[argc++]="0";args[argc]=NULL;
-    pid_t pid; int result=posix_spawn(&pid,binary,NULL,NULL,args,environment);
+    posix_spawnattr_t attributes; int attributes_ready=!xz_spawn_without_copy(&attributes);
+    pid_t pid; int result=attributes_ready?posix_spawn(&pid,binary,NULL,&attributes,args,environment):ENOMEM;
+    if(attributes_ready)posix_spawnattr_destroy(&attributes);
     free(environment);
     if(!result) { pthread_t thread;
         if(pthread_create(&thread,NULL,reap_game,(void *)(uintptr_t)pid)==0) pthread_detach(thread);
