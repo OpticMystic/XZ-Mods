@@ -119,11 +119,11 @@ static void test_valid_and_input(void){
  fixture();struct guarded_storage s=allocate();struct xz_shell_model m={0};
  m.capabilities=XZ_SHELL_CAP_BROWSE;m.link_known=1;m.link_connected=1;
  assert(xz_shell_model_refresh(&m,s.storage,read_memory,123)==3);assert_native(&m);assert(m.clock_ms==123);
- {int rem[2]={0,0};assert(xz_shell_model_time_modes(read_memory,rem)&&rem[0]==1&&rem[1]==1);
-  assert(!xz_shell_model_time_modes(NULL,rem)&&!xz_shell_model_time_modes(read_memory,NULL));}
  assert(m.capabilities==XZ_SHELL_CAP_BROWSE&&m.link_known&&m.link_connected);
  assert(xz_shell_model_caution(s.storage)==0x144);uint32_t diagnostic[4];xz_shell_model_diagnostics(s.storage,diagnostic);
  for(unsigned i=0;i<4;i++)assert(!diagnostic[i]&&guard_reads[i]==1);
+ {int rem[2]={0,0};assert(xz_shell_model_time_modes(read_memory,rem)&&rem[0]==1&&rem[1]==1);
+  assert(!xz_shell_model_time_modes(NULL,rem)&&!xz_shell_model_time_modes(read_memory,NULL));}
  for(int deck=0;deck<2;deck++)for(int cue=0;cue<8;cue++){
   int32_t out=-1;assert(xz_shell_model_hot_cue_out(s.storage,deck,cue,&out));assert(out==(cue&1?500+cue*1000:0));
  }

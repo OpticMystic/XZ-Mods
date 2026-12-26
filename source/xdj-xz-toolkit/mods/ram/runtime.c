@@ -455,7 +455,7 @@ static void release_copy(int index, uint32_t epoch, struct binding source)
         struct stat decoder;
         if (present && !fstat(source.decoder_fd, &decoder) && same_file(&decoder, &deck->ram_identity) &&
             dup2(fd, source.decoder_fd) >= 0) {
-            fcntl(source.decoder_fd, F_SETFD, source.decoder_flags | FD_CLOEXEC);
+            fcntl(source.decoder_fd, F_SETFD, source.decoder_flags);
             *((unsigned char *)source.stream + 0x330) = 1;
             ++deck->epoch;
             message(deck, XZ_RAM_EMPTY, "RAM RELEASED / USB PLAYBACK RETAINED");
