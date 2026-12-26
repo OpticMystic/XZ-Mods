@@ -218,6 +218,13 @@ static int ours(const struct xz_ur_stop *s, const char *point) {
  for (int i = 0; i < s->count; i++) if (!strcmp(s->ours[i], point)) return 1;
  return 0;
 }
+/* A place this stop unmounted is mounted again: the stop is over and a stick was plugged in since. */
+static int came_back(const struct xz_ur_stop *s, const struct xz_ur_env *e, int slot) {
+ struct xz_ur_mount m[XZ_UR_MOUNTS];
+ int n = s->count ? e->mounts(e->ctx, slot, m, XZ_UR_MOUNTS) : 0;
+ for (int i = 0; i < n; i++) if (ours(s, m[i].point)) return 1;
+ return 0;
+}
 static void mark(struct xz_ur_stop *s, const struct xz_ur_env *e, const char *point) {
  if (!ours(s, point) && s->count < XZ_UR_MOUNTS) snprintf(s->ours[s->count++], XZ_UR_POINT, "%s", point);
  e->gone(e->ctx, point);
@@ -264,7 +271,9 @@ int xz_ur_unmount(struct xz_ur_wrapper *w, const struct xz_ur_env *e, const char
  if (!w || !slot) return e->umount2(e->ctx, target, flags);
  struct xz_ur_stop *s = &w->stop[slot - 1];
  uint32_t now = e->now_ms(e->ctx);
- if (!s->active || now - s->at_ms > XZ_UR_HIDE_MS) {
+ /* Requests of one stop come together (stock's lazy one after ten seconds); a plain request for a stick that came
+    back under the same name is the next USB STOP, and "unmounted" must be true of that stick. */
+ if (!s->active || now - s->at_ms > XZ_UR_HIDE_MS || (!(flags & MNT_DETACH) && came_back(s, e, slot))) {
   memset(s, 0, sizeof *s);
   s->active = 1; s->at_ms = now; s->clean = 1;
   e->begin(e->ctx, slot);

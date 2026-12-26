@@ -190,6 +190,30 @@ static void test_clean_stop(void) {
  assert(xz_ur_unmount(&w, &env, "/media/usb2/sda1", 0) == 0 && f.begins == 2);
 }
 
+/* USB STOP, the stick (or another one: it gets the same name) back in, USB STOP again within the minute: a stop of its
+   own. Stock was told "unmounted" with the stick still mounted. */
+static void test_stop_again_within_a_minute(void) {
+ struct xz_ur_wrapper w;
+ memset(&w, 0, sizeof w);
+ two_partitions();
+ assert(xz_ur_unmount(&w, &env, "/media/usb2/sda1", 0) == 0 && f.begins == 1);
+ f.clock += 5000;
+ f.part[0].mounted = f.part[1].mounted = 1;
+ /* A lazy request left over from the first stop is not for the stick that is in now. */
+ assert(xz_ur_unmount(&w, &env, "/media/usb2/sda1", MNT_DETACH) == 0 && f.part[0].mounted && f.begins == 1);
+ assert(xz_ur_unmount(&w, &env, "/media/usb2/sda1", 0) == 0);
+ assert(!f.part[0].mounted && !f.part[1].mounted); /* really gone, both */
+ assert(f.begins == 2 && f.settles == 2);          /* hidden from the mods and asked for again */
+ /* Only the other partition's name comes back. */
+ f.clock += 5000;
+ f.part[1].mounted = 1;
+ assert(xz_ur_unmount(&w, &env, "/media/usb2/sda2", 0) == 0 && !f.part[1].mounted && f.begins == 3);
+ /* And one that cannot let go is not reported gone because its namesake went. */
+ f.clock += 5000;
+ f.part[0].mounted = 1; f.part[0].busy_forever = 1;
+ assert(xz_ur_unmount(&w, &env, "/media/usb2/sda1", 0) == -EBUSY && f.part[0].mounted);
+}
+
 static void test_busy_then_free(void) {
  struct xz_ur_wrapper w;
  memset(&w, 0, sizeof w);
@@ -393,6 +417,7 @@ int main(void) {
  test_hidden();
  test_pass_through();
  test_clean_stop();
+ test_stop_again_within_a_minute();
  test_busy_then_free();
  test_busy_forever();
  test_loop_release();
