@@ -275,6 +275,33 @@ static void test_mods_order(void){
  puts("PASS MODS stem order: all six orders, both native lanes, all layouts, drawing and action hit targets; bass stays fourth");
 }
 
+/* A deck without stem buttons says why: still looking, a set that cannot be used, or none. It says there are none only
+   when the runtime has said the look is over (or says nothing at all). */
+static void test_reason(void) {
+ struct xz_shell u;xz_shell_init(&u);
+ struct xz_shell_model m;
+ static const struct { int known; enum xz_shell_stem_state state; const char *text; } row[]={
+  {1,XZ_SHELL_STEMS_LOADING,"LOADING STEMS..."},{1,XZ_SHELL_STEMS_FAILED,"STEM SET ERROR"},
+  {1,XZ_SHELL_STEMS_NONE,"NO STEMS ON THIS TRACK"},{0,XZ_SHELL_STEMS_LOADING,"NO STEMS ON THIS TRACK"}};
+ for(unsigned i=0;i<sizeof row/sizeof *row;i++)for(int deck=0;deck<2;deck++){
+  model(&m,XZ_SHELL_STEMS_BELOW_FULL);
+  struct xz_shell_deck *d=&m.deck[deck];
+  d->known&=~(XZ_SHELL_KNOWN(XZ_SHELL_F_STEM_MUTE)|XZ_SHELL_KNOWN(XZ_SHELL_F_STEM_STATE)|XZ_SHELL_KNOWN(XZ_SHELL_F_LIVE_NOTE));
+  if(row[i].known)d->known|=XZ_SHELL_KNOWN(XZ_SHELL_F_STEM_STATE);
+  d->stem_state=(uint8_t)row[i].state;
+  render(&u,&m,pixels);memcpy(other,pixels,sizeof other);
+  struct xz_shell_rect r=xz_shell_stem_row(&m,deck);
+  struct xz_canvas c={other,XZ_SHELL_WIDTH,XZ_SHELL_HEIGHT,XZ_SHELL_WIDTH};
+  xz_rect(c,r.x,r.y,r.w,r.h,SH_BLACK);
+  assert(!memcmp(pixels,other,sizeof other)==0);
+  sh_text_center(c,r.x+r.w/2,r.y+(r.h-SH_CAP_SMALL)/2,row[i].text,SH_SMALL,0x5a5a5a);
+  assert(!memcmp(pixels,other,sizeof other));
+  /* Buttons as soon as they can work, whatever the state still says. */
+  d->known|=XZ_SHELL_KNOWN(XZ_SHELL_F_STEM_MUTE);assert(xz_shell_stem_button(&u,&m,deck,0).w>0);
+ }
+ puts("PASS stem row: LOADING STEMS... while the look goes on, NO STEMS only after it");
+}
+
 int main(void) {
  fx_track_build(&track,7);
  test_mods_order();
@@ -283,6 +310,7 @@ int main(void) {
  test_bypass();
  test_header_toggle();
  test_colours();
+ test_reason();
  puts("PASS stems");
  return 0;
 }

@@ -1331,7 +1331,10 @@ static void render_stem_row(const struct xz_shell *u, const struct xz_shell_mode
    live_slot(m,c,row.x+(row.w-w)/2,row.y,w,row.h,d,1);
    return;
   }
-  const char *why=m->stems_known&&!m->stems_on?"STEMS ARE OFF":sh_has(d,XZ_SHELL_F_LOADED)&&!d->loaded?"":"NO STEMS ON THIS TRACK";
+  /* "NO STEMS" only once the look for them has finished. */
+  int state=sh_has(d,XZ_SHELL_F_STEM_STATE)?d->stem_state:XZ_SHELL_STEMS_NONE;
+  const char *why=m->stems_known&&!m->stems_on?"STEMS ARE OFF":sh_has(d,XZ_SHELL_F_LOADED)&&!d->loaded?"":
+   state==XZ_SHELL_STEMS_LOADING?"LOADING STEMS...":state==XZ_SHELL_STEMS_FAILED?"STEM SET ERROR":"NO STEMS ON THIS TRACK";
   if(*why)sh_text_center(c,row.x+row.w/2,row.y+(row.h-SH_CAP_SMALL)/2,why,SH_SMALL,0x5a5a5a);
   return;
  }

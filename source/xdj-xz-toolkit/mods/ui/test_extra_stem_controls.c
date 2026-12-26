@@ -81,6 +81,14 @@ int main(void){
  struct xz_ui_action a={.kind=XZ_UI_LEVEL,.phase=XZ_UI_PRESS,.deck=3,.index=1,.value=.5f};apply(NULL,&a,1);assert(fake[1].level[1]==.5f&&fake[0].level[1]==1);
  a=(struct xz_ui_action){.kind=XZ_UI_BYPASS,.phase=XZ_UI_PRESS,.deck=2,.value=1};apply(NULL,&a,1);assert(fake[0].bypass&&!fake[1].bypass&&!model.deck[0].bypass);
  a=(struct xz_ui_action){.kind=XZ_UI_MUTE,.phase=XZ_UI_PRESS,.deck=3,.index=2};apply(NULL,&a,1);assert(fake[1].muted==4);
+ /* MODERN's stem row on decks 1 and 2: "none" only when the look for stems is over. */
+ {static const unsigned char want[]={[XZ_AUDIO_LOADING_TRACK]=XZ_SHELL_STEMS_LOADING,[XZ_AUDIO_DECODING]=XZ_SHELL_STEMS_LOADING,
+   [XZ_AUDIO_PREPARED_ALIGNING]=XZ_SHELL_STEMS_LOADING,[XZ_AUDIO_PREPARED_BUFFERING]=XZ_SHELL_STEMS_LOADING,[XZ_AUDIO_DECODE_FAILED]=XZ_SHELL_STEMS_FAILED,
+   [XZ_AUDIO_ALIGNMENT_BLOCKED]=XZ_SHELL_STEMS_FAILED,[XZ_AUDIO_CACHE_CHOICE_INVALID]=XZ_SHELL_STEMS_FAILED,[XZ_AUDIO_CACHE_AMBIGUOUS]=XZ_SHELL_STEMS_FAILED,
+   [XZ_AUDIO_PREPARED_ERROR]=XZ_SHELL_STEMS_FAILED};
+  for(int s=0;s<=XZ_AUDIO_PREPARED_ERROR;s++){audio_status[0].state=XZ_AUDIO_CACHE_MISSING;audio_status[1].state=(enum xz_audio_state)s;
+   shell_frame_input_locked(&in);assert(in.stem_state[1]==want[s]&&in.stem_state[0]==XZ_SHELL_STEMS_NONE&&!in.stem_state[2]&&!in.stem_state[3]);}
+  model.enabled=0;audio_status[1].state=XZ_AUDIO_LOADING_TRACK;shell_frame_input_locked(&in);assert(!in.stem_state[1]);model.enabled=XZ_UI_STEM;}
  stems_set_enabled(1);assert(fake_enabled==1);stems_set_enabled(0);assert(!fake_enabled);
  pthread_mutex_unlock(&ui_mutex);
  puts("PASS DECK 3/4 stem pads, banks, orders, pages, SHIFT, releases, route loss, lamps, MODERN state and touches");

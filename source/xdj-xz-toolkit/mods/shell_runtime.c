@@ -397,6 +397,7 @@ static int has(enum guard g) { return (guards>>g)&1u; }
 
 struct loaded { int known; uint32_t state, id; uint8_t device_kind; };
 extern void xz_ram_track_loading_seen(void) __attribute__((weak));
+extern void xz_ram_native_loads_settled(void) __attribute__((weak));
 static struct loaded loaded[XZ_SHELL_NATIVE_DECKS];
 /* The deck's load record: state at +0, music_id at +8 {node, device kind, browse kind, 0, id}. */
 static struct loaded read_loaded(int deck) {
@@ -4090,10 +4091,13 @@ static void native_sync_refresh_contended(void) {
 static void refresh_locked(uint32_t now, const struct xz_shell_runtime_frame_input *in) {
  xp_invalidate_locked();
  uint64_t began=now_us();
+ int loads_settled=has(G_LOAD);
  for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++){
   loaded[d]=read_loaded(d);
   /* The stock player is still loading this deck's track: background copies keep off the USB (ram/budget.h). */
   if(has(G_LOAD)&&loaded[d].known&&(loaded[d].state==7||loaded[d].state==9)&&xz_ram_track_loading_seen)xz_ram_track_loading_seen();
+  loads_settled&=loaded[d].known&&loaded[d].state!=7&&loaded[d].state!=9;
+  if(d==XZ_SHELL_NATIVE_DECKS-1&&loads_settled&&xz_ram_native_loads_settled)xz_ram_native_loads_settled();
   struct xz_shell_deck input;memset(&input,0,sizeof input);
   if(in->key[d].valid){
    input.key=in->key[d].text;input.key_matches_master=in->key[d].matches_master;input.key_shift=in->key[d].shift;
@@ -4451,6 +4455,7 @@ int xz_shell_runtime_frame(uint16_t *pixels, size_t stride, const struct xz_shel
   model.deck[d].stem_muted=(uint8_t)(in->stem_muted[d]&7u);model.deck[d].stem_bypass=in->stem_bypass[d]!=0;
   model.deck[d].known|=K(STEM_MUTE)|K(STEM_BYPASS);
  }
+ for(int d=0;d<XZ_SHELL_DECKS;d++){model.deck[d].stem_state=in->stem_state[d];model.deck[d].known|=K(STEM_STATE);}
  model.stem_rgb_known=in->stem_rgb_known;memcpy(model.stem_rgb,in->stem_rgb,sizeof model.stem_rgb);
  /* The colours the DJ picked (not THEME DEFAULT); the rest draw the shell's own defaults. */
  model.stem_rgb_custom=0;

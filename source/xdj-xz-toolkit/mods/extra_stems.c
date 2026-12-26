@@ -14,11 +14,13 @@
 #if defined(__linux__)
 extern void xz_log(const char *) __attribute__((weak));
 extern int xz_ram_track_load_busy(void) __attribute__((weak));
+extern int xz_ram_track_load_window(void) __attribute__((weak));
 extern int xz_usb_release_holder(const char *,unsigned (*)(void *,int,uint32_t),void *) __attribute__((weak));
 extern void xz_usb_release_answer(int,int,uint32_t) __attribute__((weak));
 #else
 static void (*xz_log)(const char *);
 static int (*xz_ram_track_load_busy)(void);
+static int (*xz_ram_track_load_window)(void);
 static int (*xz_usb_release_holder)(const char *,unsigned (*)(void *,int,uint32_t),void *);
 static void (*xz_usb_release_answer)(int,int,uint32_t);
 #endif
@@ -202,11 +204,21 @@ static void open_track(unsigned deck) {
  memcpy(path, t->path, sizeof path);
  t->state = XZ_AUDIO_LOADING_TRACK;
  pthread_mutex_unlock(&lock);
- /* A loading track, and the RAM copy of a playing track's own file, have the stick first (audio/runtime.c). */
- while (xz_ram_track_load_busy && xz_ram_track_load_busy()) { if (outdated(d, token)) return; nap(50); }
+ /* A loading track has the stick first. A set the catalog names by this path then opens at once, and the RAM copies
+    of the tracks' own files leave the stick to it; a track that may have to be hashed whole waits for them
+    (audio/runtime.c). */
+ while (xz_ram_track_load_window && xz_ram_track_load_window()) { if (outdated(d, token)) return; nap(50); }
+ xz_oc_stems_opening(1);
+ int listed = xz_oc_listed(path);
+ if (!listed) {
+  xz_oc_stems_opening(0);
+  nap(60); /* a copy that stood back for the look goes on within 20 ms, and counts as busy again */
+  while (xz_ram_track_load_busy && xz_ram_track_load_busy()) { if (outdated(d, token)) return; nap(50); }
+ }
  int slot = stick_of(path);
  uint32_t stops = slot ? __atomic_load_n(&stick_stops[slot - 1], __ATOMIC_ACQUIRE) : 0;
  struct xz_oc_stream *s = xz_oc_stream_open_owned(path, rate, frames, media, error, sizeof error);
+ if (listed) xz_oc_stems_opening(0);
  /* No set for this track is the ordinary case; a set that is there and cannot be used is an error worth showing. */
  int broken = !s && !xz_oc_bundle(path, declared, sizeof declared);
  pthread_mutex_lock(&lock);

@@ -266,7 +266,11 @@ classic:theme-0-inline-usb-error STEM SET ERROR on deck 1
 classic:theme-0-inline-unavailable USB STEMS off and no deck ready: TURN ON for all decks
 ```
 
-In MODERN the stem buttons on a deck that cannot play stems read **STEMS ARE OFF** or **NO STEMS ON THIS TRACK**, and only the hot-cue lamps stay in the pad row. In 4 DECKS such a deck shows no stem buttons, and its waveform keeps the whole lane.
+In MODERN the stem row of a deck whose stems cannot play says why: **LOADING STEMS...** while the player still looks for the track's stems or loads them, **NO STEMS ON THIS TRACK** once it has looked and found none, **STEM SET ERROR** when a stem file is missing or damaged, or **STEMS ARE OFF**. Only the hot-cue lamps stay in the pad row. In 4 DECKS such a deck shows no stem buttons, and its waveform keeps the whole lane.
+
+```gallery {modern}
+modern:stems-loading-and-none LOADING STEMS... on deck 1, NO STEMS ON THIS TRACK on deck 2
+```
 
 ### USB STEMS setup
 
@@ -349,6 +353,7 @@ classic:theme-0-pc3-setup-unknown Three stems, source not confirmed
 | You see | What to do |
 |---|---|
 | No stem buttons at all in MODERN | Tap **STEMS** in the top bar until the layout you want shows. HIDDEN shows none. In 4 DECKS, tap **STEMS** once. A deck whose track has no stems shows none |
+| LOADING STEMS... | Wait a moment. The buttons appear when the first seconds of the stems are in memory |
 | STEMS ARE OFF | Turn USB STEMS on in MODS under **STEMS** |
 | NO STEMS ON THIS TRACK or NOT PREPARED | Prepare the track in the XZ Mods app, copy it to the USB, then load it again |
 | PLAY TO ALIGN does not go away | Let the track play for a few seconds. If it stays, check the track in the XZ Mods app |

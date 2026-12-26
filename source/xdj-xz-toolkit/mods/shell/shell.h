@@ -84,12 +84,16 @@ enum xz_shell_field {
  XZ_SHELL_F_KEY_PROOF,
  XZ_SHELL_F_RAM_ONLY,
  XZ_SHELL_F_LIVE_NOTE,
+ XZ_SHELL_F_STEM_STATE,
  XZ_SHELL_FIELD_COUNT
 };
 /* The deck carries the 3-stem waveform layer (struct xz_shell_deck stems, XZ_SHELL_F_STEM_WAVE). */
 #define XZ_SHELL_HAS_STEM_WAVE 1
 #define XZ_SHELL_KNOWN(field) ((uint64_t)1<<(field))
 
+/* Why a deck shows no stem buttons (XZ_SHELL_F_STEM_STATE): its stems are still being looked up or loaded, the look
+   finished and there are none, or it found a set that cannot be used. */
+enum xz_shell_stem_state { XZ_SHELL_STEMS_NONE, XZ_SHELL_STEMS_LOADING, XZ_SHELL_STEMS_FAILED };
 enum xz_shell_source { XZ_SHELL_SRC_NONE, XZ_SHELL_SRC_USB1, XZ_SHELL_SRC_USB2, XZ_SHELL_SRC_LINK, XZ_SHELL_SRC_COMPUTER };
 /* A deck condition that stays on screen until the runtime clears it (XZ manual p.50 emergency loop,
    p.131 E-8302 / E-8304 / E-8305): the deck shows a banner with the code, one line, and one button into
@@ -200,6 +204,7 @@ struct xz_shell_deck {
                                         its DRUMS / VOCAL / INST mute buttons */
  uint8_t stem_bypass;                /* XZ_SHELL_F_STEM_BYPASS: 1 while the deck plays the original track over
                                         its stems (the BYPASS button lit; the mutes are kept for its release) */
+ uint8_t stem_state;                 /* XZ_SHELL_F_STEM_STATE: enum xz_shell_stem_state; read while there are no buttons */
  int slip;                           /* XZ_SHELL_F_SLIP: SLIP is on */
  int32_t slip_ms;                    /* XZ_SHELL_F_SLIP_POSITION: where the track would be without the slip
                                         move (the ghost playhead), read at slip_at_ms like elapsed_ms */

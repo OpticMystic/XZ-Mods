@@ -436,8 +436,9 @@ static int onair_short;
 #define XZ_OC_ONAIR_FLOOR_S 12u
 /* Prepared streams needing urgent USB priority to prime <3 s on air or <2 s at cue (atomic).
    ram/cache.c pauses non-urgent bulk copy pieces while > 0, keeping playing consumer pieces flowing. */
-static int stems_urgent;
-int xz_oc_stems_urgent(void){return __atomic_load_n(&stems_urgent,__ATOMIC_RELAXED)>0;}
+static int stems_urgent, stems_opening;
+int xz_oc_stems_urgent(void){return __atomic_load_n(&stems_urgent,__ATOMIC_RELAXED)>0||__atomic_load_n(&stems_opening,__ATOMIC_RELAXED)>0;}
+void xz_oc_stems_opening(int on){__atomic_add_fetch(&stems_opening,on?1:-1,__ATOMIC_RELAXED);}
 /* Worker, after alignment: the store asks the pool for room, slides its bubble after the playhead, builds a chunk. */
 static int flat_service(struct xz_oc_stream *s){
     if(!s->flat_policy||s->foreign||s->flat_failed)return 0;
@@ -592,6 +593,7 @@ static void keep_service(struct xz_oc_stream *s){
 }
 /* Worker: what this stream does about a stick that goes. */
 static int let_go(struct xz_oc_stream *s,const char *prefix){
+    if(prefix&&*prefix&&!strncmp(s->source,prefix,strlen(prefix)))xz_oc_source_check_stop(&s->assets); /* its file is on that stick, whatever the stems hold */
     if(s->source_gone||!files_on(s,prefix)){
         snprintf(s->gone_why,sizeof s->gone_why,"%s",s->source_gone?"already let go":"no open stem file on it");
         return XZ_OC_GONE_NOTHING;
@@ -608,6 +610,18 @@ static int let_go(struct xz_oc_stream *s,const char *prefix){
     else snprintf(s->gone_why,sizeof s->gone_why,"the store held %u of %u chunks (%u of %u segments)",
                   __atomic_load_n(&flat->built,__ATOMIC_ACQUIRE),flat->chunks,(unsigned)__atomic_load_n(&flat->held,__ATOMIC_RELAXED),flat->segments);
     end_stems(s);return XZ_OC_GONE_ENDED;
+}
+/* Worker: one piece of the source's deferred hash (overcue.h xz_oc_open_with), when this stream has nothing to build
+   and nobody waits for the stick. A file that is not the one the stems were made from ends them. */
+static void source_check(struct xz_oc_stream *s){
+    if(!s->assets.source_hash_pending||xz_oc_stems_urgent()||__atomic_load_n(&onair_short,__ATOMIC_RELAXED)>0||
+       (xz_ram_track_load_busy&&xz_ram_track_load_busy()))return;
+    int result=xz_oc_source_check(&s->assets,s->source);
+    if(!result)return;
+    if(xz_log)xz_log(result>0?"STEMS prepared: the track file is the one the stems were made from (SHA-256)":
+        result==-1?"STEMS prepared: the track file is not the one the stems were made from (SHA-256); the stems end":
+        "STEMS prepared: the track file could not be read to its end for its SHA-256; its audio had matched, the stems stay");
+    if(result==-1)end_stems(s);
 }
 /* Worker: answers a stick request if one waits. 1 while the stream has let go (the rest of the worker then has
    nothing to do: a kept store is only watched, ended stems are over). */
@@ -704,13 +718,14 @@ static int align_estimate(struct xz_oc_stream *s,const struct deck_capture *capt
                           double *scale_out,double *score_out,int *missing){
     return align_estimate_within(s,capture,SEARCH,offset_out,scale_out,score_out,missing);
 }
-/* An owned stream of a lossless track: the prepared set was made from these very samples, so it starts at the same
-   place. That one place is checked (a search a hundredth as long); anything else gets the full search. */
-#define OWNED_REACH 64
-static int owned_estimate(struct xz_oc_stream *s,const struct deck_capture *capture,double *offset_out,
+/* The capture is the track file's own decode. For a lossless track the prepared set was made from these very samples,
+   so it starts at the same place (file_shift: where the deck counts that place). That one place is checked (a search a
+   hundredth as long); anything else gets the full search. */
+#define FILE_REACH 64
+static int file_estimate(struct xz_oc_stream *s,const struct deck_capture *capture,double *offset_out,
                           double *scale_out,double *score_out,int *missing){
-    if(s->owned&&xz_stem_media_lossless(s->media)){
-        int got=align_estimate_within(s,capture,OWNED_REACH,offset_out,scale_out,score_out,missing);
+    if(!s->live&&!s->file_shift&&xz_stem_media_lossless(s->media)){
+        int got=align_estimate_within(s,capture,FILE_REACH,offset_out,scale_out,score_out,missing);
         if(got<0||*missing||(got&&fabs(*offset_out)<=1))return got;
     }
     return align_estimate(s,capture,offset_out,scale_out,score_out,missing);
@@ -790,7 +805,7 @@ static int file_align_step(struct xz_oc_stream *s){
     }else{
         double offset=0,scale=1,score=0;int missing=0;
         capture_whole(&s->capture,at,CAPTURE);
-        int got=owned_estimate(s,&s->capture,&offset,&scale,&score,&missing);
+        int got=file_estimate(s,&s->capture,&offset,&scale,&score,&missing);
         if(got<0)result=-1;
         else if(!got&&missing){} /* that part of the full mix is not in yet: the same place again later */
         else{
@@ -1108,6 +1123,7 @@ static void *stream_worker(void *context){
             unsigned req=__atomic_load_n(&s->request_masks,__ATOMIC_ACQUIRE);
             int ready=s->flat_released||!req||(flat_desired>=0&&xz_oc_flat_covers(flat,flat_desired,1));
             __atomic_store_n(&s->state,ready?XZ_OC_READY:XZ_OC_BUFFERING,__ATOMIC_RELEASE);
+            if(!stand_back&&!s->flat_stepped)source_check(s);
             struct timespec pause={0,(s->flat_released||stand_back)?20000000:1000000};nanosleep(&pause,NULL);continue;
         }
         if(s->owned){
@@ -1119,7 +1135,7 @@ static void *stream_worker(void *context){
         }
         if(aligned){
             unsigned masks=__atomic_load_n(&s->request_masks,__ATOMIC_ACQUIRE);
-            if(!masks){__atomic_store_n(&s->state,XZ_OC_READY,__ATOMIC_RELEASE);struct timespec idle={0,5000000};nanosleep(&idle,NULL);continue;}
+            if(!masks){__atomic_store_n(&s->state,XZ_OC_READY,__ATOMIC_RELEASE);source_check(s);struct timespec idle={0,5000000};nanosleep(&idle,NULL);continue;}
             int64_t desired=__atomic_load_n(&s->desired,__ATOMIC_ACQUIRE);
             int reverse=__atomic_load_n(&s->reverse,__ATOMIC_RELAXED);
             int64_t at=(int64_t)floor(((double)desired+s->offset)*stem_rate(s)/s->rate);
@@ -1160,6 +1176,7 @@ static void *stream_worker(void *context){
                 ready|=w->valid&&w->masks==masks&&ahead(w,latest,reverse);
             }
             __atomic_store_n(&s->state,ready?XZ_OC_READY:XZ_OC_BUFFERING,__ATOMIC_RELEASE);
+            if(ready&&!refill)source_check(s);
         }
         diag_phase(s,aligned?7:6);
         struct timespec delay={0,5000000};nanosleep(&delay,NULL);
@@ -1175,13 +1192,15 @@ static void *stream_worker(void *context){
 }
 enum open_failure { OPEN_PERMANENT, OPEN_RESOURCE };
 /* owned_media below 0: an ordinary stream. */
-static struct xz_oc_stream *stream_open_kind(const char *path,uint32_t rate,int owned_media,uint64_t deck_frames,char *error,size_t capacity,enum open_failure *failure){
+static struct xz_oc_stream *stream_open_kind(const char *path,uint32_t rate,int owned_media,uint64_t deck_frames,char *error,size_t capacity,enum open_failure *failure,int (*cancelled)(void *),void *context){
     *failure=OPEN_PERMANENT;
     if(rate<32000||rate>96000){snprintf(error,capacity,"Unsupported XZ reader rate");return NULL;}
     struct xz_oc_stream *s=calloc(1,sizeof(*s));if(!s){int saved=errno;if(saved==ENOMEM)*failure=OPEN_RESOURCE;snprintf(error,capacity,"STEM STREAM ALLOCATION FAILED: bytes=%zu errno=%d",sizeof(*s),saved);return NULL;}s->rate=rate;s->published=-1;s->loop_published=-1;s->loop_start=-1;s->last_position=-1;s->state=XZ_OC_ALIGNING;
     snprintf(s->source,sizeof s->source,"%s",path);
-    if(xz_oc_open(path,&s->assets,error,capacity)){
+    const struct xz_oc_open_options options={cancelled,context,1};
+    if(xz_oc_open_with(path,&s->assets,error,capacity,&options)){
         char declared[4096];
+        if(cancelled&&cancelled(context)){free(s);return NULL;}
         if(owned_media>=0||!xz_oc_bundle(path,declared,sizeof(declared))){free(s);return NULL;}
         s->foreign=xz_foreign_open(path,error,capacity);if(!s->foreign){free(s);return NULL;}
     }
@@ -1208,16 +1227,16 @@ static struct xz_oc_stream *stream_open_kind(const char *path,uint32_t rate,int 
     if(thread_error){if(thread_error==EAGAIN||thread_error==ENOMEM)*failure=OPEN_RESOURCE;snprintf(error,capacity,"STEM WORKER CREATE FAILED: rc=%d",thread_error);s->running=0;xz_oc_stream_close(s);return NULL;}
     return s;
 }
-static struct xz_oc_stream *stream_open_once(const char *path,uint32_t rate,char *error,size_t capacity,enum open_failure *failure){
-    return stream_open_kind(path,rate,-1,0,error,capacity,failure);
+static struct xz_oc_stream *stream_open_once(const char *path,uint32_t rate,char *error,size_t capacity,enum open_failure *failure,int (*cancelled)(void *),void *context){
+    return stream_open_kind(path,rate,-1,0,error,capacity,failure,cancelled,context);
 }
 struct xz_oc_stream *xz_oc_stream_open_owned(const char *path,uint32_t rate,uint64_t deck_frames,int media,char *error,size_t capacity){
     enum open_failure failure;
     if(media<0||!deck_frames){snprintf(error,capacity,"Unsupported deck reader");return NULL;}
-    return stream_open_kind(path,rate,media,deck_frames,error,capacity,&failure);
+    return stream_open_kind(path,rate,media,deck_frames,error,capacity,&failure,NULL,NULL);
 }
 struct xz_oc_stream *xz_oc_stream_open(const char *path,uint32_t rate,char *error,size_t capacity){
-    enum open_failure failure;return stream_open_once(path,rate,error,capacity,&failure);
+    enum open_failure failure;return stream_open_once(path,rate,error,capacity,&failure,NULL,NULL);
 }
 /* Preparation worker only: bounded recovery of specifically identified resource
  * failures. File/identity/codec errors never enter this path. */
@@ -1227,7 +1246,7 @@ struct xz_oc_stream *xz_oc_stream_open_retry(const char *path,uint32_t rate,char
     for(unsigned attempt=0;attempt<3;attempt++){
         if(cancelled(context))return NULL;
         enum open_failure failure;
-        struct xz_oc_stream *s=stream_open_once(path,rate,error,capacity,&failure);
+        struct xz_oc_stream *s=stream_open_once(path,rate,error,capacity,&failure,cancelled,context);
         if(cancelled(context)){xz_oc_stream_close(s);return NULL;}
         if(s||failure!=OPEN_RESOURCE)return s;
         snprintf(diagnostics->failure[diagnostics->failures++],sizeof(diagnostics->failure[0]),"%s",error);

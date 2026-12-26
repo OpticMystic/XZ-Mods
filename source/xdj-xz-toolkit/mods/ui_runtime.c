@@ -555,6 +555,19 @@ static enum xz_ui_usb_reason usb_stem_reason(const struct xz_audio_status *state
     }
 }
 
+/* MODERN's stem row while a deck has no stem buttons (enum xz_shell_stem_state). The look for a track's stems takes
+   from a second to tens of seconds: until it has an answer the row says so, never that there are none. */
+static unsigned char shell_stem_state(const struct xz_audio_status *state){
+    if(!audio_available||!(model.enabled&XZ_UI_STEM))return XZ_SHELL_STEMS_NONE;
+    switch(state->state){
+    case XZ_AUDIO_LOADING_TRACK:case XZ_AUDIO_DECODING:case XZ_AUDIO_PREPARED_ALIGNING:case XZ_AUDIO_PREPARED_BUFFERING:
+        return XZ_SHELL_STEMS_LOADING;
+    case XZ_AUDIO_PREPARED_ERROR:case XZ_AUDIO_DECODE_FAILED:case XZ_AUDIO_ALIGNMENT_BLOCKED:
+    case XZ_AUDIO_CACHE_CHOICE_INVALID:case XZ_AUDIO_CACHE_AMBIGUOUS:return XZ_SHELL_STEMS_FAILED;
+    default:return XZ_SHELL_STEMS_NONE;
+    }
+}
+
 /* XZ SDK HOST BINDING V1. The manager worker owns files, hashing and processes.
    Render and touch copy its snapshot with a trylock read and never wait on it.
    Host-only runtime fixtures link no manager: these weak references stay unset
@@ -2246,6 +2259,7 @@ static void shell_frame_input_locked(struct xz_shell_runtime_frame_input *in){
         /* 3-stem local playback only: with four stems or PC stems the bits mean something else. */
         in->stem_muted_known[d]=(model.deck[d].ready&XZ_UI_STEM)&&model.deck[d].pc_stems.source==XZ_UI_SOURCE_LOCAL&&model.deck[d].stem_count!=4;
         in->stem_muted[d]=model.deck[d].muted;in->stem_bypass[d]=model.deck[d].bypass!=0;
+        in->stem_state[d]=model.deck[d].pc_stems.source==XZ_UI_SOURCE_LOCAL?shell_stem_state(&audio_status[d]):XZ_SHELL_STEMS_NONE;
     }
     if(xz_extra_stems_controls)for(int d=0;d<2;d++){
         struct xz_extra_stem_controls c;
