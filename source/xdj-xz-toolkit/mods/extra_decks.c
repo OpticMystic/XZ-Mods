@@ -647,11 +647,9 @@ int xz_extra_decks_usb_capture(int action,uint32_t ms,uint32_t out[3]) {
  pthread_rwlock_unlock(&route.lock);
  return result;
 }
-/* The players call this around a track load (extra_player.c load()). */
-extern void xz_ram_track_load_begin(void) __attribute__((weak));
+/* The players call this around a track load, and around an unload when a stick goes, on their own thread
+   (extra_player.c). The stick is claimed for a load there (stick_claim), not here. */
 void xz_extra_thread_load_priority(int begin,int saved[2]) {
- /* A DECK 3/4 track is loading: background stem copies leave the USB alone for a moment (ram/budget.h). */
- if(begin&&xz_ram_track_load_begin)xz_ram_track_load_begin();
 #if defined(__linux__) && defined(__arm__) && !defined(XZ_PLACEMENT_CONNECTOR_TEST)
  if(begin){
   struct sched_param now={0};

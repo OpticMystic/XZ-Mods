@@ -338,6 +338,7 @@ static void queue_source(int index, uint32_t generation, uint32_t output_epoch,
 }
 
 extern void xz_ram_native_load_begin(void) __attribute__((weak));
+extern void xz_ram_native_load_opened(void) __attribute__((weak));
 extern int xz_ram_track_load_window(void) __attribute__((weak));
 extern int xz_ram_track_load_busy(void) __attribute__((weak));
 static int load_hook(void *reader, const void *track)
@@ -360,7 +361,7 @@ static int load_hook(void *reader, const void *track)
     result = original_load(reader, track);
     if(xz_diary_busy_end)xz_diary_busy_end(3);
     /* The reader is open; the stock player goes on loading the track for a few seconds. Keep the window open. */
-    if (xz_ram_native_load_begin) xz_ram_native_load_begin();
+    if (xz_ram_native_load_opened) xz_ram_native_load_opened();
     if (index >= 0) {
         if (result) set_state(&decks[index], generation, XZ_AUDIO_WAITING_TRACK, 0);
         else if (!xz126_deck_source_read(read_worker, NULL, engine, (unsigned)index, &source) &&

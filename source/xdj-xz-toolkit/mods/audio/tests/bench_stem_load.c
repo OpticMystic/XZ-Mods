@@ -13,11 +13,13 @@
 
 static double load_s = 3;
 static int extra; /* decks 3 and 4 */
+static int claimed[2];
+extern void xz_ram_track_load_end(void) __attribute__((weak)); /* a --mods checkout from before it has six seconds instead */
 static void put_on(int deck) {
     say("deck %d: load", deck + 1 + 2 * extra);
     if (!extra) { load(deck); return; }
     const struct xz_xp_stem_service *stems = xz_extra_stems_service();
-    xz_ram_track_load_begin();
+    xz_ram_track_load_begin(); claimed[deck] = 1;
     loaded_at[deck] = now_s();
     stems->commit(stems->context, deck, stems->prepare(stems->context, deck, path[deck], 44100, frames[deck], 2));
 }
@@ -60,7 +62,11 @@ int main(int argc, char **argv) {
         double t = now_s() - began;
         if (!second && t >= 1) { put_on(1); second = 1; }
         /* The shell's model refresh reads the player's load records (shell_runtime.c refresh_locked). */
-        if (extra) {}
+        if (extra) {
+            for (int d = 0; d < 1 + second; d++) if (claimed[d] && now_s() - loaded_at[d] >= load_s && xz_ram_track_load_end) {
+                claimed[d] = 0; xz_ram_track_load_end();
+            }
+        }
         else if (now_s() - loaded_at[second] < load_s) xz_ram_track_loading_seen();
 #ifndef XZ_STEM_LOAD_BEFORE
         else xz_ram_native_loads_settled();

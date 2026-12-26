@@ -5,6 +5,11 @@
 /* begin 1: remember this thread's scheduling in saved and drop to normal priority; 0: put it back. Absent in
    host tests. */
 extern void xz_extra_thread_load_priority(int begin,int saved[2]) __attribute__((weak));
+extern void xz_ram_track_load_begin(void) __attribute__((weak));
+extern void xz_ram_track_load_end(void) __attribute__((weak));
+/* A load has the stick to itself (ram/budget.h): RAM copies and stem work stand back until it lets go. */
+static void stick_claim(int *held){if(!*held&&xz_ram_track_load_begin&&xz_ram_track_load_end){*held=1;xz_ram_track_load_begin();}}
+static void stick_let_go(int *held){if(*held){*held=0;xz_ram_track_load_end();}}
 #pragma weak xz_diary_busy_begin
 #pragma weak xz_diary_busy_end
 #pragma weak xz_diary_audio
@@ -410,6 +415,7 @@ struct deck {
  struct { struct analysis *a; uint32_t at; } retired[XZ_XP_RETIRE_SLOTS];
  unsigned retired_count;
  uint32_t load_seq;
+ int stick; /* a load on this deck's own thread has the stick (stick_claim) */
  struct xz_preread preread;
 };
 
@@ -2123,7 +2129,6 @@ static int load_inner(struct xz_xp_players *p, struct deck *d, const struct xz_e
   if(!up)memset(d->hot,0,sizeof d->hot);
  }
  jump(d, d->cue, now);
- stem_track(d,d->stems?d->stems->prepare(d->stems->context,d->index,t.path,d->r->rate,d->r->frames,XZ_XP_MP3_UNTRIMMED):0);
  /* The deck starts at its cue point, often far from the head of the file. Read the first buffer there now, at
     load priority: otherwise PLAY's first read asks the stick on the real-time thread (cold tracks started
     30-55 ms late on the unit, warm ones 1-4 ms), and the RAM service leads from where the reader last read
@@ -2131,6 +2136,8 @@ static int load_inner(struct xz_xp_players *p, struct deck *d, const struct xz_e
     reported, by the first render. */
  (void)fill_cache(d->r, d->cue);
  xz_stem_media_warm(d->r->media, d->cue, 4u);
+ stick_let_go(&d->stick); /* before the stem service, which may wait for its worker, which waits for the claim */
+ stem_track(d,d->stems?d->stems->prepare(d->stems->context,d->index,t.path,d->r->rate,d->r->frames,XZ_XP_MP3_UNTRIMMED):0);
  d->state = XZ_XP_CUED;
  d->load_revision++;d->media_generation=e->load.media_generation;
  if(p->ram.bind){
@@ -2157,7 +2164,9 @@ static int load(struct xz_xp_players *p, struct deck *d, const struct xz_extra_d
     plays nothing meanwhile, so the load runs at normal priority. */
  int scheduling[2]={0,0};
  if(xz_extra_thread_load_priority)xz_extra_thread_load_priority(1,scheduling);
+ stick_claim(&d->stick);
  int result=load_inner(p,d,e,now,next);
+ stick_let_go(&d->stick);
  if(xz_extra_thread_load_priority)xz_extra_thread_load_priority(0,scheduling);
  if(result&&was_master)d->master_load_handoff=1; /* M5: master_handoff passes master on */
  if(xz_diary_busy_end)xz_diary_busy_end(mask);
@@ -2212,7 +2221,11 @@ static void set_notice_text(char out[64], const char *text) {
 static void prepare_load(struct xz_xp_players *p, int deck_index, const struct load_request *req, struct prepared_load *res) {
  const struct xz_extra_deck_event *e = &req->event;
  unsigned mask = e->load.source == 1 ? 1u : e->load.source == 2 ? 2u : 3u;
+ int stick = 0;
  if (xz_diary_busy_begin) xz_diary_busy_begin(mask);
+ /* As load() does. Without it the RAM copies and the stem work of the other decks shared the stick with this load
+    (an MP3 took 4.03 s to load, 2.75 s with it). */
+ stick_claim(&stick);
  if (e->load.route_epoch && e->load.route_epoch != p->env.sink.link(p->env.sink.ctx)) {
   set_notice_text(res->notice, "ROUTE CHANGED / LOAD REFUSED");
   goto done;
@@ -2349,11 +2362,13 @@ static void prepare_load(struct xz_xp_players *p, int deck_index, const struct l
   }
   xz_stem_media_warm(media, res->cue, 4u);
  }
+ stick_let_go(&stick); /* all is read; and before the stem service, as in load_inner */
  const struct xz_xp_stem_service *stems = p->deck[deck_index].stems;
  if (stems) res->stem_token = stems->prepare(stems->context, deck_index, t.path, res->rate, res->frames, XZ_XP_MP3_UNTRIMMED);
  res->preread = xz_preread_track_make(media, t.path, e->load.source, e->load.media_generation, ++p->preread_serial);
  res->ok = 1;
 done:
+ stick_let_go(&stick);
  if (xz_diary_busy_end) xz_diary_busy_end(mask);
 }
 static void submit_async_load(struct xz_xp_players *p, struct deck *d, const struct xz_extra_deck_event *e,

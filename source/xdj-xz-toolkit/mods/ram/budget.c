@@ -74,6 +74,7 @@ static uint64_t droppable_cache(void) {
  * pages then refused every later RAM track and stem set, and their audio was read from the USB during
  * play. The inactive file list is the clean, cold part of that cache; the reserve below still applies. */
 static uint32_t track_load_at, native_load_at, track_loading_at;
+static uint32_t track_loads; /* DECK 3/4 loads that have the stick now */
 /* The stock decks' loads: counted, so that "no deck is loading any more" ends the window of a load that was seen
  * loading, and never that of one which has only just begun. */
 static uint32_t native_loads, native_seen, native_done;
@@ -85,11 +86,20 @@ static uint32_t quiet_clock_ms(void) {
 void xz_ram_track_load_begin(void) {
     uint32_t now = quiet_clock_ms();
     __atomic_store_n(&track_load_at, now ? now : 1u, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&track_loads, 1, __ATOMIC_RELEASE);
+}
+void xz_ram_track_load_end(void) {
+    uint32_t loads = __atomic_load_n(&track_loads, __ATOMIC_ACQUIRE);
+    while (loads && !__atomic_compare_exchange_n(&track_loads, &loads, loads - 1u, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {}
 }
 void xz_ram_native_load_begin(void) {
     uint32_t now = quiet_clock_ms();
     __atomic_store_n(&native_load_at, now ? now : 1u, __ATOMIC_RELEASE);
     __atomic_add_fetch(&native_loads, 1, __ATOMIC_RELEASE);
+}
+void xz_ram_native_load_opened(void) {
+    uint32_t now = quiet_clock_ms();
+    __atomic_store_n(&native_load_at, now ? now : 1u, __ATOMIC_RELEASE);
 }
 void xz_ram_native_loads_settled(void) {
     uint32_t load = __atomic_load_n(&native_loads, __ATOMIC_ACQUIRE);
@@ -141,9 +151,10 @@ int xz_ram_track_load_window(void) {
     uint32_t load = __atomic_load_n(&native_loads, __ATOMIC_ACQUIRE);
     if (load && __atomic_load_n(&native_done, __ATOMIC_ACQUIRE) != load &&
         load_window(__atomic_load_n(&native_load_at, __ATOMIC_ACQUIRE))) return 1;
-    /* A DECK 3/4 load: the stock decks' state says nothing about it. */
-    uint32_t at = __atomic_load_n(&track_load_at, __ATOMIC_ACQUIRE);
-    return at && (uint32_t)(quiet_clock_ms() - at) < XZ_RAM_TRACK_LOAD_QUIET_MS;
+    /* A DECK 3/4 load: the stock decks' state says nothing about it, and nothing is guessed. It says itself when it
+     * is over; the limit is for a load whose read never comes back. */
+    if (!__atomic_load_n(&track_loads, __ATOMIC_ACQUIRE)) return 0;
+    return (uint32_t)(quiet_clock_ms() - __atomic_load_n(&track_load_at, __ATOMIC_ACQUIRE)) < XZ_RAM_TRACK_LOADING_LIMIT_MS;
 }
 int xz_ram_track_load_busy(void) {
     return xz_ram_track_load_window() ||

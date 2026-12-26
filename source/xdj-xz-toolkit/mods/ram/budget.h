@@ -29,14 +29,21 @@ void xz_ram_free_sampler(uint64_t (*)(void));
 /* Track loads come first. A deck that starts loading a track calls begin(); background copies of stem
  * files ask busy() and stand back while it is true, so they never share the USB with a loading track. */
 #define XZ_RAM_TRACK_LOAD_QUIET_MS 6000u
-/* Six seconds is a guess at how long a load takes. Whoever can read the stock player's load record calls
+/* Six seconds is a guess at how long a stock deck's load takes. Whoever can read the stock player's load record calls
  * loading_seen() for as long as a deck is still loading; busy() then stays true until two seconds after the
  * last sighting, and for at most a minute after begin() so a deck stuck in that state cannot hold stems off
  * for good. */
 #define XZ_RAM_TRACK_LOADING_HOLD_MS 2000u
 #define XZ_RAM_TRACK_LOADING_LIMIT_MS 60000u
-void xz_ram_track_load_begin(void);          /* DECK 3/4 */
+/* DECK 3/4 (extra_player.c): the load has the stick from begin() to its own end(), however short or long it is (a
+ * minute at most, for a read that hangs). Always in pairs, on any thread. end() comes before the load asks the stem
+ * service for anything: that may wait for the stem worker, which waits for this window. */
+void xz_ram_track_load_begin(void);
+void xz_ram_track_load_end(void);
 void xz_ram_native_load_begin(void);         /* a stock deck: its load can be seen to end, below */
+/* The same load, once its reader is open: the six seconds count from here. Not a new load: one that was seen loading
+ * while the reader opened, and is over by now, has been seen (a second begin() made such a load wait out the guess). */
+void xz_ram_native_load_opened(void);
 void xz_ram_track_loading_seen(void);
 /* Whoever reads the stock player's load records found none loading. The window of the newest stock load ends now, if
  * that load had been seen loading since it began; it need not wait out the guess (stems waited up to 7 s for loads
