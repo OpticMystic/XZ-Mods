@@ -112,9 +112,19 @@ static struct track *on_deck(struct stem_deck *d) { /* under lock: the committed
  for (unsigned i = 0; token && i < 2; i++) if (load32(&d->track[i].token) == token) return &d->track[i];
  return NULL;
 }
+/* Under lock: the stem pool holds a deck whose stems are in use first (overcue.h), as audio/runtime.c publish_engaged
+   tells it for decks 1 and 2. Without this decks 3 and 4 only ever asked for a store as an idle preload does, and a
+   deck 1 or 2 that began to use its stems took theirs in the middle of a mix. */
+static void engage(struct track *t) {
+ struct xz_oc_stream *s = __atomic_load_n(&t->stream, __ATOMIC_SEQ_CST); /* not closed while it is on a track and this lock is held */
+ int on = 0;
+ for (unsigned r = 0; r < XZ_XP_STEMS; r++) on |= __atomic_load_n(&t->level[r], __ATOMIC_RELAXED) != UNITY;
+ if (s) xz_oc_stream_engaged(s, on);
+}
 static void neutral(struct track *t) { /* under lock */
  t->muted = 0; t->bypass = 0;
  for (unsigned r = 0; r < XZ_XP_STEMS; r++) { t->wanted[r] = 1; __atomic_store_n(&t->level[r], UNITY, __ATOMIC_RELAXED); }
+ engage(t);
 }
 /* Under lock: takes a track's stream off it. 0 when there is no room to park it. */
 static int take_off(struct stem_deck *d, struct track *t) {
@@ -230,6 +240,7 @@ static void open_track(unsigned deck) {
    const int32_t start = 0;
    xz_oc_stream_anchors(s, &start, 1);
    __atomic_store_n(&t->stream, s, __ATOMIC_SEQ_CST);
+   engage(t); /* levels may have moved while it opened */
    if (slot && __atomic_load_n(&stick_stops[slot - 1], __ATOMIC_ACQUIRE) != stops)
     xz_oc_stream_source_gone(s, stick_prefix[slot - 1], let_go_answer, (uint32_t)(slot - 1) << 1 | deck);
    s = NULL;
@@ -345,6 +356,7 @@ static void apply(struct track *t) { /* under lock */
   uint32_t bits; memcpy(&bits, &value, 4);
   __atomic_store_n(&t->level[r], bits, __ATOMIC_RELAXED);
  }
+ engage(t);
 }
 int xz_extra_stems_set_mute(int deck, uint32_t generation, unsigned stem, int muted) {
  if (stem > 2) return 0;
