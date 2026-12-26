@@ -40,7 +40,7 @@ function installMock() {
     const matched = fx.tracks.filter(track => (!status || (status === 'cant' ? ['unsupported', 'unavailable', 'error'].includes(track.stem_status) : track.stem_status === status)) && (track.title + ' ' + track.artist).toLowerCase().includes(query));
     const offset = Math.min(request.offset || 0, Math.max(0, Math.floor((matched.length - 1) / 40) * 40));
     return { volume: request.volume, identity: { serial: 'fixture-' + request.volume }, total: fx.tracks.length, matched: matched.length, offset, page_size: 40, free_bytes: fx.free, total_bytes: fx.total,
-      index_bytes: fx.indexBytes, summary: { counts: counts(), stems_bytes: fx.stemsBytes, tracks: fx.tracks.length }, size_model: { learned: true, observations: 14, stem_count: request.stem_count || 3 }, tracks: matched.slice(offset, offset + 40), index_error: null };
+      index_bytes: fx.indexBytes, summary: { counts: counts(), stems_bytes: fx.stemsBytes, tracks: fx.tracks.length }, size_model: { learned: true, observations: 14, stem_count: request.stem_count || 3 }, tracks: matched.slice(offset, offset + 40).map(track => request.stem_count === 4 ? { ...track, estimate: Object.fromEntries(Object.entries(track.estimate).map(([key, value]) => [key, value === true || value / 7])) } : track), index_error: null };
   };
   const enginePlan = () => mode === 'intelmac' ? { supported: false, device: 'cpu' } : mode === 'cpu'
     ? { device: 'cpu', cpu_name: 'Intel Core i5-8500', cpu_cores: 6, ram_bytes: 16 * GiB, presets: [{ id: 'balanced', seconds_per_track: 480 }, { id: 'fast', seconds_per_track: 240 }, { id: 'light' }], installed_preset: fx.installed, download_bytes_estimate: 0.6 * GiB }
@@ -366,6 +366,10 @@ try {
   await open('cuda');
   await waitFor(ready, 'library before four stems');
   await check(`fx.requests.every(request=>!('stem_count' in request))&&txt('[data-key="players-line"]')==='Stems for XDJ-XZ · Change'`, 'four stems are off by default and requests say nothing of them');
+  await evaluate(`browseStemLibrary(stemLibrary.volume,40)`);
+  await waitFor(ready + `&&stemLibrary.offset===40`, 'second page');
+  await evaluate(`document.querySelector('#stem-tracks tr[data-id="45"] input[data-pick]').click();browseStemLibrary(stemLibrary.volume,0)`);
+  await waitFor(ready + `&&stemLibrary.offset===0`, 'first page again');
   await evaluate(`Object.assign(fx.byId(1),{stem_count:3,stem_sample_rate:44100});Object.assign(fx.byId(2),{stem_count:3,stem_sample_rate:44100});Object.assign(fx.byId(3),{stem_count:4,stem_sample_rate:44100,timeline:null,needs_regeneration:false,preset:null});document.querySelector('[data-key="players-change"]').click()`);
   await check(`!document.querySelector('[data-key="players:bass"]').checked&&!document.getElementById('st-players').innerText.includes('downloads')`, 'the players dialog offers the bass, unticked');
   await evaluate(`document.querySelector('[data-key="players:both"]').click()`);
@@ -376,6 +380,8 @@ try {
   await evaluate(`button('Save').click()`);
   await waitFor(ready + `&&stemLibrary.sizeCount===4`, 'list read again for four stems');
   await check(`fx.requests.at(-1).method==='browse_stem_library'&&fx.requests.at(-1).stem_count===4&&fx.requests.at(-1).stem_sample_rate===44100&&txt('[data-key="players-line"]')==='Stems for XDJ-XZ, four stems · Change'`, 'saved: the list is read for four stems');
+  await check(`stemSelection.size===1&&Math.abs(selectionSummary().bytes*7/fx.byId(45).estimate.bytes-1)<0.01`, 'a selected track on another page is counted at its four-stem size');
+  await evaluate(`stemSelection.clear();renderStems()`);
   await check(`(()=>{const row=id=>document.querySelector('#stem-tracks tr[data-id="'+id+'"]');return txt('#stem-tracks tr[data-id="1"] .st-sub')==='Three stems'&&row(1).querySelector('input[data-pick]')&&!row(2).querySelector('input[data-pick]')
     &&txt('#stem-tracks tr[data-id="3"] .st-sub')==='Four stems'&&!row(3).querySelector('input[data-pick]');})()`, 'our three-stem track can be picked, another app\'s and a four-stem one cannot');
   await evaluate(`document.getElementById('st-select-all').click()`);

@@ -838,8 +838,16 @@ function renderStems(){
   $('stem-connect-check').disabled=stemWorkLocked()||!stemVolume;
 }
 function renderStemLibrary(data){stemDrives=stemDrives.some(drive=>drive.volume===data.volume)?stemDrives:[...stemDrives,{volume:data.volume,label:data.volume}];stemVolume=data.volume;applyStemLibrary(stemsApi.library(data));renderStems();}
+// Selected tracks on other pages keep the size they were listed with: scale it when the USB gets another kind of stems.
+function rescaleSelection(before,lib){
+  if(before?.key!==lib.key||before.sizeRate===lib.sizeRate&&before.sizeCount===lib.sizeCount)return;
+  const perSecond=rows=>rows.reduce((sum,track)=>sum+track.estimate.bytes,0)/rows.reduce((sum,track)=>sum+track.duration,0);
+  const factor=perSecond(lib.tracks.filter(track=>track.duration>0))/perSecond(before.tracks.filter(track=>track.duration>0));
+  if(Number.isFinite(factor))for(const [id,track] of stemSelection)stemSelection.set(id,{...track,estimate:Object.fromEntries(Object.entries(track.estimate).map(([key,bytes])=>[key,bytes*factor]))});
+}
 function applyStemLibrary(lib){
   if(lib.key!==stemSelectionKey){stemSelection.clear();stemOpen.clear();stemConfirm=null;stemSelectionKey=lib.key;}
+  rescaleSelection(stemLibrary,lib);
   for(const track of lib.tracks)if(stemSelection.has(track.id))stemSelection.set(track.id,track);
   stemLibrary=lib;stemPhase=lib.indexError?'badlib':lib.total===0?'empty':'ready';stemRates.set(lib.volume,stemRate(lib));stemCounts.set(lib.volume,stemCount(lib));
   if(stemBatch&&!stemBatch.running&&stemBatch.key===lib.key){stemBatch.refreshed=true;if(stemBatch.ending?.kind==='wrongUsb')stemBatch.ending.kind='unplugged';}
