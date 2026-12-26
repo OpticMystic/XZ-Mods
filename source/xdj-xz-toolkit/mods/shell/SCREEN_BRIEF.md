@@ -103,7 +103,7 @@ elements of the normal playback screen in the XDJ-XZ operating instructions DRI1
 | Lane: loop shading and "4 BEAT LOOP" | Yes, elements 21-22 (p.71) | Keep | Stock |
 | Lane: ON AIR | Yes, element 10 (p.70) | Keep | Stock; UTILITY ON AIR DISPLAY already hides it |
 | Lane: bar numbers every four bars | No | Keep | Applies; phrase counting |
-| Lane: SLIP ghost, loop-point box, alert banner, NO STEM WAVE YET | No (manual behaviours pp.47-50, 131; mod) | Keep | Applies; shown only while true |
+| Lane: SLIP ghost, loop-point box, alert banner, LOADING STEMS... / NO STEMS | No (manual behaviours pp.47-50, 131; mod) | Keep | Applies; shown only while true |
 | Lane: ZOOM / GRID | Yes, element 28 (p.72) | Keep | Stock and a touch target |
 | Pad row: "HOT CUE" caption | No | Remove | A label restating the A-H lamps next to it |
 | Pad row: hot-cue lamps A-H | No (the pads light themselves) | Keep | Applies; shows CALL state and colours |
