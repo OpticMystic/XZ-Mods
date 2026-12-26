@@ -16,7 +16,7 @@ import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
-CASES = ['copies', 'other-deck', 'moved-on', 'wrong-file', 'stop', 'catalog', 'extra']
+CASES = ['copies', 'other-deck', 'moved-on', 'wrong-file', 'stop', 'catalog', 'extra', 'second-playing', 'second-cued']
 AUDIO = ['native_reader.c', 'stem_cache.c', 'stem_mix.c', 'stem_decode.c', 'overcue_file.c', 'overcue_stream.c', 'stem_pool.c',
          'foreign_stems.c', 'stem_media.c', 'stem_mp3.c', 'stem_wave.c', 'trace.c', 'vendor/miniz/miniz_tinfl.c', 'vendor/sha256/sha256.c']
 RAM = ['cache.c', 'runtime.c', 'removal.c', 'presentation.c', 'pin.c', 'budget.c']

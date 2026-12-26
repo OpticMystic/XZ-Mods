@@ -158,10 +158,49 @@ static void test_extra(void) {
     puts("PASS stems of deck 3 come before the RAM copies");
 }
 
+/* Deck 1 plays with its store still short of 12 s ahead when deck 2 loads. Deck 2 gets its first seconds at once,
+ * playing or at its cue point, not when deck 1 has its 12 s. */
+static unsigned moving; /* atomic: a bit per deck that plays */
+static void *plays(void *unused) {
+    (void)unused;
+    double from[2] = {0, 0};
+    while (!__atomic_load_n(&over, __ATOMIC_ACQUIRE)) {
+        for (int d = 0; d < 2; d++) {
+            if (!(__atomic_load_n(&moving, __ATOMIC_ACQUIRE) >> d & 1u)) continue;
+            if (from[d] == 0) from[d] = now_s();
+            struct publication *p = acquire(&decks[d]);
+            if (!p) continue;
+            if (p->prepared) xz_oc_stream_position(p->prepared, (int32_t)((now_s() - from[d]) * 44100));
+            release(&decks[d]);
+        }
+        nap_ms(3);
+    }
+    return NULL;
+}
+static void second(int playing) {
+    pthread_t t; assert(!pthread_create(&t, NULL, plays, NULL));
+    pace(1800);
+    __atomic_store_n(&moving, 1u, __ATOMIC_RELEASE);
+    load_done(0);
+    assert(until(usable, 0, 20));
+    if (playing) __atomic_store_n(&moving, 3u, __ATOMIC_RELEASE);
+    load_done(1);
+    assert(until(usable, 1, 40));
+    uint32_t lead = status(0).store_lead_ms;
+    printf("  deck 1 was %u ms ahead when deck 2 had its stems, %.2f s after it loaded\n", lead, now_s() - loaded_at[1]);
+    assert(lead >= 1000 && lead < 9000);
+    __atomic_store_n(&over, 1, __ATOMIC_RELEASE);
+    pthread_join(t, NULL);
+    printf("PASS a second deck %s has its stems long before the first is 12 s ahead\n", playing ? "that plays" : "at its cue point");
+}
+static void test_second_playing(void) { second(1); }
+static void test_second_cued(void) { second(0); }
+
 int main(int argc, char **argv) {
     static const struct { const char *name; void (*run)(void); } cases[] = {
         {"copies", test_copies}, {"other-deck", test_other_deck}, {"moved-on", test_moved_on},
-        {"wrong-file", test_wrong_file}, {"stop", test_stop}, {"catalog", test_catalog}, {"extra", test_extra}};
+        {"wrong-file", test_wrong_file}, {"stop", test_stop}, {"catalog", test_catalog}, {"extra", test_extra},
+        {"second-playing", test_second_playing}, {"second-cued", test_second_cued}};
     if (argc != 3) return 2;
     page_ms = 0;
     for (unsigned i = 0; i < sizeof cases / sizeof *cases; i++) if (!strcmp(argv[1], cases[i].name)) {

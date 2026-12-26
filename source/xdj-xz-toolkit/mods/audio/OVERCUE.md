@@ -69,7 +69,9 @@ A deck's stems open as soon as its track is loaded: the stock player's load reco
 `xz_ram_native_loads_settled`), or six seconds have passed when nobody read it. A set the catalog names by the track's
 own path then needs only its four page tables, and the RAM copies of the decks' own files stand back until the store
 is two seconds ahead (`xz_oc_stems_opening`, `xz_oc_stems_urgent`). Each deck has its own preparation worker, and the
-decks share one read of the catalog.
+decks share one read of the catalog. A second deck does not wait until the first has its twelve seconds of store: at
+its cue point it waits only while a playing deck has less than three, and a playing deck without a store counts as
+short itself.
 
 The whole-file SHA-256 of such a track is not waited for. A size in the catalog that differs refuses the set at once;
 otherwise the stream hashes the file in pieces once it has nothing left to build and nobody waits for the stick
