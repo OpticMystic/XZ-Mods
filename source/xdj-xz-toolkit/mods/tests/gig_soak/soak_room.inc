@@ -5,6 +5,7 @@
 static pthread_mutex_t ui_lock = PTHREAD_MUTEX_INITIALIZER;
 static int modern = 1, wanted_modern = 1; /* modern under ui_lock, wanted atomic */
 static int theme(void) { return modern ? XZ_THEME_FLAGSHIP : 0; }
+static int hold_interface; /* a story chose the interface; atomic */
 static volatile uint32_t drawn; /* what CLASSIC's lanes read, so that the reads stay */
 
 static void take_requests(void) { /* what ui_runtime.c does with the shell's requests */
@@ -33,7 +34,8 @@ static void *screen_main(void *unused) {
   picture(&s);
   __atomic_store_n(&soft_master, s.deck[0].master ? 0 : s.deck[1].master ? 1 : -1, __ATOMIC_RELEASE);
   int pause = __atomic_load_n(&pausing, __ATOMIC_ACQUIRE);
-  if (pause) __atomic_store_n(&wanted_modern, 1, __ATOMIC_RELEASE);
+  if (__atomic_load_n(&hold_interface, __ATOMIC_ACQUIRE)) {}
+  else if (pause) __atomic_store_n(&wanted_modern, 1, __ATOMIC_RELEASE);
   else if ((int32_t)(gig_ms() - flip) >= 0) { if (flip) { __atomic_store_n(&wanted_modern, !modern, __ATOMIC_RELEASE); DID(flips); } flip = gig_ms() + 2000 + gig_below(modern ? 12000 : 3000); }
   struct xz_shell_runtime_frame_input in; memset(&in, 0, sizeof in);
   pthread_mutex_lock(&ui_lock);

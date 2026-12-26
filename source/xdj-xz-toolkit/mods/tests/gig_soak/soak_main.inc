@@ -109,11 +109,24 @@ static void story_loose_stick(void) {
  uint32_t apart = gig_ms() - first;
  gig_pull(STICK);
  printf("  second pull %u ms after the first\n", apart);
- if (apart >= 5000) { puts("SKIPPED: this machine is too slow for the story"); return; }
+ if (apart >= 5000) { puts("SKIPPED: this machine is too slow for the story"); fflush(stdout); _exit(77); }
  struct xz_extra_decks s; uint32_t from = gig_ms();
  UNTIL(4000, (xz_extra_decks_snapshot(&s), !gig_files_left()), "DECK 3 still holds a file of the pulled stick after %u ms (loaded %d)", gig_ms() - from, s.deck[0].loaded);
 }
-static const struct { const char *name; void (*tell)(void); } stories[] = {{"loose-stick", story_loose_stick}};
+/* The first LOAD on DECK 3 from a large stick in CLASSIC, where no list of the shell's was opened: the export names the
+   track's analysis, so nothing of the other 12,999 tracks is read for it. */
+static void story_first_load(void) {
+ enum { STICK = 0 }; struct gig_kernel_counts a, b; int source = 0;
+ __atomic_store_n(&hold_interface, 1, __ATOMIC_RELEASE); __atomic_store_n(&wanted_modern, 0, __ATOMIC_RELEASE); gig_nap(300);
+ gig_plug(STICK); UNTIL(60000, (source = source_of(STICK)) != 0, "no library of stick %c", gig_stick[STICK].name);
+ gig_nap(500); gig_kernel_counts(&a); uint32_t from = gig_ms();
+ CHECK(load_track(0, source, 21)); uint32_t took = gig_ms() - from;
+ gig_kernel_counts(&b); struct xz_extra_decks s; xz_extra_decks_snapshot(&s);
+ printf("  %u file reads, %u ms for the first load of %u tracks; grid of %u beats\n", b.freads - a.freads, took, gig_stick[STICK].tracks, s.deck[0].grid_count);
+ if (!s.deck[0].grid_count) FAIL("the track came without its analysis");
+ if (b.freads - a.freads > gig_stick[STICK].tracks / 4) FAIL("a first load reads %u files' worth of the stick", b.freads - a.freads);
+}
+static const struct { const char *name; void (*tell)(void); } stories[] = {{"loose-stick", story_loose_stick}, {"first-load", story_first_load}};
 
 int main(int argc, char **argv) {
  CHECK(argc >= 2 && strlen(argv[1]) < 200); double hours = 4; const char *story = NULL;
@@ -166,8 +179,8 @@ int main(int argc, char **argv) {
  xz_shell_runtime_stop(); xz_extra_decks_stop(); xz_tracklist_stop(); xz_audio_stop(); gig_shell_after_stop();
  CHECK(!gig_transports()); gig_kernel_stop(); gig_stock_free();
  int left = entries("/proc/self/fd", &now); if (left + 1 != fds) { for (int i = 0; i <= left && i < 96; i++) fprintf(stderr, "    %s\n", now.names[i]); FAIL("%d files open after everything stopped, %d before", left + 1, fds); }
- printf("  decks 3/4: %u loads (%u ended by a pull or the cable, %u refused), %u control events, %u doubles/track search, %u stem moves, %u pictures checked\n",
-        did.loads, did.loads_gone, did.loads_refused, did.presses, did.doubles, did.stems, did.checks);
+ printf("  decks 3/4: %u loads (%u ended by a pull or the cable, %u by a later load, %u not taken), %u control events, %u doubles/track search, %u stem moves, %u pictures checked\n",
+        did.loads, did.loads_gone, did.loads_replaced, did.loads_refused, did.presses, did.doubles, did.stems, did.checks);
  printf("  decks 1/2: %u loads, %llu audio blocks; USB audio of decks 3/4: %llu s; route opened %u times\n", s.loads, (unsigned long long)s.audio_blocks, (unsigned long long)(s.usb_frames / 44100), s.transports);
  printf("  screen: %u frames, %u interface flips, %u CLASSIC pictures; %u keys and turns, %u touches, %u list runs, %u searches\n", did.frames, did.flips, did.classic, did.keys, did.touches, did.lists, did.searches);
  printf("  sticks: %u in, %u pulled, %u ejects asked, %u USB STOPs; %u clean unmounts, %u busy answers, %u by force; %u takeovers; %u reads and writes of a dead stick\n",

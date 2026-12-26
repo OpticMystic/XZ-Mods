@@ -88,20 +88,25 @@ static void press_something(int d) {
  default: stems(d); stems(d);
  }
 }
-/* One load, and what became of it. While its stick stays and the cable is in, it must end on the deck. */
+/* One load, and what became of it. While its stick stays and the cable is in, it must end on the deck, unless another
+   LOAD (a touch on the list) came after it; a refusal then is a fault of the mods, and so is a load that just vanishes. */
 static int load_track(int d, int source, uint32_t id) {
  uint64_t generation = xz_extra_source_generation(source);
  if (!generation) return 0;
  struct xz_extra_decks s; struct xz_extra_deck_event e; memset(&e, 0, sizeof e);
  e.deck = d; e.kind = XZ_EXTRA_IN_LOAD; e.pressed = 1; e.load.source = source; e.load.track_id = id; e.load.media_generation = generation;
- xz_extra_decks_snapshot(&s); uint32_t before = s.deck[d].timeline.load_revision, epoch = xz_extra_decks_epoch();
+ xz_extra_decks_snapshot(&s); uint32_t before = s.deck[d].timeline.load_revision, epoch = xz_extra_decks_epoch(), said = s.notice_seq, old = s.deck[d].track_id;
+ char refused[64] = "";
  if (!xz_extra_deck_input(&e)) { DID(loads_refused); return 0; }
  for (uint32_t from = gig_ms();; gig_nap(10)) {
   picture(&s);
   if (s.deck[d].loaded && s.deck[d].source == source && s.deck[d].track_id == id && s.deck[d].timeline.load_revision != before) { DID(loads); return 1; }
   if (xz_extra_source_generation(source) != generation || xz_extra_decks_epoch() != epoch) { DID(loads_gone); return 0; }
-  if (gig_ms() - from > 40000)
-   FAIL("DECK %d: track %u of source %d asked for 40 s ago; the deck holds %u of %d, loaded %d, notice \"%s\"", d + 3, id, source, s.deck[d].track_id, s.deck[d].source, s.deck[d].loaded, s.notice);
+  if (s.notice_seq != said) { said = s.notice_seq; if (strstr(s.notice, "REFUSED") || strstr(s.notice, "CANNOT") || strstr(s.notice, "NOT FOUND")) snprintf(refused, sizeof refused, "%s", s.notice); }
+  if (s.deck[d].loaded && s.deck[d].timeline.load_revision != before && gig_ms() - from > 500) { DID(loads_replaced); return 0; }
+  if (gig_ms() - from > (refused[0] ? 3000u : 40000u))
+   FAIL("DECK %d: track %u of source %d asked for %u ms ago did not come: refused \"%s\", the deck holds %u (before: %u) of source %d, load %u (before: %u)", d + 3, id, source, gig_ms() - from,
+        refused, s.deck[d].track_id, old, s.deck[d].source, s.deck[d].timeline.load_revision, before);
  }
 }
 static int pick_track(uint32_t *id) { /* a source with an export, a track of it; four in ten have stems */

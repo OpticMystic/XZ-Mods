@@ -56,7 +56,7 @@ int gig_notice_fd(void);                         /* stock's end of /proc/udev_us
 int gig_open(const char *path, int flags, ...);
 int gig_stat(const char *path, struct stat *out);
 long gig_syscall(long number, const char *target, int flags);
-struct gig_kernel_counts { unsigned plugs, pulls, clean, busy, forced, eio; };
+struct gig_kernel_counts { unsigned plugs, pulls, clean, busy, forced, eio, freads; };
 void gig_kernel_counts(struct gig_kernel_counts *);
 
 /* ---- stock.c ---- */

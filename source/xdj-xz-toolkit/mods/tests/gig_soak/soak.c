@@ -83,7 +83,7 @@ int __wrap_pthread_attr_setaffinity_np(pthread_attr_t *a, size_t n, const cpu_se
 int __wrap_pthread_attr_setaffinity_np(pthread_attr_t *a, size_t n, const cpu_set_t *c) { (void)a; (void)n; (void)c; return 0; }
 
 /* ---- counters ---- */
-static struct { unsigned presses, loads, loads_gone, loads_refused, checks, frames, flips, keys, touches, lists, searches, plugs, pulls, ejects, stops, cables, doubles, stems, classic; } did;
+static struct { unsigned presses, loads, loads_gone, loads_refused, loads_replaced, checks, frames, flips, keys, touches, lists, searches, plugs, pulls, ejects, stops, cables, doubles, stems, classic; } did;
 #define DID(f) __atomic_add_fetch(&did.f, 1u, __ATOMIC_RELAXED)
 
 /* ---- what must hold in every picture of decks 3/4 ---- */

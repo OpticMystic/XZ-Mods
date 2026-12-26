@@ -210,6 +210,7 @@ void gig_kernel_counts(struct gig_kernel_counts *out) {
  out->plugs = __atomic_load_n(&counts.plugs, __ATOMIC_RELAXED); out->pulls = __atomic_load_n(&counts.pulls, __ATOMIC_RELAXED);
  out->clean = __atomic_load_n(&counts.clean, __ATOMIC_RELAXED); out->busy = __atomic_load_n(&counts.busy, __ATOMIC_RELAXED);
  out->forced = __atomic_load_n(&counts.forced, __ATOMIC_RELAXED); out->eio = __atomic_load_n(&counts.eio, __ATOMIC_RELAXED);
+ out->freads = __atomic_load_n(&counts.freads, __ATOMIC_RELAXED);
 }
 
 /* ---- file calls of the mods, wrapped at link time (--wrap) ---- */
@@ -241,7 +242,7 @@ static int stream_dead(FILE *f) {
  f->_flags |= 0x20; /* glibc's error mark, which ferror() reads */
  errno = EIO; return 1;
 }
-size_t __wrap_fread(void *p, size_t a, size_t b, FILE *f) { if (stream_dead(f)) return 0; latency(); return __real_fread(p, a, b, f); }
+size_t __wrap_fread(void *p, size_t a, size_t b, FILE *f) { COUNT(freads); if (stream_dead(f)) return 0; latency(); return __real_fread(p, a, b, f); }
 size_t __wrap_fwrite(const void *p, size_t a, size_t b, FILE *f) { return stream_dead(f) ? 0 : __real_fwrite(p, a, b, f); }
 /* The host's disk is not the stick: flushing it proves nothing and would hold up the whole machine. */
 int __wrap_fsync(int fd) { if (is_dead(fd)) { errno = EIO; return -1; } gig_nap(1); return 0; }
