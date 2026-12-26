@@ -15,6 +15,7 @@
 #include "shell/shell_browse.h"
 #include "shell/shell_settings.h"
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -496,6 +497,47 @@ static void playhead(void) {
  s=(struct xz_shrt_position){.native_progress_at=1000,.native_poll_at=1120,.native_rate=1000000,.base_at=1120,.base_us=5000000};
  assert(xz_shrt_native_display_step(&s,1200)==5000000+(XZ_SHRT_NATIVE_PROGRESS_MS-120)*1000);
  puts("PASS playhead: motion window, smoothed tempo-predicted position, snaps, held readings, jog hold, scratch, brake, frame gap statistics");
+}
+
+/* The follower of a deck moved by hand (xz_shrt_jog_*). Readings every 16 ms, drawn 24 ms after each. */
+static void jog_follower(void) {
+ struct xz_shrt_jog j;memset(&j,0,sizeof j);uint64_t t=5000000;int64_t us=9000000,shown=0,last;
+ /* The first frame has no speed and no earlier position: the reading. Then the measured speed, forwards or back. */
+ xz_shrt_jog_sample(&j,us,t,NULL);assert(xz_shrt_jog_step(&j,t+24000)==us&&j.active);
+ for(int i=0;i<30;i++){t+=16000;us+=8000;xz_shrt_jog_sample(&j,us,t,NULL);shown=xz_shrt_jog_step(&j,t+24000);}
+ assert(fabs(j.rate-.5)<1e-9&&llabs(shown-(us+12000))<=500&&!xz_shrt_jog_irregular(&j,500000)&&xz_shrt_jog_irregular(&j,1000000));
+ /* A turn: from the second reading on it runs backwards, and never again forwards. */
+ for(int i=0;i<20;i++){
+  t+=16000;us-=16000;last=shown;xz_shrt_jog_sample(&j,us,t,NULL);shown=xz_shrt_jog_step(&j,t+24000);assert(shown<last);
+ }
+ assert(llabs(shown-(us-24000))<=500);
+ /* It stops: every step is toward the reading, none passes it, and it ends exactly there. */
+ for(int i=0;i<12;i++){t+=16000;last=shown;xz_shrt_jog_sample(&j,us,t,NULL);shown=xz_shrt_jog_step(&j,t+24000);assert(shown>=last&&shown<=us);}
+ assert(shown==us&&j.rate==0);
+ /* The same reading or the same frame again changes nothing. */
+ xz_shrt_jog_sample(&j,us+5000,t,NULL);assert(xz_shrt_jog_step(&j,t+24000)==us&&xz_shrt_jog_step(&j,t+20000)==us);
+ /* A cue jump is taken at once; a loop goes round at the speed it had. */
+ for(int i=0;i<10;i++){t+=16000;us+=16000;xz_shrt_jog_sample(&j,us,t,NULL);xz_shrt_jog_step(&j,t+24000);}
+ t+=16000;us+=16000-500000;xz_shrt_jog_sample(&j,us,t,NULL);assert(llabs(xz_shrt_jog_step(&j,t+24000)-(us+24000))<=500);
+ /* A spin faster than any jump rule is still a movement from its second reading on. */
+ for(int i=0;i<3;i++){t+=16000;us-=100000;xz_shrt_jog_sample(&j,us,t,NULL);}
+ assert(j.rate<-6);
+ /* A stalled source is forecast XZ_SHRT_DISPLAY_STEP_MS at most, and a break or a clock set back starts afresh. */
+ memset(&j,0,sizeof j);double one=1;xz_shrt_jog_sample(&j,1000000,t,&one);xz_shrt_jog_step(&j,t+10000);
+ for(int i=2;i<30;i++)shown=xz_shrt_jog_step(&j,t+(uint64_t)i*10000);
+ assert(shown<=1000000+XZ_SHRT_DISPLAY_STEP_MS*1000+10000);
+ t+=5000000;xz_shrt_jog_sample(&j,2000000,t,NULL);assert(j.count==1&&j.rate==0&&xz_shrt_jog_step(&j,t+24000)==2000000);
+ xz_shrt_jog_sample(&j,3000000,1000000,NULL);assert(j.count==1&&xz_shrt_jog_step(&j,1024000)==3000000);
+ /* Taken over from and given back to ordinary play without a step, also across the 32-bit millisecond wrap. */
+ uint64_t near=((uint64_t)UINT32_MAX+3)*1000u;struct xz_shrt_position p={0},q={0};
+ p.display.valid=1;p.display.at=UINT32_MAX-4;p.display.shown_us=7000000;p.display.rate=1000000;
+ memset(&j,0,sizeof j);xz_shrt_jog_carry(&j,&p,near);assert(j.shown&&j.shown_us==7000000&&j.shown_at==((uint64_t)UINT32_MAX-4)*1000u);
+ xz_shrt_jog_sample(&j,7000000-16000,near-16000,NULL);xz_shrt_jog_sample(&j,7000000,near,NULL);
+ shown=xz_shrt_jog_step(&j,near+8000);xz_shrt_jog_release(&j,&q,near+24000);
+ assert(q.display.valid&&q.display.at==(uint32_t)((near+8000)/1000u)&&llabs(q.display.shown_us-shown)<=1000&&!j.active&&!j.shown);
+ /* A position drawn long ago is not given back. */
+ memset(&q,0,sizeof q);j.active=j.shown=1;j.shown_at=near;xz_shrt_jog_release(&j,&q,near+900000);assert(!q.display.valid&&!j.active);
+ puts("PASS jog follower: measured speed, turn, stop, jump, loop, spin, stall, break, handover");
 }
 
 static void commands(void) {
@@ -1349,7 +1391,7 @@ static void extra_decks(void) {
 int main(int argc, char **argv) {
  assert(argc==2);
  fx_track_build(&track,1);
- key_table();verdicts();load_verdicts();contacts();touches();pushes();timed_holds();history_rule();on_air_rule();hand_off();playhead();commands();writable_settings();extra_decks();library(argv[1]);my_tags(argv[1]);
+ key_table();verdicts();load_verdicts();contacts();touches();pushes();timed_holds();history_rule();on_air_rule();hand_off();playhead();jog_follower();commands();writable_settings();extra_decks();library(argv[1]);my_tags(argv[1]);
  puts("PASS shell runtime");
  return 0;
 }

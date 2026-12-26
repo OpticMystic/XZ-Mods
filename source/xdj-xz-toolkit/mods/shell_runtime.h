@@ -407,6 +407,29 @@ int xz_shrt_native_position_step_us(struct xz_shrt_position *,int playing,int64_
                                 int32_t rate_ppm,int32_t *out_ms,uint32_t *out_at);
 int64_t xz_shrt_native_display_step(struct xz_shrt_position *,uint32_t target_ms);
 void xz_shrt_position_reset(struct xz_shrt_position *);
+/* The playhead of a deck the DJ moves by hand (jog nudge, scratch, reverse, release, brake). Normal play is drawn
+   where the deck will be when the frame is seen, 24 to 55 ms past the reading. Drawing the bare reading as soon as
+   the jog moved, and the forecast again when it rested, stepped the lane back and forth by that lead at every touch,
+   tick and release. This draws the same instant with the speed the readings show, never the pitch speed:
+   - xz_shrt_jog_sample takes each reading with its own time, in normal play too, so the speed is known at the touch.
+     A slowdown or a turn uses the newest interval alone, so the forecast ends with the movement.
+     rate: the source knows its speed at the reading (0: it stands, or cannot say); NULL: measure it.
+   - xz_shrt_jog_step starts from the position last drawn and takes out the rest of the error over a few frames;
+     an error above XZ_SHRT_POSITION_SNAP_MS (cue, loop, seek) is taken at once.
+   - xz_shrt_jog_carry / xz_shrt_jog_release hand the drawn position over from and to xz_shrt_native_display_step.
+   Times are monotonic microseconds, rate is track time per time. */
+#define XZ_SHRT_JOG_SAMPLES 6
+#define XZ_SHRT_JOG_WINDOW_US 56000u /* the speed is measured over this long */
+#define XZ_SHRT_JOG_TURN .6          /* a speed change past this is the hand's, not the reading's grain */
+struct xz_shrt_jog { struct { uint64_t at; int64_t us; } sample[XZ_SHRT_JOG_SAMPLES];
+ int count,active,shown,playing; double rate; uint64_t shown_at,held_at; int64_t shown_us; };
+#define XZ_SHRT_JOG_HOLD_US 120000u /* the follower stays this long after the hand (DECK 1/2: the jog input window) */
+void xz_shrt_jog_sample(struct xz_shrt_jog *,int64_t source_us,uint64_t at_us,const double *rate);
+int64_t xz_shrt_jog_step(struct xz_shrt_jog *,uint64_t target_us);
+void xz_shrt_jog_carry(struct xz_shrt_jog *,const struct xz_shrt_position *,uint64_t near_us);
+void xz_shrt_jog_release(struct xz_shrt_jog *,struct xz_shrt_position *,uint64_t target_us);
+/* The measured speed is not rate_ppm yet (XZ_SHRT_RATE_TOLERANCE_PPM): the platter still moves the deck. */
+int xz_shrt_jog_irregular(const struct xz_shrt_jog *,int32_t rate_ppm);
 int xz_shrt_position_step(struct xz_shrt_position *, int playing, int32_t elapsed_ms, uint32_t read_at,
                           int32_t rate_ppm, int measure, int32_t *out_ms, uint32_t *out_at);
 /* Speed in ppm from the stat frame's tempo (0.01 %), the fallback when the engine speed is not read. */
