@@ -5418,6 +5418,20 @@ void xz_shell_runtime_owner_tick(void) {
  /* The receiver pumps the shell while it owns the screen. If no frame was asked
     for in 500 ms, ask stock for one repaint, at most once a second. */
  if(owns_flag&&now-last_call_ms>500u&&now-last_pump_ms>=1000u){pump=1;last_pump_ms=now;sec.pump++;}
+ /* The first frame. MODERN takes the screen inside a frame (set_owns in xz_shell_runtime_frame), and until it has it,
+    only a paint inside a stock Flip asks for one. Stock flips only what it draws, and since the partial flips
+    (xz_classic_flip.h) a flip that reaches no control paints at most every 100 ms. When stock's last flips at boot
+    came before the shell was eligible, or within 100 ms of such a paint, and stock then had nothing more to draw (no
+    track, nobody touching), nothing asked again: the unit stood in CLASSIC with the mods' top bar until a control
+    was touched. So while MODERN is chosen and has never had the screen, and no frame was asked for in 500 ms, ask
+    stock for the same repaint, at most once a second. It ends for good with the first frame MODERN draws. */
+ {
+  static int owned_once;static uint32_t waiting_from;
+  if(owns_flag)owned_once=1;
+  if(!waiting_from)waiting_from=now?now:1u;
+  if(!owned_once&&__atomic_load_n(&interface_modern,__ATOMIC_ACQUIRE)&&now-waiting_from>500u&&now-last_call_ms>500u&&
+     now-last_pump_ms>=1000u){pump=1;last_pump_ms=now;sec.pump++;}
+ }
  roll_second(now);
  pthread_mutex_unlock(&mutex);
  cable_sides(cable_back);
