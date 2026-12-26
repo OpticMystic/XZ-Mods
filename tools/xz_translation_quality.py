@@ -67,7 +67,8 @@ class LiteralPolicy:
             if before!=after: errors.append('URL or email changed')
         for start,end in self.spans(original):
             token=original[start:end]
-            if token.startswith(('{','${','%')): continue
+            # USBs is masked for the model, but it is an English plural: a written translation has its own.
+            if token=='USBs' or token.startswith(('{','${','%')): continue
             boundary=re.compile(r'(?<!\w)'+re.escape(token)+r'(?!\w)',re.ASCII)
             if len(boundary.findall(text))!=len(boundary.findall(original)):
                 errors.append('protected literal changed: '+token)

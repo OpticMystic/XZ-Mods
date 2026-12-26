@@ -54,6 +54,19 @@ leave the previous bundle intact. Consumers prefer this canonical bundle over th
 legacy seed JSON files. The CLI `import` command requires a complete catalog and a complete current
 all-language bundle, then atomically replaces that bundle.
 
+## Correcting a translation
+
+Do not edit `ui/xz-l10n-data.js` by hand. Put the corrected text in
+`localization/authored-overrides.json` under the locale and message key, with the
+English `source` and its `source_sha256`. The generator reads that file on every
+run, so the correction survives regeneration. To rebuild one locale of the
+committed bundle from the corrections without a model:
+
+```sh
+python tools/xz_apply_overrides.py fr
+python tools/xz_apply_overrides.py fr --check
+```
+
 ## Model contract
 
 The official [Small100 model](https://huggingface.co/alirezamsh/small100) and

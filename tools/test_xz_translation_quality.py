@@ -44,6 +44,12 @@ class QualityTests(unittest.TestCase):
         self.assertTrue(policy.errors('Open example.com/manual','Open ejemplo.com/manual'))
         self.assertEqual(policy.errors('Use https://, not http://.','Utilize https://, nao http://.'),[])
 
+    def test_english_plural_usbs_may_be_translated_but_usb_stays_protected(self):
+        policy=LiteralPolicy()
+        self.assertEqual(policy.errors('Find USBs','Rechercher des clés'),[])
+        self.assertEqual(policy.errors('Find USBs','Find USBs'),[])
+        self.assertTrue(policy.errors('Reconnect the USB','Rebranchez la clé'))
+
     def test_case_retry_keeps_masked_terms(self):
         masked,replacements=mask_text('SET UP REKORDBOX AND BACK')
         variants=case_variants(masked)
