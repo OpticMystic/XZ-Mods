@@ -339,6 +339,18 @@ class CoexistenceTests(UsbCase):
                 action()
             self.assertEqual(self.snapshot(), before)
 
+    def test_an_index_another_app_writes_meanwhile_is_not_overwritten(self):
+        track = self.track('Track.wav', b'original audio' * 9000)
+        self.three(track)
+        index = self.usb / 'CDJMODS/index.json'
+        theirs = json.dumps({**json.loads(index.read_bytes()), 'note': 'theirs'}).encode()
+        job = CheckerJob()
+        job.check = lambda: index.write_bytes(theirs)
+        with self.assertRaisesRegex(ValueError, 'changed while'):
+            writer.remove_entries(self.usb / 'CDJMODS', track[0], track[2], job)
+        self.assertEqual(index.read_bytes(), theirs)
+        self.assertEqual(len(list((self.usb / 'CDJMODS/stems').iterdir())), 1)
+
     def test_a_run_cut_before_the_index_change_is_finished_without_separating_again(self):
         track = self.track('Track.wav', b'original audio' * 9000)
         self.three(track)
@@ -458,6 +470,24 @@ class LibraryTests(UsbCase):
         self.assertEqual(sorted(p.name for p in (self.usb / 'STEMS' / second).iterdir()), ['bass.ogg', 'source.json'])
         self.assertTrue((foreign / 'source.json').is_file())
         self.assertTrue(mine[1].is_file())
+
+    def test_a_stopped_uninstall_can_be_finished(self):
+        folder = self.usb / 'STEMS' / self.publish(self.track('Track.wav', b'original audio' * 9000))['set']
+        job, seen = CheckerJob(), []
+        def stop_before_the_last_file(stage, message, **details):
+            seen.append(stage)
+            if seen.count('uninstall') == 5:
+                raise Cancelled()
+        job.progress = stop_before_the_last_file
+        def uninstall(job):
+            plan = managed_usb.preview_uninstall_usb(self.usb, include_stems=True)
+            managed_usb.uninstall_usb(self.usb, managed_usb.identity(self.usb), plan, job, include_stems=True)
+        with self.assertRaises(Cancelled):
+            uninstall(job)
+        # The card goes last: without it the rest would pass for another app's.
+        self.assertEqual([path.name for path in folder.iterdir()], ['source.json'])
+        uninstall(self.job)
+        self.assertFalse(folder.exists())
 
 
 class EstimateTests(unittest.TestCase):
