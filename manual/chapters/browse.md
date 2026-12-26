@@ -128,7 +128,7 @@ modern:parity-history-menu HISTORY: ADD ALL TO TAG LIST, DELETE HISTORY and DELE
 
 ### Filter {modern}
 
-Tap **FILTER**, or hold [[TRACK FILTER]] for a second, to set the filters and narrow the list without leaving it. Press [[TRACK FILTER]] to turn the filter off and on again: the filters you set stay. Each USB keeps its own filters while it stays in. The filters stay on while you move between categories, and a chip in the header says which are on.
+Tap **FILTER**, or hold [[TRACK FILTER]] for a second, to set the filters and narrow the list without leaving it. Press [[TRACK FILTER]] to turn the filter off and on again: the filters you set stay. While the panel is open, [[TRACK FILTER]] closes it. Each USB keeps its own filters while it stays in. The filters stay on while you move between categories, and the header shows a chip for each one that is on.
 
 ```nav filter Filter {modern}
 ```
@@ -137,15 +137,19 @@ Tap **FILTER**, or hold [[TRACK FILTER]] for a second, to set the filters and na
 |---|---|
 | BPM | Tracks within a range of the master deck's BPM, for example MASTER ±6 |
 | MATCH MASTER KEY | Tracks whose key mixes with the master deck's key |
-| AT LEAST | Tracks rated at least that many stars |
+| CHOSEN KEY | Tracks whose key mixes with a key you pick, with no master deck needed. Push the rotary selector, turn it to the key, and push again. **OFF** is between the last key and the first. It replaces MATCH MASTER KEY |
+| AT LEAST | Tracks rated at least that many stars. Tick **ONLY THIS RATING** for tracks with exactly that many, as the player's own filter does. The row then reads **EXACTLY** |
 | COLOR | Tracks with any of the colours you tick |
 | MY TAG | Tracks with the MY TAGs you tick. **ALL TAGS** keeps tracks that carry every one, **ANY TAG** tracks that carry at least one. The tags come from your DJ software: tag tracks there and export again |
 
-**CLEAR ALL FILTERS** in the panel, or a tap on the chip, turns every filter off. Filters that compare with the master deck need one. Without it you see **NO MASTER DECK: BPM FILTER OFF** or **NO MASTER KEY: KEY FILTER OFF**.
+Tap a chip to turn that filter off and keep the others. When there is no room for every chip, the last one counts the rest, for example **+1**, and opens the panel. **CLEAR ALL FILTERS** in the panel turns every filter off.
+
+The master deck can be any of the four decks. Its BPM and key are read when you change a filter, turn the filter on, or open the panel. Filters that compare with the master deck need one. Without it you see **NO MASTER DECK: BPM FILTER OFF** or **NO MASTER KEY: KEY FILTER OFF**.
 
 ```gallery {modern}
 modern:r5-browse-filter-panel TRACK FILTER with BPM, key, rating and colour filters on
-modern:r5-browse-filter-chip The filter chip in the header. Tap it to clear every filter
+modern:r5-browse-filter-chosen A BPM range, a chosen key and an exact rating
+modern:r5-browse-filter-chip One chip for each filter in the header. Tap a chip to turn that filter off
 ```
 
 ### Search {modern}

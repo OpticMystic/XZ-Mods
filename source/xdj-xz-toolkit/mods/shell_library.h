@@ -38,8 +38,10 @@ struct xz_shlib_filter {
  int my_tag_count, my_tags_any;          /* my_tags_any 0: a track carries every tag (AND), 1: any of them (OR) */
  int32_t bpm_min_x100, bpm_max_x100;    /* both 0: no BPM limit */
  int rating_min;                        /* 0: any */
+ int rating_exact;                      /* rating_min stars and no others */
  uint32_t colors;                       /* bit (colour id - 1), shell_browse.h XZ_SHELL_TAG_COLOR_*; 0: any */
- char master_key[32];                   /* non-empty: only keys xz_shell_key_match marks GREEN or AMBER */
+ char master_key[32];                   /* the master's or a chosen key: only keys xz_shell_key_match marks GREEN or
+                                           AMBER against it; empty: any */
 };
 /* arena_size: the reader arena for list builds (see shell_runtime.c for the deck size). */
 int xz_shlib_open(const char *path, size_t arena_size, struct xz_shlib **out);

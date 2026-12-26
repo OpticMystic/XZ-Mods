@@ -85,6 +85,14 @@ int main(int argc, char **argv) {
  shot(&u,&m,"browse-filter-panel");
  key(&u,&m,XZ_SHELL_KEY_BACK);
  shot(&u,&m,"browse-filter-chip");
+ /* A chosen key, an exact rating and a BPM range: the conditions that need no master deck. */
+ memset(&u.filter,0,sizeof u.filter);
+ u.filter.bpm=XZ_SHELL_FILTER_BPM_RANGE;u.filter.bpm_min_x100=12400;u.filter.bpm_max_x100=13000;
+ u.filter.key_no=15;u.filter.rating_min=4;u.filter.rating_exact=1;
+ key(&u,&m,XZ_SHELL_KEY_TRACK_FILTER_HOLD);
+ event(&u,&m,XZ_SHELL_ENCODER_TURN,0,0,4);
+ shot(&u,&m,"browse-filter-chosen");
+ key(&u,&m,XZ_SHELL_KEY_BACK);
  memset(&u.filter,0,sizeof u.filter);
  /* Playlist editing at the playlist list: MENU, NEW with the keyboard, DELETE armed. */
  bx_folders(&b,&lib,XZ_SHELL_BROWSE);bx_panels(&b,&lib);b.edit=XZ_SHELL_EDIT_PLAYLISTS;

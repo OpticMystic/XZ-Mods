@@ -43,6 +43,9 @@ size_t sh_screen_key(struct xz_shell *, const struct xz_shell_model *, enum xz_s
 size_t sh_back(struct xz_shell *, const struct xz_shell_model *, struct xz_shell_action out[XZ_SHELL_ACTIONS]);
 /* A screen's own step up for BACK: sets *taken when it used the key (closed a panel, climbed a level). */
 size_t sh_browse_back_step(struct xz_shell *, const struct xz_shell_model *, struct xz_shell_action out[XZ_SHELL_ACTIONS], int *taken);
+/* The FILTER panel, opened over the list. A filter that compares with the master deck is applied again with the
+   master's BPM and key of now, as stock's conditions screen does when it opens. */
+size_t sh_browse_open_filter(struct xz_shell *, struct xz_shell_action out[XZ_SHELL_ACTIONS], size_t n);
 size_t sh_settings_back_step(struct xz_shell *, const struct xz_shell_model *, struct xz_shell_action out[XZ_SHELL_ACTIONS], int *taken);
 size_t sh_source_back_step(struct xz_shell *, const struct xz_shell_model *, struct xz_shell_action out[XZ_SHELL_ACTIONS], int *taken);
 

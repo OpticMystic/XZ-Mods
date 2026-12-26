@@ -293,6 +293,15 @@ void xz_shrt_handoff_shorten(struct xz_shrt_handoff *, uint32_t now, uint32_t re
 #define XZ_SHRT_CAUTION_RUNS 3
 struct xz_shrt_caution { uint32_t last, shown, ack; int unknown_run; };
 uint32_t xz_shrt_caution_filter(struct xz_shrt_caution *, uint32_t caution);
+/* TRACK FILTER: the shell's conditions as the library applies them (shell_library.h), with the master deck's BPM and
+   key taken from the model now. The master is any of the four decks, as the panel and the key colours read it. tags
+   are the published MY TAGs the my_tags bits name. Returns XZ_SHRT_FILTER_NO_* for a condition that needs a master
+   deck and has none: that condition is left out, the others apply. */
+enum { XZ_SHRT_FILTER_NO_BPM=1, XZ_SHRT_FILTER_NO_KEY=2 };
+struct xz_shlib_filter;
+struct xz_shell_my_tag;
+unsigned xz_shrt_filter_request(const struct xz_shell_filter *, const struct xz_shell_model *,
+ const struct xz_shell_my_tag *tags, int tag_count, struct xz_shlib_filter *out);
 /* BACK held while the shell yields to a caution: the user has seen it. That caution id (or the unknown
    sentinel) no longer yields until the read value changes or clears, so a caution id that stays latched
    in memory after the popup is gone cannot keep the shell away. */

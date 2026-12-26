@@ -5,6 +5,7 @@
 #include "shell_runtime.h"
 #include "shell/shell_settings.h"
 #include "shell/shell_browse.h"
+#include "shell_library.h"
 #include "encoder_push.h"
 #include "settings.h"
 #include "ui/deck_view.h"
@@ -828,6 +829,34 @@ uint32_t xz_shrt_bin_columns_masked(const uint8_t *bands, uint32_t count, const 
   }
  }
  return n;
+}
+unsigned xz_shrt_filter_request(const struct xz_shell_filter *f, const struct xz_shell_model *m,
+ const struct xz_shell_my_tag *tags, int tag_count, struct xz_shlib_filter *out) {
+ unsigned missing=0;
+ const struct xz_shell_deck *master=NULL;
+ for(int d=0;d<XZ_SHELL_DECKS&&!master;d++)
+  if((m->deck[d].known&XZ_SHELL_KNOWN(XZ_SHELL_F_MASTER))&&m->deck[d].master)master=&m->deck[d];
+ memset(out,0,sizeof *out);
+ out->on=1;
+ if(f->bpm==XZ_SHELL_FILTER_BPM_RANGE){out->bpm_min_x100=f->bpm_min_x100;out->bpm_max_x100=f->bpm_max_x100;}
+ else if(f->bpm==XZ_SHELL_FILTER_BPM_MASTER){
+  if(master&&(master->known&XZ_SHELL_KNOWN(XZ_SHELL_F_BPM))&&master->bpm_x100>0){
+   int32_t spread=f->bpm_spread*100;
+   out->bpm_min_x100=master->bpm_x100>spread?master->bpm_x100-spread:1;out->bpm_max_x100=master->bpm_x100+spread;
+  }else missing|=XZ_SHRT_FILTER_NO_BPM;
+ }
+ const char *key=NULL;
+ if(f->key_no)key=xz_shell_filter_key_name(f->key_no);
+ else if(f->key_compatible){
+  if(master&&(master->known&XZ_SHELL_KNOWN(XZ_SHELL_F_KEY))&&master->key&&master->key[0])key=master->key;
+  else missing|=XZ_SHRT_FILTER_NO_KEY;
+ }
+ for(size_t i=0;key&&key[i]&&i+1<sizeof out->master_key;i++)out->master_key[i]=key[i];
+ out->rating_min=f->rating_min;out->rating_exact=f->rating_exact;out->colors=f->colors;
+ for(int i=0;i<tag_count&&i<32&&out->my_tag_count<XZ_SHLIB_FILTER_TAGS;i++)
+  if((f->my_tags>>i)&1u)out->my_tags[out->my_tag_count++]=tags[i].id;
+ out->my_tags_any=f->my_tags_any;
+ return missing;
 }
 int xz_shrt_history_step(struct xz_shrt_history *h, int playing, int source, uint32_t track_id, uint32_t now_ms) {
  if(source<1||source>2||!track_id){*h=(struct xz_shrt_history){0};return 0;}

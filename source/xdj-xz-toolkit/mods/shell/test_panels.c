@@ -340,7 +340,83 @@ static void test_playlist_editing(void) {
  puts("PASS playlist editing: NEW with the keyboard, RENAME, two-step DELETE, ADD, REMOVE, MOVE by encoder and touch");
 }
 
-/* FILTER: panel rows build the request; the chip shows it and clears it with one touch. */
+/* The header's filter chips: how many, all amber, apart from each other and clear of the FILTER tile and the title. */
+static int chips(const struct xz_shell *u, const struct xz_shell_model *m) {
+ int n=0;
+ render_checked(u,m,buffer_a);
+ for(struct xz_shell_rect r,last={0,0,0,0};(r=xz_shell_browse_rect(u,m,XZ_SHELL_BR_FILTER_CHIP,n)).w;last=r,n++){
+  assert(r.w>=40&&r.x>=last.x+last.w&&r.x>=220&&r.x+r.w<=xz_shell_browse_rect(u,m,XZ_SHELL_BR_FILTER,0).x);
+  assert(count(frame(buffer_a),r,SH_KEY_AMBER)>0);
+ }
+ assert(xz_shell_browse_rect(u,m,XZ_SHELL_BR_FILTER_CHIP,-1).w==0);
+ return n;
+}
+static struct xz_shell_rect chip_at(const struct xz_shell *u, const struct xz_shell_model *m, int i) { return xz_shell_browse_rect(u,m,XZ_SHELL_BR_FILTER_CHIP,i); }
+/* One chip per condition; a touch drops that condition and keeps the others. */
+static void test_filter_chips(void) {
+ struct xz_shell u;struct xz_shell_model m;struct xz_shell_browse_model b;
+ model(&m,&b);
+ xz_shell_init(&u);xz_shell_browse_reset();press(&u,&m,XZ_SHELL_KEY_BROWSE);
+ assert(chips(&u,&m)==0);
+ u.filter.bpm=XZ_SHELL_FILTER_BPM_MASTER;u.filter.bpm_spread=6;u.filter.key_compatible=1;u.filter.rating_min=3;
+ u.filter.colors=1u<<XZ_SHELL_TAG_COLOR_RED|1u<<XZ_SHELL_TAG_COLOR_AQUA;
+ /* All four of stock's conditions have a chip of their own; the COLOR chip shows the ticked colours. */
+ assert(chips(&u,&m)==4);
+ assert(count(frame(buffer_a),chip_at(&u,&m,3),0xe8302c)>40&&count(frame(buffer_a),chip_at(&u,&m,3),0x36c8d8)>40);
+ assert(count(frame(buffer_a),chip_at(&u,&m,3),0x42c84a)==0);
+ /* Off with TRACK FILTER: no chip claims to apply. */
+ u.filter.off=1;assert(chips(&u,&m)==0);u.filter.off=0;
+ assert(tap(&u,&m,chip_at(&u,&m,1))==1&&is_op(&out[0],XZ_SHELL_BROWSE_FILTER)&&out[0].value==1);
+ assert(!u.filter.key_compatible&&u.filter.bpm==XZ_SHELL_FILTER_BPM_MASTER&&u.filter.rating_min==3&&u.filter.colors&&chips(&u,&m)==3);
+ assert(tap(&u,&m,chip_at(&u,&m,1))==1&&u.filter.rating_min==0&&u.filter.colors&&chips(&u,&m)==2);
+ assert(tap(&u,&m,chip_at(&u,&m,0))==1&&u.filter.bpm==XZ_SHELL_FILTER_BPM_OFF&&u.filter.colors&&chips(&u,&m)==1);
+ assert(tap(&u,&m,chip_at(&u,&m,0))==1&&out[0].value==0&&chips(&u,&m)==0);
+ struct xz_shell_filter zero;memset(&zero,0,sizeof zero);assert(!memcmp(&u.filter,&zero,sizeof zero));
+ /* A chosen key's chip goes as the master's does. */
+ u.filter.key_no=15;assert(chips(&u,&m)==1);
+ assert(tap(&u,&m,chip_at(&u,&m,0))==1&&u.filter.key_no==0&&chips(&u,&m)==0);
+ /* Every condition at its widest: the chips stay in their room and the rest share a last one that opens the panel. */
+ u.filter.bpm=XZ_SHELL_FILTER_BPM_RANGE;u.filter.bpm_min_x100=12400;u.filter.bpm_max_x100=13400;u.filter.key_no=20;
+ u.filter.rating_min=5;u.filter.colors=0xff;u.filter.my_tags=1;
+ int n=chips(&u,&m);assert(n>=3&&n<5);
+ struct xz_shell_filter kept=u.filter;
+ assert(tap(&u,&m,chip_at(&u,&m,n-1))==0&&u.panel.kind==XZ_SHELL_PANEL_FILTER&&!memcmp(&kept,&u.filter,sizeof kept));
+ press(&u,&m,XZ_SHELL_KEY_BACK);
+ /* SEARCH keeps a field wide enough to type in beside them. */
+ press(&u,&m,XZ_SHELL_KEY_SEARCH);
+ assert(xz_shell_browse_rect(&u,&m,XZ_SHELL_BR_FIELD,0).w>=100);chips(&u,&m);
+ puts("PASS filter chips: one per condition (BPM, KEY, RATING, COLOR, MY TAG), each dropped by its own touch, +N opens the panel");
+}
+/* TRACK FILTER over the open panel closes it, as stock's button leaves its conditions screen (UiKey_Filter, browse
+   modes 7 and 8), and opening the panel takes the master deck's BPM and key again (GetFilterSetting_Property). */
+static void test_filter_button(void) {
+ struct xz_shell u;struct xz_shell_model m;struct xz_shell_browse_model b;
+ model(&m,&b);
+ xz_shell_init(&u);xz_shell_browse_reset();press(&u,&m,XZ_SHELL_KEY_BROWSE);
+ u.filter.rating_min=3;
+ for(int hold=0;hold<2;hold++)for(int off=0;off<2;off++){
+  u.filter.off=off;
+  assert(press(&u,&m,XZ_SHELL_KEY_TRACK_FILTER_HOLD)==0&&u.panel.kind==XZ_SHELL_PANEL_FILTER&&u.filter.off==off);
+  assert(press(&u,&m,hold?XZ_SHELL_KEY_TRACK_FILTER_HOLD:XZ_SHELL_KEY_TRACK_FILTER)==0);
+  assert(u.panel.kind==XZ_SHELL_PANEL_NONE&&u.filter.off==off&&u.filter.rating_min==3);
+ }
+ /* From PLAY, held: BROWSE with the conditions over it. */
+ xz_shell_init(&u);u.filter.rating_min=3;
+ assert(press(&u,&m,XZ_SHELL_KEY_TRACK_FILTER_HOLD)==0&&xz_shell_screen(&u)==XZ_SHELL_BROWSE&&u.panel.kind==XZ_SHELL_PANEL_FILTER&&!u.filter.off);
+ press(&u,&m,XZ_SHELL_KEY_BACK);
+ /* A condition on the master deck is taken again as the panel opens, by the button and by the tile; not while off. */
+ for(int k=0;k<2;k++){
+  memset(&u.filter,0,sizeof u.filter);
+  if(k)u.filter.key_compatible=1;else{u.filter.bpm=XZ_SHELL_FILTER_BPM_MASTER;u.filter.bpm_spread=2;}
+  assert(press(&u,&m,XZ_SHELL_KEY_TRACK_FILTER_HOLD)==1&&is_op(&out[0],XZ_SHELL_BROWSE_FILTER)&&out[0].value==1&&u.panel.kind==XZ_SHELL_PANEL_FILTER);
+  press(&u,&m,XZ_SHELL_KEY_BACK);
+  assert(tap(&u,&m,xz_shell_browse_rect(&u,&m,XZ_SHELL_BR_FILTER,0))==1&&is_op(&out[0],XZ_SHELL_BROWSE_FILTER)&&u.panel.kind==XZ_SHELL_PANEL_FILTER);
+  assert(tap(&u,&m,xz_shell_browse_rect(&u,&m,XZ_SHELL_BR_FILTER,0))==0&&u.panel.kind==XZ_SHELL_PANEL_NONE);
+  u.filter.off=1;assert(press(&u,&m,XZ_SHELL_KEY_TRACK_FILTER_HOLD)==0&&u.filter.off==1);press(&u,&m,XZ_SHELL_KEY_BACK);
+ }
+ puts("PASS TRACK FILTER button: closes the open panel without touching the filter; opening it takes the master's values again");
+}
+/* FILTER: panel rows build the request; the chips show it. */
 static void test_filter(void) {
  struct xz_shell u;struct xz_shell_model m;struct xz_shell_browse_model b;
  model(&m,&b);
@@ -356,12 +432,23 @@ static void test_filter(void) {
  assert(turn(&u,&m,3)==1&&u.filter.bpm_min_x100==12700);
  turn(&u,&m,20);assert(u.filter.bpm_min_x100==u.filter.bpm_max_x100);
  push(&u,&m);assert(!u.panel.armed);
- /* KEY, RATING, a colour. */
+ /* KEY: the master's, or a chosen one of the 24 (stock's KEY condition): push arms, turn dials through OFF, push
+    disarms. The two never apply together. */
  turn(&u,&m,2);assert(push(&u,&m)==1&&u.filter.key_compatible==1);
- turn(&u,&m,1);push(&u,&m);push(&u,&m);push(&u,&m);assert(u.filter.rating_min==3);
+ turn(&u,&m,1);assert(push(&u,&m)==0&&u.panel.armed&&u.filter.key_compatible==1);
+ assert(turn(&u,&m,15)==1&&is_op(&out[0],XZ_SHELL_BROWSE_FILTER)&&out[0].value==1&&u.filter.key_no==15&&!u.filter.key_compatible);
+ assert(!strcmp(xz_shell_filter_key_name(u.filter.key_no),"8A"));
+ turn(&u,&m,10);assert(u.filter.key_no==0);turn(&u,&m,-1);assert(u.filter.key_no==24);
+ turn(&u,&m,-9);assert(u.filter.key_no==15);
+ push(&u,&m);assert(!u.panel.armed);
+ turn(&u,&m,-1);assert(push(&u,&m)==1&&u.filter.key_compatible==1&&u.filter.key_no==0);
+ /* RATING: at least that many stars, or (stock) only that many; a colour. */
+ turn(&u,&m,2);push(&u,&m);push(&u,&m);push(&u,&m);assert(u.filter.rating_min==3&&!u.filter.rating_exact);
+ turn(&u,&m,1);assert(push(&u,&m)==1&&is_op(&out[0],XZ_SHELL_BROWSE_FILTER)&&u.filter.rating_exact==1&&u.filter.rating_min==3);
+ render_checked(&u,&m,buffer_a);push(&u,&m);assert(!u.filter.rating_exact);
  turn(&u,&m,2);assert(push(&u,&m)==1&&u.filter.colors==1u<<XZ_SHELL_TAG_COLOR_RED);
  render_checked(&u,&m,buffer_a);
- /* The chip appears beside the tiles, amber; one touch clears everything and says so. */
+ /* The chips appear beside the tiles, amber; a touch on each clears the filter. */
  press(&u,&m,XZ_SHELL_KEY_BACK);assert(u.panel.kind==XZ_SHELL_PANEL_NONE);
  /* TRACK FILTER as stock's (XZ manual p.79): pressed with conditions set, the filter goes off and on again with
     them kept; held 1 s, the conditions. */
@@ -370,13 +457,12 @@ static void test_filter(void) {
   assert(u.panel.kind==XZ_SHELL_PANEL_NONE&&xz_shell_browse_rect(&u,&m,XZ_SHELL_BR_FILTER_CHIP,0).w==0);
   assert(u.filter.rating_min==kept.rating_min&&u.filter.colors==kept.colors&&u.filter.bpm==kept.bpm);
   assert(press(&u,&m,XZ_SHELL_KEY_TRACK_FILTER)==1&&out[0].value==1&&!u.filter.off);
-  assert(press(&u,&m,XZ_SHELL_KEY_TRACK_FILTER_HOLD)==0&&u.panel.kind==XZ_SHELL_PANEL_FILTER);
+  assert(press(&u,&m,XZ_SHELL_KEY_TRACK_FILTER_HOLD)==1&&is_op(&out[0],XZ_SHELL_BROWSE_FILTER)&&u.panel.kind==XZ_SHELL_PANEL_FILTER);
   press(&u,&m,XZ_SHELL_KEY_BACK);assert(u.panel.kind==XZ_SHELL_PANEL_NONE);}
- struct xz_shell_rect chip=xz_shell_browse_rect(&u,&m,XZ_SHELL_BR_FILTER_CHIP,0);
- assert(chip.w>60&&chip.x+chip.w<=xz_shell_browse_rect(&u,&m,XZ_SHELL_BR_FILTER,0).x);
- render_checked(&u,&m,buffer_a);
- assert(count(frame(buffer_a),chip,SH_KEY_AMBER)>chip.w*chip.h/3);
- assert(tap(&u,&m,chip)==1&&is_op(&out[0],XZ_SHELL_BROWSE_FILTER)&&out[0].value==0);
+ for(int left=chips(&u,&m);left>0;left--){
+  assert(tap(&u,&m,chip_at(&u,&m,0))==1&&is_op(&out[0],XZ_SHELL_BROWSE_FILTER)&&out[0].value==(left>1));
+  assert(chips(&u,&m)==left-1);
+ }
  struct xz_shell_filter zero;memset(&zero,0,sizeof zero);
  assert(!memcmp(&u.filter,&zero,sizeof zero)&&xz_shell_browse_rect(&u,&m,XZ_SHELL_BR_FILTER_CHIP,0).w==0);
  /* MY TAG: the stick's tags as rows, then how they combine (ALL TAGS / ANY TAG); a tag chosen turns the filter on. */
@@ -395,7 +481,7 @@ static void test_filter(void) {
  m.capabilities&=~(uint32_t)XZ_SHELL_CAP_FILTER;
  assert(xz_shell_browse_rect(&u,&m,XZ_SHELL_BR_FILTER,0).w==0);
  render_checked(&u,&m,buffer_a);
- puts("PASS FILTER panel: BPM master/range with dialled bounds, key, rating, colour, chip and one-touch clear");
+ puts("PASS FILTER panel: BPM master/range with dialled bounds, master or chosen key, rating at least or exact, colour, chips");
 }
 
 /* Stem mute buttons: only on a deck playing local stems with the capability; a touch asks to flip. */
@@ -579,6 +665,8 @@ int main(int argc,char **argv) {
  test_menu_panel();
  test_playlist_editing();
  test_filter();
+ test_filter_chips();
+ test_filter_button();
  test_stem_buttons();
  test_key_wheel();
  test_keys_never_dead();

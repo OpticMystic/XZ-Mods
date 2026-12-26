@@ -3076,27 +3076,10 @@ static void matching_follow(void) {
 static void apply_filter(int on) {
  memset(&active_filter,0,sizeof active_filter);
  if(on){
-  const struct xz_shell_filter *f=&shell.filter;
-  const struct xz_shell_deck *master=NULL;
-  for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++)if((model.deck[d].known&K(MASTER))&&model.deck[d].master)master=&model.deck[d];
-  active_filter.on=1;
-  if(f->bpm==XZ_SHELL_FILTER_BPM_RANGE){active_filter.bpm_min_x100=f->bpm_min_x100;active_filter.bpm_max_x100=f->bpm_max_x100;}
-  else if(f->bpm==XZ_SHELL_FILTER_BPM_MASTER){
-   if(master&&(master->known&K(BPM))){
-    int32_t spread=f->bpm_spread*100;
-    active_filter.bpm_min_x100=master->bpm_x100-spread;active_filter.bpm_max_x100=master->bpm_x100+spread;
-    if(active_filter.bpm_min_x100<1)active_filter.bpm_min_x100=1;
-   }else notice_locked(now_ms(),"NO MASTER DECK: BPM FILTER OFF");
-  }
-  if(f->key_compatible){
-   if(master&&(master->known&K(KEY))&&master->key)snprintf(active_filter.master_key,sizeof active_filter.master_key,"%s",master->key);
-   else notice_locked(now_ms(),"NO MASTER KEY: KEY FILTER OFF");
-  }
-  active_filter.rating_min=f->rating_min;active_filter.colors=f->colors;
   /* MY TAG: the panel's bits name the published tags of the browse stick (publish_tags_locked). */
-  for(int i=0;i<pub_tag_count&&active_filter.my_tag_count<XZ_SHLIB_FILTER_TAGS;i++)
-   if((f->my_tags>>i)&1u)active_filter.my_tags[active_filter.my_tag_count++]=pub_tags[i].id;
-  active_filter.my_tags_any=f->my_tags_any;
+  unsigned missing=xz_shrt_filter_request(&shell.filter,&model,pub_tags,pub_tag_count,&active_filter);
+  if(missing&XZ_SHRT_FILTER_NO_BPM)notice_locked(now_ms(),"NO MASTER DECK: BPM FILTER OFF");
+  if(missing&XZ_SHRT_FILTER_NO_KEY)notice_locked(now_ms(),"NO MASTER KEY: KEY FILTER OFF");
  }
  for(int k=0;k<L_COUNT;k++)if(lists[k].requested)list_rebuild(&lists[k]);
 }
