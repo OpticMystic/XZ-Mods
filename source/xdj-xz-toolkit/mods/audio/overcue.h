@@ -175,7 +175,8 @@ void xz_oc_stream_engaged(struct xz_oc_stream *,int on);
  * start passed to xz_oc_stream_loop_start is added by the stream. Atomics only. */
 void xz_oc_stream_anchors(struct xz_oc_stream *,const int32_t *deck_frames,unsigned count);
 /* USB STOP or a pull of a stick (usb_release.h). Any thread, atomics only, never waits. When the stream's stem
- * files lie under prefix (a path that lives as long as the process, "/media/usb1/" on the unit), its worker lets go
+ * files lie on prefix (a port "/media/usb1/" or one stick of it "/media/usb1/sdb", usb_stick.h; the text lives as
+ * long as the process), its worker lets go
  * of them:
  *  KEPT: the store holds the whole track with every chunk built. The files are closed and nothing is read or built
  *        again for this track; the store asks the pool for exactly what it holds, ahead of every other claim. If

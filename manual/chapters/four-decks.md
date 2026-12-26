@@ -55,22 +55,37 @@ Decks 3 and 4 start as soon as the cable is in, even when decks 1 and 2 have no 
 
 Once the USB loader is running, you can bring up decks 3 and 4 with only the loopback cable connected. Insert music later in the other top port. Starting the audio route does not load a track.
 
-To connect several music sticks, put one high-speed USB 2.0 hub in the top port opposite the loopback cable. Stop or pause decks 1 and 2 while a newly connected hub starts. Connect the sticks to that hub and choose the sources the player makes available. The hub does not add more decks or source buttons.
+To connect several music sticks, put one high-speed USB 2.0 hub in the top port opposite the loopback cable. Stop or pause decks 1 and 2 while a newly connected hub starts. The hub does not add more decks or source buttons: in MODERN the port's tile in SOURCE and its USB key open a [list of the sticks on it](browse#several-sticks-on-a-hub).
 
-Do not connect a second hub behind the first. Check that your hub and drives have enough power; use the hub's own power supply if it has one. Keep any drive that holds a playing track connected.
+Do not connect a second hub behind the first. Many hubs with seven ports are two hubs in one case; sticks in the ports of the inner one do not appear. Check that your hub and drives have enough power; use the hub's own power supply if it has one. Keep any drive that holds a playing track connected.
 
-### The cable and a guest stick on one hub {experimental}
+### The cable and guest sticks on one hub {experimental}
 
-The loopback cable and a music stick can share one top port through a USB hub. Your own stick, with the USB loader, your music and your recordings, then stays in the other top port for the whole set, and a second DJ plugs a stick into the hub.
+The loopback cable and up to five music sticks can share one top port through a USB hub. Your own stick, with the USB loader, your music and your recordings, then stays in the other top port for the whole set, and the other DJs plug their sticks into the hub.
 
 1. Use a high-speed USB 2.0 hub **with its own power supply**. On a hub without one, the player does not start sticks that ask for more than 100 mA, and most do.
-2. Put your own stick directly in **USB 2** and the hub in **USB 1**. The two ports can also be swapped.
-3. Plug the loopback cable from the **rear USB socket** and the guest stick into the hub.
-4. Leave decks 1 and 2 stopped or paused until **DECKS 3 AND 4 ARE READY**. The hub starts first, then the cable and the stick behind it.
-
-The guest stick is an ordinary **USB 1** stick: the player reads its library, beat grids, cues and waveforms as if it were plugged in directly. Use one guest stick at a time on this hub. You can change it during the set; stop its tracks and use **USB STOP** first.
+2. Put your own stick directly in **USB 2** and the hub in **USB 1**. The two ports can also be swapped, and the other port can hold a hub too.
+3. Plug the loopback cable from the **rear USB socket** and the guest sticks into the hub.
+4. Leave decks 1 and 2 stopped or paused until **DECKS 3 AND 4 ARE READY**. The hub starts first, then the cable and the sticks behind it.
 
 Until the hub has started, the player sees nothing that is plugged into it. If decks 1 and 2 play, the hub waits for them to stop. If you move the cable to a hub after decks 3 and 4 have run without one, the card can ask you to unplug the hub for five seconds and connect it again.
+
+A guest stick can have a partition or a file system the player cannot use. That partition is left alone, and decks 3 and 4 start all the same.
+
+### Which deck plays from which stick {experimental}
+
+- **Decks 3 and 4** play from every stick on the hub, with that stick's own library, beat grids, cues and waveforms. Hot cues you set are saved to the stick the track came from.
+- **Decks 1 and 2** play from one stick per port, the one the player itself has chosen. The list of sticks marks it **DECKS 1/2**. Load a track from another stick on deck 1 or 2 and the player says **HUB DRIVE NEEDS DECK 3 OR 4**; nothing is loaded.
+- The player chooses the first stick with an exported library that it finds on the port and keeps it until that stick leaves. The CLASSIC browser, LINK and HISTORY know that stick only.
+
+### Change a guest stick during the set {experimental}
+
+Open the list of sticks and eject the one that leaves ([how](browse#several-sticks-on-a-hub)). Wait for **SAFE TO REMOVE**, then pull it. The other sticks stay where they are, and what plays from them goes on.
+
+- A deck 3 or 4 track from that stick plays on when it is fully in memory. Otherwise the deck is emptied, as with **USB STOP**.
+- The stick marked **DECKS 1/2** cannot be ejected alone. **USB STOP** on its port stops **every** stick on the hub.
+- If a stick is pulled without ejecting it, only its own tracks end. If it was the **DECKS 1/2** stick, decks 1 and 2 are emptied unless their tracks are fully in memory, and the player takes over another stick on that hub by itself after a moment. It can choose only while no more than three partitions are left on that hub (most sticks have one, an XZ Mods stick has two). With more, decks 1 and 2 wait until another stick leaves.
+- Do not pull a stick that records or that a playing track still reads from.
 
 ## The 4 DECKS page in MODS
 
@@ -492,6 +507,7 @@ The detail panel adds a line about the reason, for example:
 ## Limits
 
 - Decks 1 and 2 must be stopped or paused while decks 3 and 4 start.
+- A deck 3 or 4 track from a hub stick that is not marked **DECKS 1/2** is not written to HISTORY and has no track information on LINK.
 - Keep the music stick connected while you play. A deck 3 or 4 track is copied into the player's memory as soon as it is loaded, starting where the deck plays, when there is room ([RAM tracks](performance#ram-tracks)). Until that copy is complete the deck reads the stick.
 - **USB STOP** on the music stick: a deck 3 or 4 track that is fully in memory keeps playing. A track that still reads from that stick stops at once and the deck is emptied. Stop or let such a deck finish before you press USB STOP.
 - Decks 3 and 4 play WAV, AIFF, FLAC, MP3, Ogg Vorbis and AAC (M4A) files. An M4A plays when it holds normal AAC, called AAC-LC. An M4A that holds something else is refused with a notice, and the deck keeps the track it had: ALAC NOT SUPPORTED ON DECK 3/4 (Apple Lossless), HE-AAC NOT SUPPORTED ON DECK 3/4 (low-bitrate AAC), or AAC TYPE NOT SUPPORTED ON DECK 3/4 (copy-protected, surround, below 32 kHz, or a raw .aac file). Export such a track as WAV, AIFF or FLAC to play it there.

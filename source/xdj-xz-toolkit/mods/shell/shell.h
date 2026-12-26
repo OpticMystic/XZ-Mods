@@ -496,6 +496,7 @@ enum xz_shell_action_kind {
  XZ_SHELL_ACT_WAVE_ORDER, /* value 0 numeric or 1 mixer, saved DECK VIEW preference */
  XZ_SHELL_ACT_DECK_LAYOUT, /* DECK VIEW: value enum xz_deck_layout; display only, no deck assignment */
  XZ_SHELL_ACT_ROUTE_RESCAN, /* connector wake only */
+ XZ_SHELL_ACT_EJECT,       /* id = a hub drive's slot + 1 (shell_source.h): the runtime ejects that stick alone */
  XZ_SHELL_ACT_BROWSE_PREVIEW, /* value 0 hidden/collapsed, 1 shown; queued settings edit */
  XZ_SHELL_ACT_ABLETON_LINK  /* PLAY's ABLETON LINK control: value 1 enabled, 0 disabled. The runtime runs MODS >
                                CONNECT > NETWORK's own ABLETON LINK action (setting, runtime and save alike) */

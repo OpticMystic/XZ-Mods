@@ -11,6 +11,7 @@
 #include "trace.h"
 #include "../ram/runtime.h"
 #include "../runtime.h"
+#include "../usb_release.h"
 #include <dirent.h>
 #include <math.h>
 #include <pthread.h>
@@ -224,9 +225,24 @@ static void retire(struct deck_state *deck)
 /* ---- USB STOP or a pulled stick (usb_release.h): the stem streams let go of it on their own workers ---- */
 extern int xz_usb_release_holder(const char *,unsigned (*)(void *,int,uint32_t),void *) __attribute__((weak));
 extern void xz_usb_release_answer(int,int,uint32_t) __attribute__((weak));
+extern enum xz_ur_part xz_usb_release_part(int,char [XZ_UR_POINT]) __attribute__((weak));
 static int stems_holder = -1;
 static const char *const stick_prefix[2] = {"/media/usb1/", "/media/usb2/"};
 static uint32_t stick_stops[2]; /* atomics: stops begun per slot, for a stream that opens while one begins */
+#define STOPS_KEPT 4u
+static const char *stick_asked[2][STOPS_KEPT]; /* atomics: what each of the slot's latest stops was about */
+/* The stop's port, or one stick of it, as text that stays for good (a stream reads it later, on its worker). Called
+ * inside the ask only, so by one thread at a time. Drive names are few; NULL once the table is full. */
+static const char *stick_text(int slot)
+{
+    static char kept[64][XZ_UR_POINT];
+    static unsigned count;
+    char stick[XZ_UR_POINT];
+    if (!xz_usb_release_part || xz_usb_release_part(slot, stick) == XZ_UR_PART_PORT) return stick_prefix[slot - 1];
+    for (unsigned i = 0; i < count; ++i) if (!strcmp(kept[i], stick)) return kept[i];
+    if (count == sizeof(kept) / sizeof(*kept)) return NULL;
+    return strcpy(kept[count++], stick);
+}
 static int stick_of(const char *path)
 {
     for (int slot = 1; slot <= 2; ++slot)
@@ -250,14 +266,18 @@ static unsigned stems_let_go(void *unused, int slot, uint32_t stop)
 {
     (void)unused;
     unsigned asked = 0;
-    __atomic_add_fetch(&stick_stops[slot - 1], 1, __ATOMIC_ACQ_REL);
-    xz_oc_index_cache_invalidate(stick_prefix[slot - 1]);
+    const char *stick = stick_text(slot);
+    if (!stick) return 0;
+    uint32_t begun = __atomic_load_n(&stick_stops[slot - 1], __ATOMIC_RELAXED);
+    __atomic_store_n(&stick_asked[slot - 1][begun % STOPS_KEPT], stick, __ATOMIC_RELAXED);
+    __atomic_store_n(&stick_stops[slot - 1], begun + 1u, __ATOMIC_RELEASE);
+    xz_oc_index_cache_invalidate(stick);
     pthread_mutex_lock(&control_mutex);
     for (int i = 0; i < DECKS; ++i) {
         struct publication *p = acquire(&decks[i]);
         if (!p) continue;
         if (p->prepared) {
-            xz_oc_stream_source_gone(p->prepared, stick_prefix[slot - 1], stems_answer,
+            xz_oc_stream_source_gone(p->prepared, stick, stems_answer,
                                      stop << 2 | (uint32_t)(slot - 1) << 1 | (uint32_t)i);
             asked++;
         }
@@ -858,8 +878,13 @@ static void prepare_deck(int index, struct xz126_deck_source source, uint32_t ge
         uint32_t stops = stick ? __atomic_load_n(&stick_stops[stick - 1], __ATOMIC_ACQUIRE) : 0;
         p->prepared = xz_oc_stream_open_retry(source.path, source.reader_rate, prepared_error, sizeof(prepared_error), cancelled, &context, &diagnostics);
         /* Its stick began to go while the stream opened: the stop asked the streams it saw, not this one. */
-        if (p->prepared && stick && __atomic_load_n(&stick_stops[stick - 1], __ATOMIC_ACQUIRE) != stops)
-            xz_oc_stream_source_gone(p->prepared, stick_prefix[stick - 1], stems_answer, (uint32_t)(stick - 1) << 1 | (uint32_t)index);
+        /* Of several stops only the latest one on this very stick counts (a stream takes one request at a time). */
+        for (uint32_t end = stick ? __atomic_load_n(&stick_stops[stick - 1], __ATOMIC_ACQUIRE) : 0; p->prepared && end != stops; ) {
+            const char *asked = __atomic_load_n(&stick_asked[stick - 1][--end % STOPS_KEPT], __ATOMIC_RELAXED);
+            if (!xz_usb_on_stick(source.path, asked)) continue;
+            xz_oc_stream_source_gone(p->prepared, asked, stems_answer, (uint32_t)(stick - 1) << 1 | (uint32_t)index);
+            break;
+        }
         if (cancelled(&context)) { free_publication(p); return; }
         log_preparation_recovery(index,gen,&diagnostics,p->prepared!=NULL,&context);
         if (p->prepared) { xz_oc_stream_track_frames(p->prepared, source.reader_frames); goto publish; }

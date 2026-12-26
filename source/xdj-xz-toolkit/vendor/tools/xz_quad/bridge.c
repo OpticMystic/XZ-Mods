@@ -40,6 +40,7 @@ extern int legacy_sscanf(const char *, const char *, ...) __asm__("sscanf");
 #define USB "/sys/bus/usb/devices/"
 #define MODULE "/sys/module/xz_hub_depth/"
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
+#define MUSIC_PARTITIONS 16 /* a stick has up to two or three; several share the hub ports */
 
 static volatile sig_atomic_t stopping;
 static void stop_signal(int sig) { (void)sig; stopping = 1; }
@@ -167,12 +168,15 @@ struct observation {
     struct file_identity usb, partition, block, volume;
     unsigned char sector_sha[32];
 };
+/* Which mounted partitions a scan takes: the only one there may be, every one, or every one but the unsupported
+ * partitions of a guest stick (behind a hub, shared_hub mode): those are left alone and logged once. */
+enum music_scope { MUSIC_ONE, MUSIC_ALL, MUSIC_ALL_GUESTS };
 struct binding {
     enum binding_state state;
     struct observation identity;
     int volume_fd, block_fd;
     unsigned media_index;
-    int allow_multiple;
+    enum music_scope scope;
     const char *reason;
 };
 
@@ -230,8 +234,51 @@ static int device_numbers(const char *text, unsigned *a, unsigned *b)
     return 1;
 }
 
+static int music_endpoint(const char *ancestry, const struct xz_quad_port *port, char endpoint[32]);
+static void log_line(const char *message);
+
+/* A partition of a stick one level behind a hub in this top port. Anything deeper or elsewhere is no guest. */
+static int guest_partition(const char *block, const struct xz_quad_port *port)
+{
+    char path[128], ancestry[PATH_MAX], endpoint[32];
+    if (strncmp(block, "/dev/sd", 7) || strlen(block) > 40) return 0;
+    for (const char *p = block + 7; *p; p++) if (!isalnum((unsigned char)*p)) return 0;
+    snprintf(path, sizeof(path), "/sys/class/block/%s", block + 5);
+    return realpath(path, ancestry) && music_endpoint(ancestry, port, endpoint) && strcmp(endpoint, port->usb);
+}
+
+/* One log line per partition and reason; the name was checked by guest_partition. */
+static void guest_skipped(const char *block, const char *reason)
+{
+    static char said[MUSIC_PARTITIONS][128];
+    static unsigned next;
+    char line[128];
+    snprintf(line, sizeof(line), "SKIPPED_GUEST_PARTITION %.40s %.40s", block + 5, reason);
+    for (unsigned i = 0; i < COUNT(said); i++) if (!strcmp(said[i], line)) return;
+    strcpy(said[next], line);
+    next = (next + 1) % COUNT(said);
+    log_line(line);
+}
+
+/* fields[dash] is "-". Ordinary sd partitions, including later partitions, mounted where the stock udev rule puts
+ * them; sysfs corroborates below. */
+static int music_line(char *const *fields, unsigned n, unsigned dash, const struct xz_quad_port *port)
+{
+    if (dash + 4 != n || strcmp(fields[3], "/")) return 0;
+    const char *kind = fields[dash + 1], *block = fields[dash + 2];
+    size_t mount_length = strlen(port->mount);
+    if (strcmp(kind, "vfat") && strcmp(kind, "fuseblk") && strcmp(kind, "exfat") && strcmp(kind, "hfsplus")) return 0;
+    if (strncmp(block, "/dev/sd", 7) || strlen(block) >= sizeof(((struct observation *)0)->source)) return 0;
+    const char *p = block + 7;
+    while (*p >= 'a' && *p <= 'z') p++;
+    unsigned long partition;
+    return p != block + 7 && *p != '0' && decimal(p, &partition) && partition && partition <= 1048575 &&
+        fields[4][mount_length] == '/' && !strcmp(fields[4] + mount_length + 1, block + 5) &&
+        strlen(fields[4]) < sizeof(((struct observation *)0)->mount);
+}
+
 static enum admission_result music_mount(struct observation *o, unsigned *mount_major,
-    unsigned *mount_minor, const char **reason, unsigned selected, int multiple)
+    unsigned *mount_minor, const char **reason, unsigned selected, enum music_scope scope)
 {
     *reason = "WAIT_MUSIC_MOUNT";
     FILE *file = fopen("/proc/self/mountinfo", "r");
@@ -260,21 +307,17 @@ static enum admission_result music_mount(struct observation *o, unsigned *mount_
                 (!fields[4][length] || fields[4][length] == '/')) port = candidate;
         }
         if (!port) continue;
-        size_t mount_length = strlen(port->mount);
         unsigned dash = 6;
         while (dash < n && strcmp(fields[dash], "-")) dash++;
-        if (++matches > 8 || (!multiple && matches != 1) || dash + 4 != n || strcmp(fields[3], "/")) { ok = 0; break; }
+        if (!music_line(fields, n, dash, port)) {
+            if (scope == MUSIC_ALL_GUESTS && dash + 2 < n && guest_partition(fields[dash + 2], port)) {
+                guest_skipped(fields[dash + 2], "UNSUPPORTED_MUSIC_MOUNT");
+                continue;
+            }
+            ok = 0; break;
+        }
+        if (++matches > MUSIC_PARTITIONS || (scope == MUSIC_ONE && matches != 1)) { ok = 0; break; }
         const char *kind = fields[dash + 1], *block = fields[dash + 2];
-        if (strcmp(kind, "vfat") && strcmp(kind, "fuseblk") && strcmp(kind, "exfat") &&
-            strcmp(kind, "hfsplus")) { ok = 0; break; }
-        /* Ordinary sd partitions, including later partitions; sysfs corroborates below. */
-        if (strncmp(block, "/dev/sd", 7) || strlen(block) >= sizeof(o->source)) { ok = 0; break; }
-        const char *p = block + 7;
-        while (*p >= 'a' && *p <= 'z') p++;
-        unsigned long partition;
-        if (p == block + 7 || *p == '0' || !decimal(p, &partition) || !partition || partition > 1048575 ||
-            fields[4][mount_length] != '/' || strcmp(fields[4] + mount_length + 1, block + 5) ||
-            strlen(fields[4]) >= sizeof(o->mount)) { ok = 0; break; }
         if (matches - 1 != selected) continue;
         strcpy(o->source, block); strcpy(o->mount, fields[4]); strcpy(o->kind, kind);
         o->music_port = port->top;
@@ -360,14 +403,14 @@ static int music_endpoint(const char *ancestry, const struct xz_quad_port *port,
 }
 
 static enum admission_result observe_music(struct observation *o, int *keep_volume,
-    int *keep_block, const char **reason, unsigned selected, int multiple)
+    int *keep_block, const char **reason, unsigned selected, enum music_scope scope)
 {
     memset(o, 0, sizeof(*o));
     unsigned mount_major, mount_minor, block_major, block_minor;
     unsigned long bus, number;
     char path[128], dev[40], by_number[PATH_MAX], disk[32];
     int volume = -1, block = -1;
-    enum admission_result result = music_mount(o, &mount_major, &mount_minor, reason, selected, multiple);
+    enum admission_result result = music_mount(o, &mount_major, &mount_minor, reason, selected, scope);
     if (result != ADMIT_READY) return result;
     const struct xz_quad_port *port = xz_quad_port(o->music_port);
     char endpoint[32];
@@ -461,8 +504,8 @@ static int binding_check(struct binding *binding)
         !memcmp(&volume, &binding->identity.volume, sizeof(volume)) &&
         same_file(binding->block_fd, binding->identity.source, &block, S_IFBLK) &&
         !memcmp(&block, &binding->identity.block, sizeof(block)) &&
-        observe_music(&now, NULL, NULL, &reason, binding->media_index, binding->allow_multiple) == ADMIT_READY &&
-        observe_music(&again, NULL, NULL, &reason, binding->media_index, binding->allow_multiple) == ADMIT_READY &&
+        observe_music(&now, NULL, NULL, &reason, binding->media_index, binding->scope) == ADMIT_READY &&
+        observe_music(&again, NULL, NULL, &reason, binding->media_index, binding->scope) == ADMIT_READY &&
         !memcmp(&now, &again, sizeof(now)) && !memcmp(&now, &binding->identity, sizeof(now))) return 1;
     binding_close(binding);
     return 0;
@@ -550,16 +593,16 @@ static enum admission_result binding_admit(struct binding *binding, struct nativ
 {
     if (binding->state != BINDING_NEW) { binding->reason = "FATAL_BINDING_NOT_NEW"; return ADMIT_FATAL; }
     struct binding candidate = {.volume_fd = -1, .block_fd = -1,
-        .media_index = binding->media_index, .allow_multiple = binding->allow_multiple};
+        .media_index = binding->media_index, .scope = binding->scope};
     struct observation second;
     enum admission_result result = ADMIT_FATAL;
     const char *reason = "FATAL_PROCESS_SET_CHANGE";
     if (native && !process_set(native->pid)) goto done;
     reason = "WAIT_NATIVE_PAUSED"; result = ADMIT_WAIT;
     if (native && !native_stopped(native)) goto done;
-    result = observe_music(&candidate.identity, &candidate.volume_fd, &candidate.block_fd, &reason, candidate.media_index, candidate.allow_multiple);
+    result = observe_music(&candidate.identity, &candidate.volume_fd, &candidate.block_fd, &reason, candidate.media_index, candidate.scope);
     if (result != ADMIT_READY) goto done;
-    result = observe_music(&second, NULL, NULL, &reason, candidate.media_index, candidate.allow_multiple);
+    result = observe_music(&second, NULL, NULL, &reason, candidate.media_index, candidate.scope);
     if (result != ADMIT_READY) goto done;
     reason = "RACE_MUSIC_CAPTURE"; result = ADMIT_RACE;
     if (memcmp(&candidate.identity, &second, sizeof(second))) goto done;
@@ -783,26 +826,43 @@ struct route_binding {
     const char *reason;
 };
 
-/* Every mounted music partition sits in music_port, directly or behind one hub; 0 accepts either top port. */
+/* What the partition itself is like, not where it is or that it is changing. */
+static int partition_unsupported(const char *reason)
+{
+    return !strcmp(reason, "UNSUPPORTED_MUSIC_FILESYSTEM") || !strcmp(reason, "UNSUPPORTED_MUSIC_SERIAL_LENGTH");
+}
+
+/* Every mounted music partition sits in music_port, directly or behind one hub; 0 accepts either top port, and does not
+ * let a guest's odd partition keep decks 3 and 4 from starting. */
 static int music_inventory(unsigned music_port, const char **reason)
 {
+    enum music_scope scope = music_port ? MUSIC_ALL : MUSIC_ALL_GUESTS;
     struct observation probe, again;
     memset(&probe, 0, sizeof(probe)); memset(&again, 0, sizeof(again));
     unsigned major_number, minor_number;
-    enum admission_result result = music_mount(&probe, &major_number, &minor_number, reason, 0, 1);
+    enum admission_result result = music_mount(&probe, &major_number, &minor_number, reason, 0, scope);
     if (result == ADMIT_WAIT && !probe.mount_count && !strcmp(*reason, "WAIT_MUSIC_MOUNT")) {
-        result = music_mount(&again, &major_number, &minor_number, reason, 0, 1);
+        result = music_mount(&again, &major_number, &minor_number, reason, 0, scope);
         if (result == ADMIT_WAIT && !again.mount_count && !strcmp(*reason, "WAIT_MUSIC_MOUNT")) return 1;
         *reason = "RACE_MUSIC_INVENTORY"; return 0;
     }
     if (result != ADMIT_READY) return 0;
-    struct binding media[8];
+    struct binding media[MUSIC_PARTITIONS];
     memset(media, 0, sizeof(media));
     for (unsigned i = 0; i < COUNT(media); i++) media[i].volume_fd = media[i].block_fd = -1;
     int ok = 1;
     for (unsigned i = 0; i < probe.mount_count; i++) {
-        media[i].media_index = i; media[i].allow_multiple = 1;
+        media[i].media_index = i; media[i].scope = scope;
         if (binding_admit(media + i, NULL) != ADMIT_READY) {
+            struct observation guest;
+            memset(&guest, 0, sizeof(guest));
+            const char *mounted;
+            if (scope == MUSIC_ALL_GUESTS && partition_unsupported(media[i].reason) &&
+                music_mount(&guest, &major_number, &minor_number, &mounted, i, scope) == ADMIT_READY &&
+                guest.mount_count == probe.mount_count && guest_partition(guest.source, xz_quad_port(guest.music_port))) {
+                guest_skipped(guest.source, media[i].reason);
+                continue;
+            }
             *reason = media[i].reason; ok = 0; break;
         }
         if (media[i].identity.mount_count != probe.mount_count) {
@@ -819,7 +879,7 @@ static int music_inventory(unsigned music_port, const char **reason)
         if (!ok) break;
     }
     for (unsigned i = 0; ok && i < probe.mount_count; i++)
-        if (!binding_check(media + i)) { *reason = "RACE_MUSIC_INVENTORY"; ok = 0; }
+        if (media[i].state == BINDING_ACTIVE && !binding_check(media + i)) { *reason = "RACE_MUSIC_INVENTORY"; ok = 0; }
     for (unsigned i = 0; i < COUNT(media); i++) binding_close(media + i);
     return ok;
 }
@@ -1225,12 +1285,8 @@ static void status_json(const char *message)
     if (!ok || rename(RUN "/status.json.tmp", RUN "/status.json")) unlink(RUN "/status.json.tmp");
 }
 
-static void state_log(const char *message)
+static void log_line(const char *message)
 {
-    status_json(message);
-    static char previous[160];
-    if (!strcmp(previous, message)) return;
-    snprintf(previous, sizeof(previous), "%s", message);
     int fd = open(RUN "/bridge.log", O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd < 0) return;
     struct stat info;
@@ -1239,6 +1295,15 @@ static void state_log(const char *message)
     int n = snprintf(line, sizeof(line), "%ld %s\n", (long)time(NULL), message);
     if (n > 0 && n < (int)sizeof(line)) { ssize_t ignored = write(fd, line, (size_t)n); (void)ignored; }
     close(fd);
+}
+
+static void state_log(const char *message)
+{
+    status_json(message);
+    static char previous[160];
+    if (!strcmp(previous, message)) return;
+    snprintf(previous, sizeof(previous), "%s", message);
+    log_line(message);
     write_text(RUN "/status", message, O_CREAT | O_TRUNC);
 }
 

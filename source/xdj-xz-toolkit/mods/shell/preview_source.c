@@ -89,5 +89,19 @@ int main(int argc, char **argv) {
  /* A stick whose library cannot be read; USB 2 pressed. */
  sm.device[1].known=1u<<XZ_SHELL_D_STATUS;sm.device[1].status=XZ_SHELL_DEVICE_UNREADABLE;
  xz_shell_init(&u);key(&u,&m,XZ_SHELL_KEY_SOURCE_USB2);shot(&u,&m,"source-11-unreadable");
+ /* A hub in USB 1 with the cable and three sticks, the main stick in USB 2: the tile, the list, one stick about to be
+    ejected, and one being ejected. */
+ fx_model_four(&m,&track);sources(&sm);m.source=&sm;m.capabilities|=XZ_SHELL_CAP_SOURCE|XZ_SHELL_CAP_BROWSE;
+ m.deck[2].source=m.deck[3].source=XZ_SHELL_SRC_USB1;route(&m,XZ_EXTRA_ROUTE_READY,XZ_EXTRA_ROUTE_PART_NONE,"Decks 3 and 4 are ready.");
+ struct xz_shell_hub_drive drives[3]={
+  {.slot=0,.ready=1,.stock=1,.label="USB 1A",.name="DJ ALICE",.color=0x3b82f6,.tracks=1284,.decks=1},
+  {.slot=2,.ready=1,.label="USB 1B",.name="DJ BOB",.color=0xf59e0b,.tracks=846,.decks=4},
+  {.slot=3,.loading=1,.label="USB 1C",.name="sde1",.color=0x10b981,.tracks=-1}};
+ sm.hub[0]=(struct xz_shell_hub){drives,3,0};sm.current_known=1;sm.current=XZ_SHELL_SRC_USB1;sm.device[0].name="DJ ALICE";
+ open_source(&u,&m);shot(&u,&m,"source-12-hub");
+ xz_shell_init(&u);key(&u,&m,XZ_SHELL_KEY_SOURCE_USB1);turn(&u,&m,1);shot(&u,&m,"source-13-hub-drives");
+ struct xz_shell_event hold={.kind=XZ_SHELL_ENCODER_HOLD,.deck=-1};struct xz_shell_action act[XZ_SHELL_ACTIONS];
+ xz_shell_input(&u,&m,&hold,act);shot(&u,&m,"source-14-hub-eject");
+ xz_shell_init(&u);key(&u,&m,XZ_SHELL_KEY_SOURCE_USB1);turn(&u,&m,1);drives[1].ejecting=1;drives[1].ready=0;drives[1].decks=0;shot(&u,&m,"source-15-hub-ejecting");
  return 0;
 }

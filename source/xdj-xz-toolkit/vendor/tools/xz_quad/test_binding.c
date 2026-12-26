@@ -58,7 +58,7 @@ static struct mock_file *put(const char *path, const void *bytes, size_t size, m
 static void txt(const char *path,const char *value) { put(path,value,strlen(value),S_IFREG|0600,10,1,0); }
 static int m_open(const char *path,int flags,...) {
     assert(!(flags & (O_WRONLY|O_RDWR|O_CREAT|O_TRUNC)) ||
-        (lifecycle&&!strncmp(path,"/dev/shm/xz-four-deck/",22)) ||
+        (lifecycle&&!strncmp(path,"/dev/shm/xz-four-deck/",22)) || !strcmp(path,"/dev/shm/xz-four-deck/bridge.log") ||
         (!strcmp(path,"/sys/bus/usb/drivers/hub/bind") && flags==(O_WRONLY|O_CLOEXEC|O_NOFOLLOW)));
     struct mock_file *f=find(path);
     if(f&&(flags&O_CREAT)&&(flags&O_EXCL)){errno=EEXIST;return -1;}
@@ -82,7 +82,7 @@ static ssize_t m_read(int fd,void *data,size_t size) {
 static ssize_t m_write(int fd,const void *data,size_t size) {
     assert(fd>=3&&fd<128&&fds[fd].used);
     struct mock_fd *d=fds+fd;
-    if(lifecycle&&!strncmp(d->file->path,"/dev/shm/xz-four-deck/",22)) {
+    if((lifecycle&&!strncmp(d->file->path,"/dev/shm/xz-four-deck/",22))||!strcmp(d->file->path,"/dev/shm/xz-four-deck/bridge.log")) {
         assert(d->pos+size<sizeof(d->file->bytes));memcpy(d->file->bytes+d->pos,data,size);d->pos+=size;
         if(d->pos>d->file->size)d->file->size=d->pos;
         d->file->bytes[d->file->size]=0;d->file->st.st_size=(off_t)d->file->size;return (ssize_t)size;
@@ -620,6 +620,79 @@ static void shared_hub_tests(void) {
     }
     puts("PASS shared hub in either port: admission, owned bind only, cable behind it, guest and main stick inventory, duplicate/cascaded refusals");
 }
+/* Partition number i (0..) of guests on the hub in the given top port: letters d.. with two partitions each, one stick per
+ * hub port. Mounted as kind; the volume header is exFAT unless header says otherwise. Appends its mountinfo line. */
+static char many_mounts[4096];
+static void guest_partition_file(unsigned top,unsigned i,const char *kind,const char *header) {
+    const char *usb=xz_quad_port(top)->usb;char path[256],line[256],name[16],disk[8];unsigned child=1+i/2;
+    snprintf(disk,sizeof(disk),"sd%c",(char)('d'+i/2));snprintf(name,sizeof(name),"%s%u",disk,1+i%2);
+    const char *keys[]={"idVendor","idProduct","busnum"},*values[]={"0781","5581","2"};
+    snprintf(path,sizeof(path),USB "%s.%u",usb,child);put(path,"",0,S_IFDIR|0700,1300+child,1,0);
+    for(unsigned k=0;k<COUNT(keys);k++){snprintf(path,sizeof(path),USB "%s.%u/%s",usb,child,keys[k]);txt(path,values[k]);}
+    snprintf(path,sizeof(path),USB "%s.%u/devnum",usb,child);snprintf(line,sizeof(line),"%u",20+child);txt(path,line);
+    char ancestry[256],number[16];
+    snprintf(ancestry,sizeof(ancestry),"/sys/devices/platform/ehci/usb2/2-1/%s/%s.%u/%s.%u:1.0/host1/target1/block/%s/%s",usb,usb,child,usb,child,disk,name);
+    snprintf(path,sizeof(path),"/sys/class/block/%s",name);strcpy(put(path,"",0,S_IFDIR|0700,1200+i,1,0)->resolved,ancestry);
+    snprintf(number,sizeof(number),"8:%u",48+i);
+    snprintf(path,sizeof(path),"/sys/dev/block/%s",number);strcpy(put(path,"",0,S_IFDIR,1200+i,1,0)->resolved,ancestry);
+    snprintf(path,sizeof(path),"/sys/class/block/%s/partition",name);txt(path,i%2?"2":"1");
+    snprintf(path,sizeof(path),"/sys/class/block/%s/dev",name);txt(path,number);
+    snprintf(path,sizeof(path),"/sys/class/block/%s/removable",disk);txt(path,"1");
+    snprintf(path,sizeof(path),"/media/usb%u/%s",top,name);put(path,"",0,S_IFDIR|0700,1500+i,makedev(0,60+i),0);
+    unsigned char sector[512]={0};memcpy(sector+3,header,8);sector[510]=0x55;sector[511]=0xaa;
+    snprintf(path,sizeof(path),"/dev/%s",name);put(path,sector,512,S_IFBLK|0600,1600+i,2,makedev(8,48+i));
+    snprintf(line,sizeof(line),"%u 20 0:%u / /media/usb%u/%s rw - %s /dev/%s rw\n",60+i,60+i,top,name,kind,name);
+    CHECK(strlen(many_mounts)+strlen(line)<sizeof(many_mounts));strcat(many_mounts,line);txt("/proc/self/mountinfo",many_mounts);
+}
+/* The main stick directly in the other port and count guest partitions on the hub. */
+static void many_guests(unsigned top,unsigned count) {
+    fixture_port(3-top);setup_music_hub(top,1);
+    snprintf(many_mounts,sizeof(many_mounts),"50 20 0:42 / /media/usb%u/sdc1 rw - fuseblk /dev/sdc1 rw\n",3-top);
+    for(unsigned i=0;i<count;i++)guest_partition_file(top,i,"fuseblk","EXFAT   ");
+}
+static unsigned log_count(const char *text) {
+    struct mock_file *log=find(RUN "/bridge.log");unsigned n=0;
+    if(log)for(const char *p=(const char *)log->bytes;(p=strstr(p,text));p+=strlen(text))n++;
+    return n;
+}
+static void many_partition_tests(void) {
+    const char *reason;
+    for(unsigned top=1;top<=2;top++) {
+        for(unsigned total=9;total<=16;total++) {
+            many_guests(top,total-1);reason=NULL;
+            CHECK(music_inventory(0,&reason));CHECK(!log_count("SKIPPED"));
+        }
+        many_guests(top,16);CHECK(!music_inventory(0,&reason)&&!strcmp(reason,"UNSUPPORTED_MUSIC_MOUNT")); /* 17 */
+        /* The original mode has the same room: a music hub opposite the cable. */
+        many_guests(top,9);memmove(many_mounts,strchr(many_mounts,'\n')+1,strlen(strchr(many_mounts,'\n')));txt("/proc/self/mountinfo",many_mounts);
+        CHECK(music_inventory(top,&reason));
+        /* A guest's odd partition: a filesystem stock does not mount as music, or a volume that is not what it is mounted
+         * as. It is left alone, the others are still checked, and the log says so once. */
+        for(unsigned odd=0;odd<4;odd++) {
+            many_guests(top,2);
+            guest_partition_file(top,2,odd==0?"ext4":odd==1?"ntfs":"fuseblk",odd==2?"NTFS    ":"EXFAT   ");
+            if(odd==3) {
+                char path[128],serial[160];snprintf(path,sizeof(path),USB "%s.2/serial",xz_quad_port(top)->usb);
+                memset(serial,'x',sizeof(serial)-1);serial[sizeof(serial)-1]=0;txt(path,serial);
+            }
+            guest_partition_file(top,3,"vfat","EXFAT   ");
+            memcpy(find("/dev/sde2")->bytes+82,"FAT32   ",8);
+            CHECK(music_inventory(0,&reason));CHECK(music_inventory(0,&reason));
+            /* Once per partition and reason for the helper's lifetime (0 and 1 are one reason; the second port repeats). */
+            CHECK(log_count("SKIPPED_GUEST_PARTITION sde1 ")==(top==1&&odd!=1));
+            /* In the original mode, and for a stick directly in a port, it still blocks. */
+            CHECK(!music_inventory(top,&reason));
+        }
+        many_guests(top,2);memcpy(find("/dev/sdc1")->bytes+3,"NTFS    ",8);
+        CHECK(!music_inventory(0,&reason)&&!strcmp(reason,"UNSUPPORTED_MUSIC_FILESYSTEM"));
+        many_guests(top,2);char *kind=strstr(many_mounts,"fuseblk /dev/sdc1");memcpy(kind,"ext4   ",7);txt("/proc/self/mountinfo",many_mounts);
+        CHECK(!music_inventory(0,&reason)&&!strcmp(reason,"UNSUPPORTED_MUSIC_MOUNT"));
+        /* A stick that is still changing is not skipped: the bind waits for it. */
+        many_guests(top,2);strcpy(find("/dev/sdd2")->path,"/gone");
+        CHECK(!music_inventory(0,&reason)&&!strcmp(reason,"WAIT_MUSIC_DESCRIPTORS"));
+    }
+    puts("PASS 9 to 16 partitions, 17 refused; a guest's odd partition is skipped and logged once; main stick, original mode and changing sticks still block");
+}
 static void route_media_tests(void) {
     for(unsigned music=1;music<=2;music++) {
         unsigned cable=3-music;char path[256],line[256];
@@ -733,7 +806,7 @@ static int m_command(const char *program,const char *arg,const char *option,cons
         else {CHECK(!strcmp(option,"apply=1"));CHECK(!strcmp(extra,"adopt_existing=1"));CHECK(!strcmp(selection,port));CHECK(!strcmp(music,"music_hubs=1"));}
         txt(MODULE,"");txt(MODULE "refcnt","0");
         if(!strcmp(option,"apply=1")) {
-            if(lifecycle_port==SHARED_HUB)shared_module_fixture(0,lifecycle<22||lifecycle==24?11:0,lifecycle==22||lifecycle==23?11:0);
+            if(lifecycle_port==SHARED_HUB)shared_module_fixture(0,lifecycle<22||lifecycle>=24?11:0,lifecycle==22||lifecycle==23?11:0);
             else module_fixture(lifecycle_port,0);
             /* Scenario 24: a deck starts between admission and the hub bind. */
             if(lifecycle==24){fixture_players[0]=0x40000;fixture_flags[0]=0x100;}
@@ -751,6 +824,10 @@ static void lifecycle_bound(const char *interface) {
     if(!strcmp(interface,lifecycle==22||lifecycle==23?"2-1.1:1.0":"2-1.2:1.0")&&lifecycle_port==SHARED_HUB) {
         unsigned top=lifecycle==22||lifecycle==23?2:1;
         setup_music_hub(top,1);guest_stick(top,lifecycle==20||lifecycle==24);
+        if(lifecycle==25) { /* The guest's second partition is one no music filesystem: the cable is bound all the same. */
+            strcpy(many_mounts,"50 20 0:42 / /media/usb2/sdc1 rw - fuseblk /dev/sdc1 rw\n");
+            guest_partition_file(top,0,"fuseblk","EXFAT   ");guest_partition_file(top,1,"ext4","EXFAT   ");
+        }
         mock_cable(top==1?"2-1.2.3":"2-1.1.3",760,0,0);shared_module_fixture(9,top==1?11:0,top==2?11:0);
     } else if(!strcmp(interface,"2-1.2.3:1.0"))mock_cable("2-1.2.3",760,1,1);
     else if(!strcmp(interface,"2-1.1.3:1.0"))mock_cable("2-1.1.3",760,1,1);
@@ -927,11 +1004,11 @@ static void native_slot_tests(void) {
     puts("PASS wrong runtime signature/field still REFUSED_NATIVE_RUNTIME before deck admission");
 }
 static void native_lifecycle_tests(void) {
-    for(unsigned scenario=1;scenario<=24;scenario++) {
+    for(unsigned scenario=1;scenario<=25;scenario++) {
         fixture_port(2);txt("/proc/self/mountinfo",no_music_mounts);mock_loopback(1,0,0);
         lifecycle=scenario;fixture_players[0]=fixture_players[1]=0;
         lifecycle_port=1;settle_waits=retry_waits=hub_waits=unload_refused=0;
-        if(scenario==20||scenario==24) {
+        if(scenario==20||scenario>=24) {
             /* The target setup at boot: main stick directly in USB 2, one hub with cable and guest stick in USB 1. */
             hide_prefix(USB "2-1.2");setup_music_hub(1,0);lifecycle_port=SHARED_HUB;
             txt("/proc/self/mountinfo","50 20 0:42 / /media/usb2/sdc1 rw - fuseblk /dev/sdc1 rw\n");
@@ -964,6 +1041,7 @@ static void native_lifecycle_tests(void) {
         const char *reason=scenario>=4&&scenario<=6?"TERMINATED_NATIVE_END_OR_IDENTITY_CHANGE":
             scenario==7?"TERMINATED_PROCESS_SET_CHANGE":"TERMINATED_STOP_MARKER";
         CHECK(!strcmp(status_terminal,reason));
+        if(scenario==25)CHECK(log_count("SKIPPED_GUEST_PARTITION sdd2 UNSUPPORTED_MUSIC_MOUNT")==1&&log_count("READY_CH3_CH4")==1);
         CHECK(strstr((char *)find(RUN "/status.json")->bytes,reason)!=NULL);
         for(unsigned i=3;i<128;i++)CHECK(!fds[i].used);
     }
@@ -976,6 +1054,7 @@ int main(void) {
     native_slot_tests();native_lifecycle_tests();
     CHECK(self_test()==0);
     shared_hub_tests();
+    many_partition_tests();
     route_media_tests();
     music_hub_service_tests();
     port_tests();

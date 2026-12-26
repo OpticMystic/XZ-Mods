@@ -22,6 +22,16 @@ int xz_ur_slot_of(const char *point) {
  return slot;
 }
 
+int xz_ur_stick_of(const char *point, char stick[XZ_UR_POINT]) {
+ int slot = xz_ur_slot_of(point);
+ size_t n = slot ? strlen(point) : 0;
+ while (n && point[n - 1] >= '0' && point[n - 1] <= '9') n--;
+ if (!n || n >= XZ_UR_POINT || point[n - 1] == '/') { stick[0] = 0; return 0; }
+ memcpy(stick, point, n);
+ stick[n] = 0;
+ return slot;
+}
+
 int xz_ur_under(const char *path, const char *mount) {
  if (!path || !mount || !*mount) return 0;
  size_t n = strlen(mount);
@@ -134,7 +144,14 @@ int xz_ur_board_add(struct xz_ur_board *b, const char *name, xz_ur_ask ask, void
 }
 
 uint32_t xz_ur_board_ask(struct xz_ur_board *b, int slot, uint32_t now) {
+ char port[XZ_UR_POINT];
+ snprintf(port, sizeof port, "/media/usb%d/", slot);
+ return xz_ur_board_ask_stick(b, slot, XZ_UR_PART_PORT, port, now);
+}
+uint32_t xz_ur_board_ask_stick(struct xz_ur_board *b, int slot, enum xz_ur_part part, const char *stick, uint32_t now) {
  if (!b || (slot != 1 && slot != 2)) return 0;
+ b->part = part;
+ snprintf(b->stick, sizeof b->stick, "%s", stick);
  struct xz_ur_asked *a = &b->slot[slot - 1];
  uint32_t stop = ++b->serial;
  if (!stop) stop = ++b->serial;
@@ -286,6 +303,28 @@ int xz_ur_unmount(struct xz_ur_wrapper *w, const struct xz_ur_env *e, const char
  return s->clean ? 0 : -EBUSY;
 }
 
+int xz_ur_eject(const struct xz_ur_env *e, int slot, const char *stick, xz_ur_notice notice) {
+ struct xz_ur_stop s;
+ struct xz_ur_mount m[XZ_UR_MOUNTS];
+ memset(&s, 0, sizeof s);
+ if (e->settle) e->settle(e->ctx, slot);
+ int n = e->mounts(e->ctx, slot, m, XZ_UR_MOUNTS), found = 0, failed = 0;
+ e->sync(e->ctx);
+ uint32_t start = e->now_ms(e->ctx);
+ for (int i = 0; i < n; i++) {
+  if (!xz_usb_on_stick(m[i].point, stick)) continue;
+  found++;
+  if (unmount_one(&s, e, m[i].point, start, start + XZ_UR_RETRY_MS)) { failed = 1; continue; }
+  /* Stock did not choose this partition, so its notice only takes it off the list (usb_stock.h). Left there, stock
+     could choose it after it is gone. */
+  char text[XZ_UR_POINT + 8];
+  snprintf(text, sizeof text, "umount %s", m[i].point);
+  if (notice(e->ctx, slot, text)) say(e, "USB_RELEASE: %s: stock's mount list was not told", m[i].point);
+ }
+ say(e, "USB_RELEASE: eject of %s: %d partition(s), %s", stick, found, !found ? "not mounted" : failed ? "still in use" : "safe to remove");
+ return !found ? -ENOENT : failed ? -EBUSY : 0;
+}
+
 #ifndef XZ_USB_RELEASE_NO_RUNTIME
 /* ---- inside the player ---- */
 #include "runtime.h"
@@ -302,6 +341,7 @@ int xz_ur_unmount(struct xz_ur_wrapper *w, const struct xz_ur_env *e, const char
 
 extern void xz_shell_runtime_usb_stopping(int slot) __attribute__((weak));
 extern void xz_oc_index_cache_invalidate(const char *prefix) __attribute__((weak));
+extern void xz_shell_runtime_usb_pulled(int slot, int due) __attribute__((weak));
 
 static pthread_mutex_t hide_lock = XZ_MUTEX_INITIALIZER;
 static struct xz_ur_hidden_set hidden_set;
@@ -440,6 +480,20 @@ static void env_gone(void *ctx, const char *point) {
 static pthread_mutex_t board_lock = XZ_MUTEX_INITIALIZER;
 static struct xz_ur_board board;
 static void env_settle(void *ctx, int slot) { xz_ur_board_settle(&board, ctx, slot); }
+/* The kernel queues each write as one record; stock reads one record at a time (fs/proc/udev_usb.c). O_CREAT is never
+   given: only the kernel's own node takes a notice. */
+static int env_notice(void *ctx, int slot, const char *text) {
+ (void)ctx;
+ char path[32];
+ snprintf(path, sizeof path, "/proc/udev_usb%d", slot);
+ int fd = open(path, O_WRONLY | O_CLOEXEC);
+ if (fd < 0) return -errno;
+ size_t n = strlen(text);
+ ssize_t wrote = write(fd, text, n);
+ int rc = wrote == (ssize_t)n ? 0 : wrote < 0 ? -errno : -EIO;
+ close(fd);
+ return rc;
+}
 static const struct xz_ur_env player_env = {(void *)&player_env, raw_umount2, env_mounts, env_now, env_sleep, env_sync,
                                             env_release_loops, env_holders, log_line, env_begin, env_gone, env_settle};
 
@@ -467,6 +521,7 @@ void xz_usb_release_begin(int slot) {
  char line[160];
  snprintf(line, sizeof line, "USB_RELEASE: USB STOP on slot %d: %d partition(s) hidden from the mods", slot, n);
  xz_log(line);
+ if (xz_shell_runtime_usb_pulled) xz_shell_runtime_usb_pulled(slot, 0); /* every stick of the port goes: none takes over */
  if (xz_shell_runtime_usb_stopping) xz_shell_runtime_usb_stopping(slot);
  if (xz_oc_index_cache_invalidate) xz_oc_index_cache_invalidate(slot == 1 ? "/media/usb1/" : "/media/usb2/");
  /* DECK 3/4 and the stem streams let go of the slot on their own threads; the unmount waits for their answers. A
@@ -475,6 +530,98 @@ void xz_usb_release_begin(int slot) {
  int recent = !n && board.slot[slot - 1].stop && now - board.slot[slot - 1].at_ms < 2000u;
  if (!seen && !recent) xz_ur_board_ask(&board, slot, now);
  pthread_mutex_unlock(&board_lock);
+}
+
+enum xz_ur_part xz_usb_release_part(int slot, char out[XZ_UR_POINT]) {
+ (void)slot; /* board_lock is held by the asking thread, this one */
+ snprintf(out, XZ_UR_POINT, "%s", board.stick);
+ return board.part;
+}
+
+/* The mounts of one stick now, hidden from the mods. */
+static int hide_stick(int slot, const char *stick) {
+ struct xz_ur_mount m[XZ_UR_MOUNTS];
+ int n = mounts_now(slot, m, XZ_UR_MOUNTS), kept = 0;
+ for (int i = 0; i < n; i++) if (xz_usb_on_stick(m[i].point, stick)) m[kept++] = m[i];
+ uint32_t now = mono_ms();
+ pthread_mutex_lock(&hide_lock);
+ xz_ur_hide_add(&hidden_set, m, kept, now);
+ pthread_mutex_unlock(&hide_lock);
+ return kept;
+}
+static int stick_mounted(int slot, const char *stick) {
+ struct xz_ur_mount m[XZ_UR_MOUNTS];
+ int n = mounts_now(slot, m, XZ_UR_MOUNTS);
+ for (int i = 0; i < n; i++) if (xz_usb_on_stick(m[i].point, stick)) return 1;
+ return n < 0; /* unreadable: not seen gone */
+}
+static void ask_stick(int slot, enum xz_ur_part part, const char *stick) {
+ if (xz_shell_runtime_usb_stopping) xz_shell_runtime_usb_stopping(slot);
+ pthread_mutex_lock(&board_lock);
+ xz_ur_board_ask_stick(&board, slot, part, stick, mono_ms());
+ pthread_mutex_unlock(&board_lock);
+}
+
+int xz_usb_release_mounted(const char *point) {
+ struct xz_ur_mount m[XZ_UR_MOUNTS];
+ int slot = xz_ur_slot_of(point), n = slot ? mounts_now(slot, m, XZ_UR_MOUNTS) : 0, found = 0;
+ pthread_mutex_lock(&hide_lock);
+ for (int i = 0; i < n; i++)
+  if (!strcmp(m[i].point, point)) found = !xz_ur_hidden(&hidden_set, mono_ms(), point, m[i].id, m[i].major, m[i].minor);
+ pthread_mutex_unlock(&hide_lock);
+ return found;
+}
+
+void xz_usb_release_stick_gone(int slot, const char *mount, int from_stock) {
+ /* Both reporters see the same pull a moment apart: the second one has nothing to add. */
+ static struct { char stick[XZ_UR_POINT]; uint32_t at_ms; } last[4];
+ static unsigned next;
+ char stick[XZ_UR_POINT];
+ if (xz_ur_stick_of(mount, stick) != slot) {
+  if (from_stock) xz_usb_release_begin(slot); /* stock let go of a stick it cannot name: the port, as before */
+  return;
+ }
+ if (!from_stock && stick_mounted(slot, stick)) return;
+ if (from_stock && xz_shell_runtime_usb_pulled) xz_shell_runtime_usb_pulled(slot, 1);
+ uint32_t now = mono_ms();
+ pthread_mutex_lock(&hide_lock);
+ int seen = 0;
+ for (int i = 0; i < 4; i++) seen |= !strcmp(last[i].stick, stick) && now - last[i].at_ms < 5000u;
+ if (!seen) { snprintf(last[next].stick, XZ_UR_POINT, "%s", stick); last[next].at_ms = now; next = (next + 1u) % 4u; }
+ pthread_mutex_unlock(&hide_lock);
+ if (seen) return;
+ int hidden = hide_stick(slot, stick);
+ count(&totals.begun);
+ char line[320];
+ snprintf(line, sizeof line, "USB_RELEASE: %s was pulled%s; %d dead mount(s) hidden; other sticks on USB %d stay", stick,
+          from_stock ? " (the stock player worked from it)" : "", hidden, slot);
+ xz_log(line);
+ ask_stick(slot, from_stock ? XZ_UR_PART_STICK : XZ_UR_PART_OTHER, stick);
+}
+
+int xz_usb_release_eject(const char *mount) {
+ char stick[XZ_UR_POINT];
+ int slot = xz_ur_stick_of(mount, stick);
+ if (!slot) return -EINVAL;
+ if (!hide_stick(slot, stick)) return -ENOENT;
+ count(&totals.begun);
+ ask_stick(slot, XZ_UR_PART_OTHER, stick);
+ int rc = xz_ur_eject(&player_env, slot, stick, env_notice);
+ if (rc) { /* what is still mounted is shown again */
+  struct xz_ur_mount m[XZ_UR_MOUNTS];
+  int n = mounts_now(slot, m, XZ_UR_MOUNTS);
+  pthread_mutex_lock(&hide_lock);
+  for (int i = 0; i < n; i++) if (xz_usb_on_stick(m[i].point, stick)) xz_ur_hide_clear(&hidden_set, m[i].point);
+  pthread_mutex_unlock(&hide_lock);
+ }
+ return rc;
+}
+
+int xz_usb_release_mount_notice(int slot, const char *mount) {
+ char text[XZ_UR_POINT + 8];
+ if (xz_ur_slot_of(mount) != slot || strlen(mount) >= XZ_UR_POINT) return -EINVAL;
+ snprintf(text, sizeof text, "mount %s", mount);
+ return env_notice(NULL, slot, text);
 }
 
 int xz_usb_release_hidden(const char *point, unsigned long mount_id, unsigned long long dev) {

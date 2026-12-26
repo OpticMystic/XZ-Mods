@@ -113,7 +113,8 @@ struct xz_shart {
  int thread_created, stopping;
  void (*on_ready)(void *);
  void *user;
- uint64_t slot_epoch[2];
+#define XZ_SHART_SLOTS 10u
+ uint64_t slot_epoch[XZ_SHART_SLOTS];
  uint64_t publish_revision;
  uint32_t lru_clock, rev_clock;
  struct thumb_slot thumbs[THUMB_CAP];
@@ -474,7 +475,7 @@ static void *worker_main(void *arg) {
    continue;
   }
   int slot = req.key.slot;
-  if ((unsigned)slot < 2u && req.slot_epoch != ctx->slot_epoch[slot]) continue;
+  if ((unsigned)slot < XZ_SHART_SLOTS && req.slot_epoch != ctx->slot_epoch[slot]) continue;
   ctx->inflight_valid = 1;
   ctx->inflight = req;
   pthread_mutex_unlock(&ctx->lock);
@@ -485,7 +486,7 @@ static void *worker_main(void *arg) {
   pthread_mutex_lock(&ctx->lock);
   ctx->inflight_valid = 0;
   if (ctx->stopping) break;
-  int still_valid = (unsigned)slot >= 2u || req.slot_epoch == ctx->slot_epoch[slot];
+  int still_valid = (unsigned)slot >= XZ_SHART_SLOTS || req.slot_epoch == ctx->slot_epoch[slot];
   int published = 0;
   if (still_valid) {
    if (rc == 0 && got_thumb) {
@@ -539,7 +540,7 @@ void xz_shart_destroy(struct xz_shart *ctx) {
 }
 
 static void purge_slot_locked(struct xz_shart *ctx, int slot) {
- if ((unsigned)slot < 2u) ctx->slot_epoch[slot]++;
+ if ((unsigned)slot < XZ_SHART_SLOTS) ctx->slot_epoch[slot]++;
  for (int i = 0; i < THUMB_CAP; i++) if (ctx->thumbs[i].valid && ctx->thumbs[i].key.slot == slot) {
   ctx->thumbs[i].valid = 0; if (ctx->stats.thumb_entries) ctx->stats.thumb_entries--;
  }
@@ -558,7 +559,7 @@ static void purge_slot_locked(struct xz_shart *ctx, int slot) {
 }
 
 void xz_shart_invalidate_slot(struct xz_shart *ctx, int slot) {
- if (!ctx || slot < 0 || slot > 1) return;
+ if (!ctx || slot < 0 || (unsigned)slot >= XZ_SHART_SLOTS) return;
  pthread_mutex_lock(&ctx->lock);
  purge_slot_locked(ctx, slot);
  ctx->publish_revision++;
@@ -569,8 +570,7 @@ void xz_shart_invalidate_slot(struct xz_shart *ctx, int slot) {
 void xz_shart_clear(struct xz_shart *ctx) {
  if (!ctx) return;
  pthread_mutex_lock(&ctx->lock);
- purge_slot_locked(ctx, 0);
- purge_slot_locked(ctx, 1);
+ for (int s = 0; s < (int)XZ_SHART_SLOTS; s++) purge_slot_locked(ctx, s);
  ctx->publish_revision++;
  __atomic_store_n(&ctx->stats.publish_revision, ctx->publish_revision, __ATOMIC_RELEASE);
  pthread_mutex_unlock(&ctx->lock);
@@ -580,7 +580,7 @@ static void enqueue_locked(struct xz_shart *ctx, const struct art_key *k, const 
  size_t rlen = strlen(usb_root);
  if (rlen >= PATH_MAX_LEN) return;
  if (ctx->inflight_valid && same_key(&ctx->inflight.key, k) &&
-     ((unsigned)k->slot >= 2u || ctx->inflight.slot_epoch == ctx->slot_epoch[k->slot]) &&
+     ((unsigned)k->slot >= XZ_SHART_SLOTS || ctx->inflight.slot_epoch == ctx->slot_epoch[k->slot]) &&
      (ctx->inflight.kind == XZ_SHART_KIND_COVER || kind != XZ_SHART_KIND_COVER)) {
   return;
  }
@@ -609,7 +609,7 @@ static void enqueue_locked(struct xz_shart *ctx, const struct art_key *k, const 
  struct art_req *q = &ctx->queue[ctx->queue_count++];
  q->key = *k;
  memcpy(q->usb_root, usb_root, rlen + 1);
- q->slot_epoch = (unsigned)k->slot < 2u ? ctx->slot_epoch[k->slot] : 0;
+ q->slot_epoch = (unsigned)k->slot < XZ_SHART_SLOTS ? ctx->slot_epoch[k->slot] : 0;
  q->kind = kind;
  q->stamp = ++ctx->lru_clock;
  xz_wake_set(&ctx->wake);
@@ -619,7 +619,7 @@ enum xz_shart_status xz_shart_query(struct xz_shart *ctx, int slot, uint64_t gen
                                     const char *usb_root, const char *artwork_rel, int kind,
                                     uint16_t *out_rgb565, size_t out_cap_pixels, uint32_t *io_rev, int *out_side) {
  if (out_side) *out_side = 0;
- if (!ctx || slot < 0 || slot > 1 || !usb_root || !usb_root[0]) return XZ_SHART_INVALID;
+ if (!ctx || slot < 0 || (unsigned)slot >= XZ_SHART_SLOTS || !usb_root || !usb_root[0]) return XZ_SHART_INVALID;
  int side = kind == XZ_SHART_KIND_COVER ? XZ_SHART_COVER_SIDE : XZ_SHART_THUMB_SIDE;
  if (!out_rgb565 || out_cap_pixels < (size_t)side * (size_t)side) return XZ_SHART_INVALID;
  struct art_key k;
