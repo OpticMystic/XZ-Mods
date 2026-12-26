@@ -190118,7 +190118,7 @@
       "desktop:b52ce59cc90b44a832f6": {
         "source": "Discard failed. Check now and try again.",
         "source_sha256": "b52ce59cc90b44a832f6bba5a21ab2d69f2e2d0c1d5053f87ed31fedcd34ee59",
-        "text": "La suppression a échoué. Appuyez sur Check now et réessayez.",
+        "text": "La suppression a échoué. Appuyez sur Vérifier maintenant et réessayez.",
         "provenance": {
           "author": "Claude, not reviewed by a native speaker",
           "review": "machine-unreviewed",
@@ -192728,7 +192728,7 @@
       "desktop:68e30c2090535775a512": {
         "source": "Unplug the USB and plug it into USB 1 or USB 2 on the XDJ-XZ, then power it on.",
         "source_sha256": "68e30c2090535775a512ead4a60fd065a07edb94baa8dd377519cae6fdc44d8d",
-        "text": "Débranchez la clé USB, branchez-la sur USB 1 ou USB 2 de la XDJ-XZ, puis allumez-le.",
+        "text": "Débranchez la clé USB, branchez-la sur USB 1 ou USB 2 de la XDJ-XZ, puis allumez la platine.",
         "provenance": {
           "author": "Claude, not reviewed by a native speaker",
           "review": "machine-unreviewed",
@@ -192738,7 +192738,7 @@
       "desktop:c010e1792a52f27b03bb": {
         "source": "Eject the USB here and plug it into USB 1 or USB 2 on the XDJ-XZ, then power it on.",
         "source_sha256": "c010e1792a52f27b03bbd54ae44d5dd229b3e40c1171ce78dda52dd2dbee7205",
-        "text": "Éjectez la clé USB ici, branchez-la sur USB 1 ou USB 2 de la XDJ-XZ, puis allumez-le.",
+        "text": "Éjectez la clé USB ici, branchez-la sur USB 1 ou USB 2 de la XDJ-XZ, puis allumez la platine.",
         "provenance": {
           "author": "Claude, not reviewed by a native speaker",
           "review": "machine-unreviewed",
@@ -194778,7 +194778,7 @@
       "desktop:d7a36dd5233c61a14c55": {
         "source": "If you cancel now, the report may still arrive. My reports checks for you.",
         "source_sha256": "d7a36dd5233c61a14c55eaf242aa0302ecf20d748ceb205aeb9446002beb0372",
-        "text": "Si vous annulez maintenant, le signalement peut quand même arriver. Mes signalements le vérifie pour vous.",
+        "text": "Si vous annulez maintenant, le signalement peut quand même arriver. La page Mes signalements le vérifie pour vous.",
         "provenance": {
           "author": "Claude, not reviewed by a native speaker",
           "review": "machine-unreviewed",
