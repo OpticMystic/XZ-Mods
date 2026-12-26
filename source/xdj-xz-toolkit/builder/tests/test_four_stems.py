@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 import wave
 
-from builder import four_stems, managed_usb, overcue_index_v2, overcue_writer as writer, stem_batch, stem_estimate, stem_library
+from builder import cache, four_stems, managed_usb, overcue_index_v2, overcue_writer as writer, stem_batch, stem_estimate, stem_library
 from builder.jobs import Cancelled
 from builder.tests.test_overcue_writer import QuietJob, render_roles
 
@@ -150,6 +150,19 @@ class PublishTests(UsbCase):
         self.assertFalse((self.usb / 'CDJMODS/index.json').exists())
         checked = four_stems.verify(four_stems.playing(track[1]), self.job, self.resources)
         self.assertEqual((checked['verified_stems'], checked['frames'], checked['source_identity_verified']), (4, FRAMES, True))
+
+    def test_a_checked_set_gets_its_name_in_one_rename(self):
+        # A FAT32 USB on a Mac has no exclusive rename: cache._publish_new copies there, file by file.
+        track = self.track('Track.wav', b'original audio' * 9000)
+        rename, seen = os.rename, []
+        def watched(source, target):
+            rename(source, target)
+            if Path(target).is_dir():
+                seen.append((Path(target).name, len(list(Path(target).iterdir()))))
+        with patch.object(cache, '_publish_new', cache._publish_fat_new), patch.object(os, 'rename', watched):
+            for _ in range(2):
+                name = self.publish(track)['set']
+        self.assertEqual([entry for entry in seen if entry[0] == name], [(name, 5)] * 2)
 
     def test_replaces_its_own_set_and_a_retagged_track_s(self):
         track = self.track('Track.wav', b'first tags' * 9000)

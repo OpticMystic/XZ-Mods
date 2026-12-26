@@ -144,6 +144,13 @@ def _sweep(base):
         shutil.rmtree(cache._safe_path(leftover))
 
 
+def _place(staging, target):
+    """Give a checked set its final name in one rename. cache._publish_new copies file by file on a USB without
+    exclusive rename (FAT32 on macOS), and unplugging it then would leave part of a set under the final name, which
+    the next run could not tell from another app's. A rename never replaces a folder that holds files."""
+    os.rename(cache._safe_path(staging), cache._safe_path(target))
+
+
 def _delete(item):
     """Take a set out of the player's sight in one rename, then delete it."""
     doomed = item.folder.parent / f"{STAGING}removed-{item.folder.name}-{os.urandom(4).hex()}"
@@ -217,7 +224,7 @@ def publish(root, file_path, source, source_sha256, packed, separation, version,
                 aside = base / (REPLACED + target.name)
                 os.rename(target, aside)
             try:
-                cache._publish_new(staging, target)
+                _place(staging, target)
             except BaseException:
                 if aside is not None:
                     os.rename(aside, target)
