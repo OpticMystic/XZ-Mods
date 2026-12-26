@@ -30,7 +30,9 @@ static int test_hold_loop,test_loop_parked;
 struct xz_oc_file *xz_oc_mix_file(struct xz_oc_assets *a,unsigned m){assert(m==1||m==2);return &a->role[m==1?0:1];}
 /* Drums and harmonics each carry half of the selected mix. */
 int xz_oc_read(struct xz_oc_file *f,int64_t first,size_t n,int16_t *out){if(f!=&mock_assets->reference&&first>=290400&&first<300000&&__atomic_load_n(&test_hold_loop,__ATOMIC_ACQUIRE)){__atomic_store_n(&test_loop_parked,1,__ATOMIC_RELEASE);while(__atomic_load_n(&test_hold_loop,__ATOMIC_ACQUIRE)){struct timespec t={0,1000000};nanosleep(&t,NULL);}}if(f!=&mock_assets->reference)__atomic_fetch_add(&single_frames_read,n,__ATOMIC_RELAXED);for(size_t i=0;i<n;i++)for(unsigned c=0;c<2;c++)out[i*2+c]=f==&mock_assets->reference?reference_sample(first+(int64_t)i,c):(first+(int64_t)i<500000?2048:6144);return 0;}
-int xz_oc_open(const char *p,struct xz_oc_assets *a,char *e,size_t n){(void)p;if(foreign_mode){snprintf(e,n,"OC FORMAT NOT SELECTED");return -1;}if(format_fail){snprintf(e,n,"EXACT FORMAT FAILURE");return -1;}memset(a,0,sizeof(*a));a->sample_rate=96000;a->frames=100000;e[0]=0;return 0;}
+int xz_oc_source_check(struct xz_oc_assets *a,const char *p){(void)a;(void)p;return 1;}
+void xz_oc_source_check_stop(struct xz_oc_assets *a){(void)a;}
+int xz_oc_open_with(const char *p,struct xz_oc_assets *a,char *e,size_t n,const struct xz_oc_open_options *o){(void)o;(void)p;if(foreign_mode){snprintf(e,n,"OC FORMAT NOT SELECTED");return -1;}if(format_fail){snprintf(e,n,"EXACT FORMAT FAILURE");return -1;}memset(a,0,sizeof(*a));a->sample_rate=96000;a->frames=100000;e[0]=0;return 0;}
 int xz_oc_bundle(const char *p,char *e,size_t n){(void)p;(void)e;(void)n;return foreign_mode?-1:0;}
 int xz_oc_assets_pin(struct xz_oc_assets *a){(void)a;++pin_calls;return pin_fail?-1:0;}
 /* The RAM copy of the stem files is no longer made by open: the stream's worker makes it (xz_oc_assets_pin_polled)

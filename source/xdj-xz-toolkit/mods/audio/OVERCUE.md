@@ -63,6 +63,22 @@ and never wait for disk or the worker. This allows immediate loop returns while
 the forward windows refill. A loop changed or recalled without preparation time
 can still require buffering; the hardware acceptance must check for audible gaps.
 
+## What a load waits for
+
+A deck's stems open as soon as its track is loaded: the stock player's load record says so (`ram/budget.h`
+`xz_ram_native_loads_settled`), or six seconds have passed when nobody read it. A set the catalog names by the track's
+own path then needs only its four page tables, and the RAM copies of the decks' own files stand back until the store
+is two seconds ahead (`xz_oc_stems_opening`, `xz_oc_stems_urgent`). Each deck has its own preparation worker, and the
+decks share one read of the catalog.
+
+The whole-file SHA-256 of such a track is not waited for. A size in the catalog that differs refuses the set at once;
+otherwise the stream hashes the file in pieces once it has nothing left to build and nobody waits for the stick
+(`xz_oc_source_check`), and ends the stems if the file is not the one they were made from. Until then nothing is
+weaker than the alignment: no stem is heard before the full mix has matched the track's own audio at two places. A
+track found by content, not by path, is still hashed first, behind the RAM copies.
+
+`audio/tests/verify_stem_load.py` holds these rules, and `--bench` times a load against a model of the unit's stick.
+
 ## Stem store and the shared pool
 
 Next to the windows, each stream builds a store (`overcue_flat.h`): the three singles as 16-bit PCM at the deck's

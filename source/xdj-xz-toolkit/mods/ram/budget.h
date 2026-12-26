@@ -35,8 +35,13 @@ void xz_ram_free_sampler(uint64_t (*)(void));
  * for good. */
 #define XZ_RAM_TRACK_LOADING_HOLD_MS 2000u
 #define XZ_RAM_TRACK_LOADING_LIMIT_MS 60000u
-void xz_ram_track_load_begin(void);
+void xz_ram_track_load_begin(void);          /* DECK 3/4 */
+void xz_ram_native_load_begin(void);         /* a stock deck: its load can be seen to end, below */
 void xz_ram_track_loading_seen(void);
+/* Whoever reads the stock player's load records found none loading. The window of the newest stock load ends now, if
+ * that load had been seen loading since it began; it need not wait out the guess (stems waited up to 7 s for loads
+ * that were over). A load nobody saw keeps the six seconds. */
+void xz_ram_native_loads_settled(void);
 int xz_ram_track_load_busy(void);
 /* The USB has an order of use: a loading track, then the RAM copy of a playing track's own file, then stem
  * work. busy() is what stem work asks: it is also true while an original-file copy runs or waits its turn,
