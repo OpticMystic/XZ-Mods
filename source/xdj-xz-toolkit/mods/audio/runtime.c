@@ -251,6 +251,7 @@ static unsigned stems_let_go(void *unused, int slot, uint32_t stop)
     (void)unused;
     unsigned asked = 0;
     __atomic_add_fetch(&stick_stops[slot - 1], 1, __ATOMIC_ACQ_REL);
+    xz_oc_index_cache_invalidate(stick_prefix[slot - 1]);
     pthread_mutex_lock(&control_mutex);
     for (int i = 0; i < DECKS; ++i) {
         struct publication *p = acquire(&decks[i]);
@@ -922,7 +923,7 @@ static void publish_stream(struct deck_state *deck, struct publication *p, const
         __atomic_store_n(&deck->published, p, __ATOMIC_SEQ_CST);
         deck->status.state = p->prepared ? XZ_AUDIO_PREPARED_ALIGNING : XZ_AUDIO_EXPERIMENTAL_READY;
         deck->status.stem_count = p->prepared ? xz_oc_stream_stem_count(p->prepared) : 3;
-        deck->status.pcm_bytes = p->prepared ? 4u * (deck->status.stem_count-1) * XZ_OC_WINDOW_FRAMES * 2u * sizeof(float) : p->decoded.pcm_bytes;
+        deck->status.pcm_bytes = p->prepared ? xz_oc_stream_window_bytes(p->prepared) : p->decoded.pcm_bytes;
         snprintf(deck->status.format_name,sizeof(deck->status.format_name),"%s",p->prepared?xz_oc_stream_format(p->prepared):"STEMD 3");
         deck->status.error[0]=0;
         deck->status.prepared = p->prepared != NULL;
@@ -1094,6 +1095,7 @@ int xz_audio_get_status(int index, struct xz_audio_status *out)
             out->stem_count=xz_oc_stream_stem_count(p->prepared);
             snprintf(out->format_name,sizeof(out->format_name),"%s",xz_oc_stream_format(p->prepared));
             out->retained_stems_bytes=xz_oc_stream_ram_bytes(p->prepared);
+            out->pcm_bytes=xz_oc_stream_window_bytes(p->prepared);
             struct xz_oc_status status;
             xz_oc_stream_status(p->prepared, &status);
             out->state = status.state == XZ_OC_READY ? XZ_AUDIO_EXPERIMENTAL_READY :

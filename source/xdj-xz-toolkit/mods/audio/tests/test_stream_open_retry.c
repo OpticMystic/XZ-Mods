@@ -22,6 +22,7 @@ static int test_create(pthread_t *t,const pthread_attr_t *a,void *(*fn)(void *),
 #undef free
 #undef pthread_create
 static struct xz_oc_assets *mock_assets;
+uint32_t xz_oc_usb_waiting;
 static int16_t reference_sample(int64_t n,unsigned c){uint32_t x=(uint32_t)n*2654435761u+c*2246822519u;x^=x>>16;x*=2246822519u;x^=x>>13;return (int16_t)((int)(x%40001)-20000);}
 float xz_oc_mix_gain(const struct xz_oc_assets *a,unsigned m){(void)a;(void)m;return 1;}
 static uint64_t single_frames_read;
@@ -51,13 +52,15 @@ int xz_foreign_reference(struct xz_foreign_stems *f,int64_t p,size_t n,float *b)
 
 static void reset(void){assert(active==0);allocation=fail_allocation=thread_failure=closed=format_fail=foreign_mode=pin_fail=pin_supported=pin_calls=0;}
 int old_diagnostics_main(void){
- char error[160];for(int fail=1;fail<=9;fail++){reset();fail_allocation=fail;memset(error,0xa5,sizeof(error));struct xz_oc_stream *s=xz_oc_stream_open("fixture",44100,error,sizeof(error));assert(!s&&active==0);assert(closed==(fail>1));assert(memchr(error,0,sizeof(error)));assert(strstr(error,"ALLOCATION FAILED"));assert(strstr(error,"errno=12"));if(fail>1){char target[48];snprintf(target,sizeof(target),"window=%u role=%u",(unsigned)(fail-2)/2,(unsigned)(fail-2)%2);assert(strstr(error,target));assert(strstr(error,"bytes=1536000"));}puts(error);}
+ char error[160];
+ reset();fail_allocation=1;memset(error,0xa5,sizeof(error));
+ struct xz_oc_stream *s=xz_oc_stream_open("fixture",44100,error,sizeof(error));
+ assert(!s&&active==0&&closed==0&&memchr(error,0,sizeof(error))&&strstr(error,"ALLOCATION FAILED")&&strstr(error,"errno=12"));puts(error);
  for(int i=0;i<2;i++){reset();thread_failure=i?EPERM:EAGAIN;memset(error,0xa5,sizeof(error));assert(!xz_oc_stream_open("fixture",44100,error,sizeof(error)));assert(active==0&&closed==1);char expected[80];snprintf(expected,sizeof(expected),"STEM WORKER CREATE FAILED: rc=%d",thread_failure);assert(!strcmp(error,expected));puts(error);}
  reset();format_fail=1;assert(!xz_oc_stream_open("fixture",44100,error,sizeof(error)));assert(!strcmp(error,"EXACT FORMAT FAILURE")&&active==0);puts("PASS exact format error retained");
- reset();fail_allocation=2;char small[10];memset(small,0xa5,sizeof(small));assert(!xz_oc_stream_open("fixture",44100,small,sizeof(small)));assert(small[9]==0&&active==0);puts("PASS bounded diagnostic truncation");
- reset();memset(error,0xa5,sizeof(error));struct xz_oc_stream *s=xz_oc_stream_open("fixture",44100,error,sizeof(error));assert(s&&error[0]==0&&active==9);printf("PASS success opens9 allocations: stream=%zu window=%zu total_windows=%zu\n",sizeof(*s),(size_t)WINDOW*2*sizeof(float),(size_t)8*WINDOW*2*sizeof(float));xz_oc_stream_close(s);assert(active==0&&closed==1);
- for(int fail=2;fail<=13;fail++){reset();foreign_mode=1;fail_allocation=fail;assert(!xz_oc_stream_open("fixture",44100,error,sizeof(error)));assert(active==0&&closed==1);char target[48];snprintf(target,sizeof(target),"window=%u role=%u",(unsigned)(fail-2)/3,(unsigned)(fail-2)%3);assert(strstr(error,target)&&strstr(error,"errno=12"));}puts("PASS all12 four-stem window failures diagnostic and leak-free");
- reset();pin_supported=1;pin_fail=1;memset(error,0xa5,sizeof(error));s=xz_oc_stream_open("fixture",44100,error,sizeof(error));assert(s&&error[0]==0&&pin_calls==0&&active==9);xz_oc_stream_close(s);assert(active==0&&closed==1);puts("PASS open makes no RAM copy: a failing copy cannot fail the open, and the stream closes clean");
+ reset();fail_allocation=1;char small[10];memset(small,0xa5,sizeof(small));assert(!xz_oc_stream_open("fixture",44100,small,sizeof(small)));assert(small[9]==0&&active==0);puts("PASS bounded diagnostic truncation");
+ reset();memset(error,0xa5,sizeof(error));s=xz_oc_stream_open("fixture",44100,error,sizeof(error));assert(s&&error[0]==0&&active==1&&xz_oc_stream_window_bytes(s)==0);xz_oc_stream_close(s);assert(active==0&&closed==1);
+ reset();pin_supported=1;pin_fail=1;memset(error,0xa5,sizeof(error));s=xz_oc_stream_open("fixture",44100,error,sizeof(error));assert(s&&error[0]==0&&pin_calls==0&&active==1);xz_oc_stream_close(s);assert(active==0&&closed==1);puts("PASS open makes no RAM copy: a failing copy cannot fail the open, and the stream closes clean");
  puts("PASS all allocation/thread failures diagnostic and leak-free, success cleanup");return 0;
 }
 
@@ -67,9 +70,8 @@ static int test_cancel(void *context){(void)context;++cancel_calls;if(cancel_at&
 static void retry_reset(void){reset();create_calls=always_allocate_fail=0;thread_fail_remaining=-1;cancel_calls=cancel_at=0;generation=expected_generation=17;}
 int main(void){
  thread_fail_remaining=-1;old_diagnostics_main();char error[160];struct xz_oc_stream *s;
- for(int fail=1;fail<=9;fail++){
-  retry_reset();fail_allocation=fail;s=xz_oc_stream_open_retry("fixture",44100,error,sizeof error,test_cancel,NULL,&diagnostics);assert(s&&error[0]==0&&diagnostics.failures==1&&strstr(diagnostics.failure[0],"errno=12"));xz_oc_stream_close(s);assert(!active);}
- puts("PASS every transient stream/window allocation retries successfully with full cleanup");
+ retry_reset();fail_allocation=1;s=xz_oc_stream_open_retry("fixture",44100,error,sizeof error,test_cancel,NULL,&diagnostics);assert(s&&error[0]==0&&diagnostics.failures==1&&strstr(diagnostics.failure[0],"errno=12")&&active==1&&xz_oc_stream_window_bytes(s)==0);xz_oc_stream_close(s);assert(!active);
+ puts("PASS transient stream allocation retries successfully with full cleanup and lazy windows");
  for(int i=0;i<2;i++){retry_reset();thread_failure=i?ENOMEM:EAGAIN;thread_fail_remaining=1;s=xz_oc_stream_open_retry("fixture",44100,error,sizeof error,test_cancel,NULL,&diagnostics);assert(s&&error[0]==0&&create_calls==2&&closed==1&&diagnostics.failures==1&&strstr(diagnostics.failure[0],"WORKER CREATE FAILED"));xz_oc_stream_close(s);assert(!active&&closed==2);}
  puts("PASS transient EAGAIN/ENOMEM pthread retries successfully");
  retry_reset();thread_failure=EAGAIN;s=xz_oc_stream_open_retry("fixture",44100,error,sizeof error,test_cancel,NULL,&diagnostics);assert(!s&&diagnostics.failures==3&&create_calls==3&&closed==3&&!active&&strstr(error,"rc=11")&&strstr(error,"3 attempts"));

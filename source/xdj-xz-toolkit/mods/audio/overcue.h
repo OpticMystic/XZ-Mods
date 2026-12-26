@@ -81,6 +81,11 @@ void xz_oc_assets_release_audio(struct xz_oc_assets *);
 /* Worker-only bundle lookup. A missing exact path falls back to the complete
  * source SHA-256; no stem audio is decoded. Conflicting identities are refused. */
 int xz_oc_bundle(const char *source, char *folder, size_t capacity);
+/* Invalidate cached CDJMODS/index.json (and source SHA-256 cache) entries whose path starts with
+ * prefix (e.g. "/media/usb1/"), or all entries when prefix is NULL or empty. Worker/control threads only. */
+void xz_oc_index_cache_invalidate(const char *prefix);
+struct xz_oc_index_cache_stats { uint64_t hits, misses, invalidations; size_t slots_used, entries, bytes; };
+void xz_oc_index_cache_stats(struct xz_oc_index_cache_stats *out);
 /* 0 the frames; -1 the file cannot be read. A live file can also answer 1: a page is not published yet, the
  * frames are not written, ask again later. */
 int xz_oc_read(struct xz_oc_file *, int64_t first, size_t frames, int16_t *stereo);
@@ -199,6 +204,7 @@ const char *xz_oc_stream_format(const struct xz_oc_stream *);
 int xz_oc_stream_has_wave(const struct xz_oc_stream *, unsigned role);
 int xz_oc_stream_neutral(const struct xz_oc_stream *);
 size_t xz_oc_stream_ram_bytes(const struct xz_oc_stream *);
+size_t xz_oc_stream_window_bytes(const struct xz_oc_stream *);
 void xz_oc_stream_position(struct xz_oc_stream *,int32_t);
 void xz_oc_stream_paused(struct xz_oc_stream *,int paused);
 /* The store, for the stem waveform drawn from it (stem_wave.h). Worker threads only, never the audio thread.
