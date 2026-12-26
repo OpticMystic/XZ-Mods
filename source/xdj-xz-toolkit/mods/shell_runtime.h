@@ -347,6 +347,11 @@ int xz_shrt_quantize_index(int quantize_den);
 /* A render longer than this (half a 60 Hz vsync) marks the next frame late: moving pictures step down. */
 #define XZ_SHRT_LATE_RENDER_US 8000u
 #define XZ_SHRT_REFRESH_MS 33u
+/* The furthest xz_shrt_native_display_step forecasts past the last native read. A frame that does not refresh is
+   drawn less than XZ_SHRT_REFRESH_MS after that read and seen one lock wait, one vblank and half a scan-out later:
+   about 61 ms at most (shell_runtime.c asserts the sum). At 61.58 Hz the refresh lands every 2 or 3 frames, and the
+   third frame's forecast is about 55 ms: the renderer's 50 ms bound cut it short and made the next step long. */
+#define XZ_SHRT_DISPLAY_STEP_MS 70u
 /* model.clock_ms leads the render time by one presenter period: the receiver shows a frame on the vblank
    after it was drawn (present-then-prepare, 61.6 Hz measured on the deck). */
 #define XZ_SHRT_PRESENT_LEAD_MS 16u

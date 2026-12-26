@@ -197,6 +197,11 @@ static unsigned follow_bits; /* decks whose playhead follows the engine readings
 static uint64_t (*next_present)(void);
 /* About half a frame from the vblank to the beam reaching the lanes (middle rows of 525 lines). */
 #define SCANOUT_MID_US 8000u
+/* One panel frame (61.58 Hz), rounded up. Every frame between two refreshes must be able to forecast to its own
+   scan-out: the last read's greatest age, the lock wait, the vblank and the scan-out, plus 2 ms of rounding. */
+#define PANEL_FRAME_US 16300u
+_Static_assert(XZ_SHRT_DISPLAY_STEP_MS*1000u>=XZ_SHRT_REFRESH_MS*1000u+FRAME_LOCK_US+PANEL_FRAME_US+SCANOUT_MID_US+2000u,
+ "a frame between refreshes must not reach the display-step limit");
 /* Per-frame playhead step against the ideal (render clock delta x tempo), for the SHELL line. */
 static struct { int32_t last[XZ_SHELL_NATIVE_DECKS]; uint32_t last_clock; int valid; } step;
 static const int zoom_pps[XZ_SHELL_ZOOM_MAX+1]={32,48,64,96,128,192,256}; /* shell_play.c lane pixels per second */
@@ -1142,6 +1147,33 @@ static int util_hot_cue_color=-1; /* UTILITY HOT CUE COLOR: -1 unread, 0 OFF, 1 
 static int util_hot_cue_auto_load=-1; /* UTILITY HOT CUE AUTO LOAD getter value, -1 unread; atomic, for decks 3/4 */
 static int util_auto_cue_level=-1; /* UTILITY AUTO CUE LEVEL getter value (0..7 dB levels, 8 MEMORY), -1 unread */
 static int util_slip_flashing=-1; /* UTILITY SLIP FLASHING: -1 unread, 0 OFF, 1 ON; atomic, for the deck 3/4 lamps */
+static int slots_ready,slots_dirty;
+static void publish_util_flags_locked(void) {
+ static int idx_init,idx_nl,idx_ll,idx_ap,idx_hc,idx_sf,idx_oa,idx_hl,idx_al;
+ if(!idx_init){
+  idx_nl=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_NEEDLE_LOCK);
+  idx_ll=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_LOAD_LOCK);
+  idx_ap=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHRT_UTIL_ID(3));
+  idx_hc=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_HOT_CUE_COLOR);
+  idx_sf=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_SLIP_FLASHING);
+  idx_oa=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_ON_AIR_DISPLAY);
+  idx_hl=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_HOT_CUE_AUTO_LOAD);
+  idx_al=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_AUTO_CUE_LEVEL);
+  idx_init=1;
+ }
+ /* NEEDLE LOCK for the play screen (an overview touch does not seek while it is set and the deck plays). */
+ model.settings.needle_lock_known=idx_nl>=0&&util.known[idx_nl];
+ model.settings.needle_lock=idx_nl>=0&&util.known[idx_nl]&&util.raw[idx_nl]==1;
+ /* LOAD LOCK for every LOAD the shell sends (stock's own receiver refuses decks 1/2 too; DECK 3/4 only here). */
+ model.settings.load_lock=idx_ll>=0&&util.known[idx_ll]&&util.raw[idx_ll]==1;
+ /* AUTO PLAY MODE for decks 3/4 (manual p.120; choices OFF, ON). Sent with the quantize grid on every refresh. */
+ __atomic_store_n(&util_auto_play,idx_ap>=0&&util.known[idx_ap]&&util.raw[idx_ap]==1,__ATOMIC_RELEASE);
+ __atomic_store_n(&util_hot_cue_color,idx_hc>=0&&util.known[idx_hc]?util.raw[idx_hc]==1:-1,__ATOMIC_RELEASE);
+ __atomic_store_n(&util_slip_flashing,idx_sf>=0&&util.known[idx_sf]?util.raw[idx_sf]==1:-1,__ATOMIC_RELEASE);
+ util_on_air_display=idx_oa>=0&&util.known[idx_oa]?util.raw[idx_oa]==1:-1;
+ __atomic_store_n(&util_hot_cue_auto_load,idx_hl>=0&&util.known[idx_hl]&&util.raw[idx_hl]>=0&&util.raw[idx_hl]<=2?(int)util.raw[idx_hl]:-1,__ATOMIC_RELEASE);
+ __atomic_store_n(&util_auto_cue_level,idx_al>=0&&util.known[idx_al]&&util.raw[idx_al]>=0&&util.raw[idx_al]<=8?(int)util.raw[idx_al]:-1,__ATOMIC_RELEASE);
+}
 static void fill_settings(void) {
  const struct xz_shell_settings *s=&model.settings;
  setting_items[0]=(struct xz_shell_setting_item){XZ_SHELL_ITEM_TIME_MODE,XZ_SHELL_SETTING_CAT_DJ_SETTING,"TIME MODE",time_choices,2,
@@ -1158,34 +1190,16 @@ static void fill_settings(void) {
   setting_notes[n++]=NULL;
  }
  settings_model=(struct xz_shell_settings_model){(uint32_t)n,setting_items,setting_notes};
- /* NEEDLE LOCK for the play screen (an overview touch does not seek while it is set and the deck plays). */
- int nl=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_NEEDLE_LOCK);
- model.settings.needle_lock_known=nl>=0&&util.known[nl];
- model.settings.needle_lock=nl>=0&&util.known[nl]&&util.raw[nl]==1;
- /* LOAD LOCK for every LOAD the shell sends (stock's own receiver refuses decks 1/2 too; DECK 3/4 only here). */
- int ll=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_LOAD_LOCK);
- model.settings.load_lock=ll>=0&&util.known[ll]&&util.raw[ll]==1;
- /* AUTO PLAY MODE for decks 3/4 (manual p.120; choices OFF, ON). Sent with the quantize grid on every refresh. */
- int ap=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHRT_UTIL_ID(3));
- __atomic_store_n(&util_auto_play,ap>=0&&util.known[ap]&&util.raw[ap]==1,__ATOMIC_RELEASE);
- int hc=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_HOT_CUE_COLOR);
- __atomic_store_n(&util_hot_cue_color,hc>=0&&util.known[hc]?util.raw[hc]==1:-1,__ATOMIC_RELEASE);
- int sf=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_SLIP_FLASHING);
- __atomic_store_n(&util_slip_flashing,sf>=0&&util.known[sf]?util.raw[sf]==1:-1,__ATOMIC_RELEASE);
- int oa=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_ON_AIR_DISPLAY);
- util_on_air_display=oa>=0&&util.known[oa]?util.raw[oa]==1:-1;
- int hl=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_HOT_CUE_AUTO_LOAD);
- __atomic_store_n(&util_hot_cue_auto_load,hl>=0&&util.known[hl]&&util.raw[hl]>=0&&util.raw[hl]<=2?(int)util.raw[hl]:-1,__ATOMIC_RELEASE);
- int al=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_AUTO_CUE_LEVEL);
- __atomic_store_n(&util_auto_cue_level,al>=0&&util.known[al]&&util.raw[al]>=0&&util.raw[al]<=8?(int)util.raw[al]:-1,__ATOMIC_RELEASE);
+ publish_util_flags_locked();
 }
 static int util_writable_any(void) {
  for(int i=0;i<XZ_SHUT_DEFS;i++)if(!xz_shut_reason(&xz_shut_defs[i],util.get_ok[i],util.set_ok[i],util.trial))return 1;
  return 0;
 }
-/* Rebuilds every slot the runtime owns. Called after each refresh and after any swap, so the model
-   never points at retired memory. */
-static void fill_slots_locked(void) {
+/* Rebuilds every slot the runtime owns. Called with full=1 after any swap/input, and full=0 from
+   refresh_locked() so steady 30 Hz PLAY refreshes skip off-screen browse/info/settings rebuilds. */
+static void fill_slots_impl_locked(int full) {
+ int prev_source=browse_source;
  choose_source();
  struct xz_shlib *lib=browse_source>=0?usb[browse_source].lib:NULL;
  uint32_t caps=XZ_SHELL_CAP_SOURCE;
@@ -1203,6 +1217,15 @@ static void fill_slots_locked(void) {
  model.settings.writable=0;
  for(int id=0;id<XZ_SHELL_SETTING_COUNT;id++)
   if(xz_shrt_setting_writable(id,has(G_TIME_MODE),has(G_QUANTIZE)))model.settings.writable|=(uint64_t)1<<id;
+ int need_full=full||!slots_ready||slots_dirty||prev_source!=browse_source||xz_shell_screen(&shell)!=XZ_SHELL_PLAY;
+ if(!need_full){
+  if(!lib)model.browse=NULL;
+  fill_source();model.source=&source_model;
+  publish_util_flags_locked();
+  mod_tabs[FOUR_DECKS_TAB].attention=last_input.four_decks_attention;
+  __atomic_store_n(&xz_mods_shell_proof_v1.capabilities,caps,__ATOMIC_RELAXED);
+  return;
+ }
  if(lib){fill_browse(lib);model.browse=&browse;}else model.browse=NULL;
  fill_source();model.source=&source_model;
  fill_settings();model.settings_screen=&settings_model;
@@ -1232,8 +1255,10 @@ static void fill_slots_locked(void) {
   model.my_settings=&mys_model;
  }
  fill_info();model.info=&info_model;
+ slots_ready=1;slots_dirty=0;
  __atomic_store_n(&xz_mods_shell_proof_v1.capabilities,caps,__ATOMIC_RELAXED);
 }
+static void fill_slots_locked(void) { fill_slots_impl_locked(1); }
 
 /* ---- waves (worker -> model thread) ---- */
 /* A deck's wave job runs in two stages on the worker: the 3-band wave (published at once), then the
@@ -3522,9 +3547,11 @@ static void note_menu_locked(void) {
 }
 static void deliver_locked(const struct xz_shell_event *e, uint32_t now) {
  xp_invalidate_locked();if(e->kind==XZ_SHELL_TOUCH_DOWN&&!xp_touch_allowed_locked())return;
+ enum xz_shell_screen before=xz_shell_screen(&shell);
  struct xz_shell_action out[XZ_SHELL_ACTIONS];
  size_t n=xz_shell_input(&shell,&model,e,out);
  execute_locked(out,n,now);
+ if(!n&&xz_shell_screen(&shell)!=before&&refreshed)fill_slots_locked();
  look_publish_locked();
  note_menu_locked();xp_update_allowed_locked();
 }
@@ -4151,7 +4178,7 @@ static void refresh_locked(uint32_t now, const struct xz_shell_runtime_frame_inp
   {int stick=settled(&loaded[d])&&(loaded[d].device_kind==2||loaded[d].device_kind==3);
    int playing=(input.known&K(PLAYING))&&input.playing;
    if(xz_shrt_history_step(&played_history[d],playing,stick?(int)loaded[d].device_kind-1:0,stick?loaded[d].id:0,now)){
-    played_add(loaded[d].device_kind,loaded[d].id);dirty_flag=1;
+    played_add(loaded[d].device_kind,loaded[d].id);slots_dirty=1;dirty_flag=1;
     if(debug){char line[96];snprintf(line,sizeof line,"SHELL_PLAYED: deck %d track %u after %u ms of play",d+1,(unsigned)loaded[d].id,XZ_SHRT_HISTORY_MS);xz_log(line);}
    }}
   unsigned kind=loaded[d].known?loaded[d].device_kind:0;
@@ -4310,7 +4337,8 @@ static void refresh_locked(uint32_t now, const struct xz_shell_runtime_frame_inp
  if(period<__atomic_load_n(&period_ms,__ATOMIC_RELAXED))dirty_flag=1; /* playback started: draw now */
  __atomic_store_n(&period_ms,period,__ATOMIC_RELAXED);
  refreshed=1;
- fill_slots_locked();
+ if(changed)slots_dirty=1;
+ fill_slots_impl_locked(0);
  last_refresh_ms=now;
  uint32_t took=(uint32_t)(now_us()-began);
  sec.refresh_us+=took;sec.refreshes++;if(took>sec.refresh_max)sec.refresh_max=took;
@@ -4399,6 +4427,9 @@ int xz_shell_runtime_frame(uint16_t *pixels, size_t stride, const struct xz_shel
   uint32_t color=xz_band_palette_color(in->band_colors[i],0);
   display_changed|=model.wave_band_rgb[i]!=color;model.wave_band_rgb[i]=color;
  }
+ if(in->dj_known!=last_input.dj_known||in->dj_count!=last_input.dj_count||
+    (in->dj_known&&in->dj_count>0&&in->dj_count<=XZ_SHELL_RUNTIME_DJ&&
+     memcmp(in->dj,last_input.dj,(size_t)in->dj_count*sizeof(in->dj[0]))!=0))slots_dirty=1;
  last_input=*in;
 
  if(!enabled||!candidate(in->eligible,in->theme)){set_owns(0);goto done;}
@@ -4407,16 +4438,17 @@ int xz_shell_runtime_frame(uint16_t *pixels, size_t stride, const struct xz_shel
  int art_changed=art_rev!=__atomic_load_n(&shown_art_revision,__ATOMIC_ACQUIRE);
  uint32_t input_revision=__atomic_load_n(&native_input_revision,__ATOMIC_ACQUIRE);
  int input_changed=input_revision!=shown_native_input;
- int owned=owns_flag,due=dirty_flag||extra_changed||art_changed||input_changed||in->key_controls_open||key_overlay_changed||waveform_changed||display_changed||now-last_drawn_ms>=period_ms;
+ int owned=owns_flag,due=dirty_flag||slots_dirty||extra_changed||art_changed||input_changed||in->key_controls_open||key_overlay_changed||waveform_changed||display_changed||now-last_drawn_ms>=period_ms;
  if(owned&&!due){sec.skipped++;result=-1;goto done;}
- /* Off screen (handed off or yielding to a caution) the model still refreshes, at 10 Hz, to see the way back. */
- if(!owned&&refreshed&&now-last_refresh_ms<100u)goto done;
+ /* While handed off to stock, poll at 10 Hz to see the way back. When returning from MODS or a game
+    (not handed off), reclaim immediately on the first frame so no stock CLASSIC frame flashes through. */
+ if(!owned&&refreshed&&xz_shrt_handoff_yields(&handoff)&&!dirty_flag&&now-last_refresh_ms<100u)goto done;
  /* The model refreshes at most every XZ_SHRT_REFRESH_MS (the native reads cost more than a frame can
     spare); frames in between redraw the same model with a newer clock, and the renderer advances the
     playhead from elapsed_at_ms. */
  if(!owned||!refreshed||input_changed||follow_bits||now-last_refresh_ms>=XZ_SHRT_REFRESH_MS){
   uint64_t r0=now_us();refresh_locked(now,in);wf.refresh_us=(uint32_t)(now_us()-r0);
- }else if(extra_changed||art_changed||display_changed){
+ }else if(extra_changed||art_changed||display_changed||slots_dirty){
   if(extra_changed||art_changed){extra_refresh_locked(now);extra_source_look_locked();ram_only_locked();live_note_locked();}
   if(art_changed||display_changed){
    for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++){
@@ -4434,8 +4466,8 @@ int xz_shell_runtime_frame(uint16_t *pixels, size_t stride, const struct xz_shel
      }
     }
    }
-   fill_slots_locked();
   }
+  if(art_changed||display_changed||slots_dirty)fill_slots_impl_locked(art_changed||slots_dirty||xz_shell_screen(&shell)!=XZ_SHELL_PLAY);
   uint32_t period=xz_shrt_frame_period_ms(xz_shell_screen(&shell),xz_shrt_moving_decks(&model)!=0),motion=xz_shell_motion_ms(&shell,&model);
   __atomic_store_n(&period_ms,motion&&motion<period?motion:period,__ATOMIC_RELAXED);
  }
@@ -4800,6 +4832,8 @@ int xz_shell_runtime_show_utility(void) {
  lock_as("show_utility");
  int ok=storage!=NULL;
  if(ok){
+  if(refreshed)fill_slots_locked();
+  else slots_dirty=1;
   xz_shell_mods_show(&shell,&model,0);
   ok=xz_shell_screen(&shell)==XZ_SHELL_UTILITY;
   if(ok){
@@ -5479,7 +5513,7 @@ static int start_locked(void) {
  if(!storage){xz_log("FLAGSHIP shell unavailable: no memory for the model");return -1;}
  xz_shell_init(&shell);key_setup_browser=0;note_menu_locked();look_publish_locked();
  display_input_known=0;wave_color_explicit=0;
- memset(&model,0,sizeof model);startup_track_seen=0;model.startup_idle=1;memset(&handoff,0,sizeof handoff);memset(&queue,0,sizeof queue);
+ memset(&model,0,sizeof model);startup_track_seen=0;model.startup_idle=1;slots_ready=0;slots_dirty=0;memset(&handoff,0,sizeof handoff);memset(&queue,0,sizeof queue);
  model.deck_count=XZ_SHELL_NATIVE_DECKS;extra_reset();memset(&cable,0,sizeof cable);
  memset(position,0,sizeof position);memset(motion,0,sizeof motion);memset(&caution_state,0,sizeof caution_state);
  memset(&load_check,0,sizeof load_check);ui_requests=0;ui_requests_at=0;menu_passed=0;menu_inert=0;notice_pending=0;notice_text[0]=0;
@@ -5522,7 +5556,7 @@ static void stop_locked(void) {
  for(int i=0;i<2;i++){if(usb[i].lib&&retired.libs<4)retired.lib[retired.libs++]=usb[i].lib;usb[i].lib=NULL;}
  for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++){free_wave(d);prefetch_drop(d);}
  for(int i=0;i<2;i++)analysis_drop(i); /* the worker has stopped: nothing else uses them */
- free(storage);storage=NULL;refreshed=0;
+ free(storage);storage=NULL;refreshed=0;slots_ready=0;slots_dirty=0;
  xz_mods_shell_proof_v1.enabled=0;
  pthread_mutex_unlock(&mutex);
  drain_retired();

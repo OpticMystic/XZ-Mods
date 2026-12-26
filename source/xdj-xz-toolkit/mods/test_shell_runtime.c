@@ -461,6 +461,14 @@ static void playhead(void) {
  xz_shrt_frame_mark(&f,1000000);xz_shrt_frame_mark(&f,1016667);xz_shrt_frame_mark(&f,1050000);xz_shrt_frame_mark(&f,3000000);
  assert(f.frames==4&&f.gap_max_us==33333&&f.late==1);
  assert(f.hist[0]==0&&f.hist[1]==1&&f.hist[2]==0&&f.hist[3]==1&&f.hist[4]==0); /* the 1.95 s idle gap is not counted */
+ /* The display step reaches every frame of a 3-frame refresh cycle (22, 38 and 55 ms ahead) in full, holds at
+    XZ_SHRT_DISPLAY_STEP_MS, and never runs past the native-progress guard. */
+ struct xz_shrt_position s={.native_progress_at=1000,.native_poll_at=1000,.native_rate=1000000,.base_at=1000,.base_us=5000000};
+ assert(xz_shrt_native_display_step(&s,1022)==5022000&&xz_shrt_native_display_step(&s,1038)==5038000);
+ assert(xz_shrt_native_display_step(&s,1055)==5055000);
+ assert(xz_shrt_native_display_step(&s,1200)==5000000+XZ_SHRT_DISPLAY_STEP_MS*1000);
+ s=(struct xz_shrt_position){.native_progress_at=1000,.native_poll_at=1120,.native_rate=1000000,.base_at=1120,.base_us=5000000};
+ assert(xz_shrt_native_display_step(&s,1200)==5000000+(XZ_SHRT_NATIVE_PROGRESS_MS-120)*1000);
  puts("PASS playhead: motion window, smoothed tempo-predicted position, snaps, held readings, jog hold, scratch, brake, frame gap statistics");
 }
 

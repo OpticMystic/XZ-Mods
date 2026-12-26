@@ -50,13 +50,30 @@ static int xz_l10n_run_valid(const struct xz_l10n_run *r,unsigned width,unsigned
  return xz_l10n_component_valid(p)&&r->x>=previous&&r->x+p->width<=width&&r->y+p->height<=height;
 }
 static int xz_l10n_valid(const struct xz_l10n_mask *m){
- if(!m->width||m->width>4096||!m->height||m->height>32||m->rtl>1||!m->length||m->offset>COUNT(xz_l10n_runs)||m->length>COUNT(xz_l10n_runs)-m->offset)return 0;
+ static uint8_t checked[XZ_L10N_COUNT*2];
+ uintptr_t addr=(uintptr_t)m,base=(uintptr_t)xz_l10n_records;
+ size_t slot=SIZE_MAX;
+ if(addr>=base&&addr-base<sizeof(xz_l10n_records)){
+  size_t rec=(addr-base)/sizeof(xz_l10n_records[0]);
+  if(m==&xz_l10n_records[rec].masks[0])slot=rec*2;
+  else if(m==&xz_l10n_records[rec].masks[1])slot=rec*2+1;
+  if(slot!=SIZE_MAX){
+   uint8_t st=__atomic_load_n(&checked[slot],__ATOMIC_RELAXED);
+   if(st)return st==2;
+  }
+ }
+ if(!m->width||m->width>4096||!m->height||m->height>32||m->rtl>1||!m->length||m->offset>COUNT(xz_l10n_runs)||m->length>COUNT(xz_l10n_runs)-m->offset){
+  if(slot!=SIZE_MAX)__atomic_store_n(&checked[slot],1,__ATOMIC_RELAXED);
+  return 0;
+ }
  unsigned previous=0;
  for(unsigned i=0;i<m->length;i++){
-  const struct xz_l10n_run *r=&xz_l10n_runs[m->offset+i];if(!xz_l10n_run_valid(r,m->width,m->height,previous))return 0;
+  const struct xz_l10n_run *r=&xz_l10n_runs[m->offset+i];if(!xz_l10n_run_valid(r,m->width,m->height,previous)){if(slot!=SIZE_MAX)__atomic_store_n(&checked[slot],1,__ATOMIC_RELAXED);return 0;}
   const struct xz_l10n_component *p=&xz_l10n_components[r->component];
   previous=r->x+p->width;
- }return 1;
+ }
+ if(slot!=SIZE_MAX)__atomic_store_n(&checked[slot],2,__ATOMIC_RELAXED);
+ return 1;
 }
 static const struct xz_l10n_mask *xz_l10n_mask_for(const char *s,int scale,int limit){
  if(!s||scale<1||scale>2||limit<=0)return NULL;
@@ -68,13 +85,36 @@ static const struct xz_l10n_mask *xz_l10n_mask_for(const char *s,int scale,int l
  return NULL;
 }
 static void xz_l10n_part(struct xz_canvas c,int64_t x,int64_t y,const struct xz_l10n_component *p,uint32_t color,int64_t clip_left,int64_t clip_right){
- unsigned area=p->width*p->height,pos=0,index=0,left=0,alpha=0;
+ unsigned w=p->width,h=p->height,area=w*h,pos=0,index=0,left=0,alpha=0,col=0,row=0;
+ if(!w||!h)return;
  while(pos<area){
-  if(!p->codec){unsigned b=xz_l10n_alpha[p->offset+pos/2];alpha=((pos&1)?b&15:b>>4)*17;}
-  else {if(!left){if(p->codec==2){unsigned b=xz_l10n_alpha[p->offset+index++];left=(b>>4)+1;alpha=(b&15)*17;}else{left=xz_l10n_alpha[p->offset+index];alpha=xz_l10n_alpha[p->offset+index+1];index+=2;}}left--;}
-  int64_t px=x+pos%p->width,py=y+pos/p->width;
-  if(alpha&&px>=clip_left&&px<clip_right&&px>=0&&py>=0&&px<c.width&&py<c.height)xz_plot(c,(int)px,(int)py,color,alpha);
-  pos++;
+  if(!p->codec){
+   unsigned b=xz_l10n_alpha[p->offset+(pos>>1)];
+   alpha=((pos&1)?(b&15u):(b>>4))*17u;
+   if(alpha){
+    int64_t px=x+col,py=y+row;
+    if(px>=clip_left&&px<clip_right&&px>=0&&py>=0&&px<c.width&&py<c.height)xz_plot(c,(int)px,(int)py,color,(int)alpha);
+   }
+   pos++;if(++col==w){col=0;row++;}
+  }else{
+   if(!left){
+    if(p->codec==2){unsigned b=xz_l10n_alpha[p->offset+index++];left=(b>>4)+1u;alpha=(b&15u)*17u;}
+    else{left=xz_l10n_alpha[p->offset+index];alpha=xz_l10n_alpha[p->offset+index+1];index+=2;}
+   }
+   unsigned run=left;
+   if(run>area-pos)run=area-pos;
+   left-=run;pos+=run;
+   if(!alpha){
+    col+=run;
+    while(col>=w){col-=w;row++;}
+    continue;
+   }
+   while(run--){
+    int64_t px=x+col,py=y+row;
+    if(px>=clip_left&&px<clip_right&&px>=0&&py>=0&&px<c.width&&py<c.height)xz_plot(c,(int)px,(int)py,color,(int)alpha);
+    if(++col==w){col=0;row++;}
+   }
+  }
  }
 }
 static void xz_l10n_paint(struct xz_canvas c,int x,int y,const struct xz_l10n_mask *m,uint32_t color){
