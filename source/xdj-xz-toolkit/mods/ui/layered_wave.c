@@ -57,6 +57,11 @@ int xz_layered_heights(const struct xz_layered_data *data,uint32_t first,uint32_
  for(unsigned i=0;i<3;i++){unsigned px=v[i]*extent/data->normalization;out->h[i]=(uint8_t)(px>extent?extent:px);}
  out->valid=1;return 1;
 }
+/* The background's 52 rows, brightest at the centre line, v rows from the edge: grey rgb(v,v,v) or blue rgb(0,v,2v). */
+#define GROUND1(v) {(uint16_t)((((v)>>3)<<11)|(((v)>>2)<<5)|((v)>>3)),(uint16_t)((((v)>>2)<<5)|((v)>>2))}
+#define GROUND4(v) GROUND1(v),GROUND1((v)+1),GROUND1((v)+2),GROUND1((v)+3)
+#define GROUND16(v) GROUND4(v),GROUND4((v)+4),GROUND4((v)+8),GROUND4((v)+12)
+static const uint16_t ground[56][2]={GROUND16(0),GROUND16(16),GROUND16(32),GROUND4(48),GROUND4(52)};
 int xz_layered_column(uint16_t *pixels,size_t stride,unsigned width,unsigned height,
  unsigned x,unsigned center,unsigned extent,const struct xz_layered_data *data,
  uint32_t first,uint32_t end,unsigned flags,unsigned mono,struct xz_layered_col *out){
@@ -97,10 +102,7 @@ int xz_layered_column(uint16_t *pixels,size_t stride,unsigned width,unsigned hei
  if(flags&14){
   uint16_t c=flags&10?0xb300:0x3186;
   for(;d<extent;d++,at-=stride)pixels[at]=c;
- }else for(;d<extent;d++,at-=stride){
-  unsigned v=extent-d;
-  pixels[at]=mono?rgb(v,v,v):rgb(0,v,2*v);
- }
+ }else for(const uint16_t (*g)[2]=&ground[extent-d];d<extent;d++,at-=stride)pixels[at]=(*g--)[mono==0];
  if(out)*out=col;
  return 1;
 }

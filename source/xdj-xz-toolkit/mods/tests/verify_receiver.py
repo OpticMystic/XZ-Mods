@@ -55,6 +55,12 @@ static int diagnostic_writer_claim(unsigned owner){(void)owner;return 1;}
 static void diagnostic_writer_release(void){}
 static unsigned paced;
 static void stock_frame_pace(void){paced++;}
+/* CLASSIC's frame statistics and the blits kept back under the band (xz_classic_pace.h, xz_classic_compose.h):
+   verify_classic_flip.py runs both. */
+static struct {uint64_t left_us;} classic_pace;
+#define xz_pace_enter(p,now,cpu) ((void)(p))
+#define xz_pace_leave(p,now,cpu) ((void)(p))
+#define classic_compose_end(surface) ((void)(surface))
 static int visible, draw_result, vj_active, flips, probe_calls;
 static int mods_token;
 static void *mods_render;

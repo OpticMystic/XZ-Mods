@@ -25,6 +25,10 @@ static struct timeval stats_window_started;
 static float present_interval_min_ms,present_interval_max_ms,latest_scroll_px_f;
 static uint16_t preview_width,preview_height,asset_width,asset_height;
 static uint32_t *mods_classic_cost,*mods_wave_cost,*mods_master_cost,*mods_hold_cost,*mods_native_cost,*mods_sync_cost;
+static uint32_t *mods_scroll_cost,*mods_band_cost,*mods_stock_columns;
+#include "xz_classic_pace.h"
+static struct xz_classic_pace classic_pace;
+static struct {uint32_t blits,pixels,replays;} classic_compose;
 static uint32_t display_rest;static volatile uint32_t display_rest_polls;
 /* The model's clock and the report queue. */
 static uint64_t now_us=1700000000000000ull;
@@ -103,6 +107,16 @@ int main(void){
  assert(!strcmp(field("classic_native"),"10/2")&&!strcmp(field("sync_poll"),"28/1500/3"));
  native[1]+=9;sync[1]+=12;sync[2]+=600;sync[3]+=18;second();
  assert(!strcmp(field("classic_native"),"9/0")&&!strcmp(field("sync_poll"),"12/600/18"));
+ /* How stock's frames fit the panel, the waveform surface, the band and the composition under it: per window. */
+ assert(!strcmp(field("classic_pace"),"0/0/0/0")&&!strcmp(field("classic_band"),"0/0/0")&&!strcmp(field("stock_columns"),"0")&&!strcmp(field("classic_scroll"),"0/0"));
+ classic_pace=(struct xz_classic_pace){.left_us=7,.frames={20,6,2,1},.work_us=800000,.work_max_us=61000,.cpu_us=700000};
+ classic_compose.blits=180;classic_compose.pixels=5100999;classic_compose.replays=6;second();
+ assert(!strcmp(field("classic_pace"),"20/6/2/1")&&!strcmp(field("classic_work"),"800000/61000/700000")&&!strcmp(field("classic_under"),"180/5100/6"));
+ second();assert(!strcmp(field("classic_pace"),"0/0/0/0")&&!strcmp(field("classic_work"),"0/0/0")&&!strcmp(field("classic_under"),"0/0/0")&&classic_pace.left_us==7);
+ uint32_t scroll[12]={2},drawn[4]={1},columns[1]={0};mods_scroll_cost=scroll;mods_band_cost=drawn;mods_stock_columns=columns;
+ scroll[7]=30;scroll[8]=120000;drawn[1]=29;drawn[2]=1;drawn[3]=30;columns[0]=536;second();
+ assert(!strcmp(field("classic_scroll"),"30/120000")&&!strcmp(field("classic_band"),"29/1/30")&&!strcmp(field("stock_columns"),"536"));
+ second();assert(!strcmp(field("classic_scroll"),"0/0")&&!strcmp(field("classic_band"),"0/0/0")&&!strcmp(field("stock_columns"),"0"));
  /* Counters that wrap still difference correctly. */
  wave[1]=5;wave[2]=7; /* wrapped past 2^32 */
  second();
@@ -124,6 +138,9 @@ int main(void){
  refresh[7]+=9999;refresh[8]+=9999;refresh[9]+=9999;refresh[10]+=9999;classic_whole=9999;classic_flip_us=classic_flip_max_us=999999;
  classic_hidden=classic_clipped=9999;stock_breaths_spared=9999;
  display_rest=1;display_rest_polls=9999;native[1]+=9999;native[2]+=9999;sync[1]+=9999;sync[2]+=999999;sync[3]+=9999;
+ for(int i=0;i<4;i++)classic_pace.frames[i]=99;
+ classic_pace.work_us=classic_pace.work_max_us=classic_pace.cpu_us=999999;classic_compose.blits=99999;classic_compose.pixels=99999999;classic_compose.replays=9999;
+ scroll[7]+=9999;scroll[8]+=999999;drawn[1]+=9999;drawn[2]+=9999;drawn[3]+=9999;columns[0]+=99999;
  second();
  assert(reported_length<REPORT_TEXT-100&&reported[reported_length-1]=='\n');
  assert(!strcmp(field("classic_wave"),"9999/999999/999999/999999")&&!strcmp(field("classic_refresh"),"9999/999999/9999/999999/9999"));

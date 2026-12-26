@@ -131,6 +131,8 @@ static uint32_t ram_debug_sample_ms;
 #pragma weak xz_classic_mixer_runtime_pair_frame
 #pragma weak xz_classic_mixer_runtime_pair
 #pragma weak xz_classic_mixer_runtime_refresh
+#pragma weak xz_classic_mixer_runtime_draw
+#pragma weak xz_classic_mixer_runtime_asked
 #pragma weak xz_extra_detail_notice_text
 #include "ui/layout_cycle.h"
 #include "ui/deck_view.h"
@@ -4061,8 +4063,10 @@ static int classic_refresh_step(uint32_t now){
 }
 static void *classic_refresher(void *unused){
     (void)unused;
+    uint32_t refreshed=0;int due=1; /* the model is refreshed every PERIOD; a paint's band is drawn when it asks */
     while(__atomic_load_n(&classic_refresh_running,__ATOMIC_ACQUIRE)){
         uint32_t ticket=xz_wake_ticket(&classic_refresh_wake);
+        if(xz_classic_mixer_runtime_draw&&xz_classic_mixer_runtime_draw())continue;
         uint32_t asked=__atomic_load_n(&classic_refresh_want_ms,__ATOMIC_ACQUIRE),now=xz_game_milliseconds();
         if(classic_refresh_idle_at(now,asked)){
             __atomic_store_n(&classic_refresh_resting,1,__ATOMIC_SEQ_CST);
@@ -4070,10 +4074,13 @@ static void *classic_refresher(void *unused){
                __atomic_load_n(&classic_refresh_want_ms,__ATOMIC_SEQ_CST)==asked)
                 xz_wake_wait(&classic_refresh_wake,ticket,1000);
             __atomic_store_n(&classic_refresh_resting,0,__ATOMIC_RELEASE);
-            continue;
+            due=1;continue;
         }
-        classic_refresh_step(now);
-        struct timespec rest={0,(long)XZ_CLASSIC_REFRESH_PERIOD_MS*1000000L};nanosleep(&rest,NULL);
+        uint32_t waited=ui_lock_mono_us()/1000u-refreshed;
+        if(due||waited>=XZ_CLASSIC_REFRESH_PERIOD_MS){
+            classic_refresh_step(now);refreshed=ui_lock_mono_us()/1000u;due=0;continue;
+        }
+        xz_wake_wait(&classic_refresh_wake,ticket,XZ_CLASSIC_REFRESH_PERIOD_MS-waited);
     }
     return NULL;
 }
@@ -4152,8 +4159,28 @@ void xz_ui_runtime_owner_tick(void){
     }
 }
 static int inline_enabled(void) { return __atomic_load_n(&started,__ATOMIC_ACQUIRE)?__atomic_load_n(&inline_requested,__ATOMIC_ACQUIRE):XZ_STEM_LAYOUT_HIDDEN; }
-/* The last stem rows a wave-drawing thread painted, repeated while the model is busy (xz_draw_slots.h). */
-struct inline_cache { uint16_t pixels[536*XZ_WAVE_INLINE_HEIGHT]; int valid,height,layout; };
+/* What the stem rows are drawn from, as of the rows a frame may show again (render_inline). */
+#define XZ_INLINE_ROWS_MS 100u /* the needle under a stem moves a pixel in seconds */
+struct inline_rows_input { struct xz_ui_deck deck[2]; struct xz_ui ui; int stem_colors[3], theme, stem_order, stem_bank; unsigned enabled; };
+static unsigned inline_rows_drawn; /* rows drawn rather than shown again: ui/test_classic_refresh.c */
+static void inline_rows_input_locked(struct inline_rows_input *in) {
+    memset(in,0,sizeof *in);
+    memcpy(in->deck,model.deck,sizeof in->deck);memcpy(&in->ui,&inline_ui,sizeof in->ui);
+    memcpy(in->stem_colors,model.stem_colors,sizeof in->stem_colors);
+    in->theme=model.theme;in->stem_order=model.stem_order;in->stem_bank=model.stem_bank;in->enabled=(unsigned)model.enabled;
+}
+/* Rows with a moving bar (stems loading or arriving) are drawn every frame. */
+static int inline_rows_still_locked(void) {
+    for(int d=0;d<2;d++)if(model.deck[d].live_level||model.deck[d].stem_loading)return 0;
+    return 1;
+}
+/* The last stem rows a wave-drawing thread painted, repeated while the model is busy or unchanged (xz_draw_slots.h). */
+struct inline_cache {
+    uint16_t pixels[536*XZ_WAVE_INLINE_HEIGHT];
+    int valid,height,layout;
+    struct inline_rows_input drawn_from,input;
+    uint32_t drawn_ms;
+};
 XZ_DRAW_SLOT_POOL(struct inline_cache,inline_cache)
 static int render_inline(void *context,uint16_t *pixels,size_t count,size_t stride,int width,int height) {
     (void)context;
@@ -4178,6 +4205,17 @@ static int render_inline(void *context,uint16_t *pixels,size_t count,size_t stri
     struct xz_wave_layout geometry;
     if (!xz_wave_layout_get(model.stems_overlay,&geometry)||height!=(int)geometry.control_height*2||touch.visible || (!requested_stems && !pc_present) || !model.stems_overlay) { pthread_mutex_unlock(&ui_mutex); return 0; }
     model.clock_ms=xz_game_milliseconds(); /* live stems' moving bar */
+    /* The rows cost a million instructions, inside stock's waveform draw, and look the same for minutes. While
+       nothing they show changed they are drawn ten times a second and copied in between; a mute, a level, a touch or
+       another track differs in the input and is drawn at once. */
+    int still=cache && inline_rows_still_locked();
+    if(still)inline_rows_input_locked(&cache->input);
+    if(still&&cache->valid&&cache->drawn_ms&&cache->layout==model.stems_overlay&&cache->height==height&&
+       (uint32_t)(model.clock_ms-cache->drawn_ms)<XZ_INLINE_ROWS_MS&&!memcmp(&cache->drawn_from,&cache->input,sizeof cache->input)){
+        for(int y=0;y<height;y++)memcpy(pixels+y*stride,cache->pixels+y*536,536*sizeof *pixels);
+        pthread_mutex_unlock(&ui_mutex);return 1;
+    }
+    inline_rows_drawn++;
     int result=xz_ui_inline_render(&inline_ui,&model,pixels,count,stride,width,height);
     struct xz_ui_widget widgets[XZ_UI_WIDGETS];
     size_t widget_count=xz_ui_inline_layout(&inline_ui,&model,width,height,widgets);
@@ -4204,6 +4242,8 @@ static int render_inline(void *context,uint16_t *pixels,size_t count,size_t stri
     if (cache && result) {
         for (int y=0;y<height;y++) memcpy(cache->pixels+y*536,pixels+y*stride,536*sizeof(*pixels));
         cache->valid=1;cache->height=height;cache->layout=model.stems_overlay;
+        cache->drawn_ms=still?(model.clock_ms?model.clock_ms:1u):0u;
+        if(still)cache->drawn_from=cache->input;
     } else if (cache) cache->valid=0;
     pthread_mutex_unlock(&ui_mutex);return result;
 }
@@ -5331,6 +5371,8 @@ static int classic_mixer_present(uint16_t *pixels,size_t stride,size_t count,int
     eligible=eligible&&xz_native_play_visible()&&layout!=XZ_LAYOUT_TWO&&
         order==(layout==XZ_LAYOUT_MIXER?XZ_FOUR_MIXER:XZ_FOUR_STACKED);
     int drawn=xz_classic_mixer_runtime_frame(pixels,stride,count,eligible,theme,xz_game_milliseconds(),names);
+    if(xz_classic_mixer_runtime_asked&&xz_classic_mixer_runtime_asked()&&__atomic_load_n(&classic_refresh_running,__ATOMIC_ACQUIRE))
+        xz_wake_set(&classic_refresh_wake);
     if(drawn){
         if(out_layout)*out_layout=layout;
         if(out_pair)*out_pair=0u;

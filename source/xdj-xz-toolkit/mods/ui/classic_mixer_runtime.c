@@ -17,6 +17,7 @@ static int stock_window_up(void){return xz_stock_dialog_active&&xz_stock_dialog_
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define OVERVIEW_PIXELS (300u*34u)
 #define XZ_CLASSIC_TITLE_BYTES 769 /* shell_model.c TITLE_BYTES */
@@ -57,6 +58,55 @@ static char native_title[XZ_SHELL_NATIVE_DECKS][XZ_CLASSIC_TITLE_BYTES];
 /* [0] version, [1] gathers by the worker, [2] gathers a paint still ran itself: the statistics line's classic_native. */
 __attribute__((visibility("default"),used)) uint32_t xz_classic_native_cost_v1[3]={1};
 static unsigned pending_invalidation;
+/* ---- the band and the side column, drawn off the stock interface thread ----
+   Stock publishes CLASSIC with one flip of its whole surface a frame, so each of its frames paints the band: 1.9
+   million instructions, two DECK 3/4 snapshots and the text of four channels in the time stock has for its own frame.
+   One that does not fit costs a whole refresh of the panel (xz_classic_flip.h). While paints keep asking, CLASSIC's
+   worker (ui_runtime.c classic_refresher: normal priority, cores 0 and 2) draws the next picture into a buffer of its
+   own and a paint copies the last finished one, 340 KB. A picture is as a rule one frame old.
+   Ownership, no lock: picture[picture_front] is the painter's, the other the worker's, but only between ASKED and
+   READY; the painter alone swaps them, on READY, and asks again. The worker draws under state_mutex, which a paint
+   only tries. A paint that finds the lock taken shows the picture it has, whatever its age, so the band never drops
+   out; one whose picture is older than FRESH with the lock free (no worker, a starved one) draws for itself as before
+   and keeps that as its picture. */
+#define PICTURE_FRESH_MS 150u
+#define PICTURE_PIXELS (800u*480u)
+enum {PICTURE_IDLE,PICTURE_ASKED,PICTURE_DRAWING,PICTURE_READY};
+static struct {uint16_t *pixels;int valid,layout,theme;uint32_t at;} picture[2];
+static unsigned picture_front;
+static int picture_state,picture_buffers,picture_painter; /* buffers: both allocated, by the worker */
+static struct {uint32_t now;int theme,layout;struct xz_classic_mixer_key keys[2];} picture_ask;
+/* [0] version, [1] paints that copied the worker's picture, [2] paints that drew the band on their own thread,
+   [3] pictures the worker drew: the statistics line's classic_band. */
+__attribute__((visibility("default"),used)) uint32_t xz_classic_band_cost_v1[4]={1};
+static void picture_copy(uint16_t *to,size_t to_stride,const uint16_t *from,size_t from_stride){
+ for(int y=XZ_CLASSIC_COLUMN_Y;y<XZ_CLASSIC_COLUMN_Y+XZ_CLASSIC_COLUMN_H;y++)
+  memcpy(to+(size_t)y*to_stride+XZ_CLASSIC_COLUMN_X,from+(size_t)y*from_stride+XZ_CLASSIC_COLUMN_X,XZ_CLASSIC_COLUMN_W*sizeof *to);
+ for(int y=XZ_CLASSIC_HALF_PANEL_Y;y<480;y++)memcpy(to+(size_t)y*to_stride,from+(size_t)y*from_stride,800*sizeof *to);
+}
+/* The painter, before a paint: the worker's finished picture becomes its own. */
+static void picture_take(void){
+ if(__atomic_load_n(&picture_state,__ATOMIC_ACQUIRE)!=PICTURE_READY)return;
+ picture_front^=1u;__atomic_store_n(&picture_state,PICTURE_IDLE,__ATOMIC_RELEASE);
+}
+/* The painter, after a paint: asks for the next one. The worker is at a picture, and has the lock, only while the
+   painter holds one to show. */
+static void picture_want(uint32_t now,int theme,int layout,const struct xz_classic_mixer_key keys[2]){
+ if(__atomic_load_n(&picture_state,__ATOMIC_ACQUIRE)!=PICTURE_IDLE)return;
+ memset(picture_ask.keys,0,sizeof picture_ask.keys);
+ if(keys)memcpy(picture_ask.keys,keys,sizeof picture_ask.keys);
+ picture_ask.now=now;picture_ask.theme=theme;picture_ask.layout=layout;
+ __atomic_store_n(&picture_state,PICTURE_ASKED,__ATOMIC_RELEASE);
+}
+static void picture_shown(int layout){
+ __atomic_store_n(&drawn_pair,0u,__ATOMIC_RELEASE);__atomic_store_n(&drawn_layout,layout,__ATOMIC_RELEASE);
+ __atomic_store_n(&visible,1,__ATOMIC_RELEASE);
+}
+static void picture_forget(void){
+ while(__atomic_exchange_n(&picture_painter,1,__ATOMIC_ACQUIRE)){struct timespec rest={0,1000000};nanosleep(&rest,NULL);}
+ picture[0].valid=picture[1].valid=0;__atomic_store_n(&picture_state,PICTURE_IDLE,__ATOMIC_RELEASE);
+ __atomic_store_n(&picture_painter,0,__ATOMIC_RELEASE);
+}
 
 static int native_read(uintptr_t address,void *out,size_t count){
  return address<=UINT32_MAX?xz_read_memory((uint32_t)address,out,count):-1;
@@ -91,11 +141,12 @@ int xz_classic_mixer_runtime_layout(void){return __atomic_load_n(&drawn_layout,_
 int xz_classic_mixer_runtime_visible(void){return __atomic_load_n(&visible,__ATOMIC_ACQUIRE);}
 void xz_classic_mixer_runtime_stop(void){
  xz_classic_mixer_runtime_hide();
- pthread_mutex_lock(&state_mutex);free(storage);storage=NULL;refreshed=0;memset(&native,0,sizeof native);
+ pthread_mutex_lock(&state_mutex);free(storage);__atomic_store_n(&storage,NULL,__ATOMIC_RELEASE);refreshed=0;memset(&native,0,sizeof native);
  /* The worker was joined first (ui_runtime.c classic_refresh_stop). */
  native_mail=1;native_back=0;native_front=2;native_changed=0;native_asked_ms=native_worker_ms=native_gathered_ms=0;
  memset(native_fit_sequence,0,sizeof native_fit_sequence);memset(extra_fit_key,0,sizeof extra_fit_key);
  pthread_mutex_unlock(&state_mutex);
+ picture_forget(); /* its buffers stay for the next start, as the players do */
 }
 void xz_classic_mixer_native_overview(int deck,const uint16_t *pixels,size_t count,int x,int y){
  if(deck<0||deck>1||!pixels||count!=OVERVIEW_PIXELS||x<0||x>500||y<311||y>446||
@@ -223,24 +274,15 @@ int xz_classic_mixer_runtime_pair_frame(uint16_t *pixels,size_t stride,size_t co
  pthread_mutex_unlock(&state_mutex);
  return 1;
 }
-int xz_classic_mixer_runtime_frame(uint16_t *pixels,size_t stride,size_t count,int eligible,int theme,uint32_t now,
+/* The band and the side column of a four-deck layout. state_mutex held. 1 drawn, 0 not, -1 a stock window has the
+   screen. */
+static int band_draw(uint16_t *pixels,size_t stride,size_t count,int theme,int layout,uint32_t now,
  const struct xz_classic_mixer_key keys[2]){
- if(!eligible){xz_classic_mixer_runtime_hide();return 0;}
- if(!pixels||stride<800||stride>SIZE_MAX/480||count<stride*480)return 0;
- if(pthread_mutex_trylock(&state_mutex))return 0;
  struct xz_extra_decks extra={0};struct xz_extra_analysis_hold hold={0};
- int layout=xz_deck_layout_get();
- if(!storage||layout==XZ_LAYOUT_TWO){
-  xz_extra_decks_release_analysis(&extra,&hold);
-  pthread_mutex_unlock(&state_mutex);xz_classic_mixer_runtime_hide();return 0;
- }
  /* DECK VIEW alone chooses four channels; decks 3 and 4 are live only with their route up. */
  int live=xz_extra_decks_snapshot_held(&extra,&hold)&&!(xz_native_four_card_success&&xz_native_four_card_success(now));
  unsigned changed=refresh_native(now,keys);
- if(stock_window_up()){
-  xz_extra_decks_release_analysis(&extra,&hold);
-  pthread_mutex_unlock(&state_mutex);xz_classic_mixer_runtime_hide();return 0;
- }
+ if(stock_window_up()){xz_extra_decks_release_analysis(&extra,&hold);return -1;}
  pending_invalidation|=changed;
  if(!pthread_mutex_trylock(&overview_mutex)){
   for(int d=0;d<2;d++){
@@ -292,7 +334,58 @@ int xz_classic_mixer_runtime_frame(uint16_t *pixels,size_t stride,size_t count,i
   xz_classic_column_draw(pixels,stride,count,&column);
  }
  xz_extra_decks_release_analysis(&extra,&hold);
- if(drawn){__atomic_store_n(&drawn_pair,0u,__ATOMIC_RELEASE);__atomic_store_n(&drawn_layout,layout,__ATOMIC_RELEASE);__atomic_store_n(&visible,1,__ATOMIC_RELEASE);}
- pthread_mutex_unlock(&state_mutex);
  return drawn;
+}
+/* CLASSIC's worker, never a real-time thread. The first time it only makes the buffers. */
+int xz_classic_mixer_runtime_draw(void){
+ int asked=PICTURE_ASKED;
+ if(!__atomic_compare_exchange_n(&picture_state,&asked,PICTURE_DRAWING,0,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED))return 0;
+ if(!picture_buffers){
+  for(int i=0;i<2;i++)if(!picture[i].pixels)picture[i].pixels=calloc(PICTURE_PIXELS,sizeof *picture[i].pixels);
+  int made=picture[0].pixels&&picture[1].pixels;
+  /* Every page is touched here, not by the first paint that copies into it. */
+  for(size_t at=0;made&&at<PICTURE_PIXELS;at+=1024)for(int i=0;i<2;i++)((volatile uint16_t *)picture[i].pixels)[at]=0;
+  __atomic_store_n(&picture_buffers,made,__ATOMIC_RELEASE);
+  __atomic_store_n(&picture_state,PICTURE_IDLE,__ATOMIC_RELEASE);
+  return made;
+ }
+ __typeof__(&picture[0]) next=&picture[picture_front^1u]; /* the painter moves front only on READY */
+ pthread_mutex_lock(&state_mutex);
+ next->valid=storage&&band_draw(next->pixels,800,PICTURE_PIXELS,picture_ask.theme,picture_ask.layout,picture_ask.now,picture_ask.keys)>0;
+ pthread_mutex_unlock(&state_mutex);
+ next->layout=picture_ask.layout;next->theme=picture_ask.theme;next->at=picture_ask.now;
+ __atomic_fetch_add(&xz_classic_band_cost_v1[3],1,__ATOMIC_RELAXED);
+ __atomic_store_n(&picture_state,PICTURE_READY,__ATOMIC_RELEASE);
+ return 1;
+}
+int xz_classic_mixer_runtime_asked(void){return __atomic_load_n(&picture_state,__ATOMIC_ACQUIRE)==PICTURE_ASKED;}
+int xz_classic_mixer_runtime_frame(uint16_t *pixels,size_t stride,size_t count,int eligible,int theme,uint32_t now,
+ const struct xz_classic_mixer_key keys[2]){
+ if(!eligible){xz_classic_mixer_runtime_hide();return 0;}
+ if(!pixels||stride<800||stride>SIZE_MAX/480||count<stride*480)return 0;
+ int layout=xz_deck_layout_get();
+ if(!__atomic_load_n(&storage,__ATOMIC_ACQUIRE)||layout==XZ_LAYOUT_TWO||stock_window_up()){xz_classic_mixer_runtime_hide();return 0;}
+ if(__atomic_exchange_n(&picture_painter,1,__ATOMIC_ACQUIRE))return 0; /* one painter: stock's interface thread */
+ int buffers=__atomic_load_n(&picture_buffers,__ATOMIC_ACQUIRE);
+ picture_take();
+ __typeof__(&picture[0]) have=&picture[picture_front];
+ int drawn=0,fresh=buffers&&have->valid&&have->layout==layout&&have->theme==theme&&(int32_t)(now-have->at)<(int32_t)PICTURE_FRESH_MS;
+ if(!fresh){
+  if(!pthread_mutex_trylock(&state_mutex)){
+   drawn=storage?band_draw(pixels,stride,count,theme,layout,now,keys):0;
+   pthread_mutex_unlock(&state_mutex);
+   if(drawn>0){
+    __atomic_fetch_add(&xz_classic_band_cost_v1[2],1,__ATOMIC_RELAXED);
+    if(buffers){picture_copy(have->pixels,800,pixels,stride);have->valid=1;have->layout=layout;have->theme=theme;have->at=now;}
+   }
+  }else fresh=buffers&&have->valid; /* the worker is at it: what there is, rather than stock's panels for a frame */
+ }
+ if(fresh){
+  picture_copy(pixels,stride,have->pixels,800);drawn=1;layout=have->layout;
+  __atomic_fetch_add(&xz_classic_band_cost_v1[1],1,__ATOMIC_RELAXED);
+ }
+ if(drawn>0){picture_shown(layout);if(!buffers||have->valid)picture_want(now,theme,xz_deck_layout_get(),keys);}
+ __atomic_store_n(&picture_painter,0,__ATOMIC_RELEASE);
+ if(drawn<0)xz_classic_mixer_runtime_hide();
+ return drawn>0;
 }

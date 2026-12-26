@@ -42,6 +42,14 @@ skin_runtime = (here.parent / 'ui/native_skin_runtime.c').read_text()
 repaint = skin_runtime[skin_runtime.index('static void native_repaint(void){'):]
 assert repaint.index('xz_ui_runtime_stock_repainted();') < repaint.index('(uintptr_t)0x1852c4)(NULL);')
 assert re.search(r'visibility\("default"\)\)\) uint32_t xz_native_wave_cost_v1\[5\]=\{1\};', wave_runtime)
+# The band's pictures, stock's own waveform columns and the waveform surface's time.
+band_runtime = (here.parent / 'ui/classic_mixer_runtime.c').read_text()
+layered_runtime = (here.parent / 'ui/layered_wave_runtime.c').read_text()
+for name in ('xz_classic_band_cost_v1', 'xz_layered_stock_columns_v1', 'xz_layered_wave_proof_v1'):
+    assert 'dlsym(RTLD_DEFAULT, "%s")' % name in source, name
+assert re.search(r'visibility\("default"\),used\)\) uint32_t xz_classic_band_cost_v1\[4\]=\{1\};', band_runtime)
+assert re.search(r'visibility\("default"\),used\)\) uint32_t xz_layered_stock_columns_v1;', layered_runtime)
+assert re.search(r'visibility\("default"\)\)\) uint32_t xz_layered_wave_proof_v1\[12\]=\{2\};', layered_runtime)
 # The paint is timed around the mods' work only: stock's own flip of its region stays outside.
 flip = extract('static DFBResult classic_primary_flip(')
 assert flip.index('uint64_t paint_began = monotonic_us();') < flip.index('capture_mods_native(thiz);')
@@ -63,6 +71,6 @@ with tempfile.TemporaryDirectory(prefix='xz-classic-cost-') as folder:
     binary = Path(folder) / 'cost.exe'
     compiler = [args.zig, 'cc', '-fsanitize=undefined'] if args.zig else ['gcc', '-fsanitize=address,undefined']
     subprocess.run([*compiler, '-fno-sanitize-recover=all', '-std=c11', '-D_DEFAULT_SOURCE', '-O2', '-g', '-UNDEBUG',
-                    '-Wall', '-Wextra', '-Werror', '-Wno-unused-result', '-DREPORT_TEXT=%d' % text, '-I', folder, str(here / 'test_classic_gui_cost.c'), '-o', str(binary)],
+                    '-Wall', '-Wextra', '-Werror', '-Wno-unused-result', '-DREPORT_TEXT=%d' % text, '-I', str(runtime), '-I', folder, str(here / 'test_classic_gui_cost.c'), '-o', str(binary)],
                    check=True)
     subprocess.run([str(binary)], check=True)

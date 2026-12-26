@@ -15,7 +15,9 @@ int xz_pc_wave_native_stamp(unsigned slot,struct xz_pc_wave_stamp *out){(void)sl
 int xz_pc_wave_current(unsigned a,unsigned b,uint32_t c,uint32_t d,uint32_t e){(void)a;(void)b;(void)c;(void)d;(void)e;return 0;}
 int xz_pc_wave_load(unsigned a,struct xz_wave_load *b,unsigned *c,uint32_t *d,uint32_t *e){(void)a;(void)b;(void)c;(void)d;(void)e;return -1;}
 void xz_pc_wave_state(void){}
-int xz_read_memory(uint32_t address,void *out,size_t n){(void)address;(void)out;(void)n;return -1;} /* unreadable: the published copy stays */
+/* unreadable unless a test serves it (test_layered_columns.c): the published copy stays */
+static int (*fixture_memory)(uint32_t address,void *out,size_t n);
+int xz_read_memory(uint32_t address,void *out,size_t n){return fixture_memory?fixture_memory(address,out,n):-1;}
 int xz126_deck_source_read(xz126_read_fn r,void *c,uint32_t e,unsigned d,struct xz126_deck_source *s){(void)r;(void)c;(void)e;(void)d;(void)s;return -1;}
 int xz_wave_load_three_band(const char *path,struct xz_wave_load *out){(void)path;(void)out;return -1;}
 int xz_wave_load_stems(const char *path,struct xz_wave_load *out){(void)path;(void)out;return -1;}

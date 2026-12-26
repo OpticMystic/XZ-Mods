@@ -56,6 +56,12 @@ static void diagnostic_writer_release(void){}
    keeps off (no presenter started); counted so the check below can say so. */
 static unsigned paced;
 static void stock_frame_pace(void){paced++;}
+/* CLASSIC's frame statistics and the blits kept back under the band (xz_classic_pace.h, xz_classic_compose.h):
+   verify_classic_flip.py runs both. */
+static struct {uint64_t left_us;} classic_pace;
+#define xz_pace_enter(p,now,cpu) ((void)(p))
+#define xz_pace_leave(p,now,cpu) ((void)(p))
+static void classic_compose_end(IDirectFBSurface *s){(void)s;}
 /* The receiver without a runtime that reports its painted rectangles (an older libxz-mods.so): the promoted
    whole-surface flip this regression covers. verify_classic_flip.py covers classic_primary_flip(). */
 static void *mods_overlay_rects;
