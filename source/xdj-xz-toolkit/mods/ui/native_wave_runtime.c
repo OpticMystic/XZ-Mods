@@ -50,6 +50,9 @@ static int transformed, drawn_layout, observed, observe_only, focus_verified;
 /* Four decks: route_up from the draw thread's snapshot at the wave lock; four_drawn is the drawn
    lane order + 1 after a successful four-deck frame, the geometry touches map against. */
 static int route_up, four_drawn;
+/* The sides that snapshot put on DECK 3 or 4 (bit 0 left, bit 1 right), 0 with the route down: what 2 DECKS has
+   to draw in this window for decks 3 and 4. */
+static unsigned two_wanted;
 static _Thread_local int four_frame_order,four_frame_layout;
 /* The DECK 3/4 detail panel (extra_detail.h): the touch thread opens, switches and closes it, and raises
    a refusal as (sequence << 8) | notice; the draw thread reads both once per four-deck frame. */
@@ -136,9 +139,15 @@ static int play_scene(struct xz_native_wave_scene *s){
 }
 /* DECK VIEW 4 DECKS draws four lanes whether or not decks 3 and 4 are up. */
 static int four_view(void){return !mods_is_off()&&xz_deck_layout_get()!=XZ_LAYOUT_TWO;}
+/* Whether the mods have anything to draw in the waveform window, and then the guarded look at the play scene (8
+   reads, and a stock-window observation of 9 more when the last is older than 4 ms). Until 2026-12-26 a connected
+   loopback route alone counted as something to draw: with decks 3 and 4 running and both sides on decks 1 and 2,
+   every waveform frame looked at the scene at its lock and again at its unlock (16 to 34 guarded reads, 32 to 68
+   system calls a frame on the stock interface thread), captured the surface and started the layered waveform, to
+   draw nothing. Only a side on DECK 3 or 4 puts a software lane in 2 DECKS. */
 static int scene(struct xz_native_wave_scene *s){
  return ((requested&&requested())||xz_mods_native_style_v1()||xz_layered_wave_active()||
-         __atomic_load_n(&route_up,__ATOMIC_ACQUIRE)||four_view()||
+         __atomic_load_n(&two_wanted,__ATOMIC_ACQUIRE)||four_view()||
          __atomic_load_n(&ram_mask,__ATOMIC_ACQUIRE))&&play_scene(s);
 }
 static void ready_route(int up,uint32_t now){
@@ -255,6 +264,10 @@ static int lock_hook(void *window,void **pixels,int *pitch){
         xz_extra_decks_release_analysis(&extra,&extra_hold);extra_hold_window=0;
         int up=xz_extra_decks_snapshot_held(&extra,&extra_hold)!=0;uint32_t now=monotonic_ms();
         __atomic_store_n(&route_up,up,__ATOMIC_RELEASE);
+        __atomic_store_n(&two_wanted,up?(extra.left_on_3?1u:0u)|(extra.right_on_4?2u:0u):0u,__ATOMIC_RELEASE);
+        /* 2 DECKS: the next four-deck view starts without a card to wipe away (the unlock below does the same
+           for the frames it captures; a 2 DECKS frame with nothing to draw is no longer captured). */
+        if(xz_deck_layout_get()==XZ_LAYOUT_TWO)card_route_seen=0;
         ready_route(up,now);
     }
     struct xz_native_wave_scene current;
@@ -291,7 +304,11 @@ static uint32_t monotonic_ms(void){
 static void card_prepare(uint32_t now){
  uint32_t success=card_success_step(four_frame_live,now);
  card_frame=(struct xz_route_card_input){0};card_frame.focus=-1;
- if(four_frame_live&&!success){card_shown_last=0;return;}
+ /* Route up and no success wipe running: no card. READY with no ready_at_ms is the one input the card calls
+    hidden (route_card.c xz_route_card_visible); the zeroed input is state 0, NO_ENGINE, which it draws. Until
+    2026-12-26 that is what every live four-deck frame did: "FOUR DECKS ARE NOT AVAILABLE" over the lanes of
+    two running decks, with the card published for touch in place of their lanes and tags. */
+ if(four_frame_live&&!success){card_frame.state=XZ_EXTRA_ROUTE_READY;card_shown_last=0;return;}
  card_status=xz_extra_decks_route_status();
  int state=four_frame_live?XZ_EXTRA_ROUTE_READY:card_status.state==XZ_EXTRA_ROUTE_READY?XZ_EXTRA_ROUTE_STARTING:(int)card_status.state;
  if(!card_shown_last||state!=card_state_last)card_since=now?now:1;

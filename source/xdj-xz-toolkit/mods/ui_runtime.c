@@ -5000,7 +5000,14 @@ int xz_ui_runtime_native_wave_visible(void){
     return !__atomic_load_n(&visible,__ATOMIC_ACQUIRE)&&!takeover_on_screen()&&
         !(xz_shell_runtime_owns&&xz_shell_runtime_owns());
 }
-/* The receiver treats a shell-owned screen exactly like the open panel. */
+/* The receiver treats a shell-owned screen exactly like the open panel.
+   The three questions below are asked by the receiver on every stock Flip (stock interface thread) and at every
+   vertical blank (its presenter, FIFO 26 on the same core, which preempts that thread to ask). Until 2026-12-26 each
+   looked at the stock windows first (stock_dialog.c: 9 guarded reads, 18 system calls, held 4 ms per thread) and
+   only then at what it was asked about. With CLASSIC closed (no panel, no key controls, no shell, no VJ picture)
+   the answer is 0 whatever stock has up, so nothing is observed: the paint of the controls (ten or more a second),
+   the waveform hooks while the mods draw there, and touch and the encoder still look, each for itself. With the
+   panel, the shell or the key controls up, the observation and the answer are as before. */
 __attribute__((visibility("default"))) int xz_mods_visible_v1(void) {
     if(xz_mods_is_off())return 0;
     int vis=__atomic_load_n(&visible, __ATOMIC_ACQUIRE);
@@ -5087,17 +5094,21 @@ static int shortcut_touch(void *self, const struct xz_touch_status *status, cons
    Every draw below marks its bounds; tests/test_classic_overlay_rects.c compares the marks with the pixels that
    changed. Thread local, like the frame caches: the receiver asks on the thread that rendered. extent: 1 the marks
    are the whole paint, 0 a panel, game or shell frame whose extent is not tracked. */
-struct overlay_marks { int extent,count; struct xz_mods_rect rect[XZ_MODS_OVERLAY_RECTS]; };
+struct overlay_marks { int extent,count; uint32_t owned; struct xz_mods_rect rect[XZ_MODS_OVERLAY_RECTS]; };
 static _Thread_local struct overlay_marks overlay_now,overlay_last,overlay_before;
-static void overlay_mark(int x,int y,int w,int h){
+/* owned: the frame painted every pixel of the rectangle from its own model, whatever stock had drawn there (the
+   four-deck band and side column, a DECK 3/4 half): nothing of stock's shows in it (xz_mods_overlay_owned_v1). */
+static void overlay_mark_as(int x,int y,int w,int h,int owned){
     if(w<=0||h<=0)return;
     int64_t x1=x,y1=y,x2=(int64_t)x+(int64_t)w-1,y2=(int64_t)y+(int64_t)h-1;
     if(x2<0||y2<0||x1>=800||y1>=480)return;
     struct xz_mods_rect r={(int32_t)(x1<0?0:x1),(int32_t)(y1<0?0:y1),(int32_t)(x2>799?799:x2),(int32_t)(y2>479?479:y2)};
     if(r.x1>r.x2||r.y1>r.y2)return;
     if(overlay_now.count>=XZ_MODS_OVERLAY_RECTS){overlay_now.extent=0;return;}
+    if(owned)overlay_now.owned|=1u<<overlay_now.count;
     overlay_now.rect[overlay_now.count++]=r;
 }
+static void overlay_mark(int x,int y,int w,int h){overlay_mark_as(x,y,w,h,0);}
 static void overlay_mark_keys(const uint16_t *pixels,uint32_t stride,int theme){
     struct xz_key_strip_box box;
     for(int d=0;d<2;d++)if(xz_key_strip_area(pixels,stride,theme,d,&box))overlay_mark(box.x,box.y,box.w,box.h);
@@ -5107,13 +5118,16 @@ static void overlay_mark_picker(void){
 }
 /* The four-deck band and side column, or in 2 DECKS the halves of the sides on DECK 3 or 4. */
 static void overlay_mark_mixer(int layout,unsigned pair){
+    /* The band, a half and the column are cleared and drawn whole from the mods' own model on every paint
+       (ui/classic_mixer.c, ui/classic_column.c; ui/test_classic_mixer_runtime.c paints each over two different
+       stock frames and compares): stock's deck panels under them never show. */
     if(layout!=XZ_LAYOUT_TWO){
-        overlay_mark(0,XZ_CLASSIC_HALF_PANEL_Y,800,480-XZ_CLASSIC_HALF_PANEL_Y);
-        overlay_mark(XZ_CLASSIC_COLUMN_X,XZ_CLASSIC_COLUMN_Y,XZ_CLASSIC_COLUMN_W,XZ_CLASSIC_COLUMN_H);
+        overlay_mark_as(0,XZ_CLASSIC_HALF_PANEL_Y,800,480-XZ_CLASSIC_HALF_PANEL_Y,1);
+        overlay_mark_as(XZ_CLASSIC_COLUMN_X,XZ_CLASSIC_COLUMN_Y,XZ_CLASSIC_COLUMN_W,XZ_CLASSIC_COLUMN_H,1);
     }else for(int side=0;side<2;side++){
         if(!(pair>>side&1u))continue;
-        overlay_mark(xz_classic_half_panel_x(side),XZ_CLASSIC_HALF_PANEL_Y,400,480-XZ_CLASSIC_HALF_PANEL_Y);
-        overlay_mark(XZ_CLASSIC_COLUMN_X,xz_classic_column_half_y(side),XZ_CLASSIC_COLUMN_W,xz_classic_column_half_h(side));
+        overlay_mark_as(xz_classic_half_panel_x(side),XZ_CLASSIC_HALF_PANEL_Y,400,480-XZ_CLASSIC_HALF_PANEL_Y,1);
+        overlay_mark_as(XZ_CLASSIC_COLUMN_X,xz_classic_column_half_y(side),XZ_CLASSIC_COLUMN_W,xz_classic_column_half_h(side),1);
     }
 }
 static void badge(uint16_t *pixels, uint32_t stride) {
@@ -5573,7 +5587,7 @@ __attribute__((visibility("default"))) void xz_mods_native_frame_v1(const uint16
 /* Publishes this frame's marks once it drew; a frame that drew nothing leaves the last ones standing. */
 static void overlay_commit(void){overlay_before=overlay_last;overlay_last=overlay_now;}
 static int render_mods_frame(uint16_t *pixels,uint32_t width,uint32_t height,uint32_t stride,const struct xz_vj_connection_v1 *connection){
-    overlay_now.extent=overlay_now.count=0;
+    overlay_now.extent=overlay_now.count=0;overlay_now.owned=0;
     int drawn=render_mods_frame_mode(pixels,width,height,stride,connection,0);
     if(drawn)overlay_commit();
     return drawn;
@@ -5589,6 +5603,14 @@ __attribute__((visibility("default"))) int xz_mods_overlay_rects_v1(struct xz_mo
         if(n>=capacity)return -1;
         out[n++]=r;
     }
+    return n;
+}
+/* Of the rectangles above, those the last frame painted whole and will paint whole again (mods_bridge.h): a stock
+   flip that lies inside one shows nothing of stock's. Same thread as the render, like the rectangles. */
+__attribute__((visibility("default"))) int xz_mods_overlay_owned_v1(struct xz_mods_rect *out,int capacity){
+    if(!out||capacity<=0||!overlay_last.extent||!overlay_before.extent)return 0;
+    int n=0;
+    for(int i=0;i<overlay_last.count&&n<capacity;i++)if(overlay_last.owned>>i&1u)out[n++]=overlay_last.rect[i];
     return n;
 }
 /* Stem rows, four lanes or a DECK 3/4 half replace part of the stock waveform surface (native_wave_runtime.c). */
@@ -5643,13 +5665,16 @@ __attribute__((visibility("default"))) int xz_mods_render_v1(uint16_t *pixels,ui
             pixels+(y+XZ_STOCK_COUNTER_Y)*(size_t)stride+d*400,400*sizeof *pixels);
     }
     pthread_mutex_unlock(&stock_counter_mutex);
-    overlay_now.extent=overlay_now.count=0;
+    overlay_now.extent=overlay_now.count=0;overlay_now.owned=0;
     int drawn=render_mods_frame_mode(pixels,width,height,stride,connection,0);
     /* Even an idle/busy renderer must publish freshly captured native error pixels. */
     for(unsigned d=0;d<2;d++)if(mask&(1u<<d))for(unsigned y=0;y<XZ_STOCK_COUNTER_H;y++)
         memcpy(pixels+(y+XZ_STOCK_COUNTER_Y)*(size_t)stride+d*400,saved[d]+y*400,400*sizeof *pixels);
     if(stock_dialog_up())return 0;
     if(!drawn){overlay_now.extent=1;overlay_now.count=0;}
+    /* A deck's counter error is stock's own picture, put back over whatever the frame painted there: no rectangle
+       of this frame is the mods' alone. */
+    overlay_now.owned=0;
     if(overlay_now.extent)for(unsigned d=0;d<2;d++)if(mask&(1u<<d))
         overlay_mark((int)(d*XZ_STOCK_COUNTER_W),XZ_STOCK_COUNTER_Y,XZ_STOCK_COUNTER_W,XZ_STOCK_COUNTER_H);
     overlay_commit();

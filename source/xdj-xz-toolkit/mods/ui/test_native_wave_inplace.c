@@ -24,6 +24,12 @@ static int render(void *context,uint16_t *out,size_t count,size_t stride,int wid
 }
 static void tint(uint16_t *p,uint32_t count){style_calls++;for(uint32_t i=0;i<count;i++)p[i]^=0x0421;}
 static void mark(uint16_t *p,uint32_t count){after_calls++;assert(count==XZ_NATIVE_WAVE_PIXELS);p[0]=0xfeed;p[count-1]=0xfeed;}
+/* The DECK 3/4 pass of a four-deck frame: writes that depend on what the lane move left under them. */
+static int four_calls;static const uint16_t *four_saw;
+static void four_lanes(uint16_t *p,uint32_t count){
+    four_calls++;four_saw=p;assert(count==XZ_NATIVE_WAVE_PIXELS);
+    for(uint32_t i=0;i<count;i+=7)p[i]=(uint16_t)(p[i]*3u+(i&0xffu));
+}
 static struct xz_native_wave_scene scene(void){
     return (struct xz_native_wave_scene){1,0,0x4d200c,0x4d1f30,0x1fc2fc,0x1fdbe4,
         2,1,100,200,536,268,9,0x41000000,131,18,667,286,1};
@@ -115,6 +121,33 @@ int main(void){
         assert(!xz_native_wave_finish_styled_after(&pair,&s,7,200,scratch,XZ_NATIVE_WAVE_PIXELS,render,NULL,NULL,XZ_STEM_LAYOUT_COUNT,NULL));
         assert(!memcmp(surface,before,sizeof before));
     }
+    /* Four decks (xz_native_wave_finish_four): the lanes move and the DECK 3/4 pass and the theme pass run on stock's
+       surface itself. The same pixels as the route through the scratch, in every lane order, with and without the
+       second pass, and no whole-surface copy: the scratch is never written. A bad order moves nothing. */
+    unsigned four=0;
+    for(int order=0;order<XZ_FOUR_ORDER_COUNT;order++)for(int style=0;style<2;style++){
+        struct xz_native_wave_scene s=scene();
+        stock();
+        memcpy(expect,surface,sizeof expect);
+        assert(xz_four_layout_pixels(expect,XZ_NATIVE_WAVE_PIXELS,536,order));
+        four_lanes(expect,XZ_NATIVE_WAVE_PIXELS);
+        if(style)for(unsigned i=0;i<XZ_NATIVE_WAVE_PIXELS;i++)expect[i]^=0x0421;
+        style_calls=0;four_calls=0;
+        assert(xz_native_wave_capture(&pair,&s,0x1fd058,7,surface,1072));
+        assert(xz_native_wave_finish_four(&pair,&s,7,200,scratch,XZ_NATIVE_WAVE_PIXELS,order,four_lanes,style?tint:NULL));
+        assert(four_calls==1&&style_calls==style&&four_saw==surface&&!pair.captured);
+        assert(!memcmp(surface,expect,sizeof expect));guards();
+        if(!scratch_untouched()){fprintf(stderr,"FAIL four decks, order %d: the frame went through the scratch (two whole-surface copies)\n",order);assert(0);}
+        four++;
+    }
+    {
+        struct xz_native_wave_scene s=scene();static uint16_t before[XZ_NATIVE_WAVE_PIXELS];
+        stock();memcpy(before,surface,sizeof before);four_calls=0;
+        assert(xz_native_wave_capture(&pair,&s,0x1fd058,7,surface,1072));
+        assert(!xz_native_wave_finish_four(&pair,&s,7,200,scratch,XZ_NATIVE_WAVE_PIXELS,XZ_FOUR_ORDER_COUNT,four_lanes,tint));
+        assert(!four_calls&&!memcmp(surface,before,sizeof before)&&scratch_untouched());
+    }
+    printf("PASS four decks in place: %u frames pixel-identical to the scratch route with no whole-surface copy\n",four);
     printf("PASS stem rows in place: %u layouts pixel-identical to the scratch route with no whole-surface copy, %u themed or overlaid frames still through the scratch, a declining renderer and a changed identity leave stock's pixels untouched\n",
         in_place,through_scratch);
     return 0;

@@ -24,7 +24,7 @@ assert "#define XZ_PRESENT_LATE_DEFAULT_US" not in hook, "the hook defines its o
 assert '#include "xz_present_admit.h"' in hook
 assert "xz_display_threads_quiesce(" in hook, "display threads do not quiesce cleanly in Classic mode"
 assert "xz_next_present_project(" in hook, "next_present does not use O(1) projection"
-assert "if (!overlay_is_active()) return;" in hook, "xz_stock_breath still sleeps on gui_task in Classic mode"
+assert "stock_flipped_ms" in hook and "XZ_STOCK_BREATH_FLIP_MS" in hook, "xz_stock_breath still sleeps on gui_task in Classic mode"
 assert "xz_wake_wait(&overlay_wake" in hook, "framebuffer_presenter does not sleep lock-free in Classic mode"
 
 test = r'''

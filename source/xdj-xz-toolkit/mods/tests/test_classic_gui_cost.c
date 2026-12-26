@@ -18,9 +18,9 @@ enum { VSYNC_PROBING, VSYNC_LOCKED, VSYNC_UNAVAILABLE };
 static volatile uint32_t flip_count,filmstrip_draw_count,tick_count,preview_draw_count,preview_frame_count,framebuffer_present_count;
 static volatile uint32_t vsync_state=VSYNC_LOCKED,vsync_count,present_late_count,present_timer_ticks,present_missed_vsync,present_skipped;
 static volatile uint32_t classic_paints,classic_patches,classic_restores,classic_touched,classic_paint_us,classic_paint_max_us;
-static volatile uint32_t classic_whole,classic_flip_us,classic_flip_max_us;
+static volatile uint32_t classic_whole,classic_flip_us,classic_flip_max_us,classic_hidden,classic_clipped;
 static uint32_t present_late_limit_us,stock_frame_floor_us;
-static volatile uint32_t present_late_admitted,present_late_admit_max_us,stock_breaths,present_hist[5];
+static volatile uint32_t present_late_admitted,present_late_admit_max_us,stock_breaths,stock_breaths_spared,present_hist[5];
 static struct timeval stats_window_started;
 static float present_interval_min_ms,present_interval_max_ms,latest_scroll_px_f;
 static uint16_t preview_width,preview_height,asset_width,asset_height;
@@ -59,6 +59,14 @@ int main(void){
  second();assert(!strcmp(field("classic_flip"),"0/0"));
  assert(!strcmp(field("classic_wave"),"0/0/0/0")&&!strcmp(field("classic_refresh"),"0/0/0/0/0"));
  assert(!strcmp(field("classic_master"),"0/0")&&!strcmp(field("classic_whole"),"0"));
+ assert(!strcmp(field("classic_hidden"),"0/0"));
+ /* Stock flips dropped inside a rectangle the mods own, and those cut down to what shows: per window. */
+ classic_hidden=118;classic_clipped=4;second();assert(!strcmp(field("classic_hidden"),"118/4"));
+ second();assert(!strcmp(field("classic_hidden"),"0/0"));
+ /* The event-loop rests stock was spared while it published CLASSIC frames, beside the ones it took. */
+ stock_breaths=2;stock_breaths_spared=47;second();
+ assert(!strcmp(field("stock_breaths"),"2")&&!strcmp(field("breaths_spared"),"47"));
+ second();assert(!strcmp(field("stock_breaths"),"0")&&!strcmp(field("breaths_spared"),"0"));
  assert(reported[reported_length-1]=='\n');
  /* Each window shows what happened in it: the paints' time is cleared, the mods' running counters are differenced. */
  second();assert(!strcmp(field("classic_paint_us"),"0")&&!strcmp(field("classic_paint_max_us"),"0"));
@@ -104,6 +112,7 @@ int main(void){
  present_interval_min_ms=present_interval_max_ms=999.99f;
  wave[1]+=9999;wave[2]+=999999;wave[3]=999999;wave[4]+=999999;refresh[2]+=9999;refresh[3]+=999999;refresh[4]+=9999;refresh[5]+=999999;refresh[6]+=9999;
  refresh[7]+=9999;refresh[8]+=9999;refresh[9]+=9999;refresh[10]+=9999;classic_whole=9999;classic_flip_us=classic_flip_max_us=999999;
+ classic_hidden=classic_clipped=9999;stock_breaths_spared=9999;
  second();
  assert(reported_length<REPORT_TEXT-100&&reported[reported_length-1]=='\n');
  assert(!strcmp(field("classic_wave"),"9999/999999/999999/999999")&&!strcmp(field("classic_refresh"),"9999/999999/9999/999999/9999"));

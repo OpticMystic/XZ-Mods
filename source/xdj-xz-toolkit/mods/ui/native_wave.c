@@ -84,12 +84,14 @@ int xz_native_wave_finish_four(struct xz_native_wave_pair *p,const struct xz_nat
                          xz_native_wave_style extra,xz_native_wave_style style) {
     struct xz_native_wave_pair saved;
     if(!p || !claim(p,s,thread,hw,scratch,count,&saved) || !extra)return 0;
-    size_t bytes=XZ_NATIVE_WAVE_PIXELS*sizeof(*scratch);
-    memcpy(scratch,saved.pixels,bytes);
-    if(!xz_four_layout_pixels(scratch,XZ_NATIVE_WAVE_PIXELS,536,order))return 0;
-    extra(scratch,XZ_NATIVE_WAVE_PIXELS);
-    if(style)style(scratch,XZ_NATIVE_WAVE_PIXELS);
-    memcpy(saved.pixels,scratch,bytes);
+    /* In place, inside stock's own waveform draw on its interface thread: the lane move is directional and needs no
+       second buffer (wave_viewport.c), it refuses a bad order before it moves a pixel, and the two passes after it
+       cannot decline. Until 2026-12-26 every four-deck frame went out to the scratch and back, two whole-surface
+       copies (574 KiB a frame) the unmodded player never makes; the passes run over one buffer either way, so the
+       pixels are the same (ui/test_native_wave_inplace.c). The scratch is still checked by claim() and left alone. */
+    if(!xz_four_layout_pixels(saved.pixels,XZ_NATIVE_WAVE_PIXELS,536,order))return 0;
+    extra(saved.pixels,XZ_NATIVE_WAVE_PIXELS);
+    if(style)style(saved.pixels,XZ_NATIVE_WAVE_PIXELS);
     return 1;
 }
 int xz_native_wave_finish_pair(struct xz_native_wave_pair *p,const struct xz_native_wave_scene *s,

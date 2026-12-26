@@ -30,8 +30,9 @@ static struct xz_extra_decks fixture;
 static unsigned holds;
 static struct xz_extra_column columns[3000];
 
+static unsigned guarded_reads; /* each is a pipe write and a read on the unit (runtime.c xz_read_memory) */
 int xz_read_memory(uint32_t address,void *out,size_t size){
- uint32_t v;
+ uint32_t v;guarded_reads++;
  if(size==64&&address==GR){
   uint32_t values[16]={0};values[0]=536|(268u<<16);values[2]=9;values[6]=0x41000000u;values[7]=HW;
   values[12]=131;values[13]=18;values[14]=667;values[15]=286;memcpy(out,values,64);return 0;
@@ -135,8 +136,23 @@ int main(void){
 
  /* Both native, route down and up: the stock frame, nothing published. */
  sides(0,0,0);frame(1000);assert(xz_native_two_pair()==0&&stock_rows(0,267));
- /* No style, no rows, no notice: the transaction leaves stock alone (route up still admits the scene). */
+ /* Decks 3 and 4 running, both sides on decks 1 and 2, no style, no rows: nothing of the mods' is drawn in this
+    window, so the frame asks nothing of the player. Before 2026-12-26 the route being up made each waveform frame
+    look at the play scene at its lock and at its unlock (16 guarded reads here, 34 with the stock-window
+    observations) and capture the surface, to leave stock's frame as it was. */
  sides(1,0,0);frame(1600);assert(xz_native_two_pair()==0&&stock_rows(0,267));
+ {
+  unsigned reads=guarded_reads,asks=dialog_asks,captures=xz_inline_proof_v1.captures;
+  for(unsigned t=1616;t<1616+10*16;t+=16){frame(t);assert(stock_rows(0,267));}
+  if(guarded_reads!=reads||dialog_asks!=asks){
+   fprintf(stderr,"FAIL route up, both sides native: %u guarded reads and %u stock-window asks in 10 waveform frames (0 expected)\n",guarded_reads-reads,dialog_asks-asks);assert(0);
+  }
+  assert(xz_inline_proof_v1.captures==captures&&xz_native_two_pair()==0&&xz_native_four_order()==-1);
+  /* A side goes to DECK 3: the next frame looks at the scene and draws its half; back on DECK 1: nothing again. */
+  sides(1,1,0);reads=guarded_reads;frame(1800);assert(guarded_reads>reads&&xz_native_two_pair()==1u&&lane_in(0,132,0xf800));
+  sides(1,0,0);frame(1816);reads=guarded_reads;frame(1832);assert(guarded_reads==reads&&stock_rows(0,267));
+  reads=guarded_reads;assert(xz_native_two_pair()==0&&guarded_reads==reads); /* and the overlay's question reads nothing */
+ }
  /* Left on DECK 3: rows 0..131 are DECK 3's whole lane (red playhead: playing), the right half stock. */
  sides(1,1,0);frame(2200);
  assert(xz_native_two_pair()==1u&&lane_in(0,132,0xf800)&&stock_rows(132,267));
@@ -211,5 +227,43 @@ int main(void){
   for(uintptr_t w=0x7000;w<0x7040;w+=4)assert(unlock_hook((void*)w)==0);
   other_window=0;assert(dialog_asks==asked);}
  puts("PASS an unrelated window's unlock asks nothing about stock windows");
+
+ /* 4 DECKS. The card (route_card.h) stands in the lanes of decks 3 and 4 only while they are down, and for the
+    READY hold and wipe when they come up under it. With them up there is no card: their lanes show and nothing is
+    published for touch. Until 2026-12-26 a frame with the route up left the card's input zeroed, which is state
+    NO_ENGINE: every live four-deck frame drew "FOUR DECKS ARE NOT AVAILABLE / Decks 3 and 4 are not running on this
+    player." over two running decks (owner's photo, 2026-12-26), and the published card took their lanes' touch. */
+ {
+  struct xz_four_layout g;assert(xz_four_layout_get(XZ_FOUR_STACKED,&g));
+  /* The view chosen with decks 3 and 4 already running. */
+  layout=XZ_LAYOUT_TWO;sides(1,0,0);frame(20000);
+  layout=XZ_LAYOUT_FOUR;
+  for(unsigned t=20016;t<20016+2000;t+=16){
+   frame(t);
+   if(xz_native_four_card()){fprintf(stderr,"FAIL 4 DECKS, route up: a card is published at %u ms: word %u, state %d\n",t,xz_native_four_card(),XZ_NATIVE_CARD_STATE(xz_native_four_card()));assert(0);}
+   assert(xz_native_four_order()==XZ_FOUR_STACKED);
+   assert(lane_in(g.lane_y[2],XZ_FOUR_LANE_HEIGHT,0xf800)&&lane_in(g.lane_y[3],XZ_FOUR_LANE_HEIGHT,0xffff));
+  }
+  static uint16_t live[536*268];memcpy(live,surface,sizeof live);
+  /* The route goes down: the card, in the state the connector reports, published for touch. */
+  sides(0,0,0);frame(23000);frame(23016);
+  uint32_t word=xz_native_four_card();
+  assert((word&XZ_NATIVE_CARD_SHOWN)&&!(word&XZ_NATIVE_CARD_SUCCESS)&&XZ_NATIVE_CARD_STATE(word)==XZ_EXTRA_ROUTE_NOT_DETECTED);
+  assert(XZ_NATIVE_CARD_ORDER(word)==XZ_FOUR_STACKED&&memcmp(live,surface,sizeof live));
+  assert(!lane_in(g.lane_y[3],XZ_FOUR_LANE_HEIGHT,0xffff));
+  /* It comes up under the card: READY for the hold and the wipe, then the lanes again and no card. */
+  sides(1,0,0);frame(23032);word=xz_native_four_card();
+  assert((word&XZ_NATIVE_CARD_SHOWN)&&(word&XZ_NATIVE_CARD_SUCCESS)&&XZ_NATIVE_CARD_STATE(word)==XZ_EXTRA_ROUTE_READY);
+  unsigned gone=0;
+  for(unsigned t=23048;t<23032+3000;t+=16){frame(t);if(!gone&&!xz_native_four_card())gone=t;else if(gone)assert(!xz_native_four_card());}
+  assert(gone>=23032+XZ_ROUTE_CARD_READY_HOLD_MS&&gone<=23032+XZ_ROUTE_CARD_READY_HOLD_MS+XZ_ROUTE_CARD_WIPE_MS+32);
+  assert(lane_in(g.lane_y[2],XZ_FOUR_LANE_HEIGHT,0xf800)&&lane_in(g.lane_y[3],XZ_FOUR_LANE_HEIGHT,0xffff));
+  /* MIXER order, and minutes later: the same. */
+  layout=XZ_LAYOUT_MIXER;assert(xz_four_layout_get(XZ_FOUR_MIXER,&g));
+  frame(300000);frame(300016);
+  assert(!xz_native_four_card()&&lane_in(g.lane_y[2],XZ_FOUR_LANE_HEIGHT,0xf800)&&lane_in(g.lane_y[3],XZ_FOUR_LANE_HEIGHT,0xffff));
+  layout=XZ_LAYOUT_TWO;sides(0,0,0);frame(300032);assert(!xz_native_four_card());
+ }
+ puts("PASS 4 DECKS: no card and nothing published for touch while decks 3 and 4 run, the card while they are down, READY hold and wipe when they come up");
  return 0;
 }

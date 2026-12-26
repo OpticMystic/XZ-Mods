@@ -20,10 +20,18 @@
  *    pays; the controls' own content (REC time, metrics, a notice, the key readout) moves far slower than that.
  *  - After a paint, painted rectangles outside the stock region are copied on their own (BLIT, no wait). Large
  *    ones (the four-deck mixer) at most once a PERIOD, unless the set of rectangles changed.
- *  - The first flip after MODERN, MODS or VJ content was on the panel publishes the whole surface once. */
+ *  - The first flip after MODERN, MODS or VJ content was on the panel publishes the whole surface once.
+ *  - A rectangle the mods own (xz_mods_overlay_owned_v1: the four-deck band and side column, a DECK 3/4 half) is
+ *    painted whole on every paint, over stock's deck panels, which stock goes on drawing underneath: both time
+ *    counters every frame. Until 2026-12-26 each of those flips counted as "touching a control" and repainted every
+ *    control first: two or more full paints in every 16 ms frame with four decks (120 a second in
+ *    tests/test_classic_flip.c, against 10 with two), each with its surface lock, model reads and patches. Such a
+ *    flip shows nothing of stock's, so it is dropped: no paint, no copy. The owned rectangles are repainted and
+ *    copied every OWNED period instead, which is how often they reached the panel before. */
 #define XZ_CLASSIC_FLIP_PERIOD_MS 33u
 #define XZ_CLASSIC_FLIP_IDLE_MS 100u   /* unasked repaints while the panel is not touched */
 #define XZ_CLASSIC_FLIP_ACTIVE_MS 500u /* after a touch event the controls repaint at PERIOD: press feedback */
+#define XZ_CLASSIC_FLIP_OWNED_MS 33u   /* while the mods own a rectangle: its clocks and playheads move every frame */
 #define XZ_CLASSIC_FLIP_SMALL_PIXELS 16384 /* the top band (800x18) and each key box: always copied */
 #define XZ_CLASSIC_SURFACE_W 800
 #define XZ_CLASSIC_SURFACE_H 480
@@ -34,6 +42,7 @@ struct xz_classic_flip {
     int count;               /* rectangles of the last paint; -1 unknown */
     int retired_count;       /* unblitted rectangles dropped by the latest paint: copy once to clear ghosts */
     uint32_t unblitted;      /* bit i: rect[i] has painted/restored pixels not yet blitted to front */
+    uint32_t owned;          /* bit i: rect[i] is the mods' alone, painted whole by the last paint */
     int painted;             /* the last attempt painted and nothing invalidated it since */
     int publish_all;         /* large rectangles must be copied with the next paint */
     uint32_t painted_ms, published_ms;
@@ -98,6 +107,7 @@ static inline int xz_classic_flip_paints(const struct xz_classic_flip *s, const 
  * old rectangles and tries again on the next flip, which then publishes everything the mods paint. */
 static inline void xz_classic_flip_paint_done(struct xz_classic_flip *s, int drawn, const struct xz_mods_rect *rect,
                                               int count, uint32_t now_ms) {
+    s->owned = 0; /* xz_classic_flip_own names them again after a paint whose rectangles are known */
     if (!drawn) { s->painted = 0; s->publish_all = 1; return; }
     if (count < 0 || count > XZ_MODS_OVERLAY_RECTS || (count > 0 && !rect)) {
         s->count = -1;
@@ -146,6 +156,46 @@ static inline void xz_classic_flip_paint_done(struct xz_classic_flip *s, int dra
     s->unblitted = clean_count ? ((1u << clean_count) - 1u) : 0u;
     s->painted = 1;
     s->painted_ms = now_ms;
+}
+/* After xz_classic_flip_paint_done: which of the paint's rectangles the mods own (count <= 0: none). A rectangle
+ * counts only when the paint reported it with the same bounds. */
+static inline void xz_classic_flip_own(struct xz_classic_flip *s, const struct xz_mods_rect *owned, int count) {
+    s->owned = 0;
+    if (!s->painted || s->count < 0 || !owned) return;
+    for (int k = 0; k < count && k < XZ_MODS_OVERLAY_RECTS; ++k) {
+        struct xz_mods_rect r = owned[k];
+        if (!xz_rect_clamp(&r)) continue;
+        for (int i = 0; i < s->count; ++i)
+            if (xz_rect_holds(&s->rect[i], &r) && xz_rect_holds(&r, &s->rect[i])) s->owned |= 1u << i;
+    }
+}
+/* What is left of a stock region once the rectangles the mods own are taken out of it: 0 nothing (the region lies
+ * inside one), 1 the region as it was, 2 a smaller *region. An owned rectangle is taken out only where that leaves
+ * one rectangle: it spans the region's width from its top or bottom edge, or its height from its left or right
+ * edge. Anything else keeps the region, and the flip repaints first as before. */
+static inline int xz_classic_flip_outside(const struct xz_classic_flip *s, struct xz_mods_rect *region) {
+    int changed = 0;
+    if (!region || !xz_rect_valid(region) || !s->painted || s->count < 0 || s->retired_count > 0) return 1;
+    if (region->x1 < 0 || region->y1 < 0 || region->x2 >= XZ_CLASSIC_SURFACE_W || region->y2 >= XZ_CLASSIC_SURFACE_H)
+        return 1; /* not a region of this panel: DirectFB's own clipping decides */
+    for (int i = 0; i < s->count; ++i) {
+        const struct xz_mods_rect *o = &s->rect[i];
+        if (!(s->owned >> i & 1u) || !xz_rect_meets(region, o)) continue;
+        if (xz_rect_holds(o, region)) return 0;
+        if (o->x1 <= region->x1 && o->x2 >= region->x2) {
+            if (o->y1 <= region->y1) { region->y1 = o->y2 + 1; changed = 1; }
+            else if (o->y2 >= region->y2) { region->y2 = o->y1 - 1; changed = 1; }
+        } else if (o->y1 <= region->y1 && o->y2 >= region->y2) {
+            if (o->x1 <= region->x1) { region->x1 = o->x2 + 1; changed = 1; }
+            else if (o->x2 >= region->x2) { region->x2 = o->x1 - 1; changed = 1; }
+        }
+    }
+    return changed ? 2 : 1;
+}
+/* The repaint period with the last paint's rectangles: OWNED while the mods own one, else xz_classic_flip_period. */
+static inline uint32_t xz_classic_flip_cadence(const struct xz_classic_flip *s, uint32_t now_ms, uint32_t input_ms) {
+    uint32_t period = xz_classic_flip_period(now_ms, input_ms);
+    return s->painted && s->owned && period > XZ_CLASSIC_FLIP_OWNED_MS ? XZ_CLASSIC_FLIP_OWNED_MS : period;
 }
 /* The painted rectangles to copy after the stock region (NULL: the whole surface went out). */
 static inline int xz_classic_flip_extras(struct xz_classic_flip *s, const struct xz_mods_rect *region, uint32_t now_ms,

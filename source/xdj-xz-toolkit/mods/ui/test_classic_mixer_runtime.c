@@ -116,6 +116,23 @@ int main(void){
  for(int y=0;y<XZ_CLASSIC_HALF_PANEL_Y;y++)for(int x=0;x<800;x++)
   if(!(x<XZ_CLASSIC_COLUMN_X+XZ_CLASSIC_COLUMN_W&&y>=XZ_CLASSIC_COLUMN_Y&&y<XZ_CLASSIC_COLUMN_Y+XZ_CLASSIC_COLUMN_H))
    assert(pixels[y*800+x]==pair_base[y*800+x]);
+ /* Inside those bounds every pixel is the mods' own, whatever stock had drawn there: the same frame over another
+    stock picture is the same band and column, live and with decks 3 and 4 NOT CONNECTED. That is what lets the
+    receiver drop stock's flips under them (xz_mods_overlay_owned_v1, xz_classic_flip.h). */
+ {
+  static uint16_t other[800*480];
+  for(int down=0;down<2;down++){
+   fixture_extra.route_up=!down;
+   pair_fill(pixels);assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,1900,keys));
+   for(unsigned i=0;i<800*480;i++)other[i]=(uint16_t)~pair_base[i];
+   assert(xz_classic_mixer_runtime_frame(other,800,800*480,1,0,1900,keys));
+   for(int y=0;y<480;y++)for(int x=0;x<800;x++){
+    int owned=y>=XZ_CLASSIC_HALF_PANEL_Y||(x<XZ_CLASSIC_COLUMN_X+XZ_CLASSIC_COLUMN_W&&y>=XZ_CLASSIC_COLUMN_Y&&y<XZ_CLASSIC_COLUMN_Y+XZ_CLASSIC_COLUMN_H);
+    if(owned&&other[y*800+x]!=pixels[y*800+x]){fprintf(stderr,"FAIL four decks (route %s): stock shows through the band or column at %d,%d\n",down?"down":"up",x,y);assert(0);}
+   }
+  }
+  fixture_extra.route_up=1;
+ }
  fixture_layout=XZ_LAYOUT_TWO;
  /* Left on DECK 3: exactly its column half and its panel. */
  pair_fill(pixels);
@@ -123,6 +140,12 @@ int main(void){
  assert(xz_classic_mixer_runtime_pair()==1u&&xz_classic_mixer_runtime_visible()&&!active_holds&&acquires==releases);
  assert(pair_changed(pixels,1u)>50000);
  memcpy(pair_plain,pixels,sizeof pair_plain);
+ /* A half is the mods' alone as well: the same half over another stock picture. */
+ {
+  static uint16_t other[800*480];for(unsigned i=0;i<800*480;i++)other[i]=(uint16_t)~pair_base[i];
+  assert(xz_classic_mixer_runtime_pair_frame(other,800,800*480,1,0,2000,keys,1u));
+  for(int y=0;y<480;y++)for(int x=0;x<800;x++)if(in_half(0,x,y))assert(other[y*800+x]==pair_plain[y*800+x]);
+ }
  /* The wave painted both sides, the snapshot says only the left: only the left is drawn. */
  pair_fill(pixels);assert(xz_classic_mixer_runtime_pair_frame(pixels,800,800*480,1,0,2010,keys,3u));
  assert(xz_classic_mixer_runtime_pair()==1u&&pair_changed(pixels,1u)>50000);
@@ -168,6 +191,11 @@ int main(void){
   else if(pixels[y*800+x]==(uint16_t)(pair_plain[y*800+x]^0x0841))themed++;
  }
  assert(themed>50000);
+ {  /* and under a theme */
+  static uint16_t other[800*480];for(unsigned i=0;i<800*480;i++)other[i]=(uint16_t)~pair_base[i];
+  assert(xz_classic_mixer_runtime_pair_frame(other,800,800*480,1,0,2110,keys,1u));
+  for(int y=0;y<480;y++)for(int x=0;x<800;x++)if(in_half(0,x,y))assert(other[y*800+x]==pixels[y*800+x]);
+ }
  fixture_theme=0;
  assert(!active_holds&&acquires==releases);
  puts("PASS 2 DECKS pair frame: only halves both the wave and the snapshot put on DECK 3/4, repaint when a half goes back, route loss / not eligible / caution / four-deck hide, theme map with boxes kept, holds balanced");
