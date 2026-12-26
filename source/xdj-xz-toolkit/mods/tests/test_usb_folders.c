@@ -433,7 +433,7 @@ int main(int argc,char **argv) {
  pthread_mutex_lock(&mutex);
  {struct xz_shell_deck was[XZ_SHELL_DECKS];memcpy(was,model.deck,sizeof was);
   for(int d=0;d<XZ_SHELL_DECKS;d++){model.deck[d].known|=K(MASTER)|K(BPM);model.deck[d].bpm_x100=10000+1000*d;model.deck[d].master=d==2;}
-  memset(&shell.filter,0,sizeof shell.filter);
+  struct xz_shell kept=shell;xz_shell_init(&shell);
   shell.filter.bpm=XZ_SHELL_FILTER_BPM_MASTER;shell.filter.bpm_spread=6;shell.filter.key_no=15;shell.filter.rating_min=4;shell.filter.rating_exact=1;
   notice_text[0]=0;browse_action(1,XZ_SHELL_BROWSE_FILTER);
   assert(active_filter.on&&active_filter.bpm_min_x100==11400&&active_filter.bpm_max_x100==12600&&!notice_text[0]);
@@ -441,7 +441,7 @@ int main(int argc,char **argv) {
   model.deck[2].master=0;browse_action(1,XZ_SHELL_BROWSE_FILTER);
   assert(active_filter.on&&!active_filter.bpm_max_x100&&active_filter.rating_exact&&!strcmp(notice_text,"NO MASTER DECK: BPM FILTER OFF"));
   browse_action(0,XZ_SHELL_BROWSE_FILTER);assert(!active_filter.on&&!active_filter.rating_min&&!active_filter.master_key[0]);
-  memset(&shell.filter,0,sizeof shell.filter);memcpy(model.deck,was,sizeof was);notice_text[0]=0;}
+  shell=kept;memcpy(model.deck,was,sizeof was);notice_text[0]=0;}
  pthread_mutex_unlock(&mutex);
  puts("PASS TRACK FILTER in the runtime: DECK 3 as the master, a chosen key and an exact rating reach the worker's filter; off clears it");
  /* capabilities: nothing to filter, no edits written to a stick without a library */
