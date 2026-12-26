@@ -205,12 +205,13 @@ void xz_four_number_box(struct xz_canvas c,int x,int y,unsigned number){
    while that side's controls drive the deck. more adds the arrow that says touching the lane opens the
    deck's detail. Returns the width from x 3. */
 static int tag(struct xz_canvas c,unsigned number,int lit,int more){
- int x=3+XZ_FOUR_NUMBER_BOX+1,w=xz_text_width(c,"DECK",1,12)+10+(more?7:0);
+ const char *word=xz_l10n_authored("DECK");
+ int x=3+XZ_FOUR_NUMBER_BOX+1,w=xz_text_width(c,word,1,12)+10+(more?7:0);
  uint32_t ink=lit?0x0a1626:0xb4bcc4;
  xz_four_number_box(c,3,2,number);
  if(lit)xz_rect(c,x,2,w,13,0x9cc8ff);
  else{xz_rect(c,x,2,w,13,0x1c2632);xz_border(c,x,2,w,13,0x55606c);}
- xz_text(c,x+5,4,xz_l10n_authored("DECK"),1,12,ink);
+ xz_text(c,x+5,4,word,1,12,ink);
  if(more)for(int i=0;i<4;i++)xz_rect(c,x+w-9+i,5+i,1,7-2*i,ink);
  return x-3+w;
 }
@@ -245,8 +246,9 @@ static void readout(struct xz_canvas c,unsigned number,const struct xz_extra_dec
   int w=xz_text_width(c,key,1,20);
   if(right-w>=left){xz_text(c,right-w,21,key,1,20,xz_extra_key_ink(d,INK));right-=w+6;}
  }
- if((d->known&K(SOURCE))&&(d->source==1||d->source==2)){
-  const char *usb=d->source==1?"USB1":"USB2";int w=xz_text_width(c,usb,1,8);
+ int phys=d->physical_source?d->physical_source:d->source;
+ if((d->known&K(SOURCE))&&(phys==1||phys==2)){
+  const char *usb=phys==1?"USB1":"USB2";int w=xz_text_width(c,usb,1,8);
   if(right-w>=left)xz_text(c,right-w,21,usb,1,8,LABEL);
  }
  /* Line 3: REMAIN or TIME and A.CUE, as the native panel labels them; tempo, its range (or TEMPO RESET) and MT. */
@@ -321,23 +323,37 @@ static int draw_lane(uint16_t *pixels,size_t stride,size_t count,unsigned lane_y
  uint16_t layer[3];three_band(layer,&look);
  int64_t span_us=wave?(int64_t)d->wave.span_ms*1000:0;
  int looped=placed&&(d->known&K(LOOP))&&d->loop.active&&d->loop.out_ms>d->loop.in_ms;
- static _Thread_local struct xz_layered_col spare[WIDTH];
+ struct xz_layered_col spare[WIDTH]; /* every column is set below before it is read */
  struct xz_layered_col *cols=marks?marks->col:spare;
  uint8_t tinted[WIDTH];
+ /* Column x covers samples floor(t0*count/span) up to the next column's. t0 grows by column_us, so the quotient and
+    its remainder step by constants: four 64-bit divisions a lane where each column made two, 2144 a frame with both
+    lanes, each some hundred instructions on a processor without a divide (ui/test_extra_lane_steps.c compares every
+    column with the divided form). */
+ int64_t step=0,step_rest=0,at=0,rest=0;int stepping=0;
+ if(wave){int64_t n=(int64_t)column_us*d->wave.count;step=n/span_us;step_rest=n-step*span_us;}
  for(unsigned x=0;x<WIDTH;x++){
   struct xz_layered_col *col=&cols[x];col->valid=0;tinted[x]=0;
   int64_t t0=(int64_t)pos*1000+((int64_t)x-PLAYHEAD)*column_us;
   if(wave&&t0>=0&&t0<span_us){
-   uint32_t first=(uint32_t)(t0*d->wave.count/span_us),end=(uint32_t)((t0+column_us)*d->wave.count/span_us);
+   if(!stepping){int64_t n=t0*d->wave.count;at=n/span_us;rest=n-at*span_us;stepping=1;}
+   uint32_t first=(uint32_t)at;
+   at+=step;rest+=step_rest;if(rest>=span_us){rest-=span_us;at++;}
+   uint32_t end=(uint32_t)at;
    if(end>d->wave.count)end=d->wave.count;
    if(end<=first)end=first+1;
    xz_layered_heights(&look,first,end,EXTENT,col);
   }
   if(looped)tinted[x]=t0>=(int64_t)d->loop.in_ms*1000&&t0<(int64_t)d->loop.out_ms*1000;
  }
+ /* The body is mirrored about the centre line: a row whose distance is already drawn is that row again. */
+ int8_t drawn_at[EXTENT];memset(drawn_at,-1,sizeof drawn_at);
+ _Static_assert(CENTER+EXTENT<=INT8_MAX,"body rows fit the row map");
  for(unsigned r=0;r<height;r++){
   uint16_t *row=lane+r*stride;int k=loaded?body_d(rows[r]):-1;
   if(k<0){memset(row,0,WIDTH*sizeof(*row));continue;}
+  if(drawn_at[k]>=0){memcpy(row,lane+(size_t)drawn_at[k]*stride,WIDTH*sizeof *row);continue;}
+  drawn_at[k]=(int8_t)r;
   for(unsigned x=0;x<WIDTH;x++){
    const struct xz_layered_col *c=&cols[x];unsigned u=(unsigned)k;
    row[x]=c->valid&&u<c->h[0]?three_band_pixel(layer,c,u):tinted[x]?LOOP_TINT:grade[u];

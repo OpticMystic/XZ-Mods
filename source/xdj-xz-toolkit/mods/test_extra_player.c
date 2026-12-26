@@ -217,6 +217,11 @@ static int resolve(int source, uint32_t id, struct xz_extra_track *out) {
   snprintf(out->title, sizeof out->title, "AIFF");
   out->track_bpm_x100 = 12000;
   return 0;
+ case 5: case 6: case 7: case 8: {
+  static const char *const names[] = {"aac", "alac", "he-aac", "protected"};
+  snprintf(out->path, sizeof out->path, "%s/%s.m4a", fixtures, names[id - 5]);
+  snprintf(out->title, sizeof out->title, "M4A");
+  return 0; }
  default: return -1;
  }
 }
@@ -802,6 +807,9 @@ static void test_controls(void) {
  assert(debug(0).loop_active && debug(0).loop_out - in == ms_frames(0, 500) && view.deck[0].slip_active);
  advance(800);
  assert(debug(0).position >= in && debug(0).position < debug(0).loop_out);
+ {/* the background, for the jog display: 800 ms on, past the loop's end */
+  int32_t from=(int32_t)(in*1000/ms_frames(0,1000));
+  assert(view.deck[0].slip_ms > from + 700 && view.deck[0].slip_ms < from + 1000 && view.deck[0].slip_ms > view.deck[0].loop.out_ms);}
  pad_key(0, 4, 0);
  assert(!debug(0).loop_active && !view.deck[0].slip_active && view.deck[0].active_pad == -1);
  assert(debug(0).position > in + ms_frames(0, 700) && debug(0).position < in + ms_frames(0, 1000));
@@ -1692,7 +1700,8 @@ static void test_stock_parity_b(void){
  search.hot_cue=0;search.pressed=1;assert(input(search));step();
  uint64_t from=completed_tag(0);advance(200);
  assert(completed_tag(0)>from+ms_frames(0,500));                 /* ~4x for 200 ms */
- search.pressed=0;assert(input(search));step();
+ assert(view.deck[0].scan_x10==40);                              /* for the jog display's needle */
+ search.pressed=0;assert(input(search));step();assert(!view.deck[0].scan_x10);
  from=completed_tag(0);advance(200);
  assert(completed_tag(0)<from+ms_frames(0,300)&&completed_tag(0)>from+ms_frames(0,100)); /* back to 1x */
  search.hot_cue=1;search.pressed=1;assert(input(search));step();
@@ -2220,6 +2229,25 @@ static void test_auto_cue_level(void){
  assert(none==-1&&"AUTO_CUE_LEVEL_NONE");
  printf("PASS AUTO CUE LEVEL: -78/-60 dB at %lld, -48/-36 dB at %lld frames, -6 dB none\n",(long long)at60,(long long)at48);
 }
+/* An AAC-LC M4A loads, plays, seeks and starts again on both decks at once; the M4A types the reader does not play are
+   refused by name, on LOAD and on the next track, and the deck takes the track after them. */
+static void test_m4a(void){
+ wire_horizon=0;position_interval=position_noise=position_blocked=pump_turn_frames=0;threaded_clock=0;
+ struct xz_xp_env env={{NULL,fake_link,fake_submit,fake_flush,fake_position,fake_transition},now_ms,resolve,master_bpm,NULL,NULL,0,0};
+ p=xz_xp_create(&env);assert(p);fake_route(1);step();master=0;
+ for(int d=0;d<2;d++){load(d,5);assert(debug(d).state==XZ_XP_CUED&&debug(d).source_rate==44100&&view.deck[d].loaded);
+  assert(view.deck[d].total_ms==55296*1000/44100);press(d,XZ_EXTRA_IN_PLAY);}
+ advance(500);assert(debug(0).state==XZ_XP_PLAYING&&debug(1).state==XZ_XP_PLAYING);
+ seek(0,100);advance(200);seek(1,700);advance(100);seek(0,0);advance(100);
+ assert(debug(0).state==XZ_XP_PLAYING&&debug(1).state==XZ_XP_PLAYING);
+ press(0,XZ_EXTRA_IN_PLAY);press(1,XZ_EXTRA_IN_PLAY);advance(30);
+ static const char *const said[]={"ALAC NOT SUPPORTED ON DECK 3/4","HE-AAC NOT SUPPORTED ON DECK 3/4","AAC TYPE NOT SUPPORTED ON DECK 3/4"};
+ for(uint32_t i=0;i<3;i++){uint32_t seq=view.notice_seq;load(0,6+i);expect_notice(said[i],&seq);
+  assert(debug(0).state==XZ_XP_ERROR&&!view.deck[0].loaded);}
+ load(0,5);assert(debug(0).state==XZ_XP_CUED);
+ xz_xp_destroy(p);p=NULL;
+ puts("PASS M4A: AAC-LC loads, plays and seeks on both decks; ALAC, HE-AAC and protected files are refused by name");
+}
 /* decks34 stream (fb1125/decks34): stock-parity fixes of decks 3/4 that show on the 2 s fixture. Track 1: beats at
    100/600/1100/1600 ms. The measurements with numbers are fb1125/decks34/host/probe34.c. */
 static int32_t heard34(void){xz_xp_read(p,&view);return view.deck[0].elapsed_ms;}
@@ -2352,6 +2380,7 @@ int main(int argc, char **argv) {
  test_auto_play();
  test_hot_cue_auto_load();
  test_auto_cue_level();
+ test_m4a();
  test_completed_rate();
  test_mods_cue();
  test_decks34();

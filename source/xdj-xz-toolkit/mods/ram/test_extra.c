@@ -41,9 +41,14 @@ static int is_stick(int fd) {
         if (stick_path[d] && !stat(stick_path[d], &b) && a.st_dev == b.st_dev && a.st_ino == b.st_ino) return 1;
     return 0;
 }
+/* A bind runs on that thread too, when a background load is committed: it may not even ask the stick who the file is
+   (an fstat waits in the same queue), nor duplicate the descriptor, which it would then have to close. */
+static _Thread_local int in_bind;
+static atomic_int stick_asked_in_bind;
 int __wrap_close(int fd) {
     struct xz_media_identity id;
     if (in_step && is_stick(fd)) atomic_fetch_add(&stick_closed_in_step, 1);
+    if (in_bind) atomic_fetch_add(&stick_asked_in_bind, 1);
     if (atomic_load(&close_gate) && xz_media_identify(fd,&id) && xz_media_same(&id,&close_identity)) {
         atomic_store(&close_entered,1);
         while(atomic_load(&close_gate)){struct timespec t={0,1000000};nanosleep(&t,NULL);}
@@ -54,6 +59,17 @@ int __real_dup2(int, int);
 int __wrap_dup2(int from, int to) {
     if (in_step && from != to && is_stick(to)) atomic_fetch_add(&stick_closed_in_step, 1);
     return __real_dup2(from, to);
+}
+int __real_fstat(int, struct stat *);
+int __real_fstat64(int, struct stat64 *);
+int __real_dup(int);
+int __wrap_fstat(int fd, struct stat *s) { if (in_bind) atomic_fetch_add(&stick_asked_in_bind, 1); return __real_fstat(fd, s); }
+int __wrap_fstat64(int fd, struct stat64 *s) { if (in_bind) atomic_fetch_add(&stick_asked_in_bind, 1); return __real_fstat64(fd, s); }
+int __wrap_dup(int fd) { if (in_bind) atomic_fetch_add(&stick_asked_in_bind, 1); return __real_dup(fd); }
+static void (*real_bind)(void *, unsigned, struct xz_stem_media *, unsigned, uint32_t, uint64_t, const char *, unsigned);
+static void counted_bind(void *s, unsigned d, struct xz_stem_media *m, unsigned source, uint32_t track, uint64_t gen,
+                         const char *path, unsigned assets) {
+    in_bind = 1; real_bind(s, d, m, source, track, gen, path, assets); in_bind = 0;
 }
 static int (*real_step)(void *, unsigned, struct xz_stem_media *, int);
 static int counted_step(void *s, unsigned d, struct xz_stem_media *m, int use) {
@@ -107,12 +123,14 @@ int main(int argc,char **argv) {
     struct xz_ram_extra *s=xz_ram_extra_create(NULL,get_route,get_generation);assert(s);
     xz_ram_extra_lead_probe=lead_seen; /* before any deck is bound: leading starts with the load */
     struct xz_ram_player_service ops=xz_ram_extra_player_service(s);
-    real_step=ops.step;ops.step=counted_step;stick_path[0]=argv[2];stick_path[1]=argv[3];
+    real_step=ops.step;ops.step=counted_step;real_bind=ops.bind;ops.bind=counted_bind;stick_path[0]=argv[2];stick_path[1]=argv[3];
     struct xz_stem_media *m[2],*ref[2];struct xz_media_identity original[2];
     for(unsigned d=0;d<2;d++) {
         m[d]=xz_stem_media_open(argv[d+2],untrimmed);ref[d]=xz_stem_media_open(argv[1],untrimmed);assert(m[d]&&ref[d]);
         ops.bind(s,d,m[d],1,42,11,argv[d+2],XZ_RAM_CUES|XZ_RAM_WAVE|XZ_RAM_GRID);
         int fd;assert(xz_stem_media_source_snapshot(m[d],original+d,&fd));close(fd);
+        struct xz_media_identity opened;xz_stem_media_source_identity(m[d],&opened); /* what bind worked from */
+        assert(xz_media_same(&opened,&original[d])&&status(s,d).bytes==original[d].bytes);
         compare(m[d],ref[d],12345,999);
     }
     /* Leading (extra.c). A loaded deck has the megabyte after its reader's place read ahead before it ever plays,
@@ -232,6 +250,7 @@ int main(int argc,char **argv) {
     atomic_store(&route,0);
     for(unsigned d=0;d<2;d++){ops.step(s,d,m[d],1);r=status(s,d);assert(r.state==XZ_RAM_DETACHED&&!r.route_up&&(r.retained_assets&XZ_RAM_AUDIO));}
     assert(!atomic_load(&stick_closed_in_step)); /* every attach, release and cleanup above */
+    assert(!atomic_load(&stick_asked_in_bind));  /* every load above */
     struct xz_ram_usage usage;xz_ram_usage(&usage);assert(usage.original_held==2*xz_ram_round(original[0].bytes));
     for(unsigned d=0;d<2;d++){ops.retire(s,d,m[d]);xz_stem_media_close(ref[d]);}
     xz_ram_extra_destroy(s);xz_ram_usage(&usage);assert(!usage.original_held&&!usage.original_pending);

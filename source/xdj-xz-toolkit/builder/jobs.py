@@ -56,11 +56,14 @@ def _tail(output,limit=12000):
 class Job:
     def __init__(self,cancel_file=None):
         self.cancel_file=Path(cancel_file) if cancel_file else None
+        self._progress_lock=threading.Lock()
     def check(self):
         if self.cancel_file and self.cancel_file.exists():raise Cancelled('Cancelled')
     def progress(self,stage,message,**details):
         self.check()
-        print(json.dumps({'event':'progress','stage':stage,'message':message,**details}),flush=True)
+        line=json.dumps({'event':'progress','stage':stage,'message':message,**details})
+        with self._progress_lock:
+            print(line,flush=True)
     def run(self,argv,*,cwd=None,env=None):
         self.check()
         with tempfile.TemporaryFile() as output:

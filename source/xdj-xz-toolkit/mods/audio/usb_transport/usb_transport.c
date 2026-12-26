@@ -55,6 +55,11 @@ struct deck_queue {
     /* consumer only: the generation of the last frames sent, and the old audio kept for the fade */
     uint32_t sent_generation, fade_frames, fade_at;
     uint8_t fade_pcm[FADE_FRAMES * 6];
+    /* consumer only: a gap in the audio (see gap_frames). level is the last sample pair sent, tail_left how much of
+       its decay to silence is still to be sent. */
+    int32_t level[2];
+    uint32_t tail_left;
+    enum { GAP_NONE, GAP_STOPPED, GAP_DRY } gap;
     struct block block[BLOCKS];
 };
 struct contribution { uint32_t generation, frames, source_valid, source_frames; uint64_t source_after, source_wire_frame; };
@@ -86,7 +91,7 @@ struct xz_usb_transport {
     unsigned capture_capacity;
     unsigned capture_first, capture_width; /* bytes: where a kept frame starts in the device's, and its size */
     unsigned packet_index;
-    unsigned fade_limit;                 /* frames of jump fade (FADE_FRAMES; 0 in tests of queue identity) */
+    unsigned fade_limit;                 /* frames of jump and underrun fade (FADE_FRAMES; 0 in tests of queue identity) */
     uint64_t out_sequence, completed_sequence, last_input, last_output, last_completion, last_publish;
     uint64_t tick, pause_window_at; uint32_t pause_window_us, pause_before_us; /* diagnostic: late_trail.h */
 };
@@ -247,9 +252,42 @@ static void fade_copy(struct deck_queue *q, uint8_t *to, const uint8_t *from) {
     }
     if (++q->fade_at >= q->fade_frames) q->fade_frames = q->fade_at = 0;
 }
+/* The queue has nothing for these frames. Silence straight after the last sample would be a step, a click however
+   short the gap, so that sample decays to zero over the fade length first. It is made from the last sample sent, not
+   by fading audio still in hand: the queue may run dry at the first frame of a packet group, with everything before
+   it already given to the USB. A gap inside the sounding generation is an underrun (GAP_DRY). A newer generation
+   with nothing queued is a deck that was stopped (GAP_STOPPED): what it plays next is a start, not a refill. */
+static void gap_frames(xz_usb_transport *t, unsigned d, const struct contribution *c, uint8_t *out, unsigned from, unsigned frames) {
+    struct deck_queue *q = &t->queue[d];
+    int32_t span = (int32_t)t->fade_limit + 1;
+    q->gap = c->generation == q->sent_generation ? GAP_DRY : GAP_STOPPED;
+    for (unsigned n = from; n < frames && q->tail_left; ++n, --q->tail_left)
+        for (unsigned ch = 0; ch < 2; ++ch) /* 24-bit sample * 64: inside 32 bits */
+            pack24(out + n * OUT_BYTES + (4 + 2*d + ch) * 3, q->level[ch] * (int32_t)q->tail_left / span);
+}
+/* Audio again after a gap. A refill after an underrun fades in, from wherever the decay had come to; so does a start
+   that catches the decay still sounding. A start from silence keeps its first samples exactly as they are: that is
+   PLAY on a cue point, and its attack is the track's own. */
+static void gap_end(xz_usb_transport *t, struct deck_queue *q) {
+    int fade = q->gap == GAP_DRY || (q->gap == GAP_STOPPED && q->tail_left);
+    q->gap = GAP_NONE;
+    if (!fade) return;
+    /* From the last value sent: tail_left was counted down after it. */
+    int32_t span = (int32_t)t->fade_limit + 1, left = q->tail_left ? (int32_t)q->tail_left + 1 : 0;
+    for (unsigned ch = 0; ch < 2; ++ch) {
+        int32_t value = q->level[ch] * left / span;
+        for (unsigned n = 0; n < t->fade_limit; ++n) pack24(q->fade_pcm + n * 6 + ch * 3, value);
+    }
+    q->fade_frames = t->fade_limit; q->fade_at = 0;
+}
 static void take_frames(xz_usb_transport *t, unsigned d, struct contribution *c, uint8_t *out, unsigned frames, uint64_t wire_start) {
     struct deck_queue *q = &t->queue[d];
     unsigned filled = 0, scanned = 0;
+    if (t->fade_limit && !q->gap && q->sent_generation && q->sent_generation != c->generation && q->fade_at) {
+        for (unsigned ch = 0; ch < 2; ++ch)
+            for (unsigned n = 0; n < t->fade_limit; ++n) pack24(q->fade_pcm + n * 6 + ch * 3, q->level[ch]);
+        q->fade_frames = t->fade_limit; q->fade_at = 0;
+    }
     while (filled < frames && scanned < BLOCKS) {
         unsigned read = load32(&q->read), write = load32(&q->write);
         if (read == write) break;
@@ -267,12 +305,24 @@ static void take_frames(xz_usb_transport *t, unsigned d, struct contribution *c,
         }
         unsigned count = b->frames - q->offset;
         if (count > frames - filled) count = frames - filled;
+        if (count && q->gap) gap_end(t, q);
+        else if (count && t->fade_limit && q->sent_generation && q->sent_generation != b->generation && q->fade_frames < t->fade_limit) {
+            uint8_t hold[6];
+            if (q->fade_frames) memcpy(hold, q->fade_pcm + (q->fade_frames - 1) * 6, 6);
+            else { pack24(hold, q->level[0]); pack24(hold + 3, q->level[1]); }
+            for (unsigned n = q->fade_frames; n < t->fade_limit; ++n) memcpy(q->fade_pcm + n * 6, hold, 6);
+            q->fade_frames = t->fade_limit; q->fade_at = 0;
+        }
         for (unsigned n = 0; n < count; ++n) {
             uint8_t *to = out + (filled + n) * OUT_BYTES + (4 + 2*d) * 3;
             const uint8_t *from = b->pcm + (q->offset + n) * 6;
             if (q->fade_frames) fade_copy(q, to, from); else memcpy(to, from, 6);
         }
-        if (count) q->sent_generation = b->generation;
+        if (count) {
+            const uint8_t *last = out + (filled + count - 1) * OUT_BYTES + (4 + 2*d) * 3;
+            q->level[0] = fade_unpack(last); q->level[1] = fade_unpack(last + 3); q->tail_left = t->fade_limit;
+            q->sent_generation = b->generation;
+        }
         filled += count; c->frames += count; q->offset += count;
         if (q->offset == b->frames) {
             c->source_after = b->source_after; c->source_valid = 1;
@@ -280,8 +330,12 @@ static void take_frames(xz_usb_transport *t, unsigned d, struct contribution *c,
             q->offset = 0; store32(&q->read, read + 1); ++scanned;
         }
     }
-    /* The new audio did not follow in this packet (a pause, or not yet queued): silence came between, no fade. */
-    if (q->fade_frames && !q->fade_at && filled < frames) q->fade_frames = 0;
+    /* The next audio did not follow in this packet (a pause, or not yet queued). A fade under way or prepared for it
+       is over: its old audio no longer precedes what comes next, the decay does. */
+    if (filled < frames && t->fade_limit) {
+        q->fade_frames = q->fade_at = 0;
+        gap_frames(t, d, c, out, filled, frames);
+    }
 }
 static void prepare(xz_usb_transport *t, struct slot *s, int input, int consume) {
     memset(&s->u, 0, sizeof(s->u)); memset(s->iso, 0, sizeof(s->iso));
@@ -407,8 +461,9 @@ static int service(xz_usb_transport *t) {
         if (capture) {
             /* Each packet's data starts at its 1024-byte slot of the URB buffer. */
             unsigned filled = load32(&t->capture_filled);
+            int full = 0;
             for (unsigned i = 0; i < PACKETS; ++i) {
-                if (filled + counts[i] > t->capture_capacity) { atomic_store_explicit(&t->capture, NULL, memory_order_release); break; }
+                if (filled + counts[i] > t->capture_capacity) { full = 1; break; }
                 if (t->capture_width == IN_BYTES)
                     memcpy(capture + (size_t)filled * IN_BYTES, s->data + i * 1024u, (size_t)counts[i] * IN_BYTES);
                 else
@@ -418,6 +473,7 @@ static int service(xz_usb_transport *t) {
                 filled += counts[i];
             }
             store32(&t->capture_filled, filled);
+            if (full) atomic_store_explicit(&t->capture, NULL, memory_order_release);
         }
         struct slot *next = &t->output[((unsigned)(s - t->input) + 1) % DEPTH];
         if (next->clock_generation != next->used_generation) ++t->live.feedback_replaced;

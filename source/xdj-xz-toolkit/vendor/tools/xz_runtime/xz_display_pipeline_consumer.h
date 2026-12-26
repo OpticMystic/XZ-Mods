@@ -46,6 +46,7 @@ static void dp_consume(uint8_t *mapping,size_t pitch,int overlay,uint32_t *prese
     uint64_t cpu=0;if(dp_trace_enabled){dp_trace64(22,xz_pt_mono());xz_pt_clock(CLOCK_THREAD_CPUTIME_ID,&cpu);dp_trace64(26,cpu);}
     dp_notify(dp_blank.tick,dp_blank.wall+dp_blank.period);
     xz_frame_copy_present(mapping,pitch,slot->pixels);
+    __atomic_store_n(&classic_front_stale,1u,__ATOMIC_RELEASE);
     if(dp_trace_enabled){dp_trace64(24,xz_pt_mono());xz_pt_clock(CLOCK_THREAD_CPUTIME_ID,&cpu);dp_trace64(28,cpu);}
     dp_count(2);if(dp_blank.tick!=slot->meta.target_tick)dp_count(10);
     dp_note_copy(dp_blank.tick,presented_sequence);flags=DP_TRACE_COPIED;

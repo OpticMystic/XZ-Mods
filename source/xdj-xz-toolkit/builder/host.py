@@ -70,12 +70,30 @@ def supports_cuda_flavour(gpu, flavour):
     return (gpu['cuda_api_version'] or 0) >= flavour['min_cuda_api']
 
 
-def detect_accelerator(torch_catalog, detect=detect_nvidia, system=sys.platform, machine=platform.machine()):
+def apple_silicon_memory_bytes():
+    """Half of physical RAM for MPS batch sizing on Apple Silicon."""
+    try:
+        result = subprocess.run(['/usr/sbin/sysctl', '-n', 'hw.memsize'],
+                                capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode:
+        return None
+    try:
+        total = int(result.stdout.strip())
+    except ValueError:
+        return None
+    return total // 2 if total > 0 else None
+
+
+def detect_accelerator(torch_catalog, detect=detect_nvidia, system=sys.platform, machine=platform.machine(),
+                       apple_memory=apple_silicon_memory_bytes):
     """Which torch flavour to install and which device inference should request."""
     if system == 'darwin':
         if machine == 'x86_64':
             raise ValueError('Stem generation needs an Apple Silicon Mac. Intel Macs can import prepared stems and use all USB, settings, waveform and game tools. Choose Import stems to continue.')
-        return {'device': 'mps', 'device_name': 'Apple Silicon GPU', 'vram_bytes': None, 'torch_flavour': 'default', 'reason': None}
+        return {'device': 'mps', 'device_name': 'Apple Silicon GPU', 'vram_bytes': apple_memory(),
+                'torch_flavour': 'default', 'reason': None}
     gpu = detect()
     if gpu is None:
         return {'device': 'cpu', 'device_name': None, 'vram_bytes': None, 'torch_flavour': 'cpu',

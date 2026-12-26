@@ -2,6 +2,7 @@
 #define _FILE_OFFSET_BITS 64
 #define _POSIX_C_SOURCE 200809L
 #include "stems.h"
+#include "../xz_cloexec.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,6 +15,7 @@
 #include "vendor/dr_libs/dr_wav.h"
 
 struct decoder {
+    FILE *file;
     drflac *flac;
     drwav wav;
     int wav_open;
@@ -22,28 +24,43 @@ struct decoder {
     unsigned channels;
 };
 
+static size_t decode_read(void *f, void *out, size_t bytes) { return fread(out, 1, bytes, f); }
+static drflac_bool32 flac_seek(void *f, int offset, drflac_seek_origin origin) {
+    return fseeko(f, offset, origin == DRFLAC_SEEK_SET ? SEEK_SET : origin == DRFLAC_SEEK_CUR ? SEEK_CUR : SEEK_END) == 0;
+}
+static drflac_bool32 flac_tell(void *f, drflac_int64 *out) {
+    off_t at = ftello(f); if (at < 0) return 0; *out = at; return 1;
+}
+static drwav_bool32 wav_seek(void *f, int offset, drwav_seek_origin origin) {
+    return fseeko(f, offset, origin == DRWAV_SEEK_SET ? SEEK_SET : origin == DRWAV_SEEK_CUR ? SEEK_CUR : SEEK_END) == 0;
+}
+static drwav_bool32 wav_tell(void *f, drwav_int64 *out) {
+    off_t at = ftello(f); if (at < 0) return 0; *out = at; return 1;
+}
+
 static void close_decoder(struct decoder *d)
 {
     if (d->flac) drflac_close(d->flac);
     if (d->wav_open) drwav_uninit(&d->wav);
+    if (d->file) fclose(d->file);
 }
 
 static int open_decoder(const char *path, struct decoder *d)
 {
     unsigned char magic[4];
-    FILE *f = fopen(path, "rb");
+    FILE *f = fopen(path, XZ_FOPEN_READ_CLOEXEC);
     if (!f) return XZ_STEM_DECODE_INVALID;
-    if (fread(magic, 1, 4, f) != 4) { fclose(f); return XZ_STEM_DECODE_INVALID; }
-    fclose(f);
+    if (fread(magic, 1, 4, f) != 4 || fseeko(f, 0, SEEK_SET)) { fclose(f); return XZ_STEM_DECODE_INVALID; }
     memset(d, 0, sizeof(*d));
+    d->file = f;
     if (!memcmp(magic, "fLaC", 4)) {
-        d->flac = drflac_open_file(path, NULL);
-        if (!d->flac) return XZ_STEM_DECODE_INVALID;
+        d->flac = drflac_open(decode_read, flac_seek, flac_tell, f, NULL);
+        if (!d->flac) { fclose(f); d->file = NULL; return XZ_STEM_DECODE_INVALID; }
         d->frames = d->flac->totalPCMFrameCount;
         d->rate = d->flac->sampleRate;
         d->channels = d->flac->channels;
     } else {
-        if (!drwav_init_file(&d->wav, path, NULL)) return XZ_STEM_DECODE_INVALID;
+        if (!drwav_init(&d->wav, decode_read, wav_seek, wav_tell, f, NULL)) { fclose(f); d->file = NULL; return XZ_STEM_DECODE_INVALID; }
         d->wav_open = 1;
         d->frames = d->wav.totalPCMFrameCount;
         d->rate = d->wav.sampleRate;

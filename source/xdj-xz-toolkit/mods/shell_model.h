@@ -13,7 +13,8 @@
    these; the shell model holds up to XZ_SHELL_DECKS. */
 #define XZ_SHELL_NATIVE_DECKS 2
 
-/* Everything the model points into lives here, so the model never points at native memory. */
+/* Everything the model points into lives here or, for the beat grid (xz_shell_model_set_grid), with the caller,
+   so the model never points at native memory. */
 struct xz_shell_model_storage;
 size_t xz_shell_model_storage_size(void);
 
@@ -26,6 +27,16 @@ typedef int (*xz_shell_read_fn)(uintptr_t address, void *destination, size_t len
    changed (bit 0 deck 1, bit 1 deck 2) so the caller can start a waveform load. */
 unsigned xz_shell_model_refresh(struct xz_shell_model *model, struct xz_shell_model_storage *storage,
                                 xz_shell_read_fn read, uint32_t now_ms);
+
+/* The most beats a deck's grid holds: ANLZ grids as anlz_extra.c reads them (GRID_CAP there), about 9.5 hours
+   at 174 BPM. A two hour set at 174 BPM has 21,000. */
+#define XZ_SHELL_GRID_CAP 100000u
+/* The deck's beat grid, from its load until it is replaced (NULL clears it). Borrowed, not copied: a long set's
+   grid is too large to copy on every refresh. The caller keeps the array unchanged until another grid is set and
+   the next refresh is done, and has checked it (beats 1..4, times from 0 that never go back). More than
+   XZ_SHELL_GRID_CAP beats clear the grid. Same serialized path as refresh and render. */
+void xz_shell_model_set_grid(struct xz_shell_model_storage *storage, int deck,
+                             const struct xz_shell_beat *beats, uint32_t count);
 
 /* Hands decoded waveform data for one deck to the model (called by the runtime's worker after it loads
    the deck's PWV7 analysis; NULL clears it). Columns are copied into storage. */
@@ -48,7 +59,7 @@ int xz_shell_model_has_stems(const struct xz_shell_model_storage *storage, int d
 /* Legacy raw browse caution ID for diagnostics. Visibility is owned by stock_dialog.c live-window reads. */
 uint32_t xz_shell_model_caution(const struct xz_shell_model_storage *storage);
 
-/* Values the runtime already reads elsewhere (key snapshot, native clock grid and bar phase, loaded and
+/* Values the runtime already reads elsewhere (key snapshot, native clock bar phase, loaded and
    playing, source device kind 2/3). Copied on the next refresh; call it on the same serialized path as
    refresh and render. */
 void xz_shell_model_set_input(struct xz_shell_model_storage *storage, int deck,
@@ -79,6 +90,10 @@ int xz_shell_model_title(xz_shell_read_fn read, unsigned deck, char *out, size_t
 /* Qualified Utility quantize subdivision: denominator 1,2,4,8. Unknown returns
  * zero and clears *denominator; this does not infer a deck's QUANTIZE on/off. */
 int xz_shell_model_quantize_grid(xz_shell_read_fn read, unsigned *denominator);
+
+/* Qualified stock TIME MODE for native decks 1 and 2 (settings 0x10000003 and 0x10000004: 0x101 = REMAIN,
+ * 0x100 = ELAPSED). Returns 1 with remain_out[0..1] set to 0/1 when both are stably read; 0 otherwise. */
+int xz_shell_model_time_modes(xz_shell_read_fn read, int remain_out[XZ_SHELL_NATIVE_DECKS]);
 
 /* Hot cue OUT time (loop hot cues); returns 0 when not known. */
 int xz_shell_model_hot_cue_out(const struct xz_shell_model_storage *storage, int deck, int cue, int32_t *out_ms);

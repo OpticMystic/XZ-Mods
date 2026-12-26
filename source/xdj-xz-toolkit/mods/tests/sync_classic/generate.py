@@ -30,6 +30,8 @@ prefix=r'''#define _GNU_SOURCE
 #include "shell_media.h"
 #include "sync_native.h"
 #include "sync_observation.h"
+#include "shell_library.h"
+#include "shell_artwork.h"
 #include "ui/themes.h"
 #include <assert.h>
 #include <pthread.h>
@@ -73,13 +75,13 @@ struct loaded {int known;uint32_t state,id;uint8_t device_kind;};
 static struct loaded loaded[2],loaded_fixture[2];
 static int read_loaded_changed;
 static struct loaded read_loaded(int d){struct loaded l=loaded_fixture[d];if(read_loaded_changed&&d==0){read_loaded_changed=0;loaded_fixture[d].id++;}return l;}
-static struct {uint32_t generation;struct xz_shmedia media;} usb[2];
+static struct {uint32_t generation;struct xz_shmedia media;const struct xz_shlib *lib;const char *root;} usb[2];
 static uint64_t published_generation[2];
 uint64_t xz_extra_source_generation(int s){return (unsigned)(s-1)<2?published_generation[s-1]:0;}
 static int memory_count_cache[2];
 static struct xz_shrt_position position[2];
 static struct xz_shrt_motion motion[2];
-static unsigned grid_count[2];
+static void grid_set_locked(int d,void *grid,uint32_t count){(void)d;(void)grid;(void)count;} /* the beat grid is not drawn here */
 static void *storage;
 static int fixture_wave_requests,fixture_refreshes;
 static void fixture_wave_clear(void){fixture_wave_requests++;}
@@ -129,6 +131,22 @@ static void ts_play_step(uint32_t now){(void)now;}
 static void cue_seek_step(uint32_t now){(void)now;}
 struct xz_shrt_command;
 static int run_stock_edit(const struct xz_shrt_command *c){(void)c;return -1;}
+/* Artwork, the track list's slots and a DECK 3/4 file load: outside this oracle (no artwork context is ever open). */
+static int mods_open_flag;
+static struct xz_shart *art_ctx;
+static uint64_t shown_art_revision;
+struct art_buf_key {int unused;};
+static struct art_buf_key deck_art_key[2];
+static uint16_t deck_art[2][1];
+static const uint16_t *lookup_art_buf(int slot,uint64_t gen,uint32_t id,const char *root,const char *rel,int kind,
+ struct art_buf_key *key,uint16_t *out,int count,int *side){
+ (void)slot;(void)gen;(void)id;(void)root;(void)rel;(void)kind;(void)key;(void)out;(void)count;(void)side;return NULL;
+}
+static void fill_slots_locked(void){}
+static void fload_sweep_locked(uint32_t now){(void)now;}
+#pragma weak xz_shart_revision
+#pragma weak xz_shlib_track
+#pragma weak xz_shlib_text
 #pragma weak xz_extra_decks_set_auto_play
 #pragma weak xz_extra_decks_set_hot_cue_auto_load
 

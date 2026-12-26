@@ -100,8 +100,8 @@ struct xz_xp_env {
  int32_t (*master_bpm)(void);                                      /* NULL: SYNC has no master */
  void (*worker_enter)(int deck); /* Optional; called once inside each owned worker, never by step/input. */
  int (*resolve_checked)(int source, uint32_t track_id, uint64_t media_generation, struct xz_extra_track *out);
- /* Start-up modes. The runtime starts in VINYL mode with QUANTIZE on, as the stock decks do; zero keeps
-    the older CDJ-mode, unquantized start for embedders that do not set them. */
+ /* Start-up modes. The runtime starts in VINYL mode with QUANTIZE on, as the stock decks do; zero keeps the older
+    CDJ-mode, unquantized start for embedders that do not set them. */
  int start_in_vinyl;
  int start_with_quantize;
 };
@@ -113,6 +113,8 @@ struct xz_xp_players;
 void xz_xp_set_performance_settings(struct xz_xp_players *,const struct xz_performance_settings *);
 int xz_xp_jump_snapshot(struct xz_xp_players *,int deck,struct xz_jump_snapshot *);
 void xz_xp_set_quantize_grid(struct xz_xp_players *,unsigned denominator,int known);
+/* Pre-start TIME MODE default (1 = REMAIN, matching Pioneer stock decks; 0 = ELAPSED). Call before xz_xp_start. */
+void xz_xp_set_start_remain(struct xz_xp_players *,int on);
 /* UTILITY AUTO PLAY MODE (manual pp.40, 120): on, a track played to its end loads and plays the next track of
    the order it was browsed in, from its start, until the last one. Any thread; one atomic store. */
 void xz_xp_set_auto_play(struct xz_xp_players *,int on);
@@ -145,6 +147,9 @@ void xz_xp_set_master_observer(struct xz_xp_players *,xz_master_observer);
 void xz_xp_set_key_owner_reader(struct xz_xp_players *,int (*)(int,struct xz_key_owner *));
 void xz_xp_native_master_selected(struct xz_xp_players *,unsigned native_deck);
 struct xz_xp_players *xz_xp_create(const struct xz_xp_env *env);
+/* Prepared stems (extra_stems.h). Install before the workers start; without it the decks play their tracks as they are. */
+struct xz_xp_stem_service;
+void xz_xp_set_stem_service(struct xz_xp_players *, const struct xz_xp_stem_service *);
 void xz_xp_destroy(struct xz_xp_players *);
 /* The two workers, each calling xz_xp_step for its deck. Without them a test steps by hand. */
 int xz_xp_start(struct xz_xp_players *);
@@ -173,6 +178,10 @@ uint32_t xz_xp_jog_content_epoch(int deck); /* process-lifetime atomic acquire; 
 uint32_t xz_xp_revision(const struct xz_xp_players *); /* atomic, no locks/IO */
 /* Install only before starting workers. The callback copies a publisher-owned cache; no native I/O. */
 void xz_xp_set_native_sync_clock(struct xz_xp_players *,int (*)(struct xz_sync_native_snapshot *));
+/* The native master's clock together with the track it plays (the same cache), for Instant Doubles from DECK 1/2.
+   Without it Instant Doubles copies the other software deck only. Install only before starting workers. */
+struct xz_sync_native_load;
+void xz_xp_set_native_source(struct xz_xp_players *,int (*)(struct xz_sync_native_snapshot *,struct xz_sync_native_load *));
 /* Install before workers start. Read runs only during load; write must enqueue. */
 void xz_xp_set_ram_service(struct xz_xp_players *, const struct xz_ram_player_service *);
 void xz_xp_set_source_generation(struct xz_xp_players *, uint64_t (*)(unsigned));
@@ -187,6 +196,11 @@ enum xz_xp_release { XZ_XP_RELEASE_NOTHING, XZ_XP_RELEASE_KEPT, XZ_XP_RELEASE_UN
 typedef void (*xz_xp_release_answer)(void *ctx, int deck, int slot, uint32_t stop, enum xz_xp_release what);
 void xz_xp_set_release_answer(struct xz_xp_players *, xz_xp_release_answer, void *ctx);
 unsigned xz_xp_release_source(struct xz_xp_players *, int slot, uint32_t stop);
+/* The same for one stick (usb_stick.h) of the slot, when several share it: a deck whose track or running load is on
+   another stick answers NOTHING and is not touched. slot is only what the answer names. Up to XZ_XP_GONE_STICKS
+   requests wait per deck; one more is not taken (no answer follows). */
+#define XZ_XP_GONE_STICKS 4
+unsigned xz_xp_release_stick(struct xz_xp_players *, int slot, const char *stick, uint32_t stop);
 int xz_xp_needs_native_sync(const struct xz_xp_players *);
 int xz_xp_use_native_master(struct xz_xp_players *); /* 1 changed, 0 already native-reference mode */
 void xz_xp_notice(struct xz_xp_players *, const char *text);

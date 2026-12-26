@@ -321,7 +321,7 @@ static int rx3_legacy(struct xz_foreign_stems *s,const char *base,const unsigned
         if(seen&(1u<<r)||!name[0]||name[0]=='.'||strchr(name,'/')||strchr(name,'\\')||strchr(name,':')||joined(path,base,name)||!regular(path))goto invalid;
         unsigned char digest[32],h[64];
         if(!source_hash(path,digest)||!digest_matches(digest,expected))goto invalid;
-        FILE *f=fopen(path,"rb");uint64_t bytes;
+        FILE *f=fopen(path,XZ_FOPEN_READ_CLOEXEC);uint64_t bytes;
         if(!f)goto invalid;
         if(length_of(f,&bytes)||fread(h,1,64,f)!=64){fclose(f);goto invalid;}
         uint64_t frames=le64(h+24);

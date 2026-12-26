@@ -73,6 +73,23 @@ int main(void){
  assert(xz_sync_native_read(fixture_read,NULL,fixture_time,NULL,&out)&&out.available&&!out.phase_available&&fabsf(out.bpm-132)<.001f);
  reset();change_playing_phase=1;
  assert(xz_sync_native_read(fixture_read,NULL,fixture_time,NULL,&out)&&out.available&&!out.phase_available&&fabsf(out.bpm-132)<.001f);
+ /* What one run costs the thread that polls (shell_runtime.c native_sync_sample): the sync clock reads no transport
+    evidence (52 of these reads until 2026-12-26), and a playing master's sample can leave the other deck out. Both
+    fixture decks play the same player. */
+ {
+  reset();put(engine,16,0x10110);put(players,4,0x20000);
+  unsigned full,part;
+  assert(xz_sync_native_read(fixture_read,NULL,fixture_time,NULL,&out)&&(out.evidence&XZ_SYNC_NATIVE_OTHER_READ));full=out.read_count;
+  time_calls=0;read_calls=0;
+  assert(xz_sync_native_read_part(fixture_read,NULL,fixture_time,NULL,0,&out)&&!(out.evidence&XZ_SYNC_NATIVE_OTHER_READ));part=out.read_count;
+  assert(out.read_count==read_calls&&out.phase_available&&out.playing_native_mask==1u&&fabsf(out.bpm-132)<.001f);
+  printf("one sync poll: %u guarded reads with both decks, %u with the master alone\n",full,part);
+  assert(full<=76&&part<=44);
+  /* A master that stands still: the other deck is read whatever was asked, a handoff needs it now. */
+  player[0xe77]=0;put(pause_queue,8,4);time_calls=0;
+  assert(xz_sync_native_read_part(fixture_read,NULL,fixture_time,NULL,0,&out)&&!out.playing&&(out.evidence&XZ_SYNC_NATIVE_OTHER_READ));
+  reset();
+ }
  puts("PASS music270BPM independent of arcade cap; paused/playing phase jumps and wide read window phase gate verified");
  reset();put(master_state,8,1);assert(xz_sync_native_read(fixture_read,NULL,fixture_time,NULL,&out)&&out.native_deck==1);
  reset();put(master_state,8,2);assert(!xz_sync_native_read(fixture_read,NULL,fixture_time,NULL,&out)&&out.reason==XZ_SYNC_NATIVE_EXTERNAL_MASTER&&out.playing_native_mask==3);

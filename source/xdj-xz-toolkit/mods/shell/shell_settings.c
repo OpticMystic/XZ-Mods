@@ -396,10 +396,8 @@ static void render_mini_overview(const struct xz_shell *u, const struct xz_shell
  int loaded=sh_has(d,XZ_SHELL_F_LOADED)&&d->loaded;
  int32_t e=loaded?xz_shell_elapsed_now(m,deck):-1;
  int ph=e>=0&&sh_has(d,XZ_SHELL_F_TOTAL)&&d->total_ms>0?r.x+(int)((int64_t)e*(r.w-1)/d->total_ms):-1;
- if(ph>=0&&deck<2){int64_t us=(int64_t)(xz_shell_elapsed_precise(m,deck)*1000+.5);if(us<0)us=0;ph=r.x+(int)(us*(r.w-1)/((int64_t)d->total_ms*1000));}
- xz_rect(c,r.x,r.y,r.w,r.h,SH_BLACK);
- if(loaded)sh_deck_overview(c,(struct xz_shell_rect){r.x,r.y,r.w,r.h-1},u,m,d,ph);
- xz_rect(c,r.x,r.y+r.h-1,r.w,1,SH_RAIL);
+ if(ph>=0&&deck<2){int64_t us=sh_elapsed_us_pos(m,deck);if(us<0)us=0;ph=r.x+(int)(us*(r.w-1)/((int64_t)d->total_ms*1000));}
+ sh_deck_overview_box(c,r,0,1,u,m,deck,loaded,ph);
  if(ph>=0)xz_rect(c,ph,r.y,1,r.h,SH_PLAYHEAD);
 }
 static void render_status_deck(const struct xz_shell *u, const struct xz_shell_model *m, struct xz_canvas c, int deck) {

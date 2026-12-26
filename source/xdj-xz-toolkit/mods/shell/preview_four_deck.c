@@ -85,6 +85,9 @@ int main(int argc, char **argv) {
  for(int d=2;d<4;d++)m.deck[d].known&=~XZ_SHELL_KNOWN(XZ_SHELL_F_STEM_MUTE);
  shot(&u,&m,"play-4deck-stems-shown");
  m.four_stems_hidden=1;shot(&u,&m,"play-4deck-stems-hidden");m.four_stems_hidden=0;
+ /* Tracks with stems on decks 3 and 4 too (extra_stems.h): a half row under every deck, deck 3's drums muted. */
+ {struct xz_shell_model all=m;for(int d=2;d<4;d++)all.deck[d].caps_off&=~(uint32_t)(XZ_SHELL_CAP_STEM_MUTE|XZ_SHELL_CAP_STEM_GAIN);
+  stems_on(&all,2,1);stems_on(&all,3,0);shot(&u,&all,"play-4deck-stems-all");}
  /* Deck 2's track has no prepared stems: no row, its waveform keeps the whole lane. */
  m.deck[1].known&=~(XZ_SHELL_KNOWN(XZ_SHELL_F_STEM_MUTE)|XZ_SHELL_KNOWN(XZ_SHELL_F_STEM_GAIN));
  shot(&u,&m,"play-4deck-stems-deck2-none");

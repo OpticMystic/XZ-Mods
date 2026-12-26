@@ -25,6 +25,9 @@
 
 #define PACK_COUNT 1582u
 #define PACK_CAP (32u*1024u*1024u)
+#ifndef XZ_NATIVE_SKIN_PACK_PATH
+#define XZ_NATIVE_SKIN_PACK_PATH "/root/gui/pset/imagedata/imagedata.dat"
+#endif
 struct skin_snapshot { unsigned char *pack; uint16_t *lut,*wave_lut; int theme; unsigned generation; struct skin_snapshot *next; };
 struct skin_proof {
  uint32_t version,requested,active,epochs,eventcalls,imagecalls,themed,fallbacks;
@@ -262,7 +265,7 @@ static uint32_t image_hook(void *core,const void *descriptor,const void *point){
  INC(imagecalls);unsigned char local[68];uint32_t result;int owned_mask=0;int placed[2];const void *destination=point;
  pthread_mutex_lock(&cache_mutex);
  struct skin_snapshot *s=active_snapshot;
- int mapped=s&&s->theme&&xz_asset_themed_view(descriptor,local,original_pack,pack_size,original_base,(uint32_t)(uintptr_t)s->pack);
+ int mapped=s&&s->theme&&s->pack&&original_pack&&xz_asset_themed_view(descriptor,local,original_pack,pack_size,original_base,(uint32_t)(uintptr_t)s->pack);
  if(mapped&&core){
   uint32_t surface;memcpy(&surface,(unsigned char*)core+0x1c,4);uint16_t key;
   uint32_t asset_offset=xz_asset_u32((const unsigned char*)descriptor+12)-original_base;unsigned asset_id=0,asset_hi=PACK_COUNT;
@@ -313,18 +316,20 @@ static int consume_pending(void){
   stale->next=retired;retired=stale;xz_wake_set(&changed);
  }
  if(pending_snapshot){
-  int initial_stock=!active_snapshot&&pending_snapshot->theme==0;
   memset(native_title_cores,0,sizeof(native_title_cores));native_title_next_core=0;
   struct skin_snapshot *old=active_snapshot;active_snapshot=pending_snapshot;pending_snapshot=NULL;
+  int unthemed_noop=(!old||old->theme==0)&&active_snapshot->theme==0;
   atomic_store_explicit(&active_theme,active_snapshot->theme,memory_order_release);
   __atomic_store_n(&xz_mods_native_skin_v1.active,(uint32_t)active_snapshot->theme,__ATOMIC_RELAXED);
   if(old){old->next=retired;retired=old;}
-  INC(epochs);repaint=!initial_stock;xz_wake_set(&changed);
+  INC(epochs);repaint=!unthemed_noop;xz_wake_set(&changed);
  }
  pthread_mutex_unlock(&cache_mutex);
  return repaint;
 }
+extern void xz_ui_runtime_stock_repainted(void) __attribute__((weak));
 static void native_repaint(void){
+ if(xz_ui_runtime_stock_repainted)xz_ui_runtime_stock_repainted();
  xz_native_raw_skin_repaint();
  ((int(*)(void*))(uintptr_t)0x1852c4)(NULL);
  ((void(*)(void))(uintptr_t)0x1432e8)();
@@ -341,6 +346,18 @@ extern void xz_shell_runtime_owner_tick(void) __attribute__((weak));
 /* Display bridge: a short rest for the stock interface thread when it has not slept recently. */
 extern void xz_stock_breath(void) __attribute__((weak));
 extern void xz_ui_runtime_owner_tick(void) __attribute__((weak));
+extern int xz_native_play_visible(void) __attribute__((weak)); /* native_wave_runtime.c */
+extern void xz_ui_runtime_browse_redraw_skipped(void) __attribute__((weak));
+/* Stock interface thread: 1 when the browse list on screen needs new key colours or columns (key/browser.c), which only
+   a redraw of stock's whole screen gives it. On the play screen no list shows: the redraw changed nothing there and
+   blinked the stock MASTER badge under the BPM. The revision is still taken, since the list is drawn, on this same
+   thread, from the current colours when it opens. */
+static int browse_redraw_due(void){
+ if(!xz_key_browser_repaint())return 0;
+ if(!xz_native_play_visible||!xz_native_play_visible())return 1;
+ if(xz_ui_runtime_browse_redraw_skipped)xz_ui_runtime_browse_redraw_skipped();
+ return 0;
+}
 static void list_text_hook(unsigned column,unsigned row){
  if(mods_is_off()){stock_list_text(column,row);return;}
  /* Remote Link/PC libraries have their own key metadata. A local USB index
@@ -374,7 +391,7 @@ static int event_hook(void *self){
  if(xz_shell_runtime_owner_tick)xz_shell_runtime_owner_tick();
  if(xz_ui_runtime_owner_tick)xz_ui_runtime_owner_tick();
  owner_epoch(native_repaint);
- if(xz_key_browser_repaint())native_repaint();
+ if(browse_redraw_due())native_repaint();
  int result=stock_event(self);event_depth--;return result;
 }
 static void free_snapshot(struct skin_snapshot *s){if(s){free(s->wave_lut);free(s->lut);free(s->pack);free(s);}}
@@ -395,7 +412,7 @@ static void release_retired(struct skin_snapshot *garbage){
  while(garbage){struct skin_snapshot *next=garbage->next;free_snapshot(garbage);garbage=next;}
 }
 static int load_pack(void){
- FILE *f=fopen("/root/gui/pset/imagedata/imagedata.dat","rb");if(!f)return -1;
+ FILE *f=fopen(XZ_NATIVE_SKIN_PACK_PATH,"rb");if(!f)return -1;
  if(fseek(f,0,SEEK_END)){fclose(f);return -1;}long length=ftell(f);
  if(length<(long)(PACK_COUNT*44)||length>(long)PACK_CAP||fseek(f,0,SEEK_SET)){fclose(f);return -1;}
  unsigned char *p=malloc((size_t)length);if(!p){fclose(f);return -1;}
@@ -412,13 +429,60 @@ static int load_pack(void){
    (uint64_t)off+(uint64_t)w*h*2<=next&&memcmp(entry+4,live+4,4)==0&&memcmp(entry+24,live+24,20)==0;
  }
  free(table);if(!valid){free(p);return -1;}
+ uint32_t backends[4];
+ for(unsigned i=0;i<4;i++)if(xz_read_memory(0x1b81898+i*40+0xd0,&backends[i],4))backends[i]=0;
+ pthread_mutex_lock(&cache_mutex);
  original_pack=p;pack_size=(size_t)length;original_base=base;
- for(unsigned i=0;i<4;i++)if(xz_read_memory(0x1b81898+i*40+0xd0,&backend_table[i],4))backend_table[i]=0;
- xz_mods_native_skin_v1.pack_bytes=(uint32_t)pack_size;return 0;
+ memcpy(backend_table,backends,sizeof backend_table);
+ __atomic_store_n(&xz_mods_native_skin_v1.pack_bytes,(uint32_t)pack_size,__ATOMIC_RELAXED);
+ pthread_mutex_unlock(&cache_mutex);
+ return 0;
+}
+/* Worker only: defer reading the ~17.6 MiB stock image pack until a non-zero native skin theme is
+   actually requested (e.g. Classic themed mode), saving ~35.3 MiB (source + themed copy) when starting
+   in MODERN mode or Classic ORIGINAL. */
+static int pack_request_cancelled(unsigned gen){
+ pthread_mutex_lock(&cache_mutex);
+ int cancelled=request_generation!=gen&&requested_theme==0;
+ pthread_mutex_unlock(&cache_mutex);
+ return cancelled;
+}
+static int ensure_pack_loaded(unsigned gen){
+ pthread_mutex_lock(&cache_mutex);
+ int already=original_pack!=NULL;
+ pthread_mutex_unlock(&cache_mutex);
+ if(already)return 0;
+ int base_ready=0;
+ for(unsigned attempt=0;attempt<200&&atomic_load(&running);attempt++){
+  if(pack_request_cancelled(gen))return 1;
+  uint32_t base=0;unsigned char first[44],last[44];
+  if(atomic_load_explicit(&owner_ready,memory_order_acquire)&&
+     !xz_read_memory(0x3eabea0,&base,4)&&base&&base<=UINT32_MAX-PACK_COUNT*44&&
+     !xz_read_memory(base,first,44)&&!xz_read_memory(base+(PACK_COUNT-1)*44,last,44)&&
+     xz_asset_u32(first+32)==PACK_COUNT*44&&xz_asset_u32(first+36)>PACK_COUNT*44&&
+     xz_asset_u32(last+36)==xz_asset_u32(first+36)){base_ready=1;break;}
+  usleep(100000);
+ }
+ if(!atomic_load(&running)||!base_ready)return -1;
+ if(pack_request_cancelled(gen))return 1;
+ return load_pack();
+}
+/* Worker only: once every themed snapshot has been retired and freed after returning to theme 0
+   (MODERN or Classic ORIGINAL), release original_pack too so all ~35.3 MiB are returned to the OS. */
+static void unload_pack_if_idle(void){
+ unsigned char *drop=NULL;
+ pthread_mutex_lock(&cache_mutex);
+ if(original_pack&&!requested_theme&&(!active_snapshot||!active_snapshot->theme)&&!pending_snapshot&&!retired){
+  drop=original_pack;original_pack=NULL;pack_size=0;original_base=0;
+  __atomic_store_n(&xz_mods_native_skin_v1.pack_bytes,0,__ATOMIC_RELAXED);
+ }
+ pthread_mutex_unlock(&cache_mutex);
+ free(drop);
 }
 static struct skin_snapshot *prepare(int theme,unsigned generation){
  struct skin_snapshot *s=calloc(1,sizeof(*s));if(!s)return NULL;s->theme=theme;s->generation=generation;
  if(!theme)return s;
+ if(!original_pack||!pack_size){free_snapshot(s);return NULL;}
  s->lut=malloc(65536u*sizeof(*s->lut));s->pack=malloc(pack_size);
  if(!s->lut||!s->pack){free_snapshot(s);return NULL;}
  if(theme==XZ_THEME_LCARS){s->wave_lut=malloc(2u*65536u*sizeof(*s->wave_lut));if(!s->wave_lut){free_snapshot(s);return NULL;}xz_lcars_wave_maps(s->wave_lut);}
@@ -445,19 +509,7 @@ static struct skin_snapshot *prepare(int theme,unsigned generation){
 }
 static void *worker(void *unused){
  (void)unused;
- (void)nice(10);
- int base_ready=0;
- for(unsigned attempt=0;attempt<200&&atomic_load(&running);attempt++){
-  uint32_t base=0;unsigned char first[44],last[44];
-  if(atomic_load_explicit(&owner_ready,memory_order_acquire)&&
-     !xz_read_memory(0x3eabea0,&base,4)&&base&&base<=UINT32_MAX-PACK_COUNT*44&&
-     !xz_read_memory(base,first,44)&&!xz_read_memory(base+(PACK_COUNT-1)*44,last,44)&&
-     xz_asset_u32(first+32)==PACK_COUNT*44&&xz_asset_u32(first+36)>PACK_COUNT*44&&
-     xz_asset_u32(last+36)==xz_asset_u32(first+36)){base_ready=1;break;}
-  usleep(100000);
- }
- if(!atomic_load(&running))return NULL;
- if(!base_ready||load_pack()){INC(errors);atomic_store(&status_code,3);return NULL;}
+ if(nice(10)==-1){}
  unsigned built=0;
  while(atomic_load(&running)){
   pthread_mutex_lock(&cache_mutex);
@@ -465,7 +517,16 @@ static void *worker(void *unused){
   if(gen==built&&!retired){xz_wake_wait_locked(&changed,&cache_mutex,1000);pthread_mutex_unlock(&cache_mutex);continue;}
   pthread_mutex_unlock(&cache_mutex);
   release_retired(take_retired());
+  unload_pack_if_idle();
   if(gen==built)continue;
+  if(theme){
+   int pack_rc=ensure_pack_loaded(gen);
+   if(pack_rc>0)continue; /* superseded by theme 0 before pack load */
+   if(pack_rc<0){
+    if(!atomic_load(&running))break;
+    built=gen;INC(errors);atomic_store(&status_code,3);continue;
+   }
+  }
   struct skin_snapshot *s=prepare(theme,gen);built=gen;
   if(!s){INC(errors);atomic_store(&status_code,3);continue;}
   if(publish_snapshot(s)){s=NULL;atomic_store(&status_code,2);}
@@ -476,8 +537,13 @@ static void *worker(void *unused){
 void xz_native_skin_band_colors(const uint32_t rgb[3]){
  pthread_mutex_lock(&cache_mutex);
  if(memcmp(requested_band_rgb,rgb,sizeof requested_band_rgb)){
-  memcpy(requested_band_rgb,rgb,sizeof requested_band_rgb);request_generation++;
-  xz_wake_set(&changed);
+  memcpy(requested_band_rgb,rgb,sizeof requested_band_rgb);
+  /* Only XZ_THEME_FLAGSHIP wave_lut consumes requested_band_rgb; avoid waking the worker or publishing
+   * redundant theme-0 snapshots when the FLAGSHIP shell owns MODERN mode (requested_theme == 0). */
+  if(requested_theme==XZ_THEME_FLAGSHIP){
+   request_generation++;
+   xz_wake_set(&changed);
+  }
  }
  pthread_mutex_unlock(&cache_mutex);
 }

@@ -3,6 +3,7 @@
 #include <unistd.h>
 #include <time.h>
 #include "jog_display_runtime.h"
+#include "anlz_extra.h"
 #include "jog_wave_diagnostic.h"
 #include "runtime.h"
 #include "deck_select.h"
@@ -10,6 +11,7 @@
 #include "clock_compat.h"
 #endif
 #include <stdatomic.h>
+#include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 extern int xz_runtime_deck_selection_snapshot(struct xz_ds_selection *) __attribute__((weak));
@@ -62,6 +64,9 @@ struct jd_side_runtime {
  int cached;
  struct jd_sample cache;
  uint64_t selection_epoch;
+ struct xz_ds_selection selection; /* the last one read, and when; see side_selection */
+ uint64_t selection_ms;
+ uint32_t selection_session;
  uint32_t content_epoch;
  int have_wave;
  struct xz_extra_wave_key wave_key;
@@ -149,6 +154,23 @@ static int selection_snapshot(struct xz_ds_selection *out){
  *out=(struct xz_ds_selection){.epoch={1,1},.deck={c&4u&&c&1u?3:1,c&4u&&c&2u?4:2},
   .route_up=!!(c&4u),.route_epoch=xz_extra_decks_epoch()};return 1;
 }
+/* Every deck key takes the selector's lock for a moment (PLAY, CUE, pads, jog). A busy selector is not a changed
+ * one: keep the last selection for a bounded time. Refusing the frame instead sends stock's own, DECK 1/2 for one
+ * frame, and the display loses DECK 3/4's cover. A change behind the lock is seen a frame later, the same race the
+ * final fence already allows. The caller holds side->busy. */
+static int side_selection(struct jd_side_runtime *side,uint32_t session,uint64_t now_ms,struct xz_ds_selection *out){
+ if(selection_snapshot(out)){
+  side->selection=*out;side->selection_ms=now_ms;side->selection_session=session;return 1;
+ }
+ if(side->selection_session!=session||now_ms<side->selection_ms||now_ms-side->selection_ms>XZ_JD_RUNTIME_FRESH_MS)return 0;
+ *out=side->selection;return 1;
+}
+/* Stock's own frame goes out while this side shows DECK 3/4: nothing sent so far can be relied on to be still on
+ * the display. The next owned frame starts again with the clears, INFO, waveform and cover. */
+static void native_frame_escaped(unsigned side_idx){
+ struct xz_jd *s=&jd_state[side_idx];
+ if(s->selected==s->physical_side+2u)s->software_generation=0;
+}
 static uint32_t current_content(unsigned side){
  if(xz_extra_decks_jog_content_epoch)return xz_extra_decks_jog_content_epoch((int)side);
  return atomic_load_explicit(&jd_test_mode,memory_order_acquire)?1:0;
@@ -158,7 +180,7 @@ static int same_wave_key(const struct xz_extra_wave_key *a,const struct xz_extra
   a->source==b->source&&a->column_count==b->column_count&&a->span_ms==b->span_ms&&a->normalization==b->normalization;
 }
 static int media_current(const struct xz_extra_wave_key *key){
- return key->media_generation&&key->source>=1&&key->source<=2&&xz_extra_source_generation&&
+ return key->media_generation&&key->source>=1&&key->source<=XZ_EXTRA_MAX_SOURCES&&xz_extra_source_generation&&
   xz_extra_source_generation(key->source)==key->media_generation;
 }
 struct jd_wave_tag { uint32_t session,content; uint64_t selection; struct xz_extra_wave_key key; };
@@ -247,10 +269,56 @@ static struct xz_extra_wave_key sample_wave_key(const struct xz_extra_deck *d){
   .load_revision=d->timeline.load_revision,.source=d->source,.column_count=d->wave.count,
   .span_ms=d->wave.span_ms,.normalization=d->wave.normalization};
 }
+/* The cover of each software deck. A normal-priority writer swaps the pointer inside the guard and does its
+ * malloc, copy and free outside it. The serializer takes one bounded try, copies one packet and lets go. */
+struct jd_art_slot { atomic_flag busy; _Atomic uint32_t bytes; uint8_t *jpeg; uint32_t revision; struct xz_jog_art_key key; };
+static struct jd_art_slot jd_art_slot[XZ_EXTRA_DECKS]={{.busy=ATOMIC_FLAG_INIT},{.busy=ATOMIC_FLAG_INIT}};
+static _Atomic int jd_mode=XZ_JD_SETTING_UNKNOWN;
+void xz_jog_display_runtime_set_mode(int setting){
+ if(setting<XZ_JD_SETTING_AUTO||setting>XZ_JD_SETTING_ARTWORK)setting=XZ_JD_SETTING_UNKNOWN;
+ atomic_store_explicit(&jd_mode,setting,memory_order_release);
+}
+#define XZ_JD_ON_AIR_MS 2000u
+static _Atomic uint32_t jd_on_air_at[XZ_EXTRA_DECKS]; /* when the channel was last seen live; 0 never */
+static _Atomic int jd_ring_indicator;
+void xz_jog_display_runtime_set_lights(const int on_air[2],int ring_indicator){
+ uint32_t now=(uint32_t)default_now_ms(); /* a clock read; not for the serializer */
+ for(int i=0;i<XZ_EXTRA_DECKS;i++)atomic_store_explicit(&jd_on_air_at[i],on_air&&on_air[i]>0?now?now:1u:0u,memory_order_relaxed);
+ atomic_store_explicit(&jd_ring_indicator,ring_indicator>0,memory_order_relaxed);
+}
+int xz_jog_display_runtime_set_artwork(int deck_index,const struct xz_jog_art_key *key,const uint8_t *jpeg,uint32_t bytes){
+ if(deck_index<0||deck_index>=XZ_EXTRA_DECKS)return -1;
+ struct jd_art_slot *slot=&jd_art_slot[deck_index];
+ uint8_t *copy=NULL;
+ if(bytes){
+  if(!atomic_load_explicit(&jd_installed,memory_order_acquire)||!key||!key->content||!jpeg||!xz_jd_art_packets(bytes)||!(copy=malloc(bytes)))return -1;
+  memcpy(copy,jpeg,bytes);
+ }else if(!atomic_load_explicit(&slot->bytes,memory_order_acquire))return 0;
+ for(int tries=0;atomic_flag_test_and_set_explicit(&slot->busy,memory_order_acquire);tries++){
+  if(tries>=50){free(copy);return -1;}
+  struct timespec pause={0,1000000};nanosleep(&pause,NULL);
+ }
+ uint8_t *old=slot->jpeg;
+ slot->jpeg=copy;slot->key=copy?*key:(struct xz_jog_art_key){0};
+ if(!++slot->revision)slot->revision=1;
+ atomic_store_explicit(&slot->bytes,copy?bytes:0,memory_order_release);
+ atomic_flag_clear_explicit(&slot->busy,memory_order_release);
+ free(old);return 0;
+}
+/* Leaves the slot held when it returns READY; the caller releases it after building one frame. */
+static struct xz_jd_art borrow_art(unsigned index,const struct xz_extra_deck *d){
+ struct jd_art_slot *slot=&jd_art_slot[index];struct xz_jd_art art={XZ_JD_ART_NONE,NULL,0,0};
+ if(atomic_flag_test_and_set_explicit(&slot->busy,memory_order_acquire)){art.state=XZ_JD_ART_BUSY;return art;}
+ if(slot->jpeg&&slot->key.content==d->jog_content_epoch&&slot->key.source==d->source&&
+    slot->key.media_generation==d->timeline.media_generation)
+  return (struct xz_jd_art){XZ_JD_ART_READY,slot->jpeg,atomic_load_explicit(&slot->bytes,memory_order_relaxed),slot->revision};
+ atomic_flag_clear_explicit(&slot->busy,memory_order_release);return art;
+}
 static void adopt_wave(unsigned index,uint32_t session){
  struct jd_side_runtime *side=&jd_side[index];const struct xz_extra_deck *d=&side->cache.deck;
  struct xz_extra_wave_key key=sample_wave_key(d);
- if(!(d->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_WAVE))||!key.column_count||!media_current(&key)){side->have_wave=0;return;}
+ if(!(d->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_WAVE))||!key.column_count||!media_current(&key)||
+    (uint32_t)d->total_ms>=128u*60000u){side->have_wave=0;return;}
  /* The LCD maps the reduced overview onto INFO length. Bound endpoint
     disagreement by one represented column, rather than one high-resolution
     analysis sample. Exact load/media/content identity is checked separately. */
@@ -330,12 +398,20 @@ static int read_published_deck(int deck_index,struct jd_sample *out){
  return seq?JD_READ_OK:JD_READ_EMPTY;
 }
 
+static struct xz_jd_mark mark_from(const struct xz_extra_cue *c,uint32_t length_ms){
+ if(!c->set||c->ms<0)return (struct xz_jd_mark){0};
+ int loop=c->end_ms>c->ms;
+ /* The player's own default for a loop without a colour is close to stock's orange, not in stock's table. */
+ uint8_t color=loop&&(c->rgb&0xffffffu)==XZ_ANLZ_LOOP_RGB?36u:xz_jd_color(c->rgb&0xffffffu);
+ return (struct xz_jd_mark){.ms=((uint32_t)c->ms>length_ms?0u:(uint32_t)c->ms)&0x7fffffu,.kind=loop?XZ_JD_MARK_LOOP:XZ_JD_MARK_CUE,.color=color&0x7fu};
+}
+#define XZ_JD_WIRE_MAX_MS (128u*60000u-1u)
 int xz_jog_display_snapshot_from_deck(int deck_index,const struct xz_extra_deck *d,uint64_t now_ms,struct xz_jd_snapshot *out){
  if(!d||!out||deck_index<0||deck_index>=XZ_EXTRA_DECKS)return 0;
  memset(out,0,sizeof *out);
- if(!d->loaded||d->total_ms<=0||(uint32_t)d->total_ms>=128u*60000u)return 0;
- uint32_t length_ms=(uint32_t)d->total_ms;
- uint32_t pos_ms=d->elapsed_ms>0?(uint32_t)d->elapsed_ms:0u;
+ if(!d->loaded||d->total_ms<=0)return 0;
+ uint32_t real_length_ms=(uint32_t)d->total_ms;
+ uint32_t real_pos_ms=d->elapsed_ms>0?(uint32_t)d->elapsed_ms:0u;
  uint64_t cap_ms=now_ms;
  if((d->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_TIMELINE))&&(d->timeline.flags&XZ_EXTRA_TIMELINE_ANCHOR)&&d->timeline.source_rate){
   uint32_t now32=(uint32_t)now_ms;
@@ -352,16 +428,26 @@ int xz_jog_display_snapshot_from_deck(int deck_index,const struct xz_extra_deck 
    double span=(double)d->loop.out_ms-(double)d->loop.in_ms;
    double rel=base_ms-(double)d->loop.in_ms;
    /* Supported tracks fit in 32-bit milliseconds; corrupt anchors must not stall the serializer. */
-   if(rel>=4294967296.)return 0;
+   if(rel>=4294967296.||span>=4294967296.)return 0;
    uint32_t whole=(uint32_t)rel;
    base_ms=(double)d->loop.in_ms+(double)(whole%(uint32_t)span)+(rel-(double)whole);
   }
   if(base_ms<0.)base_ms=0.;
-  if(base_ms>(double)length_ms)base_ms=(double)length_ms;
-  pos_ms=(uint32_t)(base_ms+.5);
+  if(base_ms>(double)real_length_ms)base_ms=(double)real_length_ms;
+  real_pos_ms=(uint32_t)(base_ms+.5);
   cap_ms=d->playing&&age32<=XZ_JD_RUNTIME_FRESH_MS?now_ms-age32:now_ms;
  }
- if(pos_ms>length_ms)pos_ms=length_ms;
+ if(real_pos_ms>real_length_ms)real_pos_ms=real_length_ms;
+ uint32_t length_ms=real_length_ms,pos_ms=real_pos_ms;
+ int remain_mode=(d->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_TIME_MODE))&&d->remain;
+ if(real_length_ms>XZ_JD_WIRE_MAX_MS){
+  length_ms=XZ_JD_WIRE_MAX_MS;
+  uint32_t left_ms=real_length_ms-real_pos_ms;
+  if(!left_ms)pos_ms=XZ_JD_WIRE_MAX_MS;
+  else if(remain_mode&&left_ms<=XZ_JD_WIRE_MAX_MS)pos_ms=XZ_JD_WIRE_MAX_MS-left_ms;
+  else if(left_ms<=30000u)pos_ms=XZ_JD_WIRE_MAX_MS-left_ms;
+  else pos_ms=real_pos_ms<XZ_JD_WIRE_MAX_MS?real_pos_ms:XZ_JD_WIRE_MAX_MS-1u;
+ }
  uint8_t range=(uint8_t)d->tempo_range;
  if(range!=0&&range!=6&&range!=10&&range!=16&&range!=100)range=10;
  int32_t tempo=d->tempo_x100;
@@ -369,11 +455,16 @@ int xz_jog_display_snapshot_from_deck(int deck_index,const struct xz_extra_deck 
  if(tempo>32767)tempo=32767;
  uint64_t gen=((uint64_t)(d->timeline.route_epoch?d->timeline.route_epoch:1u)<<32)|
               (uint64_t)(d->timeline.load_revision?d->timeline.load_revision:1u);
- uint32_t cue_ms=d->cue_ms>0?(uint32_t)d->cue_ms:0u;
- uint8_t cued=(uint8_t)(!d->playing&&pos_ms==cue_ms);
+ uint32_t real_cue_ms=d->cue_ms>0?(uint32_t)d->cue_ms:0u;
+ uint8_t cue_known=(uint8_t)((d->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_CUE))&&d->cue_ms>=0&&real_cue_ms<=real_length_ms);
+ uint32_t cue_ms=real_cue_ms<=length_ms?real_cue_ms:length_ms;
+ uint8_t cued=(uint8_t)(!d->playing&&real_pos_ms==real_cue_ms);
  uint8_t sync_mode=!d->sync.requested?XZ_JD_SYNC_OFF:
   d->sync.locked&&!d->sync.offset?XZ_JD_SYNC_LOCKED:XZ_JD_SYNC_BLINK; /* a kept nudge offset flashes (S4) */
- uint8_t loop_active=(uint8_t)(d->loop.active&&d->loop.out_ms>d->loop.in_ms&&d->loop.in_ms>=0);
+ int loop_span=d->loop.out_ms>d->loop.in_ms&&d->loop.in_ms>=0;
+ uint32_t lin_ms=loop_span?(uint32_t)d->loop.in_ms:0u,lout_ms=loop_span?(uint32_t)d->loop.out_ms:0u;
+ if(lin_ms>length_ms||lout_ms>length_ms){lin_ms=0u;lout_ms=loop_span?1u:0u;}
+ uint8_t loop_active=(uint8_t)(d->loop.active&&loop_span),loop_kept=(uint8_t)(!d->loop.active&&d->loop.stored&&loop_span);
  int bpm_known=!!(d->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_BPM));
  uint16_t bpm=bpm_known&&d->bpm_x100>0&&d->bpm_x100<65535?(uint16_t)d->bpm_x100:0u;
  uint16_t track_bpm=bpm_known&&d->track_bpm_x100>0&&d->track_bpm_x100<65535?(uint16_t)d->track_bpm_x100:0u;
@@ -402,9 +493,28 @@ int xz_jog_display_snapshot_from_deck(int deck_index,const struct xz_extra_deck 
   .track_bpm_x100=track_bpm,
   .key_code=(d->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_KEY))?xz_jd_key_code(d->key):0,
   .remain=(uint8_t)((d->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_TIME_MODE))&&d->remain),
-  .loop_in_ms=loop_active?(uint32_t)d->loop.in_ms:0u,
-  .loop_out_ms=loop_active?(uint32_t)d->loop.out_ms:0u
+  .loop_in_ms=loop_active||loop_kept?lin_ms:0u,
+  .loop_out_ms=loop_active||loop_kept?lout_ms:0u,
+  .cue_known=cue_known,
+  .cue_ms=cue_known?cue_ms:0u,
+  .deck_modes=1,
+  .auto_cue=(uint8_t)!!d->auto_cue,
+  .touch=(uint8_t)!!d->platter_contact,
+  .cue_play=(uint8_t)!!d->cue_play,
+  .loop_kept=loop_kept,
+  .grid=(uint8_t)!!(d->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_GRID)),
+  .quantize=(uint8_t)((d->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_QUANTIZE))&&d->quantize),
+  .quantize_den=(uint8_t)(d->quantize_den<=8u?d->quantize_den:0u),
+  .slip_ms=d->slip_active&&d->slip_ms>0?((uint32_t)d->slip_ms<=length_ms?(uint32_t)d->slip_ms:length_ms):0u,
+  .scan_x10=(int16_t)(d->scan_x10>1000?1000:d->scan_x10<-1000?-1000:d->scan_x10)
  };
+ if(d->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_HOT_CUES))for(unsigned i=0;i<XZ_JD_HOT_MARKS;i++){
+  out->marks.hot[i]=mark_from(&d->hot_cue[i],length_ms);out->marks.stored[i]=mark_from(&d->stored_cue[i],length_ms);
+ }
+ /* Memory cues go without a colour: the player does not keep rekordbox's colour number of a memory point. */
+ if(d->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_MEMORY_CUES))for(unsigned i=0;i<XZ_JD_MEMORY_MARKS&&i<d->memory_count;i++){
+  out->marks.memory[i]=mark_from(&d->memory_cue[i],length_ms);out->marks.memory[i].color=0;
+ }
  return 1;
 }
 
@@ -456,11 +566,13 @@ static int display_extra_master(unsigned side_idx,const struct jd_sample *p,cons
 }
 /* The bridge owns global authority. Native SYNC remains native-produced; a
    software SYNC request never fabricates a native follower latch. */
-static void display_master_frame(struct xz_jd_transaction *tx,int master){
+static void display_master_frame(struct xz_jd_transaction *tx,int master,int gridded){
  uint8_t *f=tx->frame;
  f[0x56]=(uint8_t)((f[0x56]&~0x80u)|(master?0x80u:0u));
  if(f[14]==0x21u&&(f[15]>>4)==tx->next.physical_side){
   unsigned at=12u+(5u^3u);uint8_t value=(uint8_t)((f[at]&~0x80u)|(master?0x80u:0u));
+  /* Bit 6 is 0 only for a master with a beat grid, as stock sends it. */
+  if(master&&gridded)value&=(uint8_t)~0x40u;else if(!master&&(f[at]&0x80u))value|=0x40u;
   if(f[at]!=value){
    f[at]=value;
    if(!tx->next.ever_owned){tx->next.wire_sequence=(uint16_t)(f[8]|((unsigned)f[9]<<8));tx->next.ever_owned=1;}
@@ -487,6 +599,9 @@ static int sample_snapshot(unsigned side_idx,const struct jd_sample *p,uint64_t 
   master->route_epoch==p->deck.timeline.route_epoch&&master->load_revision==p->deck.timeline.load_revision&&
   master->transport_generation==p->deck.timeline.transport_generation);
  if(out->captured_ms>publication_ms)out->captured_ms=publication_ms;
+ uint32_t live=atomic_load_explicit(&jd_on_air_at[side_idx],memory_order_relaxed);
+ out->on_air=(uint8_t)(live&&(uint32_t)now_ms-live<=XZ_JD_ON_AIR_MS);
+ out->ring_flash=(uint8_t)atomic_load_explicit(&jd_ring_indicator,memory_order_relaxed);
  return 1;
 }
 
@@ -714,8 +829,10 @@ static void hook_jog_assemble(void *self){
  if(!atomic_load(&jd_installed)||session!=atomic_load_explicit(&jd_session,memory_order_acquire)){
   atomic_flag_clear_explicit(&side->busy,memory_order_release);return;
  }
+ uint64_t now_ms=default_now_ms();
  struct xz_ds_selection selection;
- if(!selection_snapshot(&selection)||!selection.epoch[side_idx]){
+ if(!side_selection(side,session,now_ms,&selection)||!selection.epoch[side_idx]){
+  native_frame_escaped(side_idx);
   atomic_flag_clear_explicit(&side->busy,memory_order_release);return;
  }
  uint32_t route_epoch=selection.route_epoch;
@@ -726,7 +843,6 @@ static void hook_jog_assemble(void *self){
   side->session=session;side->route_epoch=route_epoch;side->floor_seq=0;side->cached=0;side->have_wave=0;
  }
  uint8_t *frame=(uint8_t *)self+0x104;
- uint64_t now_ms=default_now_ms();
  int app_active=!jd_mods_is_off()&&xz_jog_ipc_active&&xz_jog_ipc_active(side_idx);
  struct xz_jog_ipc_side_out ipc_out;
  if(app_active){
@@ -744,8 +860,9 @@ static void hook_jog_assemble(void *self){
  uint32_t ctrl=(current_control_revision()&8u)|(selection.route_up?4u:0u)|
   (selection.deck[0]==3?1u:0u)|(selection.deck[1]==4?2u:0u);
 #endif
- int route_up=selection.route_up;
- int on_extra=!app_active&&route_up&&selection.deck[side_idx]==(int)channel+2;
+ int mods_off=jd_mods_is_off();
+ int route_up=!mods_off&&selection.route_up;
+ int on_extra=!mods_off&&!app_active&&route_up&&selection.deck[side_idx]==(int)channel+2;
  struct jd_sample sample;
  int read_result=JD_READ_EMPTY;
  struct xz_jd_snapshot snap;
@@ -795,13 +912,23 @@ static void hook_jog_assemble(void *self){
 #ifdef XZ_JOG_DISPLAY_PROOF
  unsigned phase_before=(unsigned)jd_state[side_idx].phase;
 #endif
+ /* An empty deck has no content identity yet, but its modes are current. */
+ {const struct xz_extra_deck *d=&sample.deck;
+  jd_state[side_idx].idle=on_extra&&read_result==JD_READ_OK&&sample.seq!=side->floor_seq&&sample.session==session&&
+   sample.route_epoch==route_epoch&&!d->loaded?
+   (struct xz_jd_idle){1,(uint8_t)!!d->vinyl,(uint8_t)!!d->slip,(uint8_t)!!d->master_tempo,(uint8_t)!!d->remain,(uint8_t)!!d->auto_cue}:
+   (struct xz_jd_idle){0};}
+ struct xz_jd_art art={XZ_JD_ART_NONE,NULL,0,0};
+ if(!app_active&&on_extra&&have_snap)art=borrow_art(side_idx,&side->cache.deck);
  int step_result=app_active?
   xz_jd_prepare_app(&jd_state[side_idx],frame,ipc_out.have_snapshot?&ipc_out.snapshot:NULL,
    now_ms,ipc_out.have_wave?&ipc_out.wave:NULL,ipc_out.wave_revision,
    ipc_out.have_art_packet?ipc_out.art_packet:NULL,&transaction):
-  xz_jd_prepare(&jd_state[side_idx],frame,on_extra?channel+2u:channel,on_extra&&have_snap?&snap:NULL,
-   now_ms,side->have_wave?&side->wave:NULL,side->have_wave?content:0,&transaction);
- if(step_result==XZ_JD_UNSUPPORTED){atomic_flag_clear_explicit(&side->busy,memory_order_release);return;}
+  xz_jd_prepare_assets(&jd_state[side_idx],frame,on_extra?channel+2u:channel,on_extra&&have_snap?&snap:NULL,
+   now_ms,side->have_wave?&side->wave:NULL,side->have_wave?content:0,&art,
+   atomic_load_explicit(&jd_mode,memory_order_acquire),&transaction);
+ if(art.state==XZ_JD_ART_READY)atomic_flag_clear_explicit(&jd_art_slot[side_idx].busy,memory_order_release);
+ if(step_result==XZ_JD_UNSUPPORTED){if(!app_active)native_frame_escaped(side_idx);atomic_flag_clear_explicit(&side->busy,memory_order_release);return;}
  uint8_t *out=transaction.frame;
 #ifdef XZ_JOG_DISPLAY_PROOF
  selected_result=transaction.selected;
@@ -829,7 +956,7 @@ static void hook_jog_assemble(void *self){
  /* Preflight precedes the final clock callback, so time spent here is covered
     by the age checks. It is not the frame acceptance fence. */
  struct xz_ds_selection final_selection;
- int final_valid=selection_snapshot(&final_selection)&&final_selection.epoch[side_idx]==selection.epoch[side_idx]&&
+ int final_valid=side_selection(side,session,now_ms,&final_selection)&&final_selection.epoch[side_idx]==selection.epoch[side_idx]&&
   final_selection.deck[side_idx]==selection.deck[side_idx]&&final_selection.route_up==selection.route_up&&
   final_selection.route_epoch==route_epoch&&current_content(side_idx)==content;
  uint64_t final_now=default_now_ms();
@@ -842,11 +969,11 @@ static void hook_jog_assemble(void *self){
  }
  /* Refresh after the final clock callback: an operator event can invalidate
     the cached publication without waiting for the 50 ms connector tick. */
- if(!app_active&&xz_sync_link_runtime_master_observe){
+ if(!mods_off&&!app_active&&xz_sync_link_runtime_master_observe){
   struct xz_master_observation actual={.deck=XZ_MASTER_UNKNOWN};
   int known=xz_sync_link_runtime_master_observe(&actual)&&display_master_current(&actual,final_now);
-  if(on_extra)display_master_frame(&transaction,known&&have_snap&&display_extra_master(side_idx,&side->cache,&actual,final_now));
-  else if(known)display_master_frame(&transaction,actual.deck==(int)side_idx);
+  if(on_extra)display_master_frame(&transaction,known&&have_snap&&display_extra_master(side_idx,&side->cache,&actual,final_now),have_snap&&snap.grid);
+  else if(known)display_master_frame(&transaction,actual.deck==(int)side_idx,0);
  }
  /* LINK presentation consumes the secondary display stream. Native selUsbInfo
     uses kind 0x40, sequence +0, ready bit +3 and a word-swapped command at +4.
@@ -871,7 +998,7 @@ static void hook_jog_assemble(void *self){
     qualified bounded copies/atomic reads. No clock, callback or I/O follows
     this fence before the frame and cursor commit. A later owner event may
     still race that commit; this does not make the physical send atomic. */
- final_valid=final_valid&&selection_snapshot(&final_selection)&&
+ final_valid=final_valid&&!jd_mods_is_off()==!mods_off&&side_selection(side,session,final_now,&final_selection)&&
   final_selection.epoch[side_idx]==selection.epoch[side_idx]&&final_selection.deck[side_idx]==selection.deck[side_idx]&&
   final_selection.route_up==selection.route_up&&final_selection.route_epoch==route_epoch&&current_content(side_idx)==content;
  if(app_active)final_valid=final_valid&&!jd_mods_is_off()&&xz_jog_ipc_active&&xz_jog_ipc_active(side_idx);
@@ -888,7 +1015,7 @@ static void hook_jog_assemble(void *self){
 #ifdef XZ_JOG_DISPLAY_PROOF
   copied=1;
 #endif
- }
+ }else if(!app_active)native_frame_escaped(side_idx);
 #ifdef XZ_JOG_DISPLAY_PROOF
  latch_observe(side_idx,session,ctrl,route_epoch,now_ms,why,selected_result,step_result,phase_before,out,candidate_changed,copied,read_result);
  position_observe(side_idx,session,ctrl,route_epoch,now_ms,why,have_snap,&snap,selected_result,step_result,phase_before,out,copied,read_result);
@@ -944,6 +1071,7 @@ void xz_jog_display_runtime_stop(void){
  atomic_fetch_add_explicit(&jd_session,1u,memory_order_acq_rel);
  atomic_store(&jd_installed,0);
  if(xz_jog_ipc_stop)xz_jog_ipc_stop();
+ for(int i=0;i<XZ_EXTRA_DECKS;i++)(void)xz_jog_display_runtime_set_artwork(i,NULL,NULL,0);
 #ifdef XZ_JOG_DISPLAY_PROOF
  JDP_SET(xz_mods_jog_proof_v1.installed,0);
 #endif

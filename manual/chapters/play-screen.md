@@ -219,7 +219,7 @@ The SHORTCUT screen with quantize, waveform and time settings for both decks.
 
 Which rows you can change depends on what the player lets XZ Mods write. A locked row shows its value and the reason it is read-only. A short [[MENU]] on SHORTCUT opens MODS.
 
-NEEDLE LOCK appears in PLAYER SETTINGS when the player reports it. LOCK prevents a waveform touch from searching a playing deck; when it refuses a touch, the NEEDLE LOCK mark on that deck's overview lights. Pause the deck to search, or choose UNLOCK when that setting is writable.
+NEEDLE LOCK appears in PLAYER SETTINGS when the player reports it. LOCK prevents a waveform touch from searching a playing deck; when it refuses a touch, the NEEDLE LOCK mark on that deck's overview lights. To search, pause the deck, or hold its platter with [[VINYL]] on, or choose UNLOCK when that setting is writable.
 
 ```gallery {modern}
 modern:settings-shortcut-full HOT CUE AUTO LOAD has choices; QUANTIZE BEAT VALUE and AUTO CUE LEVEL are read-only in this fixture
@@ -285,5 +285,5 @@ When a deck plays its whole track from RAM after the music USB went out, a teal 
 |---|---|---|
 | Dashes instead of numbers | The value has not been read yet, or the deck has no track | Wait a moment, or load a track |
 | A grey mode lamp that does not react | The player does not let XZ Mods change that mode | Change it in UTILITY (hold [[MENU]]) |
-| NO STEM WAVE YET · 3BAND in a lane | STEMS waveform chosen, but this track's stems are not loaded yet | Wait, or prepare the track's stems. See [Stems](stems) |
+| LOADING STEMS... or NO STEMS in a lane | STEMS waveform chosen, while stems are still loading or when the track has no stems | Wait if loading, or prepare the track's stems. See [Stems](stems) |
 | The key stays white on every deck | No master deck, or KEY MATCH COLOURS is off | Set a tempo master, or turn KEY MATCH COLOURS on in **SCREEN** |

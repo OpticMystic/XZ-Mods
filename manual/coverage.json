@@ -458,6 +458,11 @@
    "why": "software deck SYNC engage, tempo and beat alignment"
   },
   {
+   "path": "source/xdj-xz-toolkit/mods/extra_stems.c",
+   "chapter": "stems",
+   "why": "prepared stems on decks 3 and 4: mutes, levels, BYPASS and what a new track resets"
+  },
+  {
    "path": "source/xdj-xz-toolkit/mods/ui/menu_key.c",
    "chapter": "mods-menu",
    "why": "what MENU does on each screen"
@@ -588,9 +593,19 @@
    "why": "playlists stored on the USB"
   },
   {
+   "path": "source/xdj-xz-toolkit/mods/usb_stock.c",
+   "chapter": "four-decks",
+   "why": "which stick of a hub decks 1 and 2 play from, and what the player takes over after a pull"
+  },
+  {
    "path": "source/xdj-xz-toolkit/mods/shell_artwork.c",
    "chapter": "browse",
    "why": "MODERN album artwork decoding, LRU cache and toggle"
+  },
+  {
+   "path": "source/xdj-xz-toolkit/mods/jog_display.c",
+   "chapter": "four-decks",
+   "why": "what the jog displays show for decks 3 and 4: JOG DISPLAY MODE, the cover, the cue and loop marks, the ring and the PLAY, CUE and LOOP lamps (drawn by the jog hardware, so no figure)"
   },
   {
    "path": "source/xdj-xz-toolkit/mods/sdk/xz_jog_ipc_server.c",

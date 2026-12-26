@@ -15,8 +15,10 @@
 
 #define XZ_EXTRA_DECKS 2           /* index 0 = DECK 3, 1 = DECK 4 */
 #define XZ_EXTRA_FIRST_DECK 2      /* the zero-based deck number of index 0 */
+#define XZ_EXTRA_MAX_SOURCES 10    /* 1 USB1, 2 USB2; more drives behind a USB hub: 3..6 on USB1, 7..10 on USB2 */
 #define XZ_EXTRA_HOT_CUES 8
 #define XZ_EXTRA_MEMORY_CUES 16
+#define XZ_EXTRA_CUE_COMMENT 64
 #define XZ_EXTRA_TEXT 96
 
 enum xz_extra_field {
@@ -121,7 +123,8 @@ struct xz_extra_deck {
  uint32_t known;
  int loaded;                           /* a track is in the player (may still be reading) */
  char title[XZ_EXTRA_TEXT], artist[XZ_EXTRA_TEXT];
- int source;                           /* 1 USB1, 2 USB2 */
+ int source;                           /* 1 USB1, 2 USB2, 3..10 more drives behind a hub (physical_source is the port) */
+ int physical_source;                  /* 1 USB1, 2 USB2 (0 = infer from source/path) */
  int32_t elapsed_ms, total_ms;
  uint32_t elapsed_at_ms;               /* monotonic ms when elapsed_ms was true; 0 = not stamped */
  int playing;
@@ -151,11 +154,14 @@ struct xz_extra_deck {
  struct xz_extra_cue stored_cue[XZ_EXTRA_HOT_CUES];
  unsigned hot_called;                 /* HOT CUE CALL: bit n, pad n was called since CALL was entered */
  struct xz_extra_cue memory_cue[XZ_EXTRA_MEMORY_CUES];unsigned memory_count;
+ char memory_comment[XZ_EXTRA_MEMORY_CUES][XZ_EXTRA_CUE_COMMENT];
  /* stored: a loop RELOOP can return to; edit: 0 none, 1 LOOP IN adjust, 2 LOOP OUT adjust. */
  struct { int active; int32_t in_ms, out_ms; int stored, edit; } loop;
  int held_playing;                     /* a vinyl hold that resumes playback on release */
  int platter_contact;                  /* physical TOP contact, distinct from released coast */
  int slip_active;                      /* SLIP: playback continues silently in the background */
+ int scan_x10;                         /* SEARCH held while playing: the scan speed in tenths, negative backwards; 0 no scan */
+ int32_t slip_ms;                      /* where that background is, while slip_active; the jog display's marks use it */
  const struct xz_extra_beat *grid; uint32_t grid_count;
  struct xz_extra_wave wave;
  struct xz_extra_timeline timeline;
@@ -225,6 +231,9 @@ void xz_extra_decks_set_vinyl_speed_mode(int mode);
 int xz_extra_decks_usb_capture(int action,uint32_t ms,uint32_t out[3]);
 struct xz_sync_native_snapshot;
 int xz_extra_native_sync_clock(struct xz_sync_native_snapshot *); /* cache copy only, never native I/O */
+struct xz_sync_native_load;
+/* The same cache with the track the native master plays; 1 only while both belong to one qualified load from USB 1/2. */
+int xz_extra_native_sync_source(struct xz_sync_native_snapshot *,struct xz_sync_native_load *);
 
 /* The cheap read the input layer makes on every key: whether the players run at all, and whether the
    CH3/CH4 route is live. Lock-free. */
@@ -337,6 +346,7 @@ int xz_extra_deck_input(const struct xz_extra_deck_event *event);
 /* What a load needs, filled by the resolver below on the players' worker (IO allowed there). */
 struct xz_extra_track {
  int source; uint32_t track_id;        /* as in the LOAD event */
+ int physical_source;                  /* 1 USB1, 2 USB2 (0 = infer from source/path) */
  char path[1024];                      /* absolute path of the audio file on the stick */
  char anlz_dir[512];                   /* the track's ANLZ folder, "" when the stick has none */
  char title[XZ_EXTRA_TEXT], artist[XZ_EXTRA_TEXT], key[8];
@@ -347,6 +357,12 @@ struct xz_extra_track {
    alike. Called only on the players' worker. 0 on success. Weak: without it every LOAD is refused. */
 int xz_extra_resolve_track(int source, uint32_t track_id, struct xz_extra_track *out);
 uint64_t xz_extra_source_generation(int source);
+/* The source (as in a LOAD) of the stick the stock player works from on USB port 1 or 2: the port's own number unless a
+   hub holds several drives; 0 while stock's choice among them is not known. Its id space is the port's in stock's
+   database, on LINK and in the CLASSIC browser. Atomic read, any thread. */
+int xz_extra_stock_source(int port);
+/* The same for one stock deck (0, 1) and its loaded track: the stick that track came from, also after stock moved on. */
+int xz_extra_native_source(int deck, int port, uint32_t track_id);
 struct xz_ram_status;
 struct xz_ram_track_key;
 void xz_extra_decks_ram_status(unsigned software_deck, struct xz_ram_status *);

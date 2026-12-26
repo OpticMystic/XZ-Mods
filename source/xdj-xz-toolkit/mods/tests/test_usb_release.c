@@ -8,8 +8,15 @@
 #include <fcntl.h>
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mount.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#ifdef _REENTRANT
+#include <pthread.h>
+#include <time.h>
+#endif
 
 /* ---- a fake kernel ---- */
 struct part { const char *point; int mounted; uint32_t busy_until; int loop_holds; int busy_forever; };
@@ -315,6 +322,64 @@ static void test_unmount_waits_for_holders(void) {
  settle_board = NULL;
 }
 
+/* ---- several sticks on one port: a pulled or ejected one is asked about alone ---- */
+static void test_stick_names(void) {
+ char stick[XZ_UR_POINT];
+ assert(xz_ur_stick_of("/media/usb1/sdb1", stick) == 1 && !strcmp(stick, "/media/usb1/sdb"));
+ assert(xz_ur_stick_of("/media/usb2/sdaa12", stick) == 2 && !strcmp(stick, "/media/usb2/sdaa"));
+ assert(xz_ur_stick_of("/media/usb1/sdb", stick) == 1 && !strcmp(stick, "/media/usb1/sdb")); /* a stick without a partition table */
+ assert(!xz_ur_stick_of("/media/usb1/1", stick) && !stick[0] && !xz_ur_stick_of("/media/usb1", stick) && !xz_ur_stick_of("/mnt/iso", stick));
+ assert(xz_usb_on_stick("/media/usb1/sdb1/Contents/a.wav", "/media/usb1/sdb") && xz_usb_on_stick("/media/usb1/sdb2", "/media/usb1/sdb"));
+ assert(xz_usb_on_stick("/media/usb1/sdb/Contents/a.wav", "/media/usb1/sdb"));
+ assert(!xz_usb_on_stick("/media/usb1/sdba1/Contents/a.wav", "/media/usb1/sdb")); /* the 53rd drive is not the 2nd */
+ assert(!xz_usb_on_stick("/media/usb1/sdc1/Contents/a.wav", "/media/usb1/sdb") && !xz_usb_on_stick("/media/usb2/sdb1/x", "/media/usb1/sdb"));
+ assert(xz_usb_on_stick("/media/usb1/sdb1/x", "/media/usb1/") && !xz_usb_on_stick("/media/usb2/sdb1/x", "/media/usb1/"));
+ assert(!xz_usb_on_stick("/media/usb1/sdb1/x", "") && !xz_usb_on_stick("/media/usb1/sdb1/x", NULL) && !xz_usb_on_stick(NULL, "/media/usb1/"));
+}
+static enum xz_ur_part seen_part; static char seen_stick[XZ_UR_POINT];
+static unsigned ask_part(void *c, int slot, uint32_t stop) { (void)c; (void)slot; (void)stop; seen_part = board.part; strcpy(seen_stick, board.stick); return 0; }
+static void test_part_asked(void) {
+ memset(&board, 0, sizeof board);
+ assert(!xz_ur_board_add(&board, "holder", ask_part, NULL));
+ assert(xz_ur_board_ask_stick(&board, 1, XZ_UR_PART_OTHER, "/media/usb1/sdb", 0) && seen_part == XZ_UR_PART_OTHER && !strcmp(seen_stick, "/media/usb1/sdb"));
+ assert(xz_ur_board_ask(&board, 2, 0) && seen_part == XZ_UR_PART_PORT && !strcmp(seen_stick, "/media/usb2/")); /* USB STOP: the whole port again */
+}
+static char notices[8][XZ_UR_POINT]; static int nnotices, notice_fails;
+static int k_notice(void *c, int slot, const char *text) {
+ assert(c == &env && slot == 1 && nnotices < 8);
+ strcpy(notices[nnotices++], text);
+ return notice_fails ? -EIO : 0;
+}
+static void hub_port(void) {
+ reset(); nnotices = notice_fails = 0; settle_board = NULL;
+ f.nparts = 4; f.clock = 1000;
+ f.part[0] = (struct part){"/media/usb1/sda1", 1, 0, 0, 0}; f.part[1] = (struct part){"/media/usb1/sdb1", 1, 0, 0, 0};
+ f.part[2] = (struct part){"/media/usb1/sdb2", 1, 0, 0, 0}; f.part[3] = (struct part){"/media/usb1/sdc1", 1, 0, 0, 0};
+}
+static void test_eject(void) {
+ /* Both partitions of the stick, after the holders answered and one sync; each one taken off stock's list, once. */
+ hub_port();
+ f.part[2].busy_until = 1700;
+ assert(!xz_ur_eject(&env, 1, "/media/usb1/sdb", k_notice));
+ assert(f.settles == 1 && f.syncs == 1 && f.part[0].mounted && !f.part[1].mounted && !f.part[2].mounted && f.part[3].mounted);
+ assert(nnotices == 2 && !strcmp(notices[0], "umount /media/usb1/sdb1") && !strcmp(notices[1], "umount /media/usb1/sdb2"));
+ assert(logged("safe to remove") && !f.begins); /* never the port's stop: that one lets go of every stick */
+ for (int i = 0; i < f.ncalls; i++) assert(!f.flags[i] && strncmp(f.calls[i], "/media/usb1/sda", 15) && strncmp(f.calls[i], "/media/usb1/sdc", 15));
+ /* In use: not by force, not said to be gone, and tried for no longer than a stop's retry. */
+ hub_port(); f.part[2].busy_forever = 1;
+ assert(xz_ur_eject(&env, 1, "/media/usb1/sdb", k_notice) == -EBUSY);
+ assert(f.part[2].mounted && nnotices == 1 && f.clock >= 1000 + XZ_UR_RETRY_MS && f.clock < 1000 + 2 * XZ_UR_RETRY_MS && logged("still in use") && f.holders);
+ for (int i = 0; i < f.ncalls; i++) assert(!f.flags[i]);
+ /* Gone meanwhile, and a node that takes no notice. */
+ hub_port(); assert(xz_ur_eject(&env, 1, "/media/usb1/sdx", k_notice) == -ENOENT && !f.ncalls && !nnotices);
+ hub_port(); notice_fails = 1; assert(!xz_ur_eject(&env, 1, "/media/usb1/sda", k_notice) && logged("stock's mount list was not told"));
+ /* USB STOP afterwards still takes everything that is left on the port. */
+ struct xz_ur_wrapper w; memset(&w, 0, sizeof w);
+ hub_port(); assert(!xz_ur_eject(&env, 1, "/media/usb1/sdb", k_notice));
+ assert(!xz_ur_unmount(&w, &env, "/media/usb1/sda1", 0) && f.begins == 1);
+ for (int i = 0; i < 4; i++) assert(!f.part[i].mounted);
+}
+
 /* The stick files that stay open are close-on-exec on glibc (xz_cloexec.h). */
 static void test_cloexec(void) {
 #ifdef __GLIBC__
@@ -325,9 +390,82 @@ static void test_cloexec(void) {
 #endif
 }
 
+#ifdef _REENTRANT
+struct settle_race {
+ struct xz_ur_board board;
+ uint32_t pending_stop;
+ int quit;
+};
+static uint32_t race_now(void *c) { (void)c; return 1000; }
+static void race_sleep(void *c, unsigned ms) {
+ (void)c; (void)ms;
+ struct timespec t = {0, 200000};
+ nanosleep(&t, NULL);
+}
+static void race_log(void *c, const char *line) { (void)c; (void)line; }
+static unsigned race_ask(void *c, int slot, uint32_t stop) {
+ struct settle_race *r = c;
+ (void)slot;
+ __atomic_store_n(&r->pending_stop, stop, __ATOMIC_RELEASE);
+ return 1;
+}
+static void *race_responder(void *arg) {
+ struct settle_race *r = arg;
+ uint32_t last = 0;
+ while (!__atomic_load_n(&r->quit, __ATOMIC_ACQUIRE)) {
+  uint32_t stop = __atomic_load_n(&r->pending_stop, __ATOMIC_ACQUIRE);
+  if (stop && stop != last) {
+   xz_ur_board_answer(&r->board, 0, 1, stop);
+   last = stop;
+  }
+  struct timespec t = {0, 50000};
+  nanosleep(&t, NULL);
+ }
+ return NULL;
+}
+#endif
+static void test_pulled_sysfs_and_concurrent_settle(void) {
+ char dir[] = "/tmp/xz-ur-sys-XXXXXX";
+ assert(mkdtemp(dir));
+ char disk[128], part[160];
+ snprintf(disk, sizeof disk, "%s/sdd", dir);
+ snprintf(part, sizeof part, "%s/sdd/sdd1", dir);
+ assert(!mkdir(disk, 0700) && !mkdir(part, 0700));
+ assert(xz_ur_source_attached(dir, "/dev/sdd1") == 1);
+ assert(xz_ur_source_attached(dir, "/dev/sdd") == 1);
+ assert(xz_ur_source_attached(dir, "/dev/loop2") == 1);
+ /* Hot-unplugged exFAT/busy stick: sysfs partition disappears while mountinfo still lists /dev/sdd1. */
+ assert(!rmdir(part));
+ assert(xz_ur_source_attached(dir, "/dev/sdd1") == 0);
+ assert(!rmdir(disk));
+ assert(xz_ur_source_attached(dir, "/dev/sdd") == 0);
+ assert(!rmdir(dir));
+ assert(xz_ur_source_attached(dir, "/dev/sdd1") == 1); /* host without sysblock falls back safely */
+
+#ifdef _REENTRANT
+ struct settle_race r;
+ memset(&r, 0, sizeof r);
+ assert(xz_ur_board_add(&r.board, "DECK 3/4", race_ask, &r) == 0);
+ struct xz_ur_env cenv = {0};
+ cenv.now_ms = race_now; cenv.sleep_ms = race_sleep; cenv.log = race_log;
+ pthread_t th;
+ assert(!pthread_create(&th, NULL, race_responder, &r));
+ for (unsigned i = 0; i < 40; i++) {
+  assert(xz_ur_board_ask_stick(&r.board, 1, XZ_UR_PART_OTHER, "/media/usb1/sdd", 1000));
+  assert(xz_ur_board_settle(&r.board, &cenv, 1) == 0);
+ }
+ __atomic_store_n(&r.quit, 1, __ATOMIC_RELEASE);
+ assert(!pthread_join(th, NULL));
+#endif
+}
+
 int main(void) {
+ test_pulled_sysfs_and_concurrent_settle();
  test_cloexec();
  test_names();
+ test_stick_names();
+ test_part_asked();
+ test_eject();
  test_parse();
  test_hidden();
  test_pass_through();

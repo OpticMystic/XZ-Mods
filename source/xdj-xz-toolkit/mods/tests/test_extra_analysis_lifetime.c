@@ -42,7 +42,7 @@ int main(int argc,char **argv){
 #endif
  assert(snapshot.deck[0].wave.columns&&snapshot.deck[0].grid);
  event.load.track_id=2;assert(load(p,&p->deck[0],&event,1100,0));publish(p,&p->deck[0],1100);
- collect(&p->deck[0],1100+XZ_XP_RETIRE_MS+10000);
+ collect(p,&p->deck[0],1100+XZ_XP_RETIRE_MS+10000);
  if(!strcmp(argv[2],"shell")){
   assert(xz_shrt_band_peak((const uint8_t *)snapshot.deck[0].wave.columns,300)==43);
   struct xz_shell_column bins[30];assert(xz_shrt_bin_columns((const uint8_t *)snapshot.deck[0].wave.columns,300,43,bins,30)==30);
@@ -70,7 +70,7 @@ int main(int argc,char **argv){
   assert(atomic_load(&destroy_finished));puts("PASS teardown waits for the outstanding held frame without freeing on release");return 0;
  }
  xz_xp_release_analysis(&snapshot,&hold);assert(!snapshot.deck[0].wave.columns&&!snapshot.deck[0].grid);
- collect(&p->deck[0],1100+XZ_XP_RETIRE_MS+10000);assert(!p->deck[0].retired_count);
+ collect(p,&p->deck[0],1100+XZ_XP_RETIRE_MS+10000);assert(!p->deck[0].retired_count);
  xz_xp_read(p,&snapshot);assert(!snapshot.deck[0].wave.columns&&!snapshot.deck[0].grid);
 #endif
  xz_xp_destroy(p);printf("PASS %s consumes a coherent analysis across real LOAD and delayed collection\n",argv[2]);return 0;

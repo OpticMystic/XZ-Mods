@@ -30,5 +30,7 @@ int xz_layered_column(uint16_t *pixels,size_t stride,unsigned width,unsigned hei
 int xz_layered_heights(const struct xz_layered_data *,uint32_t first,uint32_t end,unsigned extent,struct xz_layered_col *out);
 /* The layer colour at d rows above the centre, or -1 where the column shows background. */
 int xz_layered_pixel(const struct xz_layered_data *,const struct xz_layered_col *,unsigned d);
+/* Fill out[0..n-1] (n = min(col->h[0], limit)) with the column's layer colours in one division-free pass. */
+unsigned xz_layered_span_pixels(const struct xz_layered_data *,const struct xz_layered_col *,uint16_t *out,unsigned limit);
 uint64_t xz_layered_path_hash(const char *path);
 #endif

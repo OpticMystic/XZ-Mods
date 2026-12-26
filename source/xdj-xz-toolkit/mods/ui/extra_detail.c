@@ -90,11 +90,12 @@ static void ms_text(char *out,size_t n,int32_t ms){
 /* The deck's number box (deck_colour.h) and DECK, whether it plays, CLOSE. */
 enum { HEAD_BOX=22 };
 static void header(struct xz_canvas c,unsigned number,const struct xz_extra_deck *d,int lit){
- int x=6+HEAD_BOX+1,w=xz_text_width(c,"DECK",2,8)+14;
+ const char *word=xz_l10n_authored("DECK");
+ int x=6+HEAD_BOX+1,w=xz_text_width(c,word,2,12)+14;
  xz_deck_box(c,6,ROW_HEAD,HEAD_BOX,22,(int)number-1,1,0,2,0);
  if(lit)xz_rect(c,x,ROW_HEAD,w,22,LIT);
  else{xz_rect(c,x,ROW_HEAD,w,22,KEY_FILL);xz_border(c,x,ROW_HEAD,w,22,0x55606c);}
- xz_text(c,x+7,ROW_HEAD+4,xz_l10n_authored("DECK"),2,8,lit?LIT_INK:LABEL);
+ xz_text(c,x+7,ROW_HEAD+4,word,2,12,lit?LIT_INK:LABEL);
  int playing=(d->known&K(PLAYING))&&d->playing;
  const char *state=!d->loaded?"NO TRACK":playing?"PLAYING":d->held_playing?(d->platter_contact?"HELD":"COAST"):(d->known&K(PLAYING))?"PAUSED":"";
  xz_text(c,x+w+8,ROW_HEAD+7,state,1,10,playing?INK:d->held_playing?LIMIT_AMBER:LABEL);
@@ -117,9 +118,11 @@ static void track(struct xz_canvas c,const struct xz_extra_deck *d){
  char k[24];
  if((d->known&K(KEY))&&d->key[0]){xz_extra_key_label(d,k,sizeof k);}else snprintf(k,sizeof k,"--");
  int w=xz_text_width(c,k,1,20);xz_text(c,right-w,ROW_ARTIST,k,1,20,k[0]=='-'?BLANK:xz_extra_key_ink(d,INK));right-=w+4;
- w=xz_text_width(c,"KEY",1,4);xz_text(c,right-w,ROW_ARTIST,xz_l10n_authored("KEY"),1,4,LABEL);right-=w+10;
- if((d->known&K(SOURCE))&&(d->source==1||d->source==2)){
-  const char *usb=d->source==1?"USB1":"USB2";w=xz_text_width(c,usb,1,4);
+ const char *key_word=xz_l10n_authored("KEY");
+ w=xz_text_width(c,key_word,1,12);xz_text(c,right-w,ROW_ARTIST,key_word,1,12,LABEL);right-=w+10;
+ int phys=d->physical_source?d->physical_source:d->source;
+ if((d->known&K(SOURCE))&&(phys==1||phys==2)){
+  const char *usb=phys==1?"USB1":"USB2";w=xz_text_width(c,usb,1,4);
   xz_text(c,right-w,ROW_ARTIST,usb,1,4,LABEL);right-=w+10;
  }
  if((d->known&K(ARTIST))&&d->artist[0])fit(c,6,ROW_ARTIST,right,d->artist,1,SOFT);

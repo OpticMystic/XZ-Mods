@@ -82,6 +82,25 @@ int main(int argc,char **argv){
  browse=0;contact(self,300,220,0);assert(stock_calls==2&&!last_stock.down);
  stock_global_key=global_stock;stock_encoder_rotate=rotate_stock;stock_encoder_push=push_stock;
  browse=0x1adb0d8;menu_back_key_hook(NULL,NULL);assert(global_calls==1);
+ /* Stock modal dialog in CLASSIC keeps 0x4207 rotary pushes untouched; a dialog appearing mid-contact
+    clears the mods-owned push contact cleanly so the next press reaches the dialog. */
+ {unsigned char push_pkt[16]={0};push_pkt[8]=0x07;push_pkt[9]=0x42;
+  int before_g=global_calls;
+  push_pkt[11]=0;menu_back_key_hook(NULL,push_pkt);push_pkt[11]=2;menu_back_key_hook(NULL,push_pkt);
+  assert(global_calls==before_g+2);
+  browse=0;play_key.open=1;
+  push_pkt[11]=0;menu_back_key_hook(NULL,push_pkt);assert(global_calls==before_g+2);
+  browse=0x1adb0d8;play_key.open=0;
+  push_pkt[11]=2;menu_back_key_hook(NULL,push_pkt);assert(global_calls==before_g+2);
+  /* Even if a release packet was dropped before the stock dialog appeared, a new press op=0 reaches the dialog. */
+#ifndef XZ_STOCK_DIALOG_REFERENCE
+  selector_push_contact=SELECTOR_PUSH_UI;
+#endif
+  push_pkt[11]=0;menu_back_key_hook(NULL,push_pkt);push_pkt[11]=2;menu_back_key_hook(NULL,push_pkt);
+#ifndef XZ_STOCK_DIALOG_REFERENCE
+  assert(selector_push_contact==SELECTOR_PUSH_NONE);
+#endif
+  assert(global_calls==before_g+4);}
  assert(encoder_rotate_hook(3)==42&&rotate_calls==3);assert(encoder_push_hook(NULL,NULL,NULL,NULL)==43&&push_calls==1);
  /* MODERN opens the same MODS panel. A live window takes nothing from it: the panel keeps the screen, its touches,
     keys and the encoder, and its dock shows the window in the player's own words until the window goes. */

@@ -116,7 +116,7 @@ if (RUNTIME_SOURCE/'mods/doom/vendor/LICENSE').is_file():copy(RUNTIME_SOURCE/'mo
 if (RUNTIME_SOURCE/'mods/ota/vendor/LICENCE.md').is_file():copy(RUNTIME_SOURCE/'mods/ota/vendor/LICENCE.md',licenses/'Monocypher-BSD-CC0.txt')
 copy(Path(sys.base_prefix)/'LICENSE.txt',licenses/'Python-PSF.txt')
 copy(TOOLKIT/'mods/ui/fonts/OFL.txt',licenses/'Barlow-OFL.txt')
-for name,relative in (('miniz-MIT.txt','miniz/LICENSE'),('jsmn-MIT.txt','jsmn/LICENSE'),('sha256-public-domain.txt','sha256/README.md')):
+for name,relative in (('miniz-MIT.txt','miniz/LICENSE'),('jsmn-MIT.txt','jsmn/LICENSE'),('sha256-public-domain.txt','sha256/README.md'),('FAAD3-LGPL-2.1.txt','faad3/COPYING')):
     dependency=TOOLKIT/'mods/audio/vendor'/relative
     if dependency.is_file():copy(dependency,licenses/name)
 for path in (TOOLKIT/'mods/audio/licenses').iterdir():

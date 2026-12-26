@@ -8,7 +8,7 @@
  * Serialise refresh, setters and render on the model thread. A worker hands off
  * decoded arrays to that thread; these functions are deliberately lock-free.
  * Fixed caps: title 256 UTF-16 units / 769 UTF-8 bytes, key 31 bytes,
- * grid 4096 beats, scrolling wave 32768 columns, overview 1024 columns.
+ * scrolling wave 32768 columns, overview 1024 columns. The beat grid is borrowed (shell_model.h).
  * Oversize waves are peak-binned across the ENTIRE input, preserving span_ms.
  * Inputs above 1000000 columns (the existing PWV7 reader cap) are rejected.
  *
@@ -20,17 +20,18 @@
  * int xz_shell_model_hot_cue_out(const struct xz_shell_model_storage *,
  *     int deck, int cue, int32_t *out_ms);
  * Input known bits accepted: LOADED, PLAYING, KEY (including match), KEY_SHIFT,
- * GRID, BAR_PHASE, SOURCE, ARTIST (copied, from the export by the loaded id), MEMORY_CUES (from the
+ * BAR_PHASE, SOURCE, ARTIST (copied, from the export by the loaded id), MEMORY_CUES (from the
  * track's analysis file). SOURCE maps device_kind 2/3 to USB1/USB2 (inferred).
  * The caller copies validated key/native-clock snapshots here before EVERY
  * refresh; inputs are consumed on refresh so a failed poll cannot reuse LIVE
- * bits. NULL clears input. All pointed-to data is copied, never borrowed.
+ * bits. NULL clears input. All data an input points to is copied, never borrowed.
  * Diagnostics are cumulative guard failures in R3, R4, R5, R6 order, saturating
  * at UINT32_MAX; a failed guard read counts too, once per family per refresh.
  */
-enum { TITLE_BYTES=769, KEY_BYTES=32, GRID_CAP=4096, SCROLL_CAP=32768,
+enum { TITLE_BYTES=769, KEY_BYTES=32, SCROLL_CAP=32768,
        OVERVIEW_CAP=1024, WAVE_INPUT_CAP=1000000, FRAME_BYTES=0x26c, TOTAL_BYTES=0x28,
-       SETTINGS_CAP=512, RETRIES=3, SETTING_BYTES=0x8c, SETTINGS_CHUNK=29 /* entries per bulk read */ };
+       SETTINGS_CAP=512, RETRIES=3, SETTING_BYTES=0x8c, SETTINGS_CHUNK=29 /* entries per bulk read */,
+       SETTINGS_RESCAN_MS=2000 /* the full scan runs on the present thread: keep it rare */ };
 /* A deck whose native read fails for a moment (a torn frame or an unstable title record) keeps its
    last complete snapshot this long, so a single bad read never blanks the lanes. elapsed_at_ms stays
    at the time of that snapshot, so the renderer's extrapolation remains honest. */
@@ -40,13 +41,13 @@ enum { TITLE_BYTES=769, KEY_BYTES=32, GRID_CAP=4096, SCROLL_CAP=32768,
 struct xz_shell_model_input {
     struct xz_shell_deck deck;
     char key[KEY_BYTES], key_original[KEY_BYTES], artist[TITLE_BYTES];
-    struct xz_shell_beat grid[GRID_CAP];
 };
 struct deck_storage {
     char title[TITLE_BYTES], identity_title[TITLE_BYTES];
     int identity_valid, identity_loaded, identity_track_known, identity_track;
     int32_t identity_total;
     struct xz_shell_model_input input;
+    const struct xz_shell_beat *grid;uint32_t grid_count; /* the caller's (xz_shell_model_set_grid) */
     struct xz_shell_column scroll[SCROLL_CAP], overview[OVERVIEW_CAP], stems[SCROLL_CAP];
     uint8_t stems_valid[(SCROLL_CAP + 7) / 8];
     int stems_partial;
@@ -60,8 +61,15 @@ struct xz_shell_model_storage {
     struct deck_storage deck[XZ_SHELL_NATIVE_DECKS];
     uint32_t caution, guard_failures[4], fx_failures, holds;
     /* Code bytes never change once they matched, so a verified guard is not read again. */
-    unsigned guard_ok, fx_guard_ok, slip_guard_ok, loop_edit_guard_ok;
+    unsigned guard_ok, fx_guard_ok, slip_guard_ok, loop_edit_guard_ok, counter_guard_ok;
     unsigned char fx_raw[12];int fx_raw_ok;
+    /* Cached indices of the three settings read during PLAY (TIME_MODE deck 0/1 and QUANTIZE).
+       Fast ticks read those 3 slots, so a changed value shows on the next refresh. A changed head (root, list,
+       count) or slot id rescans the table at once; SETTINGS_RESCAN_MS bounds only what neither shows: a tracked id
+       that appears in, or is duplicated into, another slot of the same list. */
+    uint32_t settings_head[3], settings_full_ms;
+    int32_t settings_slot[3];
+    int settings_cache_ok;
 };
 struct native_deck { unsigned char frame[FRAME_BYTES], total[TOTAL_BYTES]; };
 struct setting_pair { uint32_t id, value; };
@@ -145,21 +153,81 @@ static int settings_pass(xz_shell_read_fn read,uint32_t list,uint32_t n,struct s
     }
     return 1;
 }
-static int settings(xz_shell_read_fn read,struct setting_pair *out,uint32_t *count){
+static int settings_full(xz_shell_read_fn read,struct setting_pair *out,uint32_t *count,uint32_t head_out[3]){
     struct setting_pair again[SETTINGS_CAP];uint32_t a[3],b[3],c[3];
     for(unsigned attempt=0;attempt<RETRIES;attempt++){
         if(!settings_head(read,a)||!settings_pass(read,a[1],a[2],out)||
            !settings_head(read,b))return 0;
         if(memcmp(a,b,sizeof(a)))continue;
         if(!settings_pass(read,b[1],b[2],again)||!settings_head(read,c))return 0;
-        if(!memcmp(a,c,sizeof(a))&&!memcmp(out,again,a[2]*sizeof(*out))){*count=a[2];return 1;}
+        if(!memcmp(a,c,sizeof(a))&&!memcmp(out,again,a[2]*sizeof(*out))){
+            *count=a[2];
+            if(head_out)memcpy(head_out,a,sizeof(a));
+            return 1;
+        }
     }
     return 0;
+}
+static int settings(xz_shell_read_fn read,struct setting_pair *out,uint32_t *count){
+    return settings_full(read,out,count,NULL);
 }
 static int setting(const struct setting_pair *list,uint32_t n,uint32_t id,uint32_t *value){
     int found=0;
     for(uint32_t i=0;i<n;i++)if(list[i].id==id){if(found)return 0;*value=list[i].value;found=1;}
     return found;
+}
+static const uint32_t tracked_setting_ids[3]={0x10000003u,0x10000004u,0x62u};
+static void settings_cache_record(struct xz_shell_model_storage *s,const uint32_t head[3],const struct setting_pair *list,uint32_t n,uint32_t now_ms){
+    int32_t slots[3]={-1,-1,-1};
+    for(unsigned k=0;k<3;k++){
+        int found=0;
+        for(uint32_t i=0;i<n;i++)if(list[i].id==tracked_setting_ids[k]){
+            if(found){s->settings_cache_ok=0;return;}
+            slots[k]=(int32_t)i;found=1;
+        }
+    }
+    memcpy(s->settings_head,head,sizeof(s->settings_head));
+    memcpy(s->settings_slot,slots,sizeof(s->settings_slot));
+    s->settings_full_ms=now_ms;
+    s->settings_cache_ok=1;
+}
+static int settings_fast_pass(xz_shell_read_fn read,uint32_t list,const int32_t slots[3],struct setting_pair out[3],uint32_t *out_count){
+    uint32_t n=0;
+    for(unsigned k=0;k<3;k++){
+        if(slots[k]<0)continue;
+        unsigned char entry[SETTING_BYTES];
+        if(!bytes(read,list+(uint32_t)slots[k]*SETTING_BYTES,entry,SETTING_BYTES))return 0;
+        uint32_t id=u32(entry);
+        if(id!=tracked_setting_ids[k])return -1;
+        out[n].id=id;out[n].value=u32(entry+0x88);n++;
+    }
+    *out_count=n;return 1;
+}
+/* Returns 1 on fast-path hit, 0 on fail-closed read/tear error, -1 to fall back to full scan. */
+static int settings_fast(xz_shell_read_fn read,struct xz_shell_model_storage *s,uint32_t now_ms,struct setting_pair out[3],uint32_t *count){
+    if(!s->settings_cache_ok||s->settings_head[2]<=3u*SETTINGS_CHUNK||!now_ms||!s->settings_full_ms||now_ms==s->settings_full_ms||(uint32_t)(now_ms-s->settings_full_ms)>=SETTINGS_RESCAN_MS)return -1;
+    struct setting_pair again[3];uint32_t a[3],b[3],c[3],n1=0,n2=0;
+    for(unsigned attempt=0;attempt<RETRIES;attempt++){
+        if(!settings_head(read,a))return 0;
+        if(memcmp(a,s->settings_head,sizeof(a))){s->settings_cache_ok=0;return -1;}
+        int r1=settings_fast_pass(read,a[1],s->settings_slot,out,&n1);
+        if(r1<0){s->settings_cache_ok=0;return -1;}
+        if(!r1||!settings_head(read,b))return 0;
+        if(memcmp(a,b,sizeof(a)))continue;
+        int r2=settings_fast_pass(read,b[1],s->settings_slot,again,&n2);
+        if(r2<0){s->settings_cache_ok=0;return -1;}
+        if(!r2||!settings_head(read,c))return 0;
+        if(!memcmp(a,c,sizeof(a))&&n1==n2&&!memcmp(out,again,n1*sizeof(*out))){*count=n1;return 1;}
+    }
+    return 0;
+}
+static int settings_with_cache(xz_shell_read_fn read,struct xz_shell_model_storage *s,uint32_t now_ms,struct setting_pair *out,uint32_t *count){
+    int fast=settings_fast(read,s,now_ms,out,count);
+    if(fast>=0)return fast;
+    uint32_t head[3];
+    if(!settings_full(read,out,count,head))return 0;
+    settings_cache_record(s,head,out,*count,now_ms);
+    return 1;
 }
 /* SLIP and VINYL come from the same per-deck frame, at the bytes the stock getters read:
    StatWatcher::getPlaySlipOn 0x2498a0 (+0x3c bit 2), getPlaySlipping 0x2498ec (+0x3c bit 3), getPlaySlipTime
@@ -266,13 +334,20 @@ void xz_shell_model_set_input(struct xz_shell_model_storage *s,int deck,const st
     if(!input){v->deck.known=0;return;}
     /* Stage before overwriting to permit a previous model deck as input. */
     struct xz_shell_deck d=*input;
-    d.known&=K(LOADED)|K(PLAYING)|K(KEY)|K(KEY_SHIFT)|K(KEY_ORIGINAL)|K(KEY_SYNC)|K(KEY_PROOF)|K(GRID)|K(BAR_PHASE)|K(SOURCE)|K(ARTIST)|K(MEMORY_CUES)|K(SOURCE_LOOK)|K(ON_AIR);
+    d.known&=K(LOADED)|K(PLAYING)|K(KEY)|K(KEY_SHIFT)|K(KEY_ORIGINAL)|K(KEY_SYNC)|K(KEY_PROOF)|K(BAR_PHASE)|K(SOURCE)|K(ARTIST)|K(MEMORY_CUES)|K(SOURCE_LOOK)|K(ON_AIR);
     if(d.known&K(ARTIST)){
         size_t n=0;if(d.artist)while(n<TITLE_BYTES&&d.artist[n])++n;
         if(!n||n>=TITLE_BYTES)d.known&=~K(ARTIST);
         else {memmove(v->artist,d.artist,n+1);d.artist=v->artist;}
     }
-    if((d.known&K(MEMORY_CUES))&&(d.memory_count<0||d.memory_count>XZ_SHELL_MEMORY_CUES))d.known&=~K(MEMORY_CUES);
+    if(d.known&K(MEMORY_CUES)){
+        if(d.memory_count<0||d.memory_count>XZ_SHELL_MEMORY_CUES)d.known&=~K(MEMORY_CUES);
+        else {
+            for(int i=0;i<d.memory_count;i++)
+                xz_shell_cue_copy_comment(d.memory_cue[i].comment,sizeof d.memory_cue[i].comment,d.memory_cue[i].comment);
+            for(int i=d.memory_count;i<XZ_SHELL_MEMORY_CUES;i++)memset(&d.memory_cue[i],0,sizeof d.memory_cue[i]);
+        }
+    }
     if(d.known&K(KEY)){
         size_t n=0;if(d.key)while(n<KEY_BYTES&&d.key[n])++n;
         if(!n||n>=KEY_BYTES)d.known&=~K(KEY);
@@ -282,14 +357,6 @@ void xz_shell_model_set_input(struct xz_shell_model_storage *s,int deck,const st
         size_t n=0;if(d.key_original)while(n<KEY_BYTES&&d.key_original[n])++n;
         if(!n||n>=KEY_BYTES||d.key_cents < -50||d.key_cents>50)d.known&=~K(KEY_ORIGINAL);
         else {memmove(v->key_original,d.key_original,n+1);d.key_original=v->key_original;}
-    }
-    if(d.known&K(GRID)){
-        if(!d.grid||!d.grid_count||d.grid_count>GRID_CAP)d.known&=~K(GRID);
-        else {
-            for(uint32_t i=0;i<d.grid_count;i++)if(d.grid[i].beat_in_bar<1||d.grid[i].beat_in_bar>4||
-                d.grid[i].ms<0||(i&&d.grid[i].ms<d.grid[i-1].ms)){d.known&=~K(GRID);break;}
-            if(d.known&K(GRID)){memmove(v->grid,d.grid,d.grid_count*sizeof(*d.grid));d.grid=v->grid;}
-        }
     }
     if(d.bar_phase<1||d.bar_phase>4)d.known&=~K(BAR_PHASE);
     if(d.known&K(SOURCE)){
@@ -303,12 +370,12 @@ static void input_fields(struct xz_shell_deck *d,struct xz_shell_model_input *v)
     const struct xz_shell_deck *i=&v->deck;
     if(i->known&K(LOADED))d->loaded=!!i->loaded;
     if(i->known&K(PLAYING))d->playing=!!i->playing;
+    d->platter_held=(i->known&K(PLAYING))&&i->platter_held; /* an input is used once: never a stale hold */
     if(i->known&K(KEY)){d->key=i->key;d->key_matches_master=!!i->key_matches_master;}
     if(i->known&K(KEY_ORIGINAL)){d->key_original=i->key_original;d->key_cents=i->key_cents;}
     if(i->known&K(KEY_PROOF))d->key_proof=i->key_proof;
     if(i->known&K(KEY_SYNC))d->key_synced=!!i->key_synced;
     if(i->known&K(KEY_SHIFT))d->key_shift=i->key_shift;
-    if(i->known&K(GRID)){d->grid=i->grid;d->grid_count=i->grid_count;}
     if(i->known&K(BAR_PHASE))d->bar_phase=i->bar_phase;
     if(i->known&K(SOURCE))d->source=i->source;
     if(i->known&K(ARTIST))d->artist=i->artist;
@@ -422,6 +489,19 @@ int xz_shell_model_quantize_grid(xz_shell_read_fn read,unsigned *denominator){
        !settings(read,list,&count)||!setting(list,count,0x62,&value)||value<0x30||value>0x33)return 0;
     *denominator=1u<<(0x33u-value);return 1;
 }
+int xz_shell_model_time_modes(xz_shell_read_fn read,int remain_out[XZ_SHELL_NATIVE_DECKS]){
+    struct setting_pair list[SETTINGS_CAP];uint32_t count=0,failures=0;
+    if(!read||!remain_out||!guard(read,addresses[1],guards[1],&failures)||
+       !settings(read,list,&count))return 0;
+    int tmp[XZ_SHELL_NATIVE_DECKS]={0,0};
+    for(unsigned d=0;d<XZ_SHELL_NATIVE_DECKS;d++){
+        uint32_t value=0;
+        if(!setting(list,count,0x10000003u+d,&value)||(value!=0x100u&&value!=0x101u))return 0;
+        tmp[d]=value==0x101u;
+    }
+    for(unsigned d=0;d<XZ_SHELL_NATIVE_DECKS;d++)remain_out[d]=tmp[d];
+    return 1;
+}
 unsigned xz_shell_model_refresh(struct xz_shell_model *m,struct xz_shell_model_storage *s,xz_shell_read_fn read,uint32_t now_ms){
     int ok[4],auto_known[2]={0,0},auto_value[2]={0,0};unsigned changed=0;
     struct setting_pair list[SETTINGS_CAP];uint32_t count=0;
@@ -438,7 +518,14 @@ unsigned xz_shell_model_refresh(struct xz_shell_model *m,struct xz_shell_model_s
      * This value is not a visibility gate; stock_dialog.c owns the fail-open window policy. */
     s->caution=UINT32_MAX;
     if(ok[3]&&stable(read,0x3eaff7c,caution,again,4))s->caution=u32(caution)&0xffff;
-    if(ok[1])ok[1]=settings(read,list,&count);
+    if(ok[1])ok[1]=settings_with_cache(read,s,now_ms,list,&count);
+    unsigned char counter_ids[8],again_counter_ids[8];int have_counter=0;
+    if(read){
+        static const unsigned char counter_guard[16]=XZ_STOCK_COUNTER_GUARD_BYTES;
+        uint32_t ignored=0;
+        if(!s->counter_guard_ok)s->counter_guard_ok=guard(read,0xe1d80,counter_guard,&ignored);
+        if(s->counter_guard_ok)have_counter=stable(read,0x222c668,counter_ids,again_counter_ids,8);
+    }
     for(unsigned deck=0;deck<XZ_SHELL_NATIVE_DECKS;deck++){
         struct xz_shell_deck *d=m->deck+deck;struct deck_storage *v=s->deck+deck;struct native_deck n;
         int have_native=ok[0]&&native_deck(read,deck,&n),title_state=0;
@@ -497,13 +584,9 @@ unsigned xz_shell_model_refresh(struct xz_shell_model *m,struct xz_shell_model_s
             }else if(!transient||(uint32_t)(now_ms-v->held_at)>=HOLD_MS)v->held_valid=0;
         }
         input_fields(d,&v->input);
-        {
-            static const unsigned char counter_guard[16]=XZ_STOCK_COUNTER_GUARD_BYTES;
-            uint32_t ignored=0;unsigned char ids[8],again_ids[8];
-            if(guard(read,0xe1d80,counter_guard,&ignored)&&stable(read,0x222c668,ids,again_ids,8)&&
-               xz_stock_counter_alert(u32(ids+deck*4),&d->alert))d->known|=K(ALERT);
-            else{d->known&=~K(ALERT);memset(&d->alert,0,sizeof d->alert);}
-        }
+        if(v->grid){d->grid=v->grid;d->grid_count=v->grid_count;d->known|=K(GRID);}
+        if(have_counter&&xz_stock_counter_alert(u32(counter_ids+deck*4),&d->alert))d->known|=K(ALERT);
+        else{d->known&=~K(ALERT);memset(&d->alert,0,sizeof d->alert);}
         if(identity(d,v)){changed|=1u<<deck;v->scroll_count=v->overview_count=v->stems_count=0;v->stems_partial=0;}
         /* Hide old data while identity is unreadable, without declaring a new
          * track on a transient failed/torn read. */
@@ -522,6 +605,11 @@ unsigned xz_shell_model_refresh(struct xz_shell_model *m,struct xz_shell_model_s
         m->settings.auto_cue=auto_value[0];m->settings.known|=SET(AUTO_CUE);
     }
     return changed;
+}
+void xz_shell_model_set_grid(struct xz_shell_model_storage *s,int deck,const struct xz_shell_beat *beats,uint32_t count){
+    if(!s||deck<0||deck>=XZ_SHELL_NATIVE_DECKS)return;
+    int ok=beats&&count&&count<=XZ_SHELL_GRID_CAP;
+    s->deck[deck].grid=ok?beats:NULL;s->deck[deck].grid_count=ok?count:0;
 }
 static uint32_t copy_wave(struct xz_shell_column *out,size_t cap,const struct xz_shell_column *in,size_t count,uint32_t span){
     if(!in||!count||!span||count>WAVE_INPUT_CAP)return 0;

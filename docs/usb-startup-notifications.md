@@ -35,6 +35,17 @@ boot partition's notice. Whether udev serializes the second stick's RUN chain
 is not established by the available source. Recovery therefore watches for
 later mounts instead of assuming that all partitions are ready at launch.
 
+## Boot order on a unit
+
+Stock 1.26 `apl_start` starts `rbp` once, in the background, and only then attaches the USB-A hub, so the player is
+normally running before any stick mounts. A unit's `XZ_RUNTIME/session.txt` (December 2026) agrees: all 22 cold
+boots in it log `Live insertion: replacing running rbp`, none `Early boot:`. Nothing in the stock scripts restarts
+a stopped player.
+
+In the first 40 seconds of uptime the loader therefore stops that stock player before staging and logs
+`Boot window: stopped stock rbp PID <pid> before staging`. If staging then fails, it starts the stock player again.
+Later than that, or when another loader already ran, the player is left alone until staging is verified.
+
 ## Recovery behavior
 
 The worker is embedded in the canonical `vendor/tools/xz_runtime/orchestrator.sh`

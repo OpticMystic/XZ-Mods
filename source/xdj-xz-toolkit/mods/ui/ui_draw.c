@@ -62,22 +62,34 @@ static unsigned codepoint(const char **cursor){
  *cursor=(const char *)s;
  return ch>=32&&ch<=255?ch:'?';
 }
-static void letter(struct xz_canvas c,int x,int y,const struct xz_font_glyph *g,uint32_t color){
- if(!c.p)return;
- int left=x+g->x,top=y+g->y,first_col=left<0?-left:0,first_row=top<0?-top:0;
- int cols=(int)g->width,rows=(int)g->height;
- if(left+cols>c.width)cols=c.width-left;
- if(top+rows>c.height)rows=c.height-top;
+void xz_blit_alpha(struct xz_canvas c,int left,int top,int width,int height,const unsigned char *cov,uint32_t color){
+ if(!c.p||!cov||width<=0||height<=0||c.width<=0||c.height<=0||left>=c.width||top>=c.height)return;
+ int64_t right=(int64_t)left+width,bottom=(int64_t)top+height;
+ if(right<=0||bottom<=0)return;
+ int first_col=left<0?-left:0,first_row=top<0?-top:0;
+ int cols=right>c.width?c.width-left:width;
+ int rows=bottom>c.height?c.height-top:height;
+ if(first_col>=cols||first_row>=rows)return;
  uint16_t solid=rgb(color);
+ unsigned cr=(color>>16)&255,cg=(color>>8)&255,cb=color&255;
  for(int row=first_row;row<rows;row++){
-  const unsigned char *coverage=&xz_font_coverage[g->offset+(unsigned)row*g->width];
-  uint16_t *line=&c.p[(size_t)(top+row)*c.stride+(size_t)left];
+  const unsigned char *coverage=cov+(size_t)row*(size_t)width;
+  uint16_t *line=&c.p[(size_t)(top+row)*c.stride+(size_t)(left+first_col)];
   for(int col=first_col;col<cols;col++){
    unsigned a=coverage[col];
    if(!a)continue;
-   if(a>=255)line[col]=solid;else blend_pixel(&line[col],color,a);
+   uint16_t *dst=&line[col-first_col];
+   if(a>=255){*dst=solid;continue;}
+   unsigned old=*dst,inv=255u-a;
+   unsigned r=div255(expand5[(old>>11)&31]*inv+cr*a+127u);
+   unsigned gg=div255(expand6[(old>>5)&63]*inv+cg*a+127u);
+   unsigned b=div255(expand5[old&31]*inv+cb*a+127u);
+   *dst=rgb((r<<16)|(gg<<8)|b);
   }
  }
+}
+static void letter(struct xz_canvas c,int x,int y,const struct xz_font_glyph *g,uint32_t color){
+ xz_blit_alpha(c,x+g->x,y+g->y,(int)g->width,(int)g->height,&xz_font_coverage[g->offset],color);
 }
 void xz_pixel_text(struct xz_canvas c,int x,int y,const char *s,int dot,int limit,uint32_t color){
  if(!s||limit<=0||dot<=0)return;
@@ -142,28 +154,52 @@ void xz_round_rect(struct xz_canvas c,int x,int y,int w,int h,int radius,unsigne
  int r=radius,limit=(w<h?w:h)/2;if(r>limit)r=limit;
  if(r<=0||!(corners&15)){xz_rect(c,x,y,w,h,color);return;}
  int top=y<0?0:y,bottom=y+h>c.height?c.height:y+h;
+ int o8=r*8,out_hi=(o8+6)*(o8+6),in_lo=o8>=6?(o8-6)*(o8-6):-1;
  for(int yy=top;yy<bottom;yy++){
   int upper=yy<y+r,lower=yy>=y+h-r,cy8=(upper?y+r:y+h-r)*8,from=x,to=x+w;
   if((upper&&(corners&1))||(lower&&(corners&4))){
-   for(int xx=x;xx<x+r;xx++)xz_plot(c,xx,yy,color,coverage(xx,yy,(x+r)*8,cy8,r*8,0));
+   int cx8=(x+r)*8,dy=yy*8+4-cy8,dy2=dy*dy;
+   for(int xx=x;xx<x+r;xx++){
+    int dx=xx*8+4-cx8,d=dx*dx+dy2;
+    if(d>=out_hi)continue;
+    if(d<=in_lo){xz_plot(c,xx,yy,color,255);continue;}
+    xz_plot(c,xx,yy,color,coverage(xx,yy,cx8,cy8,o8,0));
+   }
    from=x+r;
   }
   if((upper&&(corners&2))||(lower&&(corners&8))){
-   for(int xx=x+w-r;xx<x+w;xx++)xz_plot(c,xx,yy,color,coverage(xx,yy,(x+w-r)*8,cy8,r*8,0));
+   int cx8=(x+w-r)*8,dy=yy*8+4-cy8,dy2=dy*dy;
+   for(int xx=x+w-r;xx<x+w;xx++){
+    int dx=xx*8+4-cx8,d=dx*dx+dy2;
+    if(d>=out_hi)continue;
+    if(d<=in_lo){xz_plot(c,xx,yy,color,255);continue;}
+    xz_plot(c,xx,yy,color,coverage(xx,yy,cx8,cy8,o8,0));
+   }
    to=x+w-r;
   }
   xz_rect(c,from,yy,to-from,1,color);
  }
 }
 static void annulus(struct xz_canvas c,int cx,int cy,int outer,int inner,uint32_t color){
- if(outer<=0)return;
+ if(!c.p||outer<=0)return;
  int cx8=cx*8+4,cy8=cy*8+4,o8=outer*8,i8=inner*8;
  int x0=cx-outer<0?0:cx-outer,x1=cx+outer>=c.width?c.width-1:cx+outer;
  int y0=cy-outer<0?0:cy-outer,y1=cy+outer>=c.height?c.height-1:cy+outer;
- for(int y=y0;y<=y1;y++)for(int x=x0;x<=x1;x++){
-  int dx=x*8+4-cx8,dy=y*8+4-cy8,d=dx*dx+dy*dy;
-  if(d<=(o8-6)*(o8-6)&&(i8<=0||d>=(i8+6)*(i8+6))){xz_plot(c,x,y,color,255);continue;}
-  xz_plot(c,x,y,color,coverage(x,y,cx8,cy8,o8,i8));
+ if(x0>x1||y0>y1)return;
+ int out_hi=(o8+6)*(o8+6),out_lo=o8>=6?(o8-6)*(o8-6):-1;
+ int in_hi=i8>0?(i8+6)*(i8+6):0,in_lo=i8>=6?(i8-6)*(i8-6):-1;
+ uint16_t solid=rgb(color);
+ for(int y=y0;y<=y1;y++){
+  int dy=y*8+4-cy8,dy2=dy*dy;
+  uint16_t *line=c.p+(size_t)y*c.stride;
+  for(int x=x0;x<=x1;x++){
+   int dx=x*8+4-cx8,d=dx*dx+dy2;
+   if(d>=out_hi||(in_lo>=0&&d<=in_lo))continue;
+   if(d<=out_lo&&(i8<=0||d>=in_hi)){line[x]=solid;continue;}
+   int a=coverage(x,y,cx8,cy8,o8,i8);
+   if(a>=255)line[x]=solid;
+   else if(a>0)blend_pixel(&line[x],color,(unsigned)a);
+  }
  }
 }
 void xz_disc(struct xz_canvas c,int cx,int cy,int r,uint32_t color){annulus(c,cx,cy,r,0,color);}
@@ -206,7 +242,8 @@ int xz_cos1024(int degrees){return xz_sin1024(degrees%360+90);}
 /* Longest prefix of text that fits width at scale, cut on a whole character. */
 void xz_ui_chrome_fit(struct xz_canvas c,int x,int y,int width,const char *text,int scale,uint32_t color){
  char row[100];size_t n=0;
- if(!text)return;
+ if(!text||width<=0)return;
+ if(xz_text_width(c,text,scale,99)<=width){xz_text(c,x,y,text,scale,99,color);return;}
  while(text[n]&&n<sizeof(row)-1){row[n]=text[n];n++;}row[n]=0;
  while(n&&xz_text_width(c,row,scale,99)>width){do n--;while(n&&((unsigned char)row[n]&0xc0)==0x80);row[n]=0;}
  xz_text(c,x,y,row,scale,99,color);

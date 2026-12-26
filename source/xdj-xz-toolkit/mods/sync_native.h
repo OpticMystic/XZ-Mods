@@ -17,7 +17,8 @@ enum xz_sync_native_reason {
  * an observed boundary. Master/track flags qualify partial identity only. */
 enum xz_sync_native_evidence {
  XZ_SYNC_NATIVE_MASTER_OBSERVED=1u, XZ_SYNC_NATIVE_TRACK_OBSERVED=2u,
- XZ_SYNC_NATIVE_BOUNDARY_OBSERVED=4u
+ XZ_SYNC_NATIVE_BOUNDARY_OBSERVED=4u,
+ XZ_SYNC_NATIVE_OTHER_READ=8u       /* playing_native_mask covers the deck that is not master as well */
 };
 struct xz_sync_native_snapshot {
  int available;
@@ -40,6 +41,8 @@ struct xz_sync_native_snapshot {
  unsigned read_count;
  unsigned playing_native_mask;       /* coherent stock transport candidates; independent of master availability */
 };
+/* The track that snapshot belongs to, as a LOAD names it. */
+struct xz_sync_native_load { int source; uint32_t track_id; uint64_t media_generation; };
 typedef int (*xz_sync_native_read_fn)(void *,uint32_t,void *,size_t);
 typedef uint64_t (*xz_sync_native_now_us)(void *);
 /* Caller supplies all I/O and time. Run on the UI/clock publisher; audio callbacks copy its cache.
@@ -47,4 +50,9 @@ typedef uint64_t (*xz_sync_native_now_us)(void *);
    not a persistent source generation guarantee; the publisher must also invalidate on known loads. */
 int xz_sync_native_read(xz_sync_native_read_fn,void *read_context,
  xz_sync_native_now_us,void *clock_context,struct xz_sync_native_snapshot *);
+/* The same, but with other 0 a playing master's sample leaves the other deck unread (two clock reads, after the
+   timed window): the caller already knows whether it plays. It is always read when the master stands still, which is
+   when a handoff asks for it. */
+int xz_sync_native_read_part(xz_sync_native_read_fn,void *read_context,
+ xz_sync_native_now_us,void *clock_context,int other,struct xz_sync_native_snapshot *);
 #endif

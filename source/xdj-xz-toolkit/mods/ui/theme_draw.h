@@ -79,14 +79,32 @@ static inline unsigned xz_theme_round_cov(struct xz_theme_rect r,int radius,int 
 static inline void xz_theme_rounded(struct xz_theme_surface s,struct xz_theme_rect r,int radius,uint32_t top,uint32_t bottom,unsigned alpha) {
  int x0,y0,x1,y1;if(!alpha||!xz_theme_clip(s,r,&x0,&y0,&x1,&y1))return;
  radius=xz_theme_radius(r,radius);
+ int64_t rx0=(int64_t)r.x+radius,rx1=(int64_t)r.x+r.w-radius;
+ int mid_x0=rx0<x0?x0:rx0>x1?x1:(int)rx0;
+ int mid_x1=rx1<mid_x0?mid_x0:rx1>x1?x1:(int)rx1;
  for(int yy=y0;yy<y1;yy++){
   uint32_t row=top==bottom?top:xz_theme_mix(top,bottom,(unsigned)((yy-r.y)*256/(r.h>1?r.h-1:1)));
   uint16_t solid=xz_theme_rgb565(row);
-  for(int xx=x0;xx<x1;xx++){
-   unsigned a=alpha>=256?xz_theme_round_cov(r,radius,xx,yy):(alpha*xz_theme_round_cov(r,radius,xx,yy))>>8;
-   if(!a)continue;
-   uint16_t *p=&s.pixels[(size_t)yy*s.stride+(size_t)xx];
-   *p=a>=256?solid:xz_theme_rgb565(xz_theme_mix(xz_theme_rgb888(*p),row,a));
+  uint16_t *line=&s.pixels[(size_t)yy*s.stride];
+  int corner_row=radius>0&&(yy<(int64_t)r.y+radius||yy>=(int64_t)r.y+r.h-radius);
+  int sx0=corner_row?mid_x0:x0,sx1=corner_row?mid_x1:x1;
+  if(corner_row){
+   for(int xx=x0;xx<sx0;xx++){
+    unsigned a=alpha>=256?xz_theme_round_cov(r,radius,xx,yy):(alpha*xz_theme_round_cov(r,radius,xx,yy))>>8;
+    if(!a)continue;
+    line[xx]=a>=256?solid:xz_theme_rgb565(xz_theme_mix(xz_theme_rgb888(line[xx]),row,a));
+   }
+  }
+  if(sx0<sx1){
+   if(alpha>=256)for(int xx=sx0;xx<sx1;xx++)line[xx]=solid;
+   else for(int xx=sx0;xx<sx1;xx++)line[xx]=xz_theme_rgb565(xz_theme_mix(xz_theme_rgb888(line[xx]),row,alpha));
+  }
+  if(corner_row){
+   for(int xx=sx1;xx<x1;xx++){
+    unsigned a=alpha>=256?xz_theme_round_cov(r,radius,xx,yy):(alpha*xz_theme_round_cov(r,radius,xx,yy))>>8;
+    if(!a)continue;
+    line[xx]=a>=256?solid:xz_theme_rgb565(xz_theme_mix(xz_theme_rgb888(line[xx]),row,a));
+   }
   }
  }
 }
@@ -139,12 +157,12 @@ static inline void xz_theme_triangle(struct xz_theme_surface s,struct xz_theme_r
    output so RGB565 does not band. Two cache slots cover the light/dark pair. */
 #define XZ_THEME_MESH_W 400
 #define XZ_THEME_MESH_H 240
-struct xz_theme_mesh { int theme; uint8_t rgb[XZ_THEME_MESH_W*XZ_THEME_MESH_H*3]; };
+struct xz_theme_mesh { int valid; int theme; uint8_t rgb[XZ_THEME_MESH_W*XZ_THEME_MESH_H*3]; };
 static inline const struct xz_theme_mesh *xz_theme_mesh_grid(int theme,uint32_t base,const uint32_t pool[4]) {
- static struct xz_theme_mesh cache[2]={{-1,{0}},{-1,{0}}};
+ static struct xz_theme_mesh cache[2];
  static unsigned next;
- for(unsigned i=0;i<2;i++)if(cache[i].theme==theme)return &cache[i];
- struct xz_theme_mesh *m=&cache[next++&1];m->theme=theme;
+ for(unsigned i=0;i<2;i++)if(cache[i].valid&&cache[i].theme==theme)return &cache[i];
+ struct xz_theme_mesh *m=&cache[next++&1];m->theme=theme;m->valid=1;
  static const int centers[4][3]={{60,50,240},{340,40,220},{300,215,250},{90,220,210}};
  for(int y=0;y<XZ_THEME_MESH_H;y++)for(int x=0;x<XZ_THEME_MESH_W;x++){
   int acc[3]={(int)((base>>16)&255)<<8,(int)((base>>8)&255)<<8,(int)(base&255)<<8};

@@ -84,12 +84,16 @@ enum xz_shell_field {
  XZ_SHELL_F_KEY_PROOF,
  XZ_SHELL_F_RAM_ONLY,
  XZ_SHELL_F_LIVE_NOTE,
+ XZ_SHELL_F_STEM_STATE,
  XZ_SHELL_FIELD_COUNT
 };
 /* The deck carries the 3-stem waveform layer (struct xz_shell_deck stems, XZ_SHELL_F_STEM_WAVE). */
 #define XZ_SHELL_HAS_STEM_WAVE 1
 #define XZ_SHELL_KNOWN(field) ((uint64_t)1<<(field))
 
+/* Why a deck shows no stem buttons (XZ_SHELL_F_STEM_STATE): its stems are still being looked up or loaded, the look
+   finished and there are none, or it found a set that cannot be used. */
+enum xz_shell_stem_state { XZ_SHELL_STEMS_NONE, XZ_SHELL_STEMS_LOADING, XZ_SHELL_STEMS_FAILED };
 enum xz_shell_source { XZ_SHELL_SRC_NONE, XZ_SHELL_SRC_USB1, XZ_SHELL_SRC_USB2, XZ_SHELL_SRC_LINK, XZ_SHELL_SRC_COMPUTER };
 /* A deck condition that stays on screen until the runtime clears it (XZ manual p.50 emergency loop,
    p.131 E-8302 / E-8304 / E-8305): the deck shows a banner with the code, one line, and one button into
@@ -102,7 +106,7 @@ enum xz_shell_hot_cue_auto_load { XZ_SHELL_HCAL_OFF, XZ_SHELL_HCAL_ON, XZ_SHELL_
 /* The stem buttons on PLAY, the MODERN interface's own setting (modern_stems; CLASSIC keeps stems_overlay):
    HIDDEN, rows
    below each deck's waveform (full 48 px, half 24 px), or rows at the outside edges (above deck 1,
-   below deck 2). Full rows are faders: slide a stem button sideways to set its level. */
+   below deck 2). The rows are faders: slide a stem button sideways to set its level. */
 enum xz_shell_stem_layout { XZ_SHELL_STEMS_HIDDEN, XZ_SHELL_STEMS_BELOW_FULL, XZ_SHELL_STEMS_BELOW_HALF,
  XZ_SHELL_STEMS_OUTSIDE_FULL, XZ_SHELL_STEMS_OUTSIDE_HALF, XZ_SHELL_STEMS_PADS, XZ_SHELL_STEM_LAYOUTS };
 /* PADS: small stem buttons in each deck's pad row beside its hot-cue lamps, no rows. The STEMS button steps
@@ -117,7 +121,43 @@ enum xz_shell_play_mode { XZ_SHELL_PLAY_SINGLE, XZ_SHELL_PLAY_CONTINUE };
 /* AS_DECK shows the key text as read; the others convert it (Fm <-> 4A). */
 enum xz_shell_key_display { XZ_SHELL_KEY_AS_DECK, XZ_SHELL_KEY_CLASSIC, XZ_SHELL_KEY_ALPHANUMERIC };
 
-struct xz_shell_cue { int set; int32_t ms; uint32_t rgb; int is_loop; };
+#define XZ_SHELL_CUE_COMMENT 64
+struct xz_shell_cue { int set; int32_t ms; uint32_t rgb; int is_loop; char comment[XZ_SHELL_CUE_COMMENT]; };
+/* Strict RFC 3629 UTF-8 scalar step for s[0..left-1]: returns 1..4 for a non-NUL valid codepoint
+   (rejecting overlongs, UTF-16 surrogates U+D800..U+DFFF, and > U+10FFFF), or 0 otherwise. */
+static inline size_t xz_shell_cue_utf8_step(const unsigned char *s, size_t left) {
+ if(!s||!left||!s[0])return 0;
+ unsigned char b0=s[0];
+ if(b0<0x80u)return 1;
+ if(b0>=0xc2u&&b0<=0xdfu)return left>=2&&(s[1]&0xc0u)==0x80u?2:0;
+ if(b0>=0xe0u&&b0<=0xefu){
+  if(left<3||(s[1]&0xc0u)!=0x80u||(s[2]&0xc0u)!=0x80u)return 0;
+  if((b0==0xe0u&&s[1]<0xa0u)||(b0==0xedu&&s[1]>0x9fu))return 0;
+  return 3;
+ }
+ if(b0>=0xf0u&&b0<=0xf4u){
+  if(left<4||(s[1]&0xc0u)!=0x80u||(s[2]&0xc0u)!=0x80u||(s[3]&0xc0u)!=0x80u)return 0;
+  if((b0==0xf0u&&s[1]<0x90u)||(b0==0xf4u&&s[1]>0x8fu))return 0;
+  return 4;
+ }
+ return 0;
+}
+/* Bounded UTF-8 copy for cue comments: never reads past cap-1 of src (even if un-terminated), supports
+   dst==src in-place sanitization, never splits multi-byte sequences, and zero-fills trailing dst bytes. */
+static inline void xz_shell_cue_copy_comment(char *dst, size_t cap, const char *src) {
+ if(!dst||!cap)return;
+ size_t at=0;
+ if(src&&cap>1){
+  const unsigned char *s=(const unsigned char *)src;
+  while(at+1<cap){
+   size_t n=xz_shell_cue_utf8_step(s,cap-1-at);
+   if(!n)break;
+   if(dst!=(const void *)src)for(size_t k=0;k<n;k++)dst[at+k]=(char)s[k];
+   at+=n;s+=n;
+  }
+ }
+ for(size_t i=at;i<cap;i++)dst[i]=0;
+}
 struct xz_shell_beat { int32_t ms; uint8_t beat_in_bar; }; /* 1..4 */
 struct xz_shell_column { uint8_t low, mid, high; };
 /* count columns cover span_ms of audio from the track start, evenly. */
@@ -158,6 +198,7 @@ struct xz_shell_deck {
  int tempo_range;                    /* percent; 100 = WIDE */
  int master_tempo, master, sync, playing, cue_standby;
  int needle_locked;
+ int platter_held;                   /* DECK 1/2: held or turned in VINYL mode; stays playing, but NEEDLE LOCK lets go */
  enum xz_shell_sync_status sync_status;
  int sync_master_deck;
  uint32_t master_scope;             /* bits for decks governed by this master; 12 means software3/4 only */
@@ -200,6 +241,7 @@ struct xz_shell_deck {
                                         its DRUMS / VOCAL / INST mute buttons */
  uint8_t stem_bypass;                /* XZ_SHELL_F_STEM_BYPASS: 1 while the deck plays the original track over
                                         its stems (the BYPASS button lit; the mutes are kept for its release) */
+ uint8_t stem_state;                 /* XZ_SHELL_F_STEM_STATE: enum xz_shell_stem_state; read while there are no buttons */
  int slip;                           /* XZ_SHELL_F_SLIP: SLIP is on */
  int32_t slip_ms;                    /* XZ_SHELL_F_SLIP_POSITION: where the track would be without the slip
                                         move (the ghost playhead), read at slip_at_ms like elapsed_ms */
@@ -450,7 +492,7 @@ enum xz_shell_action_kind {
                               to deck at that memory point (CUE/LOOP LIST). Needs XZ_SHELL_CAP_CUE_LIST */
  XZ_SHELL_ACT_GRID_EDIT,   /* deck, id = enum xz_shell_grid_op. Needs XZ_SHELL_CAP_GRID_EDIT */
  XZ_SHELL_ACT_STEM_GAIN,   /* deck, id = stem (0 drums, 1 harmonics, 2 vocal), value = 0..XZ_SHELL_STEM_GAIN_MAX.
-                              Sent while a full-row stem button is slid; needs XZ_SHELL_CAP_STEM_GAIN */
+                              Sent while a stem row button is slid; needs XZ_SHELL_CAP_STEM_GAIN */
  XZ_SHELL_ACT_DECK_SELECT,  /* deck = the side (0: DECK 1 / 3, 1: DECK 2 / 4): that side's deck controls switch to
                               its other deck, as SHIFT pressed twice does (SHORTCUT DECK SELECT). Needs
                               XZ_SHELL_CAP_DECK_SELECT */
@@ -459,6 +501,7 @@ enum xz_shell_action_kind {
  XZ_SHELL_ACT_WAVE_ORDER, /* value 0 numeric or 1 mixer, saved DECK VIEW preference */
  XZ_SHELL_ACT_DECK_LAYOUT, /* DECK VIEW: value enum xz_deck_layout; display only, no deck assignment */
  XZ_SHELL_ACT_ROUTE_RESCAN, /* connector wake only */
+ XZ_SHELL_ACT_EJECT,       /* id = a hub drive's slot + 1 (shell_source.h): the runtime ejects that stick alone */
  XZ_SHELL_ACT_BROWSE_PREVIEW, /* value 0 hidden/collapsed, 1 shown; queued settings edit */
  XZ_SHELL_ACT_ABLETON_LINK  /* PLAY's ABLETON LINK control: value 1 enabled, 0 disabled. The runtime runs MODS >
                                CONNECT > NETWORK's own ABLETON LINK action (setting, runtime and save alike) */

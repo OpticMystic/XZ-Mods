@@ -620,6 +620,83 @@ static void live_offer_under_copy_demand_test(void)
     puts("PASS prepare_deck offers live stems without blocking on copy_demand and detects prepared roots");
 }
 
+static int noop_live_have(void *ctx, unsigned role, uint32_t first, uint32_t count)
+{
+    (void)ctx; (void)role; (void)first; (void)count;
+    return 0;
+}
+static int noop_live_page(void *ctx, unsigned role, uint32_t idx, struct xz_oc_page *entry,
+                          unsigned char *compressed, uint32_t cap)
+{
+    (void)ctx; (void)role; (void)idx; (void)entry; (void)compressed; (void)cap;
+    return 1;
+}
+
+static void prepared_short_slew_and_bass_test(void)
+{
+    static const struct xz_oc_page_source src = {.have = noop_live_have, .page = noop_live_page};
+    struct xz_oc_live desc = {.source = &src, .codec = 1, .frames = 32768, .page_count = 1, .deck_frames = 32768};
+    char err[160] = "";
+    struct xz_oc_stream *live = xz_oc_stream_open_live(&desc, 44100, "/media/usb1/track.mp3", err, sizeof err);
+    assert(live);
+
+    unsigned char *memory = low_native_fixture();
+    struct publication p = {0};
+    memset(decks, 0, sizeof(decks));
+    ready_publication(&p, memory);
+    p.reader_frames = 1024;
+    native_put(stream_reader + 0x84, 1024);
+    p.prepared = live;
+
+    /* Initial block on a new generation adopts current levels immediately without a 128-frame leak. */
+    const float unity4[4] = {1, 1, 1, 1};
+    assert(xz_audio_set_levels4_for_generation(0, 42, unity4) == 0);
+    float one_frame[2] = {0.5f, 0.5f};
+    assert(stream_hook(memory, 0, one_frame, 1) == 0x12345678);
+    assert(decks[0].slew_gen == 42 && decks[0].slew_levels[0] == 1.0f);
+    /* verify_wanted / unaligned live stream keeps source_work active via xz_oc_stream_neutral == 0. */
+    assert(!xz_oc_stream_neutral(live) && (decks[0].source_work & 1u));
+
+    /* 1-frame TimeStretch reads slew drums smoothly over 128 frames instead of a 1-sample step click. */
+    const float mute_drums[4] = {0, 1, 1, 1};
+    assert(xz_audio_set_levels4_for_generation(0, 42, mute_drums) == 0);
+    for (unsigned step = 1; step <= 128; ++step) {
+        one_frame[0] = one_frame[1] = 0.5f;
+        assert(stream_hook(memory, (int32_t)step, one_frame, 1) == 0x12345678);
+        float want = 1.0f - (float)step / 128.0f;
+        assert(fabsf(decks[0].slew_levels[0] - want) < 1e-5f);
+    }
+    /* Returning to unity across 1-frame blocks keeps source_work bit 0 set until frame 128 finishes. */
+    assert(xz_audio_set_levels4_for_generation(0, 42, unity4) == 0);
+    for (unsigned step = 1; step < 128; ++step) {
+        assert(stream_hook(memory, (int32_t)(128 + step), one_frame, 1) == 0x12345678);
+        assert(decks[0].source_work & 1u);
+    }
+    assert(stream_hook(memory, 256, one_frame, 1) == 0x12345678);
+    assert(fabsf(decks[0].slew_levels[0] - 1.0f) < 1e-5f);
+
+    /* 4-stem bass muted ({1, 1, 1, 0}) must never be treated as unity and clear source_work. */
+    p.prepared = NULL;
+    static const int16_t h[2048] = {0}, v[2048] = {0};
+    p.decoded.pcm = (struct xz_stem_pcm){h, v, 1024, 1, 1};
+    const float mute_bass[4] = {1, 1, 1, 0};
+    assert(xz_audio_set_levels4_for_generation(0, 42, mute_bass) == 0);
+    assert(decks[0].source_work & 1u);
+    assert(stream_hook(memory, 0, one_frame, 1) == 0x12345678);
+    assert(decks[0].source_work & 1u);
+    assert(xz_audio_set_levels4_for_generation(0, 42, unity4) == 0);
+    assert(stream_hook(memory, 0, one_frame, 1) == 0x12345678);
+    assert(!(decks[0].source_work & 1u));
+
+    __atomic_store_n(&decks[0].published, NULL, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&running, 0, __ATOMIC_RELEASE);
+    stream_fill = 0;
+    xz_oc_stream_close(live);
+    assert(munmap(memory, FIXTURE_BYTES) == 0);
+    memset(decks, 0, sizeof(decks));
+    puts("PASS 1-frame prepared stem slew, verify neutrality and 4-stem bass source_work retention");
+}
+
 int main(void) {
  live_offer_under_copy_demand_test();
  {struct xz_oc_open_diagnostics d={1,{"STEM WINDOW ALLOCATION FAILED: window=0 role=1 bytes=1536000 errno=12"}};
@@ -632,6 +709,7 @@ int main(void) {
 
  disabled_start_test();
  enabled_stream_test();
+ prepared_short_slew_and_bass_test();
  jump_ring_test();
  race_test();
  lingering_reader_test();
