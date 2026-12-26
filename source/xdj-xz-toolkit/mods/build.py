@@ -408,7 +408,7 @@ def main() -> None:
                "-O2", "-s", "-std=c11", "-Wall", "-Wextra", "-Werror", "-fPIC", "-shared",
                "-fvisibility=hidden", "-Wl,--no-undefined", "-Wl,-z,nodelete",
                "-Wl,-T," + str(ROOT / "xz-relocations.ld"),
-               str(ROOT / "runtime.c"), str(ROOT / "crash_record.c"), str(ROOT / "kernel_guard.c"), str(ROOT / "core_use.c"), str(ROOT / "games_gate.c"), str(ROOT / "xz_thread.c"), str(ROOT / "stick_cores.c"), str(ROOT / "usb_probe.c"), str(ROOT / "usb_release.c"), str(ROOT / "cue/cue.c"), str(ROOT / "cue/native.c"),
+               str(ROOT / "runtime.c"), str(ROOT / "crash_record.c"), str(ROOT / "kernel_guard.c"), str(ROOT / "core_use.c"), str(ROOT / "games_gate.c"), str(ROOT / "xz_thread.c"), str(ROOT / "stick_cores.c"), str(ROOT / "recorder_ring.c"), str(ROOT / "stock_gap.c"), str(ROOT / "usb_probe.c"), str(ROOT / "usb_release.c"), str(ROOT / "cue/cue.c"), str(ROOT / "cue/native.c"),
                str(ROOT / "deck_select.c"), str(ROOT / "extra_decks.c"), str(ROOT / "extra_cue_store.c"), str(ROOT / "tracklist.c"), str(ROOT / "tracklist_file.c"), str(ROOT / "tracklist_runtime.c"), str(ROOT / "classic_load.c"), str(ROOT / "classic_popup.c"), str(ROOT / "stock_dialog.c"),
                str(player_object), str(ROOT / "anlz_extra.c"), str(transport_object),
                str(ROOT / "doom/native_bridge.c"),

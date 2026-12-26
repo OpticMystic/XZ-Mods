@@ -10,6 +10,7 @@
 #include "../xz_thread.h"
 #include "../usb_probe.h"
 #include "../xz_mutex.h"
+#include "../xz_spawn.h"
 #include <poll.h>
 #include <signal.h>
 #include <spawn.h>
@@ -472,7 +473,12 @@ static void *worker_run(void *arg) {
             posix_spawn_file_actions_addclose(&actions, input[0]);
             posix_spawn_file_actions_addclose(&actions, input[1]);
         }
-        spawn_rc = posix_spawn(&pid, argv[0], &actions, NULL, argv, env);
+        /* vfork, never fork: a fork of the player stalls every one of its threads for about 350 ms (xz_spawn.h). */
+        posix_spawnattr_t attributes;
+        if (!posix_spawnattr_init(&attributes)) {
+            if (!xz_spawn_without_copy(&attributes)) spawn_rc = posix_spawn(&pid, argv[0], &actions, &attributes, argv, env);
+            posix_spawnattr_destroy(&attributes);
+        }
         posix_spawn_file_actions_destroy(&actions);
         close(pipefd[1]);
         pipefd[1] = -1;
