@@ -432,18 +432,25 @@ class Engine:
 def separate(request,job,resources,engine=None):
     from .service import locate_track
     from .overcue_writer import requested_rate
-    rate=requested_rate(request)
+    from . import four_stems
+    rate=requested_rate(request);count=four_stems.requested_count(request)
     track=locate_track(request['source'])
     import shutil
     from . import stem_estimate
-    needed=stem_estimate.required_free_bytes(track.frames,stem_estimate.SizeModel.load(stem_estimate.model_path(data_root()),rate),rate)
+    if count==4:
+        done=four_stems.resume(track.usb_root,track.file_path,track.source,track.sha256,job,resources)
+        if done:return {**done,'format':four_stems.FORMAT,'file_path':track.file_path,'track_id':track.track_id,'preset':request['preset']}
+        four_stems.check_writable(track.usb_root,track.file_path,track.source,track.sha256)
+        needed=stem_estimate.required_four_stem_bytes(track.frames,data_root())
+    else:needed=stem_estimate.required_free_bytes(track.frames,stem_estimate.SizeModel.load(stem_estimate.model_path(data_root()),rate),rate)
     if shutil.disk_usage(track.usb_root).free<needed:raise ValueError('Not enough USB space for this track. Free space and try again.')
     if engine is not None:return _separate(track,request,job,engine)
     with Engine(request['preset'],job,resources) as owned:return _separate(track,request,job,owned)
 
 def _separate(track,request,job,engine):
     from .overcue_writer import requested_rate
-    rate=requested_rate(request)
+    from .four_stems import requested_count
+    rate=requested_rate(request);names=('vocals','harmonics','bass') if requested_count(request)==4 else ('vocals','harmonics')
     require_scratch(track.frames,rate)
     with tempfile.TemporaryDirectory(prefix='xz-separate-',dir=data_root()) as temporary:
         temporary=Path(temporary)
@@ -451,11 +458,12 @@ def _separate(track,request,job,engine):
         canonical=_as_wav(track.source,temporary/'source.wav',job)
         output=temporary/'separated'
         job.progress('separate',f'Separating audio on {"the GPU" if engine.state["device"]!="cpu" else "the CPU"}. Your original track is unchanged.',pct=0,overall=0)
-        result=engine.separate(canonical,output,('vocals','harmonics'))
+        result=engine.separate(canonical,output,names)
         stems={item['name']:item for item in result['stems']}
-        from .service import prepare_stems
-        parts={name:(output/stems[name]['file'],cache._gain(stems[name]['gain'])) for name in ('vocals','harmonics')}
-        receipt=prepare_stems(track,parts,cache.validate_model_id(result['model_id']),engine.state['python'],job,temporary,mix=canonical,rate=rate)
+        from .service import prepare_four_stems,prepare_stems
+        parts={name:(output/stems[name]['file'],cache._gain(stems[name]['gain'])) for name in names}
+        if 'bass' in parts:receipt=prepare_four_stems(track,parts,cache.validate_model_id(result['model_id']),job,temporary,canonical)
+        else:receipt=prepare_stems(track,parts,cache.validate_model_id(result['model_id']),engine.state['python'],job,temporary,mix=canonical,rate=rate)
         return {**receipt,'preset':request['preset'],'device':result['identity']['device'],'diagnostics':result.get('diagnostics',{}),'vjtools_required':False}
 
 def separate_drums(source,output_dir,job,resources):

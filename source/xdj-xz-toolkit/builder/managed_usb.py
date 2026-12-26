@@ -435,6 +435,23 @@ def _owned_stem_files(folder):
     return [*files,card]
 
 
+def _uninstall_four_stems(volume,add,job):
+    """XZ Mods' own four-stem sets. A file that is not the one it wrote stays, and so does its set's card."""
+    from . import four_stems
+    for item in four_stems.read_sets(volume):
+        if job:job.check()
+        recorded=item.card.get('stems')
+        if not item.ours or not isinstance(recorded,dict):continue
+        known=True
+        for role in four_stems.ROLES:
+            path=_safe_path(item.folder/four_stems.FILES[role])
+            if not path.exists():continue  # Allow a retry after a partially completed removal.
+            rev=_removal_revision(path);meta=recorded.get(role)
+            if isinstance(meta,dict) and rev.get('sha256')==meta.get('sha256'):add(path,'stems',rev)
+            else:known=False
+        if known:add(item.folder/four_stems.CARD,'stems')
+
+
 def _stem_index_change(volume,bundles):
     """Keep foreign entries and metadata in both library namespaces. Refuse a divergent second index."""
     from . import overcue_writer as oc, overcue_index_v2 as v2
@@ -493,7 +510,7 @@ def _uninstall_stems(volume,add,job):
 
 def _rewrite_stem_index(volume,plan):
     from . import overcue_index_v2 as v2
-    bundles={Path(f['path']).parent.name for f in plan['files'] if f['category']=='stems'}
+    bundles={Path(f['path']).parent.name for f in plan['files'] if f['category']=='stems' and f['path'].startswith('CDJMODS/')}
     change,data=_stem_index_change(volume,bundles)
     if change!=plan['index_update'] or data is None:raise ValueError('USB stem index changed. Preview removal again.')
     path=_safe_path(volume/_STEM_INDEX)
@@ -553,6 +570,7 @@ def preview_uninstall_usb(volume,*,include_settings=False,include_games=False,in
     unknown=_uninstall_core(volume,add,include_settings)
     if include_games:_uninstall_games(volume,add)
     change=_uninstall_stems(volume,add,job) if include_stems else None
+    if include_stems:_uninstall_four_stems(volume,add,job)
     check_target(volume,observed)
     files.sort(key=lambda item:item['path'])
     canonical={'schema':_UNINSTALL_FORMAT,'include_settings':include_settings,'include_games':include_games,
@@ -566,7 +584,8 @@ def preview_uninstall_usb(volume,*,include_settings=False,include_games=False,in
 @contextmanager
 def _uninstall_lease(volume,expected_identity,include_stems):
     with _lease(volume,expected_identity):
-        if not include_stems or not _safe_path(volume/'CDJMODS/stems').is_dir():
+        if not include_stems or not _safe_path(volume/'CDJMODS').is_dir() or not any(
+                _safe_path(volume/folder).is_dir() for folder in ('CDJMODS/stems','STEMS')):
             yield
             return
         # The stem writer has its own lease. Never unlink its persistent lock file.
@@ -600,7 +619,7 @@ def uninstall_usb(volume,expected_identity,expected_plan,job,*,include_settings=
         def order(item):
             rel=item['path']
             return (0 if rel==_STEM_INDEX else 1 if rel=='autoexec.bin' else
-                    3 if rel.endswith(('/overcue-manifest.json','/receipt.json','/game.json')) else 2,rel)
+                    3 if rel.endswith(('/overcue-manifest.json','/source.json','/receipt.json','/game.json')) else 2,rel)
         for idx,item in enumerate(sorted(current['files'],key=order)):
             job.check()
             job.progress('uninstall',f"Removing XZ Mods files ({idx+1}/{len(current['files'])})")

@@ -242,6 +242,7 @@ def import_groups(request,job,resources):
             if split_model:separation['drum_split']=split_model
             receipt=overcue_writer.publish(track.usb_root,track.file_path,track.track_id,track.sha256,source.suffix.lower()[1:],audio/'roles',separation,VERSION,job,page_python=python,
                                            source={'sample_rate':track.source_rate,'mp3':track.mp3})
+            four_stems.drop_superseded(track)
         root=extraction_root()
         for folder in {root/entry['path'].relative_to(root).parts[0] for entry in entries if entry['path'].is_relative_to(root)}:
             shutil.rmtree(cache._safe_path(folder),ignore_errors=True)

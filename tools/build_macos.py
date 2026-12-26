@@ -96,7 +96,7 @@ def prepare(toolkit, bundle):
                 shutil.copyfile(distribution.locate_file(item), target)
     inference = resources / 'inference'
     inference.mkdir(exist_ok=True)
-    for name in ('inference.py', 'overcue_roles.py', 'overcue_flac_pack.py', 'grouped_stems.py', 'resample_source.py', 'stem_align.py', 'stem_waveforms.py', 'live_stems_worker.py', 'models.json'):
+    for name in ('inference.py', 'overcue_roles.py', 'overcue_flac_pack.py', 'four_stem_pack.py', 'grouped_stems.py', 'resample_source.py', 'stem_align.py', 'stem_waveforms.py', 'live_stems_worker.py', 'models.json'):
         shutil.copyfile(toolkit / 'builder' / name, inference / name)
     # C helpers use the same source decoder as the ARM runtime, compiled for this Mac.
     compiler = '/usr/bin/clang'
@@ -104,6 +104,7 @@ def prepare(toolkit, bundle):
         '-o', resources / 'xz-audio-helper')
     run(compiler, '-O2', '-std=c11', '-DMINIZ_NO_ARCHIVE_APIS', '-DMINIZ_NO_DEFLATE_APIS',
         toolkit / 'builder/overcue_check.c', toolkit / 'builder/overcue_windows.c',
+        toolkit / 'builder/stem_check.c',
         toolkit / 'mods/audio/stem_decode.c', toolkit / 'mods/audio/vendor/miniz/miniz_tinfl.c',
         toolkit / 'mods/audio/vendor/sha256/sha256.c', '-lm', '-o', resources / 'xz-overcue-check')
     arch = 'aarch64' if platform.machine() == 'arm64' else 'x86_64'

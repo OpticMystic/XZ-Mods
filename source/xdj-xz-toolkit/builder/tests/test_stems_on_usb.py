@@ -36,7 +36,7 @@ class StemsOnUsbTests(unittest.TestCase):
         stems=self.root/'CDJMODS/stems';(stems/'one').mkdir(parents=True);(stems/'one/a.bin').write_bytes(b'a'*9)
         summary=stem_library.library_summary(self.root,[],{},None)
         self.assertEqual(summary,{'counts':{'present':0,'missing':0,'unsupported':0,'unavailable':0,'error':0},
-                                  'stem_sample_rates':{'44100':0,'96000':0},'stems_bytes':9,'tracks':0,'overcue_index_v2':False})
+                                  'stem_sample_rates':{'44100':0,'96000':0},'four_stem_tracks':0,'stems_bytes':9,'tracks':0,'overcue_index_v2':False})
 
     def test_library_summary_counts_stems_by_sample_rate_and_spots_overcue_index_v2(self):
         music=self.root/'Contents';music.mkdir()

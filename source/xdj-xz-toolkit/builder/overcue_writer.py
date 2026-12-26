@@ -319,6 +319,60 @@ def remove_replaced(stems, index, bundles):
     return removed
 
 
+def entries_for(index, file_path, source_sha256):
+    """Entries the player finds for this file: by its path, or by its audio when an export gave it another path."""
+    return [(name, key) for name in ("tracks", "tracks_onelibrary") for key, entry in index.get(name, {}).items()
+            if entry.get("file_path") == file_path or (source_sha256 and entry.get("source_sha256") == source_sha256)]
+
+
+def check_removable(usb_root, file_path, source_sha256):
+    """Refuse when another writer's stems would keep playing instead of a four-stem set for this file."""
+    mods = cache._safe_path(Path(usb_root) / "CDJMODS")
+    if mods.exists():
+        index, stems = read_index(mods)[0], cache._safe_path(mods / "stems")
+        if not all(replaceable(stems, index[name][key].get("bundle")) for name, key in entries_for(index, file_path, source_sha256)):
+            raise ValueError(REFUSAL)
+
+
+def remove_entries(mods, file_path, source_sha256, job):
+    """Take this file's XZ Mods entries out of the index, then delete the bundles nothing names any more.
+
+    Call under the USB lock, once other stems for the file are in place: the player prefers an OverCue entry.
+    Returns the bundles removed; another writer's entry raises before anything changes.
+    """
+    index, raw_index = read_index(mods)
+    found = entries_for(index, file_path, source_sha256)
+    if not found:
+        return []
+    stems = cache._safe_path(mods / "stems")
+    if not all(replaceable(stems, index[name][key].get("bundle")) for name, key in found):
+        raise ValueError(REFUSAL)
+    kept = copy.deepcopy(index)
+    bundles = {kept[name].pop(key).get("bundle") for name, key in found}
+    prepared_v2 = overcue_index_v2.prepare(kept) if cache._safe_path(mods / "index-v2").is_dir() else None
+    job.check()
+    index_path = cache._regular(mods / "index.json")
+    if index_path.read_bytes() != raw_index:
+        raise ValueError("CDJMODS/index.json changed while XZ Mods was working. Try again.")
+    handle, pending = tempfile.mkstemp(prefix=".index.json.", suffix=".tmp", dir=mods)
+    os.close(handle)
+    pending = Path(pending)
+    try:
+        _write_json(pending, kept, compact=True, limit=MAX_INDEX_JSON)
+        if prepared_v2 is not None:
+            overcue_index_v2.mark_pending(mods)
+        os.replace(pending, index_path)
+    finally:
+        if pending.exists():
+            pending.unlink()
+    published, _ = read_index(mods)
+    if entries_for(published, file_path, source_sha256):
+        raise ValueError("CDJMODS/index.json did not read back as written")
+    if prepared_v2 is not None:
+        overcue_index_v2.publish(mods, prepared_v2)
+    return remove_replaced(stems, published, bundles)
+
+
 def _sweep(mods, stems):
     """Remove crash leftovers; only this writer creates these names, and only under the USB lock."""
     for leftover in [*stems.glob(STAGING + "*"), *mods.glob(".index.json.*.tmp")]:

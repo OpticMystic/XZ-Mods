@@ -45,6 +45,7 @@ def status():
         'stem_builder':{'beta':True,'source_formats':SOURCE_FORMATS,'sample_rate':44100,'source_sample_rates':[cache.MIN_RATE,cache.MAX_RATE],
                         'requires_rekordbox_export':True,
                         'memory_profile':'disk-backed-tracks-gpu-when-present','output_page_codec':'flac-44k1',
+                        'stem_counts':[3,4],'default_stem_count':3,
                         'output_sample_rates':list(overcue_writer.SAMPLE_RATES),'default_output_sample_rate':overcue_writer.DEFAULT_SAMPLE_RATE,
                         'default_preset':catalog.get('default_preset')},
         'release_ready':False,'runtime_present':manifest is not None,'runtime':manifest,
@@ -91,6 +92,23 @@ def _as_wav(path,target,job):
     decoded.unlink()
     return target
 
+def prepare_four_stems(track,parts,separation_id,job,work,mix):
+    """The separated vocals, bass and remainder as one four-stem set: only the XDJ-XZ reads it, at 44.1 kHz."""
+    from . import four_stems,stem_estimate
+    from .engines import data_root
+    from .stem_import import import_python
+    if usb.sha(track.source)!=track.sha256:raise ValueError('The track changed while stems were being prepared')
+    packed=work/'four-stems'
+    job.progress('render','Encoding four stems for the XDJ-XZ. Your original track is unchanged.')
+    argv=[import_python(job,resources()),'-I',resources()/'inference'/'four_stem_pack.py','--mix',mix,'--output-dir',packed]
+    for option,name in (('vocals','vocals'),('other','harmonics'),('bass','bass')):
+        path,gain=parts[name];argv+=['--'+option,path,'--'+option+'-gain',repr(gain)]
+    job.run(argv)
+    receipt=four_stems.publish(track.usb_root,track.file_path,track.source,track.sha256,packed,separation_id,VERSION,job,resources())
+    stem_estimate.observe_four_stems(receipt['stored_bytes'],receipt['frames'],data_root())
+    return {'format':four_stems.FORMAT,'beta':True,'usb_root':str(track.usb_root),'file_path':track.file_path,
+        'track_id':track.track_id,**receipt,'alignment_verified':False,'separation_id':separation_id}
+
 def prepare_stems(track,parts,separation_id,python,job,work,mix=None,rate=overcue_writer.DEFAULT_SAMPLE_RATE):
     """One pipeline for import and separation: 44.1 kHz parts, roles at ``rate`` (44.1 kHz keeps the parts'
     samples; 96 kHz is the CDJ-3000 profile), verified OverCue bundle."""
@@ -117,8 +135,9 @@ def prepare_stems(track,parts,separation_id,python,job,work,mix=None,rate=overcu
     receipt=overcue_writer.publish(track.usb_root,track.file_path,track.track_id,track.sha256,
         track.source.suffix.lower()[1:],roles,separation_id,VERSION,job,page_python=import_python(job,resources()),
         source={'sample_rate':track.source_rate,'mp3':track.mp3})
-    from . import stem_estimate
+    from . import four_stems,stem_estimate
     from .engines import data_root,record_publish_timing
+    four_stems.drop_superseded(track)
     stem_estimate.observe_bundle(Path(track.usb_root)/'CDJMODS'/'stems'/receipt['bundle'],receipt['frames'],data_root(),receipt['sample_rate'])
     if not receipt.get('reused'):record_publish_timing(track.frames,time.time()-publish_started,receipt['sample_rate'])
     return {'format':overcue_writer.INDEX_SCHEMA,'beta':True,'usb_root':str(track.usb_root),'file_path':track.file_path,
@@ -306,7 +325,12 @@ def _dispatch(request,job,loader_resources=None,settings_change=None,loader_iden
         return (stem_import.plan if method=='plan_stem_import' else stem_import.import_groups)(request,job,resources())
     if method=='status':return status()
     if method=='inspect_overcue':
+        from . import four_stems
         source=cache._regular(request['source'])
+        found=four_stems.playing(source)
+        if found:
+            job.progress('verify','Checking the track and every sample of its four stems')
+            return four_stems.verify(found,job,resources())
         job.progress('verify','Checking the OverCue source identity and every prepared audio page')
         output=job.run([executable(resources(),'xz-overcue-check'),source])
         return json.loads(output)

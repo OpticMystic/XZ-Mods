@@ -175,7 +175,7 @@ class BatchTests(unittest.TestCase):
             sent.append(request)
             return {'reused': False}
         self.request['stem_sample_rate'] = 96000
-        with patch.object(stem_library, 'stem_status', side_effect=lambda root, track, index, error: states[track['id']]):
+        with patch.object(stem_library, 'stem_status', side_effect=lambda root, track, index, error, sets, count: states[track['id']]):
             result = self.generate(separate)
         self.assertEqual((result['prepared'], result['reused'], result['failed']), (1, 2, 0))
         self.assertEqual([(request['source'], request['stem_sample_rate']) for request in sent],

@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from .host import executable
 import re
-from . import cache, engines, managed_usb, overcue_writer, rekordbox_pdb, stem_library, stick_library
+from . import cache, engines, four_stems, managed_usb, overcue_writer, rekordbox_pdb, stem_library, stick_library
 from .jobs import Cancelled
 
 FORMAT = 'xz-stem-batch/1'
@@ -101,6 +101,26 @@ def upgrade_rate(state, rate):
             and bool(state.get('can_generate')))
 
 
+def upgrade_count(state, count):
+    """True when a four-stem batch should prepare XZ Mods' own three stems again to give the bass its own stem.
+
+    A three-stem batch keeps four-stem sets: they already serve the XDJ-XZ.
+    """
+    return (count == 4 and state.get('stem_count') == 3 and state.get('producer') == 'xz-mods'
+            and bool(state.get('can_generate')))
+
+
+def verify_existing(state, sets, source, job, resources):
+    if state.get('stem_count') == 4:
+        four_stems.verify(four_stems.matching(sets, source)[0], job, resources)
+        return
+    verified = json.loads(job.run([executable(resources,'xz-overcue-check'), source]))
+    if (verified.get('format') != 'overcue-stems/4' or type(verified.get('verified_mixes')) is not int
+            or not 4 <= verified['verified_mixes'] <= 7
+            or verified.get('all_pages_verified') is not True or verified.get('source_identity_verified') is not True):
+        raise ValueError('Existing stems did not pass verification. They were left unchanged.')
+
+
 class TrackJob:
     def __init__(self, parent, root, identity, items, item, clock=None):
         self.parent, self.root, self.identity = parent, root, identity
@@ -139,6 +159,7 @@ def generate(request, job, resources):
     if preset not in engines.registry()['presets']:
         raise ValueError('Unknown separation preset')
     rate = overcue_writer.requested_rate(request)
+    count = four_stems.requested_count(request)
     tracks = _selected(request, root)
     items = [{'id': str(track['id']), 'title': _short(track['title'], 80),
               'artist': _short(track['artist'], 40), 'state': 'queued', 'stage': 'waiting'} for track in tracks]
@@ -160,18 +181,15 @@ def generate(request, job, resources):
                     if not any(t['id'] == track['id'] and t['file_path'] == track['file_path'] for t in current_tracks):
                         raise ValueError('Track identity changed in the exported library. Refresh the library.')
                     index, _ = overcue_writer.read_index(root / 'CDJMODS')
-                    state = stem_library.stem_status(root, track, index, None)
+                    sets = four_stems.read_sets(root)
+                    state = stem_library.stem_status(root, track, index, None, sets, count)
                     source = stem_library.source_path(root, track['file_path'])
-                    if state['stem_status'] == 'present' and not upgrade_rate(state, rate):
+                    if state['stem_status'] == 'present' and not upgrade_rate(state, rate) and not upgrade_count(state, count):
                         child.progress('verify', 'Checking existing stems before reusing them')
-                        verified = json.loads(child.run([executable(resources,'xz-overcue-check'), source]))
-                        if (verified.get('format') != 'overcue-stems/4' or type(verified.get('verified_mixes')) is not int
-                                or not 4 <= verified['verified_mixes'] <= 7
-                                or verified.get('all_pages_verified') is not True or verified.get('source_identity_verified') is not True):
-                            raise ValueError('Existing stems did not pass verification. They were left unchanged.')
+                        verify_existing(state, sets, source, child, resources)
                         item.update(state='reused', stage='complete')
                     elif state['can_generate']:
-                        result = engines.separate({'source': str(source), 'preset': preset, 'stem_sample_rate': rate}, child, resources,
+                        result = engines.separate({'source': str(source), 'preset': preset, 'stem_sample_rate': rate, 'stem_count': count}, child, resources,
                                                   engine=engine)
                         item.update(state='reused' if result.get('reused') else 'prepared', stage='complete')
                     else:
