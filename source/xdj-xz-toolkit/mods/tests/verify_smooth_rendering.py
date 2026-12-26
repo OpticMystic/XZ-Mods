@@ -20,6 +20,14 @@ def main():
     cc = [str(args.zig), 'cc'] if args.zig else ['gcc']
 
     with tempfile.TemporaryDirectory(prefix='xz-smooth-') as tmp:
+        # 0. The INFO page redraws every 100 ms and its build sets no float flags: keep float out of it altogether.
+        subprocess.run([
+            *cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-Wno-misleading-indentation',
+            *([] if args.zig else ['-Wno-format-truncation']),
+            '-mgeneral-regs-only', '-c', str(SHELL / 'shell_info.c'), '-o', str(Path(tmp) / 'shell_info.o'),
+        ], check=True)
+        print('PASS shell_info.c builds with floating point forbidden')
+
         # 1. Bit-exact rendering & shell_model fast-settings tests
         render_bin = Path(tmp) / 'test_smooth_rendering'
         render_sources = [
@@ -33,7 +41,7 @@ def main():
             MODS / 'key/music.c',
         ]
         subprocess.run([
-            *cc, '-std=c11', '-O1', '-g', '-UNDEBUG', '-Wall', '-Wextra', '-Werror',
+            *cc, '-std=c11', '-ffp-contract=off', '-O1', '-g', '-UNDEBUG', '-Wall', '-Wextra', '-Werror',
             '-Wno-misleading-indentation', *([] if args.zig else ['-Wno-format-truncation']),
             '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
             '-I' + str(MODS), '-I' + str(SHELL), '-I' + str(UI),

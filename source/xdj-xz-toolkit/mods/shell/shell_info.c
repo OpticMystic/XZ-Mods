@@ -148,29 +148,73 @@ static int focused(const struct xz_shell *u, const enum xz_shell_info_field list
 }
 
 /* ---- drawing ---- */
-/* Five-point star with 4x4 supersampled edges. */
-static int in_star(float px, float py, const float vx[10], const float vy[10]) {
- int inside=0;
- for(int i=0,j=9;i<10;j=i++)
-  if((vy[i]>py)!=(vy[j]>py)&&px<(vx[j]-vx[i])*(py-vy[i])/(vy[j]-vy[i])+vx[i])inside=!inside;
- return inside;
+/* Five-point stars with 4x4 supersampled edges, drawn ahead of time: rasterising them on every frame was
+   nearly all of the page's cost (107 to 159 ms of soft float under qemu). '.' is empty, 'A'..'P' is 1..16
+   of 16 samples covered. A mask is centred on its middle column and starts its radius above the centre
+   row. tests/test_smooth_rendering.c rebuilds both from the geometry (inner radius 0.45) and prints the
+   rows to paste here if they differ. */
+static const char star_mask[24][26]={
+ "............B............",
+ "............L............",
+ "...........FPF...........",
+ "...........LPL...........",
+ "..........BPPPB..........",
+ "..........JPPPJ..........",
+ ".........AOPPPOA.........",
+ ".........FPPPPPF.........",
+ ".......ADNPPPPPNDA.......",
+ "EJLLMPPPPPPPPPPPPPPPMLLJE",
+ ".JPPPPPPPPPPPPPPPPPPPPPJ.",
+ "..HPPPPPPPPPPPPPPPPPPPH..",
+ "...FPPPPPPPPPPPPPPPPPF...",
+ "....COPPPPPPPPPPPPPOC....",
+ ".....CMPPPPPPPPPPPMC.....",
+ "......CPPPPPPPPPPPC......",
+ "......FPPPPPPPPPPPF......",
+ "......IPPPPPPPPPPPI......",
+ "......MPPPPPPPPPPPM......",
+ ".....APPPPPOHOPPPPPA.....",
+ ".....EPPPPIA.AIPPPPE.....",
+ ".....IPPLC.....CLPPI.....",
+ ".....LOG.........GOL.....",
+ ".....JA...........AJ....."
+};
+/* The hole of a hollow star, two pixels smaller. */
+static const char star_hole_mask[21][22]={
+ "..........B..........",
+ "..........L..........",
+ ".........FPF.........",
+ ".........LPL.........",
+ "........BPPPB........",
+ "........JPPPJ........",
+ ".......AOPPPOA.......",
+ "...DDDHJPPPPPJHDDD...",
+ "HPPPPPPPPPPPPPPPPPPPH",
+ ".FPPPPPPPPPPPPPPPPPF.",
+ "..COPPPPPPPPPPPPPOC..",
+ "...CMPPPPPPPPPPPMC...",
+ "....AMPPPPPPPPPMA....",
+ ".....EPPPPPPPPPE.....",
+ ".....IPPPPPPPPPI.....",
+ ".....MPPPPPPPPPM.....",
+ "....APPPPOJOPPPPA....",
+ "....DPPPKB.BKPPPD....",
+ "....HPND.....DNPH....",
+ "....LH.........HL....",
+ "....B...........B...."
+};
+_Static_assert(STAR_R==13,"star_mask and star_hole_mask are drawn for a 13 pixel star");
+static void star_plot(struct xz_canvas c, int cx, int top, const char *mask, int rows, int stride, uint32_t color) {
+ int left=cx-(stride-1)/2;
+ for(int y=0;y<rows;y++,mask+=stride)for(int x=0;x<stride-1;x++)
+  if(mask[x]!='.')xz_plot(c,left+x,top+y,color,(mask[x]-'A'+1)*255/16);
 }
-static void star(struct xz_canvas c, int cx, int cy, int r, uint32_t color) {
- float vx[10],vy[10];
- for(int i=0;i<10;i++){
-  float radius=(float)r*(i&1?0.45f:1.0f);
-  vx[i]=(float)cx+0.5f+radius*(float)xz_cos1024(i*36-90)/1024.0f;
-  vy[i]=(float)cy+0.5f+radius*(float)xz_sin1024(i*36-90)/1024.0f;
- }
- for(int y=cy-r-1;y<=cy+r+1;y++)for(int x=cx-r-1;x<=cx+r+1;x++){
-  int hits=0;
-  for(int sy=0;sy<4;sy++)for(int sx=0;sx<4;sx++)hits+=in_star((float)x+(sx+0.5f)/4.0f,(float)y+(sy+0.5f)/4.0f,vx,vy);
-  if(hits)xz_plot(c,x,y,color,hits*255/16);
- }
+static void star(struct xz_canvas c, int cx, int cy, uint32_t color) {
+ star_plot(c,cx,cy-STAR_R,star_mask[0],sizeof star_mask/sizeof *star_mask,sizeof *star_mask,color);
 }
-static void hollow_star(struct xz_canvas c, int cx, int cy, int r, uint32_t color, uint32_t bg) {
- star(c,cx,cy,r,color);
- star(c,cx,cy,r-2,bg);
+static void hollow_star(struct xz_canvas c, int cx, int cy, uint32_t color, uint32_t bg) {
+ star(c,cx,cy,color);
+ star_plot(c,cx,cy-STAR_R+2,star_hole_mask[0],sizeof star_hole_mask/sizeof *star_hole_mask,sizeof *star_hole_mask,bg);
 }
 static void chevron(struct xz_canvas c, int x, int cy, uint32_t color) {
  for(int i=0;i<5;i++)xz_rect(c,x+i,cy-4+i,1,9-2*i,color);
@@ -260,9 +304,9 @@ static void render_left(struct xz_canvas c, const struct xz_shell_info_track *t,
  for(int i=0;i<XZ_SHELL_RATING_MAX;i++){
   struct xz_shell_rect s=xz_shell_info_rect(XZ_SHELL_INFO_R_STAR,i);
   int cx=s.x+s.w/2,cy=s.y+s.h/2-2;
-  if(!rated)hollow_star(c,cx,cy,STAR_R,SH_RAIL,bg);
-  else if(i<stars)star(c,cx,cy,STAR_R,SH_WHITE);
-  else hollow_star(c,cx,cy,STAR_R,editable||on?SH_DIM:0x6e6e6e,bg);
+  if(!rated)hollow_star(c,cx,cy,SH_RAIL,bg);
+  else if(i<stars)star(c,cx,cy,SH_WHITE);
+  else hollow_star(c,cx,cy,editable||on?SH_DIM:0x6e6e6e,bg);
  }
  /* colour */
  r=xz_shell_info_rect(XZ_SHELL_INFO_R_VALUE,XZ_SHELL_I_COLOR);
