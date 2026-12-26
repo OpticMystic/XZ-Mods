@@ -9,6 +9,7 @@ import sys
 import tempfile
 import re
 from typing import NamedTuple
+import wave
 from . import cache,overcue_writer,rekordbox_pdb,stick_library,usb,runtime_ota,games
 from .jobs import Job,Cancelled
 
@@ -64,6 +65,8 @@ class Track(NamedTuple):
     sha256:str
     source_rate:int=44100
     mp3:dict|None=None
+    source_bits:int=16
+    source_channels:int=2
 
 def locate_track(source,known_track=None):
     """The USB root is everything before the first Contents folder, as the device reader derives it."""
@@ -81,11 +84,12 @@ def locate_track(source,known_track=None):
     info=cache.inspect_audio(source)
     if info['frames']>MAX_SOURCE_FRAMES:raise ValueError('This track is longer than OverCue stems allow (about 23 minutes).')
     overcue_writer.check_writable(root,file_path,track_id)
-    return Track(source,root,file_path,track_id,info['frames'],usb.sha(source),info['sample_rate'],info.get('mp3'))
+    return Track(source,root,file_path,track_id,info['frames'],usb.sha(source),info['sample_rate'],info.get('mp3'),
+                 info.get('source_bits',16),info.get('source_channels',2))
 
-def _as_wav(path,target,job):
+def _as_wav(path,target,job,info=None):
     """A 44.1 kHz 16-bit stereo WAV for the inference and role stages, decoded and resampled only when needed."""
-    path=Path(path);target=Path(target);info=cache.inspect_audio(path)
+    path=Path(path);target=Path(target);info=cache.inspect_audio(path) if info is None else info
     native=info['sample_rate']==44100
     if path.suffix.lower()=='.wav' and native and info.get('source_bits',16)==16 and info.get('source_channels',2)==2:return path
     decoded=target if native else target.with_name(target.stem+'.source-rate.wav')
@@ -97,7 +101,15 @@ def _as_wav(path,target,job):
     decoded.unlink()
     return target
 
-def prepare_stems(track,parts,separation_id,python,job,work,mix=None,rate=overcue_writer.DEFAULT_SAMPLE_RATE):
+def _check_canonical_wav(path,expected_frames):
+    path=Path(path)
+    with wave.open(str(path),'rb') as source:
+        if (source.getnchannels(),source.getsampwidth(),source.getframerate(),source.getcomptype(),source.getnframes())!=(2,2,44100,'NONE',expected_frames):
+            raise ValueError('Stems must have exactly the same length as the track')
+    return path
+
+def prepare_stems(track,parts,separation_id,python,job,work,mix=None,rate=overcue_writer.DEFAULT_SAMPLE_RATE,
+                  trusted_parts=False,commit_lock=None):
     """One pipeline for import and separation: 44.1 kHz parts, roles at ``rate`` (44.1 kHz keeps the parts'
     samples; 96 kHz is the CDJ-3000 profile), verified OverCue bundle."""
     from .engines import require_scratch
@@ -105,9 +117,15 @@ def prepare_stems(track,parts,separation_id,python,job,work,mix=None,rate=overcu
     require_scratch(track.frames,rate)
     wavs={}
     for name,(path,gain) in parts.items():
-        if cache.inspect_audio(path)['frames']!=track.frames:raise ValueError('Stems must have exactly the same length as the track')
-        wavs[name]=_as_wav(path,work/(name+'.wav'),job)
-    mix=mix or _as_wav(track.source,work/'mix.wav',job)
+        if trusted_parts:
+            wavs[name]=_check_canonical_wav(path,track.frames)
+        else:
+            part_info=cache.inspect_audio(path)
+            if part_info['frames']!=track.frames:raise ValueError('Stems must have exactly the same length as the track')
+            wavs[name]=_as_wav(path,work/(name+'.wav'),job,info=part_info)
+    track_info={'sample_rate':track.source_rate,'frames':track.frames,
+                'source_bits':getattr(track,'source_bits',16),'source_channels':getattr(track,'source_channels',2)}
+    mix=mix or _as_wav(track.source,work/'mix.wav',job,info=track_info)
     roles=work/'roles'
     import time
     publish_started=time.time()
@@ -120,9 +138,10 @@ def prepare_stems(track,parts,separation_id,python,job,work,mix=None,rate=overcu
         env={**os.environ,'OPENBLAS_NUM_THREADS':'1','OMP_NUM_THREADS':'1','MKL_NUM_THREADS':'1'})
     if usb.sha(track.source)!=track.sha256:raise ValueError('The track changed while stems were being prepared')
     from .stem_import import import_python
+    publish_kwargs={'page_python':import_python(job,resources()),'source':{'sample_rate':track.source_rate,'mp3':track.mp3}}
+    if commit_lock is not None:publish_kwargs['commit_lock']=commit_lock
     receipt=overcue_writer.publish(track.usb_root,track.file_path,track.track_id,track.sha256,
-        track.source.suffix.lower()[1:],roles,separation_id,VERSION,job,page_python=import_python(job,resources()),
-        source={'sample_rate':track.source_rate,'mp3':track.mp3})
+        track.source.suffix.lower()[1:],roles,separation_id,VERSION,job,**publish_kwargs)
     from . import stem_estimate
     from .engines import data_root,record_publish_timing
     stem_estimate.observe_bundle(Path(track.usb_root)/'CDJMODS'/'stems'/receipt['bundle'],receipt['frames'],data_root(),receipt['sample_rate'])

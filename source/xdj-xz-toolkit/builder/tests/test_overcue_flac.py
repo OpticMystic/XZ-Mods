@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 from builder import overcue_writer as writer, stem_library
+from builder.host import executable
 from builder.tests.test_overcue_writer import QuietJob, render_roles
 
 
@@ -22,7 +23,7 @@ class FlacTests(unittest.TestCase):
                          'Set the packaged resources and managed audio interpreter for real FLAC acceptance')
     def test_publish_reuse_migrate_browse_and_corruption(self):
         resources = Path(os.environ['XZ_BUILDER_RESOURCES']).resolve()
-        checker = resources / 'xz-overcue-check.exe'
+        checker = executable(resources, 'xz-overcue-check')
         python = os.environ['XZ_FLAC_PYTHON']
         with tempfile.TemporaryDirectory(prefix='xz-flac-writer-') as temporary:
             root = Path(temporary)
@@ -108,8 +109,9 @@ class FortyFourOneTests(unittest.TestCase):
         self.resources = self.root / 'resources'
         (self.resources / 'inference').mkdir(parents=True)
         packaged = Path(os.environ['XZ_BUILDER_RESOURCES']).resolve()
-        self.checker = self.resources / 'xz-overcue-check.exe'
-        shutil.copyfile(packaged / 'xz-overcue-check.exe', self.checker)
+        self.checker = executable(self.resources, 'xz-overcue-check')
+        shutil.copyfile(executable(packaged, 'xz-overcue-check'), self.checker)
+        self.checker.chmod(0o755)
         for name in ('overcue_flac_pack.py', 'stem_waveforms.py', 'overcue_roles.py'):
             shutil.copyfile(BUILDER / name, self.resources / 'inference' / name)
         from unittest.mock import patch

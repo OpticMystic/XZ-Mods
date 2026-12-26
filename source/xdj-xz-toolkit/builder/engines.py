@@ -472,14 +472,33 @@ def prepare_track_for_separation(request,*,known_track=None,extra_usb_bytes=0):
         raise ValueError('Not enough USB space for this track. Free space and try again.')
     return track,rate
 
-def separate_to_work(track,request,job,engine,rate=None):
+def _track_audio_info(track):
+    if all(hasattr(track,key) for key in ('source_rate','frames','source_bits','source_channels')):
+        return {'sample_rate':track.source_rate,'frames':track.frames,
+                'source_bits':track.source_bits,'source_channels':track.source_channels}
+    return None
+
+def decode_track_to_work(track,request,job,rate=None,extra_scratch=0):
     from .overcue_writer import requested_rate
     rate=requested_rate(request) if rate is None else rate
-    require_scratch(track.frames,rate)
+    require_scratch(track.frames,rate,extra_bytes=extra_scratch)
     temporary=Path(tempfile.mkdtemp(prefix='xz-separate-',dir=data_root()))
     try:
         from .service import _as_wav
-        canonical=_as_wav(track.source,temporary/'source.wav',job)
+        canonical=_as_wav(track.source,temporary/'source.wav',job,info=_track_audio_info(track))
+        return temporary,canonical,rate
+    except BaseException:
+        shutil.rmtree(temporary,ignore_errors=True)
+        raise
+
+def separate_to_work(track,request,job,engine,rate=None,decoded=None):
+    from .overcue_writer import requested_rate
+    if decoded is not None:
+        temporary,canonical,rate=decoded
+    else:
+        rate=requested_rate(request) if rate is None else rate
+        temporary,canonical,rate=decode_track_to_work(track,request,job,rate=rate)
+    try:
         output=temporary/'separated'
         job.progress('separate',f'Separating audio on {"the GPU" if engine.state["device"]!="cpu" else "the CPU"}. Your original track is unchanged.',pct=0,overall=0)
         result=engine.separate(canonical,output,('vocals','harmonics'))
@@ -488,15 +507,21 @@ def separate_to_work(track,request,job,engine,rate=None):
         shutil.rmtree(temporary,ignore_errors=True)
         raise
 
-def publish_from_work(track,request,job,engine,temporary,canonical,output,result,rate):
+def publish_from_work(track,request,job,engine,temporary,canonical,output,result,rate,commit_lock=None):
     try:
         stems={item['name']:item for item in result['stems']}
         from .service import prepare_stems
         parts={name:(output/stems[name]['file'],cache._gain(stems[name]['gain'])) for name in ('vocals','harmonics')}
-        receipt=prepare_stems(track,parts,cache.validate_model_id(result['model_id']),engine.state['python'],job,temporary,mix=canonical,rate=rate)
+        receipt=prepare_stems(track,parts,cache.validate_model_id(result['model_id']),engine.state['python'],job,temporary,
+            mix=canonical,rate=rate,trusted_parts=True,commit_lock=commit_lock)
         return {**receipt,'preset':request['preset'],'device':result['identity']['device'],'diagnostics':result.get('diagnostics',{}),'vjtools_required':False}
     finally:
         shutil.rmtree(temporary,ignore_errors=True)
+
+_real_prepare_track_for_separation=prepare_track_for_separation
+_real_decode_track_to_work=decode_track_to_work
+_real_separate_to_work=separate_to_work
+_real_publish_from_work=publish_from_work
 
 def separate(request,job,resources,engine=None):
     track,rate=prepare_track_for_separation(request)

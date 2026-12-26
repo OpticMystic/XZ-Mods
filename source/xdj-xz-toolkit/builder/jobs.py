@@ -69,8 +69,13 @@ class Job:
         with tempfile.TemporaryFile() as output:
             process=_spawn(argv,cwd=cwd,env=env,stdout=output,stderr=subprocess.STDOUT)
             try:
-                while process.poll() is None:
-                    self.check();time.sleep(.15)
+                while True:
+                    self.check()
+                    try:
+                        process.wait(timeout=.05)
+                        break
+                    except subprocess.TimeoutExpired:
+                        pass
                 details=_tail(output)
                 if process.returncode:raise RuntimeError(f'Process failed ({process.returncode}): {details}')
                 return details

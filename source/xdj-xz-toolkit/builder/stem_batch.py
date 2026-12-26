@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
@@ -173,6 +174,39 @@ class TrackJob:
         return result
 
 
+class _PrefetchJob:
+    """Silent background job for decode/resample prefetch of Track i+1 while Track i runs on GPU."""
+    _CHECK_INTERVAL = 2.0
+
+    def __init__(self, parent, root, identity):
+        self.parent, self.root, self.identity = parent, root, identity
+        self._verified = None
+
+    def check(self):
+        self.parent.check()
+        try:
+            st = self.root.stat()
+            ident_sig = tuple(sorted((str(k), repr(v)) for k, v in self.identity.items())) if isinstance(self.identity, dict) else repr(self.identity)
+            now = time.monotonic()
+            cached = self._verified
+            if cached is not None and cached[1] == (st.st_dev, st.st_ino, ident_sig) and now - cached[0] < self._CHECK_INTERVAL:
+                return
+            managed_usb.check_target(self.root, self.identity, media=True)
+            self._verified = (now, (st.st_dev, st.st_ino, ident_sig))
+        except (ValueError, OSError) as exc:
+            self._verified = None
+            raise TargetChanged(str(exc)) from exc
+
+    def progress(self, stage, message, **details):
+        self.check()
+
+    def run(self, argv, **kwargs):
+        self.check()
+        result = self.parent.run(argv, **kwargs)
+        self.check()
+        return result
+
+
 def generate(request, job, resources):
     root = cache._safe_path(request['volume'])
     identity = request['expected_identity']
@@ -186,9 +220,19 @@ def generate(request, job, resources):
               'artist': _short(track['artist'], 40), 'state': 'queued', 'stage': 'waiting'} for track in tracks]
     current = None
     batch_lock = threading.Lock()
+    usb_commit_lock = threading.Lock()
     clock = BatchClock(preset, items, {str(track['id']): int(track['duration'] * 44100) for track in tracks}, rate)
     pipeline = engines.separate is engines._real_separate and len(tracks) > 1
-    pending = None
+    unmocked_stages = (
+        pipeline
+        and engines.prepare_track_for_separation is engines._real_prepare_track_for_separation
+        and engines.decode_track_to_work is engines._real_decode_track_to_work
+        and engines.separate_to_work is engines._real_separate_to_work
+        and engines.publish_from_work is engines._real_publish_from_work
+    )
+    max_pending = 2 if unmocked_stages else 1
+    pending_queue = deque()
+    prefetch_state = None  # (track_index, future)
 
     def emit_batch_done():
         job.check()
@@ -215,12 +259,8 @@ def generate(request, job, resources):
         if emit:
             emit_batch_done()
 
-    def drain_pending(abort_mode=None):
-        nonlocal pending
-        if pending is None:
-            return
-        future, prev_item, _, _, _ = pending
-        pending = None
+    def _consume_one(entry, abort_mode=None):
+        future, prev_item, _, _, _ = entry
         emit = abort_mode is None
         try:
             result = future.result()
@@ -249,11 +289,87 @@ def generate(request, job, resources):
             return
         mark_success(prev_item, result, emit=emit)
 
+    def drain_oldest(abort_mode=None):
+        if pending_queue:
+            _consume_one(pending_queue.popleft(), abort_mode=abort_mode)
+
+    def drain_completed():
+        while pending_queue and pending_queue[0][0].done():
+            _consume_one(pending_queue.popleft())
+
+    def drain_pending(abort_mode=None):
+        while pending_queue:
+            _consume_one(pending_queue.popleft(), abort_mode=abort_mode)
+
+    def discard_prefetch():
+        nonlocal prefetch_state
+        if prefetch_state is None:
+            return
+        _, fut = prefetch_state
+        prefetch_state = None
+        try:
+            res = fut.result()
+        except BaseException:
+            return
+        if res is not None:
+            shutil.rmtree(res[2][0], ignore_errors=True)
+
+    def maybe_start_prefetch(decode_pool, next_idx, active_folded, current_usb, current_scratch, index_snapshot):
+        nonlocal prefetch_state
+        if not unmocked_stages or prefetch_state is not None or next_idx >= len(tracks):
+            return
+        next_track = tracks[next_idx]
+        next_folded = stick_library._folded(next_track['file_path'])
+        if next_folded == active_folded or any(entry[2] == next_folded for entry in pending_queue):
+            return
+        try:
+            next_state = stem_library.stem_status(root, next_track, index_snapshot, None)
+            if not next_state.get('can_generate') or (next_state.get('stem_status') == 'present' and not upgrade_rate(next_state, rate)):
+                return
+            next_source = stem_library.source_path(root, next_track['file_path'])
+        except Exception:
+            return
+        next_req = {'source': str(next_source), 'preset': preset, 'stem_sample_rate': rate}
+        next_known = (next_track['id'], next_track['file_path'])
+        extra_usb = current_usb + sum(entry[3] for entry in pending_queue)
+        extra_scratch = current_scratch + sum(entry[4] for entry in pending_queue)
+
+        def _worker():
+            pjob = _PrefetchJob(job, root, identity)
+            try:
+                t_info, t_rate = engines.prepare_track_for_separation(
+                    next_req, known_track=next_known, extra_usb_bytes=extra_usb,
+                )
+                decoded_work = engines.decode_track_to_work(
+                    t_info, next_req, pjob, rate=t_rate, extra_scratch=extra_scratch,
+                )
+                return t_info, t_rate, decoded_work
+            except Exception:
+                return None
+
+        prefetch_state = (next_idx, decode_pool.submit(_worker))
+
+    def take_prefetch(target_idx):
+        nonlocal prefetch_state
+        if prefetch_state is None:
+            return None
+        p_idx, fut = prefetch_state
+        if p_idx != target_idx:
+            discard_prefetch()
+            return None
+        prefetch_state = None
+        try:
+            return fut.result()
+        except Exception:
+            return None
+
     try:
         job.progress('batch', f'{len(items)} tracks queued', eta_seconds=clock.seconds(), batch=_report(items, eta=clock.seconds()))
-        with engines.Engine(preset, job, resources) as engine, ThreadPoolExecutor(max_workers=1) as publish_pool:
+        with engines.Engine(preset, job, resources) as engine, \
+             ThreadPoolExecutor(max_workers=max_pending) as publish_pool, \
+             ThreadPoolExecutor(max_workers=1) as decode_pool:
             clock.device = (engine.state or {}).get('device')
-            for track, item in zip(tracks, items):
+            for idx, (track, item) in enumerate(zip(tracks, items)):
                 current = item
                 child = TrackJob(job, root, identity, items, item, clock, lock=batch_lock)
                 child.check()
@@ -267,14 +383,16 @@ def generate(request, job, resources):
                         cached_tracks = stick_library.tracks(root)
                         cached_fp = current_fp
                     if not any(t['id'] == track['id'] and t['file_path'] == track['file_path'] for t in cached_tracks):
+                        discard_prefetch()
                         raise ValueError('Track identity changed in the exported library. Refresh the library.')
                     folded_path = stick_library._folded(track['file_path'])
-                    if pending is not None and pending[2] == folded_path:
+                    if any(entry[2] == folded_path for entry in pending_queue):
                         drain_pending()
                     index, _ = overcue_writer.read_index(root / 'CDJMODS')
                     state = stem_library.stem_status(root, track, index, None)
                     source = stem_library.source_path(root, track['file_path'])
                     if state['stem_status'] == 'present' and not upgrade_rate(state, rate):
+                        discard_prefetch()
                         drain_pending()
                         child.progress('verify', 'Checking existing stems before reusing them')
                         verified = json.loads(child.run([executable(resources,'xz-overcue-check'), source]))
@@ -287,30 +405,51 @@ def generate(request, job, resources):
                         sep_request = {'source': str(source), 'preset': preset, 'stem_sample_rate': rate}
                         known = (track['id'], track['file_path'])
                         if pipeline:
-                            extra_usb = pending[3] if pending is not None else 0
-                            extra_scratch = pending[4] if pending is not None else 0
+                            prefetched = take_prefetch(idx)
+                            decoded_work = None
+                            if prefetched is not None:
+                                track_info, track_rate, decoded_work = prefetched
+                            else:
+                                extra_usb = sum(entry[3] for entry in pending_queue)
+                                extra_scratch = sum(entry[4] for entry in pending_queue)
+                                try:
+                                    track_info, track_rate = engines.prepare_track_for_separation(
+                                        sep_request, known_track=known, extra_usb_bytes=extra_usb)
+                                    engines.require_scratch(track_info.frames, track_rate, extra_bytes=extra_scratch)
+                                except ValueError:
+                                    # Releasing in-flight scratch dirs or replaced bundles may free space.
+                                    if not pending_queue:
+                                        raise
+                                    drain_pending()
+                                    track_info, track_rate = engines.prepare_track_for_separation(sep_request, known_track=known)
+                                    engines.require_scratch(track_info.frames, track_rate)
+                            cur_usb = engines.usb_needed_bytes(track_info.frames, track_rate)
+                            cur_scratch = engines.scratch_bytes(track_info.frames, track_rate)
+                            if unmocked_stages and decoded_work is None:
+                                decoded_work = engines.decode_track_to_work(track_info, sep_request, child, rate=track_rate)
                             try:
-                                track_info, track_rate = engines.prepare_track_for_separation(
-                                    sep_request, known_track=known, extra_usb_bytes=extra_usb)
-                                engines.require_scratch(track_info.frames, track_rate, extra_bytes=extra_scratch)
-                            except ValueError:
-                                # Releasing the previous track's scratch dir or replaced bundle may free space.
-                                if pending is None:
-                                    raise
-                                drain_pending()
-                                track_info, track_rate = engines.prepare_track_for_separation(sep_request, known_track=known)
-                                engines.require_scratch(track_info.frames, track_rate)
-                            work = engines.separate_to_work(track_info, sep_request, child, engine, rate=track_rate)
+                                maybe_start_prefetch(decode_pool, idx + 1, folded_path, cur_usb, cur_scratch, index)
+                            except BaseException:
+                                if decoded_work is not None:
+                                    shutil.rmtree(decoded_work[0], ignore_errors=True)
+                                raise
+                            if decoded_work is not None:
+                                work = engines.separate_to_work(track_info, sep_request, child, engine, rate=track_rate, decoded=decoded_work)
+                            else:
+                                work = engines.separate_to_work(track_info, sep_request, child, engine, rate=track_rate)
                             handed_off = False
                             try:
-                                drain_pending()
-                                pending = (
-                                    publish_pool.submit(engines.publish_from_work, track_info, sep_request, child, engine, *work),
+                                drain_completed()
+                                while len(pending_queue) >= max_pending:
+                                    drain_oldest()
+                                pub_kwargs = {'commit_lock': usb_commit_lock} if unmocked_stages else {}
+                                pending_queue.append((
+                                    publish_pool.submit(engines.publish_from_work, track_info, sep_request, child, engine, *work, **pub_kwargs),
                                     item,
                                     folded_path,
-                                    engines.usb_needed_bytes(track_info.frames, track_rate),
-                                    engines.scratch_bytes(track_info.frames, track_rate),
-                                )
+                                    cur_usb,
+                                    cur_scratch,
+                                ))
                                 handed_off = True
                             finally:
                                 if not handed_off:
@@ -323,13 +462,16 @@ def generate(request, job, resources):
                             result = engines.separate(sep_request, child, resources, engine=engine)
                             mark_success(item, result)
                     else:
+                        discard_prefetch()
                         raise ValueError(state.get('detail') or state['stem_label'])
                 except (Cancelled, TargetChanged):
                     raise
                 except Exception as exc:
                     mark_failure(item, exc)
+            discard_prefetch()
             drain_pending()
     except Cancelled:
+        discard_prefetch()
         drain_pending(abort_mode='cancelled')
         with batch_lock:
             if current is not None and current['state'] == 'running':
@@ -339,6 +481,7 @@ def generate(request, job, resources):
                 current.pop('overall', None)
         return _report(items, cancelled=True)
     except TargetChanged as exc:
+        discard_prefetch()
         drain_pending(abort_mode='target_changed')
         with batch_lock:
             if current is not None and current['state'] == 'running':
@@ -347,4 +490,6 @@ def generate(request, job, resources):
                 current.pop('pct', None)
                 current.pop('overall', None)
         return _report(items, error=exc, error_code='usb_changed')
+    finally:
+        discard_prefetch()
     return _report(items)

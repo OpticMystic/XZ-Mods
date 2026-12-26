@@ -164,7 +164,7 @@ class ImportTests(Environment):
         checker = os.environ.get('XZ_OVERCUE_CHECK')
         self.rate = 44100 if checker else 96000
         if checker:
-            shutil.copyfile(checker, self.resources / Path(checker).name)
+            shutil.copy(checker, self.resources / Path(checker).name)
         else:
             publish = overcue_writer.publish
             patchers.append(patch.object(overcue_writer, 'publish', lambda *args, page_python=None, source=None: publish(*args, source=source)))

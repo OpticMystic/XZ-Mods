@@ -12,9 +12,11 @@ Writes one raw s16le file per role plus result.json; packing is overcue_writer's
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -70,11 +72,36 @@ def read_wav(path, gain=None, target=None):
     return audio
 
 
+_FIR_96K = None
+
+
+def _kaiser_fir_96k():
+    global _FIR_96K
+    if _FIR_96K is None:
+        from scipy.signal import firwin
+        _FIR_96K = firwin(2 * 10 * UP + 1, 1.0 / UP, window=("kaiser", 5.0)).astype(np.float32)
+    return _FIR_96K
+
+
+def _close_part(part):
+    mm = getattr(part, "_mmap", None)
+    if mm is not None:
+        mm.close()
+
+
+def _abs_max(audio):
+    lo = float(audio.min())
+    hi = float(audio.max())
+    return hi if hi >= -lo else -lo
+
+
 def spill(audio, path):
     """Resample aligned chunks with FIR context; retain the exact whole-file phase and edges."""
+    custom = resample_poly is not None
     resampler = resample_poly
     if resampler is None:
         from scipy.signal import resample_poly as resampler
+    window = None if custom else _kaiser_fir_96k()
     part = np.memmap(path, dtype=np.float32, mode="w+", shape=(-(-len(audio) * UP // DOWN), 2))
     try:
         block = DOWN * 2048
@@ -84,9 +111,13 @@ def spill(audio, path):
             first, last = max(0, start - DOWN), min(len(audio), end + DOWN)
             out_first, out_last = start * UP // DOWN, -(-end * UP // DOWN)
             trim = (start - first) * UP // DOWN
-            for channel in range(2):
-                converted = resampler(audio[first:last, channel], UP, DOWN)
-                part[out_first:out_last, channel] = converted[trim:trim + out_last - out_first]
+            if custom:
+                for channel in range(2):
+                    converted = resampler(audio[first:last, channel], UP, DOWN)
+                    part[out_first:out_last, channel] = converted[trim:trim + out_last - out_first]
+            else:
+                converted = resampler(audio[first:last], UP, DOWN, axis=0, window=window)
+                part[out_first:out_last] = converted[trim:trim + out_last - out_first]
     except BaseException:
         part._mmap.close()
         raise
@@ -96,8 +127,16 @@ def spill(audio, path):
 def role_chunks(parts, frames):
     for start in range(0, frames, CHUNK):
         mix, vocals, harmonics = (part[start:start + CHUNK] for part in parts[:3])
-        source = {"mix": mix, "vocals": vocals, "harmonics": harmonics, "drums": parts[3][start:start + CHUNK] if len(parts)>3 else mix - vocals - harmonics}
-        yield [(name, sum(source[member] for member in members)) for name, members in ROLE_PARTS]
+        drums = parts[3][start:start + CHUNK] if len(parts) > 3 else mix - vocals - harmonics
+        yield [
+            ("vocal", vocals),
+            ("instrumental", drums + harmonics),
+            ("drums", drums),
+            ("harmonics", harmonics),
+            ("vocals-drums", vocals + drums),
+            ("vocals-harmonics", vocals + harmonics),
+            ("full-mix", mix),
+        ]
 
 
 def headroom_gain(peak):
@@ -127,7 +166,8 @@ def render(mix_path, vocals_path, vocals_gain, harmonics_path, harmonics_gain, o
     try:
         result = _render(sources, output, parts, rate)
     except BaseException:
-        for part in parts:part._mmap.close()
+        for part in parts:
+            _close_part(part)
         parts.clear()
         shutil.rmtree(output, ignore_errors=True)
         raise
@@ -137,45 +177,68 @@ def render(mix_path, vocals_path, vocals_gain, harmonics_path, harmonics_gain, o
 
 def _render(sources, output, parts, rate):
     spilled = [output / f".part-{number}.f32" for number in range(len(sources))]
+    use_disk = os.environ.get("XZ_FORCE_DISK_BUFFERS", "").strip().lower() in ("1", "true", "yes")
     source_frames = None
-    for (path, gain), target in zip(sources, spilled):
-        if CONVERSIONS[rate] is None:
-            # Read straight into the part map; it is used as is, sample for sample.
-            parts.append(read_wav(path, gain, target))
-            if source_frames not in (None, len(parts[-1])):
+    if CONVERSIONS[rate] is None:
+        def _load_native(idx_item):
+            idx, (path, gain) = idx_item
+            return read_wav(path, gain, spilled[idx] if use_disk else None)
+        with ThreadPoolExecutor(max_workers=len(sources)) as pool:
+            loaded = list(pool.map(_load_native, enumerate(sources)))
+        parts.extend(loaded)
+        for part in loaded:
+            if source_frames not in (None, len(part)):
                 raise ValueError("The mix and both stems must have exactly the same frame count")
-            source_frames = len(parts[-1])
-            continue
-        source_map = output / '.source.f32'
-        audio = read_wav(path, gain, source_map)
-        try:
-            if source_frames not in (None, len(audio)):
+            source_frames = len(part)
+    else:
+        if resample_poly is None:
+            _kaiser_fir_96k()
+        def _load_and_spill(idx_item):
+            idx, (path, gain) = idx_item
+            src_map = output / f".source-{idx}.f32" if use_disk else None
+            audio = read_wav(path, gain, src_map)
+            try:
+                return len(audio), spill(audio, spilled[idx])
+            finally:
+                _close_part(audio)
+                if src_map is not None:
+                    src_map.unlink(missing_ok=True)
+        if resample_poly is not None:
+            loaded_pairs = [_load_and_spill(item) for item in enumerate(sources)]
+        else:
+            with ThreadPoolExecutor(max_workers=len(sources)) as pool:
+                loaded_pairs = list(pool.map(_load_and_spill, enumerate(sources)))
+        parts.extend(part for _, part in loaded_pairs)
+        for count, _ in loaded_pairs:
+            if source_frames not in (None, count):
                 raise ValueError("The mix and both stems must have exactly the same frame count")
-            source_frames = len(audio)
-            parts.append(spill(audio, target))
-        finally:audio._mmap.close()
-        source_map.unlink()
+            source_frames = count
     frames = len(parts[0])
     if frames > MAX_FRAMES:
         raise ValueError("Track exceeds the OverCue 4096-page limit")
-    peak = max(float(np.max(np.abs(audio))) for chunk in role_chunks(parts, frames) for _, audio in chunk)
+    peak = max(_abs_max(audio) for chunk in role_chunks(parts, frames) for _, audio in chunk)
     gain = headroom_gain(peak)
     scale = np.float32(gain * 32767)
     digests = {name: hashlib.sha256() for name in ROLES}
     files = {name: (output / f"{name}.s16le").open("xb") for name in ROLES}
+    def _quantize_write(item):
+        name, audio = item
+        pcm = np.rint(audio * scale).astype("<i2")
+        view = memoryview(pcm)
+        files[name].write(view)
+        digests[name].update(view)
     try:
-        for chunk in role_chunks(parts, frames):
-            for name, audio in chunk:
-                data = np.rint(audio * scale).astype("<i2").tobytes()
-                files[name].write(data)
-                digests[name].update(data)
+        with ThreadPoolExecutor(max_workers=min(len(ROLES), os.cpu_count() or 1)) as pool:
+            for chunk in role_chunks(parts, frames):
+                list(pool.map(_quantize_write, chunk))
     finally:
         for file in files.values():
             file.close()
-    for part in parts:part._mmap.close()
+    for part in parts:
+        _close_part(part)
     parts.clear()
     for path in spilled:
-        path.unlink()
+        path.unlink(missing_ok=True)
     return {"frames": frames, "sample_rate": rate, "channels": 2, "format": "s16le",
             "headroom_gain": gain, "source_frames": source_frames,
             "roles": {name: {"file": f"{name}.s16le", "sha256": digests[name].hexdigest()} for name in ROLES}}
