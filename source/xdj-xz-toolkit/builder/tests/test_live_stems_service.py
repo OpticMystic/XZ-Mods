@@ -292,7 +292,7 @@ class Served(unittest.TestCase):
             self.assertTrue(wait_for(lambda: not lab.track(1), timeout=8))
 
     def test_what_goes_wrong_is_said(self):
-        lab = self.lab({1: ("Contents/a.wav", noise(60_000)), 3: ("Contents/c.m4a", noise(1000))})
+        lab = self.lab({1: ("Contents/a.wav", noise(60_000)), 3: ("Contents/c.ogg", noise(1000))})
         helper = lab.helper
         self.assertTrue(wait_for(lambda: helper.provider))
         helper.load(1, 1, 3, 2)      # not in the library
@@ -308,7 +308,7 @@ class Served(unittest.TestCase):
         helper.load(2, 2, 3, 3)      # a format the engine does not read
         helper.request(2)
         self.assertTrue(wait_for(lambda: lab.track(2).get("state") == "failed"))
-        self.assertIn("M4A", lab.track(2)["error"])
+        self.assertIn("OGG", lab.track(2)["error"])
         with helper.media() as media:
             self.assertEqual(helper.index(media, media.mount("/C/"))["tracks"], {}, "a failed track is not listed")
         # Asking again for a track that failed tries again; a good one then works.

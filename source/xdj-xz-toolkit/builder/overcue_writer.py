@@ -48,6 +48,7 @@ SAMPLE_RATES = tuple(sorted(PROFILES))
 DEFAULT_SAMPLE_RATE = 44100
 UNLABELLED_RATE = 96000  # an index entry or manifest without sample_rate
 WRITER = "XZ Mods"
+AAC_SUFFIXES = ("m4a", "mp4", "aac")
 REFUSAL = "OverCue already prepared this track. XZ Mods left it unchanged."
 ID_TAKEN = ("Another OverCue entry already uses this track id from the exported library for a different file. "
             "XZ Mods left it unchanged.")
@@ -268,8 +269,11 @@ def merge(index, track_id, entry, replaceable):
     if not stale and key in index.get(table, {}):
         # Same bundle and path. The entry is current when it also names this file's fingerprint: a retagged file
         # keeps its audio, path and id but not its SHA-256, and the player refuses stems whose entry names the old
-        # one. Only an entry for our own bundle is rewritten; another writer's stays as it is.
-        if index[table][key].get("source_sha256") == entry.get("source_sha256") or not replaceable(entry["bundle"]):
+        # one. An entry of an older XZ Mods has no size (source_size) and gets it. Only an entry for our own bundle
+        # is rewritten; another writer's stays as it is.
+        same = (index[table][key].get("source_sha256") == entry.get("source_sha256")
+                and entry.get("source_size") in (None, index[table][key].get("source_size")))
+        if same or not replaceable(entry["bundle"]):
             return None, False
     _require_replaceable(index, stale, entry["file_path"], replaceable)
     merged = copy.deepcopy(index)
@@ -494,6 +498,9 @@ def source_record(file_path, source_sha256, source_codec, source=None):
     source = source or {}
     record = {"file_path": file_path, "sha256": source_sha256, "codec": source_codec,
               "sample_rate": int(source.get("sample_rate") or 44100)}
+    if source_codec in AAC_SUFFIXES:
+        # The stems keep the encoder's delay, as all four decks of the player do: nothing is trimmed or padded.
+        record.update(codec="aac", aac={"timeline": "player"})
     mp3 = source.get("mp3")
     if source_codec == "mp3" and isinstance(mp3, dict):
         record["mp3"] = {"lame_tag": bool(mp3.get("lame_tag")), "delay_frames": int(mp3.get("delay_frames", 0)),
@@ -579,7 +586,7 @@ def copy_with_progress(pairs, job, block=1024 * 1024):
 
 def publish(usb_root, file_path, track_id, source_sha256, source_codec, roles_dir, separation, version, job, page_python=None,
             source=None):
-    """``source`` describes the original file's timeline: ``{'sample_rate': int, 'mp3': helper mp3 object or None}``.
+    """``source`` describes the original file: ``{'sample_rate': int, 'mp3': helper mp3 object or None, 'size': bytes}``.
 
     The roles' result.json sets the profile: 44.1 kHz roles (overcue_roles' default) become an OVPGZ004
     ``cdj2000-44k1/1`` bundle, 96 kHz roles the CDJ-3000 profile. 44.1 kHz needs FLAC pages (``page_python``).
@@ -602,6 +609,7 @@ def publish(usb_root, file_path, track_id, source_sha256, source_codec, roles_di
 def _publish(usb_root, file_path, track_id, source_sha256, source_codec, roles_dir, separation, version, job,
              packed=None, waves=None, source=None):
     """Pack, verify, and index one track. Returns the receipt fields shared by both entry points."""
+    source_size = (source or {}).get("size")
     source = source_record(file_path, source_sha256, source_codec, source)
     result, files = _read_roles(roles_dir)
     frames, headroom, rate = result["frames"], float(result["headroom_gain"]), result["sample_rate"]
@@ -703,6 +711,10 @@ def _publish(usb_root, file_path, track_id, source_sha256, source_codec, roles_d
             entry[key + "_sha256"] = pcm[role]
             entry[key + "_page_table_sha256"] = tables[role]
         entry.update(source_sha256=source_sha256, separation=separation)
+        if type(source_size) is int and source_size > 0:
+            # With the size the player tells most other files apart from this one without reading them whole
+            # (overcue_file.c source_size_agrees, oc_index_may_match_hash). The SHA-256 stays the identity.
+            entry["source_size"] = source_size
         merged, replaced = merge(index, track_id, entry, is_replaceable)
         v2 = cache._safe_path(mods / "index-v2")
         prepared_v2 = overcue_index_v2.prepare(merged if merged is not None else index) if v2.is_dir() else None

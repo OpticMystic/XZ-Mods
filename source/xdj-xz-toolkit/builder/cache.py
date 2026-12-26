@@ -51,19 +51,25 @@ def _regular(value: str | os.PathLike) -> Path:
 
 
 # File name suffix -> the "format" the native helper reports for it.
-SUPPORTED_FORMATS = {".wav": "wav", ".aif": "aiff", ".aiff": "aiff", ".flac": "flac", ".mp3": "mp3"}
+SUPPORTED_FORMATS = {".wav": "wav", ".aif": "aiff", ".aiff": "aiff", ".flac": "flac", ".mp3": "mp3",
+                     ".m4a": "aac", ".mp4": "aac", ".aac": "aac"}
 SUPPORTED_SUFFIXES = tuple(SUPPORTED_FORMATS)
 MIN_RATE, MAX_RATE = 8000, 192000
-READABLE = "WAV, AIFF, FLAC and MP3"
+READABLE = "WAV, AIFF, FLAC, MP3 and AAC (M4A)"
 
 # The native helper prints "code: detail" on failure. Each code gets one plain-language reason.
 HELPER_PROBLEMS = {
     "open": "{name} could not be opened. Check that the file is still there and that no other program has it open.",
-    "format": "{name} is not WAV, AIFF, FLAC or MP3 audio, although its name ends in {suffix}. "
+    "format": "{name} is not WAV, AIFF, FLAC, MP3 or AAC audio, although its name ends in {suffix}. "
               "Export it again from your DJ software or audio editor.",
     "damaged": "{name} could not be read ({detail}). The file looks damaged. Export or copy it again.",
     "encoding": "{name} holds compressed audio ({detail}). XZ Mods reads uncompressed WAV and AIFF. "
                 "Export it again as 16-bit or 24-bit PCM.",
+    "alac": "{name} holds Apple Lossless audio (ALAC). XZ Mods reads normal AAC in M4A files. "
+            "Export it as WAV, AIFF or FLAC to keep the full quality.",
+    "he-aac": "{name} holds HE-AAC, a low-bitrate AAC. XZ Mods reads normal AAC (AAC-LC). Export it as M4A with normal AAC, or as WAV, AIFF or FLAC.",
+    "aac-type": "{name} holds a type of AAC XZ Mods does not read ({detail}). It reads mono and stereo AAC-LC in M4A files, "
+                "from 32 kHz, without copy protection. Export it as M4A, WAV, AIFF or FLAC.",
     "rate": "{name} has a sample rate of {detail}. XZ Mods reads 8 kHz to 192 kHz. Export it at 44.1 kHz or 48 kHz.",
     "channels": "{name} has {detail} audio channels. XZ Mods reads mono and stereo. Export a stereo version.",
     "length": "{name} is longer than stems allow (about 23 minutes).",
@@ -94,7 +100,7 @@ def frames_at_44100(source_frames: int, rate: int) -> int:
 
 
 def inspect_audio(path: str | os.PathLike) -> dict:
-    """Inspect WAV, AIFF, FLAC or MP3 audio with XZ_AUDIO_HELPER; plain 44.1 kHz PCM16 WAV needs no helper.
+    """Inspect WAV, AIFF, FLAC, MP3 or AAC audio with XZ_AUDIO_HELPER; plain 44.1 kHz PCM16 WAV needs no helper.
 
     "frames" is always the 44.1 kHz frame count the pipeline works in;
     "source_frames" and "sample_rate" describe the file itself.
@@ -134,7 +140,7 @@ def inspect_audio(path: str | os.PathLike) -> dict:
         return {**info, "frames": frames_at_44100(source_frames, rate), "source_frames": source_frames,
                 "path": str(path), "file_bytes": before.st_size}
     if suffix != ".wav":
-        raise ValueError("FLAC, AIFF and MP3 require the bundled XZ_AUDIO_HELPER executable")
+        raise ValueError("FLAC, AIFF, MP3 and AAC require the bundled XZ_AUDIO_HELPER executable")
     try:
         with wave.open(str(path), "rb") as audio:
             frames = audio.getnframes()
