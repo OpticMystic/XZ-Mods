@@ -185,10 +185,7 @@ static void artwork_placeholder(struct xz_canvas c, struct xz_shell_rect r) {
 }
 static void artwork(struct xz_canvas c, const struct xz_shell_info_track *t, struct xz_shell_rect r) {
  if(!has(t,XZ_SHELL_I_ARTWORK)||!t->artwork||t->artwork_side<=0){artwork_placeholder(c,r);return;}
- for(int y=0;y<r.h;y++)for(int x=0;x<r.w;x++){
-  uint16_t p=t->artwork[(size_t)(y*t->artwork_side/r.h)*(size_t)t->artwork_side+(size_t)(x*t->artwork_side/r.w)];
-  xz_rect(c,r.x+x,r.y+y,1,1,xz_theme_rgb888(p));
- }
+ sh_blit_rgb565_scaled(c,t->artwork,t->artwork_side,r.x,r.y,r.w,r.h);
 }
 /* A captioned row: caption top-left, value under it. Links carry a blue rule and a chevron. */
 static void value_row(struct xz_canvas c, struct xz_shell_rect r, const char *caption, const char *value, int known, int link, int focus) {
