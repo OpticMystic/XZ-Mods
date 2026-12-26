@@ -398,7 +398,7 @@ Instant Doubles puts the master deck's track on another deck, at the same place,
 - Hold [[SYNC]] for a second on the deck that should take the track. Or press [[LOAD]] twice, quickly.
 - The track comes from the deck that is MASTER. If you press on the master itself, it takes the track of the other deck of its pair: 1 and 2, or 3 and 4.
 - Between the pairs (1 and 2, 3 and 4) the copy plays forward, and a running loop is not copied. From deck 3 to 4 or back, loop and reverse are copied too.
-- Holding [[SYNC]] also switches SYNC, as every press does. With SYNC on, the copy stays on the master's beat. Without it, line the two decks up by ear.
+- Holding [[SYNC]] also switches SYNC, as every press does. The copy starts in time with the master, at its tempo. With SYNC on, it also stays on the master's beat.
 - The first press of a double [[LOAD]] loads the highlighted track, and the second replaces it.
 - LOAD LOCK counts here too: a playing deck 1 or 2 takes no track.
 - **DOUBLES: MASTER TRACK NOT READY** means the master is still loading, or its track does not come from a music stick in this player. **DOUBLES SOURCE CHANGED** means the master got another track meanwhile. The new track is loaded, but it waits at its cue.

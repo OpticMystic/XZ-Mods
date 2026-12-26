@@ -15,9 +15,20 @@
 
 static struct { uint32_t state, id; uint8_t kind; } deck[2];
 static struct xz_extra_decks source;
-static int committed = -1, transport_rc, seeks[2], plays[2];
+static int committed = -1, transport_rc, seeks[2], plays[2]; /* seeks: those made while the deck is paused */
 static int32_t sought[2];
-static uint32_t started_at[2];
+static uint32_t source_from; static double source_at, source_speed = 1;
+/* A stock deck as firmware 1.26 moves it. A seek on a paused deck starts its pause sounding; one made while that sounds shows
+   at a multiple of 294 samples and does not move the place PLAY starts from (AudiblePause::setPosition 0x7faec, [+0x2c]). On a
+   playing deck it is exact. PLAY as the key gives it (value 1) spins up over the VINYL SPEED ADJUST time; value 2 does not.
+   SYNC on takes the master's tempo; off keeps it. */
+static struct { int playing, pausing, sync, syncs; double resume, shown, from, speed, ramp_ms, ramp; uint64_t at; } stock[2];
+static double stock_ms(int d, uint64_t us) {
+ if (!stock[d].playing) return stock[d].shown;
+ double t = (double)(us - stock[d].at) / 1000., r = stock[d].ramp;
+ return stock[d].from + stock[d].speed * (t < r ? t * t / (2 * r) : t - r / 2);
+}
+static double source_ms(uint64_t us) { return source_at + (source.deck[committed < 0 ? 0 : committed].playing ? ((double)us / 1000. - source_from) * source_speed : 0); }
 static struct { int n; struct xz_shrt_command c[16]; } sent;
 /* What the shell asks stock for is recorded, and never reaches run_command's calls into the player. */
 int dbl_queue_push(struct xz_shrt_queue *q, const struct xz_shrt_command *c) { (void)q; assert(sent.n < 16); sent.c[sent.n++] = *c; return 1; }
@@ -33,21 +44,41 @@ int xz_read_memory(uint32_t address, void *out, size_t n) {
 }
 int xz_sync_link_runtime_master_committed(int i) { return i == committed; }
 int xz_extra_decks_snapshot(struct xz_extra_decks *out) {
- *out = source;
- for (int i = 0; i < 2; i++) out->deck[i].timeline.at_ms = 0; /* elapsed_ms below is kept at the fake clock */
- return 1;
+ /* Published a little ago, like the real player: stamped, with its rate. */
+ uint32_t at = dbl_now() - 7;
+ for (int i = 0; i < 2; i++) {
+  struct xz_extra_deck *x = &source.deck[i]; double ms = source_at + (x->playing ? (double)(int32_t)(at - source_from) * source_speed : 0);
+  x->elapsed_ms = (int32_t)ms; x->tempo_x100 = (int32_t)lround((source_speed - 1) * 1e4);
+  x->timeline.flags = XZ_EXTRA_TIMELINE_ANCHOR | XZ_EXTRA_TIMELINE_RATE | XZ_EXTRA_TIMELINE_MOTION; x->timeline.moving = x->playing;
+  x->timeline.source_rate = 44100; x->timeline.source_frame = (uint64_t)llround(ms * 44.1); x->timeline.at_ms = at; x->timeline.rate_ppm = (int32_t)lround(source_speed * 1e6);
+ }
+ *out = source; return 1;
 }
 int xz_runtime_bench_transport(int d, int operation, int32_t value) {
  if (transport_rc) return transport_rc;
- if (operation == 3) { seeks[d]++; sought[d] = value; }
- else { assert(operation == 1 && value == 1); plays[d]++; started_at[d] = dbl_now(); }
+ uint64_t us = mono_us();
+ if (operation == 3) {
+  if (stock[d].playing) { stock[d].from = value; stock[d].at = us; stock[d].ramp = 0; }
+  else if (stock[d].pausing) { seeks[d]++; sought[d] = value; stock[d].shown = floor(value * 44.1 / 294) * 294 / 44.1; }
+  else { seeks[d]++; sought[d] = value; stock[d].pausing = 1; stock[d].shown = stock[d].resume = value; }
+ } else {
+  assert(operation == 1 && (value == 1 || value == 2)); plays[d]++;
+  stock[d].playing = 1; stock[d].from = stock[d].resume; stock[d].at = us; stock[d].ramp = value == 1 ? stock[d].ramp_ms : 0;
+ }
  return 0;
+}
+int xz_runtime_deck_sync(int d, int on) {
+ int was = stock[d].sync;
+ if (on < 0 || on == was) return was;
+ double now = stock_ms(d, mono_us()); stock[d].syncs++; stock[d].sync = on;
+ if (on) { stock[d].speed = source_speed; stock[d].from = now; stock[d].at = mono_us(); stock[d].ramp = 0; }
+ return was;
 }
 /* Where the stock deck stands: at the last seek, or where AUTO CUE put it back to. */
 static int recued;
 int dbl_clock_read(xz_arcade_memory_read read, void *ctx, unsigned d, struct xz_arcade_track_clock *out, xz_arcade_observation_clock stamp, void *stamp_ctx) {
  (void)read; (void)ctx; (void)stamp; (void)stamp_ctx; memset(out, 0, sizeof *out);
- out->position_ms = recued && seeks[d] < 2 ? 0 : (uint32_t)sought[d]; return 1;
+ out->position_ms = recued && seeks[d] < 2 ? 0 : (uint32_t)stock_ms((int)d, mono_us()); out->speed = (float)stock[d].speed; return 1;
 }
 int xz_extra_deck_input(const struct xz_extra_deck_event *e) { (void)e; return 1; }
 int xz_extra_order_matches(const struct xz_extra_order *o, int s, uint64_t g, uint32_t r, uint32_t id) { (void)o; (void)s; (void)g; (void)r; (void)id; return 0; }
@@ -59,7 +90,6 @@ void xz_extra_order_release(struct xz_extra_order *order) { (void)order; }
 void xz_log(const char *message) { (void)message; }
 
 static struct bx_library library; static struct fx_track fixture_track; static struct xz_shell_browse_model browse_fixture;
-static uint32_t source_from; static double source_at;
 /* DECK 3 plays track 42 of USB 2. */
 static void begin(int master) {
  memset(&model, 0, sizeof model); memset(&queue, 0, sizeof queue); memset(&sent, 0, sizeof sent); memset(&dbl, 0, sizeof dbl);
@@ -79,12 +109,10 @@ static void begin(int master) {
   x->loaded = x->playing = 1; x->source = 2; x->track_id = 42 + (uint32_t)i; x->total_ms = 300000; x->tempo_x100 = 0;
   x->timeline.load_revision = 3; x->timeline.media_generation = 6;
  }
- committed = master; source_from = dbl_now(); source_at = 60000;
+ committed = master; source_from = dbl_now(); source_at = 60000; source_speed = 1;
+ memset(stock, 0, sizeof stock); memset(dbl_sync, 0, sizeof dbl_sync); for (int d = 0; d < 2; d++) stock[d].speed = 1;
 }
-static void tick(void) {
- for (int i = 0; i < 2; i++) source.deck[i].elapsed_ms = (int32_t)(source_at + (source.deck[i].playing ? (double)(dbl_now() - source_from) : 0));
- doubles_step(); usleep(2000);
-}
+static void tick(void) { doubles_step(); usleep(2000); }
 static int loads_of(int d, uint32_t id) { int n = 0; for (int i = 0; i < sent.n; i++) n += sent.c[i].kind == XZ_SHRT_CMD_LOAD && sent.c[i].deck == d && sent.c[i].track_id == id; return n; }
 static int duplicates(void) { int n = 0; for (int i = 0; i < sent.n; i++) n += sent.c[i].kind == XZ_SHRT_CMD_DUPLICATE; return n; }
 /* Stock takes the LOAD: loading, then the track is on the deck. */
@@ -105,11 +133,49 @@ static void sync_held(void) {
   /* Set up ahead of the source, then started when the source is there. */
   assert(seeks[d] == 1 && !plays[d]); int32_t target = sought[d]; run(DBL_LEAD_MS + 60);
   assert(plays[d] == 1 && seeks[d] == 1 && dbl[d].stage == DBL_OFF);
-  double source_then = source_at + (double)(started_at[d] - source_from);
-  assert(fabs(source_then - target) <= 25);
+  assert(abs(target - 60000) < 1500);
   run(50); assert(plays[d] == 1 && !seeks[1 - d] && !plays[1 - d]);
  }
  puts("PASS SYNC held 1 s on DECK 1/2 copies the DECK 3/4 master at its position");
+}
+/* How far the copy is from the master once it plays, and half a second later, with the owner tick as far apart as the
+   stock interface leaves it. */
+static void landing(void) {
+ static const double speeds[] = {.94, 1, 1.05};
+ static const unsigned gaps_us[] = {33000, 21000, 40000, 9000};
+ double worst[2] = {0, 0}; int failed = 0;
+ for (int v = 0; v < 3; v++) for (int sync = 0; sync < 2; sync++) for (int spin = 0; spin < 2; spin++) for (int d = 0; d < 2; d++) {
+  begin(d); source_speed = speeds[v]; source.deck[d].master_tempo = d; stock[d].sync = sync; stock[d].speed = sync ? speeds[v] : 1; stock[d].ramp_ms = spin ? 800 : 0;
+  assert(xz_shell_runtime_double(d) == 1); tick(); land(d);
+  unsigned g = 0; for (uint32_t at = dbl_now(); !plays[d] && dbl_now() - at < 1500;) { doubles_step(); if (!plays[d]) usleep(gaps_us[g++ % 4]); }
+  assert(plays[d] == 1);
+  double off[2];
+  for (int i = 0; i < 2; i++) {
+   for (uint32_t at = dbl_now(); dbl_now() - at < (i ? 500u : 20u);) { usleep(5000); doubles_step(); }
+   uint64_t us = mono_us(); off[i] = stock_ms(d, us) - source_ms(us);
+   if (fabs(off[i]) > fabs(worst[i])) worst[i] = off[i];
+  }
+  if (fabs(off[0]) > 2 || fabs(off[1]) > 2) {
+   failed = 1; printf("  OFF  DECK %d -> DECK %d speed %.2f SYNC %s VINYL SPEED %s: starts %+.2f ms, %+.2f ms half a second later\n",
+    d + 3, d + 1, speeds[v], sync ? "on" : "off", spin ? "0.8 s" : "0", off[0], off[1]);
+  }
+  /* SYNC is as the DJ left it, and was only touched where the copy needed the tempo. */
+  if (stock[d].sync != sync || stock[d].syncs != (!sync && speeds[v] != 1 ? 2 : 0)) { failed = 1; printf("  SYNC left %d after %d changes\n", stock[d].sync, stock[d].syncs); }
+ }
+ printf("  DECK 3/4 -> DECK 1/2: worst start %+.2f ms from the master, %+.2f ms half a second later\n", worst[0], worst[1]);
+ assert(!failed);
+ puts("PASS every Instant Double onto DECK 1/2 starts within 2 ms of its master and keeps its tempo, SYNC on or off");
+}
+static void sync_lent(void) {
+ /* The copy that never starts (the DJ loads another track): SYNC still goes back. */
+ begin(0); source_speed = 1.05; assert(xz_shell_runtime_double(0)); tick(); land(0); assert(stock[0].sync == 1 && dbl_sync[0].held);
+ dbl[0].stage = DBL_OFF; stock[0].speed = 1; run(500); assert(stock[0].sync == 1); run(600); assert(stock[0].sync == 0 && !dbl_sync[0].held);
+ /* PLAY is taken, the seek behind it is refused once: it is made again to the place of then, and PLAY is not. */
+ begin(0); assert(xz_shell_runtime_double(0)); tick(); land(0); dbl[0].started = 1; plays[0]++; stock[0].playing = 1; stock[0].from = stock[0].resume; stock[0].at = mono_us();
+ run(DBL_LEAD_MS + 40); uint64_t us = mono_us(); assert(plays[0] == 1 && !dbl[0].stage && fabs(stock_ms(0, us) - source_ms(us)) <= 2);
+ /* A master with no fresh position is not guessed at. */
+ struct xz_extra_deck x = source.deck[0]; double at; x.timeline.at_ms = dbl_now() - 400; assert(!double_source_ms(&x, dbl_now(), 0, &at));
+ puts("PASS SYNC goes back when the copy is dropped, a refused seek is made again, a stale master is not guessed at");
 }
 static void states(void) {
  begin(0); source.deck[0].playing = 0; assert(xz_shell_runtime_double(0)); tick(); land(0); run(DBL_LEAD_MS + 60);
@@ -128,7 +194,9 @@ static void states(void) {
  assert(!sent.n && !dbl[0].stage && !strcmp(notice_text, "DOUBLES: MASTER TRACK NOT READY"));
  begin(0); usb[1].generation = 9; assert(xz_shell_runtime_double(0)); tick(); assert(!sent.n && !dbl[0].stage); /* its USB was replaced */
  begin(0); source.deck[0].loop.active = 1; source.deck[0].loop.in_ms = 60000; source.deck[0].loop.out_ms = 60200; source.deck[0].playing = 1;
- assert(double_source_ms(&(struct xz_extra_deck){.playing = 1, .elapsed_ms = 60100, .loop = {.active = 1, .in_ms = 60000, .out_ms = 60200}}, 1000000, 300) == 60000);
+ double folded; assert(double_source_ms(&(struct xz_extra_deck){.playing = 1, .elapsed_ms = 60100, .loop = {.active = 1, .in_ms = 60000, .out_ms = 60200},
+  .timeline = {.flags = XZ_EXTRA_TIMELINE_ANCHOR | XZ_EXTRA_TIMELINE_RATE | XZ_EXTRA_TIMELINE_MOTION, .moving = 1, .source_rate = 44100, .source_frame = 60100 * 441 / 10,
+   .rate_ppm = 1000000, .at_ms = 1000000}}, 1000000, 300, &folded) && fabs(folded - 60000) < .1);
  puts("PASS paused master, same track again, master jump, AUTO CUE after the seek, held key, changed or missing source, replaced USB, looping master");
 }
 static void stock_masters(void) {
@@ -172,7 +240,7 @@ static void native_source(void) {
  puts("PASS the DECK 1/2 master's track for DECK 3/4: one qualified load from USB 1/2 only");
 }
 int main(void) {
- bx_build(&library); fx_track_build(&fixture_track, 1); (void)&bx_folders;
- sync_held(); states(); stock_masters(); load_twice(); native_source();
+ setvbuf(stdout, NULL, _IOLBF, 0); bx_build(&library); fx_track_build(&fixture_track, 1); (void)&bx_folders;
+ sync_held(); landing(); sync_lent(); states(); stock_masters(); load_twice(); native_source();
  puts("DOUBLES SHELL GREEN"); return 0;
 }
