@@ -95,7 +95,8 @@ static void deck_holds(const struct xz_extra_decks *s) {
   if (!d->loaded) { if (d->playing) FAIL("DECK %d plays without a track", n); continue; }
   if (d->source < 1 || d->source > 10 || !d->track_id) FAIL("DECK %d holds track %u of source %d", n, d->track_id, d->source);
   if (d->total_ms < 0 || d->elapsed_ms < -60000 || (d->total_ms > 0 && d->elapsed_ms > d->total_ms + 2000)) FAIL("DECK %d is at %d of %d ms", n, d->elapsed_ms, d->total_ms);
-  if (d->loop.active && d->loop.out_ms <= d->loop.in_ms) FAIL("DECK %d loops from %d to %d ms", n, d->loop.in_ms, d->loop.out_ms);
+  /* LOOP HALF goes down to one sample: the same millisecond is a loop. */
+  if (d->loop.active && d->loop.out_ms < d->loop.in_ms) FAIL("DECK %d loops from %d to %d ms", n, d->loop.in_ms, d->loop.out_ms);
   if (d->loop.edit < 0 || d->loop.edit > 2 || (d->loop.edit && !d->loop.stored && !d->loop.active)) FAIL("DECK %d adjusts (%d) a loop it does not have", n, d->loop.edit);
   if ((unsigned)d->pad_mode > XZ_EXTRA_PAD_CALL || d->active_pad < -1 || d->active_pad > 7) FAIL("DECK %d: pad mode %d, pad %d", n, d->pad_mode, d->active_pad);
   if (d->tempo_x100 < -10000 || d->tempo_x100 > 10000) FAIL("DECK %d: tempo %d", n, d->tempo_x100);
