@@ -147,6 +147,13 @@ static inline const char *xz_shell_sync_label(int status,int master_deck){
  }
 }
 
+/* The master deck as the track lists compare against it. key is a copy: it outlives the deck it came from. */
+struct xz_shell_key_master {
+ int deck;                           /* 0..3, -1 no master */
+ int proven;                         /* key is the playing key, not only the track's */
+ int cents;                          /* the playing key's tuning offset, 0 while not proven */
+ char key[8];                        /* "" = nothing to compare against */
+};
 struct xz_shell_deck {
  uint64_t known;
  int loaded;
@@ -337,6 +344,10 @@ struct xz_shell_model {
     drawn), 1 searching (a grey ring), 2 a stems server connected (a solid dot), 3 the server gone (a red dot). */
  int live_server;
  int mods_settings_known,stem_order,key_format,key_feedback,browse_traffic; /* shared MODS policy, zero = legacy caller */
+ /* The master key the track lists light compatible rows against (shell_runtime.h xz_shrt_key_master). Known 0: the
+    renderer reads it from the decks itself, with nothing held over a missed observation. */
+ int key_master_known;
+ struct xz_shell_key_master key_master;
  int stem_rgb_known;
  uint32_t wave_band_rgb[3];           /* custom 3-BAND low/mid/high RGB888; zero keeps STANDARD */
  uint32_t stem_rgb[3];               /* stem pad colours: drums, harmonics, vocal (0xRRGGBB) */
@@ -687,11 +698,17 @@ int32_t xz_shell_overview_ms(const struct xz_shell_model *, int32_t total_ms, in
    describes and clamped to 0..total_ms when the total is known. -1 when elapsed is not known. */
 double xz_shell_elapsed_precise(const struct xz_shell_model *,int deck);
 int32_t xz_shell_elapsed_now(const struct xz_shell_model *, int deck);
-/* Key traffic light against the master deck's key: GREEN same key or its relative, AMBER one step on
-   the key wheel either way, NONE anything else, UNKNOWN when either key is unread or unparsed. The
-   master is the deck with XZ_SHELL_F_MASTER and master set; its key is deck.key with XZ_SHELL_F_KEY. */
+/* Key traffic light against the master deck's key: GREEN the same key, its relative or one step on the key wheel
+   either way, NONE anything else, UNKNOWN when either key is unread or unparsed. AMBER is the callers' (shell_wave.c):
+   a GREEN key more than 25 cents off the master's tuning. The master is the deck with XZ_SHELL_F_MASTER and master
+   set; its key is deck.key with XZ_SHELL_F_KEY. */
 enum xz_shell_key_match { XZ_SHELL_KEY_MATCH_UNKNOWN, XZ_SHELL_KEY_MATCH_NONE, XZ_SHELL_KEY_MATCH_AMBER, XZ_SHELL_KEY_MATCH_GREEN };
 enum xz_shell_key_match xz_shell_key_match(const char *key, const char *master_key);
 /* The master deck's key text, or NULL. */
 const char *xz_shell_master_key(const struct xz_shell_model *);
+/* The key a track list lights against, in *out. As xz_shell_master_key, but a software deck whose playing key is not
+   proven yet (key_proof -1) answers with its track's key. Returns 0 when the decks do not say which one is master (no
+   deck has XZ_SHELL_F_MASTER), else 1: out->deck is the master, -1 with no master, and out->key is empty when the
+   master has no key to compare. */
+int xz_shell_key_master_read(const struct xz_shell_model *, struct xz_shell_key_master *out);
 #endif

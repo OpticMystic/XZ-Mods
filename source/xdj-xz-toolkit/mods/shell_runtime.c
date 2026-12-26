@@ -3553,6 +3553,7 @@ static struct xz_shell_beat extra_grid[XZ_EXTRA_DECKS][GRID_CAP];
 static struct xz_shrt_extra_parts extra_parts[XZ_EXTRA_DECKS];
 static uint32_t extra_notice_seen;
 static struct xz_shrt_pair_seen pair_seen;
+static struct xz_shrt_key_hold key_hold;
 static void extra_reset(void) {
  memset(extra_seen,0,sizeof extra_seen);memset(extra_parts,0,sizeof extra_parts);memset(&extra,0,sizeof extra);
 }
@@ -3690,6 +3691,12 @@ static void extra_refresh_locked(uint32_t now) {
     possibly before native/model reads or a wait for the publisher. */
  uint32_t wall=now_ms(),mono=(uint32_t)(mono_us()/1000u);
  xz_shrt_extra_map(&model,&extra,extra_parts,wall,mono);
+ {
+  uint32_t track[XZ_SHELL_DECKS]={0};
+  for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++)if(loaded[d].known)track[d]=loaded[d].id;
+  for(int i=0;i<XZ_EXTRA_DECKS;i++)if(extra.deck[i].loaded)track[XZ_EXTRA_FIRST_DECK+i]=extra.deck[i].track_id;
+  xz_shrt_key_master(&key_hold,&model,track,mono);
+ }
  deck_view_route_locked(now,&route_status);
  /* 2 DECKS: a side switching deck says where it went, as the CLASSIC banner does. */
  const char *switched=xz_shrt_pair_notice(&pair_seen,&model,xz_deck_view_valid(xz_deck_layout_get()),mono);

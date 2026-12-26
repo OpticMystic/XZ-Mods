@@ -666,6 +666,20 @@ void xz_shrt_extra_map(struct xz_shell_model *m, const struct xz_extra_decks *s,
  m->sides_extra=(uint8_t)((s->left_on_3?1u:0u)|(s->right_on_4?2u:0u));
  map_master(m,s,mono_now);
 }
+void xz_shrt_key_master(struct xz_shrt_key_hold *h, struct xz_shell_model *m, const uint32_t track[XZ_SHELL_DECKS], uint32_t now_ms) {
+ struct xz_shell_key_master read;
+ int answered=xz_shell_key_master_read(m,&read);
+ int held=h->valid&&now_ms-h->at_ms<XZ_SHRT_KEY_MASTER_HOLD_MS&&h->master.deck<(m->deck_count==XZ_SHELL_DECKS?XZ_SHELL_DECKS:XZ_SHELL_NATIVE_DECKS);
+ if(held){
+  const struct xz_shell_deck *k=&m->deck[h->master.deck];uint32_t now=track[h->master.deck];
+  held=!((k->known&XZ_SHELL_KNOWN(XZ_SHELL_F_LOADED))&&!k->loaded)&&!(now&&h->track&&now!=h->track);
+ }
+ m->key_master_known=1;
+ if(held&&(!answered||read.deck==h->master.deck)&&!(read.key[0]&&read.proven)){m->key_master=h->master;return;}
+ m->key_master=read;
+ h->valid=read.key[0]&&read.proven;
+ if(h->valid){h->master=read;h->at_ms=now_ms;h->track=track[read.deck];}
+}
 uint32_t xz_shrt_extra_caps(struct xz_shell_model *m, uint32_t caps, int native_load, int extra_load, int deck_select, int native_seek) {
  caps&=~(uint32_t)(XZ_SHELL_CAP_LOAD|XZ_SHELL_CAP_SEEK|XZ_SHELL_CAP_DECK_SELECT);
  for(int d=0;d<XZ_SHELL_DECKS;d++)m->deck[d].caps_off=0;
