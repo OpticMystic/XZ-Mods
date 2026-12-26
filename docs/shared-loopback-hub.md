@@ -89,21 +89,40 @@ With several sticks on the hub (cable and guests A, B, C in USB 1, main stick in
 
 ## Dropouts when REC starts
 
-Stock's REC only copies the master signal: it cannot clip or change what is heard, and its writer runs on core 0. An
-exFAT stick is read through a helper process of its own (`mount.exfat-fuse`), which stock pins to core 0 as well. The
-mods used to let one of those helpers use core 2 too; with several sticks the others stayed on core 0, where REC takes
-from the little time they get. `mods/stick_cores.c` now covers every stick. FAT32 sticks have no helper.
+**All decks crackle, from the moment REC is pressed, with one stick too.** Found in the recordings of a unit (all-17,
+2026-12-26, FAT32 stick): stock's audio thread copies the master into the recorder's 8 MB of memory, and stood still for up to
+about 60 ms where that copy entered a new 4 KiB page. 47 of 48 stalls are at such a place, and all of them are in the first
+22.7 seconds, the first pass through that memory. The pages were write-protected, which is what a fork of the player leaves
+behind (`mods/xz_spawn.h`). What forked it on that unit is not known. `mods/recorder_ring.c` now writes those pages from
+a worker before REC needs them and keeps them out of any later fork.
 
-Not verified on hardware. Four decks from three sticks on the hub, REC to USB 2, over telnet:
+Check it with a recording; no telnet is needed. Restart the unit, play decks 1 and 2, press MASTER REC while they play, let
+it run for 30 seconds, stop, and on a computer:
+
+```sh
+python3 tools/check_recording_gaps.py "PIONEER REC/REC007.WAV"     # expect: 0 dropouts
+```
+
+- `0 dropouts` and no crackle: fixed.
+- Dropouts `at a memory page`: the memory was not ready. The mods log must have `MASTER REC memory ready: N page faults taken
+  here`; without that line the mods did not find the recorder.
+- Dropouts at other places, or after 22.7 seconds: the audio thread waits for something else.
+- `0 dropouts` but a crackle: not decks 1 and 2. For decks 3 and 4, see below.
+
+In the mods log (`/dev/shm/xz-mods.log`), `N` above 0 says the pages were indeed protected. `DECK 1/2 AUDIO GAP ... late on
+card1/pcm0p, REC on for 3.4 s` (`mods/stock_gap.c`) names a dropout of decks 1 and 2 within a second; it also comes with
+`REC off`. By hand: `cat /proc/asound/card1/pcm0p/sub0/status`; an `avail_max` above the `buffer_size` in `hw_params` is one.
+
+**Decks 3 and 4 only.** An exFAT stick is read through a helper process of its own (`mount.exfat-fuse`), which stock pins to
+core 0, where REC's writer also runs. The mods used to let one of those helpers use core 2 too; `mods/stick_cores.c` covers
+every stick. FAT32 sticks have no helper. Not verified on hardware:
 
 ```sh
 grep /media/usb /proc/mounts                      # fuseblk = exFAT (has a helper), vfat = FAT32 (has none)
 for p in $(pidof mount.exfat-fuse); do echo $p $(grep Cpus_allowed_list /proc/$p/status); done    # expect 0,2 for each
-grep -E "STICK helper|OUTPUT GAP|GAP CAUSE|CORE STALL" <the mods log>
+grep -E "STICK helper|OUTPUT GAP|GAP CAUSE|CORE STALL" /dev/shm/xz-mods.log
 ```
 
 - `OUTPUT GAP ... track in USB, REC on`: a read of the stick waited. Repeat with `touch /dev/shm/xz-stick-cores.off`
   (stock's placement, within two seconds) and without it: the gaps must follow the file.
 - `track in RAM, REC on`: not the stick. The `CORE STALL` and `CORE USE` lines name what held core 2.
-- Crackle with no `OUTPUT GAP` line, or on decks 1 and 2 as well: not decks 3 and 4. Note which channels, and whether
-  the recording has it too.
