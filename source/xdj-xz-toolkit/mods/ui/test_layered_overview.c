@@ -87,7 +87,8 @@ int main(void){
   /* A theme's map in between, then the layer pixels put back. */
   for(unsigned i=0;i<OVERVIEW_W*OVERVIEW_H;i++)got[i]^=0x0841;
   xz_layered_overview_restore(got);
-  for(unsigned x=0;x<OVERVIEW_W;x++)if(overview.col[x].valid)for(unsigned d=0;d<overview.col[x].h[0];d++)assert(got[(OVERVIEW_H-1-d)*OVERVIEW_W+x]==want[(OVERVIEW_H-1-d)*OVERVIEW_W+x]);
+  const struct layered_buffers *lb=layered_buffers_held();assert(lb);
+  for(unsigned x=0;x<OVERVIEW_W;x++)if(lb->overview.col[x].valid)for(unsigned d=0;d<lb->overview.col[x].h[0];d++)assert(got[(OVERVIEW_H-1-d)*OVERVIEW_W+x]==want[(OVERVIEW_H-1-d)*OVERVIEW_W+x]);
   __atomic_store_n(&live[deck],NULL,__ATOMIC_RELEASE);munmap(held,bytes);if(held_fallback)munmap(held_fallback,fallback_bytes);free(p->block_done);free(p);
  }
  printf("PASS layered overview: %u repaints without reading a sample, the pixels of the full scan, tracks up to 405000 samples\n",compared);

@@ -101,6 +101,7 @@ int main(void){
  for(unsigned i=0;i<sizeof blocks;i++)blocks[i]=i%2==0;
  decks[1].block_done=blocks;decks[1].blocks=sizeof blocks;decks[1].fallback.bands=bands;
  decks[1].fallback_data=(struct xz_layered_data){bands,COUNT,300,XZ_LAYERED_THREE_BAND,{0,0,0}};
+ for(unsigned d=0;d<2;d++)overview_prepare(&decks[d]);
  stock_column=stock;started=1;mode=XZ_WAVE_THREE_BAND;
  struct picture *p=calloc(3,sizeof *p);assert(p);uint64_t alone[2];
  for(unsigned i=0;i<2;i++){begin(&p[i],100+i*777);columns(&p[i]);finish(&p[i]);alone[i]=sum(&p[i]);assert(p[i].filled);}
