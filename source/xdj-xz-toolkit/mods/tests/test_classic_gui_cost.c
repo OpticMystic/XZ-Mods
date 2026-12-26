@@ -24,7 +24,8 @@ static volatile uint32_t present_late_admitted,present_late_admit_max_us,stock_b
 static struct timeval stats_window_started;
 static float present_interval_min_ms,present_interval_max_ms,latest_scroll_px_f;
 static uint16_t preview_width,preview_height,asset_width,asset_height;
-static uint32_t *mods_classic_cost,*mods_wave_cost,*mods_master_cost,*mods_hold_cost;
+static uint32_t *mods_classic_cost,*mods_wave_cost,*mods_master_cost,*mods_hold_cost,*mods_native_cost,*mods_sync_cost;
+static uint32_t display_rest;static volatile uint32_t display_rest_polls;
 /* The model's clock and the report queue. */
 static uint64_t now_us=1700000000000000ull;
 static int fake_gettimeofday(struct timeval *t,void *zone){(void)zone;t->tv_sec=(time_t)(now_us/1000000u);t->tv_usec=(suseconds_t)(now_us%1000000u);return 0;}
@@ -93,6 +94,15 @@ int main(void){
  refresh[9]=3;refresh[10]=1;second();assert(!strcmp(field("classic_hold"),"0/0"));
  mods_hold_cost=refresh;second();assert(!strcmp(field("classic_hold"),"3/1")&&!strcmp(field("classic_master"),"0/0"));
  refresh[9]+=2;second();assert(!strcmp(field("classic_hold"),"2/0"));second();assert(!strcmp(field("classic_hold"),"0/0"));
+ /* The display threads' rest is a state and a count per window; the native gathers and the stock clock's polls are the
+    mods' running counters, zero from a runtime without them. */
+ display_rest=1;display_rest_polls=30;second();
+ assert(!strcmp(field("display_rest"),"1/30")&&!strcmp(field("classic_native"),"0/0")&&!strcmp(field("sync_poll"),"0/0/0"));
+ display_rest=0;second();assert(!strcmp(field("display_rest"),"0/0"));
+ uint32_t native[3]={1,10,2},sync[4]={1,28,1500,3};mods_native_cost=native;mods_sync_cost=sync;second();
+ assert(!strcmp(field("classic_native"),"10/2")&&!strcmp(field("sync_poll"),"28/1500/3"));
+ native[1]+=9;sync[1]+=12;sync[2]+=600;sync[3]+=18;second();
+ assert(!strcmp(field("classic_native"),"9/0")&&!strcmp(field("sync_poll"),"12/600/18"));
  /* Counters that wrap still difference correctly. */
  wave[1]=5;wave[2]=7; /* wrapped past 2^32 */
  second();
@@ -113,6 +123,7 @@ int main(void){
  wave[1]+=9999;wave[2]+=999999;wave[3]=999999;wave[4]+=999999;refresh[2]+=9999;refresh[3]+=999999;refresh[4]+=9999;refresh[5]+=999999;refresh[6]+=9999;
  refresh[7]+=9999;refresh[8]+=9999;refresh[9]+=9999;refresh[10]+=9999;classic_whole=9999;classic_flip_us=classic_flip_max_us=999999;
  classic_hidden=classic_clipped=9999;stock_breaths_spared=9999;
+ display_rest=1;display_rest_polls=9999;native[1]+=9999;native[2]+=9999;sync[1]+=9999;sync[2]+=999999;sync[3]+=9999;
  second();
  assert(reported_length<REPORT_TEXT-100&&reported[reported_length-1]=='\n');
  assert(!strcmp(field("classic_wave"),"9999/999999/999999/999999")&&!strcmp(field("classic_refresh"),"9999/999999/9999/999999/9999"));

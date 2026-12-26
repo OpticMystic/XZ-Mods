@@ -33,11 +33,16 @@ static inline int mods_is_off(void){return 0;}
 #define WIDTH 536
 #define EXTENT 52
 #define CENTER(deck) (65u+(deck)*136u)
+#define OVERVIEW_W 300
+#define OVERVIEW_H 34
 typedef void (XZ_WAVE_ABI *native_column_fn)(unsigned,unsigned,unsigned,unsigned,unsigned,float);
 static native_column_fn stock_column;
 /* Columns the player drew with waveform data for each native deck this frame (xz_layered_wave_native_columns). */
 static _Thread_local unsigned native_columns[2];
-struct prepared {uint32_t player,file_frames;int mode,pc;unsigned physical,slot;uint32_t epoch,serial;char path[XZ126_READER_PATH_MAX];struct xz_wave_load load,fallback;struct xz_layered_data data,fallback_data;uint8_t *block_done;uint32_t blocks,live_version;int live_complete;};
+struct prepared {uint32_t player,file_frames;int mode,pc;unsigned physical,slot;uint32_t epoch,serial;char path[XZ126_READER_PATH_MAX];struct xz_wave_load load,fallback;struct xz_layered_data data,fallback_data;uint8_t *block_done;uint32_t blocks,live_version;int live_complete;
+ /* The whole track in the overview's 300 columns (overview_prepare): over from data, over_fb from fallback_data where a
+    column's stems are not analysed yet. */
+ struct xz_layered_col over[OVERVIEW_W],over_fb[OVERVIEW_W];};
 /* Published read-only to the draw thread; the worker is the only writer. A replaced copy
  * is freed only after RETIRE_MS, so a frame that picked it up always finishes with it.
  * No lock on the draw path: a missed lock used to cost a whole stock frame (a flicker). */
@@ -60,8 +65,6 @@ static int native_visible(void){
  return xz_ui_runtime_native_wave_visible?xz_ui_runtime_native_wave_visible():!(xz_shell_runtime_owns&&xz_shell_runtime_owns());
 }
 static uint16_t colors[3]={0x2cbf,0xf9c6,0x368b};
-#define OVERVIEW_W 300
-#define OVERVIEW_H 34
 /* Per drawing thread (xz_draw_slots.h). drawn: what it drew in the current frame, which outlives the lock for the
    theme pass, and keep, its pixels the theme must leave alone; overview: the same for one overview fill. */
 struct layered_buffers {
@@ -118,7 +121,24 @@ static void prepared_free(struct prepared *p){if(p){xz_wave_load_free(&p->load);
 static void sweep(long now){
  for(unsigned i=0;i<RETIRE_SLOTS;i++)if(retired[i].p&&now-retired[i].at>=RETIRE_MS){prepared_free(retired[i].p);retired[i].p=NULL;}
 }
+/* The overview's column heights, once per published copy on this worker. Stock repaints an overview while its deck
+   plays, and until 2026-12-26 every repaint read every sample of the track again, inside stock's window unlock on its
+   interface thread: 4.5 million instructions a deck for a 45 minute recording (405000 samples, 1.2 MB, most of it
+   not in the processor's cache). A published copy never changes, so its heights do not either. */
+static int block_ready(const struct prepared *p,uint32_t first,uint32_t end);
+static void overview_prepare(struct prepared *p){
+ for(unsigned x=0;x<OVERVIEW_W;x++){
+  p->over[x].valid=p->over_fb[x].valid=0;
+  uint32_t first=(uint32_t)((uint64_t)x*p->data.count/OVERVIEW_W),end=(uint32_t)((uint64_t)(x+1)*p->data.count/OVERVIEW_W);
+  if(block_ready(p,first,end))xz_layered_heights(&p->data,first,end,OVERVIEW_H,&p->over[x]);
+  else if(p->fallback.bands&&p->fallback_data.count){
+   first=(uint32_t)((uint64_t)x*p->fallback_data.count/OVERVIEW_W);end=(uint32_t)((uint64_t)(x+1)*p->fallback_data.count/OVERVIEW_W);
+   xz_layered_heights(&p->fallback_data,first,end,OVERVIEW_H,&p->over_fb[x]);
+  }
+ }
+}
 static void publish(unsigned deck,struct prepared *next){
+ if(next)overview_prepare(next);
  struct prepared *old=__atomic_exchange_n(&live[deck],next,__ATOMIC_ACQ_REL);
  if(!old)return;
  for(;;){
@@ -466,17 +486,15 @@ int xz_layered_overview(uint16_t *pixels,unsigned deck){
   for(unsigned x=0;x<OVERVIEW_W;x++){
    struct xz_layered_col *c=&b->overview.col[x],*fc=&b->overview.fb_col[x];c->valid=0;fc->valid=0;
    if(cue_column(pixels,x)||cue_column(pixels,x+1)||(x&&cue_column(pixels,x-1)))continue;
-   uint32_t first=(uint32_t)((uint64_t)x*p->data.count/OVERVIEW_W),end=(uint32_t)((uint64_t)(x+1)*p->data.count/OVERVIEW_W);
-   if(block_ready(p,first,end)){
-    if(!xz_layered_heights(&p->data,first,end,OVERVIEW_H,c))continue;
+   if(p->over[x].valid){
+    *c=p->over[x];
     for(unsigned d=0;d<OVERVIEW_H;d++){
      int layer=xz_layered_pixel(&b->overview.look,c,d);
      pixels[(OVERVIEW_H-1-d)*OVERVIEW_W+x]=layer<0?0:(uint16_t)layer;
     }
     b->overview.any=1;
-   }else if(p->fallback.bands&&p->fallback_data.count){
-    uint32_t ff=(uint32_t)((uint64_t)x*p->fallback_data.count/OVERVIEW_W),fe=(uint32_t)((uint64_t)(x+1)*p->fallback_data.count/OVERVIEW_W);
-    if(!xz_layered_heights(&p->fallback_data,ff,fe,OVERVIEW_H,fc))continue;
+   }else if(p->over_fb[x].valid){
+    *fc=p->over_fb[x];
     for(unsigned d=0;d<OVERVIEW_H;d++){
      int layer=xz_layered_pixel(&b->overview.fallback_look,fc,d);
      pixels[(OVERVIEW_H-1-d)*OVERVIEW_W+x]=layer<0?0:(uint16_t)layer;

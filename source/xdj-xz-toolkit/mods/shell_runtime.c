@@ -291,6 +291,7 @@ extern void xz_audio_hint_position(int,int32_t) __attribute__((weak));
 extern void xz_audio_hint_paused(int,int) __attribute__((weak));
 #pragma weak xz_extra_decks_route_status
 #pragma weak xz_extra_decks_rescan
+#pragma weak xz_extra_decks_needs_native_sync
 static struct { uint32_t second, lines, dropped; } key_log;
 
 /* ---- clocks and reads ---- */
@@ -4171,6 +4172,9 @@ static pthread_mutex_t native_sync_mutex=XZ_MUTEX_INITIALIZER;
 static struct xz_sync_native_snapshot native_sync_cache={.native_deck=-1,.master_id=-1,.reason=XZ_SYNC_NATIVE_MASTER_UNAVAILABLE};
 static uint32_t native_sync_polled,native_sync_revision;
 static int native_sync_requested;
+/* Owner thread (native_sync_sample): the last full clock read, and the deck that is not master (at 0: unknown). */
+static uint32_t native_sync_clocked;
+static struct {uint32_t at;int master;unsigned mask;} native_sync_other;
 /* native_sync_mutex: an observed boundary survives unavailable caches until
  * the model owner consumes it. Temporary uncertainty suppresses publication
  * without discarding the retained source qualification. */
@@ -4258,6 +4262,7 @@ static void native_sync_clear(void) {
  __atomic_store_n(&native_sync_requested,0,__ATOMIC_RELEASE);
  __atomic_store_n(&native_sync_polled,0,__ATOMIC_RELEASE);
  for(int d=0;d<2;d++)native_sync_source[d].valid=0;
+ native_sync_other.at=0;
 }
 /* Admission only suppresses publication. It is not an observed source change.
  * Each command releases its own admission; only acceptance replaces the pending
@@ -4401,6 +4406,58 @@ static void native_quantize_refresh(int force){
   if(al>=0&&xz_extra_decks_set_auto_cue_level)xz_extra_decks_set_auto_cue_level(al);}
  __atomic_store_n(&native_quantize_guard,0,__ATOMIC_RELEASE);
 }
+/* ---- what the poll costs, and when it may be less ----
+ * The poll runs on the stock interface thread (gui_task, RR 24, core 1) inside stock's event loop, in CLASSIC and
+ * MODERN alike. Until 2026-12-26 every run was about 148 guarded reads (300 system calls) with both decks loaded,
+ * thirty times a second, whoever used the result. Now:
+ *  - the sync clock no longer reads transport evidence it does not use (arcade/native_clock.c);
+ *  - whether the deck that is not master plays is read every OTHER ms, or at once when the master stands still, and
+ *    carried in between. It only names a handoff candidate, and the load fence below still withdraws it at once;
+ *  - with nobody following the stock clock (no DECK 3/4 has SYNC on, LINK is off) the clock itself is read every IDLE
+ *    ms. That is inside the 150 ms a sample stays fresh, so the first SYNC press and a master handoff find a
+ *    qualified tempo as before, and the next poll after a press runs at the full rate.
+ * The load fence is NOT thinned out: both decks' load records and media are observed every XZ_SHRT_REFRESH_MS, and
+ * anything but a settled, unchanged, qualified source with no load admitted or pending reads the clock at once. */
+#define XZ_NATIVE_SYNC_IDLE_MS 80u
+#define XZ_NATIVE_SYNC_OTHER_MS 100u
+extern int xz_link_runtime_enabled(void) __attribute__((weak));
+/* xz_mods_sync_poll_v1: [0] version, [1] full clock polls, [2] their guarded reads, [3] polls the idle gate reduced to
+   the load fence. For a unit: read twice, a second apart. */
+__attribute__((visibility("default"),used)) uint32_t xz_mods_sync_poll_v1[4]={1};
+static int native_sync_demand(void) {
+ return !xz_extra_decks_needs_native_sync||xz_extra_decks_needs_native_sync()||(xz_link_runtime_enabled&&xz_link_runtime_enabled());
+}
+/* One guarded sample, with the other deck's candidate bit read or carried. Owner thread only. */
+static int native_sync_sample(uint32_t now,struct xz_sync_native_snapshot *next) {
+ int want=!native_sync_other.at||(uint32_t)(now-native_sync_other.at)>=XZ_NATIVE_SYNC_OTHER_MS;
+ int read=xz_sync_native_read_part(plain_read,NULL,native_sync_now,NULL,want,next);
+ if(read&&!want&&!(next->evidence&XZ_SYNC_NATIVE_OTHER_READ)&&native_sync_other.master!=next->native_deck){
+  /* The master moved to the deck the carried bit is about: it says nothing about the new other deck. */
+  read=xz_sync_native_read_part(plain_read,NULL,native_sync_now,NULL,1,next);
+ }
+ if(!read)native_sync_other.at=0;
+ else if(next->evidence&XZ_SYNC_NATIVE_OTHER_READ){
+  native_sync_other.at=now?now:1u;native_sync_other.master=next->native_deck;
+  native_sync_other.mask=next->playing_native_mask&(1u<<(1-next->native_deck));
+ }else next->playing_native_mask|=native_sync_other.mask;
+ native_sync_clocked=now;
+ __atomic_fetch_add(&xz_mods_sync_poll_v1[1],1u,__ATOMIC_RELAXED);
+ __atomic_fetch_add(&xz_mods_sync_poll_v1[2],next->read_count,__ATOMIC_RELAXED);
+ return read;
+}
+/* Under mutex, after both decks were observed: the fence shows nothing, nobody follows the clock and the published
+   sample is young, so this poll has nothing to add. */
+static int native_sync_rests_locked(uint32_t now,const struct loaded before[2],const uint64_t generation[XZ_SHMEDIA_SLOTS],const uint32_t seen[2]) {
+ if(native_sync_demand()||(uint32_t)(now-native_sync_clocked)>=XZ_NATIVE_SYNC_IDLE_MS)return 0;
+ for(int d=0;d<2;d++)if(native_sync_source[d].admitted||native_sync_source[d].pending||native_sync_source[d].observation!=seen[d])return 0;
+ struct xz_sync_native_snapshot none={0};
+ pthread_mutex_lock(&native_sync_mutex);
+ int rests=native_sync_fast.valid&&native_sync_cache.available&&native_sync_source[native_sync_fast.native_deck].valid&&
+  !native_sync_boundary(&none,before,NULL,generation);
+ pthread_mutex_unlock(&native_sync_mutex);
+ if(rests)__atomic_fetch_add(&xz_mods_sync_poll_v1[3],1u,__ATOMIC_RELAXED);
+ return rests;
+}
 static void native_sync_refresh_locked(void) {
  native_quantize_refresh(0);
  pthread_mutex_lock(&native_sync_mutex);
@@ -4421,9 +4478,11 @@ static void native_sync_refresh_locked(void) {
  struct loaded before[2]={read_loaded(0),read_loaded(1)};
  uint64_t generation[XZ_SHMEDIA_SLOTS];
  for(int s=0;s<XZ_SHMEDIA_SLOTS;s++)generation[s]=xz_extra_source_generation(s+1);
+ uint32_t seen[2]={native_sync_source[0].observation,native_sync_source[1].observation};
  for(int d=0;d<2;d++)native_sync_observe_locked(d,&before[d]);
+ if(!requalify&&native_sync_rests_locked(now,before,generation,seen))return;
  struct xz_sync_native_snapshot next;
- if(xz_sync_native_read(plain_read,NULL,native_sync_now,NULL,&next)){
+ if(native_sync_sample(now,&next)){
   int d=next.native_deck;struct loaded after=read_loaded(d);
   int slot=deck_slot(d,&after);
   int coherent=settled(&before[d])&&settled(&after)&&before[d].state==after.state&&
@@ -4516,7 +4575,7 @@ static void native_sync_refresh_contended(void) {
  struct loaded before[2]={read_loaded(0),read_loaded(1)};
  uint64_t generation[XZ_SHMEDIA_SLOTS];
  for(int s=0;s<XZ_SHMEDIA_SLOTS;s++)generation[s]=xz_extra_source_generation(s+1);
- struct xz_sync_native_snapshot next={0};int read=xz_sync_native_read(plain_read,NULL,native_sync_now,NULL,&next);
+ struct xz_sync_native_snapshot next={0};int read=native_sync_sample(now,&next);
  struct loaded after={0};if(read&&(unsigned)next.native_deck<2)after=read_loaded(next.native_deck);
  if(!read)next.playing_native_mask=0;
  pthread_mutex_lock(&native_sync_mutex);
@@ -6039,6 +6098,20 @@ void xz_shell_runtime_owner_tick(void) {
  /* The receiver pumps the shell while it owns the screen. If no frame was asked
     for in 500 ms, ask stock for one repaint, at most once a second. */
  if(owns_flag&&now-last_call_ms>500u&&now-last_pump_ms>=1000u){pump=1;last_pump_ms=now;sec.pump++;}
+ /* The first frame. MODERN takes the screen inside a frame (set_owns in xz_shell_runtime_frame), and until it has it,
+    only a paint inside a stock Flip asks for one. Stock flips only what it draws, and since the partial flips
+    (xz_classic_flip.h) a flip that reaches no control paints at most every 100 ms. When stock's last flips at boot
+    came before the shell was eligible, or within 100 ms of such a paint, and stock then had nothing more to draw (no
+    track, nobody touching), nothing asked again: the unit stood in CLASSIC with the mods' top bar until a control
+    was touched. So while MODERN is chosen and has never had the screen, and no frame was asked for in 500 ms, ask
+    stock for the same repaint, at most once a second. It ends for good with the first frame MODERN draws. */
+ {
+  static int owned_once;static uint32_t waiting_from;
+  if(owns_flag)owned_once=1;
+  if(!waiting_from)waiting_from=now?now:1u;
+  if(!owned_once&&__atomic_load_n(&interface_modern,__ATOMIC_ACQUIRE)&&now-waiting_from>500u&&now-last_call_ms>500u&&
+     now-last_pump_ms>=1000u){pump=1;last_pump_ms=now;sec.pump++;}
+ }
  roll_second(now);
  pthread_mutex_unlock(&mutex);
  cable_sides(cable_back);

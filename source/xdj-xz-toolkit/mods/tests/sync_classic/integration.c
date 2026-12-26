@@ -37,6 +37,7 @@ int xz_runtime_deck_global_key(uint16_t,unsigned,unsigned);
 static int shell_eligible_locked(void){assert(0);return 0;}
 int xz_shell_runtime_extra_load_key(int a,int b,int c){(void)a;(void)b;(void)c;assert(0);return 0;}
 static int stock_dialog_up(void){return 0;}
+int xz_mods_is_off(void){return 0;} /* ui_runtime.c */
 /* REKORDBOX windows (ui_runtime.c): none is open in this fixture, so no contact begins over one. */
 static int rekordbox_window_contact;
 static int rekordbox_over_window(const void *input){(void)input;return 0;}
@@ -138,9 +139,33 @@ static void uncertainty(void){
  CHECK(view.deck[0].sync.tempo_matched&&view.deck[0].tempo_x100==500&&!view.deck[0].sync.locked);
  printf("uncertainty tempo_only_then_invalid=%d\n",!c.available);finish();
 }
+/* Nobody follows the stock clock (no DECK 3/4 with SYNC on, no LINK): the clock is read about ten times a second, not
+   thirty, the published sample never ages out, and the load fence works as fast as with a follower. */
+static void idle_gate(void){
+ struct xz_sync_native_snapshot c;unsigned previous;
+ init_case(0,0);tick(0,0,200,0,1);CHECK(xz_extra_native_sync_clock(&c));previous=c.source_revision;
+ unsigned polls=fixture_native_polls(),stale=0;
+ for(unsigned t=0;t<100;t++){tick(0,0,10,0,1);if(!xz_extra_native_sync_clock(&c)||!c.phase_available||!c.playing_native_mask)stale++;}
+ unsigned rest=fixture_native_polls()-polls;
+ CHECK(rest>=8&&rest<=13);CHECK(!stale&&c.source_revision==previous);
+ fixture_load_state(7);tick(0,0,40,0,1);CHECK(!xz_extra_native_sync_clock(&c));
+ fixture_load_state(0);tick(0,0,40,0,1);CHECK(xz_extra_native_sync_clock(&c)&&c.source_revision>previous);previous=c.source_revision;
+ fixture_load_id(22);tick(0,0,40,0,1);CHECK(xz_extra_native_sync_clock(&c)&&c.source_revision>previous);previous=c.source_revision;
+ fixture_media_generation(43);tick(0,0,40,0,1);CHECK(xz_extra_native_sync_clock(&c)&&c.source_revision>previous);previous=c.source_revision;
+ /* Another stick under the same generation is never a qualified source; a new generation is. */
+ fixture_media_reuse();tick(0,0,40,0,1);CHECK(!xz_extra_native_sync_clock(&c));
+ fixture_media_generation(44);tick(0,0,40,0,1);CHECK(xz_extra_native_sync_clock(&c)&&c.source_revision>previous);previous=c.source_revision;
+ fixture_known_load(0);xz_shell_runtime_owner_tick();CHECK(!xz_extra_native_sync_clock(&c));
+ fixture_load_state(9);tick(0,0,40,0,1);CHECK(!xz_extra_native_sync_clock(&c));
+ fixture_load_state(0);tick(0,0,40,0,1);CHECK(xz_extra_native_sync_clock(&c)&&c.source_revision>previous);
+ /* A follower: the full rate from its first poll on. */
+ tap(0);polls=fixture_native_polls();tick(0,0,1000,0,1);unsigned followed=fixture_native_polls()-polls;
+ CHECK(followed>=24&&followed<=31);CHECK(xz_extra_native_sync_clock(&c)&&c.phase_available);
+ printf("idle gate clock_polls_a_second=%u with_a_follower=%u\n",rest,followed);finish();
+}
 #include "load_cases.inc"
 int main(int argc,char **argv){
  assert(argc==3);assert(!pthread_mutex_init(&f.lock,NULL));snprintf(fixtures,sizeof fixtures,"%s",argv[1]);snprintf(anlz_dir,sizeof anlz_dir,"%s/anlz",argv[1]);build_analysis();
- if(!strcmp(argv[2],"positive"))positive();else if(!strcmp(argv[2],"negative"))negative();else if(!strcmp(argv[2],"coherence"))coherence();else if(!strcmp(argv[2],"uncertainty"))uncertainty();else if(!strcmp(argv[2],"refusal"))review_refusal();else if(!strcmp(argv[2],"fence"))review_fence();else if(!strcmp(argv[2],"master"))review_master();else if(!strcmp(argv[2],"prefence"))review_prefence();else if(!strcmp(argv[2],"drawing"))review_drawing();else if(!strcmp(argv[2],"observation"))review_observation();else if(!strcmp(argv[2],"completion"))review_completion();else if(!strcmp(argv[2],"boundary"))review_boundary();else if(!strcmp(argv[2],"guards"))review_guards();else return 2;
+ if(!strcmp(argv[2],"positive"))positive();else if(!strcmp(argv[2],"negative"))negative();else if(!strcmp(argv[2],"coherence"))coherence();else if(!strcmp(argv[2],"uncertainty"))uncertainty();else if(!strcmp(argv[2],"refusal"))review_refusal();else if(!strcmp(argv[2],"fence"))review_fence();else if(!strcmp(argv[2],"master"))review_master();else if(!strcmp(argv[2],"prefence"))review_prefence();else if(!strcmp(argv[2],"drawing"))review_drawing();else if(!strcmp(argv[2],"observation"))review_observation();else if(!strcmp(argv[2],"completion"))review_completion();else if(!strcmp(argv[2],"boundary"))review_boundary();else if(!strcmp(argv[2],"guards"))review_guards();else if(!strcmp(argv[2],"idle"))idle_gate();else return 2;
  printf("RESULT checks=%u failures=%u\n",checks,failed);return failed?1:0;
 }

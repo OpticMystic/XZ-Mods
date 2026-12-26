@@ -324,20 +324,34 @@ static int draw_lane(uint16_t *pixels,size_t stride,size_t count,unsigned lane_y
  struct xz_layered_col spare[WIDTH]; /* every column is set below before it is read */
  struct xz_layered_col *cols=marks?marks->col:spare;
  uint8_t tinted[WIDTH];
+ /* Column x covers samples floor(t0*count/span) up to the next column's. t0 grows by column_us, so the quotient and
+    its remainder step by constants: four 64-bit divisions a lane where each column made two, 2144 a frame with both
+    lanes, each some hundred instructions on a processor without a divide (ui/test_extra_lane_steps.c compares every
+    column with the divided form). */
+ int64_t step=0,step_rest=0,at=0,rest=0;int stepping=0;
+ if(wave){int64_t n=(int64_t)column_us*d->wave.count;step=n/span_us;step_rest=n-step*span_us;}
  for(unsigned x=0;x<WIDTH;x++){
   struct xz_layered_col *col=&cols[x];col->valid=0;tinted[x]=0;
   int64_t t0=(int64_t)pos*1000+((int64_t)x-PLAYHEAD)*column_us;
   if(wave&&t0>=0&&t0<span_us){
-   uint32_t first=(uint32_t)(t0*d->wave.count/span_us),end=(uint32_t)((t0+column_us)*d->wave.count/span_us);
+   if(!stepping){int64_t n=t0*d->wave.count;at=n/span_us;rest=n-at*span_us;stepping=1;}
+   uint32_t first=(uint32_t)at;
+   at+=step;rest+=step_rest;if(rest>=span_us){rest-=span_us;at++;}
+   uint32_t end=(uint32_t)at;
    if(end>d->wave.count)end=d->wave.count;
    if(end<=first)end=first+1;
    xz_layered_heights(&look,first,end,EXTENT,col);
   }
   if(looped)tinted[x]=t0>=(int64_t)d->loop.in_ms*1000&&t0<(int64_t)d->loop.out_ms*1000;
  }
+ /* The body is mirrored about the centre line: a row whose distance is already drawn is that row again. */
+ int8_t drawn_at[EXTENT];memset(drawn_at,-1,sizeof drawn_at);
+ _Static_assert(CENTER+EXTENT<=INT8_MAX,"body rows fit the row map");
  for(unsigned r=0;r<height;r++){
   uint16_t *row=lane+r*stride;int k=loaded?body_d(rows[r]):-1;
   if(k<0){memset(row,0,WIDTH*sizeof(*row));continue;}
+  if(drawn_at[k]>=0){memcpy(row,lane+(size_t)drawn_at[k]*stride,WIDTH*sizeof *row);continue;}
+  drawn_at[k]=(int8_t)r;
   for(unsigned x=0;x<WIDTH;x++){
    const struct xz_layered_col *c=&cols[x];unsigned u=(unsigned)k;
    row[x]=c->valid&&u<c->h[0]?three_band_pixel(layer,c,u):tinted[x]?LOOP_TINT:grade[u];
