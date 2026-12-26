@@ -9,7 +9,13 @@
 #include <shellapi.h>
 #endif
 
+uint64_t xz_vorbis_stem_check(const char *path);  /* stem_check.c */
 static int run(int argc, char **argv) {
+    if(argc==3&&!strcmp(argv[1],"--stem")){
+        uint64_t frames=xz_vorbis_stem_check(argv[2]);
+        if(!frames){fputs("Stem file failed the player's Ogg Vorbis check.\n",stderr);return 1;}
+        printf("{\"verified\":true,\"frames\":%llu}\n",(unsigned long long)frames);return 0;
+    }
     if(argc==6&&!strcmp(argv[1],"--role")){
         char *end;errno=0;unsigned long long frames=strtoull(argv[3],&end,10);
         if(errno||!*argv[3]||*end||xz_oc_verify_role(argv[2],(uint64_t)frames,argv[5],argv[4])){
