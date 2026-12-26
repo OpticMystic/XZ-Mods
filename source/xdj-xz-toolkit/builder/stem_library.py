@@ -183,19 +183,16 @@ def library_summary(root,tracks,index,index_error,sets=(),count=3):
             four+=1;rates[str(four_stems.SAMPLE_RATE)]+=1
         if status=='present' and str(rates_by_path.get(track['file_path'])) in rates:rates[str(rates_by_path[track['file_path']])]+=1
     # index-v2 is OverCue's lookup for CDJ-3000s on OverCue firmware 0.14: this USB is played on CDJ-3000s.
-    return {'counts':counts,'stem_sample_rates':rates,'four_stem_tracks':four,'stems_bytes':stems_on_usb(root)['bytes'],'tracks':len(tracks),
+    return {'counts':counts,'stem_sample_rates':rates,'four_stem_tracks':four,'stems_bytes':stems_on_usb(root,sets)['bytes'],'tracks':len(tracks),
             'overcue_index_v2':(Path(root)/'CDJMODS'/'index-v2').is_dir()}
 
-def stems_on_usb(root):
-    """Prepared stem folders under CDJMODS/stems and STEMS, and the bytes their files take."""
-    tracks=size=0
-    for stems in (Path(root)/'CDJMODS'/'stems',Path(root)/four_stems.FOLDER):
-        if not stems.is_dir():continue
-        for folder in stems.iterdir():
-            if folder.is_dir() and not folder.is_symlink():
-                tracks+=1
-                size+=sum(f.stat().st_size for f in folder.iterdir() if f.is_file())
-    return {'tracks':tracks,'bytes':size}
+def stems_on_usb(root,sets=None):
+    """Prepared stem folders under CDJMODS/stems, the four-stem sets, and the bytes their files take. A folder the DJ
+    named Stems is the same folder on a USB; what it holds besides sets is not counted."""
+    stems=Path(root)/'CDJMODS'/'stems'
+    folders=[folder for folder in stems.iterdir() if folder.is_dir() and not folder.is_symlink()] if stems.is_dir() else []
+    folders+=[item.folder for item in (four_stems.read_sets(root) if sets is None else sets)]
+    return {'tracks':len(folders),'bytes':sum(f.stat().st_size for folder in folders for f in folder.iterdir() if f.is_file())}
 
 def add_waveforms(request,job,resources):
     from .stem_import import import_python

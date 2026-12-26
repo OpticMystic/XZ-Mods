@@ -396,6 +396,17 @@ class LibraryTests(UsbCase):
             broken = stem_library.stem_status(self.usb, {'id': 2, 'file_path': four[0], 'sample_rate': 44100}, self.index(), None, four_stems.read_sets(self.usb), 4)
         self.assertEqual(broken['stem_status'], 'error')
 
+    def test_a_dj_s_own_stems_folder_is_not_counted(self):
+        own = self.usb / 'STEMS/My acapellas'
+        own.mkdir(parents=True)
+        (own / 'acapella.wav').write_bytes(b'0' * 50000)
+        self.assertEqual(stem_library.stems_on_usb(self.usb), {'tracks': 0, 'bytes': 0})
+        self.publish(self.track('Track.wav', b'original audio' * 9000))
+        used = stem_library.stems_on_usb(self.usb)
+        self.assertEqual(used['tracks'], 1)
+        self.assertLess(used['bytes'], 50000)
+        self.assertEqual((own / 'acapella.wav').read_bytes(), b'0' * 50000)
+
     def test_a_copy_of_a_prepared_track_counts_as_prepared(self):
         track, copy = self.track('Track.wav', b'original audio' * 9000), self.track('Copy.wav', b'original audio' * 9000)
         self.publish(track)
