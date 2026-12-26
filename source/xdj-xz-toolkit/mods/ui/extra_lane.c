@@ -321,7 +321,7 @@ static int draw_lane(uint16_t *pixels,size_t stride,size_t count,unsigned lane_y
  uint16_t layer[3];three_band(layer,&look);
  int64_t span_us=wave?(int64_t)d->wave.span_ms*1000:0;
  int looped=placed&&(d->known&K(LOOP))&&d->loop.active&&d->loop.out_ms>d->loop.in_ms;
- static _Thread_local struct xz_layered_col spare[WIDTH];
+ struct xz_layered_col spare[WIDTH]; /* every column is set below before it is read */
  struct xz_layered_col *cols=marks?marks->col:spare;
  uint8_t tinted[WIDTH];
  for(unsigned x=0;x<WIDTH;x++){
