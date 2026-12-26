@@ -195,9 +195,9 @@ struct xz_shrt_ts_out xz_shrt_ts_tick(struct xz_shrt_ts_deck *d, uint32_t now) {
  return o;
 }
 int xz_shrt_on_air(uint32_t state, int deck, int display) {
- if(display<0||deck<0||deck>1)return -1;
+ if(display<0||deck<0||deck>3)return -1;
  if(!display)return 0;
- return ((state>>(deck?16:24))&0xffu)==1u;
+ return ((state>>(24-8*deck))&0xffu)==1u;
 }
 int xz_shrt_load_double_tap(struct xz_shrt_load_taps *t, int deck, uint32_t now) {
  if(!t||deck<0||deck>1)return 0;
@@ -320,6 +320,15 @@ unsigned xz_shrt_queue_drop_source(struct xz_shrt_queue *q,uint8_t device_kind) 
  for(unsigned i=0;i<before;i++){
   struct xz_shrt_command c=q->c[(q->head+i)%XZ_SHRT_QUEUE];
   if(c.kind==XZ_SHRT_CMD_LOAD&&c.device_kind==device_kind)continue;
+  q->c[(q->head+kept++)%XZ_SHRT_QUEUE]=c;
+ }
+ q->count=kept;q->dropped+=before-kept;return before-kept;
+}
+unsigned xz_shrt_queue_drop_generation(struct xz_shrt_queue *q,uint32_t generation) {
+ unsigned kept=0,before=q->count;
+ for(unsigned i=0;i<before;i++){
+  struct xz_shrt_command c=q->c[(q->head+i)%XZ_SHRT_QUEUE];
+  if(c.kind==XZ_SHRT_CMD_LOAD&&c.media_generation==generation)continue;
   q->c[(q->head+kept++)%XZ_SHRT_QUEUE]=c;
  }
  q->count=kept;q->dropped+=before-kept;return before-kept;
@@ -562,7 +571,8 @@ static void map_deck(struct xz_shell_deck *d, const struct xz_extra_deck *s, con
  d->known=SK(LOADED);d->loaded=!!s->loaded;
  if(EK(TITLE)){d->title=s->title;d->known|=SK(TITLE);}
  if(EK(ARTIST)&&s->artist[0]){d->artist=s->artist;d->known|=SK(ARTIST);}
- if(EK(SOURCE)&&(s->source==1||s->source==2)){d->source=s->source==1?XZ_SHELL_SRC_USB1:XZ_SHELL_SRC_USB2;d->known|=SK(SOURCE);}
+ int phys=s->physical_source?s->physical_source:s->source;
+ if(EK(SOURCE)&&(phys==1||phys==2)){d->source=phys==1?XZ_SHELL_SRC_USB1:XZ_SHELL_SRC_USB2;d->known|=SK(SOURCE);}
  if(EK(ELAPSED)){
   d->elapsed_ms=s->elapsed_ms;d->known|=SK(ELAPSED);
   uint32_t age=mono_now-s->elapsed_at_ms;
@@ -695,7 +705,7 @@ enum xz_shrt_extra_route xz_shrt_extra_action(const struct xz_shell_model *m, co
  if(m->deck_count!=XZ_SHELL_NATIVE_DECKS+XZ_EXTRA_DECKS)return XZ_SHRT_EXTRA_REFUSE;
  uint32_t caps=m->capabilities&~m->deck[a->deck].caps_off;
  memset(e,0,sizeof *e);e->deck=i;e->pressed=1;
- if(a->kind==XZ_SHELL_ACT_LOAD&&(caps&XZ_SHELL_CAP_LOAD)&&a->id>0&&(browse_slot==0||browse_slot==1)){
+ if(a->kind==XZ_SHELL_ACT_LOAD&&(caps&XZ_SHELL_CAP_LOAD)&&a->id>0&&(browse_slot>=0&&browse_slot<XZ_EXTRA_MAX_SOURCES)){
   e->kind=XZ_EXTRA_IN_LOAD;e->load.source=browse_slot+1;e->load.track_id=(uint32_t)a->id;
   return XZ_SHRT_EXTRA_INPUT;
  }

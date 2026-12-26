@@ -46,6 +46,7 @@ static const struct route_reason route_reasons[] = {
  RR("BIND_FAILED; press RETRY or reconnect loopback",FAILED,CABLE,"The cable could not connect; press RETRY, or reconnect the cable."),
  RR("WAIT_LOOPBACK_SETTLING",STARTING,CABLE,"The loopback cable is connecting."),
  RR("LOOPBACK_MOVED",STARTING,CABLE,"The loopback cable moved to the other top USB port; switching to it."),
+ RR("LOOPBACK_BEHIND_MUSIC_HUB",FAILED,PORT,"Unplug the USB hub for five seconds, then reconnect it to use the cable there."),
  RR("TERMINATED_REARM_UNLOAD_FAILURE",FAILED,NONE,"The four-deck helper could not switch to the other top port."),
  RR("STOP_PENDING_DISCONNECT; module retained, no force unload",FAILED,CABLE,"The four-deck helper is stopping; disconnect the loopback cable."),
  RR("STOPPED",FAILED,NONE,"The four-deck helper has stopped."),

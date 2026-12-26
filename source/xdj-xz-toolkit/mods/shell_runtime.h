@@ -326,6 +326,8 @@ struct xz_shrt_queue { struct xz_shrt_command c[XZ_SHRT_QUEUE]; unsigned head, c
 int xz_shrt_queue_push(struct xz_shrt_queue *, const struct xz_shrt_command *);
 int xz_shrt_queue_pop(struct xz_shrt_queue *, struct xz_shrt_command *);
 unsigned xz_shrt_queue_drop_source(struct xz_shrt_queue *,uint8_t device_kind);
+/* Drops the queued LOADs from one mount: no two mounts share a generation, whatever port they are on. */
+unsigned xz_shrt_queue_drop_generation(struct xz_shrt_queue *,uint32_t generation);
 int xz_shrt_load_generation_current(const struct xz_shrt_command *,uint32_t observed_generation);
 /* Shell-owned display settings (wave colour, wave position, key display, wave zoom): the shell already
    applied them; the runtime only stores the value and restores it with xz_shell_restore_setting after

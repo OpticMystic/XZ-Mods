@@ -181,9 +181,10 @@ as unverified. Synthetic pitch tests do not establish subjective music quality.
   decoder plus MP4 demux/seek/edit-list implementation that could be qualified
   for ARM32 soft-float and GLIBC_2.4.
 - Lamps follow the manual's states (`xz_extra_lamp`, ui/native_led.c): PLAY lit
-  while playing and flashing when paused; CUE lit while playing or at the cue,
-  flashing elsewhere; LOOP IN/OUT lit while playing or looping, with the adjusted
-  end flashing and the other off (pp.47-48); RELOOP/EXIT, REV, SLIP, VINYL, SYNC
+  while playing and flashing when paused or while CUE is held; CUE lit while playing
+  or at the cue, flashing elsewhere; LOOP IN/OUT lit, flashing in a loop, with the
+  adjusted end flashing and the other off (pp.47-48). These four lamps are wired to the
+  jog frame (`jog_display.md`), with stock's flash rates. RELOOP/EXIT, REV, SLIP, VINYL, SYNC
   (while on), MASTER, MASTER TEMPO, TEMPO RESET and the pad-mode buttons. Two
   limits remain. The hook only edits records the native packet already carries.
   Flashing alternates the qualified ON/OFF states every 250 ms; physical cadence

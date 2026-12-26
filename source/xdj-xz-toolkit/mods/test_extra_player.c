@@ -802,6 +802,9 @@ static void test_controls(void) {
  assert(debug(0).loop_active && debug(0).loop_out - in == ms_frames(0, 500) && view.deck[0].slip_active);
  advance(800);
  assert(debug(0).position >= in && debug(0).position < debug(0).loop_out);
+ {/* the background, for the jog display: 800 ms on, past the loop's end */
+  int32_t from=(int32_t)(in*1000/ms_frames(0,1000));
+  assert(view.deck[0].slip_ms > from + 700 && view.deck[0].slip_ms < from + 1000 && view.deck[0].slip_ms > view.deck[0].loop.out_ms);}
  pad_key(0, 4, 0);
  assert(!debug(0).loop_active && !view.deck[0].slip_active && view.deck[0].active_pad == -1);
  assert(debug(0).position > in + ms_frames(0, 700) && debug(0).position < in + ms_frames(0, 1000));
@@ -1692,7 +1695,8 @@ static void test_stock_parity_b(void){
  search.hot_cue=0;search.pressed=1;assert(input(search));step();
  uint64_t from=completed_tag(0);advance(200);
  assert(completed_tag(0)>from+ms_frames(0,500));                 /* ~4x for 200 ms */
- search.pressed=0;assert(input(search));step();
+ assert(view.deck[0].scan_x10==40);                              /* for the jog display's needle */
+ search.pressed=0;assert(input(search));step();assert(!view.deck[0].scan_x10);
  from=completed_tag(0);advance(200);
  assert(completed_tag(0)<from+ms_frames(0,300)&&completed_tag(0)>from+ms_frames(0,100)); /* back to 1x */
  search.hot_cue=1;search.pressed=1;assert(input(search));step();

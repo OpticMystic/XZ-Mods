@@ -40,8 +40,8 @@ int main(void) {
     native[0x5d]=native[0x5e]=native[0x84]=native[0x8b]=0x7f;
     for(i=1;i<=6;i++) {
         memset(native+12,0xaa,64);assert(xz_jd_step(&s,native,&extra,1000,out)==XZ_JD_OK);packet(out,p);check_crc(out);
-        assert((out[0x53]>>4)==3);assert((out[7]&0x30)==0);
-        assert(!out[0]&&!out[0x50]&&!out[0x57]&&out[0x5d]==0x7f&&out[0x5e]==0x7f&&!out[0x84]&&!out[0x8b]);
+        assert((out[0x53]>>4)==3);assert((out[7]&0x30)==(native[7]&0x30));
+        assert(!out[0]&&!out[0x50]&&out[0x57]==1&&(out[4]&7u)==1&&out[0x5d]==0x7f&&out[0x5e]==0x7f&&!out[0x84]&&!out[0x8b]);
         assert(out[1]==0x59&&(out[3]&0x20)==0x20&&(out[4]&0x80)==0x80&&(out[5]&0xf0)==0xa0);
         assert(out[0x51]==0xc0&&out[0x56]==0x6f);
         if(i<6) { xz_jd_clear_packet(1,i,wanted);assert(!memcmp(p,wanted,64)); }
@@ -80,8 +80,9 @@ int main(void) {
     assert(xz_jd_select(&s,3,&extra,1101)==XZ_JD_OK);
     for(i=0;i<sizeof(native_variants)/sizeof(native_variants[0]);i++) {
         unsigned j;assert(xz_jd_step(&s,native_variants[i],&extra,1101,out)==XZ_JD_OK);
-        for(j=0;j<8;j++)assert(out[j]==native_disabled_ring[j]);
-        for(j=0x50;j<0x90;j++)assert(out[j]==(j==0x53?0x30:native_disabled_ring[j]));
+        /* ... except JOG RING, which stock keeps lit. */
+        for(j=0;j<8;j++)assert(out[j]==(native_disabled_ring[j]|(j==4)));
+        for(j=0x50;j<0x90;j++)assert(out[j]==(j==0x53?0x30:j==0x57?1:native_disabled_ring[j]));
         check_crc(out);
     }
     assert(xz_jd_init(&s,2,storage,XZ_JD_STORAGE_BYTES,100)==XZ_JD_OK);xz_jd_native_epoch(&s,14);seed(&s);
@@ -90,7 +91,8 @@ int main(void) {
     assert(xz_jd_select(&s,3,&extra,1101)==XZ_JD_BAD_INPUT);
     assert(xz_jd_select(&s,2,NULL,1101)==XZ_JD_OK);xz_jd_step(&s,native_right,NULL,1101,out);packet(out,p);assert(p[0]==0x20&&(out[0x53]>>4)==2);
     /* Extended software deck status_known synthesis: cued pause, sync/master/slip,
-     * BPM fields, loop window, and active JogCpuCom ring/button status bytes. */
+     * BPM fields and active JogCpuCom ring/button status bytes. A source without deck_modes (a USB app)
+     * sends no loop marks. test_jog_stock_parity.c compares the full deck with stock. */
     {
         struct xz_jd_snapshot rich={
             .generation=2,.captured_ms=1101,.position_ms=2000,.length_ms=200000,
@@ -105,16 +107,16 @@ int main(void) {
         assert(p[0]==0x20&&p[2]==0x0c);
         assert((p[5]&0xb9u)==(0x01u|0x08u|0x10u|0x80u));
         assert(p[0x15]==128&&p[0x16]==0x50&&p[0x26]==128&&p[0x27]==0x05);
-        assert(p[0x2f]==125&&p[0x30]==0x00);
+        assert(p[0x2f]==(1250&0xff)&&p[0x30]==0x54); /* tenths, then hundredths plus stock's rounding 5 */
         assert(!(p[9]&0x10u)); /* Known BPM must not carry unavailable. */
         assert(p[9]&0x20u); /* Native producer marks a valid displayed BPM separately. */
         assert(p[0x19]==0xff&&p[0x1a]==0xff&&p[0x1b]==0xff);
         assert(p[0x1c]==0xff&&p[0x1d]==0xff&&p[0x1e]==0xff);
         assert(p[0x1f]==0xff&&p[0x20]==0xff&&p[0x21]==0xff);
         assert(!(out[3]&0x02u)&&out[0x5d]==0x7f&&out[0x5e]==0x7f);
-        assert((out[4]&0x07u)==0x06u&&out[0x50]==1&&(out[0x51]&0x21u)==0x01u);
-        assert((out[5]&0x0du)==0x0du); /* CUE plus both active-loop buttons. */
-        assert((out[0x56]&0x90u)==0x90u&&out[0x57]==0);
+        assert((out[4]&0x07u)==0x07u&&out[0x50]==1&&(out[0x51]&0x21u)==0x01u);
+        assert((out[5]&0x0fu)==0x0du); /* PLAY and both loop buttons start their flash lit; no cue point is known. */
+        assert((out[0x56]&0x90u)==0x90u&&out[0x57]==1);
         rich.bpm_x100=rich.track_bpm_x100=0;
         assert(xz_jd_step(&s,native_right,&rich,1101,out)==XZ_JD_OK);packet(out,p);
         assert((p[9]&0x30u)==0x10u);
