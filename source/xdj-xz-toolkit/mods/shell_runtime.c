@@ -110,7 +110,6 @@ int xz_plus_seam_ready(void);
 #define TOTAL_WK 0x2247cacu          /* stTotalWk: deck load records at +0x1610 + deck*0x60 */
 #define PLAY_LIFECYCLE 0x1b31f4cu    /* st_ui_playmode_wave_data + 0x7c (mods/ui/NATIVE_LAYOUT.md) */
 #define MENU_VISIBLE 0x224e608u      /* uiBrowse + 0x14, read by getBrowseMenuDispOn */
-#define GRID_CAP 4096u
 #define WAVE_SCROLL_CAP 32768u       /* shell_model.c keeps this many; bin before the hand-over */
 #define WAVE_OVERVIEW 1024u
 #define PWV7_PER_SECOND 150u         /* rekordbox detail waveform rate (inferred, as layered_wave) */
@@ -1266,8 +1265,24 @@ static struct {
 /* The deck's memory cues as published to the model (model thread); -1 = not read. */
 static struct xz_shell_cue memory_cache[XZ_SHELL_NATIVE_DECKS][XZ_SHELL_MEMORY_CUES];
 static int memory_count_cache[XZ_SHELL_NATIVE_DECKS]={-1,-1};
-static struct xz_shell_beat grid_cache[XZ_SHELL_NATIVE_DECKS][GRID_CAP];
-static uint32_t grid_count[XZ_SHELL_NATIVE_DECKS];
+/* The loaded track's beat grid, the worker's own array moved in; the model borrows it (xz_shell_model_set_grid).
+   A grid a deck lets go of goes on grid_retired (under mutex, linked through its own first bytes) and the worker
+   frees it: a long set's grid is large enough that free() gives its pages back to the kernel, which the frame
+   thread must not wait for. */
+static struct xz_shell_beat *grid_cache[XZ_SHELL_NATIVE_DECKS];
+static void *grid_retired;
+_Static_assert(sizeof(struct xz_shell_beat)>=sizeof(void *),"a retired grid links through its first beat");
+static void grid_retire_locked(struct xz_shell_beat *grid) {
+ if(!grid)return;
+ memcpy(grid,&grid_retired,sizeof grid_retired);grid_retired=grid;
+}
+/* Model thread: deck d's grid is now grid (owned from here, NULL for none) and the one before it is retired. */
+static void grid_set_locked(int d, struct xz_shell_beat *grid, uint32_t count) {
+ struct xz_shell_beat *old=grid_cache[d];
+ grid_cache[d]=grid;xz_shell_model_set_grid(storage,d,grid,count);grid_retire_locked(old);
+}
+/* Worker, without the lock. */
+static void grids_free(void *list) { while(list){void *next;memcpy(&next,list,sizeof next);free(list);list=next;} }
 static char wave_path[XZ_SHELL_NATIVE_DECKS][XZ126_READER_PATH_MAX]; /* worker only: the file whose wave is published */
 /* Worker only. The loaded track's analysis folder whose memory points are published: stock writes its DAT and EXT
    when a memory point is stored or deleted during play (MAnlz_SaveCue / MAnlz_DeleteCue), so the worker checks
@@ -1281,19 +1296,16 @@ static void free_wave(int d) {
 static void apply_waves_locked(void) {
  for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++){
   if(!wave_ready[d].gen)continue;
+  struct xz_shell_beat *grid=wave_ready[d].grid;wave_ready[d].grid=NULL;
   if(wave_ready[d].gen==wave_job[d].wanted){
    unsigned p=wave_ready[d].parts;
    if(p&PART_WAVE)xz_shell_model_set_wave(storage,d,wave_ready[d].scroll,wave_ready[d].scroll_n,wave_ready[d].span,
                                           wave_ready[d].overview,wave_ready[d].overview_n,wave_ready[d].span);
-   if(p&PART_GRID){
-    grid_count[d]=0;
-    if(wave_ready[d].grid&&wave_ready[d].grid_n<=GRID_CAP){
-     memcpy(grid_cache[d],wave_ready[d].grid,wave_ready[d].grid_n*sizeof *wave_ready[d].grid);grid_count[d]=wave_ready[d].grid_n;
-    }
-   }
+   if(p&PART_GRID){grid_set_locked(d,grid,wave_ready[d].grid_n);grid=NULL;}
    if(p&PART_STEMS)xz_shell_model_set_stems_partial(storage,d,wave_ready[d].stems,wave_ready[d].stems_valid,wave_ready[d].stems_n,wave_ready[d].stems_span);
    if(p&PART_CUES){memcpy(memory_cache[d],wave_ready[d].cues,sizeof memory_cache[d]);memory_count_cache[d]=wave_ready[d].cues_n;}
   }
+  grid_retire_locked(grid); /* of a track no longer wanted */
   free_wave(d);
  }
 }
@@ -1346,7 +1358,8 @@ static int deck_source(unsigned deck, struct xz126_deck_source *s) {
 }
 /* The native beat grid of the loaded track, as native_clock.c reaches it: 8-byte
    records {u16 beat in bar, u16 bpm x100, u32 ms}, plus the grid offset at +0x28.
-   Beat time = ms + offset (inferred from native_clock.c's phase formula). */
+   Beat time = ms + offset (inferred from native_clock.c's phase formula). A grid past XZ_SHELL_GRID_CAP
+   keeps its first beats. */
 static int read_grid(unsigned deck, struct xz_shell_beat **out, uint32_t *count) {
  uint32_t engine,range[2],player,reader,impl,info,again;unsigned char grid[0x3c];
  *out=NULL;*count=0;
@@ -1357,8 +1370,8 @@ static int read_grid(unsigned deck, struct xz_shell_beat **out, uint32_t *count)
  uint32_t present,begin,end,offset_raw;
  memcpy(&present,grid+0x24,4);memcpy(&offset_raw,grid+0x28,4);memcpy(&begin,grid+0x34,4);memcpy(&end,grid+0x38,4);
  int32_t offset=(int32_t)offset_raw;
- if(!present||end<=begin||(end-begin)%8||(end-begin)/8>GRID_CAP||offset<-3600000||offset>3600000||!pointer(begin,end-begin))return 0;
- uint32_t n=(end-begin)/8;
+ if(!present||end<=begin||(end-begin)%8||offset<-3600000||offset>3600000||!pointer(begin,end-begin))return 0;
+ uint32_t n=(end-begin)/8;if(n>XZ_SHELL_GRID_CAP)n=XZ_SHELL_GRID_CAP;
  unsigned char *raw=malloc((size_t)n*8);struct xz_shell_beat *beats=malloc((size_t)n*sizeof *beats);
  if(!raw||!beats||xz_read_memory(begin,raw,(size_t)n*8)){free(raw);free(beats);return 0;}
  int ok=1;
@@ -2675,6 +2688,7 @@ static void *worker(void *unused) {
    __atomic_store_n(&browser_worker_stage,0,__ATOMIC_RELAXED);
    last_scan=now;first=0;continue;
   }
+  if(grid_retired){void *grids=grid_retired;grid_retired=NULL;pthread_mutex_unlock(&mutex);grids_free(grids);lock_as("worker");}
   int worked=0;uint32_t wait_ms=250u;
   /* A deck 1/2 LOAD waiting for its file's header comes first: the DJ waits for it, the read is one small header. */
   fload_sweep_locked(now_ms());
@@ -3549,7 +3563,7 @@ static struct {
  int source,wave_valid,grid_valid;
 } extra_seen[XZ_EXTRA_DECKS];
 static struct xz_shell_column extra_scroll[XZ_EXTRA_DECKS][WAVE_SCROLL_CAP], extra_overview[XZ_EXTRA_DECKS][WAVE_OVERVIEW];
-static struct xz_shell_beat extra_grid[XZ_EXTRA_DECKS][GRID_CAP];
+static struct xz_shell_beat extra_grid[XZ_EXTRA_DECKS][XZ_SHELL_GRID_CAP];
 static struct xz_shrt_extra_parts extra_parts[XZ_EXTRA_DECKS];
 static uint32_t extra_notice_seen;
 static struct xz_shrt_pair_seen pair_seen;
@@ -3571,8 +3585,8 @@ static void extra_parts_of(int i, const struct xz_extra_deck *d) {
   p->scroll=extra_scroll[i];p->overview=extra_overview[i];p->span_ms=d->wave.span_ms;
   extra_seen[i].wave_valid=1;extra_seen[i].count=d->wave.count;extra_seen[i].span=d->wave.span_ms;extra_seen[i].normalization=d->wave.normalization;
  }
- /* A grid longer than the buffer is left out whole, as the native grid is. */
- int grid=(d->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_GRID))&&d->grid&&d->grid_count&&d->grid_count<=GRID_CAP;
+ /* anlz_extra.c reads no grid longer than the buffer. */
+ int grid=(d->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_GRID))&&d->grid&&d->grid_count&&d->grid_count<=XZ_SHELL_GRID_CAP;
  if(!grid){p->grid=NULL;p->grid_n=0;extra_seen[i].grid_valid=0;}
  else if(changed||!extra_seen[i].grid_valid||d->grid_count!=extra_seen[i].grid_count){
   for(uint32_t k=0;k<d->grid_count;k++)extra_grid[i][k]=(struct xz_shell_beat){d->grid[k].ms,d->grid[k].beat_in_bar};
@@ -4125,7 +4139,6 @@ static void refresh_locked(uint32_t now, const struct xz_shell_runtime_frame_inp
    input.known|=K(PLAYING);if(clock.phase_valid)input.known|=K(BAR_PHASE);
    sec.clock_reads++;
   }
-  if(grid_count[d]){input.grid=grid_cache[d];input.grid_count=grid_count[d];input.known|=K(GRID);}
   if(memory_count_cache[d]>=0){memcpy(input.memory_cue,memory_cache[d],sizeof input.memory_cue);input.memory_count=memory_count_cache[d];input.known|=K(MEMORY_CUES);}
   /* The loaded track's artist and artwork from the export of the stick it came from (the stat frame has none). */
   if(settled(&loaded[d])&&(loaded[d].device_kind==2||loaded[d].device_kind==3)&&usb[loaded[d].device_kind-2].lib){
@@ -4200,7 +4213,7 @@ static void refresh_locked(uint32_t now, const struct xz_shell_runtime_frame_inp
   memset(&model.deck[d].wave,0,sizeof model.deck[d].wave);memset(&model.deck[d].overview,0,sizeof model.deck[d].overview);memset(&model.deck[d].stems,0,sizeof model.deck[d].stems);
   model.deck[d].grid=NULL;model.deck[d].grid_count=0;
   model.deck[d].memory_count=0;memset(model.deck[d].memory_cue,0,sizeof model.deck[d].memory_cue);
-  wave_job[d].wanted++;wave_job[d].retry_at=0;wave_job[d].requested_us=mono_us();grid_count[d]=0;xz_wake_set(&wake);
+  wave_job[d].wanted++;wave_job[d].retry_at=0;wave_job[d].requested_us=mono_us();grid_set_locked(d,NULL,0);xz_wake_set(&wake);
   xp_reset_position((unsigned)d);memset(&motion[d],0,sizeof motion[d]);
  }
  /* Playhead. The position comes from the audio engine (native clock: the player's sample position and its
@@ -5520,12 +5533,13 @@ static void stop_locked(void) {
  model.browse=NULL;model.source=NULL;model.info=NULL;model.settings_screen=NULL;model.mods=NULL;model.my_settings=NULL;model.help=NULL;
  for(int k=0;k<L_COUNT;k++){retire_list(lists[k].result);xz_extra_order_release(lists[k].order);lists[k].order=NULL;lists[k].result=NULL;}
  for(int i=0;i<2;i++){if(usb[i].lib&&retired.libs<4)retired.lib[retired.libs++]=usb[i].lib;usb[i].lib=NULL;}
- for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++){free_wave(d);prefetch_drop(d);}
+ for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++){free_wave(d);prefetch_drop(d);grid_set_locked(d,NULL,0);}
+ void *grids=grid_retired;grid_retired=NULL;
  for(int i=0;i<2;i++)analysis_drop(i); /* the worker has stopped: nothing else uses them */
  free(storage);storage=NULL;refreshed=0;
  xz_mods_shell_proof_v1.enabled=0;
  pthread_mutex_unlock(&mutex);
- drain_retired();
+ grids_free(grids);drain_retired();
 }
 
 int xz_shell_runtime_screen(void) {

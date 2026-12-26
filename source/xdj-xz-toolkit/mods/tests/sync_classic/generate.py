@@ -79,7 +79,7 @@ uint64_t xz_extra_source_generation(int s){return (unsigned)(s-1)<2?published_ge
 static int memory_count_cache[2];
 static struct xz_shrt_position position[2];
 static struct xz_shrt_motion motion[2];
-static unsigned grid_count[2];
+static void grid_set_locked(int d,void *grid,uint32_t count){(void)d;(void)grid;(void)count;} /* the beat grid is not drawn here */
 static void *storage;
 static int fixture_wave_requests,fixture_refreshes;
 static void fixture_wave_clear(void){fixture_wave_requests++;}
