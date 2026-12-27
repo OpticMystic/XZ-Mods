@@ -11,9 +11,9 @@ static struct xz_shmedia_paths gig_tree;
 #undef XZ_SHMEDIA_HUB_PARAMS_SYSTEM
 #define XZ_SHMEDIA_HUB_PARAMS_SYSTEM gig_params
 #define xz_shmedia_system gig_tree
-int gig_native_clock(xz_sync_native_read_fn read, void *read_context, xz_sync_native_now_us now, void *clock_context, int other,
+int gig_native_clock(xz_sync_native_read_fn read, void *read_context, xz_sync_native_now_us now, void *clock_context,
                      struct xz_sync_native_snapshot *out);
-#define xz_sync_native_read_part gig_native_clock
+#define xz_sync_native_read gig_native_clock
 #include "../../shell_runtime.c"
 
 void gig_shell_setup(void) {

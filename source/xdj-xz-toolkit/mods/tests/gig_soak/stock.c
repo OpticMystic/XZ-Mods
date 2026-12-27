@@ -188,9 +188,9 @@ void gig_stock_seek(int d, int32_t ms) { __atomic_store_n(&deck[d].frame, (uint3
 void gig_stock_master(int d) { __atomic_store_n(&master, d, __ATOMIC_RELEASE); }
 int gig_stock_loaded(int d, uint32_t *id) { pthread_mutex_lock(&lock); int is = deck[d].state == 2; if (id) *id = deck[d].id; pthread_mutex_unlock(&lock); return is; }
 /* The native master's clock, as sync_native.c would read it out of the player. */
-int gig_native_clock(xz_sync_native_read_fn read, void *read_context, xz_sync_native_now_us now, void *clock_context, int other, struct xz_sync_native_snapshot *out);
-int gig_native_clock(xz_sync_native_read_fn read, void *read_context, xz_sync_native_now_us now, void *clock_context, int other, struct xz_sync_native_snapshot *out) {
- (void)read; (void)read_context; (void)other;
+int gig_native_clock(xz_sync_native_read_fn read, void *read_context, xz_sync_native_now_us now, void *clock_context, struct xz_sync_native_snapshot *out);
+int gig_native_clock(xz_sync_native_read_fn read, void *read_context, xz_sync_native_now_us now, void *clock_context, struct xz_sync_native_snapshot *out) {
+ (void)read; (void)read_context;
  int m = __atomic_load_n(&master, __ATOMIC_ACQUIRE); struct deck *k = &deck[m];
  memset(out, 0, sizeof *out); out->read_count = 1;
  for (int i = 0; i < 2; i++) if (__atomic_load_n(&deck[i].playing, __ATOMIC_ACQUIRE)) out->playing_native_mask |= 1u << i;
@@ -203,7 +203,7 @@ int gig_native_clock(xz_sync_native_read_fn read, void *read_context, xz_sync_na
  out->uncertainty_us = 100; out->bpm = out->nominal_bpm = 120; out->speed = 1;
  out->bar_phase = (float)fmod((out->position_ms + 1900.0) / 2000.0, 1.0);
  out->playing = __atomic_load_n(&k->playing, __ATOMIC_ACQUIRE);
- out->evidence = XZ_SYNC_NATIVE_MASTER_OBSERVED | XZ_SYNC_NATIVE_TRACK_OBSERVED | XZ_SYNC_NATIVE_OTHER_READ;
+ out->evidence = XZ_SYNC_NATIVE_MASTER_OBSERVED | XZ_SYNC_NATIVE_TRACK_OBSERVED;
  return 1;
 }
 

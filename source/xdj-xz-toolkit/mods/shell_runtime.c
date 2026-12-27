@@ -361,7 +361,7 @@ static enum xz_shell_my_state mys_state[XZ_SHMEDIA_SLOTS];
 static char mys_result[XZ_SHMEDIA_SLOTS][48];
 /* Who took the lock last (debug: the worst-frame line names what a frame waited for). */
 static const char *lock_holder="none";
-static void lock_as(const char *who) { pthread_mutex_lock(&mutex);lock_holder=who; }
+static void lock_as(const char *who) { pthread_mutex_lock(&mutex);__atomic_store_n(&lock_holder,who,__ATOMIC_RELAXED); }
 static int model_read(uintptr_t a, void *out, size_t n) { return a>UINT32_MAX?-1:xz_read_memory((uint32_t)a,out,n); }
 static int plain_read(void *c, uint32_t a, void *out, size_t n) { (void)c;return xz_read_memory(a,out,n); }
 static int word(uint32_t a, uint32_t *v) { return !xz_read_memory(a,v,4); }
@@ -2332,20 +2332,72 @@ static void read_drive_dj(int slot,const char *root) {
  pthread_mutex_unlock(&mutex);
  free(stick);
 }
-/* Worker. A drive of a hub that was there and is not: decks 3/4 and the stems let go of its files (usb_release.h).
-   Stock reports the stick it worked from itself, the moment it is told (ram/removal.c); of the others it says nothing. */
-static void stick_seen(int slot,int found,const struct xz_shmedia *media) {
- static char was[XZ_SHMEDIA_SLOTS][XZ_UR_POINT];
- int phys=slot_physical(slot);
- if(found){size_t n=strlen(media->root)+1;if(n<=sizeof was[0])memcpy(was[slot],media->root,n);return;}
- if(media->probe_error||!was[slot][0])return;
- if(xz_usb_release_stick_gone&&stock_stick[phys].known&&strcmp(stock_stick[phys].root,was[slot]))
-  xz_usb_release_stick_gone(phys+1,was[slot],0);
- was[slot][0]=0;
-}
 /* Stock lost the stick it worked from (atomic, set on its UI thread): once it has let go of it and another stick is
    mounted on that port, one mount notice makes it take that one over (usb_stock.h). USB STOP takes it back. */
 static int handover_due[2];
+/* Worker. A drive of a hub that was there and is not: decks 3/4 and the stems let go of its files (usb_release.h).
+   Stock reports the stick it worked from itself, the moment it is told (ram/removal.c); of the others it says nothing. */
+#define XZ_STICK_LINGERING 8
+static char stick_was[XZ_SHMEDIA_SLOTS][XZ_UR_POINT];
+static int stick_was_hub[XZ_SHMEDIA_SLOTS];
+static char stick_lingering[2][XZ_STICK_LINGERING][XZ_UR_POINT];
+static void stick_report_gone(int phys,int hub,const char *root) {
+ if(!hub||!xz_usb_release_stick_gone)return;
+ if(!stock_stick[phys].known||strcmp(stock_stick[phys].root,root)!=0)
+  xz_usb_release_stick_gone(phys+1,root,0);
+}
+static int stick_in_other_slot(int skip_slot,const char *root) {
+ for(int s=0;s<XZ_SHMEDIA_SLOTS;s++)
+  if(s!=skip_slot&&stick_was[s][0]&&!strcmp(stick_was[s],root))return 1;
+ return 0;
+}
+static void stick_lingering_sweep_port(int phys) {
+ for(int k=0;k<XZ_STICK_LINGERING;k++){
+  if(!stick_lingering[phys][k][0])continue;
+  if(stick_in_other_slot(-1,stick_lingering[phys][k])){stick_lingering[phys][k][0]=0;continue;}
+  if(!xz_usb_release_mounted||!xz_usb_release_mounted(stick_lingering[phys][k])){
+   char root[XZ_UR_POINT];
+   memcpy(root,stick_lingering[phys][k],sizeof root);
+   root[sizeof root-1]=0;
+   stick_lingering[phys][k][0]=0;
+   stick_report_gone(phys,1,root);
+  }
+ }
+}
+static void stick_lingering_add(int phys,const char *root) {
+ for(int k=0;k<XZ_STICK_LINGERING;k++)
+  if(stick_lingering[phys][k][0]&&!strcmp(stick_lingering[phys][k],root))return;
+ stick_lingering_sweep_port(phys);
+ for(int k=0;k<XZ_STICK_LINGERING;k++)if(!stick_lingering[phys][k][0]){
+  size_t n=strlen(root)+1;
+  if(n<=sizeof stick_lingering[0][0])memcpy(stick_lingering[phys][k],root,n);
+  return;
+ }
+}
+static void stick_seen(int slot,int found,const struct xz_shmedia *media) {
+ int phys=slot_physical(slot);
+ int hub=((__atomic_load_n(&media_hub_ports,__ATOMIC_ACQUIRE)>>phys)&1u)||slot>=XZ_SHMEDIA_PHYSICAL_SLOTS;
+ if(found){
+  for(int k=0;k<XZ_STICK_LINGERING;k++)
+   if(stick_lingering[phys][k][0]&&!strcmp(stick_lingering[phys][k],media->root))stick_lingering[phys][k][0]=0;
+ }
+ if(slot<XZ_SHMEDIA_PHYSICAL_SLOTS)stick_lingering_sweep_port(phys);
+ if(found&&!strcmp(stick_was[slot],media->root)){if(hub)stick_was_hub[slot]=1;return;}
+ if((found||!media->probe_error)&&stick_was[slot][0]){
+  int had_hub=hub||stick_was_hub[slot];
+  if(!stick_in_other_slot(slot,stick_was[slot])){
+   if(had_hub&&xz_usb_release_mounted&&xz_usb_release_mounted(stick_was[slot]))
+    stick_lingering_add(phys,stick_was[slot]);
+   else
+    stick_report_gone(phys,had_hub,stick_was[slot]);
+  }
+  stick_was[slot][0]=0;stick_was_hub[slot]=0;
+ }
+ if(found){
+  size_t n=strlen(media->root)+1;
+  if(n<=sizeof stick_was[0]){memcpy(stick_was[slot],media->root,n);stick_was_hub[slot]=hub;}
+ }
+}
 void xz_shell_runtime_usb_pulled(int slot,int due) {
  if(slot!=1&&slot!=2)return;
  __atomic_store_n(&handover_due[slot-1],due,__ATOMIC_RELEASE);
@@ -2452,9 +2504,9 @@ static void scan_usb(void) {
    int plain=!found&&xz_shmedia_mounted(&xz_shmedia_system,(int)slot);
    pthread_mutex_lock(&mutex);if(usb_plain[slot]!=plain){usb_plain[slot]=plain;dirty_flag=1;}pthread_mutex_unlock(&mutex);
   }
-  if(!found)own_forget((int)slot); /* the resolver's export.pdb copy goes with the stick, not on its next use */
   const char *path=media.database;struct stat st=media.file;
   int same_mount=found&&xz_shmedia_same_mount(&seen[slot],&media);
+  if(!same_mount)own_forget((int)slot); /* the resolver's export.pdb copy goes with the stick, not on its next use */
   struct xz_shlib *next=NULL;int loading=0,opened=0;
   int open_state=opener_poll((int)slot,found?&media:NULL,&next);
   if(open_state==2)continue; /* this stick is opening on its own thread: LOADING */
@@ -2620,6 +2672,7 @@ static void scan_usb(void) {
    next?path:loading?"loading":"none",usb[slot].tracks,found,media.source[0]?media.source:"-",why,media.probe_error,
    opened?__atomic_load_n(&opener[slot].took_ms,__ATOMIC_RELAXED):0u);xz_log(line);}
  }
+ for(int phys=0;phys<2;phys++)stick_lingering_sweep_port(phys);
 }
 
 /* ---- DECK 3 / DECK 4: the players' resolver and master BPM (extra_decks.h; the players' worker) ----
@@ -3208,6 +3261,8 @@ static void step_jitter_locked(void) {
 /* The second's slowest frame call: its parts and what dominated (debug, SHELL_WORST once a second). */
 struct worst_frame { uint32_t total_us, lock_wait_us, refresh_us, render_us; const char *holder, *cause; int busy; };
 static struct worst_frame worst_pending;
+static uint32_t worst_timeout_us;
+static const char *worst_timeout_holder;
 static void roll_second(uint32_t now) {
  if(!sec.start){sec.start=now;return;}
  if(now-sec.start<1000u)return;
@@ -3230,6 +3285,11 @@ static void roll_second(uint32_t now) {
      clock: native clock reads that succeeded (two decks per refresh); moving: deck bits playing or moving;
      tick_busy: owner ticks skipped because a frame held the lock; holds: torn reads covered by the
      last snapshot (cumulative). */
+  uint32_t tout=__atomic_exchange_n(&worst_timeout_us,0,__ATOMIC_ACQ_REL);
+  if(tout&&tout>=worst_pending.total_us){
+   const char *th=__atomic_load_n(&worst_timeout_holder,__ATOMIC_RELAXED);
+   worst_pending=(struct worst_frame){tout,tout,0,0,th?th:"none","lock timeout",1};
+  }
   if(worst_pending.total_us){
    char worst[220];
    snprintf(worst,sizeof worst,"SHELL_WORST: total_us=%u cause=%s lock_wait_us=%u held_by=%s refresh_us=%u render_us=%u drawn=%d screen=%s",
@@ -4717,13 +4777,17 @@ int xz_shell_runtime_frame(uint16_t *pixels, size_t stride, const struct xz_shel
    __atomic_add_fetch(&sec.busy,1,__ATOMIC_RELAXED);
    /* No frame: the worst kind. The holder is read without the lock (debug text only). */
    uint32_t waited=(uint32_t)(now_us()-began_us);
-   if(waited>=worst_pending.total_us){worst_pending=(struct worst_frame){waited,waited,0,0,lock_holder,"lock timeout",1};}
+   const char *held=__atomic_load_n(&lock_holder,__ATOMIC_RELAXED);
+   if(waited>=__atomic_load_n(&worst_timeout_us,__ATOMIC_RELAXED)){
+    __atomic_store_n(&worst_timeout_holder,held,__ATOMIC_RELAXED);
+    __atomic_store_n(&worst_timeout_us,waited,__ATOMIC_RELEASE);
+   }
    return __atomic_load_n(&owns_flag,__ATOMIC_ACQUIRE)?-1:0;
   }
   sec.lock_waits++;
  }
- struct worst_frame wf={0,(uint32_t)(now_us()-began_us),0,0,lock_holder,NULL,0};
- lock_holder="frame";xp_apply_locked();
+ struct worst_frame wf={0,(uint32_t)(now_us()-began_us),0,0,__atomic_load_n(&lock_holder,__ATOMIC_RELAXED),NULL,0};
+ __atomic_store_n(&lock_holder,"frame",__ATOMIC_RELAXED);xp_apply_locked();
  __typeof__(position[0].display) xp_before[2];struct xp_publication xp_before_pub;int xp_saved=0;uint32_t xp_input_revision=__atomic_load_n(&native_input_revision,__ATOMIC_ACQUIRE);
  int result=0;
  if(!xp_request.token&&__atomic_load_n(&xp_active,__ATOMIC_ACQUIRE))goto done;
@@ -5670,7 +5734,7 @@ void xz_shell_runtime_owner_tick(void) {
   native_sync_refresh_contended();return;
  }
  SYO_INC(OWNER_LOCKED);
- lock_holder="tick";
+ __atomic_store_n(&lock_holder,"tick",__ATOMIC_RELAXED);
  sec.ticks++;
  hold_tick_locked(now,owns_now(last_input.eligible,last_input.theme));
  int cable_back=cable_tick_locked(now);
@@ -5848,6 +5912,7 @@ static int start_locked(void) {
  le_count=0;
  memset(mys,0,sizeof mys);memset(&mys_job,0,sizeof mys_job);memset(mys_state,0,sizeof mys_state);memset(mys_result,0,sizeof mys_result);dj_pick=-1;mys_readonly=!xz_mods_may_write();
  memset(&util,0,sizeof util);memset(cue_cache,0,sizeof cue_cache);memset(&cue_want,0,sizeof cue_want);memset(previews,0,sizeof previews);preview_want.n=0;preview_clock=0;
+ memset(stick_was,0,sizeof stick_was);memset(stick_was_hub,0,sizeof stick_was_hub);memset(stick_lingering,0,sizeof stick_lingering);
  util.trial=xz_shut_trial(!xz_mods_may_write(),flag("XZ_MODS_SHELL_UTILITY_WRITES"));util.poll_now=1;
  check_guards();
  running=1;

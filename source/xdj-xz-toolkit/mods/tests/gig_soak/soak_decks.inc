@@ -139,11 +139,11 @@ static void *deck_main(void *arg) {
  }
  return NULL;
 }
-static void *native_main(void *unused) { /* decks 1/2 on stock's own controls, with the mods' stems and doubles */
+static void *native_main(void *unused) { /* decks 1/2 on stock's own controls, with the mods' stems */
  (void)unused; gig_thread_seed(3);
  while (go_on()) {
   int d = (int)gig_below(2); struct xz_audio_status s;
-  switch (gig_below(8)) {
+  switch (gig_below(7)) {
   case 0: gig_stock_press(d); break;
   case 1: { int32_t ms = (int32_t)gig_below(23000); gig_stock_seek(d, ms); xz_audio_hint_position(d, ms * 441 / 10); } break;
   case 2: gig_stock_master(d); xz_extra_decks_native_master_selected((unsigned)d); break;
@@ -153,7 +153,6 @@ static void *native_main(void *unused) { /* decks 1/2 on stock's own controls, w
     xz_audio_set_levels4_for_generation(d, s.generation, level); DID(stems);
    }
    break;
-  case 6: xz_shell_runtime_double(d); DID(doubles); break;
   default: { uint32_t ms[3] = {gig_below(20000), gig_below(20000), gig_below(20000)}; if (!xz_audio_get_status(d, &s)) xz_audio_set_anchors(d, s.generation, ms, 3); }
   }
   gig_nap(60 + gig_below(200));

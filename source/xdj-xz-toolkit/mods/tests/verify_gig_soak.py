@@ -45,7 +45,7 @@ SOURCES = [
     'audio/runtime.c', 'audio/native_reader.c', 'audio/trace.c', 'audio/stem_cache.c', 'audio/stem_mix.c', 'audio/stem_decode.c',
     'audio/overcue_file.c', 'audio/foreign_stems.c', 'audio/stem_media.c', 'audio/stem_mp3.c', 'audio/overcue_stream.c',
     'audio/stem_wave.c', 'audio/stem_pool.c', 'audio/vendor/miniz/miniz_tinfl.c', 'audio/vendor/sha256/sha256.c',
-    'tracklist.c', 'tracklist_file.c', 'tracklist_runtime.c', 'recorder_state.c', 'recorder_poll.c', 'xz_thread.c', 'xz_md5.c']
+    'tracklist.c', 'tracklist_file.c', 'tracklist_runtime.c', 'recorder_state.c', 'recorder_poll.c', 'xz_thread.c']
 # What one unit needs of its own: a function another part of the gig stands in for, a node the test may stat.
 UNIT = {'usb_stock.c': ['-Dxz_usb_stock_port=player_usb_stock_port'],
         'extra_decks.c': ['-DUSB_MAJOR=1', '-DXZ_EXTRA_SHM_DIR="/nonexistent"', '-DPOLL_DOWN_MS=200']}
@@ -62,7 +62,7 @@ SUPPRESSED = ('race:xz_oc_stream_diag\nrace:drflac__init_cpu_caps\nrace:xz_track
 
 
 def build(folder, sanitizer, jobs):
-    flags = ['-std=gnu11', '-g', '-O1', '-UNDEBUG', '-pthread', '-fno-omit-frame-pointer', '-DMINIZ_NO_ARCHIVE_APIS',
+    flags = ['-std=gnu11', '-U_FORTIFY_SOURCE', '-g', '-O1', '-UNDEBUG', '-pthread', '-fno-omit-frame-pointer', '-DMINIZ_NO_ARCHIVE_APIS',
              '-DMINIZ_NO_DEFLATE_APIS', '-I' + str(MODS), '-I' + str(MODS / 'audio'), '-I' + str(MODS / 'ram')]
     if sanitizer != 'none':
         flags += ['-fsanitize=' + sanitizer, '-fno-sanitize-recover=all']

@@ -18,6 +18,7 @@
 #include <assert.h>
 #include <dirent.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <time.h>
@@ -36,6 +37,7 @@ static DIR *fixture_opendir(const char *path) {
 #undef opendir
 
 static struct xz_shmedia mounted[2];
+static pthread_mutex_t mount_lock=PTHREAD_MUTEX_INITIALIZER;
 static uint32_t clock_ms=1000;
 static int real_clock; /* the worker thread section runs on the real clock */
 static int fixture_time(struct timeval *t,void *unused) {
@@ -46,12 +48,16 @@ static int fixture_time(struct timeval *t,void *unused) {
 static unsigned media_probes; /* every probe of a slot's mount: a worker that rescans without pause shows here */
 static int fixture_refresh(const struct xz_shmedia_paths *paths,int slot,struct xz_shmedia_guard *guard,struct xz_shmedia *out) {
  __atomic_add_fetch(&media_probes,1,__ATOMIC_RELAXED);
- (void)paths;*out=mounted[slot];guard->bound=*out;
+ (void)paths;
+ pthread_mutex_lock(&mount_lock);*out=mounted[slot];pthread_mutex_unlock(&mount_lock);
+ guard->bound=*out;
  if(!out->database[0]){memset(out,0,sizeof *out);return 0;}
  return !!out->mount_id;
 }
 static int fixture_refresh_folders(const struct xz_shmedia_paths *paths,int slot,struct xz_shmedia_guard *guard,struct xz_shmedia *out) {
- (void)paths;*out=mounted[slot];guard->bound=*out;
+ (void)paths;
+ pthread_mutex_lock(&mount_lock);*out=mounted[slot];pthread_mutex_unlock(&mount_lock);
+ guard->bound=*out;
  if(out->database[0]||!out->mount_id){memset(out,0,sizeof *out);return 0;}
  return 1;
 }
@@ -140,13 +146,14 @@ static void make_sticks(void){
 
 /* ---- the runtime ---- */
 static void plug(int slot,const char *which,const char *database) {
- struct xz_shmedia *m=&mounted[slot];memset(m,0,sizeof *m);
- m->mount_id=++next_mount;m->root_inode=100+next_mount;m->attachment_inode=200+next_mount;m->root_device=(dev_t)(7+next_mount);
- snprintf(m->root,sizeof m->root,"%s/%s",base,which);
- snprintf(m->source,sizeof m->source,"/dev/sd%c1",(int)('a'+next_mount%20));
- if(database){snprintf(m->database,sizeof m->database,"%s/%s%s",base,which,database);assert(!stat(m->database,&m->file));}
+ struct xz_shmedia m;memset(&m,0,sizeof m);
+ m.mount_id=++next_mount;m.root_inode=100+next_mount;m.attachment_inode=200+next_mount;m.root_device=(dev_t)(7+next_mount);
+ snprintf(m.root,sizeof m.root,"%s/%s",base,which);
+ snprintf(m.source,sizeof m.source,"/dev/sd%c1",(int)('a'+next_mount%20));
+ if(database){snprintf(m.database,sizeof m.database,"%s/%s%s",base,which,database);assert(!stat(m.database,&m.file));}
+ pthread_mutex_lock(&mount_lock);mounted[slot]=m;pthread_mutex_unlock(&mount_lock);
 }
-static void unplug(int slot){memset(&mounted[slot],0,sizeof mounted[slot]);}
+static void unplug(int slot){pthread_mutex_lock(&mount_lock);memset(&mounted[slot],0,sizeof mounted[slot]);pthread_mutex_unlock(&mount_lock);}
 static void scan(void){__atomic_add_fetch(&clock_ms,1000,__ATOMIC_SEQ_CST);scan_usb();}
 #define SCAN_UNTIL(cond,limit_ms) do{double t0_=wall_ms();while(!(cond)&&wall_ms()-t0_<(limit_ms)){usleep(5000);scan();}}while(0)
 static int status_of(int slot){pthread_mutex_lock(&mutex);int s=usb[slot].status;pthread_mutex_unlock(&mutex);return s;}
