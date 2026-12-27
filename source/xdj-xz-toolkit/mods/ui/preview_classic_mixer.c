@@ -36,7 +36,7 @@ int main(int argc,char **argv){
   int sx=131+x,sy=18+y;if(sy<24&&sx>=282&&sx<672)continue;
   pixels[sy*800+sx]=surface[y*XZ_WAVE_WIDTH+x];
  }
- struct xz_classic_mixer_view v={native,&extra,1000,0,layout,{overview[0],overview[1]},0};
+ struct xz_classic_mixer_view v={native,&extra,1000,0,layout,{overview[0],overview[1]},{0},0};
  if(!xz_classic_mixer_draw(pixels,800,800*480,&v))return 5;
  f=fopen(argv[2],"wb");if(!f)return 6;n=fwrite(pixels,2,800*480,f);fclose(f);return n==800*480?0:7;
 }

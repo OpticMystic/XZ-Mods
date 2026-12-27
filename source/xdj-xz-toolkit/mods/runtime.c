@@ -60,7 +60,10 @@ static int kart_display_ready(void) { return xz_sdk_host_foreground() && xz_mods
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/uio.h>
+#include <time.h>
 #include <unistd.h>
+#include "clock_compat.h"
+#include "stock_dialog.h"
 
 /* Development runtime. No constructor action unless explicitly enabled.
  * Hardware acceptance and the on-deck settings UI are still required. */
@@ -166,6 +169,12 @@ static int read_through_pipe(int pipe_end[2], uint32_t address, unsigned char *o
         address += (uint32_t)chunk; out += chunk; length -= chunk;
     }
     return 0;
+}
+/* The age of a thread's stock-window observation (stock_dialog.c): every read above is two system calls. */
+uint64_t xz_stock_dialog_clock_us(void) {
+    struct timespec now;
+    if (xz_clock_gettime_compat(CLOCK_MONOTONIC, &now)) return 0;
+    return (uint64_t)now.tv_sec * 1000000u + (uint64_t)now.tv_nsec / 1000u;
 }
 int xz_read_memory(uint32_t address, void *out, size_t length) {
     if (!application_verified || memory_fd < 0 || !address || !out ||

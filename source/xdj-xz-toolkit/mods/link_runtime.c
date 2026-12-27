@@ -464,6 +464,8 @@ void xz_link_runtime_glance(struct xz_link_glance *out)
  }
 }
 
+int xz_link_runtime_enabled(void) { return __atomic_load_n(&enabled, __ATOMIC_ACQUIRE); }
+
 void xz_link_runtime_set_enabled(int mode)
 {
  __atomic_store_n(&enabled, mode == 1 ? 1 : 0, __ATOMIC_RELEASE);

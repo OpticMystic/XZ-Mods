@@ -21,6 +21,10 @@ static int master_read(struct reads *r,struct master *m){
 }
 int xz_sync_native_read(xz_sync_native_read_fn read,void *context,xz_sync_native_now_us now,
  void *clock_context,struct xz_sync_native_snapshot *out){
+ return xz_sync_native_read_part(read,context,now,clock_context,1,out);
+}
+int xz_sync_native_read_part(xz_sync_native_read_fn read,void *context,xz_sync_native_now_us now,
+ void *clock_context,int want_other,struct xz_sync_native_snapshot *out){
  if(!out)return 0;
  memset(out,0,sizeof *out);out->native_deck=-1;out->master_id=-2;out->reason=XZ_SYNC_NATIVE_NO_READER;
  if(!read||!now)return 0;
@@ -47,7 +51,7 @@ int xz_sync_native_read(xz_sync_native_read_fn read,void *context,xz_sync_native
   }
   if(!master_read(&r,&after)||before.engine!=after.engine||before.sync!=after.sync||before.id!=after.id)
    out->playing_native_mask=0;
-  out->evidence|=XZ_SYNC_NATIVE_BOUNDARY_OBSERVED;out->reason=XZ_SYNC_NATIVE_EXTERNAL_MASTER;goto done;
+  out->evidence|=XZ_SYNC_NATIVE_BOUNDARY_OBSERVED|XZ_SYNC_NATIVE_OTHER_READ;out->reason=XZ_SYNC_NATIVE_EXTERNAL_MASTER;goto done;
  }
  if(before.id<0||before.id>1){out->evidence|=XZ_SYNC_NATIVE_BOUNDARY_OBSERVED;goto done;}
  out->native_deck=before.id;
@@ -111,6 +115,8 @@ done:;
  /* M2/M5: whether the other native deck plays, so a paused (or reloaded) native master is handed to a
     playing DECK 3/4 at once unless stock's own 1/2 handoff applies. Read after the timed window, so the
     phase sample keeps its uncertainty. A candidate grants no authority. */
+ if(!want_other&&out->playing)return out->available;
+ out->evidence|=XZ_SYNC_NATIVE_OTHER_READ;
  unsigned other=1u-(unsigned)out->native_deck;struct xz_arcade_track_clock first={0},last={0};
  if(xz_music_native_clock_read(counted,&r,other,&first)&&xz_music_native_clock_read(counted,&r,other,&last)&&
     first.track&&first.track==last.track&&first.playing&&last.playing&&!first.manual&&!last.manual)

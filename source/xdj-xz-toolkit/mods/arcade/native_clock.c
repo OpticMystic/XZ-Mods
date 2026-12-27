@@ -76,7 +76,10 @@ static int track_clock_read(xz_arcade_memory_read read,void *ctx,unsigned deck,s
     if(stamp)state_end=stamp(clock_ctx);
     out->playing=!!state[0x13]&&!state[0x40];out->manual=!!state[0x40];
     out->observed=XZ_ARCADE_CLOCK_STATE;
-    transport_read(read,ctx,deck,engine,range,player,state,out);
+    /* The transport evidence is 13 more reads (four code guards among them) that only the timed position reader
+       uses (shell_runtime.c refresh_locked). The sync clock (sync_native.c, up to four of these reads every 33 ms on
+       the stock interface thread) never looked at it and paid 52 of its reads for it until 2026-12-26. */
+    if(music!=MUSIC_CLOCK)transport_read(read,ctx,deck,engine,range,player,state,out);
     if(!state[2])return 0;
     if(word(read,ctx,player,0xc8,&reader)||word(read,ctx,reader,4,&impl)||
        word(read,ctx,impl,0x6a0,&info))return 0;
