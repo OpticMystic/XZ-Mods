@@ -31,8 +31,13 @@ static void cache_release(FILE *file,uint64_t offset,uint64_t bytes){
 /* A track that is loading on any deck has the USB to itself (ram/budget.h), and so has a deck whose stems are being
    opened or primed: hashing a whole track is the longest read there is and the least pressing. */
 extern int xz_oc_stems_urgent(void) __attribute__((weak));
+extern int xz_oc_stems_opening_held(void) __attribute__((weak));
 static int hash_cancelled(const struct xz_oc_open_options *o){return o&&o->cancelled&&o->cancelled(o->context);}
-static int usb_taken(void){return (xz_ram_track_load_busy&&xz_ram_track_load_busy())||(xz_oc_stems_urgent&&xz_oc_stems_urgent());}
+static int usb_taken(void){
+    if(xz_ram_track_load_busy&&xz_ram_track_load_busy())return 1;
+    if(xz_oc_stems_opening_held&&xz_oc_stems_opening_held())return 0;
+    return xz_oc_stems_urgent&&xz_oc_stems_urgent();
+}
 static void usb_stand_back(const struct xz_oc_open_options *o){
     if(!usb_taken())return;
     __atomic_add_fetch(&xz_oc_usb_waiting,1,__ATOMIC_RELAXED);
@@ -175,6 +180,7 @@ static int file_hash(const char *path,unsigned char sum[32],const struct xz_oc_o
         hash_cache_lookup(path, &st, sum))
         return 1;
 #endif
+    if(hash_cancelled(o))return 0;
     FILE *f=fopen(path,XZ_FOPEN_READ_CLOEXEC);
     if(!f){
 #if defined(__linux__)
@@ -218,6 +224,9 @@ static int file_hash(const char *path,unsigned char sum[32],const struct xz_oc_o
 #endif
     return 1;
 }
+int xz_oc_file_hash(const char *path,unsigned char sum[32],const struct xz_oc_open_options *options) {
+    return path?file_hash(path,sum,options):0;
+}
 static int file_hash_matches(const char *path,const char *expected,const struct xz_oc_open_options *o) {
     unsigned char sum[32];return file_hash(path,sum,o)&&digest_matches(sum,expected);
 }
@@ -230,14 +239,24 @@ struct xz_oc_source_check {
 #endif
     unsigned char piece[XZ_OC_CHECK_PIECE];
 };
-/* 1 when the hash of the file at path may come later: a big file whose hash is not known yet. */
-static int hash_can_wait(const char *path) {
+/* Single-lookup cache check or deferral for defer_source_hash && by_path: 1 handled (*verified = 1 cached match,
+   *verified = 0 defer), -1 cached mismatch, 0 small/non-Linux file that hashes synchronously. */
+static int source_hash_check_or_defer(const char *path,const char *expected,int *verified) {
 #if defined(__linux__)
     struct stat st;unsigned char sum[32];
-    return stat(path,&st)==0&&S_ISREG(st.st_mode)&&st.st_size>=XZ_OC_HASH_CACHE_MIN_BYTES&&!hash_cache_lookup(path,&st,sum);
+    if(stat(path,&st)==0&&S_ISREG(st.st_mode)&&st.st_size>=XZ_OC_HASH_CACHE_MIN_BYTES){
+        if(hash_cache_lookup(path,&st,sum)){
+            if(!digest_matches(sum,expected))return -1;
+            *verified=1;
+            return 1;
+        }
+        *verified=0;
+        return 1;
+    }
 #else
-    (void)path;return 0;
+    (void)path;(void)expected;(void)verified;
 #endif
+    return 0;
 }
 void xz_oc_source_check_stop(struct xz_oc_assets *a) {
     a->source_hash_pending=0;
@@ -1134,8 +1153,13 @@ int xz_oc_open_with(const char *source,struct xz_oc_assets *a,char *error,size_t
            !source_size_agrees(ie,source)){
             snprintf(error,capacity,"Overcue stems do not match this source file");goto done;
         }
-        if(options&&options->defer_source_hash&&by_path&&hash_can_wait(source))a->source_hash_pending=1;
-        else if(file_hash_matches(source,expected,options))a->source_hash_verified=1;
+        int deferred_verified=0,defer_rc=(options&&options->defer_source_hash&&by_path)
+            ?source_hash_check_or_defer(source,expected,&deferred_verified):0;
+        if(defer_rc<0){snprintf(error,capacity,"Overcue stems do not match this source file");goto done;}
+        if(defer_rc>0){
+            if(deferred_verified)a->source_hash_verified=1;
+            else a->source_hash_pending=1;
+        }else if(file_hash_matches(source,expected,options))a->source_hash_verified=1;
         else{snprintf(error,capacity,"Overcue stems do not match this source file");goto done;}
         if(has_source_digest&&manifest_digest>=0){
             if(string(&manifest,manifest_digest,value,sizeof(value))||strcmp(value,expected))goto done;
@@ -1182,14 +1206,15 @@ int xz_oc_open_with(const char *source,struct xz_oc_assets *a,char *error,size_t
 done:
     oc_index_release(index);document_close(&manifest);if(rc)xz_oc_close(a);return rc;
 }
-int xz_oc_bundle(const char *source,char *folder,size_t capacity){
+int xz_oc_bundle(const char *source,char *folder,size_t capacity){return xz_oc_bundle_with(source,folder,capacity,NULL);}
+int xz_oc_bundle_with(const char *source,char *folder,size_t capacity,const struct xz_oc_open_options *options){
     struct oc_index *index=NULL;char path[4096],root[4096],track[4096],bundle[17]="";int rc=-1;
     if(!source||!folder||strlen(source)>=sizeof(root))return -1;
     strcpy(root,source);for(char *p=root;*p;p++)if(*p=='\\')*p='/';
     char *relative=strstr(root,"/Contents/");if(!relative)return -1;strcpy(track,relative);*relative=0;
     if(path_join(path,root,"CDJMODS/index.json")||!(index=oc_index_acquire(path)))goto done;
     if(!index->schema_ok)goto done;
-    if(oc_index_source_entry(index,track,source,bundle,NULL,NULL)<0)goto done;
+    if(oc_index_source_entry(index,track,source,bundle,options,NULL)<0)goto done;
     if(bundle[0]&&snprintf(folder,capacity,"%s/CDJMODS/stems/%s",root,bundle)<(int)capacity)rc=0;
 done:
     oc_index_release(index);return rc;

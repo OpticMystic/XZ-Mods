@@ -127,11 +127,31 @@ static int clone_fallback(struct prepared *dst,const struct xz_wave_load *src){
  dst->fallback_data=(struct xz_layered_data){copy,src->count,src->normalization,src->kind,{0,0,0}};
  return 0;
 }
+/* A deck whose reader has not been readable for this long holds no track any more; for less, it is being rebound. */
+#define SOURCE_LOST_MS 5000
+/* Asked while a load hashes its whole track (5-30 s on a stick): nobody waits for p any more. This worker serves both
+   decks, so a load that goes on for a track that left keeps the next track, and the other deck, without a waveform. */
+struct load_watch {const struct prepared *p;long lost_at;};
+static int load_superseded(void *context){
+ struct load_watch *w=context;struct xz126_deck_source s;
+ if(__atomic_load_n(&mode,__ATOMIC_ACQUIRE)!=w->p->mode)return 1;
+ if(current_source(w->p->physical,&s)){
+  long now=now_ms();if(!w->lost_at)w->lost_at=now;
+  return now-w->lost_at>SOURCE_LOST_MS;
+ }
+ w->lost_at=0;
+ return s.file_frames!=w->p->file_frames||strcmp(s.path,w->p->path);
+}
+/* 0 loaded, 1 the live waveform has not changed, -1 nothing to draw, -2 superseded: nothing was found out about the track. */
 static int load(struct prepared *p,unsigned deck,int stems,const struct prepared *cur,int same){
  long begun=now_ms();
  int rc=-1;
  live_pending[deck]=0;
- if(stems&&!(same&&cur&&cur->live_version))rc=xz_wave_load_stems(p->path,&p->load);
+ if(stems&&!(same&&cur&&cur->live_version)){
+  struct load_watch watch={p,0};
+  rc=xz_wave_load_stems_with(p->path,&p->load,load_superseded,&watch);
+  if(rc&&load_superseded(&watch))return -2;
+ }
  /* No prepared stems: progressive live stems waveform (analysed blocks draw STEMS, rest 3-band). */
  if(rc&&stems&&xz_audio_live_stem_wave_snapshot){
   uint8_t *bands=NULL,*block_done=NULL;uint32_t count=0,blocks=0,done_blocks=0;
@@ -216,7 +236,7 @@ static void deck_tick(unsigned i,int wanted,long now){
  if(cur&&cur->pc){publish(i,NULL);cur=NULL;}
  struct xz126_deck_source s;
  /* A failed snapshot is usually the player rebinding; keep drawing for a while. */
- if(current_source(i,&s)){if(cur&&now-track[i].last_valid>5000)publish(i,NULL);return;}
+ if(current_source(i,&s)){if(cur&&now-track[i].last_valid>SOURCE_LOST_MS)publish(i,NULL);return;}
  track[i].last_valid=now;
  int same=cur&&cur->file_frames==s.file_frames&&!strcmp(cur->path,s.path);
  int retry=wanted==XZ_WAVE_STEMS&&same&&cur->mode==wanted&&(cur->load.kind!=XZ_LAYERED_STEMS||(cur->block_done&&!cur->live_complete));
@@ -279,6 +299,8 @@ static void deck_tick(unsigned i,int wanted,long now){
  /* The current copy stays on screen while the next one loads, so a mode switch or a
   * stems retry never blanks the waveform. */
  int lrc=load(next,i,wanted==XZ_WAVE_STEMS,cur,same);
+ /* The next pass sees what the deck holds now; no wait is set against this path, which may come back. */
+ if(lrc==-2){prepared_free(next);return;}
  if(lrc!=0||(retry&&next->load.kind!=XZ_LAYERED_STEMS)){
   prepared_free(next);
   track[i].retry_at=now+(live_pending[i]?500:retry?10000:3000);memcpy(track[i].failed,s.path,sizeof(track[i].failed));

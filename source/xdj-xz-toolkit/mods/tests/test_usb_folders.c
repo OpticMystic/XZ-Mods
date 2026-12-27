@@ -77,7 +77,8 @@ struct xz_extra_order *xz_extra_order_create(int source,uint64_t media_generatio
                                              uint32_t count,uint8_t track_kind){
  (void)source;(void)media_generation;(void)ids;(void)kinds;(void)count;(void)track_kind;return NULL;
 }
-int xz_oc_bundle(const char *source,char *folder,size_t capacity){(void)source;(void)folder;(void)capacity;return -1;}
+struct xz_oc_open_options;
+int xz_oc_bundle_with(const char *source,char *folder,size_t capacity, const struct xz_oc_open_options *options) { (void)options;(void)source;(void)folder;(void)capacity;return -1;}
 int xz_extra_order_matches(const struct xz_extra_order *order,int source,uint64_t media_generation,uint32_t row,uint32_t track_id){(void)order;(void)source;(void)media_generation;(void)row;(void)track_id;return 0;}
 
 #define LOAD(v) __atomic_load_n(&(v),__ATOMIC_SEQ_CST)

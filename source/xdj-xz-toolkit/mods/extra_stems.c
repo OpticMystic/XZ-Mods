@@ -193,6 +193,9 @@ static unsigned let_go(void *unused, int slot, uint32_t stop) {
  return asked;
 }
 
+/* Asked while an open reads the whole track to find its set by content. */
+struct open_watch { struct stem_deck *deck; uint32_t token; };
+static int open_outdated(void *context) { const struct open_watch *w = context; return outdated(w->deck, w->token); }
 static void open_track(unsigned deck) {
  struct stem_deck *d = &decks[deck];
  char path[1024], error[160] = "", declared[4096];
@@ -217,10 +220,12 @@ static void open_track(unsigned deck) {
  }
  int slot = stick_of(path);
  uint32_t stops = slot ? __atomic_load_n(&stick_stops[slot - 1], __ATOMIC_ACQUIRE) : 0;
- struct xz_oc_stream *s = xz_oc_stream_open_owned(path, rate, frames, media, error, sizeof error);
+ struct open_watch watch = {d, token};
+ const struct xz_oc_open_options lookup = {open_outdated, &watch, 0};
+ struct xz_oc_stream *s = xz_oc_stream_open_owned(path, rate, frames, media, error, sizeof error, open_outdated, &watch);
  if (listed) xz_oc_stems_opening(0);
  /* No set for this track is the ordinary case; a set that is there and cannot be used is an error worth showing. */
- int broken = !s && !xz_oc_bundle(path, declared, sizeof declared);
+ int broken = !s && !xz_oc_bundle_with(path, declared, sizeof declared, &lookup);
  pthread_mutex_lock(&lock);
  if (load32(&t->token) == token && !outdated(d, token)) {
   t->tried = 1;

@@ -32,7 +32,8 @@ static int resolve_track(int source,uint32_t id,struct xz_extra_track *out){
  memset(out,0,sizeof *out);out->source=source;out->track_id=id;out->track_bpm_x100=12000;
  snprintf(out->path,sizeof out->path,"%s/44100.wav",fixture_dir);return 0;
 }
-int xz_oc_bundle(const char *s,char *f,size_t n){(void)s;(void)f;(void)n;return -1;}
+struct xz_oc_open_options;
+int xz_oc_bundle_with(const char *s,char *f,size_t n, const struct xz_oc_open_options *options) { (void)options;(void)s;(void)f;(void)n;return -1;}
 static struct xz_xp_players *p;
 static struct xz_extra_deck_event request;
 static atomic_int load_started;

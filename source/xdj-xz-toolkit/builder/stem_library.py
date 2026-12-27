@@ -131,7 +131,7 @@ def browse(request,job):
         rows.append({**track,**state,'estimated_bytes':estimate['bytes'],'estimate':estimate})
     return {'volume':str(root),'identity':managed_usb.identity(root,media=True),'database':str(pdb),'total':len(tracks),'matched':len(filtered),'offset':offset,'page_size':PAGE_SIZE,
             'free_bytes':disk.free,'total_bytes':disk.total,'index_bytes':index_bytes,'summary':summary,
-            'index_room_tracks':max(0,((writer.MAX_INDEX_JSON if index_bytes>writer.MAX_JSON else writer.MAX_JSON)-index_bytes)//stem_estimate.INDEX_ENTRY_BYTES),
+            'index_room_tracks':max(0,(writer.MAX_INDEX_JSON-index_bytes)//stem_estimate.INDEX_ENTRY_BYTES),
             'size_model':{'learned':model.observations()>0,'observations':model.observations(),'sample_rate':rate},
             'tracks':rows,'index_error':error}
 

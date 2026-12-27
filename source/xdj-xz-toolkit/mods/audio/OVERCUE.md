@@ -14,6 +14,10 @@ stay optional here. The four required hashes, frame count and page size gate
 playback. `index.json` may be up to 16 MiB on the XZ, both for playback and for the
 browser's stem map, because OverCue Desktop 2.2.40 can grow it past the 4 MiB that
 older OverCue firmware reads. Desktop keeps `index.json` the complete inventory.
+The desktop builder writes up to the same 16 MiB: an entry takes about 1.8 KB, so that is
+about 9,000 stem sets. Past 4 MiB (about 2,250 sets) a CDJ-3000 needs OverCue firmware
+0.14.0 and `index-v2`. The layout is `overcue-index/1` at any size, and every older index
+is read as before.
 The XZ looks tracks up there by exported path, which the format allows, and does not
 read the bounded binary `index-v2` that OverCue firmware 0.14.0 uses: that index is
 keyed by Rekordbox ID and only speeds up lookup. An index entry without
@@ -36,6 +40,22 @@ and advisory codec labels do not. Indexed frame counts and hashes are authoritat
 The optional `overcue-manifest.json` remains compatible with older exports and
 normalization gains. The desktop checker also verifies complete role hashes.
 PWV3 analysis data supplies separate stem waveform amplitudes.
+
+An entry's optional `source_size` is the length in bytes of the file `source_sha256` was
+taken from. It only rules a file out. A track that no entry names by path is hashed
+whole (5 to 30 s from a stick) only when an entry with a `source_sha256` has the same
+size or no size; the SHA-256 alone decides a match. So one entry without a size makes
+every track without stems be read whole once per session. The desktop builder
+writes the size, and when it next publishes a set it adds the size to its own older
+entries where that is certain without reading the track: the bundle's manifest names
+the same SHA-256, and the file was not modified after the manifest. It leaves OverCue's
+entries alone (Desktop writes `source_size` itself). An entry whose track is no longer
+on the stick stays without one.
+
+The hash can be ended. Every lookup takes `cancelled` (`xz_oc_open_options`), asked for each
+32 KiB: a deck that moves on, on decks 1 to 4 and in their waveforms, frees the stick
+within one read. A finished hash is shared by all lookups of that file (`xz_oc_file_hash`),
+the RX3 one included, and an ended one is not kept.
 
 Repacked OverCue Desktop 2.2 exports work without converting or rewriting the USB.
 The published format defines both codecs and the unchanged `overcue-index/1` layout. Unknown container

@@ -25,7 +25,8 @@
 #include <time.h>
 #include <unistd.h>
 
-int xz_oc_bundle(const char *s, char *f, size_t n) { (void)s; (void)f; (void)n; return -1; }
+struct xz_oc_open_options;
+int xz_oc_bundle_with(const char *s, char *f, size_t n, const struct xz_oc_open_options *options) { (void)options; (void)s; (void)f; (void)n; return -1; }
 
 static uint64_t now_us(void) {
     struct timespec t;

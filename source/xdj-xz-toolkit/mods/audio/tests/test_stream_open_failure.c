@@ -32,7 +32,7 @@ int xz_oc_read(struct xz_oc_file *f,int64_t first,size_t n,int16_t *out){if(f!=&
 int xz_oc_source_check(struct xz_oc_assets *a,const char *p){(void)a;(void)p;return 1;}
 void xz_oc_source_check_stop(struct xz_oc_assets *a){(void)a;}
 int xz_oc_open_with(const char *p,struct xz_oc_assets *a,char *e,size_t n,const struct xz_oc_open_options *o){(void)o;(void)p;if(foreign_mode){snprintf(e,n,"OC FORMAT NOT SELECTED");return -1;}if(format_fail){snprintf(e,n,"EXACT FORMAT FAILURE");return -1;}memset(a,0,sizeof(*a));a->sample_rate=96000;a->frames=100000;e[0]=0;return 0;}
-int xz_oc_bundle(const char *p,char *e,size_t n){(void)p;(void)e;(void)n;return foreign_mode?-1:0;}
+int xz_oc_bundle_with(const char *p,char *e,size_t n, const struct xz_oc_open_options *options) { (void)options;(void)p;(void)e;(void)n;return foreign_mode?-1:0;}
 int xz_oc_assets_pin(struct xz_oc_assets *a){(void)a;++pin_calls;return pin_fail?-1:0;}
 /* The RAM copy of the stem files is no longer made by open: the stream's worker makes it (xz_oc_assets_pin_polled)
    when the RAM ledger supports it. pin_supported stands for the ledger's xz_ram_files_pin being present. */
@@ -40,7 +40,7 @@ int xz_oc_assets_pin_supported(void){return pin_supported;}
 int xz_oc_assets_pin_polled(struct xz_oc_assets *a,int (*poll)(void *),void *context){(void)poll;(void)context;return xz_oc_assets_pin(a);}
 void xz_oc_close(struct xz_oc_assets *a){(void)a;++closed;}
 size_t xz_oc_assets_ram_bytes(const struct xz_oc_assets *a){(void)a;return 0;}
-struct xz_foreign_stems *xz_foreign_open(const char *p,char *e,size_t n){(void)p;(void)n;assert(foreign_mode);e[0]=0;return (struct xz_foreign_stems *)(uintptr_t)1;}
+struct xz_foreign_stems *xz_foreign_open_with(const char *p,char *e,size_t n,const struct xz_oc_open_options *o){(void)o;(void)p;(void)n;assert(foreign_mode);e[0]=0;return (struct xz_foreign_stems *)(uintptr_t)1;}
 void xz_foreign_close(struct xz_foreign_stems *f){(void)f;}
 void xz_foreign_release_audio(struct xz_foreign_stems *f){(void)f;}
 void xz_oc_assets_release_audio(struct xz_oc_assets *a){(void)a;}

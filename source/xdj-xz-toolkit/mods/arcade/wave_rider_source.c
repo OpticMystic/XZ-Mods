@@ -122,6 +122,13 @@ static void title(char *out,size_t capacity,const char *path){
     snprintf(out,capacity,"%s",name);
     char *dot=strrchr(out,'.');if(dot)*dot=0;
 }
+/* Asked while a track is hashed to find its stems by content: another deck, or another track on this one, is wanted. */
+struct load_watch{uint32_t epoch;unsigned deck;const struct xz126_deck_source *track;};
+static int load_superseded(void *context){
+    const struct load_watch *w=context;struct xz126_deck_source now;
+    if(w->epoch!=__atomic_load_n(&selection_epoch,__ATOMIC_ACQUIRE))return 1;
+    return !source(w->deck,&now)&&(strcmp(now.path,w->track->path)||now.file_frames!=w->track->file_frames);
+}
 static void *worker(void *unused){
     (void)unused;
     struct xz_wave_load wave={0};struct xz126_deck_source identity={0};
@@ -153,8 +160,9 @@ static void *worker(void *unused){
                 }else identity=current;
                 if(!wave.bands&&(!retry_at||(int32_t)(value.observed_ms-retry_at)>=0)){
                     value.loading=1;value.error=XZ_WAVE_RIDER_SOURCE_OK;publish(&value,epoch);
-                    int rc=xz_wave_load_stems(current.path,&wave);
-                    if(rc)rc=xz_wave_load_three_band(current.path,&wave);
+                    struct load_watch watch={epoch,(unsigned)deck,&current};
+                    int rc=xz_wave_load_stems_with(current.path,&wave,load_superseded,&watch);
+                    if(rc&&!load_superseded(&watch))rc=xz_wave_load_three_band(current.path,&wave);
                     value.loading=0;retry_at=milliseconds()+3000;
                     struct xz126_deck_source after;
                     if(epoch!=__atomic_load_n(&selection_epoch,__ATOMIC_ACQUIRE)||
