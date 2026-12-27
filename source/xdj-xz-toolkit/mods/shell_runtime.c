@@ -5457,7 +5457,8 @@ static void ts_tick_locked(uint32_t now) {
   if(folder_file(slot,ts_post[d].id)&&!finfo_find(slot,ts_post[d].id)){finfo_ask_locked(slot,ts_post[d].id);continue;}
   /* A row only in Device Library Plus goes to stock's database seam first, as MODERN's LOAD does. */
   if(xz_shlib_is_plus_id(ts_post[d].id)&&plus_offer_locked(slot,ts_post[d].id)){ts_post[d].pending=0;notice_locked(now,plus_refusal(slot));continue;}
-  struct xz_shrt_command c={XZ_SHRT_CMD_LOAD,d,XZ_SHRT_LOAD_TS,ts_post[d].id,(uint8_t)(slot+2),now,usb[slot].generation};
+  struct xz_shrt_command c={XZ_SHRT_CMD_LOAD,d,0,ts_post[d].id,(uint8_t)(slot+2),now,usb[slot].generation};
+  c.value|=XZ_SHRT_LOAD_TS;
   queue_command(&c);ts_count[d][3]++;
   ts_list[d].asked_ms=now;
   ts_play[d].pending=ts_post[d].playing;ts_play[d].track=ts_post[d].id;ts_play[d].until=now+15000u;
