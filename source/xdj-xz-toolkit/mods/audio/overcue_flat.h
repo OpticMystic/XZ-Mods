@@ -87,6 +87,8 @@ struct xz_oc_flat {
     xz_oc_flat_reader read;
     xz_oc_flat_have have;       /* live sources only; set by the stream before the store is published */
     void *context;
+    int next_first;             /* the segment after the playhead is taken without a margin (xz_oc_flat_slide_limit);
+                                   set by the stream before the store is published */
 };
 
 static inline double xz_oc_flat_bessel(double x) {
@@ -382,6 +384,11 @@ static inline void xz_oc_flat_rank(const struct xz_oc_flat *f, int64_t near, int
  * each side keeps a playhead rocking across a segment edge from swapping segments back and forth. The playhead's
  * own segment needs no margin: held segments in places 1 to grant would otherwise keep it out for good (grant 2
  * holding the next segment and the track start after a jump back across an edge).
+ * next_first (a stream with no windows, DECK 3/4): the next segment in the playing direction needs no margin either.
+ * With the margin it stays out whenever the held segments are the grant's places but that one, which is how a deck
+ * arrives at the last segment of a track longer than its grant (no segment further on pushes the ones behind down
+ * the ranking): the store took it only once the playhead was inside, and a deck with a stem muted went silent there
+ * until its first chunk was built. Decks 1 and 2 play such an edge from their windows.
  * keep_near: do not give up the playhead's segment or the next one (places 0 and 1). A grant of 2 or more never
  * asks for that; a smaller one takes the whole store, and the stream sets keep_near until its windows hold the
  * playhead, so the deck plays on from the windows instead of starving. */
@@ -395,7 +402,7 @@ static inline void xz_oc_flat_slide_limit(struct xz_oc_flat *f, unsigned grant, 
     int can_take = !take_places || (best_missing != UINT32_MAX && f->place[best_missing] < take_places);
     if (held > grant) { if (!(keep_near && f->place[worst] < 2u) && xz_oc_flat_drop(f, worst)) held--; }
     else if (can_take && best_missing != UINT32_MAX && f->place[best_missing] + 2 <= grant && worst != UINT32_MAX &&
-             f->place[worst] >= grant + (f->place[best_missing] ? 1u : 0u)) {
+             f->place[worst] >= grant + (f->place[best_missing] > (f->next_first ? 1u : 0u) ? 1u : 0u)) {
         if (xz_oc_flat_drop(f, worst)) held--;
     }
     if (can_take && held < grant && best_missing != UINT32_MAX) {

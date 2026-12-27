@@ -331,7 +331,7 @@ void xz_pic_stem_draw(struct xz_canvas c, const struct xz_pic_style *s, const st
   xz_pic_text_center(c,r.x+r.w/2,r.y+15,names[stem],12,s->modern?0xffffff:s->ink);
  }
  xz_pic_text(c,g->bank[0].x,g->caption_y[2]+62,p->focus==XZ_PIC_STEM_ORDER?xz_l10n_authored("TURN TO CHANGE THE ORDER"):xz_l10n_authored("PUSH, THEN TURN TO CHANGE THE ORDER"),12,s->modern?M_GREY:s->dim);
- xz_pic_text(c,g->bank[0].x,g->caption_y[3],xz_l10n_authored("STEM PAD LIGHTS, DECKS 1 AND 2"),12,s->dim);
+ xz_pic_text(c,g->bank[0].x,g->caption_y[3],xz_l10n_authored("STEM PAD LIGHTS"),12,s->dim);
  xz_pic_text(c,g->x,g->rule_y,xz_l10n_authored("SHIFT + HOT CUE, BEAT LOOP OR SLIP LOOP ALWAYS GIVES STEM PADS."),12,s->modern?0xc8c8c8:s->ink);
 }
 

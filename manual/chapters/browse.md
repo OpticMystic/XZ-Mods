@@ -256,6 +256,29 @@ The player's source keys answer in MODERN too. **USB 1** or **USB 2** opens that
 
 Your DJ software can export two libraries to a USB: the Device Library and Device Library Plus, and the two can hold different tracks. MODERN lists the tracks of both, each track once, and a stick with only Device Library Plus opens in BROWSE too. The Device Library's tracks show as soon as the tile reads READY; tracks only in Device Library Plus join a few seconds later. Every track loads on every deck with its beat grid, waveform, hot cues and key. A track only in Device Library Plus is not added to the USB's HISTORY or TAG LIST, and its rating cannot be changed on the XZ.
 
+### Several sticks on a hub {modern} {experimental}
+
+When a [USB hub](four-decks#add-music-and-a-usb-hub) holds two or more sticks with exported libraries, the tile of its port shows **HUB** and their number. Open the tile, or press the port's **USB 1** or **USB 2** key, for the list. A stick keeps its letter (USB 1A, 1B, and so on) until it leaves. With one stick on the hub, the tile and the key work as without a hub.
+
+```figure modern:source-13-hub-drives USB 1 HUB: CHOOSE A DRIVE {modern}
+Three sticks on a hub in USB 1. The second one is highlighted; the third is still loading.
+1 @ 130,114 Letter, colour and name | The stick, with the name and colour of its active DJ profile when it has one.
+2 @ 534,161 Decks | The decks that hold a track from this stick.
+3 @ 566,114 State | BROWSING, LOADING or the number of tracks.
+4 @ 645,114 DECKS 1/2 | Decks 1 and 2 play from this stick only. Load tracks of the other sticks on deck 3 or 4.
+5 @ 645,161 EJECT | Ejects this stick alone. Touch it, then touch **EJECT NOW?**.
+```
+
+Turn the encoder to pick a stick and push to browse it, or touch it once to highlight it and again to open it. Pressing the same USB key again steps through the list. [[BACK]] closes it.
+
+To take one stick out while the others play, touch **EJECT** and then **EJECT NOW?**, or hold the encoder on the stick and then push it. Turning the encoder cancels. Keep the stick connected until the player says **SAFE TO REMOVE**. **IN USE: NOT EJECTED** means something still reads it: try again, or use **USB STOP**, which stops every stick on that port. The stick marked **DECKS 1/2** is only stopped by **USB STOP**.
+
+```gallery {modern}
+modern:source-12-hub The tile of a port with a hub
+modern:source-14-hub-eject The second step of EJECT
+modern:source-15-hub-ejecting A stick being ejected
+```
+
 ### A USB without a library {modern}
 
 A USB stick with music files and no exported library opens in BROWSE too, by folder, and so does a stick whose library MODERN could not read. Its tile says READY BY FOLDER. BROWSE then has two categories: **FOLDER**, the stick's folders and music files by name, and **TRACK**, every music file on the stick by name. SEARCH finds files by name. MODERN lists the files the XZ plays: MP3, AAC (.m4a, .aac, .mp4), WAV, AIFF and FLAC, down to the eighth folder level, and at most 10,000 in one folder.
@@ -398,6 +421,10 @@ MODS has no control for the three CLASSIC row fields in this version. They keep 
 | THAT DECK CANNOT LOAD THIS TRACK | Load it on another deck |
 | DECKS 1/2 CANNOT LOAD THIS FILE: TRY DECK 3 OR 4 | Decks 1 and 2 cannot take this file from a USB without a library, for example because its path on the stick is too long. Load it on deck 3 or 4 |
 | NOT IN DEVICE LIBRARY: LOAD ON DECK 3 OR 4 | Decks 1 and 2 cannot take this track from Device Library Plus, for example because its file path is too long. Load it on deck 3 or 4, or export it to the Device Library from your DJ software |
+| HUB DRIVE NEEDS DECK 3 OR 4 | Decks 1 and 2 play from one stick on a USB hub, the one marked DECKS 1/2 in SOURCE. Load this track on deck 3 or 4 |
+| USB 1B: SAFE TO REMOVE | The stick is ejected. Pull it out |
+| USB 1B IS IN USE: NOT EJECTED | Something still reads the stick. Try again in a moment |
+| USB 1A PLAYS ON DECKS 1/2: USE USB STOP | This stick is not ejected alone. USB STOP stops every stick on its port |
 | LOAD FROM THIS LIST IS OFF | Load from a track list instead |
 | LINK BROWSING IS NOT AVAILABLE YET or COMPUTER BROWSING IS NOT AVAILABLE YET | Switch to CLASSIC to browse that source |
 | TOUCH CANNOT OPEN THIS YET: PUSH THE ENCODER | Highlight the tile and push the encoder |

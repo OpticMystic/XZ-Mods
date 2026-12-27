@@ -145,6 +145,9 @@ void xz_xp_set_master_observer(struct xz_xp_players *,xz_master_observer);
 void xz_xp_set_key_owner_reader(struct xz_xp_players *,int (*)(int,struct xz_key_owner *));
 void xz_xp_native_master_selected(struct xz_xp_players *,unsigned native_deck);
 struct xz_xp_players *xz_xp_create(const struct xz_xp_env *env);
+/* Prepared stems (extra_stems.h). Install before the workers start; without it the decks play their tracks as they are. */
+struct xz_xp_stem_service;
+void xz_xp_set_stem_service(struct xz_xp_players *, const struct xz_xp_stem_service *);
 void xz_xp_destroy(struct xz_xp_players *);
 /* The two workers, each calling xz_xp_step for its deck. Without them a test steps by hand. */
 int xz_xp_start(struct xz_xp_players *);
@@ -187,6 +190,11 @@ enum xz_xp_release { XZ_XP_RELEASE_NOTHING, XZ_XP_RELEASE_KEPT, XZ_XP_RELEASE_UN
 typedef void (*xz_xp_release_answer)(void *ctx, int deck, int slot, uint32_t stop, enum xz_xp_release what);
 void xz_xp_set_release_answer(struct xz_xp_players *, xz_xp_release_answer, void *ctx);
 unsigned xz_xp_release_source(struct xz_xp_players *, int slot, uint32_t stop);
+/* The same for one stick (usb_stick.h) of the slot, when several share it: a deck whose track or running load is on
+   another stick answers NOTHING and is not touched. slot is only what the answer names. Up to XZ_XP_GONE_STICKS
+   requests wait per deck; one more is not taken (no answer follows). */
+#define XZ_XP_GONE_STICKS 4
+unsigned xz_xp_release_stick(struct xz_xp_players *, int slot, const char *stick, uint32_t stop);
 int xz_xp_needs_native_sync(const struct xz_xp_players *);
 int xz_xp_use_native_master(struct xz_xp_players *); /* 1 changed, 0 already native-reference mode */
 void xz_xp_notice(struct xz_xp_players *, const char *text);

@@ -55,9 +55,37 @@ Decks 3 and 4 start as soon as the cable is in, even when decks 1 and 2 have no 
 
 Once the USB loader is running, you can bring up decks 3 and 4 with only the loopback cable connected. Insert music later in the other top port. Starting the audio route does not load a track.
 
-To connect several music sticks, put one high-speed USB 2.0 hub in the top port opposite the loopback cable. Stop or pause decks 1 and 2 while a newly connected hub starts. Connect the sticks to that hub and choose the sources the player makes available. The hub does not add more decks or source buttons.
+To connect several music sticks, put one high-speed USB 2.0 hub in the top port opposite the loopback cable. Stop or pause decks 1 and 2 while a newly connected hub starts. The hub does not add more decks or source buttons: in MODERN the port's tile in SOURCE and its USB key open a [list of the sticks on it](browse#several-sticks-on-a-hub).
 
-Connect the loopback cable directly to the player, never through the music hub. Do not connect a second hub behind the first. Check that your hub and drives have enough power; use the hub's own power supply if it has one. Keep any drive that holds a playing track connected.
+Do not connect a second hub behind the first. Many hubs with seven ports are two hubs in one case; sticks in the ports of the inner one do not appear. Check that your hub and drives have enough power; use the hub's own power supply if it has one. Keep any drive that holds a playing track connected.
+
+### The cable and guest sticks on one hub {experimental}
+
+The loopback cable and up to five music sticks can share one top port through a USB hub. Your own stick, with the USB loader, your music and your recordings, then stays in the other top port for the whole set, and the other DJs plug their sticks into the hub.
+
+1. Use a high-speed USB 2.0 hub **with its own power supply**. On a hub without one, the player does not start sticks that ask for more than 100 mA, and most do.
+2. Put your own stick directly in **USB 2** and the hub in **USB 1**. The two ports can also be swapped, and the other port can hold a hub too.
+3. Plug the loopback cable from the **rear USB socket** and the guest sticks into the hub.
+4. Leave decks 1 and 2 stopped or paused until **DECKS 3 AND 4 ARE READY**. The hub starts first, then the cable and the sticks behind it.
+
+Until the hub has started, the player sees nothing that is plugged into it. If decks 1 and 2 play, the hub waits for them to stop. If you move the cable to a hub after decks 3 and 4 have run without one, the card can ask you to unplug the hub for five seconds and connect it again.
+
+A guest stick can have a partition or a file system the player cannot use. That partition is left alone, and decks 3 and 4 start all the same.
+
+### Which deck plays from which stick {experimental}
+
+- **Decks 3 and 4** play from every stick on the hub, with that stick's own library, beat grids, cues and waveforms. Hot cues you set are saved to the stick the track came from.
+- **Decks 1 and 2** play from one stick per port, the one the player itself has chosen. The list of sticks marks it **DECKS 1/2**. Load a track from another stick on deck 1 or 2 and the player says **HUB DRIVE NEEDS DECK 3 OR 4**; nothing is loaded.
+- The player chooses the first stick with an exported library that it finds on the port and keeps it until that stick leaves. The CLASSIC browser, LINK and HISTORY know that stick only.
+
+### Change a guest stick during the set {experimental}
+
+Open the list of sticks and eject the one that leaves ([how](browse#several-sticks-on-a-hub)). Wait for **SAFE TO REMOVE**, then pull it. The other sticks stay where they are, and what plays from them goes on.
+
+- A deck 3 or 4 track from that stick plays on when it is fully in memory. Otherwise the deck is emptied, as with **USB STOP**.
+- The stick marked **DECKS 1/2** cannot be ejected alone. **USB STOP** on its port stops **every** stick on the hub.
+- If a stick is pulled without ejecting it, only its own tracks end. If it was the **DECKS 1/2** stick, decks 1 and 2 are emptied unless their tracks are fully in memory, and the player takes over another stick on that hub by itself after a moment. It can choose only while no more than three partitions are left on that hub (most sticks have one, an XZ Mods stick has two). With more, decks 1 and 2 wait until another stick leaves.
+- Do not pull a stick that records or that a playing track still reads from.
 
 ## The 4 DECKS page in MODS
 
@@ -116,7 +144,7 @@ You can drive the card with the encoder. While the card shows, push the encoder 
 
 | Card title | What it means | What to do |
 |---|---|---|
-| NO CABLE FOUND | The XZ does not see the loopback cable. | Connect the cable directly to either top port. Music goes in the other port and is optional for startup. Press **RESCAN** to check at once. |
+| NO CABLE FOUND | The XZ does not see the loopback cable. | Connect the cable directly to either top port, or to a powered USB hub in one. Music is optional for startup. Press **RESCAN** to check at once. |
 | LOOKING FOR THE CABLE... | A check runs now. The button reads **SCANNING**. | Wait a moment. |
 | STARTING DECKS 3 AND 4 | The cable is found and the audio input is starting. | Wait a few seconds. The card's sentence says which step is running. |
 | STOP DECKS 1 AND 2 | Decks 3 and 4 or a newly connected music hub wait for decks 1 and 2 to stop. | Stop or pause decks 1 and 2. The card changes by itself. |
@@ -144,7 +172,7 @@ When the route comes up in a four-deck view, the card in the lanes of decks 3 an
 
 When you unplug the loopback cable in MODERN, decks 3 and 4 go silent. After about a second and a half the play screen goes back to **2 DECKS**, and a side that plays deck 3 or deck 4 goes back to deck 1 or deck 2. A drop shorter than that changes nothing. When you plug the cable in again, the play screen switches to four decks again. In CLASSIC the view stays as it is. Decks 3 and 4 work as described here.
 
-When you connect a music hub with the loopback cable in, stop or pause decks 1 and 2 and let the hub finish connecting. A hub in the loopback port, a second hub behind the first, or a hub that does not support high-speed USB 2.0 does not work. Remove that hub or connect the music stick directly.
+When you connect a music hub with the loopback cable in, stop or pause decks 1 and 2 and let the hub finish connecting. A second hub behind the first, or a hub that does not support high-speed USB 2.0, does not work. Some hubs with seven or more sockets are two hubs in one case, and devices in some of their sockets are not found; use a smaller hub. To put the cable itself on a hub, see [The cable and a guest stick on one hub](#the-cable-and-a-guest-stick-on-one-hub).
 
 ## DECK VIEW
 
@@ -279,12 +307,13 @@ modern:mixer-3-2 Mixer order 3 1 2 4, left side on deck 3
 modern:browse-3-2 BROWSE: the four-deck strip shows the marks and the title on each deck
 ```
 
-Stem buttons show in a half row under a deck's waveform, only for decks 1 and 2 and only while the deck's track has prepared stems. Decks 3 and 4 have no stems. A deck without stems shows no stem buttons and its waveform keeps the whole lane.
+Stem buttons show in a half row under a deck's waveform while the deck's track has prepared stems, on all four decks. Tap a button to mute its stem, or slide sideways on it to set the stem's level from 0 to 100 %. A deck without stems shows no stem buttons and its waveform keeps the whole lane.
 
 **STEMS** in the top bar shows or hides the stem buttons on all four lanes: one tap hides them, the next shows them. The screen says **STEM BUTTONS HIDDEN** or **STEM BUTTONS SHOWN**, and **STEMS** is lit while they show. Your 2 DECKS stem layout does not apply here and does not change. See [Stems](stems).
 
 ```gallery {modern}
-modern:play-4deck-stems-shown Stem buttons on decks 1 and 2. STEMS is lit
+modern:play-4deck-stems-all Tracks with stems on all four decks, drums muted on deck 3
+modern:play-4deck-stems-shown Tracks with stems on decks 1 and 2 only. STEMS is lit
 modern:play-4deck-stems-hidden One tap of STEMS: the stem buttons are hidden and every waveform has its whole lane
 modern:play-4deck-stems-deck2-none Deck 2's track has no prepared stems: no stem buttons, the whole lane
 modern:play-4deck-stems-bypass BYPASS on deck 2
@@ -365,7 +394,8 @@ Decks 3 and 4 are software players. They follow the player's own controls on the
 | Waveform colours, key notation, titles | Yes | Yes |
 | Playing key | Yes | Yes |
 | Key sync and key shift | Yes | Yes. Both can shift together; new shifts check measured audio headroom. |
-| Stems | Yes, with USB stems set up | No. Decks 3 and 4 have no stems. |
+| Prepared stems | Yes, with USB stems set up | Yes, with USB stems set up. In CLASSIC, from the pads only. See [Stems](stems). |
+| Live stems from a computer | Yes | No |
 | RAM tracks | Yes | Yes, while the loopback cable is connected. See [RAM tracks](performance#ram-tracks). |
 | Hot cues, memory points and beat grid from your library | Yes | Yes |
 
@@ -375,7 +405,7 @@ On a side that controls deck 3 or 4, these controls work on that deck {experimen
 |---|---|
 | [[PLAY/PAUSE]], [[CUE]] | Play and pause, back cue and cue audition. With VINYL on, pause brakes to a stop at the VINYL SPEED ADJUST rate. |
 | [[HOT CUE]], [[BEAT LOOP]], [[SLIP LOOP]], [[BEAT JUMP]] | Set the pad mode of deck 3 or 4. Deck 1 or 2 on that side keeps its own mode. |
-| Pads | Hot cues, beat loops, slip loops and beat jumps, as on decks 1 and 2. |
+| Pads | Hot cues, beat loops, slip loops and beat jumps, as on decks 1 and 2. While the deck's track has stems, the [stem pads](stems#stem-pads) mute them. |
 | [[IN/CUE]], [[OUT]], [[RELOOP/EXIT]] | Manual loops, reloop and exit. During a loop, press [[IN/CUE]] or [[OUT]] and turn the jog to move that end of the loop; the loop keeps playing while you turn. |
 | [[SLIP]], [[DIRECTION REV]], [[VINYL]] | Slip, reverse and vinyl mode. |
 | Jog | Turn the side while the deck plays to bend its speed. The faster you turn, the more it bends, so a gentle nudge moves it only a little. With VINYL on, scratch on the platter top. For a backspin, spin the platter and let go: the deck follows the platter until it stops, then plays on. |
@@ -444,6 +474,7 @@ The detail panel adds a line about the reason, for example:
 ## Limits
 
 - Decks 1 and 2 must be stopped or paused while decks 3 and 4 start.
+- A deck 3 or 4 track from a hub stick that is not marked **DECKS 1/2** is not written to HISTORY and has no track information on LINK.
 - Keep the music stick connected while you play. A deck 3 or 4 track is copied into the player's memory as soon as it is loaded, starting where the deck plays, when there is room ([RAM tracks](performance#ram-tracks)). Until that copy is complete the deck reads the stick.
 - **USB STOP** on the music stick: a deck 3 or 4 track that is fully in memory keeps playing. A track that still reads from that stick stops at once and the deck is emptied. Stop or let such a deck finish before you press USB STOP.
 - Decks 3 and 4 play WAV, AIFF, FLAC, MP3 and Ogg Vorbis files. AAC and M4A files do not play on decks 3 and 4.

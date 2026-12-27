@@ -444,12 +444,21 @@ static void test_stem_wave(void) {
  assert(lane_count(f,0,sh_stem_wave_fill(drums))==0&&lane_count(f,0,drums)==0&&lane_count(f,0,0x2a2a2a)>200);
  assert(lane_count(f,0,sh_stem_wave_fill(harmonics))>200&&lane_count(f,1,vocal)==0&&lane_count(f,1,sh_stem_wave_fill(vocal))==0);
  m.deck[0].stem_muted=m.deck[1].stem_muted=0;
- /* No stem layer: that deck draws 3BAND and says so; the other keeps its stems. */
+ /* No stem layer: that deck draws 3BAND and says NO STEMS or LOADING STEMS...; the other keeps its stems. */
  render_checked(&u,&m,buffer_a);
  int dim_with=lane_count(f,1,SH_DIM);
  struct xz_shell_model half=m;half.deck[1].known&=~XZ_SHELL_KNOWN(XZ_SHELL_F_STEM_WAVE);
  render_checked(&u,&half,buffer_a);
- assert(lane_count(f,1,SH_WAVE_MID)>200&&lane_count(f,1,SH_DIM)>dim_with+20&&lane_count(f,0,sh_stem_wave_fill(drums))>200);
+ int dim_none=lane_count(f,1,SH_DIM);
+ assert(lane_count(f,1,SH_WAVE_MID)>200&&dim_none>dim_with+20&&lane_count(f,0,sh_stem_wave_fill(drums))>200);
+ /* Loading stems shows LOADING STEMS... instead of NO STEMS (longer label, more dim pixels). */
+ {
+  struct xz_shell_model loading=half;
+  loading.deck[1].known|=XZ_SHELL_KNOWN(XZ_SHELL_F_STEM_STATE);
+  loading.deck[1].stem_state=XZ_SHELL_STEMS_LOADING;
+  render_checked(&u,&loading,buffer_b);
+  assert(memcmp(buffer_a,buffer_b,sizeof buffer_a)!=0&&lane_count(frame(buffer_b),1,SH_DIM)>dim_none+15);
+ }
  half.deck[1].known|=XZ_SHELL_KNOWN(XZ_SHELL_F_STEM_WAVE);half.deck[1].stems.columns=NULL;
  render_checked(&u,&half,buffer_b);
  assert(!memcmp(buffer_a,buffer_b,sizeof buffer_a));
@@ -465,7 +474,7 @@ static void test_stem_wave(void) {
  }
  assert(stem>200&&amber==0);
  /* Partial progressive live stems: valid columns draw STEMS, unanalysed columns fall back to 3BAND in both
-    lane and overview, and the "NO STEM WAVE YET" hint drops once any stem blocks are present. */
+    lane and overview, and the "NO STEMS" hint drops once any stem blocks are present. */
  {
   static uint8_t partial[(FX_LANE_COLUMNS+7)/8];
   memset(partial,0,sizeof partial);
@@ -482,7 +491,7 @@ static void test_stem_wave(void) {
   const uint16_t *pf=frame(buffer_a);
   /* Both STEMS colours and 3BAND fallback coexist on deck 0's lane and overview! */
   assert(lane_count(pf,0,sh_stem_wave_fill(drums))>80&&lane_count(pf,0,SH_WAVE_MID)>80);
-  /* No "NO STEM WAVE YET" hint once progressive stem blocks are drawing (same dim pixel count as full stems). */
+  /* No "NO STEMS" hint once progressive stem blocks are drawing (same dim pixel count as full stems). */
   assert(lane_count(pf,1,SH_DIM)<=dim_with+10);
   int ov_stem=0,ov_amber=0;
   for(int y=ov.y;y<ov.y+ov.h;y++)for(int x=ov.x;x<ov.x+ov.w;x++){

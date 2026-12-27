@@ -38,4 +38,6 @@ enum xz_ram_result xz_ram_extra_command(struct xz_ram_extra *, unsigned, enum xz
 /* The stick in USB slot 1 or 2 is going, from the thread that began the stop, before the decks hear of it: an
  * attached copy of a track from it is never handed back to the stick (a pending RAM release is dropped). */
 void xz_ram_extra_source_gone(struct xz_ram_extra *, unsigned slot);
+/* The same for one stick (usb_stick.h) of a port that holds several: tracks from the others keep their choice. */
+void xz_ram_extra_stick_gone(struct xz_ram_extra *, const char *stick);
 #endif

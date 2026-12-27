@@ -8,7 +8,10 @@
 #include "sync_observation.h"
 #include "extra_decks.h"
 #include "extra_player.h"
+#include "extra_stems.h"
 #include "runtime.h"
+#include "usb_release.h"
+#include "recorder_state.h"
 #include "extra_thread_placement.h"
 #include "clock_compat.h"
 #include <dirent.h>
@@ -30,18 +33,26 @@
 
 #pragma weak xz_extra_source_generation
 #pragma weak xz_core_use_report
+#pragma weak xz_recorder_state
 #pragma weak xz_ram_extra_create
 #pragma weak xz_ram_extra_destroy
 #pragma weak xz_ram_extra_player_service
 #pragma weak xz_ram_extra_status
 #pragma weak xz_ram_extra_command
 #pragma weak xz_xp_set_ram_service
+#pragma weak xz_xp_set_stem_service
+#pragma weak xz_extra_stems_service
+#pragma weak xz_extra_stems_start
+#pragma weak xz_extra_stems_stop
 #pragma weak xz_xp_set_source_generation
 #pragma weak xz_xp_set_release_answer
 #pragma weak xz_xp_release_source
+#pragma weak xz_xp_release_stick
 #pragma weak xz_ram_extra_source_gone
+#pragma weak xz_ram_extra_stick_gone
 extern int xz_usb_release_holder(const char *,unsigned (*)(void *,int,uint32_t),void *) __attribute__((weak));
 extern void xz_usb_release_answer(int,int,uint32_t) __attribute__((weak));
+extern enum xz_ur_part xz_usb_release_part(int,char [XZ_UR_POINT]) __attribute__((weak));
 #pragma weak xz_extra_resolve_track_checked
 #pragma weak xz_extra_resolve_track
 #pragma weak xz_extra_native_master_bpm
@@ -847,11 +858,19 @@ static void output_gap_trail(const xz_usb_position *p,const struct xz_extra_deck
   int steady=(uint32_t)(now-seen[i].steady_at)>=500u;
   if(seen[i].valid&&seen[i].generation==q->applied_generation&&q->underrun_frames>seen[i].missing&&playing&&lines<30u){
    unsigned frames=(unsigned)(q->underrun_frames-seen[i].missing);
-   char line[96];
+   char line[160];
    int ended=steady&&deck_at_end(i);
    snprintf(line,sizeof line,ended?"DECK %d END OF TRACK: queue ran out, %u ms (%u frames)":
             steady?"DECK %d OUTPUT GAP %u ms (%u frames) while playing":"DECK %d START GAP %u ms (%u frames)",
             i+XZ_EXTRA_FIRST_DECK+1,(unsigned)((uint64_t)frames*1000u/XZ_USB_RATE),frames);
+   if(steady&&!ended){
+    /* What the deck was reading and whether MASTER REC ran: a gap that comes with REC is a read of the stick that
+       waited (USB) or this core (RAM), see stick_cores.c. Asked only when there is a gap to log. */
+    struct xz_ram_status copy;struct xz_recorder_state rec={0};
+    xz_extra_decks_ram_status((unsigned)i,&copy);
+    int known=xz_recorder_state&&!xz_recorder_state(&rec)&&rec.known;size_t at=strlen(line);
+    snprintf(line+at,sizeof line-at,", track in %s, REC %s",copy.retained_assets&XZ_RAM_AUDIO?"RAM":"USB",!known?"unknown":rec.recording?"on":"off");
+   }
    xz_log(line);lines++;
    if(steady&&!ended){
     gap_cause(i+XZ_EXTRA_FIRST_DECK+1,"deck worker",xz_extra_late_trail?&xz_extra_late_trail[i]:NULL);
@@ -960,7 +979,13 @@ static unsigned decks_let_go(void *unused,int slot,uint32_t stop){
  (void)unused;
  struct xz_xp_players *p=__atomic_load_n(&players,__ATOMIC_ACQUIRE);
  if(!p||!route.started||!xz_xp_release_source)return 0;
- /* First the copies: one being handed back to the stick right now must stay in RAM. */
+ /* One stick of a hub, or the whole port. First the copies: one being handed back to the stick right now must stay
+    in RAM. */
+ char stick[XZ_UR_POINT];
+ if(xz_usb_release_part&&xz_xp_release_stick&&xz_usb_release_part(slot,stick)!=XZ_UR_PART_PORT){
+  pthread_mutex_lock(&ram_lock);if(ram&&xz_ram_extra_stick_gone)xz_ram_extra_stick_gone(ram,stick);pthread_mutex_unlock(&ram_lock);
+  return xz_xp_release_stick(p,slot,stick,stop);
+ }
  pthread_mutex_lock(&ram_lock);if(ram&&xz_ram_extra_source_gone)xz_ram_extra_source_gone(ram,(unsigned)slot);pthread_mutex_unlock(&ram_lock);
  return xz_xp_release_source(p,slot,stop);
 }
@@ -979,6 +1004,7 @@ static void cue_store_notice(const char *message){
  struct xz_xp_players *p=__atomic_load_n(&players,__ATOMIC_ACQUIRE);if(p)xz_xp_notice(p,message);
 }
 
+static void stems_stop(void){if(xz_extra_stems_stop)xz_extra_stems_stop();}
 int xz_extra_decks_start(void) {
  const char *enabled = getenv("XZ_MODS_FOUR_DECK");
  if (route.started || (enabled && !strcmp(enabled, "0"))) return 0;
@@ -995,6 +1021,8 @@ int xz_extra_decks_start(void) {
    pthread_mutex_lock(&ram_lock);ram=service;pthread_mutex_unlock(&ram_lock);
   }
  }
+ if(xz_xp_set_stem_service&&xz_extra_stems_service&&xz_extra_stems_start&&!xz_extra_stems_start())
+  xz_xp_set_stem_service(p,xz_extra_stems_service());
  if(xz_xp_set_source_generation&&xz_extra_source_generation)xz_xp_set_source_generation(p,cue_generation);
  (void)xz_cues_worker_start(xz_extra_resolve_track_checked,cue_store_notice,"/media/usb1","/media/usb2");
  xz_xp_set_cue_store(p,xz_cues_restore,xz_cues_enqueue);
@@ -1003,14 +1031,14 @@ int xz_extra_decks_start(void) {
  if(xz_xp_set_master_observer&&xz_sync_link_runtime_master_observe)
   xz_xp_set_master_observer(p,xz_sync_link_runtime_master_observe);
  if(xz_xp_set_release_answer)xz_xp_set_release_answer(p,deck_let_go,NULL);
- if (xz_xp_start(p)) { xz_cues_worker_stop();xz_xp_destroy(p); ram_stop(); return -1; }
+ if (xz_xp_start(p)) { xz_cues_worker_stop();xz_xp_destroy(p); stems_stop(); ram_stop(); return -1; }
  __atomic_store_n(&route.quit, 0, __ATOMIC_RELEASE);
  __atomic_store_n(&route.published, 0, __ATOMIC_RELEASE);
  route_events_init();
  if (pthread_create(&route.thread, NULL, connector, NULL)) {
   route_events_close();
   xz_cues_worker_stop();
-  xz_xp_destroy(p); ram_stop();
+  xz_xp_destroy(p); stems_stop(); ram_stop();
   return -1;
  }
  __atomic_store_n(&players, p, __ATOMIC_RELEASE);
@@ -1030,6 +1058,7 @@ void xz_extra_decks_stop(void) {
  pthread_join(route.thread, NULL);
  pthread_mutex_lock(&route_wake_lock);route_events_close();pthread_mutex_unlock(&route_wake_lock);
  xz_xp_stop(players);
+ stems_stop();
  ram_stop();
  xz_cues_worker_stop();
  route.started = 0;
