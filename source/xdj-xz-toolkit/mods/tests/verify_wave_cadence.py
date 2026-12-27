@@ -62,6 +62,6 @@ unchanged=all(hashlib.sha256(Path(p).read_bytes()).hexdigest()==h for p,h in inp
 (out/'commands.json').write_text(json.dumps(entries,indent=2)+'\n')
 (out/'receipt.json').write_text(json.dumps({'arch':args.arch,'test_exit':result.returncode,'source_unchanged':unchanged,
     'inputs':inputs,'binary_sha256':hashlib.sha256(binary.read_bytes()).hexdigest(),'hardware_contacted':False},indent=2)+'\n')
-print('\n'.join([l for l in result.stdout.splitlines() if l.startswith('PANEL')]+result.stdout.splitlines()[-2:]));print(result.stderr)
+print('\n'.join([l for l in result.stdout.splitlines() if l.startswith(('PANEL','JOG'))]+result.stdout.splitlines()[-2:]));print(result.stderr)
 assert unchanged,'Compiler inputs changed during run'
 sys.exit(result.returncode)

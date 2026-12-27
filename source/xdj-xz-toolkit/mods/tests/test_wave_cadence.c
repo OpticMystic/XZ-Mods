@@ -45,7 +45,10 @@ static unsigned checks,failures,frames,exact_frames;
 static int max_source_error,max_lane_offset,max_delta_error;
 static const char *output;
 static void check(int good,const char *what){checks++;if(!good){if(failures++<12)fprintf(stderr,"RED %s time=%llu effective=%d\n",what,(unsigned long long)fake_us,effective);}}
-static int source_at(int d,uint32_t at){return (int)(192000000LL/originals[d]+(int64_t)(int32_t)(at-1000)*effective/originals[d]);}
+/* A deck moved by hand: its position (ms) at a time (us), instead of steady play. */
+static double (*hand)(double us);
+static int hand_manual,hand_extra; /* stock's jog-touch flag; DECK 3/4: 1 held, 2 held with the speed not known yet */
+static int source_at(int d,uint32_t at){if(hand)return (int)hand(at*1000.);return (int)(192000000LL/originals[d]+(int64_t)(int32_t)(at-1000)*effective/originals[d]);}
 static int rate_at(int d){return (int)(1000000LL*effective/originals[d]);}
 static int rgb(unsigned c){return (int)(((c>>8)&0xf800)|((c>>5)&0x7e0)|((c>>3)&31));}
 static void attach(struct xz_shell_deck *k,int d){
@@ -60,6 +63,12 @@ static void publish_extra(uint32_t at){
   k->known=XZ_EXTRA_KNOWN(XZ_EXTRA_F_ELAPSED)|XZ_EXTRA_KNOWN(XZ_EXTRA_F_TIMELINE)|XZ_EXTRA_KNOWN(XZ_EXTRA_F_PLAYING)|XZ_EXTRA_KNOWN(XZ_EXTRA_F_TOTAL)|XZ_EXTRA_KNOWN(XZ_EXTRA_F_BPM)|XZ_EXTRA_KNOWN(XZ_EXTRA_F_TEMPO)|XZ_EXTRA_KNOWN(XZ_EXTRA_F_GRID)|XZ_EXTRA_KNOWN(XZ_EXTRA_F_WAVE)|XZ_EXTRA_KNOWN(XZ_EXTRA_F_TITLE);
   snprintf(k->title,sizeof k->title,"CADENCE");k->grid=producer_beats[i];k->grid_count=BEATS;k->wave=(struct xz_extra_wave){producer_peaks[i],COLS,COLS,765};
   k->timeline=(struct xz_extra_timeline){.source_frame=(uint64_t)k->elapsed_ms*48,.source_rate=48000,.at_ms=at,.rate_ppm=extra_moving?rate_at(d):0,.moving=extra_moving,.flags=7,.revision=at,.load_revision=1,.route_epoch=1,.transport_generation=1};
+  if(hand){
+   double here=hand(at*1000.+500.),before=hand(at*1000.-9500.);
+   k->timeline.source_frame=(uint64_t)llround(here*48);k->timeline.rate_ppm=(int32_t)((here-before)*100000.);
+   k->held_playing=k->platter_contact=hand_extra!=0;k->playing=!hand_extra;
+   if(hand_extra==2){k->timeline.flags=XZ_EXTRA_TIMELINE_MOTION;k->timeline.rate_ppm=0;}
+  }
  }
  sample.snapshot_revision++;sample.route_up=route_up;
 }
@@ -84,6 +93,10 @@ int xz_native_position_clock_read_timed(xz_arcade_memory_read r,void *p,unsigned
  c->position_ms=(uint32_t)source_at((int)d,at);c->speed=(float)rate_at((int)d)/1e6f;c->playing=native_moving;c->track=d+1;
  /* As the stock engine reports it: 44.1 kHz frames (the shell steps its position from these). */
  c->position_frames=(uint32_t)((uint64_t)c->position_ms*441u/10u);
+ if(hand){
+  /* Stock moves its position once per audio block: 64 frames (rbp main 0x109e0, PlayEngine::update). */
+  const double block=64000000./44100.;c->position_frames=(uint32_t)(hand(floor((double)fake_us/block)*block)*44.1);
+  c->manual=hand_manual;c->playing=native_moving&&!hand_manual;}
  if(native_ok&&stamp)c->position_observed_begin_us=c->position_observed_end_us=stamp(clock_ctx);
  return native_ok;
 }
@@ -96,7 +109,7 @@ void xz_shell_model_set_stems(struct xz_shell_model_storage *s,int d,const struc
 unsigned xz_shell_model_refresh(struct xz_shell_model *m,struct xz_shell_model_storage *s,xz_shell_read_fn r,uint32_t at){
  (void)s;(void)r;fake_us+=(unsigned)model_cost*1000u;memset(m,0,sizeof *m);m->clock_ms=at;
  for(int d=0;d<2;d++){
-  m->deck[d]=(struct xz_shell_deck){.known=K(LOADED)|K(ELAPSED)|K(PLAYING),.loaded=!unloaded,.playing=native_moving,.elapsed_ms=source_at(d,at),.elapsed_at_ms=at};attach(&m->deck[d],d);
+  m->deck[d]=(struct xz_shell_deck){.known=K(LOADED)|K(ELAPSED)|K(PLAYING),.loaded=!unloaded,.playing=native_moving&&!hand_manual,.elapsed_ms=source_at(d,at),.elapsed_at_ms=at};attach(&m->deck[d],d);
  }
  return 0;
 }
@@ -119,6 +132,7 @@ int fixture_render_frame(struct xz_shell *u,const struct xz_shell_model *m,uint1
 }
 static void reset(void){
  memset(&model,0,sizeof model);memset(&sample,0,sizeof sample);memset(position,0,sizeof position);memset(motion,0,sizeof motion);
+ hand=NULL;hand_manual=hand_extra=0;memset(native_contact_down,0,sizeof native_contact_down);
  memset(&handoff,0,sizeof handoff);memset(&caution_state,0,sizeof caution_state);memset(&step,0,sizeof step);
  memset(wave_job,0,sizeof wave_job);extra_reset();xz_shell_init(&shell);shell.play_decks=4;shell.zoom=6;
  guards=1u<<G_CLOCK;enabled=interface_modern=1;dirty_flag=1;owns_flag=0;refreshed=0;follow_bits=0;last_drawn_ms=last_refresh_ms=0;
@@ -221,6 +235,72 @@ static void panel_cadence(void){
   check(worst<=2.,"DECK 1/2 step stays within 2 ms of the scan-out interval across a 3-frame refresh cycle");
  }
 }
+/* ---- the jog ----
+   Every case plays on the 61.58 Hz panel at 0 % (deck 1 of the pair: 1 ms of track a ms), then the hand acts at
+   HAND_US. The lane must show where the track is at the scan-out: no step when the jog takes the deck or gives it
+   back, no run past a turn, and exact at rest. */
+#define HAND_US 3000000.
+static double after(double us){return (us-HAND_US)/1000.;} /* ms since the hand acted */
+static double at_play(double us){return 6000+after(us);}
+static double hand_nudge(double us){double t=after(us);return at_play(us)+(t<0?0:t<900?.06*t:54);}
+static double hand_scratch(double us){double t=after(us);return t<0?at_play(us):6000+100*sin(2*M_PI*t/1000.)*1000./(2*M_PI*100);}
+static double hand_hold(double us){double t=after(us);return t<0?at_play(us):6000;}
+static double hand_reverse(double us){double t=after(us);return t<0?at_play(us):6000-t;}
+static double hand_release(double us){double t=after(us);return t<0?6000:6000+t;}
+static double hand_loop(double us){double t=after(us);return t<0?at_play(us):6000+fmod(1.05*t,250.);}
+struct jog_result { double step,error,back,rest; };
+/* A frame every blank from 1 s before the hand to 1.4 s after. ticks: jog counts every so many ms (0 none). contact
+   from/to: the platter is touched (ms since the hand). */
+static struct jog_result jog_run(const char *name,double (*path)(double),unsigned ticks,double from,double to,int deck,double watch_from,double watch_to){
+ static const unsigned late[]={300,900,2100,300,1500,600,3000};
+ struct jog_result r={0};double last=0,last_want=0,next=0;int have=0,touched=0;
+ reset();hand=path;panel_us=16240;read_cost[0]=read_cost[1]=model_cost=1;effective=12000;
+ for(unsigned i=0;;i++){
+  uint64_t blank=(123+(uint64_t)i)*panel_us;double t=after((double)blank);if(t>1400)break;
+  fake_us=blank+late[i%7];
+  int touch=t>=from&&t<to;hand_manual=touch;hand_extra=touch?(t<from+40?2:1):0;
+  if(touch!=touched){for(int d=0;d<2;d++)xz_shell_runtime_native_contact(d,(uint32_t)(fake_us/1000u),touch);touched=touch;}
+  if(ticks&&t>=next&&t<900){for(int d=0;d<2;d++)xz_shell_runtime_native_input(d,(uint32_t)(fake_us/1000u));next+=ticks;}
+  paint();
+  double got=xz_shell_elapsed_precise(&model,deck),want=path((double)model.clock_ms*1000.);
+  if(have&&t>=watch_from&&t<watch_to){
+   double step=fabs(got-last-(want-last_want)),error=fabs(got-want);
+   if(fabs(want-last_want)>100||step>200)step=0; /* the loop's own jump */
+   if(step>r.step)r.step=step;
+   if(error>r.error&&error<200)r.error=error;
+   if(last-got>r.back)r.back=last-got;
+   r.rest=error;
+  }
+  last=got;last_want=want;have=1;
+ }
+ panel_us=0;
+ printf("JOG %-8s deck=%d worst_step_error_ms=%.1f worst_position_error_ms=%.1f largest_step_back_ms=%.1f last_error_ms=%.2f\n",name,deck+1,r.step,r.error,r.back,r.rest);
+ return r;
+}
+static void jog_motion(void){
+ for(int deck=0;deck<4;deck+=2){
+  struct jog_result r;
+  if(!deck){
+   /* Counts 150 ms apart: the input window (120 ms) closes between them, so the jog takes and gives back the deck
+      again and again. */
+   r=jog_run("nudge",hand_nudge,150,1e9,1e9,deck,-200,1390);
+   check(r.step<=2.5&&r.error<=4,"NUDGE: the lane keeps moving evenly each time the jog takes and gives back the deck");
+   r=jog_run("loop",hand_loop,30,1e9,1e9,deck,60,890);
+   check(r.step<=16&&r.error<=26,"NUDGE in a loop: the speed survives the loop's jump");
+  }
+  r=jog_run("scratch",hand_scratch,0,0,1000,deck,120,990);
+  check(r.error<=12,"SCRATCH: the lane shows where the hand has the track, not a frame and a half behind");
+  check(r.step<=4,"SCRATCH: even steps through both turns");
+  r=jog_run("hold",hand_hold,0,0,1e9,deck,-200,1390);
+  check(r.back<=8,"HOLD: the forecast is taken back over several frames, not in one");
+  check(r.rest<=.6,"HOLD: at rest the lane is exact");
+  r=jog_run("reverse",hand_reverse,0,0,1e9,deck,150,1390);
+  check(r.error<=3&&r.step<=2.5,"REVERSE: the lane runs backwards at the scan-out position");
+  r=jog_run("release",hand_release,0,-500,0,deck,-100,1390);
+  check(r.back<=.5,"RELEASE: the lane never steps back");
+  check(r.step<=18&&r.rest<=2.5,"RELEASE: play is picked up without a jump");
+ }
+}
 static void boundaries(void){
  effective=12000;reset();snapshot_cost=24;paint();
  check(sh_has(&model.deck[2],XZ_SHELL_F_PLAYBACK_RATE),"snapshot published during copy is aged against clocks sampled after copy");
@@ -279,7 +359,7 @@ int main(int argc,char **argv){
   printf("%s waveform retention checks=%u failures=%u\n",failures?"RED":"PASS",checks,failures);return !!failures;
  }
 
- if(argc>1)output=argv[1];temporal_frames();panel_cadence();boundaries();coarse_attribution();
+ if(argc>1)output=argv[1];temporal_frames();panel_cadence();jog_motion();boundaries();coarse_attribution();
  printf("%s cadence checks=%u failures=%u frames=%u exact_lane_frames=%u max_source_error_ms=%d max_impulse_offset_px=%d max_motion_delta_error_ms=%d\n",failures?"RED":"PASS",checks,failures,frames,exact_frames,max_source_error,max_lane_offset,max_delta_error);
  return !!failures;
 }
