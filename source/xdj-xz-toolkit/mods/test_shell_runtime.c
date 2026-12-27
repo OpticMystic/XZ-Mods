@@ -264,7 +264,7 @@ static void pushes(void) {
  r=xz_push_read(2,2);assert(r.phase==XZ_PUSH_NONE&&r.state==2);
  assert(xz_push_marked(XZ_PUSH_MARK_DOWN)&&xz_push_marked(XZ_PUSH_MARK_HELD)&&!xz_push_marked(0)&&!xz_push_marked(2)&&!xz_push_marked(3));
  /* A click acts on its release. */
- struct xz_shrt_push p={0,0};
+ struct xz_shrt_push p={0};
  assert(xz_shrt_push_event(&p,XZ_PUSH_DOWN)==-1&&xz_shrt_push_event(&p,XZ_PUSH_NONE)==-1);
  assert(xz_shrt_push_event(&p,XZ_PUSH_UP)==XZ_SHELL_ENCODER_PUSH);
  /* A hold acts once, at the hold; its release does nothing, never a click as well. */
@@ -276,7 +276,24 @@ static void pushes(void) {
     without its hold, nothing. */
  assert(xz_shrt_push_event(&p,XZ_PUSH_UP)==XZ_SHELL_ENCODER_PUSH);
  assert(xz_shrt_push_event(&p,XZ_PUSH_UP_HELD)==-1);
- puts("PASS encoder push: stock entry phases read once and written back; a click on its release, a hold once, never both");
+ /* Timed hold for a selector push swallowed on UiMain before stock's 500 ms timer: due once at 500 ms,
+    release after it is never a click, short release cancels the timer, explicit hold cancels the timer,
+    and 32-bit clock wrap works. */
+ memset(&p,0,sizeof p);
+ xz_shrt_push_press(&p,1000u);
+ assert(!xz_shrt_push_due(&p,1000u)&&!xz_shrt_push_due(&p,1499u));
+ assert(xz_shrt_push_due(&p,1500u)&&!xz_shrt_push_due(&p,2000u));
+ assert(xz_shrt_push_event(&p,XZ_PUSH_HOLD)==-1&&xz_shrt_push_event(&p,XZ_PUSH_UP)==-1);
+ xz_shrt_push_press(&p,3000u);
+ assert(!xz_shrt_push_due(&p,3200u)&&xz_shrt_push_event(&p,XZ_PUSH_UP)==XZ_SHELL_ENCODER_PUSH);
+ assert(!xz_shrt_push_due(&p,9000u));
+ xz_shrt_push_press(&p,4000u);
+ assert(xz_shrt_push_event(&p,XZ_PUSH_HOLD)==XZ_SHELL_ENCODER_HOLD&&!xz_shrt_push_due(&p,9000u));
+ assert(xz_shrt_push_event(&p,XZ_PUSH_UP)==-1);
+ xz_shrt_push_press(&p,UINT32_MAX-100u);
+ assert(!xz_shrt_push_due(&p,398u)&&xz_shrt_push_due(&p,399u)&&!xz_shrt_push_due(&p,500u));
+ assert(xz_shrt_push_event(&p,XZ_PUSH_UP)==-1);
+ puts("PASS encoder push: stock entry phases read once and written back; a click on its release, a hold once (direct or timed 500 ms), never both");
 }
 
 /* Holds of swallowed keys, timed with stock's KeyInput::getLongPressTime. */
