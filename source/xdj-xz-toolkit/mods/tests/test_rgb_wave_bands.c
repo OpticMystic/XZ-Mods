@@ -161,7 +161,8 @@ int main(void) {
 }
 
 /* layered_wave_source.c's prepared-stems lookup is not used here. */
-int xz_oc_bundle(const char *source, char *folder, size_t capacity) {
+struct xz_oc_open_options;
+int xz_oc_bundle_with(const char *source, char *folder, size_t capacity, const struct xz_oc_open_options *options) { (void)options;
     (void)source; (void)folder; (void)capacity;
     return -1;
 }

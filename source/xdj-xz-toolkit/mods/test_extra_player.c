@@ -47,7 +47,8 @@ static struct {
  int capture[2]; uint32_t captured_frames[2]; float captured[2][XZ_USB_BLOCK_FRAMES*2];
 } f;
 /* ui/layered_wave_source.c links the stem loader; the players read no stems. */
-int xz_oc_bundle(const char *source, char *folder, size_t capacity) { (void)source; (void)folder; (void)capacity; return -1; }
+struct xz_oc_open_options;
+int xz_oc_bundle_with(const char *source, char *folder, size_t capacity, const struct xz_oc_open_options *options) { (void)options; (void)source; (void)folder; (void)capacity; return -1; }
 static uint32_t now_ms(void);
 static uint32_t clock_ms = 1000;
 static int threaded_clock;

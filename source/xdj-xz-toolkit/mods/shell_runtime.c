@@ -1527,13 +1527,14 @@ static int resolve_three_band(const char *source, struct xz_wave_load *w, uint32
  return -1;
 }
 /* The stem layer for an absolute track path: the stick's stem map, then only the three PWV7 sections.
-   Falls back to the stem loader in layered_wave_source.c for a root this module does not index.
+   Falls back to the stem loader in layered_wave_source.c for a root this module does not index; that one may hash the
+   whole track, and asks cancelled meanwhile.
    split_ms: [0] bundle lookup, [1..3] drums, harmonics, vocal reads. */
-static int resolve_stems(const char *source, struct xz_wave_load *w, uint32_t split_ms[4]) {
+static int resolve_stems(const char *source, struct xz_wave_load *w, uint32_t split_ms[4], int (*cancelled)(void *), void *context) {
  char root[1024],folder[1024];const char *track;memset(split_ms,0,4*sizeof *split_ms);
  if(split_source(source,root,sizeof root,&track))return -1;
  int slot=analysis_slot(root);
- if(slot<0){uint64_t t=mono_us();int rc=xz_wave_load_stems(source,w);split_ms[0]=(uint32_t)((mono_us()-t)/1000u);return rc;}
+ if(slot<0){uint64_t t=mono_us();int rc=xz_wave_load_stems_with(source,w,cancelled,context);split_ms[0]=(uint32_t)((mono_us()-t)/1000u);return rc;}
  if(!analysis[slot].index)analysis_build(slot,"first_use");
  uint64_t t=mono_us();
  int found=!xz_shana_stems_find(analysis[slot].stems,track,folder,sizeof folder);
@@ -1581,9 +1582,10 @@ static void run_prefetch(int d, int slot, uint32_t id, uint64_t posted_us, const
  prefetch[d].track_id=id;prefetch[d].slot=slot;prefetch[d].media=*media;prefetch[d].signature=analysis[slot].signature;
  /* Optional stems are stage 1, after the first wave is posted. */
 }
-static struct xz_shell_column *stem_columns(const char *source, uint32_t *n, uint32_t *span, uint32_t split_ms[4]) {
+static struct xz_shell_column *stem_columns(const char *source, uint32_t *n, uint32_t *span, uint32_t split_ms[4],
+                                            int (*cancelled)(void *), void *context) {
  struct xz_wave_load w;*n=0;*span=0;
- if(resolve_stems(source,&w,split_ms))return NULL;
+ if(resolve_stems(source,&w,split_ms,cancelled,context))return NULL;
  uint32_t peak=band_peak(w.bands,w.count);
  struct xz_shell_column *c=bin_columns(w.bands,w.count,WAVE_SCROLL_CAP,peak,n);
  *span=(uint32_t)((uint64_t)w.count*1000u/PWV7_PER_SECOND);
@@ -1647,6 +1649,8 @@ static int wave_source_matches(int d,const struct wave_request *request,const ch
 static int wave_generation_current(int d,uint32_t gen) {
  pthread_mutex_lock(&mutex);int current=wave_job[d].wanted==gen;pthread_mutex_unlock(&mutex);return current;
 }
+struct wave_ticket { int deck; uint32_t gen; };
+static int wave_outdated(void *context) { const struct wave_ticket *t=context;return !wave_generation_current(t->deck,t->gen); }
 /* Worker. One step of deck d's job; returns 1 when the job is finished, 0 to come back at retry_at. */
 static int wave_step(int d, uint32_t gen, uint64_t requested_us, const struct wave_request *request, uint32_t *retry_ms) {
  struct xz126_deck_source s,after;
@@ -1728,7 +1732,8 @@ static int wave_step(int d, uint32_t gen, uint64_t requested_us, const struct wa
   uint64_t t0=mono_us();uint32_t n=0,span=0,split[4]={0,0,0,0},done_blocks=0,total_blocks=0;int prefetched=0,complete=0;
   struct xz_shell_column *stems=NULL;uint8_t *stems_valid=NULL;
   uint32_t prev_version=wave_job[d].stems_live_version;
-  if(!wave_job[d].prepared_checked){stems=stem_columns(s.path,&n,&span,split);wave_job[d].prepared_checked=1;if(stems)complete=1;}
+  struct wave_ticket ticket={d,gen};
+  if(!wave_job[d].prepared_checked){stems=stem_columns(s.path,&n,&span,split,wave_outdated,&ticket);wave_job[d].prepared_checked=1;if(stems)complete=1;}
   int live=stems?-1:live_stem_columns(d,s.path,&wave_job[d].stems_live_version,&stems,&stems_valid,&n,&span,&done_blocks,&total_blocks,&complete);
   /* Live stems on their way: poll for progressive blocks as they finish until complete. While the live waveform is
      switched on and no prepared stems were found, a deck 1/2 track keeps polling (a cheap version check, no USB I/O). */

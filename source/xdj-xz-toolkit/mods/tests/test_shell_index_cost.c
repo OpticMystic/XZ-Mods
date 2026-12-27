@@ -9,7 +9,8 @@ static uint64_t token_inspections, map_inspections;
 static size_t map_index(size_t index) { map_inspections++; return index; }
 #include "../shell_analysis.c"
 
-int xz_oc_bundle(const char *source,char *folder,size_t capacity) {
+struct xz_oc_open_options;
+int xz_oc_bundle_with(const char *source,char *folder,size_t capacity, const struct xz_oc_open_options *options) { (void)options;
     (void)source; (void)folder; (void)capacity; return -1;
 }
 

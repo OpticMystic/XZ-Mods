@@ -101,6 +101,12 @@ void xz_oc_assets_release_audio(struct xz_oc_assets *);
 /* Worker-only bundle lookup. A missing exact path falls back to the complete
  * source SHA-256; no stem audio is decoded. Conflicting identities are refused. */
 int xz_oc_bundle(const char *source, char *folder, size_t capacity);
+/* xz_oc_bundle for a load that may be superseded: options->cancelled (options may be NULL) is asked while the source is
+ * hashed, and ends the lookup with -1. defer_source_hash is not read. */
+int xz_oc_bundle_with(const char *source, char *folder, size_t capacity, const struct xz_oc_open_options *);
+/* Worker only: the SHA-256 of a whole file, from the cache every lookup shares when it was hashed before. 1, or 0 when it
+ * cannot be read or options->cancelled ended it. */
+int xz_oc_file_hash(const char *path, unsigned char sum[32], const struct xz_oc_open_options *);
 /* Invalidate cached CDJMODS/index.json (and source SHA-256 cache) entries whose path starts with
  * prefix (e.g. "/media/usb1/"), or all entries when prefix is NULL or empty. Worker/control threads only. */
 void xz_oc_index_cache_invalidate(const char *prefix);
@@ -133,6 +139,7 @@ int xz_oc_worker_schedule(void);
 /* A deck's stems are being opened (1, then 0). While any deck's are, xz_oc_stems_urgent() is 1 and the RAM copies of
  * the tracks (ram/cache.c) leave the stick to it, as they do while a stream builds its first seconds. */
 void xz_oc_stems_opening(int on);
+int xz_oc_stems_opening_held(void);
 int xz_oc_stems_urgent(void);
 
 struct xz_oc_stream;
@@ -175,8 +182,9 @@ struct xz_oc_stream *xz_oc_stream_open_live(const struct xz_oc_live *, uint32_t 
  * passes xz_oc_stream_mix4_trace the exact frame of that decode, so the stems are lined up from the file at the load
  * and never from played audio. Prepared OverCue sets only. Store only: no windows and no RAM copy of the files, so an
  * open costs the pool's share and little else; where the store is not built a mix waits as a prepared stream's does
- * with no window. */
-struct xz_oc_stream *xz_oc_stream_open_owned(const char *source, uint32_t rate, uint64_t deck_frames, int media, char *error, size_t capacity);
+ * with no window. cancelled (may be NULL) ends an open whose track left the deck, as in xz_oc_open_options. */
+struct xz_oc_stream *xz_oc_stream_open_owned(const char *source, uint32_t rate, uint64_t deck_frames, int media, char *error, size_t capacity,
+                                             int (*cancelled)(void *), void *context);
 /* Seconds of built store ahead of the playhead before a live stream's stems switch in. Prepared stems use one
  * second; a provider slower than playback would otherwise switch them in and out several times a second. */
 #define XZ_OC_LIVE_LEAD_S 4u

@@ -31,7 +31,9 @@ PAGE_BYTES = 131072
 MAX_PAGES = 4096
 MAX_FRAMES = MAX_PAGES * PAGE_BYTES // 4
 MAX_COMPRESSED = PAGE_BYTES + 4096  # overcue_file.c's compressed page buffer
-MAX_JSON = 4 * 1024 * 1024
+MAX_JSON = 4 * 1024 * 1024  # manifests and role results
+# index.json may grow to what the XDJ-XZ reads (overcue_file.c XZ_OC_DOCUMENT_MAX, shell_analysis.c INDEX_CAP): about
+# 9,000 tracks. OverCue firmware before 0.14.0 on a CDJ-3000 reads 4 MiB; FORMAT.md allows a larger index.
 MAX_INDEX_JSON = 16 * 1024 * 1024
 INDEX_SCHEMA = "overcue-index/1"
 MANIFEST_SCHEMA = "overcue-stems/4"
@@ -48,7 +50,6 @@ SAMPLE_RATES = tuple(sorted(PROFILES))
 DEFAULT_SAMPLE_RATE = 44100
 UNLABELLED_RATE = 96000  # an index entry or manifest without sample_rate
 WRITER = "XZ Mods"
-AAC_SUFFIXES = ("m4a", "mp4", "aac")
 REFUSAL = "OverCue already prepared this track. XZ Mods left it unchanged."
 ID_TAKEN = ("Another OverCue entry already uses this track id from the exported library for a different file. "
             "XZ Mods left it unchanged.")
@@ -269,11 +270,11 @@ def merge(index, track_id, entry, replaceable):
     if not stale and key in index.get(table, {}):
         # Same bundle and path. The entry is current when it also names this file's fingerprint: a retagged file
         # keeps its audio, path and id but not its SHA-256, and the player refuses stems whose entry names the old
-        # one. An entry of an older XZ Mods has no size (source_size) and gets it. Only an entry for our own bundle
-        # is rewritten; another writer's stays as it is.
-        same = (index[table][key].get("source_sha256") == entry.get("source_sha256")
-                and entry.get("source_size") in (None, index[table][key].get("source_size")))
-        if same or not replaceable(entry["bundle"]):
+        # one. An entry of an earlier version that lacks the file's size gets it. Only an entry for our own bundle is
+        # rewritten; another writer's stays as it is.
+        old, size = index[table][key], entry.get("source_size")
+        if ((old.get("source_sha256") == entry.get("source_sha256") and size in (None, old.get("source_size")))
+                or not replaceable(entry["bundle"])):
             return None, False
     _require_replaceable(index, stale, entry["file_path"], replaceable)
     merged = copy.deepcopy(index)
@@ -281,6 +282,52 @@ def merge(index, track_id, entry, replaceable):
         del merged[name][entry_key]
     merged.setdefault(table, {})[key] = entry
     return merged, bool(stale)
+
+
+_SIZELESS = set()  # entries add_source_sizes could not complete, not looked at again for every track of a batch
+
+
+def _unchanged_size(usb_root, stems, entry):
+    """Size of the file an XZ Mods entry was made from, or None when that is not certain without reading it whole:
+    the bundle's manifest names the entry's fingerprint, and the file was not modified after that manifest was written."""
+    bundle, file_path = entry.get("bundle"), entry.get("file_path")
+    if not isinstance(file_path, str) or not file_path.startswith("/Contents/") or not owned_by_xz_mods(stems, bundle):
+        return None
+    try:
+        path = cache._regular(stems / bundle / "overcue-manifest.json")
+        source = _parse_json(_read_bytes(path, "manifest"), "manifest").get("source")
+        track = cache._regular(cache._safe_path(Path(usb_root) / file_path.lstrip("/"))).stat()
+        if (not isinstance(source, dict) or source.get("sha256") != entry["source_sha256"]
+                or track.st_mtime_ns > path.stat().st_mtime_ns):
+            return None
+        return track.st_size or None
+    except (OSError, ValueError):
+        return None
+
+
+def add_source_sizes(usb_root, stems, index, job, skip=None):
+    """Give XZ Mods entries written before source_size existed their size; return how many got one.
+
+    One entry without a size is enough to make the player read a whole track (5-30 s) on every load of a track that has
+    no stems: any entry could name its content. Entries of other writers are never touched.
+    """
+    missing = [entry for name in ("tracks", "tracks_onelibrary") for entry in index.get(name, {}).values()
+               if entry is not skip and entry.get("source_sha256") and "source_size" not in entry]
+    added = 0
+    for number, entry in enumerate(missing):
+        job.check()
+        key = (str(stems), entry.get("bundle"), entry.get("file_path"), entry["source_sha256"])
+        if key in _SIZELESS:
+            continue
+        if number % 100 == 0:
+            job.progress("verify", "Adding track sizes to the stem index", pct=round(100 * number / len(missing), 1))
+        size = _unchanged_size(usb_root, stems, entry)
+        if size is None:
+            _SIZELESS.add(key)
+        else:
+            entry["source_size"] = size
+            added += 1
+    return added
 
 
 def check_writable(usb_root, file_path, track_id):
@@ -498,9 +545,6 @@ def source_record(file_path, source_sha256, source_codec, source=None):
     source = source or {}
     record = {"file_path": file_path, "sha256": source_sha256, "codec": source_codec,
               "sample_rate": int(source.get("sample_rate") or 44100)}
-    if source_codec in AAC_SUFFIXES:
-        # The stems keep the encoder's delay, as all four decks of the player do: nothing is trimmed or padded.
-        record.update(codec="aac", aac={"timeline": "player"})
     mp3 = source.get("mp3")
     if source_codec == "mp3" and isinstance(mp3, dict):
         record["mp3"] = {"lame_tag": bool(mp3.get("lame_tag")), "delay_frames": int(mp3.get("delay_frames", 0)),
@@ -586,7 +630,8 @@ def copy_with_progress(pairs, job, block=1024 * 1024):
 
 def publish(usb_root, file_path, track_id, source_sha256, source_codec, roles_dir, separation, version, job, page_python=None,
             source=None):
-    """``source`` describes the original file: ``{'sample_rate': int, 'mp3': helper mp3 object or None, 'size': bytes}``.
+    """``source`` describes the original file: ``{'sample_rate': int, 'mp3': helper mp3 object or None, 'size': int}``.
+    ``size`` is its length in bytes when ``source_sha256`` was taken; without it the index entry has no source_size.
 
     The roles' result.json sets the profile: 44.1 kHz roles (overcue_roles' default) become an OVPGZ004
     ``cdj2000-44k1/1`` bundle, 96 kHz roles the CDJ-3000 profile. 44.1 kHz needs FLAC pages (``page_python``).
@@ -609,7 +654,10 @@ def publish(usb_root, file_path, track_id, source_sha256, source_codec, roles_di
 def _publish(usb_root, file_path, track_id, source_sha256, source_codec, roles_dir, separation, version, job,
              packed=None, waves=None, source=None):
     """Pack, verify, and index one track. Returns the receipt fields shared by both entry points."""
+    explicit_no_size = isinstance(source, dict) and "size" in source and source["size"] is None
     source_size = (source or {}).get("size")
+    if source_size is not None and (type(source_size) is not int or source_size <= 0):
+        raise ValueError("Source size is invalid")
     source = source_record(file_path, source_sha256, source_codec, source)
     result, files = _read_roles(roles_dir)
     frames, headroom, rate = result["frames"], float(result["headroom_gain"]), result["sample_rate"]
@@ -710,12 +758,16 @@ def _publish(usb_root, file_path, track_id, source_sha256, source_codec, roles_d
             key = role.replace("-", "_")
             entry[key + "_sha256"] = pcm[role]
             entry[key + "_page_table_sha256"] = tables[role]
-        entry.update(source_sha256=source_sha256, separation=separation)
-        if type(source_size) is int and source_size > 0:
-            # With the size the player tells most other files apart from this one without reading them whole
-            # (overcue_file.c source_size_agrees, oc_index_may_match_hash). The SHA-256 stays the identity.
+        entry["source_sha256"] = source_sha256
+        if source_size is not None:
+            # The player compares a loaded file's size with these before it hashes the file to find stems by content.
             entry["source_size"] = source_size
+        entry["separation"] = separation
         merged, replaced = merge(index, track_id, entry, is_replaceable)
+        if merged is not None:
+            table, key = index_slot(track_id)
+            skip_entry = merged.get(table, {}).get(key) if explicit_no_size else None
+            add_source_sizes(usb_root, stems, merged, job, skip=skip_entry)
         v2 = cache._safe_path(mods / "index-v2")
         prepared_v2 = overcue_index_v2.prepare(merged if merged is not None else index) if v2.is_dir() else None
         if merged is not None:
@@ -728,8 +780,7 @@ def _publish(usb_root, file_path, track_id, source_sha256, source_codec, roles_d
             os.close(handle)
             pending = Path(pending)
             try:
-                limit = MAX_INDEX_JSON if raw_index and len(raw_index) > MAX_JSON else MAX_JSON
-                _write_json(pending, merged, compact=True, limit=limit)
+                _write_json(pending, merged, compact=True, limit=MAX_INDEX_JSON)
                 if prepared_v2 is not None:
                     overcue_index_v2.mark_pending(mods)
                 os.replace(pending, index_path)

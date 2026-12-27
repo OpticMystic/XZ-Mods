@@ -99,7 +99,7 @@ int main(int argc, char **argv) {
   assert(xz_extra_stems_set_mute(0, token, 2, 1));
   int64_t at = play(0, deck, 0, 1);
   /* Deck 1 loads the same length of track and uses its stems: there is room for one whole track and a floor. */
-  char error[160]; struct xz_oc_stream *one = xz_oc_stream_open_owned(track, 44100, frames, XZ_STEM_MEDIA_STOCK_GRID, error, sizeof error);
+  char error[160]; struct xz_oc_stream *one = xz_oc_stream_open_owned(track, 44100, frames, XZ_STEM_MEDIA_STOCK_GRID, error, sizeof error, NULL, NULL);
   assert(one); xz_oc_stream_engaged(one, 1);
   struct xz_oc_status o; int whole = 1; double since = now();
   do { at = play(0, deck, at, .1); s = look(0); whole &= s.store_held == 5 && s.store_grant == 5; xz_oc_stream_status(one, &o); }

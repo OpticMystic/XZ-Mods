@@ -26,7 +26,8 @@ void xz_extra_thread_place(const char *role) {
 void xz_xp_test_render_hook(void) {}
 extern const struct xz_xp_sink *xz_extra_decks_test_sink(void);
 void xz_log(const char *message) { (void)message; }
-int xz_oc_bundle(const char *source, char *folder, size_t capacity) { (void)source; (void)folder; (void)capacity; return -1; }
+struct xz_oc_open_options;
+int xz_oc_bundle_with(const char *source, char *folder, size_t capacity, const struct xz_oc_open_options *options) { (void)options; (void)source; (void)folder; (void)capacity; return -1; }
 
 struct xz_usb_transport { int unused; };
 static struct xz_usb_transport handle;

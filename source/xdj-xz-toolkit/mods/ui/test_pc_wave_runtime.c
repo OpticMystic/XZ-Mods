@@ -22,7 +22,7 @@ void xz_pc_wave_state(void){}
 int xz_read_memory(uint32_t address,void *out,size_t n){(void)address;(void)out;(void)n;usb_reads++;return -1;}
 int xz126_deck_source_read(xz126_read_fn r,void *c,uint32_t e,unsigned d,struct xz126_deck_source *s){(void)r;(void)c;(void)e;(void)d;(void)s;usb_reads++;return -1;}
 int xz_wave_load_three_band(const char *path,struct xz_wave_load *out){(void)path;(void)out;usb_loads++;return -1;}
-int xz_wave_load_stems(const char *path,struct xz_wave_load *out){(void)path;(void)out;usb_loads++;return -1;}
+int xz_wave_load_stems_with(const char *path,struct xz_wave_load *out,int (*cancelled)(void *),void *context){(void)cancelled;(void)context;(void)path;(void)out;usb_loads++;return -1;}
 void xz_wave_load_free(struct xz_wave_load *out){if(out->bands){free(out->bands);frees++;}memset(out,0,sizeof(*out));}
 void xz_log(const char *line){(void)line;}
 int xz_hook_arm(uint32_t a,const unsigned char guard[8],void *fn,void **old){(void)a;(void)guard;(void)fn;(void)old;return -1;}

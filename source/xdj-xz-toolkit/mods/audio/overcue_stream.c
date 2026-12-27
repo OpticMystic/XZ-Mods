@@ -446,8 +446,15 @@ static int onair_critical;
 /* Prepared streams needing urgent USB priority to prime <3 s on air or <2 s at cue (atomic).
    ram/cache.c pauses non-urgent bulk copy pieces while > 0, keeping playing consumer pieces flowing. */
 static int stems_urgent, stems_opening;
+static _Thread_local int stems_opening_self;
 int xz_oc_stems_urgent(void){return __atomic_load_n(&stems_urgent,__ATOMIC_RELAXED)>0||__atomic_load_n(&stems_opening,__ATOMIC_RELAXED)>0;}
-void xz_oc_stems_opening(int on){__atomic_add_fetch(&stems_opening,on?1:-1,__ATOMIC_RELAXED);}
+int xz_oc_stems_opening_held(void){return stems_opening_self>0;}
+void xz_oc_stems_opening(int on){
+    int delta=on?1:-1;
+    stems_opening_self+=delta;
+    if(stems_opening_self<0)stems_opening_self=0;
+    __atomic_add_fetch(&stems_opening,delta,__ATOMIC_RELAXED);
+}
 /* Worker, after alignment: the store asks the pool for room, slides its bubble after the playhead, builds a chunk. */
 static int flat_service(struct xz_oc_stream *s){
     if(!s->flat_policy||s->foreign||s->flat_failed)return 0;
@@ -1265,8 +1272,8 @@ static struct xz_oc_stream *stream_open_kind(const char *path,uint32_t rate,int 
     if(xz_oc_open_with(path,&s->assets,error,capacity,&options)){
         char declared[4096];
         if(cancelled&&cancelled(context)){free(s);return NULL;}
-        if(owned_media>=0||!xz_oc_bundle(path,declared,sizeof(declared))){free(s);return NULL;}
-        s->foreign=xz_foreign_open(path,error,capacity);if(!s->foreign){free(s);return NULL;}
+        if(owned_media>=0||!xz_oc_bundle_with(path,declared,sizeof(declared),&options)||(cancelled&&cancelled(context))){free(s);return NULL;}
+        s->foreign=xz_foreign_open_with(path,error,capacity,&options);if(!s->foreign){free(s);return NULL;}
     }
     s->role_count=s->foreign?xz_foreign_stem_count(s->foreign):3;
     s->source_rate=s->foreign?xz_foreign_rate(s->foreign):s->assets.sample_rate;
@@ -1294,10 +1301,11 @@ static struct xz_oc_stream *stream_open_kind(const char *path,uint32_t rate,int 
 static struct xz_oc_stream *stream_open_once(const char *path,uint32_t rate,char *error,size_t capacity,enum open_failure *failure,int (*cancelled)(void *),void *context){
     return stream_open_kind(path,rate,-1,0,error,capacity,failure,cancelled,context);
 }
-struct xz_oc_stream *xz_oc_stream_open_owned(const char *path,uint32_t rate,uint64_t deck_frames,int media,char *error,size_t capacity){
+struct xz_oc_stream *xz_oc_stream_open_owned(const char *path,uint32_t rate,uint64_t deck_frames,int media,char *error,size_t capacity,
+                                              int (*cancelled)(void *),void *context){
     enum open_failure failure;
     if(media<0||!deck_frames){snprintf(error,capacity,"Unsupported deck reader");return NULL;}
-    return stream_open_kind(path,rate,media,deck_frames,error,capacity,&failure,NULL,NULL);
+    return stream_open_kind(path,rate,media,deck_frames,error,capacity,&failure,cancelled,context);
 }
 struct xz_oc_stream *xz_oc_stream_open(const char *path,uint32_t rate,char *error,size_t capacity){
     enum open_failure failure;return stream_open_once(path,rate,error,capacity,&failure,NULL,NULL);

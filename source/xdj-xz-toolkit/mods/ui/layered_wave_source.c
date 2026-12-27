@@ -206,10 +206,12 @@ int xz_wave_load_three_band(const char *source,struct xz_wave_load *out){
  return 0;
 }
 
-int xz_wave_load_stems(const char *source,struct xz_wave_load *out){
+int xz_wave_load_stems(const char *source,struct xz_wave_load *out){return xz_wave_load_stems_with(source,out,NULL,NULL);}
+int xz_wave_load_stems_with(const char *source,struct xz_wave_load *out,int (*cancelled)(void *),void *context){
  memset(out,0,sizeof(*out));
  char folder[PATH_CAP],path[PATH_CAP];
- if(!source||xz_oc_bundle(source,folder,sizeof(folder)))return -1;
+ const struct xz_oc_open_options options={cancelled,context,0};
+ if(!source||xz_oc_bundle_with(source,folder,sizeof(folder),&options))return -1;
  /* Same order as the stem runtime and pad colours: drums, harmonics, vocals. */
  static const char *names[3]={"drums","harmonics","vocal"};
  uint8_t *parts[3]={0};uint32_t counts[3]={0};int rc=-1;

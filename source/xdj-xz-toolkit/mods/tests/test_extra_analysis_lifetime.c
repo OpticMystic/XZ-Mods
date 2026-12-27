@@ -22,7 +22,8 @@ static xz_usb_result flush_pcm(void *p,uint32_t e,int d,uint32_t *g){(void)p;(vo
 static xz_usb_result position_pcm(void *p,uint32_t e,xz_usb_position *o){(void)p;(void)e;memset(o,0,sizeof *o);return XZ_USB_AGAIN;}
 static xz_usb_result transition_pcm(void *p,uint32_t e,int d,uint32_t g,const float *s,uint32_t n,uint64_t a,uint32_t *v){(void)p;(void)e;(void)d;(void)g;(void)s;(void)n;(void)a;(void)v;return XZ_USB_AGAIN;}
 static int resolve_track(int source,uint32_t id,struct xz_extra_track *out){memset(out,0,sizeof *out);out->source=source;out->track_id=id;out->track_bpm_x100=12000;snprintf(out->path,sizeof out->path,"%s/44100.wav",media_dir);return 0;}
-int xz_oc_bundle(const char *s,char *f,size_t n){(void)s;(void)f;(void)n;return -1;}
+struct xz_oc_open_options;
+int xz_oc_bundle_with(const char *s,char *f,size_t n, const struct xz_oc_open_options *options) { (void)options;(void)s;(void)f;(void)n;return -1;}
 int main(int argc,char **argv){
  assert(argc==3);media_dir=argv[1];
  struct xz_xp_env env={.sink={NULL,link_id,submit_pcm,flush_pcm,position_pcm,transition_pcm},.now_ms=test_now,.resolve=resolve_track};
