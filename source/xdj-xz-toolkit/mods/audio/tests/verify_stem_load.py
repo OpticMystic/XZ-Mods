@@ -34,7 +34,7 @@ def build(cc, mods, main, binary, flags):
     folder.mkdir()
     (folder / 'stem_load_host.h').write_text(text.replace('#include "../', f'#include "{mods}/audio/').replace(f'{mods}/audio/../', f'{mods}/'))
     (folder / main).write_text((HERE / main).read_text().replace('#include "../../', f'#include "{mods}/'))
-    subprocess.run([*shlex.split(cc), '-std=gnu11', '-g', '-UNDEBUG', '-Wall', '-Wextra', '-Werror', '-Wno-misleading-indentation',
+    subprocess.run([*shlex.split(cc), '-std=gnu11', '-U_FORTIFY_SOURCE', '-g', '-UNDEBUG', '-Wall', '-Wextra', '-Werror', '-Wno-misleading-indentation',
                     '-Wno-unused-function', '-DMINIZ_NO_ARCHIVE_APIS', '-DMINIZ_NO_DEFLATE_APIS', *flags, str(folder / main),
                     *(str(mods / 'audio' / name) for name in AUDIO), *(str(mods / 'ram' / name) for name in RAM), str(mods / 'extra_stems.c'),
                     *(MACRO_WRAP if 'zig' in cc else WRAP), '-pthread', '-lm', '-o', str(binary)], check=True)
