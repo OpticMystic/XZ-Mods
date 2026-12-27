@@ -63,6 +63,8 @@ int xz_native_wave_finish_styled_after(struct xz_native_wave_pair *p,const struc
            declines still leaves stock's pixels untouched. */
         struct xz_wave_layout g;if(!xz_wave_layout_get(inline_rows,&g))return 0;
         size_t row_pixels=536*g.control_height;
+        struct wave_rows *own=wave_rows();if(!own)return 0;
+        uint16_t *rows=own->pixels;
         if(!render(context,rows,row_pixels*2,536,536,(int)g.control_height*2))return 0;
         if(!xz_wave_layout_pixels(saved.pixels,XZ_NATIVE_WAVE_PIXELS,536,inline_rows))return 0;
         memcpy(saved.pixels+536*g.control_y[0],rows,row_pixels*sizeof(*rows));
