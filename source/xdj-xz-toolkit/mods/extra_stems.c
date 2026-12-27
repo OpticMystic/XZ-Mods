@@ -273,8 +273,9 @@ static void *worker_main(void *unused) {
  (void)unused;
  if (xz_oc_worker_schedule()) say("stems: deck 3/4: background CPU assignment unavailable");
  int was = 0;
- while (__atomic_load_n(&running, __ATOMIC_ACQUIRE)) {
+ for (;;) {
   uint32_t ticket = xz_wake_ticket(&changed);
+  if (!__atomic_load_n(&running, __ATOMIC_ACQUIRE)) break;
   int on = __atomic_load_n(&enabled, __ATOMIC_ACQUIRE);
   if (was && !on) nap(20); /* a playing deck fades back to its track before the stems go */
   was = on;

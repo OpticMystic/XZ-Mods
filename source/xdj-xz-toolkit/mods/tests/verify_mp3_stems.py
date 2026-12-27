@@ -119,7 +119,7 @@ def make_wavs():
 
 
 # ---- builds ----
-flags = ['gcc', '-O1', '-g', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-UNDEBUG', '-Wno-misleading-indentation', '-pthread',
+flags = ['gcc', '-O1', '-U_FORTIFY_SOURCE', '-g', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-UNDEBUG', '-Wno-misleading-indentation', '-pthread',
          '-fno-sanitize-recover=all', '-fsanitize=' + args.sanitizer, '-DXZ_XP_TEST_RENDER_HOOK', '-DXZ_OC_FLAT_FLOOR=3',
          '-DMINIZ_NO_ARCHIVE_APIS', '-DMINIZ_NO_DEFLATE_APIS', '-fno-pie', '-no-pie',
          '-I' + str(ROOT), '-I' + str(ROOT / 'audio'), '-I' + str(ROOT / 'ram')]
@@ -128,7 +128,7 @@ TESTS = {
     'index': (['tests/test_mp3_index.c', *MEDIA], ['fread']),
     'claim': (['tests/test_load_claim.c', *MEDIA, 'ram/budget.c', 'extra_player.c', 'xz_thread.c', 'key/keyshift.c', 'key/music.c',
                'key/control.c', 'deck_select.c', 'anlz_extra.c', 'shell_analysis.c', 'ui/layered_wave_source.c', 'ui/layered_wave.c'],
-              ['xz_stem_media_open_why', 'xz_stem_media_open_indexed', 'xz_stem_media_read']),
+              ['xz_stem_media_open', 'xz_stem_media_open_indexed', 'xz_stem_media_read']),
     'worker': (['tests/test_stem_worker.c', *MEDIA, 'extra_stems.c', 'audio/overcue_file.c', 'audio/overcue_stream.c', 'audio/stem_pool.c',
                 'audio/foreign_stems.c', 'audio/vendor/miniz/miniz_tinfl.c', 'audio/vendor/sha256/sha256.c'], ['fread']),
     'budget': (['ram/test_budget.c', 'ram/budget.c'], []),

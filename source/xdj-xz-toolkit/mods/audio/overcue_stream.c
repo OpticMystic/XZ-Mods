@@ -955,8 +955,9 @@ static void diag_say(struct xz_oc_stream *s,int aligned){
 static void *stream_worker(void *context){
     struct xz_oc_stream *s=context;int aligned=0;struct worker_pace pace={0,0};
     if(xz_oc_worker_schedule()){__atomic_store_n(&s->state,XZ_OC_ERROR,__ATOMIC_RELEASE);return NULL;}
-    while(__atomic_load_n(&s->running,__ATOMIC_ACQUIRE)){
+    for(;;){
         pace.ticket=xz_wake_ticket(&s->wake);
+        if(!__atomic_load_n(&s->running,__ATOMIC_ACQUIRE))break;
         diag_say(s,aligned);
         if(gone_serve(s)){
             if(s->onair_flag){__atomic_sub_fetch(&onair_short,1,__ATOMIC_RELAXED);s->onair_flag=0;}
@@ -1232,8 +1233,9 @@ static void *stream_worker(void *context){
     if(s->critical_flag){__atomic_sub_fetch(&onair_critical,1,__ATOMIC_RELAXED);s->critical_flag=0;}
     if(s->urgent_flag){__atomic_sub_fetch(&stems_urgent,1,__ATOMIC_RELAXED);s->urgent_flag=0;}
     /* Stopped on an error: a stick that goes is still answered, by closing the files, until the stream closes. */
-    while(__atomic_load_n(&s->running,__ATOMIC_ACQUIRE)){
+    for(;;){
         pace.ticket=xz_wake_ticket(&s->wake);
+        if(!__atomic_load_n(&s->running,__ATOMIC_ACQUIRE))break;
         gone_serve(s);worker_rest(s,&pace,250u);
     }
     return NULL;

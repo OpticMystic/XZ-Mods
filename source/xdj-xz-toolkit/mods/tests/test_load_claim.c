@@ -13,13 +13,13 @@
 static atomic_uint opens, unclaimed, prepared, prepared_in_claim, reads, unclaimed_reads;
 static atomic_int loading, slow_ms;
 static void nap(int ms) { struct timespec t = {0, ms * 1000000L}; nanosleep(&t, NULL); }
-struct xz_stem_media *__real_xz_stem_media_open_why(const char *, int, int *);
-struct xz_stem_media *__wrap_xz_stem_media_open_why(const char *path, int untrimmed, int *why) {
+struct xz_stem_media *__real_xz_stem_media_open(const char *, int);
+struct xz_stem_media *__wrap_xz_stem_media_open(const char *path, int untrimmed) {
  atomic_fetch_add(&opens, 1);
  if (!xz_ram_track_load_window()) atomic_fetch_add(&unclaimed, 1);
  nap(atomic_load(&slow_ms));
  atomic_store(&loading, 1);
- return __real_xz_stem_media_open_why(path, untrimmed, why);
+ return __real_xz_stem_media_open(path, untrimmed);
 }
 /* The cue pre-read (cue_preread.h) opens its reader on the same thread, after the load: its reads are not the load's. */
 struct xz_media_index;
