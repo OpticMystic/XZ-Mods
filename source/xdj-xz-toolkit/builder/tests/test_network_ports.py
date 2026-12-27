@@ -72,7 +72,7 @@ class NetworkPortsTest(unittest.TestCase):
         header = (TOOLKIT / "mods/network/ports.h").read_text(encoding="utf-8")
         ports = {name: int(value) for name, value in re.findall(r"#define (XZ_PORT_\w+)\s+(\d+)", header)}
         self.assertEqual(ports, {"XZ_PORT_RECEIVER": 46705, "XZ_PORT_DISCOVERY": 46706, "XZ_PORT_TRANSFER": 46708,
-                                 "XZ_PORT_UPDATE": 46709, "XZ_PORT_SCREEN": 46710})
+                                 "XZ_PORT_UPDATE": 46709, "XZ_PORT_SCREEN": 46710, "XZ_PORT_DEV_BRIDGE": 46711})
         for port in ports.values():
             self.assertFalse(50000 <= port <= 50059)
             self.assertLess(port, 49152)

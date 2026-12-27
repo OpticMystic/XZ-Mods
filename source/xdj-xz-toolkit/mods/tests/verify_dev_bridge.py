@@ -1,0 +1,855 @@
+#!/usr/bin/env python3
+"""The developer bridge (dev_bridge.h) end to end on a Linux host: the real bridge code in a stand-in player
+(test_dev_bridge_player.c), driven by the real client, tools/xz_hw_test.py.
+
+  off        no token, or a bad one: the process makes no socket and no thread, ever
+  auth       a wrong token gets nothing, on any command; other interfaces and subnets are not served
+  commands   screen, keys, jog, touch, logs, recordings, status
+  reload     library and image: upload, restart, and the way back from every kind of bad build
+  mutants    each guard and feature is broken in a copy of the sources, and the test named for it must fail
+
+Usage: python verify_dev_bridge.py [--skip-mutants] [--library libxz-mods-development.so] [TEST ...]
+"""
+import argparse
+import concurrent.futures
+import hashlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import unittest
+import wave
+
+TESTS = Path(__file__).resolve().parent
+MODS = TESTS.parent
+CLIENT = MODS.parents[2] / 'tools' / 'xz_hw_test.py'
+sys.path.insert(0, str(CLIENT.parent))
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location('xz_hw_test', CLIENT)
+hw = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(hw)
+
+TOKEN = 'correct-horse-battery-staple'
+FLAGS = ['-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-DXZ_DEV_BRIDGE_TEST', '-DXZ_BENCH_KEYS_NO_RUNTIME',
+         '-DXZ_BENCH_SOCKET_PATH="/tmp/xzdev-no.sock"']
+SANITIZERS = {'plain': [], 'asan': ['-fsanitize=address,undefined', '-fno-sanitize-recover=all'], 'tsan': ['-fsanitize=thread']}
+SOURCES = ['dev_bridge.c', 'dev_bridge_runtime.c', 'xz_bench_control.c', 'bench_keys.c', 'xz_thread.c', 'sdk/xz_sdk_sha256.c']
+STICK = 'media/usb1/sda1'
+mods = MODS            # the tree under test: a mutant's copy while one runs
+folder = None
+
+
+def gcc(*arguments):
+    done = subprocess.run(['gcc', *map(str, arguments)], capture_output=True, text=True)
+    if done.returncode:
+        raise RuntimeError(done.stderr[-3000:])
+
+
+def build(name, *arguments):
+    """One compile per name and tree; the parallel runs share the folder."""
+    target = Path(folder) / f'{mods.parent.name}-{name}'
+    if not target.exists():
+        part = target.with_name(f'{target.name}.{os.getpid()}')
+        gcc(*FLAGS, *arguments, '-pthread', '-o', part)
+        part.replace(target)
+    return target
+
+
+def library(name='base', fault=0):
+    return build(f'{name}-{fault}.so', f'-DBUILD="{name}"', f'-DFAULT={fault}', '-fPIC', '-shared', '-fvisibility=hidden',
+                 mods / 'tests/test_dev_bridge_player.c', *(mods / s for s in SOURCES))
+
+
+def program(kind='shell'):
+    """rbp: 'shell' takes the bridge through LD_PRELOAD as on the unit; the sanitizer builds have it linked in."""
+    linked = [] if kind == 'shell' else [*SANITIZERS[kind], mods / 'tests/test_dev_bridge_player.c', *(mods / s for s in SOURCES)]
+    return build(f'rbp-{kind}', *linked, mods / 'tests/test_dev_bridge_rbp.c')
+
+
+TOOLS = {
+    'pidof': '''for p in /proc/[0-9]*; do case "$(readlink $p/exe 2>/dev/null)" in ROOT/root/pdj/rbp*) printf '%s ' "${p#/proc/}";; esac; done; echo''',
+    'edb_streamd': 'echo start >> ROOT/edb.log',
+    'losetup': '''case "$1" in "") echo "usage: losetup [-N]" >&2;; -d) rm -f ROOT/loop;; -e) for a; do image=$a; done
+[ "$(cat)" = image-key ] || exit 1; printf %s "$image" > ROOT/loop;; *) exit 1;; esac''',
+    'mount': 'for a; do to=$a; done; tar -xf "$(cat ROOT/loop)" -C "$to" 2>/dev/null',
+    'umount': 'rm -rf "$1"/*',
+}
+# What the image's loader leaves behind on a cold start: its library in RAM and a wrapper in place of rbp that puts
+# rbp back and starts it with the library (orchestrator.sh, install_rbp_coldboot_wrapper).
+LOADER = '''#!/bin/sh
+[ -f "$1/autoexec.bin" ] || exit 1
+[ ! -f ROOT/tmp/xz_mod_applied ] || exit 0
+[ ! -f ./broken ] || exit 1
+cp ./libxz-mods.so ROOT/dev/shm/libxz-mods.so.next && mv -f ROOT/dev/shm/libxz-mods.so.next ROOT/dev/shm/libxz-mods.so || exit 1
+[ -f ROOT/root/pdj/rbp.elf ] || mv ROOT/root/pdj/rbp ROOT/root/pdj/rbp.elf
+printf '%s\\n' '#!/bin/sh' 'mv -f ROOT/root/pdj/rbp.elf ROOT/root/pdj/rbp' 'export LD_PRELOAD=ROOT/dev/shm/libxz-mods.so XZ_MODS_USB=/STICK' 'exec ./rbp "$@"' > ROOT/root/pdj/rbp.new
+chmod 755 ROOT/root/pdj/rbp.new && mv -f ROOT/root/pdj/rbp.new ROOT/root/pdj/rbp
+echo image > ROOT/tmp/xz_mod_applied
+'''.replace('STICK', STICK)
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(('127.0.0.1', 0))
+        return s.getsockname()[1]
+
+
+class Unit:
+    """A unit's file system in a folder, and the player running in it."""
+
+    def __init__(self, token=TOKEN, kind='shell', build='base', interface='lo', health=6, usb='/' + STICK):
+        self.root = Path(tempfile.mkdtemp(prefix='unit-', dir=folder))
+        self.port, self.kind, self.process = free_port(), kind, None
+        for name in ('dev/shm', 'root/pdj', 'tmp', 'usr/bin', 'usr/local/pdj', f'{STICK}/VJTOOLS', f'{STICK}/XZ_RUNTIME', f'{STICK}/PIONEER REC'):
+            (self.root / name).mkdir(parents=True)
+        for name, text in TOOLS.items():
+            tool = self.root / 'usr/bin' / name
+            tool.write_text('#!/bin/sh\n' + text.replace('ROOT', str(self.root)) + '\n')
+            tool.chmod(0o755)
+        (self.root / 'usr/local/pdj/aes256.key').write_text('image-key')
+        shutil.copy2(program(kind), self.root / 'root/pdj/rbp')
+        if kind == 'shell':
+            shutil.copyfile(library(build), self.ram)
+        self.frame = bytes((i * 7 + i // 1664) & 255 for i in range(1664 * 960))
+        (self.root / 'dev/fb0').write_bytes(self.frame)
+        (self.stick / 'XZ_RUNTIME/session.txt').write_text('session line\n' * 9000)
+        if token is not None:
+            (self.stick / 'VJTOOLS/dev-bridge.token').write_text(token)
+        self.env = {**os.environ, 'XZDEV_TEST_ROOT': str(self.root), 'XZDEV_TEST_PORT': str(self.port), 'XZDEV_TEST_INTERFACE': interface,
+                    'XZDEV_TEST_HEALTH': str(health), 'XZ_MODS_ENABLE': '1', 'XZ_MODS_USB': usb}
+
+    stick = property(lambda self: self.root / STICK)
+    ram = property(lambda self: self.root / 'dev/shm/libxz-mods.so')
+    own = property(lambda self: self.root / 'dev/shm/xz-dev-bridge')
+
+    def start(self):
+        env = dict(self.env)
+        if self.kind == 'shell':
+            env['LD_PRELOAD'] = str(self.ram)
+        # An open file the player's stock code would leave inheritable.
+        device = os.open(self.root / 'stock-device', os.O_CREAT | os.O_RDWR)
+        os.set_inheritable(device, True)
+        fixed = ['setarch', '-R'] if self.kind == 'tsan' else []
+        self.process = subprocess.Popen([*fixed, './rbp', '-r', '-h two words'], cwd=self.root / 'root/pdj', env=env, pass_fds=[device],
+                                        stdout=subprocess.DEVNULL, stderr=open(self.root / 'stderr', 'wb'))
+        os.close(device)
+        self.wait(lambda: 'start ' in self.text('calls.log') or self.process.poll() is not None, 'the player to start')
+        return self
+
+    def wait(self, true, what, seconds=30):
+        end = time.monotonic() + seconds
+        while not true():
+            if time.monotonic() > end:
+                raise AssertionError(f'waited {seconds} s for {what}\n' + self.text('stderr')[-3000:] + self.text('dev/shm/xz-dev-bridge/reload.log')[-3000:])
+            time.sleep(0.02)
+
+    def listening(self):
+        self.wait(lambda: 'DEV_BRIDGE_LISTENING' in self.text('dev/shm/xz-mods.log'), 'the port')
+        return self
+
+    def text(self, name):
+        try:
+            return (self.root / name).read_text(errors='replace')
+        except OSError:
+            return ''
+
+    def bridge(self, token=TOKEN):
+        return hw.Bridge('127.0.0.1', token, self.port, 10)
+
+    def client(self, *arguments, token=TOKEN):
+        return subprocess.run([sys.executable, str(CLIENT), '--host', '127.0.0.1', '--port', str(self.port), *map(str, arguments)],
+                              capture_output=True, env={**os.environ, 'XZ_DEV_TOKEN': token}, cwd=self.root, timeout=120)
+
+    def pids(self):
+        return [int(p) for p in subprocess.run([str(self.root / 'usr/bin/pidof')], capture_output=True, text=True).stdout.split()]
+
+    def end(self):
+        """An orderly end, through xz_dev_bridge_stop. Its exit code, with a sanitizer's verdict in it."""
+        code = None
+        if self.process:
+            if self.process.poll() is None:
+                self.process.terminate()
+                try:
+                    self.process.wait(20)
+                except subprocess.TimeoutExpired:
+                    self.process.kill()
+                    self.process.wait()
+                    code = 'did not stop'
+            code = code or self.process.returncode
+        for _ in range(3):
+            for pid in self.pids():
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+        self.process = None
+        return code
+
+
+class Case(unittest.TestCase):
+    def unit(self, **options):
+        u = Unit(**options)
+        self.addCleanup(u.end)
+        return u.start()
+
+    def on(self, **options):
+        return self.unit(**options).listening()
+
+    def refused(self, status, call, *arguments, **options):
+        with self.assertRaises(hw.Refused) as caught:
+            call(*arguments, **options)
+        self.assertEqual(caught.exception.status, status, caught.exception)
+        return caught.exception
+
+
+class Off(Case):
+    """The security invariant: without a valid token on the stick there is no bridge."""
+
+    def assert_off(self, u):
+        time.sleep(1.2)
+        self.assertIsNone(u.process.poll(), u.text('stderr'))
+        calls = u.text('calls.log')
+        self.assertIn('start 0\n', calls)
+        self.assertNotIn('socket', calls)            # not one socket() call since the process began
+        self.assertNotIn('gate', calls)              # the interface thread's tick stays off
+        tasks = os.listdir(f'/proc/{u.process.pid}/task')
+        self.assertEqual(len(tasks), 2, 'main and the stand-in\'s interface thread only')
+        links = [os.readlink(f'/proc/{u.process.pid}/fd/{n}') for n in os.listdir(f'/proc/{u.process.pid}/fd')]
+        self.assertFalse([x for x in links if x.startswith('socket:')])
+        self.assertFalse(u.own.exists())
+        with socket.socket() as s:
+            self.assertNotEqual(s.connect_ex(('127.0.0.1', u.port)), 0)
+        self.assertEqual(u.end(), 0)
+
+    def test_no_token(self):
+        self.assert_off(self.unit(token=None))
+
+    def test_bad_tokens(self):
+        for token in ('', 'fifteen-chars-x', 'x' * 129, 'sixteen chars and spaces', '\n' * 40):
+            with self.subTest(token=token):
+                self.assert_off(self.unit(token=token))
+
+    def test_not_a_stick(self):
+        for usb in ('/tmp', '/media/usb3/sda1', '/media/usb1/sda1/..', ''):
+            with self.subTest(usb=usb):
+                self.assert_off(self.unit(usb=usb))
+
+    def test_token_added_later(self):
+        u = self.unit(token=None)
+        (u.stick / 'VJTOOLS/dev-bridge.token').write_text(TOKEN)
+        self.assert_off(u)
+
+    def test_token_removed(self):
+        u = self.on()
+        with u.bridge() as b:
+            b.status()
+        (u.stick / 'VJTOOLS/dev-bridge.token').unlink()
+        u.wait(lambda: 'port closed' in u.text('dev/shm/xz-mods.log') and len(os.listdir(f'/proc/{u.process.pid}/task')) == 2, 'the bridge to end', 5)
+        with socket.socket() as s:
+            self.assertNotEqual(s.connect_ex(('127.0.0.1', u.port)), 0)
+        self.assertTrue(u.text('calls.log').endswith('gate 0\n'))
+
+    def test_token_changed(self):
+        u = self.on()
+        with u.bridge() as b:
+            b.status()
+            (u.stick / 'VJTOOLS/dev-bridge.token').write_text(TOKEN + '-new')
+            with self.assertRaises(OSError):
+                b.status()                            # an open connection does not outlive its token either
+        u.wait(lambda: 'port closed' in u.text('dev/shm/xz-mods.log'), 'the bridge to end', 5)
+
+
+class Auth(Case):
+    def raw(self, u, data, half_close=True):
+        with socket.create_connection(('127.0.0.1', u.port), 10) as s:
+            s.sendall(data)
+            if half_close:
+                s.shutdown(socket.SHUT_WR)
+            answer = b''
+            while part := s.recv(65536):
+                answer += part
+            return answer
+
+    @staticmethod
+    def request(command, token, payload=b'', magic=b'XZDV', version=1, flags=0, length=None):
+        return struct.pack('<4sHHIIQ', magic, version, command, 77, flags, len(payload) if length is None else length) + token.ljust(128, b'\0') + payload
+
+    def test_every_command(self):
+        u = self.on()
+        payloads = {hw.OP: struct.pack('<II4i', 27, 4, 0x4101, 0x10, 1, 0), hw.TAP: struct.pack('<HHI', 1, 1, 10), hw.GET: b'session',
+                    hw.OTA_PUT: struct.pack('<II', 1, 0) + bytes(32 + 5000), hw.OTA_APPLY: struct.pack('<II', 1, 1) + bytes(32)}
+        good = TOKEN.encode()
+        for command in range(1, 9):
+            token = [b'', b'wrong-token-wrong-token', good[:-1], good + b'x', good.upper(), b'X' + good[1:], b'\xff' * 128][command % 7]
+            with self.subTest(command=command, token=token):
+                answer = self.raw(u, self.request(command, token, payloads.get(command, b'')))
+                self.assertEqual(answer, struct.pack('<4sHHIiQ', b'XZDR', 1, command, 77, -13, 0))
+                with u.bridge() as b:                # the right one works, and clears the growing delay
+                    b.status()
+        self.assertEqual(u.text('input.log'), '')
+        self.assertFalse(u.own.exists())
+        self.assertNotIn(TOKEN, u.text('dev/shm/xz-mods.log'))
+
+    def test_not_this_protocol(self):
+        u = self.on()
+        good = TOKEN.encode()
+        self.assertEqual(self.raw(u, b'GET / HTTP/1.1\r\nHost: x\r\n\r\n' + b' ' * 200, False), b'')
+        self.assertEqual(self.raw(u, self.request(1, good, magic=b'XZDX')), b'')
+        self.assertEqual(self.raw(u, self.request(1, good, version=2)), b'')
+        self.assertEqual(self.raw(u, self.request(1, good)[:100]), b'')
+        for bad in (self.request(1, good, flags=1), self.request(0, good), self.request(9, good), self.request(1, good, b'x'),
+                    self.request(hw.OP, good, bytes(23)), self.request(hw.GET, good, length=256), self.request(hw.GET, good, length=1 << 63),
+                    self.request(hw.OTA_PUT, good, length=(512 << 20) + 41), self.request(hw.OTA_APPLY, good, bytes(41))):
+            answer = self.raw(u, bad, False)
+            self.assertEqual(struct.unpack_from('<i', answer, 12)[0], -22, bad[:24])
+        with u.bridge() as b:
+            b.status()
+
+    def test_silent_client(self):
+        u = self.on()
+        with socket.create_connection(('127.0.0.1', u.port), 10) as s:
+            began = time.monotonic()
+            self.assertEqual(s.recv(1), b'')
+            self.assertLess(time.monotonic() - began, 5)
+
+    def test_guessing_slows_down(self):
+        u = self.on()
+        began = time.monotonic()
+        for _ in range(3):
+            self.raw(u, self.request(1, b'wrong-token-wrong-token'))
+        self.assertGreater(time.monotonic() - began, 1.4)
+
+    def test_only_its_interface(self):
+        """Bound to another interface, the same port does not answer here."""
+        if not Path('/sys/class/net/eth0').exists():
+            self.skipTest('no second interface')
+        u = self.on(interface='eth0')
+        with socket.socket() as s:
+            self.assertNotEqual(s.connect_ex(('127.0.0.1', u.port)), 0)
+
+    def test_only_its_subnet(self):
+        import fcntl
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            address = struct.pack('<16sH2s4s8s', b'lo:7', socket.AF_INET, b'', socket.inet_aton('10.99.99.1'), b'')
+            try:
+                fcntl.ioctl(s, 0x8916, address)       # SIOCSIFADDR
+            except PermissionError:
+                self.skipTest('needs CAP_NET_ADMIN')
+        u = self.on()
+        b = hw.Bridge('10.99.99.1', TOKEN, u.port, 10)
+        with self.assertRaises(OSError):
+            b.status()                                # its source address is 10.99.99.1, lo's subnet is 127/8
+        with u.bridge() as b:
+            b.status()
+
+
+class Commands(Case):
+    def test_status(self):
+        u = self.on()
+        with u.bridge() as b:
+            s = b.status()
+        self.assertEqual((s['bridge'], s['pid'], s['stick'], s['interface_answers'], s['busy'], s['reload'], s['reload_running'], s['runtime']),
+                         (1, u.process.pid, '/' + STICK, True, False, None, False, {'build': 'base'}))
+
+    def test_screen(self):
+        u = self.on()
+        want = b''.join(u.frame[(y + 480) * 1664 + 16:(y + 480) * 1664 + 1616] for y in range(480))
+        with u.bridge() as b:
+            self.assertEqual(b.screen(), want)
+        for name in ('a.png', 'a.raw'):
+            done = u.client('screenshot', name)
+            self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual((u.root / 'a.raw').read_bytes(), want)
+        import zlib
+        data = (u.root / 'a.png').read_bytes()
+        self.assertEqual(data[:33], b'\x89PNG\r\n\x1a\n' + struct.pack('>I', 13) + data[12:16] + struct.pack('>IIBBBBB', 800, 480, 8, 2, 0, 0, 0) + data[29:33])
+        size, = struct.unpack_from('>I', data, 33)
+        rows = zlib.decompress(data[41:41 + size])
+        self.assertEqual(len(rows), 480 * 2401)
+        w, = struct.unpack_from('<H', want, 2 * (800 * 100 + 7))
+        self.assertEqual(rows[100 * 2401 + 1 + 21:][:3], bytes((w >> 11 << 3 | w >> 13, (w >> 5 & 63) << 2 | w >> 9 & 3, (w & 31) << 3 | w >> 2 & 7)))
+        (u.root / 'dev/fb0').unlink()
+        with u.bridge() as b:
+            self.refused(-2, b.screen)
+            b.status()                                # and goes on
+
+    def test_buttons(self):
+        u = self.on()
+        self.assertEqual(u.client('press', 'play', '--deck', 1).returncode, 0)
+        self.assertEqual(u.client('button', 'cue', '--deck', 2, '--shift').returncode, 0)
+        self.assertEqual(u.client('press', 'browse', '--hold', 200).returncode, 0)
+        self.assertEqual(u.client('turn', -3).returncode, 0)
+        self.assertEqual(u.text('input.log').splitlines(), [
+            'key 4101 0 1 0 00000000', 'key 4101 2 1 0 00000000',
+            'key 4103 0 2 0 00000000', 'key 4102 0 2 0 00000000', 'key 4102 2 2 0 00000000', 'key 4103 2 2 0 00000000',
+            'key 0209 0 0 0 00000000', 'key 0209 2 0 0 00000000',
+            'key 4207 4 1 -3 00000000'])
+        self.assertNotEqual(u.client('press', 'nonsense').returncode, 0)
+        self.assertNotEqual(u.client('press', 'play').returncode, 0)
+
+    def test_jog(self):
+        u = self.on()
+        self.assertEqual(u.client('jog', '--deck', 2, '--delta', -60, '--ms', 300, '--touch').returncode, 0)
+        lines = u.text('input.log').splitlines()
+        self.assertEqual((lines[0], lines[-1]), ('key 4306 0 2 0 00000000', 'key 4306 2 2 0 00000000'))
+        self.assertGreater(len(lines), 10)
+        self.assertEqual(set(lines[1:-1]), {'key 4305 4 2 -60 bf800000'})
+
+    def test_tap(self):
+        u = self.on()
+        self.assertEqual(u.client('tap', 799, 479, '--hold', 120).returncode, 0)
+        self.assertEqual(u.text('input.log'), 'touch 1 799 479\ntouch 0 0 0\n')
+        with u.bridge() as b:
+            for x, y, hold in ((800, 0, 50), (0, 480, 50), (0, 0, 0), (0, 0, 3001)):
+                self.refused(-22, b.tap, x, y, hold)
+            (u.root / 'finger').touch()
+            self.refused(-16, b.tap, 5, 5)
+        self.assertEqual(u.text('input.log'), 'touch 1 799 479\ntouch 0 0 0\n')
+
+    def test_interface_does_not_answer(self):
+        u = self.on()
+        (u.root / 'frozen').touch()
+        with u.bridge() as b:
+            self.assertFalse(b.status()['interface_answers'])
+            self.refused(-110, b.key, 0x4101, 0x10, 1)
+            (u.root / 'frozen').unlink()
+            time.sleep(0.1)
+            self.assertEqual(u.text('input.log'), '')  # the refused press never comes late
+            b.key(0x4101, 0x10, 1)
+        self.assertEqual(len(u.text('input.log').splitlines()), 2)
+
+    def test_logs(self):
+        u = self.on()
+        done = u.client('logs')
+        self.assertEqual((done.returncode, done.stdout), (0, (u.stick / 'XZ_RUNTIME/session.txt').read_bytes()))
+        self.assertIn(b'DEV_BRIDGE_LISTENING', u.client('logs', 'mods-log').stdout)
+        with u.bridge() as b:
+            self.refused(-2, b.get, 'crash-log', io.BytesIO())
+            (u.root / 'dev/shm/xz-crash.log').touch()
+            self.assertEqual(b.get('crash-log', io.BytesIO()), 0)
+
+    def test_file_names(self):
+        """Only the named logs and recordings; never the token, never a path."""
+        u = self.on()
+        (u.stick / 'PIONEER REC/REC001.WAV').symlink_to(u.stick / 'VJTOOLS/dev-bridge.token')
+        (u.stick / 'PIONEER REC/secret.txt').write_text('x')
+        with u.bridge() as b:
+            for name in ('/etc/passwd', '../session', 'session/', 'dev-bridge.token', 'rec:usb1/sda1/secret.txt', 'rec:usb1/sda1/../VJTOOLS/dev-bridge.token',
+                         'rec:usb1/../sda1/REC001.WAV', 'rec:usb3/sda1/REC001.WAV', 'rec:usb1/sda1/RECTMP.WAV', 'rec:usb1/sda1/', 'rec:usb1/' + 'a' * 60 + '/REC001.WAV',
+                         'session\0', 'rec:usb1//REC001.WAV'):
+                with self.subTest(name=name):
+                    self.refused(-22, b.get, name, io.BytesIO())
+            self.refused(-40, b.get, 'rec:usb1/sda1/REC001.WAV', io.BytesIO())
+            self.assertEqual(b.files(), [])
+
+    def test_recordings(self):
+        u = self.on()
+        other = u.root / 'media/usb2/sdb1/PIONEER/REC'
+        other.mkdir(parents=True)
+        good, bad = u.stick / 'PIONEER REC/REC001.WAV', other / 'REC002.WAV'
+        recording(good)
+        recording(bad, hole=(50000, 300))
+        (u.stick / 'PIONEER REC/RECTMP.WAV').write_bytes(b'x')
+        os.utime(good, (1000, 1000))
+        listed = json.loads(u.client('--json', 'download-rec', '--list').stdout)
+        self.assertEqual([f['name'] for f in listed], ['rec:usb1/sda1/REC001.WAV', 'rec:usb2/sdb1/REC002.WAV'])
+        done = u.client('download-rec', 'rec001.wav', '--check', '-o', 'got')
+        self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
+        self.assertEqual((u.root / 'got/REC001.WAV').read_bytes(), good.read_bytes())
+        done = u.client('--json', 'download-rec', '--check', '-o', 'got')     # the newest
+        self.assertEqual(done.returncode, 1)
+        report, = json.loads(done.stdout)
+        self.assertEqual([h['ms'] for h in report['holes']], [6.8])
+        self.assertEqual((u.root / 'got/REC002.WAV').read_bytes(), bad.read_bytes())
+        self.assertFalse(list((u.root / 'got').glob('*.part')))
+
+    def test_self_test(self):
+        u = self.on()
+        done = u.client('self-test')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(done.stdout.count(b'PASS'), 6)
+        self.assertEqual(u.text('input.log'), '')
+        (u.root / 'frozen').touch()
+        self.assertEqual(u.client('self-test').returncode, 1)
+
+    def test_wrong_token_message(self):
+        u = self.on()
+        done = u.client('status', token='another-token-altogether')
+        self.assertEqual((done.returncode, done.stderr.strip()), (1, b'The token was not accepted.'))
+
+    def session(self, kind):
+        """A whole session, uploads and errors included, in the linked builds; then an orderly stop in mid-request."""
+        u = self.on(kind=kind)
+        self.assertEqual(u.client('press', 'play', '--deck', 1).returncode, 0)
+        self.assertEqual(u.client('jog', '--deck', 1, '--delta', 5, '--ms', 100).returncode, 0)
+        self.assertEqual(u.client('self-test').returncode, 0)
+        with u.bridge() as b:
+            b.tap(1, 2)
+            b.files()
+            self.assertEqual(b.status()['busy'], False)
+            sha = b.upload(library('uploaded'), hw.LIBRARY)
+            self.refused(-2, b.apply, hw.LIBRARY, bytes(32))
+            (u.root / 'playing').touch()
+            self.refused(-16, b.apply, hw.LIBRARY, sha)
+            b.sock.sendall(b'XZDV')
+            self.assertEqual(u.end(), 0, u.text('stderr'))
+        self.assertEqual(u.text('stderr'), '')
+
+    def test_asan(self):
+        self.session('asan')
+
+    def test_tsan(self):
+        self.session('tsan')
+
+
+def recording(path, hole=None, click=None, repeat=None, level=9000, seconds=3):
+    import array
+    import math
+    pcm = array.array('h', (int(level * math.sin(n * 2 * math.pi * f / 44100)) for n in range(44100 * seconds) for f in (220, 331)))
+    if hole:
+        pcm[2 * hole[0]:2 * sum(hole)] = array.array('h', bytes(4 * hole[1]))
+    if click:
+        pcm[2 * click] = 20000 if pcm[2 * click] < 0 else -20000
+    if repeat:
+        for n in range(repeat, repeat + 640):
+            pcm[2 * n:2 * n + 2] = pcm[2 * (n - 128):2 * (n - 128) + 2]
+    with wave.open(str(path), 'wb') as w:
+        w.setnchannels(2); w.setsampwidth(2); w.setframerate(44100); w.writeframes(pcm.tobytes())
+
+
+class Ears(unittest.TestCase):
+    """check_recording: each fault found where it is, and none in clean sound."""
+
+    def check(self, **fault):
+        with tempfile.TemporaryDirectory(dir=folder) as place:
+            path = Path(place) / 'REC001.WAV'
+            recording(path, **fault)
+            return hw.check_recording(path)
+
+    def test_clean(self):
+        r = self.check()
+        self.assertTrue(r['ok'], r)
+        self.assertAlmostEqual(r['rms_dbfs'], -14.2, delta=0.1)
+        self.assertAlmostEqual(r['peak_dbfs'], -11.2, delta=0.1)
+
+    def test_hole(self):
+        r = self.check(hole=(66150, 441))
+        self.assertEqual((r['ok'], r['holes'], r['clicks']), (False, [{'at': 1.5, 'ms': 10.0}], []))
+
+    def test_click(self):
+        r = self.check(click=44100)
+        self.assertFalse(r['ok'])
+        self.assertTrue(r['clicks'] and all(abs(c - 1) < 0.001 for c in r['clicks']), r)
+
+    def test_repeat(self):
+        r = self.check(repeat=64 * 700)
+        self.assertEqual((r['ok'], len(r['repeats'])), (False, 1), r)
+
+    def test_silence(self):
+        r = self.check(level=0)
+        self.assertEqual((r['ok'], r['rms_dbfs']), (False, None))
+
+
+class Reload(Case):
+    def upload(self, u, build, fault=0, *options):
+        return u.client('--json', 'ota-reload', library(build, fault), '--any-library', '--wait', 30, *options)
+
+    def running(self, u, build):
+        """Exactly one player, that build, answering."""
+        pid, = u.pids()
+        with u.bridge() as b:
+            s = b.status()
+        self.assertEqual((s['pid'], s['runtime']['build'], s['interface_answers'], s['reload_running']), (pid, build, True, False))
+        return s
+
+    def test_library(self):
+        u = self.on()
+        old = u.process.pid
+        done = self.upload(u, 'second')
+        self.assertEqual(done.returncode, 0, done.stderr + done.stdout + u.text('dev/shm/xz-dev-bridge/reload.log').encode())
+        self.assertEqual(json.loads(done.stdout)['state'], 'ok')
+        self.assertIsNotNone(u.process.poll())
+        self.assertNotEqual(self.running(u, 'second')['pid'], old)
+        self.assertEqual(u.ram.read_bytes(), library('second').read_bytes())
+        first, second = u.text('starts.log').splitlines()
+        if subprocess.run(['nice', '-n', '-1', 'true'], capture_output=True).stderr:
+            print('NOTE no CAP_SYS_NICE here, which the player has: its priority is not checked')
+            second = second.replace('nice=10', 'nice=0')
+        # As the loader starts it: same arguments, normal priority, every core, none of the old player's open files.
+        self.assertEqual(second.split(' ', 1)[1], first.split(' ', 1)[1].replace('inherited=1', 'inherited=0'))
+        self.assertIn('inherited=1', first)
+        self.assertIn('nice=0', second)
+        self.assertIn('args=-r -h two words', second)
+        self.assertEqual(u.text('edb.log'), 'start\n')
+        self.assertIn('DEV_RELOAD: ok', u.text(STICK + '/XZ_RUNTIME/session.txt'))
+        self.assertFalse((u.own / 'pending').exists() or (u.own / 'previous.so').exists() or (u.own / 'next.so').exists())
+        done = self.upload(u, 'third')                # and once more, from the reloaded player
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.running(u, 'third')
+
+    def rolls_back(self, fault):
+        u = self.on(health=4)
+        done = self.upload(u, 'bad', fault)
+        self.assertEqual((done.returncode, json.loads(done.stdout)['state']), (1, 'rolled-back'), done.stderr)
+        self.running(u, 'base')
+        self.assertEqual(u.ram.read_bytes(), library().read_bytes())
+
+    def test_library_that_dies_at_start(self):
+        self.rolls_back(1)
+
+    def test_library_that_never_answers(self):
+        self.rolls_back(2)
+
+    def test_library_that_dies_after_its_first_answer(self):
+        self.rolls_back(3)
+
+    def test_nothing_restarts_on_a_bad_upload(self):
+        u = self.on()
+        data = library('second').read_bytes()
+        with u.bridge() as b:
+            head = struct.pack('<II', 1, 0)
+            wrong = bytes(32)
+            self.refused(-74, b.request, hw.OTA_PUT, head + wrong + data)
+            self.refused(-2, b.apply, hw.LIBRARY, wrong)
+            text = b'#!/bin/sh\n' * 1000
+            sha = hashlib.sha256(text).digest()
+            self.refused(-8, b.request, hw.OTA_PUT, head + sha + text)
+            self.refused(-2, b.apply, hw.LIBRARY, sha)
+            self.refused(-27, b.request, hw.OTA_PUT, head + sha + b'short')
+            self.refused(-22, b.request, hw.OTA_PUT, struct.pack('<II', 3, 0) + sha + text)
+            image = b'i' * 5001
+            self.refused(-27, b.request, hw.OTA_PUT, struct.pack('<II', 2, 0) + hashlib.sha256(image).digest() + image)
+            # Cut off in the middle: nothing staged, and the next client is served.
+            b.connect()
+            b.sock.sendall(struct.pack('<4sHHIIQ', b'XZDV', 1, hw.OTA_PUT, 5, 0, 40 + len(data)) + TOKEN.encode().ljust(128, b'\0') +
+                           head + hashlib.sha256(data).digest() + data[:9000])
+            b.close()
+            self.refused(-2, b.apply, hw.LIBRARY, hashlib.sha256(data).digest())
+            # Changed in RAM after the upload.
+            sha = b.upload(library('second'), hw.LIBRARY)
+            with (u.own / 'next.so').open('r+b') as f:
+                f.seek(4000)
+                f.write(b'changed')
+            self.refused(-5, b.apply, hw.LIBRARY, sha)
+        time.sleep(1.5)
+        self.assertIsNone(u.process.poll())
+        self.assertEqual(self.running(u, 'base')['pid'], u.process.pid)
+        self.assertFalse(list(u.own.glob('*.part')))
+
+    def test_not_while_playing(self):
+        u = self.on()
+        (u.root / 'playing').touch()
+        done = self.upload(u, 'second')
+        self.assertEqual(done.returncode, 1)
+        self.assertIn(b'a deck plays', done.stderr)
+        self.assertIsNone(u.process.poll())
+        self.assertEqual(self.upload(u, 'second', 0, '--force').returncode, 0)
+        self.running(u, 'second')
+
+    def test_one_at_a_time(self):
+        u = self.on()
+        with u.bridge() as b:
+            sha = b.upload(library('second'), hw.LIBRARY)
+            b.apply(hw.LIBRARY, sha)
+            self.refused(-16, b.upload, library('third'), hw.LIBRARY)
+        u.wait(lambda: '"ok"' in u.text('dev/shm/xz-dev-bridge/result.json'), 'the reload')
+
+    def image(self, u, name, build, fault=0, broken=False):
+        """An autoexec.bin for the test's losetup and mount: a tar file of whole 512-byte blocks."""
+        path = u.root / name
+        with tarfile.open(path, 'w') as tar:
+            loader = LOADER.replace('ROOT', str(u.root)).encode()
+            info = tarfile.TarInfo('autoexec.sh')
+            info.size = len(loader)
+            tar.addfile(info, io.BytesIO(loader))
+            tar.add(library(build, fault), 'libxz-mods.so')
+            if broken:
+                tar.addfile(tarfile.TarInfo('broken'))
+        return path
+
+    def test_image(self):
+        u = self.on()
+        self.image(u, f'{STICK}/autoexec.bin', 'base')
+        before = (u.stick / 'autoexec.bin').read_bytes()
+        new = self.image(u, 'autoexec-new.bin', 'second')
+        done = u.client('--json', 'ota-reload', new, '--wait', 90)
+        self.assertEqual(done.returncode, 0, done.stderr + u.text('dev/shm/xz-dev-bridge/reload.log').encode())
+        self.running(u, 'second')
+        self.assertEqual((u.stick / 'autoexec.bin').read_bytes(), new.read_bytes())
+        self.assertEqual((u.stick / 'autoexec.bin.xzdev-prev').read_bytes(), before)
+        self.assertEqual(u.text('starts.log').splitlines()[-1].split('args=')[1], '-r -h two words')
+
+    def image_rolls_back(self, **options):
+        u = self.on()
+        self.image(u, f'{STICK}/autoexec.bin', 'base')
+        before = (u.stick / 'autoexec.bin').read_bytes()
+        done = u.client('--json', 'ota-reload', self.image(u, 'autoexec-new.bin', 'bad', **options), '--wait', 35)
+        self.assertEqual((done.returncode, json.loads(done.stdout)['state']), (1, 'rolled-back'), done.stderr)
+        self.running(u, 'base')
+        self.assertEqual((u.stick / 'autoexec.bin').read_bytes(), before)
+
+    def test_image_whose_player_dies(self):
+        self.image_rolls_back(fault=1)
+
+    def test_image_whose_loader_fails(self):
+        self.image_rolls_back(broken=True)
+
+
+# name: (file, text, replacement, tests that must fail)
+MUTANTS = {
+    'gate: starts without a token': ('dev_bridge_runtime.c', 'if (!xz_dev_token_read(stick, token)) return 0;', '(void)xz_dev_token_read(stick, token);', 'Off.test_no_token'),
+    'gate: short tokens count': ('dev_bridge.c', 'n < (ssize_t)XZ_DEV_TOKEN_MIN', 'n < 1', 'Off.test_bad_tokens'),
+    'gate: any folder counts as a stick': ('dev_bridge.c', 'if (!xz_dev_stick_valid(stick)) return 0;', 'if (!stick) return 0;', 'unit'),
+    'gate: stays open without the file': ('dev_bridge.c', 'return xz_dev_token_read(bridge.stick, now) && xz_dev_token_equal(now, bridge.token);', 'return 1;', 'Off.test_token_removed'),
+    'auth: token not compared': ('dev_bridge.c', 'if (!xz_dev_token_equal(header + 24, bridge.token)) {', 'if (0) {', 'Auth.test_every_command'),
+    'auth: comparison stops early': ('dev_bridge.c', 'different = (unsigned char)(different | (x[i] ^ y[i]));', 'if (x[i] != y[i]) return 0;', 'unit'),
+    'auth: only a prefix compared': ('dev_bridge.c', 'i < XZ_DEV_TOKEN_MAX; i++) different', 'i < 27; i++) different', 'Auth.test_every_command'),
+    'auth: guessing is free': ('dev_bridge.c', 'i < bridge.refused && !stopping(); i++) usleep(250000);', 'i < 0; i++) {}', 'Auth.test_guessing_slows_down'),
+    'auth: every interface': ('dev_bridge.c', 'setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, interface, sizeof interface) || ', '', 'Auth.test_only_its_interface'),
+    'auth: every subnet': ('dev_bridge.c', 'if (on_link(client, &peer) && ', 'if (on_link(client, &peer) >= 0 && ', 'Auth.test_only_its_subnet'),
+    'auth: a silent client blocks it': ('dev_bridge.c', '#define HEADER_MS 3000u', '#define HEADER_MS 30000u', 'Auth.test_silent_client'),
+    'screen: the hidden page': ('dev_bridge_runtime.c', 'v.xoffset, v.yoffset', 'v.xoffset, 0', 'Commands.test_screen'),
+    # Two guards, in submit and in tick: either alone is enough, so both go.
+    'hands: a late press': ('xz_bench_control.c', ('if(rc<=0)control.phase=EMPTY;', 'if(stopping()||!now||now>=control.deadline){finish'),
+                            ('if(!rc)control.phase=EMPTY;', 'if(stopping()){finish'), 'Commands.test_interface_does_not_answer'),
+    'hands: no release': ('dev_bridge.c', 'rc = bridge.env.touch(bridge.env.ctx, 0, 0, 0);', 'rc = 0;', 'Commands.test_tap'),
+    'files: any name': ('dev_bridge.c', 'if (!partition_name(partition) || !recording_name(slash + 1)) return -EINVAL;', '', 'Commands.test_file_names'),
+    'files: follows links': ('dev_bridge.c', 'int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);\n    if (fd < 0) return refuse(', 'int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);\n    if (fd < 0) return refuse(', 'Commands.test_file_names'),
+    'reload: hash not compared': ('dev_bridge.c', '!rc && memcmp(sha, head + 8, sizeof sha)', '0', 'Reload.test_nothing_restarts_on_a_bad_upload'),
+    'reload: staged file not read again': ('dev_bridge.c', 'if (hash_file(path, &bytes, sha) || bytes != s->bytes || memcmp(sha, s->sha, sizeof sha))', 'if ((bytes = 0))', 'Reload.test_nothing_restarts_on_a_bad_upload'),
+    'reload: while a deck plays': ('dev_bridge.c', 'if (busy && !(flags & XZ_DEV_OTA_FORCE))', 'if (busy > 99)', 'Reload.test_not_while_playing'),
+    'reload: no health check': ('dev_bridge_reload.sh.in', '    healthy "$HEALTH_S" || return 1\n', '', 'Reload.test_library_that_never_answers'),
+    'reload: does not wait after the first answer': ('dev_bridge_reload.sh.in', 'sleep "$SETTLE_S"', 'return 0', 'Reload.test_library_that_dies_after_its_first_answer'),
+    'reload: image not restored': ('dev_bridge_reload.sh.in', 'cp "$IMAGE.xzdev-prev" "$IMAGE.xzdev-new"', 'true', 'Reload.test_image_whose_player_dies'),
+    'reload: hands its open files on': ('dev_bridge_runtime.c', 'rc = posix_spawn_file_actions_addclose(&actions, (int)number);', 'rc = 0;', 'Reload.test_library'),
+    'reload: hands its priority on': ('dev_bridge_runtime.c', '(void)setpriority(PRIO_PROCESS, thread, 0);', '', 'Reload.test_library'),
+}
+
+
+def unit_test(kind='plain'):
+    binary = build(f'unit-{kind}', *SANITIZERS[kind], mods / 'tests/test_dev_bridge.c',
+                   *(mods / s for s in ('dev_bridge.c', 'xz_bench_control.c', 'xz_thread.c', 'sdk/xz_sdk_sha256.c')))
+    return subprocess.run([*(['setarch', '-R'] if kind == 'tsan' else []), str(binary)], capture_output=True, text=True, timeout=120)
+
+
+def run(names):
+    loader = unittest.TestLoader()
+    suite = loader.loadTestsFromNames(names, sys.modules[__name__])
+    return unittest.TextTestRunner(stream=io.StringIO() if mods != MODS else sys.stderr, verbosity=2).run(suite)
+
+
+def mutate(name):
+    global mods
+    file, text, replacement, test = MUTANTS[name]
+    copy = Path(folder) / f'mutant{list(MUTANTS).index(name)}' / 'mods'
+    copy.parent.mkdir()
+    for source in {*SOURCES, 'dev_bridge.h', 'dev_bridge_reload.h', 'dev_bridge_reload.sh.in', 'gen_dev_bridge_reload.py', 'tests/test_dev_bridge.c',
+                   'tests/test_dev_bridge_player.c', 'tests/test_dev_bridge_rbp.c', *(p.name for p in MODS.glob('*.h'))} | {'sdk/xz_sdk_sha256.h', 'network/ports.h'}:
+        (copy / source).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(MODS / source, copy / source)
+    vendor = copy.parent / 'vendor/tools/xz_runtime'
+    vendor.mkdir(parents=True)
+    shutil.copyfile(MODS.parent / 'vendor/tools/xz_runtime/orchestrator.sh', vendor / 'orchestrator.sh')
+    source = (copy / file).read_bytes().decode()
+    pairs = [(text, replacement)] if isinstance(text, str) else list(zip(text, replacement))
+    for text, replacement in pairs:
+        if source.count(text) != 1:
+            return f'the text to break is there {source.count(text)} times: {text}'
+        source = source.replace(text, replacement)
+    (copy / file).write_bytes(source.encode())
+    subprocess.run([sys.executable, str(copy / 'gen_dev_bridge_reload.py')], check=True)
+    mods = copy
+    FLAGS.append('-Wno-error')                       # a mutant may leave something unused
+    try:
+        if test == 'unit':
+            library()                                # it must build: a mutant that does not compile proves nothing
+            return None if unit_test().returncode else 'the unit test still passes'
+        library(), program()
+        result = run([test])
+        if result.skipped:
+            print('NOTE not run here: ' + result.skipped[0][1])
+            return None
+        return None if result.failures or result.errors else f'{test} still passes'
+    finally:
+        mods = MODS
+        FLAGS.pop()
+
+
+def check_library(path):
+    """The player's build has no way to move the bridge: the test switches are not in it, the port's guard is."""
+    data = path.read_bytes()
+    problems = [f'{word.decode()} is in {path.name}' for word in (b'XZDEV_TEST',) if word in data]
+    problems += [f'{word.decode()} is not in {path.name}' for word in (b'VJTOOLS/dev-bridge.token', b'DEV_BRIDGE_LISTENING', b'eth0') if word not in data]
+    return problems
+
+
+def one(item):
+    """One piece of the whole, in a process of its own (main): 0 or 1."""
+    kind, _, name = item.partition(':')
+    if kind == 'unit':
+        done = unit_test(name)
+        print(done.stdout + done.stderr, end='')
+        return done.returncode != 0
+    if kind == 'mutant':
+        problem = mutate(name)
+        print(f'mutant not caught: {problem}' if problem else 'the mutant is caught')
+        return problem is not None
+    return not run([item]).wasSuccessful()
+
+
+def main():
+    global folder
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--skip-mutants', action='store_true')
+    parser.add_argument('--library', type=Path, help='also look into this built ARM runtime')
+    parser.add_argument('--jobs', type=int, default=min(8, os.cpu_count() or 1), help='pieces at the same time; most of each is waiting')
+    parser.add_argument('--one', help=argparse.SUPPRESS)
+    parser.add_argument('--folder', help=argparse.SUPPRESS)
+    parser.add_argument('tests', nargs='*', help='only what contains one of these, e.g. Reload, test_tap, unit or mutant')
+    args = parser.parse_args()
+    if not sys.platform.startswith('linux'):
+        print('SKIPPED: needs Linux')
+        return 77
+    if args.one:
+        folder = args.folder
+        return int(one(args.one))
+    failed = []
+    items = [f'unit:{kind}' for kind in SANITIZERS]
+    for case in (Off, Auth, Commands, Ears, Reload):
+        items += [f'{case.__name__}.{name}' for name in unittest.TestLoader().getTestCaseNames(case)]
+    if not args.skip_mutants:
+        items += [f'mutant:{name}' for name in MUTANTS]
+    items = [i for i in items if not args.tests or any(t in i for t in args.tests)]
+    if subprocess.run([sys.executable, str(MODS / 'gen_dev_bridge_reload.py'), '--check']).returncode:
+        failed.append('dev_bridge_reload.h')
+    if args.library:
+        failed += check_library(args.library)
+    with tempfile.TemporaryDirectory(prefix='xzdev-') as folder, concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+        list(pool.map(lambda make: make(), (library, program)))
+
+        def piece(item):
+            began = time.monotonic()
+            done = subprocess.run([sys.executable, __file__, '--one', item, '--folder', folder], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            return item, done.returncode, done.stdout, time.monotonic() - began
+        for item, code, output, seconds in pool.map(piece, items):
+            print(f'{"FAIL" if code else "ok  "} {seconds:5.1f}s  {item}', flush=True)
+            if code or 'skipped' in output or 'NOTE' in output:
+                print(output, end='', flush=True)
+            if code:
+                failed.append(item)
+    print('FAIL ' + '; '.join(failed) if failed else f'PASS developer bridge: {len(items)} pieces')
+    return 1 if failed else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
