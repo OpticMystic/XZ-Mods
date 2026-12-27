@@ -108,6 +108,12 @@ struct xz_shell_cue_entry {
 struct xz_shell_playlist_ref { uint32_t id; const char *name; int32_t tracks; };
 /* 1 when any TRACK FILTER condition is set (on or switched off with TRACK FILTER). */
 int xz_shell_filter_conditions(const struct xz_shell_filter *f);
+/* xz_shell_filter.key_no as a key name xz_shell_key_match reads ("8A"); "" for 0 or an unknown number. */
+static inline const char *xz_shell_filter_key_name(int key_no) {
+ static const char names[24][4]={"1A","1B","2A","2B","3A","3B","4A","4B","5A","5B","6A","6B",
+  "7A","7B","8A","8B","9A","9B","10A","10B","11A","11B","12A","12B"};
+ return key_no>=1&&key_no<=24?names[key_no-1]:"";
+}
 /* A MY TAG the FILTER panel offers. */
 struct xz_shell_my_tag { uint32_t id; const char *name; };
 /* What the shown list lets the shell edit (BF_EDIT). */
@@ -186,7 +192,9 @@ enum xz_shell_browse_region {
  XZ_SHELL_BR_KEY,       /* index = keyboard key */
  XZ_SHELL_BR_STRIP,     /* index = deck: its half of the status strip, or its quarter in the four-deck view */
  XZ_SHELL_BR_FILTER,    /* the FILTER header tile */
- XZ_SHELL_BR_FILTER_CHIP, /* the active-filter chip; a touch clears the filter */
+ XZ_SHELL_BR_FILTER_CHIP, /* index = chip, left to right, one per condition that applies (BPM, KEY, RATING, COLOR,
+                             MY TAG); a touch drops that condition. Conditions without room share a last "+N" chip,
+                             which opens the FILTER panel */
  XZ_SHELL_BR_PANEL,     /* the open slide-over panel */
  XZ_SHELL_BR_PANEL_ROW  /* index = visible panel row */
 };

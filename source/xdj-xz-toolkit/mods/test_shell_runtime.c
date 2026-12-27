@@ -572,6 +572,86 @@ static struct xz_shlib_list *build(struct xz_shlib *L, enum xz_shell_screen s, e
  assert(!xz_shlib_build(L,&r,&l)&&l);
  return l;
 }
+/* TRACK FILTER from the shell's conditions to the rows, one condition at a time, over the whole library: a row is
+   shown exactly when a separate statement of stock's rule (BrwsFltr_IsMatchFilterCondition, 1.26) keeps its track. */
+static int filtered(struct xz_shlib *L, const struct xz_shlib_filter *f, uint32_t id) {
+ struct xz_shlib_request r;struct xz_shlib_list *l=NULL;int hit=0;
+ memset(&r,0,sizeof r);r.screen=XZ_SHELL_BROWSE;r.category=XZ_SHELL_CAT_TRACK;r.filter=*f;
+ assert(!xz_shlib_build(L,&r,&l)&&l);
+ for(int32_t i=0;i<l->total;i++)hit+=l->id[i]==id;
+ xz_shlib_list_free(l);assert(hit<=1);
+ return hit;
+}
+/* Stock's key numbers: 1A=1, 1B=2 .. 12B=24; 0 for a track without a key. */
+static int stock_key_no(const char *key) {
+ static const char *const names[24]={"Abm","B","Ebm","F#","Bbm","Db","Fm","Ab","Cm","Eb","Gm","Bb","Dm","F","Am","C","Em","G","Bm","D","F#m","A","Dbm","E"};
+ if(key&&!strcmp(key,"F\xe2\x99\xafm"))return 21;     /* the fixture writes one with a sharp sign */
+ for(int i=0;i<24;i++)if(key&&(!strcmp(key,names[i])||!strcmp(key,xz_shell_filter_key_name(i+1))))return i+1;
+ assert(!key||!key[0]);                             /* a fixture key this table does not know */
+ return 0;
+}
+/* UpdateFilterSetting_Key (0x211788): the key, its relative, and the neighbours two numbers away, round the wheel. */
+static int stock_keeps_key(int track, int chosen) {
+ if(!track)return 0;
+ int relative=chosen&1?chosen+1:chosen-1,down=chosen>2?chosen-2:chosen+22,up=chosen<23?chosen+2:chosen-22;
+ return track==chosen||track==relative||track==down||track==up;
+}
+static void test_filter_request(struct xz_shlib *L) {
+ struct xz_shell_filter f;struct xz_shell_model m;struct xz_shlib_filter q;
+ uint32_t tracks=xz_shlib_track_count(L);int keyed=0,kept,all;
+ memset(&m,0,sizeof m);
+#define EACH(t) for(uint32_t n_=0;n_<tracks;n_++)for(const struct xz_shlib_track *t=xz_shlib_track_at(L,n_);t;t=NULL)
+ /* The predicate for KEY itself: every pair of the 24 keys, against stock's four numbers. */
+ for(int a=1;a<=24;a++)for(int c=1;c<=24;c++)
+  assert((xz_shell_key_match(xz_shell_filter_key_name(a),xz_shell_filter_key_name(c))==XZ_SHELL_KEY_MATCH_GREEN)==stock_keeps_key(a,c));
+ assert(!xz_shell_filter_key_name(0)[0]&&!xz_shell_filter_key_name(25)[0]&&!xz_shell_filter_key_name(-1)[0]);
+ /* BPM RANGE, both ends included. */
+ memset(&f,0,sizeof f);f.bpm=XZ_SHELL_FILTER_BPM_RANGE;
+ EACH(edge){
+  f.bpm_min_x100=f.bpm_max_x100=(int32_t)edge->bpm_x100;
+  assert(!xz_shrt_filter_request(&f,&m,NULL,0,&q)&&q.on&&filtered(L,&q,edge->id));
+  f.bpm_min_x100++;f.bpm_max_x100+=2;assert(!xz_shrt_filter_request(&f,&m,NULL,0,&q)&&!filtered(L,&q,edge->id));
+ }
+ /* A chosen KEY needs no master deck. */
+ for(int no=1;no<=24;no++){
+  memset(&f,0,sizeof f);f.key_no=no;assert(!xz_shrt_filter_request(&f,&m,NULL,0,&q));
+  EACH(t){int own=stock_key_no(xz_shlib_text(L,t->key));keyed+=own>0;assert(filtered(L,&q,t->id)==stock_keeps_key(own,no));}
+ }
+ assert(keyed>24);
+ /* RATING: at least, and stock's exact (BrwsFltrFnc_Rating_Equal). */
+ for(int exact=0;exact<2;exact++)for(int stars=1;stars<=5;stars++){
+  memset(&f,0,sizeof f);f.rating_min=stars;f.rating_exact=exact;assert(!xz_shrt_filter_request(&f,&m,NULL,0,&q));
+  EACH(t)assert(filtered(L,&q,t->id)==(exact?t->rating==stars:t->rating>=stars));
+ }
+ kept=0;memset(&f,0,sizeof f);f.rating_min=4;xz_shrt_filter_request(&f,&m,NULL,0,&q);EACH(t)kept+=filtered(L,&q,t->id);
+ all=0;f.rating_exact=1;xz_shrt_filter_request(&f,&m,NULL,0,&q);EACH(t)all+=filtered(L,&q,t->id);
+ assert(all<kept);                                  /* the fixture tells the two apart */
+ /* COLOR: any ticked colour (BrwsFltrFnc_Color_Or); a track without a colour never. */
+ for(unsigned set=1;set<256;set+=set<8?1:31){
+  memset(&f,0,sizeof f);f.colors=set;assert(!xz_shrt_filter_request(&f,&m,NULL,0,&q));
+  EACH(t)assert(filtered(L,&q,t->id)==(t->color_id&&((set>>(t->color_id-1))&1u)));
+ }
+ /* The master deck's BPM and key, from whichever of the four decks is the master. */
+ memset(&f,0,sizeof f);f.bpm=XZ_SHELL_FILTER_BPM_MASTER;f.bpm_spread=4;f.key_compatible=1;
+ assert(xz_shrt_filter_request(&f,&m,NULL,0,&q)==(XZ_SHRT_FILTER_NO_BPM|XZ_SHRT_FILTER_NO_KEY)&&!q.bpm_max_x100&&!q.master_key[0]);
+ for(int d=0;d<XZ_SHELL_DECKS;d++){
+  memset(&m,0,sizeof m);
+  for(int i=0;i<XZ_SHELL_DECKS;i++){
+   m.deck[i].known=XZ_SHELL_KNOWN(XZ_SHELL_F_MASTER)|XZ_SHELL_KNOWN(XZ_SHELL_F_BPM)|XZ_SHELL_KNOWN(XZ_SHELL_F_KEY);
+   m.deck[i].bpm_x100=9000+i*1000;m.deck[i].key=xz_shell_filter_key_name(i+1);m.deck[i].master=i==d;
+  }
+  assert(!xz_shrt_filter_request(&f,&m,NULL,0,&q));
+  assert(q.bpm_min_x100==9000+d*1000-400&&q.bpm_max_x100==9000+d*1000+400&&!strcmp(q.master_key,m.deck[d].key));
+  m.deck[d].known&=~XZ_SHELL_KNOWN(XZ_SHELL_F_KEY);
+  assert(xz_shrt_filter_request(&f,&m,NULL,0,&q)==XZ_SHRT_FILTER_NO_KEY&&q.bpm_max_x100&&!q.master_key[0]);
+ }
+ /* MY TAG bits name the published tags. */
+ {static const struct xz_shell_my_tag tags[3]={{71,"a"},{72,"b"},{73,"c"}};
+  memset(&f,0,sizeof f);f.my_tags=5;f.my_tags_any=1;
+  assert(!xz_shrt_filter_request(&f,&m,tags,3,&q)&&q.my_tag_count==2&&q.my_tags[0]==71&&q.my_tags[1]==73&&q.my_tags_any==1);}
+#undef EACH
+ puts("PASS TRACK FILTER per condition against stock's rules: BPM range, chosen key (24x24), rating at least/exact, colour, master on any of 4 decks");
+}
 /* MY TAG (exportExt.pdb beside the export, pdb/make_fixture.py make_ext): the filtered TRACK list equals the set
    computed straight from the exportExt.pdb links with the reader, for every combination below (AND and OR). */
 #include "pdb/pdb.h"
@@ -771,6 +851,7 @@ static void library(const char *path) {
  assert(!xz_shlib_build(L,&r,&l));
  {int has101=0,has404=0;for(int i=0;i<l->total;i++){has101|=l->id[i]==101;has404|=l->id[i]==404;}assert(has101&&!has404);}
  xz_shlib_list_free(l);
+ test_filter_request(L);
  /* Rows carry album, genre and date added; every column sorts. */
  l=build(L,XZ_SHELL_BROWSE,XZ_SHELL_CAT_TRACK,0,NULL,NULL);
  n=xz_shlib_window(L,l,0,NULL,0,rows);

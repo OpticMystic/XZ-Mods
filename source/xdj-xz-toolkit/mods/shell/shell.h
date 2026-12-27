@@ -411,7 +411,8 @@ enum xz_shell_key {
  XZ_SHELL_KEY_SOURCE, XZ_SHELL_KEY_TAG_TRACK, XZ_SHELL_KEY_TIME_MODE, XZ_SHELL_KEY_QUANTIZE, XZ_SHELL_KEY_LOAD,
  XZ_SHELL_KEY_SOURCE_USB1, XZ_SHELL_KEY_SOURCE_USB2, /* the two USB buttons: browse that stick, or the picker */
  XZ_SHELL_KEY_TRACK_FILTER,          /* pressed: the filter on or off with its conditions (XZ manual p.79); the
-                                        FILTER panel when no condition is set (over BROWSE when another screen is up) */
+                                        FILTER panel when no condition is set (over BROWSE when another screen is up).
+                                        Over the open FILTER panel it closes the panel, as stock's conditions screen */
  XZ_SHELL_KEY_SOURCE_LINK, XZ_SHELL_KEY_SOURCE_COMPUTER, /* the LINK and computer source buttons: the picker at that slot */
  XZ_SHELL_KEY_BROWSE_HOLD,           /* always open SEARCH, even when it is already visible */
  XZ_SHELL_KEY_TAG_TRACK_HOLD,        /* held TAG TRACK/REMOVE: on TAG LIST, removes the highlighted track */
@@ -543,7 +544,10 @@ struct xz_shell_filter {
  int bpm_spread;                     /* BPM_MASTER: within this many BPM of the master deck's BPM */
  int32_t bpm_min_x100, bpm_max_x100; /* BPM_RANGE, inclusive */
  int key_compatible;                 /* keys the traffic light marks green or amber against the master key */
+ int key_no;                         /* a chosen key and the keys that mix with it: stock's key numbers, 1A=1, 1B=2 ..
+                                        12B=24; 0 = none. key_compatible and key_no are never both set */
  int rating_min;                     /* 0 = any, else at least this many stars */
+ int rating_exact;                   /* rating_min stars and no others, as stock's RATING condition */
  uint32_t colors;                    /* bit i = colour tag i (shell_browse.h XZ_SHELL_TAG_COLOR_*); 0 = any */
  uint32_t my_tags;                   /* bit i = browse model my_tags[i]; 0 = any */
  int my_tags_any;                    /* 0: a track carries every chosen MY TAG (AND), 1: any of them (OR) */
