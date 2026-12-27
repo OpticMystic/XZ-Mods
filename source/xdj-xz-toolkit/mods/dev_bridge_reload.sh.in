@@ -23,6 +23,7 @@ RBP_OUT="$XZ_ROOT/tmp/xz_rbp.log"
 APPLIED_FLAG="$XZ_ROOT/tmp/xz_mod_applied"
 APPLIED_STAMP="$XZ_ROOT/dev/shm/xz-applied-runtime"
 AUTO_ROOT="$XZ_ROOT/dev/shm/xz-auto-4bb9db00a2ab"
+FOUR_DECK="$XZ_ROOT/dev/shm/xz-four-deck"
 KEY="$XZ_ROOT/usr/local/pdj/aes256.key"
 IMAGE="$STICK/autoexec.bin"
 export EDB_BIN="$XZ_ROOT/usr/bin"
@@ -46,13 +47,59 @@ result() {
 
 @LOADER_FUNCTIONS@
 
+nap() {
+    case "$SHORT_SLEEP_MODE" in
+        usleep) usleep 200000 ;;
+        float)  sleep 0.2 ;;
+        *)      sleep 1 ;;
+    esac
+}
+
+signal_auto_bridge_handoff() {
+    [ -d "$FOUR_DECK" ] && [ ! -L "$FOUR_DECK" ] || return 0
+    : > "$FOUR_DECK/handoff" 2>/dev/null
+    sb_owner=$(cat "$FOUR_DECK/bridge.pid" 2>/dev/null | tr -cd '0-9')
+    [ -n "$sb_owner" ] && kill -TERM "$sb_owner" 2>/dev/null
+}
+
+finish_auto_bridge_handoff() {
+    [ -d "$FOUR_DECK" ] && [ ! -L "$FOUR_DECK" ] || return 0
+    fb_owner=$(cat "$FOUR_DECK/bridge.pid" 2>/dev/null | tr -cd '0-9')
+    [ -n "$fb_owner" ] && ! rbp_pid_gone "$fb_owner" /proc && kill -0 "$fb_owner" 2>/dev/null || return 0
+    : > "$FOUR_DECK/handoff" 2>/dev/null
+    kill -TERM "$fb_owner" 2>/dev/null
+    fb_max=15
+    [ "$SHORT_SLEEP_MODE" = int ] && fb_max=3
+    fb_wait=0
+    while ! rbp_pid_gone "$fb_owner" /proc && [ "$fb_wait" -lt "$fb_max" ]; do
+        nap
+        fb_wait=$((fb_wait + 1))
+    done
+    if ! rbp_pid_gone "$fb_owner" /proc; then
+        case "$(cat "$FOUR_DECK/status" 2>/dev/null)" in
+            STOP_PENDING_DISCONNECT*)
+                kill -9 "$fb_owner" 2>/dev/null
+                fb_wait=0
+                while ! rbp_pid_gone "$fb_owner" /proc && [ "$fb_wait" -lt "$fb_max" ]; do
+                    nap
+                    fb_wait=$((fb_wait + 1))
+                done
+                rm -f "$FOUR_DECK/bridge.pid" "$FOUR_DECK/usb-audio"
+                : > "$FOUR_DECK/handoff" 2>/dev/null
+                ;;
+        esac
+    fi
+}
+
 stop_player() {
+    signal_auto_bridge_handoff
     for sp_pid in $OLD_PID $(pidof rbp 2>/dev/null); do kill -9 "$sp_pid" 2>/dev/null; done
     sp_wait=0
     while live_player && [ "$sp_wait" -lt 10 ]; do sleep 1; sp_wait=$((sp_wait + 1)); done
     OLD_PID=""
     rm -f "$DIR/healthy"
     ! live_player || return 1
+    finish_auto_bridge_handoff
     stop_stale_edb_registry
     start_edb_registry
 }
@@ -95,12 +142,10 @@ healthy() { # <seconds>
 # library it was not built for, and DECK 3/4 then stay without their route until the image is reloaded.
 start_auto_bridge_again() {
     [ -x "$AUTO_ROOT/xz-auto-bridge" ] && [ -x "$AUTO_ROOT/detach" ] || return 0
-    sa_wait=0
-    while sa_owner=$(cat "$XZ_ROOT/dev/shm/xz-four-deck/bridge.pid" 2>/dev/null | tr -cd '0-9') &&
-          [ -n "$sa_owner" ] && kill -0 "$sa_owner" 2>/dev/null && [ "$sa_wait" -lt 5 ]; do
-        sleep 1
-        sa_wait=$((sa_wait + 1))
-    done
+    finish_auto_bridge_handoff
+    if [ -d "$XZ_ROOT/sys/module/xz_hub_depth" ] && [ -d "$FOUR_DECK" ] && [ ! -L "$FOUR_DECK" ]; then
+        : > "$FOUR_DECK/handoff" 2>/dev/null
+    fi
     printf '%s\n' '#!/bin/sh' "exec nice -n 19 $AUTO_ROOT/xz-auto-bridge --run $1 > $AUTO_ROOT/launch.log 2>&1" > "$AUTO_ROOT/run.sh" &&
         "$AUTO_ROOT/detach" "$AUTO_ROOT/run.sh"
 }

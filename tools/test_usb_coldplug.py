@@ -519,6 +519,67 @@ ROOT="{r}"
             with self.subTest(shell=name):
                 subprocess.run([*cmd, '-n', LOADER.as_posix()], check=True)
 
+    def test_stage_and_start_auto_bridge_ota_handoff(self):
+        """stage_auto_bridge restages updated helper over older RAM copy; start_auto_bridge hands off dead-player owner only."""
+        raw = LOADER.read_text(encoding='utf-8')
+        block = raw.split('# PRIVATE_AUTO_BRIDGE_BEGIN\n', 1)[1].split('# PRIVATE_AUTO_BRIDGE_END', 1)[0]
+        bridge_v2 = b'#!/bin/sh\nexit 0\n'
+        ko_data = b'ko-bytes'
+        detach_data = b'#!/bin/sh\n"$@" &\n'
+        body = (
+            block
+            .replace('/dev/shm', '$ROOT/shm')
+            .replace('/proc', '$ROOT/fakeproc')
+            .replace('ff09ae2a229793f4b552e57d3e9a87ae', self._md5(bridge_v2))
+            .replace('5758787588f11479dbcca905f294ea69', self._md5(ko_data))
+            .replace('ba080b47a9a12ec4dc11eb37807b0533', self._md5(detach_data))
+            + f'''
+AR="$ROOT/shm/xz-auto-4bb9db00a2ab"
+FD="$ROOT/shm/xz-four-deck"
+mkdir -p "$AR" "$FD" "$ROOT/fakeproc"
+printf 'old-v1-bridge' > "$AR/xz-auto-bridge"
+printf '%s' 'ko-bytes' > "$PAYLOAD_ROOT/tools/auto-bridge/xz_hub_depth.ko"
+cat > "$PAYLOAD_ROOT/tools/auto-bridge/xz-auto-bridge" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+cat > "$PAYLOAD_ROOT/tools/auto-bridge/detach" <<'EOF'
+#!/bin/sh
+"$@" &
+EOF
+# 1) Pre-existing older xz-auto-bridge in RAM is atomically restaged to v2 instead of failing.
+stage_auto_bridge || exit 41
+[ "$(file_md5 "$AR/xz-auto-bridge")" = "{self._md5(bridge_v2)}" ] || exit 42
+
+# 2) Live player owner (PID 500 alive) MUST still refuse startup for PID 600.
+mkdir -p "$ROOT/fakeproc/700" "$ROOT/fakeproc/500"
+printf '700 (xz-auto-bridge) S 1\\n' > "$ROOT/fakeproc/700/stat"
+printf '%s\\000--run\\000500\\000' "$AR/xz-auto-bridge" > "$ROOT/fakeproc/700/cmdline"
+printf '500 (rbp) S 1\\n' > "$ROOT/fakeproc/500/stat"
+printf '700\\n' > "$FD/bridge.pid"
+kill() {{
+    if [ "$1" = -0 ]; then [ -d "$ROOT/fakeproc/$2" ] && return 0; return 1; fi
+    if [ "$1" = -TERM ] && [ "$2" = 700 ]; then
+        rm -rf "$ROOT/fakeproc/700" "$FD/bridge.pid"
+        return 0
+    fi
+    return 0
+}}
+if start_auto_bridge 600; then exit 43; fi
+grep -q "another owner exists; startup refused" "$LOG" || exit 44
+
+# 3) Dead player owner (PID 500 gone/zombie) is handed off via $FD/handoff + SIGTERM and PID 600 launches!
+printf '500 (rbp) Z 1\\n' > "$ROOT/fakeproc/500/stat"
+start_auto_bridge 600 || exit 45
+[ -f "$FD/handoff" ] || exit 46
+grep -q "requested for native PID=600" "$LOG" || exit 47
+'''
+        )
+        for name, cmd, path_ov in self._shells():
+            with self.subTest(shell=name):
+                res = self._run_sh(cmd, body, path_ov)
+                self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+
     def test_legacy_loader_scan_is_one_pipeline(self):
         # No fork per process before rbp starts, with the answers of the per-process loop it replaces.
         body = r'''

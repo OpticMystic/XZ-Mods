@@ -146,6 +146,7 @@ static int reload(void *ctx, const char *script, const char *kind, const char *s
     }
     if (open_files) closedir(open_files);
     sigset_t none, all;
+    memset(&none, 0, sizeof none);
     sigemptyset(&none); xz_spawn_default_signals(&all);
     if (!rc) rc = posix_spawnattr_setsigmask(&attributes, &none);
     if (!rc) rc = posix_spawnattr_setsigdefault(&attributes, &all);
