@@ -57,8 +57,12 @@ try:
         symbols=run('arm-imports',['arm-linux-gnueabi-readelf','--dyn-syms','--wide',str(helper)])
         versions=sorted(set(re.findall(r'GLIBC_([0-9.]+)',symbols)))
         assert versions and all(tuple(map(int,v.split('.'))) <= (2,4) for v in versions), versions
-        run('arm-self-test',['qemu-arm','-cpu','cortex-a9','/usr/arm-linux-gnueabi/lib/ld-linux.so.3',
-            '--library-path','/usr/arm-linux-gnueabi/lib',str(helper),'--self-test'])
+        ld_linux=Path('/usr/arm-linux-gnueabi/lib/ld-linux.so.3')
+        if not ld_linux.is_file():
+            matches=sorted(Path('/nix/store').glob('*glibc-*arm*-linux-gnueabi*/lib/ld-linux.so.3'))
+            if matches: ld_linux=matches[-1]
+        run('arm-self-test',['qemu-arm','-cpu','cortex-a9',str(ld_linux),
+            '--library-path',str(ld_linux.parent),str(helper),'--self-test'])
         print('PASS GLIBC 2.4 import gate:', ', '.join(versions),flush=True)
 finally:
     (out/'receipt.json').write_text(json.dumps({'arm':a.arm,'hardware':False,

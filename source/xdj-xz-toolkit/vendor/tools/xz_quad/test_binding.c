@@ -43,7 +43,8 @@ static void m_event_wait(int,int);
 static int m_debounce_wait(int);
 static void mock_loopback(unsigned,int,int);
 static void lifecycle_bound(const char *);
-static unsigned hub_waits, unload_refused;
+static unsigned hub_waits, unload_refused, slow_hub_waits;
+static int transient_fork_rbp;
 static unsigned fixture_music_port=2;
 static struct mock_file *find(const char *path) {
     for (unsigned i=0;i<file_count;i++) if (!strcmp(files[i].path,path)) return files+i;
@@ -113,7 +114,7 @@ static struct dirent *m_readdir(DIR *dir) {
     if(id==1) {
         unsigned n=directory_cursor[id]++;
         if(n==0){strcpy(d.d_name,"42");return &d;}
-        if(n==1&&fault==5){strcpy(d.d_name,"43");return &d;}
+        if(n==1&&(fault==5||transient_fork_rbp>0)){strcpy(d.d_name,"43");return &d;}
     } else while(directory_cursor[id]<file_count) {
         const char *path=files[directory_cursor[id]++].path,*prefix="/sys/bus/usb/devices/";
         if(strncmp(path,prefix,strlen(prefix)))continue;
@@ -251,7 +252,7 @@ static void fixture(unsigned unit) {
     fixture_engine=0x20000;fixture_begin=0x30000;fixture_end=0x30008;
     fixture_players[0]=0x40000;fixture_players[1]=0x50000;fixture_flags[0]=fixture_flags[1]=0;
     slot_reads=range_reads=torn_read=lifecycle=event_waits=ready_waits=node_creates=node_removes=0;
-    native_deck_waits=native_pause_waits=0;stopping=0;
+    native_deck_waits=native_pause_waits=slow_hub_waits=0;transient_fork_rbp=0;stopping=0;
     txt("/dev/shm/helper/xz_hub_depth.ko","synthetic module");
     txt("/proc/sys/kernel/random/boot_id",unit?"22222222-2222-4222-8222-222222222222":"11111111-1111-4111-8111-111111111111");
     txt("/sys/class/net/eth0/address",unit?"02:11:22:33:44:66":"02:11:22:33:44:55");
@@ -580,6 +581,18 @@ static void shared_hub_tests(void) {
             }
             m_close(n.memory);
         }
+        /* Mid-enumeration external hub (KOBJ_ADD before bNumInterfaces settles) + transient forked "rbp" child
+         * must report WAIT_MUSIC_HUB rather than premature WAIT_LOOPBACK or fatal process-set exit. */
+        fixture_port(3-top);setup_music_hub(top,0);
+        snprintf(path,sizeof(path),USB "%s/bNumInterfaces",usb);txt(path,"");
+        transient_fork_rbp=1;
+        {
+            struct native n=native_fixture();struct route_binding r={0};
+            transient_fork_rbp=1;
+            CHECK(route_binding_admit(&r,&n)==ADMIT_WAIT&&r.state==BINDING_NEW);
+            CHECK(!strcmp(r.reason,"WAIT_MUSIC_HUB")&&transient_fork_rbp==0);
+            m_close(n.memory);
+        }
         for(unsigned change=0;change<6;change++) {
             fixture_port(3-top);setup_music_hub(top,0);
             struct native n=native_fixture();struct route_binding r={0};CHECK(route_binding_admit(&r,&n)==ADMIT_READY);
@@ -816,7 +829,7 @@ static void music_hub_service_tests(void) {
 
 /* The verifier replaces only these four side-effect bodies in its staged copy. */
 static int m_event_socket(void) { txt("/fixture/events","");return m_open("/fixture/events",O_RDONLY); }
-static int m_debounce_wait(int ms) { CHECK(ms==300);return 1; }
+static int m_debounce_wait(int ms) { CHECK(ms==300);if(transient_fork_rbp>0)transient_fork_rbp--;return 1; }
 static int m_command(const char *program,const char *arg,const char *option,const char *extra,const char *selection,const char *music) {
     CHECK(lifecycle);
     if(!strcmp(program,"/sbin/insmod")) {
@@ -845,7 +858,9 @@ static int m_command(const char *program,const char *arg,const char *option,cons
 static void lifecycle_bound(const char *interface) {
     if(!strcmp(interface,lifecycle==22||lifecycle==23?"2-1.1:1.0":"2-1.2:1.0")&&lifecycle_port==SHARED_HUB) {
         unsigned top=lifecycle==22||lifecycle==23?2:1;
-        setup_music_hub(top,1);guest_stick(top,lifecycle==20||lifecycle==24);
+        setup_music_hub(top,1);
+        if(lifecycle==26)return; /* Realtek 0bda:5411 boot race: 0 downstream 2-1.2.* ports immediately after bind. */
+        guest_stick(top,lifecycle==20||lifecycle==24);
         if(lifecycle==25) { /* The guest's second partition is one no music filesystem: the cable is bound all the same. */
             strcpy(many_mounts,"50 20 0:42 / /media/usb2/sdc1 rw - fuseblk /dev/sdc1 rw\n");
             guest_partition_file(top,0,"fuseblk","EXFAT   ");guest_partition_file(top,1,"ext4","EXFAT   ");
@@ -891,6 +906,24 @@ static void m_event_wait(int fd,int ms) {
         native_pause_waits++;
         CHECK(lifecycle==17||(lifecycle>=21&&lifecycle<=23)?!find(NODE):(!bind_writes&&!node_creates));
         fixture_flags[0]=fixture_flags[1]=0;fixture_players[0]=fixture_players[1]=0;return;
+    }
+    if(lifecycle==26&&!status_route_ready) {
+        CHECK(ms==300&&!find(NODE));
+        if(!bind_writes) {
+            CHECK(equals(RUN "/status","WAIT_MUSIC_HUB"));
+            txt(USB "2-1.2/bNumInterfaces"," 1");
+            transient_fork_rbp=1;
+            return;
+        }
+        if(bind_writes==1) {
+            CHECK(equals(RUN "/status","WAIT_MUSIC_HUB"));
+            slow_hub_waits++;
+            if(slow_hub_waits==2)guest_stick(1,1);
+            if(slow_hub_waits==4){mock_cable("2-1.2.3",760,0,0);shared_module_fixture(9,11,0);}
+            return;
+        }
+        CHECK(bind_writes==2&&equals(RUN "/status","WAIT_AUDIO_DEVICE"));
+        return;
     }
     if(!status_route_ready)return;
     CHECK(find(NODE)!=NULL&&node_creates==1u+(unsigned)(ready_waits&&(lifecycle==17||lifecycle==18||(lifecycle>=21&&lifecycle<=23)))&&node_removes==node_creates-1);
@@ -1026,14 +1059,19 @@ static void native_slot_tests(void) {
     puts("PASS wrong runtime signature/field still REFUSED_NATIVE_RUNTIME before deck admission");
 }
 static void native_lifecycle_tests(void) {
-    for(unsigned scenario=1;scenario<=25;scenario++) {
+    for(unsigned scenario=1;scenario<=26;scenario++) {
         fixture_port(2);txt("/proc/self/mountinfo",no_music_mounts);mock_loopback(1,0,0);
         lifecycle=scenario;fixture_players[0]=fixture_players[1]=0;
-        lifecycle_port=1;settle_waits=retry_waits=hub_waits=unload_refused=0;
+        lifecycle_port=1;settle_waits=retry_waits=hub_waits=unload_refused=slow_hub_waits=0;
         if(scenario==20||scenario>=24) {
             /* The target setup at boot: main stick directly in USB 2, one hub with cable and guest stick in USB 1. */
             hide_prefix(USB "2-1.2");setup_music_hub(1,0);lifecycle_port=SHARED_HUB;
             txt("/proc/self/mountinfo","50 20 0:42 / /media/usb2/sdc1 rw - fuseblk /dev/sdc1 rw\n");
+            if(scenario==26) {
+                txt(USB "2-1.2/idVendor","0bda");txt(USB "2-1.2/idProduct","5411");
+                txt(USB "2-1.2/bNumInterfaces","");
+                transient_fork_rbp=1;
+            }
         }
         if(scenario==19)fault=9;
         if(scenario==2)fixture_engine=0;
@@ -1064,6 +1102,7 @@ static void native_lifecycle_tests(void) {
             scenario==7?"TERMINATED_PROCESS_SET_CHANGE":"TERMINATED_STOP_MARKER";
         CHECK(!strcmp(status_terminal,reason));
         if(scenario==25)CHECK(log_count("SKIPPED_GUEST_PARTITION sdd2 UNSUPPORTED_MUSIC_MOUNT")==1&&log_count("READY_CH3_CH4")==1);
+        if(scenario==26)CHECK(slow_hub_waits==4&&log_count("WAIT_LOOPBACK")==0&&log_count("WAIT_MUSIC_HUB")==1&&log_count("READY_CH3_CH4")==1);
         CHECK(strstr((char *)find(RUN "/status.json")->bytes,reason)!=NULL);
         for(unsigned i=3;i<128;i++)CHECK(!fds[i].used);
     }

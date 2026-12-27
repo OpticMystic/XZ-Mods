@@ -513,8 +513,10 @@ ROOT="{r}"
             b'5d5f74ff16806aad2b2e97bac765808d',
             b'5758787588f11479dbcca905f294ea69',
             b'ba080b47a9a12ec4dc11eb37807b0533',
+            b'exec nice -n 5 $auto_root/xz-auto-bridge --run $auto_pid',
         ):
             self.assertIn(marker, raw)
+        self.assertNotIn(b'exec nice -n 19 $auto_root/xz-auto-bridge', raw)
         for name, cmd, _ in self._shells():
             with self.subTest(shell=name):
                 subprocess.run([*cmd, '-n', LOADER.as_posix()], check=True)
