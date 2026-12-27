@@ -394,17 +394,23 @@ static int rail_focused(const struct xz_shell *u) {
  return xz_shell_screen(u)==XZ_SHELL_BROWSE&&top_view(u)->focus!=FOCUS_LIST;
 }
 int sh_browse_at_root(const struct xz_shell *u) { return u->depth>=1&&u->depth<=XZ_SHELL_STACK&&rail_focused(u); }
+static int rail_window(int first, int cursor, int n) {
+ if(n<=0)return 0;
+ cursor=sh_max(0,sh_min(n-1,cursor));
+ if(cursor<first)first=cursor;
+ if(cursor>=first+RAIL_SLOTS)first=cursor-RAIL_SLOTS+1;
+ return sh_max(0,sh_min(first,n-RAIL_SLOTS));
+}
 static void rail_follow(int n) {
+ if(n<=0){st.rail_cursor=0;st.rail_first=0;return;}
  st.rail_cursor=sh_max(0,sh_min(n-1,st.rail_cursor));
- if(st.rail_cursor<st.rail_first)st.rail_first=st.rail_cursor;
- if(st.rail_cursor>=st.rail_first+RAIL_SLOTS)st.rail_first=st.rail_cursor-RAIL_SLOTS+1;
- st.rail_first=rail_first(n);
+ st.rail_first=rail_window(st.rail_first,st.rail_cursor,n);
 }
 static void render_rail(const struct xz_shell *u, const struct xz_shell_model *m, struct xz_canvas c) {
  const struct xz_shell_browse_model *b=m->browse;
- int entries[RAIL_MAX],n=rail_entries(m,entries),first=rail_first(n);
+ int entries[RAIL_MAX],n=rail_entries(m,entries);
  int focused=rail_focused(u),cursor=top_view(u)->focus?st.rail_cursor:rail_current(b,entries,n);
- if(!top_view(u)->focus)first=sh_max(0,sh_min(cursor,n-RAIL_SLOTS));
+ int first=top_view(u)->focus?rail_first(n):rail_window(st.rail_first,cursor,n);
  xz_rect(c,0,HEAD_H,RAIL_W,STRIP_Y-HEAD_H,SH_RAIL);
  for(int slot=0;slot<RAIL_SLOTS&&first+slot<n;slot++){
   int k=entries[first+slot],y=HEAD_H+slot*RAIL_ITEM;
@@ -1944,11 +1950,11 @@ static void remember(const struct xz_shell_browse_model *b, enum xz_shell_screen
  snprintf(st.memory[k].source,sizeof st.memory[k].source,"%s",b->source_name?b->source_name:"");
  st.memory[k].cursor=v->cursor;st.memory[k].scroll=v->scroll;
 }
-static void begin(struct xz_shell_view *v, const struct xz_shell_browse_model *b, enum xz_shell_screen s) {
+static void begin(struct xz_shell_view *v, const struct xz_shell_model *m, enum xz_shell_screen s) {
+ const struct xz_shell_browse_model *b=m->browse;
  v->focus=s==XZ_SHELL_BROWSE?FOCUS_RAIL:s==XZ_SHELL_SEARCH?FOCUS_KEYBOARD:FOCUS_LIST;
  if(s==XZ_SHELL_BROWSE){
-  int entries[RAIL_MAX],n=0;
-  if(b)for(int k=0;k<XZ_SHELL_CAT_COUNT;k++)if((b->category_known>>k)&1)entries[n++]=k;
+  int entries[RAIL_MAX],n=rail_entries(m,entries);
   st.rail_cursor=rail_current(b,entries,n);rail_follow(n);
  }
  st.touched=-1;st.jump=0;st.pressed=-1;st.target=T_NONE;st.confirm=0;st.dragging=0;
@@ -2387,11 +2393,11 @@ size_t sh_browse_back_step(struct xz_shell *u, const struct xz_shell_model *m, s
  if(u->panel.kind!=XZ_SHELL_PANEL_NONE){close_panel(u);return 0;}
  if(st.jump){st.jump=0;return 0;}
  if(s==XZ_SHELL_SEARCH){
-  if(!v->focus)begin(v,m->browse,s);
+  if(!v->focus)begin(v,m,s);
   if(v->focus==FOCUS_KEYBOARD){st.keyboard_hidden=1;v->focus=FOCUS_LIST;return 0;}
  }
  if(list_screen(s)&&matches(m->browse,s)&&depth_of(m->browse)>0&&!source_absent(m,s)){
-  if(!v->focus)begin(v,m->browse,s);
+  if(!v->focus)begin(v,m,s);
   return up(v,s,out,0);
  }
  if(s==XZ_SHELL_BROWSE&&v->focus==FOCUS_LIST&&!source_absent(m,s)){
@@ -2419,13 +2425,13 @@ static size_t list_input(struct xz_shell *u, const struct xz_shell_model *m, con
  if(e->kind==XZ_SHELL_KEY&&e->key==XZ_SHELL_KEY_LOAD){
   const struct xz_shell_browse_row *r=xz_shell_browse_highlight(u,m);
   if(!r||r->kind!=XZ_SHELL_ROW_TRACK||e->deck<0||e->deck>=sh_deck_count(m))return 0;
-  if((m->capabilities&XZ_SHELL_CAP_LOAD)&&!v->focus)begin(v,b,s);
+  if((m->capabilities&XZ_SHELL_CAP_LOAD)&&!v->focus)begin(v,m,s);
   /* The key already identifies its native or software deck. Keep stock one-press LOAD. */
   return load(u,m,r,e->deck,out,0);
  }
  int depth=u->depth;
  sync(u);
- if(!v->focus)begin(v,b,s);
+ if(!v->focus)begin(v,m,s);
  size_t n=0;
  /* An open panel or a picked-up track takes the encoder. */
  if(panel_open(u)&&(e->kind==XZ_SHELL_ENCODER_TURN||e->kind==XZ_SHELL_ENCODER_PUSH||e->kind==XZ_SHELL_ENCODER_HOLD)){
