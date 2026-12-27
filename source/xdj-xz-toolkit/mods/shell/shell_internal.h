@@ -44,6 +44,10 @@ size_t sh_back(struct xz_shell *, const struct xz_shell_model *, struct xz_shell
 /* A screen's own step up for BACK: sets *taken when it used the key (closed a panel, climbed a level). */
 size_t sh_browse_back_step(struct xz_shell *, const struct xz_shell_model *, struct xz_shell_action out[XZ_SHELL_ACTIONS], int *taken);
 size_t sh_settings_back_step(struct xz_shell *, const struct xz_shell_model *, struct xz_shell_action out[XZ_SHELL_ACTIONS], int *taken);
+struct xz_shell_source_model;
+/* The drives behind the hub of tile 0 or 1; 0 when the port has no list of its own (one drive, no hub, status unknown). */
+int sh_source_hub_count(const struct xz_shell_source_model *, int tile);
+int sh_source_open_hub(struct xz_shell *, const struct xz_shell_model *, int tile); /* the list of a hub's drives; 0 = none */
 size_t sh_source_back_step(struct xz_shell *, const struct xz_shell_model *, struct xz_shell_action out[XZ_SHELL_ACTIONS], int *taken);
 
 /* The only reader of model.deck_count (shell.h). */

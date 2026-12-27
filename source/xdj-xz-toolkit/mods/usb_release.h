@@ -23,11 +23,16 @@
    - The holders that keep files open for as long as a track is loaded (DECK 3/4, extra_decks.c; the stem streams
      of decks 1/2, audio/runtime.c) are asked at xz_usb_release_begin to let go on their own threads; the first
      unmount of the stop waits up to XZ_UR_ANSWER_MS for their answers, then goes on and logs who did not answer.
-   Nothing here reads player memory, so it is the same on any firmware. */
+   Nothing here reads player memory, so it is the same on any firmware.
+
+   Several sticks on one port (a USB hub): USB STOP is the whole port, as in stock. A pulled stick
+   (xz_usb_release_stick_gone) and an ejected one (xz_usb_release_eject) are that stick alone: its mounts are hidden
+   and the holders are asked about its files only, so what plays from the sticks beside it goes on. */
+#include "usb_stick.h"
 #include <stddef.h>
 #include <stdint.h>
 
-#define XZ_UR_MOUNTS 8
+#define XZ_UR_MOUNTS 16
 #define XZ_UR_POINT 192
 #define XZ_UR_RETRY_MS 3000u /* per stock request; stock's lazy fallback comes at 10 s */
 #define XZ_UR_STEP_MS 100u
@@ -37,6 +42,8 @@ struct xz_ur_mount { unsigned long id; unsigned major, minor; char point[XZ_UR_P
 
 /* 1 or 2 for "/media/usbN/<name>" (exactly one component below /media/usbN), else 0. */
 int xz_ur_slot_of(const char *mount_point);
+/* The stick a partition is on (usb_stick.h): "/media/usb1/sdb2" -> "/media/usb1/sdb". Its slot, or 0. */
+int xz_ur_stick_of(const char *mount_point, char stick[XZ_UR_POINT]);
 /* 1 when path is mount or lies below it. */
 int xz_ur_under(const char *path, const char *mount);
 /* Mount records from /proc/self/mountinfo text (or /proc/mounts text, then id/major/minor are 0). slot 1/2 keeps
@@ -66,11 +73,18 @@ int xz_ur_hidden(const struct xz_ur_hidden_set *, uint32_t now_ms, const char *p
 typedef unsigned (*xz_ur_ask)(void *ctx, int slot, uint32_t stop);
 struct xz_ur_holder { const char *name; xz_ur_ask ask; void *ctx; };
 struct xz_ur_asked { uint32_t stop, at_ms; unsigned asked[XZ_UR_HOLDERS]; int waiting[XZ_UR_HOLDERS]; };
-struct xz_ur_board { struct xz_ur_holder holder[XZ_UR_HOLDERS]; int holders; uint32_t serial; struct xz_ur_asked slot[2]; };
+/* What a stop is about. STICK: one stick the stock player worked from (pulled); OTHER: one it did not. */
+enum xz_ur_part { XZ_UR_PART_PORT, XZ_UR_PART_STICK, XZ_UR_PART_OTHER };
+struct xz_ur_board {
+ struct xz_ur_holder holder[XZ_UR_HOLDERS]; int holders; uint32_t serial; struct xz_ur_asked slot[2];
+ enum xz_ur_part part; char stick[XZ_UR_POINT]; /* of the stop being asked */
+};
 /* Registers a holder once; its index, or -1 when the board is full. Not concurrent with ask. */
 int xz_ur_board_add(struct xz_ur_board *, const char *name, xz_ur_ask ask, void *ctx);
 /* A stop of slot 1 or 2 began: asks every holder. Returns the stop's number (never 0). Not concurrent with add. */
 uint32_t xz_ur_board_ask(struct xz_ur_board *, int slot, uint32_t now_ms);
+/* The same for one stick of the slot. */
+uint32_t xz_ur_board_ask_stick(struct xz_ur_board *, int slot, enum xz_ur_part part, const char *stick, uint32_t now_ms);
 /* One answer from a holder's thread. Atomics only; an answer to an older stop of the slot is ignored. */
 void xz_ur_board_answer(struct xz_ur_board *, int holder, int slot, uint32_t stop);
 /* Answers still missing from one holder for the slot's latest stop (0 when it answered them all). */
@@ -100,10 +114,30 @@ struct xz_ur_stop { uint32_t at_ms; int active, clean, count, settled; char ours
 struct xz_ur_wrapper { struct xz_ur_stop stop[2]; };
 /* Stock asks to unmount target with flags. Returns 0 or -errno, as the kernel would. */
 int xz_ur_unmount(struct xz_ur_wrapper *, const struct xz_ur_env *, const char *target, int flags);
+/* Ejects one stick stock does not work from; the holders were asked. Waits for their answers, syncs, unmounts every
+   partition of the stick (busy ones retried for XZ_UR_RETRY_MS, never by force) and tells stock's mount list about
+   each one that went. 0 when none is left, -EBUSY when one is, -ENOENT when none was mounted. */
+typedef int (*xz_ur_notice)(void *ctx, int slot, const char *text); /* one record for stock's mount thread; 0 written */
+int xz_ur_eject(const struct xz_ur_env *, int slot, const char *stick, xz_ur_notice notice);
 
 #ifndef XZ_USB_RELEASE_NO_RUNTIME
 /* The stock stop began for slot 1 or 2 (ram/removal.c, UI thread). Idempotent. */
 void xz_usb_release_begin(int slot);
+/* One stick is gone without USB STOP: mount is one of its mount points. from_stock: stock worked from it and says so
+   (ram/removal.c, UI thread; a mount still listed is a dead one). Otherwise the shell's worker saw the mount
+   disappear; nothing happens while a partition of it is still mounted (a stop or an eject hides it) or when the
+   same stick was reported moments ago. */
+void xz_usb_release_stick_gone(int slot, const char *mount, int from_stock);
+/* Ejects the stick mount is on (xz_ur_eject), one stock does not work from. Blocks for up to about four seconds:
+   own thread only. 0, or -errno. */
+int xz_usb_release_eject(const char *mount);
+/* Only inside a holder's ask: what the stop is about, and the stick (usb_stick.h) in out; the port's own prefix for
+   XZ_UR_PART_PORT. */
+enum xz_ur_part xz_usb_release_part(int slot, char out[XZ_UR_POINT]);
+/* 1 when the partition is mounted and no stop, pull or eject is taking it away. */
+int xz_usb_release_mounted(const char *point);
+/* "mount <path>" to the notice node stock reads for the slot, as udev writes it. 0 written, else -errno. */
+int xz_usb_release_mount_notice(int slot, const char *mount);
 /* For the shell's media probe (worker thread): 1 when this mount is being stopped. dev is the mount root's
    st_dev (0 unknown), mount_id from mountinfo (0 or 1 unknown). */
 int xz_usb_release_hidden(const char *point, unsigned long mount_id, unsigned long long dev);

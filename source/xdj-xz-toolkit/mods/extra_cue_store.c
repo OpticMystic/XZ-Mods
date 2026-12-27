@@ -95,14 +95,25 @@ static struct {
 /* Resolve from an allowed removable-media root, then open each directory without
    following links. The held descriptor pins all subsequent file operations. */
 static int directory(const struct xz_extra_track *t){
- if(t->source<1||t->source>2||!t->anlz_dir[0])return -1;
+ int phys=t->physical_source?t->physical_source:t->source;
+ if((phys<1||phys>2)&&t->anlz_dir[0]){
+  for(int r=0;r<2&&!(phys>=1&&phys<=2);r++){
+   size_t rlen=strlen(writer.root[r]);
+   if(rlen&&!strncmp(t->anlz_dir,writer.root[r],rlen)&&t->anlz_dir[rlen]=='/')phys=r+1;
+  }
+  if(phys<1||phys>2){
+   if(!strncmp(t->anlz_dir,"/media/usb1/",12))phys=1;
+   else if(!strncmp(t->anlz_dir,"/media/usb2/",12))phys=2;
+  }
+ }
+ if(phys<1||phys>2||!t->anlz_dir[0])return -1;
  char root[PATH_MAX],path[PATH_MAX],folder[sizeof t->anlz_dir];
  /* anlz_dir may name the analysis file without its extension (".../ANLZ0000"): its folder is one level up. */
  snprintf(folder,sizeof folder,"%s",t->anlz_dir);
  char *base=strrchr(folder,'/');
  if(base&&strlen(base+1)==8&&!strncmp(base+1,"ANLZ",4)&&base[5]>='0'&&base[5]<='9'&&base[6]>='0'&&base[6]<='9'&&
     base[7]>='0'&&base[7]<='9'&&base[8]>='0'&&base[8]<='9')*base=0;
- if(!realpath(writer.root[t->source-1],root)||!realpath(folder,path))return -1;
+ if(!realpath(writer.root[phys-1],root)||!realpath(folder,path))return -1;
  size_t length=strlen(root);if(strncmp(path,root,length)||path[length]!='/')return -1;
  int fd=open(root,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);if(fd<0)return -1;
  char *save=NULL;for(char *part=strtok_r(path+length+1,"/",&save);part;part=strtok_r(NULL,"/",&save)){
