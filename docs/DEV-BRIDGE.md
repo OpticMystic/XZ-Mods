@@ -21,7 +21,13 @@ computer. Start the unit from the stick, connect both to the same network, and:
 ```
 export XZ_HOST=192.168.1.40
 python3 tools/xz_hw_test.py self-test
+python3 tools/xz_hil_suite.py
 ```
+
+`tools/xz_hil_suite.py` runs the repeatable six-stage hardware-in-the-loop suite in one command (bridge self-test, OTA
+reload & Decks 3/4 handoff check, MODERN Super Fast Track Search v2 on a playing deck with `LOAD LOCK = ON`,
+`QA-FORMAT-MATRIX` / 4-deck playback check, live `MASTER REC` WAV download & DSP dropout/hole/click check, and `800 x 480`
+screenshot capture) and prints a `PASS`/`FAIL` summary table (`--json` for CI).
 
 Delete the file from the stick to turn the bridge off: the port closes within about two seconds, and the next start never
 opens it. **Never put a token on a stick you play with, lend or hand out.** Whoever has the token and is on the unit's
