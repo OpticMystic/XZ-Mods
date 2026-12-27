@@ -92,16 +92,31 @@ int main(void) {
 
  struct xz_cl_ts_ticket ts[2] = {{0}};
  xz_classic_load_ts_arm(ts, 0, 2, 777, 1000);
+ assert(!xz_classic_load_ts_loadable(ts, 0, 0, USB1, 777, 1005)); /* not committed by 0x40e yet */
  assert(!xz_classic_load_ts_take(ts, 1, 2, USB1, 777, 1010)); /* wrong deck */
  assert(!xz_classic_load_ts_take(ts, 0, 3, USB1, 777, 1010)); /* wrong kind (duplicates stay locked) */
  assert(!xz_classic_load_ts_take(ts, 0, 2, USB2, 777, 1010)); /* wrong USB port */
  assert(!xz_classic_load_ts_take(ts, 0, 2, USB1, 778, 1010)); /* wrong track id */
- assert(xz_classic_load_ts_take(ts, 0, 2, USB1, 777, 1010));  /* exact match consumes one-shot ticket */
+ assert(xz_classic_load_ts_take(ts, 0, 2, USB1, 777, 1010));  /* exact match commits 0x40e -> 0x13a4 ticket */
  assert(!xz_classic_load_ts_take(ts, 0, 2, USB1, 777, 1011)); /* second 0x40e stays locked */
+ /* Inside stock_proc(0x40e), 0xbf19c clears UI with {0,0}; outside 0x40e, {0,0} and mismatched tracks stay locked. */
+ assert(xz_classic_load_ts_loadable(ts, 0, 1, 0, 0, 1010));
+ assert(!xz_classic_load_ts_loadable(ts, 0, 0, 0, 0, 1011));
+ assert(!xz_classic_load_ts_loadable(ts, 1, 0, USB1, 777, 1012)); /* wrong deck */
+ assert(!xz_classic_load_ts_loadable(ts, 0, 0, USB2, 777, 1012)); /* wrong USB port */
+ assert(!xz_classic_load_ts_loadable(ts, 0, 0, 0x00010201u, 777, 1012)); /* remote node */
+ assert(!xz_classic_load_ts_loadable(ts, 0, 0, USB1, 778, 1012)); /* wrong track id */
+ /* A mid-flight cancel after 0x40e committed state 7/14 must NOT strip the pending 0x13a4 loadable ticket. */
+ xz_classic_load_ts_cancel(ts, 0);
+ assert(xz_classic_load_ts_loadable(ts, 0, 0, USB1, 777, 1020));  /* 0x13a4 -> ui::Player::isTrackLoadable consumes */
+ assert(!xz_classic_load_ts_loadable(ts, 0, 0, USB1, 777, 1021)); /* one-shot: next load obeys stock LOAD LOCK */
  xz_classic_load_ts_arm(ts, 1, 3, 888, 2000);
- assert(!xz_classic_load_ts_take(ts, 1, 2, USB2, 888, 2000 + XZ_CLASSIC_TS_LOAD_MS)); /* expired */
+ assert(!xz_classic_load_ts_take(ts, 1, 2, USB2, 888, 2000 + XZ_CLASSIC_TS_LOAD_MS)); /* expired before 0x40e */
+ xz_classic_load_ts_arm(ts, 1, 3, 888, 2500);
+ assert(xz_classic_load_ts_take(ts, 1, 2, USB2, 888, 2510));
+ assert(!xz_classic_load_ts_loadable(ts, 1, 0, USB2, 888, 2510 + XZ_CLASSIC_TS_COMMIT_MS)); /* expired before 0x13a4 */
  xz_classic_load_ts_arm(ts, 0, 2, 999, 3000);
- xz_classic_load_ts_cancel(ts, 0); /* ordinary LOAD cancels unconsumed ticket */
+ xz_classic_load_ts_cancel(ts, 0); /* ordinary LOAD before 0x40e cancels unconsumed ARMED ticket */
  assert(!xz_classic_load_ts_take(ts, 0, 2, USB1, 999, 3005));
 
  /* Overlap guard for local-USB kind-2 0x40e on Total_MainTASK while stTotalWk[deck].state is 7/9/2. */
