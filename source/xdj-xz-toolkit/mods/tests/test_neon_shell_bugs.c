@@ -2,12 +2,26 @@
 /* Regression test for Bug 2 (format-string crash in shell_runtime.c my_settings_save
  * when saving MY SETTINGS to a DJ Profile whose name contains '%') and Bug 6's
  * shell_runtime -> xz_extra_decks_set_load_lock publication. */
+#define _GNU_SOURCE
 #ifdef NDEBUG
 #error Shell format-string regression test requires active assertions
 #endif
+#include "../shell_media.h"
 #include "../shell_runtime.c"
 #include <assert.h>
 #include <stdio.h>
+
+static int mock_mounted_mask;
+static const char *const mock_hub_roots[5] = {
+ "/media/usb1/sdb1", "/media/usb1/sdc1", "/media/usb1/sdd1", "/media/usb1/sde1", "/media/usb1/sdf1"
+};
+static int mock_use_mounted_hook;
+int xz_usb_release_mounted(const char *point) {
+ if (!mock_use_mounted_hook) return 0;
+ for (int i = 0; i < 5; i++)
+  if (!strcmp(point, mock_hub_roots[i])) return (mock_mounted_mask >> i) & 1;
+ return 0;
+}
 
 void xz_log(const char *message) { (void)message; }
 void xz_link_runtime_glance(struct xz_link_glance *out) { memset(out, 0, sizeof *out); }
@@ -120,6 +134,55 @@ int main(int argc, char **argv) {
  stick_seen(2, 0, &m_gone);
  assert(stick_gone_calls == 1 && last_gone_slot == 1 && !strcmp(last_gone_mount, "/media/usb1/sdd1"));
  __atomic_store_n(&media_hub_ports, 0u, __ATOMIC_RELEASE);
+
+ /* [H3] (shell_runtime half): Single-stick non-hub port (media_hub_ports == 0) MUST NOT report from_stock=0
+  * even when !stock_stick[0].known && !handover_due[0]. */
+ memset(stick_was, 0, sizeof stick_was);
+ memset(stick_was_hub, 0, sizeof stick_was_hub);
+ memset(stick_lingering, 0, sizeof stick_lingering);
+ stock_stick[0].known = 0;
+ __atomic_store_n(&handover_due[0], 0, __ATOMIC_RELEASE);
+ stick_gone_calls = 0;
+ stick_seen(0, 1, &m_present);
+ stick_seen(0, 0, &m_gone);
+ assert(stick_gone_calls == 0);
+
+ /* [H4]: Multi-slot hub retirement (found == 0) and displacement (found == 1) while 4 drives remain mounted:
+  * none of the 4 still-mounted drives is dropped or overwritten, even after media_hub_ports clears to 0,
+  * and all 4 fire xz_usb_release_stick_gone as each subsequently unmounts. */
+ mock_use_mounted_hook = 1;
+ mock_mounted_mask = 0x1f; /* sdb1..sdf1 all mounted */
+ __atomic_store_n(&media_hub_ports, 1u, __ATOMIC_RELEASE);
+ for (int i = 0; i < 4; i++) {
+  struct xz_shmedia mh = {0};
+  snprintf(mh.root, sizeof mh.root, "%s", mock_hub_roots[i]);
+  stick_seen(i == 0 ? 0 : i + 1, 1, &mh); /* slots 0, 2, 3, 4 */
+ }
+ /* Retire slots 2, 3, 4 (found == 0) and displace slot 0 with sdf1 while sdb1..sde1 are STILL mounted! */
+ {
+  struct xz_shmedia m_sdf = {0};
+  snprintf(m_sdf.root, sizeof m_sdf.root, "%s", mock_hub_roots[4]);
+  stick_seen(0, 1, &m_sdf);
+  stick_seen(2, 0, &m_gone);
+  stick_seen(3, 0, &m_gone);
+  stick_seen(4, 0, &m_gone);
+ }
+ assert(stick_gone_calls == 0);
+ /* Hub flag drops to 0 while drives linger mounted; then sdb1, sdc1, sdd1, sde1 unmount one by one. */
+ __atomic_store_n(&media_hub_ports, 0u, __ATOMIC_RELEASE);
+ for (int i = 0; i < 4; i++) {
+  mock_mounted_mask &= ~(1 << i);
+  stick_lingering_sweep_port(0);
+  assert(stick_gone_calls == (unsigned)(i + 1) && last_gone_slot == 1 && !strcmp(last_gone_mount, mock_hub_roots[i]));
+ }
+ /* Clearing sdf1 after unmount does not re-fire any already-cleared lingering root. */
+ mock_mounted_mask = 0;
+ stick_seen(0, 0, &m_gone);
+ assert(stick_gone_calls == 5 && !strcmp(last_gone_mount, mock_hub_roots[4]));
+ mock_use_mounted_hook = 0;
+ memset(stick_was, 0, sizeof stick_was);
+ memset(stick_was_hub, 0, sizeof stick_was_hub);
+ memset(stick_lingering, 0, sizeof stick_lingering);
 
  /* Bug 6 (shell_runtime half): publish_util_flags_locked forwards LOAD LOCK to extra_decks
   * and native_quantize_refresh re-publishes it. */

@@ -4897,7 +4897,9 @@ static int render_mods_frame_mode(uint16_t *pixels, uint32_t width,
         __atomic_store_n(&owner_handoff,committed?OWNER_READY_FLUSH:OWNER_IDLE,__ATOMIC_RELEASE);
     }
     if(!play_key_source_valid_locked()){
+        int was_open=play_key.open;
         play_key.open=0;play_key_dirty=1;__atomic_store_n(&play_key_visible,0,__ATOMIC_RELEASE);
+        if(was_open)xz_native_skin_request_repaint();
     }
     if(shell_path){classic_keys.shown=classic_keys.painted=0;__atomic_store_n(&classic_key_visible,0,__ATOMIC_RELEASE);}
     if(shell_path&&!play_key.open&&!play_key_dirty&&xz_shell_runtime_idle&&xz_shell_runtime_idle()){pthread_mutex_unlock(&ui_mutex);return 0;}
@@ -4950,7 +4952,9 @@ static int render_mods_frame_mode(uint16_t *pixels, uint32_t width,
                 if(!pthread_mutex_trylock(&ui_mutex)){
                     if(valid&&play_key_binding_valid(&play_key))xz_play_key_published(&play_key,&key_frame);
                     else if(play_key.instance==key_frame.instance&&play_key.revision==key_frame.revision){
+                        int was_open=play_key.open;
                         play_key.open=0;play_key_dirty=1;__atomic_store_n(&play_key_visible,0,__ATOMIC_RELEASE);
+                        if(was_open)xz_native_skin_request_repaint();
                     }
                     pthread_mutex_unlock(&ui_mutex);
                 }
@@ -5001,7 +5005,11 @@ static int render_mods_frame_mode(uint16_t *pixels, uint32_t width,
     }
     if(!classic&&xz_classic_mixer_runtime_hide)xz_classic_mixer_runtime_hide();
     if(result&&!touch.visible&&game_locked()==GAME_NONE&&!takeover_on_screen()){
-        if(!play_key_source_valid_locked()){play_key.open=0;__atomic_store_n(&play_key_visible,0,__ATOMIC_RELEASE);}
+        if(!play_key_source_valid_locked()){
+            int was_open=play_key.open;
+            play_key.open=0;__atomic_store_n(&play_key_visible,0,__ATOMIC_RELEASE);
+            if(was_open)xz_native_skin_request_repaint();
+        }
         struct xz_play_key_view view;play_key_view_locked(&view);
         xz_play_key_render(&play_key,&view,pixels,stride);
         xz_play_key_published(&play_key,&play_key);

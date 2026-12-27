@@ -1,4 +1,4 @@
-import hashlib,json,tempfile,unittest
+import hashlib,json,os,tempfile,unittest
 from pathlib import Path
 from unittest.mock import patch
 import subprocess
@@ -132,6 +132,7 @@ class MacDiscoverTests(unittest.TestCase):
 # Windows STORAGE_BUS_TYPE values.
 USB_BUS,SATA_BUS,NVME_BUS=7,0x0B,0x11
 
+@unittest.skipUnless(os.name == 'nt', 'Windows volume discovery')
 class WindowsDiscoverTests(unittest.TestCase):
     """Windows calls many fast USB 3 sticks and USB SSDs fixed disks. The bus they sit on, not the removable flag, makes them USB."""
     # name: (GetDriveTypeW, bus or None when Windows did not say, file system)

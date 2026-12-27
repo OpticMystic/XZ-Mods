@@ -126,6 +126,25 @@ def pack_role(raw, target, check=lambda: None):
     return {"sha256": pcm.hexdigest(), "page_table_sha256": hashlib.sha256(header + table).hexdigest()}
 
 
+def _read_flac_table_sha(path, frames, rate):
+    """Check OVPGZ003/004 header and table bounds and return the page-table SHA-256."""
+    path = cache._regular(path)
+    total = frames * 4
+    with path.open("rb") as source:
+        header = source.read(24)
+        if len(header) != 24 or header[:8] not in (b"OVPGZ003", b"OVPGZ004"):
+            raise ValueError(f"{path.name}: invalid FLAC header")
+        if header[:8] != PROFILES[rate]["magic"]:
+            raise ValueError(f"{path.name}: FLAC pages are not at {rate} Hz")
+        page_bytes, count, stored = struct.unpack(">IIQ", header[8:])
+        if page_bytes != PAGE_BYTES or stored != total or not 0 < count <= MAX_PAGES or count != -(-total // PAGE_BYTES):
+            raise ValueError(f"{path.name}: invalid FLAC page geometry")
+        table = source.read(48 * count)
+        if len(table) != 48 * count:
+            raise ValueError(f"{path.name}: truncated table")
+        return hashlib.sha256(header + table).hexdigest()
+
+
 def verify_role(path, pcm_sha256, frames, rate=UNLABELLED_RATE):
     """Decode every page as the device does; return the page-table SHA-256. The magic must match ``rate``."""
     path = cache._regular(path)

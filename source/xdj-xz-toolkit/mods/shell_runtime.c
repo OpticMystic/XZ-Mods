@@ -2345,16 +2345,66 @@ static void read_drive_dj(int slot,const char *root) {
 static int handover_due[2];
 /* Worker. A drive of a hub that was there and is not: decks 3/4 and the stems let go of its files (usb_release.h).
    Stock reports the stick it worked from itself, the moment it is told (ram/removal.c); of the others it says nothing. */
+#define XZ_STICK_LINGERING 8
+static char stick_was[XZ_SHMEDIA_SLOTS][XZ_UR_POINT];
+static int stick_was_hub[XZ_SHMEDIA_SLOTS];
+static char stick_lingering[2][XZ_STICK_LINGERING][XZ_UR_POINT];
+static void stick_report_gone(int phys,int hub,const char *root) {
+ if(!hub||!xz_usb_release_stick_gone)return;
+ if(!stock_stick[phys].known||strcmp(stock_stick[phys].root,root)!=0)
+  xz_usb_release_stick_gone(phys+1,root,0);
+}
+static int stick_in_other_slot(int skip_slot,const char *root) {
+ for(int s=0;s<XZ_SHMEDIA_SLOTS;s++)
+  if(s!=skip_slot&&stick_was[s][0]&&!strcmp(stick_was[s],root))return 1;
+ return 0;
+}
+static void stick_lingering_sweep_port(int phys) {
+ for(int k=0;k<XZ_STICK_LINGERING;k++){
+  if(!stick_lingering[phys][k][0])continue;
+  if(stick_in_other_slot(-1,stick_lingering[phys][k])){stick_lingering[phys][k][0]=0;continue;}
+  if(!xz_usb_release_mounted||!xz_usb_release_mounted(stick_lingering[phys][k])){
+   char root[XZ_UR_POINT];
+   memcpy(root,stick_lingering[phys][k],sizeof root);
+   root[sizeof root-1]=0;
+   stick_lingering[phys][k][0]=0;
+   stick_report_gone(phys,1,root);
+  }
+ }
+}
+static void stick_lingering_add(int phys,const char *root) {
+ for(int k=0;k<XZ_STICK_LINGERING;k++)
+  if(stick_lingering[phys][k][0]&&!strcmp(stick_lingering[phys][k],root))return;
+ stick_lingering_sweep_port(phys);
+ for(int k=0;k<XZ_STICK_LINGERING;k++)if(!stick_lingering[phys][k][0]){
+  size_t n=strlen(root)+1;
+  if(n<=sizeof stick_lingering[0][0])memcpy(stick_lingering[phys][k],root,n);
+  return;
+ }
+}
 static void stick_seen(int slot,int found,const struct xz_shmedia *media) {
- static char was[XZ_SHMEDIA_SLOTS][XZ_UR_POINT];
  int phys=slot_physical(slot);
- if(found){size_t n=strlen(media->root)+1;if(n<=sizeof was[0])memcpy(was[slot],media->root,n);return;}
- if(media->probe_error||!was[slot][0])return;
  int hub=((__atomic_load_n(&media_hub_ports,__ATOMIC_ACQUIRE)>>phys)&1u)||slot>=XZ_SHMEDIA_PHYSICAL_SLOTS;
- if(xz_usb_release_stick_gone&&(stock_stick[phys].known?strcmp(stock_stick[phys].root,was[slot])!=0:
-    (hub||!__atomic_load_n(&handover_due[phys],__ATOMIC_ACQUIRE))))
-  xz_usb_release_stick_gone(phys+1,was[slot],0);
- was[slot][0]=0;
+ if(found){
+  for(int k=0;k<XZ_STICK_LINGERING;k++)
+   if(stick_lingering[phys][k][0]&&!strcmp(stick_lingering[phys][k],media->root))stick_lingering[phys][k][0]=0;
+ }
+ if(slot<XZ_SHMEDIA_PHYSICAL_SLOTS)stick_lingering_sweep_port(phys);
+ if(found&&!strcmp(stick_was[slot],media->root)){if(hub)stick_was_hub[slot]=1;return;}
+ if((found||!media->probe_error)&&stick_was[slot][0]){
+  int had_hub=hub||stick_was_hub[slot];
+  if(!stick_in_other_slot(slot,stick_was[slot])){
+   if(had_hub&&xz_usb_release_mounted&&xz_usb_release_mounted(stick_was[slot]))
+    stick_lingering_add(phys,stick_was[slot]);
+   else
+    stick_report_gone(phys,had_hub,stick_was[slot]);
+  }
+  stick_was[slot][0]=0;stick_was_hub[slot]=0;
+ }
+ if(found){
+  size_t n=strlen(media->root)+1;
+  if(n<=sizeof stick_was[0]){memcpy(stick_was[slot],media->root,n);stick_was_hub[slot]=hub;}
+ }
 }
 void xz_shell_runtime_usb_pulled(int slot,int due) {
  if(slot!=1&&slot!=2)return;
@@ -2462,9 +2512,9 @@ static void scan_usb(void) {
    int plain=!found&&xz_shmedia_mounted(&xz_shmedia_system,(int)slot);
    pthread_mutex_lock(&mutex);if(usb_plain[slot]!=plain){usb_plain[slot]=plain;dirty_flag=1;}pthread_mutex_unlock(&mutex);
   }
-  if(!found)own_forget((int)slot); /* the resolver's export.pdb copy goes with the stick, not on its next use */
   const char *path=media.database;struct stat st=media.file;
   int same_mount=found&&xz_shmedia_same_mount(&seen[slot],&media);
+  if(!same_mount)own_forget((int)slot); /* the resolver's export.pdb copy goes with the stick, not on its next use */
   struct xz_shlib *next=NULL;int loading=0,opened=0;
   int open_state=opener_poll((int)slot,found?&media:NULL,&next);
   if(open_state==2)continue; /* this stick is opening on its own thread: LOADING */
@@ -2630,6 +2680,7 @@ static void scan_usb(void) {
    next?path:loading?"loading":"none",usb[slot].tracks,found,media.source[0]?media.source:"-",why,media.probe_error,
    opened?__atomic_load_n(&opener[slot].took_ms,__ATOMIC_RELAXED):0u);xz_log(line);}
  }
+ for(int phys=0;phys<2;phys++)stick_lingering_sweep_port(phys);
 }
 
 /* ---- DECK 3 / DECK 4: the players' resolver and master BPM (extra_decks.h; the players' worker) ----
@@ -5860,6 +5911,7 @@ static int start_locked(void) {
  le_count=0;
  memset(mys,0,sizeof mys);memset(&mys_job,0,sizeof mys_job);memset(mys_state,0,sizeof mys_state);memset(mys_result,0,sizeof mys_result);dj_pick=-1;mys_readonly=!xz_mods_may_write();
  memset(&util,0,sizeof util);memset(cue_cache,0,sizeof cue_cache);memset(&cue_want,0,sizeof cue_want);memset(previews,0,sizeof previews);preview_want.n=0;preview_clock=0;
+ memset(stick_was,0,sizeof stick_was);memset(stick_was_hub,0,sizeof stick_was_hub);memset(stick_lingering,0,sizeof stick_lingering);
  util.trial=xz_shut_trial(!xz_mods_may_write(),flag("XZ_MODS_SHELL_UTILITY_WRITES"));util.poll_now=1;
  check_guards();
  running=1;
