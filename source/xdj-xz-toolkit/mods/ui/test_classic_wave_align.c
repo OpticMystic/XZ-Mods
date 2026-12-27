@@ -192,6 +192,7 @@ void xz_pc_wave_state(void){}
 int xz126_deck_source_read(xz126_read_fn r,void *c,uint32_t e,unsigned d,struct xz126_deck_source *s){(void)r;(void)c;(void)e;(void)d;(void)s;return -1;}
 int xz_wave_load_three_band(const char *p,struct xz_wave_load *o){(void)p;(void)o;return -1;}
 int xz_wave_load_stems(const char *p,struct xz_wave_load *o){(void)p;(void)o;return -1;}
+int xz_wave_load_stems_with(const char *p,struct xz_wave_load *o,int (*cancelled)(void *),void *ctx){(void)cancelled;(void)ctx;return xz_wave_load_stems(p,o);}
 void xz_wave_load_free(struct xz_wave_load *o){if(o)memset(o,0,sizeof *o);}
 uint32_t xz_wave_normalization(const uint8_t *b,uint32_t c,unsigned k){(void)b;(void)c;(void)k;return 765u;}
 uint32_t xz_wave_normalization_masked(const uint8_t *b,uint32_t c,unsigned k,const uint8_t *d,uint32_t nb,uint32_t bs){
