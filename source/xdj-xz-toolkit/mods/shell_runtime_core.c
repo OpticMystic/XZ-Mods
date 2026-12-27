@@ -723,6 +723,7 @@ static void map_deck(struct xz_shell_deck *d, const struct xz_extra_deck *s, con
   d->wave=(struct xz_shell_wave){p->scroll,p->scroll_n,p->span_ms};d->known|=SK(WAVE);
   if(p->overview&&p->overview_n){d->overview=(struct xz_shell_wave){p->overview,p->overview_n,p->span_ms};d->known|=SK(OVERVIEW);}
  }
+ if(s->loaded&&p->stems&&p->stems_n&&p->stems_span_ms){d->stems=(struct xz_shell_wave){p->stems,p->stems_n,p->stems_span_ms};d->known|=SK(STEM_WAVE);}
 }
 #undef EK
 #undef SK

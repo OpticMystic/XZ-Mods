@@ -291,7 +291,7 @@ modern:play-4deck-on-air-needle-lock-left ON AIR marks and NEEDLE LOCK, with the
 modern:play-4deck-long-titles Long titles are cut short to fit
 modern:play-4deck-alert-deck3 A read error on deck 3. CANNOT READ THE TRACK, with CHOOSE TRACK
 modern:play-4deck-grid-deck4 GRID ADJUST on deck 4
-modern:play-4deck-grid-deck4-stems GRID ADJUST on deck 4 with stem rows on decks 1 and 2
+modern:play-4deck-grid-deck4-stems GRID ADJUST on deck 4 with the stem panel open below
 ```
 
 ### The side mark {modern}
@@ -317,16 +317,20 @@ modern:mixer-3-2 Mixer order 3 1 2 4, left side on deck 3
 modern:browse-3-2 BROWSE: the four-deck strip shows the marks and the title on each deck
 ```
 
-Stem buttons show in a half row under a deck's waveform while the deck's track has prepared stems, on all four decks. Tap a button to mute its stem, or slide sideways on it to set the stem's level from 0 to 100 %. A deck without stems shows no stem buttons and its waveform keeps the whole lane.
+While a deck's track has prepared stems, one panel below the waveforms holds the stem buttons, and the four waveforms stand directly on top of each other so their beat lines run straight down. The tabs **D1** to **D4** choose the deck, a tap on a button mutes its stem, and a slide sideways sets the level from 0 to 100 %. Small dots in each deck's column show its stems at a glance: **V** vocals, **I** harmonics, **B** bass and **D** drums.
 
-**STEMS** in the top bar shows or hides the stem buttons on all four lanes: one tap hides them, the next shows them. The screen says **STEM BUTTONS HIDDEN** or **STEM BUTTONS SHOWN**, and **STEMS** is lit while they show. Your 2 DECKS stem layout does not apply here and does not change. See [Stems](stems).
+**STEMS** in the top bar shows or hides the panel: one tap hides it, the next shows it. The screen says **STEM BUTTONS HIDDEN** or **STEM BUTTONS SHOWN**, and **STEMS** is lit while they show. Your 2 DECKS stem layout does not apply here and does not change. See [Stems](stems).
 
 ```gallery {modern}
-modern:play-4deck-stems-all Tracks with stems on all four decks, drums muted on deck 3
+modern:play-4deck-four-stems Four-stem sets on decks 1, 3 and 4. The panel shows deck 1
+modern:play-4deck-four-stems-mixer The same in mixer order 3 1 2 4
+modern:play-4deck-four-stems-bypass The D2 tab, deck 2 on BYPASS
+modern:play-4deck-four-stems-alert An EMERGENCY LOOP on deck 4. The panel stays in reach
+modern:play-4deck-stems-all Three stems on all four decks, drums muted on deck 3
 modern:play-4deck-stems-shown Tracks with stems on decks 1 and 2 only. STEMS is lit
-modern:play-4deck-stems-hidden One tap of STEMS: the stem buttons are hidden and every waveform has its whole lane
-modern:play-4deck-stems-deck2-none Deck 2's track has no prepared stems: no stem buttons, the whole lane
-modern:play-4deck-stems-bypass BYPASS on deck 2
+modern:play-4deck-stems-hidden One tap of STEMS: the panel is hidden and every waveform is taller
+modern:play-4deck-stems-deck2-none Deck 2's track has no prepared stems: no dots in its column
+modern:play-4deck-stems-bypass Deck 2 on BYPASS: its dots are grey
 ```
 
 ## The CLASSIC four-deck screen {classic}

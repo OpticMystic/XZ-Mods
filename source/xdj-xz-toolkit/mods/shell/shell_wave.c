@@ -305,7 +305,9 @@ static void stem_inks(const struct xz_shell_model *m, const struct xz_shell_deck
  static const uint32_t played_rgb[3]={0x343434,0x5c5c5c,0x8c8c8c};
  for(int stem=0;stem<3;stem++){
   uint32_t bright=sh_stem_bright(m,stem);
-  int muted=sh_has(d,XZ_SHELL_F_STEM_MUTE)&&((d->stem_muted>>stem)&1);
+  /* The middle layer holds the bass of a four-stem set too: it goes grey when neither sounds. */
+  unsigned layer=stem==1&&sh_stem_count(d)==4?10u:1u<<stem;
+  int muted=sh_has(d,XZ_SHELL_F_STEM_MUTE)&&(d->stem_muted&layer)==layer;
   if(played){k->fill[stem]=k->stroke[stem]=c565(played_rgb[stem]);k->outline[stem]=0;}
   else if(muted){k->fill[stem]=k->stroke[stem]=c565(0x2a2a2a);k->outline[stem]=0;}
   else{k->fill[stem]=c565(sh_stem_wave_fill(bright));k->stroke[stem]=c565(bright);k->outline[stem]=1;}
@@ -556,7 +558,7 @@ void sh_deck_overview_box(struct xz_canvas c, struct xz_shell_rect box, int top_
   key.w=box.w;key.h=box.h;key.top_pad=top_pad;key.rail_after=rail_after;
   key.mode=(int)wmode;key.use_stems=use_stems;
   if(use_stems){
-   key.stem_muted=sh_has(d,XZ_SHELL_F_STEM_MUTE)?(d->stem_muted&7):0;
+   key.stem_muted=sh_has(d,XZ_SHELL_F_STEM_MUTE)?(d->stem_muted&15)|(sh_stem_count(d)==4?16:0):0;
    for(int i=0;i<3;i++)key.colors[i]=sh_stem_bright(m,i);
   }else{
    for(int i=0;i<3;i++)key.colors[i]=m->wave_band_rgb[i];

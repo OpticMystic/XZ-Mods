@@ -59,14 +59,15 @@ struct xz_extra_stem_controls {
  enum xz_audio_state state;
  int on_track;                 /* the track has stems (loading or ready): pads and buttons act on them */
  int loading;                  /* being lined up, or the part under the playhead is not in memory yet */
- unsigned muted;               /* bit 0 drums, 1 harmonics, 2 vocal */
+ unsigned stems;               /* 3 of an OverCue set (and until a set is open), 4 of a raw one (audio/RAW4.md) */
+ unsigned muted;               /* bit 0 drums, 1 harmonics (INST of four stems), 2 vocal, 3 bass of four stems */
  float level[XZ_XP_STEMS];
  int bypass;
 };
 int xz_extra_stems_controls(int deck, struct xz_extra_stem_controls *);
 /* The same without waiting, for the LED hook: 0 when the state is being changed right now. */
 int xz_extra_stems_controls_try(int deck, struct xz_extra_stem_controls *);
-/* 1 done; 0 refused (another track by now, no stems, a value out of range). */
+/* 1 done; 0 refused (another track by now, no stems, a stem its set does not have, a value out of range). */
 int xz_extra_stems_set_mute(int deck, uint32_t generation, unsigned stem, int muted);
 int xz_extra_stems_set_level(int deck, uint32_t generation, unsigned stem, float level); /* above 0 unmutes */
 int xz_extra_stems_set_bypass(int deck, uint32_t generation, int on);

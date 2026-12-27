@@ -11,8 +11,8 @@ void xz_extra_stems_set_enabled(int on){fake_enabled=on;}
 int xz_extra_stems_controls(int d,struct xz_extra_stem_controls *o){if((unsigned)d>1)return 0;*o=fake[d];return 1;}
 int xz_extra_stems_controls_try(int d,struct xz_extra_stem_controls *o){return fake_busy?0:xz_extra_stems_controls(d,o);}
 static int takes(int d,uint32_t g){return (unsigned)d<2&&fake[d].on_track&&g==fake[d].generation;}
-int xz_extra_stems_set_mute(int d,uint32_t g,unsigned s,int m){if(!takes(d,g)||s>2)return 0;fake[d].muted=m?fake[d].muted|1u<<s:fake[d].muted&~(1u<<s);return 1;}
-int xz_extra_stems_set_level(int d,uint32_t g,unsigned s,float v){if(!takes(d,g)||s>2)return 0;if(v>0)fake[d].muted&=~(1u<<s);fake[d].level[s]=v;return 1;}
+int xz_extra_stems_set_mute(int d,uint32_t g,unsigned s,int m){if(!takes(d,g)||s>=(fake[d].stems==4?4u:3u))return 0;fake[d].muted=m?fake[d].muted|1u<<s:fake[d].muted&~(1u<<s);return 1;}
+int xz_extra_stems_set_level(int d,uint32_t g,unsigned s,float v){if(!takes(d,g)||s>=(fake[d].stems==4?4u:3u))return 0;if(v>0)fake[d].muted&=~(1u<<s);fake[d].level[s]=v;return 1;}
 int xz_extra_stems_set_bypass(int d,uint32_t g,int on){if(!takes(d,g))return 0;fake[d].bypass=on;return 1;}
 size_t xz_extra_stems_status_json(char *o,size_t n){return n>3?(memcpy(o,"[]",3),2u):0u;}
 uint32_t xz_extra_decks_epoch(void){return fake_epoch;}
@@ -44,6 +44,12 @@ int main(void){
   for(int pad=4;pad<8;pad++)assert(!tap(d,pad,0)&&lamp(d,0,pad,&rgb)==-1);
  }
  assert(!model.deck[0].muted&&!model.deck[1].muted); /* decks 1 and 2 never hear of it */
+ /* A four-stem set (audio/RAW4.md): D is BASS there, not BYPASS, and lit in the bass colour; the other deck keeps BYPASS. */
+ fake[1].stems=4;
+ assert(lamp(1,0,3,&rgb)==1&&rgb==XZ_STEM_HARDWARE_BASS&&tap(1,3,0)&&fake[1].muted==8&&!fake[1].bypass&&lamp(1,0,3,&rgb)==0);
+ assert(tap(1,3,0)&&!fake[1].muted&&tap(1,0,0)&&fake[1].muted==4&&tap(1,0,0)&&!fake[1].muted);
+ assert(tap(0,3,0)&&fake[0].bypass&&!fake[0].muted&&tap(0,3,0)&&!fake[0].bypass);
+ fake[1].stems=3;
  /* Second bank, another order, another page. */
  model.stem_bank=1;model.stem_order=5;assert(!tap(0,0,0)&&tap(0,4,0)&&fake[0].muted==1&&lamp(0,0,4,&rgb)==0&&lamp(0,0,0,&rgb)==-1);
  fake[0].muted=0;model.stem_bank=0;model.stem_order=0;
@@ -81,6 +87,16 @@ int main(void){
  struct xz_ui_action a={.kind=XZ_UI_LEVEL,.phase=XZ_UI_PRESS,.deck=3,.index=1,.value=.5f};apply(NULL,&a,1);assert(fake[1].level[1]==.5f&&fake[0].level[1]==1);
  a=(struct xz_ui_action){.kind=XZ_UI_BYPASS,.phase=XZ_UI_PRESS,.deck=2,.value=1};apply(NULL,&a,1);assert(fake[0].bypass&&!fake[1].bypass&&!model.deck[0].bypass);
  a=(struct xz_ui_action){.kind=XZ_UI_MUTE,.phase=XZ_UI_PRESS,.deck=3,.index=2};apply(NULL,&a,1);assert(fake[1].muted==4);
+ /* Four stems: the shell gets the count, all four mutes and levels and the bass colour, on decks 3/4 and on 1/2. */
+ fake[1].stems=4;fake[1].muted=8;fake[1].level[3]=.75f;shell_frame_input_locked(&in);
+ assert(in.stem_count[2]==3&&in.stem_count[3]==4&&in.stem_muted[3]==8&&in.stem_level[3][3]==.75f&&in.stem_rgb[3]==xz_ui_model_local_stem_color(&model,XZ_STEM_BASS));
+ a=(struct xz_ui_action){.kind=XZ_UI_MUTE,.phase=XZ_UI_PRESS,.deck=3,.index=3};apply(NULL,&a,1);assert(!fake[1].muted);
+ a=(struct xz_ui_action){.kind=XZ_UI_LEVEL,.phase=XZ_UI_PRESS,.deck=3,.index=3,.value=.5f};apply(NULL,&a,1);assert(fake[1].level[3]==.5f);
+ a.deck=2;a.index=3;apply(NULL,&a,1);assert(fake[0].level[3]==1); /* no bass on a three-stem track */
+ {int ready=model.deck[0].ready;model.deck[0].ready|=XZ_UI_STEM;model.deck[0].stem_count=4;model.deck[0].muted=8;model.deck[0].levels[3]=.25f;
+  shell_frame_input_locked(&in);assert(in.stem_muted_known[0]&&in.stem_count[0]==4&&in.stem_muted[0]==8&&in.stem_level[0][3]==.25f);
+  model.deck[0].ready=ready;model.deck[0].stem_count=3;model.deck[0].muted=0;model.deck[0].levels[3]=1;}
+ fake[1].stems=3;fake[1].muted=4;
  /* MODERN's stem row on decks 1 and 2: "none" only when the look for stems is over. */
  {static const unsigned char want[]={[XZ_AUDIO_LOADING_TRACK]=XZ_SHELL_STEMS_LOADING,[XZ_AUDIO_DECODING]=XZ_SHELL_STEMS_LOADING,
    [XZ_AUDIO_PREPARED_ALIGNING]=XZ_SHELL_STEMS_LOADING,[XZ_AUDIO_PREPARED_BUFFERING]=XZ_SHELL_STEMS_LOADING,[XZ_AUDIO_DECODE_FAILED]=XZ_SHELL_STEMS_FAILED,

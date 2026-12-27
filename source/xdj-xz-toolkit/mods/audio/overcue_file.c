@@ -531,7 +531,7 @@ int xz_oc_assets_pin_polled(struct xz_oc_assets *a,int (*poll)(void *),void *con
 int xz_oc_assets_pin(struct xz_oc_assets *a){
 #if defined(__linux__)
     if(!a||!xz_ram_files_pin)return 0;
-    struct xz_oc_file *members[4]={&a->role[0],&a->role[1],&a->role[2],&a->reference};
+    struct xz_oc_file *members[4]={&a->role[0],&a->role[1],&a->role[2],xz_oc_roles(a)==4?&a->role[3]:&a->reference};
     FILE *files[4];struct xz_ram_file_pin pins[4]={{0}};
     for(unsigned i=0;i<4;i++){if(members[i]->ram.mapping)return 1;files[i]=members[i]->file;}
     int result=xz_ram_files_pin(files,pins,4);
@@ -544,12 +544,12 @@ int xz_oc_assets_pin(struct xz_oc_assets *a){
 void xz_oc_assets_release_audio(struct xz_oc_assets *a){
     if(!a)return;
     xz_oc_source_check_stop(a);
-    for(unsigned i=0;i<3;i++)close_file(&a->role[i]);
+    for(unsigned i=0;i<XZ_OC_MAX_ROLES;i++)close_file(&a->role[i]);
     close_file(&a->reference);
 }
 size_t xz_oc_assets_ram_bytes(const struct xz_oc_assets *a){
     if(!a)return 0;size_t total=a->reference.ram.bytes;
-    for(unsigned i=0;i<3;i++)total+=a->role[i].ram.bytes;
+    for(unsigned i=0;i<XZ_OC_MAX_ROLES;i++)total+=a->role[i].ram.bytes;
     return total;
 }
 int xz_oc_verify_role(const char *path,uint64_t frames,const char *table_sha,const char *pcm_sha){
@@ -562,12 +562,14 @@ int xz_oc_verify_role(const char *path,uint64_t frames,const char *table_sha,con
     if(!open_pgz(path,table_sha,frames,&file))rc=xz_oc_verify(&file);
     close_file(&file);return rc;
 }
-void xz_oc_close(struct xz_oc_assets *a){if(!a)return;xz_oc_source_check_stop(a);for(unsigned i=0;i<3;i++){close_file(a->role+i);free(a->wave[i]);}close_file(&a->reference);memset(a,0,sizeof(*a));}
+void xz_oc_close(struct xz_oc_assets *a){if(!a)return;xz_oc_source_check_stop(a);for(unsigned i=0;i<XZ_OC_MAX_ROLES;i++)close_file(a->role+i);for(unsigned i=0;i<3;i++)free(a->wave[i]);close_file(&a->reference);memset(a,0,sizeof(*a));}
 struct xz_oc_file *xz_oc_mix_file(struct xz_oc_assets *a,unsigned mask){
-    switch(mask){case 1:return a->role;case 2:return a->role+1;case 4:return a->role+2;case 7:return &a->reference;default:return NULL;}
+    int raw=xz_oc_roles(a)==4;
+    switch(mask){case 1:return a->role;case 2:return a->role+1;case 4:return a->role+2;case 7:return raw?NULL:&a->reference;
+        case 8:return raw?a->role+3:NULL;default:return NULL;}
 }
 float xz_oc_mix_gain(const struct xz_oc_assets *a,unsigned mask){
-    switch(mask){case 1:return a->gain[0];case 2:return a->gain[1];case 4:return a->gain[2];default:return 1;}
+    switch(mask){case 1:return a->gain[0];case 2:return a->gain[1];case 4:return a->gain[2];case 8:return xz_oc_roles(a)==4?a->gain[3]:1;default:return 1;}
 }
 static void load_wave(const char *path,unsigned char **wave,uint32_t *count){
     FILE *f=fopen(path,XZ_FOPEN_READ_CLOEXEC);if(!f)return;unsigned char h[24];
@@ -614,6 +616,7 @@ struct oc_index_entry {
 };
 struct oc_index {
     int refcount;
+    unsigned stems; /* the catalog's schema: 3 overcue-index/1, 4 xz-raw4-index/1 (RAW4.md) */
     int schema_ok, corrupt_map, any_source_sha;
     struct oc_index_entry *entries;
     uint32_t count;
@@ -643,6 +646,7 @@ enum oc_tok_key {
     TOK_DRUMS_SHA256, TOK_DRUMS_PT_SHA256, TOK_HARM_SHA256, TOK_HARM_PT_SHA256,
     TOK_VD_SHA256, TOK_VD_PT_SHA256, TOK_VH_SHA256, TOK_VH_PT_SHA256,
     TOK_FULL_SHA256, TOK_FULL_PT_SHA256,
+    TOK_BASS_SHA256, TOK_BASS_PT_SHA256, /* raw sets; their "instrumental" is the track without vocal, drums and bass */
     TOK_IDENTITY_COUNT,
     TOK_FILE_PATH = TOK_IDENTITY_COUNT, TOK_SOURCE_SIZE,
     TOK_TOTAL_COUNT
@@ -662,6 +666,7 @@ static int match_entry_key(const char *s, size_t len) {
         return -1;
     case 11:
         if (!memcmp(s, "sample_rate", 11)) return TOK_SAMPLE_RATE;
+        if (!memcmp(s, "bass_sha256", 11)) return TOK_BASS_SHA256;
         if (!memcmp(s, "source_size", 11)) return TOK_SOURCE_SIZE;
         return -1;
     case 12:
@@ -680,6 +685,9 @@ static int match_entry_key(const char *s, size_t len) {
     case 19:
         if (!memcmp(s, "instrumental_sha256", 19)) return TOK_INST_SHA256;
         if (!memcmp(s, "vocals_drums_sha256", 19)) return TOK_VD_SHA256;
+        return -1;
+    case 22:
+        if (!memcmp(s, "bass_page_table_sha256", 22)) return TOK_BASS_PT_SHA256;
         return -1;
     case 23:
         if (!memcmp(s, "vocal_page_table_sha256", 23)) return TOK_VOCAL_PT_SHA256;
@@ -731,7 +739,9 @@ static struct oc_index *oc_index_build(const struct document *d) {
     struct oc_index *ci = calloc(1, sizeof(*ci));
     if (!ci) return NULL;
     ci->refcount = 1;
-    ci->schema_ok = equal(d, field(d, 0, "schema"), "overcue-index/1");
+    int schema = field(d, 0, "schema");
+    ci->stems = equal(d, schema, "overcue-index/1") ? 3u : equal(d, schema, "xz-raw4-index/1") ? 4u : 0u;
+    ci->schema_ok = ci->stems != 0;
     if (!ci->schema_ok) { ci->approx_bytes = sizeof(*ci); return ci; }
     const char *maps[] = {"tracks", "tracks_onelibrary"};
     int map_tok[2] = {-1, -1};
@@ -755,8 +765,12 @@ static struct oc_index *oc_index_build(const struct document *d) {
     if (!ci->entries) { oc_index_free(ci); return NULL; }
     size_t str_cap = 0;
     char value[4096];
-    const int role_pt_keys[4] = {TOK_DRUMS_PT_SHA256, TOK_HARM_PT_SHA256, TOK_VOCAL_PT_SHA256, TOK_FULL_PT_SHA256};
-    const int role_pcm_keys[4] = {TOK_DRUMS_SHA256, TOK_HARM_SHA256, TOK_VOCAL_SHA256, TOK_FULL_SHA256};
+    /* The files in the reader's order: drums, harmonics, vocal, full mix; of a raw set drums, inst, vocal, bass. */
+    const int raw = ci->stems == 4;
+    const int role_pt_keys[4] = {TOK_DRUMS_PT_SHA256, raw ? TOK_INST_PT_SHA256 : TOK_HARM_PT_SHA256, TOK_VOCAL_PT_SHA256,
+                                 raw ? TOK_BASS_PT_SHA256 : TOK_FULL_PT_SHA256};
+    const int role_pcm_keys[4] = {TOK_DRUMS_SHA256, raw ? TOK_INST_SHA256 : TOK_HARM_SHA256, TOK_VOCAL_SHA256,
+                                  raw ? TOK_BASS_SHA256 : TOK_FULL_SHA256};
     for (unsigned m = 0; m < 2; m++) {
         int map = map_tok[m];
         if (map < 0) continue;
@@ -938,7 +952,7 @@ static int oc_index_source_entry(const struct oc_index *ci, const char *track, c
     return file_hash(source, sum, o) ? oc_index_find_entry(ci, track, sum, bundle) : -1;
 }
 #if defined(__linux__)
-#define XZ_OC_INDEX_CACHE_CAP 4u
+#define XZ_OC_INDEX_CACHE_CAP 8u /* four sticks (two hubs), each with an OverCue and a raw catalog */
 struct index_cache_slot {
     int valid;
     dev_t dev;
@@ -1124,14 +1138,108 @@ static int source_size_agrees(const struct oc_index_entry *e,const char *source)
     (void)e;(void)source;return 1;
 #endif
 }
+/* The stick's root ("/media/usb1/sdb1") and the track's path on it ("/Contents/..."). -1: not a track of a library. */
+static int split_source(const char *source,char root[4096],char track[4096]){
+    if(!source||strlen(source)>=4096)return -1;
+    strcpy(root,source);for(char *p=root;*p;p++)if(*p=='\\')*p='/';
+    char *relative=strstr(root,"/Contents/");if(!relative)return -1;
+    strcpy(track,relative);*relative=0;return 0;
+}
+/* ---- raw four-stem sets (RAW4.md) ---- */
+#define RAW4_FOLDER "XZ_STEMS"
+static const char *const raw4_files[4]={"drums","inst","vocal","bass"};
+static struct oc_index *raw4_catalog(const char *root){
+    char path[4096];
+    struct oc_index *index=path_join(path,root,RAW4_FOLDER "/index.json")?NULL:oc_index_acquire(path);
+    if(index&&(!index->schema_ok||index->stems!=4)){oc_index_release(index);index=NULL;}
+    return index;
+}
+/* The entry of a raw set for this track, below 0 none. by_hash 0: only by its path, no read of the track. 1: by its
+   content, for a track no path names (the caller has looked by path); the hash is shared with the OverCue lookup. */
+static int raw4_entry(const struct oc_index *index,const char *track,const char *source,int by_hash,char bundle[17],
+                      const struct xz_oc_open_options *o){
+    if(!by_hash)return oc_index_find_entry(index,track,NULL,bundle);
+    unsigned char sum[32];
+    if(!oc_index_may_match_hash(index,source)||!file_hash(source,sum,o))return -1;
+    return oc_index_find_entry(index,track,sum,bundle);
+}
+/* 0 opened; 1 no raw set names the track; 2 the stick has no raw catalog; -1 a set names it and cannot be used (error
+   says why). */
+static int raw4_open(const char *source,struct xz_oc_assets *a,char *error,size_t capacity,const struct xz_oc_open_options *options,int by_hash){
+    char root[4096],track[4096],bundle[17]="",folder[4096],path[4096];int rc=-1;
+    if(split_source(source,root,track))return 1;
+    struct oc_index *index=raw4_catalog(root);
+    if(!index)return 2;
+    int found=raw4_entry(index,track,source,by_hash,bundle,options);
+    if(found<0){oc_index_release(index);return found==-1?1:-1;}
+    const struct oc_index_entry *e=&index->entries[found];
+    snprintf(error,capacity,"Four-stem set is missing or invalid");
+    if(!e->indexed||e->frames<1||e->frames>XZ_OC_MAX_PAGES*(XZ_OC_PAGE/4u)||e->frames!=floor(e->frames)||e->page_bytes!=XZ_OC_PAGE||
+       !e->has_sample_rate||snprintf(folder,sizeof folder,"%s/" RAW4_FOLDER "/%s",root,bundle)>=(int)sizeof folder)goto done;
+    a->roles=4;a->frames=(uint64_t)e->frames;
+    /* The track's own identity, as for an OverCue set: its size settles most wrong files; its SHA-256 is compared now,
+       or once the stick is idle for a track its path names (source_hash_pending). */
+    if(!e->source_sha_bin_ok||!source_size_agrees(e,source)){
+        snprintf(error,capacity,"The four stems do not match this source file");goto done;
+    }
+    memcpy(a->source_sha,e->source_sha_bin,32);
+    int cached=0,defer=options&&options->defer_source_hash&&!by_hash?source_hash_check_or_defer(source,e->source_sha_hex,&cached):0;
+    if(defer>0){a->source_hash_verified=(unsigned)cached;a->source_hash_pending=!cached;}
+    else if(!defer&&file_hash_matches(source,e->source_sha_hex,options))a->source_hash_verified=1;
+    else{snprintf(error,capacity,"The four stems do not match this source file");goto done;}
+    for(unsigned i=0;i<4;i++){
+        struct xz_oc_file *file=&a->role[i];
+        if(!e->role_table_ok[i]||!e->role_pcm_ok[i])goto done;
+        memcpy(file->pcm_sha,e->role_pcm_sha[i],32);file->has_pcm_sha=1;a->gain[i]=1;
+        if(snprintf(path,sizeof path,"%s/stem-%s.s16le.pgz",folder,raw4_files[i])>=(int)sizeof path||
+           open_pgz_digest(path,e->role_table_sha[i],a->frames,file)||file->codec<3||file->sample_rate!=e->sample_rate)goto done;
+    }
+    a->sample_rate=a->role[0].sample_rate;
+    const char *const waves[3]={"drums","harmonics","vocal"}; /* the three layers screens draw: harmonics is inst with bass */
+    for(unsigned i=0;i<3;i++)
+        if(snprintf(path,sizeof path,"%s/stems-%s-waveform.EXT",folder,waves[i])<(int)sizeof path)load_wave(path,&a->wave[i],&a->wave_count[i]);
+    error[0]=0;rc=0;
+done:
+    oc_index_release(index);if(rc)xz_oc_close(a);return rc;
+}
+/* The folder of the raw set that names the track; 0 written, 1 no such set, 2 the stick has no raw catalog. */
+static int raw4_bundle(const char *source,char *folder,size_t capacity,const struct xz_oc_open_options *options,int by_hash){
+    char root[4096],track[4096],bundle[17]="";int rc=1;
+    if(split_source(source,root,track))return 2;
+    struct oc_index *index=raw4_catalog(root);
+    if(!index)return 2;
+    if(raw4_entry(index,track,source,by_hash,bundle,options)>=0&&
+       snprintf(folder,capacity,"%s/" RAW4_FOLDER "/%s",root,bundle)<(int)capacity)rc=0;
+    oc_index_release(index);return rc;
+}
+static int overcue_listed(const char *source){
+    char path[4096],root[4096],track[4096],bundle[17]="";
+    if(split_source(source,root,track))return 0;
+    struct oc_index *index=path_join(path,root,"CDJMODS/index.json")?NULL:oc_index_acquire(path);
+    /* -2 (an entry for this path that cannot be used) counts: such a binding is never bypassed. */
+    int listed=index&&index->schema_ok&&index->stems==3&&oc_index_find_entry(index,track,NULL,bundle)!=-1;
+    oc_index_release(index);return listed;
+}
+static int overcue_open(const char *source,struct xz_oc_assets *a,char *error,size_t capacity,const struct xz_oc_open_options *options);
 int xz_oc_open(const char *source,struct xz_oc_assets *a,char *error,size_t capacity){return xz_oc_open_with(source,a,error,capacity,NULL);}
 int xz_oc_open_with(const char *source,struct xz_oc_assets *a,char *error,size_t capacity,const struct xz_oc_open_options *options){
+    memset(a,0,sizeof(*a));
+    char why[160]="";
+    int raw=raw4_open(source,a,why,sizeof why,options,0);
+    if(!raw){error[0]=0;return 0;}
+    /* No raw set by its path. One found by content comes after an OverCue set that names the path: that one needs no hash. */
+    if(raw==1&&!overcue_listed(source)&&!hash_cancelled(options)&&!(raw=raw4_open(source,a,why,sizeof why,options,1))){error[0]=0;return 0;}
+    int rc=overcue_open(source,a,error,capacity,options);
+    if(rc&&raw<0&&why[0])snprintf(error,capacity,"%s",why);
+    return rc;
+}
+static int overcue_open(const char *source,struct xz_oc_assets *a,char *error,size_t capacity,const struct xz_oc_open_options *options){
     struct oc_index *index=NULL;struct document manifest={0};char path[4096],root[4096],bundle[32]="",value[4096],expected[65];int rc=-1;
     memset(a,0,sizeof(*a));snprintf(error,capacity,"Overcue cache is missing or invalid");
     if(strlen(source)>=sizeof(root))goto done;strcpy(root,source);for(char *p=root;*p;p++)if(*p=='\\')*p='/';
     char *relative=strstr(root,"/Contents/");if(!relative)goto done;char track[4096];strcpy(track,relative);*relative=0;
     if(path_join(path,root,"CDJMODS/index.json")||!(index=oc_index_acquire(path)))goto done;
-    if(!index->schema_ok)goto done;
+    if(!index->schema_ok||index->stems!=3)goto done;
     int by_path=0,entry_idx=oc_index_source_entry(index,track,source,bundle,options,&by_path);if(entry_idx<0)goto done;
     const struct oc_index_entry *ie=&index->entries[entry_idx];
     char folder[4096];if(snprintf(folder,sizeof(folder),"%s/CDJMODS/stems/%s",root,bundle)>=(int)sizeof(folder))goto done;
@@ -1209,12 +1317,17 @@ done:
 }
 int xz_oc_bundle(const char *source,char *folder,size_t capacity){return xz_oc_bundle_with(source,folder,capacity,NULL);}
 int xz_oc_bundle_with(const char *source,char *folder,size_t capacity,const struct xz_oc_open_options *options){
+    if(source&&folder){
+        int raw=raw4_bundle(source,folder,capacity,options,0);
+        if(!raw)return 0;
+        if(raw==1&&!overcue_listed(source)&&!hash_cancelled(options)&&!raw4_bundle(source,folder,capacity,options,1))return 0;
+    }
     struct oc_index *index=NULL;char path[4096],root[4096],track[4096],bundle[17]="";int rc=-1;
     if(!source||!folder||strlen(source)>=sizeof(root))return -1;
     strcpy(root,source);for(char *p=root;*p;p++)if(*p=='\\')*p='/';
     char *relative=strstr(root,"/Contents/");if(!relative)return -1;strcpy(track,relative);*relative=0;
     if(path_join(path,root,"CDJMODS/index.json")||!(index=oc_index_acquire(path)))goto done;
-    if(!index->schema_ok)goto done;
+    if(!index->schema_ok||index->stems!=3)goto done;
     if(oc_index_source_entry(index,track,source,bundle,options,NULL)<0)goto done;
     if(bundle[0]&&snprintf(folder,capacity,"%s/CDJMODS/stems/%s",root,bundle)<(int)capacity)rc=0;
 done:
@@ -1222,10 +1335,11 @@ done:
 }
 int xz_oc_listed(const char *source){
     char path[4096],root[4096],track[4096],bundle[17]="";
-    if(!source||strlen(source)>=sizeof(root))return 0;
-    strcpy(root,source);for(char *p=root;*p;p++)if(*p=='\\')*p='/';
-    char *relative=strstr(root,"/Contents/");if(!relative)return 0;strcpy(track,relative);*relative=0;
-    struct oc_index *index=path_join(path,root,"CDJMODS/index.json")?NULL:oc_index_acquire(path);
-    int listed=index&&index->schema_ok&&oc_index_find_entry(index,track,NULL,bundle)>=0;
+    if(split_source(source,root,track))return 0;
+    struct oc_index *index=raw4_catalog(root);
+    int listed=index&&oc_index_find_entry(index,track,NULL,bundle)>=0;
+    oc_index_release(index);if(listed)return 1;
+    index=path_join(path,root,"CDJMODS/index.json")?NULL:oc_index_acquire(path);
+    listed=index&&index->schema_ok&&index->stems==3&&oc_index_find_entry(index,track,NULL,bundle)>=0;
     oc_index_release(index);return listed;
 }

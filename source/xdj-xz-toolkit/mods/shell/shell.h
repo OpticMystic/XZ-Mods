@@ -244,8 +244,10 @@ struct xz_shell_deck {
     NULL means every column of stems is valid (complete waveform). While non-NULL (a live stem waveform
     building progressively from the playhead outward), unanalysed columns fall back to wave / overview. */
  const uint8_t *stems_valid;
- uint8_t stem_muted;                 /* XZ_SHELL_F_STEM_MUTE: bit 0 drums, 1 harmonics (INST), 2 vocal. Known
-                                        only while the deck plays 3 local stems: then the PLAY screen shows
+ uint8_t stem_count;                 /* read with XZ_SHELL_F_STEM_MUTE: 4 for a four-stem set, whose buttons end with BASS;
+                                        anything else is three stems */
+ uint8_t stem_muted;                 /* XZ_SHELL_F_STEM_MUTE: bit 0 drums, 1 harmonics (INST), 2 vocal, 3 bass (four stems).
+                                        Known only while the deck plays local stems: then the PLAY screen shows
                                         its DRUMS / VOCAL / INST mute buttons */
  uint8_t stem_bypass;                /* XZ_SHELL_F_STEM_BYPASS: 1 while the deck plays the original track over
                                         its stems (the BYPASS button lit; the mutes are kept for its release) */
@@ -271,8 +273,8 @@ struct xz_shell_deck {
                                         whose bit is clear waits for CALL (XZ manual pp.54-55) */
  struct xz_shell_alert { enum xz_shell_alert_kind kind; const char *code; const char *text; } alert; /* F_ALERT:
                                         code e.g. "E-8302"; text one caps line; NULLs draw the kind's words */
- uint8_t stem_gain[3];               /* XZ_SHELL_F_STEM_GAIN: each stem's level, 0..XZ_SHELL_STEM_GAIN_MAX
-                                        (drums, harmonics, vocal); a muted stem keeps its level here */
+ uint8_t stem_gain[4];               /* XZ_SHELL_F_STEM_GAIN: each stem's level, 0..XZ_SHELL_STEM_GAIN_MAX
+                                        (drums, harmonics, vocal, bass); a muted stem keeps its level here */
  const uint16_t *artwork;            /* RGB565 square, or NULL */
  int artwork_side;
  /* Actions of enum xz_shell_cap this deck cannot take although the model offers them, so its controls stay
@@ -393,7 +395,7 @@ struct xz_shell_model {
  struct xz_shell_key_master key_master;
  int stem_rgb_known;
  uint32_t wave_band_rgb[3];           /* custom 3-BAND low/mid/high RGB888; zero keeps STANDARD */
- uint32_t stem_rgb[3];               /* stem pad colours: drums, harmonics, vocal (0xRRGGBB) */
+ uint32_t stem_rgb[4];               /* stem pad colours: drums, harmonics, vocal, bass (0xRRGGBB) */
  uint8_t stem_rgb_custom;            /* bit per stem: stem_rgb holds a colour the DJ picked; clear bits draw the
                                         shell's default stem colours (sh_stem_bright) */
  int stem_layout_known;
@@ -496,7 +498,7 @@ enum xz_shell_action_kind {
  XZ_SHELL_ACT_SET_SOURCE,  /* id = enum xz_shell_source; the runtime makes it the browse source */
  XZ_SHELL_ACT_OPEN_MODS,   /* the runtime opens the MODS panel (header button) */
  XZ_SHELL_ACT_TOGGLE_STEMS,/* the runtime toggles the STEMS overlay (header button) */
- XZ_SHELL_ACT_STEM_MUTE,   /* deck, id = stem (0 drums, 1 harmonics/INST, 2 vocal), value = 1 mute, 0 play */
+ XZ_SHELL_ACT_STEM_MUTE,   /* deck, id = stem (0 drums, 1 harmonics/INST, 2 vocal, 3 bass), value = 1 mute, 0 play */
  XZ_SHELL_ACT_SET_MOD,     /* a MODS-tab item: deck = tab index in xz_shell_mods_model, id = the item's id, value =
                               choice index (shell_settings.h). Native UTILITY items keep XZ_SHELL_ACT_SET_SETTING */
  XZ_SHELL_ACT_PLAYLIST,    /* id = enum xz_shell_playlist_op; the rest is in xz_shell.edit (below) */
@@ -512,7 +514,7 @@ enum xz_shell_action_kind {
  XZ_SHELL_ACT_LOAD_CUE,    /* deck, id = track id, value = index into the browse model's cues: load the track
                               to deck at that memory point (CUE/LOOP LIST). Needs XZ_SHELL_CAP_CUE_LIST */
  XZ_SHELL_ACT_GRID_EDIT,   /* deck, id = enum xz_shell_grid_op. Needs XZ_SHELL_CAP_GRID_EDIT */
- XZ_SHELL_ACT_STEM_GAIN,   /* deck, id = stem (0 drums, 1 harmonics, 2 vocal), value = 0..XZ_SHELL_STEM_GAIN_MAX.
+ XZ_SHELL_ACT_STEM_GAIN,   /* deck, id = stem (as STEM_MUTE), value = 0..XZ_SHELL_STEM_GAIN_MAX.
                               Sent while a stem row button is slid; needs XZ_SHELL_CAP_STEM_GAIN */
  XZ_SHELL_ACT_DECK_SELECT,  /* deck = the side (0: DECK 1 / 3, 1: DECK 2 / 4): that side's deck controls switch to
                               its other deck, as SHIFT pressed twice does (SHORTCUT DECK SELECT). Needs
@@ -654,6 +656,9 @@ struct xz_shell {
  /* A stem button under the finger (XZ_SHELL_TOUCH_STEM, down_deck): which stem, where the touch began,
     the level then, and whether it has slid (a slide sets the level, a tap toggles the mute on release). */
  struct { int stem, x0, gain0, slid; } stem_touch;
+ /* 4 DECKS' stem panel (xz_shell_stem_panel): the deck picked with a D1-D4 tab, plus one (0: none), and the active
+    deck then. The panel shows the active deck; a picked one instead, until another deck becomes the active one. */
+ struct { int deck, active; } stem_tab;
  /* One line the shell raises itself when a key or control cannot act here (static text), shown like
     model.notice; the runtime may also read it as the reason for a hand-off. */
  const char *notice;
@@ -733,10 +738,20 @@ struct xz_shell_rect xz_shell_play_rect(const struct xz_shell_model *, enum xz_s
    buttons show (its track has stems) and only while four_stems_hidden is clear; a deck without one keeps
    its whole lane, and GRID edit takes the active deck's row while it shows. */
 struct xz_shell_rect xz_shell_stem_row(const struct xz_shell_model *, int deck);
+/* 4 DECKS, while the STEMS button shows the stems and a deck has any: the four waveforms stand flush, with no row
+   between them, so their beat grids run straight down through all four; each deck's column carries a dot per stem
+   (V I B D); and one panel between the waveforms and the strips holds the shown deck's stems as large faders, BYPASS, and
+   a D1-D4 tab per deck. No deck has a stem row then (xz_shell_stem_row is empty). Zero size: no panel. With DECK 3 and 4
+   not connected the card needs their lanes: half rows as before. */
+struct xz_shell_rect xz_shell_stem_panel(const struct xz_shell_model *);
+struct xz_shell_rect xz_shell_stem_tab(const struct xz_shell_model *, int deck);
+/* The deck whose stems the panel shows. */
+int xz_shell_stem_panel_deck(const struct xz_shell *, const struct xz_shell_model *);
 /* A deck's BYPASS button's touch target (44 px tall), at the right end of its stem buttons; zero size
    while the deck shows no stem buttons, the runtime cannot bypass, or APPEARANCE hides it. */
 struct xz_shell_rect xz_shell_bypass_button(const struct xz_shell *, const struct xz_shell_model *, int deck);
-/* A stem mute button's touch target (44 px tall), stem 0 drums, 1 harmonics (INST), 2 vocal. Drawn
+/* A stem mute button's touch target (44 px tall), stem 0 drums, 1 harmonics (INST), 2 vocal, 3 bass (zero size on a
+   three-stem deck). Drawn
    DRUMS, VOCAL, INST from the left as on the stock deck. Zero size while the deck shows none. */
 struct xz_shell_rect xz_shell_stem_button(const struct xz_shell *, const struct xz_shell_model *, int deck, int stem);
 /* PLAY's ABLETON LINK control as drawn: in the top bar between A. CUE and the BEAT FX strip, XZ_SHELL_ABLETON_GAP

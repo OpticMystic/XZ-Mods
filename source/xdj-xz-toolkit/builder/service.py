@@ -40,7 +40,7 @@ def status():
     return {'name':'XZ Mods','version':VERSION,'firmware':'XDJ-XZ 1.26',
         'prepared_formats':['overcue-stems/4','overcue-stems/5','stemd-cache/1'],
         'prepared_containers':['OVPGZ001','OVPGZ003','OVPGZ004'], 'stem_page_codecs':['zlib','flac-96k','flac-44k1'],
-        'separation_output_format':'overcue-index/1',
+        'separation_output_format':'overcue-index/1','raw_four_stem_format':'xz-raw4-index/1',
         'stem_import':{'plan_format':'stem-import-plan/1','archives':['ZIP'],'source_formats':['WAV','FLAC','AIFF','OGG','MP3'],
                        'groups':['vocals','drums','harmonics','instrumental','mix']},
         'stem_builder':{'beta':True,'source_formats':SOURCE_FORMATS,'sample_rate':44100,'source_sample_rates':[cache.MIN_RATE,cache.MAX_RATE],
@@ -69,8 +69,9 @@ class Track(NamedTuple):
     source_bits:int=16
     source_channels:int=2
 
-def locate_track(source,known_track=None):
-    """The USB root is everything before the first Contents folder, as the device reader derives it."""
+def locate_track(source,known_track=None,overcue=True):
+    """The USB root is everything before the first Contents folder, as the device reader derives it.
+    ``overcue`` False: for a set that is not written to CDJMODS (raw4.py), so another writer's OverCue set may stay."""
     source=cache._regular(source);parts=source.parts
     at=parts.index('Contents',1) if 'Contents' in parts[1:-1] else 0
     if not at:raise ValueError('Choose the track inside the USB Contents folder that your DJ software exported.')
@@ -84,7 +85,7 @@ def locate_track(source,known_track=None):
         track_id,file_path=stick_library.find_track(root,expected_path)
     info=cache.inspect_audio(source)
     if info['frames']>MAX_SOURCE_FRAMES:raise ValueError('This track is longer than OverCue stems allow (about 23 minutes).')
-    overcue_writer.check_writable(root,file_path,track_id)
+    if overcue:overcue_writer.check_writable(root,file_path,track_id)
     return Track(source,root,file_path,track_id,info['frames'],usb.sha(source),info['sample_rate'],info.get('mp3'),
                  info['file_bytes'],info.get('source_bits',16),info.get('source_channels',2))
 
@@ -265,6 +266,9 @@ def _dispatch(request,job,loader_resources=None,settings_change=None,loader_iden
         return managed_usb.discover(resources())
     if method=='ota_networks':return {'addresses':runtime_ota.network_addresses(),**runtime_ota.readiness(resources())}
     if method=='serve_runtime_updates':return runtime_ota.serve(resources(),request['address'],job)
+    if method=='prepare_raw4_stems':
+        from . import raw4
+        return raw4.prepare(request,job,resources())
     if method=='generate_library_stem_batch':
         from . import stem_batch
         return stem_batch.generate(request,job,resources())

@@ -145,7 +145,8 @@ int xz_shana_split(const char *source, char *root, size_t cap, const char **trac
 static uint64_t mix(uint64_t h, uint64_t v) { h^=v+0x9e3779b97f4a7c15ull+(h<<6)+(h>>2);return h; }
 uint64_t xz_shana_signature(const char *root) {
  char base[PATH_CAP];struct stat st;uint64_t h=xz_wave_analysis_signature(root);int any=h!=0;
- if(snprintf(base,sizeof base,"%s/CDJMODS/index.json",root)<(int)sizeof base&&!stat(base,&st)){
+ static const char *const catalog[2]={"CDJMODS","XZ_STEMS"};
+ for(int i=0;i<2;i++)if(snprintf(base,sizeof base,"%s/%s/index.json",root,catalog[i])<(int)sizeof base&&!stat(base,&st)){
   any=1;h=mix(h,(uint64_t)st.st_mtime);h=mix(h,(uint64_t)st.st_size);
  }
  return any?(h?h:1):0;
@@ -154,7 +155,7 @@ uint64_t xz_shana_signature(const char *root) {
 /* ---- stems ---- */
 /* OverCue Desktop 2.2.40+ grows index.json past the 4 MiB older firmware read; match overcue_file.c. */
 #define INDEX_CAP (16u*1024u*1024u)
-struct stem_entry { uint64_t hash; char bundle[17]; };
+struct stem_entry { uint64_t hash; char bundle[17]; char raw; }; /* raw: a four-stem set (audio/RAW4.md) */
 struct xz_shana_stems { char root[PATH_CAP]; struct stem_entry *e; uint32_t n, cap; };
 static uint8_t *read_all(const char *path, size_t cap, size_t *size) {
  FILE *f=fopen(path,"rb");if(!f)return NULL;
@@ -215,17 +216,18 @@ static int json_string(const char *text, const jsmntok_t *t, char *out, size_t c
  }
  out[at]=0;return 0;
 }
-static int stems_add(struct xz_shana_stems *s, uint64_t hash, const char *bundle) {
+static int stems_add(struct xz_shana_stems *s, uint64_t hash, const char *bundle, int raw) {
  if(s->n==s->cap){
   uint32_t next=s->cap?s->cap*2:256;struct stem_entry *grown=realloc(s->e,(size_t)next*sizeof *grown);
   if(!grown)return -1;
   s->e=grown;s->cap=next;
  }
- s->e[s->n].hash=hash;memcpy(s->e[s->n].bundle,bundle,17);s->n++;return 0;
+ s->e[s->n].hash=hash;memcpy(s->e[s->n].bundle,bundle,17);s->e[s->n].raw=(char)raw;s->n++;return 0;
 }
 static int stem_order(const void *left, const void *right) {
  const struct stem_entry *a=left,*b=right;
- return a->hash<b->hash?-1:a->hash>b->hash;
+ /* A track's four-stem set before its OverCue set: the player takes that one (audio/overcue_file.c). */
+ return a->hash<b->hash?-1:a->hash>b->hash?1:b->raw-a->raw;
 }
 static void stems_finish(struct xz_shana_stems *s) {
  if(s->n<2)return;
@@ -234,18 +236,17 @@ static void stems_finish(struct xz_shana_stems *s) {
  for(uint32_t i=1;i<s->n;i++){
   struct stem_entry *last=&s->e[written-1];
   if(last->hash==s->e[i].hash){
-   if(strcmp(last->bundle,s->e[i].bundle))last->bundle[0]=0;
+   if(last->raw==s->e[i].raw&&strcmp(last->bundle,s->e[i].bundle))last->bundle[0]=0;
   }else s->e[written++]=s->e[i];
  }
  s->n=written;
 }
-int xz_shana_stems_build(const char *root, struct xz_shana_stems **out) {
- *out=NULL;
- struct xz_shana_stems *s=calloc(1,sizeof *s);
- if(!s||snprintf(s->root,sizeof s->root,"%s",root)>=(int)sizeof s->root){free(s);return -1;}
+/* Adds one catalog's tracks; one that is missing or broken adds none. raw: XZ_STEMS/index.json, the same layout. */
+static void stems_catalog(struct xz_shana_stems *s, int raw) {
+ const uint32_t before=s->n;
  char path[PATH_CAP];size_t n=0;
- uint8_t *text=snprintf(path,sizeof path,"%s/CDJMODS/index.json",root)<(int)sizeof path?read_all(path,INDEX_CAP,&n):NULL;
- if(!text){*out=s;return 0;} /* no stems on this stick */
+ uint8_t *text=snprintf(path,sizeof path,"%s/%s/index.json",s->root,raw?"XZ_STEMS":"CDJMODS")<(int)sizeof path?read_all(path,INDEX_CAP,&n):NULL;
+ if(!text)return;
  jsmn_parser parser;jsmn_init(&parser);
  const char *c=(const char *)text;
  /* Count first, so the token array is exactly as large as the index needs. */
@@ -256,7 +257,7 @@ int xz_shana_stems_build(const char *root, struct xz_shana_stems **out) {
  /* {"schema": "overcue-index/1", "tracks": {key: {"file_path": ..., "bundle": ...}}, "tracks_onelibrary": {...}} */
  for(int i=1;ok&&i<count&&t[i].start<t[0].end;){
   int v=i+1;if(v>=count)break;
-  if(token_is(c,&t[i],"schema")&&token_is(c,&t[v],"overcue-index/1"))schema=1;
+  if(token_is(c,&t[i],"schema")&&token_is(c,&t[v],raw?"xz-raw4-index/1":"overcue-index/1"))schema=1;
   if((token_is(c,&t[i],"tracks")||token_is(c,&t[i],"tracks_onelibrary"))&&t[v].type==JSMN_OBJECT){
    for(int k=v+1;k<count&&t[k].start<t[v].end;){
     int entry=k+1;if(entry>=count)break;
@@ -270,7 +271,7 @@ int xz_shana_stems_build(const char *root, struct xz_shana_stems **out) {
      }
      int hex=strlen(bundle)==16;
      for(int b=0;hex&&b<16;b++)hex=(bundle[b]>='0'&&bundle[b]<='9')||(bundle[b]>='a'&&bundle[b]<='f');
-     if(track[0]&&hex&&stems_add(s,xz_layered_path_hash(track),bundle)){ok=0;break;}
+     if(track[0]&&hex&&stems_add(s,xz_layered_path_hash(track),bundle,raw)){ok=0;break;}
     }
     k=skip_token(t,entry,count);
    }
@@ -278,8 +279,14 @@ int xz_shana_stems_build(const char *root, struct xz_shana_stems **out) {
   i=skip_token(t,v,count);
  }
  free(t);free(text);
- if(!ok||!schema)s->n=0;
- else stems_finish(s);
+ if(!ok||!schema)s->n=before;
+}
+int xz_shana_stems_build(const char *root, struct xz_shana_stems **out) {
+ *out=NULL;
+ struct xz_shana_stems *s=calloc(1,sizeof *s);
+ if(!s||snprintf(s->root,sizeof s->root,"%s",root)>=(int)sizeof s->root){free(s);return -1;}
+ stems_catalog(s,0);stems_catalog(s,1);
+ stems_finish(s);
  *out=s;return 0;
 }
 void xz_shana_stems_free(struct xz_shana_stems *s) { if(s){free(s->e);free(s);} }
@@ -294,7 +301,7 @@ int xz_shana_stems_find(const struct xz_shana_stems *s, const char *track, char 
   else last=middle;
  }
  if(first==s->n||s->e[first].hash!=hash||!s->e[first].bundle[0])return -1;
- return snprintf(folder,cap,"%s/CDJMODS/stems/%s",s->root,s->e[first].bundle)<(int)cap?0:-1;
+ return snprintf(folder,cap,"%s/%s/%s",s->root,s->e[first].raw?"XZ_STEMS":"CDJMODS/stems",s->e[first].bundle)<(int)cap?0:-1;
 }
 static uint32_t be32(const uint8_t *b) { return (uint32_t)b[0]<<24|(uint32_t)b[1]<<16|(uint32_t)b[2]<<8|b[3]; }
 /* One 3-byte-entry section (PWV7, PWV6): walk the section headers with seeks and read just that payload. */

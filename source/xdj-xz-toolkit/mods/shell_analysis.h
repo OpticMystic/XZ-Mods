@@ -43,7 +43,8 @@ uint64_t xz_shana_signature(const char *root);
 
 /* Stems: track -> OverCue bundle folder, from root/CDJMODS/index.json parsed once per stick (the same
    index ui/layered_wave_source.c parses with xz_oc_bundle on every load). A track listed twice with
-   two different bundles is left out, as xz_oc_bundle refuses it. */
+   two different bundles is left out, as xz_oc_bundle refuses it. A four-stem set of XZ_STEMS/index.json comes before
+   the track's OverCue set, as in the player. */
 struct xz_shana_stems;
 int xz_shana_stems_build(const char *root, struct xz_shana_stems **out);
 void xz_shana_stems_free(struct xz_shana_stems *);

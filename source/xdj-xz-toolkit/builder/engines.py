@@ -21,6 +21,19 @@ TIMING_RUNS = 10
 
 def registry():return json.loads(Path(__file__).with_name('models.json').read_text(encoding='utf-8'))
 
+def four_stem_registry():
+    """What models_four_stem.json adds for raw four-stem sets: a bass pass per preset, and its weights. Not part of
+    registry(), whose bytes an installed engine is recognised by (setup-*.json)."""
+    return json.loads(Path(__file__).with_name('models_four_stem.json').read_text(encoding='utf-8'))
+
+def ensure_four_stem_models(preset,job):
+    """Fetch the weights the preset's bass pass needs beyond the preset's own; verified by SHA-256 like the rest."""
+    extra=four_stem_registry();separators={**registry()['separators'],**extra['separators']}
+    for item in extra['four_stem'][preset]['passes']:
+        for name in separators[item['model']]['weights']:
+            if name in extra['models']:
+                job.progress('models','Checking '+name);download(extra['models'][name],data_root()/'models',job)
+
 def data_root():
     configured=os.environ.get('XZ_BUILDER_DATA')
     base=Path(configured) if configured else Path(os.environ.get('LOCALAPPDATA',Path.home()/'.local/share'))/'XZ Mods'
@@ -422,13 +435,14 @@ def cpu_threads():return str(max(1,min(8,(os.cpu_count() or 2)//2)))
 
 class Engine:
     """One set-up runtime and one worker process; models stay loaded for every track separated through it."""
-    def __init__(self,preset,job,resources,locked=False):
-        self.preset,self.job,self.resources=preset,job,resources
+    def __init__(self,preset,job,resources,locked=False,four_stems=False):
+        self.preset,self.job,self.resources,self.four_stems=preset,job,resources,four_stems
         self.lock=None if locked else engine_lock();self.worker=None;self.state=None
     def __enter__(self):
         if self.lock:self.lock.__enter__()
         try:
             self.state=_setup({'preset':self.preset},self.job,self.resources)
+            if self.four_stems:ensure_four_stem_models(self.preset,self.job)
             adapter=Path(self.resources)/'inference'/'inference.py'
             argv=[self.state['python'],'-I',adapter,'--serve','--preset',self.preset,'--model-dir',self.state['models'],
                   '--code-dir',self.state['code'],'--device',self.state['device'],'--vram-bytes',str(self.state['vram_bytes'] or 0)]

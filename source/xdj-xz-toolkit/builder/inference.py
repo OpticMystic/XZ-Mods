@@ -28,6 +28,8 @@ import tempfile
 import numpy as np
 
 MANIFEST_PATH = Path(__file__).with_name("models.json")
+FOUR_STEM_PATH = Path(__file__).with_name("models_four_stem.json")
+PARTS = ("vocals", "drums", "bass", "harmonics")
 RATE = 44100
 # OverCue roles are 96 kHz and capped at 4096 pages of 128 KiB; resampling multiplies frames by 320/147.
 MAX_FRAMES = (4096 * 131072 // 4) * 147 // 320
@@ -58,6 +60,14 @@ def buffer(work, name, shape, dtype=np.float32):
 
 def manifest():
     return json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+
+
+def four_stem_manifest(registry):
+    """The registry with the passes, separators and weights that add bass (models_four_stem.json)."""
+    extra = json.loads(FOUR_STEM_PATH.read_text(encoding="utf-8"))
+    return {**registry, "four_stem": extra["four_stem"],
+            "separators": {**registry["separators"], **extra["separators"]},
+            "models": {**registry["models"], **extra["models"]}}
 
 
 def sha256_file(path):
@@ -144,12 +154,13 @@ def encode_part(audio):
 
 
 def encode_parts(mix, estimates, parts, work=None):
-    """Encode the requested parts with encode_part's convention; harmonics is the mix minus every estimate."""
+    """Encode the requested parts with encode_part's convention; harmonics is the mix minus every estimate, so
+    with a bass estimate it is the instruments without the bass."""
     frames = len(mix)
     if not 0 < frames <= MAX_FRAMES:
         raise ValueError("Invalid frame count or OverCue page budget exceeded")
-    if not parts or not set(parts) <= {"vocals", "drums", "harmonics"} or any(name not in estimates for name in parts if name != "harmonics"):
-        raise ValueError("Parts must be drawn from vocals, drums and harmonics with their estimates present")
+    if not parts or not set(parts) <= set(PARTS) or any(name not in estimates for name in parts if name != "harmonics"):
+        raise ValueError("Parts must be drawn from vocals, drums, bass and harmonics with their estimates present")
     m = checked_audio(mix, frames, "mix")
     sources = {name: checked_audio(audio, frames, name) for name, audio in estimates.items()}
     result = {}
@@ -317,7 +328,7 @@ class UmxSeparator:
         tensor = self.torch.from_numpy(np.ascontiguousarray(chunks.transpose(0, 2, 1))).to(self.device)
         with self.torch.inference_mode():
             estimates = self.separator.to_dict(self.separator(tensor))
-        return {name: estimates[name].cpu().numpy().transpose(0, 2, 1) for name in ("vocals", "drums")}
+        return {name: estimates[name].cpu().numpy().transpose(0, 2, 1) for name in ("vocals", "drums", "bass") if name in estimates}
 
 
 def _mlx_available():
@@ -1189,7 +1200,17 @@ class Session:
             progress.stage("load-model", 100, f"Loaded {record['title']}", model=name, device=self.device)
         return self.loaded[name]
 
+    def definition(self, parts):
+        """The preset's passes; with bass asked for, its four-stem ones."""
+        if "bass" not in parts:
+            return self.preset
+        if "four_stem" not in self.registry:
+            self.registry = four_stem_manifest(self.registry)
+        return self.registry["four_stem"][self.preset_id]
+
     def passes_for(self, parts):
+        if "bass" in parts:
+            return list(self.definition(parts)["passes"])
         needed = {"drums"} | ({"vocals"} if "vocals" in parts else set())
         selected = []
         for item in self.preset["passes"]:
@@ -1235,8 +1256,8 @@ class Session:
 
     def separate(self, request, work):
         source, output_dir, parts = Path(request["input"]), Path(request["output_dir"]), list(request["parts"])
-        if not parts or len(set(parts)) != len(parts) or not set(parts) <= {"vocals", "drums", "harmonics"}:
-            raise ValueError("Parts must be distinct names from vocals, drums and harmonics")
+        if not parts or len(set(parts)) != len(parts) or not set(parts) <= set(PARTS):
+            raise ValueError("Parts must be distinct names from vocals, drums, bass and harmonics")
         if output_dir.exists() and any(output_dir.iterdir()):
             raise ValueError("Output directory must be empty")
         passes = self.passes_for(parts)
@@ -1260,7 +1281,8 @@ class Session:
         progress.stage("postprocess", 0, "Encoding stems")
         # Drums always leave the remainder; vocals only when the caller asked for them (instrumental imports have none).
         encoded = encode_parts(mix, {name: audio for name, audio in estimates.items() if name == "drums" or name in parts}, parts, work)
-        result = write_output(output_dir, encoded, len(mix), self.preset_id, self.registry, self.versions, source_hash, self.device)
+        result = write_output(output_dir, encoded, len(mix), self.preset_id, self.registry, self.versions, source_hash, self.device,
+                              self.definition(parts))
         if sha256_file(source) != source_hash:
             raise ValueError("Source file changed during inference")
         timing["postprocess_seconds"] = time.monotonic() - started
@@ -1272,13 +1294,13 @@ class Session:
         return result
 
 
-def write_output(output_dir, parts, frames, preset_id, registry, versions, source_hash, device):
-    if not parts or not set(parts) <= {"harmonics", "vocals", "drums"} or not 0 < frames <= MAX_FRAMES:
-        raise ValueError("Output must contain bounded stem parts named vocals, drums or harmonics")
+def write_output(output_dir, parts, frames, preset_id, registry, versions, source_hash, device, preset=None):
+    if not parts or not set(parts) <= set(PARTS) or not 0 < frames <= MAX_FRAMES:
+        raise ValueError("Output must contain bounded stem parts named vocals, drums, bass or harmonics")
     for name, (pcm, gain) in parts.items():
         if pcm.shape != (frames, 2) or pcm.dtype != np.dtype("<i2") or not np.isfinite(gain) or gain <= 0:
             raise ValueError(f"Invalid encoded part: {name}")
-    preset = registry["presets"][preset_id]
+    preset = preset or registry["presets"][preset_id]
     separators = {item["model"]: registry["separators"][item["model"]] for item in preset["passes"]}
     identity = {"preset": preset_id, "definition": preset, "separators": separators,
         "model_hashes": {name: registry["models"][name]["sha256"] for record in separators.values() for name in record["weights"]},

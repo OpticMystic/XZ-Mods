@@ -3,6 +3,12 @@
 What changed in each version of XZ Mods for the XDJ-XZ, newest first. XZ Mods is independent and experimental:
 test each build with your own tracks before a set, and keep a known working USB.
 
+## Unreleased
+
+- Four-stem sets: VOCALS, HARMONICS, BASS and DRUMS, lossless, each with its own level, on all four decks. A set takes about half the space of a three-stem set the app makes. For now a command in the source code prepares them (`python -m builder.raw4`). OverCue sets play as before.
+- MODERN, 4 DECKS: the four waveforms stand directly on top of each other, and the stems of the deck you choose are large sliders in one panel below them. Dots beside each waveform show every deck's stems.
+- MODERN shows the STEMS waveform on decks 3 and 4 too.
+
 ## 0.8.0 - 2026-12-15
 
 One MODS menu for both play screens.

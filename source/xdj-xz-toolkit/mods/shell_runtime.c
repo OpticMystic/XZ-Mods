@@ -642,6 +642,8 @@ static unsigned pl_head, pl_count;
 static struct { int n; struct xz_shell_playlist_ref *list; } refs[XZ_SHMEDIA_SLOTS];
 static struct { int deck, stem, value; } stem_queue[8];
 static unsigned stem_count;
+/* The stems a deck's buttons act on: four of a four-stem set, else three. */
+static int sh_stems_of(int deck) { return model.deck[deck].stem_count==4?4:3; }
 static void publish_refs(int slot);
 static void notice_locked(uint32_t now, const char *text);
 static void tag_extra_locked(uint32_t now,int d);
@@ -1960,6 +1962,42 @@ static int wave_generation_current(int d,uint32_t gen) {
 }
 struct wave_ticket { int deck; uint32_t gen; };
 static int wave_outdated(void *context) { const struct wave_ticket *t=context;return !wave_generation_current(t->deck,t->gen); }
+/* DECK 3/4's STEMS waveform: the same files, columns and scale as decks 1 and 2 (stem_columns), read by the same worker.
+   The model thread asks once per track (extra_stems_of) and draws nothing until the answer; the last frame's picture stays
+   the ordinary wave. Under mutex but for the read itself. */
+static struct {
+ struct wave_request request;       /* of the track on the deck; track_id 0: none */
+ uint32_t wanted, done;
+ struct xz_shell_column *ready; uint32_t ready_n, ready_span;
+} extra_stem_job[XZ_EXTRA_DECKS];
+static int extra_stem_outdated(void *context) {
+ const struct wave_ticket *t=context;
+ pthread_mutex_lock(&mutex);int old=extra_stem_job[t->deck].wanted!=t->gen;pthread_mutex_unlock(&mutex);
+ return old;
+}
+/* Worker, under mutex, which it lets go of while it reads. 1 when it had a job. */
+static void lock_as(const char *who);
+static int extra_stem_step(void) {
+ for(int i=0;i<XZ_EXTRA_DECKS;i++){
+  if(extra_stem_job[i].done==extra_stem_job[i].wanted)continue;
+  struct wave_ticket ticket={i,extra_stem_job[i].wanted};struct wave_request request=extra_stem_job[i].request;
+  struct xz_shell_column *columns=NULL;uint32_t n=0,span=0,split[4]={0,0,0,0};uint64_t t0=mono_us();
+  if(request.track_id){
+   pthread_mutex_unlock(&mutex);
+   char path[XZ126_READER_PATH_MAX];int slot=wave_expected_path(&request,path,sizeof path);
+   if(slot>=0&&media_still_current(slot,&request.media))columns=stem_columns(path,&n,&span,split,extra_stem_outdated,&ticket);
+   if(columns&&!media_still_current(slot,&request.media)){free(columns);columns=NULL;}
+   lock_as("worker");
+  }
+  if(extra_stem_job[i].wanted!=ticket.gen){free(columns);return 1;} /* another track by now */
+  extra_stem_job[i].done=ticket.gen;
+  if(columns){free(extra_stem_job[i].ready);extra_stem_job[i].ready=columns;extra_stem_job[i].ready_n=n;extra_stem_job[i].ready_span=span;dirty_flag=1;}
+  if(debug&&request.track_id){char line[160];snprintf(line,sizeof line,"SHELL_STEM_WAVE: deck=%d present=%d columns=%u read_ms=%u",XZ_EXTRA_FIRST_DECK+i+1,columns!=NULL,n,
+   (unsigned)((mono_us()-t0)/1000u));xz_log(line);}
+  return 1;
+ }
+ return 0;
+}
 /* Worker. One step of deck d's job; returns 1 when the job is finished, 0 to come back at retry_at. */
 static int wave_step(int d, uint32_t gen, uint64_t requested_us, const struct wave_request *request, uint32_t *retry_ms) {
  struct xz126_deck_source s,after;
@@ -3239,6 +3277,7 @@ static void *worker(void *unused) {
     worked=1;
    }
   }
+  if(!worked)worked=extra_stem_step();
   for(int d=0;d<XZ_SHELL_NATIVE_DECKS&&!worked;d++){
    uint32_t gen=cue_watch[d].gen;
    if(!gen||gen!=wave_job[d].wanted||wave_job[d].done!=gen)continue;
@@ -3964,7 +4003,7 @@ static void execute_locked(const struct xz_shell_action *out, size_t n, uint32_t
    break;
   case XZ_SHELL_ACT_STEM_GAIN:
    /* The pads' own stem level (XZ_UI_LEVEL, 0..1); a level above 0 unmutes, as on the pads. */
-   if(!(model.capabilities&XZ_SHELL_CAP_STEM_GAIN)||a->deck<0||a->deck>=XZ_SHELL_DECKS||a->id<0||a->id>2||a->value<0||a->value>XZ_SHELL_STEM_GAIN_MAX){refuse();break;}
+   if(!(model.capabilities&XZ_SHELL_CAP_STEM_GAIN)||a->deck<0||a->deck>=XZ_SHELL_DECKS||a->id<0||a->id>=sh_stems_of(a->deck)||a->value<0||a->value>XZ_SHELL_STEM_GAIN_MAX){refuse();break;}
    ui_action_locked(XZ_UI_LEVEL,a->deck,a->id,(float)a->value/(float)XZ_SHELL_STEM_GAIN_MAX,now);
    break;
   case XZ_SHELL_ACT_STEM_BYPASS:
@@ -3973,7 +4012,7 @@ static void execute_locked(const struct xz_shell_action *out, size_t n, uint32_t
    ui_action_locked(XZ_UI_BYPASS,a->deck,0,a->value?1.f:0.f,now);
    break;
   case XZ_SHELL_ACT_STEM_MUTE:
-   if(!(model.capabilities&XZ_SHELL_CAP_STEM_MUTE)||a->deck<0||a->deck>=XZ_SHELL_DECKS||a->id<0||a->id>2||stem_count>=8){refuse();break;}
+   if(!(model.capabilities&XZ_SHELL_CAP_STEM_MUTE)||a->deck<0||a->deck>=XZ_SHELL_DECKS||a->id<0||a->id>=sh_stems_of(a->deck)||stem_count>=8){refuse();break;}
    stem_queue[stem_count].deck=a->deck;stem_queue[stem_count].stem=a->id;stem_queue[stem_count].value=a->value!=0;stem_count++;
    __atomic_or_fetch(&ui_requests,XZ_SHELL_UI_STEM_MUTE,__ATOMIC_ACQ_REL);ui_requests_at=now?now:1;
    break;
@@ -4116,6 +4155,7 @@ static struct {
  int source,wave_valid,grid_valid;
 } extra_seen[XZ_EXTRA_DECKS];
 static struct xz_shell_column extra_scroll[XZ_EXTRA_DECKS][WAVE_SCROLL_CAP], extra_overview[XZ_EXTRA_DECKS][WAVE_OVERVIEW];
+static struct xz_shell_column extra_stem_wave[XZ_EXTRA_DECKS][WAVE_SCROLL_CAP];
 static struct xz_shell_beat extra_grid[XZ_EXTRA_DECKS][XZ_SHELL_GRID_CAP];
 static struct xz_shrt_extra_parts extra_parts[XZ_EXTRA_DECKS];
 static uint32_t extra_notice_seen;
@@ -4149,6 +4189,30 @@ static void extra_parts_of(int i, const struct xz_extra_deck *d) {
  }
  extra_seen[i].content=d->jog_content_epoch;extra_seen[i].media=d->timeline.media_generation;
  extra_seen[i].route=d->timeline.route_epoch;extra_seen[i].load=d->timeline.load_revision;extra_seen[i].source=d->source;
+}
+/* The STEMS waveform of DECK 3/4: asks the worker for the track on the deck when it changes, and takes its answer. A
+   stick that comes back, or a library that opens after the load, counts as a change: until then there is nothing to ask. */
+static void extra_stems_of(int i, const struct xz_extra_deck *d) {
+ struct xz_shrt_extra_parts *p=&extra_parts[i];
+ struct wave_request want;memset(&want,0,sizeof want);
+ int slot=d->source-1;
+ if(d->loaded&&d->track_id&&slot>=0&&slot<XZ_SHMEDIA_SLOTS){
+  if(usb[slot].lib&&usb[slot].generation==d->timeline.media_generation){
+   want.track_id=d->track_id;want.device_kind=(uint8_t)(2+slot_physical(slot));want.media=usb[slot].media;
+  }else if(extra_stem_job[i].request.track_id==d->track_id&&extra_stem_job[i].request.media.generation==d->timeline.media_generation)
+   want=extra_stem_job[i].request; /* its stick is out: the deck plays on, and so does its picture */
+ }
+ if(want.track_id!=extra_stem_job[i].request.track_id||want.media.generation!=extra_stem_job[i].request.media.generation){
+  extra_stem_job[i].request=want;extra_stem_job[i].wanted++;
+  free(extra_stem_job[i].ready);extra_stem_job[i].ready=NULL;
+  p->stems=NULL;p->stems_n=p->stems_span_ms=0;
+  if(want.track_id)xz_wake_set(&wake);
+ }
+ if(extra_stem_job[i].ready){
+  memcpy(extra_stem_wave[i],extra_stem_job[i].ready,(size_t)extra_stem_job[i].ready_n*sizeof *extra_stem_wave[i]);
+  p->stems=extra_stem_wave[i];p->stems_n=extra_stem_job[i].ready_n;p->stems_span_ms=extra_stem_job[i].ready_span;
+  free(extra_stem_job[i].ready);extra_stem_job[i].ready=NULL;
+ }
 }
 /* DECK VIEW and the decks 3 and 4 card (shell.h route_card_*): when the card appeared or changed state, the
    route coming up under it (READY, then the wipe), and one notice per route-up while 2 DECKS shows. */
@@ -4251,8 +4315,11 @@ static void extra_refresh_locked(uint32_t now) {
     model.route_ready_revision=route_status.ready_revision;
  model.wave_order=xz_native_four_mixer_order();model.layout_preference=xz_deck_layout_get()+1;
  struct xz_extra_analysis_hold hold={0};
- if(xz_extra_decks_snapshot_held(&extra,&hold))for(int i=0;i<XZ_EXTRA_DECKS;i++)extra_parts_of(i,&extra.deck[i]);
- else{memset(extra_seen,0,sizeof extra_seen);memset(extra_parts,0,sizeof extra_parts);}
+ if(xz_extra_decks_snapshot_held(&extra,&hold))for(int i=0;i<XZ_EXTRA_DECKS;i++){extra_parts_of(i,&extra.deck[i]);extra_stems_of(i,&extra.deck[i]);}
+ else{
+  memset(extra_seen,0,sizeof extra_seen);memset(extra_parts,0,sizeof extra_parts);
+  for(int i=0;i<XZ_EXTRA_DECKS;i++)extra_stems_of(i,&extra.deck[i]); /* no snapshot: no track, nothing wanted */
+ }
  xz_extra_decks_release_analysis(&extra,&hold);
  /* Pair the two clocks after the snapshot copy. `now` is the start of a refresh,
     possibly before native/model reads or a wait for the publisher. */
@@ -5163,7 +5230,8 @@ int xz_shell_runtime_frame(uint16_t *pixels, size_t stride, const struct xz_shel
  int stem_decks=model.deck_count==XZ_SHELL_DECKS?XZ_SHELL_DECKS:XZ_SHELL_NATIVE_DECKS;
  for(int d=XZ_SHELL_NATIVE_DECKS;d<XZ_SHELL_DECKS;d++)model.deck[d].known&=~(K(STEM_MUTE)|K(STEM_BYPASS)|K(STEM_GAIN));
  for(int d=0;d<stem_decks;d++)if(in->stem_muted_known[d]){
-  model.deck[d].stem_muted=(uint8_t)(in->stem_muted[d]&7u);model.deck[d].stem_bypass=in->stem_bypass[d]!=0;
+  model.deck[d].stem_count=in->stem_count[d]==4?4:3;
+  model.deck[d].stem_muted=(uint8_t)(in->stem_muted[d]&(in->stem_count[d]==4?15u:7u));model.deck[d].stem_bypass=in->stem_bypass[d]!=0;
   model.deck[d].known|=K(STEM_MUTE)|K(STEM_BYPASS);
  }
  for(int d=0;d<XZ_SHELL_DECKS;d++){model.deck[d].stem_state=in->stem_state[d];model.deck[d].known|=K(STEM_STATE);}
@@ -5171,7 +5239,7 @@ int xz_shell_runtime_frame(uint16_t *pixels, size_t stride, const struct xz_shel
  /* The colours the DJ picked (not THEME DEFAULT); the rest draw the shell's own defaults. */
  model.stem_rgb_custom=0;
  if(in->look_known){
-  for(int i=0;i<3;i++)if(in->stem_colors[i]>0)model.stem_rgb_custom|=(uint8_t)(1u<<i);
+  for(int i=0;i<3;i++)if(in->stem_colors[i]>0)model.stem_rgb_custom|=(uint8_t)(1u<<i|8u); /* bass keeps clear of a picked colour */
   if(waveform_changed){
    if(in->wave_mode==2)xz_shell_restore_setting(&shell,XZ_SHELL_SET_WAVE_COLOR,XZ_SHELL_WAVE_STEMS);
    else if(in->wave_mode==1&&!wave_color_explicit)xz_shell_restore_setting(&shell,XZ_SHELL_SET_WAVE_COLOR,XZ_SHELL_WAVE_3BAND);
@@ -5184,7 +5252,7 @@ int xz_shell_runtime_frame(uint16_t *pixels, size_t stride, const struct xz_shel
  model.stem_layout_known=in->look_known&&in->stems_overlay>=0&&in->stems_overlay<XZ_SHELL_STEM_LAYOUTS;
  model.stem_layout=model.stem_layout_known?(enum xz_shell_stem_layout)in->stems_overlay:XZ_SHELL_STEMS_HIDDEN;
  for(int d=0;d<stem_decks;d++)if(in->stem_level_known[d]){
-  for(int i=0;i<3;i++){float v=in->stem_level[d][i];int g=(int)(v*(float)XZ_SHELL_STEM_GAIN_MAX+.5f);model.deck[d].stem_gain[i]=(uint8_t)(g<0?0:g>XZ_SHELL_STEM_GAIN_MAX?XZ_SHELL_STEM_GAIN_MAX:g);}
+  for(int i=0;i<4;i++){float v=in->stem_level[d][i];int g=(int)(v*(float)XZ_SHELL_STEM_GAIN_MAX+.5f);model.deck[d].stem_gain[i]=(uint8_t)(g<0?0:g>XZ_SHELL_STEM_GAIN_MAX?XZ_SHELL_STEM_GAIN_MAX:g);}
   model.deck[d].known|=K(STEM_GAIN);
  }
  /* Header requests ui_runtime.c never took (its weak hook missing, or no input thread ran) cannot run. */
@@ -6611,6 +6679,7 @@ static void stop_locked(void) {
  for(int i=0;i<XZ_SHMEDIA_SLOTS;i++){if(usb[i].lib&&retired.libs<RETIRED_LIBS)retired.lib[retired.libs++]=usb[i].lib;usb[i].lib=NULL;}
  for(int i=0;i<XZ_SHMEDIA_SLOTS;i++){free(refs[i].list);refs[i].list=NULL;refs[i].n=0;} /* model.browse is gone: nothing points at them */
  for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++){free_wave(d);prefetch_drop(d);grid_set_locked(d,NULL,0);}
+ for(int i=0;i<XZ_EXTRA_DECKS;i++){free(extra_stem_job[i].ready);memset(&extra_stem_job[i],0,sizeof extra_stem_job[i]);}
  void *grids=grid_retired;grid_retired=NULL;
  for(int i=0;i<XZ_SHMEDIA_SLOTS;i++)analysis_drop(i); /* the worker has stopped: nothing else uses them */
  free(storage);storage=NULL;refreshed=0;slots_ready=0;slots_dirty=0;

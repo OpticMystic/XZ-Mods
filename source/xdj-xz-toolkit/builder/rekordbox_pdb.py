@@ -280,6 +280,44 @@ def _commented_tracks(data: bytes, text: str) -> list[dict]:
     return result
 
 
+def _playlists(data: bytes) -> list[dict]:
+    len_page, tables = _tables(data)
+
+    def rows(kind):
+        return _rows(data, len_page, kind, tables[kind]) if kind in tables else ()
+
+    nodes, entries = {}, {}
+    for page, row in rows(PLAYLIST_TREE):
+        parent, _order, node, folder = PLAYLIST_TREE_ROW.unpack_from(page, row)
+        nodes[node] = parent, bool(folder), _string(page, row + PLAYLIST_NAME_AT)
+    for page, row in rows(PLAYLIST_ENTRIES):
+        index, track_id, playlist_id = PLAYLIST_ENTRY_ROW.unpack_from(page, row)
+        entries.setdefault(playlist_id, []).append((index, track_id))
+    result = []
+    for node, (parent, folder, name) in nodes.items():
+        if folder:
+            continue
+        path, seen = [name], {node}
+        while parent in nodes and parent not in seen:
+            seen.add(parent)
+            path.insert(0, nodes[parent][2])
+            parent = nodes[parent][0]
+        result.append({"id": node, "name": name, "path": "/".join(path),
+                       "track_ids": [track_id for _, track_id in sorted(entries.get(node, ()))]})
+    return sorted(result, key=lambda playlist: playlist["path"].casefold())
+
+
+def playlists(pdb: str | os.PathLike) -> list[dict]:
+    """Every playlist with its folder path and its track ids in playlist order."""
+    path = Path(pdb)
+    if path.stat().st_size > MAX_PDB_BYTES:
+        raise ValueError(UNREADABLE)
+    try:
+        return _playlists(path.read_bytes())
+    except (_Unreadable, struct.error, UnicodeDecodeError):
+        raise ValueError(UNREADABLE) from None
+
+
 def tracks_with_comment_containing(pdb: str | os.PathLike, text: str) -> list[dict]:
     """Tracks whose comment contains text, with artist, artwork path and the playlists that hold them.
 

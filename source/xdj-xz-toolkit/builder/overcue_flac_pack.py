@@ -31,18 +31,20 @@ def _worker_count():
     return max(1, min(24, os.cpu_count() or 1))
 
 
-def _encode_page(page, rate, verify):
+def _encode_page(page, rate, verify, level=None):
+    """``level`` is a FLAC level, 0 to 8; None is libsndfile's own default (5), what the OverCue roles use."""
     expanded = len(page)
     digest = hashlib.sha256(page).digest()
     cache = _PAGE_CACHE
-    cache_key = (rate, verify, expanded, digest) if cache is not None else None
+    cache_key = (rate, verify, level, expanded, digest) if cache is not None else None
     if cache_key is not None:
         cached = cache.get(cache_key)
         if cached is not None:
             return cached, digest, expanded
     samples = np.frombuffer(page, dtype='<i2').reshape(-1, 2)
     stream = io.BytesIO()
-    sf.write(stream, samples, rate, format='FLAC', subtype='PCM_16')
+    options = {} if level is None else {'compression_level': level / 8}
+    sf.write(stream, samples, rate, format='FLAC', subtype='PCM_16', **options)
     payload = stream.getvalue()
     if not payload or len(payload) > expanded + 65536:
         raise ValueError('FLAC page exceeds the format limit')
@@ -57,7 +59,7 @@ def _encode_page(page, rate, verify):
     return payload, digest, expanded
 
 
-def pack(raw, target, rate=96000, verify=True, pool=None):
+def pack(raw, target, rate=96000, verify=True, pool=None, level=None):
     if rate not in MAGIC:
         raise ValueError('Unsupported OverCue sample rate')
     size = raw.stat().st_size
@@ -87,9 +89,9 @@ def pack(raw, target, rate=96000, verify=True, pool=None):
                 view = memoryview(chunk)
                 pages = [view[i * PAGE_BYTES:min(len(chunk), (i + 1) * PAGE_BYTES)] for i in range(span)]
                 if pool is not None and len(pages) > 1:
-                    encoded = list(pool.map(lambda p: _encode_page(p, rate, verify), pages))
+                    encoded = list(pool.map(lambda p: _encode_page(p, rate, verify, level), pages))
                 else:
-                    encoded = [_encode_page(p, rate, verify) for p in pages]
+                    encoded = [_encode_page(p, rate, verify, level) for p in pages]
                 payloads = []
                 for payload, digest, expanded in encoded:
                     table += struct.pack('>QII', offset, len(payload), expanded) + digest

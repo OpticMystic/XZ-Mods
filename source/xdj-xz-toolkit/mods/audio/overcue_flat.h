@@ -14,6 +14,8 @@
  * holds every segment; a shorter grant holds a bubble around the playhead and the anchors (track start, loop),
  * and slides it as the playhead moves. Inside an extent, chunk k of the segment keeps single r at byte
  * (3k + r) * 65536.
+ * A raw four-stem set (RAW4.md) has four singles: a segment is then 24 chunks (8.9 s at 44.1 kHz), chunk k keeps single
+ * r at byte (4k + r) * 65536, and the same 6 MiB extent is full to the last byte. `lanes` is that 3 or 4.
  *
  * Reader protocol. One writer (the stream worker), any number of readers. A segment can lose its extent, so a
  * ready flag is cleared again, and a reader must hold the store's busy count for as long as it reads samples:
@@ -36,15 +38,18 @@
 #endif
 
 #define XZ_OC_FLAT_CHUNK 16384u
-#define XZ_OC_FLAT_SEGMENT 32u                                   /* chunks per segment */
+#define XZ_OC_FLAT_SEGMENT 32u                                   /* chunks per segment of a store of three singles */
+#define XZ_OC_FLAT_EXTENT_LANES 96u                              /* singles x chunks in an extent: 3 x 32 or 4 x 24 */
 #define XZ_OC_FLAT_SEGMENT_FRAMES (XZ_OC_FLAT_CHUNK * XZ_OC_FLAT_SEGMENT)
 #define XZ_OC_FLAT_SINGLE (XZ_OC_FLAT_CHUNK * 2u)                /* samples of one single in one chunk */
 #define XZ_OC_FLAT_ZEROS 16
 #define XZ_OC_FLAT_MAX_PHASES 1024u
 #define XZ_OC_FLAT_MAX_TAPS 96u
-#define XZ_OC_FLAT_MAX_SINGLES 3u
+#define XZ_OC_FLAT_LANES 3u                                      /* singles an extent is laid out for, up to three */
+#define XZ_OC_FLAT_MAX_SINGLES 4u
 #ifndef XZ_OC_FLAT_FLOOR /* a test may lower it to see a bubble with a short fixture */
-#define XZ_OC_FLAT_FLOOR 8u        /* extents a stream asks for at least: 95 s at 44.1 kHz */
+#define XZ_OC_FLAT_FLOOR 8u        /* extents a stream asks for at least: 95 s at 44.1 kHz, 71 s of four singles; four decks'
+                                      floors are 32 of the pool's 56, and what is left is shared out */
 #endif
 #define XZ_OC_FLAT_ANCHORS 12u
 #define XZ_OC_FLAT_ANCHOR_TAIL_S 3u /* an anchor this close to its segment's end also wants the next segment */
@@ -68,6 +73,9 @@ struct xz_oc_flat {
     uint32_t deck_rate, stem_rate, phases, taps;
     uint64_t frames;            /* deck frames held for every single */
     unsigned singles;
+    unsigned lanes;             /* 3, or 4 for four singles: the layout of an extent */
+    uint32_t per_segment;       /* chunks per segment: 32, or 24 for four singles */
+    uint64_t segment_frames;
     int direct;                 /* same rate and a whole-frame shift: pages are copied, bit for bit */
     int64_t direct_shift;
     float *kernel;              /* phases x taps x 2: each coefficient twice, for the left and right sample */
@@ -125,7 +133,7 @@ static inline int xz_oc_flat_drop(struct xz_oc_flat *f, uint32_t s) {
     if (!extent) return 1;
     __atomic_store_n(&f->seg[s], NULL, __ATOMIC_SEQ_CST);
     if (!xz_oc_flat_quiet(f)) { __atomic_store_n(&f->seg[s], extent, __ATOMIC_SEQ_CST); return 0; }
-    uint32_t first = s * XZ_OC_FLAT_SEGMENT, end = first + XZ_OC_FLAT_SEGMENT < f->chunks ? first + XZ_OC_FLAT_SEGMENT : f->chunks, cleared = 0;
+    uint32_t first = s * f->per_segment, end = first + f->per_segment < f->chunks ? first + f->per_segment : f->chunks, cleared = 0;
     for (uint32_t c = first; c < end; c++)
         if (f->ready[c]) { __atomic_store_n(&f->ready[c], 0, __ATOMIC_RELAXED); cleared++; }
     __atomic_sub_fetch(&f->built, cleared, __ATOMIC_RELEASE);
@@ -154,7 +162,7 @@ static inline uint64_t xz_oc_flat_span(uint32_t deck_rate, uint32_t stem_rate, u
     return last < 1 || last > 2147483647.0 ? 0 : (uint64_t)ceil(last);
 }
 
-/* Extents the whole track needs, 0 when it cannot be described. */
+/* Extents the whole track needs with three singles, 0 when it cannot be described. */
 static inline uint32_t xz_oc_flat_need(uint32_t deck_rate, uint32_t stem_rate, uint64_t stem_frames, double offset) {
     uint64_t frames = xz_oc_flat_span(deck_rate, stem_rate, stem_frames, offset);
     return (uint32_t)((frames + XZ_OC_FLAT_SEGMENT_FRAMES - 1) / XZ_OC_FLAT_SEGMENT_FRAMES);
@@ -172,7 +180,10 @@ static inline struct xz_oc_flat *xz_oc_flat_create(uint32_t deck_rate, uint32_t 
     f->deck_rate = deck_rate; f->stem_rate = stem_rate; f->singles = singles; f->read = read; f->context = context;
     f->frames = frames;
     f->chunks = (uint32_t)((f->frames + XZ_OC_FLAT_CHUNK - 1) / XZ_OC_FLAT_CHUNK);
-    f->segments = (f->chunks + XZ_OC_FLAT_SEGMENT - 1) / XZ_OC_FLAT_SEGMENT;
+    f->lanes = singles > XZ_OC_FLAT_LANES ? singles : XZ_OC_FLAT_LANES;
+    f->per_segment = XZ_OC_FLAT_EXTENT_LANES / f->lanes;
+    f->segment_frames = (uint64_t)f->per_segment * XZ_OC_FLAT_CHUNK;
+    f->segments = (f->chunks + f->per_segment - 1) / f->per_segment;
     double ratio = (double)stem_rate / deck_rate, shift = offset * ratio, whole = floor(shift + 0.5);
     f->direct = stem_rate == deck_rate && fabs(shift - whole) < 0.002;
     f->direct_shift = (int64_t)whole;
@@ -249,7 +260,7 @@ static inline void xz_oc_flat_chunk_span(const struct xz_oc_flat *f, uint32_t ch
 static inline int xz_oc_flat_build(struct xz_oc_flat *f, uint32_t chunk, int16_t *extent) {
     uint64_t begin = (uint64_t)chunk * XZ_OC_FLAT_CHUNK, end = begin + XZ_OC_FLAT_CHUNK;
     if (end > f->frames) end = f->frames;
-    int16_t *base = extent + (size_t)(chunk % XZ_OC_FLAT_SEGMENT) * XZ_OC_FLAT_MAX_SINGLES * XZ_OC_FLAT_SINGLE;
+    int16_t *base = extent + (size_t)(chunk % f->per_segment) * f->lanes * XZ_OC_FLAT_SINGLE;
     for (unsigned r = 0; r < f->singles; r++) {
         int16_t *out = base + (size_t)r * XZ_OC_FLAT_SINGLE;
         int got;
@@ -344,7 +355,7 @@ static inline int xz_oc_flat_complete(const struct xz_oc_flat *f) {
 
 static inline uint32_t xz_oc_flat_segment_of(const struct xz_oc_flat *f, int64_t frame) {
     if (frame <= 0) return 0;
-    uint64_t s = (uint64_t)frame / XZ_OC_FLAT_SEGMENT_FRAMES;
+    uint64_t s = (uint64_t)frame / f->segment_frames;
     return s >= f->segments ? f->segments - 1 : (uint32_t)s;
 }
 
@@ -363,9 +374,9 @@ static inline void xz_oc_flat_rank(const struct xz_oc_flat *f, int64_t near, int
     uint64_t tail = (uint64_t)XZ_OC_FLAT_ANCHOR_TAIL_S * f->deck_rate;
     for (unsigned i = 0; i < count && i < XZ_OC_FLAT_ANCHORS; i++) {
         if (anchors[i] < 0 || (uint64_t)anchors[i] >= f->frames) continue;
-        uint32_t s = (uint32_t)((uint64_t)anchors[i] / XZ_OC_FLAT_SEGMENT_FRAMES);
+        uint32_t s = (uint32_t)((uint64_t)anchors[i] / f->segment_frames);
         XZ_OC_FLAT_RANK(s);
-        if ((uint64_t)anchors[i] % XZ_OC_FLAT_SEGMENT_FRAMES + tail >= XZ_OC_FLAT_SEGMENT_FRAMES) XZ_OC_FLAT_RANK(s + 1);
+        if ((uint64_t)anchors[i] % f->segment_frames + tail >= f->segment_frames) XZ_OC_FLAT_RANK(s + 1);
     }
     for (uint32_t forward = 1, backward = 1; n < segments;) {
         /* Equal costs go ahead first. */
@@ -384,7 +395,7 @@ static inline void xz_oc_flat_rank(const struct xz_oc_flat *f, int64_t near, int
  * each side keeps a playhead rocking across a segment edge from swapping segments back and forth. The playhead's
  * own segment needs no margin: held segments in places 1 to grant would otherwise keep it out for good (grant 2
  * holding the next segment and the track start after a jump back across an edge).
- * next_first (a stream with no windows, DECK 3/4): the next segment in the playing direction needs no margin either.
+ * next_first (a stream with no windows, DECK 3/4, and every four-stem set): the next segment in the playing direction needs no margin either.
  * With the margin it stays out whenever the held segments are the grant's places but that one, which is how a deck
  * arrives at the last segment of a track longer than its grant (no segment further on pushes the ones behind down
  * the ranking): the store took it only once the playhead was inside, and a deck with a stem muted went silent there
@@ -444,13 +455,13 @@ static inline int xz_oc_flat_build_next(struct xz_oc_flat *f, int64_t near, int 
     if (!reverse) {
         uint32_t limit = f->chunks - pc < ahead ? f->chunks : pc + ahead;
         for (uint32_t c = pc; c < limit; c++) {
-            int16_t *extent = f->seg[c / XZ_OC_FLAT_SEGMENT];
+            int16_t *extent = f->seg[c / f->per_segment];
             if (extent && !f->ready[c] && (tried = xz_oc_flat_try(f, c, extent))) return tried;
         }
     } else {
         uint32_t low = pc + 1 > ahead ? pc + 1 - ahead : 0;
         for (uint32_t c = pc + 1; c-- > low;) {
-            int16_t *extent = f->seg[c / XZ_OC_FLAT_SEGMENT];
+            int16_t *extent = f->seg[c / f->per_segment];
             if (extent && !f->ready[c] && (tried = xz_oc_flat_try(f, c, extent))) return tried;
         }
     }
@@ -458,7 +469,7 @@ static inline int xz_oc_flat_build_next(struct xz_oc_flat *f, int64_t near, int 
         uint32_t s = f->rank[n];
         int16_t *extent = f->seg[s];
         if (!extent) continue;
-        uint32_t first = s * XZ_OC_FLAT_SEGMENT, end = first + XZ_OC_FLAT_SEGMENT < f->chunks ? first + XZ_OC_FLAT_SEGMENT : f->chunks;
+        uint32_t first = s * f->per_segment, end = first + f->per_segment < f->chunks ? first + f->per_segment : f->chunks;
         uint32_t start = pc < first ? first : pc >= end ? end - 1 : pc;
         if (!f->ready[start] && (tried = xz_oc_flat_try(f, start, extent))) return tried;
         if (reverse) for (uint32_t c = start; c-- > first;) if (!f->ready[c] && (tried = xz_oc_flat_try(f, c, extent))) return tried;
@@ -482,8 +493,8 @@ static inline int xz_oc_flat_pass_keep(struct xz_oc_flat *f, int64_t near, int r
         int to_end = lead && (reverse ? (uint64_t)near <= lead : (uint64_t)near + lead >= f->frames);
         if (!to_end && lead < want) {
             uint32_t p = xz_oc_flat_segment_of(f, near);
-            uint64_t seg_start = (uint64_t)p * XZ_OC_FLAT_SEGMENT_FRAMES;
-            uint64_t seg_end = seg_start + XZ_OC_FLAT_SEGMENT_FRAMES;
+            uint64_t seg_start = (uint64_t)p * f->segment_frames;
+            uint64_t seg_end = seg_start + f->segment_frames;
             if (seg_end > f->frames) seg_end = f->frames;
             uint64_t seg_rem = reverse ? ((uint64_t)near >= seg_start ? (uint64_t)near - seg_start + 1 : 0)
                                        : ((uint64_t)near < seg_end ? seg_end - (uint64_t)near : 0);
@@ -500,9 +511,9 @@ static inline int xz_oc_flat_pass(struct xz_oc_flat *f, int64_t near, int revers
 /* Reader, inside xz_oc_flat_enter/leave: the base of chunk c (single r at + r * XZ_OC_FLAT_SINGLE), or NULL when
  * it is not held or not built. Read samples only through a base this returned during the same visit. */
 static inline const int16_t *xz_oc_flat_chunk(const struct xz_oc_flat *f, uint64_t c) {
-    const int16_t *extent = xz_oc_flat_segment(f, (uint32_t)(c / XZ_OC_FLAT_SEGMENT));
+    const int16_t *extent = xz_oc_flat_segment(f, (uint32_t)(c / f->per_segment));
     if (!extent || !__atomic_load_n(&f->ready[c], __ATOMIC_ACQUIRE)) return NULL;
-    return extent + (size_t)(c % XZ_OC_FLAT_SEGMENT) * XZ_OC_FLAT_MAX_SINGLES * XZ_OC_FLAT_SINGLE;
+    return extent + (size_t)(c % f->per_segment) * f->lanes * XZ_OC_FLAT_SINGLE;
 }
 
 /* Most chunks a block of up to 65536 frames touches. */

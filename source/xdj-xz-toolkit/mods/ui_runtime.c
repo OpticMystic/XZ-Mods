@@ -372,8 +372,8 @@ static int extra_stem_control(int deck,int kind,int stem,float value){
     if(deck<2||deck>3)return 0;
     struct xz_extra_stem_controls c;
     if(!xz_extra_stems_controls||!xz_extra_stems_controls(deck-2,&c)||!c.on_track)return 1;
-    if(kind==XZ_UI_MUTE&&stem>=0&&stem<3)(void)xz_extra_stems_set_mute(deck-2,c.generation,(unsigned)stem,!((c.muted>>stem)&1u));
-    else if(kind==XZ_UI_LEVEL&&stem>=0&&stem<3)(void)xz_extra_stems_set_level(deck-2,c.generation,(unsigned)stem,value);
+    if(kind==XZ_UI_MUTE&&stem>=0&&stem<4)(void)xz_extra_stems_set_mute(deck-2,c.generation,(unsigned)stem,!((c.muted>>stem)&1u));
+    else if(kind==XZ_UI_LEVEL&&stem>=0&&stem<4)(void)xz_extra_stems_set_level(deck-2,c.generation,(unsigned)stem,value);
     else if(kind==XZ_UI_BYPASS)(void)xz_extra_stems_set_bypass(deck-2,c.generation,value!=0);
     return 1;
 }
@@ -2312,8 +2312,9 @@ static void shell_frame_input_locked(struct xz_shell_runtime_frame_input *in){
     in->browse_preview=model.browse_preview;
     in->stems_known=1;in->stems_on=model.modern_stems!=XZ_STEM_LAYOUT_HIDDEN;
     for(int d=0;d<2;d++){
-        /* 3-stem local playback only: with four stems or PC stems the bits mean something else. */
-        in->stem_muted_known[d]=(model.deck[d].ready&XZ_UI_STEM)&&model.deck[d].pc_stems.source==XZ_UI_SOURCE_LOCAL&&model.deck[d].stem_count!=4;
+        /* Local playback only: with PC stems the bits mean something else. */
+        in->stem_muted_known[d]=(model.deck[d].ready&XZ_UI_STEM)&&model.deck[d].pc_stems.source==XZ_UI_SOURCE_LOCAL;
+        in->stem_count[d]=(unsigned char)xz_stem_count(model.deck[d].stem_count);
         in->stem_muted[d]=model.deck[d].muted;in->stem_bypass[d]=model.deck[d].bypass!=0;
         in->stem_state[d]=model.deck[d].pc_stems.source==XZ_UI_SOURCE_LOCAL?shell_stem_state(&audio_status[d]):XZ_SHELL_STEMS_NONE;
     }
@@ -2324,10 +2325,11 @@ static void shell_frame_input_locked(struct xz_shell_runtime_frame_input *in){
         in->stem_state[d+2]=shell_stem_state(&es);
         if(!c.on_track)continue;
         in->stem_muted_known[d+2]=in->stem_level_known[d+2]=1;
+        in->stem_count[d+2]=(unsigned char)xz_stem_count((int)c.stems);
         in->stem_muted[d+2]=c.muted;in->stem_bypass[d+2]=c.bypass;
-        for(int i=0;i<3;i++)in->stem_level[d+2][i]=c.level[i];
+        for(int i=0;i<4;i++)in->stem_level[d+2][i]=c.level[i];
     }
-    in->stem_rgb_known=1;for(int i=0;i<3;i++)in->stem_rgb[i]=xz_ui_model_stem_color(&model,i);
+    in->stem_rgb_known=1;for(int i=0;i<4;i++)in->stem_rgb[i]=xz_ui_model_local_stem_color(&model,i);
     in->four_decks_attention=xz_ui_four_decks_attention(&model);
     in->look_known=1;in->ui_interface=model.ui_interface;in->modern_theme=model.modern_theme;in->wave_mode=model.wave_mode;
     in->stem_order=model.stem_order;in->key_format=model.key_format;in->key_feedback=model.key_feedback;in->browse_traffic=model.browse_traffic;
@@ -2338,7 +2340,7 @@ static void shell_frame_input_locked(struct xz_shell_runtime_frame_input *in){
     in->usb_colors=modern_display.usb_colors;in->hidden_parts=modern_display.hidden_parts;
     in->stems_overlay=model.modern_stems;
     in->rekordbox_known=1;in->rekordbox_assign[0]=model.rekordbox_assign[0];in->rekordbox_assign[1]=model.rekordbox_assign[1];
-    for(int d=0;d<2;d++){in->stem_level_known[d]=in->stem_muted_known[d];for(int i=0;i<3;i++)in->stem_level[d][i]=model.deck[d].levels[i];}
+    for(int d=0;d<2;d++){in->stem_level_known[d]=in->stem_muted_known[d];for(int i=0;i<4;i++)in->stem_level[d][i]=model.deck[d].levels[i];}
     /* DJ profiles for the shell's MY SETTINGS panel, copied (the view changes under this lock). */
     if(model.dj){
         if(xz_shell_runtime_dj_logo)for(int slot=0;slot<2;slot++)
@@ -2429,7 +2431,7 @@ static void shell_ui_requests_locked(void){
     if((requests&XZ_SHELL_UI_STEM_MUTE)&&xz_shell_runtime_take_stem_mute){
         int deck,stem,value;
         while(xz_shell_runtime_take_stem_mute(&deck,&stem,&value)){
-            if(deck<0||deck>3||stem<0||stem>2)continue;
+            if(deck<0||deck>3||stem<0||stem>3)continue;
             struct xz_extra_stem_controls c={0};
             if(deck>1&&(!xz_extra_stems_controls||!xz_extra_stems_controls(deck-2,&c)))continue;
             int muted=(int)(((deck>1?c.muted:(unsigned)model.deck[deck].muted)>>stem)&1u);
@@ -4401,7 +4403,7 @@ int xz_ui_runtime_extra_pad(const struct xz_extra_deck_event *e) {
     int have=xz_extra_stems_controls(e->deck,&c),toggle=-1;
     int active=have&&c.on_track&&(model.enabled&XZ_UI_STEM)&&event.mode_button!=3&&
         !(model.jump.enabled&&event.pad_page==3&&event.pad>=0);
-    extra_pads.bank=model.stem_bank;extra_pads.order=model.stem_order;extra_pads.count[e->deck]=3;
+    extra_pads.bank=model.stem_bank;extra_pads.order=model.stem_order;extra_pads.count[e->deck]=have?xz_stem_count((int)c.stems):3;
     if(have)extra_pads.muted[e->deck]=c.muted;
     int consumed=xz_stem_control_event(&extra_pads,&event,active,model.stem_page,model.shift_pages,&toggle);
     if(have&&toggle==XZ_STEM_PAD_BYPASS)(void)xz_extra_stems_set_bypass(e->deck,c.generation,!c.bypass);
@@ -4420,7 +4422,7 @@ int xz_ui_runtime_extra_pad_color(int deck,int page,int pad,unsigned *rgb,int *l
             int slot=pad-(model.stem_bank==1?4:0);
             if(slot>=0&&slot<4&&c.on_track&&(model.enabled&XZ_UI_STEM)&&model.pad_feedback&&page==model.stem_page&&
                !(model.jump.enabled&&page==3))
-                answer=xz_stem_pad_led(xz_stem_pad_role(model.stem_order,3,slot),model.stem_colors,c.muted,c.level,c.bypass,&r,&l);
+                answer=xz_stem_pad_led(xz_stem_pad_role(model.stem_order,(int)c.stems,slot),model.stem_colors,c.muted,c.level,c.bypass,&r,&l);
         }
         pthread_mutex_unlock(&ui_mutex);
     }

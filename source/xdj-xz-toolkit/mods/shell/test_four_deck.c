@@ -93,36 +93,45 @@ static void test_layout(void) {
   assert(alert.h>=44&&within(alert,lane));
  }
  assert(within(rect(&m,XZ_SHELL_R_ZOOM,0),rect(&m,XZ_SHELL_R_LANE,3)));
- /* Stem rows: half rows under the lane, for decks with stem buttons only; buttons answer 44 px tall. */
+ /* With stems shown the four waveforms stand flush, nothing between them, and one panel lies between them and the
+    strips: a 44 px tab per deck, then the shown deck's faders, all its full height tall. */
  stems_on(&m);
  m.deck[2].known&=~XZ_SHELL_KNOWN(XZ_SHELL_F_STEM_MUTE);
- for(int layout=XZ_SHELL_STEMS_BELOW_FULL;layout<XZ_SHELL_STEM_LAYOUTS;layout++){
-  m.stem_layout=(enum xz_shell_stem_layout)layout;
+ for(int layout=XZ_SHELL_STEMS_HIDDEN;layout<=XZ_SHELL_STEM_LAYOUTS;layout++){
+  /* The 2 DECKS layouts do not apply to four lanes, HIDDEN and an unread one included. */
+  m.stem_layout_known=layout<XZ_SHELL_STEM_LAYOUTS;m.stem_layout=(enum xz_shell_stem_layout)(layout%XZ_SHELL_STEM_LAYOUTS);
+  struct xz_shell_rect panel=xz_shell_stem_panel(&m);
+  assert(panel.w==XZ_SHELL_WIDTH&&panel.h>=60&&panel.y+panel.h<=rect(&m,XZ_SHELL_R_STRIP,0).y);
   for(int d=0;d<4;d++){
-   struct xz_shell_rect row=xz_shell_stem_row(&m,d),lane=rect(&m,XZ_SHELL_R_LANE,d);
-   if(d==2){assert(row.h==0&&xz_shell_stem_button(NULL,&m,d,0).h==0);continue;}
-   assert(row.h==24&&within(row,lane)&&row.y+row.h==lane.y+lane.h);
-   for(int s=0;s<3;s++){
-    struct xz_shell_rect b=xz_shell_stem_button(NULL,&m,d,s);
-    assert(b.h==44&&within(b,lane));
-    for(int t=s+1;t<3;t++)assert(!overlap(b,xz_shell_stem_button(NULL,&m,d,t)));
+   struct xz_shell_rect lane=rect(&m,XZ_SHELL_R_LANE,d),col=rect(&m,XZ_SHELL_R_INFO_COLUMN,d),tab=xz_shell_stem_tab(&m,d);
+   assert(lane.y==(d?rect(&m,XZ_SHELL_R_LANE,d-1).y+lane.h:rect(&m,XZ_SHELL_R_TOP_BAR,0).h)&&col.y==lane.y&&col.h==lane.h&&lane.h>=60);
+   assert(lane.y+lane.h<=panel.y&&xz_shell_stem_row(&m,d).h==0);
+   assert(within(tab,panel)&&tab.w>=44&&tab.h>=60);
+   for(int g=0;g<3;g++){
+    struct xz_shell_rect b=rect(&m,(enum xz_shell_play_region)(XZ_SHELL_R_GRID_RESET+g),d);
+    assert(b.h>=44&&within(b,lane)&&!overlap(b,rect(&m,XZ_SHELL_R_ZOOM,0)));
    }
+   struct xz_shell_rect alert=rect(&m,XZ_SHELL_R_ALERT_BUTTON,d);assert(alert.h>=44&&within(alert,lane));
+   for(int e=d+1;e<4;e++)assert(!overlap(tab,xz_shell_stem_tab(&m,e)));
+   for(int stems=3;stems<=4;stems++){
+    m.deck[d].stem_count=(uint8_t)stems;
+    for(int s=0;s<4;s++){
+     struct xz_shell_rect b=xz_shell_stem_button(NULL,&m,d,s);
+     if(d==2||s>=stems){assert(b.h==0);continue;}
+     assert(within(b,panel)&&b.w>=120&&b.h>=60);
+     for(int t=0;t<4;t++){assert(!overlap(b,xz_shell_stem_tab(&m,t)));if(t!=s)assert(!overlap(b,xz_shell_stem_button(NULL,&m,d,t)));}
+    }
+   }
+   m.deck[d].stem_count=3;
   }
-  /* ZOOM/GRID moves up by the lowest deck's stem row. */
-  struct xz_shell_rect zoom=rect(&m,XZ_SHELL_R_ZOOM,0),row3=xz_shell_stem_row(&m,3);
-  zoom.y-=row3.h;
-  assert(!overlap(zoom,row3)&&within(zoom,rect(&m,XZ_SHELL_R_LANE,3)));
+  assert(within(rect(&m,XZ_SHELL_R_ZOOM,0),rect(&m,XZ_SHELL_R_LANE,3)));
  }
- /* The 2 DECKS layouts do not apply to four lanes, HIDDEN included: the STEMS button hides them there. */
- m.stem_layout=XZ_SHELL_STEMS_HIDDEN;
- assert(xz_shell_stem_row(&m,0).h==24&&xz_shell_stem_button(NULL,&m,0,0).h==44);
+ /* The STEMS button takes it all away: the lanes as before. */
  m.four_stems_hidden=1;
- for(int d=0;d<4;d++)assert(xz_shell_stem_row(&m,d).h==0&&xz_shell_stem_button(NULL,&m,d,1).h==0);
+ for(int d=0;d<4;d++)assert(rect(&m,XZ_SHELL_R_LANE,d).h==76&&xz_shell_stem_tab(&m,d).h==0&&xz_shell_stem_button(NULL,&m,d,1).h==0);
+ assert(xz_shell_stem_panel(&m).h==0);
  m.four_stems_hidden=0;
- /* An unread layout still shows the buttons: the four-deck view has no pad row to hold them. */
- m.stem_layout_known=0;
- assert(xz_shell_stem_row(&m,0).h==24&&xz_shell_stem_button(NULL,&m,0,0).h==44);
- puts("PASS four-deck layout: lanes, quarter strips, 44 px targets, stem rows");
+ puts("PASS four-deck layout: lanes, quarter strips, 44 px targets, flush lanes over the stem panel");
 }
 
 static void test_bypass_four(void) {
@@ -135,17 +144,18 @@ static void test_bypass_four(void) {
   /* Every layout draws the same; the HIDDEN pass also hides the buttons with the STEMS button. */
   m.stem_layout=(enum xz_shell_stem_layout)layout;m.four_stems_hidden=layout==XZ_SHELL_STEMS_HIDDEN;
   for(int d=0;d<4;d++){
+   tap_rect(&u,&m,xz_shell_stem_tab(&m,d),out);
    struct xz_shell_rect b=xz_shell_bypass_button(&u,&m,d);
    if(m.four_stems_hidden){assert(b.h==0);continue;}
-   assert(b.h==44&&within(b,rect(&m,XZ_SHELL_R_LANE,d)));
+   assert(b.h>=60&&b.w>=44&&within(b,xz_shell_stem_panel(&m)));
    for(int s=0;s<3;s++)assert(!overlap(b,xz_shell_stem_button(&u,&m,d,s)));
+   /* Only the shown deck's answers. */
+   for(int e=0;e<4;e++)if(e!=d)assert(xz_shell_bypass_button(&u,&m,e).h==0);
    assert(tap_rect(&u,&m,b,out)==1&&out[0].kind==XZ_SHELL_ACT_STEM_BYPASS&&out[0].deck==d);
   }
   if(!m.four_stems_hidden){
-   struct xz_shell_rect zoom=rect(&m,XZ_SHELL_R_ZOOM,0);zoom.y-=44;
-   assert(!overlap(zoom,xz_shell_bypass_button(&u,&m,3)));
    u.deck=3;
-   assert(tap_rect(&u,&m,zoom,out)==0&&u.grid_mode);
+   assert(tap_rect(&u,&m,rect(&m,XZ_SHELL_R_ZOOM,0),out)==0&&u.grid_mode);
    u.grid_mode=0;
   }
   render_both(&u,&m);
@@ -153,13 +163,12 @@ static void test_bypass_four(void) {
  /* An unsupported deck cannot expose BYPASS, even with stale known state. */
  m.deck[2].caps_off|=XZ_SHELL_CAP_STEM_BYPASS;
  assert(xz_shell_bypass_button(&u,&m,2).h==0);
- /* GRID owns its row while visible; touching the hidden BYPASS cannot toggle audio. */
+ /* GRID's buttons stand on the waveform: the panel below stays, and its BYPASS still answers. */
  u.deck=3;u.grid_mode=1;m.capabilities|=XZ_SHELL_CAP_GRID_EDIT;
- struct xz_shell_rect b=xz_shell_bypass_button(&u,&m,3);
- size_t n=tap_rect(&u,&m,b,out);
- for(size_t i=0;i<n;i++)assert(out[i].kind!=XZ_SHELL_ACT_STEM_BYPASS);
+ for(int g=0;g<3;g++)assert(tap_rect(&u,&m,rect(&m,(enum xz_shell_play_region)(XZ_SHELL_R_GRID_RESET+g),3),out)==1&&out[0].kind==XZ_SHELL_ACT_GRID_EDIT);
+ assert(tap_rect(&u,&m,xz_shell_bypass_button(&u,&m,3),out)==1&&out[0].kind==XZ_SHELL_ACT_STEM_BYPASS&&out[0].deck==3);
  render_both(&u,&m);
- puts("PASS four-deck BYPASS: unique capability, half-row targets, PADS fallback, grid priority");
+ puts("PASS four-deck BYPASS: unique capability, the shown deck only, beside GRID");
 }
 
 static void test_deck_input(void) {
@@ -206,14 +215,16 @@ static void test_deck_input(void) {
  stems_on(&m);
  for(int d=2;d<4;d++)for(int s=0;s<3;s++){
   xz_shell_init(&u);
-  assert(tap_rect(&u,&m,xz_shell_stem_button(NULL,&m,d,s),out)==1&&out[0].kind==XZ_SHELL_ACT_STEM_MUTE&&out[0].deck==d&&out[0].id==s&&out[0].value==1);
+  assert(tap_rect(&u,&m,xz_shell_stem_tab(&m,d),out)==0);
+  assert(tap_rect(&u,&m,xz_shell_stem_button(&u,&m,d,s),out)==1&&out[0].kind==XZ_SHELL_ACT_STEM_MUTE&&out[0].deck==d&&out[0].id==s&&out[0].value==1);
  }
- /* GRID edit takes the active deck's stem row: its buttons answer where the stems were. */
+ /* GRID edit and the stem panel answer side by side, on the active deck and on one shown by its tab. */
  xz_shell_init(&u);u.deck=3;u.grid_mode=1;
  struct xz_shell_rect snap=rect(&m,XZ_SHELL_R_GRID_SNAP,3);
- assert(overlap(snap,xz_shell_stem_button(NULL,&m,3,2)));
+ for(int s=0;s<3;s++)assert(!overlap(snap,xz_shell_stem_button(&u,&m,3,s)));
  assert(tap_rect(&u,&m,snap,out)==1&&out[0].kind==XZ_SHELL_ACT_GRID_EDIT&&out[0].deck==3);
- assert(tap_rect(&u,&m,xz_shell_stem_button(NULL,&m,2,0),out)==1&&out[0].kind==XZ_SHELL_ACT_STEM_MUTE&&out[0].deck==2);
+ assert(tap_rect(&u,&m,xz_shell_stem_tab(&m,2),out)==0&&u.deck==3);
+ assert(tap_rect(&u,&m,xz_shell_stem_button(&u,&m,2,0),out)==1&&out[0].kind==XZ_SHELL_ACT_STEM_MUTE&&out[0].deck==2);
  puts("PASS four-deck input: tag, time, needle search, keys, GRID, alert and stems on decks 3 and 4");
 }
 
@@ -287,10 +298,9 @@ static void test_wave_order(void) {
    assert(lane.y==26+row*78);
    assert(rect(&m,XZ_SHELL_R_STRIP,d).x==mixer_column[d]*200+2);
    tap(&u,&m,50,26+row*78+38,out);assert(u.deck==d);
-   stems_on(&m);
-   struct xz_shell_rect stem=xz_shell_stem_row(&m,d);
-   assert(stem.y+stem.h==lane.y+lane.h);
   }
+  struct xz_shell_model with=m;stems_on(&with);
+  for(int row=0;row<4;row++)assert(rect(&with,XZ_SHELL_R_LANE,decks[row]).y==26+row*62);
   render_both(&u,&m);
   deck_key(&u,&m,XZ_SHELL_KEY_SHORTCUT,-1,out);
   render_both(&u,&m);

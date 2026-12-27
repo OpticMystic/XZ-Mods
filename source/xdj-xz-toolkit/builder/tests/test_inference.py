@@ -264,7 +264,7 @@ class PostprocessTests(unittest.TestCase):
             drums = inference.write_output(root / "drums", {"drums": parts["vocals"], "harmonics": parts["harmonics"]}, 3, "fast", registry, {}, "x", "cpu")
             self.assertEqual([s["name"] for s in drums["stems"]], ["drums", "harmonics"])
             with self.assertRaisesRegex(ValueError, "bounded"):
-                inference.write_output(root / "bad", {"bass": parts["vocals"]}, 3, "fast", registry, {}, "x", "cpu")
+                inference.write_output(root / "bad", {"piano": parts["vocals"]}, 3, "fast", registry, {}, "x", "cpu")
 
 
 class ProgressTests(unittest.TestCase):

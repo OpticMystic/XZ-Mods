@@ -275,6 +275,50 @@ static void test_mods_order(void){
  puts("PASS MODS stem order: all six orders, both native lanes, all layouts, drawing and action hit targets; bass stays fourth");
 }
 
+/* A four-stem set beside a three-stem one: its row and its pad row have BASS after the three, inside the same space; the
+   other deck's buttons are where they were. */
+static void test_four_stems(void) {
+ struct xz_shell u;struct xz_shell_model m,three;
+ for(int layout=0;layout<XZ_SHELL_STEM_LAYOUTS;layout++)for(int bypass=0;bypass<2;bypass++){
+  xz_shell_init(&u);model(&m,(enum xz_shell_stem_layout)layout);
+  if(bypass)m.capabilities|=XZ_SHELL_CAP_STEM_BYPASS;
+  for(int d=0;d<2;d++)if(bypass)m.deck[d].known|=XZ_SHELL_KNOWN(XZ_SHELL_F_STEM_BYPASS);
+  three=m;m.deck[0].stem_count=4;m.deck[0].stem_gain[3]=60;
+  struct xz_shell_rect bass=xz_shell_stem_button(&u,&m,0,3);
+  assert(xz_shell_stem_button(&u,&m,1,3).w==0&&xz_shell_stem_button(&u,&three,0,3).w==0);
+  for(int s=0;s<3;s++)assert(xz_shell_stem_button(&u,&m,1,s).x==xz_shell_stem_button(&u,&three,1,s).x&&
+   xz_shell_stem_button(&u,&m,1,s).w==xz_shell_stem_button(&u,&three,1,s).w);
+  if(layout==XZ_SHELL_STEMS_HIDDEN){assert(!bass.w);continue;}
+  int pads=layout==XZ_SHELL_STEMS_PADS;
+  assert(bass.h>=44&&bass.w>=(pads?42:120));
+  for(int s=0;s<3;s++){struct xz_shell_rect b=xz_shell_stem_button(&u,&m,0,s);assert(b.w>=(pads?42:120)&&b.x+b.w<=bass.x&&!overlap(b,bass));}
+  if(bypass)assert(xz_shell_bypass_button(&u,&m,0).x>=bass.x+bass.w);
+  if(pads){struct xz_shell_rect r=xz_shell_play_rect(&m,XZ_SHELL_R_PAD_ROW,0),end=bypass?xz_shell_bypass_button(&u,&m,0):bass;assert(end.x+end.w<=r.x+r.w-8-8*14-7*3);}
+  /* A tap mutes stem 3, drawn in the bass colour while it plays. */
+  render(&u,&m,pixels);assert(count(pixels,bass,sh_stem_bright(&m,3))>0);
+  size_t down=send(&u,&m,XZ_SHELL_TOUCH_DOWN,bass.x+bass.w/2,bass.y+bass.h/2);struct xz_shell_action a=out[0];
+  size_t up=send(&u,&m,XZ_SHELL_TOUCH_UP,bass.x+bass.w/2,bass.y+bass.h/2);if(up)a=out[0];
+  assert((down||up)&&a.kind==XZ_SHELL_ACT_STEM_MUTE&&a.id==3&&a.deck==0&&a.value==1);
+  m.deck[0].stem_muted=8;render(&u,&m,other);assert(!count(other,bass,sh_stem_bright(&m,3)));
+  m.deck[0].stem_muted=0;
+  if(!pads){ /* the row's buttons are faders */
+   send(&u,&m,XZ_SHELL_TOUCH_DOWN,bass.x+bass.w/2,bass.y+22);assert(send(&u,&m,XZ_SHELL_TOUCH_MOVE,bass.x+bass.w/2+bass.w/4,bass.y+22)==1&&
+    out[0].kind==XZ_SHELL_ACT_STEM_GAIN&&out[0].id==3&&out[0].value>=84&&out[0].value<=86);send(&u,&m,XZ_SHELL_TOUCH_UP,0,0);
+  }
+ }
+ /* The STEMS waveform's middle layer is inst with bass: grey only when both are out. */
+ xz_shell_init(&u);u.display.wave_color=XZ_SHELL_WAVE_STEMS;model(&m,XZ_SHELL_STEMS_HIDDEN);m.deck[0].stem_count=4;
+ struct xz_shell_rect lane=xz_shell_play_rect(&m,XZ_SHELL_R_LANE,0);uint32_t ink=sh_stem_wave_fill(sh_stem_bright(&m,1));
+ int full;render(&u,&m,pixels);full=count(pixels,lane,ink);
+ if(full){
+  m.deck[0].stem_muted=2;render(&u,&m,pixels);assert(count(pixels,lane,ink)==full);
+  m.deck[0].stem_muted=8;render(&u,&m,pixels);assert(count(pixels,lane,ink)==full);
+  m.deck[0].stem_muted=10;render(&u,&m,pixels);assert(count(pixels,lane,ink)==0);
+ }
+ assert(full>0);
+ puts("PASS four stems on 2 DECKS: BASS after the three in every layout, taps and slides, three-stem deck unchanged");
+}
+
 /* A deck without stem buttons says why: still looking, a set that cannot be used, or none. It says there are none only
    when the runtime has said the look is over (or says nothing at all). */
 static void test_reason(void) {
@@ -311,6 +355,7 @@ int main(void) {
  test_header_toggle();
  test_colours();
  test_reason();
+ test_four_stems();
  puts("PASS stems");
  return 0;
 }

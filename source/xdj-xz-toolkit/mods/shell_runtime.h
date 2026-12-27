@@ -32,11 +32,12 @@ struct xz_shell_runtime_frame_input {
  int browse_preview; /* applied saved preference from ui_runtime, default collapsed */
  int stems_known, stems_on;   /* the STEMS overlay layout (lights the shell's STEMS header button) */
  /* The stem state of all four decks; decks 3 and 4 from extra_stems.h. */
- int stem_muted_known[XZ_SHELL_DECKS];  /* the deck plays 3-stem local stems: stem_muted is meaningful */
- unsigned stem_muted[XZ_SHELL_DECKS];   /* bit 0 drums, 1 harmonics, 2 vocal */
+ int stem_muted_known[XZ_SHELL_DECKS];  /* the deck plays local stems: stem_muted is meaningful */
+ unsigned char stem_count[XZ_SHELL_DECKS]; /* with it: 4 of a four-stem set, else three */
+ unsigned stem_muted[XZ_SHELL_DECKS];   /* bit 0 drums, 1 harmonics, 2 vocal, 3 bass (four stems) */
  int stem_bypass[XZ_SHELL_DECKS]; /* Stem BYPASS state. */
  unsigned char stem_state[XZ_SHELL_DECKS]; /* enum xz_shell_stem_state, for a deck without stem_muted_known */
- int stem_rgb_known; uint32_t stem_rgb[3]; /* stem pad colours 0xRRGGBB: drums, harmonics, vocal */
+ int stem_rgb_known; uint32_t stem_rgb[4]; /* stem pad colours 0xRRGGBB: drums, harmonics, vocal, bass */
  int cached;                  /* ui_runtime.c's UI lock was busy: this is the previous frame's input */
  /* DJ profiles on the sticks: dj_runtime's view, copied (entry i = view entry i). */
  int dj_known, dj_count;
@@ -49,7 +50,7 @@ struct xz_shell_runtime_frame_input {
  int stem_order;
  int stems_overlay;           /* MODERN's stem layout (settings modern_stems): enum xz_shell_stem_layout */
  int rekordbox_known, rekordbox_assign[2]; /* the REKORDBOX button's press and SHIFT + press (enum xz_rekordbox_action) */
- int stem_level_known[XZ_SHELL_DECKS]; float stem_level[XZ_SHELL_DECKS][3]; /* the stem levels 0..1 (drums, harmonics, vocal) */
+ int stem_level_known[XZ_SHELL_DECKS]; float stem_level[XZ_SHELL_DECKS][4]; /* the stem levels 0..1 (drums, harmonics, vocal, bass) */
  struct xz_shell_runtime_dj { char name[48]; int usb, stick_active, locked, damaged, has_accent; uint32_t accent; } dj[XZ_SHELL_RUNTIME_DJ];
 };
 int xz_shell_runtime_start(void);
@@ -469,6 +470,7 @@ int32_t xz_shrt_rate_from_tempo(int32_t tempo_x100);
 /* A player's wave (lane and overview columns) and beat grid, converted by the runtime into memory it keeps
    (the snapshot's arrays are the players'). */
 struct xz_shrt_extra_parts {
+ const struct xz_shell_column *stems; uint32_t stems_n, stems_span_ms; /* the STEMS waveform, when the track has one */
  const struct xz_shell_column *scroll, *overview; uint32_t scroll_n, overview_n, span_ms;
  const struct xz_shell_beat *grid; uint32_t grid_n;
 };

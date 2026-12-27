@@ -41,6 +41,7 @@ struct track {
  uint32_t rate; uint64_t frames; int media;
  int tried;                    /* the worker opened it, or found there is nothing to open */
  enum xz_audio_state state;    /* while there is no stream */
+ unsigned stems;               /* of the set on it: 3, or 4 */
  unsigned muted; float wanted[XZ_XP_STEMS]; int bypass;
  char error[160];
 };
@@ -149,7 +150,7 @@ static uint32_t prepare(void *context, int deck, const char *path, uint32_t rate
    uint32_t token = tokens;
    __atomic_store_n(&t->token, 0, __ATOMIC_SEQ_CST);
    snprintf(t->path, sizeof t->path, "%s", path);
-   t->rate = rate; t->frames = frames; t->media = media; t->tried = 0; t->error[0] = 0;
+   t->rate = rate; t->frames = frames; t->media = media; t->tried = 0; t->error[0] = 0; t->stems = 3;
    t->state = XZ_AUDIO_LOADING_TRACK; neutral(t);
    __atomic_store_n(&t->token, token, __ATOMIC_SEQ_CST);
    pthread_mutex_unlock(&lock);
@@ -261,6 +262,7 @@ static void open_track(unsigned deck) {
   if (s) {
    const int32_t start = 0;
    xz_oc_stream_anchors(s, &start, 1);
+   t->stems = xz_oc_stream_stem_count(s);
    __atomic_store_n(&t->stream, s, __ATOMIC_SEQ_CST);
    engage(t); /* levels may have moved while it opened */
    if (slot) {
@@ -357,14 +359,14 @@ static int usable(enum xz_audio_state s) { /* ui_runtime.c stems_on_track */
         s == XZ_AUDIO_PREPARED_BUFFERING;
 }
 static void read_controls(int deck, struct xz_extra_stem_controls *out) {
- memset(out, 0, sizeof *out);
+ memset(out, 0, sizeof *out); out->stems = 3;
  for (unsigned r = 0; r < XZ_XP_STEMS; r++) out->level[r] = 1;
  out->state = __atomic_load_n(&enabled, __ATOMIC_ACQUIRE) ? XZ_AUDIO_WAITING_TRACK : XZ_AUDIO_DISABLED;
  const struct track *t = on_deck(&decks[deck]);
  if (!t) return;
  out->generation = t->token; out->state = state_of(t);
  out->on_track = usable(out->state); out->loading = out->on_track && out->state != XZ_AUDIO_EXPERIMENTAL_READY;
- out->muted = t->muted; out->bypass = t->bypass;
+ out->stems = t->stems; out->muted = t->muted; out->bypass = t->bypass;
  memcpy(out->level, t->wanted, sizeof out->level);
 }
 int xz_extra_stems_controls(int deck, struct xz_extra_stem_controls *out) {
@@ -391,17 +393,18 @@ static void apply(struct track *t) { /* under lock */
  engage(t);
 }
 int xz_extra_stems_set_mute(int deck, uint32_t generation, unsigned stem, int muted) {
- if (stem > 2) return 0;
  pthread_mutex_lock(&lock);
  struct track *t = control(deck, generation);
+ if (t && stem >= t->stems) t = NULL;
  if (t) { t->muted = muted ? t->muted | 1u << stem : t->muted & ~(1u << stem); apply(t); }
  pthread_mutex_unlock(&lock);
  return t != NULL;
 }
 int xz_extra_stems_set_level(int deck, uint32_t generation, unsigned stem, float level) {
- if (stem > 2 || !isfinite(level) || level < 0 || level > 2) return 0;
+ if (!isfinite(level) || level < 0 || level > 2) return 0;
  pthread_mutex_lock(&lock);
  struct track *t = control(deck, generation);
+ if (t && stem >= t->stems) t = NULL;
  if (t) { if (level > 0) t->muted &= ~(1u << stem); t->wanted[stem] = level; apply(t); }
  pthread_mutex_unlock(&lock);
  return t != NULL;
@@ -420,7 +423,7 @@ int xz_extra_stems_get_status(int deck, struct xz_audio_status *out) {
  const struct track *t = on_deck(&decks[deck]);
  out->state = __atomic_load_n(&enabled, __ATOMIC_ACQUIRE) ? XZ_AUDIO_WAITING_TRACK : XZ_AUDIO_DISABLED;
  if (t) {
-  out->generation = t->token; out->state = state_of(t); out->stem_count = 3;
+  out->generation = t->token; out->state = state_of(t); out->stem_count = t->stems;
   out->reader_rate = t->rate; out->reader_frames = (uint32_t)t->frames;
   snprintf(out->path, sizeof out->path, "%s", t->path); snprintf(out->error, sizeof out->error, "%s", t->error);
   struct xz_oc_stream *s = __atomic_load_n(&t->stream, __ATOMIC_SEQ_CST);
@@ -450,10 +453,10 @@ size_t xz_extra_stems_status_json(char *out, size_t capacity) {
   struct xz_extra_stem_controls c; xz_extra_stems_controls(i, &c);
   int n = snprintf(out + used, capacity - used,
    "%s{\"deck\":%d,\"state\":%d,\"prepared\":%s,\"generation\":%u,\"reader_rate\":%u,\"mixed_blocks\":%u,\"stream_miss_blocks\":%u,"
-   "\"aligned_from\":%d,\"aligned_milli\":%d,\"flat\":[%u,%u,%u],\"store\":[%u,%u,%u,%u,%u],\"muted\":%u,\"bypass\":%s}%s",
+   "\"aligned_from\":%d,\"aligned_milli\":%d,\"flat\":[%u,%u,%u],\"store\":[%u,%u,%u,%u,%u],\"stems\":%u,\"muted\":%u,\"bypass\":%s}%s",
    i ? "," : "[", i + 3, (int)s.state, s.prepared ? "true" : "false", s.generation, s.reader_rate, s.mixed_blocks, s.stream_miss_blocks,
    s.aligned_from, (int)s.aligned_milli, s.flat_built, s.flat_chunks, s.flat_ms, s.store_held, s.store_grant, s.store_need,
-   s.store_lead_ms, s.store_behind_ms, c.muted, c.bypass ? "true" : "false", i + 1 == DECKS ? "]" : "");
+   s.store_lead_ms, s.store_behind_ms, c.stems, c.muted, c.bypass ? "true" : "false", i + 1 == DECKS ? "]" : "");
   if (n < 0 || (size_t)n >= capacity - used) return 0;
   used += (size_t)n;
  }

@@ -55,21 +55,21 @@ static void test_four_deck_zoom_on_air_and_stems(void) {
   m.deck[d].on_air = 1;
   for (int s = 0; s < 3; s++) m.deck[d].stem_gain[s] = 100;
  }
- /* Render Deck 4 (lowest lane in 3-1-2-4 / 1-2-3-4: lane_y = 260) with ON AIR + half-height stems. */
+ /* Render Deck 4 (lowest lane, y 212..273, above the stem panel) with ON AIR. */
  assert(xz_shell_render(&u, &m, pixels, XZ_SHELL_WIDTH));
- /* ZOOM/GRID stays above BYPASS's 44 px touch target at {716, 275, 82, 15}, and Deck 4 ON AIR shifts left to {669, 283, 43, 16} with zero overlap! */
- struct xz_shell_rect zoom_box = {716, 275, 82, 15};
- struct xz_shell_rect on_air_box = {669, 283, 43, 16};
+ /* ZOOM/GRID stays on the lane's foot at {716, 257, 82, 15}, clear of the panel, and Deck 4's ON AIR above it. */
+ struct xz_shell_rect zoom_box = {716, 257, 82, 15};
+ struct xz_shell_rect on_air_box = {751, 228, 43, 16};
  assert(count_color(pixels, on_air_box, SH_RED) > 350);
  assert(count_color(pixels, zoom_box, SH_RED) == 0);
  /* Tapping ZOOM/GRID when ON AIR is lit must toggle grid_mode, NOT toggle BYPASS. */
  u.deck = 3;
  assert(!u.grid_mode);
- size_t n = tap(&u, &m, 757, 282, out);
+ size_t n = tap(&u, &m, 757, 264, out);
  assert(n == 0 && u.grid_mode == 1);
  u.grid_mode = 0;
- /* And BYPASS keeps its full 44 px touch target at y = 292..336. */
- n = tap(&u, &m, 750, 296, out);
+ /* And BYPASS answers over the whole height of the panel, y = 274..338. */
+ n = tap(&u, &m, 750, 276, out);
  assert(n == 1 && out[0].kind == XZ_SHELL_ACT_STEM_BYPASS && out[0].deck == 3);
 }
 

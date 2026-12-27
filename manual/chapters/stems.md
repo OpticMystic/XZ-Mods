@@ -3,7 +3,7 @@ interface: both
 settings: stems, stems_overlay, modern_stems, stem_order, stem_drums_color, stem_harmonics_color, stem_vocals_color, live_stems
 ---
 
-Stems split a track into its parts so you can mute them live. XZ Mods plays three stems per track: **VOCALS**, **HARMONICS** (everything melodic that is not a voice) and **DRUMS**. You mute them from the pads or from buttons on the screen, change their levels by sliding, and switch back to the whole track with **BYPASS**. Prepared stems work on all four decks. [Live stems](#live-stems-from-a-computer) work on decks 1 and 2.
+Stems split a track into its parts so you can mute them live. XZ Mods plays three stems per track: **VOCALS**, **HARMONICS** (everything melodic that is not a voice) and **DRUMS**. You mute them from the pads or from buttons on the screen, change their levels by sliding, and switch back to the whole track with **BYPASS**. A track prepared as a [four-stem set](#four-stem-sets) has **BASS** as a stem of its own. Prepared stems work on all four decks. [Live stems](#live-stems-from-a-computer) work on decks 1 and 2.
 
 > **Note.** MODERN labels the harmonics stem **INST** and the vocals stem **VOCAL** on its stem buttons. They are the same stems.
 
@@ -32,11 +32,23 @@ OverCue's default is 96 kHz. These stems still play, but the XZ has to convert t
 
 The 44.1 kHz FLAC option is in OverCue Desktop 2.2.10 and later on Mac and 2.2.11 and later on Windows. Since 2.2.34, OverCue labels these options by player model, so look for the one that makes 44.1 kHz FLAC stems.
 
+### Four-stem sets
+
+A four-stem set splits a track into **VOCALS**, **HARMONICS**, **BASS** and **DRUMS**. The four parts add up to your track exactly, so nothing is lost while they all play at 100 %, and each has its own level from 0 to 100 %. On the USB a set takes about half the space of the three-stem sets the app makes.
+
+A command in the app's source code makes them for a playlist or for single tracks. The app's own Stems page makes three-stem sets. The sets work with every format the app reads: WAV, AIFF, FLAC, MP3 and AAC (M4A).
+
+- A four-stem set lies beside a track's three-stem set and does not change it. The XZ plays the four-stem set of a track that has both.
+- Players running OverCue do not read four-stem sets. Keep the three-stem set for a USB you also play there.
+- To remove all four-stem sets from a USB, delete its `XZ_STEMS` folder on your computer. The app's uninstall leaves that folder in place.
+- On the pads, pad D is **BASS** instead of BYPASS while the deck's track has four stems. BYPASS stays on the screen.
+- The STEMS waveform draws bass and harmonics as one layer. It goes grey when both are muted.
+
 ### Stems are held in memory
 
 When you load a track with prepared stems, the player copies its stems into its memory. While the track plays, its stems no longer read the USB, so mute, solo, beat jumps and loops act at once. The track itself loads in a few seconds, as it does with stems off. With 44.1 kHz stems, the stems are ready about 15 seconds after the load with two decks playing, and about 20 seconds with four. Until then the stem buttons say so (see [Stem readiness](#stem-readiness)), and the deck plays the normal track. If you mute a stem on deck 1 or 2 and jump to a part whose stems are not in memory yet, the muted stem stays silent. With a stem fully muted, the whole deck is quiet until that part has loaded.
 
-The four decks share the memory for stems. When it cannot hold every track's stems whole, each deck keeps the part around its play position, its cue and its hot cues, and loads the rest as it plays. A deck whose stems you use (a stem muted or turned down) comes before one whose stems you do not, and of two such decks the one you started with first. That holds for all four decks.
+The four decks share the memory for stems. When it cannot hold every track's stems whole, which happens sooner with four-stem sets, each deck keeps the part around its play position, its cue and its hot cues, and loads the rest as it plays. A deck whose stems you use (a stem muted or turned down) comes before one whose stems you do not, and of two such decks the one you started with first. That holds for all four decks.
 
 On deck 3 or 4 the stems line up with the track while it loads, so a stem you mute before you press [[PLAY/PAUSE]] stays silent from the first beat.
 
@@ -75,7 +87,7 @@ The STEMS page with USB stems on. The first layout, BY THE CUES, needs MODERN. B
 
 ## Stem buttons on the play screen
 
-Each deck gets three stem buttons and **BYPASS**. Tap a stem button to mute that stem, and tap it again to bring it back. A muted stem goes dark and keeps its level in its label.
+Each deck gets three stem buttons and **BYPASS**, and a fourth button, **BASS**, while its track has a [four-stem set](#four-stem-sets). Tap a stem button to mute that stem, and tap it again to bring it back. A muted stem goes dark and keeps its level in its label.
 
 ```nav nav-a-stem-layouts Stem buttons on the play screen
 ```
@@ -131,6 +143,12 @@ modern:stems-bypass-hidden-setting BYPASS BUTTON hidden: three wider stem button
 ```
 
 ```gallery {modern}
+modern:stems-four-pads A four-stem set on deck 1: BASS beside the other three, INST muted. Deck 2 has three stems
+modern:stems-four-below-full The same on full rows
+modern:stems-four-below-half The same on half rows
+```
+
+```gallery {modern}
 modern:stems-fader-mid-drag Sliding deck 1's DRUMS down to 35 %
 modern:stems-muted-vs-playing Deck 2 with DRUMS and VOCAL muted beside deck 1 playing all three
 modern:play-stems-on Stems on with the stem buttons beside the hot cues
@@ -144,12 +162,23 @@ If stems are off when you tap **STEMS**, the layout still changes, and a notice 
 
 ### Stem buttons in 4 DECKS {modern}
 
-In a 4 DECKS view the lanes are too short for the layouts, so **STEMS** is a switch there. One tap hides the stem buttons on every deck, and the screen says **STEM BUTTONS HIDDEN**. The next tap brings them back and says **STEM BUTTONS SHOWN**. **STEMS** is lit while they show and has no layout marks. Your 2 DECKS layout does not change, and XZ Mods saves the 4 DECKS choice on the USB separately.
+In a 4 DECKS view the four waveforms stand directly on top of each other, so you can follow the beat lines straight down through all four decks. The stems have one panel below them. **STEMS** is a switch there: one tap hides the panel, and the screen says **STEM BUTTONS HIDDEN**. The next tap brings them back and says **STEM BUTTONS SHOWN**. **STEMS** is lit while they show and has no layout marks. Your 2 DECKS layout does not change, and XZ Mods saves the 4 DECKS choice on the USB separately.
 
 ```nav nav-a-four-stems Stem buttons in 4 DECKS {modern}
 ```
 
-A deck whose track has no prepared stems shows no stem buttons in 4 DECKS, and its waveform keeps the whole lane. The buttons appear when you load a track with stems, on any of the four decks. They work as in 2 DECKS: tap to mute, slide sideways to set the level. [Four decks](four-decks) has pictures.
+```figure modern:play-4deck-four-stems-tab-3 PLAY · 4 DECKS stem panel {modern}
+Decks 1, 3 and 4 have four stems, deck 2 has three. The panel shows deck 3, with VOCAL and BASS muted.
+1 @ 116,307 Deck tabs | D1 to D4 choose whose stems the panel shows. A red line means a stem is muted on that deck.
+2 @ 253,307 Stem | Tap to mute. Slide sideways to set the level from 0 to 100 %.
+3 @ 389,307 Level | The fill and the percentage show it.
+4 @ 765,307 BYPASS | Plays the original track over the stems.
+5 @ 30,206 Dots | Every deck's stems at a glance: V, I, B and D. A dot is filled as far as the level, and grey while the stem is muted.
+```
+
+The panel follows the deck you have active. A tab shows another deck and changes nothing else. When you make another deck active, the panel follows again.
+
+A deck whose track has no prepared stems has no dots, and the panel says so when you choose its tab. When no deck has stems, there is no panel and the waveforms take its room. While decks 3 and 4 are not connected, decks 1 and 2 have their stem buttons in a half row under the waveform instead.
 
 ### CLASSIC stem rows {classic}
 
@@ -181,7 +210,7 @@ The pads mute stems too, without looking at the screen. Open **STEM PADS** on th
 HOT CUE gives stem pads on A to D, in the order VOCALS, HARMONICS, DRUMS.
 1 @ 405,54 Pad mode button | Pick the pad mode that gives stem pads: HOT CUE, BEAT LOOP, SLIP LOOP or BEAT JUMP. The other modes keep their normal pads.
 2 @ 314,190 Stem pads | Pads A, B and C mute the three stems in the order below.
-3 @ 499,190 BYPASS pad | Pad D plays the original track while lit.
+3 @ 499,190 BYPASS pad | Pad D plays the original track while lit. With a four-stem set it mutes BASS.
 4 @ 314,265 Other pads | Pads E to H keep their normal job.
 5 @ 650,143 STEMS ON | Put the stems on pads A to D or on pads E to H.
 6 @ 760,206 Order | The stem order on the pads and on the screen. Push, then turn to change it.
@@ -209,11 +238,11 @@ The order puts the stems where your fingers expect them. It changes the pads and
 | DRUMS / VOCALS / HARMONICS | |
 | DRUMS / HARMONICS / VOCALS | |
 
-The layered STEMS waveform and the stem row for DJ software keep their own order.
+The layered STEMS waveform and the stem row for DJ software keep their own order. With four stems, pads A, B and C follow the order and pad D is BASS. The 4 DECKS panel puts BASS beside INST.
 
 ## Stem colours
 
-Each stem has a colour on the pads, the stem buttons and the STEMS waveform. In the ORIGINAL theme drums are blue, harmonics red and vocals green. Every theme has its own shades.
+Each stem has a colour on the pads, the stem buttons and the STEMS waveform. The STEMS waveform looks the same on all four decks. In the ORIGINAL theme drums are blue, harmonics red and vocals green. Every theme has its own shades.
 
 ```nav stem-colours Stem colours
 ```
@@ -267,7 +296,7 @@ classic:theme-0-inline-usb-error STEM SET ERROR on deck 1
 classic:theme-0-inline-unavailable USB STEMS off and no deck ready: TURN ON for all decks
 ```
 
-In MODERN the stem row of a deck whose stems cannot play says why: **LOADING STEMS...** while the player still looks for the track's stems or loads them, **NO STEMS ON THIS TRACK** once it has looked and found none, **STEM SET ERROR** when a stem file is missing or damaged, or **STEMS ARE OFF**. Only the hot-cue lamps stay in the pad row. In 4 DECKS such a deck shows no stem buttons, and its waveform keeps the whole lane.
+In MODERN the stem row of a deck whose stems cannot play says why: **LOADING STEMS...** while the player still looks for the track's stems or loads them, **NO STEMS ON THIS TRACK** once it has looked and found none, **STEM SET ERROR** when a stem file is missing or damaged, or **STEMS ARE OFF**. Only the hot-cue lamps stay in the pad row. In 4 DECKS the stem panel says it when you choose that deck.
 
 ```gallery {modern}
 modern:stems-loading-and-none LOADING STEMS... on deck 1, NO STEMS ON THIS TRACK on deck 2

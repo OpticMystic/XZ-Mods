@@ -37,7 +37,7 @@ static void open_screen(struct xz_shell *u, const struct xz_shell_model *m, enum
 static void stems_on(struct xz_shell_model *m, int deck, uint8_t muted) {
  m->deck[deck].known|=XZ_SHELL_KNOWN(XZ_SHELL_F_STEM_MUTE)|XZ_SHELL_KNOWN(XZ_SHELL_F_STEM_GAIN);
  m->deck[deck].stem_muted=muted;
- m->deck[deck].stem_gain[0]=100;m->deck[deck].stem_gain[1]=70;m->deck[deck].stem_gain[2]=85;
+ m->deck[deck].stem_gain[0]=100;m->deck[deck].stem_gain[1]=70;m->deck[deck].stem_gain[2]=85;m->deck[deck].stem_gain[3]=60;
 }
 
 int main(int argc, char **argv) {
@@ -77,18 +77,33 @@ int main(int argc, char **argv) {
  shot(&u,&m,"play-4deck-long-titles");
  fx_model_four(&m,&track);
 
- /* Stems on decks 1 and 2 (deck 2's vocals muted): a half row under each. The 2 DECKS layout does not apply to
-    four lanes; STEMS shows or hides the buttons, one press each. */
+ /* Stems on decks 1 and 2 (deck 2's vocals muted): the four waveforms stand flush, dots in the columns, and the panel
+    below holds deck 1's faders. The 2 DECKS layout does not apply to four lanes; STEMS shows or hides the panel. */
  m.capabilities|=XZ_SHELL_CAP_STEM_MUTE|XZ_SHELL_CAP_STEM_GAIN;
  m.stems_known=1;m.stems_on=1;m.stem_layout_known=1;m.stem_layout=XZ_SHELL_STEMS_BELOW_FULL;
  stems_on(&m,0,0);stems_on(&m,1,4);
  for(int d=2;d<4;d++)m.deck[d].known&=~XZ_SHELL_KNOWN(XZ_SHELL_F_STEM_MUTE);
  shot(&u,&m,"play-4deck-stems-shown");
  m.four_stems_hidden=1;shot(&u,&m,"play-4deck-stems-hidden");m.four_stems_hidden=0;
- /* Tracks with stems on decks 3 and 4 too (extra_stems.h): a half row under every deck, deck 3's drums muted. */
+ /* Tracks with stems on decks 3 and 4 too (extra_stems.h), deck 3's drums muted. */
  {struct xz_shell_model all=m;for(int d=2;d<4;d++)all.deck[d].caps_off&=~(uint32_t)(XZ_SHELL_CAP_STEM_MUTE|XZ_SHELL_CAP_STEM_GAIN);
-  stems_on(&all,2,1);stems_on(&all,3,0);shot(&u,&all,"play-4deck-stems-all");}
- /* Deck 2's track has no prepared stems: no row, its waveform keeps the whole lane. */
+  stems_on(&all,2,1);stems_on(&all,3,0);shot(&u,&all,"play-4deck-stems-all");
+  /* Four-stem sets (audio/RAW4.md) on decks 1, 3 and 4, with BYPASS; the D3 tab, bass and vocal muted there; then the
+     deck without one of the four, on BYPASS. */
+  all.capabilities|=XZ_SHELL_CAP_STEM_BYPASS;
+  for(int d=0;d<4;d++){all.deck[d].known|=XZ_SHELL_KNOWN(XZ_SHELL_F_STEM_BYPASS)|XZ_SHELL_KNOWN(XZ_SHELL_F_VINYL);all.deck[d].caps_off&=~(uint32_t)XZ_SHELL_CAP_STEM_BYPASS;all.deck[d].stem_count=d==1?3:4;}
+  all.deck[2].stem_muted=12;all.deck[2].vinyl=1;all.deck[3].stem_gain[3]=0;
+  all.mods_settings_known=1;all.stem_order=0;all.key_feedback=1;
+  shot(&u,&all,"play-4deck-four-stems");
+  struct xz_shell_rect t=xz_shell_stem_tab(&all,2);
+  xz_shell_input(&u,&all,&(struct xz_shell_event){XZ_SHELL_TOUCH_DOWN,t.x+t.w/2,t.y+t.h/2,0,0,-1},out);
+  xz_shell_input(&u,&all,&(struct xz_shell_event){XZ_SHELL_TOUCH_UP,t.x+t.w/2,t.y+t.h/2,0,0,-1},out);
+  shot(&u,&all,"play-4deck-four-stems-tab-3");
+  u.stem_tab.deck=2;all.deck[1].stem_bypass=1;shot(&u,&all,"play-4deck-four-stems-bypass");u.stem_tab.deck=0;
+  all.wave_order=1;shot(&u,&all,"play-4deck-four-stems-mixer");all.wave_order=0;
+  all.deck[3].known|=XZ_SHELL_KNOWN(XZ_SHELL_F_ALERT);all.deck[3].alert=(struct xz_shell_alert){XZ_SHELL_ALERT_EMERGENCY_LOOP,NULL,NULL};
+  shot(&u,&all,"play-4deck-four-stems-alert");}
+ /* Deck 2's track has no prepared stems: no dots; the panel says so when deck 2 is shown. */
  m.deck[1].known&=~(XZ_SHELL_KNOWN(XZ_SHELL_F_STEM_MUTE)|XZ_SHELL_KNOWN(XZ_SHELL_F_STEM_GAIN));
  shot(&u,&m,"play-4deck-stems-deck2-none");
  stems_on(&m,1,4);
@@ -97,7 +112,7 @@ int main(int argc, char **argv) {
  m.deck[1].stem_bypass=1;shot(&u,&m,"play-4deck-stems-bypass");
  m.stem_layout_known=1;m.stem_layout=XZ_SHELL_STEMS_BELOW_HALF;
 
- /* GRID on deck 4: its buttons take deck 4's stem row while they show. */
+ /* GRID on deck 4: its buttons stand on its waveform; the stems stay in reach below. */
  m.capabilities|=XZ_SHELL_CAP_GRID_EDIT;
  u.deck=3;u.grid_mode=1;shot(&u,&m,"play-4deck-grid-deck4");
  stems_on(&m,3,2);shot(&u,&m,"play-4deck-grid-deck4-stems");

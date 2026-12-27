@@ -239,12 +239,14 @@ static float sample(const float *pcm,size_t frames,double at,int channel){
     return (float)(((1-fraction)*pcm[i*2+(unsigned)channel]+fraction*pcm[(i+1)*2+(unsigned)channel]));
 }
 static unsigned stem_count(const struct xz_oc_stream *s){return s->role_count==4?4:3;}
+/* A raw four-stem set (RAW4.md): four singles from files, no full mix; the singles add up to the track. */
+static int raw_set(const struct xz_oc_stream *s){return !s->foreign&&!s->live&&s->assets.roles==4;}
 static unsigned stem_rate(const struct xz_oc_stream *s){return s->source_rate?s->source_rate:XZ_OC_RATE;}
 static uint64_t stem_frames(const struct xz_oc_stream *s){return s->foreign?xz_foreign_frames(s->foreign):s->assets.frames;}
 unsigned xz_oc_stream_stem_count(const struct xz_oc_stream *s){return s?stem_count(s):3;}
 const char *xz_oc_stream_format(const struct xz_oc_stream *s){
     if(s&&s->live)return "LIVE 3";
-    if(!s||!s->foreign)return "OVERCUE 3";
+    if(!s||!s->foreign)return s&&raw_set(s)?"XZ RAW 4":"OVERCUE 3";
     return xz_foreign_format(s->foreign)==XZ_FOREIGN_AZ?"AZ MODS 4":stem_count(s)==4?"RX3 MODS 4":"RX3 MODS 3";
 }
 static int plan_levels(const float *levels,unsigned count,struct xz_oc_plan *out){
@@ -264,12 +266,14 @@ int xz_oc_plan_levels4(const float levels[4],struct xz_oc_plan *out){return plan
 static unsigned plan_masks(const struct xz_oc_plan *p){return p->mask[0]|p->mask[1]<<4|p->mask[2]<<8;}
 /* OverCue pairs are always mixed from the singles, as OverCue firmware 0.13.1+
  * does, so four-file and seven-file bundles share one path. The lowest stem is
- * never selected, so at most two singles are needed. */
+ * never selected, so at most two singles are needed (three of a raw set's four): the deck's own audio carries that
+ * stem's level for all of them. For a raw set, whose stems add up to the track, this is the sum of the four stems at
+ * their levels, less one multiply-add, and with every stem at 100% the track's own samples. */
 static int stream_plan(const struct xz_oc_stream *s,const float *levels,struct xz_oc_plan *out){
     if(plan_levels(levels,stem_count(s),out))return -1;
     if(s->foreign)return 0;
     struct xz_oc_plan singles={.source=out->source};unsigned k=0;
-    for(unsigned r=0;r<3;r++){
+    for(unsigned r=0;r<stem_count(s);r++){
         float coefficient=0;
         for(unsigned i=0;i<3;i++)if(out->mask[i]&(1u<<r))coefficient+=out->gain[i];
         if(coefficient){singles.mask[k]=1u<<r;singles.gain[k++]=coefficient;}
@@ -279,8 +283,24 @@ static int stream_plan(const struct xz_oc_stream *s,const float *levels,struct x
 static int ahead(const struct window *w,int64_t at,int reverse){
     return reverse?at-HEADROOM>=w->first&&at<w->first+WINDOW:at>=w->first&&at+HEADROOM<w->first+WINDOW;
 }
+/* A raw set's full mix: its four stems added up, which is the track it was made from, sample for sample. */
+static int raw_reference(struct xz_oc_stream *s,int64_t first,size_t frames,float *output){
+    int16_t raw[2048];
+    memset(output,0,frames*2*sizeof(*output));
+    for(size_t offset=0;offset<frames;){
+        size_t n=frames-offset;if(n>1024)n=1024;
+        int32_t sum[2048]={0};
+        for(unsigned r=0;r<4;r++){
+            if(xz_oc_read(&s->assets.role[r],first+(int64_t)offset,n,raw))return -1;
+            for(size_t i=0;i<n*2;i++)sum[i]+=raw[i];
+        }
+        for(size_t i=0;i<n*2;i++)output[offset*2+i]=(float)sum[i]/32768.0f;
+        offset+=n;
+    }return 0;
+}
 static int prepared_read(struct xz_oc_stream *s,unsigned mask,int64_t first,size_t frames,float *output){
     if(s->foreign)return mask?xz_foreign_read(s->foreign,mask,first,frames,output):xz_foreign_reference(s->foreign,first,frames,output);
+    if(!mask&&raw_set(s))return raw_reference(s,first,frames,output);
     struct xz_oc_file *file=mask?xz_oc_mix_file(&s->assets,mask):&s->assets.reference;
     if(!file)return -1;
     int16_t raw[4096];
@@ -386,6 +406,13 @@ static double stream_scale(const struct xz_oc_stream *s){
     double v;memcpy(&v,&bits,8);return v;
 }
 static void publish_alignment(struct xz_oc_stream *s){
+    if(raw_set(s)){
+        /* The stems are the track's own samples in parts, never level-changed: the factor is one, and where the deck
+           reads the track at their rate the place is a whole frame. Without the measurement's last digits a store is
+           the files' samples bit for bit, and a muted stem leaves exactly the other three. */
+        if(fabs(s->scale-1)<0.01)s->scale=1;
+        if(stem_rate(s)==s->rate&&fabs(s->offset-floor(s->offset+0.5))<=0.25)s->offset=floor(s->offset+0.5);
+    }
     uint64_t ob,sb;memcpy(&ob,&s->offset,8);memcpy(&sb,&s->scale,8);
     __atomic_store_n(&s->published_offset,ob,__ATOMIC_RELAXED);
     __atomic_store_n(&s->published_scale,sb,__ATOMIC_RELAXED);
@@ -512,10 +539,12 @@ static int flat_service(struct xz_oc_stream *s){
         s->flat_retry_ms=now?now:1u;
         if(!xz_oc_flat_need(s->rate,stem_rate(s),stem_frames(s),s->offset)){__atomic_store_n(&s->flat_failed,1,__ATOMIC_RELAXED);return 0;}
         /* No pool holder free, or no memory for the tables: the windows play and the store is asked for again. */
-        flat=xz_oc_flat_create(s->rate,stem_rate(s),stem_frames(s),s->offset,3,flat_read,s);
+        flat=xz_oc_flat_create(s->rate,stem_rate(s),stem_frames(s),s->offset,stem_count(s),flat_read,s);
         if(!flat)return 0;
         if(s->live)flat->have=flat_have;
-        flat->next_first=s->owned; /* no window covers a segment edge the store reaches late */
+        /* No window covers a segment edge the store reaches late: decks 3/4 have none, and while the pool grants a store
+           the worker fills none on decks 1/2 either. Four-stem sets, whose segments are shorter, take the next one early. */
+        flat->next_first=s->owned||raw_set(s);
         s->flat_began_ms=now;s->klass=XZ_STEM_IDLE;
         __atomic_store_n(&s->flat_chunks_now,flat->chunks,__ATOMIC_RELAXED);__atomic_store_n(&s->flat_built_now,0,__ATOMIC_RELAXED);
         __atomic_store_n(&s->store_need,flat->segments,__ATOMIC_RELAXED);
@@ -600,8 +629,8 @@ static int files_on(const struct xz_oc_stream *s,const char *prefix){
     if(s->files_closed||!xz_usb_on_stick(s->source,prefix))return 0;
     if(s->live)return 0; /* nothing of a live stream is on a stick */
     if(s->foreign)return 1;
-    int copied=s->assets.reference.ram.mapping!=NULL;
-    for(unsigned r=0;r<3;r++)copied&=s->assets.role[r].ram.mapping!=NULL;
+    int copied=raw_set(s)||s->assets.reference.ram.mapping!=NULL;
+    for(unsigned r=0;r<stem_count(s);r++)copied&=s->assets.role[r].ram.mapping!=NULL;
     return !copied;
 }
 static void close_files(struct xz_oc_stream *s){
@@ -1893,7 +1922,7 @@ static struct xz_oc_stream *stream_open_kind(const char *path,uint32_t rate,int 
         if(owned_media>=0||!xz_oc_bundle_with(path,declared,sizeof(declared),&options)||(cancelled&&cancelled(context))){free(s);return NULL;}
         s->foreign=xz_foreign_open_with(path,error,capacity,&options);if(!s->foreign){free(s);return NULL;}
     }
-    s->role_count=s->foreign?xz_foreign_stem_count(s->foreign):3;
+    s->role_count=s->foreign?xz_foreign_stem_count(s->foreign):xz_oc_roles(&s->assets);
     s->source_rate=s->foreign?xz_foreign_rate(s->foreign):s->assets.sample_rate;
     const char *policy=getenv("XZ_MODS_STEMS_FLAT");
     s->flat_policy=!s->foreign&&!(policy&&policy[0]=='0'&&!policy[1]);
@@ -2062,7 +2091,7 @@ static struct flat_render flat_plan(const struct xz_oc_stream *s,const struct xz
     struct flat_render out={.source=p->source};
     double scale=stream_scale(s);
     for(unsigned r=0;r<3;r++)if(p->mask[r]){
-        unsigned single=p->mask[r]==1?0:p->mask[r]==2?1:2;
+        unsigned single=p->mask[r]==1?0:p->mask[r]==2?1:p->mask[r]==4?2:3;
         out.single[out.count]=(size_t)single*XZ_OC_FLAT_SINGLE;
         out.gain[out.count++]=(float)(scale*p->gain[r]/xz_oc_mix_gain(&s->assets,p->mask[r])/32768.0);
     }
@@ -2073,6 +2102,26 @@ static inline float flat_sample(const struct flat_render *p,const int16_t *base,
     for(unsigned r=0;r<p->count;r++)result+=(float)base[p->single[r]+at]*p->gain[r];
     return result;
 }
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+/* Four frames a pass: native x source + stem x gain for up to three stems, held to full scale; what flat_sample gives,
+   in the same order of operations. Returns the frames done, a multiple of four; the caller mixes the rest. */
+static size_t flat_mix_neon(const struct flat_render *p,const int16_t *base,size_t at,float *pcm,size_t frames){
+    const float32x4_t top=vdupq_n_f32(1),bottom=vdupq_n_f32(-1);
+    size_t i=0;
+    for(;i+4<=frames;i+=4){
+        float32x4_t low=vmulq_n_f32(vld1q_f32(pcm+i*2),p->source),high=vmulq_n_f32(vld1q_f32(pcm+i*2+4),p->source);
+        for(unsigned r=0;r<p->count;r++){
+            int16x8_t stem=vld1q_s16(base+p->single[r]+at+i*2);
+            float32x4_t gain=vdupq_n_f32(p->gain[r]);
+            low=vmlaq_f32(low,vcvtq_f32_s32(vmovl_s16(vget_low_s16(stem))),gain);
+            high=vmlaq_f32(high,vcvtq_f32_s32(vmovl_s16(vget_high_s16(stem))),gain);
+        }
+        vst1q_f32(pcm+i*2,vmaxq_f32(vminq_f32(low,top),bottom));
+        vst1q_f32(pcm+i*2+4,vmaxq_f32(vminq_f32(high,top),bottom));
+    }
+    return i;
+}
+#endif
 /* Audio thread. Every frame of the block is built: mix by deck frame, no window and no wait. The block is walked in
    runs that end at chunk edges, each read through the base its chunk had when the block entered the store. */
 static size_t flat_mix(struct xz_oc_stream *s,const struct xz_oc_flat *flat,const int16_t *const *bases,float *pcm,size_t frames,int64_t position,
@@ -2094,7 +2143,21 @@ static size_t flat_mix(struct xz_oc_stream *s,const struct xz_oc_flat *flat,cons
       uint64_t frame=first+i;
       size_t run=XZ_OC_FLAT_CHUNK-(size_t)(frame%XZ_OC_FLAT_CHUNK);if(run>frames-i)run=frames-i;
       const int16_t *base=i<inside?bases[frame/XZ_OC_FLAT_CHUNK-first/XZ_OC_FLAT_CHUNK]:NULL;
-      for(size_t end=i+run;i<end;i++){
+      size_t end=i+run;
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+      /* The levels' fade, a trace and the track's end take the loop below; the rest of the block is this. */
+      if(base&&!out&&(!changed||i>=ramp)){
+        size_t held=end>inside?(size_t)inside-i:end-i;
+        i+=flat_mix_neon(&now,base,(size_t)((first+i)%XZ_OC_FLAT_CHUNK)*2,pcm+i*2,held);
+      }
+#endif
+      for(;i<end;i++){
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+       if(changed&&i==ramp&&base&&!out&&end<=inside){ /* the fade ended inside this run */
+        size_t done=flat_mix_neon(&now,base,(size_t)((first+i)%XZ_OC_FLAT_CHUNK)*2,pcm+i*2,end-i);
+        i+=done;if(i>=end)break;
+       }
+#endif
        for(unsigned c=0;c<2;c++){
         float native=pcm[i*2+c],value,from;
         if(i<inside){size_t at=(size_t)((first+i)%XZ_OC_FLAT_CHUNK)*2+c;value=flat_sample(&now,base,at,native);from=changed&&i<ramp?flat_sample(&before,base,at,native):0;}

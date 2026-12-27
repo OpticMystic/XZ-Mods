@@ -17,11 +17,22 @@ static int run(int argc, char **argv) {
         }puts("{\"verified\":true}");return 0;
     }
     const char *source = argc == 2 ? argv[1] : NULL;
-    if (!source) { fputs("Choose one original track on an OverCue USB.\n", stderr); return 2; }
+    if (!source) { fputs("Choose one original track on a USB with prepared stems.\n", stderr); return 2; }
     struct xz_oc_assets assets;
     char error[256];
     if (xz_oc_open(source, &assets, error, sizeof(error))) {
         fprintf(stderr, "%s\n", error); return 1;
+    }
+    if (xz_oc_roles(&assets) == 4) {
+        /* A raw four-stem set (mods/audio/RAW4.md): vocal, drums, bass and inst, no full mix. */
+        for (unsigned i = 0; i < 4; i++) if (xz_oc_verify(&assets.role[i])) {
+            fputs("The four stems failed decoding or page/complete PCM checksum verification.\n",stderr);
+            xz_oc_close(&assets);return 1;
+        }
+        printf("{\"format\":\"xz-raw4-stems/1\",\"sample_rate\":%u,\"channels\":2,\"frames\":%llu,\"verified_stems\":4,"
+               "\"all_pages_verified\":true,\"source_identity_verified\":%s,\"audio_alignment_verified\":false}\n",
+               assets.sample_rate,(unsigned long long)assets.frames,assets.source_hash_verified?"true":"false");
+        xz_oc_close(&assets);return 0;
     }
     unsigned files = 0,flac_files=0;
     const unsigned required[] = {1, 2, 4, 7};

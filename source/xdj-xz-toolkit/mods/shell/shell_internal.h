@@ -225,12 +225,14 @@ uint32_t sh_picture_step_ms(const struct xz_shell_model *);
 size_t sh_settings_set(struct xz_shell *, int id, int index, struct xz_shell_action out[XZ_SHELL_ACTIONS]);
 /* Stem colours, two tones as the stem buttons draw them: the bright outline and label, and the dark
    interior (3/16 of the bright, the ratio the reference stem buttons use). A colour the DJ picked
-   (stem_rgb_custom) replaces the default. Stems: 0 drums, 1 harmonics, 2 vocal. */
+   (stem_rgb_custom) replaces the default. Stems: 0 drums, 1 harmonics, 2 vocal, 3 bass of a four-stem set (it has no
+   colour setting: with a picked colour among the others the runtime gives one that stays clear of them). */
 static inline uint32_t sh_stem_bright(const struct xz_shell_model *m, int stem) {
- static const uint32_t fallback[3]={0x4b4ace,0xac1f12,0x15b634};
- if(stem<0||stem>2)return SH_DIM;
+ static const uint32_t fallback[4]={0x4b4ace,0xac1f12,0x15b634,0xc98a12};
+ if(stem<0||stem>3)return SH_DIM;
  return m->stem_rgb_known&&((m->stem_rgb_custom>>stem)&1)?m->stem_rgb[stem]&0xffffff:fallback[stem];
 }
+static inline int sh_stem_count(const struct xz_shell_deck *d) { return d->stem_count==4?4:3; }
 void sh_live_dot(struct xz_canvas c, int cx, int cy, int state);
 static inline uint32_t sh_stem_dark(uint32_t bright) {
  uint32_t r=(bright>>16)&255,g=(bright>>8)&255,b=bright&255;

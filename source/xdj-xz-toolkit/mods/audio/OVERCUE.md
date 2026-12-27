@@ -3,6 +3,9 @@
 The adapter reads the user's `CDJMODS/index.json` and prepared four-file and legacy seven-file bundles.
 It does not use private Overcue source or CDJ-3000 firmware.
 
+The XZ Mods four-stem sets (`XZ_STEMS/`) share the page reader, the store and the mixer described here; what differs is
+in [RAW4.md](RAW4.md).
+
 OverCue Desktop 2.2.26 and later write four files per track: vocal, drums,
 harmonics and full mix. Older bundles add three pair files (instrumental,
 vocals-drums, vocals-harmonics). The adapter opens, verifies and pins only the
@@ -223,7 +226,8 @@ Their stems (`extra_stems.c`) use the same stream and store as above through `xz
 - Deck workers only call `commit`, `begin`, `hint`, `mix` and `end`: atomics, one futex wake at a load, a jump or a
   level change, no lock, allocation, file or wait. `tests/verify_extra_stems.py` counts any such call, and compares a deck with its vocals
   muted sample for sample with a file that has none through seeks, loops, cues, tempo, scratch and reverse.
-- Prepared OverCue sets only: no live stems, no RX3 or AZ sets, no STEMS waveform on these decks.
+- Prepared OverCue sets and four-stem sets ([RAW4.md](RAW4.md)) only: no live stems, no RX3 or AZ sets. The STEMS waveform of a set
+  is read by the shell's wave worker (`shell_runtime.c` `extra_stem_step`), as decks 1 and 2 have it.
 
 ## Live stems (off by default, not in a release)
 

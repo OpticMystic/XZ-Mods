@@ -118,8 +118,8 @@ static char pulled[80]; /* a copy of the M4A that this run may empty; its set is
 static int resolve(int source,uint32_t id,struct xz_extra_track *o){
  const char *const file[]={"","one/Contents/a/full.wav","one/Contents/a/novox.wav","late/Contents/a/full.wav","bad/Contents/a/full.wav","mp3/Contents/a/full.mp3",
   "long/Contents/a/full.wav","long/Contents/a/novox.wav","aac/Contents/a/full.m4a","aac/Contents/a/novox.wav","aactrim/Contents/a/full.m4a",
-  pulled,"aacloop/Contents/a/full.m4a"};
- if(id<1||id>12)return -1;
+  pulled,"aacloop/Contents/a/full.m4a","raw/Contents/a/full.wav","raw/Contents/a/novox.wav","raw/Contents/a/nobass.wav"};
+ if(id<1||id>15)return -1;
  memset(o,0,sizeof *o);o->source=source;o->track_id=id;o->track_bpm_x100=12000;
  snprintf(o->path,sizeof o->path,"%s/%s",root,file[id]);snprintf(o->title,sizeof o->title,"T%u",id);return 0;
 }
@@ -408,6 +408,22 @@ static void aac(void){
  load(0,2);load(1,2);settled(0,XZ_AUDIO_CACHE_MISSING);remove(name);
  printf("PASS M4A: the emergency loop keeps the mute\n");
 }
+/* A four-stem set: the same proof as for three, then BASS, which only such a set has. */
+static void four_stems(void){
+ plain_speed();
+ locked_everywhere(13,14);printf("PASS DECK 3 playing a four-stem set with vocals muted equals its set without vocals, sample for sample\n");
+ tap(XZ_EXTRA_IN_VINYL,0);both(XZ_EXTRA_IN_PLAY,0);run(100);plain_speed();
+ load(0,13);load(1,15);ready(0);settled(1,XZ_AUDIO_CACHE_MISSING);
+ struct xz_extra_stem_controls c=stems(0);struct xz_audio_status s;xz_extra_stems_get_status(0,&s);
+ assert(c.stems==4&&s.stem_count==4&&!strcmp(s.format_name,"XZ RAW 4")&&!c.muted);
+ assert(xz_extra_stems_set_mute(0,c.generation,3,1)&&stems(0).muted==8&&!xz_extra_stems_set_mute(0,c.generation,4,1));
+ forget();both(XZ_EXTRA_IN_SEEK,3000);both(XZ_EXTRA_IN_PLAY,0);run(400);same("bass muted",15000);
+ both(XZ_EXTRA_IN_BEAT_JUMP,4);run(200);both(XZ_EXTRA_IN_TEMPO,-9100);run(400);same("bass muted, jump and tempo",15000);
+ both(XZ_EXTRA_IN_PLAY,0);run(200);plain_speed();
+ /* The next track has three stems: BASS is refused, and a new track starts with nothing muted. */
+ load(0,1);ready(0);c=stems(0);assert(c.stems==3&&!c.muted&&!xz_extra_stems_set_mute(0,c.generation,3,1)&&!xz_extra_stems_set_level(0,c.generation,3,.5f));
+ printf("PASS DECK 3/4 four stems: BASS mutes, refused on a three-stem track\n");
+}
 /* ---- a store that cannot hold the whole track (the four decks share one pool): a bubble around the playhead ---- */
 static float *lpart[3];static size_t lframes;
 /* The decks at real time, so the stem worker builds as it would beside a playing deck. */
@@ -548,7 +564,7 @@ int main(int argc,char **argv){
   locked_everywhere(1,2);printf("PASS DECK 3 with vocals muted equals the file without vocals, sample for sample\n");
   click_free();master_tempo_mute();loads_and_fallback();mp3();
   key(0,XZ_EXTRA_IN_REVERSE,0,0); /* click_free left DECK 3's REV key down */
-  aac();bubble();
+  aac();four_stems();bubble();
  }
  threaded();
  assert(atomic_load(&stem_calls)>1000);

@@ -838,7 +838,7 @@ static void log_preparation_recovery(int index,uint32_t gen,const struct xz_oc_o
 }
 
 /* Metadata-only check (no file reads or hashing): does the stick holding `source` have any prepared stems
- * catalog or folder (OverCue CDJMODS/index.json, AZ STEMS/, RX3_STEMS/)? When none exists, prepare_deck can
+ * catalog or folder (OverCue CDJMODS/index.json, raw XZ_STEMS/index.json, AZ STEMS/, RX3_STEMS/)? When none exists, prepare_deck can
  * skip the USB copy-demand wait and offer live stems immediately once the track load window ends — avoiding
  * a 90 s deadlock behind ram/cache.c's remote_fetch_hold() when another deck is separating. */
 static int has_prepared_stems_root(const char *source)
@@ -852,6 +852,8 @@ static int has_prepared_stems_root(const char *source)
     if (!contents) return 0;
     *contents = 0;
     if (snprintf(path, sizeof(path), "%s/CDJMODS/index.json", root) < (int)sizeof(path) &&
+        stat(path, &st) == 0 && S_ISREG(st.st_mode)) return 1;
+    if (snprintf(path, sizeof(path), "%s/XZ_STEMS/index.json", root) < (int)sizeof(path) &&
         stat(path, &st) == 0 && S_ISREG(st.st_mode)) return 1;
     if (snprintf(path, sizeof(path), "%s/STEMS", root) < (int)sizeof(path) &&
         stat(path, &st) == 0 && S_ISDIR(st.st_mode)) return 1;

@@ -53,14 +53,18 @@ struct xz_oc_file {
     unsigned char *arena; size_t arena_used; /* the FLAC decoder's working area, reused for every page */
     struct xz_ram_file_pin ram;
 };
-/* Drums, harmonics and vocal singles plus the prepared full mix. Pair files
+/* An OverCue set: drums, harmonics and vocal singles plus the prepared full mix (reference). Pair files
  * (instrumental, vocals-drums, vocals-harmonics) are never opened: four-file
- * bundles omit them, and every pair is mixed from the singles. */
+ * bundles omit them, and every pair is mixed from the singles.
+ * A raw set (RAW4.md): drums, inst, vocal and bass, and no full mix (reference stays empty), because the four add up
+ * to the track sample for sample. */
+#define XZ_OC_MAX_ROLES 4u
 struct xz_oc_assets {
-    struct xz_oc_file role[3], reference;
+    struct xz_oc_file role[XZ_OC_MAX_ROLES], reference;
+    unsigned roles; /* singles: 4 for a raw set; 3, or 0 in a structure nobody opened, for an OverCue set */
     uint64_t frames;
     unsigned sample_rate;
-    float gain[3];
+    float gain[XZ_OC_MAX_ROLES];
     unsigned char *wave[3];
     uint32_t wave_count[3];
     unsigned source_hash_verified, pair_files;
@@ -69,8 +73,11 @@ struct xz_oc_assets {
     unsigned char source_sha[32];
     struct xz_oc_source_check *source_check;
 };
+static inline unsigned xz_oc_roles(const struct xz_oc_assets *a) { return a->roles == 4 ? 4u : 3u; }
 /* Worker-only immutable USB reader. Opens only the source's exact indexed bundle,
- * verifies source identity, metadata/table hashes, and each decoded page. */
+ * verifies source identity, metadata/table hashes, and each decoded page.
+ * A stick can hold OverCue sets (CDJMODS/index.json) and raw four-stem sets (XZ_STEMS/index.json, RAW4.md) side by
+ * side. A track with both plays its raw set; a raw set that cannot be used leaves the track its OverCue set. */
 int xz_oc_open(const char *source, struct xz_oc_assets *, char *error, size_t capacity);
 /* xz_oc_open for a deck that waits for its stems.
  * cancelled (may be NULL): asked while a whole source file is hashed, the one long read an open can make.
@@ -86,7 +93,7 @@ int xz_oc_open_with(const char *source, struct xz_oc_assets *, char *error, size
 int xz_oc_source_check(struct xz_oc_assets *, const char *source);
 /* Gives the check up and closes its file (the stick goes, or the stream closes). */
 void xz_oc_source_check_stop(struct xz_oc_assets *);
-/* Worker only: 1 when the catalog of source's stick names exactly this path. Reads the catalog, no track or stem. */
+/* Worker only: 1 when a catalog of source's stick names exactly this path. Reads the catalogs, no track or stem. */
 int xz_oc_listed(const char *source);
 int xz_oc_assets_pin(struct xz_oc_assets *);
 /* 1 where the RAM pin service exists (the unit); 0 in host builds, which read the files directly. */
@@ -95,7 +102,7 @@ int xz_oc_assets_pin_supported(void);
 int xz_oc_assets_pin_polled(struct xz_oc_assets *,int (*poll)(void *),void *context);
 size_t xz_oc_assets_ram_bytes(const struct xz_oc_assets *);
 void xz_oc_close(struct xz_oc_assets *);
-/* Owning worker only: closes the four audio files and returns their RAM. Frame count, gains and waveform
+/* Owning worker only: closes the audio files and returns their RAM. Frame count, gains and waveform
  * bins stay; later reads return silence. For a stream whose audio is fully held elsewhere. */
 void xz_oc_assets_release_audio(struct xz_oc_assets *);
 /* Worker-only bundle lookup. A missing exact path falls back to the complete
@@ -128,7 +135,7 @@ struct xz_oc_live {
 /* Worker/desktop verification: checks every page and the complete indexed PCM hash. */
 int xz_oc_verify(struct xz_oc_file *);
 int xz_oc_verify_role(const char *path, uint64_t frames, const char *table_sha, const char *pcm_sha);
-/* Masks 1, 2 and 4 select a single; 7 selects the full mix. Others are NULL. */
+/* Masks 1, 2 and 4 select a single, and 8 the bass of a raw set; 7 selects an OverCue set's full mix. Others are NULL. */
 struct xz_oc_file *xz_oc_mix_file(struct xz_oc_assets *, unsigned mask);
 float xz_oc_mix_gain(const struct xz_oc_assets *, unsigned mask);
 struct xz_oc_plan { float source, gain[3]; unsigned mask[3]; };
@@ -249,7 +256,7 @@ void xz_oc_stream_position(struct xz_oc_stream *,int32_t);
 void xz_oc_stream_paused(struct xz_oc_stream *,int paused);
 /* The store, for the stem waveform drawn from it (stem_wave.h). Worker threads only, never the audio thread.
  * info: 0 with the deck rate, the deck frames held and whether the stems come live; -1 no store yet.
- * copy: deck frames [first, first + frames) of single 0-2 as 16-bit stereo, zeros outside the track; 1 copied,
+ * copy: deck frames [first, first + frames) of single 0-2 (0-3 of a raw set) as 16-bit stereo, zeros outside the track; 1 copied,
  * 0 not all built yet (nothing to use), -1 no store. Holds the store's reader count only for the copy. */
 int xz_oc_stream_store_info(struct xz_oc_stream *,uint32_t *rate,uint64_t *frames,int *live);
 int xz_oc_stream_store_copy(struct xz_oc_stream *,unsigned single,int64_t first,size_t frames,int16_t *stereo);

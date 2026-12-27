@@ -28,6 +28,7 @@ HERE = Path(__file__).resolve().parent
 MODS = HERE.parent
 sys.path.insert(0, str(MODS / 'audio/tests'))
 from flac_fixture import repack  # noqa: E402
+import raw4_fixture  # noqa: E402
 
 FRAMES = 44100 * 14
 LONG = 44100 * 50   # five store segments: with a three-segment pool the store is a bubble around the playhead
@@ -80,7 +81,7 @@ def bundle(root, parts, lead=0, name='full.wav'):
     return folder
 
 
-MADE = '4'
+MADE = '5'
 
 
 def make(folder, helper):
@@ -156,6 +157,13 @@ def make(folder, helper):
         (folder / f'long/part{r}.s16').write_bytes(long[r].tobytes())
     bundle(folder / 'long', long)
     write_wav(folder / 'long/Contents/a/novox.wav', add(long[0], long[1]))
+    # A four-stem set (audio/RAW4.md), and the track without its vocals and without its bass.
+    full = add(*parts)
+    write_wav(folder / 'raw/Contents/a/full.wav', full)
+    four = raw4_fixture.split(full)
+    raw4_fixture.bundle(folder / 'raw', four)
+    for out, name in (('vocal', 'novox'), ('bass', 'nobass')):
+        write_wav(folder / f'raw/Contents/a/{name}.wav', add(*(pcm for stem, pcm in four.items() if stem != out)))
     (folder / 'made').write_text(MADE)
 
 

@@ -101,5 +101,14 @@ int main(int argc, char **argv) {
  for(int d=0;d<XZ_SHELL_DECKS;d++)m.deck[d].known|=XZ_SHELL_KNOWN(XZ_SHELL_F_STEM_BYPASS);
  m.deck[0].stem_muted=2;m.deck[1].stem_bypass=1;
  shot(&u,&m,bypass[0]);
+ /* A four-stem set (audio/RAW4.md) on deck 1, three stems on deck 2: rows and pad row. */
+ static const struct { enum xz_shell_stem_layout layout; const char *name; } four[]={{XZ_SHELL_STEMS_BELOW_FULL,"stems-four-below-full"},
+  {XZ_SHELL_STEMS_BELOW_HALF,"stems-four-below-half"},{XZ_SHELL_STEMS_PADS,"stems-four-pads"}};
+ for(int i=0;i<3;i++){
+  xz_shell_init(&u);model(&m,four[i].layout);m.capabilities|=XZ_SHELL_CAP_STEM_BYPASS;
+  for(int d=0;d<2;d++)m.deck[d].known|=XZ_SHELL_KNOWN(XZ_SHELL_F_STEM_BYPASS);
+  m.deck[0].stem_count=4;m.deck[0].stem_gain[3]=70;m.deck[0].stem_muted=2;
+  shot(&u,&m,four[i].name);
+ }
  return 0;
 }
