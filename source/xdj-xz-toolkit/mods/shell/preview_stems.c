@@ -62,6 +62,11 @@ int main(int argc, char **argv) {
  model(&m,XZ_SHELL_STEMS_OUTSIDE_FULL);
  m.deck[1].stem_muted=5;
  shot(&u,&m,"stems-muted-vs-playing");
+ /* No stem buttons yet, or at all: deck 1's stems are loading, deck 2's track has none. */
+ xz_shell_init(&u);model(&m,XZ_SHELL_STEMS_BELOW_FULL);
+ for(int d=0;d<2;d++){m.deck[d].known&=~XZ_SHELL_KNOWN(XZ_SHELL_F_STEM_MUTE);m.deck[d].known|=XZ_SHELL_KNOWN(XZ_SHELL_F_STEM_STATE);}
+ m.deck[0].stem_state=XZ_SHELL_STEMS_LOADING;m.deck[1].stem_state=XZ_SHELL_STEMS_NONE;
+ shot(&u,&m,"stems-loading-and-none");
  /* The two-tone waveform, zoomed out and in, with the stem rows hidden so the lanes are full height. */
  xz_shell_init(&u);u.display.wave_color=XZ_SHELL_WAVE_STEMS;
  model(&m,XZ_SHELL_STEMS_HIDDEN);

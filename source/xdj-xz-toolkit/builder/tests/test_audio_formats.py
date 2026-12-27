@@ -62,9 +62,10 @@ class HelperFormatTests(unittest.TestCase):
         disguised.write_bytes(self.wav.read_bytes())
         with self.assertRaisesRegex(ValueError, r'disguised\.mp3 holds WAV audio, although its name ends in \.mp3'):
             cache.inspect_audio(disguised)
-        m4a = self.encode('track.m4a', '-c:a', 'aac')
-        with self.assertRaisesRegex(ValueError, r'XZ Mods cannot use track\.m4a\. It prepares and imports stems for WAV, AIFF, FLAC and MP3 tracks, not M4A files'):
-            cache.inspect_audio(m4a)
+        ogg = self.root / 'track.ogg'
+        ogg.write_bytes(b'OggS' + bytes(100))
+        with self.assertRaisesRegex(ValueError, r'XZ Mods cannot use track\.ogg\. It prepares and imports stems for WAV, AIFF, FLAC, MP3 and AAC \(M4A\) tracks, not OGG files'):
+            cache.inspect_audio(ogg)
 
     def converted(self, source):
         target = self.root / (source.name + '.converted.wav')
@@ -116,7 +117,7 @@ class HelperFormatTests(unittest.TestCase):
                  (alaw, r'alaw\.wav holds compressed audio \(compressed WAV audio, format 0x6\)'),
                  (empty, r'empty\.wav holds no audio'),
                  (truncated, r'cut\.flac ends early or is damaged \(\d+ of 20000 frames\)'),
-                 (junk, r'junk\.mp3 is not WAV, AIFF, FLAC or MP3 audio, although its name ends in \.mp3')]
+                 (junk, r'junk\.mp3 is not WAV, AIFF, FLAC, MP3 or AAC audio, although its name ends in \.mp3')]
         for path, reason in cases:
             with self.subTest(path.name):
                 with self.assertRaisesRegex(ValueError, reason) as caught:
@@ -163,8 +164,11 @@ class FramesAt44100Tests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'XZ_AUDIO_HELPER'):
                 cache.inspect_audio(root / 'song.aiff')
             (root / 'song.m4a').write_bytes(b'\0\0\0\x20ftypM4A ' + b'\0' * 100)
-            with self.assertRaisesRegex(ValueError, 'XZ Mods cannot use song.m4a. It prepares and imports stems for WAV, AIFF, FLAC and MP3 tracks, not M4A files'):
+            with self.assertRaisesRegex(ValueError, 'XZ_AUDIO_HELPER'):
                 cache.inspect_audio(root / 'song.m4a')
+            (root / 'song.wma').write_bytes(bytes(100))
+            with self.assertRaisesRegex(ValueError, 'XZ Mods cannot use song.wma. It prepares and imports stems for .* tracks, not WMA files'):
+                cache.inspect_audio(root / 'song.wma')
 
     def test_unknown_helper_output_is_still_shown(self):
         self.assertEqual(cache.helper_problem(Path('a.wav'), 'something new\n'), 'XZ Mods could not read a.wav: something new')
@@ -178,7 +182,7 @@ class LibraryFormatTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.mapping = {1: '/Contents/Artist/Song.mp3', 2: '/Contents/Artist/Song.m4a', 3: '/Contents/Artist/Song.flac', 4: '/Contents/Artist/Song.wav',
-                        5: '/Contents/Artist/Song.aiff', 6: '/Contents/Artist/Other.AIF'}
+                        5: '/Contents/Artist/Song.aiff', 6: '/Contents/Artist/Other.AIF', 7: '/Contents/Artist/Song.ogg'}
         write_export(self.root.joinpath(*rekordbox_pdb.EXPORT_PDB), self.mapping)
         for path in self.mapping.values():
             target = self.root / path.lstrip('/')
@@ -189,19 +193,19 @@ class LibraryFormatTests(unittest.TestCase):
         with patch.dict(os.environ, {'XZ_BUILDER_DATA': str(self.root / 'data')}):
             return {row['id']: row for row in stem_library.browse({'volume': str(self.root)}, QuietJob())['tracks']}
 
-    def test_mp3_flac_wav_and_aiff_are_preparable_and_aac_is_labelled(self):
+    def test_every_format_the_helper_reads_is_preparable_and_others_are_labelled(self):
         """Issue #1: AIFF tracks were refused ("Not yet"), so their stems could be neither prepared nor imported."""
         rows = self.rows()
-        for track_id in (1, 3, 4, 5, 6):
+        for track_id in (1, 2, 3, 4, 5, 6):
             self.assertTrue(rows[track_id]['can_generate'], rows[track_id])
             self.assertEqual(rows[track_id]['stem_status'], 'missing')
             self.assertEqual(rows[track_id]['stem_label'], 'Not prepared')
-        self.assertFalse(rows[2]['can_generate'])
-        self.assertEqual(rows[2]['stem_status'], 'unsupported')
-        self.assertEqual(rows[2]['stem_label'], 'Format not supported yet')
-        self.assertIn('AAC (M4A)', rows[2]['detail'])
-        self.assertIn('Export the track as WAV, AIFF, FLAC or MP3', rows[2]['detail'])
-        self.assertNotIn('OverCue', rows[2]['detail'])
+        self.assertFalse(rows[7]['can_generate'])
+        self.assertEqual(rows[7]['stem_status'], 'unsupported')
+        self.assertEqual(rows[7]['stem_label'], 'Format not supported yet')
+        self.assertIn('AAC (M4A) tracks. Other formats are not supported yet', rows[7]['detail'])
+        self.assertIn('Export the track as WAV, AIFF, FLAC or MP3', rows[7]['detail'])
+        self.assertNotIn('OverCue', rows[7]['detail'])
 
     def test_rows_carry_a_size_estimate(self):
         with patch.dict(os.environ, {'XZ_BUILDER_DATA': str(self.root / 'data')}):

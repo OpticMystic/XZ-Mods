@@ -74,13 +74,18 @@ enum xz_extra_detail_notice {
 };
 /* Whether a needle search may move deck d now: NONE, or the notice saying why not. Conservative, as the
    FLAGSHIP shell: playing, unknown play state and released coast stay locked. Physical TOP hold may search. */
-static inline int xz_extra_detail_seek_refusal(const struct xz_extra_deck *d){
+static inline int xz_extra_detail_seek_refusal_mode(const struct xz_extra_deck *d,int lock){
  uint32_t playing=XZ_EXTRA_KNOWN(XZ_EXTRA_F_PLAYING),total=XZ_EXTRA_KNOWN(XZ_EXTRA_F_TOTAL);
  if(!d||!d->loaded)return XZ_EXTRA_DETAIL_NOTICE_NO_TRACK;
  if(!(d->known&total)||d->total_ms<=0)return XZ_EXTRA_DETAIL_NOTICE_NO_LENGTH;
- if(!(d->known&playing)||d->playing)return XZ_EXTRA_DETAIL_NOTICE_NEEDLE_PLAYING;
- if(d->held_playing&&!d->platter_contact)return XZ_EXTRA_DETAIL_NOTICE_NEEDLE_HELD;
+ if(lock){
+  if(!(d->known&playing)||d->playing)return XZ_EXTRA_DETAIL_NOTICE_NEEDLE_PLAYING;
+  if(d->held_playing&&!d->platter_contact)return XZ_EXTRA_DETAIL_NOTICE_NEEDLE_HELD;
+ }
  return XZ_EXTRA_DETAIL_NOTICE_NONE;
+}
+static inline int xz_extra_detail_seek_refusal(const struct xz_extra_deck *d){
+ return xz_extra_detail_seek_refusal_mode(d,1);
 }
 /* The status-row text for a notice about deck number 3 or 4, into out. */
 const char *xz_extra_detail_notice_text(int notice,unsigned number,char *out,size_t size);
@@ -98,6 +103,7 @@ int xz_extra_detail_draw(uint16_t *pixels,size_t stride,size_t count,const struc
    (xz_four_layout_pixels): both DECK 3/4 lanes, the native lanes' deck tags, then the open panel. The
    runtime and the offline previews both draw through this. detail is the panel's deck index or -1. */
 struct xz_extra_lane_marks; /* extra_lane.h; marks: XZ_EXTRA_DECKS of them, or NULL */
+struct xz_extra_wave_align;
 struct xz_four_frame {
  const struct xz_extra_decks *decks;
  int order;                 /* enum xz_four_order */
@@ -108,6 +114,8 @@ struct xz_four_frame {
                                covers them after the theme); decks may be NULL */
 };
 int xz_four_frame_draw(uint16_t *pixels,size_t count,const struct xz_four_frame *,struct xz_extra_lane_marks *marks);
+int xz_four_frame_draw_aligned(uint16_t *pixels,size_t count,const struct xz_four_frame *,
+ const struct xz_extra_wave_align *,struct xz_extra_lane_marks *marks);
 /* After a theme pass over the drawn frame: the deck number boxes (deck_colour.h) again, in their own colours,
    where xz_four_frame_draw put them for the same frame. */
 void xz_four_identity_draw(uint16_t *pixels,size_t count,const struct xz_four_frame *);

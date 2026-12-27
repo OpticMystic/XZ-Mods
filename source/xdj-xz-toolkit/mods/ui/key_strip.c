@@ -95,7 +95,7 @@ static void render_key_tile(uint16_t *pixels,int theme,int deck,const struct xz_
         if(d->synced||d->sync_master){const char *role=d->synced?"SYNC":"MASTER";int w=xz_text_width(c,role,1,8)+8;xz_round_rect(c,x,17,w,17,2,15,light?0xdef4e8:0x0b2b1e);xz_text(c,x+4,18,role,1,8,green);x+=w+6;}
         if(cents[0])xz_text(c,x,18,cents,1,10,d->synced?green:amber);
     } else {
-        char label[4];snprintf(label,sizeof(label),"D%d",deck+1);xz_text(c,0,-1,label,1,4,muted);int x=18;
+        char label[16];snprintf(label,sizeof(label),"D%u",(unsigned)(deck&3)+1u);xz_text(c,0,-1,label,1,4,muted);int x=18;
         if(d->error[0]){char line[32];short_error(d->error,line);xz_text(c,x,-1,line,1,20,error_color);return;}
         const char *original=d->valid?d->original:"--";
         xz_text(c,x,-1,original,1,4,d->synced?green:d->moved?muted:ink);x+=xz_text_width(c,original,1,4)+4;

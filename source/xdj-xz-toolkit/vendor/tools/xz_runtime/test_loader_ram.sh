@@ -53,8 +53,8 @@ run_case() { # shell variant
         check "$name" '[ "$got_pid" = "$pid" ]' "same process (pid $pid) after the re-exec"
         check "$name" '[ "$got_arg" = /media/usb2/sda2 ]' "the USB argument passes through"
         check "$name" '[ "$got_cwd" = / ]' "runs in /"
-        check "$name" '[ "$got_zero" = "/dev/shm/xz-loader-$pid/autoexec.sh" ]' "runs the RAM copy"
-        check "$name" '[ ! -e "/dev/shm/xz-loader-$pid" ]' "the RAM copy is removed while it runs"
+        check "$name" '[ "$got_zero" = "/dev/shm/xz-loader-gen-$pid/autoexec.sh" ]' "runs the RAM copy"
+        check "$name" '[ ! -e "/dev/shm/xz-loader-gen-$pid" ]' "the RAM copy is removed while it runs"
     else
         check "$name" '[ "$unmounted" = 0 ]' "control: without the block the unmount is refused (the leak)"
     fi

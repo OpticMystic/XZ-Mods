@@ -43,7 +43,14 @@ size_t sh_screen_key(struct xz_shell *, const struct xz_shell_model *, enum xz_s
 size_t sh_back(struct xz_shell *, const struct xz_shell_model *, struct xz_shell_action out[XZ_SHELL_ACTIONS]);
 /* A screen's own step up for BACK: sets *taken when it used the key (closed a panel, climbed a level). */
 size_t sh_browse_back_step(struct xz_shell *, const struct xz_shell_model *, struct xz_shell_action out[XZ_SHELL_ACTIONS], int *taken);
+/* The FILTER panel, opened over the list. A filter that compares with the master deck is applied again with the
+   master's BPM and key of now, as stock's conditions screen does when it opens. */
+size_t sh_browse_open_filter(struct xz_shell *, struct xz_shell_action out[XZ_SHELL_ACTIONS], size_t n);
 size_t sh_settings_back_step(struct xz_shell *, const struct xz_shell_model *, struct xz_shell_action out[XZ_SHELL_ACTIONS], int *taken);
+struct xz_shell_source_model;
+/* The drives behind the hub of tile 0 or 1; 0 when the port has no list of its own (one drive, no hub, status unknown). */
+int sh_source_hub_count(const struct xz_shell_source_model *, int tile);
+int sh_source_open_hub(struct xz_shell *, const struct xz_shell_model *, int tile); /* the list of a hub's drives; 0 = none */
 size_t sh_source_back_step(struct xz_shell *, const struct xz_shell_model *, struct xz_shell_action out[XZ_SHELL_ACTIONS], int *taken);
 
 /* The only reader of model.deck_count (shell.h). */
@@ -69,11 +76,10 @@ static inline int sh_four_view(const struct xz_shell_model *m) { return sh_deck_
 /* LOAD LOCK (UTILITY, stock default UNLOCK; XDJ-XZ manual: no new track while playing): stock refuses its own decks
    itself, DECK 3/4 had no guard. The shell refuses a playing deck under LOCK on all four alike. */
 static inline int sh_deck_load_locked(const struct xz_shell_model *m, int deck) {
- return m&&m->settings.load_lock&&(unsigned)deck<4u&&m->deck[deck].playing;
+ return xz_shell_deck_load_locked(m, deck);
 }
 static inline const char *sh_load_lock_notice(int deck) {
- static const char *const text[4]={"LOAD LOCK: DECK 1 IS PLAYING","LOAD LOCK: DECK 2 IS PLAYING","LOAD LOCK: DECK 3 IS PLAYING","LOAD LOCK: DECK 4 IS PLAYING"};
- return text[deck&3];
+ return xz_shell_load_lock_notice(deck);
 }
 /* Lists that offer the decks (the LOAD menu, the row LOAD chips, CUE/LOOP LIST's deck) read in the lanes' order:
    four decks in MIXER ORDER are 3, 1, 2, 4 (ui/deck_layout.h), otherwise 1, 2, 3, 4. Position to deck and back. */
@@ -156,6 +162,7 @@ int sh_num_drawable(enum sh_num_face face, const char *s);
 /* Small marks. */
 void sh_triangle(struct xz_canvas c, int cx, int y, int size, int down, uint32_t color);
 void sh_note(struct xz_canvas c, int x, int y, uint32_t color);
+void sh_blit_rgb565_scaled(struct xz_canvas c, const uint16_t *src, int src_side, int x, int y, int dst_w, int dst_h);
 void sh_usb_icon(struct xz_canvas c, int x, int y, uint32_t color);
 void sh_info_icon(struct xz_canvas c, int cx, int cy, uint32_t color);
 /* The side mark, as the owner drew it: a black w x h box centred on cx, cy stands for the unit, with its two
@@ -241,6 +248,8 @@ enum { SH_KEY_SYNC_BLINK_MS=500 };
 static inline int sh_key_sync_lit(uint32_t clock_ms) { return !((clock_ms/SH_KEY_SYNC_BLINK_MS)&1); }
 /* NEEDLE LOCK holds for this deck now: set, and the deck plays (shell_play.c). */
 int sh_needle_locked(const struct xz_shell_model *, const struct xz_shell_deck *);
+void sh_play_prepare(void);
+void sh_wave_prepare(void);
 /* BROWSE with its category rail holding the encoder (shell_browse.c). */
 int sh_browse_at_root(const struct xz_shell *);
 /* Waveforms (shell_wave.c). A lane is mirrored about the middle of r, amp px each way at full scale;
@@ -255,6 +264,10 @@ void sh_wave_overview(struct xz_canvas c, struct xz_shell_rect r, const struct x
 int sh_stem_wave_ready(const struct xz_shell_deck *d);
 void sh_deck_lane(struct xz_canvas c, struct xz_shell_rect r, int amp, const struct xz_shell *u, const struct xz_shell_model *m, const struct xz_shell_deck *d, int64_t first_px, int pps);
 void sh_deck_overview(struct xz_canvas c, struct xz_shell_rect r, const struct xz_shell *u, const struct xz_shell_model *m, const struct xz_shell_deck *d, int played_x);
+void sh_deck_overview_box(struct xz_canvas c, struct xz_shell_rect box, int top_pad, int rail_after, const struct xz_shell *u, const struct xz_shell_model *m, int deck, int draw, int played_x);
+/* Elapsed playback position rounded to microseconds inside the VFP waveform unit, so the screen files stay integer-only. */
+int64_t sh_elapsed_us(const struct xz_shell_model *m, int deck);
+int64_t sh_elapsed_us_pos(const struct xz_shell_model *m, int deck);
 /* The four-deck view's status strip under the non-play screens (shell_wave.c): four compact quarters in
    band. Returns 0 and draws nothing for a two-deck model, whose screens draw their own halves.
    sh_strip_cell is a deck's touch target in the strip: a half of band for two decks (a NULL model), a
@@ -262,7 +275,8 @@ void sh_deck_overview(struct xz_canvas c, struct xz_shell_rect r, const struct x
 int sh_deck_quarters(const struct xz_shell *u, const struct xz_shell_model *m, struct xz_canvas c, struct xz_shell_rect band);
 struct xz_shell_rect sh_strip_cell(const struct xz_shell_model *m, struct xz_shell_rect band, int deck);
 /* Traffic-light ink for a key against the master deck's key (shell_wave.c): green, amber or plain. With
-   no master key read it falls back to the runtime's matches_master flag. */
+   no master key read it falls back to the runtime's matches_master flag. sh_key_ink_cents is a deck's playing key
+   against the proven master; sh_key_ink a listed track's key against the lists' master (xz_shell_model.key_master). */
 enum { SH_KEY_GREEN=0x52d794, SH_KEY_AMBER=0xffbd59 };
 uint32_t sh_key_ink_cents(const struct xz_shell_model *,const char *,int,int,uint32_t);
 uint32_t sh_key_ink(const struct xz_shell_model *m, const char *key, int matches_master, uint32_t plain);

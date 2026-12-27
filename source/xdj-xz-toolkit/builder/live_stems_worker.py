@@ -32,9 +32,11 @@ decoded track itself and is written first, whole: a deck needs it to find its pl
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import io
 import json
+import os
 import queue
 import struct
 import sys
@@ -79,21 +81,30 @@ class StemFile:
         self.file.write(MAGIC + struct.pack('>IIQ', PAGE_BYTES, self.pages, total_bytes) + bytes(48 * self.pages))
         self.file.flush()
 
-    def write(self, page: int, pcm: np.ndarray) -> None:
-        if self.written[page]:
-            return
+    def encode_page(self, page: int, pcm: np.ndarray):
         raw = np.ascontiguousarray(pcm, dtype='<i2').tobytes()
         if len(raw) != min(PAGE_BYTES, self.total - page * PAGE_BYTES):
             raise ValueError('stem page has the wrong length')
         payload = self.encode(np.frombuffer(raw, dtype='<i2').reshape(-1, 2))
         if not payload or len(payload) > MAX_COMPRESSED:
             raise ValueError('FLAC page exceeds the format limit')
+        return page, raw, payload, hashlib.sha256(raw).digest()
+
+    def write_encoded(self, page: int, raw: bytes, payload: bytes, digest: bytes) -> None:
+        if self.written[page]:
+            return
         self.file.seek(self.end)
         self.file.write(payload)
         self.file.seek(24 + 48 * page)
-        self.file.write(struct.pack('>QII', self.end, len(payload), len(raw)) + hashlib.sha256(raw).digest())
+        self.file.write(struct.pack('>QII', self.end, len(payload), len(raw)) + digest)
         self.end += len(payload)
         self.written[page] = True
+
+    def write(self, page: int, pcm: np.ndarray) -> None:
+        if self.written[page]:
+            return
+        _, raw, payload, digest = self.encode_page(page, pcm)
+        self.write_encoded(page, raw, payload, digest)
 
     def flush(self) -> None:
         self.file.flush()
@@ -225,16 +236,22 @@ class Track:
         self.separating = 0.0
         self.first_step = True
         self.reported = 0.0
+        self._pool = ThreadPoolExecutor(max_workers=max(1, min(8, os.cpu_count() or 1)))
 
     def write_full_mix(self) -> None:
-        batch = []
-        for page in range(self.pages):
-            self.files[3].write(page, self.samples[page * PAGE_FRAMES:(page + 1) * PAGE_FRAMES])
-            batch.append(page)
-            if len(batch) == 64 or page == self.pages - 1:
-                self.files[3].flush()
-                self.emit({'event': 'pages', 'id': self.ident, 'role': 3, 'pages': batch})
-                batch = []
+        full_file = self.files[3]
+        for first in range(0, self.pages, 64):
+            batch = [p for p in range(first, min(self.pages, first + 64)) if not full_file.written[p]]
+            if not batch:
+                continue
+            encoded = list(self._pool.map(
+                lambda p: full_file.encode_page(p, self.samples[p * PAGE_FRAMES:(p + 1) * PAGE_FRAMES]),
+                batch,
+            )) if len(batch) > 1 else [full_file.encode_page(batch[0], self.samples[batch[0] * PAGE_FRAMES:(batch[0] + 1) * PAGE_FRAMES])]
+            for page, raw, payload, digest in encoded:
+                full_file.write_encoded(page, raw, payload, digest)
+            full_file.flush()
+            self.emit({'event': 'pages', 'id': self.ident, 'role': 3, 'pages': batch})
 
     def seek(self, frame: int) -> None:
         """Work goes on at the page that holds the frame: a page is only out when all of it is final, so the
@@ -275,20 +292,31 @@ class Track:
                 first, end = page * PAGE_FRAMES, min(self.frames, (page + 1) * PAGE_FRAMES)
                 if all(one.final(first, end - 1) for one in self.passes):
                     ready.append(page)
-        for page in sorted(ready):
+        ordered = sorted(ready)
+        encode_jobs = []
+        for page in ordered:
             first, end = page * PAGE_FRAMES, min(self.frames, (page + 1) * PAGE_FRAMES)
             mix = self.samples[first:end].astype(np.int32)
             vocal = np.clip(np.rint(self.source('vocals').estimate('vocals', first, end) * 32768.0), -32768, 32767).astype(np.int32)
             drums = np.clip(np.rint(self.source('drums').estimate('drums', first, end) * 32768.0), -32768, 32767).astype(np.int32)
             rest = np.clip(mix - vocal - drums, -32768, 32767)
             for role, pcm in ((0, drums), (1, rest), (2, vocal)):
-                self.files[role].write(page, pcm.astype('<i2'))
+                if not self.files[role].written[page]:
+                    encode_jobs.append((role, page, pcm.astype('<i2')))
+        if encode_jobs:
+            encoded_items = list(self._pool.map(
+                lambda job: (job[0], *self.files[job[0]].encode_page(job[1], job[2])),
+                encode_jobs,
+            )) if len(encode_jobs) > 1 else [(encode_jobs[0][0], *self.files[encode_jobs[0][0]].encode_page(encode_jobs[0][1], encode_jobs[0][2]))]
+            for role, page, raw, payload, digest in encoded_items:
+                self.files[role].write_encoded(page, raw, payload, digest)
+        for page in ordered:
             self.singles[page] = True
-        if ready:
+        if ordered:
             for role in range(3):
                 self.files[role].flush()
             for role in range(3):
-                self.emit({'event': 'pages', 'id': self.ident, 'role': role, 'pages': sorted(ready)})
+                self.emit({'event': 'pages', 'id': self.ident, 'role': role, 'pages': ordered})
         now = time.monotonic()
         if ready and (now - self.reported >= 0.5 or self.complete):
             self.reported = now
@@ -302,6 +330,7 @@ class Track:
         return round(built / self.separating, 2) if self.separating > 0 else 0.0
 
     def close(self, keep: bool) -> None:
+        self._pool.shutdown(wait=True)
         for file in self.files:
             file.close()
         for array in self.maps:
@@ -355,8 +384,10 @@ class RealEngine:
         self.session = inference.Session(registry, args.preset, args.model_dir, args.code_dir, args.device, args.vram_bytes, emit)
         self.items = self.session.passes_for(['vocals', 'drums', 'harmonics'])
         self.records = [registry['separators'][item['model']] for item in self.items]
+        vram = inference.resolve_vram_bytes(args.device, args.vram_bytes)
+        use_mlx = args.device == 'mps' and inference._mlx_available()
         self.plans = [{'sources': item['sources'], 'chunk': record['chunk_frames'], 'hop': record['hop_frames'],
-                       'batch': inference.gpu_batch(record, args.vram_bytes) if args.device != 'cpu' else 1}
+                       'batch': (inference.mlx_batch(record, vram) if use_mlx else inference.gpu_batch(record, vram)) if args.device != 'cpu' else 1}
                       for item, record in zip(self.items, self.records)]
 
     @property
@@ -373,8 +404,14 @@ class RealEngine:
         """Loads every separator of the preset and runs each once on silence: the first run on a GPU sets up
         its kernels and takes seconds, which the first deck that asks should not wait for."""
         for number, plan in enumerate(self.plans):
-            silence = np.zeros((1, plan['chunk'], 2), dtype=np.float32)
-            self.session.accelerated(lambda n=number: self.model(n).infer(silence))
+            targets = tuple(plan['sources'])
+            for bsz in sorted({min(plan['batch'], FIRST_BATCH), plan['batch']}):
+                silence = np.zeros((bsz, plan['chunk'], 2), dtype=np.float32)
+                self.session.accelerated(
+                    lambda n=number, s=silence, t=targets: (
+                        self.model(n).infer(s, targets=t) if self.records[n].get('family') == 'htdemucs' else self.model(n).infer(s)
+                    )
+                )
 
     def prepare(self, track) -> None:
         """The separator's per-track preparation (Demucs: whole-track normalisation), kept with the track."""
@@ -388,6 +425,8 @@ class RealEngine:
             model = self.model(number)
             for key, value in (track.passes[number].state or {}).items():
                 setattr(model, key, value)
+            if self.records[number].get('family') == 'htdemucs':
+                return model.infer(chunks, targets=tuple(self.plans[number]['sources']))
             return model.infer(chunks)
         return self.session.accelerated(attempt)
 

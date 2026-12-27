@@ -41,7 +41,7 @@ The XDJ-XZ from above: the browse section with the touch screen at the top centr
 | [[SHIFT]] + [[BUTTON ABOVE LINK]] | Hold [[SHIFT]] on either deck and press it. Does the second choice on the same page. The default is ITS OWN JOB. |
 | [[LINK]] | In CLASSIC, its normal job. In MODERN, the first press opens SOURCE with the LINK tile highlighted, and a second press opens LINK in the CLASSIC browser. With the screen switch key set to LINK it also switches the VJ.Tools view on and off. |
 | [[SHORTCUT]] | Opens the SHORTCUT screen. In MODERN this is MODERN's own SHORTCUT screen. |
-| [[LOAD]] | Loads the highlighted track into the deck that side controls: deck 1 or 3, deck 2 or 4. |
+| [[LOAD]] | Loads the highlighted track into the deck that side controls: deck 1 or 3, deck 2 or 4. Pressed twice quickly, it copies the master deck's track instead. See [Instant Doubles](four-decks#instant-doubles). |
 | [[TIME MODE]], [[DECK QUANTIZE]] | Their normal job on decks 1 and 2. For decks 3 and 4, see [Quantize](performance#quantize) and [Four decks](four-decks). |
 
 A short press of [[MENU]] keeps its normal job wherever it has one. What a short press does in each place:
@@ -131,7 +131,7 @@ One deck from above. The pads are named A to D on the top row and E to H on the 
 | [[LOAD]] | Loads into the deck the side controls now. |
 | Jog wheel | Its normal job on decks 1 and 2. On decks 3 and 4 it bends, scratches in VINYL mode and moves loop edges. The jog games use it too. |
 
-The three SHIFT + pad mode combinations work while the USB loader has the stem engine. They also turn stem audio on if it was off. With them, the player's own SHIFT + HOT CUE (CALL) is not available on decks 1 and 2.
+The three SHIFT + pad mode combinations work while the USB loader has the stem engine. On deck 3 or 4 they work only while the deck's track has stems; otherwise SHIFT + HOT CUE is HOT CUE CALL there. They also turn stem audio on if it was off. With them, the player's own SHIFT + HOT CUE (CALL) is not available on decks 1 and 2.
 
 Every other deck key keeps its normal job on decks 1 and 2. While a side drives deck 3 or 4, the transport, loop, cue and tempo keys play that deck instead. [Four decks](four-decks) lists what each one does there.
 
@@ -165,7 +165,7 @@ HOT CUE gives stem pads on A to D, in the default order, with stem colours on th
 3 @ 572,143 STEMS ON | Which four pads carry the stems: PADS A-D or PADS E-H.
 4 @ 706,206 Order | The order of the stems on pads A, B and C and on the play screen. Push, then turn to change it.
 5 @ 712,286 Stem pad lights | STEM COLOURS lights stem pads in their stem colours and dims muted stems. OFF leaves the pad lights to the player.
-6 @ 718,425 Works on | Stem pads work on decks 1 and 2. Decks 3 and 4 have no stems.
+6 @ 718,425 Works on | Stem pads work on all four decks.
 ```
 
 | Setting on this page | Choices | Default |
@@ -180,7 +180,7 @@ If you choose BEAT JUMP for stems, beat jumps win its pads. Page 2 always jumps.
 
 | What you see | Meaning |
 |---|---|
-| Stem pads in stem colours, muted stems dim | STEM PAD LIGHTS is STEM COLOURS, on decks 1 and 2. |
+| Stem pads in stem colours, muted stems dim | STEM PAD LIGHTS is STEM COLOURS. |
 | Warm red and amber pads in BEAT JUMP mode | Beat jump page 2 is selected on that deck. |
 | The player's own pad colours | Every other mode, and page 1 of BEAT JUMP. |
 

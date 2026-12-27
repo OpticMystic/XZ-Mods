@@ -36,6 +36,7 @@
 #include "tracklist_file.h"
 #include "recorder_state.h"
 #include "runtime.h"
+#include "usb_release.h"
 #include "extra_decks.h"
 #include "shell_model.h"
 #include "arcade/native_clock.h"
@@ -65,6 +66,7 @@
 /* shell_runtime.c: title and artist of a track by rekordbox id from the stick's export. 0 found. */
 int xz_track_text(int source,uint32_t track_id,char *title,size_t title_cap,char *artist,size_t artist_cap);
 #pragma weak xz_track_text
+#pragma weak xz_extra_native_source
 
 __attribute__((visibility("default"))) struct xz_tracklist_proof xz_mods_tracklist_proof_v1={.version=1};
 #define P xz_mods_tracklist_proof_v1
@@ -90,6 +92,7 @@ static int at_end_mode,recording_now;   /* at_end: the writer holds its queue wh
 /* USB STOP (usb_release.h; the comment at the top). Weak: a build without usb_release.c has no holders. */
 extern int xz_usb_release_holder(const char *,unsigned (*)(void *,int,uint32_t),void *) __attribute__((weak));
 extern void xz_usb_release_answer(int,int,uint32_t) __attribute__((weak));
+extern enum xz_ur_part xz_usb_release_part(int,char [XZ_UR_POINT]) __attribute__((weak));
 static const char *stick_mount="/media/usb";   /* slot N is "<stick_mount>N/"; a host test points it at a folder */
 static int stop_holder=-1;
 static struct xz_wake sampler_wake;            /* a stop wakes the sampler; never a condition variable (xz_wake.h) */
@@ -167,7 +170,9 @@ static void native_deck(int deck,uint32_t now,struct xz_tl_deck_in *d){
  uint32_t state,id;memcpy(&state,a,4);memcpy(&id,a+12,4);unsigned kind=a[9];
  d->known=1;d->loaded=state!=7&&state!=9&&id&&id!=UINT32_MAX;
  if(!d->loaded)return;
- d->track_key=kind==2||kind==3?(uint64_t)(kind-1)<<32|id:0;   /* USB1 = source 1, USB2 = source 2, as DECK 3/4 */
+ /* USB1 = source 1, USB2 = source 2, as DECK 3/4; behind a hub, the drive the track came from. */
+ int source=kind!=2&&kind!=3?0:xz_extra_native_source?xz_extra_native_source(deck,(int)kind-1,id):(int)kind-1;
+ d->track_key=source>0?(uint64_t)source<<32|id:0;
  struct xz_arcade_track_clock c;
  if(xz_native_position_clock_read_timed&&xz_arcade_native_clock_valid){
   static int clock_ok;if(!clock_ok)clock_ok=xz_arcade_native_clock_valid(arcade_read,NULL)?1:-1;
@@ -185,7 +190,7 @@ static void extra_decks(const int air[4],struct xz_tl_deck_in out[2]){
   const struct xz_extra_deck *x=&snap.deck[i];struct xz_tl_deck_in *d=&out[i];
   d->known=1;d->loaded=x->loaded;
   if(!d->loaded)continue;
-  d->track_key=(x->source==1||x->source==2)&&x->track_id?(uint64_t)x->source<<32|x->track_id:0;
+  d->track_key=x->source>=1&&x->source<=XZ_EXTRA_MAX_SOURCES&&x->track_id?(uint64_t)x->source<<32|x->track_id:0;
   d->load_id=x->jog_content_epoch;
   if(x->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_TITLE)){snprintf(d->title,sizeof d->title,"%s",x->title);d->text_known=1;}
   if(x->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_ARTIST))snprintf(d->artist,sizeof d->artist,"%s",x->artist);
@@ -427,6 +432,8 @@ static void *writer_main(void *unused){
 static unsigned tracklist_let_go(void *unused,int slot,uint32_t stop){
  (void)unused;
  if(slot!=1&&slot!=2)return 0;
+ /* The stock recorder writes to the stick stock works from: another stick of a hub on that port is not the list's. */
+ char stick[XZ_UR_POINT];if(xz_usb_release_part&&xz_usb_release_part(slot,stick)==XZ_UR_PART_OTHER)return 0;
  if(!__atomic_load_n(&running,__ATOMIC_ACQUIRE)||!__atomic_load_n(&enabled,__ATOMIC_ACQUIRE))return 0;
  if(__atomic_load_n(&open_slot,__ATOMIC_ACQUIRE)!=slot&&!__atomic_load_n(&pending[slot-1],__ATOMIC_ACQUIRE))return 0;
  __atomic_add_fetch(&P.stop_asks,1u,__ATOMIC_RELAXED);
@@ -438,8 +445,7 @@ static unsigned tracklist_let_go(void *unused,int slot,uint32_t stop){
 
 /* Cores 0 and 2 (as XZ_WORKER_CREATE, but never core 1, the display's), with a 2 MiB stack instead of the 8 MiB
    default: this player runs out of address space before RAM (memory note xz-address-space-layout). glibc 2.13 takes
-   the runtime's static TLS (about 0.8 MiB) out of the same allocation and refuses a stack smaller than that, so
-   2 MiB leaves about 1.2 MiB. No fallback to the default stack: a refused thread leaves the feature off. */
+   the runtime's static TLS (a few KiB, xz_draw_slots.h) out of the same allocation. No fallback to the default stack: a refused thread leaves the feature off. */
 static int worker(pthread_t *thread,void *(*entry)(void *)){
  pthread_attr_t a;
  if(pthread_attr_init(&a))return -1;

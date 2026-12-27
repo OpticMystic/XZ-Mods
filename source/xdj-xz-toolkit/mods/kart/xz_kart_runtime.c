@@ -160,7 +160,7 @@ int xz_kart_runtime_start(void) {
  struct stat st;
  if(fd<0 || flock(fd,LOCK_EX|LOCK_NB) || fstat(fd,&st) || !S_ISREG(st.st_mode)
   || st.st_uid!=geteuid() || (st.st_size && st.st_size!=(off_t)sizeof(inert))
-  || ftruncate(fd,sizeof(inert))) {
+  || ftruncate(fd,sizeof(inert)) || posix_fallocate(fd,0,sizeof(inert))!=0) {
   if(fd>=0)close(fd);
   if(custom)pthread_attr_destroy(&attributes);
   unlock_published();return -1;

@@ -17,9 +17,18 @@ struct xz_classic_mixer_view {
  int theme;
  int layout;
  const uint16_t *native_overview[2];
+ /* Optional, per deck 0..3: the channel's overview already made (xz_classic_mixer_fit_native from this
+    native_overview, xz_classic_mixer_fit_wave from this deck's wave). NULL makes it from its source on every draw. */
+ const uint16_t *fitted[4];
  int placeholders;            /* DECK 3 and 4 are not connected: their channels say so (extra may be NULL) */
 };
 struct xz_classic_mixer_rect { int x,y,w,h; };
+/* One channel's overview, 188x34 pixels. A paint of the band resampled all four, about a million and a half
+   instructions of its 3.7 million on the player's processor, thirty times a second, from sources that change with
+   the track (decks 3 and 4) or with stock's own redraw (decks 1 and 2). */
+#define XZ_CLASSIC_FIT_PIXELS (188*34)
+void xz_classic_mixer_fit_native(const uint16_t *overview /* 300x34 */,uint16_t *out,size_t stride);
+void xz_classic_mixer_fit_wave(const struct xz_extra_wave *,uint16_t *out,size_t stride);
 /* Geometry is header-only so touch routing needs no rendering closure. The channels mirror the physical
    mixer, 3 1 2 4, in both four-deck views (decision D3b); DECK VIEW orders only the upper lanes. */
 static inline const unsigned char *xz_classic_mixer_order(void){return xz_deck_layout_order(XZ_LAYOUT_MIXER);}

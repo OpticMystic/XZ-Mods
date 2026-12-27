@@ -2,14 +2,17 @@
 #define _GNU_SOURCE
 #include "native_bridge.h"
 #include "wad_catalog.h"
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <signal.h>
 #include <spawn.h>
 #include <pthread.h>
 #include "../usb_probe.h"
 #include "../games_gate.h"
 #include "../xz_mutex.h"
+#include "../xz_spawn.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -132,11 +135,12 @@ int xz_game_decode(struct xz_game_native *b,int deck,const void *input,uint32_t 
     return active || (b->owned[deck]&bit) ? 1 : 0;
 }
 int xz_doom_bridge_start(void) {
-    int fd=open(XZ_GAME_INPUT_PATH,O_RDWR|O_CREAT|O_NOFOLLOW,0600);
+    int fd=open(XZ_GAME_INPUT_PATH,O_RDWR|O_CREAT|O_NOFOLLOW|O_CLOEXEC,0600);
     struct stat info;
     if(fd<0) return -1;
     if(fstat(fd,&info) || !S_ISREG(info.st_mode) || info.st_uid!=geteuid() ||
-       ftruncate(fd,sizeof(struct xz_game_input))) { close(fd); return -1; }
+       ftruncate(fd,sizeof(struct xz_game_input)) ||
+       posix_fallocate(fd,0,sizeof(struct xz_game_input))!=0) { close(fd); return -1; }
     bridge.input=mmap(NULL,sizeof(*bridge.input),PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);
     close(fd);
     if(bridge.input==MAP_FAILED) { bridge.input=NULL; return -1; }
@@ -155,10 +159,13 @@ int xz_doom_physical_key(void *self,const void *input) {
     unsigned channel=((const unsigned char *)self)[0x26];
     return xz_game_decode(&bridge,channel==1?0:channel==2?1:-1,input,xz_game_milliseconds());
 }
+#ifndef XZ_DOOM_BINARY_PATH
+#define XZ_DOOM_BINARY_PATH "/dev/shm/xz-doom"
+#endif
 static int game_paths(char binary[1024],char wad[1024]) {
     const char *usb=getenv("XZ_MODS_USB");
     if(!usb || usb[0]!='/' || strstr(usb,"..") || strchr(usb,'\n')) return -1;
-    if(snprintf(binary,1024,"/dev/shm/xz-doom")>=1024 ||
+    if(snprintf(binary,1024,"%s",XZ_DOOM_BINARY_PATH)>=1024 ||
        snprintf(wad,1024,"%s/VJTOOLS/doom/doom1.wad",usb)>=1024) return -1;
     if(access(wad,R_OK)) snprintf(wad,1024,"/dev/shm/doom1.wad");
     return 0;
@@ -217,7 +224,36 @@ int xz_doom_launch(void) {
     if(base.chex){args[argc++]="-gameversion";args[argc++]="chex";args[argc++]="-deh";args[argc++]=patch;}
     args[argc++]="-warp";if(family!=XZ_WAD_DOOM2)args[argc++]=episode;args[argc++]=number;
     args[argc++]="-xz-seconds";args[argc++]="0";args[argc]=NULL;
-    pid_t pid; int result=posix_spawn(&pid,binary,NULL,NULL,args,environment);
+    posix_spawn_file_actions_t actions;
+    int actions_ready = !posix_spawn_file_actions_init(&actions), actions_ok = actions_ready;
+    if(actions_ready) {
+        DIR *descriptors = opendir("/proc/self/fd");
+        if(descriptors) {
+            struct dirent *entry;
+            unsigned visited = 0;
+            while((entry = readdir(descriptors)) != NULL) {
+                char *end = NULL;
+                long descriptor = strtol(entry->d_name, &end, 10);
+                if(++visited > 65536u ||
+                   (entry->d_name[0] >= '0' && entry->d_name[0] <= '9' && !*end &&
+                    descriptor >= 3 && descriptor <= INT_MAX && descriptor != dirfd(descriptors) &&
+                    posix_spawn_file_actions_addclose(&actions, (int)descriptor) != 0)) {
+                    actions_ok = 0;
+                    break;
+                }
+            }
+            closedir(descriptors);
+        } else {
+            actions_ok = 0;
+        }
+    }
+    posix_spawnattr_t attributes;
+    int attributes_ready = !posix_spawnattr_init(&attributes);
+    int vfork_ready = attributes_ready && !xz_spawn_without_copy(&attributes);
+    pid_t pid;
+    int result = (actions_ok && vfork_ready) ? posix_spawn(&pid,binary,&actions,&attributes,args,environment) : ENOMEM;
+    if(attributes_ready)posix_spawnattr_destroy(&attributes);
+    if(actions_ready)posix_spawn_file_actions_destroy(&actions);
     free(environment);
     if(!result) { pthread_t thread;
         if(pthread_create(&thread,NULL,reap_game,(void *)(uintptr_t)pid)==0) pthread_detach(thread);

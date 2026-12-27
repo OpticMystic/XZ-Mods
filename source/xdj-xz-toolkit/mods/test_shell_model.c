@@ -14,7 +14,7 @@ void xz_shell_model_diagnostics(const struct xz_shell_model_storage *,uint32_t o
 int xz_shell_model_hot_cue_out(const struct xz_shell_model_storage *,int,int,int32_t *);
 #define K(f) XZ_SHELL_KNOWN(XZ_SHELL_F_##f)
 #define S(f) (1u<<XZ_SHELL_SET_##f)
-enum { FRAME_SIZE=0x26c, SCROLL_MAX=32768, OVERVIEW_MAX=1024, GRID_MAX=4096 };
+enum { FRAME_SIZE=0x26c, SCROLL_MAX=32768, OVERVIEW_MAX=1024, GRID_MAX=XZ_SHELL_GRID_CAP };
 struct region {uint32_t address;size_t size;unsigned char data[8192];};
 static struct region image[32];static unsigned regions;
 static int bump_elapsed; /* each title-record read advances deck 1's elapsed, as playback does */
@@ -122,44 +122,63 @@ static void test_valid_and_input(void){
  assert(m.capabilities==XZ_SHELL_CAP_BROWSE&&m.link_known&&m.link_connected);
  assert(xz_shell_model_caution(s.storage)==0x144);uint32_t diagnostic[4];xz_shell_model_diagnostics(s.storage,diagnostic);
  for(unsigned i=0;i<4;i++)assert(!diagnostic[i]&&guard_reads[i]==1);
+ {int rem[2]={0,0};assert(xz_shell_model_time_modes(read_memory,rem)&&rem[0]==1&&rem[1]==1);
+  assert(!xz_shell_model_time_modes(NULL,rem)&&!xz_shell_model_time_modes(read_memory,NULL));}
  for(int deck=0;deck<2;deck++)for(int cue=0;cue<8;cue++){
   int32_t out=-1;assert(xz_shell_model_hot_cue_out(s.storage,deck,cue,&out));assert(out==(cue&1?500+cue*1000:0));
  }
  assert(xz_shell_model_refresh(&m,s.storage,read_memory,124)==0);
  char original[]="9A";char key[]="8A";struct xz_shell_beat grid[2]={{0,1},{500,2}};
- struct xz_shell_deck input={.known=K(LOADED)|K(PLAYING)|K(KEY)|K(KEY_SHIFT)|K(KEY_ORIGINAL)|K(KEY_SYNC)|K(GRID)|K(BAR_PHASE)|K(SOURCE)|K(ARTIST),
-  .loaded=1,.playing=1,.key_original=original,.key_cents=-23,.key_synced=1,.key=key,.key_matches_master=1,.key_shift=-2,.grid=grid,.grid_count=2,.bar_phase=3};
+ struct xz_shell_deck input={.known=K(LOADED)|K(PLAYING)|K(KEY)|K(KEY_SHIFT)|K(KEY_ORIGINAL)|K(KEY_SYNC)|K(BAR_PHASE)|K(SOURCE)|K(ARTIST),
+  .loaded=1,.playing=1,.platter_held=1,.key_original=original,.key_cents=-23,.key_synced=1,.key=key,.key_matches_master=1,.key_shift=-2,.bar_phase=3};
  xz_shell_model_set_input(s.storage,0,&input,2);xz_shell_model_set_input(s.storage,1,&input,3);
- key[0]='9';original[0]='1';grid[0].ms=999;
+ xz_shell_model_set_grid(s.storage,0,grid,2);xz_shell_model_set_grid(s.storage,1,grid,2);
+ key[0]='9';original[0]='1';
  assert(!xz_shell_model_refresh(&m,s.storage,read_memory,125));
  for(int deck=0;deck<2;deck++){
   const struct xz_shell_deck *d=m.deck+deck;assert((d->known&input.known)==(input.known&~K(ARTIST)));
-  assert(d->loaded&&d->playing&&!strcmp(d->key,"8A")&&d->key_matches_master&&d->key_shift==-2);
+  assert(d->loaded&&d->playing&&d->platter_held&&!strcmp(d->key,"8A")&&d->key_matches_master&&d->key_shift==-2);
   assert(!strcmp(d->key_original,"9A")&&d->key_cents==-23&&d->key_synced);
-  assert(d->grid_count==2&&d->grid[0].ms==0&&d->grid[1].beat_in_bar==2&&d->bar_phase==3);
+  assert((d->known&K(GRID))&&d->grid==grid&&d->grid_count==2&&d->bar_phase==3);
   assert(d->source==(deck?XZ_SHELL_SRC_USB2:XZ_SHELL_SRC_USB1));
  }
+ /* The grid is the caller's and stays until it is replaced, unlike the inputs. */
+ assert(!xz_shell_model_refresh(&m,s.storage,read_memory,126));assert(!m.deck[0].platter_held&&!m.deck[1].platter_held);
+ assert((m.deck[0].known&K(GRID))&&m.deck[0].grid==grid&&m.deck[1].grid==grid);
+ xz_shell_model_set_grid(s.storage,0,NULL,0);xz_shell_model_set_grid(s.storage,1,NULL,0);
  assert(!xz_shell_model_refresh(&m,s.storage,read_memory,126));assert_native(&m);assert(!(m.deck[0].known&(K(KEY_ORIGINAL)|K(KEY_SYNC))));
- input.grid_count=GRID_MAX+1;input.bar_phase=5;input.key=NULL;
+ input.bar_phase=5;input.key=NULL;
  xz_shell_model_set_input(s.storage,0,&input,99);assert(!xz_shell_model_refresh(&m,s.storage,read_memory,127));
- assert(!(m.deck[0].known&(K(KEY)|K(GRID)|K(BAR_PHASE)|K(SOURCE))));
- struct xz_shell_beat *full=calloc(GRID_MAX,sizeof(*full));assert(full);
- for(unsigned i=0;i<GRID_MAX;i++){full[i].ms=(int32_t)(i*500);full[i].beat_in_bar=(uint8_t)(i%4+1);}
+ assert(!(m.deck[0].known&(K(KEY)|K(BAR_PHASE)|K(SOURCE))));
+ struct xz_shell_beat *full=calloc(GRID_MAX+1,sizeof(*full));assert(full);
+ for(unsigned i=0;i<GRID_MAX+1;i++){full[i].ms=(int32_t)(i*500);full[i].beat_in_bar=(uint8_t)(i%4+1);}
  char long_key[32];memset(long_key,'A',31);long_key[31]=0;
- input.known=K(GRID)|K(KEY);input.grid=full;input.grid_count=GRID_MAX;input.key=long_key;
- xz_shell_model_set_input(s.storage,0,&input,0);free(full);
+ input.known=K(KEY);input.key=long_key;
+ xz_shell_model_set_input(s.storage,0,&input,0);xz_shell_model_set_grid(s.storage,0,full,GRID_MAX);
  xz_shell_model_refresh(&m,s.storage,read_memory,128);
  assert(m.deck[0].grid_count==GRID_MAX&&m.deck[0].grid[GRID_MAX-1].ms==(GRID_MAX-1)*500);
  assert(strlen(m.deck[0].key)==31);
+ xz_shell_model_set_grid(s.storage,0,full,GRID_MAX+1);xz_shell_model_refresh(&m,s.storage,read_memory,128);
+ assert(!(m.deck[0].known&K(GRID))&&!m.deck[0].grid&&!m.deck[0].grid_count);
+ xz_shell_model_set_grid(s.storage,2,full,1);xz_shell_model_set_grid(s.storage,-1,full,1);free(full);
  /* Artist and memory cues come in as inputs too, copied. */
  {char artist[16]="Example";struct xz_shell_deck in2={0};
   in2.known=K(ARTIST)|K(MEMORY_CUES);in2.artist=artist;in2.memory_count=2;
-  in2.memory_cue[0]=(struct xz_shell_cue){1,1000,0,0};in2.memory_cue[1]=(struct xz_shell_cue){1,5000,0,1};
+  in2.memory_cue[0]=(struct xz_shell_cue){1,1000,0,0,"Drop"};in2.memory_cue[1]=(struct xz_shell_cue){1,5000,0,1,""};
   xz_shell_model_set_input(s.storage,1,&in2,0);artist[0]='X';
   xz_shell_model_refresh(&m,s.storage,read_memory,129);
   assert((m.deck[1].known&(K(ARTIST)|K(MEMORY_CUES)))==(K(ARTIST)|K(MEMORY_CUES))&&!strcmp(m.deck[1].artist,"Example"));
-  assert(m.deck[1].memory_count==2&&m.deck[1].memory_cue[1].ms==5000&&m.deck[1].memory_cue[1].is_loop);
-  in2.memory_count=99;xz_shell_model_set_input(s.storage,1,&in2,0);xz_shell_model_refresh(&m,s.storage,read_memory,130);
+  assert(m.deck[1].memory_count==2&&!strcmp(m.deck[1].memory_cue[0].comment,"Drop")&&m.deck[1].memory_cue[1].ms==5000&&m.deck[1].memory_cue[1].is_loop&&!m.deck[1].memory_cue[1].comment[0]);
+  /* Un-terminated 64-byte comment with partial trailing UTF-8 and stale unused slots are sanitized on set_input. */
+  memset(in2.memory_cue[0].comment,'Z',sizeof in2.memory_cue[0].comment-2);
+  in2.memory_cue[0].comment[sizeof in2.memory_cue[0].comment-2]=(char)0xe2;
+  in2.memory_cue[0].comment[sizeof in2.memory_cue[0].comment-1]=(char)0x80;
+  strcpy(in2.memory_cue[1].comment,"Stale");
+  in2.memory_count=1;
+  xz_shell_model_set_input(s.storage,1,&in2,0);xz_shell_model_refresh(&m,s.storage,read_memory,130);
+  assert((m.deck[1].known&K(MEMORY_CUES))&&m.deck[1].memory_count==1&&strlen(m.deck[1].memory_cue[0].comment)==XZ_SHELL_CUE_COMMENT-2);
+  assert(!m.deck[1].memory_cue[1].set&&!m.deck[1].memory_cue[1].comment[0]);
+  in2.memory_count=99;xz_shell_model_set_input(s.storage,1,&in2,0);xz_shell_model_refresh(&m,s.storage,read_memory,131);
   assert(!(m.deck[1].known&K(MEMORY_CUES)));}
  /* ON AIR comes in as an input (the runtime reads stock's mixer state): on, then off, each known. */
  {struct xz_shell_deck in3={0};in3.known=K(ON_AIR);in3.on_air=1;
@@ -310,6 +329,9 @@ static void test_invalid_data(void){
  xz_shell_model_refresh(&m,s.storage,read_memory,0);assert(!(m.deck[0].known&(K(TOTAL)|K(BPM)|K(LOOP)|K(HOT_CUES))));
  int32_t out=0;assert(!xz_shell_model_hot_cue_out(s.storage,0,0,&out));
  fixture();put32(0x3201088+0x8c*2,0x100);*at(frame(1)+0x2e,1)=0x80;
+ {int rem[2]={-1,-1};assert(xz_shell_model_time_modes(read_memory,rem)&&rem[0]==1&&rem[1]==0);
+  put32(0x3201088+0x8c*2,0x102);assert(!xz_shell_model_time_modes(read_memory,rem));
+  put32(0x3201088+0x8c*2,0x100);}
  xz_shell_model_refresh(&m,s.storage,read_memory,0);assert(m.deck[1].time_mode==XZ_SHELL_TIME_ELAPSED);
  assert(!(m.settings.known&(S(TIME_MODE)|S(AUTO_CUE))));
  assert((m.deck[0].known&K(AUTO_CUE))&&m.deck[0].auto_cue);

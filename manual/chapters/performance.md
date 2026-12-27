@@ -188,7 +188,7 @@ If KEY SYNC cannot work, a notice or the deck's key display shows why for a few 
 | MASTER CHANGED / RETRY KEY SYNC, TRACK CHANGED / RETRY KEY CONTROL | The master or the track changed before the key moved. Press again. |
 | KEY SHIFT REFUSED: AUDIO LOAD TOO HIGH | Measured audio work leaves too little headroom for a new shift. Existing shifts keep running. Check SYSTEM READOUT and retry when the load falls. |
 | SHIFT OUT OF RANGE, KEY RANGE IS -12 TO +12 SEMITONES | The key that fits is further away than the deck can shift. |
-| EMERGENCY LOOP / LOAD NEXT TRACK | The deck lost its track and loops. Load another track first. |
+| EMERGENCY LOOP / LOAD NEXT TRACK | The deck lost its track, for example because its stick was pulled, and repeats its last four beats. Load another track. |
 
 ### The KEYS page
 

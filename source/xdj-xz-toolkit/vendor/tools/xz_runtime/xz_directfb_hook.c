@@ -12,6 +12,7 @@
 #include <linux/fb.h>
 #include <pthread.h>
 #include "../../../mods/xz_mutex.h"
+#include "../../../mods/xz_wake.h"
 #include <sched.h>
 #include <stdarg.h>
 #include <sys/ioctl.h>
@@ -95,6 +96,7 @@ static ReadFn original_read;
 static WriteFn original_write;
 static IoctlFn original_ioctl;
 static FlipFn original_primary_flip;
+static DFBResult (*original_primary_blit)(IDirectFBSurface *, IDirectFBSurface *, const DFBRectangle *, int, int);
 typedef DFBResult (*SurfaceColorFn)(IDirectFBSurface *,uint8_t,uint8_t,uint8_t,uint8_t);
 typedef DFBResult (*SurfaceStringFn)(IDirectFBSurface *,const char *,int,int,int,DFBSurfaceTextFlags);
 static SurfaceColorFn original_surface_color, original_surface_clear;
@@ -115,6 +117,10 @@ static volatile uint32_t framebuffer_present_count;
 enum { VSYNC_PROBING, VSYNC_LOCKED, VSYNC_UNAVAILABLE };
 static volatile uint32_t vsync_state = VSYNC_UNAVAILABLE;
 static volatile uint32_t vsync_count;            /* blanks in the current stats window */
+/* The display threads' rest in CLASSIC (display_rest_note): 1 while the vsync waiter stays out of the ioctl, written by
+ * the presenter alone, and the presenter's looks for an overlay in the current stats window. */
+static uint32_t display_rest;
+static volatile uint32_t display_rest_polls;
 static volatile uint32_t present_late_count;     /* present intervals over 20 ms in the window */
 static volatile uint32_t present_timer_ticks;    /* presenter ticks paced by the timer, not a blank */
 static volatile uint32_t present_missed_vsync;   /* blanks that passed between two presents beyond the first */
@@ -124,6 +130,51 @@ static volatile uint32_t present_skipped;        /* ticks with the overlay up bu
  * crossing show the previous frame for that refresh (xz_present_admit.h, the panel model and the bound). 0 restores
  * the old wait. */
 #include "xz_present_admit.h"
+#include "xz_classic_flip.h"
+#include "xz_classic_compose.h"
+#include "xz_classic_pace.h"
+/* Stock interface thread only (compose_thread: the first thread that flips in CLASSIC). */
+static struct xz_classic_compose classic_compose;
+static struct xz_classic_pace classic_pace;
+static pthread_t compose_thread;
+static int compose_thread_known;
+/* The panel shows something other than stock's flips (a presenter copied into the scan-out, or a stock flip was
+ * held back): CLASSIC's next flip publishes the whole surface once. */
+static uint32_t classic_front_stale = 1;
+static volatile uint32_t classic_paints, classic_patches, classic_restores; /* in the stats window */
+static volatile uint32_t classic_touched; /* of classic_paints: stock's region reached a painted control */
+static volatile uint32_t classic_whole;   /* stock flips of its whole surface: a redraw of the whole screen */
+/* Stock flips that lay inside a rectangle the mods own (the four-deck band, a DECK 3/4 half): dropped, with no paint
+ * and no copy; and those cut down to the part outside one. Before 2026-12-26 each was a classic_touched paint. */
+static volatile uint32_t classic_hidden, classic_clipped;
+/* The time stock's own flips took in the stats window, and the longest: its wait for the blank and for the
+ * framebuffer's lock (vsync_waiter holds that lock before every blank) are inside it; the mods' paints are not. */
+static volatile uint32_t classic_flip_us, classic_flip_max_us;
+static void classic_flip_cost(uint64_t began, uint64_t ended) {
+    if (ended < began || ended - began >= 1000000u) return; /* a wall-clock step */
+    uint32_t took = (uint32_t)(ended - began);
+    __atomic_fetch_add(&classic_flip_us, took, __ATOMIC_RELAXED);
+    if (took > __atomic_load_n(&classic_flip_max_us, __ATOMIC_RELAXED)) __atomic_store_n(&classic_flip_max_us, took, __ATOMIC_RELAXED);
+}
+/* What CLASSIC's paints cost the stock interface thread in the stats window: the time from the capture to the
+ * painted rectangles (surface lock, the mods' render, unlock) plus the flips of the mods' own rectangles; and the
+ * longest one. Stock's own flip is not counted. */
+static volatile uint32_t classic_paint_us, classic_paint_max_us;
+static uint64_t monotonic_us(void);
+static void classic_paint_cost(uint64_t began, uint64_t ended) {
+    if (ended < began || ended - began >= 1000000u) return; /* a wall-clock step */
+    uint32_t took = (uint32_t)(ended - began);
+    __atomic_fetch_add(&classic_paint_us, took, __ATOMIC_RELAXED);
+    if (took > __atomic_load_n(&classic_paint_max_us, __ATOMIC_RELAXED)) __atomic_store_n(&classic_paint_max_us, took, __ATOMIC_RELAXED);
+}
+/* wallclock_ms of the last touch event, 0 none: CLASSIC repaints its controls at the short period for a while after
+ * one (xz_classic_flip.h). Written by whichever thread reads the event, read by the stock interface thread. */
+static uint32_t classic_input_ms;
+static uint32_t wallclock_ms(void);
+static void classic_input_seen(void) {
+    uint32_t now = wallclock_ms();
+    __atomic_store_n(&classic_input_ms, now ? now : 1u, __ATOMIC_RELEASE);
+}
 static uint32_t present_late_limit_us = XZ_PRESENT_LATE_DEFAULT_US;
 static volatile uint32_t present_late_admitted;  /* frames copied after their blank in the window */
 static volatile uint32_t present_late_admit_max_us;
@@ -139,6 +190,7 @@ static uint32_t stock_frame_floor_us = XZ_STOCK_FRAME_FLOOR_US;
 static uint64_t monotonic_us(void);
 static uint64_t stock_rested_us;          /* stock interface thread only: when it last slept here */
 static volatile uint32_t stock_breaths;   /* rests taken from the event loop in the stats window */
+static volatile uint32_t stock_breaths_spared; /* rests not taken there because stock was publishing CLASSIC frames */
 static void stock_frame_pace(void) {
     static uint64_t previous; /* stock interface thread only */
     uint32_t floor = __atomic_load_n(&stock_frame_floor_us, __ATOMIC_ACQUIRE);
@@ -148,13 +200,41 @@ static void stock_frame_pace(void) {
     usleep((useconds_t)wait);
     previous = stock_rested_us = monotonic_us();
 }
+static int overlay_is_active(void);
+static uint32_t dp_state_atomic;
+static struct xz_wake overlay_wake;
+static uint32_t overlay_wake_seen;
+static void overlay_wake_threads(void) {
+    xz_wake_set(&overlay_wake);
+}
+static __attribute__((unused)) void overlay_wait_quiesce(unsigned ms) {
+    uint32_t ticket = xz_wake_ticket(&overlay_wake);
+    if (xz_display_threads_quiesce(overlay_is_active(), (int)__atomic_load_n(&dp_state_atomic, __ATOMIC_ACQUIRE)))
+        xz_wake_wait(&overlay_wake, ticket, ms);
+}
 /* Pacing above only runs when the stock thread draws a frame. If it loops through its event dispatch without
  * drawing (for example while it waits on a device removal), this gives the core 1 ms in every 20 ms so kernel
- * work for that core still runs. The runtime calls it from the stock event hook. */
+ * work for that core still runs. The runtime calls it from the stock event hook.
+ *
+ * Not while stock publishes its own frames in CLASSIC. There its flips reach DirectFB and it keeps its own frame
+ * clock, as the unmodded player does; stock_frame_pace never runs (classic_primary_flip returns before it), so
+ * stock_rested_us never moved and this slept 1 ms in every 20 ms of every CLASSIC frame, about 47 times a second,
+ * before the event stock was about to handle: a sleep the unmodded player does not take, on the thread that draws
+ * the waveform. A stock thread that stops publishing (the loop this is for) is rested again XZ_STOCK_BREATH_FLIP_MS
+ * after its last flip. */
+#ifndef XZ_STOCK_BREATH_FLIP_MS
+#define XZ_STOCK_BREATH_FLIP_MS 100u
+#endif
+static uint32_t stock_flipped_ms; /* stock interface thread only: its last CLASSIC flip (wallclock_ms), 0 none */
 void xz_stock_breath(void) {
     if (!__atomic_load_n(&stock_frame_floor_us, __ATOMIC_ACQUIRE)) return;
     uint64_t now = monotonic_us();
     if (now >= stock_rested_us && now - stock_rested_us < 20000u) return;
+    /* monotonic_us and wallclock_ms read the same clock: this is wallclock_ms() without a second call. */
+    if (stock_flipped_ms && (uint32_t)((uint32_t)(now / 1000u) - stock_flipped_ms) < XZ_STOCK_BREATH_FLIP_MS) {
+        stock_breaths_spared += 1;
+        return;
+    }
     usleep(1000);
     stock_rested_us = monotonic_us();
     stock_breaths += 1;
@@ -197,7 +277,17 @@ static xz_mods_native_color_fn_v1 mods_native_color;
 static xz_mods_native_surface_color_fn_v1 mods_native_surface_color;
 static xz_mods_native_style_fn_v1 mods_native_style;
 static xz_mods_full_frame_fn_v1 mods_full_frame;
+static xz_mods_overlay_rects_fn_v1 mods_overlay_rects;
+static xz_mods_overlay_wave_fn_v1 mods_overlay_wave;
+static xz_mods_overlay_owned_fn_v1 mods_overlay_owned;
 static unsigned (*mods_stock_counter_mask)(void);
+/* Optional counters the mods keep of their work on the stock interface thread in CLASSIC (ui_runtime.c
+ * xz_mods_classic_cost_v1, ui/native_wave_runtime.c xz_native_wave_cost_v1): read here, for the stats line only. */
+static uint32_t *mods_classic_cost, *mods_wave_cost;
+static uint32_t *mods_master_cost; /* mods_classic_cost when it also has words 7 and 8 (mods_bridge.h) */
+static uint32_t *mods_hold_cost;   /* and words 9 and 10 */
+static uint32_t *mods_native_cost, *mods_sync_cost; /* xz_classic_native_cost_v1, xz_mods_sync_poll_v1 */
+static uint32_t *mods_scroll_cost, *mods_band_cost, *mods_stock_columns; /* xz_layered_wave_proof_v1, xz_classic_band_cost_v1, xz_layered_stock_columns_v1 */
 static void (*mods_native_frame)(const uint16_t *,uint32_t,uint32_t,uint32_t);
 static xz_network_address_fn_v1 mods_network_address;
 static int (*mods_game_active)(void);
@@ -381,7 +471,25 @@ static void resolve_mods_bridge(void) {
     mods_native_surface_color = (xz_mods_native_surface_color_fn_v1)dlsym(RTLD_DEFAULT, "xz_mods_native_surface_color_v1");
     mods_native_style = (xz_mods_native_style_fn_v1)dlsym(RTLD_DEFAULT, "xz_mods_native_style_v1");
     mods_full_frame = (xz_mods_full_frame_fn_v1)dlsym(RTLD_DEFAULT, "xz_mods_full_frame_v1");
+    mods_overlay_rects = (xz_mods_overlay_rects_fn_v1)dlsym(RTLD_DEFAULT, "xz_mods_overlay_rects_v1");
+    mods_overlay_wave = (xz_mods_overlay_wave_fn_v1)dlsym(RTLD_DEFAULT, "xz_mods_overlay_wave_v1");
+    mods_overlay_owned = (xz_mods_overlay_owned_fn_v1)dlsym(RTLD_DEFAULT, "xz_mods_overlay_owned_v1");
     mods_stock_counter_mask=(unsigned(*)(void))dlsym(RTLD_DEFAULT,"xz_mods_stock_counter_mask_v1");
+    mods_classic_cost = (uint32_t *)dlsym(RTLD_DEFAULT, "xz_mods_classic_cost_v1");
+    if (mods_classic_cost && (mods_classic_cost[0] != 1u || mods_classic_cost[1] < 7u)) mods_classic_cost = NULL;
+    mods_master_cost = mods_classic_cost && mods_classic_cost[1] >= 9u ? mods_classic_cost : NULL;
+    mods_hold_cost = mods_classic_cost && mods_classic_cost[1] >= 11u ? mods_classic_cost : NULL;
+    mods_wave_cost = (uint32_t *)dlsym(RTLD_DEFAULT, "xz_native_wave_cost_v1");
+    if (mods_wave_cost && mods_wave_cost[0] != 1u) mods_wave_cost = NULL;
+    mods_native_cost = (uint32_t *)dlsym(RTLD_DEFAULT, "xz_classic_native_cost_v1");
+    if (mods_native_cost && mods_native_cost[0] != 1u) mods_native_cost = NULL;
+    mods_sync_cost = (uint32_t *)dlsym(RTLD_DEFAULT, "xz_mods_sync_poll_v1");
+    if (mods_sync_cost && mods_sync_cost[0] != 1u) mods_sync_cost = NULL;
+    mods_scroll_cost = (uint32_t *)dlsym(RTLD_DEFAULT, "xz_layered_wave_proof_v1");
+    if (mods_scroll_cost && mods_scroll_cost[0] != 2u) mods_scroll_cost = NULL;
+    mods_band_cost = (uint32_t *)dlsym(RTLD_DEFAULT, "xz_classic_band_cost_v1");
+    if (mods_band_cost && mods_band_cost[0] != 1u) mods_band_cost = NULL;
+    mods_stock_columns = (uint32_t *)dlsym(RTLD_DEFAULT, "xz_layered_stock_columns_v1");
     mods_native_frame=(void(*)(const uint16_t*,uint32_t,uint32_t,uint32_t))dlsym(RTLD_DEFAULT,"xz_mods_native_frame_v1");
     mods_network_address = (xz_network_address_fn_v1)dlsym(RTLD_DEFAULT, "xz_mods_network_address_v1");
 }
@@ -520,6 +628,7 @@ ssize_t read(int fd, void *buffer, size_t count) {
     }
     if (fd == raw_touch_fd && result >= 6) {
         const uint8_t *report=(const uint8_t *)buffer;
+        classic_input_seen();
         uint32_t flags=(uint32_t)report[0]|(uint32_t)report[1]<<8;
         __atomic_add_fetch(&xz_touch_ingress_proof_v1[2],1,__ATOMIC_RELAXED);
         __atomic_or_fetch(&xz_touch_ingress_proof_v1[3],flags,__ATOMIC_RELAXED);
@@ -583,9 +692,12 @@ ssize_t write(int fd, const void *buffer, size_t count) {
     return original_write(fd, buffer, count);
 }
 
+static volatile uint32_t vsync_fb_pan_epoch;
+
 int ioctl(int fd, unsigned long request, ...) {
     va_list args;
     void *argument;
+    int rc;
     if (!original_ioctl) original_ioctl = (IoctlFn)dlsym(RTLD_NEXT, "ioctl");
     va_start(args, request);
     argument = va_arg(args, void *);
@@ -615,13 +727,26 @@ int ioctl(int fd, unsigned long request, ...) {
     if (vsync_fb_fd >= 0 && fd != vsync_fb_fd && ((request >> 8) & 0xfful) == (unsigned long)'F') {
         __atomic_add_fetch(&xz_vsync_diag_v1[11], 1u, __ATOMIC_RELAXED);
     }
-    return original_ioctl(fd, request, argument);
+    rc = original_ioctl(fd, request, argument);
+    if (rc == 0 && (request == FBIOPAN_DISPLAY || request == FBIOPUT_VSCREENINFO)) {
+        __atomic_add_fetch(&vsync_fb_pan_epoch, 1u, __ATOMIC_RELEASE);
+    }
+    return rc;
 }
 
+/* A running counter of the mods' since the last stats line. Statistics writer only (one thread at a time: the
+ * stock interface thread in CLASSIC, the presenter otherwise; a line from both in one window only skews a count). */
+static uint32_t classic_cost_window(const uint32_t *counters, unsigned word, unsigned slot) {
+    static uint32_t before[23];
+    if (!counters) return 0;
+    uint32_t value = __atomic_load_n(&counters[word], __ATOMIC_RELAXED), delta = value - before[slot];
+    before[slot] = value;
+    return delta;
+}
 static void write_runtime_stats_if_due(void) {
     struct timeval now;
     long elapsed_ms;
-    char line[512];
+    char line[1408]; /* as xz_display_reports.h: a line the queue cannot hold is dropped */
     int length;
     int fd;
     gettimeofday(&now, NULL);
@@ -635,7 +760,7 @@ static void write_runtime_stats_if_due(void) {
     length = snprintf(
         line,
         sizeof(line),
-        "window_ms=%ld flip_hz=%.1f framebuffer_present_hz=%.1f present_interval_min_ms=%.2f present_interval_max_ms=%.2f preview_draw_hz=%.1f preview_frame_hz=%.1f filmstrip_draw_hz=%.1f tick_hz=%.1f preview=%ux%u asset=%ux%u scroll=%.2f vsync=%s vsync_hz=%.1f present_late=%u timer_ticks=%u missed_vsync=%u present_skipped=%u present_hist=%u/%u/%u/%u/%u late_admitted=%u late_admit_max_us=%u late_limit_us=%u stock_floor_us=%u stock_breaths=%u\n",
+        "window_ms=%ld flip_hz=%.1f framebuffer_present_hz=%.1f present_interval_min_ms=%.2f present_interval_max_ms=%.2f preview_draw_hz=%.1f preview_frame_hz=%.1f filmstrip_draw_hz=%.1f tick_hz=%.1f preview=%ux%u asset=%ux%u scroll=%.2f vsync=%s vsync_hz=%.1f present_late=%u timer_ticks=%u missed_vsync=%u present_skipped=%u present_hist=%u/%u/%u/%u/%u late_admitted=%u late_admit_max_us=%u late_limit_us=%u stock_floor_us=%u stock_breaths=%u classic_paints=%u classic_patches=%u classic_restores=%u classic_touched=%u classic_paint_us=%u classic_paint_max_us=%u classic_wave=%u/%u/%u/%u classic_refresh=%u/%u/%u/%u/%u classic_master=%u/%u classic_hold=%u/%u classic_whole=%u classic_flip=%u/%u classic_hidden=%u/%u breaths_spared=%u display_rest=%u/%u classic_native=%u/%u sync_poll=%u/%u/%u classic_pace=%u/%u/%u/%u classic_work=%u/%u/%u classic_scroll=%u/%u classic_band=%u/%u/%u stock_columns=%u classic_under=%u/%u/%u\n",
         elapsed_ms,
         (double)flip_count * 1000.0 / (double)elapsed_ms,
         (double)framebuffer_present_count * 1000.0 / (double)elapsed_ms,
@@ -658,7 +783,36 @@ static void write_runtime_stats_if_due(void) {
         present_skipped,
         present_hist[0], present_hist[1], present_hist[2], present_hist[3], present_hist[4],
         present_late_admitted, present_late_admit_max_us, __atomic_load_n(&present_late_limit_us, __ATOMIC_ACQUIRE),
-        __atomic_load_n(&stock_frame_floor_us, __ATOMIC_ACQUIRE), stock_breaths
+        __atomic_load_n(&stock_frame_floor_us, __ATOMIC_ACQUIRE), stock_breaths,
+        __atomic_exchange_n(&classic_paints, 0u, __ATOMIC_RELAXED),
+        __atomic_exchange_n(&classic_patches, 0u, __ATOMIC_RELAXED),
+        __atomic_exchange_n(&classic_restores, 0u, __ATOMIC_RELAXED),
+        __atomic_exchange_n(&classic_touched, 0u, __ATOMIC_RELAXED),
+        __atomic_exchange_n(&classic_paint_us, 0u, __ATOMIC_RELAXED),
+        __atomic_exchange_n(&classic_paint_max_us, 0u, __ATOMIC_RELAXED),
+        classic_cost_window(mods_wave_cost, 1u, 0), classic_cost_window(mods_wave_cost, 2u, 1),
+        mods_wave_cost ? __atomic_exchange_n(&mods_wave_cost[3], 0u, __ATOMIC_RELAXED) : 0u,
+        classic_cost_window(mods_wave_cost, 4u, 7),
+        classic_cost_window(mods_classic_cost, 2u, 2), classic_cost_window(mods_classic_cost, 3u, 3),
+        classic_cost_window(mods_classic_cost, 4u, 4), classic_cost_window(mods_classic_cost, 5u, 5),
+        classic_cost_window(mods_classic_cost, 6u, 6),
+        classic_cost_window(mods_master_cost, 7u, 8), classic_cost_window(mods_master_cost, 8u, 9),
+        classic_cost_window(mods_hold_cost, 9u, 10), classic_cost_window(mods_hold_cost, 10u, 11),
+        __atomic_exchange_n(&classic_whole, 0u, __ATOMIC_RELAXED),
+        __atomic_exchange_n(&classic_flip_us, 0u, __ATOMIC_RELAXED),
+        __atomic_exchange_n(&classic_flip_max_us, 0u, __ATOMIC_RELAXED),
+        __atomic_exchange_n(&classic_hidden, 0u, __ATOMIC_RELAXED),
+        __atomic_exchange_n(&classic_clipped, 0u, __ATOMIC_RELAXED),
+        stock_breaths_spared,
+        __atomic_load_n(&display_rest, __ATOMIC_ACQUIRE), display_rest_polls,
+        classic_cost_window(mods_native_cost, 1u, 12), classic_cost_window(mods_native_cost, 2u, 13),
+        classic_cost_window(mods_sync_cost, 1u, 14), classic_cost_window(mods_sync_cost, 2u, 15), classic_cost_window(mods_sync_cost, 3u, 16),
+        classic_pace.frames[0], classic_pace.frames[1], classic_pace.frames[2], classic_pace.frames[3],
+        classic_pace.work_us, classic_pace.work_max_us, classic_pace.cpu_us,
+        classic_cost_window(mods_scroll_cost, 7u, 17), classic_cost_window(mods_scroll_cost, 8u, 18),
+        classic_cost_window(mods_band_cost, 1u, 19), classic_cost_window(mods_band_cost, 2u, 20), classic_cost_window(mods_band_cost, 3u, 21),
+        classic_cost_window(mods_stock_columns, 0u, 22),
+        classic_compose.blits, classic_compose.pixels / 1000u, classic_compose.replays
     );
     if (length < 0) return;
     if ((size_t)length >= sizeof(line)) length = (int)sizeof(line) - 1;
@@ -680,6 +834,10 @@ static void write_runtime_stats_if_due(void) {
     present_late_admitted = 0;
     present_late_admit_max_us = 0;
     stock_breaths = 0;
+    stock_breaths_spared = 0;
+    display_rest_polls = 0;
+    xz_pace_window(&classic_pace);
+    classic_compose.blits = classic_compose.pixels = classic_compose.replays = 0;
     memset((void *)present_hist, 0, sizeof(present_hist));
     present_interval_min_ms = 0.0f;
     present_interval_max_ms = 0.0f;
@@ -736,6 +894,7 @@ static void publish_filmstrip_content(void) {
 static void mark_overlay_activity(void) {
     uint32_t stamp = wallclock_ms();
     last_activity_ms = stamp ? stamp : 1u;
+    overlay_wake_threads();
 }
 
 static int vj_overlay_is_active(void) {
@@ -835,7 +994,7 @@ static const uint8_t *composite_for_present(struct preparation_budget *budget, u
     if (mods_render && mods_full_frame && mods_full_frame()) {
         if (budget) budget->render_calls++;
         if (render_mods(mods_present_frame, 800, 480, 800)) return (const uint8_t *)mods_present_frame;
-        if (dp_render_request.token || mods_panel_visible()) return NULL;
+        if (dp_render_request.token || mods_panel_visible() || !vj_overlay_is_active()) return NULL;
     }
     if(dp_render_request.token)return NULL;
     /* Restore from RAW before current overlays, clearing moved/expired pixels.
@@ -1100,6 +1259,50 @@ static void display_home(int *cpu, int *priority) {
     if (core && core[0] >= '0' && core[0] <= '2' && !core[1]) *cpu = core[0] - '0';
     if (level) { long value = strtol(level, NULL, 10); if (value >= 1 && value <= 40) *priority = (int)value; }
 }
+/* ---- the display threads rest while stock publishes CLASSIC ----
+ * With no overlay up (no MODERN, MODS, game or VJ picture) the presenter shows nothing and nobody asks when the next
+ * blank is, yet until 2026-12-26 both threads ran for every blank there, above the stock interface thread (RR 24) on
+ * its own core: the waiter (FIFO 27) woke twice and sat in the vsync ioctl for the last 4 ms before every blank, the
+ * presenter (FIFO 26) woke once. The kernel holds the framebuffer's lock for that whole ioctl, so a stock flip that
+ * needs the lock in those 4 ms (a quarter of the time) slept until the blank, and one that then waits for a blank
+ * itself had just missed it and slept a whole refresh more. A CLASSIC frame has several flips; the unmodded player
+ * has no such neighbour.
+ *  - After XZ_DISPLAY_REST_AFTER_MS without an overlay the presenter parks the waiter outside the ioctl (xz_wake.h;
+ *    no condition variable) and only looks every XZ_DISPLAY_REST_POLL_US whether an overlay is up.
+ *  - An overlay ends the rest: the waiter goes straight into the ioctl and the presenter waits for the first blank it
+ *    reports. Opening MODS or MODERN from CLASSIC starts at most one poll later than it did; from the first blank on
+ *    everything is as before. The proven cadence and its period are kept, the old blank is forgotten, so nothing
+ *    counts the rest as missed blanks or runs a timeline across it.
+ * Not before the cadence is proven at boot, and not while the opt-in pipeline runs. */
+#ifndef XZ_DISPLAY_REST_AFTER_MS
+#define XZ_DISPLAY_REST_AFTER_MS 500u
+#endif
+#ifndef XZ_DISPLAY_REST_POLL_US
+#define XZ_DISPLAY_REST_POLL_US 33000u
+#endif
+static uint32_t display_idle_ms;             /* presenter only: when it last saw an overlay go, 0 while one is up */
+static struct xz_wake display_wake;          /* the presenter ends the rest: the waiter may enter the ioctl again */
+/* The waiter, between blanks: 1 when it was parked, so what it remembers of the last blank is void. */
+static int vsync_waiter_rests(void) {
+    if (!__atomic_load_n(&display_rest, __ATOMIC_ACQUIRE)) return 0;
+    pthread_mutex_lock(&vsync_mutex);
+    vsync_last_us = vsync_last_mono_us = 0; /* no timeline: xz_receiver_next_present_us_v1 answers 0 */
+    pthread_mutex_unlock(&vsync_mutex);
+    for (;;) {
+        uint32_t ticket = xz_wake_ticket(&display_wake);
+        if (!__atomic_load_n(&display_rest, __ATOMIC_ACQUIRE)) break;
+        xz_wake_wait(&display_wake, ticket, 1000);
+    }
+    return 1;
+}
+/* The presenter, after each look at the overlay in its loop. */
+static void display_rest_note(int overlay, uint32_t now_ms, int busy) {
+    if (!xz_display_threads_quiesce(overlay, busy)) { display_idle_ms = 0; return; }
+    if (!display_idle_ms) { display_idle_ms = now_ms ? now_ms : 1u; return; }
+    if ((uint32_t)(now_ms - display_idle_ms) < XZ_DISPLAY_REST_AFTER_MS ||
+        __atomic_load_n(&vsync_state, __ATOMIC_ACQUIRE) == VSYNC_PROBING) return;
+    __atomic_store_n(&display_rest, 1u, __ATOMIC_RELEASE);
+}
 /* How long before the expected blank the waiter enters the ioctl (and takes the framebuffer lock). */
 #define XZ_VSYNC_LOCK_WINDOW_US 4000u
 static void *vsync_waiter(void *argument) {
@@ -1123,6 +1326,7 @@ static void *vsync_waiter(void *argument) {
         if(requested!=__atomic_load_n(&dp_waiter_applied,__ATOMIC_ACQUIRE)){
             __atomic_store_n(&dp_waiter_applied,dp_set_cpu(requested)?requested:UINT32_MAX,__ATOMIC_RELEASE);
         }
+        if (vsync_waiter_rests()) { last = last_mono = 0; instant = 0; }
         /* The kernel holds the framebuffer's lock for the whole of this ioctl. Sitting in it back to back kept
          * the lock about 97% of the time, and this thread took it again before a waiter could run: a stock
          * flip from the interface thread (same core, lower priority) then never got it. Seen on the unit: one
@@ -1243,7 +1447,7 @@ __attribute__((visibility("default"))) uint64_t xz_receiver_next_present_us_v1(v
         at = vsync_last_us;
         target_sequence = vsync_sequence; target_period = (uint32_t)period;
         pthread_mutex_unlock(&vsync_mutex);
-        if (at) while (at <= now) { at += period; target_sequence++; }
+        at = xz_next_present_project(at, now, period, &target_sequence);
     } else {
         at = timer_next_us;
         if (at && at < now) at = now;
@@ -1258,6 +1462,21 @@ static uint64_t presenter_last_blank_us;     /* presenter only: wall timestamp o
 static uint64_t presenter_last_blank_mono_us;/* presenter only: mono timestamp of last presented logical blank */
 static uint32_t presenter_flywheel_run;      /* presenter only: consecutive missed-IRQ flywheel bridges */
 static int dp_state;
+/* The presenter at rest: 1 while no overlay is up, after one poll's sleep. When one is, the waiter runs again and the
+ * presenter keeps no blank from before the rest: the next one it returns for is the first the waiter reports. */
+static int display_resting(void) {
+    if (!__atomic_load_n(&display_rest, __ATOMIC_ACQUIRE)) return 0;
+    usleep(XZ_DISPLAY_REST_POLL_US);
+    display_rest_polls += 1;
+    if (!overlay_is_active()) return 1;
+    presenter_last_blank_us = presenter_last_blank_mono_us = 0;
+    presenter_flywheel_run = 0;
+    presenter_admitted_sequence = __atomic_load_n(&vsync_sequence, __ATOMIC_ACQUIRE);
+    display_idle_ms = 0;
+    __atomic_store_n(&display_rest, 0u, __ATOMIC_RELEASE);
+    xz_wake_set(&display_wake);
+    return 0;
+}
 static void presenter_wait(uint64_t *deadline_us) {
     dp_blank.valid=0;
     xz_pt_wait_entry();
@@ -1399,6 +1618,11 @@ static void presenter_wait(uint64_t *deadline_us) {
     xz_pt_wait_exit(1);
 }
 
+static inline void dp_set_state(int s) {
+    dp_state = s;
+    __atomic_store_n(&dp_state_atomic, (uint32_t)s, __ATOMIC_RELEASE);
+}
+
 #include "xz_display_pipeline_worker.h"
 #include "xz_pipeline_timing.h"
 #include "xz_display_pipeline_consumer.h"
@@ -1445,6 +1669,13 @@ static void *framebuffer_presenter(void *unused) {
         log_line("ERROR framebuffer presenter mmap failed");
         return NULL;
     }
+    uint8_t *scanout = mapping;
+    if ((uint64_t)var.xoffset * 2u + 1600u <= (uint64_t)fix.line_length &&
+        ((uint64_t)var.yoffset + 480u) * (uint64_t)fix.line_length <= (uint64_t)fix.smem_len) {
+        scanout = mapping + (size_t)var.yoffset * (size_t)fix.line_length + (size_t)var.xoffset * 2u;
+    }
+    int was_overlay = 0;
+    uint32_t seen_pan_epoch = __atomic_load_n(&vsync_fb_pan_epoch, __ATOMIC_ACQUIRE);
     log_line("FRAMEBUFFER_BG_SCANOUT_PRESENTER_STARTED target_hz=60 mode=800x480x1");
     __atomic_store_n(&overlay_file_enabled, access("/tmp/xz_overlay_enabled", F_OK) == 0, __ATOMIC_RELEASE);
     if (xz_frame_copy_initialize()) log_line("FRAME_COPY_LIBC_READY aligned RGB565 buffer");
@@ -1463,13 +1694,42 @@ static void *framebuffer_presenter(void *unused) {
     uint64_t prepare_total = 0, prepare_max = 0, raw_total = 0, raw_max = 0;
     unsigned budget_samples = 0, copy_samples = 0, compose_samples = 0, render_attempts = 0, raw_patches = 0;
     for (;;) {
+        if (!dp_state && __atomic_load_n(&display_rest, __ATOMIC_ACQUIRE)) {
+            was_overlay = 0;
+            prepared = NULL;
+            deadline_us = 0;
+            xz_pt_cancel();
+            write_runtime_stats_if_due();
+        }
+        if (!dp_state && display_resting()) { presented_sequence = 0; continue; }
         if(dp_state){xz_pt_enabled=0;xz_pt_capture=0;xz_pt_cancel();__atomic_store_n(&xz_present_timing_control_v1[2],0u,__ATOMIC_RELEASE);}
         else xz_pt_begin();
         presenter_wait(&deadline_us);
         int overlay_enabled = overlay_is_active();
+        display_rest_note(overlay_enabled, wallclock_ms(), dp_state || xz_dp_load(&dp_waiter_requested) != xz_dp_load(&dp_waiter_applied));
+        if (!overlay_enabled) {
+            was_overlay = 0;
+        } else {
+            uint32_t pan_epoch = __atomic_load_n(&vsync_fb_pan_epoch, __ATOMIC_ACQUIRE);
+            if (!was_overlay || pan_epoch != seen_pan_epoch) {
+                struct fb_var_screeninfo cur_var;
+                int vrc = original_ioctl ? original_ioctl(fd, FBIOGET_VSCREENINFO, &cur_var)
+                                         : ioctl(fd, FBIOGET_VSCREENINFO, &cur_var);
+                if (vrc == 0) {
+                    var = cur_var;
+                    if ((uint64_t)var.xoffset * 2u + 1600u <= (uint64_t)fix.line_length &&
+                        ((uint64_t)var.yoffset + 480u) * (uint64_t)fix.line_length <= (uint64_t)fix.smem_len)
+                        scanout = mapping + (size_t)var.yoffset * (size_t)fix.line_length + (size_t)var.xoffset * 2u;
+                    else
+                        scanout = mapping;
+                }
+                seen_pan_epoch = pan_epoch;
+                was_overlay = 1;
+            }
+        }
         if(dp_state){
             prepared=NULL;
-            if(dp_state==1)dp_consume(mapping,fix.line_length,overlay_enabled,&presented_sequence);
+            if(dp_state==1)dp_consume(scanout,fix.line_length,overlay_enabled,&presented_sequence);
             if(dp_state==2)dp_drain();
             write_runtime_stats_if_due();
             continue;
@@ -1499,7 +1759,8 @@ static void *framebuffer_presenter(void *unused) {
                 last_present_started = started;
                 xz_pt_copy_begin(sequence, fix.line_length == 1600u);
                 uint64_t copy_start = monotonic_us();
-                xz_frame_copy_present(mapping, fix.line_length, prepared);
+                xz_frame_copy_present(scanout, fix.line_length, prepared);
+                __atomic_store_n(&classic_front_stale, 1u, __ATOMIC_RELEASE);
                 uint64_t copy_us = monotonic_us() - copy_start;
                 xz_pt_copy_end();
                 copy_total += copy_us; copy_samples++;
@@ -1637,15 +1898,151 @@ static void capture_mods_native(IDirectFBSurface *surface){
     surface->Unlock(surface);
 }
 
+static DFBResult hooked_primary_blit(IDirectFBSurface *thiz, IDirectFBSurface *source, const DFBRectangle *from, int x, int y) {
+    if (!classic_compose.owned_count || !compose_thread_known || !pthread_equal(compose_thread, pthread_self()))
+        return original_primary_blit(thiz, source, from, x, y);
+    return xz_compose_draw(&classic_compose, thiz, source, from, x, y, original_primary_blit);
+}
+/* Stock's own picture goes back under the mods' rectangles: before anything but a CLASSIC paint of them uses the back
+ * buffer. */
+static void classic_compose_end(IDirectFBSurface *surface) {
+    if (!compose_thread_known || !pthread_equal(compose_thread, pthread_self())) return;
+    if (classic_compose.count) xz_compose_replay(&classic_compose, surface, original_primary_blit);
+    classic_compose.owned_count = 0;
+}
+/* CLASSIC with no panel, shell or VJ picture: stock owns the screen and the mods only add their controls
+ * (xz_classic_flip.h has the rules). Stock interface thread only. */
+static DFBResult classic_primary_flip(IDirectFBSurface *thiz, const DFBRegion *region, DFBSurfaceFlipFlags flags) {
+    static struct xz_classic_flip state = { .count = -1 };
+    struct xz_mods_rect stock = {0}, unclipped_stock = {0}, wave, rects[XZ_MODS_OVERLAY_RECTS];
+    const struct xz_mods_rect *bounds = NULL;
+    DFBRegion grown, unclipped_grown;
+    const DFBRegion *unclipped_region = region;
+    int clipped = 0;
+    if (!region || (region->x1 <= 0 && region->y1 <= 0 && region->x2 >= XZ_CLASSIC_SURFACE_W - 1 && region->y2 >= XZ_CLASSIC_SURFACE_H - 1))
+        __atomic_fetch_add(&classic_whole, 1u, __ATOMIC_RELAXED);
+    if (region) {
+        stock = (struct xz_mods_rect){ region->x1, region->y1, region->x2, region->y2 };
+        bounds = &stock;
+        if (mods_overlay_wave && mods_overlay_wave(&wave) && xz_classic_flip_grow(&stock, &wave)) {
+            unclipped_grown = (DFBRegion){ stock.x1, stock.y1, stock.x2, stock.y2 };
+            region = &unclipped_grown;
+            unclipped_region = region;
+        }
+        unclipped_stock = stock;
+    }
+    uint32_t now = wallclock_ms();
+    stock_flipped_ms = now ? now : 1u; /* stock is publishing its own frames: xz_stock_breath leaves it alone */
+    uint32_t period = xz_classic_flip_cadence(&state, now, __atomic_load_n(&classic_input_ms, __ATOMIC_ACQUIRE));
+    int restore = __atomic_exchange_n(&classic_front_stale, 0u, __ATOMIC_ACQ_REL) != 0;
+    int drawn = 0;
+    DFBResult result;
+    if (bounds && !restore && state.owned && (uint32_t)(now - state.painted_ms) < period) {
+        /* Stock drew under a rectangle the mods own and no paint is due: that part has nothing to show. */
+        struct xz_mods_rect left = stock;
+        int outside = xz_classic_flip_outside(&state, &left);
+        if (!outside && !(flags & DSFLIP_WAIT)) { /* a flip that waits for the blank keeps its wait */
+            __atomic_fetch_add(&classic_hidden, 1u, __ATOMIC_RELAXED);
+            return DFB_OK;
+        }
+        if (outside == 2) {
+            stock = left;
+            grown = (DFBRegion){ stock.x1, stock.y1, stock.x2, stock.y2 };
+            region = &grown;
+            clipped = 1;
+            __atomic_fetch_add(&classic_clipped, 1u, __ATOMIC_RELAXED);
+        }
+    }
+    if (restore || xz_classic_flip_paints(&state, bounds, now, period)) {
+        uint64_t paint_began = monotonic_us();
+        if (state.painted && state.count >= 0 && xz_classic_flip_touches(&state, bounds))
+            __atomic_fetch_add(&classic_touched, 1u, __ATOMIC_RELAXED);
+        /* A counter error is stock's picture: the capture needs all of it. */
+        if (classic_compose.count && mods_stock_counter_mask && mods_stock_counter_mask()) classic_compose_end(thiz);
+        capture_mods_native(thiz);
+        drawn = draw_mods_on_surface(thiz);
+        struct xz_mods_rect covers[XZ_MODS_OVERLAY_RECTS];
+        int covering = drawn && mods_overlay_owned ? mods_overlay_owned(covers, XZ_MODS_OVERLAY_RECTS) : 0;
+        if (classic_compose.count && !xz_compose_covered(&classic_compose, covers, covering)) {
+            /* The band is not on this paint: what stock drew under the last one shows, and the paint goes over it. */
+            classic_compose_end(thiz);
+            if (drawn) {
+                drawn = draw_mods_on_surface(thiz);
+                covering = drawn && mods_overlay_owned ? mods_overlay_owned(covers, XZ_MODS_OVERLAY_RECTS) : 0;
+            }
+        }
+        if (!compose_thread_known) { compose_thread = pthread_self(); compose_thread_known = 1; }
+        if (pthread_equal(compose_thread, pthread_self())) xz_compose_own(&classic_compose, covers, original_primary_blit ? covering : 0);
+        if (!drawn && mods_panel_visible()) {
+            /* A panel opened during this call; the presenter shows it. */
+            __atomic_store_n(&classic_front_stale, 1u, __ATOMIC_RELEASE);
+            return DFB_OK;
+        }
+        if (!drawn && clipped) {
+            /* Mods yielded (MODS OFF or stock dialog): do not clip out owned rectangles from stock's repaint. */
+            stock = unclipped_stock;
+            region = unclipped_region;
+        }
+        xz_classic_flip_paint_done(&state, drawn, rects, drawn ? mods_overlay_rects(rects, XZ_MODS_OVERLAY_RECTS) : 0, now);
+        if (drawn && mods_overlay_owned) {
+            struct xz_mods_rect owned[XZ_MODS_OVERLAY_RECTS];
+            xz_classic_flip_own(&state, owned, mods_overlay_owned(owned, XZ_MODS_OVERLAY_RECTS));
+        }
+        __atomic_fetch_add(&classic_paints, 1u, __ATOMIC_RELAXED);
+        classic_paint_cost(paint_began, monotonic_us());
+    }
+    if (restore) {
+        /* BLIT keeps the back buffer the one stock and the mods go on drawing into. */
+        __atomic_fetch_add(&classic_restores, 1u, __ATOMIC_RELAXED);
+        if (drawn) (void)xz_classic_flip_extras(&state, NULL, now, rects);
+        else { state.retired_count = 0; state.unblitted = 0; }
+        return original_primary_flip(thiz, NULL, flags | DSFLIP_BLIT | DSFLIP_WAITFORSYNC);
+    }
+    if (drawn && state.count < 0) {
+        /* Promoting a partial region to whole-surface must keep DSFLIP_BLIT so it never swaps buffers behind stock. */
+        DFBSurfaceFlipFlags whole_flags = flags | (region ? DSFLIP_BLIT : 0u) | DSFLIP_WAITFORSYNC;
+        (void)xz_classic_flip_extras(&state, NULL, now, rects);
+        result = original_primary_flip(thiz, NULL, whole_flags);
+        if (!(whole_flags & DSFLIP_BLIT)) state.painted = 0;
+        return result;
+    }
+    uint64_t flip_began = monotonic_us();
+    result = original_primary_flip(thiz, region, flags);
+    classic_flip_cost(flip_began, monotonic_us());
+    if (!region && !(flags & DSFLIP_BLIT)) state.painted = 0; /* the buffers may have been swapped */
+    int extra = drawn ? xz_classic_flip_extras(&state, bounds, now, rects) : 0;
+    uint64_t patches_began = extra ? monotonic_us() : 0;
+    for (int i = 0; i < extra; ++i) {
+        const DFBRegion patch = { rects[i].x1, rects[i].y1, rects[i].x2, rects[i].y2 };
+        (void)original_primary_flip(thiz, &patch, DSFLIP_BLIT);
+        __atomic_fetch_add(&classic_patches, 1u, __ATOMIC_RELAXED);
+    }
+    if (extra) classic_paint_cost(patches_began, monotonic_us());
+    return result;
+}
+
 static DFBResult hooked_primary_flip(
     IDirectFBSurface *thiz,
     const DFBRegion *region,
     DFBSurfaceFlipFlags flags
 ) {
-    capture_mods_native(thiz);
     int overlay_enabled = overlay_is_active();
+    uint32_t prev_overlay = __atomic_exchange_n(&overlay_wake_seen, (uint32_t)(overlay_enabled != 0), __ATOMIC_ACQ_REL);
+    if (overlay_enabled && !prev_overlay) overlay_wake_threads();
     int mods_drawn;
     DFBResult result;
+    if (!overlay_enabled && mods_render && mods_overlay_rects) {
+        xz_pace_enter(&classic_pace, monotonic_us(), xz_pace_thread_us());
+        result = classic_primary_flip(thiz, region, flags);
+        xz_pace_leave(&classic_pace, monotonic_us(), xz_pace_thread_us());
+        flip_count += 1;
+        write_runtime_stats_if_due();
+        return result;
+    }
+    classic_compose_end(thiz);
+    classic_pace.left_us = 0;
+    capture_mods_native(thiz);
+    if (overlay_enabled) __atomic_store_n(&classic_front_stale, 1u, __ATOMIC_RELEASE);
     int native_primary = diagnostic_primary_active(overlay_enabled);
     uint32_t copied_before = __atomic_load_n(&xz_kart_primary_display_proof_v1[11], __ATOMIC_RELAXED);
     if (native_primary) {
@@ -1734,6 +2131,7 @@ static void *primary_60hz_presenter(void *unused) {
                                present_frame + (size_t)row * 1600u,
                                1600u);
                     }
+                    __atomic_store_n(&classic_front_stale, 1u, __ATOMIC_RELEASE);
                     framebuffer_present_count += 1;
                 }
                 write_runtime_stats_if_due();
@@ -2177,6 +2575,7 @@ void xz_vj_touch_v1(int down, int x, int y) {
 
 static DFBResult hooked_input_get_event(IDirectFBEventBuffer *thiz, DFBEvent *event) {
     DFBResult result = original_get_input_event(thiz, event);
+    if (result == DFB_OK && event && event->clazz == DFEC_INPUT) classic_input_seen();
     if (result == DFB_OK && event && event->clazz == DFEC_INPUT && !mods_owns_native_touch()) {
         DFBInputEvent *input = &event->input;
         if (input->type == DIET_AXISMOTION && (input->flags & DIEF_AXISABS)) {
@@ -2326,6 +2725,12 @@ __attribute__((visibility("default"))) void xz_vj_skin_surface_v1(uint32_t surfa
     hook_native_surface_style((IDirectFBSurface *)(uintptr_t)surface);
 }
 
+/* One original for every primary surface, as for the flip: they are interfaces of one library. */
+static void hook_primary_blit(IDirectFBSurface *surface) {
+    if (!surface->Blit || surface->Blit == hooked_primary_blit) return;
+    original_primary_blit = surface->Blit;
+    surface->Blit = hooked_primary_blit;
+}
 static DFBResult hooked_create_surface(
     IDirectFB *thiz,
     const DFBSurfaceDescription *desc,
@@ -2340,6 +2745,7 @@ static DFBResult hooked_create_surface(
         primary_surface = *ret_interface;
         original_primary_flip = primary_surface->Flip;
         primary_surface->Flip = hooked_primary_flip;
+        hook_primary_blit(primary_surface);
         log_line("PRIMARY_SURFACE_HOOKED");
     }
     return result;
@@ -2351,6 +2757,7 @@ static void hook_primary_surface(IDirectFBSurface *surface, const char *source) 
     primary_surface = surface;
     original_primary_flip = surface->Flip;
     surface->Flip = hooked_primary_flip;
+    hook_primary_blit(surface);
     log_line(source);
 }
 

@@ -8,7 +8,10 @@
 #include "sync_observation.h"
 #include "extra_decks.h"
 #include "extra_player.h"
+#include "extra_stems.h"
 #include "runtime.h"
+#include "recorder_state.h"
+#include "usb_release.h"
 #include "extra_thread_placement.h"
 #include "clock_compat.h"
 #include <dirent.h>
@@ -30,25 +33,39 @@
 
 #pragma weak xz_extra_source_generation
 #pragma weak xz_core_use_report
+#pragma weak xz_recorder_state
 #pragma weak xz_ram_extra_create
 #pragma weak xz_ram_extra_destroy
 #pragma weak xz_ram_extra_player_service
 #pragma weak xz_ram_extra_status
 #pragma weak xz_ram_extra_command
 #pragma weak xz_xp_set_ram_service
+#pragma weak xz_xp_set_stem_service
+#pragma weak xz_extra_stems_service
+#pragma weak xz_extra_stems_start
+#pragma weak xz_extra_stems_stop
 #pragma weak xz_xp_set_source_generation
 #pragma weak xz_xp_set_release_answer
 #pragma weak xz_xp_release_source
+#pragma weak xz_xp_release_stick
+#pragma weak xz_xp_stick_pulled
 #pragma weak xz_ram_extra_source_gone
+#pragma weak xz_ram_extra_stick_gone
 extern int xz_usb_release_holder(const char *,unsigned (*)(void *,int,uint32_t),void *) __attribute__((weak));
 extern void xz_usb_release_answer(int,int,uint32_t) __attribute__((weak));
+extern enum xz_ur_part xz_usb_release_part(int,char [XZ_UR_POINT]) __attribute__((weak));
+extern int xz_usb_release_pulled(void) __attribute__((weak));
 #pragma weak xz_extra_resolve_track_checked
 #pragma weak xz_extra_resolve_track
 #pragma weak xz_extra_native_master_bpm
 #pragma weak xz_extra_native_sync_clock
+#pragma weak xz_extra_native_sync_source
+#pragma weak xz_xp_set_native_source
 extern void xz_xp_native_master_selected(struct xz_xp_players *,unsigned) __attribute__((weak));
 extern void xz_xp_set_quantize_grid(struct xz_xp_players *,unsigned,int) __attribute__((weak));
 extern void xz_xp_set_auto_play(struct xz_xp_players *,int) __attribute__((weak));
+extern void xz_xp_set_load_lock(struct xz_xp_players *,int) __attribute__((weak));
+extern int xz_xp_deck_load_locked(const struct xz_xp_players *,int) __attribute__((weak));
 extern void xz_xp_set_hot_cue_auto_load(struct xz_xp_players *,int) __attribute__((weak));
 extern void xz_xp_set_auto_cue_level(struct xz_xp_players *,int) __attribute__((weak));
 extern void xz_xp_set_vinyl_speed_mode(struct xz_xp_players *,int) __attribute__((weak));
@@ -165,11 +182,13 @@ static void syo_software(const struct xz_extra_decks *s){
 #else
 #define SYO_SOFTWARE(s) ((void)0)
 #endif
-static void project_master(struct xz_extra_decks *out,uint32_t now){
+static void project_master(struct xz_extra_decks *out){
  struct xz_master_observation a={.deck=XZ_MASTER_UNKNOWN};
+ /* The clock is read after the copy. Read before it, stock's sync pass could publish in between and the unsigned
+    age of that newer stamp wrapped past the limit: a healthy master read as lost for this snapshot. */
  int valid=xz_sync_link_runtime_master_observe(&a)&&a.revision&&a.operator_epoch&&
   a.deck>=XZ_MASTER_NONE&&a.deck<=XZ_MASTER_DECK4&&
-  (uint32_t)(now-a.observed_ms)<=XZ_MASTER_MAX_AGE_MS;
+  (uint32_t)(now_ms()-a.observed_ms)<=XZ_MASTER_MAX_AGE_MS;
  if(valid&&a.deck>=XZ_MASTER_DECK3){
   const struct xz_extra_deck *d=&out->deck[a.deck-XZ_EXTRA_FIRST_DECK];
   valid=out->route_up&&d->loaded&&a.request_epoch&&a.lease_generation&&
@@ -219,7 +238,7 @@ int xz_extra_decks_snapshot_held(struct xz_extra_decks *out,struct xz_extra_anal
  out->route_up=!!(c&CONTROL_ROUTE);out->left_on_3=out->route_up&&!!(c&CONTROL_LEFT);
  out->right_on_4=out->route_up&&!!(c&CONTROL_RIGHT);
  if(xz_sync_link_runtime_poll)xz_sync_link_runtime_poll(out);
- if(xz_sync_link_runtime_master_observe&&out->master_intent.epoch)project_master(out,now_ms());
+ if(xz_sync_link_runtime_master_observe&&out->master_intent.epoch)project_master(out);
  else if(xz_sync_link_runtime_master_committed){
   for(int i=0;i<XZ_EXTRA_DECKS;i++){
    if(out->deck[i].master&&xz_sync_link_runtime_master_committed(i)){
@@ -327,6 +346,14 @@ void xz_extra_decks_set_hot_cue_auto_load(int mode){
  struct xz_xp_players *p=__atomic_load_n(&players,__ATOMIC_ACQUIRE);
  if(p&&xz_xp_set_hot_cue_auto_load)xz_xp_set_hot_cue_auto_load(p,mode);
 }
+void xz_extra_decks_set_load_lock(int on){
+ struct xz_xp_players *p=__atomic_load_n(&players,__ATOMIC_ACQUIRE);
+ if(p&&xz_xp_set_load_lock)xz_xp_set_load_lock(p,on);
+}
+int xz_extra_decks_load_locked(int deck){
+ struct xz_xp_players *p=__atomic_load_n(&players,__ATOMIC_ACQUIRE);
+ return p&&xz_xp_deck_load_locked?xz_xp_deck_load_locked(p,deck):0;
+}
 void xz_extra_decks_set_vinyl_speed_mode(int mode){
  struct xz_xp_players *p=__atomic_load_n(&players,__ATOMIC_ACQUIRE);
  if(p&&xz_xp_set_vinyl_speed_mode)xz_xp_set_vinyl_speed_mode(p,mode);
@@ -388,6 +415,40 @@ static void stock_vinyl_poll(void){
   if(raw_val<=255u&&xz_xp_seed_vinyl_level){
    int32_t level=(int32_t)(((int64_t)raw_val*2*XZ_EXTRA_TEMPO_SPAN+127)/255-XZ_EXTRA_TEMPO_SPAN);
    xz_xp_seed_vinyl_level(p,(int)ch,level);
+  }
+ }
+#endif
+}
+/* Lock-free guarded reader for stock UTILITY LOAD LOCK (id 0x60) so CLASSIC UI and Pro DJ Link remote loads
+   observe LOAD LOCK changes within 250 ms even when MODERN's utility poll is inactive. */
+static void stock_load_lock_poll(void){
+#if defined(__linux__) && defined(__arm__) && !defined(XZ_PLACEMENT_CONNECTOR_TEST)
+ struct xz_xp_players *p=__atomic_load_n(&players,__ATOMIC_ACQUIRE);
+ if(!p||!xz_read_memory||!xz_xp_set_load_lock)return;
+ static int checked,ok;
+ static uint32_t cached_slot;
+ if(!checked){
+  checked=1;
+  static const unsigned char g_load_lock[32]={
+   0x18,0x30,0x9f,0xe5,0x00,0x00,0x93,0xe5,0x00,0x00,0x50,0xe3,0x1e,0xff,0x2f,0x01,
+   0x38,0x00,0x90,0xe5,0x00,0x00,0x50,0xe3,0x1e,0xff,0x2f,0x01,0x61,0x06,0x06,0xea};
+  unsigned char buf[32];
+  if(!xz_read_memory(0xc9248u,buf,32)&&!memcmp(buf,g_load_lock,32))ok=1;
+ }
+ if(!ok)return;
+ uint32_t settings=0,list=0,count=0,id=0,val=0;
+ if(xz_read_memory(0x1c8a404u,&settings,4)||settings<0x10000u||
+    xz_read_memory(settings+0x164u,&list,4)||xz_read_memory(settings+0x16cu,&count,4)||
+    !list||list<0x10000u||!count||count>512u)return;
+ if(cached_slot<count&&!xz_read_memory(list+cached_slot*0x8cu,&id,4)&&id==0x60u){
+  if(!xz_read_memory(list+cached_slot*0x8cu+0x88u,&val,4)&&(val==0u||val==1u))xz_xp_set_load_lock(p,(int)val);
+  return;
+ }
+ for(uint32_t i=0;i<count;i++){
+  if(!xz_read_memory(list+i*0x8cu,&id,4)&&id==0x60u){
+   cached_slot=i;
+   if(!xz_read_memory(list+i*0x8cu+0x88u,&val,4)&&(val==0u||val==1u))xz_xp_set_load_lock(p,(int)val);
+   return;
   }
  }
 #endif
@@ -573,6 +634,10 @@ static int route_root_file(const char *path) {
  struct stat st;
  return !lstat(path,&st)&&S_ISREG(st.st_mode)&&!st.st_uid&&!(st.st_mode&022);
 }
+static __attribute__((noinline)) int route_max_fd(void) {
+ long open_max=sysconf(_SC_OPEN_MAX);
+ return open_max>3&&open_max<65536?(int)open_max:1024;
+}
 static void route_bridge_retry(void) {
  int fd=open(XZ_EXTRA_SHM_DIR "/xz-four-deck/retry",O_WRONLY|O_CREAT|O_NOFOLLOW|O_CLOEXEC,0600);
  if(fd>=0)close(fd);
@@ -583,10 +648,18 @@ static void route_bridge_retry(void) {
  char *const argv[]={(char *)detach,(char *)script,NULL};
  char *const envp[]={(char *)"PATH=/sbin:/usr/sbin:/bin:/usr/bin",NULL};
  /* detach does not close descriptors and the helper lives for the whole power-on: give it none of the
-    player's (a track or export.pdb on a stick would stay open and USB STOP could not unmount it). */
- long open_max=sysconf(_SC_OPEN_MAX);int last=open_max>3&&open_max<65536?(int)open_max:1024;
+    player's (a track or export.pdb on a stick would stay open and USB STOP could not unmount it). Also drop
+    connector's SCHED_RR 60 / Core 2 RT placement so xz-auto-bridge never starves RR 59 deck workers. */
+ const int last=route_max_fd();
+ struct sched_param normal_sched={0};
+ cpu_set_t worker_cpus;CPU_ZERO(&worker_cpus);CPU_SET(0,&worker_cpus);CPU_SET(2,&worker_cpus);
  pid_t child=vfork();
- if(!child){for(int fd=3;fd<last;fd++)close(fd);execve(detach,argv,envp);_exit(127);}
+ if(!child){
+  (void)syscall(SYS_sched_setscheduler,0,SCHED_OTHER,&normal_sched);
+  (void)syscall(SYS_sched_setaffinity,0,sizeof worker_cpus,&worker_cpus);
+  for(int fd=3;fd<last;fd++)close(fd);
+  execve(detach,argv,envp);_exit(127);
+ }
  int status=0;
  if(child>0)while(waitpid(child,&status,0)<0&&errno==EINTR){}
  xz_log(child>0&&WIFEXITED(status)&&!WEXITSTATUS(status)?"DECK 3/4 route: RETRY started the four-deck helper again":
@@ -642,11 +715,9 @@ int xz_extra_decks_usb_capture(int action,uint32_t ms,uint32_t out[3]) {
  pthread_rwlock_unlock(&route.lock);
  return result;
 }
-/* The players call this around a track load (extra_player.c load()). */
-extern void xz_ram_track_load_begin(void) __attribute__((weak));
+/* The players call this around a track load, and around an unload when a stick goes, on their own thread
+   (extra_player.c). The stick is claimed for a load there (stick_claim), not here. */
 void xz_extra_thread_load_priority(int begin,int saved[2]) {
- /* A DECK 3/4 track is loading: background stem copies leave the USB alone for a moment (ram/budget.h). */
- if(begin&&xz_ram_track_load_begin)xz_ram_track_load_begin();
 #if defined(__linux__) && defined(__arm__) && !defined(XZ_PLACEMENT_CONNECTOR_TEST)
  if(begin){
   struct sched_param now={0};
@@ -847,11 +918,19 @@ static void output_gap_trail(const xz_usb_position *p,const struct xz_extra_deck
   int steady=(uint32_t)(now-seen[i].steady_at)>=500u;
   if(seen[i].valid&&seen[i].generation==q->applied_generation&&q->underrun_frames>seen[i].missing&&playing&&lines<30u){
    unsigned frames=(unsigned)(q->underrun_frames-seen[i].missing);
-   char line[96];
+   char line[160];
    int ended=steady&&deck_at_end(i);
    snprintf(line,sizeof line,ended?"DECK %d END OF TRACK: queue ran out, %u ms (%u frames)":
             steady?"DECK %d OUTPUT GAP %u ms (%u frames) while playing":"DECK %d START GAP %u ms (%u frames)",
             i+XZ_EXTRA_FIRST_DECK+1,(unsigned)((uint64_t)frames*1000u/XZ_USB_RATE),frames);
+   if(steady&&!ended){
+    /* What the deck was reading and whether MASTER REC ran: a gap that comes with REC is a read of the stick that
+       waited (USB) or this core (RAM), see stick_cores.c. Asked only when there is a gap to log. */
+    struct xz_ram_status copy;struct xz_recorder_state rec={0};
+    xz_extra_decks_ram_status((unsigned)i,&copy);
+    int known=xz_recorder_state&&!xz_recorder_state(&rec)&&rec.known;size_t at=strlen(line);
+    snprintf(line+at,sizeof line-at,", track in %s, REC %s",copy.retained_assets&XZ_RAM_AUDIO?"RAM":"USB",!known?"unknown":rec.recording?"on":"off");
+   }
    xz_log(line);lines++;
    if(steady&&!ended){
     gap_cause(i+XZ_EXTRA_FIRST_DECK+1,"deck worker",xz_extra_late_trail?&xz_extra_late_trail[i]:NULL);
@@ -927,7 +1006,7 @@ static void *connector(void *unused) {
   route_check_status(1,XZ_USB_OK,attempted);
   if (p.state == XZ_USB_RUNNING) {
    if(rank_tick%20u==0u)rank=connector_rank_read();
-   if(rank_tick%5u==0u)stock_vinyl_poll();
+   if(rank_tick%5u==0u){stock_vinyl_poll();stock_load_lock_poll();}
    rank_tick++;
    connector_priority(rank);
    CONNECTOR_PART(0);
@@ -960,25 +1039,42 @@ static unsigned decks_let_go(void *unused,int slot,uint32_t stop){
  (void)unused;
  struct xz_xp_players *p=__atomic_load_n(&players,__ATOMIC_ACQUIRE);
  if(!p||!route.started||!xz_xp_release_source)return 0;
- /* First the copies: one being handed back to the stick right now must stay in RAM. */
+ /* One stick of a hub, or the whole port. First the copies: one being handed back to the stick right now must stay
+    in RAM. */
+ char stick[XZ_UR_POINT];
+ int pulled=xz_xp_stick_pulled&&xz_usb_release_pulled&&xz_usb_release_pulled(); /* nobody chose to end the track: it loops */
+ if(xz_usb_release_part&&xz_xp_release_stick&&xz_usb_release_part(slot,stick)!=XZ_UR_PART_PORT){
+  pthread_mutex_lock(&ram_lock);if(ram&&xz_ram_extra_stick_gone)xz_ram_extra_stick_gone(ram,stick);pthread_mutex_unlock(&ram_lock);
+  return pulled?xz_xp_stick_pulled(p,slot,stick,stop):xz_xp_release_stick(p,slot,stick,stop);
+ }
  pthread_mutex_lock(&ram_lock);if(ram&&xz_ram_extra_source_gone)xz_ram_extra_source_gone(ram,(unsigned)slot);pthread_mutex_unlock(&ram_lock);
- return xz_xp_release_source(p,slot,stop);
+ return pulled?xz_xp_stick_pulled(p,slot,NULL,stop):xz_xp_release_source(p,slot,stop);
 }
 static void deck_let_go(void *unused,int deck,int slot,uint32_t stop,enum xz_xp_release what){
  (void)unused;
  char line[200];
  snprintf(line,sizeof line,"USB_RELEASE: DECK %d, USB %d: %s",deck+3,slot,
           what==XZ_XP_RELEASE_KEPT?"its track plays on from its RAM copy; every file it had on the stick is closed":
+          what==XZ_XP_RELEASE_LOOPED?"its track was on the stick and not in RAM: its last four beats loop from memory, its files are let go":
           what==XZ_XP_RELEASE_UNLOADED?"its track was on the stick and not in RAM: unloaded, its file closed":
           "nothing loaded from this stick; kept as it is");
  xz_log(line);
  if(xz_usb_release_answer)xz_usb_release_answer(release_holder,slot,stop);
 }
-static void deck_worker_enter(int deck) { xz_extra_thread_place(deck ? "deck4" : "deck3"); }
+static void deck_worker_enter(int deck) {
+#if defined(__arm__) && defined(__ARM_FP)
+ unsigned fpscr;
+ __asm__ volatile("vmrs %0, fpscr" : "=r"(fpscr));
+ fpscr |= 1u << 24;
+ __asm__ volatile("vmsr fpscr, %0" : : "r"(fpscr));
+#endif
+ xz_extra_thread_place(deck ? "deck4" : "deck3");
+}
 static void cue_store_notice(const char *message){
  struct xz_xp_players *p=__atomic_load_n(&players,__ATOMIC_ACQUIRE);if(p)xz_xp_notice(p,message);
 }
 
+static void stems_stop(void){if(xz_extra_stems_stop)xz_extra_stems_stop();}
 int xz_extra_decks_start(void) {
  const char *enabled = getenv("XZ_MODS_FOUR_DECK");
  if (route.started || (enabled && !strcmp(enabled, "0"))) return 0;
@@ -987,6 +1083,7 @@ int xz_extra_decks_start(void) {
                          1, 1}; /* VINYL mode and QUANTIZE on at start, as the stock decks */
  struct xz_xp_players *p = xz_xp_create(&env);
  if (!p) return -1;
+ xz_xp_set_start_remain(p, 1); /* TIME MODE = REMAIN on at start, matching stock decks 1/2 */
  if(xz_ram_extra_create&&xz_ram_extra_player_service&&xz_xp_set_ram_service){
   struct xz_ram_extra *service=xz_ram_extra_create(NULL,ram_route,ram_generation);
   if(service){
@@ -995,22 +1092,25 @@ int xz_extra_decks_start(void) {
    pthread_mutex_lock(&ram_lock);ram=service;pthread_mutex_unlock(&ram_lock);
   }
  }
+ if(xz_xp_set_stem_service&&xz_extra_stems_service&&xz_extra_stems_start&&!xz_extra_stems_start())
+  xz_xp_set_stem_service(p,xz_extra_stems_service());
  if(xz_xp_set_source_generation&&xz_extra_source_generation)xz_xp_set_source_generation(p,cue_generation);
  (void)xz_cues_worker_start(xz_extra_resolve_track_checked,cue_store_notice,"/media/usb1","/media/usb2");
  xz_xp_set_cue_store(p,xz_cues_restore,xz_cues_enqueue);
  if(xz_extra_native_sync_clock)xz_xp_set_native_sync_clock(p,xz_extra_native_sync_clock);
+ if(xz_xp_set_native_source&&xz_extra_native_sync_source)xz_xp_set_native_source(p,xz_extra_native_sync_source);
  if(xz_xp_set_key_owner_reader)xz_xp_set_key_owner_reader(p,xz_key_owner_current);
  if(xz_xp_set_master_observer&&xz_sync_link_runtime_master_observe)
   xz_xp_set_master_observer(p,xz_sync_link_runtime_master_observe);
  if(xz_xp_set_release_answer)xz_xp_set_release_answer(p,deck_let_go,NULL);
- if (xz_xp_start(p)) { xz_cues_worker_stop();xz_xp_destroy(p); ram_stop(); return -1; }
+ if (xz_xp_start(p)) { xz_cues_worker_stop();xz_xp_destroy(p); stems_stop(); ram_stop(); return -1; }
  __atomic_store_n(&route.quit, 0, __ATOMIC_RELEASE);
  __atomic_store_n(&route.published, 0, __ATOMIC_RELEASE);
  route_events_init();
  if (pthread_create(&route.thread, NULL, connector, NULL)) {
   route_events_close();
   xz_cues_worker_stop();
-  xz_xp_destroy(p); ram_stop();
+  xz_xp_destroy(p); stems_stop(); ram_stop();
   return -1;
  }
  __atomic_store_n(&players, p, __ATOMIC_RELEASE);
@@ -1030,6 +1130,7 @@ void xz_extra_decks_stop(void) {
  pthread_join(route.thread, NULL);
  pthread_mutex_lock(&route_wake_lock);route_events_close();pthread_mutex_unlock(&route_wake_lock);
  xz_xp_stop(players);
+ stems_stop();
  ram_stop();
  xz_cues_worker_stop();
  route.started = 0;

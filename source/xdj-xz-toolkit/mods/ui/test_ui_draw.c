@@ -2,8 +2,11 @@
 #error Draw acceptance requires active assertions
 #endif
 #include "ui_skin.h"
+#include "l10n.h"
+#include "extra_detail.h"
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
 
 #define W 96
 #define H 80
@@ -56,6 +59,28 @@ int main(void){
  assert(xz_text_width(root,"",2,10)==0&&xz_text_width(root,"AB",2,0)==0&&xz_text_width(root,NULL,1,5)==0);
  int one=xz_text_width(root,"M",2,40),two=xz_text_width(root,"MM",2,40);
  assert(one>0&&two==2*one&&xz_text_width(root,"MMMMMMMMMM",1,1)<=6);
- puts("PASS draw primitives clip to sub-canvases; AA shapes, lines, trig table and text width");
+ /* xz_ui_chrome_fit must preserve xz_l10n_authored pointer identity when text fits so CJK glyph masks render instead of "???". */
+ {
+  uint16_t fit_buf[W*H],direct_buf[W*H];
+  memset(fit_buf,0,sizeof fit_buf);memset(direct_buf,0,sizeof direct_buf);
+  struct xz_canvas fc={fit_buf,W,W,H,0},dc={direct_buf,W,W,H,0};
+  xz_l10n_frame(6); /* Japanese */
+  const char *ja=xz_l10n_authored("CLOSE");
+  xz_ui_chrome_fit(fc,2,2,90,ja,1,0xffffff);
+  xz_text(dc,2,2,ja,1,99,0xffffff);
+  int lit=0;for(int i=0;i<W*H;i++)lit+=fit_buf[i]!=0;
+  assert(lit>0&&!memcmp(fit_buf,direct_buf,sizeof fit_buf));
+  xz_l10n_frame(0); /* English */
+ }
+ /* Classic Deck 3/4 needle-lock helper honors lock=0 (UNLOCK) while keeping lock=1 conservative. */
+ {
+  struct xz_extra_deck ed={.loaded=1,.playing=1,.total_ms=180000,.known=XZ_EXTRA_KNOWN(XZ_EXTRA_F_PLAYING)|XZ_EXTRA_KNOWN(XZ_EXTRA_F_TOTAL)};
+  assert(xz_extra_detail_seek_refusal(&ed)==XZ_EXTRA_DETAIL_NOTICE_NEEDLE_PLAYING);
+  assert(xz_extra_detail_seek_refusal_mode(&ed,0)==XZ_EXTRA_DETAIL_NOTICE_NONE);
+  ed.playing=0;ed.held_playing=1;ed.platter_contact=0;
+  assert(xz_extra_detail_seek_refusal_mode(&ed,1)==XZ_EXTRA_DETAIL_NOTICE_NEEDLE_HELD);
+  assert(xz_extra_detail_seek_refusal_mode(&ed,0)==XZ_EXTRA_DETAIL_NOTICE_NONE);
+ }
+ puts("PASS draw primitives clip to sub-canvases; AA shapes, lines, trig table, l10n fit and text width");
  return 0;
 }

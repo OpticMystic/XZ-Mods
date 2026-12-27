@@ -30,7 +30,7 @@ static void model(struct xz_shell_model *m){
    XZ_SHELL_KNOWN(XZ_SHELL_F_SYNC)|XZ_SHELL_KNOWN(XZ_SHELL_F_SYNC_STATUS)|XZ_SHELL_KNOWN(XZ_SHELL_F_TITLE);
   snprintf(titles[d],sizeof titles[d],"ORIGINAL %d.%02d / EFFECTIVE 120",originals[d]/100,originals[d]%100);k->title=titles[d];
   k->loaded=1;k->total_ms=80000;k->elapsed_ms=time_at(d,16);k->track_bpm_x100=originals[d];
-  k->bpm_x100=12000;k->tempo_x100=(int)(120000000LL/originals[d])-10000;
+  k->bpm_x100=12000;k->tempo_x100=(int)((120000000LL+originals[d]/2)/originals[d])-10000;
   k->sync=1;k->sync_status=XZ_SHELL_SYNC_LOCKED;k->grid=grid[d];k->grid_count=BEATS;
   for(int i=0;i<BEATS;i++){
    int ms=kind==1&&i>17?time_at(d,17)+(time_at(d,i)-time_at(d,17))/2:time_at(d,i);
@@ -58,7 +58,7 @@ static int phase_ms(int d,int beat,int quarters){
  return grid[d][beat].ms+(grid[d][beat+1].ms-grid[d][beat].ms)*quarters/4;
 }
 static void geometry_matrix(void){
- const int pps[]={32,48,64,96,128,192,256},tempos[]={0,600,-600,10000};
+ const int pps[]={32,48,64,96,128,192,256};
  const int batches[2][4]={{12000,15000,10000,16000},{12800,10000,12000,15000}};
  for(int batch=0;batch<2;batch++)for(int view=2;view<=4;view+=2)for(int pair=0;pair<(view==2?4:1);pair++)
  for(int order=0;order<2;order++)for(int position=0;position<2;position++)for(int zoom=0;zoom<7;zoom++)for(int stem=0;stem<2;stem++)for(kind=0;kind<3;kind++){
@@ -83,24 +83,32 @@ static void geometry_matrix(void){
    render(&u,&m);
    for(int d=0;d<4;d++)if(sh_play_visible(&v,d)){
     struct xz_shell_rect r=lane(&u,&m,d);int cy=r.y+20+(r.h-20)/2;
-    int delta=snapshot==1?ppb:snapshot==2?(ppb*7+2)/4:2*ppb;
+    /* When kind==1 (double-time after beat 17), beat 18 is 0.5 nominal beats after beat 17 in real time. */
+    int delta=kind==1?(snapshot==1?ppb/2:snapshot==2?(ppb*5+2)/4:3*ppb/2)
+                     :(snapshot==1?ppb:snapshot==2?(ppb*7+2)/4:2*ppb);
     int hit=0;for(int x=ph+delta-1;x<=ph+delta+1;x++)if(x>=98&&x<798)hit|=frame[cy*STRIDE+x]!=0;
-    check(hit,"all source/stem peaks share beat coordinate and completed-audio motion");
+    check(hit,"all source/stem peaks share real-time tempo-scaled coordinate");
     if(kind!=2){
-     int tick=ph+(snapshot==2?(ppb*3+2)/4:ppb);
-     check(frame[(r.y+r.h-1)*STRIDE+tick]==rgb(SH_WHITE),"actual real beat tick shares common scale and honest quarter phase");
-     if(snapshot==0&&ph+4*ppb<797)check(frame[(r.y+r.h-1)*STRIDE+ph+4*ppb]==rgb(SH_RED),"real downbeats remain red");
+     int tick=ph+(snapshot==2?(ppb*3+2)/4:kind==1&&snapshot==1?ppb/2:ppb);
+     check(frame[(r.y+r.h-1)*STRIDE+tick]==rgb(SH_WHITE),"real beat tick shares common real-time scale and honest quarter phase");
+     int down_dx=kind==1?5*ppb/2:4*ppb;
+     if(snapshot==0&&ph+down_dx<797)check(frame[(r.y+r.h-1)*STRIDE+ph+down_dx]==rgb(SH_RED),"real downbeats remain red");
     }
    }
    if(!snapshot){
     memcpy(reference,frame,sizeof frame);
-    for(unsigned t=0;t<4;t++){
-     for(int d=0;d<4;d++){m.deck[d].tempo_x100=tempos[t];m.deck[d].bpm_x100=7000+(int)t*2300;}
+    /* Master handover, SYNC flags, and display BPM changes do not resize geometry. */
+    for(int mode=0;mode<4;mode++){
+     for(int d=0;d<4;d++){
+      m.deck[d].master=(d==mode);m.deck[d].sync=(mode&1);
+      m.deck[d].sync_status=(enum xz_shell_sync_status)mode;
+      m.deck[d].bpm_x100=7000+mode*2300;
+     }
      render(&u,&m);
      for(int d=0;d<4;d++)if(sh_play_visible(&v,d)){
       struct xz_shell_rect r=lane(&u,&m,d);int different=0;
       for(int y=r.y;y<r.y+r.h;y++)for(int x=98;x<798;x++)different|=frame[y*STRIDE+x]!=reference[y*STRIDE+x];
-      check(!different,"paused0/+6/-6/+100 and effectiveBPM do not resize geometry");
+      check(!different,"master handover, SYNC flags and display BPM do not resize geometry");
      }
     }
    }
@@ -112,17 +120,19 @@ static void marker_and_truth_checks(void){
  struct xz_shell u;struct xz_shell_model m;xz_shell_init(&u);u.play_decks=4;u.zoom=3;model(&m);
  for(int d=0;d<4;d++){
   struct xz_shell_deck *k=&m.deck[d];k->known|=XZ_SHELL_KNOWN(XZ_SHELL_F_MEMORY_CUES)|XZ_SHELL_KNOWN(XZ_SHELL_F_HOT_CUES)|XZ_SHELL_KNOWN(XZ_SHELL_F_LOOP)|XZ_SHELL_KNOWN(XZ_SHELL_F_CUE_POINT);
-  k->memory_count=1;k->memory_cue[0]=(struct xz_shell_cue){1,grid[d][17].ms,0xff3c3c,0};
-  k->hot_cue[0]=(struct xz_shell_cue){1,grid[d][18].ms,0x00ff00,0};k->cue_ms=grid[d][19].ms;
+  k->memory_count=1;k->memory_cue[0]=(struct xz_shell_cue){1,grid[d][17].ms,0xff3c3c,0,""};
+  k->hot_cue[0]=(struct xz_shell_cue){1,grid[d][18].ms,0x00ff00,0,""};k->cue_ms=grid[d][19].ms;
   k->loop=(struct xz_shell_loop){1,4,1,phase_ms(d,16,2),grid[d][20].ms};
  }
  render(&u,&m);save("variable-grid-cues-loop");
+ /* Beat 16->17 is 500 ms real time (+48 px -> 496). After beat 17, beat spacing halves to 250 ms real time (+24 px per beat):
+    beat 18 -> 520, beat 19 -> 544, beat 20 -> 568; half-beat 16.5 -> 472. */
  for(int d=0;d<4;d++){
   struct xz_shell_rect r=lane(&u,&m,d);
-  check(frame[(r.y+r.h-1)*STRIDE+496]==rgb(SH_MEMORY),"memory cue uses actual variable-grid source timestamp");
-  check(frame[(r.y+r.h-20)*STRIDE+544]==rgb(xz_blend(SH_BLACK,0x00ff00,140)),"hotcue uses same mapping across grid transition");
-  check(frame[(r.y+r.h-1)*STRIDE+472]==rgb(SH_LOOP)&&frame[(r.y+r.h-1)*STRIDE+640]==rgb(SH_LOOP),"loop boundaries use common beat coordinate");
-  check(frame[(r.y+r.h-7)*STRIDE+592]==rgb(SH_LOOP),"ordinary cue uses common beat coordinate");
+  check(frame[(r.y+r.h-1)*STRIDE+496]==rgb(SH_MEMORY),"memory cue uses real-time pitch-scaled timestamp");
+  check(frame[(r.y+r.h-20)*STRIDE+520]==rgb(xz_blend(SH_BLACK,0x00ff00,140)),"hotcue reflects real-time spacing across tempo change");
+  check(frame[(r.y+r.h-1)*STRIDE+472]==rgb(SH_LOOP)&&frame[(r.y+r.h-1)*STRIDE+568]==rgb(SH_LOOP),"loop boundaries use common real-time coordinate");
+  check(frame[(r.y+r.h-7)*STRIDE+544]==rgb(SH_LOOP),"ordinary cue uses common real-time coordinate");
  }
  kind=0;model(&m);m.deck[1].elapsed_ms=phase_ms(1,16,1);render(&u,&m);save("locked-quarter-beat-is-visible");
  struct xz_shell_rect r=lane(&u,&m,1);
@@ -160,7 +170,7 @@ static void observed_clock_and_seek_checks(void){
   render(&u,&m);
   for(int d=0;d<4;d++){
    struct xz_shell_rect r=lane(&u,&m,d);int x=496-(snapshot*20*96+500)/1000;
-   check(frame[(r.y+r.h-1)*STRIDE+x]==rgb(SH_WHITE),"signed observed audio rate advances all originals at common real beat speed");
+   check(frame[(r.y+r.h-1)*STRIDE+x]==rgb(SH_WHITE),"signed observed audio rate advances all originals at common real-time speed");
   }
  }
  /* Main-lane inverse coordinates are tested independently in the axis suite.
@@ -197,7 +207,7 @@ static void malformed_canvas_checks(void){
   for(int d=0;d<4;d++){
    struct xz_shell_rect r=lane(&u,&m,d);int cy=r.y+20+(r.h-20)/2,different=0;
    for(int y=cy-3;y<=cy+3;y++)for(int x=98;x<798;x++)different|=frame[y*STRIDE+x]!=reference[y*STRIDE+x];
-   check(!different,"malformed/gapped grid uses one stable originalBPM fallback for real peaks");
+   check(!different,"malformed/gapped grid never perturbs real-time waveform peaks");
   }
  }
 }
@@ -225,7 +235,8 @@ static void grid_edges_and_transition_checks(void){
   render(&u,&m);
   for(int d=0;d<4;d++){
    struct xz_shell_rect r=lane(&u,&m,d);int cy=r.y+20+(r.h-20)/2;
-   int x=448+(edge==0?(ppb*7+2)/4:edge==1?-3*ppb/2:ppb),hit=0;
+   /* In edge==0 (double-time after beat 17), 1.75 double-time beats = 7/8 nominal beat = (ppb*7+4)/8 px. */
+   int x=448+(edge==0?(ppb*7+4)/8:edge==1?-3*ppb/2:ppb),hit=0;
    for(int j=x-1;j<=x+1;j++)hit|=frame[cy*STRIDE+j]!=0;
    check(hit,"actual source/stem peaks survive transition, before-first, after-last and source-start mapping");
   }
@@ -235,7 +246,7 @@ static void grid_edges_and_transition_checks(void){
 int main(int argc,char **argv){
  if(argc>2)return 2;output=argc==2?argv[1]:NULL;struct xz_shell u;struct xz_shell_model m;
  xz_shell_init(&u);u.play_decks=4;u.zoom=3;model(&m);render(&u,&m);
- for(int d=0;d<4;d++){struct xz_shell_rect r=lane(&u,&m,d);check(frame[(r.y+r.h-1)*STRIDE+496]==rgb(SH_WHITE),"equal true beat phase uses48px per beat at96pps for every original BPM");}
+ for(int d=0;d<4;d++){struct xz_shell_rect r=lane(&u,&m,d);check(frame[(r.y+r.h-1)*STRIDE+496]==rgb(SH_WHITE),"tempo-matched decks share 48 px per beat at 96 pps for every original BPM");}
  save("equal-beat-phase-grid");
  for(int d=0;d<4;d++){
   struct xz_shell_deck *k=&m.deck[d];k->known&=~XZ_SHELL_KNOWN(XZ_SHELL_F_GRID);
@@ -243,21 +254,19 @@ int main(int argc,char **argv){
   k->wave=(struct xz_shell_wave){wave[d],COLS,80000};k->stems=k->wave;
   wave[d][time_at(d,18)]=(struct xz_shell_column){255,255,255};
  }
- /* The geometry must also carry the source peaks. Restore the actual grid,
-    suppress only its ink by using the low-level lane in later extensions. */
  for(int d=0;d<4;d++)m.deck[d].known|=XZ_SHELL_KNOWN(XZ_SHELL_F_GRID);
  render(&u,&m);save("equal-beat-phase-impulses");
  for(int d=0;d<4;d++){
   struct xz_shell_rect r=lane(&u,&m,d);int cy=r.y+20+(r.h-20)/2;
   int hit=0;for(int x=543;x<=546;x++)hit|=frame[cy*STRIDE+x]!=0;
-  check(hit,"two-beat source impulse appears96px ahead for every original BPM");
+  check(hit,"two-beat source impulse appears 96 px ahead for every tempo-matched original BPM");
  }
  for(int d=0;d<4;d++)m.deck[d].elapsed_ms=time_at(d,17);
  render(&u,&m);save("one-audio-beat-later");
  for(int d=0;d<4;d++){
   struct xz_shell_rect r=lane(&u,&m,d);int cy=r.y+20+(r.h-20)/2;
   int hit=0;for(int x=495;x<=498;x++)hit|=frame[cy*STRIDE+x]!=0;
-  check(hit,"one completed audio beat moves each source impulse exactly48px");
+  check(hit,"one completed audio beat moves each source impulse exactly 48 px");
  }
  geometry_matrix();marker_and_truth_checks();observed_clock_and_seek_checks();malformed_canvas_checks();grid_edges_and_transition_checks();
  printf("%s beat_alignment_checks=%u failures=%u\n",failures?"RED":"PASS",checks,failures);return failures?1:0;

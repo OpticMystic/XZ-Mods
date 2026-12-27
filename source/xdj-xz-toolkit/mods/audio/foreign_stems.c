@@ -2,6 +2,7 @@
 #define _FILE_OFFSET_BITS 64
 #define _POSIX_C_SOURCE 200809L
 #include "foreign_stems.h"
+#include "overcue.h"
 #include "../xz_cloexec.h"
 #include "stem_media.h"
 #include <dirent.h>
@@ -13,7 +14,6 @@
 #include <sys/stat.h>
 #define JSMN_STATIC
 #include "vendor/jsmn/jsmn.h"
-#include "vendor/sha256/sha256.h"
 #ifdef _WIN32
 #define stem_seek _fseeki64
 #define stem_tell _ftelli64
@@ -29,12 +29,7 @@ static int digest_matches(const unsigned char digest[32], const char *hexstr) {
         digest[i] != (unsigned)(hex((unsigned char)hexstr[i*2])*16+hex((unsigned char)hexstr[i*2+1]))) return 0;
     return 1;
 }
-static int source_hash(const char *path,unsigned char sum[32]) {
-    FILE *f=fopen(path,"rb"); if(!f)return 0;
-    SHA256_CTX c;sha256_init(&c);unsigned char data[32768];size_t n;uint64_t total=0;
-    while((n=fread(data,1,sizeof(data),f))){sha256_update(&c,data,n);total+=n;if(total>UINT64_C(2147483648)){fclose(f);return 0;}}
-    int ok=!ferror(f);fclose(f);sha256_final(&c,sum);return ok;
-}
+static int superseded(const struct xz_oc_open_options *o){return o&&o->cancelled&&o->cancelled(o->context);}
 static int document_open(const char *path,struct document *d) {
     memset(d,0,sizeof(*d));FILE *f=fopen(path,"rb");if(!f)return -1;
     if(fseek(f,0,SEEK_END)){fclose(f);return -1;}long size=ftell(f);rewind(f);
@@ -164,7 +159,7 @@ uint64_t xz_foreign_frames(const struct xz_foreign_stems *s) {return s?s->frames
 unsigned xz_foreign_stem_count(const struct xz_foreign_stems *s) {return s?s->count:3;}
 enum xz_foreign_format xz_foreign_format(const struct xz_foreign_stems *s) {return s?s->format:0;}
 
-static int az_folder(const char *root,const char *source,char selected[4096],char *error,size_t cap) {
+static int az_folder(const char *root,const char *source,char selected[4096],char *error,size_t cap,const struct xz_oc_open_options *o) {
     char base[4096],path[4096],fingerprint[25];uint64_t bytes;
     if(joined(base,root,"STEMS")||!directory(base))return 0;
     if(az_fingerprint(source,fingerprint,&bytes))return -1;
@@ -172,7 +167,7 @@ static int az_folder(const char *root,const char *source,char selected[4096],cha
     struct dirent *entry;unsigned scanned=0;int found=0;
     while((entry=readdir(dir))){
         if(entry->d_name[0]=='.')continue;
-        if(++scanned>16384){found=-1;break;}
+        if(++scanned>16384||superseded(o)){found=-1;break;}
         char folder[4096];if(joined(folder,base,entry->d_name)||!directory(folder)||joined(path,folder,"source.json")||!regular(path))continue;
         struct document d={0};char identity[32];
         int match=!document_open(path,&d)&&!string(&d,field(&d,0,"fp"),identity,sizeof(identity))&&
@@ -184,8 +179,8 @@ static int az_folder(const char *root,const char *source,char selected[4096],cha
     }
     closedir(dir);return found;
 }
-static int open_az(struct xz_foreign_stems *s,const char *root,const char *source,char *error,size_t cap) {
-    char folder[4096],path[4096];int found=az_folder(root,source,folder,error,cap);
+static int open_az(struct xz_foreign_stems *s,const char *root,const char *source,char *error,size_t cap,const struct xz_oc_open_options *o) {
+    char folder[4096],path[4096];int found=az_folder(root,source,folder,error,cap,o);
     if(found<=0)return found;
     const char *names[4]={"drums.ogg","other.ogg","vocals.ogg","bass.ogg"};
     s->format=XZ_FOREIGN_AZ;s->rate=44100;s->count=4;
@@ -239,10 +234,10 @@ static const uint32_t crc_table[256]={
 static uint32_t crc_update(uint32_t crc,const unsigned char *data,size_t n) {
     for(size_t i=0;i<n;i++)crc=(crc>>8)^crc_table[(crc^data[i])&255];return crc;
 }
-static int crc_member(FILE *f,uint64_t offset,uint64_t size,uint32_t expected) {
+static int crc_member(FILE *f,uint64_t offset,uint64_t size,uint32_t expected,const struct xz_oc_open_options *o) {
     unsigned char block[8192];uint32_t crc=UINT32_MAX;
     if(offset>INT64_MAX||stem_seek(f,(int64_t)offset,SEEK_SET))return -1;
-    while(size){size_t n=size>sizeof(block)?sizeof(block):(size_t)size;if(fread(block,1,n,f)!=n)return -1;crc=crc_update(crc,block,n);size-=n;}
+    while(size){size_t n=size>sizeof(block)?sizeof(block):(size_t)size;if(fread(block,1,n,f)!=n)return -1;crc=crc_update(crc,block,n);size-=n;if(superseded(o))return -1;}
     return (crc^UINT32_MAX)==expected?0:-1;
 }
 static int pcm_header(FILE *f,uint64_t offset,uint64_t size,uint64_t frames,struct foreign_pcm *out,int packaged) {
@@ -258,7 +253,7 @@ static int pcm_header(FILE *f,uint64_t offset,uint64_t size,uint64_t frames,stru
 }
 /* Probe only the bounded directory/manifest before hashing or opening PCM.
  * Folder/basename equality is never accepted as source identity. */
-static int rx3_package(const char *path,const unsigned char source_digest[32],struct xz_foreign_stems *s,int load) {
+static int rx3_package(const char *path,const unsigned char source_digest[32],struct xz_foreign_stems *s,int load,const struct xz_oc_open_options *o) {
     FILE *f=fopen(path,"rb");if(!f)return 0;
     unsigned char h[64],entries[5][64];uint64_t size=0;int rc=-1;
     if(length_of(f,&size)||fread(h,1,64,f)!=64||memcmp(h,"RX3PKG2\0",8)){fclose(f);return 0;}
@@ -291,7 +286,7 @@ static int rx3_package(const char *path,const unsigned char source_digest[32],st
     if(!identity||!grid)goto done;
     if(!digest_matches(source_digest,expected)){rc=0;goto done;}
     if(!load){rc=1;goto done;}
-    for(unsigned i=0;i<count;i++)if(crc_member(f,le64(entries[i]+8),le64(entries[i]+16),le32(entries[i]+24)))goto done;
+    for(unsigned i=0;i<count;i++)if(crc_member(f,le64(entries[i]+8),le64(entries[i]+16),le32(entries[i]+24),o))goto done;
     const unsigned map[3]={2,0,3};
     for(unsigned i=0;i<parts;i++){
         struct foreign_pcm pcm={0};
@@ -301,11 +296,12 @@ static int rx3_package(const char *path,const unsigned char source_digest[32],st
     s->format=XZ_FOREIGN_RX3;s->rate=44100;s->frames=frames;s->count=parts+1;rc=1;
 done: fclose(f);return rc;
 }
-static int rx3_legacy(struct xz_foreign_stems *s,const char *base,const unsigned char source_digest[32],char *error,size_t cap) {
-    char path[4096],expected[65];struct document d={0};int rc=0,chosen=-1;
+static int rx3_legacy(struct xz_foreign_stems *s,const char *base,const char *source,char *error,size_t cap,const struct xz_oc_open_options *o) {
+    char path[4096],expected[65];struct document d={0};int rc=0,chosen=-1;unsigned char source_digest[32];
     if(joined(path,base,"rx3-stems-manifest.json")||!regular(path)||document_open(path,&d))goto done;
     int tracks=field(&d,0,"tracks");
     if(tracks<0||d.token[tracks].type!=JSMN_ARRAY)goto done;
+    if(!xz_oc_file_hash(source,source_digest,o)){rc=-1;goto done;}
     for(int t=tracks+1;t<d.count&&d.token[t].start<d.token[tracks].end;t=next(&d,t)){
         if(string(&d,field(&d,t,"source_sha256"),expected,sizeof(expected))||!digest_matches(source_digest,expected))continue;
         if(chosen>=0){snprintf(error,cap,"RX3 STEMS: MULTIPLE MATCHING RECORDS");rc=-1;goto done;}chosen=t;
@@ -320,8 +316,8 @@ static int rx3_legacy(struct xz_foreign_stems *s,const char *base,const unsigned
         if(!strcmp(role,"vocals"))r=2;else if(!strcmp(role,"drums"))r=0;else if(!strcmp(role,"bass"))r=3;else goto invalid;
         if(seen&(1u<<r)||!name[0]||name[0]=='.'||strchr(name,'/')||strchr(name,'\\')||strchr(name,':')||joined(path,base,name)||!regular(path))goto invalid;
         unsigned char digest[32],h[64];
-        if(!source_hash(path,digest)||!digest_matches(digest,expected))goto invalid;
-        FILE *f=fopen(path,"rb");uint64_t bytes;
+        if(!xz_oc_file_hash(path,digest,o)||!digest_matches(digest,expected))goto invalid;
+        FILE *f=fopen(path,XZ_FOPEN_READ_CLOEXEC);uint64_t bytes;
         if(!f)goto invalid;
         if(length_of(f,&bytes)||fread(h,1,64,f)!=64){fclose(f);goto invalid;}
         uint64_t frames=le64(h+24);
@@ -333,35 +329,39 @@ static int rx3_legacy(struct xz_foreign_stems *s,const char *base,const unsigned
 invalid: snprintf(error,cap,"RX3 STEMS: LEGACY SET CHECK FAILED");
 done: document_close(&d);return rc;
 }
-static int open_rx3(struct xz_foreign_stems *s,const char *root,const char *source,char *error,size_t cap) {
+static int open_rx3(struct xz_foreign_stems *s,const char *root,const char *source,char *error,size_t cap,const struct xz_oc_open_options *o) {
     char base[4096],path[4096],selected[4096]="";
     if(joined(base,root,"RX3_STEMS")||!directory(base))return 0;
     DIR *dir=opendir(base);if(!dir)return -1;
-    unsigned char source_digest[32];if(!source_hash(source,source_digest)){closedir(dir);return -1;}
+    /* The source is read whole only when there is a set to compare it with, and through the hash the OverCue lookup
+     * before this one took: a track without stems was read twice from the stick here. */
+    unsigned char source_digest[32];int hashed=0;
     struct dirent *entry;unsigned scanned=0;int found=0;
     while((entry=readdir(dir))){
         size_t n=strlen(entry->d_name);if(n<8||strcmp(entry->d_name+n-8,".rx3stem"))continue;
         if(++scanned>16384){found=-1;break;}
         if(joined(path,base,entry->d_name)||!regular(path))continue;
-        int match=rx3_package(path,source_digest,NULL,0);
+        if(superseded(o)||(!hashed&&!(hashed=xz_oc_file_hash(source,source_digest,o)))){found=-1;break;}
+        int match=rx3_package(path,source_digest,NULL,0,o);
         if(match!=1)continue;
         if(found){snprintf(error,cap,"RX3 STEMS: MULTIPLE MATCHING SETS");found=-1;break;}
         strcpy(selected,path);found=1;
     }
     closedir(dir);
-    if(found==1&&rx3_package(selected,source_digest,s,1)!=1){snprintf(error,cap,"RX3 STEMS: PACKAGE CHECK FAILED");return -1;}
-    if(!found)return rx3_legacy(s,base,source_digest,error,cap);
+    if(found==1&&rx3_package(selected,source_digest,s,1,o)!=1){snprintf(error,cap,"RX3 STEMS: PACKAGE CHECK FAILED");return -1;}
+    if(!found)return rx3_legacy(s,base,source,error,cap,o);
     return found;
 }
 
-struct xz_foreign_stems *xz_foreign_open(const char *source,char *error,size_t cap) {
+struct xz_foreign_stems *xz_foreign_open(const char *source,char *error,size_t cap) {return xz_foreign_open_with(source,error,cap,NULL);}
+struct xz_foreign_stems *xz_foreign_open_with(const char *source,char *error,size_t cap,const struct xz_oc_open_options *o) {
     char root[4096];snprintf(error,cap,"NO MATCHING PREPARED STEMS");
     if(!source||strlen(source)>=sizeof(root)||!regular(source))return NULL;
     strcpy(root,source);for(char *p=root;*p;p++)if(*p=='\\')*p='/';
     char *contents=strstr(root,"/Contents/");if(!contents)return NULL;*contents=0;
     struct xz_foreign_stems *s=calloc(1,sizeof(*s));if(!s)return NULL;
-    int found=open_az(s,root,source,error,cap);
-    if(!found)found=open_rx3(s,root,source,error,cap);
+    int found=open_az(s,root,source,error,cap,o);
+    if(!found)found=open_rx3(s,root,source,error,cap,o);
     if(found!=1){xz_foreign_close(s);return NULL;}
     if(s->format==XZ_FOREIGN_AZ){error[0]=0;return s;}
     s->reference=xz_stem_media_open(source,s->format==XZ_FOREIGN_RX3);

@@ -16,7 +16,7 @@ static void halves(void){
   strcpy(d->key,"8A");d->source=1;d->remain=1;d->total_ms=240000;d->elapsed_ms=60000;d->bpm_x100=12800;d->tempo_x100=-150;d->tempo_range=10;
   d->wave=(struct xz_extra_wave){half_wave,3000,240000,400};d->master=i==1;d->hot_cue[0]=(struct xz_extra_cue){1,30000,0,0};d->cue_ms=59000;
  }
- struct xz_classic_mixer_view v={NULL,&extra,1000,0,XZ_LAYOUT_TWO,{NULL,NULL},0};
+ struct xz_classic_mixer_view v={NULL,&extra,1000,0,XZ_LAYOUT_TWO,{NULL,NULL},{0},0};
  for(int side=0;side<2;side++){
   assert(xz_classic_half_panel_at(side*400,309)==side&&xz_classic_half_panel_at(side*400+399,479)==side&&xz_classic_half_panel_at(0,308)==-1);
   struct xz_classic_mixer_rect r=xz_classic_half_overview_rect(side);
@@ -74,7 +74,7 @@ int main(void){
  sync_presentation();
  halves();
  const unsigned char *order=xz_deck_layout_order(XZ_LAYOUT_MIXER);
- struct xz_shell_deck native[2]={0};struct xz_extra_decks extra={0};struct xz_classic_mixer_view v={native,&extra,2000,0,XZ_LAYOUT_MIXER,{native_wave,NULL},0};
+ struct xz_shell_deck native[2]={0};struct xz_extra_decks extra={0};struct xz_classic_mixer_view v={native,&extra,2000,0,XZ_LAYOUT_MIXER,{native_wave,NULL},{0},0};
  for(size_t i=0;i<sizeof pixels/sizeof *pixels;i++)pixels[i]=0x5a5a;
  memcpy(saved,pixels,sizeof pixels);assert(!xz_classic_mixer_draw(pixels,807,807*480,&v));assert(!memcmp(saved,pixels,sizeof pixels));extra.route_up=1;
  assert(!xz_classic_mixer_draw(pixels,799,807*480,&v));assert(!xz_classic_mixer_draw(pixels,SIZE_MAX,807*480,&v));assert(!xz_classic_mixer_draw(pixels,807,807*480-1,&v));assert(!xz_classic_mixer_draw(NULL,807,807*480,&v));
@@ -149,7 +149,14 @@ int main(void){
  assert(amber>30);
  for(int yy=0;yy<480;yy++)for(int xx=0;xx<807;xx++)if(yy<311||xx>=800)assert(pixels[yy*807+xx]==0x5a5a);
  down.placeholders=0;down.extra=&extra;extra.route_up=0;assert(!xz_classic_mixer_draw(pixels,807,807*480,&down));extra.route_up=1;
- puts("classic_mixer: geometry, guards, known fields, position, parity, padding, channels 3 1 2 4 in both orders and NOT CONNECTED channels PASS");return 0;
+ /* Hub guest drives (sources 3..10) carry physical_source 1 or 2 and must project as USB1/USB2, never LINK/PC/--. */
+ extra.deck[0].known|=E(SOURCE);
+ for(int hub_src=3;hub_src<=10;hub_src++){
+  extra.deck[0].source=hub_src;extra.deck[0].physical_source=(hub_src&1)?1:2;
+  struct panel hp=project(&v,2);
+  assert(hp.source_known&&hp.source==extra.deck[0].physical_source);
+ }
+ puts("classic_mixer: geometry, guards, known fields, position, parity, padding, channels 3 1 2 4 in both orders, hub USB1/USB2 projection and NOT CONNECTED channels PASS");return 0;
 }
 
 

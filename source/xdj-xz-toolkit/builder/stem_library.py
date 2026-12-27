@@ -7,7 +7,7 @@ import sys
 from . import cache,rekordbox_pdb,overcue_writer as writer,managed_usb,stem_estimate,stick_library
 
 PAGE_SIZE=40
-UNSUPPORTED_DETAIL=('XZ Mods prepares and imports stems for WAV, AIFF, FLAC and MP3 tracks. AAC (M4A) and other formats are not supported yet. '
+UNSUPPORTED_DETAIL=('XZ Mods prepares and imports stems for WAV, AIFF, FLAC, MP3 and AAC (M4A) tracks. Other formats are not supported yet. '
                    'Export the track as WAV, AIFF, FLAC or MP3 to use stems with it.')
 REGENERATE_DETAIL=('These stems were made from an MP3 before XZ Mods 0.3.0-preview.2 and start 25 ms early against the player. '
                    'Prepare again to line them up; the XDJ-XZ corrects this live, the stem waveforms and other players do not.')
@@ -131,7 +131,7 @@ def browse(request,job):
         rows.append({**track,**state,'estimated_bytes':estimate['bytes'],'estimate':estimate})
     return {'volume':str(root),'identity':managed_usb.identity(root,media=True),'database':str(pdb),'total':len(tracks),'matched':len(filtered),'offset':offset,'page_size':PAGE_SIZE,
             'free_bytes':disk.free,'total_bytes':disk.total,'index_bytes':index_bytes,'summary':summary,
-            'index_room_tracks':max(0,((writer.MAX_INDEX_JSON if index_bytes>writer.MAX_JSON else writer.MAX_JSON)-index_bytes)//stem_estimate.INDEX_ENTRY_BYTES),
+            'index_room_tracks':max(0,(writer.MAX_INDEX_JSON-index_bytes)//stem_estimate.INDEX_ENTRY_BYTES),
             'size_model':{'learned':model.observations()>0,'observations':model.observations(),'sample_rate':rate},
             'tracks':rows,'index_error':error}
 

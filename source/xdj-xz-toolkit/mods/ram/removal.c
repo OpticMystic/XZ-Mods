@@ -7,7 +7,10 @@
 #pragma weak xz_recorder_note_result
 /* USB STOP: the mods let go of the stick before stock unmounts it (usb_release.h). */
 void xz_usb_release_begin(int slot) __attribute__((weak));
+/* One stick was pulled: the mods let go of that one alone, not of the sticks beside it on a hub. */
+void xz_usb_release_stick_gone(int slot, const char *mount, int from_stock) __attribute__((weak));
 static void usb_stop_begins(const void *manager);
+static void usb_pulled(const void *manager);
 #include <string.h>
 
 struct removal_scope { void *manager; unsigned pending; struct removal_scope *previous; int early_stop; };
@@ -95,7 +98,7 @@ static void finish(struct removal_scope *current)
 }
 static void remove_hook(void *manager, const void *dataset)
 {
-    usb_stop_begins(manager); /* pulled without USB STOP: the mods stop touching the stick at once */
+    usb_pulled(manager); /* pulled without USB STOP: the mods stop touching the stick at once */
     struct removal_scope current = {manager, 0, scope, 0};
     scope = &current;
     stock_remove(manager, dataset);
@@ -104,6 +107,16 @@ static void remove_hook(void *manager, const void *dataset)
 static void usb_stop_begins(const void *manager)
 {
     if (xz_usb_release_begin) xz_usb_release_begin((int)word(manager, 0x84)); /* the manager's slot, 1 or 2 */
+}
+/* The manager's mount path: UTF-8, copied in with strncpy(780) when it took the stick (notify_usb_mount). Stock
+ * unloads decks 1 and 2 only for the stick it works from, so this is the one that went. */
+static void usb_pulled(const void *manager)
+{
+    char mount[780];
+    memcpy(mount, (const char *)manager + 0xa0, sizeof(mount));
+    mount[sizeof(mount) - 1] = 0;
+    if (xz_usb_release_stick_gone) xz_usb_release_stick_gone((int)word(manager, 0x84), mount, 1);
+    else usb_stop_begins(manager);
 }
 static void stop_hook(void *manager, const void *dataset)
 {

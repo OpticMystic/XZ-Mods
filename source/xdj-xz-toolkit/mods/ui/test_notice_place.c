@@ -30,14 +30,15 @@ static void test_policy(void){
   "USB SOURCE CHANGED: SELECT TRACK AGAIN","OPEN A TRACK LIST TO LOAD","SELECT A TRACK, THEN PRESS LOAD",
   "DECK 3/4 ROUTE LOST","DECK 3/4 ROUTE IS NOT THE MIXER","DECK 3/4 ROUTE IS IN USE",
   "DECK 3 AND 4 NEED THE CH3/CH4 ROUTE","DECK 3 AND 4 ARE NOT RUNNING","LOAD DECK 3/4 FROM THE FLAGSHIP SCREEN",
-  "TRACK CANNOT BE READ","NEXT TRACK CANNOT BE READ","TRACK NOT FOUND","ROUTE CHANGED / LOAD REFUSED",
+  "TRACK CANNOT BE READ","NEXT TRACK CANNOT BE READ","ALAC NOT SUPPORTED ON DECK 3/4",
+  "HE-AAC NOT SUPPORTED ON DECK 3/4","AAC TYPE NOT SUPPORTED ON DECK 3/4","TRACK NOT FOUND","ROUTE CHANGED / LOAD REFUSED",
   "SOURCE CHANGED / LOAD REFUSED","ROUTE CHANGED / NEXT REFUSED","SOURCE CHANGED / NEXT REFUSED",
   "RAM HANDOFF FAILED / LOAD ANOTHER TRACK","EMERGENCY LOOP / LOAD NEXT TRACK","MASTER REQUEST NOT READY",
   "MASTER CHANGED / RETRY KEY SYNC","TRACK CHANGED / RETRY KEY CONTROL","KEY SHIFT REFUSED: AUDIO LOAD TOO HIGH",
   "SET UP KEYS / KEY TARGET NOT CAPTURED","SELECT ONE LOCAL MASTER / SET UP KEYS","THIS DECK IS MASTER",
   "JUMP UNAVAILABLE: NO BEAT GRID OR BPM","LOOP OUT MUST FOLLOW LOOP IN","LOOP OVER 8 SECONDS","SET A LOOP FIRST",
   "NO STORED POINTS","NO LATER POINT","NO EARLIER POINT","NO MEMORY POINT AT CUE","MEMORY POINTS FULL",
-  "LOAD OTHER SOFTWARE DECK FIRST","DOUBLES SOURCE CHANGED","NO SAVED TRACK ORDER / NEXT UNAVAILABLE",
+  "LOAD OTHER SOFTWARE DECK FIRST","DOUBLES SOURCE CHANGED","DOUBLES: MASTER TRACK NOT READY","NO SAVED TRACK ORDER / NEXT UNAVAILABLE",
   "PLAYER BUSY / NEXT REFUSED","END OF TRACK LIST","SCRATCH BUFFER FULL / RETOUCH","SAVED CUES INVALID / USING EXPORT",
   "ABLETON LINK DID NOT CHANGE: TRY AGAIN","MODS DID NOT OPEN: PUSH AGAIN","LINK DID NOT OPEN","VJ.TOOLS IS NOT CONNECTED",
   "STEM ROWS SHOW ONCE STEMS ARE ON IN MODS","DECK 1 CANNOT SEARCH NOW","PLAYLIST CHANGE NOT APPLIED",
@@ -68,9 +69,24 @@ static void test_pick(void){
  /* The route-up notice wins; the four-deck view's READY repeats the card and is quiet, so the player's shows. */
  assert(!strcmp(xz_play_notice_pick(XZ_DECK_VIEW_READY_NOTICE,&s,100,out,sizeof out),XZ_DECK_VIEW_READY_NOTICE));
  assert(!strcmp(xz_play_notice_pick(XZ_DECK_VIEW_SUCCESS_NOTICE,&s,100,out,sizeof out),"DECK 3/4 ROUTE LOST"));
+ /* A deck in its Emergency Loop is named for as long as it loops; a fresh notice comes first, a quiet one does not. */
+ s.route_up=1;
+ for(int i=0;i<2;i++){s.deck[i].loaded=1;s.deck[i].known=XZ_EXTRA_KNOWN(XZ_EXTRA_F_KEY_STATE);}
+ assert(!xz_play_notice_pick(NULL,&s,90000,out,sizeof out));
+ s.deck[0].key_state.audio_state=XZ_KEY_AUDIO_EMERGENCY;
+ assert(!strcmp(xz_play_notice_pick(NULL,&s,100,out,sizeof out),"DECK 3/4 ROUTE LOST"));
+ assert(!strcmp(xz_play_notice_pick(NULL,&s,90000,out,sizeof out),"DECK 3: EMERGENCY LOOP / LOAD NEXT TRACK"));
+ snprintf(s.notice,sizeof s.notice,"LOOP ON");
+ assert(!strcmp(xz_play_notice_pick(NULL,&s,100,out,sizeof out),"DECK 3: EMERGENCY LOOP / LOAD NEXT TRACK"));
+ s.deck[1].key_state.audio_state=XZ_KEY_AUDIO_EMERGENCY;
+ assert(!strcmp(xz_play_notice_pick(NULL,&s,100,out,sizeof out),"DECKS 3 AND 4: EMERGENCY LOOP / LOAD NEXT TRACK"));
+ assert(xz_play_notice_width(0,out)==XZ_PLAY_NOTICE_WIDE_W||xz_play_notice_width(0,out)==XZ_PLAY_NOTICE_W);
+ s.deck[0].key_state.audio_state=XZ_KEY_AUDIO_APPLIED;
+ assert(!strcmp(xz_play_notice_pick(NULL,&s,100,out,sizeof out),"DECK 4: EMERGENCY LOOP / LOAD NEXT TRACK"));
+ s.route_up=0;assert(!xz_play_notice_pick(NULL,&s,100,out,sizeof out));
  memset(s.notice,'X',sizeof s.notice);                                            /* unterminated */
  assert(xz_play_notice_pick(NULL,&s,100,out,sizeof out)&&strlen(out)==sizeof s.notice-1);
- puts("PASS CLASSIC picks the route-up notice, else the players' fresh notice, never a quiet one");
+ puts("PASS CLASSIC picks the route-up notice, else the players' fresh notice, never a quiet one, else a deck in its Emergency Loop");
 }
 
 static void fill(uint16_t *p){for(unsigned i=0;i<800*480;i++)p[i]=(uint16_t)(0x4567+i*7);}

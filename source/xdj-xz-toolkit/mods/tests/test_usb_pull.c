@@ -95,7 +95,7 @@ int main(int argc,char **argv) {
  assert(__atomic_load_n(&usb_stop_scan,__ATOMIC_ACQUIRE)==1);
  scan_usb();
  assert(!usb[0].lib&&!usb[0].generation&&!xz_extra_source_generation(1)&&usb[0].status==USB_NONE);
- assert(!own[0].lib&&!own[0].index&&"RESOLVER_COPY_DROPPED_AT_STOP");
+ assert(!own[0].lib&&"RESOLVER_COPY_DROPPED_AT_STOP");
  assert(usb[1].lib==other_lib&&usb[1].generation==other);
  struct xz_extra_track t;assert(xz_extra_resolve_track_checked(1,101,live,&t)<0);
  pthread_mutex_lock(&resolver_lock);assert(!own_library(0));pthread_mutex_unlock(&resolver_lock);

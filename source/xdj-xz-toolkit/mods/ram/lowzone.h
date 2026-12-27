@@ -116,7 +116,9 @@ static inline void xz_lowzone_release(void *address, size_t bytes) { if (address
 #if defined(__arm__) && defined(__linux__)
 static inline void *xz_lowzone_alloc(size_t bytes) {
     void *map = xz_lowzone_mmap(bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    return map == MAP_FAILED ? NULL : map;
+    if (map == MAP_FAILED) return NULL;
+    if (!xz_lowzone_contains(map)) { munmap(map, bytes); return NULL; }
+    return map;
 }
 static inline void xz_lowzone_free(void *map, size_t bytes) {
     if (map) munmap(map, bytes);

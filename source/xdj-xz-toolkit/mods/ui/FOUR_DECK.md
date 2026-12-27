@@ -226,7 +226,8 @@ channels that always mirror the physical mixer, **3, 1, 2, 4**, in both
 four-deck views (decision D3b); DECK VIEW reorders only the upper lanes.
 While decks 3 and 4 are down their channels show a dim band with NOT
 CONNECTED and "DECK n WAITS FOR THE LOOPBACK CABLE."; decks 1 and 2 stay live.
-The column and band are repainted on every overlay frame, so stock text under
+The column and band are repainted on every overlay frame (drawn by CLASSIC's worker, copied by the stock interface
+thread: `classic_mixer_runtime.c`), so stock text under
 them never shows through.
 `classic_mixer.c` draws matching blue title strips, 28-pixel clocks, BPM,
 pitch, range, mode indicators and full-track overviews. Native and software

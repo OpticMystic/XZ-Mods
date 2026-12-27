@@ -21,7 +21,7 @@
 #include <stdint.h>
 #include <time.h>
 struct xz_wake { uint32_t count; };
-static inline uint32_t xz_wake_ticket(const struct xz_wake *w) { return __atomic_load_n(&w->count, __ATOMIC_ACQUIRE); }
+static inline uint32_t xz_wake_ticket(const struct xz_wake *w) { return __atomic_load_n(&w->count, __ATOMIC_SEQ_CST); }
 #if defined(__linux__)
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -29,7 +29,7 @@ long syscall(long number, ...);
 #define XZ_WAKE_FUTEX_WAIT_PRIVATE 128
 #define XZ_WAKE_FUTEX_WAKE_PRIVATE 129
 static inline void xz_wake_set(struct xz_wake *w) {
-    __atomic_add_fetch(&w->count, 1, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&w->count, 1, __ATOMIC_SEQ_CST);
     syscall(SYS_futex, &w->count, XZ_WAKE_FUTEX_WAKE_PRIVATE, 0x7fffffff, NULL, NULL, 0);
 }
 /* Returns when the counter no longer equals the ticket, after about <ms> milliseconds, or on a signal.
@@ -40,7 +40,7 @@ static inline void xz_wake_wait(struct xz_wake *w, uint32_t ticket, unsigned ms)
     syscall(SYS_futex, &w->count, XZ_WAKE_FUTEX_WAIT_PRIVATE, ticket, &limit, NULL, 0);
 }
 #else
-static inline void xz_wake_set(struct xz_wake *w) { __atomic_add_fetch(&w->count, 1, __ATOMIC_RELEASE); }
+static inline void xz_wake_set(struct xz_wake *w) { __atomic_add_fetch(&w->count, 1, __ATOMIC_SEQ_CST); }
 static inline void xz_wake_wait(struct xz_wake *w, uint32_t ticket, unsigned ms) {
     for (unsigned waited = 0; waited < ms && xz_wake_ticket(w) == ticket; waited += 2) {
         struct timespec nap = {0, 2000000}; nanosleep(&nap, NULL);

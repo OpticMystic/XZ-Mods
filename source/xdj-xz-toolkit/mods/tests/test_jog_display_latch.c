@@ -12,10 +12,10 @@
 #include <pthread.h>
 #include <stdio.h>
 #include "../jog_display_runtime.h"
-static int observed_prepare(struct xz_jd *,const uint8_t *,unsigned,const struct xz_jd_snapshot *,uint64_t,const struct xz_jd_wave *,uint32_t,struct xz_jd_transaction *);
-#define xz_jd_prepare observed_prepare
+static int observed_prepare(struct xz_jd *,const uint8_t *,unsigned,const struct xz_jd_snapshot *,uint64_t,const struct xz_jd_wave *,uint32_t,const struct xz_jd_art *,int,struct xz_jd_transaction *);
+#define xz_jd_prepare_assets observed_prepare
 #include "../jog_display_runtime.c"
-#undef xz_jd_prepare
+#undef xz_jd_prepare_assets
 
 static uint64_t clock_ms=10000;
 static uint32_t controls=14,route=3;
@@ -45,8 +45,8 @@ int xz_hook_arm(uint32_t address,const unsigned char guard[8],void *replacement,
  (void)address;(void)guard;hook=(void (*)(void *))replacement;*previous=(void *)original;return 0;
 }
 static int observed_prepare(struct xz_jd *state,const uint8_t *in,unsigned selected,const struct xz_jd_snapshot *snap,uint64_t at,
- const struct xz_jd_wave *wave,uint32_t revision,struct xz_jd_transaction *tx){
- int result=xz_jd_prepare(state,in,selected,snap,at,wave,revision,tx);
+ const struct xz_jd_wave *wave,uint32_t revision,const struct xz_jd_art *art,int setting,struct xz_jd_transaction *tx){
+ int result=xz_jd_prepare_assets(state,in,selected,snap,at,wave,revision,art,setting,tx);
  unsigned pending=action;action=0;
  if(pending){xz_jog_display_runtime_stop();if(pending==2)assert(!xz_jog_display_runtime_start());}
  return result;

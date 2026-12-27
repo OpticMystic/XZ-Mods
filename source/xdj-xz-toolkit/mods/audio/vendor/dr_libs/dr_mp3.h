@@ -539,6 +539,31 @@ Note that seektable seeking is not quite sample exact when the MP3 stream contai
 DRMP3_API drmp3_bool32 drmp3_calculate_seek_points(drmp3* pMP3, drmp3_uint32* pSeekPointCount, drmp3_seek_point* pSeekPoints);
 
 /*
+XZ local patch: the length and the seek points from one pass over the file.
+
+drmp3_get_pcm_frame_count() reads the whole stream when no Xing/Info tag states its length, and
+drmp3_calculate_seek_points() reads it twice more. drmp3_scan() reads it once and keeps where every MP3 frame begins;
+drmp3_scan_seek_points() then gives exactly the points drmp3_calculate_seek_points() gives, without reading. A
+successful scan leaves the decoder at the start of the stream. DRMP3_FALSE: out of memory, or a stream of 4 GiB or 2^32 PCM
+frames and more; use the functions above.
+*/
+typedef struct
+{
+    drmp3_uint32 bytePos;       /* The first byte of the MP3 frame, or of the junk in front of it. */
+    drmp3_uint32 pcmFrameIndex; /* After sample rate conversion, as in drmp3_calculate_seek_points(). */
+} drmp3_scan_frame;
+typedef struct
+{
+    drmp3_scan_frame* pFrames;  /* frameCount of them, then the end of the stream twice: before and after its last read. */
+    drmp3_uint32 frameCount;
+    drmp3_uint64 pcmFrameCount;
+    drmp3_allocation_callbacks allocationCallbacks;
+} drmp3_scan_result;
+DRMP3_API drmp3_bool32 drmp3_scan(drmp3* pMP3, drmp3_scan_result* pScan);
+DRMP3_API drmp3_bool32 drmp3_scan_seek_points(const drmp3_scan_result* pScan, drmp3_uint64 streamStartOffset, drmp3_uint32* pSeekPointCount, drmp3_seek_point* pSeekPoints);
+DRMP3_API void drmp3_scan_free(drmp3_scan_result* pScan);
+
+/*
 Binds a seek table to the decoder.
 
 This does _not_ make a copy of pSeekPoints - it only references it. It is up to the application to ensure this
@@ -3118,7 +3143,9 @@ static drmp3_bool32 drmp3_init_internal(drmp3* pMP3, drmp3_read_proc onRead, drm
                 }
 
                 /* Read the tag content and fire a metadata callback. */
-                if (onMeta != NULL) {
+                /* XZ local patch: a stream that can seek steps over the tag. It often holds the artwork, up to megabytes
+                   of it, and nobody here asks for ID3 data. */
+                if (onMeta != NULL && onSeek == NULL) {
                     size_t tagSizeWithHeader = 10 + tagSize;
                     drmp3_uint8* pTagData = (drmp3_uint8*)drmp3_malloc(tagSizeWithHeader, pAllocationCallbacks);
                     if (pTagData != NULL) {
@@ -4493,7 +4520,7 @@ static drmp3_bool32 drmp3_seek_to_pcm_frame__seek_table(drmp3* pMP3, drmp3_uint6
         if (priorSeekPointIndex > 0) priorSeekPointIndex -= 1;
         seekPoint = pMP3->pSeekPoints[priorSeekPointIndex];
     } else {
-        seekPoint.seekPosInBytes     = 0;
+        seekPoint.seekPosInBytes     = pMP3->streamStartOffset;
         seekPoint.pcmFrameIndex      = 0;
         seekPoint.mp3FramesToDiscard = 0;
         seekPoint.pcmFramesToDiscard = 0;
@@ -4533,7 +4560,11 @@ static drmp3_bool32 drmp3_seek_to_pcm_frame__seek_table(drmp3* pMP3, drmp3_uint6
     if (frameIndex < pMP3->currentPCMFrame) {
         return DRMP3_FALSE; /* Damaged/reservoir-starved preroll crossed the target. */
     }
-    leftoverFrames = frameIndex - pMP3->currentPCMFrame;
+    if (pMP3->currentPCMFrame < pMP3->delayInPCMFrames && frameIndex >= pMP3->delayInPCMFrames) {
+        leftoverFrames = frameIndex - pMP3->delayInPCMFrames;
+    } else {
+        leftoverFrames = frameIndex - pMP3->currentPCMFrame;
+    }
     return drmp3_seek_forward_by_pcm_frames__brute_force(pMP3, leftoverFrames);
 }
 
@@ -4708,7 +4739,7 @@ DRMP3_API drmp3_bool32 drmp3_calculate_seek_points(drmp3* pMP3, drmp3_uint32* pS
     /* If there's less than DRMP3_SEEK_LEADING_MP3_FRAMES+1 frames we just report 1 seek point which will be the very start of the stream. */
     if (totalMP3FrameCount < DRMP3_SEEK_LEADING_MP3_FRAMES+1) {
         seekPointCount = 1;
-        pSeekPoints[0].seekPosInBytes     = 0;
+        pSeekPoints[0].seekPosInBytes     = pMP3->streamStartOffset;
         pSeekPoints[0].pcmFrameIndex      = 0;
         pSeekPoints[0].mp3FramesToDiscard = 0;
         pSeekPoints[0].pcmFramesToDiscard = 0;
@@ -4771,8 +4802,16 @@ DRMP3_API drmp3_bool32 drmp3_calculate_seek_points(drmp3* pMP3, drmp3_uint32* pS
                     /* The next seek point is in the current MP3 frame. */
                     pSeekPoints[iSeekPoint].seekPosInBytes     = mp3FrameInfo[0].bytePos;
                     pSeekPoints[iSeekPoint].pcmFrameIndex      = nextTargetPCMFrame;
-                    pSeekPoints[iSeekPoint].mp3FramesToDiscard = DRMP3_SEEK_LEADING_MP3_FRAMES;
-                    pSeekPoints[iSeekPoint].pcmFramesToDiscard = (drmp3_uint16)(nextTargetPCMFrame - mp3FrameInfo[DRMP3_SEEK_LEADING_MP3_FRAMES-1].pcmFrameIndex);
+                    if (nextTargetPCMFrame >= mp3FrameInfo[DRMP3_SEEK_LEADING_MP3_FRAMES-1].pcmFrameIndex) {
+                        pSeekPoints[iSeekPoint].mp3FramesToDiscard = DRMP3_SEEK_LEADING_MP3_FRAMES;
+                        pSeekPoints[iSeekPoint].pcmFramesToDiscard = (drmp3_uint16)(nextTargetPCMFrame - mp3FrameInfo[DRMP3_SEEK_LEADING_MP3_FRAMES-1].pcmFrameIndex);
+                    } else if (DRMP3_SEEK_LEADING_MP3_FRAMES >= 2 && nextTargetPCMFrame >= mp3FrameInfo[0].pcmFrameIndex) {
+                        pSeekPoints[iSeekPoint].mp3FramesToDiscard = 1;
+                        pSeekPoints[iSeekPoint].pcmFramesToDiscard = (drmp3_uint16)(nextTargetPCMFrame - mp3FrameInfo[0].pcmFrameIndex);
+                    } else {
+                        pSeekPoints[iSeekPoint].mp3FramesToDiscard = 0;
+                        pSeekPoints[iSeekPoint].pcmFramesToDiscard = 0;
+                    }
                     break;
                 } else {
                     size_t i;
@@ -4814,6 +4853,132 @@ DRMP3_API drmp3_bool32 drmp3_calculate_seek_points(drmp3* pMP3, drmp3_uint32* pS
         }
         if (!drmp3_seek_to_pcm_frame(pMP3, currentPCMFrame)) {
             return DRMP3_FALSE;
+        }
+    }
+
+    *pSeekPointCount = seekPointCount;
+    return DRMP3_TRUE;
+}
+
+/* XZ local patch: see the declarations. */
+DRMP3_API void drmp3_scan_free(drmp3_scan_result* pScan)
+{
+    if (pScan != NULL) {
+        drmp3__free_from_callbacks(pScan->pFrames, &pScan->allocationCallbacks);
+        pScan->pFrames = NULL;
+        pScan->frameCount = 0;
+    }
+}
+
+DRMP3_API drmp3_bool32 drmp3_scan(drmp3* pMP3, drmp3_scan_result* pScan)
+{
+    drmp3_uint64 runningPCMFrameCount = 0;
+    float runningPCMFrameCountFractionalPart = 0;
+    size_t capacity = 0;
+
+    if (pScan == NULL) {
+        return DRMP3_FALSE;
+    }
+    DRMP3_ZERO_OBJECT(pScan);
+    if (pMP3 == NULL || pMP3->onSeek == NULL || !drmp3_seek_to_start_of_stream(pMP3)) {
+        return DRMP3_FALSE;
+    }
+    pScan->allocationCallbacks = pMP3->allocationCallbacks;
+
+    for (;;) {
+        drmp3_uint32 pcmFramesInCurrentMP3Frame;
+        drmp3_uint64 bytePos = pMP3->streamCursor - pMP3->dataSize;
+        size_t used = pScan->frameCount;
+
+        if (bytePos > 0xFFFFFFFF || runningPCMFrameCount > 0xFFFFFFFF) {
+            drmp3_scan_free(pScan);
+            return DRMP3_FALSE;
+        }
+        if (used + 2 > capacity) {  /* Room for this frame and for the second end entry. */
+            size_t newCapacity = capacity == 0 ? 16384 : capacity * 2;
+            drmp3_scan_frame* pNew = (drmp3_scan_frame*)drmp3__realloc_from_callbacks(pScan->pFrames, newCapacity * sizeof(*pNew), capacity * sizeof(*pNew), &pScan->allocationCallbacks);
+            if (pNew == NULL) {
+                drmp3_scan_free(pScan);
+                return DRMP3_FALSE;
+            }
+            pScan->pFrames = pNew;
+            capacity = newCapacity;
+        }
+        pScan->pFrames[used].bytePos       = (drmp3_uint32)bytePos;
+        pScan->pFrames[used].pcmFrameIndex = (drmp3_uint32)runningPCMFrameCount;
+
+        pcmFramesInCurrentMP3Frame = drmp3_decode_next_frame_ex(pMP3, NULL, NULL, NULL);
+        if (pcmFramesInCurrentMP3Frame == 0) {
+            pScan->pFrames[used + 1].bytePos       = (drmp3_uint32)(pMP3->streamCursor - pMP3->dataSize);
+            pScan->pFrames[used + 1].pcmFrameIndex = (drmp3_uint32)runningPCMFrameCount;
+            break;
+        }
+        drmp3__accumulate_running_pcm_frame_count(pMP3, pcmFramesInCurrentMP3Frame, &runningPCMFrameCount, &runningPCMFrameCountFractionalPart);
+        pScan->pcmFrameCount += pcmFramesInCurrentMP3Frame;
+        pScan->frameCount += 1;
+    }
+
+    if (!drmp3_seek_to_start_of_stream(pMP3)) {
+        drmp3_scan_free(pScan);
+        return DRMP3_FALSE;
+    }
+    return DRMP3_TRUE;
+}
+
+DRMP3_API drmp3_bool32 drmp3_scan_seek_points(const drmp3_scan_result* pScan, drmp3_uint64 streamStartOffset, drmp3_uint32* pSeekPointCount, drmp3_seek_point* pSeekPoints)
+{
+    drmp3_uint32 seekPointCount;
+    drmp3_uint64 pcmFramesBetweenSeekPoints;
+    drmp3_uint64 nextTargetPCMFrame = 0;
+    drmp3_uint32 iSeekPoint;
+    drmp3_uint64 iCurrent = DRMP3_SEEK_LEADING_MP3_FRAMES;  /* The MP3 frame the walk is in. */
+    drmp3_uint64 iEnd;
+
+    if (pScan == NULL || pScan->pFrames == NULL || pSeekPointCount == NULL || pSeekPoints == NULL || *pSeekPointCount == 0) {
+        return DRMP3_FALSE;
+    }
+
+    if (pScan->frameCount < DRMP3_SEEK_LEADING_MP3_FRAMES+1) {
+        *pSeekPointCount = 1;
+        pSeekPoints[0].seekPosInBytes     = streamStartOffset;
+        pSeekPoints[0].pcmFrameIndex      = 0;
+        pSeekPoints[0].mp3FramesToDiscard = 0;
+        pSeekPoints[0].pcmFramesToDiscard = 0;
+        return DRMP3_TRUE;
+    }
+
+    seekPointCount = *pSeekPointCount;
+    if (seekPointCount > pScan->frameCount-1) {
+        seekPointCount = pScan->frameCount-1;
+    }
+    pcmFramesBetweenSeekPoints = pScan->pcmFrameCount / (seekPointCount+1);
+    iEnd = pScan->frameCount;
+
+    for (iSeekPoint = 0; iSeekPoint < seekPointCount; ++iSeekPoint) {
+        const drmp3_scan_frame* pFirst;     /* Two MP3 frames before the current one. */
+        const drmp3_scan_frame* pPrior;     /* The one before it. */
+        drmp3_bool32 atEnd = DRMP3_FALSE;
+
+        nextTargetPCMFrame += pcmFramesBetweenSeekPoints;
+        /* The entry after a frame holds the running count at its end. Past the last frame every point takes a step of its own. */
+        while (!atEnd && (iCurrent >= iEnd || nextTargetPCMFrame >= pScan->pFrames[iCurrent + 1].pcmFrameIndex)) {
+            iCurrent += 1;
+            atEnd = iCurrent >= iEnd;
+        }
+        pFirst = &pScan->pFrames[DRMP3_MIN(iCurrent - DRMP3_SEEK_LEADING_MP3_FRAMES, iEnd + 1)];
+        pPrior = &pScan->pFrames[DRMP3_MIN(iCurrent - 1, iEnd + 1)];
+
+        pSeekPoints[iSeekPoint].seekPosInBytes = pFirst->bytePos;
+        pSeekPoints[iSeekPoint].pcmFrameIndex  = nextTargetPCMFrame;
+        if (atEnd || nextTargetPCMFrame >= pPrior->pcmFrameIndex) {
+            pSeekPoints[iSeekPoint].mp3FramesToDiscard = DRMP3_SEEK_LEADING_MP3_FRAMES;
+            pSeekPoints[iSeekPoint].pcmFramesToDiscard = (drmp3_uint16)(nextTargetPCMFrame - pPrior->pcmFrameIndex);
+        } else if (nextTargetPCMFrame >= pFirst->pcmFrameIndex) {
+            pSeekPoints[iSeekPoint].mp3FramesToDiscard = 1;
+            pSeekPoints[iSeekPoint].pcmFramesToDiscard = (drmp3_uint16)(nextTargetPCMFrame - pFirst->pcmFrameIndex);
+        } else {
+            pSeekPoints[iSeekPoint].mp3FramesToDiscard = 0;
+            pSeekPoints[iSeekPoint].pcmFramesToDiscard = 0;
         }
     }
 

@@ -9,7 +9,8 @@ typedef uint64_t (*xz_arcade_observation_clock)(void *);
 enum xz_arcade_clock_observed {
  XZ_ARCADE_CLOCK_TRACK=1u, XZ_ARCADE_CLOCK_STATE=2u,
  XZ_ARCADE_CLOCK_MANUAL=4u, XZ_ARCADE_CLOCK_BOUNDARY=8u,
- XZ_ARCADE_CLOCK_TRANSPORT=16u, XZ_ARCADE_CLOCK_RAMP=32u
+ XZ_ARCADE_CLOCK_TRANSPORT=16u, XZ_ARCADE_CLOCK_RAMP=32u,
+ XZ_ARCADE_CLOCK_PLATTER=64u
 };
 struct xz_arcade_track_clock {
     uint32_t track,position_ms,position_frames;
@@ -17,6 +18,7 @@ struct xz_arcade_track_clock {
     unsigned playing,manual,phase_valid;
     float speed;   /* playback speed multiplier (pitch, sync), as used for bpm */
     unsigned requested_playing,effective_playing,jog_touching,ramp_active;
+    unsigned platter_held; /* VINYL: held or turned by the platter; stock keeps both play flags set meanwhile */
     uint64_t position_observed_begin_us,position_observed_end_us; /* supplied observation clock; not a DAC timestamp */
     unsigned observed; /* partial read evidence only; never a usable clock */
 };

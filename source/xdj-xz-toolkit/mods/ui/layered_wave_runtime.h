@@ -18,6 +18,13 @@ void xz_layered_wave_end(void);
 /* The native lanes' zoom (audio microseconds per column, 0 before any lane is drawn) and column
    background mode. Any thread. */
 void xz_layered_wave_view(uint32_t *column_us,unsigned *background);
+/* Per-deck native zoom (source-track nanoseconds per column) and playhead sample at column 268. Any thread. */
+struct xz_layered_wave_deck_zoom {
+ uint32_t column_ns[2];
+ uint32_t playhead_sample[2];
+ unsigned seen_mask,playhead_mask,background;
+};
+void xz_layered_wave_deck_view(struct xz_layered_wave_deck_zoom *out);
 /* Draw thread, after _end: how many columns the player drew from waveform data for native deck (0 or 1) since
    _begin, capped at 536; -1 when the column hook is not installed (nothing is known). */
 int xz_layered_wave_native_columns(unsigned deck);

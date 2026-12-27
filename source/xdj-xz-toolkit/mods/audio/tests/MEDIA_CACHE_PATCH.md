@@ -41,6 +41,7 @@ The production patch is based on the decoder at XZ-Mods `59dcd60`. The local `dr
 
 - Record validated located-header PCM duration for reservoir-starved preroll frames, populate synthesis history during preroll, and restore the correct raw PCM position.
 - Parse APE size from footer bytes 12-15, including the footer and excluding an optional header. Validate version, header/footer consistency, flags, reserved bytes and size/seek bounds. Retain headerless APEv1.
+- Build that index and the length in one pass over the file (`drmp3_scan`), and share it between readers of the same file. `tests/verify_mp3_stems.py` compares the table with upstream's own.
 - Use a 2,048-8,192-point index and a fixed, lazy 512 KiB source-PCM cache. Failed reads/seeks invalidate the physical cursor; previously valid cached tiles remain usable.
 
 Both `drmp3` and `drmp3dec_frame_info` change layout. Rebuild `stem_mp3.c`, `stem_media.c` and every object that includes `dr_mp3.h` together. Mixing old objects with the new header is invalid. The `stem_media.h` API is unchanged.

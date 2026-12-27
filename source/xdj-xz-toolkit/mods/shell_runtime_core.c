@@ -5,6 +5,7 @@
 #include "shell_runtime.h"
 #include "shell/shell_settings.h"
 #include "shell/shell_browse.h"
+#include "shell_library.h"
 #include "encoder_push.h"
 #include "settings.h"
 #include "ui/deck_view.h"
@@ -151,7 +152,7 @@ static int ts_prev_row(const struct xz_shrt_ts_list *l, uint32_t from, uint32_t 
 }
 static int ts_list_ok(const struct xz_shrt_ts_list *l) { return l&&l->known&&l->id&&l->count&&l->index<l->count; }
 struct xz_shrt_ts_out xz_shrt_ts_key(struct xz_shrt_ts_deck *d, const struct xz_shrt_ts_list *l, int next, int pressed, uint32_t now) {
- struct xz_shrt_ts_out o={0,XZ_SHRT_TS_NONE,0};
+ struct xz_shrt_ts_out o={0,XZ_SHRT_TS_NONE,0,0};
  if(!d)return o;
  if(!pressed){
   /* The release follows its press; a jog-chosen row loads at once. */
@@ -174,9 +175,10 @@ struct xz_shrt_ts_out xz_shrt_ts_key(struct xz_shrt_ts_deck *d, const struct xz_
  return o;                                       /* once: stock returns to the start of the current track */
 }
 struct xz_shrt_ts_out xz_shrt_ts_jog(struct xz_shrt_ts_deck *d, const struct xz_shrt_ts_list *l, int32_t delta, int32_t step_ticks, uint32_t now) {
- struct xz_shrt_ts_out o={0,XZ_SHRT_TS_NONE,0};
+ struct xz_shrt_ts_out o={0,XZ_SHRT_TS_NONE,0,0};
  if(!d||!d->held||!ts_list_ok(l)||step_ticks<=0)return o;
  o.swallow=1;                                    /* held over the list: the jog picks tracks, it does not scratch */
+ if(!d->swallowed)d->swallowed=o.release=1;      /* stock still has the key down: it must let go before a load */
  d->ticks+=delta;
  int32_t steps=d->ticks/step_ticks;
  if(!steps)return o;
@@ -189,15 +191,15 @@ struct xz_shrt_ts_out xz_shrt_ts_jog(struct xz_shrt_ts_deck *d, const struct xz_
  return o;
 }
 struct xz_shrt_ts_out xz_shrt_ts_tick(struct xz_shrt_ts_deck *d, uint32_t now) {
- struct xz_shrt_ts_out o={0,XZ_SHRT_TS_NONE,0};
+ struct xz_shrt_ts_out o={0,XZ_SHRT_TS_NONE,0,0};
  if(!d||!d->pending||(uint32_t)(now-d->at)<XZ_SHRT_TS_SETTLE_MS)return o;
  d->pending=0;d->ticks=0;o.act=XZ_SHRT_TS_LOAD;o.row=d->target;
  return o;
 }
 int xz_shrt_on_air(uint32_t state, int deck, int display) {
- if(display<0||deck<0||deck>1)return -1;
+ if(display<0||deck<0||deck>=XZ_SHELL_DECKS)return -1;
  if(!display)return 0;
- return ((state>>(deck?16:24))&0xffu)==1u;
+ return ((state>>(unsigned)(8*(3-deck)))&0xffu)==1u;
 }
 int xz_shrt_load_double_tap(struct xz_shrt_load_taps *t, int deck, uint32_t now) {
  if(!t||deck<0||deck>1)return 0;
@@ -245,17 +247,26 @@ struct xz_shrt_touch_step xz_shrt_touch_route(struct xz_shrt_touch *t, int owns,
 
 int xz_shrt_push_event(struct xz_shrt_push *p, int phase) {
  switch((enum xz_push_phase)phase){
- case XZ_PUSH_DOWN:p->down=1;p->held=0;return -1;
+ case XZ_PUSH_DOWN:p->down=1;p->held=0;p->timed=0;return -1;
  case XZ_PUSH_HOLD:
   if(p->held)return -1;
-  p->down=1;p->held=1;return XZ_SHELL_ENCODER_HOLD;
+  p->down=1;p->held=1;p->timed=0;return XZ_SHELL_ENCODER_HOLD;
  case XZ_PUSH_UP:case XZ_PUSH_UP_HELD:{
   int click=phase==XZ_PUSH_UP&&!p->held;
-  p->down=p->held=0;
+  p->down=p->held=p->timed=0;
   return click?XZ_SHELL_ENCODER_PUSH:-1;
  }
  default:return -1;
  }
+}
+void xz_shrt_push_press(struct xz_shrt_push *p, uint32_t now) {
+ if(!p)return;
+ p->down=1;p->held=0;p->at=now;p->timed=1;
+}
+int xz_shrt_push_due(struct xz_shrt_push *p, uint32_t now) {
+ if(!p||!p->down||!p->timed||p->held||(uint32_t)(now-p->at)<XZ_SHRT_PUSH_HOLD_MS)return 0;
+ p->held=1;p->timed=0;
+ return 1;
 }
 
 void xz_shrt_handoff_begin(struct xz_shrt_handoff *h, uint32_t now) {
@@ -320,6 +331,15 @@ unsigned xz_shrt_queue_drop_source(struct xz_shrt_queue *q,uint8_t device_kind) 
  for(unsigned i=0;i<before;i++){
   struct xz_shrt_command c=q->c[(q->head+i)%XZ_SHRT_QUEUE];
   if(c.kind==XZ_SHRT_CMD_LOAD&&c.device_kind==device_kind)continue;
+  q->c[(q->head+kept++)%XZ_SHRT_QUEUE]=c;
+ }
+ q->count=kept;q->dropped+=before-kept;return before-kept;
+}
+unsigned xz_shrt_queue_drop_generation(struct xz_shrt_queue *q,uint32_t generation) {
+ unsigned kept=0,before=q->count;
+ for(unsigned i=0;i<before;i++){
+  struct xz_shrt_command c=q->c[(q->head+i)%XZ_SHRT_QUEUE];
+  if(c.kind==XZ_SHRT_CMD_LOAD&&c.media_generation==generation)continue;
   q->c[(q->head+kept++)%XZ_SHRT_QUEUE]=c;
  }
  q->count=kept;q->dropped+=before-kept;return before-kept;
@@ -505,7 +525,7 @@ int xz_shrt_native_position_step_us(struct xz_shrt_position *p,int playing,int64
 int64_t xz_shrt_native_display_step(struct xz_shrt_position *p,uint32_t target){
  uint32_t age=p->native_poll_at-p->native_progress_at;
  uint32_t limit=age<XZ_SHRT_NATIVE_PROGRESS_MS?XZ_SHRT_NATIVE_PROGRESS_MS-age:0;
- if(limit>XZ_SHELL_TIMELINE_EXTRAPOLATE_MS)limit=XZ_SHELL_TIMELINE_EXTRAPOLATE_MS;
+ if(limit>XZ_SHRT_DISPLAY_STEP_MS)limit=XZ_SHRT_DISPLAY_STEP_MS;
  int32_t ahead=(int32_t)(target-p->native_poll_at);
  if(ahead<0)ahead=0;if((uint32_t)ahead>limit)ahead=(int32_t)limit;
  target=p->native_poll_at+(uint32_t)ahead;
@@ -527,6 +547,62 @@ int64_t xz_shrt_native_display_step(struct xz_shrt_position *p,uint32_t target){
  }
  p->display.at=target;p->display.rate=display_rate;p->display.raw_us=raw;
  p->display.shown_us=raw+p->display.phase_us;return p->display.shown_us;
+}
+
+void xz_shrt_jog_sample(struct xz_shrt_jog *j,int64_t us,uint64_t at,const double *rate){
+ if(!at)return;
+ if(rate){j->count=1;j->sample[0].at=at;j->sample[0].us=us;j->rate=*rate;return;}
+ if(j->count){
+  uint64_t last=j->sample[j->count-1].at;
+  if(at<=last&&last-at<=100000u)return; /* the same reading again */
+  /* A gap or a jump (cue, loop) starts a new history. The speed stays: a loop goes round at the speed it had. */
+  if(at<last||at-last>100000u)j->count=0,j->rate=0;
+  /* Twice in a row it is no jump but a spin. */
+  else if(j->count>1&&fabs((double)(us-j->sample[j->count-1].us)-j->rate*(double)(at-last))>XZ_SHRT_POSITION_SNAP_MS*1000.)j->count=0;
+ }
+ if(j->count==XZ_SHRT_JOG_SAMPLES){memmove(j->sample,j->sample+1,sizeof j->sample-sizeof *j->sample);j->count--;}
+ j->sample[j->count].at=at;j->sample[j->count++].us=us;
+ if(j->count<2)return;
+ int n=j->count-1,first=n-1;
+ while(first>0&&at-j->sample[first-1].at<=XZ_SHRT_JOG_WINDOW_US)first--;
+ double newest=(double)(us-j->sample[n-1].us)/(double)(at-j->sample[n-1].at);
+ double window=(double)(us-j->sample[first].us)/(double)(at-j->sample[first].at);
+ /* The window evens out the reading's grain; a hand that slows, turns or throws the platter shows in the newest. */
+ j->rate=newest*window<=0||fabs(newest)<fabs(window)*.5||fabs(newest-window)>XZ_SHRT_JOG_TURN?newest:window;
+}
+int64_t xz_shrt_jog_step(struct xz_shrt_jog *j,uint64_t target){
+ if(!j->count)return j->shown_us;
+ const uint64_t at=j->sample[j->count-1].at;const int64_t us=j->sample[j->count-1].us;
+ uint64_t lead=target>at?target-at:0;
+ if(lead>XZ_SHRT_DISPLAY_STEP_MS*1000u)lead=XZ_SHRT_DISPLAY_STEP_MS*1000u;
+ double ideal=(double)us+j->rate*(double)lead;
+ if(j->shown&&target<=j->shown_at&&j->shown_at-target<100000u)return j->shown_us;
+ if(!j->shown||target-j->shown_at>100000u||target<j->shown_at){ideal=(double)us;j->shown=1;}
+ else{
+  double predicted=(double)j->shown_us+j->rate*(double)(target-j->shown_at),error=ideal-predicted,size=fabs(error);
+  if(size<=XZ_SHRT_POSITION_SNAP_MS*1000.){
+   /* Small errors in motion are the reading's grain and go slowly; at rest, or with a known speed, it is exact. */
+   double gain=j->rate==0||j->count==1?.5:size/16000.;if(gain<.125)gain=.125;if(gain>.5)gain=.5;
+   if(j->rate!=0||size>500.)ideal=predicted+error*gain;
+  }
+ }
+ j->active=1;j->shown_at=target;j->shown_us=(int64_t)llround(ideal);return j->shown_us;
+}
+void xz_shrt_jog_carry(struct xz_shrt_jog *j,const struct xz_shrt_position *p,uint64_t near_us){
+ if(j->active||!p->display.valid||!near_us)return;
+ j->shown_at=(uint64_t)((int64_t)(near_us/1000u)+(int32_t)(p->display.at-(uint32_t)(near_us/1000u)))*1000u;
+ j->shown_us=p->display.shown_us;j->shown=1;
+}
+void xz_shrt_jog_release(struct xz_shrt_jog *j,struct xz_shrt_position *p,uint64_t target){
+ if(j->active&&j->shown&&target>=j->shown_at&&target-j->shown_at<=100000u){ /* the last frame, not one from before a break */
+  int64_t us=j->shown_us-(int64_t)(j->rate*(double)(j->shown_at%1000u));
+  p->display.valid=1;p->display.at=(uint32_t)(j->shown_at/1000u);p->display.rate=(int32_t)(j->rate*1000000.);
+  p->display.raw_us=p->display.shown_us=us;p->display.phase_us=0;
+ }
+ j->active=j->shown=0;
+}
+int xz_shrt_jog_irregular(const struct xz_shrt_jog *j,int32_t rate_ppm){
+ return j->active&&j->count>1&&rate_ppm>0&&fabs(j->rate*1000000.-rate_ppm)>(double)XZ_SHRT_RATE_TOLERANCE_PPM*rate_ppm/1000000.;
 }
 
 void xz_shrt_frame_mark(struct xz_shrt_frames *f, uint64_t now_us) {
@@ -562,7 +638,8 @@ static void map_deck(struct xz_shell_deck *d, const struct xz_extra_deck *s, con
  d->known=SK(LOADED);d->loaded=!!s->loaded;
  if(EK(TITLE)){d->title=s->title;d->known|=SK(TITLE);}
  if(EK(ARTIST)&&s->artist[0]){d->artist=s->artist;d->known|=SK(ARTIST);}
- if(EK(SOURCE)&&(s->source==1||s->source==2)){d->source=s->source==1?XZ_SHELL_SRC_USB1:XZ_SHELL_SRC_USB2;d->known|=SK(SOURCE);}
+ int phys=s->physical_source?s->physical_source:s->source;
+ if(EK(SOURCE)&&(phys==1||phys==2)){d->source=phys==1?XZ_SHELL_SRC_USB1:XZ_SHELL_SRC_USB2;d->known|=SK(SOURCE);}
  if(EK(ELAPSED)){
   d->elapsed_ms=s->elapsed_ms;d->known|=SK(ELAPSED);
   uint32_t age=mono_now-s->elapsed_at_ms;
@@ -585,11 +662,15 @@ static void map_deck(struct xz_shell_deck *d, const struct xz_extra_deck *s, con
  }
  if(EK(TOTAL)){d->total_ms=s->total_ms;d->known|=SK(TOTAL);}
  if(EK(PLAYING)){d->playing=!!s->playing;d->known|=SK(PLAYING);}
+ d->held_playing=!!s->held_playing;
  d->needle_locked=s->held_playing&&!s->platter_contact;
  if(EK(MEMORY_CUES)){
   _Static_assert(XZ_EXTRA_MEMORY_CUES==XZ_SHELL_MEMORY_CUES,"cue model capacity");
   d->memory_count=s->memory_count>XZ_SHELL_MEMORY_CUES?XZ_SHELL_MEMORY_CUES:(int)s->memory_count;
-  for(int i=0;i<d->memory_count;i++)d->memory_cue[i]=(struct xz_shell_cue){s->memory_cue[i].set,s->memory_cue[i].ms,s->memory_cue[i].rgb,s->memory_cue[i].end_ms>s->memory_cue[i].ms};
+  for(int i=0;i<d->memory_count;i++){
+   d->memory_cue[i]=(struct xz_shell_cue){.set=s->memory_cue[i].set,.ms=s->memory_cue[i].ms,.rgb=s->memory_cue[i].rgb,.is_loop=s->memory_cue[i].end_ms>s->memory_cue[i].ms};
+   xz_shell_cue_copy_comment(d->memory_cue[i].comment,sizeof d->memory_cue[i].comment,s->memory_comment[i]);
+  }
   d->known|=SK(MEMORY_CUES);
  }
  if(EK(BPM)){
@@ -623,7 +704,7 @@ static void map_deck(struct xz_shell_deck *d, const struct xz_extra_deck *s, con
  if(EK(CUE)){d->cue_ms=s->cue_ms;d->known|=SK(CUE_POINT);}
  if(EK(HOT_CUES)){
   for(int i=0;i<XZ_SHELL_HOT_CUES;i++)
-   d->hot_cue[i]=(struct xz_shell_cue){!!s->hot_cue[i].set,s->hot_cue[i].ms,s->hot_cue[i].rgb,s->hot_cue[i].end_ms>s->hot_cue[i].ms};
+   d->hot_cue[i]=(struct xz_shell_cue){.set=!!s->hot_cue[i].set,.ms=s->hot_cue[i].ms,.rgb=s->hot_cue[i].rgb,.is_loop=s->hot_cue[i].end_ms>s->hot_cue[i].ms};
   d->known|=SK(HOT_CUES);
  }
  if(EK(LOOP)){
@@ -635,6 +716,8 @@ static void map_deck(struct xz_shell_deck *d, const struct xz_extra_deck *s, con
    d->loop_edit.endpoint=s->loop.edit==2;d->loop_edit.ms=s->loop.edit==2?s->loop.out_ms:s->loop.in_ms;d->known|=SK(LOOP_EDIT);
   }
  }
+ /* The banner stays while the loop does: it says why the deck repeats itself, and its button opens BROWSE. */
+ if(EK(KEY_STATE)){d->alert.kind=xz_extra_emergency(s)?XZ_SHELL_ALERT_EMERGENCY_LOOP:XZ_SHELL_ALERT_NONE;d->known|=SK(ALERT);}
  if(EK(GRID)&&p->grid&&p->grid_n){d->grid=p->grid;d->grid_count=p->grid_n;d->known|=SK(GRID);}
  if(EK(WAVE)&&p->scroll&&p->scroll_n&&p->span_ms){
   d->wave=(struct xz_shell_wave){p->scroll,p->scroll_n,p->span_ms};d->known|=SK(WAVE);
@@ -666,6 +749,30 @@ void xz_shrt_extra_map(struct xz_shell_model *m, const struct xz_extra_decks *s,
  m->sides_extra=(uint8_t)((s->left_on_3?1u:0u)|(s->right_on_4?2u:0u));
  map_master(m,s,mono_now);
 }
+void xz_shrt_key_master(struct xz_shrt_key_hold *h, struct xz_shell_model *m, const uint32_t track[XZ_SHELL_DECKS], uint32_t now_ms) {
+ struct xz_shell_key_master read;
+ int answered=xz_shell_key_master_read(m,&read);
+ int held=h->valid&&now_ms-h->at_ms<XZ_SHRT_KEY_MASTER_HOLD_MS&&h->master.deck<(m->deck_count==XZ_SHELL_DECKS?XZ_SHELL_DECKS:XZ_SHELL_NATIVE_DECKS);
+ if(held){
+  const struct xz_shell_deck *k=&m->deck[h->master.deck];uint32_t now=track[h->master.deck];
+  held=!((k->known&XZ_SHELL_KNOWN(XZ_SHELL_F_LOADED))&&!k->loaded)&&!(now&&h->track&&now!=h->track);
+ }
+ m->key_master_known=1;
+ if(held&&(!answered||read.deck==h->master.deck)&&!(read.key[0]&&read.proven)){m->key_master=h->master;return;}
+ m->key_master=read;
+ h->valid=read.key[0]&&read.proven;
+ if(h->valid){h->master=read;h->at_ms=now_ms;h->track=track[read.deck];}
+}
+void xz_shrt_extra_on_air(struct xz_shell_model *m, int route_up, int state_valid, uint32_t state, int display) {
+ if(!m)return;
+ for(int i=0;i<XZ_EXTRA_DECKS;i++){
+  struct xz_shell_deck *d=&m->deck[XZ_EXTRA_FIRST_DECK+i];
+  d->on_air=0;d->known&=~XZ_SHELL_KNOWN(XZ_SHELL_F_ON_AIR);
+  if(!route_up||m->deck_count<XZ_EXTRA_FIRST_DECK+i+1||!state_valid)continue;
+  int on=xz_shrt_on_air(state,XZ_EXTRA_FIRST_DECK+i,display);
+  if(on>=0){d->on_air=on;d->known|=XZ_SHELL_KNOWN(XZ_SHELL_F_ON_AIR);}
+ }
+}
 uint32_t xz_shrt_extra_caps(struct xz_shell_model *m, uint32_t caps, int native_load, int extra_load, int deck_select, int native_seek) {
  caps&=~(uint32_t)(XZ_SHELL_CAP_LOAD|XZ_SHELL_CAP_SEEK|XZ_SHELL_CAP_DECK_SELECT);
  for(int d=0;d<XZ_SHELL_DECKS;d++)m->deck[d].caps_off=0;
@@ -695,7 +802,11 @@ enum xz_shrt_extra_route xz_shrt_extra_action(const struct xz_shell_model *m, co
  if(m->deck_count!=XZ_SHELL_NATIVE_DECKS+XZ_EXTRA_DECKS)return XZ_SHRT_EXTRA_REFUSE;
  uint32_t caps=m->capabilities&~m->deck[a->deck].caps_off;
  memset(e,0,sizeof *e);e->deck=i;e->pressed=1;
- if(a->kind==XZ_SHELL_ACT_LOAD&&(caps&XZ_SHELL_CAP_LOAD)&&a->id>0&&(browse_slot==0||browse_slot==1)){
+ /* Stem mutes, levels and BYPASS go the way decks 1 and 2 go (ui_runtime.c), not through the player. */
+ if((a->kind==XZ_SHELL_ACT_STEM_MUTE||a->kind==XZ_SHELL_ACT_STEM_GAIN||a->kind==XZ_SHELL_ACT_STEM_BYPASS)&&
+    (caps&XZ_SHELL_CAP_STEM_MUTE)&&(m->deck[a->deck].known&XZ_SHELL_KNOWN(XZ_SHELL_F_STEM_MUTE)))return XZ_SHRT_EXTRA_NONE;
+ if(a->kind==XZ_SHELL_ACT_LOAD&&(caps&XZ_SHELL_CAP_LOAD)&&a->id>0&&(browse_slot>=0&&browse_slot<XZ_EXTRA_MAX_SOURCES)){
+  if(xz_shell_deck_load_locked(m,a->deck))return XZ_SHRT_EXTRA_REFUSE;
   e->kind=XZ_EXTRA_IN_LOAD;e->load.source=browse_slot+1;e->load.track_id=(uint32_t)a->id;
   return XZ_SHRT_EXTRA_INPUT;
  }
@@ -706,6 +817,16 @@ enum xz_shrt_extra_route xz_shrt_extra_action(const struct xz_shell_model *m, co
   int lock=!m->settings.needle_lock_known||m->settings.needle_lock;
   if(lock&&(m->deck[a->deck].needle_locked||m->deck[a->deck].playing))return XZ_SHRT_EXTRA_REFUSE;
   e->kind=XZ_EXTRA_IN_SEEK;e->seek_ms=a->value;return XZ_SHRT_EXTRA_INPUT;
+ }
+ if(a->kind==XZ_SHELL_ACT_SET_SETTING&&(caps&XZ_SHELL_CAP_SET_SETTING)){
+  if(a->id==XZ_SHELL_SET_TIME_MODE&&(a->value==XZ_SHELL_TIME_REMAIN||a->value==XZ_SHELL_TIME_ELAPSED)){
+   e->kind=XZ_EXTRA_IN_MODE_SET;e->hot_cue=XZ_EXTRA_MODE_REMAIN*2+(a->value==XZ_SHELL_TIME_REMAIN);
+   return XZ_SHRT_EXTRA_INPUT;
+  }
+  if(a->id==XZ_SHELL_SET_QUANTIZE&&(a->value==0||a->value==1)){
+   e->kind=XZ_EXTRA_IN_MODE_SET;e->hot_cue=XZ_EXTRA_MODE_QUANTIZE*2+a->value;
+   return XZ_SHRT_EXTRA_INPUT;
+  }
  }
  return XZ_SHRT_EXTRA_REFUSE;
 }
@@ -829,8 +950,36 @@ uint32_t xz_shrt_bin_columns_masked(const uint8_t *bands, uint32_t count, const 
  }
  return n;
 }
+unsigned xz_shrt_filter_request(const struct xz_shell_filter *f, const struct xz_shell_model *m,
+ const struct xz_shell_my_tag *tags, int tag_count, struct xz_shlib_filter *out) {
+ unsigned missing=0;
+ const struct xz_shell_deck *master=NULL;
+ for(int d=0;d<XZ_SHELL_DECKS&&!master;d++)
+  if((m->deck[d].known&XZ_SHELL_KNOWN(XZ_SHELL_F_MASTER))&&m->deck[d].master)master=&m->deck[d];
+ memset(out,0,sizeof *out);
+ out->on=1;
+ if(f->bpm==XZ_SHELL_FILTER_BPM_RANGE){out->bpm_min_x100=f->bpm_min_x100;out->bpm_max_x100=f->bpm_max_x100;}
+ else if(f->bpm==XZ_SHELL_FILTER_BPM_MASTER){
+  if(master&&(master->known&XZ_SHELL_KNOWN(XZ_SHELL_F_BPM))&&master->bpm_x100>0){
+   int32_t spread=f->bpm_spread*100;
+   out->bpm_min_x100=master->bpm_x100>spread?master->bpm_x100-spread:1;out->bpm_max_x100=master->bpm_x100+spread;
+  }else missing|=XZ_SHRT_FILTER_NO_BPM;
+ }
+ const char *key=NULL;
+ if(f->key_no)key=xz_shell_filter_key_name(f->key_no);
+ else if(f->key_compatible){
+  if(master&&(master->known&XZ_SHELL_KNOWN(XZ_SHELL_F_KEY))&&master->key&&master->key[0])key=master->key;
+  else missing|=XZ_SHRT_FILTER_NO_KEY;
+ }
+ for(size_t i=0;key&&key[i]&&i+1<sizeof out->master_key;i++)out->master_key[i]=key[i];
+ out->rating_min=f->rating_min;out->rating_exact=f->rating_exact;out->colors=f->colors;
+ for(int i=0;i<tag_count&&i<32&&out->my_tag_count<XZ_SHLIB_FILTER_TAGS;i++)
+  if((f->my_tags>>i)&1u)out->my_tags[out->my_tag_count++]=tags[i].id;
+ out->my_tags_any=f->my_tags_any;
+ return missing;
+}
 int xz_shrt_history_step(struct xz_shrt_history *h, int playing, int source, uint32_t track_id, uint32_t now_ms) {
- if(source<1||source>2||!track_id){*h=(struct xz_shrt_history){0};return 0;}
+ if(source<1||source>XZ_EXTRA_MAX_SOURCES||!track_id){*h=(struct xz_shrt_history){0};return 0;}
  if(h->source!=source||h->track_id!=track_id)*h=(struct xz_shrt_history){.source=source,.track_id=track_id};
  if(h->registered)return 0;
  if(!playing){h->running=0;return 0;}

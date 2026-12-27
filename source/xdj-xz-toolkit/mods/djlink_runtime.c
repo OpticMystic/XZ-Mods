@@ -20,6 +20,9 @@
 
 extern int xz_sync_link_runtime_master_observe(struct xz_master_observation *) __attribute__((weak));
 #pragma weak xz_extra_source_generation
+#pragma weak xz_extra_stock_source
+/* LINK knows one stick per USB port, the one stock's database server answers for. */
+static int stock_source(int port) { return xz_extra_stock_source ? xz_extra_stock_source(port) : port; }
 
 /* pub_mutex: the bus pointer and the deck sections. The service holds it to swap or retire the bus; a
    publisher only tries it. sup_mutex: every service pass and stop, so helper and ring state have one owner. */
@@ -147,7 +150,7 @@ static int create_bus(void)
  unlink(XZ_DJLINK_BUS);
  int fd = open(XZ_DJLINK_BUS, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
  if (fd < 0) return 0;
- if (ftruncate(fd, sizeof(struct djl_bus))) {
+ if (ftruncate(fd, sizeof(struct djl_bus)) || posix_fallocate(fd, 0, sizeof(struct djl_bus)) != 0) {
   close(fd);
   unlink(XZ_DJLINK_BUS);
   return 0;
@@ -234,7 +237,11 @@ void xz_djlink_runtime_publish(const struct xz_extra_decks *held)
    memset(&tmp, 0, sizeof tmp);
    tmp.device = (uint8_t)(3 + d);
    tmp.announce = (uint8_t)(held->route_up || held->deck[d].loaded);
-   xz_djlink_facts_from_deck((int)d, &held->deck[d], held->route_up, m, now, &tmp.facts);
+   /* The port's number names its stock stick; a track from another drive of a hub has no reference on LINK. */
+   static struct xz_extra_deck deck; /* under pub_mutex */
+   deck = held->deck[d];
+   deck.source = deck.source && deck.source == stock_source(1) ? 1 : deck.source && deck.source == stock_source(2) ? 2 : 0;
+   xz_djlink_facts_from_deck((int)d, &deck, held->route_up, m, now, &tmp.facts);
    djl_bus_write_deck(&b->deck[d], &tmp);
   }
   __atomic_store_n(&last_publish_us, now, __ATOMIC_RELEASE);
@@ -272,6 +279,11 @@ static void external_master(int device, const char *what)
  say(line);
 }
 
+#pragma weak xz_extra_decks_load_locked
+extern int xz_extra_decks_load_locked(int);
+#pragma weak xz_ui_runtime_notice
+extern void xz_ui_runtime_notice(const char *);
+
 static void act(const struct djl_bus_command *c)
 {
  sup.commands++;
@@ -289,8 +301,13 @@ static void act(const struct djl_bus_command *c)
    sup.loads_rejected++;
    return;
   }
+  if (xz_extra_decks_load_locked && xz_extra_decks_load_locked(e.deck)) {
+   sup.loads_refused++;
+   if (xz_ui_runtime_notice) xz_ui_runtime_notice(e.deck ? "LOAD LOCK: DECK 4 IS PLAYING" : "LOAD LOCK: DECK 3 IS PLAYING");
+   return;
+  }
   e.kind = XZ_EXTRA_IN_LOAD;
-  e.load.source = c->track.slot == DJL_SLOT_SD ? 1 : 2;
+  e.load.source = stock_source(c->track.slot == DJL_SLOT_SD ? 1 : 2);
   e.load.track_id = c->track.rekordbox_id;
   e.load.media_generation = xz_extra_source_generation ? xz_extra_source_generation(e.load.source) : 0;
   e.load.route_epoch = xz_extra_decks_epoch();

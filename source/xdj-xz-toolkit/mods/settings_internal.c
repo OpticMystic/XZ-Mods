@@ -1,4 +1,7 @@
 /* SPDX-License-Identifier: MIT */
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE
+#endif
 #define _POSIX_C_SOURCE 200809L
 #include "writes.h"
 #include "settings_internal.h"
@@ -15,7 +18,9 @@
 #include <sys/statvfs.h>
 #include <unistd.h>
 
+#ifndef ROOT
 #define ROOT "/root/settings"
+#endif
 #define NAMESPACE "VJ.Tools"
 #define HEADER_BYTES 24u
 #define PAYLOAD_BYTES 1023u
@@ -73,8 +78,8 @@ static int settings_volume(int fd) {
     if(fstatfs(fd,&fs)||(unsigned long)fs.f_type!=UBIFS_MAGIC) return 0;
     FILE *mounts=setmntent("/proc/mounts","r");
     if(!mounts) return 0;
-    int found=0;struct mntent *entry;
-    while((entry=getmntent(mounts))) {
+    int found=0;struct mntent storage,*entry;char mnt_buf[4096];
+    while((entry=getmntent_r(mounts,&storage,mnt_buf,sizeof(mnt_buf)))!=NULL) {
         if(strcmp(entry->mnt_dir,ROOT)||strcmp(entry->mnt_type,"ubifs")) continue;
         const char *name=entry->mnt_fsname;
         if(strncmp(name,"ubi",3)) continue;

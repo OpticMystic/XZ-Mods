@@ -22,6 +22,7 @@
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/sysinfo.h>
 #include <sys/time.h>
 #include <time.h>
@@ -48,6 +49,7 @@ struct deck {
     struct xz126_deck_source source_snapshot;
     struct xz_ram_status status;
     unsigned char *data;
+    int ram_file, ram_decoder; /* with data: the worker's descriptor of the RAM file, plus one (0 none), and the stock's it is put behind */
     uint32_t bytes, data_epoch;
     struct xz_ram_ticket ticket;
     struct stat ram_identity;
@@ -345,6 +347,60 @@ static void dispose(unsigned char *data, uint32_t bytes, struct xz_ram_ticket *t
     xz_ram_return(ticket);
 }
 
+/* Worker only. A RAM file is emptied before the worker closes it: on the unit a deleted /dev/shm file can outlive its last
+ * descriptor (ram/pin.c), and one that posix_fallocate could not finish keeps the pages it got; either way up to 64 MiB
+ * stayed in RAM. Not while the stock decoder's FILE is on it: a new load unbinds the deck before the stock closes that
+ * FILE, and a decoder thread may still be reading. Such a file waits here until the descriptor is closed, or is another
+ * file's; nothing but this worker ever puts a RAM file behind a stock descriptor. */
+static struct leaving { int file, decoder_fd; } leaving[8]; /* file: plus one, 0 free */
+static void empty_file(int fd)
+{
+    if (ftruncate(fd, 0)) {}
+    close(fd);
+}
+/* The stock may close decoder_fd at this very moment: closed, or another file by now, both mean it is not on ours.
+ * Read /proc/self/fd symlinks under mutex instead of fstat(decoder_fd) so we never block on a FUSE stick GETATTR
+ * outside swapping or race with stock fclose(FILE *) under TSan. */
+static int decoder_on(int file, int decoder_fd)
+{
+    if (file < 0 || decoder_fd < 0) return 0;
+    pthread_mutex_lock(&mutex);
+    char ram_link[64], dec_link[64], ram_target[160], dec_target[160];
+    snprintf(ram_link, sizeof(ram_link), "/proc/self/fd/%d", file);
+    snprintf(dec_link, sizeof(dec_link), "/proc/self/fd/%d", decoder_fd);
+    ssize_t rn = readlink(ram_link, ram_target, sizeof(ram_target));
+    ssize_t dn = readlink(dec_link, dec_target, sizeof(dec_target));
+    int same = rn > 0 && rn < (ssize_t)sizeof(ram_target) && rn == dn && !memcmp(ram_target, dec_target, (size_t)rn);
+    struct stat ram, decoder;
+    if (same)
+        same = !fstat(file, &ram) && !stat(dec_link, &decoder) &&
+            ram.st_dev == decoder.st_dev && ram.st_ino == decoder.st_ino;
+    pthread_mutex_unlock(&mutex);
+    return same;
+}
+/* Its mapping is gone. */
+static void leave_file(int file, int decoder_fd)
+{
+    if (!file) return;
+    if (!decoder_on(file - 1, decoder_fd)) { empty_file(file - 1); return; }
+    for (unsigned i = 0; i < sizeof(leaving) / sizeof(*leaving); ++i) if (!leaving[i].file) {
+        leaving[i] = (struct leaving){file, decoder_fd};
+        return;
+    }
+    close(file - 1);
+}
+static void leave_files(int last)
+{
+    for (unsigned i = 0; i < sizeof(leaving) / sizeof(*leaving); ++i) {
+        struct leaving *l = &leaving[i];
+        if (!l->file) continue;
+        if (!decoder_on(l->file - 1, l->decoder_fd)) empty_file(l->file - 1);
+        else if (last) close(l->file - 1); /* the player plays on from it */
+        else continue;
+        l->file = 0;
+    }
+}
+
 static void load(int index, uint32_t epoch, struct binding source)
 {
     struct copy_context context = {index, -1, epoch};
@@ -352,7 +408,7 @@ static void load(int index, uint32_t epoch, struct binding source)
     struct xz_ram_ticket ticket = {0};
     unsigned char *data = NULL;
     uint32_t bytes = 0;
-    int ram_fd = -1;
+    int ram_fd = -1, given = 0;
     const char *error = "USB TRACK UNAVAILABLE / RECONNECT AND RETRY";
     context.fd = open(source.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (context.fd < 0 || fstat(context.fd, &before) || !same_file(&before, &source.identity)) goto finish;
@@ -361,6 +417,8 @@ static void load(int index, uint32_t epoch, struct binding source)
     bytes = (uint32_t)before.st_size;
     error = "NOT ENOUGH FREE RAM / KEEP USB CONNECTED";
     if (xz_ram_reserve(&ticket, XZ_RAM_ORIGINAL, bytes) != XZ_RAM_ADMITTED) goto finish;
+    struct statvfs disk;
+    if (!statvfs("/dev/shm", &disk) && (uint64_t)disk.f_bavail * disk.f_frsize < (uint64_t)bytes + (32u << 20)) goto finish;
     pthread_mutex_lock(&mutex);
     if (decks[index].epoch == epoch) decks[index].status.bytes = bytes;
     pthread_mutex_unlock(&mutex);
@@ -375,6 +433,13 @@ static void load(int index, uint32_t epoch, struct binding source)
         data = NULL;
         goto finish;
     }
+#if defined(__arm__) && defined(__linux__)
+    if (!xz_lowzone_contains(data)) {
+        munmap(data, bytes);
+        data = NULL;
+        goto finish;
+    }
+#endif
     error = "CANNOT PIN TRACK IN RAM / KEEP USB CONNECTED";
     if (xz_lowzone_mlock(data, bytes)) goto finish;
     error = "RAM LOAD INTERRUPTED / RECONNECT USB AND RETRY";
@@ -393,10 +458,12 @@ static void load(int index, uint32_t epoch, struct binding source)
     if (running && deck->bound && deck->epoch == epoch && deck->status.state == XZ_RAM_LOADING) {
         deck->ticket = ticket; memset(&ticket, 0, sizeof(ticket));
         deck->data = data;
+        deck->ram_file = ram_fd + 1; deck->ram_decoder = source.decoder_fd; /* the deck's from here on; this thread alone takes it back (work) */
         deck->bytes = bytes;
         deck->data_epoch = epoch;
         deck->status.copied = bytes;
         data = NULL;
+        given = 1;
         /* New reads now use immutable RAM while any older USB read drains.
          * Keep LOADING until the stock FILE descriptor also points at RAM. */
         while (running && deck->bound && deck->epoch == epoch &&
@@ -434,8 +501,8 @@ static void load(int index, uint32_t epoch, struct binding source)
     pthread_mutex_unlock(&mutex);
 finish:
     if (context.fd >= 0) close(context.fd);
-    if (ram_fd >= 0) close(ram_fd);
     dispose(data, bytes, &ticket);
+    if (ram_fd >= 0 && !given) empty_file(ram_fd);
     if (error) {
         pthread_mutex_lock(&mutex);
         if (decks[index].epoch == epoch && decks[index].status.state == XZ_RAM_LOADING)
@@ -457,6 +524,7 @@ static void release_copy(int index, uint32_t epoch, struct binding source)
             dup2(fd, source.decoder_fd) >= 0) {
             fcntl(source.decoder_fd, F_SETFD, source.decoder_flags);
             *((unsigned char *)source.stream + 0x330) = 1;
+            deck->ram_decoder = -1;
             ++deck->epoch;
             message(deck, XZ_RAM_EMPTY, "RAM RELEASED / USB PLAYBACK RETAINED");
         } else message(deck, XZ_RAM_READY, "USB SOURCE UNAVAILABLE / RAM COPY RETAINED");
@@ -470,8 +538,9 @@ static void *work(void *unused)
     (void)unused;
     setpriority(PRIO_PROCESS, 0, XZ_RAM_COPY_NICE); /* this thread only; see budget.h */
     for (;;) {
+        leave_files(0);
         pthread_mutex_lock(&mutex);
-        int index = -1;
+        int index = -1, old_file = 0, old_decoder = -1;
         unsigned char *old = NULL;
         uint32_t old_bytes = 0;
         struct xz_ram_ticket old_ticket = {0};
@@ -484,6 +553,7 @@ static void *work(void *unused)
                 old_ticket = deck->ticket; memset(&deck->ticket, 0, sizeof(deck->ticket));
                 deck->data = NULL;
                 deck->bytes = 0;
+                old_file = deck->ram_file; deck->ram_file = 0; old_decoder = deck->ram_decoder;
                 break;
             }
             if(!deck->pending&&deck->bound&&!deck->auto_blocked&&deck->status.state==XZ_RAM_EMPTY&&
@@ -496,7 +566,12 @@ static void *work(void *unused)
             }
             if (deck->pending && (index < 0 || (deck->manual && !decks[index].manual))) index = i;
         }
-        if (old) { pthread_mutex_unlock(&mutex); dispose(old, old_bytes, &old_ticket); continue; }
+        if (old) {
+            pthread_mutex_unlock(&mutex);
+            dispose(old, old_bytes, &old_ticket);
+            leave_file(old_file, old_decoder);
+            continue;
+        }
         if (!running) { pthread_mutex_unlock(&mutex); break; }
         if (index < 0) {
             uint32_t ticket = xz_wake_ticket(&changed);
@@ -511,6 +586,7 @@ static void *work(void *unused)
         if (kind == 2) release_copy(index, epoch, source);
         else { xz_ram_copy_lock(manual); load(index, epoch, source); xz_ram_copy_unlock(); }
     }
+    leave_files(1);
     return NULL;
 }
 
