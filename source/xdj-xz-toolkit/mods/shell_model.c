@@ -24,7 +24,8 @@
  * track's analysis file). SOURCE maps device_kind 2/3 to USB1/USB2 (inferred).
  * The caller copies validated key/native-clock snapshots here before EVERY
  * refresh; inputs are consumed on refresh so a failed poll cannot reuse LIVE
- * bits. NULL clears input. All data an input points to is copied, never borrowed.
+ * bits. NULL clears input. All data an input points to is copied, never borrowed,
+ * except phrases (phrase.h, no known bit): the caller's own array, as with the grid.
  * Diagnostics are cumulative guard failures in R3, R4, R5, R6 order, saturating
  * at UINT32_MAX; a failed guard read counts too, once per family per refresh.
  */
@@ -331,7 +332,7 @@ void xz_shell_model_diagnostics(const struct xz_shell_model_storage *s,uint32_t 
 void xz_shell_model_set_input(struct xz_shell_model_storage *s,int deck,const struct xz_shell_deck *input,unsigned device_kind){
     if(!s||deck<0||deck>=XZ_SHELL_NATIVE_DECKS)return;
     struct xz_shell_model_input *v=&s->deck[deck].input;
-    if(!input){v->deck.known=0;return;}
+    if(!input){v->deck.known=0;v->deck.phrases=NULL;return;}
     /* Stage before overwriting to permit a previous model deck as input. */
     struct xz_shell_deck d=*input;
     d.known&=K(LOADED)|K(PLAYING)|K(KEY)|K(KEY_SHIFT)|K(KEY_ORIGINAL)|K(KEY_SYNC)|K(KEY_PROOF)|K(BAR_PHASE)|K(SOURCE)|K(ARTIST)|K(MEMORY_CUES)|K(SOURCE_LOOK)|K(ON_AIR);
@@ -383,7 +384,8 @@ static void input_fields(struct xz_shell_deck *d,struct xz_shell_model_input *v)
     if(i->known&K(SOURCE_LOOK))d->look=i->look;
     if(i->known&K(ON_AIR))d->on_air=!!i->on_air;
     if(i->known&K(MEMORY_CUES)){memcpy(d->memory_cue,i->memory_cue,sizeof(d->memory_cue));d->memory_count=i->memory_count;}
-    d->known|=i->known;v->deck.known=0;
+    d->phrases=i->phrases;d->phrase_count=i->phrases?i->phrase_count:0;
+    d->known|=i->known;v->deck.known=0;v->deck.phrases=NULL;
 }
 static int identity(struct xz_shell_deck *d,struct deck_storage *s){
     int loaded_known=!!(d->known&K(LOADED));

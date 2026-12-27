@@ -1052,7 +1052,7 @@ static void extra_decks(void) {
  assert(!memcmp(&m,&two,sizeof m));
  /* Route up. */
  extra_snapshot(&s);
- for(int i=0;i<XZ_EXTRA_DECKS;i++)parts[i]=(struct xz_shrt_extra_parts){extra_scroll,extra_overview,300,64,2000,extra_grid,16};
+ for(int i=0;i<XZ_EXTRA_DECKS;i++)parts[i]=(struct xz_shrt_extra_parts){.scroll=extra_scroll,.overview=extra_overview,.scroll_n=300,.overview_n=64,.span_ms=2000,.grid=extra_grid,.grid_n=16};
  xz_shrt_extra_map(&m,&s,parts,500000,10000);
  assert(m.deck_count==4&&m.sides_extra==1&&!memcmp(&m.deck[0],&two.deck[0],sizeof m.deck[0]));
  for(int d=2;d<4;d++){
@@ -1327,7 +1327,7 @@ static void extra_decks(void) {
  /* End to end through the shell: the mapped model's needle search on DECK 4 becomes a player SEEK, DECK 1's
     overview stays dark, and LOAD from a list reaches DECK 3. */
  extra_snapshot(&s);
- for(int i=0;i<XZ_EXTRA_DECKS;i++)parts[i]=(struct xz_shrt_extra_parts){extra_scroll,extra_overview,300,64,2000,extra_grid,16};
+ for(int i=0;i<XZ_EXTRA_DECKS;i++)parts[i]=(struct xz_shrt_extra_parts){.scroll=extra_scroll,.overview=extra_overview,.scroll_n=300,.overview_n=64,.span_ms=2000,.grid=extra_grid,.grid_n=16};
  xz_shrt_extra_map(&m,&s,parts,500000,10000);
  xz_shrt_extra_caps(&m,XZ_SHELL_CAP_BROWSE,1,1,1,0);
  {

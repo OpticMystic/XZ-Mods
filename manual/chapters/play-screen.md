@@ -125,6 +125,25 @@ modern:play-unknown The first frame after start, before anything has been read: 
 
 When no deck has a track, MODERN shows a calm screen instead of empty lanes: the logo of your DJ profile with your DJ name, or the XZ Mods logo when the USB has no profile logo, and **PRESS BROWSE TO CHOOSE MUSIC**. The top bar stays, so DECKS, STEMS and MODS work as usual. See [DJ profiles](connect) for your own logo.
 
+### Phrases {modern}
+
+When your DJ software has analysed a track's phrases, a thin coloured line runs along the foot of that deck's overview. Each colour is one phrase, so you can see where the next build, drop or break starts in the whole track. All four decks show it.
+
+```gallery {modern}
+modern:play-phrases Deck 1 with a high mood track, deck 2 with a mid mood one
+modern:play-4deck-phrases Four decks. Deck 4's track has no phrase analysis, so it has no line
+```
+
+The colours are the ones your DJ software uses. It gives each track a mood, and the mood decides which phrases the track has:
+
+| Mood | Phrases and colours |
+|---|---|
+| High | Intro red, Up violet to blue, Down brown, Chorus green, Outro blue |
+| Mid | Intro red, Verse 1 to 6 blue to violet, Bridge yellow, Chorus green, Outro grey-blue |
+| Low | Intro pink, Verse 1 and 2 lilac, Bridge pale yellow, Chorus pale green, Outro grey-blue |
+
+The line needs the track's phrase analysis and its beat grid on the USB. Turn on phrase analysis in your DJ software, analyse the track again and export it. A track without them shows the plain overview. The line only shows phrases: touch the overview to search as usual.
+
 ### Key and KEY SYNC {modern}
 
 The large key in each deck's column is the key the deck plays right now. Tempo with MASTER TEMPO off, a key shift and KEY SYNC all move it. Its colour compares it with the master deck's key. Green means it mixes with the master's key: the same key, its relative major or minor, or one step away on the key wheel, tuned within 25 cents of the master. Amber means it would mix, but it is detuned by more than 25 cents. White means neither, and the master deck itself is always white. Turn KEY MATCH COLOURS off in **SCREEN** and every key is white. The cents beside it show how far it sits off the semitone, so you can match by ear. Once the playing key leaves the track's analysed key, ORIGINAL shows the analysed key below it.

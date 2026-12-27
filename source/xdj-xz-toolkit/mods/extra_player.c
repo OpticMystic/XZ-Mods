@@ -120,7 +120,7 @@ struct reader {
 };
 /* Immutable once published. Readers pin through a held snapshot; time alone is
    not a lifetime guarantee. Collection stays on the player/lifecycle owner. */
-struct analysis { struct xz_extra_column *columns; uint32_t count, span_ms, normalization; struct xz_extra_beat *grid; uint32_t grid_count; atomic_uint readers; uint32_t retired_at; struct analysis *dispose_next; };
+struct analysis { struct xz_extra_column *columns; uint32_t count, span_ms, normalization; struct xz_extra_beat *grid; uint32_t grid_count; struct xz_phrase *phrases; uint32_t phrase_count; atomic_uint readers; uint32_t retired_at; struct analysis *dispose_next; };
 struct hot { int set; uint64_t at; uint32_t rgb; uint64_t end; int loop; }; /* loop: at..end */
 struct memory_point { uint64_t at, end; int loop; uint32_t rgb; int32_t saved_ms,saved_end_ms; char comment[XZ_EXTRA_CUE_COMMENT]; };
 /* Accepted output provenance. Worker-owned, bounded, no render-time allocation. */
@@ -1774,7 +1774,7 @@ static void retire(struct deck *d, uint32_t now) {
  }
  d->analysis = NULL;
 }
-static void free_analysis(struct analysis *a) { if (a) { free(a->columns); free(a->grid); free(a); } }
+static void free_analysis(struct analysis *a) { if (a) { free(a->columns); free(a->grid); free(a->phrases); free(a); } }
 static void free_analysis_list(struct analysis *a) {
  while (a) {
   struct analysis *next = a->dispose_next;
@@ -2028,6 +2028,7 @@ static void publish(struct xz_xp_players *p, struct deck *d, uint32_t now) {
              XZ_EXTRA_KNOWN(XZ_EXTRA_F_LOOP);
   const struct analysis *a = d->analysis;
   if (a && a->grid_count) { v.grid = a->grid; v.grid_count = a->grid_count; v.known |= XZ_EXTRA_KNOWN(XZ_EXTRA_F_GRID); }
+  if (a && a->phrase_count) { v.phrases = a->phrases; v.phrase_count = a->phrase_count; }
   if (a && a->count) {
    v.wave.columns=a->columns;v.wave.count=a->count;v.wave.span_ms=a->span_ms;v.wave.normalization=a->normalization;
    v.known |= XZ_EXTRA_KNOWN(XZ_EXTRA_F_WAVE);
@@ -2099,6 +2100,8 @@ static struct analysis *load_analysis(const char *dir, struct xz_anlz_extra *ext
  }
  a->grid = extra->grid; a->grid_count = extra->grid_count;
  extra->grid = NULL;
+ a->phrases = extra->phrases; a->phrase_count = extra->phrase_count;
+ extra->phrases = NULL;
  return a;
 }
 
@@ -5763,10 +5766,10 @@ static int read_view(struct xz_xp_players *p,struct xz_extra_decks *out,struct x
  memcpy(out->deck, p->view, sizeof out->deck);
  for(unsigned i=0;i<XZ_EXTRA_DECKS;i++){
   struct analysis *a=p->view_analysis[i];
-  if(hold&&a&&(out->deck[i].wave.columns||out->deck[i].grid)&&
+  if(hold&&a&&(out->deck[i].wave.columns||out->deck[i].grid||out->deck[i].phrases)&&
      atomic_load_explicit(&a->readers,memory_order_relaxed)<UINT32_MAX){
    atomic_fetch_add_explicit(&a->readers,1,memory_order_relaxed);hold->analysis[i]=a;
-  }else{out->deck[i].wave.columns=NULL;out->deck[i].grid=NULL;}
+  }else{out->deck[i].wave.columns=NULL;out->deck[i].grid=NULL;out->deck[i].phrases=NULL;}
  }
  memcpy(out->notice, p->notice, sizeof out->notice);
  out->notice_at_ms = p->notice_at; out->notice_seq = p->notice_seq;
@@ -5808,7 +5811,7 @@ void xz_xp_release_analysis(struct xz_extra_decks *out,struct xz_extra_analysis_
  if(!hold)return;
  for(unsigned i=0;i<XZ_EXTRA_DECKS;i++){
   struct analysis *a=hold->analysis[i];hold->analysis[i]=NULL;
-  if(out){out->deck[i].wave.columns=NULL;out->deck[i].grid=NULL;}
+  if(out){out->deck[i].wave.columns=NULL;out->deck[i].grid=NULL;out->deck[i].phrases=NULL;}
   if(a)atomic_fetch_sub_explicit(&a->readers,1,memory_order_release);
  }
 }

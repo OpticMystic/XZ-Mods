@@ -327,6 +327,98 @@ int xz_shana_preview(const char *dir, uint8_t **bands, uint32_t *count) {
  if(!(*bands=read_section(path,"PWV6",65536u,count)))return -1;
  xz_wave_decode_bands(*bands,*count);return 0;
 }
+/* ---- phrases (PSSI) ----
+   Layout after Deep Symmetry's analysis (https://djl-analysis.deepsymmetry.org, "Song Structure Tag"; the phrase
+   entries were first described by Michael Ganss), checked against 5,112 tags of a rekordbox library and two exported
+   ones. Big-endian. Tag: 0x0c entry size (24), 0x10 entry count, 0x12 mood, 0x1a end beat, entries from the header
+   length (32). Entry: 0x02 beat, 0x04 kind, flags k1 0x07, k2 0x09, k3 0x13. rekordbox 6 and newer mask an exported
+   tag from byte 0x12 on: XOR with these 19 bytes repeated, the entry count added to each. */
+#define PSSI_HEAD 32u
+#define PSSI_ENTRY 24u
+#define PSSI_MASKED_FROM 18u
+#define PSSI_MAX (PSSI_HEAD+65535u*PSSI_ENTRY)
+struct pssi { const uint8_t *tag; uint32_t count; int masked; };
+static uint32_t pssi_u8(const struct pssi *p, size_t at) {
+ static const uint8_t mask[19]={0xcb,0xe1,0xee,0xfa,0xe5,0xee,0xad,0xee,0xe9,0xd2,0xe9,0xeb,0xe1,0xe9,0xf3,0xe8,0xe9,0xf4,0xe1};
+ uint32_t v=p->tag[at];
+ return p->masked?(v^(mask[(at-PSSI_MASKED_FROM)%sizeof mask]+p->count))&255u:v;
+}
+static uint32_t pssi_u16(const struct pssi *p, size_t at) { return pssi_u8(p,at)<<8|pssi_u8(p,at+1); }
+static enum xz_phrase_kind phrase_kind(uint32_t mood, uint32_t kind, int k1, int k2, int k3) {
+ static const uint8_t low[11]={XZ_PHRASE_UNKNOWN,XZ_PHRASE_LOW_INTRO,XZ_PHRASE_LOW_VERSE_1,XZ_PHRASE_LOW_VERSE_1,XZ_PHRASE_LOW_VERSE_1,
+  XZ_PHRASE_LOW_VERSE_2,XZ_PHRASE_LOW_VERSE_2,XZ_PHRASE_LOW_VERSE_2,XZ_PHRASE_LOW_BRIDGE,XZ_PHRASE_LOW_CHORUS,XZ_PHRASE_LOW_OUTRO};
+ static const uint8_t mid[11]={XZ_PHRASE_UNKNOWN,XZ_PHRASE_MID_INTRO,XZ_PHRASE_MID_VERSE_1,XZ_PHRASE_MID_VERSE_2,XZ_PHRASE_MID_VERSE_3,
+  XZ_PHRASE_MID_VERSE_4,XZ_PHRASE_MID_VERSE_5,XZ_PHRASE_MID_VERSE_6,XZ_PHRASE_MID_BRIDGE,XZ_PHRASE_MID_CHORUS,XZ_PHRASE_MID_OUTRO};
+ if(mood!=1)return kind<sizeof low?(enum xz_phrase_kind)(mood==2?mid:low)[kind]:XZ_PHRASE_UNKNOWN;
+ switch(kind){
+ case 1:return k1==1?XZ_PHRASE_HIGH_INTRO_1:XZ_PHRASE_HIGH_INTRO_2;
+ case 2:return k2?XZ_PHRASE_HIGH_UP_3:k3?XZ_PHRASE_HIGH_UP_2:XZ_PHRASE_HIGH_UP_1;
+ case 3:return XZ_PHRASE_HIGH_DOWN;
+ case 5:return k1==1?XZ_PHRASE_HIGH_CHORUS_1:XZ_PHRASE_HIGH_CHORUS_2;
+ case 6:return k1==1?XZ_PHRASE_HIGH_OUTRO_1:XZ_PHRASE_HIGH_OUTRO_2;
+ default:return XZ_PHRASE_UNKNOWN;
+ }
+}
+/* tag: the whole section, n bytes from its four letters. */
+static int phrases_of(const uint8_t *tag, size_t n, struct xz_phrase *out, uint32_t cap) {
+ if(n<PSSI_HEAD)return 0;
+ uint32_t head=be32(tag+4),total=be32(tag+8),size=be32(tag+12);
+ struct pssi p={tag,(uint32_t)tag[16]<<8|tag[17],0};
+ if(head<PSSI_HEAD||total<head||total>n||size<PSSI_ENTRY||!p.count||(uint64_t)size*p.count>total-head)return 0;
+ /* A plain tag has mood 1..3 here. A masked one never reads 1..3: its high byte is 0 for 53 entries (modulo 256)
+    only, and then its low byte is 20, 21 or 23. */
+ uint32_t mood=pssi_u16(&p,18);
+ if(mood<1||mood>3){p.masked=1;mood=pssi_u16(&p,18);}
+ if(mood<1||mood>3)return 0;
+ uint32_t found=0,end=pssi_u16(&p,26);
+ for(uint32_t i=0;i<p.count;i++){
+  size_t e=head+(size_t)i*size;uint32_t beat=pssi_u16(&p,e+2);
+  if(!beat||(found&&beat<out[found-1].beat))continue;
+  if(found&&beat==out[found-1].beat)found--; /* two on one beat: the first has no length (seen in a real tag) */
+  if(found)out[found-1].end=(uint16_t)beat;
+  if(found==cap)return (int)found;
+  out[found++]=(struct xz_phrase){(uint16_t)beat,(uint16_t)beat,
+   (uint8_t)phrase_kind(mood,pssi_u16(&p,e+4),(int)pssi_u8(&p,e+7),(int)pssi_u8(&p,e+9),(int)pssi_u8(&p,e+19))};
+ }
+ if(found&&end>out[found-1].beat)out[found-1].end=(uint16_t)end;
+ else if(found)found--; /* no end after its start */
+ return (int)found;
+}
+int xz_shana_phrases_buf(const uint8_t *f, size_t n, struct xz_phrase *out, uint32_t cap) {
+ if(!f||!out||!cap||n<12||memcmp(f,"PMAI",4))return 0;
+ uint32_t at=be32(f+4),length=be32(f+8);if(length>n)length=(uint32_t)n;
+ while(at>=12&&(uint64_t)at+12<=length){
+  uint32_t head=be32(f+at+4),total=be32(f+at+8);
+  if(head<12||total<head||total>length-at)break;
+  if(!memcmp(f+at,"PSSI",4))return phrases_of(f+at,total,out,cap);
+  at+=total;
+ }
+ return 0;
+}
+int xz_shana_phrases(const char *dir, struct xz_phrase *out, uint32_t cap) {
+ char path[PATH_CAP];uint8_t head[12];int found=0;
+ if(!dir||!out||!cap||analysis_file(path,sizeof path,dir,"EXT"))return 0;
+ FILE *f=fopen(path,"rb");if(!f)return 0;
+ if(fread(head,1,sizeof head,f)==sizeof head&&!memcmp(head,"PMAI",4)){
+  uint32_t at=be32(head+4),length=be32(head+8);
+  while(at>=12&&length<=INT32_MAX&&(uint64_t)at+12<=length){ /* any length: only the tag is read (a set past five hours has an EXT over 8 MB) */
+   if(fseek(f,(long)at,SEEK_SET)||fread(head,1,sizeof head,f)!=sizeof head)break;
+   uint32_t h=be32(head+4),total=be32(head+8);
+   if(h<12||total<h||total>length-at)break;
+   if(!memcmp(head,"PSSI",4)){
+    uint8_t *tag=total>=PSSI_HEAD&&total<=PSSI_MAX?malloc(total):NULL;
+    if(tag){
+     memcpy(tag,head,sizeof head);
+     if(fread(tag+sizeof head,1,total-sizeof head,f)==total-sizeof head)found=phrases_of(tag,total,out,cap);
+     free(tag);
+    }
+    break;
+   }
+   at+=total;
+  }
+ }
+ fclose(f);return found;
+}
 /* gettimeofday: timespec_get and clock_gettime are newer than the deck's GLIBC_2.4 ceiling. */
 static uint32_t since_ms(struct timeval a) {
  struct timeval b;gettimeofday(&b,NULL);

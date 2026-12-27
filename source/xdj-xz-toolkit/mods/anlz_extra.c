@@ -125,6 +125,12 @@ void xz_anlz_extra_load(const char *dir, struct xz_anlz_extra *out) {
  if(xz_anlz_file(path,sizeof path,dir,"EXT")&&(f=read_all(path,&n))){
   out->hot_cues_found=xz_anlz_hot_cues(f,n,out->hot_cue)>=0;
   out->cue_list_count=xz_shana_cue_list_ext_buf(f,n,out->cue_list,XZ_SHELL_MEMORY_CUES);
+  struct xz_phrase *phrases=malloc(XZ_PHRASE_CAP*sizeof *phrases);
+  int count=phrases?xz_shana_phrases_buf(f,n,phrases,XZ_PHRASE_CAP):0;
+  if(count>0){
+   struct xz_phrase *fit=realloc(phrases,(size_t)count*sizeof *phrases);
+   out->phrases=fit?fit:phrases;out->phrase_count=(uint32_t)count;
+  }else free(phrases);
   free(f);
  }
  if(xz_anlz_file(path,sizeof path,dir,"DAT")&&(f=read_all(path,&n))){
@@ -145,4 +151,4 @@ void xz_anlz_extra_load(const char *dir, struct xz_anlz_extra *out) {
  }
 }
 
-void xz_anlz_extra_free(struct xz_anlz_extra *a) { if(a){free(a->grid);memset(a,0,sizeof *a);} }
+void xz_anlz_extra_free(struct xz_anlz_extra *a) { if(a){free(a->grid);free(a->phrases);memset(a,0,sizeof *a);} }

@@ -24,6 +24,7 @@ int xz_anlz_beat_grid(const uint8_t *file, size_t n, struct xz_extra_beat **grid
                       int32_t *bpm_x100);
 
 struct xz_anlz_extra {
+ struct xz_phrase *phrases; uint32_t phrase_count; /* PSSI of the EXT (phrase.h), malloc'd; NULL and 0 without */
  int hot_cues_found;                   /* a hot cue list was read (it may hold no pads) */
  struct xz_extra_cue hot_cue[XZ_EXTRA_HOT_CUES];
  struct xz_extra_beat *grid; uint32_t grid_count; int32_t grid_bpm_x100;

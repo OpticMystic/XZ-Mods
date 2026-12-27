@@ -26,6 +26,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "../ui/rec_reading.h"
+#include "../phrase.h"
 
 #define XZ_SHELL_PREROLL_LIMIT_MS 3600000 /* signed native display sanity bound; does not seek or alter audio */
 #define XZ_SHELL_WIDTH 800
@@ -297,6 +298,9 @@ struct xz_shell_deck {
     and act on release of the wait, drawn as not acting with "WAIT D<turn>" (another deck has the stems server
     first) or "BUILDING" (turn 0). live_progress.h. */
  struct xz_shell_live { uint8_t stage, moving; uint16_t fill, whole; int32_t eta_s; uint8_t behind, turn; } live;
+ /* The track's rekordbox phrases (phrase.h): PLAY draws them as a bar along the foot of the overview, placed with
+    grid. NULL or 0: no bar, and the overview keeps its full height. */
+ const struct xz_phrase *phrases; uint32_t phrase_count;
 };
 
 /* Actions the runtime can execute. A missing bit hides or disables the control. */

@@ -13,6 +13,7 @@
 #include <stdint.h>
 #include "ui/layered_wave_source.h"
 #include "shell/shell.h"
+#include "phrase.h"
 
 struct xz_shana;
 /* root: the folder that holds PIONEER (e.g. /media/usb1/sda2). Returns 0 and *out (possibly with no
@@ -56,6 +57,13 @@ int xz_shana_stems_load(const char *folder, struct xz_wave_load *out, uint32_t r
 /* The 3-band preview (PWV6, 1200 entries of LOW, MID, HIGH) from dir/ANLZ0000.2EX, read with seeks: only
    the section headers and that payload. *bands is malloc'd (count * 3 bytes). 0 = found. */
 int xz_shana_preview(const char *dir, uint8_t **bands, uint32_t *count);
+
+/* The track's phrases from the PSSI tag of dir/ANLZ0000.EXT (phrase.h), in track order, at most cap. A phrase ends
+   where the next one starts, the last at the tag's end beat. Returns the count; 0 when the file has no PSSI tag or
+   the tag does not read as one (sizes past the file, no mood 1..3 with or without the export mask). A phrase that
+   starts before the one ahead of it is left out; of two on one beat the later one counts. The file loader reads the section headers and that tag only. */
+int xz_shana_phrases_buf(const uint8_t *ext, size_t n, struct xz_phrase *out, uint32_t cap);
+int xz_shana_phrases(const char *dir, struct xz_phrase *out, uint32_t cap);
 
 /* The CUE/LOOP LIST of a track: its memory points with end times, colours and comments. Read from
    dir/ANLZ0000.EXT's extended memory list (PCO2 type 0, PCP2 entries: hot cue 0, type 1 cue / 2 loop, time

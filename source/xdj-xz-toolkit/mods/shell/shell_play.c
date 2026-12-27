@@ -11,6 +11,7 @@
 #include "shell_internal.h"
 #include "../ui/ui_about.h"
 #include "shell_axis.h"
+#include "shell_phrase.h"
 #include "../ui/layout_cycle.h"
 #include "../ui/deck_view.h"
 #include "../ui/route_card.h"
@@ -1104,7 +1105,9 @@ static void render_overview(const struct play_layout *L, const struct xz_shell *
  int ph=timed?overview_x(ov,elapsed,d->total_ms):-1;
  if(timed&&deck<2){int64_t us=sh_elapsed_us_pos(m,deck);ph=ov.x+(int)(us*(ov.w-1)/((int64_t)d->total_ms*1000));}
  char text[16];
- sh_deck_overview_box(c,ov,1,0,u,m,deck,loaded,ph);
+ int phrase_h=sh_phrase_h(d); /* the phrase bar's rows at the overview's foot (shell_phrase.h), 0 without one */
+ sh_deck_overview_box(c,(struct xz_shell_rect){ov.x,ov.y,ov.w,ov.h-phrase_h},1,0,u,m,deck,loaded,ph);
+ if(phrase_h)sh_phrase_bar(c,(struct xz_shell_rect){ov.x,ov.y+ov.h-phrase_h,ov.w,phrase_h},d);
  /* marker row above: hot cue letter chips and memory cue marks */
  if(timed&&sh_has(d,XZ_SHELL_F_MEMORY_CUES))for(int i=0;i<d->memory_count&&i<XZ_SHELL_MEMORY_CUES;i++){
   const struct xz_shell_cue *q=&d->memory_cue[i];
