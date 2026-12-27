@@ -54,6 +54,15 @@ class ProcessJob(QuietJob):
         return result.stdout
 
 
+class ServiceFormatsTests(unittest.TestCase):
+    def test_service_status_advertises_aac_source_format(self):
+        self.assertIn('AAC', service.SOURCE_FORMATS)
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'XZ_BUILDER_RESOURCES': tmp}):
+            st = service.status()
+        self.assertIn('AAC', st['stem_builder']['source_formats'])
+        self.assertIn('AAC', st['limits']['source_formats'])
+
+
 @unittest.skipUnless(HELPER, 'Set XZ_AUDIO_HELPER to the built native audio helper')
 class HelperTests(unittest.TestCase):
     def setUp(self):
