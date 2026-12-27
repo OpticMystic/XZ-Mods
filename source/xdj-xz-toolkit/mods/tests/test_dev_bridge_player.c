@@ -39,7 +39,11 @@ static void note(const char *file, const char *format, ...) {
     int fd = open(path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
     if (fd >= 0) { if (write(fd, line, (size_t)n) != n) abort(); close(fd); }
 }
-void xz_log(const char *message) { note("dev/shm/xz-mods.log", "%s\n", message); }
+__attribute__((noinline)) static void dirty_stack(void) {
+    volatile unsigned char stack[4096];
+    memset((void *)stack, 0xff, sizeof stack);
+}
+void xz_log(const char *message) { dirty_stack(); note("dev/shm/xz-mods.log", "%s\n", message); }
 static int flag(const char *name) {
     char path[512];
     snprintf(path, sizeof path, "%s/%s", xz_dev_test("XZDEV_TEST_ROOT", "/nowhere"), name);
@@ -69,10 +73,15 @@ EXPORT int ioctl(int fd, unsigned long request, ...) {
     return (int)syscall(SYS_ioctl, fd, request, argument);
 }
 
-/* posix_spawn and sigfillset as the unit's glibc 2.13 has them (__spawni at 0xb4444 of its libc-2.13.so): the child walks
- * the signals 1 to 65 of the default set and ends with 127 when sigaction refuses one, sigfillset sets number 65 too,
- * and the caller gets 0 and a pid whatever happens in the child. A newer host does neither, and hid that the
- * supervisor never ran on the unit. "no-shell" makes every child end before exec. */
+/* posix_spawn, sigemptyset and sigfillset as the unit's glibc 2.13 has them (__spawni at 0xb4444 of its libc-2.13.so):
+ * sigemptyset clears only _NSIG_WORDS (bytes 0..7, signals 1..64), leaving byte 8 (signal 65) as whatever was on the
+ * stack; the child walks signals 1 to 65 of the default set and ends with 127 when sigaction refuses one, sigfillset sets
+ * number 65 too, and the caller gets 0 and a pid whatever happens in the child. A newer host clears all 128 bytes and
+ * ignores 65, which hid that the supervisor never ran on the unit. "no-shell" makes every child end before exec. */
+EXPORT int sigemptyset(sigset_t *set) {
+    memset(set, 0, 8);
+    return 0;
+}
 EXPORT int sigfillset(sigset_t *set) {
     memset(set, 0xff, sizeof *set);
     sigdelset(set, 32); sigdelset(set, 33);

@@ -217,26 +217,47 @@ start_telnet() {
 
 
 # PRIVATE_AUTO_BRIDGE_BEGIN
+nap_200ms() {
+    if usleep 200000 2>/dev/null; then :; elif sleep 0.2 2>/dev/null; then :; else sleep 1; fi
+}
+
 stage_auto_bridge() {
     auto_root="/dev/shm/xz-auto-4bb9db00a2ab"
     [ ! -L "$auto_root" ] || return 1
     mkdir -p "$auto_root" || return 1
     [ "$(cd -P "$auto_root" && pwd -P)" = "$auto_root" ] || return 1
-    if [ ! -f "$auto_root/xz-auto-bridge" ]; then
-        [ "$(file_md5 "$PAYLOAD_ROOT/tools/auto-bridge/xz-auto-bridge")" = 5d5f74ff16806aad2b2e97bac765808d ] || return 1
-        cp "$PAYLOAD_ROOT/tools/auto-bridge/xz-auto-bridge" "$auto_root/xz-auto-bridge" || return 1
+    [ ! -L "$auto_root/xz-auto-bridge" ] || return 1
+    if [ ! -f "$auto_root/xz-auto-bridge" ] || [ "$(file_md5 "$auto_root/xz-auto-bridge")" != 5d5f74ff16806aad2b2e97bac765808d ]; then
+        rm -f "$auto_root/xz-auto-bridge.next"
+        cp "$PAYLOAD_ROOT/tools/auto-bridge/xz-auto-bridge" "$auto_root/xz-auto-bridge.next" || { rm -f "$auto_root/xz-auto-bridge.next"; return 1; }
+        if [ "$(file_md5 "$auto_root/xz-auto-bridge.next")" != 5d5f74ff16806aad2b2e97bac765808d ]; then
+            rm -f "$auto_root/xz-auto-bridge.next"
+            return 1
+        fi
+        chmod 700 "$auto_root/xz-auto-bridge.next" || { rm -f "$auto_root/xz-auto-bridge.next"; return 1; }
+        mv -f "$auto_root/xz-auto-bridge.next" "$auto_root/xz-auto-bridge" || { rm -f "$auto_root/xz-auto-bridge.next"; return 1; }
     fi
-    [ ! -L "$auto_root/xz-auto-bridge" ] && [ "$(file_md5 "$auto_root/xz-auto-bridge")" = 5d5f74ff16806aad2b2e97bac765808d ] || return 1
-    if [ ! -f "$auto_root/xz_hub_depth.ko" ]; then
-        [ "$(file_md5 "$PAYLOAD_ROOT/tools/auto-bridge/xz_hub_depth.ko")" = 5758787588f11479dbcca905f294ea69 ] || return 1
-        cp "$PAYLOAD_ROOT/tools/auto-bridge/xz_hub_depth.ko" "$auto_root/xz_hub_depth.ko" || return 1
+    [ ! -L "$auto_root/xz_hub_depth.ko" ] || return 1
+    if [ ! -f "$auto_root/xz_hub_depth.ko" ] || [ "$(file_md5 "$auto_root/xz_hub_depth.ko")" != 5758787588f11479dbcca905f294ea69 ]; then
+        rm -f "$auto_root/xz_hub_depth.ko.next"
+        cp "$PAYLOAD_ROOT/tools/auto-bridge/xz_hub_depth.ko" "$auto_root/xz_hub_depth.ko.next" || { rm -f "$auto_root/xz_hub_depth.ko.next"; return 1; }
+        if [ "$(file_md5 "$auto_root/xz_hub_depth.ko.next")" != 5758787588f11479dbcca905f294ea69 ]; then
+            rm -f "$auto_root/xz_hub_depth.ko.next"
+            return 1
+        fi
+        mv -f "$auto_root/xz_hub_depth.ko.next" "$auto_root/xz_hub_depth.ko" || { rm -f "$auto_root/xz_hub_depth.ko.next"; return 1; }
     fi
-    [ ! -L "$auto_root/xz_hub_depth.ko" ] && [ "$(file_md5 "$auto_root/xz_hub_depth.ko")" = 5758787588f11479dbcca905f294ea69 ] || return 1
-    if [ ! -f "$auto_root/detach" ]; then
-        [ "$(file_md5 "$PAYLOAD_ROOT/tools/auto-bridge/detach")" = ba080b47a9a12ec4dc11eb37807b0533 ] || return 1
-        cp "$PAYLOAD_ROOT/tools/auto-bridge/detach" "$auto_root/detach" || return 1
+    [ ! -L "$auto_root/detach" ] || return 1
+    if [ ! -f "$auto_root/detach" ] || [ "$(file_md5 "$auto_root/detach")" != ba080b47a9a12ec4dc11eb37807b0533 ]; then
+        rm -f "$auto_root/detach.next"
+        cp "$PAYLOAD_ROOT/tools/auto-bridge/detach" "$auto_root/detach.next" || { rm -f "$auto_root/detach.next"; return 1; }
+        if [ "$(file_md5 "$auto_root/detach.next")" != ba080b47a9a12ec4dc11eb37807b0533 ]; then
+            rm -f "$auto_root/detach.next"
+            return 1
+        fi
+        chmod 700 "$auto_root/detach.next" || { rm -f "$auto_root/detach.next"; return 1; }
+        mv -f "$auto_root/detach.next" "$auto_root/detach" || { rm -f "$auto_root/detach.next"; return 1; }
     fi
-    [ ! -L "$auto_root/detach" ] && [ "$(file_md5 "$auto_root/detach")" = ba080b47a9a12ec4dc11eb37807b0533 ] || return 1
     chmod 700 "$auto_root/xz-auto-bridge" "$auto_root/detach" || return 1
 }
 
@@ -247,14 +268,46 @@ start_auto_bridge() {
     if [ -f /dev/shm/xz-four-deck/bridge.pid ]; then
         auto_owner=$(cat /dev/shm/xz-four-deck/bridge.pid)
         case "$auto_owner" in ''|*[!0-9]*) return 1;; esac
-        if kill -0 "$auto_owner" 2>/dev/null; then
-            auto_command=$(tr '\000' ' ' < "/proc/$auto_owner/cmdline")
+        if ! rbp_pid_gone "$auto_owner" /proc && kill -0 "$auto_owner" 2>/dev/null; then
+            auto_command=$(tr '\000' ' ' < "/proc/$auto_owner/cmdline" 2>/dev/null)
             if [ "$auto_command" = "$auto_root/xz-auto-bridge --run $auto_pid " ]; then
                 log "AUTO_BRIDGE: existing owner $auto_owner retained; see RAM status."
                 return 0
             fi
-            log "AUTO_BRIDGE: another owner exists; startup refused."
-            return 1
+            auto_prev_pid=""
+            case "$auto_command" in
+                "$auto_root/xz-auto-bridge --run "[0-9]*" ")
+                    auto_prev_pid=${auto_command#"$auto_root/xz-auto-bridge --run "}
+                    auto_prev_pid=${auto_prev_pid%" "}
+                    ;;
+            esac
+            if [ -n "$auto_prev_pid" ] && [ "$auto_prev_pid" != "$auto_pid" ] && rbp_pid_gone "$auto_prev_pid" /proc; then
+                : > /dev/shm/xz-four-deck/handoff 2>/dev/null
+                kill -TERM "$auto_owner" 2>/dev/null
+                auto_wait=0
+                while ! rbp_pid_gone "$auto_owner" /proc && [ "$auto_wait" -lt 15 ]; do
+                    nap_200ms
+                    auto_wait=$((auto_wait + 1))
+                done
+                if ! rbp_pid_gone "$auto_owner" /proc; then
+                    case "$(cat /dev/shm/xz-four-deck/status 2>/dev/null)" in
+                        STOP_PENDING_DISCONNECT*)
+                            kill -9 "$auto_owner" 2>/dev/null
+                            auto_wait=0
+                            while ! rbp_pid_gone "$auto_owner" /proc && [ "$auto_wait" -lt 10 ]; do
+                                nap_200ms
+                                auto_wait=$((auto_wait + 1))
+                            done
+                            rm -f /dev/shm/xz-four-deck/bridge.pid /dev/shm/xz-four-deck/usb-audio
+                            : > /dev/shm/xz-four-deck/handoff 2>/dev/null
+                            ;;
+                    esac
+                fi
+            fi
+            if ! rbp_pid_gone "$auto_owner" /proc && kill -0 "$auto_owner" 2>/dev/null; then
+                log "AUTO_BRIDGE: another owner exists; startup refused."
+                return 1
+            fi
         fi
     fi
     stage_auto_bridge || return 1
@@ -424,10 +477,18 @@ edb_registry_pids() ( # [proc root] [port]: PIDs holding a listening TCP socket 
     done
 )
 
+rbp_pid_gone() { # <pid> <proc root>: a zombie, or reaped since pidof listed it
+    case "$(sed 's/.*) //' "$2/$1/stat" 2>/dev/null | cut -d' ' -f1)" in
+        Z) return 0 ;;
+        '') [ ! -e "$2/$1/stat" ] ;;
+        *) return 1 ;;
+    esac
+}
+
 live_player() { # a running rbp, not a zombie a dead one leaves until its parent reaps it (busybox pidof lists those)
     lp_proc="${1:-/proc}"
     for lp_pid in $(pidof rbp 2>/dev/null); do
-        [ "$(sed 's/.*) //' "$lp_proc/$lp_pid/stat" 2>/dev/null | cut -d' ' -f1)" = Z ] || return 0
+        rbp_pid_gone "$lp_pid" "$lp_proc" || return 0
     done
     return 1
 }
@@ -489,6 +550,15 @@ stop_stale_edb_registry() { # [proc root] [port]
     done
     [ -z "$er_left" ] || kill -KILL $er_left 2>/dev/null
     log "EDB_REGISTRY: stopped the registry the previous player left (PID(s)$(printf ' %s' $er_pids), TCP ${2:-12523})."
+}
+
+start_edb_registry() {
+    if [ ! -x "$EDB_BIN/edb_streamd" ]; then
+        log "EDB_REGISTRY: $EDB_BIN/edb_streamd is missing; the player starts its own."
+        return 0
+    fi
+    taskset 0x1 "$EDB_BIN/edb_streamd" </dev/null >/dev/null 2>&1 &
+    log "EDB_REGISTRY: started $EDB_BIN/edb_streamd (PID $!)."
 }
 # EDB_REGISTRY_END
 

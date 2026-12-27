@@ -613,6 +613,8 @@ class Ears(unittest.TestCase):
                 self.assertEqual((done.returncode, word in done.stdout), (code, True), done.stderr + done.stdout)
 
     def test_same_as_check_recording_gaps(self):
+        if not (CLIENT.parent / 'check_recording_gaps.py').is_file():
+            self.skipTest('tools/check_recording_gaps.py not present on this branch')
         import inspect
         import check_recording_gaps as original
         for name in ('frames', 'gaps'):
@@ -867,6 +869,235 @@ class Reload(Case):
     def test_image_whose_loader_fails(self):
         self.image_rolls_back(broken=True)
 
+    @staticmethod
+    def fake_auto_bridge_binary(version='v1'):
+        target = Path(folder) / f'fake-auto-bridge-{version}'
+        if not target.exists():
+            src = target.with_name(f'{target.name}.{os.getpid()}.c')
+            part = target.with_name(f'{target.name}.{os.getpid()}')
+            src.write_text(r'''
+#define _GNU_SOURCE
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+static volatile sig_atomic_t stopping;
+static void on_sig(int s) { (void)s; stopping = 1; }
+static void write_str(const char *path, const char *s) {
+    FILE *f = fopen(path, "w");
+    if (f) { fputs(s, f); fclose(f); }
+}
+static void append_log(const char *path, const char *kind, long target) {
+    FILE *f = fopen(path, "a");
+    if (f) { fprintf(f, "%s %ld %s\n", kind, target, BRIDGE_VER); fclose(f); }
+}
+int main(int argc, char **argv) {
+    if (argc != 3 || strcmp(argv[1], "--run")) return 2;
+    long target = strtol(argv[2], NULL, 10);
+    if (target <= 0) return 2;
+    char exe[512] = {0};
+    ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
+    if (n <= 0) return 1;
+    char *tail = strstr(exe, "/dev/shm/xz-auto-4bb9db00a2ab/");
+    if (!tail) return 1;
+    *tail = 0;
+    char run[600], mod_parent[600], mod[600], log[600], pid_file[600], handoff[600], stop_file[600], node[600], status[600];
+    snprintf(run, sizeof run, "%s/dev/shm/xz-four-deck", exe);
+    snprintf(mod_parent, sizeof mod_parent, "%s/sys/module", exe);
+    snprintf(mod, sizeof mod, "%s/sys/module/xz_hub_depth", exe);
+    snprintf(log, sizeof log, "%s/four-deck.log", exe);
+    snprintf(pid_file, sizeof pid_file, "%s/bridge.pid", run);
+    snprintf(handoff, sizeof handoff, "%s/handoff", run);
+    snprintf(stop_file, sizeof stop_file, "%s/stop", run);
+    snprintf(node, sizeof node, "%s/usb-audio", run);
+    snprintf(status, sizeof status, "%s/status", run);
+    mkdir(run, 0700);
+    FILE *pf = fopen(pid_file, "r");
+    if (pf) {
+        long owner = 0;
+        if (fscanf(pf, "%ld", &owner) == 1 && owner > 0 && owner != (long)getpid() && kill((pid_t)owner, 0) == 0) {
+            fclose(pf);
+            puts("ALREADY_OWNED; no changes");
+            append_log(log, "refused-already-owned", target);
+            return 2;
+        }
+        fclose(pf);
+    }
+    if (access(mod, F_OK) == 0) {
+        if (access(handoff, F_OK) != 0) {
+            write_str(status, "TERMINATED_FOREIGN_MODULE");
+            append_log(log, "refused-foreign-module", target);
+            return 1;
+        }
+        unlink(handoff);
+        append_log(log, "adopted", target);
+    } else {
+        unlink(handoff);
+        char sys_dir[600];
+        snprintf(sys_dir, sizeof sys_dir, "%s/sys", exe);
+        mkdir(sys_dir, 0755);
+        mkdir(mod_parent, 0755);
+        mkdir(mod, 0755);
+        append_log(log, "insmod", target);
+    }
+    signal(SIGTERM, on_sig); signal(SIGINT, on_sig); signal(SIGHUP, on_sig);
+    char self_pid[32];
+    snprintf(self_pid, sizeof self_pid, "%d\n", (int)getpid());
+    write_str(pid_file, self_pid);
+    write_str(node, "");
+    write_str(status, "READY_CH3_CH4");
+    append_log(log, "ready", target);
+    while (!stopping && access(stop_file, F_OK) != 0 && access(handoff, F_OK) != 0 && kill((pid_t)target, 0) == 0)
+        usleep(30000);
+    unlink(node);
+    if (access(mod, F_OK) == 0) {
+        if (access(handoff, F_OK) != 0) {
+            write_str(status, "STOP_PENDING_DISCONNECT; module retained, no force unload");
+            append_log(log, "pending-disconnect", target);
+            while (access(mod, F_OK) == 0 && access(handoff, F_OK) != 0)
+                usleep(30000);
+        }
+        if (access(mod, F_OK) == 0 && access(handoff, F_OK) == 0) {
+            append_log(log, "handoff-retained", target);
+        } else {
+            unlink(handoff);
+            rmdir(mod);
+        }
+    } else {
+        unlink(handoff);
+    }
+    write_str(status, "STOPPED");
+    unlink(pid_file);
+    return 0;
+}
+''')
+            gcc('-std=gnu11', '-O1', f'-DBRIDGE_VER="{version}"', src, '-o', part)
+            src.unlink(missing_ok=True)
+            part.replace(target)
+        return target
+
+    def setup_four_deck_bridge(self, u, version='v1'):
+        """Stand-in ELF xz-auto-bridge modelling bridge.c's owner lock, retained xz_hub_depth module, and STOP_PENDING_DISCONNECT."""
+        auto_root = u.root / 'dev/shm/xz-auto-4bb9db00a2ab'
+        four_deck = u.root / 'dev/shm/xz-four-deck'
+        module = u.root / 'sys/module/xz_hub_depth'
+        auto_root.mkdir(parents=True, exist_ok=True)
+        four_deck.mkdir(parents=True, exist_ok=True)
+        detach = auto_root / 'detach'
+        detach.write_text('#!/bin/sh\n"$@" </dev/null >/dev/null 2>&1 &\nexit 0\n')
+        detach.chmod(0o700)
+        helper = auto_root / 'xz-auto-bridge'
+        shutil.copy2(self.fake_auto_bridge_binary(version), helper)
+        helper.chmod(0o700)
+        (auto_root / 'xz_hub_depth.ko').write_bytes(b'ko-module')
+        return helper, detach, four_deck, module
+
+    def launch_four_deck_bridge(self, u, pid):
+        auto_root = u.root / 'dev/shm/xz-auto-4bb9db00a2ab'
+        run_sh = auto_root / 'run.sh'
+        run_sh.write_text(f'#!/bin/sh\nexec {auto_root}/xz-auto-bridge --run {pid} > {auto_root}/launch.log 2>&1\n')
+        run_sh.chmod(0o700)
+        subprocess.run([str(auto_root / 'detach'), str(run_sh)], check=True)
+        u.wait(lambda: f'ready {pid} ' in u.text('four-deck.log'), f'four-deck bridge ready for {pid}', 10)
+
+    def test_four_deck_bridge_handoff(self):
+        """OTA library and image reloads bring Decks 3/4 right back online without unplugging the loopback cable."""
+        u = self.on()
+        first_pid = u.process.pid
+        helper_v1, detach, four_deck, module = self.setup_four_deck_bridge(u, 'v1')
+        self.addCleanup(lambda: [os.kill(int(p), signal.SIGKILL) for p in [u.text('dev/shm/xz-four-deck/bridge.pid').strip()] if p.isdigit() and Path(f'/proc/{p}').exists()])
+        self.launch_four_deck_bridge(u, first_pid)
+        self.assertTrue((four_deck / 'usb-audio').exists() and module.is_dir())
+
+        # 1. Library OTA reload with active Decks 3/4 bridge and cable still plugged in.
+        done = self.upload(u, 'second')
+        self.assertEqual(done.returncode, 0, done.stderr + done.stdout + u.text('dev/shm/xz-dev-bridge/reload.log').encode())
+        second_pid = self.running(u, 'second')['pid']
+        self.assertNotEqual(second_pid, first_pid)
+        u.wait(lambda: f'ready {second_pid} v1' in u.text('four-deck.log'), 'four-deck bridge handoff after library reload', 10)
+        self.assertIn(f'handoff-retained {first_pid} v1', u.text('four-deck.log'))
+        self.assertIn(f'adopted {second_pid} v1', u.text('four-deck.log'))
+        self.assertNotIn('refused-', u.text('four-deck.log'))
+        self.assertTrue((four_deck / 'usb-audio').exists() and module.is_dir())
+        self.assertEqual(u.text('dev/shm/xz-four-deck/status'), 'READY_CH3_CH4')
+
+        # 2. Image OTA reload bundling an updated v2 xz-auto-bridge (new MD5 over pre-existing RAM v1 binary)
+        #    AND exercising orchestrator.sh's real stage_auto_bridge + start_auto_bridge dead-player owner handoff.
+        self.image(u, f'{STICK}/autoexec.bin', 'second')
+        v2_bytes = self.fake_auto_bridge_binary('v2').read_bytes()
+        ko_bytes = b'ko-module'
+        detach_bytes = detach.read_bytes()
+        md5 = lambda data: hashlib.md5(data).hexdigest()
+        orch = (mods.parent / 'vendor/tools/xz_runtime/orchestrator.sh').read_text(encoding='utf-8')
+        auto_block = orch.split('# PRIVATE_AUTO_BRIDGE_BEGIN\n', 1)[1].split('# PRIVATE_AUTO_BRIDGE_END', 1)[0]
+        rbp_gone_block = 'rbp_pid_gone() {' + orch.split('rbp_pid_gone() {', 1)[1].split('\nlive_player()', 1)[0]
+        auto_block = (auto_block
+                      .replace('/dev/shm', f'{u.root}/dev/shm')
+                      .replace('ff09ae2a229793f4b552e57d3e9a87ae', md5(v2_bytes))
+                      .replace('5d5f74ff16806aad2b2e97bac765808d', md5(v2_bytes))
+                      .replace('5758787588f11479dbcca905f294ea69', md5(ko_bytes))
+                      .replace('ba080b47a9a12ec4dc11eb37807b0533', md5(detach_bytes)))
+        image_loader = (
+            '#!/bin/sh\n'
+            '[ -f "$1/autoexec.bin" ] || exit 1\n'
+            'PAYLOAD_ROOT="$PWD"\n'
+            'file_md5() { md5sum "$1" 2>/dev/null | cut -d" " -f1; }\n'
+            'nap_200ms() { sleep 0.05; }\n'
+            f'log() {{ echo "$1" >> "{u.root}/orch-auto.log"; }}\n'
+            + rbp_gone_block + '\n' + auto_block + '\n'
+            'stage_auto_bridge || exit 1\n'
+            f'cp ./libxz-mods.so "{u.root}/dev/shm/libxz-mods.so.next" && mv -f "{u.root}/dev/shm/libxz-mods.so.next" "{u.root}/dev/shm/libxz-mods.so" || exit 1\n'
+            f'[ -f "{u.root}/root/pdj/rbp.elf" ] || mv "{u.root}/root/pdj/rbp" "{u.root}/root/pdj/rbp.elf"\n'
+            f'cat > "{u.root}/root/pdj/rbp.new" <<\'WRAP\'\n'
+            '#!/bin/sh\n'
+            f'mv -f "{u.root}/root/pdj/rbp.elf" "{u.root}/root/pdj/rbp"\n'
+            'wrap_pid=$$\n'
+            f'( sleep 0.2; PAYLOAD_ROOT="{u.root}/staged-pay"; '
+            'file_md5() { md5sum "$1" 2>/dev/null | cut -d" " -f1; }; '
+            'nap_200ms() { sleep 0.05; }; '
+            f'log() {{ echo "$1" >> "{u.root}/orch-auto.log"; }}; '
+            + rbp_gone_block + '\n' + auto_block + '\n'
+            'start_auto_bridge "$wrap_pid" || echo "START_AUTO_BRIDGE_FAILED" >> "' + f'{u.root}/orch-auto.log' + '" ) </dev/null >/dev/null 2>&1 &\n'
+            f'export LD_PRELOAD="{u.root}/dev/shm/libxz-mods.so" XZ_MODS_USB="/{STICK}"\n'
+            'exec ./rbp "$@"\n'
+            'WRAP\n'
+            f'chmod 755 "{u.root}/root/pdj/rbp.new" && mv -f "{u.root}/root/pdj/rbp.new" "{u.root}/root/pdj/rbp"\n'
+            # Also leave a live helper running for a dead player PID (999999) right after staging so start_auto_bridge
+            # must hand off from it rather than failing with "another owner exists; startup refused".
+            f'"{u.root}/dev/shm/xz-auto-4bb9db00a2ab/detach" /bin/sh -c '
+            f'\'exec "{u.root}/dev/shm/xz-auto-4bb9db00a2ab/xz-auto-bridge" --run 999999\'\n'
+            'i=0; while [ ! -f "' + f'{four_deck}/bridge.pid' + '" ] && [ "$i" -lt 40 ]; do sleep 0.05; i=$((i + 1)); done\n'
+            f'echo image > "{u.root}/tmp/xz_mod_applied"\n'
+        ).encode()
+        staged_pay = u.root / 'staged-pay/tools/auto-bridge'
+        staged_pay.mkdir(parents=True)
+        (staged_pay / 'xz-auto-bridge').write_bytes(v2_bytes)
+        (staged_pay / 'xz_hub_depth.ko').write_bytes(ko_bytes)
+        (staged_pay / 'detach').write_bytes(detach_bytes)
+        new_img = u.root / 'autoexec-v2.bin'
+        with tarfile.open(new_img, 'w') as tar:
+            for rel, data in (('autoexec.sh', image_loader),
+                              ('tools/auto-bridge/xz-auto-bridge', v2_bytes),
+                              ('tools/auto-bridge/xz_hub_depth.ko', ko_bytes),
+                              ('tools/auto-bridge/detach', detach_bytes)):
+                info = tarfile.TarInfo(rel)
+                info.size = len(data)
+                info.mode = 0o755
+                tar.addfile(info, io.BytesIO(data))
+            tar.add(library('third'), 'libxz-mods.so')
+        done = u.client('--json', 'ota-reload', new_img, '--wait', 90)
+        self.assertEqual(done.returncode, 0, done.stderr + u.text('dev/shm/xz-dev-bridge/reload.log').encode() + u.text('orch-auto.log').encode())
+        third_pid = self.running(u, 'third')['pid']
+        u.wait(lambda: f'ready {third_pid} v2' in u.text('four-deck.log'), 'v2 four-deck bridge handoff after image reload', 10)
+        self.assertNotIn('START_AUTO_BRIDGE_FAILED', u.text('orch-auto.log'))
+        self.assertNotIn('another owner exists; startup refused', u.text('orch-auto.log'))
+        self.assertNotIn('refused-', u.text('four-deck.log'))
+        self.assertIn(f'adopted {third_pid} v2', u.text('four-deck.log'))
+        self.assertTrue((four_deck / 'usb-audio').exists() and module.is_dir())
+        self.assertEqual(u.text('dev/shm/xz-four-deck/status'), 'READY_CH3_CH4')
+
 
 # name: (file, text, replacement, tests that must fail)
 MUTANTS = {
@@ -904,6 +1135,29 @@ MUTANTS = {
     'reload: hands its ignored signals on': ('dev_bridge_runtime.c', 'POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF | ', 'POSIX_SPAWN_SETSIGMASK | ', 'Reload.test_library'),
     'reload: hands its open files on': ('dev_bridge_runtime.c', 'rc = posix_spawn_file_actions_addclose(&actions, (int)number);', 'rc = 0;', 'Reload.test_library'),
     'reload: hands its priority on': ('dev_bridge_runtime.c', '(void)setpriority(PRIO_PROCESS, thread, 0);', '', 'Reload.test_library'),
+    'reload: uninitialised signal 65 in sigset_t': ('xz_spawn.h', 'memset(set, 0, sizeof *set);', '(void)set;', 'Reload.test_library'),
+    'reload: four-deck bridge left waiting for cable unplug': (
+        'dev_bridge_reload.sh.in',
+        (': > "$FOUR_DECK/handoff" 2>/dev/null\n    sb_owner',
+         ': > "$FOUR_DECK/handoff" 2>/dev/null\n    kill -TERM "$fb_owner"',
+         'STOP_PENDING_DISCONNECT*)'),
+        ('sb_owner', 'kill -TERM "$fb_owner"', 'NEVER_MATCH*)'),
+        'Reload.test_four_deck_bridge_handoff',
+    ),
+    'reload: new image refuses pre-existing four-deck helper in RAM': (
+        '../vendor/tools/xz_runtime/orchestrator.sh',
+        ('if [ ! -f "$auto_root/xz-auto-bridge" ] || [ "$(file_md5 "$auto_root/xz-auto-bridge")" != ff09ae2a229793f4b552e57d3e9a87ae ]; then',
+         '        mv -f "$auto_root/xz-auto-bridge.next" "$auto_root/xz-auto-bridge" || { rm -f "$auto_root/xz-auto-bridge.next"; return 1; }\n    fi'),
+        ('if [ ! -f "$auto_root/xz-auto-bridge" ]; then',
+         '        mv -f "$auto_root/xz-auto-bridge.next" "$auto_root/xz-auto-bridge" || { rm -f "$auto_root/xz-auto-bridge.next"; return 1; }\n    else\n        [ "$(file_md5 "$auto_root/xz-auto-bridge")" = ff09ae2a229793f4b552e57d3e9a87ae ] || return 1\n    fi'),
+        'Reload.test_four_deck_bridge_handoff',
+    ),
+    'reload: image loader refuses dead player four-deck owner': (
+        '../vendor/tools/xz_runtime/orchestrator.sh',
+        'if [ -n "$auto_prev_pid" ] && [ "$auto_prev_pid" != "$auto_pid" ] && rbp_pid_gone "$auto_prev_pid" /proc; then',
+        'if false; then',
+        'Reload.test_four_deck_bridge_handoff',
+    ),
 }
 
 
@@ -946,6 +1200,9 @@ def mutate(name):
             library()                                # it must build: a mutant that does not compile proves nothing
             return None if unit_test().returncode else 'the unit test still passes'
         library(), program()
+        if name == 'reload: hands its priority on' and subprocess.run(['nice', '-n', '-1', 'true'], capture_output=True).stderr:
+            print('NOTE not run here: needs CAP_SYS_NICE')
+            return None
         result = run([test])
         if result.skipped:
             print('NOTE not run here: ' + result.skipped[0][1])
