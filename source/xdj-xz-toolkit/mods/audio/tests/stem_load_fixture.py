@@ -65,7 +65,7 @@ def main():
             entry['source_size'] = source.stat().st_size
             entry['source_sha256'] = hashlib.sha256(source.read_bytes()).hexdigest()
             tracks[str(n)] = entry
-    # Sets of XZ Mods' own app give no source_size: a track the catalog does not name must then be hashed to be sure.
+    # Sets of XZ Mods' own app gave no source_size before it read AAC tracks: a track the catalog does not name must then be hashed to be sure.
     without_size = {key: value for key, value in tracks['1'].items() if key != 'source_size'}
     for k in range(others):
         tracks[str(100 + k)] = dict(without_size, file_path=f'/Contents/other/{k:05d} some track name.flac', bundle=f'{k + 4096:016x}',

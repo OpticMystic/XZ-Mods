@@ -27,7 +27,7 @@ def resources():
     return Path(configured).resolve()
 
 VERSION='0.8.0'
-SOURCE_FORMATS=['WAV','AIFF','FLAC','MP3']
+SOURCE_FORMATS=['WAV','AIFF','FLAC','MP3','AAC']
 # 96 kHz roles are capped at 4096 pages; resample_poly(320/147) output is ceil(frames*320/147).
 MAX_SOURCE_FRAMES=overcue_writer.MAX_FRAMES*147//320
 
@@ -64,6 +64,7 @@ class Track(NamedTuple):
     sha256:str
     source_rate:int=44100
     mp3:dict|None=None
+    size:int|None=None
 
 def locate_track(source):
     """The USB root is everything before the first Contents folder, as the device reader derives it."""
@@ -75,7 +76,7 @@ def locate_track(source):
     info=cache.inspect_audio(source)
     if info['frames']>MAX_SOURCE_FRAMES:raise ValueError('This track is longer than OverCue stems allow (about 23 minutes).')
     overcue_writer.check_writable(root,file_path,track_id)
-    return Track(source,root,file_path,track_id,info['frames'],usb.sha(source),info['sample_rate'],info.get('mp3'))
+    return Track(source,root,file_path,track_id,info['frames'],usb.sha(source),info['sample_rate'],info.get('mp3'),info['file_bytes'])
 
 def _as_wav(path,target,job):
     """A 44.1 kHz 16-bit stereo WAV for the inference and role stages, decoded and resampled only when needed."""
@@ -116,7 +117,7 @@ def prepare_stems(track,parts,separation_id,python,job,work,mix=None,rate=overcu
     from .stem_import import import_python
     receipt=overcue_writer.publish(track.usb_root,track.file_path,track.track_id,track.sha256,
         track.source.suffix.lower()[1:],roles,separation_id,VERSION,job,page_python=import_python(job,resources()),
-        source={'sample_rate':track.source_rate,'mp3':track.mp3})
+        source={'sample_rate':track.source_rate,'mp3':track.mp3,'size':track.size})
     from . import stem_estimate
     from .engines import data_root,record_publish_timing
     stem_estimate.observe_bundle(Path(track.usb_root)/'CDJMODS'/'stems'/receipt['bundle'],receipt['frames'],data_root(),receipt['sample_rate'])

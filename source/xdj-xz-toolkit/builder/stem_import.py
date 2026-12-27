@@ -136,6 +136,13 @@ def _target(request):
     titles=[source.stem]+([request['title']] if isinstance(request.get('title'),str) else [])
     return source,track,titles
 
+def _mix_file(source,temp,job):
+    """The complete track as grouped_stems.py can read it. libsndfile reads no AAC, so an M4A is decoded first, by the
+    same helper and on the same timeline as for a separation."""
+    if cache.SUPPORTED_FORMATS.get(source.suffix.lower())!='aac':return source
+    from .service import _as_wav
+    return _as_wav(source,temp/'track.wav',job)
+
 def _grouped(resources,mode,request_file,output):
     return [Path(resources)/'inference/grouped_stems.py','--mode',mode,'--request',request_file,'--output',output]
 
@@ -170,7 +177,7 @@ def plan(request,job,resources):
             python=import_python(job,resources)
             with tempfile.TemporaryDirectory(prefix='xz-import-plan-',dir=engines.data_root()) as temp:
                 temp=Path(temp);request_file=temp/'request.json'
-                request_file.write_text(json.dumps({'mix':str(source),'files':[str(entry['path']) for entry in stems]}),encoding='utf-8')
+                request_file.write_text(json.dumps({'mix':str(_mix_file(source,temp,job)),'files':[str(entry['path']) for entry in stems]}),encoding='utf-8')
                 job.progress('align','Lining the stems up with the track on the USB')
                 job.run([python,'-I',*_grouped(resources,'plan',request_file,temp/'plan')])
                 result=json.loads((temp/'plan/result.json').read_text(encoding='utf-8'))
@@ -223,7 +230,7 @@ def import_groups(request,job,resources):
         python=import_python(job,resources)
         with tempfile.TemporaryDirectory(prefix='xz-import-groups-',dir=engines.data_root()) as temp:
             temp=Path(temp);audio=temp/'audio';manifest=temp/'request.json'
-            manifest.write_text(json.dumps({'mix':str(source),'files':files,'fit_length':request.get('fit_length',False),
+            manifest.write_text(json.dumps({'mix':str(_mix_file(source,temp,job)),'files':files,'fit_length':request.get('fit_length',False),
                 'alignment':alignment,'require':require,'sample_rate':rate}),encoding='utf-8')
             job.progress('import','Combining stems and preparing OverCue audio')
             split_model=None
@@ -241,7 +248,7 @@ def import_groups(request,job,resources):
             separation={'method':'import','source':mapping['source'],'layout':mapping['layout'],'alignment':receipt_alignment}
             if split_model:separation['drum_split']=split_model
             receipt=overcue_writer.publish(track.usb_root,track.file_path,track.track_id,track.sha256,source.suffix.lower()[1:],audio/'roles',separation,VERSION,job,page_python=python,
-                                           source={'sample_rate':track.source_rate,'mp3':track.mp3})
+                                           source={'sample_rate':track.source_rate,'mp3':track.mp3,'size':track.size})
         root=extraction_root()
         for folder in {root/entry['path'].relative_to(root).parts[0] for entry in entries if entry['path'].is_relative_to(root)}:
             shutil.rmtree(cache._safe_path(folder),ignore_errors=True)

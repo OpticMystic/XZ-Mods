@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "aiff_reader.h"
+#include "aac_reader.h"
 #define DR_FLAC_NO_OGG
 #include "vendor/dr_libs/dr_flac.h"
 #include "vendor/dr_libs/dr_wav.h"
@@ -34,10 +35,10 @@
 #ifndef MP3_CACHE_TILES
 #define MP3_CACHE_TILES 16u
 #endif
-_Static_assert(MP3_CACHE_TILES * MP3_CACHE_FRAMES <= 65536u, "MP3 PCM cache must stay at or below 512 KiB");
+_Static_assert(MP3_CACHE_TILES * MP3_CACHE_FRAMES <= 65536u, "PCM tile cache must stay at or below 512 KiB");
 struct xz_stem_media {
-    enum { MEDIA_WAV, MEDIA_FLAC, MEDIA_MP3, MEDIA_VORBIS, MEDIA_AIFF } kind;
-    union { drwav wav; drflac *flac; drmp3 mp3; stb_vorbis *vorbis; struct xz_aiff aiff; } decoder;
+    enum { MEDIA_WAV, MEDIA_FLAC, MEDIA_MP3, MEDIA_VORBIS, MEDIA_AIFF, MEDIA_AAC } kind;
+    union { drwav wav; drflac *flac; drmp3 mp3; stb_vorbis *vorbis; struct xz_aiff aiff; struct xz_aac *aac; } decoder;
     FILE *file;
     uint32_t rate;
     uint64_t frames, position;
@@ -46,7 +47,7 @@ struct xz_stem_media {
     /* Approximately 100 ms between seek points, at most 192 KiB per decoder. */
     drmp3_seek_point *seek_points; /* index's */
     struct xz_media_index *index;  /* MP3: what the scan of the file learned, shared with every reader of the same file */
-    /* Fixed source-PCM tiles, at most 512 KiB, allocated on open or first read. */
+    /* MP3 and AAC: fixed source-PCM tiles, at most 512 KiB, allocated on open. */
     float *pcm_cache;
     uint64_t cache_first[MP3_CACHE_TILES];
     size_t cache_frames[MP3_CACHE_TILES];
@@ -192,6 +193,7 @@ void xz_stem_media_close(struct xz_stem_media *m) {
     case MEDIA_MP3: drmp3_uninit(&m->decoder.mp3); break;
     case MEDIA_VORBIS: stb_vorbis_close(m->decoder.vorbis); break;
     case MEDIA_AIFF: break;
+    case MEDIA_AAC: if (m->decoder.aac) xz_aac_close(m->decoder.aac); free(m->decoder.aac); break;
     }
     if (m->file) fclose(m->file);
     free(m->pcm_cache);
@@ -275,12 +277,28 @@ static int mp3_index(struct xz_stem_media *m, int untrimmed) {
     if (scanned) drmp3_scan_free(&scan);
     return m->frames != 0;
 }
-static struct xz_stem_media *media_open(const char *path, int untrimmed, struct xz_media_index *index) {
-    unsigned char magic[4];
+/* 1 for raw ADTS AAC, also behind an ID3v2 tag; -1 when the file cannot be read. The stream is left at its start.
+   An ADTS sync word passes the MPEG audio test of the MP3 branch, but its layer bits are never an MP3's. */
+static int raw_adts(FILE *f, const unsigned char *magic) {
+    unsigned char h[10], sync[2] = {magic[0], magic[1]};
+    if (!memcmp(magic, "ID3", 3)) {
+        int ok = fread(h, 1, sizeof h, f) == sizeof h && !((h[6] | h[7] | h[8] | h[9]) & 128u);
+        off_t tag = ok ? 10 + (h[5] & 16u ? 10 : 0) + ((off_t)h[6] << 21 | (off_t)h[7] << 14 | (off_t)h[8] << 7 | h[9]) : 0;
+        ok = ok && !fseeko(f, tag, SEEK_SET) && fread(sync, 1, 2, f) == 2;
+        if (fseeko(f, 0, SEEK_SET)) return -1;
+        if (!ok) return 0;
+    }
+    return sync[0] == 255 && (sync[1] & 0xf6) == 0xf0;
+}
+static struct xz_stem_media *media_open(const char *path, int untrimmed, struct xz_media_index *index, int *why) {
+    unsigned char magic[8] = {0};
+    int unused, adts;
+    if (!why) why = &unused;
+    *why = XZ_MEDIA_UNREADABLE;
     FILE *f = fopen(path, XZ_FOPEN_READ_CLOEXEC); /* a helper the player starts must not hold the stick */
     if (!f) return NULL;
     size_t n = fread(magic, 1, sizeof(magic), f);
-    if (n != sizeof(magic) || fseeko(f, 0, SEEK_SET)) { fclose(f); return NULL; }
+    if (n < 4 || fseeko(f, 0, SEEK_SET)) { fclose(f); return NULL; }
     struct xz_stem_media *m = calloc(1, sizeof(*m));
     if (!m) { fclose(f); return NULL; }
     m->file = f;
@@ -308,6 +326,17 @@ static struct xz_stem_media *media_open(const char *path, int untrimmed, struct 
         if (!xz_aiff_init(&m->decoder.aiff, f)) { xz_stem_media_close(m); return NULL; }
         m->rate = m->decoder.aiff.rate; channels = m->decoder.aiff.channels;
         m->frames = m->decoder.aiff.frames;
+    } else if (!memcmp(magic + 4, "ftyp", 4)) {
+        m->kind = MEDIA_AAC;
+        m->decoder.aac = calloc(1, sizeof(*m->decoder.aac));
+        if (!m->decoder.aac || !xz_aac_init(m->decoder.aac, f, why)) { xz_stem_media_close(m); return NULL; }
+        m->rate = m->decoder.aac->rate; channels = 2; /* mono plays on both, as on the stock decks */
+        m->frames = (uint64_t)m->decoder.aac->units * XZ_AAC_FRAME;
+        if (index) { m->position = UINT64_MAX; m->cache_attempted = 1; }
+        else allocate_cache(m);
+    } else if ((adts = raw_adts(f, magic)) != 0) {
+        if (adts > 0) *why = XZ_MEDIA_AAC_TYPE;
+        fclose(f); free(m); return NULL;
     } else if (!memcmp(magic, "ID3", 3) || (magic[0] == 255 && (magic[1] & 224) == 224)) {
         m->kind = MEDIA_MP3;
         mp3_tag_encoder_lame = 0;
@@ -352,11 +381,14 @@ static struct xz_stem_media *media_open(const char *path, int untrimmed, struct 
     return m;
 }
 
+struct xz_stem_media *xz_stem_media_open_why(const char *path, int untrimmed, int *why) {
+    return media_open(path, untrimmed, NULL, why);
+}
 struct xz_stem_media *xz_stem_media_open(const char *path, int untrimmed) {
-    return media_open(path, untrimmed, NULL);
+    return media_open(path, untrimmed, NULL, NULL);
 }
 struct xz_stem_media *xz_stem_media_open_indexed(const char *path, int untrimmed, struct xz_media_index *index) {
-    struct xz_stem_media *m = index ? media_open(path, untrimmed, index) : NULL;
+    struct xz_stem_media *m = index ? media_open(path, untrimmed, index, NULL) : NULL;
     if (m && (!xz_media_same(&m->source, &index->source) || m->frames != index->frames)) {
         xz_stem_media_close(m); m = NULL;
     }
@@ -367,6 +399,7 @@ uint32_t xz_stem_media_rate(const struct xz_stem_media *m) { return m ? m->rate 
 uint64_t xz_stem_media_frames(const struct xz_stem_media *m) { return m ? m->frames + m->lead : 0; }
 uint32_t xz_stem_media_lead(const struct xz_stem_media *m) { return m ? m->lead : 0; }
 int xz_stem_media_lossless(const struct xz_stem_media *m) { return m && (m->kind == MEDIA_WAV || m->kind == MEDIA_AIFF || m->kind == MEDIA_FLAC); }
+int xz_stem_media_aac(const struct xz_stem_media *m) { return m && m->kind == MEDIA_AAC; }
 uint64_t xz_stem_media_source_offset(const struct xz_stem_media *m) { return m ? m->source_at : 0; }
 
 static int media_read_uncached(struct xz_stem_media *m, int64_t first, size_t frames, float *out) {
@@ -408,6 +441,7 @@ static int media_read_uncached(struct xz_stem_media *m, int64_t first, size_t fr
         }
         case MEDIA_VORBIS: ok = stb_vorbis_seek(m->decoder.vorbis, (unsigned)first); break;
         case MEDIA_AIFF: ok = xz_aiff_seek(&m->decoder.aiff, (uint64_t)first); break;
+        case MEDIA_AAC: ok = 1; break; /* xz_aac_read finds its own place */
         }
         if (!ok) { m->position = UINT64_MAX; return -1; }
     }
@@ -418,6 +452,7 @@ static int media_read_uncached(struct xz_stem_media *m, int64_t first, size_t fr
     case MEDIA_MP3: got = drmp3_read_pcm_frames_f32(&m->decoder.mp3, frames, out); break;
     case MEDIA_VORBIS: got = (unsigned)stb_vorbis_get_samples_float_interleaved(m->decoder.vorbis, 2, out, (int)frames * 2); break;
     case MEDIA_AIFF: got = xz_aiff_read(&m->decoder.aiff, frames, out); break;
+    case MEDIA_AAC: got = xz_aac_read(m->decoder.aac, (uint64_t)first, frames, out); break;
     }
     m->position = (uint64_t)first + got;
     /* The stream's own position: no system call once the stream has read (the C library keeps the offset). */
@@ -472,7 +507,7 @@ int xz_stem_media_read(struct xz_stem_media *m, int64_t first, size_t frames, fl
 }
 
 void xz_stem_media_warm(struct xz_stem_media *m, uint64_t first, unsigned tiles) {
-    if (!m || !m->pcm_cache || m->kind != MEDIA_MP3 || !tiles) return;
+    if (!m || !m->pcm_cache || !tiles) return;
     if (tiles > MP3_CACHE_TILES) tiles = MP3_CACHE_TILES;
     uint64_t pos = first > m->lead ? first - m->lead : 0;
     uint64_t tile = pos / MP3_CACHE_FRAMES * MP3_CACHE_FRAMES;
@@ -491,3 +526,6 @@ void xz_stem_media_warm(struct xz_stem_media *m, uint64_t first, unsigned tiles)
         m->cache_frames[slot] = count;
     }
 }
+
+/* Last: the decoder's own macros and static names reach nothing above. */
+#include "faad3_lc.h"

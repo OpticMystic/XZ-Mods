@@ -4,7 +4,8 @@
 
 Builds tests/test_extra_stems.c three ways, side by side: AddressSanitizer + UndefinedBehaviorSanitizer,
 ThreadSanitizer (the threaded part), and a plain build whose allocator, mutex, file and sleep calls are wrapped, so a
-deck worker inside the stem code is caught making one. Needs ffmpeg (the 44.1 kHz FLAC pages) and a Linux host.
+deck worker inside the stem code is caught making one. The M4A's set is made from the decode of the desktop app's own
+helper (builder/audio_helper.c, built here). Needs ffmpeg (the 44.1 kHz FLAC pages) and a Linux host.
 """
 import argparse
 import array
@@ -13,6 +14,7 @@ import json
 import os
 import random
 import shlex
+import shutil
 import struct
 import subprocess
 import sys
@@ -78,10 +80,10 @@ def bundle(root, parts, lead=0, name='full.wav'):
     return folder
 
 
-MADE = '2'
+MADE = '4'
 
 
-def make(folder):
+def make(folder, helper):
     folder.mkdir(parents=True, exist_ok=True)
     rng = random.Random(34)
     parts = []
@@ -112,6 +114,38 @@ def make(folder):
     drums = array.array('h', (max(-32768, min(32767, f - h - v)) for f, h, v in zip(full, harmonics, vocal)))
     bundle(folder / 'mp3', (drums, harmonics, vocal), name='full.mp3')
     (folder / 'mp3/vocal.s16').write_bytes(vocal.tobytes())
+    # An M4A, and a set made from the desktop app's decode of it: the encoder's delay stays in, as on every deck.
+    # aactrim has one made from ffmpeg's decode, which leaves those 1024 frames out.
+    m4a = folder / 'aac/Contents/a/full.m4a'
+    m4a.parent.mkdir(parents=True)
+    subprocess.run([*ffmpeg, '-f', 's16le', '-ar', '44100', '-ac', '2', '-i', 'pipe:0', '-c:a', 'aac', '-b:a', '256k', '-aac_pns', '0', str(m4a)],
+                   input=add(*parts).tobytes(), check=True)
+    subprocess.run([str(helper), 'convert', str(m4a), str(folder / 'aac.wav')], check=True, capture_output=True)
+    full = array.array('h')
+    full.frombytes((folder / 'aac.wav').read_bytes()[44:])
+    for name, delay in (('aac', 0), ('aactrim', 2048)):
+        harmonics, vocal = (array.array('h', (v >> 1 for v in (part + part)[:len(full) - delay])) for part in parts[1:])
+        drums = array.array('h', (max(-32768, min(32767, f - h - v)) for f, h, v in zip(full[delay:], harmonics, vocal)))
+        target = folder / name / 'Contents/a/full.m4a'
+        if not target.exists():
+            target.parent.mkdir(parents=True)
+            shutil.copyfile(m4a, target)
+        bundle(folder / name, (drums, harmonics, vocal), name='full.m4a')
+        if not delay:
+            write_wav(m4a.with_name('novox.wav'), add(drums, harmonics))
+            for r, pcm in enumerate((drums, harmonics, vocal, full)):
+                (folder / f'aac/part{r}.s16').write_bytes(pcm.tobytes())
+    bar = array.array('h')
+    bar.frombytes(rng.randbytes(512 * 4))
+    loop = folder / 'aacloop/Contents/a/full.m4a'
+    loop.parent.mkdir(parents=True)
+    subprocess.run([*ffmpeg, '-f', 's16le', '-ar', '44100', '-ac', '2', '-i', 'pipe:0', '-c:a', 'aac', '-b:a', '256k', '-aac_pns', '0', str(loop)],
+                   input=array.array('h', (v >> 2 for v in bar * 1000)).tobytes(), check=True)
+    subprocess.run([str(helper), 'convert', str(loop), str(folder / 'aacloop.wav')], check=True, capture_output=True)
+    full = array.array('h')
+    full.frombytes((folder / 'aacloop.wav').read_bytes()[44:])
+    third = array.array('h', (v // 3 for v in full))
+    bundle(folder / 'aacloop', (array.array('h', (f - 2 * t for f, t in zip(full, third))), third, third), name='full.m4a')
     # A track longer than the store may hold (the test lowers the pool), and the same without its vocals.
     long = []
     for r in range(3):
@@ -143,7 +177,10 @@ def main():
         if (tracks / 'made').exists() and (tracks / 'made').read_text() != MADE:
             sys.exit(f'{tracks} holds the fixtures of another version of this test: give an empty folder')
         if not (tracks / 'made').exists():
-            make(tracks)
+            helper = folder / 'helper'
+            subprocess.run([*shlex.split(args.cc), '-O2', '-ffp-contract=off', str(MODS.parent / 'builder/audio_helper.c'), '-I', str(MODS / 'audio/vendor/dr_libs'), '-lm',
+                            '-o', str(helper)], check=True)
+            make(tracks, helper)
 
         (folder / 'suppressed').write_text(SUPPRESSED)
         environment = dict(os.environ, TSAN_OPTIONS=f"suppressions={folder / 'suppressed'}")

@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 /* ---- calls a real-time thread may not make, counted while the stem side of a deck worker runs ---- */
 static _Thread_local int watched; static atomic_uint forbidden, stem_calls;
@@ -112,10 +113,13 @@ static void consume(double frames){
 /* ---- the rig ---- */
 static char root[600];static struct xz_xp_players *p;
 static float *part[3];static size_t part_frames; /* drums, harmonics, vocals as written by the fixture */
+static float *apart[4];static size_t aframes;     /* the same of the M4A's set, and the M4A itself as the app decodes it */
+static char pulled[80]; /* a copy of the M4A that this run may empty; its set is found by its content */
 static int resolve(int source,uint32_t id,struct xz_extra_track *o){
- static const char *const file[]={"","one/Contents/a/full.wav","one/Contents/a/novox.wav","late/Contents/a/full.wav","bad/Contents/a/full.wav","mp3/Contents/a/full.mp3",
-  "long/Contents/a/full.wav","long/Contents/a/novox.wav"};
- if(id<1||id>7)return -1;
+ const char *const file[]={"","one/Contents/a/full.wav","one/Contents/a/novox.wav","late/Contents/a/full.wav","bad/Contents/a/full.wav","mp3/Contents/a/full.mp3",
+  "long/Contents/a/full.wav","long/Contents/a/novox.wav","aac/Contents/a/full.m4a","aac/Contents/a/novox.wav","aactrim/Contents/a/full.m4a",
+  pulled,"aacloop/Contents/a/full.m4a"};
+ if(id<1||id>12)return -1;
  memset(o,0,sizeof *o);o->source=source;o->track_id=id;o->track_bpm_x100=12000;
  snprintf(o->path,sizeof o->path,"%s/%s",root,file[id]);snprintf(o->title,sizeof o->title,"T%u",id);return 0;
 }
@@ -156,8 +160,8 @@ static void same(const char *what,size_t least){
 }
 static void load(int d,int id){key(d,XZ_EXTRA_IN_LOAD,1,id);run(4);}
 
-static void locked_everywhere(void){
- load(0,1);load(1,2);ready(0);settled(1,XZ_AUDIO_CACHE_MISSING);
+static void locked_everywhere(int with,int without){
+ load(0,with);load(1,without);ready(0);settled(1,XZ_AUDIO_CACHE_MISSING);
  struct xz_extra_stem_controls c=stems(0);
  assert(c.on_track&&!stems(1).on_track&&c.state==XZ_AUDIO_EXPERIMENTAL_READY&&!c.loading);
  struct xz_audio_status s;xz_extra_stems_get_status(0,&s);
@@ -336,6 +340,74 @@ static void mp3(void){
  key(0,XZ_EXTRA_IN_PLAY,1,0);run(100);free(vocal);
  printf("PASS MP3: lined up from the file at the load, solo at the exact frame\n");
 }
+/* An M4A. Its sets start where the file does (made by the desktop app, on the decks' own timeline) or an encoder's delay
+   later (made from a decode that trims it). */
+static void plain_speed(void){
+ struct xz_extra_decks v;xz_xp_read(p,&v);
+ for(int d=0;d<2;d++)if(v.deck[d].master_tempo){key(d,XZ_EXTRA_IN_MASTER_TEMPO,1,0);run(4);}
+ both(XZ_EXTRA_IN_TEMPO,0);
+}
+static void aac(void){
+ plain_speed();locked_everywhere(8,9);printf("PASS DECK 3 playing an M4A with vocals muted equals its set without vocals, sample for sample\n");
+ tap(XZ_EXTRA_IN_VINYL,0);both(XZ_EXTRA_IN_PLAY,0);run(100);plain_speed(); /* as it was before */
+ struct xz_audio_status s;struct xz_extra_stem_controls c;
+ struct xz_extra_decks v;
+ load(0,10);load(1,9);ready(0);xz_extra_stems_get_status(0,&s);
+ printf("  a set without the encoder's delay: lined up at the load, %.3f frames\n",(double)s.aligned_milli/1000);
+ assert(s.aligned_from==XZ_OC_ALIGNED_FILE&&s.aligned_milli==-1024000);
+ /* A track that repeats every 512 frames fits its set at every repeat. The set is as long as the track, so the start is
+    the right one; before that was asked, this deck never got its stems. */
+ load(0,12);ready(0);xz_extra_stems_get_status(0,&s);assert(s.aligned_from==XZ_OC_ALIGNED_FILE&&!s.aligned_milli);
+ load(0,8);load(1,9);ready(0);xz_extra_stems_get_status(0,&s);c=stems(0);
+ assert(s.aligned_from==XZ_OC_ALIGNED_FILE&&!s.aligned_milli);
+ /* The slider: half the vocals is the mean of the track and the track without them. BYPASS: the track, bit for bit. */
+ assert(xz_extra_stems_set_level(0,c.generation,2,.5f)&&stems(0).level[2]==.5f);
+ both(XZ_EXTRA_IN_SEEK,4000);run(10);both(XZ_EXTRA_IN_PLAY,0);run(60);
+ struct xz_xp_debug at;xz_xp_debug(p,0,&at);forget();run(100);
+ float worst=0;assert(k[0].n==k[1].n&&k[0].n>4000);
+ for(size_t i=0;i<k[0].n*2;i++){float e=fabsf(k[0].out[i]-(k[1].out[i]+.5f*apart[2][at.position*2+i]));if(e>worst)worst=e;}
+ printf("  vocals at half level: worst difference %.7f\n",(double)worst);assert(worst<4.f/32768);
+ assert(xz_extra_stems_set_bypass(0,c.generation,1));run(60);xz_xp_debug(p,0,&at);forget();run(100);
+ for(size_t i=0;i<k[0].n*2;i++)assert(k[0].out[i]==apart[3][at.position*2+i]);
+ assert(xz_extra_stems_set_bypass(0,c.generation,0)&&xz_extra_stems_set_level(0,c.generation,2,1));
+ both(XZ_EXTRA_IN_PLAY,0);run(200);
+ /* Instant Doubles: DECK 4 takes DECK 3's M4A with its stems, and plays the same samples with the same mute. */
+ key(0,XZ_EXTRA_IN_SEEK,1,3000);run(20);key(1,XZ_EXTRA_IN_INSTANT_DOUBLES,1,0);run(4);ready(1);
+ assert(stems(1).on_track&&!stems(1).muted&&stems(1).generation!=stems(0).generation);
+ xz_xp_read(p,&v);assert(v.deck[1].track_id==8&&v.deck[1].elapsed_ms==v.deck[0].elapsed_ms);
+ for(int d=0;d<2;d++)assert(xz_extra_stems_set_mute(d,stems(d).generation,2,1));
+ run(20);forget();both(XZ_EXTRA_IN_PLAY,0);run(400);same("Instant Doubles, both muted",15000);
+ both(XZ_EXTRA_IN_BEAT_JUMP,4);run(200);same("beat jump on both",8000);
+ both(XZ_EXTRA_IN_PLAY,0);run(200);
+ printf("PASS M4A: both kinds of set, a loop as a track, slider, BYPASS bit for bit, Instant Doubles\n");
+ /* The stick goes while the vocals are muted: the emergency loop repeats four beats of what was heard, still muted. */
+ char name[700],data[4096];size_t n;
+ snprintf(pulled,sizeof pulled,"aac/Contents/a/pulled-%ld.m4a",(long)getpid());
+ snprintf(name,sizeof name,"%s/aac/Contents/a/full.m4a",root);FILE *from_=fopen(name,"rb");
+ snprintf(name,sizeof name,"%s/%s",root,pulled);FILE *f=fopen(name,"wb");assert(from_&&f);
+ while((n=fread(data,1,sizeof data,from_)))assert(fwrite(data,1,n,f)==n);
+ fclose(from_);assert(!fclose(f));
+ load(0,11);load(1,9);ready(0);assert(xz_extra_stems_set_mute(0,stems(0).generation,2,1));
+ both(XZ_EXTRA_IN_SEEK,2000);run(20);both(XZ_EXTRA_IN_PLAY,0);run(2600);
+ f=fopen(name,"r+b");assert(f&&!ftruncate(fileno(f),0));fclose(f);
+ for(int i=0;i<3000;i++){run(2);xz_xp_read(p,&v);if(v.deck[0].sync.source==XZ_EXTRA_SYNC_SOURCE_EMERGENCY)break;}
+ assert(v.deck[0].sync.source==XZ_EXTRA_SYNC_SOURCE_EMERGENCY);
+ forget();run(4600);
+ const size_t four=88200;double energy=0,vocal=0,vv=0;assert(k[0].n>2*four);
+ for(size_t i=0;i<four*2;i++){assert(k[0].out[i]==k[0].out[four*2+i]);energy+=(double)k[0].out[i]*k[0].out[i];}
+ /* Where in the track the loop starts: the one place where the drums and harmonics are what is heard. */
+ size_t from=0;
+ for(size_t t=0;t+four<aframes&&!from;t++){
+  size_t i=1000;while(i<1040&&fabsf(k[0].out[i*2]-(apart[0][(t+i)*2]+apart[1][(t+i)*2]))<4.f/32768)i++;
+  if(i==1040)from=t;
+ }
+ assert(from);
+ for(size_t i=1000;i<20000;i++){double o=k[0].out[i*2]-(apart[0][(from+i)*2]+apart[1][(from+i)*2]),w=apart[2][(from+i)*2];vocal+=o*w;vv+=w*w;}
+ printf("  emergency loop: four beats repeat exactly, vocals at level %.5f\n",fabs(vocal/vv));
+ assert(energy>10&&fabs(vocal/vv)<.001);
+ load(0,2);load(1,2);settled(0,XZ_AUDIO_CACHE_MISSING);remove(name);
+ printf("PASS M4A: the emergency loop keeps the mute\n");
+}
 /* ---- a store that cannot hold the whole track (the four decks share one pool): a bubble around the playhead ---- */
 static float *lpart[3];static size_t lframes;
 /* The decks at real time, so the stem worker builds as it would beside a playing deck. */
@@ -437,7 +509,7 @@ static void threaded(void){
  assert(!xz_xp_start(p));
  for(int i=0;i<150;i++){
   int d=i&1;
-  if(i%30<2){struct xz_extra_deck_event e={.deck=d,.kind=XZ_EXTRA_IN_LOAD,.pressed=1};e.load.source=1;e.load.track_id=(uint32_t)(i%60<30?1:3);xz_xp_input(p,&e);}
+  if(i%30<2){struct xz_extra_deck_event e={.deck=d,.kind=XZ_EXTRA_IN_LOAD,.pressed=1};e.load.source=1;e.load.track_id=(uint32_t)(i%60<30?8:3);xz_xp_input(p,&e);}
   if(i%30==14||i%30==15){struct xz_extra_deck_event e={.deck=d,.kind=XZ_EXTRA_IN_PLAY,.pressed=1};xz_xp_input(p,&e);}
   if(i%11==5){struct xz_extra_deck_event e={.deck=d,.kind=XZ_EXTRA_IN_SEEK,.pressed=1,.seek_ms=(i*137)%10000};xz_xp_input(p,&e);}
   struct xz_extra_stem_controls c=stems(d);
@@ -459,6 +531,13 @@ int main(int argc,char **argv){
   for(size_t i=0;i<part_frames*2;i++)part[r][i]=raw[i]/32768.f;
   free(raw);
  }
+ for(unsigned r=0;r<4;r++){
+  char name[700];snprintf(name,sizeof name,"%s/aac/part%u.s16",root,r);FILE *f=fopen(name,"rb");assert(f);
+  fseek(f,0,SEEK_END);aframes=(size_t)ftell(f)/4;rewind(f);int16_t *raw=malloc(aframes*4);
+  assert(fread(raw,4,aframes,f)==aframes);fclose(f);apart[r]=malloc(aframes*8);
+  for(size_t i=0;i<aframes*2;i++)apart[r][i]=raw[i]/32768.f;
+  free(raw);
+ }
  for(int d=0;d<2;d++){k[d].out=malloc(OUT*8);k[d].generation=XZ_USB_INITIAL_GENERATION;k[d].at.applied_generation=XZ_USB_INITIAL_GENERATION;}
  struct xz_xp_env env={{NULL,s_link,s_submit,s_flush,s_position,s_transition},now_ms,resolve,NULL,NULL,NULL,0,0};
  p=xz_xp_create(&env);assert(p);
@@ -466,8 +545,10 @@ int main(int argc,char **argv){
  xz_extra_stems_set_enabled(1);assert(!xz_extra_stems_start());
  xz_xp_step(p,0);xz_xp_step(p,1);
  if(!only_threads){
-  locked_everywhere();printf("PASS DECK 3 with vocals muted equals the file without vocals, sample for sample\n");
-  click_free();master_tempo_mute();loads_and_fallback();mp3();bubble();
+  locked_everywhere(1,2);printf("PASS DECK 3 with vocals muted equals the file without vocals, sample for sample\n");
+  click_free();master_tempo_mute();loads_and_fallback();mp3();
+  key(0,XZ_EXTRA_IN_REVERSE,0,0); /* click_free left DECK 3's REV key down */
+  aac();bubble();
  }
  threaded();
  assert(atomic_load(&stem_calls)>1000);
@@ -475,6 +556,7 @@ int main(int argc,char **argv){
  assert(!atomic_load(&forbidden));
  xz_xp_destroy(p);xz_extra_stems_stop();
  for(unsigned i=0;i<3;i++)free(part[i]);
+ for(unsigned i=0;i<4;i++)free(apart[i]);
  for(int d=0;d<2;d++)free(k[d].out);
  puts("PASS deck 3/4 stems");return 0;
 }

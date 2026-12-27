@@ -133,3 +133,27 @@ simultaneous voices, immediate roll/boundary suppression, frame-exact roll place
 and the paused transport clock. Loop wrapping uses `fmod` and beat differences use
 double subtraction to avoid undefined integer conversion/overflow outside native
 position ranges; the oracle verifies ordinary source positions retain upstream results.
+
+# AAC-LC in MP4/M4A
+
+`aac_reader.h` reads the container and `vendor/faad3` decodes; `vendor/faad3/UPSTREAM.md` has the source, the licence
+(LGPL-2.1-or-later) and why the decoder inside the player is not used. `tests/verify_aac.py` checks samples against
+FFmpeg, the untrimmed stock timeline, seeks, four decks at once, refusals and damaged files; with `--rbp` it also
+compares each clip with the player's own decoder under qemu-arm. `tests/fixtures/apple-aac-lc.m4a` is a synthetic clip
+made for these tests and encoded with Apple's encoder (`afconvert -d aac -b 128000`).
+
+The desktop app reads M4A tracks with the same two parts: `builder/audio_helper.c` includes `aac_reader.h` and
+`faad3_lc.h`, so prepared stems are made from the samples decks 3 and 4 play. `builder/tests/test_aac_tracks.py` holds
+the SHA-256 of the Apple fixture's samples, the same from the Mac, Linux and ARM builds.
+
+Three more fixtures are real files made for these tests on 2026-12-27 from one synthetic sound (sine chords, decaying
+tones and seeded noise, computed with NumPy; no recording). They are dedicated to the public domain (CC0):
+
+| File | Encoder |
+| --- | --- |
+| `ffmpeg-aac-lc-48k-mono.m4a` | FFmpeg 9.1, `-ac 1 -c:a aac -b:a 64k -aac_pns 0` |
+| `apple-he-aac.m4a` (refused) | macOS `afconvert -f m4af -d aach -b 48000` |
+| `apple-alac.m4a` (refused) | macOS `afconvert -f m4af -d alac` |
+
+`tests/verify_aac_stems.py` (decks 1 and 2) and `../tests/verify_extra_stems.py` (decks 3 and 4) encode longer tracks
+with FFmpeg at run time from noise.

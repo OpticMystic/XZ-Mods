@@ -729,13 +729,27 @@ static int align_estimate(struct xz_oc_stream *s,const struct deck_capture *capt
 }
 /* The capture is the track file's own decode. For a lossless track the prepared set was made from these very samples,
    so it starts at the same place (file_shift: where the deck counts that place). That one place is checked (a search a
-   hundredth as long); anything else gets the full search. */
+   hundredth as long); anything else gets the full search. So does an AAC track's set as long as the track itself: the
+   desktop app decodes M4A with this decoder and keeps the encoder's delay. A set made from a trimmed decode is shorter
+   by at least that delay (1024 frames in ffmpeg's files, 2112 in Apple's) and gets the full search. Without this a
+   track that repeats within the search (a loop, a held tone) has several equal peaks and is never lined up. */
 #define FILE_REACH 64
+static int whole_length(const struct xz_oc_stream *s){
+    int64_t stems=(int64_t)stem_frames(s)*s->rate,track=(int64_t)xz_stem_media_frames(s->media)*stem_rate(s);
+    int64_t apart=stems>track?stems-track:track-stems;
+    return apart<=4*(int64_t)(stem_rate(s)>s->rate?stem_rate(s):s->rate); /* resampling rounds a length up, twice at most */
+}
 static int file_estimate(struct xz_oc_stream *s,const struct deck_capture *capture,double *offset_out,
                           double *scale_out,double *score_out,int *missing){
-    if(!s->live&&!s->file_shift&&xz_stem_media_lossless(s->media)){
+    if(!s->live&&!s->file_shift&&(xz_stem_media_lossless(s->media)||(xz_stem_media_aac(s->media)&&whole_length(s)))){
         int got=align_estimate_within(s,capture,FILE_REACH,offset_out,scale_out,score_out,missing);
-        if(got<0||*missing||(got&&fabs(*offset_out)<=1))return got;
+        if(got<0||*missing)return got;
+        if(got&&fabs(*offset_out)<=1){
+            /* Low-bitrate AAC holds bands of noise the decoder makes up, other noise after a seek than when the set was
+               made. That blurs the match by a fraction of a frame; the place itself is known. */
+            if(xz_stem_media_aac(s->media)&&fabs(*offset_out)<=0.5)*offset_out=0;
+            return got;
+        }
     }
     return align_estimate(s,capture,offset_out,scale_out,score_out,missing);
 }
