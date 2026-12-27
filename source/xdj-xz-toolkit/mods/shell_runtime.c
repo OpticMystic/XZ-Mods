@@ -5063,10 +5063,43 @@ static const char *load_reason(int rc) {
  return rc==LOAD_OK?"posted":rc==LOAD_GUARD?"code_guard":rc==LOAD_NOT_POSTED?"native_returned_0":
   rc==LOAD_STATE_UNREADABLE?"deck_state_unreadable":rc==LOAD_DECK_LOADING?"deck_loading":rc==LOAD_SOURCE_CHANGED?"source_changed":"unknown";
 }
+#define LOAD_FENCE_MS 250u
+#define ENGINE_LOAD_WAIT_MS 4000u
+static struct { int active; uint32_t at_ms, id, before_id; uint8_t kind; } load_fence[XZ_SHELL_NATIVE_DECKS];
+static uint32_t engine_busy_since[XZ_SHELL_NATIVE_DECKS];
+static void load_fence_arm_locked(int d, uint32_t id, uint32_t before_id, uint8_t kind, uint32_t now) {
+ if((unsigned)d>=XZ_SHELL_NATIVE_DECKS)return;
+ load_fence[d].active=1;load_fence[d].at_ms=now;load_fence[d].id=id;load_fence[d].before_id=before_id;load_fence[d].kind=kind;
+}
+/* Covers the mailbox transit between 0x135728 posting 0x40e and Total_MainTASK setting stTotalWk[d].state = 7. */
+static int load_fence_busy_locked(int d, uint32_t now) {
+ if((unsigned)d>=XZ_SHELL_NATIVE_DECKS||!load_fence[d].active)return 0;
+ if((uint32_t)(now-load_fence[d].at_ms)>=LOAD_FENCE_MS){load_fence[d].active=0;return 0;}
+ struct loaded l=read_loaded(d);
+ if(!l.known)return 1;
+ if(l.state==7||l.state==9||l.state==2){load_fence[d].active=0;return 1;}
+ if(load_fence[d].id!=load_fence[d].before_id&&settled(&l)&&l.id==load_fence[d].id&&l.device_kind==load_fence[d].kind){
+  load_fence[d].active=0;return 0;
+ }
+ return 1;
+}
+/* Stock's TotalMainIf_XdjLoadMusic (0x9d434) increments stTotalWk[deck]+0x1660 and writes the target music_id to
+   +0x1664..+0x166b; db::DbIF::play_history (0xfcc10) zeroes +0x1660 when UiMain finishes PlayEngine's
+   LoadResultHandler and posts 0x7d2 (compare Pub_Total_GetMusicMaxTime_mSec 0xa90a4). */
+static int deck_engine_loading_locked(int d, uint32_t now) {
+ uint32_t wk,ins,cnt,id_lo;
+ if((unsigned)d>=XZ_SHELL_NATIVE_DECKS||!word(0x9d570u,&wk)||wk!=TOTAL_WK||!word(0x9d45cu,&ins)||ins!=0xe301c660u||
+    !word(TOTAL_WK+0x1660u+(uint32_t)d*0x60u,&cnt)||!word(TOTAL_WK+0x1668u+(uint32_t)d*0x60u,&id_lo)||!cnt||!id_lo){
+  if((unsigned)d<XZ_SHELL_NATIVE_DECKS)engine_busy_since[d]=0;
+  return 0;
+ }
+ if(!engine_busy_since[d])engine_busy_since[d]=now?now:1u;
+ return (uint32_t)(now-engine_busy_since[d])<ENGINE_LOAD_WAIT_MS;
+}
 static int load_refused(const struct xz_shrt_command *c) {
  uint32_t state;
  if(!word(TOTAL_WK+0x1610u+(uint32_t)c->deck*0x60u,&state))return LOAD_STATE_UNREADABLE;
- return state==7||state==9?LOAD_DECK_LOADING:LOAD_OK;
+ return state==7||state==9||state==2?LOAD_DECK_LOADING:LOAD_OK;
 }
 /* Debug only: the raw LOAD LOCK setting (id 0x60), read in bulk, for the SHELL_COMMAND line. The shell
    does not act on it any more; stock's receiver applies LOAD LOCK itself. UINT32_MAX = unreadable. */
@@ -5126,9 +5159,20 @@ static int run_command(const struct xz_shrt_command *c,struct native_sync_load_b
      a kind 3/4 load as a duplicate (stTotalWk deck +0x166c, Total_MainLoadMessageProc 0xbf260), and the deck then
      starts at the master's position, playing, with SYNC on (fb1125/controls issue 1). */
   unsigned char id[8]={0,c->device_kind,1,0};memcpy(id+4,&c->track_id,4);
-  if(xz_classic_load_track_search)xz_classic_load_track_search(c->deck,c->device_kind,c->track_id,(c->value&XZ_SHRT_LOAD_TS)!=0,now_ms());
-  lock_as("tick");*boundary=native_sync_load_before_locked(c->deck);pthread_mutex_unlock(&mutex);
-  return ((int(*)(int,void *,int))(uintptr_t)0x135728)(c->deck,id,2)?LOAD_OK:LOAD_NOT_POSTED;
+  lock_as("tick");
+  uint32_t t=now_ms();
+  if(load_fence_busy_locked(c->deck,t)||deck_engine_loading_locked(c->deck,t)){pthread_mutex_unlock(&mutex);return LOAD_DECK_LOADING;}
+  struct loaded was=read_loaded(c->deck);
+  *boundary=native_sync_load_before_locked(c->deck);
+  pthread_mutex_unlock(&mutex);
+  if(xz_classic_load_track_search)xz_classic_load_track_search(c->deck,c->device_kind,c->track_id,(c->value&XZ_SHRT_LOAD_TS)!=0,t);
+  int posted=((int(*)(int,void *,int))(uintptr_t)0x135728)(c->deck,id,2);
+  if(posted){
+   lock_as("tick");load_fence_arm_locked(c->deck,c->track_id,was.known?was.id:0,c->device_kind,now_ms());pthread_mutex_unlock(&mutex);
+   return LOAD_OK;
+  }
+  if(xz_classic_load_track_search&&(c->value&XZ_SHRT_LOAD_TS))xz_classic_load_track_search(c->deck,0,0,0,now_ms());
+  return LOAD_NOT_POSTED;
  }
  default:return -1;
  }
@@ -5304,9 +5348,17 @@ static int ts_deck_playing(int d) {
    of the functions that decide it; on other code this says no, and the load goes out as before. */
 #define TS_STOCK_WAIT_MS 2000u /* a load is posted anyway after this, for stock to answer */
 static int ts_stock_busy(int d) {
- uint32_t panel,task,back,state,run;
+ uint32_t panel,task,back,state,queued=0,sent=0,run;
  if(!word(0xc7e44u,&panel)||panel!=0x2249590u||!word(0xa9518u,&task)||task!=0x2229ac8u)return 0;
- return word(panel+(uint32_t)d*84u+8u,&back)&&word(panel+(uint32_t)d*84u+32u,&state)&&word(task+(uint32_t)d*32u,&run)&&(back||state||run);
+ (void)word(panel+(uint32_t)d*84u+36u,&queued);
+ (void)word(panel+(uint32_t)d*84u+40u,&sent);
+ return word(panel+(uint32_t)d*84u+8u,&back)&&word(panel+(uint32_t)d*84u+32u,&state)&&word(task+(uint32_t)d*32u,&run)&&
+  (back||state||queued||sent||run);
+}
+static int ts_deck_loading_locked(int d, uint32_t now) {
+ struct loaded on=read_loaded(d);
+ return ts_post[d].pending||(on.known&&(on.state==7||on.state==9||on.state==2))||
+  load_fence_busy_locked(d,now)||deck_engine_loading_locked(d,now);
 }
 static void ts_act_locked(int d, const struct xz_shrt_ts_out *o, uint32_t now) {
  char text[40];
@@ -5373,6 +5425,7 @@ int xz_shell_runtime_track_search(uint16_t code, unsigned channel, unsigned op, 
    if(l.known&&l.index!=ts_list[d].index){ts_list[d].index=l.index;ts_list[d].track=ts_list[d].from;}
   }
   o=xz_shrt_ts_key(&ts_deck[d],&l,code==0x4212,op==0,now);
+  if(op==0&&ts_deck[d].held&&!o.swallow&&ts_deck_loading_locked(d,now))ts_deck[d].swallowed=o.swallow=1;
  }
  /* Held over the list until the key is up: a moment without a list (a load on its way) must not end it. */
  if(ts_deck[d].held)__atomic_or_fetch(&ts_held_mask,1u<<d,__ATOMIC_ACQ_REL);
@@ -5395,7 +5448,8 @@ static void ts_tick_locked(uint32_t now) {
    struct loaded l=read_loaded(d);
    if(!settled(&l)||l.id!=ts_post[d].posted_id)continue;
   }
-  if(!word(TOTAL_WK+0x1610u+(uint32_t)d*0x60u,&state)||state==7||state==9)continue;
+  if(!word(TOTAL_WK+0x1610u+(uint32_t)d*0x60u,&state)||state==7||state==9||state==2)continue;
+  if(load_fence_busy_locked(d,now)||deck_engine_loading_locked(d,now))continue;
   if((uint32_t)(now-ts_list[d].asked_ms)<TS_STOCK_WAIT_MS&&ts_stock_busy(d))continue;
   int slot=ts_post[d].slot;
   if(slot<0||slot>1||!usb[slot].generation){ts_post[d].pending=0;continue;}
@@ -5552,6 +5606,7 @@ static void cancel_deferred_native_locked(void) {
   __atomic_store_n(&ts_play[d].pending,0,__ATOMIC_RELEASE);
   __atomic_store_n(&cue_seek[d].pending,0,__ATOMIC_RELEASE);
   fload[d].pending=load_check[d].pending=load_again[d].pending=0;
+  load_fence[d].active=0;engine_busy_since[d]=0;
  }
  __atomic_store_n(&ts_held_mask,0u,__ATOMIC_RELEASE);
  __atomic_store_n(&ts_touch_mask,0u,__ATOMIC_RELEASE);
@@ -5651,6 +5706,14 @@ void xz_shell_runtime_owner_tick(void) {
   }else if(c->kind==XZ_SHRT_CMD_UTILITY){
    if(rc){util.set_fails++;notice_locked(now_ms(),XZ_SHUT_NOTE_FIRMWARE);}else util.sets++;
    util.poll_now=1;
+  }else if(c->kind==XZ_SHRT_CMD_LOAD&&rc==LOAD_DECK_LOADING&&(c->value&XZ_SHRT_LOAD_TS)){
+   if(ts_post[c->deck].posted&&ts_post[c->deck].posted_id==c->track_id){
+    ts_post[c->deck].posted=0;
+    if(!ts_post[c->deck].pending){
+     ts_post[c->deck].pending=1;
+     __atomic_store_n(&ts_play[c->deck].pending,0,__ATOMIC_RELEASE);
+    }
+   }
   }else if(c->kind==XZ_SHRT_CMD_LOAD){
    char text[48];
    snprintf(text,sizeof text,rc==LOAD_DECK_LOADING?"DECK %d IS STILL LOADING":"DECK %d DID NOT ACCEPT THE LOAD",c->deck+1);
@@ -5743,6 +5806,7 @@ static int start_locked(void) {
  memset(position,0,sizeof position);memset(motion,0,sizeof motion);memset(&caution_state,0,sizeof caution_state);
  memset(&load_check,0,sizeof load_check);memset(&contacts,0,sizeof contacts);memset(&push_state,0,sizeof push_state);ui_requests=0;ui_requests_at=0;menu_passed=0;menu_inert=0;notice_pending=0;notice_text[0]=0;
  memset(ts_deck,0,sizeof ts_deck);memset(ts_post,0,sizeof ts_post);memset(ts_play,0,sizeof ts_play);__atomic_store_n(&ts_held_mask,0u,__ATOMIC_RELEASE);__atomic_store_n(&ts_touch_mask,0u,__ATOMIC_RELEASE);
+ memset(load_fence,0,sizeof load_fence);memset(engine_busy_since,0,sizeof engine_busy_since);
 
  for(int k=0;k<L_COUNT;k++)list_reset(&lists[k],k);
  ui_action_count=0;stock_key_pending=-1;push_input=0;

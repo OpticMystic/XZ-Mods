@@ -104,6 +104,12 @@ int main(void) {
  xz_classic_load_ts_cancel(ts, 0); /* ordinary LOAD cancels unconsumed ticket */
  assert(!xz_classic_load_ts_take(ts, 0, 2, USB1, 999, 3005));
 
+ /* Overlap guard for local-USB kind-2 0x40e on Total_MainTASK while stTotalWk[deck].state is 7/9/2. */
+ assert(xz_classic_load_dnd_busy(0, 2, USB1, 7) && xz_classic_load_dnd_busy(1, 2, USB2, 9) && xz_classic_load_dnd_busy(0, 2, USB2, 2));
+ assert(!xz_classic_load_dnd_busy(0, 2, USB1, 18) && !xz_classic_load_dnd_busy(0, 2, USB1, 6) && !xz_classic_load_dnd_busy(0, 2, USB1, 1));
+ assert(!xz_classic_load_dnd_busy(0, 3, USB1, 7) && !xz_classic_load_dnd_busy(0, 4, USB1, 7)); /* duplicate kinds stay stock's */
+ assert(!xz_classic_load_dnd_busy(0, 2, 0x00010100u, 7) && !xz_classic_load_dnd_busy(2, 2, USB1, 7) && !xz_classic_load_dnd_busy(-1, 2, USB1, 7));
+
  puts("PASS classic LOAD divert: arm, side match, expiry, wrap, non-USB refusal, stock pass-through");
  return 0;
 }

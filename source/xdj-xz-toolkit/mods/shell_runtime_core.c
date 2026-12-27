@@ -179,6 +179,7 @@ struct xz_shrt_ts_out xz_shrt_ts_jog(struct xz_shrt_ts_deck *d, const struct xz_
  if(!d||!d->held||!ts_list_ok(l)||step_ticks<=0)return o;
  o.swallow=1;                                    /* held over the list: the jog picks tracks, it does not scratch */
  if(!d->swallowed)d->swallowed=o.release=1;      /* stock still has the key down: it must let go before a load */
+ if(delta&&d->pending)d->at=now;                 /* platter still turning: wait for 400 ms of real rest */
  d->ticks+=delta;
  int32_t steps=d->ticks/step_ticks;
  if(!steps)return o;

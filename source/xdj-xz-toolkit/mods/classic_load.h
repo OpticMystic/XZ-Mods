@@ -45,6 +45,10 @@ void xz_classic_load_ts_arm(struct xz_cl_ts_ticket side[2], int deck, uint8_t de
 void xz_classic_load_ts_cancel(struct xz_cl_ts_ticket side[2], int deck);
 int xz_classic_load_ts_take(struct xz_cl_ts_ticket side[2], int deck, uint32_t kind, uint32_t id_hi, uint32_t id_lo, uint32_t now_ms);
 void xz_classic_load_track_search(int deck, uint8_t device_kind, uint32_t track_id, int allow, uint32_t now_ms);
+/* Firmware 1.26 Total_MainLoadMessageProc (0xbf108) has no overlap guard for kind-2 0x40e: re-entering 0xbf11c while
+   stTotalWk[deck].state is 7/9/2 overwrites the rollback backup (+0x16d0) with state 7 and posts an empty
+   XdjLoadMusic({0,0}) that clears ui::Player's track info mid-PlayEngine load, wedging state 7 forever. */
+int xz_classic_load_dnd_busy(int deck, uint32_t kind, uint32_t id_hi, uint32_t deck_state);
 
 /* Installs the Total-task hook after checking its guard bytes. 0 on success. */
 int xz_classic_load_start(void);

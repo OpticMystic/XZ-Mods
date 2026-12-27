@@ -1350,6 +1350,33 @@ static void extra_decks(void) {
   /* Not MODERN's track (list unknown): stock's own TRACK SEARCH for every press and the jog. */
   l.known=0;o=xz_shrt_ts_key(&d,&l,1,1,8000);assert(!o.swallow&&o.act==XZ_SHRT_TS_NONE);
   o=xz_shrt_ts_jog(&d,&l,500,100,8010);assert(!o.swallow);xz_shrt_ts_key(&d,&l,1,0,8020);
+  /* Rapid multi-track spin (QA10 -> QA05: delta=-200 over 1200 ms at step_ticks=810, plus sub-step/boundary turns >400 ms):
+     sub-step turns and list-boundary turns must refresh the 400 ms settle timer so no premature mid-spin LOAD fires. */
+  static const uint32_t qa[10]={201,202,203,204,205,206,207,208,209,210};
+  struct ts_ctx qctx={qa};
+  struct xz_shrt_ts_list ql={1,9,10,id,&qctx};
+  memset(&d,0,sizeof d);
+  o=xz_shrt_ts_key(&d,&ql,0,1,10000);assert(!o.swallow&&o.act==XZ_SHRT_TS_NONE);
+  int steps_seen=0;uint32_t last_row=9;
+  for(uint32_t t=10050;t<=11200;t+=50){
+   o=xz_shrt_ts_jog(&d,&ql,-200,810,t);
+   assert(o.swallow&&o.act!=XZ_SHRT_TS_LOAD);
+   if(o.act==XZ_SHRT_TS_STEP){steps_seen++;last_row=o.row;}
+   assert(xz_shrt_ts_tick(&d,t).act==XZ_SHRT_TS_NONE);
+  }
+  assert(steps_seen==5&&last_row==4);
+  /* Keep turning sub-step packets for 500 ms across 100 ms ticks, then spin against START OF TRACK LIST for 500 ms:
+     still zero mid-spin XZ_SHRT_TS_LOAD until the platter rests 400 ms or the key releases. */
+  for(uint32_t t=11300;t<=11700;t+=100){
+   o=xz_shrt_ts_jog(&d,&ql,-10,810,t);assert(o.swallow&&o.act==XZ_SHRT_TS_NONE);
+   assert(xz_shrt_ts_tick(&d,t).act==XZ_SHRT_TS_NONE);
+  }
+  for(uint32_t t=11800;t<=12600;t+=100){
+   o=xz_shrt_ts_jog(&d,&ql,-900,810,t);assert(o.swallow&&(o.act==XZ_SHRT_TS_STEP||o.act==XZ_SHRT_TS_START));
+   assert(xz_shrt_ts_tick(&d,t).act==XZ_SHRT_TS_NONE);
+  }
+  assert(d.target==0&&d.pending);
+  o=xz_shrt_ts_key(&d,&ql,0,0,12650);assert(o.swallow&&o.act==XZ_SHRT_TS_LOAD&&o.row==0);
  }
  puts("PASS TRACK SEARCH on DECK 1/2 over MODERN's list: next, back once/twice, held jog steps, rest and release loads");
  /* Notices: once per notice_seq, only while fresh, never empty. */

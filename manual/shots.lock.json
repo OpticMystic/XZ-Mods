@@ -476,7 +476,7 @@
     "source/xdj-xz-toolkit/mods/shell_artwork.c": "b4a6b67980bfaf8f131ea7e425e62eb4385d3163c873dc54b4a8d7af308cb758",
     "source/xdj-xz-toolkit/mods/shell_library.c": "0b02c068dbe929cdca826e0723507293b76de00779834cd68952f9c30fecbe44",
     "source/xdj-xz-toolkit/mods/shell_playlists.h": "517c492234ac6b720dda2daeb669acbc29b331d5ef160120d08fe728b1dba898",
-    "source/xdj-xz-toolkit/mods/shell_runtime_core.c": "e4517e95c8a6cc0f9bc9d263fdccdce333afd67c3151eb1102591821add5e996",
+    "source/xdj-xz-toolkit/mods/shell_runtime_core.c": "bcd05a68118b54cef58911beb002cc94ace77a83e47d5f61d4149677f727d60e",
     "source/xdj-xz-toolkit/mods/stock_dialog.c": "1557e27b133f94918a7a972e102ead24a2502ce3d10d08877b80337b08786fb3",
     "source/xdj-xz-toolkit/mods/ui/band_colors.h": "77a37e5bacff64a423269adb77e328b383d3f693e7510b67bc862d620d2366c6",
     "source/xdj-xz-toolkit/mods/ui/beat_jump.h": "ff7d8fe5250caab5a9a953b5ed78d22ad45f7ee328fc0733b939be0fa6aa03f8",

@@ -44,11 +44,13 @@ int xz_extra_order_matches(const struct xz_extra_order *o, int source, uint64_t 
 static struct stock {
  uint32_t state, id; uint8_t kind; int playing; /* the deck: 7 loading, 18 loaded */
  uint32_t loading, land_at; int resume;
- uint32_t back, was, panel, sent_at, task; int repeats; /* the key, its machine, the current track's reload */
+ uint32_t back, was, panel, panel_sent, sent_at, task, task_at; int repeats; /* the key, its machine, the current track's reload */
+ uint32_t engine_cnt, engine_id, engine_done_at; /* TotalMainIf_XdjLoadMusic (+0x1660/+0x1668) -> PlayEngine -> play_history */
  uint32_t post, post_at; uint8_t post_kind;             /* a load by id in the mailbox */
- int restarts, refused, taken, plays, keys, jogs, touches;
+ int restarts, refused, taken, plays, keys, jogs, touches, wedged;
 } stock[2];
-static uint32_t begin_ms = 5, load_ms = 200; static int load_lock, other_firmware, auto_cue, stock_refuse_all;
+static uint32_t begin_ms = 5, load_ms = 200, task_delay_ms, engine_tail_ms;
+static int load_lock, other_firmware, auto_cue, stock_refuse_all, strict_126_wedge;
 static struct xz_cl_ts_ticket ts_ticket[2];
 int xz_read_memory(uint32_t a, void *out, size_t n) {
  for (int d = 0; d < 2; d++) {
@@ -57,36 +59,55 @@ int xz_read_memory(uint32_t a, void *out, size_t n) {
    unsigned char r[16] = {0}; memcpy(r, &stock[d].state, 4); r[9] = stock[d].kind; memcpy(r + 12, &stock[d].id, 4); memcpy(out, r + (a - at), n); return 0;
   }
   if (n != 4) continue;
+  if (a == TOTAL_WK + 0x1660u + (uint32_t)d * 0x60u) { memcpy(out, &stock[d].engine_cnt, 4); return 0; }
+  if (a == TOTAL_WK + 0x1668u + (uint32_t)d * 0x60u) { memcpy(out, &stock[d].engine_id, 4); return 0; }
   if (a == PANEL + (uint32_t)d * 84u + 8u) { memcpy(out, &stock[d].back, 4); return 0; }
   if (a == PANEL + (uint32_t)d * 84u + 32u) { memcpy(out, &stock[d].panel, 4); return 0; }
+  if (a == PANEL + (uint32_t)d * 84u + 36u) { uint32_t zero = 0; memcpy(out, &zero, 4); return 0; }
+  if (a == PANEL + (uint32_t)d * 84u + 40u) { memcpy(out, &stock[d].panel_sent, 4); return 0; }
   if (a == TASK + (uint32_t)d * 32u) { memcpy(out, &stock[d].task, 4); return 0; }
  }
- uint32_t v = a == 0xc7e44u ? PANEL : a == 0xa9518u ? TASK : 0;
+ uint32_t v = a == 0xc7e44u ? PANEL : a == 0xa9518u ? TASK : a == 0x9d570u ? TOTAL_WK : a == 0x9d45cu ? 0xe301c660u : 0;
  if (n == 4 && v) { if (other_firmware) v ^= 4; memcpy(out, &v, 4); return 0; }
  return -1;
 }
 /* The current track again (TotalTrackSearch_TrackLoad_RevCurrent_OnTrack 0xb69d0): stock's task is at work until it is in. */
 static void restart(struct stock *s, uint32_t now) {
- if (s->state == 7 || !s->id) return;
- s->restarts++; s->task = 2; s->resume = s->playing && !auto_cue; s->playing = 0; s->state = 7; s->loading = s->id; s->land_at = now + load_ms;
+ if (s->wedged) return;
+ if (s->state == 7 || !s->id) { s->panel_sent = 0; return; }
+ s->restarts++; s->task = 2; s->panel_sent = 1; s->resume = s->playing && !auto_cue; s->playing = 0; s->state = 7; s->loading = s->id; s->land_at = now + load_ms;
 }
 static void stock_step(uint32_t now) {
  for (int d = 0; d < 2; d++) {
   struct stock *s = &stock[d];
+  if (s->wedged) { s->state = 7; continue; }
+  if (s->task_at && (int32_t)(now - s->task_at) >= 0) { s->task_at = 0; restart(s, now); }
   if (s->state == 7 && (int32_t)(now - s->land_at) >= 0) { s->id = s->loading; s->state = 18; s->playing = s->resume; s->resume = 0; }
-  if (s->task && s->state != 7 && now - s->land_at >= 60) s->task = 0; /* its task hears of the end by a message, later */
+  if (s->engine_cnt && (int32_t)(now - s->engine_done_at) >= 0) s->engine_cnt = 0;
+  if (s->task && s->state != 7 && now - s->land_at >= 60) { s->task = 0; s->panel_sent = 0; } /* its task hears of the end by a message, later */
   if (now % 50 == 30) { /* the Sentinel task looks at the key now and then */
-   if (!s->panel && s->back && !s->was) { s->panel = 4; s->repeats = 0; s->sent_at = now; restart(s, now); }
+   if (!s->panel && s->back && !s->was) {
+    s->panel = 4; s->panel_sent = 1; s->repeats = 0; s->sent_at = now;
+    if (task_delay_ms) s->task_at = now + task_delay_ms; else restart(s, now);
+   }
    else if (s->panel && !s->back) s->panel = 0;
-   else if (s->panel && now - s->sent_at >= (s->repeats > 3 ? 100u : 500u)) { s->repeats++; s->sent_at = now; restart(s, now); }
+   else if (s->panel && now - s->sent_at >= (s->repeats > 3 ? 100u : 500u)) {
+    s->repeats++; s->sent_at = now; s->panel_sent = 1;
+    if (task_delay_ms) s->task_at = now + task_delay_ms; else restart(s, now);
+   }
    s->was = s->back;
   }
   if (s->post && (int32_t)(now - s->post_at) >= 0) {
    uint32_t id = s->post; s->post = 0;
    uint32_t id_hi = ((uint32_t)s->post_kind << 8) | 0x00010000u;
    int ts_bypass = xz_classic_load_ts_take(ts_ticket, d, 2u, id_hi, id, now);
-   if (stock_refuse_all || s->back || s->panel || s->task || s->state == 7 || (load_lock && s->playing && !ts_bypass)) { s->refused++; continue; }
+   if (strict_126_wedge && (s->state == 7 || s->engine_cnt || s->panel_sent || s->task_at)) {
+    if (!xz_classic_load_dnd_busy(d, 2u, id_hi, s->state)) { s->wedged = 1; s->state = 7; continue; }
+    s->refused++; continue;
+   }
+   if (stock_refuse_all || s->back || s->panel || s->panel_sent || s->task || s->state == 7 || (load_lock && s->playing && !ts_bypass)) { s->refused++; continue; }
    s->taken++; s->playing = 0; s->state = 7; s->loading = id; s->kind = s->post_kind; s->land_at = now + load_ms; s->resume = 0;
+   s->engine_cnt++; s->engine_id = id; s->engine_done_at = now + load_ms + engine_tail_ms;
   }
  }
 }
@@ -118,7 +139,11 @@ static void run(unsigned ms) { while (ms--) { __atomic_add_fetch(&clock_ms, 1, _
 #define NEXT 0x4212
 #define BACK 0x4213
 /* The key hook of ui_runtime.c (ui/test_global_jog_entry.c holds the real one to this). */
-static void stock_key(int d, uint16_t code, unsigned op) { stock[d].keys++; if (code == BACK && op != 1) stock[d].back = op == 0; }
+static void stock_key(int d, uint16_t code, unsigned op) {
+ stock[d].keys++;
+ if (strict_126_wedge && code == BACK && op == 0 && (stock[d].state == 7 || stock[d].engine_cnt)) { stock[d].wedged = 1; stock[d].state = 7; }
+ if (code == BACK && op != 1) stock[d].back = op == 0;
+}
 static void key(int d, uint16_t code, unsigned op) {
  int taken = xz_shell_runtime_track_search(code, (unsigned)d + 1, op, 0); assert(taken == 0 || taken == 1);
  if (!taken) stock_key(d, code, op);
@@ -141,8 +166,9 @@ static uint64_t plain_library[4096]; /* any library that is not listed by folder
 static struct bx_library library; static struct fx_track fixture_track; static struct xz_shell_browse_model browse_fixture;
 static void begin(int d, int row, int playing) {
  memset(stock, 0, sizeof stock); memset(sent, 0, sizeof sent); memset(ts_ticket, 0, sizeof ts_ticket); memset(&model, 0, sizeof model); memset(ts_list, 0, sizeof ts_list); memset(ts_deck, 0, sizeof ts_deck);
- memset(ts_post, 0, sizeof ts_post); memset(ts_play, 0, sizeof ts_play); ts_held_mask = 0; ts_touch_mask = 0; notice_text[0] = 0;
- begin_ms = 5; load_ms = 200; load_lock = other_firmware = auto_cue = stock_refuse_all = 0;
+ memset(ts_post, 0, sizeof ts_post); memset(ts_play, 0, sizeof ts_play); memset(load_fence, 0, sizeof load_fence); memset(engine_busy_since, 0, sizeof engine_busy_since);
+ ts_held_mask = 0; ts_touch_mask = 0; notice_text[0] = 0;
+ begin_ms = 5; load_ms = 200; task_delay_ms = 0; engine_tail_ms = 0; load_lock = other_firmware = auto_cue = stock_refuse_all = strict_126_wedge = 0;
  __atomic_store_n(&enabled, 1, __ATOMIC_RELEASE); load_enabled = 1; guards = 1u << G_LOAD;
  fx_model_full(&model, &fixture_track); bx_tracks(&browse_fixture, &library, XZ_SHELL_BROWSE); model.browse = &browse_fixture; model.capabilities |= XZ_SHELL_CAP_LOAD;
  for (int i = 0; i < 2; i++) { model.deck[i].caps_off = 0; stock[i].state = 18; stock[i].id = 7; stock[i].kind = 2; }
@@ -152,7 +178,7 @@ static void begin(int d, int row, int playing) {
  modern_load(d, row); run(600); assert(stock[d].id == row_id[row] && stock[d].state == 18 && stock[d].taken == 1);
  stock[d].playing = playing; run(40); memset(sent, 0, sizeof sent); stock[d].taken = 0;
 }
-static void on_deck(int d, int row) { assert(stock[d].state == 18 && stock[d].id == row_id[row] && !stock[d].refused && !stock[d].panel); }
+static void on_deck(int d, int row) { assert(!stock[d].wedged && stock[d].state == 18 && stock[d].id == row_id[row] && !stock[d].refused && !stock[d].panel); }
 
 static void back_held(void) {
  for (int d = 0; d < 2; d++) for (int playing = 0; playing < 2; playing++) {
@@ -263,6 +289,76 @@ static void stock_own(void) {
  }
  puts("PASS held without the jog, and a track not from MODERN's list, stay stock's own");
 }
+static void rapid_multi_jump(void) {
+ static const uint32_t qa_id[10] = {201, 202, 203, 204, 205, 206, 207, 208, 209, 210};
+ for (int d = 0; d < 2; d++) {
+  /* 1. HIL rapid 5-track jump (QA10 -> QA05: delta=-200 over 1200 ms, plus sub-step motion >400 ms before release),
+     with firmware 1.26's PnlCom +40 dispatch window (task_delay_ms) and PlayEngine +0x1660 tail (engine_tail_ms). */
+  begin(d, 0, 1);
+  free(list); list = malloc(sizeof *list + sizeof qa_id); assert(list);
+  list->source = 1; list->generation = 5; list->count = 10; memcpy(list->id, qa_id, sizeof qa_id);
+  lists[L_BROWSE].order = list;
+  struct xz_shell_action a = {XZ_SHELL_ACT_LOAD, d, 10, (int32_t)qa_id[9]};
+  lock_as("test"); execute_locked(&a, 1, now_ms()); pthread_mutex_unlock(&mutex);
+  run(600); stock[d].playing = 1; run(40); memset(sent, 0, sizeof sent); stock[d].taken = 0;
+  assert(stock[d].id == qa_id[9] && stock[d].state == 18);
+
+  strict_126_wedge = 1; load_lock = 1; task_delay_ms = 65; load_ms = 320; engine_tail_ms = 220;
+  key(d, BACK, 0);
+  for (int i = 0; i < 24; i++) { run(50); jog(d, -200); } /* 24 * -200 = -4800 ticks -> -5 steps (QA10 -> QA05) over 1200 ms */
+  /* Keep spinning sub-step ticks for 500 ms before releasing: must not fire a premature mid-spin load. */
+  for (int i = 0; i < 5; i++) { run(100); jog(d, -10); }
+  assert(sent[d].n == 0);
+  key(d, BACK, 2);
+  run(1800);
+  assert(!stock[d].wedged && !stock[d].refused && stock[d].state == 18 && stock[d].id == qa_id[4] && stock[d].playing);
+  assert(sent[d].n == 1 && sent[d].id[0] == qa_id[4]);
+
+  /* 2. PnlCom +40 (panel_sent) handoff gap: quick BACK + jog + release right after PnlCom latched +40, before
+     TotalCnt_TrackSearchTASK sets task=2. SFS must wait for +40/task rather than colliding with 0x4b1. */
+  memset(sent, 0, sizeof sent);
+  uint32_t align = (50u - (clock_ms % 50u) + 25u) % 50u;
+  if (align) run(align); /* clock_ms % 50 == 25: PnlCom latches at +5 ms (== 30), task_at = +70 ms (== 95) */
+  key(d, BACK, 0);
+  run(10); /* clock_ms % 50 == 35: PnlCom latched panel=4, panel_sent=1, task is still 0 */
+  jog(d, -850); key(d, BACK, 2); /* releases stock BACK: at +45 ms (== 80) PnlCom clears panel=0 while panel_sent=1, task=0! */
+  run(50); /* clock_ms % 50 == 35 (t=85): back=0, panel=0, task=0, panel_sent=1 */
+  assert(!stock[d].back && !stock[d].panel && !stock[d].task && stock[d].panel_sent == 1);
+  owner();
+  assert(sent[d].n == 0); /* must NOT post into the in-flight +40 handoff gap */
+  run(1600);
+  assert(!stock[d].wedged && !stock[d].refused && stock[d].state == 18 && stock[d].id == qa_id[3] && sent[d].n == 1);
+
+  /* 3. Back-to-back rapid SFS jumps: start a jump (entering state 7 and then PlayEngine +0x1660 tail), and immediately
+     press BACK + jog again both mid-state-7 (must swallow 0x4213 so stock never fires 0x4b1 mid-0x40e) and during the
+     PlayEngine +0x1660 tail (must wait for +0x1660 == 0 before posting the next 0x40e). */
+  memset(sent, 0, sizeof sent);
+  key(d, NEXT, 0); key(d, NEXT, 2);
+  run(35); /* 0x40e for qa_id[4] is now in state == 7 */
+  assert(stock[d].state == 7);
+  key(d, BACK, 0); /* pressed while state == 7: must be swallowed! */
+  assert(!stock[d].wedged && !stock[d].back);
+  for (int i = 0; i < 4; i++) { jog(d, 450); run(20); } /* +2 steps -> qa_id[6] */
+  key(d, BACK, 2);
+  /* Wait until state becomes 18 on qa_id[4] while engine_cnt (+0x1660) is STILL nonzero (engine_tail_ms = 220): */
+  while (stock[d].state == 7) run(5);
+  assert(stock[d].engine_cnt != 0);
+  owner();
+  assert(sent[d].n == 1); /* second 0x40e must wait for PlayEngine +0x1660 to clear! */
+  run(1500);
+  assert(!stock[d].wedged && !stock[d].refused && stock[d].state == 18 && stock[d].id == qa_id[6] && stock[d].playing);
+  assert(sent[d].n == 2 && sent[d].id[1] == qa_id[6]);
+
+  /* 4. Deck remains healthy after rapid SFS jumps: an ordinary paused MODERN LOAD succeeds cleanly (never wedged in
+     'DECK 1 IS STILL LOADING'). */
+  load_lock = 0; stock[d].playing = 0; run(40);
+  struct xz_shell_action load_qa5 = {XZ_SHELL_ACT_LOAD, d, 5, (int32_t)qa_id[4]};
+  lock_as("test"); execute_locked(&load_qa5, 1, now_ms()); pthread_mutex_unlock(&mutex);
+  run(900);
+  assert(!stock[d].wedged && !stock[d].refused && stock[d].state == 18 && stock[d].id == qa_id[4]);
+ }
+ puts("PASS rapid 5-track SFS jump (QA10 -> QA05) and back-to-back mid-load jumps never wedge DECK 1/2 in state 7");
+}
 /* The key thread against the owner tick (TSan). */
 static int racing;
 static void *owner_thread(void *unused) { while (__atomic_load_n(&racing, __ATOMIC_ACQUIRE)) { ts_play_step(now_ms()); lock_as("tick"); ts_tick_locked(now_ms()); pthread_mutex_unlock(&mutex); __atomic_add_fetch(&clock_ms, 7, __ATOMIC_ACQ_REL); } return unused; }
@@ -279,6 +375,6 @@ static void race(void) {
 }
 int main(void) {
  setvbuf(stdout, NULL, _IOLBF, 0); clock_ms = 100000; bx_build(&library); fx_track_build(&fixture_track, 1); (void)&bx_folders;
- back_held(); quick(); next_held(); refused(); playing_load_lock(); platter_touch(); keep_shown_and_cue(); late(); stock_own(); race();
+ back_held(); quick(); next_held(); refused(); playing_load_lock(); platter_touch(); keep_shown_and_cue(); late(); stock_own(); rapid_multi_jump(); race();
  free(list); puts("TRACK SEARCH SHELL GREEN"); return 0;
 }

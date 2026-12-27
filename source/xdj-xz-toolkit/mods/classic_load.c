@@ -68,6 +68,11 @@ int xz_classic_load_ts_take(struct xz_cl_ts_ticket side[2], int deck, uint32_t k
  return 1;
 }
 
+int xz_classic_load_dnd_busy(int deck, uint32_t kind, uint32_t id_hi, uint32_t deck_state) {
+ if((deck != 0 && deck != 1) || kind != 2u || !xz_classic_load_source(id_hi)) return 0;
+ return deck_state == 7u || deck_state == 9u || deck_state == 2u;
+}
+
 #ifndef XZ_CLASSIC_LOAD_PORTABLE_TEST
 #include "runtime.h"
 #include "doom/native_bridge.h"
@@ -85,6 +90,7 @@ _Static_assert(sizeof(void*)==4,"XZ classic LOAD pointer ABI");
 #define TOTAL_SEND_ARG 0xb9858u
 #define MBX_DB_CLIENT 0x3eabe90u        /* one mailbox word per native deck */
 #define MBX_TOTAL_MAIN 0x2247c94u
+#define TOTAL_WK 0x2247cacu
 #define LITERAL_POOL 0xbf3d8u           /* the 0x711 branch's own references to the two mailboxes */
 #define MSG_ROW_REQUEST 0x3fcu
 
@@ -139,12 +145,17 @@ void xz_classic_load_track_search(int deck, uint8_t device_kind, uint32_t track_
 
 static int load_proc_hook(uint32_t id, void *message) {
  if(message && id == XZ_CL_MSG_DND_LOAD) {
-  int deck = (int)field(message, 0x44), allow = 0;
+  int deck = (int)field(message, 0x44), allow = 0, busy = 0;
+  uint32_t kind = field(message, 0x40), id_hi = field(message, 0x24), id_lo = field(message, 0x28), deck_state = 0;
+  int off = mods_is_off();
+  if(!off && (deck == 0 || deck == 1) && !xz_read_memory(TOTAL_WK + 0x1610u + (uint32_t)deck * 0x60u, &deck_state, 4))
+   busy = xz_classic_load_dnd_busy(deck, kind, id_hi, deck_state);
   pthread_mutex_lock(&mutex);
-  if(mods_is_off()) xz_classic_load_ts_cancel(ts_tickets, deck);
+  if(off || busy) xz_classic_load_ts_cancel(ts_tickets, deck);
   else if(stock_check_load_lock)
-   allow = xz_classic_load_ts_take(ts_tickets, deck, field(message, 0x40), field(message, 0x24), field(message, 0x28), xz_game_milliseconds());
+   allow = xz_classic_load_ts_take(ts_tickets, deck, kind, id_hi, id_lo, xz_game_milliseconds());
   pthread_mutex_unlock(&mutex);
+  if(busy) return 1;
   if(allow) {
    int prev = ts_bypass_deck; ts_bypass_deck = deck + 1;
    int rc = stock_proc(id, message);
