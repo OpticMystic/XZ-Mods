@@ -943,6 +943,16 @@ static void extra_decks(void) {
  assert(m.deck[3].elapsed_at_ms==0&&!(m.deck[3].known&(XZ_SHELL_KNOWN(XZ_SHELL_F_SOURCE)|XZ_SHELL_KNOWN(XZ_SHELL_F_WAVE)|XZ_SHELL_KNOWN(XZ_SHELL_F_GRID))));
  s.deck[0].elapsed_at_ms=10000-61000;xz_shrt_extra_map(&m,&s,parts,500000,10000);assert(m.deck[2].elapsed_at_ms==0);
  s.deck[0].elapsed_at_ms=10000;xz_shrt_extra_map(&m,&s,parts,0,10000);assert(m.deck[2].elapsed_at_ms==1);
+ /* The EMERGENCY LOOP banner stands for as long as the deck loops, playing or paused, and only on that deck. */
+ extra_snapshot(&s);
+ for(int i=0;i<XZ_EXTRA_DECKS;i++)s.deck[i].known|=XZ_EXTRA_KNOWN(XZ_EXTRA_F_KEY_STATE);
+ for(int on=0;on<4;on++){
+  for(int i=0;i<XZ_EXTRA_DECKS;i++){s.deck[i].key_state.audio_state=on>>i&1?XZ_KEY_AUDIO_EMERGENCY:XZ_KEY_AUDIO_APPLIED;s.deck[i].playing=i;}
+  xz_shrt_extra_map(&m,&s,parts,500000,10000);
+  for(int i=0;i<XZ_EXTRA_DECKS;i++)assert((m.deck[2+i].known&XZ_SHELL_KNOWN(XZ_SHELL_F_ALERT))&&
+   m.deck[2+i].alert.kind==(on>>i&1?XZ_SHELL_ALERT_EMERGENCY_LOOP:XZ_SHELL_ALERT_NONE)&&!m.deck[2+i].alert.code&&!m.deck[2+i].alert.text);
+ }
+ s.deck[0].loaded=0;xz_shrt_extra_map(&m,&s,parts,500000,10000);assert(m.deck[2].alert.kind==XZ_SHELL_ALERT_NONE);
  /* Signed completed-PCM anchors use their own timestamp/rate, never a nominal fader estimate. */
  extra_snapshot(&s);s.deck[0].known|=XZ_EXTRA_KNOWN(XZ_EXTRA_F_TIMELINE);
  struct xz_extra_timeline *timeline=&s.deck[0].timeline;

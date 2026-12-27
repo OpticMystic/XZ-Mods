@@ -47,6 +47,26 @@ struct xz_shell_link_media {
  uint32_t color;                     /* background colour, 0 = none */
  int ready;                          /* browsable now */
 };
+/* One drive on a top port that holds a USB hub. */
+#define XZ_SHELL_HUB_DRIVES 5
+struct xz_shell_hub_drive {
+ int slot;                           /* the runtime's drive slot (shell_media.h) */
+ int ready;                          /* browsable now */
+ int loading;                        /* still opening */
+ int stock;                          /* the port's stick for decks 1 and 2: it is not ejected alone */
+ int ejecting;                       /* its files are being let go; not browsable */
+ const char *label;                  /* e.g. "USB 1A", "USB 1B" */
+ const char *name;                   /* the DJ profile or mount name, "" none */
+ uint32_t color;                     /* swatch colour 0xRRGGBB, 0 = default */
+ int32_t tracks;                     /* track count when ready, -1 unknown */
+ uint8_t decks;                      /* bit d = deck d+1 holds a track from this drive */
+};
+/* The drives of one port, when it holds two or more: its tile and USB key open their list. */
+struct xz_shell_hub {
+ const struct xz_shell_hub_drive *drives;
+ int count;                          /* 0 = no list */
+ int current;                        /* index of the drive BROWSE reads, -1 none */
+};
 struct xz_shell_source_model {
  struct xz_shell_device device[XZ_SHELL_SOURCE_TILES];  /* index = enum xz_shell_source - 1 */
  int current_known;
@@ -54,6 +74,7 @@ struct xz_shell_source_model {
  const struct xz_shell_link_media *link_media;   /* the LINK tile's media; count 0 keeps the tile a device */
  int link_media_count;
  int link_current;                   /* index of the medium BROWSE reads when current is LINK, -1 none */
+ struct xz_shell_hub hub[2];         /* USB 1, USB 2 */
 };
 
 /* Action this screen adds to enum xz_shell_action_kind:
@@ -91,4 +112,6 @@ int xz_shell_source_mark_loopback(struct xz_shell_source_model *sm, int route_st
    k = open with medium k-1 highlighted); BACK shuts it. */
 #define XZ_SHELL_LINK_ROWS 6
 struct xz_shell_rect xz_shell_source_link_rect(int row);
+/* The same list shows a hub's drives; this is the EJECT button at the end of a row. */
+struct xz_shell_rect xz_shell_source_eject_rect(int row);
 #endif

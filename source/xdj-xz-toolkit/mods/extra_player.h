@@ -181,12 +181,22 @@ void xz_xp_set_cue_store(struct xz_xp_players *,xz_cue_read_fn,xz_cue_write_fn);
    control queue, after the controls queued before it, whatever the route; its worker then lets go of that stick:
    a deck playing its track from a complete, attached RAM copy plays on and the RAM service closes whatever of the
    stick it still holds (KEPT); any other deck with a track from that stick is unloaded as the stock decks are, and
-   its files are closed (UNLOADED). Each deck answers once per request, from its worker, through the callback set
+   its files are closed (UNLOADED). A deck already in its Emergency Loop needs the stick for nothing: its files are
+   closed and it loops on (LOOPED). Each deck answers once per request, from its worker, through the callback set
    before the workers start. Returns the number of answers that will follow. Never waits for a worker. */
-enum xz_xp_release { XZ_XP_RELEASE_NOTHING, XZ_XP_RELEASE_KEPT, XZ_XP_RELEASE_UNLOADED };
+enum xz_xp_release { XZ_XP_RELEASE_NOTHING, XZ_XP_RELEASE_KEPT, XZ_XP_RELEASE_UNLOADED, XZ_XP_RELEASE_LOOPED };
 typedef void (*xz_xp_release_answer)(void *ctx, int deck, int slot, uint32_t stop, enum xz_xp_release what);
 void xz_xp_set_release_answer(struct xz_xp_players *, xz_xp_release_answer, void *ctx);
 unsigned xz_xp_release_source(struct xz_xp_players *, int slot, uint32_t stop);
+/* The same for one stick (usb_stick.h) of the slot, when several share it: a deck whose track or running load is on
+   another stick answers NOTHING and is not touched. slot is only what the answer names. Up to XZ_XP_GONE_STICKS
+   requests wait per deck; one more is not taken (no answer follows). */
+#define XZ_XP_GONE_STICKS 4
+unsigned xz_xp_release_stick(struct xz_xp_players *, int slot, const char *stick, uint32_t stop);
+/* The same for a stick that was pulled, not stopped or ejected (NULL: every stick of the port): nobody chose to end
+   its tracks, so a deck playing one from the stick goes on with its last four beats from memory (LOOPED), as after a
+   read failure. Without four beats of history, or not playing, it is unloaded as above. */
+unsigned xz_xp_stick_pulled(struct xz_xp_players *, int slot, const char *stick, uint32_t stop);
 int xz_xp_needs_native_sync(const struct xz_xp_players *);
 int xz_xp_use_native_master(struct xz_xp_players *); /* 1 changed, 0 already native-reference mode */
 void xz_xp_notice(struct xz_xp_players *, const char *text);

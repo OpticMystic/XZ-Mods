@@ -11,6 +11,9 @@ transport changes land upstream first and are copied again with new hashes.
 | `usb_transport.h` | `c852141ba70502a2e7084d6352539d97fb81af8b3ef54dc387d5191749247436` |
 | `tests/test_usb_transport.c` | `14be766501dd872d3f6b9acb22f21252a6539983d1e7036d7e9f2144b02d2f23` |
 
+The table is the import. This copy has changed since (the capture diagnostic, the jump fade, the underrun ramp) and
+no longer matches it; carry those changes over before copying the files again.
+
 The files keep their upstream LF line endings.
 
 Build note. The transport calls `clock_gettime`, which glibc 2.13 exports only from librt, and the

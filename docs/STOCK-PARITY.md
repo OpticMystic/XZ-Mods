@@ -75,7 +75,7 @@ Every input path was checked:
 | D27 | Loop Cutter / Loop Double (CALL keys, 4/8BEAT, SHIFT + 4/8BEAT) | 49 | works | works | n/a | | H |
 | D28 | Re-trigger loop (SHIFT + LOOP IN) | 50 | works | works | n/a | | H |
 | D29 | Active loop | 50 | works | works | works | EXTRA_DECKS.md active loops | H |
-| D30 | Emergency loop | 50 | works | works (needs 4 beats of history) | partly: banner kind exists, feed not verified | `shell/shell.h:96` | M |
+| D30 | Emergency loop | 50 | works | works (needs 4 beats of history), on a failed read and when the playing deck's stick is pulled; pull implemented, unit check pending (was: a pulled stick unloaded the deck into silence) | partly: works on decks 3/4 (MODERN's banner is fed from the deck and stays while it loops, CLASSIC names the deck in the top bar ; was: nothing fed the banner); decks 1/2 in MODERN: no emergency-loop feed found | EXTRA_DECKS.md additional controls; `extra_player.c` `emergency_loop`, `loops_on`; `shell_runtime_core.c` `map_deck`; `tests/verify_emergency_unplug.py` | H |
 | D31 | MEMORY store | 51 | works | partly: stored in a sidecar file the stock decks and rekordbox do not read (N14; unit) | n/a | EXTRA_DECKS.md additional controls | H |
 | D32 | CUE/LOOP CALL recall | 51 | works | works | n/a | | H |
 | D33 | Memory point comment shown on call | 51 | works (CLASSIC); MODERN: see S7 | missing | partly | no comment path in `extra_player.c` | M |
@@ -293,3 +293,4 @@ yet. What to try on the unit for each: `C:\xzb\fb1123\parity-REPORT.md`.
 | AUTO CUE LEVEL dB levels on decks 3/4 (D54), calibrated to stock on the unit | implemented, measured (r100: 12 of 15 within 3 ms) | `044bdc72`, `c6d11c3a` |
 | Super Fast Search on decks 3/4 at stock's measured speed (D4) | implemented, measured (r105: within 3% of stock at speed 1.0 and 4.0) | `eba52b24`, `a56de09b` |
 | AUTO CUE and MASTER TEMPO on decks 3/4 from the same-side stock deck (N15, owner decision) | implemented, seen in the unit log | `8cb7e4a5` |
+| Emergency Loop on decks 3/4 when the playing deck's stick is pulled, and its banner (D30) | implemented, unit check pending | `feat/emergency-usb-loop` |

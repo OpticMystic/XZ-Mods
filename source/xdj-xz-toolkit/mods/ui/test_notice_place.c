@@ -68,9 +68,24 @@ static void test_pick(void){
  /* The route-up notice wins; the four-deck view's READY repeats the card and is quiet, so the player's shows. */
  assert(!strcmp(xz_play_notice_pick(XZ_DECK_VIEW_READY_NOTICE,&s,100,out,sizeof out),XZ_DECK_VIEW_READY_NOTICE));
  assert(!strcmp(xz_play_notice_pick(XZ_DECK_VIEW_SUCCESS_NOTICE,&s,100,out,sizeof out),"DECK 3/4 ROUTE LOST"));
+ /* A deck in its Emergency Loop is named for as long as it loops; a fresh notice comes first, a quiet one does not. */
+ s.route_up=1;
+ for(int i=0;i<2;i++){s.deck[i].loaded=1;s.deck[i].known=XZ_EXTRA_KNOWN(XZ_EXTRA_F_KEY_STATE);}
+ assert(!xz_play_notice_pick(NULL,&s,90000,out,sizeof out));
+ s.deck[0].key_state.audio_state=XZ_KEY_AUDIO_EMERGENCY;
+ assert(!strcmp(xz_play_notice_pick(NULL,&s,100,out,sizeof out),"DECK 3/4 ROUTE LOST"));
+ assert(!strcmp(xz_play_notice_pick(NULL,&s,90000,out,sizeof out),"DECK 3: EMERGENCY LOOP / LOAD NEXT TRACK"));
+ snprintf(s.notice,sizeof s.notice,"LOOP ON");
+ assert(!strcmp(xz_play_notice_pick(NULL,&s,100,out,sizeof out),"DECK 3: EMERGENCY LOOP / LOAD NEXT TRACK"));
+ s.deck[1].key_state.audio_state=XZ_KEY_AUDIO_EMERGENCY;
+ assert(!strcmp(xz_play_notice_pick(NULL,&s,100,out,sizeof out),"DECKS 3 AND 4: EMERGENCY LOOP / LOAD NEXT TRACK"));
+ assert(xz_play_notice_width(0,out)==XZ_PLAY_NOTICE_WIDE_W||xz_play_notice_width(0,out)==XZ_PLAY_NOTICE_W);
+ s.deck[0].key_state.audio_state=XZ_KEY_AUDIO_APPLIED;
+ assert(!strcmp(xz_play_notice_pick(NULL,&s,100,out,sizeof out),"DECK 4: EMERGENCY LOOP / LOAD NEXT TRACK"));
+ s.route_up=0;assert(!xz_play_notice_pick(NULL,&s,100,out,sizeof out));
  memset(s.notice,'X',sizeof s.notice);                                            /* unterminated */
  assert(xz_play_notice_pick(NULL,&s,100,out,sizeof out)&&strlen(out)==sizeof s.notice-1);
- puts("PASS CLASSIC picks the route-up notice, else the players' fresh notice, never a quiet one");
+ puts("PASS CLASSIC picks the route-up notice, else the players' fresh notice, never a quiet one, else a deck in its Emergency Loop");
 }
 
 static void fill(uint16_t *p){for(unsigned i=0;i<800*480;i++)p[i]=(uint16_t)(0x4567+i*7);}

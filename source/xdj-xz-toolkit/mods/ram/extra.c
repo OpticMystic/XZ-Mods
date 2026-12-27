@@ -4,6 +4,7 @@
 #include "extra.h"
 #include "file.h"
 #include "budget.h"
+#include "../usb_stick.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -321,8 +322,10 @@ static void bind(void *context, unsigned deck, struct xz_stem_media *media, unsi
     if (!s) return;
     s->owner = p; s->media = media; s->file = (struct xz_ram_file)XZ_RAM_FILE_INIT;
     s->source_fd = s->old_fd = s->restore_fd = -1; s->assets = assets; s->index = deck;
-    int fd = -1;
-    (void)xz_stem_media_source_snapshot(media, &s->original, &fd); close_owned(&fd);
+    /* This is the deck's real-time thread when a background load is committed. An fstat or a close on the stick waits
+       behind the stick's whole request queue, so the identity is the one the reader took when it was opened, on the
+       loader's thread. The worker compares it with the file before it copies (ram/file.c). */
+    xz_stem_media_source_identity(media, &s->original);
     snprintf(s->path, sizeof(s->path), "%s", path);
     s->status.key = (struct xz_ram_track_key){0, generation, track, source};
     s->status.bytes = s->original.bytes <= UINT32_MAX ? (uint32_t)s->original.bytes : UINT32_MAX;
@@ -426,15 +429,20 @@ static void keep_for_good(struct session *s) {
         s->releasing = s->prepared = 0; s->cleanup = 1;
     }
 }
-void xz_ram_extra_source_gone(struct xz_ram_extra *p, unsigned slot) {
+static void gone(struct xz_ram_extra *p, unsigned source, const char *stick) {
     if (!p) return;
     pthread_mutex_lock(&p->lock);
     for (unsigned i = 0; i < 2; ++i) {
         struct session *s = p->deck[i];
-        if (s && s->status.key.source == slot && s->attached && !s->failed) keep_for_good(s);
+        if (s && ((source && s->status.key.source == source) || xz_usb_on_stick(s->path, stick)) && s->attached && !s->failed) keep_for_good(s);
     }
     pthread_mutex_unlock(&p->lock); xz_wake_set(&p->wake);
 }
+void xz_ram_extra_source_gone(struct xz_ram_extra *p, unsigned slot) {
+    /* The port's drives behind a hub are sources 3 and up: their files lie under the same port. */
+    gone(p, slot, slot == 1u ? "/media/usb1/" : slot == 2u ? "/media/usb2/" : "");
+}
+void xz_ram_extra_stick_gone(struct xz_ram_extra *p, const char *stick) { gone(p, 0, stick); }
 static int release(void *context, unsigned deck, struct xz_stem_media *media) {
     struct xz_ram_extra *p = context;
     pthread_mutex_lock(&p->lock);

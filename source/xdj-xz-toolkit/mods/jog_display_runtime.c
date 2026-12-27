@@ -158,7 +158,7 @@ static int same_wave_key(const struct xz_extra_wave_key *a,const struct xz_extra
   a->source==b->source&&a->column_count==b->column_count&&a->span_ms==b->span_ms&&a->normalization==b->normalization;
 }
 static int media_current(const struct xz_extra_wave_key *key){
- return key->media_generation&&key->source>=1&&key->source<=2&&xz_extra_source_generation&&
+ return key->media_generation&&key->source>=1&&key->source<=XZ_EXTRA_MAX_SOURCES&&xz_extra_source_generation&&
   xz_extra_source_generation(key->source)==key->media_generation;
 }
 struct jd_wave_tag { uint32_t session,content; uint64_t selection; struct xz_extra_wave_key key; };

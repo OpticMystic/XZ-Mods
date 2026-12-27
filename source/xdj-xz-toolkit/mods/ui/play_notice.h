@@ -29,16 +29,21 @@ static inline uint64_t xz_play_notice_hash(const uint16_t *pixels,size_t stride,
  return h;
 }
 /* Which sentence shows: the route-up notice (ready, deck_view.h, NULL when none), else the players' notice while
-   fresh (xz_extra_notice_active, 3.5 s); a quiet one (notice_policy.h) is skipped. Copied into out (bytes long). */
+   fresh (xz_extra_notice_active, 3.5 s); a quiet one (notice_policy.h) is skipped. With neither, a deck in its
+   Emergency Loop is named for as long as it loops: CLASSIC's lanes have no banner. Copied into out (bytes long). */
 static inline const char *xz_play_notice_pick(const char *ready,const struct xz_extra_decks *s,uint32_t now_ms,
  char *out,size_t bytes){
  if(!out||!bytes)return NULL;
  out[0]=0;
  if(ready&&ready[0]&&!xz_notice_quiet(ready)){snprintf(out,bytes,"%s",ready);return out;}
- if(!xz_extra_notice_active(s,now_ms))return NULL;
- char text[sizeof s->notice];memcpy(text,s->notice,sizeof text);text[sizeof text-1]=0;
- if(xz_notice_quiet(text))return NULL;
- snprintf(out,bytes,"%s",text);
+ if(xz_extra_notice_active(s,now_ms)){
+  char text[sizeof s->notice];memcpy(text,s->notice,sizeof text);text[sizeof text-1]=0;
+  if(!xz_notice_quiet(text)){snprintf(out,bytes,"%s",text);return out;}
+ }
+ if(!s||!s->route_up)return NULL;
+ int on3=xz_extra_emergency(&s->deck[0]),on4=xz_extra_emergency(&s->deck[1]);
+ if(!on3&&!on4)return NULL;
+ snprintf(out,bytes,"%s: EMERGENCY LOOP / LOAD NEXT TRACK",on3&&on4?"DECKS 3 AND 4":on3?"DECK 3":"DECK 4");
  return out;
 }
 /* The box a sentence takes: x is always XZ_PLAY_NOTICE_X; its width, 0 for no text. */

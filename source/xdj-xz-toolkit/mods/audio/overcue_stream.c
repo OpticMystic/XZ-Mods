@@ -6,6 +6,7 @@
 #include "stem_media.h"
 #include "../ram/lowzone.h"
 #include "overcue_flat.h"
+#include "../usb_stick.h"
 #include "../clock_compat.h"
 #include <errno.h>
 #include <math.h>
@@ -489,10 +490,10 @@ static int flat_service(struct xz_oc_stream *s){
     return 0;
 }
 /* ---- a stick that goes (USB STOP or pulled) ---- */
-/* Worker: an open stem file of this stream lies under prefix. Files copied to RAM (ram/pin.c) no longer name the
+/* Worker: an open stem file of this stream lies on prefix, a port or one stick (usb_stick.h). Files copied to RAM (ram/pin.c) no longer name the
    stick: their descriptors were replaced by the copies. */
 static int files_on(const struct xz_oc_stream *s,const char *prefix){
-    if(s->files_closed||!prefix||!*prefix||strncmp(s->source,prefix,strlen(prefix)))return 0;
+    if(s->files_closed||!xz_usb_on_stick(s->source,prefix))return 0;
     if(s->live)return 0; /* nothing of a live stream is on a stick */
     if(s->foreign)return 1;
     int copied=s->assets.reference.ram.mapping!=NULL;

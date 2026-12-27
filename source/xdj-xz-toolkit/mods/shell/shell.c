@@ -251,9 +251,21 @@ static enum xz_shell_time_mode shown_time_mode(const struct xz_shell_model *m, i
  return XZ_SHELL_TIME_REMAIN;
 }
 /* A USB button: that stick's browser at its top level when it is ready, else the picker with that
-   slot shown empty (the view's focus pins the cursor to a slot that is not connected). */
+   slot shown empty (the view's focus pins the cursor to a slot that is not connected). While a hub holds
+   several drives on that port, the key opens SOURCE with their list, and steps through it while it is open. */
 static size_t stick(struct xz_shell *u, const struct xz_shell_model *m, int slot, struct xz_shell_action out[XZ_SHELL_ACTIONS]) {
  size_t n=0;
+ int drives=sh_source_hub_count(m->source,slot-1);
+ if(drives&&available(m,XZ_SHELL_SOURCE)){
+  struct xz_shell_view *v=&u->stack[u->depth-1];
+  if(xz_shell_screen(u)==XZ_SHELL_SOURCE&&v->cursor==slot&&v->scroll>0){
+   v->scroll=v->scroll%drives+1;v->focus=0;
+   return 0;
+  }
+  u->depth=1;close_panels(u);push(u,XZ_SHELL_SOURCE);
+  sh_source_open_hub(u,m,slot-1);
+  return 0;
+ }
  if(device_ready(m,slot)&&(m->capabilities&XZ_SHELL_CAP_SOURCE)&&(m->capabilities&XZ_SHELL_CAP_BROWSE)){
   n=emit(out,n,(struct xz_shell_action){XZ_SHELL_ACT_SET_SOURCE,-1,0,slot});
   u->depth=1;close_panels(u);
