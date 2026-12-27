@@ -29,6 +29,9 @@ chunks directly into a combined resident PCM allocation capped by the caller.
 The cap excludes decoder state. Cancellation and failures release both buffers.
 `tests/verify_decode.py` generates real FLAC and WAV fixtures with ffmpeg and
 checks every decoded sample, the combined PCM budget, rate gate and cancellation.
+The device build compiles it, `stem_mix.c` and `stem_mp3.c` with ARM GCC and NEON/VFP (`AUDIO_OBJECTS` in
+`mods/build.py`). `../tests/verify_audio_objects.py` compares them with the earlier builds under qemu-arm: FLAC,
+WAV and the mix are bit-exact, and dr_mp3's NEON output is within 1 LSB of 16 bits on the same timeline.
 
 This decoder requires both cache files to match the measured stock reader rate.
 It does not resample or assume a CDJ pool rate. The caller must determine the
