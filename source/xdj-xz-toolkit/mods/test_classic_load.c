@@ -89,6 +89,21 @@ int main(void) {
 
  assert(xz_classic_load_source(USB1) == 1 && xz_classic_load_source(USB2) == 2);
  assert(!xz_classic_load_source(0x00010101u) && !xz_classic_load_source(0));
+
+ struct xz_cl_ts_ticket ts[2] = {{0}};
+ xz_classic_load_ts_arm(ts, 0, 2, 777, 1000);
+ assert(!xz_classic_load_ts_take(ts, 1, 2, USB1, 777, 1010)); /* wrong deck */
+ assert(!xz_classic_load_ts_take(ts, 0, 3, USB1, 777, 1010)); /* wrong kind (duplicates stay locked) */
+ assert(!xz_classic_load_ts_take(ts, 0, 2, USB2, 777, 1010)); /* wrong USB port */
+ assert(!xz_classic_load_ts_take(ts, 0, 2, USB1, 778, 1010)); /* wrong track id */
+ assert(xz_classic_load_ts_take(ts, 0, 2, USB1, 777, 1010));  /* exact match consumes one-shot ticket */
+ assert(!xz_classic_load_ts_take(ts, 0, 2, USB1, 777, 1011)); /* second 0x40e stays locked */
+ xz_classic_load_ts_arm(ts, 1, 3, 888, 2000);
+ assert(!xz_classic_load_ts_take(ts, 1, 2, USB2, 888, 2000 + XZ_CLASSIC_TS_LOAD_MS)); /* expired */
+ xz_classic_load_ts_arm(ts, 0, 2, 999, 3000);
+ xz_classic_load_ts_cancel(ts, 0); /* ordinary LOAD cancels unconsumed ticket */
+ assert(!xz_classic_load_ts_take(ts, 0, 2, USB1, 999, 3005));
+
  puts("PASS classic LOAD divert: arm, side match, expiry, wrap, non-USB refusal, stock pass-through");
  return 0;
 }

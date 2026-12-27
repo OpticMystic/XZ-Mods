@@ -30,8 +30,9 @@ int xz_runtime_deck_global_input(void *self,const void *input){(void)input;entry
 static unsigned char entry_got[8][24];
 static void stock_entry(void *self,const void *input){(void)self;memcpy(entry_got[entry_stock%8],input,24);entry_stock++;}
 /* TRACK SEARCH held + jog on DECK 1/2 (shell_runtime.h xz_shrt_ts_*): what the shell answers for the jog. */
-static int track_answer;static int32_t track_delta;
+static int track_answer,touch_answer;static int32_t track_delta;
 int xz_shell_runtime_track_search(uint16_t code,unsigned channel,unsigned op,int32_t delta){
+ if(code==0x4306&&op<=3){assert(channel==1||channel==2);return touch_answer;}
  if(code!=0x4305||op!=4)return 0;
  assert(channel==1||channel==2);track_delta=delta;return track_answer;
 }
@@ -89,6 +90,13 @@ int main(void){
   }
  }
  puts("PASS TRACK SEARCH back held + jog: stock gets the key's release from the real key hook, not the turn");
+ for(unsigned side=1;side<3;side++)for(touch_answer=0;touch_answer<2;touch_answer++){
+  unsigned char touch_ev[24]={0};code=0x4306;memcpy(touch_ev+8,&code,2);touch_ev[10]=(unsigned char)side;touch_ev[11]=0;
+  entry_stock=0;entry_preads=0;entry_ui_locks=0;
+  menu_back_key_hook(NULL,touch_ev);
+  assert(entry_preads==0&&entry_ui_locks==0&&entry_stock==(touch_answer==0));
+ }
+ touch_answer=0;
  puts("PASS actual UI global jog entry: 1000 each music JOG/PLAY/CUE, zero native reads/UI locks; native pass; game open/guarded read/close");
  return 0;
 }

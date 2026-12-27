@@ -2487,8 +2487,8 @@ static void menu_back_key_hook(void *self,const void *input){
         return;
     }
     if(deck_key)return;
-    /* TRACK SEARCH (and its jog) on DECK 1/2 over MODERN's list, for a track MODERN loaded from a list. */
-    if(!off&&input&&channel>=1&&channel<=2&&(key==0x4212||key==0x4213||key==0x4305)&&xz_shell_runtime_track_search){
+    /* TRACK SEARCH (and its jog / platter touch) on DECK 1/2 over MODERN's list, for a track MODERN loaded from a list. */
+    if(!off&&input&&channel>=1&&channel<=2&&(key==0x4212||key==0x4213||key==0x4305||key==0x4306)&&xz_shell_runtime_track_search){
         int32_t delta=0;if(key==0x4305)memcpy(&delta,(const unsigned char *)input+12,4);
         int taken=xz_shell_runtime_track_search(key,channel,operation,delta);
         if(taken==XZ_SHELL_TS_TAKEN_RELEASE&&stock_global_key)stock_track_back_up(self,(void *)(uintptr_t)input);

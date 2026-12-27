@@ -1428,6 +1428,9 @@ static void slip_return(struct deck *d, uint32_t now);
 static void scratch_touch(struct xz_xp_players *p,struct deck *d,int pressed,uint32_t now){
  if(!pressed)d->scratch.contact=0;
  if(!d->vinyl)return;
+ /* Stock playengine::Player::touchJog (0x6bef0): while m_isTrackSearching is set, touching the platter top does not
+    enter scratch or brake playback, so spinning the top platter with TRACK SEARCH held steps tracks cleanly. */
+ if(pressed&&d->track_search.held)return;
  if(!pressed){
   if(d->state!=XZ_XP_SCRATCHING||d->scratch.releasing)return;
   /* p.59 Slip Scratch Play: releasing the top, playback starts from the position reached in the background, at once
@@ -2693,7 +2696,7 @@ static void fast_search_step(struct deck *d,uint32_t now){
 static void jog(struct xz_xp_players *p,struct deck *d,int32_t delta,float platter_speed,
                 int speed_known,uint32_t now,uint32_t arrived) {
  int qualified_speed=speed_known&&isfinite(platter_speed);
- if(d->track_search.held&&delta&&d->state!=XZ_XP_SCRATCHING){track_search_turn(p,d,delta,arrived);return;}
+ if(d->track_search.held&&delta){track_search_turn(p,d,delta,arrived);return;}
  if (d->loop.edit && d->loop.active) {
   if(!delta)return;
   loop_adjust_move(d, (int64_t)delta * d->r->rate / 150, now);
@@ -4129,7 +4132,7 @@ static void command(struct xz_xp_players *p, struct deck *d, const struct xz_ext
  int later_transport=e->kind==XZ_EXTRA_IN_LOAD||(e->kind==XZ_EXTRA_IN_SEEK&&!d->scratch.contact)||
     (e->kind==XZ_EXTRA_IN_CUE&&(e->pressed||d->scratch.resume==XZ_XP_SAMPLING))||
     (e->pressed&&(e->kind==XZ_EXTRA_IN_HOT_CUE||e->kind==XZ_EXTRA_IN_VINYL||
-     e->kind==XZ_EXTRA_IN_MASTER_TEMPO||e->kind==XZ_EXTRA_IN_TRACK_NEXT||
+     e->kind==XZ_EXTRA_IN_MASTER_TEMPO||e->kind==XZ_EXTRA_IN_TRACK_NEXT||e->kind==XZ_EXTRA_IN_TRACK_PREV||
      e->kind==XZ_EXTRA_IN_LOOP_IN||e->kind==XZ_EXTRA_IN_LOOP_OUT||
      e->kind==XZ_EXTRA_IN_RELOOP||e->kind==XZ_EXTRA_IN_LOOP_HALF||e->kind==XZ_EXTRA_IN_LOOP_DOUBLE));
  int unheld_play=e->kind==XZ_EXTRA_IN_PLAY&&e->pressed&&!d->scratch.contact;
@@ -4139,7 +4142,7 @@ static void command(struct xz_xp_players *p, struct deck *d, const struct xz_ext
     (e->kind==XZ_EXTRA_IN_CUE&&(e->pressed||d->scratch.resume==XZ_XP_SAMPLING))||
     (e->pressed&&(e->kind==XZ_EXTRA_IN_PLAY||e->kind==XZ_EXTRA_IN_JOG_TOUCH||
      e->kind==XZ_EXTRA_IN_HOT_CUE||e->kind==XZ_EXTRA_IN_VINYL||
-     e->kind==XZ_EXTRA_IN_MASTER_TEMPO||e->kind==XZ_EXTRA_IN_TRACK_NEXT||
+     e->kind==XZ_EXTRA_IN_MASTER_TEMPO||e->kind==XZ_EXTRA_IN_TRACK_NEXT||e->kind==XZ_EXTRA_IN_TRACK_PREV||
      e->kind==XZ_EXTRA_IN_LOOP_IN||e->kind==XZ_EXTRA_IN_LOOP_OUT||
       e->kind==XZ_EXTRA_IN_RELOOP||e->kind==XZ_EXTRA_IN_LOOP_HALF||e->kind==XZ_EXTRA_IN_LOOP_DOUBLE))))||
     (d->state==XZ_XP_SCRATCHING&&(later_transport||unheld_play)))
