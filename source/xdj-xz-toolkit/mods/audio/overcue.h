@@ -196,8 +196,10 @@ void xz_oc_stream_close(struct xz_oc_stream *);
 /* Audio thread: no allocation, I/O, mutex or waiting. Stock unity is bit-exact.
  * An unverified timeline stays on stock audio. Pending selections retain the
  * current covered mix. A seek miss holds its native coefficient with short
- * entry/recovery fades; reader errors or 1500 ms of missing coverage ramp to
- * native unity. Readiness remains buffering until the requested mix fits. */
+ * entry/recovery fades until the part is decoded, however long that takes; a
+ * selection still pending at a jump is held the same way. Native unity comes
+ * back when the reader fails, or after 1500 ms without coverage while a RAM
+ * copy is refused. Readiness remains buffering until the requested mix fits. */
 void xz_oc_stream_loop_start(struct xz_oc_stream *,int32_t position);
 /* Engine, on a control thread, never the audio thread (it reads the clock): a stem level of this deck is off unity.
  * The stream stays engaged for XZ_OC_ENGAGED_DECAY_MS after the levels return to unity. */
@@ -228,6 +230,10 @@ void xz_oc_stream_wave(struct xz_oc_stream *, unsigned role, unsigned char *bins
 void xz_oc_stream_trace_state(struct xz_oc_stream *,uint32_t out[10]);
 size_t xz_oc_stream_mix_trace(struct xz_oc_stream *,float *,size_t,int64_t,const float[3],uint32_t out[16]);
 size_t xz_oc_stream_mix4_trace(struct xz_oc_stream *,float *,size_t,int64_t,const float[4],uint32_t out[16]);
+/* Audio thread, decks 1/2: a block that may not be the track's audio at `position` (runtime.c prove_source), so no stem
+ * can be mixed into it. With a stem muted or turned down it keeps only the share of it that every stem has; otherwise it
+ * is left alone. Returns the frames changed. */
+size_t xz_oc_stream_unproven(struct xz_oc_stream *,float *stereo,size_t frames,int64_t position,const float levels[4]);
 /* A prepared stream: the stock reader's track length in deck frames. From then on, while not lined up, the stream
    lines up from the track file (as a live stream does), so stems apply before the deck has played. Once. */
 void xz_oc_stream_track_frames(struct xz_oc_stream *,uint64_t deck_frames);

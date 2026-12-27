@@ -50,9 +50,10 @@ int main(int argc,char **argv){
     original(&assets,15000,pcm);xz_oc_stream_mix(s,pcm,2048,15000,unity);
     original(&assets,15000,pcm);memcpy(before,pcm,sizeof(pcm));assert(!xz_oc_stream_mix(s,pcm,2048,15000,unity));assert(!memcmp(pcm,before,sizeof(pcm)));
     for(unsigned i=0;i<4096;i++)pcm[i]=0.5f;
-    const float no_vocals[3]={1,1,0};memcpy(before,pcm,sizeof(pcm));
-    /* A pending first selection retains the prior unity selection. */
-    assert(!xz_oc_stream_mix(s,pcm,2048,1000000,no_vocals));assert(!memcmp(pcm,before,sizeof(pcm)));
+    const float no_vocals[3]={1,1,0};
+    /* A first selection still pending at a jump is in force from there on: held, not the prior unity selection
+       (without a jump it waits with the full mix: test_stem_jump.c). */
+    assert(xz_oc_stream_mix(s,pcm,2048,1000000,no_vocals)==2048);for(unsigned i=256;i<4096;i++)assert(pcm[i]==0);
     for(unsigned attempt=0;attempt<200;attempt++){
         original(&assets,15000,pcm);xz_oc_stream_mix(s,pcm,2048,15000,no_vocals);pause_worker();xz_oc_stream_status(s,&status);
         if(status.state==XZ_OC_READY)break;

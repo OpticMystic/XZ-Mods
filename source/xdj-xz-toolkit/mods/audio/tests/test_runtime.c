@@ -8,8 +8,15 @@
 #include <stdint.h>
 static uint32_t probe_generation_add(uint32_t *,uint32_t,int);
 #define __atomic_add_fetch probe_generation_add
+#define xz_oc_stream_unproven probe_unproven /* the stream's own rule: test_stem_jump.c */
 #include "../runtime.c"
+#undef xz_oc_stream_unproven
 #undef __atomic_add_fetch
+static unsigned unproven_calls;static int64_t unproven_position;static float unproven_levels[4];
+size_t probe_unproven(struct xz_oc_stream *s,float *pcm,size_t frames,int64_t position,const float levels[4]){
+ (void)s;unproven_calls++;unproven_position=position;memcpy(unproven_levels,levels,sizeof(unproven_levels));
+ memset(pcm,0,frames*2*sizeof(float));return frames;
+}
 #include <sys/mman.h>
 #include "../../ram/budget.h"
 /* Stock common::PcmReader layout, firmware 1.26, from the disassembly, for this test's
@@ -485,6 +492,9 @@ static void jump_case_run(unsigned char *memory, const struct publication *p, co
     printf("jump case %s: %s\n", c->name, c->expect == EXPECT_MIXED ? "mixed" : "left as stock");
 }
 
+static int noop_live_have(void *ctx, unsigned role, uint32_t first, uint32_t count);
+static int noop_live_page(void *ctx, unsigned role, uint32_t idx, struct xz_oc_page *entry,
+                          unsigned char *compressed, uint32_t cap);
 static void jump_ring_test(void)
 {
     unsigned char *memory = low_native_fixture();
@@ -523,6 +533,19 @@ static void jump_ring_test(void)
         {"stale base after a reset", 30000, 0, 20000, 0, 1, UINT32_MAX, 0, 0, -1, EVENT_NONE, 0, 0, 30000, EXPECT_STALE, 3},
     };
     for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) jump_case_run(memory, &p, &cases[i]);
+    /* The same stale block with prepared stems and one of them muted: the stream takes the muted stem's share out. */
+    {
+        static const struct xz_oc_page_source src = {.have = noop_live_have, .page = noop_live_page};
+        struct xz_oc_live desc = {.source = &src, .codec = 1, .frames = 32768, .page_count = 1, .deck_frames = 32768};
+        char err[160] = ""; float block[JUMP_BLOCK * 2];
+        p.prepared = xz_oc_stream_open_live(&desc, 44100, "/media/usb1/track.mp3", err, sizeof err); assert(p.prepared);
+        assert(!unproven_calls); /* without prepared stems the block stays as stock */
+        assert(stream_hook(memory, 30000, block, JUMP_BLOCK) == JUMP_BLOCK);
+        assert(unproven_calls == 1 && unproven_position == 30000 && unproven_levels[0] == 1 && unproven_levels[1] == 1 && unproven_levels[2] == 0);
+        for (unsigned i = 0; i < JUMP_BLOCK * 2; ++i) assert(block[i] == 0);
+        xz_oc_stream_close(p.prepared); p.prepared = NULL;
+        puts("PASS an unproven block with a stem muted is not left as the full mix");
+    }
     stock_model = NULL; stock_event = EVENT_NONE;
     __atomic_store_n(&decks[0].published, NULL, __ATOMIC_SEQ_CST);
     __atomic_store_n(&running, 0, __ATOMIC_RELEASE);
@@ -620,6 +643,143 @@ static void live_offer_under_copy_demand_test(void)
     puts("PASS prepare_deck offers live stems without blocking on copy_demand and detects prepared roots");
 }
 
+static int noop_live_have(void *ctx, unsigned role, uint32_t first, uint32_t count)
+{
+    (void)ctx; (void)role; (void)first; (void)count;
+    return 0;
+}
+static int noop_live_page(void *ctx, unsigned role, uint32_t idx, struct xz_oc_page *entry,
+                          unsigned char *compressed, uint32_t cap)
+{
+    (void)ctx; (void)role; (void)idx; (void)entry; (void)compressed; (void)cap;
+    return 1;
+}
+
+static void prepared_short_slew_and_bass_test(void)
+{
+    static const struct xz_oc_page_source src = {.have = noop_live_have, .page = noop_live_page};
+    struct xz_oc_live desc = {.source = &src, .codec = 1, .frames = 32768, .page_count = 1, .deck_frames = 32768};
+    char err[160] = "";
+    struct xz_oc_stream *live = xz_oc_stream_open_live(&desc, 44100, "/media/usb1/track.mp3", err, sizeof err);
+    assert(live);
+
+    unsigned char *memory = low_native_fixture();
+    struct publication p = {0};
+    memset(decks, 0, sizeof(decks));
+    ready_publication(&p, memory);
+    p.reader_frames = 1024;
+    native_put(stream_reader + 0x84, 1024);
+    p.prepared = live;
+
+    /* Initial block on a new generation adopts current levels immediately without a 128-frame leak. */
+    const float unity4[4] = {1, 1, 1, 1};
+    assert(xz_audio_set_levels4_for_generation(0, 42, unity4) == 0);
+    float one_frame[2] = {0.5f, 0.5f};
+    assert(stream_hook(memory, 0, one_frame, 1) == 0x12345678);
+    assert(decks[0].slew_gen == 42 && decks[0].slew_levels[0] == 1.0f);
+    /* verify_wanted / unaligned live stream keeps source_work active via xz_oc_stream_neutral == 0. */
+    assert(!xz_oc_stream_neutral(live) && (decks[0].source_work & 1u));
+
+    /* 1-frame TimeStretch reads slew drums smoothly over 128 frames instead of a 1-sample step click. */
+    const float mute_drums[4] = {0, 1, 1, 1};
+    assert(xz_audio_set_levels4_for_generation(0, 42, mute_drums) == 0);
+    for (unsigned step = 1; step <= 128; ++step) {
+        one_frame[0] = one_frame[1] = 0.5f;
+        assert(stream_hook(memory, (int32_t)step, one_frame, 1) == 0x12345678);
+        float want = 1.0f - (float)step / 128.0f;
+        assert(fabsf(decks[0].slew_levels[0] - want) < 1e-5f);
+    }
+    /* Returning to unity across 1-frame blocks keeps source_work bit 0 set until frame 128 finishes. */
+    assert(xz_audio_set_levels4_for_generation(0, 42, unity4) == 0);
+    for (unsigned step = 1; step < 128; ++step) {
+        assert(stream_hook(memory, (int32_t)(128 + step), one_frame, 1) == 0x12345678);
+        assert(decks[0].source_work & 1u);
+    }
+    assert(stream_hook(memory, 256, one_frame, 1) == 0x12345678);
+    assert(fabsf(decks[0].slew_levels[0] - 1.0f) < 1e-5f);
+
+    /* 4-stem bass muted ({1, 1, 1, 0}) must never be treated as unity and clear source_work. */
+    p.prepared = NULL;
+    static const int16_t h[2048] = {0}, v[2048] = {0};
+    p.decoded.pcm = (struct xz_stem_pcm){h, v, 1024, 1, 1};
+    const float mute_bass[4] = {1, 1, 1, 0};
+    assert(xz_audio_set_levels4_for_generation(0, 42, mute_bass) == 0);
+    assert(decks[0].source_work & 1u);
+    assert(stream_hook(memory, 0, one_frame, 1) == 0x12345678);
+    assert(decks[0].source_work & 1u);
+    assert(xz_audio_set_levels4_for_generation(0, 42, unity4) == 0);
+    assert(stream_hook(memory, 0, one_frame, 1) == 0x12345678);
+    assert(!(decks[0].source_work & 1u));
+
+    __atomic_store_n(&decks[0].published, NULL, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&running, 0, __ATOMIC_RELEASE);
+    stream_fill = 0;
+    xz_oc_stream_close(live);
+    assert(munmap(memory, FIXTURE_BYTES) == 0);
+    memset(decks, 0, sizeof(decks));
+    puts("PASS 1-frame prepared stem slew, verify neutrality and 4-stem bass source_work retention");
+}
+
+/* [H6] Verify stream_hook snaps deck->slew_levels on unproven muted hold and pause->mute->resume/jump so 8-frame
+ * blocks never pass 0.9375f (-0.56 dBFS) into xz_oc_stream_mix4_trace. */
+static void paused_mute_jump_no_slew_pop_test(void)
+{
+    static const struct xz_oc_page_source src = {.have = noop_live_have, .page = noop_live_page};
+    struct xz_oc_live desc = {.source = &src, .codec = 1, .frames = 32768, .page_count = 1, .deck_frames = 32768};
+    char err[160] = "";
+    struct xz_oc_stream *live = xz_oc_stream_open_live(&desc, 44100, "/media/usb1/h6.mp3", err, sizeof err);
+    assert(live);
+
+    unsigned char *memory = low_native_fixture();
+    struct publication p = {0};
+    memset(decks, 0, sizeof(decks));
+    ready_publication(&p, memory);
+    p.reader_frames = 32768;
+    native_put(stream_reader + 0x84, 4096); /* ring covers [0, 4096) only */
+    p.prepared = live;
+
+    const float unity4[4] = {1, 1, 1, 1};
+    const float mute_vocals[4] = {1, 1, 0, 1};
+    assert(xz_audio_set_levels4_for_generation(0, 42, unity4) == 0);
+    float block8[256] = {0};
+    for (int i = 0; i < 16; ++i) block8[i] = 0.8f;
+    assert(stream_hook(memory, 0, block8, 8) == 0x12345678);
+    assert(decks[0].slew_gen == 42 && decks[0].slew_levels[2] == 1.0f);
+
+    /* Case A: Pause -> mute vocals -> 8-frame unproven block outside ring (pos 20000) -> ring catches up -> 8-frame proven block. */
+    xz_audio_hint_paused(0, 1);
+    assert(xz_audio_set_levels4_for_generation(0, 42, mute_vocals) == 0);
+    for (int i = 0; i < 16; ++i) block8[i] = 0.8f;
+    assert(stream_hook(memory, 20000, block8, 8) == 0x12345678); /* unproven: ring covers [0, 4096) */
+    assert(decks[0].slew_levels[2] == 0.0f);
+    xz_audio_hint_paused(0, 0);
+    native_put(stream_reader + 0x84, 30000); /* ring now covers 20008 */
+    for (int i = 0; i < 16; ++i) block8[i] = 0.8f;
+    assert(stream_hook(memory, 20008, block8, 8) == 0x12345678); /* first proven 8-frame block */
+    assert(decks[0].slew_levels[2] == 0.0f); /* snapped to 0.0f, NEVER 0.9375f! */
+
+    /* Case B: Pause -> restore unity -> play proven block -> pause -> mute drums -> immediate proven 8-frame block (0 unproven blocks). */
+    assert(xz_audio_set_levels4_for_generation(0, 42, unity4) == 0);
+    assert(stream_hook(memory, 20016, block8, 128) == 0x12345678);
+    assert(decks[0].slew_levels[0] == 1.0f);
+    const float mute_drums[4] = {0, 1, 1, 1};
+    xz_audio_hint_paused(0, 1);
+    assert(xz_audio_set_levels4_for_generation(0, 42, mute_drums) == 0);
+    xz_audio_hint_paused(0, 0);
+    assert(stream_hook(memory, 20200, block8, 8) == 0x12345678);
+    assert(decks[0].slew_levels[0] == 0.0f); /* snapped on pause->resume, NEVER 0.9375f! */
+
+    __atomic_store_n(&decks[0].published, NULL, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&running, 0, __ATOMIC_RELEASE);
+    xz_oc_stream_close(live);
+    assert(munmap(memory, FIXTURE_BYTES) == 0);
+    unproven_calls = 0;
+    unproven_position = 0;
+    memset(unproven_levels, 0, sizeof(unproven_levels));
+    memset(decks, 0, sizeof(decks));
+    puts("PASS [H6] paused stem mute snaps deck->slew_levels across unproven and 8-frame proven blocks with zero 0.9375f pop");
+}
+
 int main(void) {
  live_offer_under_copy_demand_test();
  {struct xz_oc_open_diagnostics d={1,{"STEM WINDOW ALLOCATION FAILED: window=0 role=1 bytes=1536000 errno=12"}};
@@ -632,6 +792,8 @@ int main(void) {
 
  disabled_start_test();
  enabled_stream_test();
+ prepared_short_slew_and_bass_test();
+ paused_mute_jump_no_slew_pop_test();
  jump_ring_test();
  race_test();
  lingering_reader_test();

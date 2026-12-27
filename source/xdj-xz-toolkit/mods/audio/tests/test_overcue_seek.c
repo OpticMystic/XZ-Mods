@@ -100,6 +100,10 @@ static int starvation_policy(void){
  for(unsigned ri=0;ri<sizeof(rates)/sizeof(*rates);ri++){unsigned rate=rates[ri];
   struct xz_oc_stream s;init(&s);s.rate=s.source_rate=rate;float pcm[BLOCK*2];uint32_t t[16];
   window(&s,0,20000,.125f);s.published=0;block(&s,20000,pcm,t);
+  /* While the part can still be decoded the mute is held past the limit. */
+  for(unsigned n=0;n<4*rate/BLOCK;n++){block(&s,1000000,pcm,t);assert(s.starved==XZ_OC_STARVE_HELD);assert(!uniform(pcm,.75f));}
+  window(&s,0,20000,.125f);block(&s,20000,pcm,t);block(&s,20000,pcm,t);assert(uniform(pcm,.125f));
+  s.starve_runs=s.starve_max_frames=0;s.waiting_ram=1; /* a refused RAM copy: bounded */
   for(unsigned n=0;n<(rate*STARVE_UNITY_AFTER_MS/1000+BLOCK-1)/BLOCK;n++){
    block(&s,1000000,pcm,t);
    if((n+1)*BLOCK<rate*STARVE_UNITY_AFTER_MS/1000){assert(s.starved==XZ_OC_STARVE_HELD);assert(!uniform(pcm,.75f));}

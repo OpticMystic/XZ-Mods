@@ -34,7 +34,7 @@ The 44.1 kHz FLAC option is in OverCue Desktop 2.2.10 and later on Mac and 2.2.1
 
 ### Stems are held in memory
 
-When you load a track with prepared stems, the player copies its stems into its memory. While the track plays, its stems no longer read the USB, so mute, solo, beat jumps and loops act at once. The track itself loads in a few seconds, as it does with stems off. With 44.1 kHz stems, the stems are ready about 15 seconds after the load with two decks playing, and about 20 seconds with four. Until then the stem buttons say so (see [Stem readiness](#stem-readiness)), and the deck plays the normal track.
+When you load a track with prepared stems, the player copies its stems into its memory. While the track plays, its stems no longer read the USB, so mute, solo, beat jumps and loops act at once. The track itself loads in a few seconds, as it does with stems off. With 44.1 kHz stems, the stems are ready about 15 seconds after the load with two decks playing, and about 20 seconds with four. Until then the stem buttons say so (see [Stem readiness](#stem-readiness)), and the deck plays the normal track. If you mute a stem on deck 1 or 2 and jump to a part whose stems are not in memory yet, the muted stem stays silent. With a stem fully muted, the whole deck is quiet until that part has loaded.
 
 The four decks share the memory for stems. When it cannot hold every track's stems whole, each deck keeps the part around its play position, its cue and its hot cues, and loads the rest as it plays. A deck whose stems you use (a stem muted or turned down) comes before one whose stems you do not, and of two such decks the one you started with first. That holds for all four decks.
 
