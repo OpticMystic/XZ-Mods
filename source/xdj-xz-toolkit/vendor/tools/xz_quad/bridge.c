@@ -260,12 +260,18 @@ static void guest_skipped(const char *block, const char *reason)
     log_line(line);
 }
 
+static int sd_block_name(const char *block)
+{
+    if (strncmp(block, "/dev/sd", 7) || !islower((unsigned char)block[7]) || strlen(block) > 40) return 0;
+    for (const char *p = block + 7; *p; p++) if (!isalnum((unsigned char)*p)) return 0;
+    return 1;
+}
+
 static int block_attached(const char *block)
 {
     char path[128];
     struct stat st;
-    if (strncmp(block, "/dev/sd", 7) || strlen(block) > 40) return 0;
-    for (const char *p = block + 7; *p; p++) if (!isalnum((unsigned char)*p)) return 0;
+    if (!sd_block_name(block)) return 0;
     snprintf(path, sizeof(path), "/sys/class/block/%s", block + 5);
     if (stat(path, &st) == 0) return 1;
     return errno != ENOENT;
@@ -321,6 +327,14 @@ static enum admission_result music_mount(struct observation *o, unsigned *mount_
         unsigned dash = 6;
         while (dash < n && strcmp(fields[dash], "-")) dash++;
         if (!music_line(fields, n, dash, port)) {
+            int music_fs = dash + 1 < n && (!strcmp(fields[dash + 1], "vfat") || !strcmp(fields[dash + 1], "fuseblk") ||
+                                            !strcmp(fields[dash + 1], "exfat") || !strcmp(fields[dash + 1], "hfsplus"));
+            if ((scope == MUSIC_ALL_GUESTS || (scope == MUSIC_ALL && music_fs)) &&
+                dash + 4 == n && !strcmp(fields[3], "/") &&
+                sd_block_name(fields[dash + 2]) && !block_attached(fields[dash + 2])) {
+                guest_skipped(fields[dash + 2], "DETACHED_MUSIC_MOUNT");
+                continue;
+            }
             if (scope == MUSIC_ALL_GUESTS && dash + 2 < n && guest_partition(fields[dash + 2], port)) {
                 guest_skipped(fields[dash + 2], "UNSUPPORTED_MUSIC_MOUNT");
                 continue;

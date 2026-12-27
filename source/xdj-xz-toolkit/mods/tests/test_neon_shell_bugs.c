@@ -2,12 +2,54 @@
 /* Regression test for Bug 2 (format-string crash in shell_runtime.c my_settings_save
  * when saving MY SETTINGS to a DJ Profile whose name contains '%') and Bug 6's
  * shell_runtime -> xz_extra_decks_set_load_lock publication. */
+#define _GNU_SOURCE
 #ifdef NDEBUG
 #error Shell format-string regression test requires active assertions
 #endif
+#include "../shell_media.h"
+#include "../shell_analysis.h"
+static const struct xz_shmedia_paths test_shmedia_empty_paths = {0};
+static int m1_race_mode;
+static int test_shana_build_paths_hook(const char *root, const struct xz_shana_path *paths, uint32_t count, struct xz_shana **out);
+#define xz_shmedia_system test_shmedia_empty_paths
+#define xz_shana_build_paths test_shana_build_paths_hook
 #include "../shell_runtime.c"
+#undef xz_shana_build_paths
+#undef xz_shmedia_system
 #include <assert.h>
 #include <stdio.h>
+#include <sys/stat.h>
+
+static int test_shana_build_paths_hook(const char *root, const struct xz_shana_path *paths, uint32_t count, struct xz_shana **out) {
+ int rc = xz_shana_build_paths(root, paths, count, out);
+ if (m1_race_mode == 1) {
+  /* analysis_ready_locked(0) dropped &mutex around analysis_build: switch cue_want to slot 1 (analysis[1].index == NULL). */
+  pthread_mutex_lock(&mutex);
+  cue_want.slot = 1;
+  cue_want.id = 1;
+  cue_want.pending = 1;
+  pthread_mutex_unlock(&mutex);
+ } else if (m1_race_mode == 2) {
+  pthread_mutex_lock(&mutex);
+  preview_want.slot = 1;
+  preview_want.id[0] = 1;
+  preview_want.n = 1;
+  pthread_mutex_unlock(&mutex);
+ }
+ return rc;
+}
+
+static int mock_mounted_mask;
+static const char *const mock_hub_roots[5] = {
+ "/media/usb1/sdb1", "/media/usb1/sdc1", "/media/usb1/sdd1", "/media/usb1/sde1", "/media/usb1/sdf1"
+};
+static int mock_use_mounted_hook;
+int xz_usb_release_mounted(const char *point) {
+ if (!mock_use_mounted_hook) return 0;
+ for (int i = 0; i < 5; i++)
+  if (!strcmp(point, mock_hub_roots[i])) return (mock_mounted_mask >> i) & 1;
+ return 0;
+}
 
 void xz_log(const char *message) { (void)message; }
 void xz_link_runtime_glance(struct xz_link_glance *out) { memset(out, 0, sizeof *out); }
@@ -39,6 +81,11 @@ int xz_plus_seam_ready(void) { return 0; }
 int xz_plus_row_build(struct xz_plus_row *row, const struct xz_plus_source *s) { memset(row, 0, sizeof *row); row->slot = s->slot; return 0; }
 int xz_plus_rows_put(const struct xz_plus_row *row, const uint32_t *keep, int kept) { (void)row; (void)keep; (void)kept; return 0; }
 void xz_plus_rows_clear_slot(int slot) { (void)slot; }
+struct xz_oc_open_options;
+int xz_oc_bundle_with(const char *source, char *folder, size_t capacity, const struct xz_oc_open_options *options) {
+ (void)source; (void)folder; (void)capacity; (void)options;
+ return -1;
+}
 
 static int published_load_lock = -1;
 static unsigned set_load_lock_calls;
@@ -127,6 +174,117 @@ int main(int argc, char **argv) {
  stick_seen(0, 0, &m_gone);
  assert(stick_gone_calls == 3 && last_gone_slot == 1 && !strcmp(last_gone_mount, "/media/usb1/sdc1"));
  __atomic_store_n(&media_hub_ports, 0u, __ATOMIC_RELEASE);
+
+ /* [H3] (shell_runtime half): Single-stick non-hub port (media_hub_ports == 0) MUST NOT report from_stock=0
+  * even when !stock_stick[0].known && !handover_due[0]. */
+ memset(stick_was, 0, sizeof stick_was);
+ memset(stick_was_hub, 0, sizeof stick_was_hub);
+ memset(stick_lingering, 0, sizeof stick_lingering);
+ stock_stick[0].known = 0;
+ __atomic_store_n(&handover_due[0], 0, __ATOMIC_RELEASE);
+ stick_gone_calls = 0;
+ stick_seen(0, 1, &m_present);
+ stick_seen(0, 0, &m_gone);
+ assert(stick_gone_calls == 0);
+
+ /* [H4]: Multi-slot hub retirement (found == 0) and displacement (found == 1) while 4 drives remain mounted:
+  * none of the 4 still-mounted drives is dropped or overwritten, even after media_hub_ports clears to 0,
+  * and all 4 fire xz_usb_release_stick_gone as each subsequently unmounts. */
+ mock_use_mounted_hook = 1;
+ mock_mounted_mask = 0x1f; /* sdb1..sdf1 all mounted */
+ __atomic_store_n(&media_hub_ports, 1u, __ATOMIC_RELEASE);
+ for (int i = 0; i < 4; i++) {
+  struct xz_shmedia mh = {0};
+  snprintf(mh.root, sizeof mh.root, "%s", mock_hub_roots[i]);
+  stick_seen(i == 0 ? 0 : i + 1, 1, &mh); /* slots 0, 2, 3, 4 */
+ }
+ /* Retire slots 2, 3, 4 (found == 0) and displace slot 0 with sdf1 while sdb1..sde1 are STILL mounted! */
+ {
+  struct xz_shmedia m_sdf = {0};
+  snprintf(m_sdf.root, sizeof m_sdf.root, "%s", mock_hub_roots[4]);
+  stick_seen(0, 1, &m_sdf);
+  stick_seen(2, 0, &m_gone);
+  stick_seen(3, 0, &m_gone);
+  stick_seen(4, 0, &m_gone);
+ }
+ assert(stick_gone_calls == 0);
+ /* Hub flag drops to 0 while drives linger mounted; then sdb1, sdc1, sdd1, sde1 unmount one by one. */
+ __atomic_store_n(&media_hub_ports, 0u, __ATOMIC_RELEASE);
+ for (int i = 0; i < 4; i++) {
+  mock_mounted_mask &= ~(1 << i);
+  stick_lingering_sweep_port(0);
+  assert(stick_gone_calls == (unsigned)(i + 1) && last_gone_slot == 1 && !strcmp(last_gone_mount, mock_hub_roots[i]));
+ }
+ /* Clearing sdf1 after unmount does not re-fire any already-cleared lingering root. */
+ mock_mounted_mask = 0;
+ stick_seen(0, 0, &m_gone);
+ assert(stick_gone_calls == 5 && !strcmp(last_gone_mount, mock_hub_roots[4]));
+ mock_use_mounted_hook = 0;
+ memset(stick_was, 0, sizeof stick_was);
+ memset(stick_was_hub, 0, sizeof stick_was_hub);
+ memset(stick_lingering, 0, sizeof stick_lingering);
+
+ /* [M1]: Slot switch on cue_want and preview_want while analysis_ready_locked(0) drops &mutex must not
+  * read NULL analysis[1].index or cache false-negative state = -1 for slot 1. */
+ {
+  char tmp_anlz[] = "/tmp/xz-m1-anlz-XXXXXX";
+  assert(mkdtemp(tmp_anlz) != NULL);
+  mys_job.pending = 0;
+  for (int k = 0; k < L_COUNT; k++) list_reset(&lists[k], k);
+  usb[0].lib = real_lib;
+  usb[1].lib = real_lib;
+  memset(cue_cache, 0, sizeof cue_cache);
+  memset(previews, 0, sizeof previews);
+  for (int pass = 1; pass <= 2; pass++) {
+   analysis_drop(0);
+   analysis_drop(1);
+   snprintf(analysis[0].root, sizeof analysis[0].root, "%s", tmp_anlz);
+   analysis[0].pending = 1;
+   if (pass == 1) {
+    cue_want.slot = 0;
+    cue_want.id = 1;
+    cue_want.pending = 1;
+    preview_want.n = 0;
+   } else {
+    cue_want.pending = 0;
+    preview_want.slot = 0;
+    preview_want.id[0] = 1;
+    preview_want.n = 1;
+   }
+   m1_race_mode = pass;
+   running = 1;
+   pthread_t wt;
+   assert(pthread_create(&wt, NULL, worker, NULL) == 0);
+   for (int spin = 0; spin < 5000; spin++) {
+    pthread_mutex_lock(&mutex);
+    int built = analysis[0].index != NULL;
+    pthread_mutex_unlock(&mutex);
+    if (built) { usleep(5000); break; }
+    usleep(1000);
+   }
+   pthread_mutex_lock(&mutex);
+   running = 0;
+   xz_wake_set(&wake);
+   pthread_mutex_unlock(&mutex);
+   pthread_join(wt, NULL);
+   m1_race_mode = 0;
+   assert(analysis[0].index != NULL && analysis[1].index == NULL);
+   if (pass == 1) {
+    assert(cue_find(1, 1) == NULL); /* NO false-negative state = -1 cached for slot 1! */
+    assert(cue_want.pending == 1 && cue_want.slot == 1);
+   } else {
+    assert(preview_find(1, 1) == NULL); /* NO false-negative state = -1 cached for slot 1! */
+    assert(preview_want.n == 1 && preview_want.slot == 1);
+   }
+  }
+  analysis_drop(0);
+  analysis_drop(1);
+  cue_want.pending = 0;
+  preview_want.n = 0;
+  usb[1].lib = NULL;
+  __atomic_store_n(&media_published[0], 42u, __ATOMIC_RELEASE);
+  rmdir(tmp_anlz);
+ }
 
  /* Bug 6 (shell_runtime half): publish_util_flags_locked forwards LOAD LOCK to extra_decks
   * and native_quantize_refresh re-publishes it. */

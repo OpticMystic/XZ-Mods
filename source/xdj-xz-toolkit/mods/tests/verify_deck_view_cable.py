@@ -40,7 +40,8 @@ assert shell_runtime.count('cable_tick_locked(') == 2 and shell_runtime.count('c
 tick = body(shell_runtime, 'void xz_shell_runtime_owner_tick(void) {')
 step = tick.index('int cable_back=cable_tick_locked(now);')
 unlock = tick.index('pthread_mutex_unlock(&mutex);\n cable_sides(cable_back);')
-assert tick.index('lock_holder="tick";') < step < unlock
+lock_marker = '__atomic_store_n(&lock_holder,"tick",__ATOMIC_RELAXED);' if '__atomic_store_n(&lock_holder,"tick",__ATOMIC_RELAXED);' in tick else 'lock_holder="tick";'
+assert tick.index(lock_marker) < step < unlock
 for name in ['static void refresh_locked(', 'int xz_shell_runtime_frame(', 'static void extra_refresh_locked(']:
     assert 'cable_' not in body(shell_runtime, name).replace('cable_stock_window', ''), name
 # The step reads published state only: the route's control bit, DECK VIEW, the last refresh's stock window.

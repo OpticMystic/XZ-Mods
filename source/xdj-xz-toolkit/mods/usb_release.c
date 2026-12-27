@@ -562,9 +562,9 @@ static const struct xz_ur_env player_env = {(void *)&player_env, raw_umount2, en
    holders settle, reap only mounts whose /sys/block device is detached so newly inserted sticks are untouched. */
 struct reap_job { int slot, from_stock; char stick[XZ_UR_POINT]; };
 static pthread_mutex_t reap_lock = XZ_MUTEX_INITIALIZER;
-static struct reap_job reap_jobs[16];
+static struct reap_job reap_jobs[16], reap_active;
 static unsigned reap_head, reap_count;
-static int reap_running;
+static int reap_running, reap_active_valid;
 
 static void reap_one_job(const struct reap_job *job) {
  xz_ur_board_settle(&board, &player_env, job->slot);
@@ -588,7 +588,10 @@ static void reap_one_job(const struct reap_job *job) {
   }
   if (!rc) {
    env_gone(NULL, m[i].point);
-   if (!job->from_stock) {
+   pthread_mutex_lock(&reap_lock);
+   int from_stock = reap_active_valid ? reap_active.from_stock : job->from_stock;
+   pthread_mutex_unlock(&reap_lock);
+   if (!from_stock) {
     char text[XZ_UR_POINT + 8];
     snprintf(text, sizeof text, "umount %s", m[i].point);
     (void)env_notice(NULL, job->slot, text);
@@ -604,6 +607,7 @@ static void *reap_worker(void *unused) {
  (void)unused;
  for (;;) {
   pthread_mutex_lock(&reap_lock);
+  reap_active_valid = 0;
   if (!reap_count) {
    reap_running = 0;
    pthread_mutex_unlock(&reap_lock);
@@ -612,6 +616,8 @@ static void *reap_worker(void *unused) {
   struct reap_job job = reap_jobs[reap_head];
   reap_head = (reap_head + 1u) % 16u;
   reap_count--;
+  reap_active = job;
+  reap_active_valid = 1;
   pthread_mutex_unlock(&reap_lock);
   reap_one_job(&job);
  }
@@ -622,10 +628,17 @@ static void reap_enqueue(int slot, const char *stick, int from_stock) {
  (void)slot; (void)stick; (void)from_stock;
  return;
 #else
+ const char *want = stick ? stick : "";
  pthread_mutex_lock(&reap_lock);
+ if (reap_active_valid && reap_active.slot == slot && !strcmp(reap_active.stick, want)) {
+  if (from_stock) reap_active.from_stock = 1;
+  pthread_mutex_unlock(&reap_lock);
+  return;
+ }
  for (unsigned k = 0; k < reap_count; k++) {
   struct reap_job *existing = &reap_jobs[(reap_head + k) % 16u];
-  if (existing->slot == slot && !strcmp(existing->stick, stick ? stick : "")) {
+  if (existing->slot == slot && !strcmp(existing->stick, want)) {
+   if (from_stock) existing->from_stock = 1;
    pthread_mutex_unlock(&reap_lock);
    return;
   }
@@ -736,8 +749,9 @@ int xz_usb_release_mounted(const char *point) {
 }
 
 /* Pulls reported lately, under hide_lock. Both reporters see the same pull a moment apart: the second one has nothing to
-   add. A stick that was mounted again since (xz_usb_release_hidden) can be pulled again: that is another pull. */
-static struct { char stick[XZ_UR_POINT]; uint32_t at_ms; } last[4];
+   add, except when stock upgrades an earlier non-stock report so tracklist_runtime lets go without double-writing umount.
+   A stick that was mounted again since (xz_usb_release_hidden) can be pulled again: that is another pull. */
+static struct { char stick[XZ_UR_POINT]; uint32_t at_ms; int from_stock; } last[4];
 static unsigned next;
 void xz_usb_release_stick_gone(int slot, const char *mount, int from_stock) {
  char stick[XZ_UR_POINT];
@@ -749,11 +763,34 @@ void xz_usb_release_stick_gone(int slot, const char *mount, int from_stock) {
  if (from_stock && xz_shell_runtime_usb_pulled) xz_shell_runtime_usb_pulled(slot, 1);
  uint32_t now = mono_ms();
  pthread_mutex_lock(&hide_lock);
- int seen = 0;
- for (int i = 0; i < 4; i++) seen |= !strcmp(last[i].stick, stick) && now - last[i].at_ms < 5000u;
- if (!seen) { snprintf(last[next].stick, XZ_UR_POINT, "%s", stick); last[next].at_ms = now; next = (next + 1u) % 4u; }
+ int seen = 0, upgraded = 0;
+ for (int i = 0; i < 4; i++) {
+  if (!strcmp(last[i].stick, stick) && now - last[i].at_ms < 5000u) {
+   seen = 1;
+   if (from_stock && !last[i].from_stock) {
+    last[i].from_stock = 1;
+    last[i].at_ms = now;
+    upgraded = 1;
+   }
+  }
+ }
+ if (!seen) {
+  snprintf(last[next].stick, XZ_UR_POINT, "%s", stick);
+  last[next].at_ms = now;
+  last[next].from_stock = !!from_stock;
+  next = (next + 1u) % 4u;
+ }
  pthread_mutex_unlock(&hide_lock);
- if (seen) return;
+ if (seen && !upgraded) return;
+ if (upgraded) {
+  reap_enqueue(slot, stick, 1);
+  (void)hide_stick(slot, stick);
+  char line[320];
+  snprintf(line, sizeof line, "USB_RELEASE: %s pull upgraded to stock owner on USB %d", stick, slot);
+  xz_log(line);
+  ask_stick(slot, XZ_UR_PART_STICK, 1, stick);
+  return;
+ }
  int hidden = hide_stick(slot, stick);
  count(&totals.begun);
  char line[320];
@@ -795,7 +832,8 @@ int xz_usb_release_hidden(const char *point, unsigned long mount_id, unsigned lo
  unsigned minor = (unsigned)((dev & 0xffu) | ((dev >> 12) & ~0xffu));
  pthread_mutex_lock(&hide_lock);
  int hidden = xz_ur_hidden(&hidden_set, mono_ms(), point, mount_id, major, minor);
- for (int i = 0; i < 4 && !hidden; i++) if (last[i].stick[0] && xz_usb_on_stick(point, last[i].stick)) last[i].stick[0] = 0;
+ for (int i = 0; i < 4 && !hidden; i++)
+  if (last[i].stick[0] && xz_usb_on_stick(point, last[i].stick)) { last[i].stick[0] = 0; last[i].from_stock = 0; }
  pthread_mutex_unlock(&hide_lock);
  return hidden;
 }

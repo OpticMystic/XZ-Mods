@@ -23,6 +23,8 @@ struct xz_ram_player_service {
      * track still plays from the stick the service keeps the megabyte after that place read ahead (ram/extra.c,
      * "Leading"). */
     void (*reading)(void *, unsigned, uint32_t);
+    /* 1 while any background worker still holds or is closing a stick descriptor on slot (1/2, 0 stick-only) or stick. */
+    int (*busy)(void *, unsigned, const char *);
 };
 #define XZ_RAM_STEP_PLAYING 1 /* the deck is sounding: what it reads next must not wait for another deck's load */
 #define XZ_RAM_STEP_LOADED 2  /* a track is on the deck */

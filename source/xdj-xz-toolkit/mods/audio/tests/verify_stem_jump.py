@@ -7,7 +7,7 @@ import shlex
 import subprocess
 import tempfile
 HERE = Path(__file__).resolve().parent
-CASES = ('store', 'store-two', 'store-level', 'windows', 'pending', 'slew', 'previous', 'realign', 'unproven', 'fail-open')
+CASES = ('store', 'store-two', 'store-level', 'windows', 'pending', 'slew', 'previous', 'realign', 'unproven', 'paused-armed', 'fail-open')
 
 
 def main():

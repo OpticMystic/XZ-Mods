@@ -690,8 +690,28 @@ static void many_partition_tests(void) {
         /* A stick that is still changing is not skipped: the bind waits for it. */
         many_guests(top,2);strcpy(find("/dev/sdd2")->path,"/gone");
         CHECK(!music_inventory(0,&reason)&&!strcmp(reason,"WAIT_MUSIC_DESCRIPTORS"));
+        /* [M2] Detached lingering superfloppy (/dev/sde) or detached non-music guest mount (/dev/sdd2 ext4/ntfs)
+         * whose sysfs block node is already gone must be skipped as DETACHED_MUSIC_MOUNT instead of failing
+         * with UNSUPPORTED_MUSIC_MOUNT. */
+        many_guests(top,1);
+        size_t mlen=strlen(many_mounts);
+        snprintf(many_mounts+mlen,sizeof(many_mounts)-mlen,
+            "91 20 8:64 / %s/sde rw - vfat /dev/sde rw\n"
+            "92 20 8:50 / %s/sdd2 rw - ntfs /dev/sdd2 rw\n",
+            xz_quad_port(top)->mount,xz_quad_port(top)->mount);
+        txt("/proc/self/mountinfo",many_mounts);
+        CHECK(music_inventory(0,&reason));
+        CHECK(log_count("SKIPPED_GUEST_PARTITION sde DETACHED_MUSIC_MOUNT")==(top==1));
+        CHECK(log_count("SKIPPED_GUEST_PARTITION sdd2 DETACHED_MUSIC_MOUNT")==(top==1));
     }
-    puts("PASS 9 to 16 partitions, 17 refused; a guest's odd partition is skipped and logged once; main stick, original mode and changing sticks still block");
+    /* [M2] Original hub mode (MUSIC_ALL) also skips a detached lingering music-fs superfloppy (/dev/sdz). */
+    fixture_port(2);
+    txt("/proc/self/mountinfo",
+        "50 20 0:42 / /media/usb2/sdc1 rw - fuseblk /dev/sdc1 rw\n"
+        "93 20 0:99 / /media/usb2/sdz rw - vfat /dev/sdz rw\n");
+    CHECK(music_inventory(2,&reason));
+    CHECK(log_count("SKIPPED_GUEST_PARTITION sdz DETACHED_MUSIC_MOUNT")==1);
+    puts("PASS 9 to 16 partitions, 17 refused; a guest's odd partition and detached superfloppy/non-music guest mounts are skipped; main stick, original mode and changing sticks still block");
 }
 static void route_media_tests(void) {
     for(unsigned music=1;music<=2;music++) {

@@ -272,11 +272,46 @@ static void test_bug9_classic_menu_hold_exits_games(void) {
  puts("PASS Bug 9: Holding MENU in CLASSIC during all 4 built-in games exits game and releases all DJ controls");
 }
 
+static void test_m3_classic_play_key_autoclose_repaint(void) {
+ setup_ui(XZ_UI_INTERFACE_CLASSIC);
+ const uint16_t stock_fill = 0x35ad;
+ for (int i = 0; i < 800 * 480; i++) screen[i] = stock_fill;
+ assert(xz_mods_render_v1(screen, 800, 480, 800, NULL) == 1);
+
+ pthread_mutex_lock(&ui_mutex);
+ play_key_open_locked(0);
+ play_key.classic_side = 0;
+ play_key.selected_deck = 0;
+ play_key_dirty = 1;
+ __atomic_store_n(&play_key_visible, 1, __ATOMIC_RELEASE);
+ pthread_mutex_unlock(&ui_mutex);
+ assert(xz_mods_render_v1(screen, 800, 480, 800, NULL) == 1);
+ assert(play_key.open == 1 && __atomic_load_n(&play_key_visible, __ATOMIC_ACQUIRE) == 1);
+
+ /* Invalidate CLASSIC side-0 binding (native_four = 0 without extra snapshot -> !play_key_source_valid_locked()):
+  * auto-close MUST request stock repaint so no 620x276 modal residue remains! */
+ fixture_repaints = 0;
+ native_four = 0;
+ for (int i = 0; i < 800 * 480; i++) screen[i] = stock_fill;
+ assert(xz_mods_render_v1(screen, 800, 480, 800, NULL) == 1);
+ assert(!play_key.open && !__atomic_load_n(&play_key_visible, __ATOMIC_ACQUIRE));
+ assert(fixture_repaints >= 1);
+
+ /* Subsequent CLASSIC frames with play_key already closed and invalid source must NOT spam stock repaints. */
+ unsigned after_close = fixture_repaints;
+ for (int frame = 0; frame < 4; frame++) {
+  assert(xz_mods_render_v1(screen, 800, 480, 800, NULL) == 1);
+ }
+ assert(fixture_repaints == after_close);
+ puts("PASS [M3]: CLASSIC play_key auto-close on invalid source requests stock repaint once without idle repaint spam");
+}
+
 int main(void) {
  setenv("XZ_MODS_GAMES", "1", 1);
  xz_games_decide();
  test_bug7_classic_play_key_no_blackout();
  test_bug8_key_setup_from_mods_no_deadlock();
  test_bug9_classic_menu_hold_exits_games();
+ test_m3_classic_play_key_autoclose_repaint();
  return 0;
 }

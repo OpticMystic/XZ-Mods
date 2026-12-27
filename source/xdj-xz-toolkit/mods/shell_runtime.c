@@ -2479,29 +2479,66 @@ static void read_drive_dj(int slot,const char *root) {
 static int handover_due[2];
 /* Worker. A drive of a hub that was there and is not: decks 3/4 and the stems let go of its files (usb_release.h).
    Stock reports the stick it worked from itself, the moment it is told (ram/removal.c); of the others it says nothing. */
+#define XZ_STICK_LINGERING 8
+static char stick_was[XZ_SHMEDIA_SLOTS][XZ_UR_POINT];
+static int stick_was_hub[XZ_SHMEDIA_SLOTS];
+static char stick_lingering[2][XZ_STICK_LINGERING][XZ_UR_POINT];
 static void stick_report_gone(int phys,int hub,const char *root) {
- if(xz_usb_release_stick_gone&&(stock_stick[phys].known?strcmp(stock_stick[phys].root,root)!=0:
-    (hub||!__atomic_load_n(&handover_due[phys],__ATOMIC_ACQUIRE))))
+ if(!hub||!xz_usb_release_stick_gone)return;
+ if(!stock_stick[phys].known||strcmp(stock_stick[phys].root,root)!=0)
   xz_usb_release_stick_gone(phys+1,root,0);
 }
+static int stick_in_other_slot(int skip_slot,const char *root) {
+ for(int s=0;s<XZ_SHMEDIA_SLOTS;s++)
+  if(s!=skip_slot&&stick_was[s][0]&&!strcmp(stick_was[s],root))return 1;
+ return 0;
+}
+static void stick_lingering_sweep_port(int phys) {
+ for(int k=0;k<XZ_STICK_LINGERING;k++){
+  if(!stick_lingering[phys][k][0])continue;
+  if(stick_in_other_slot(-1,stick_lingering[phys][k])){stick_lingering[phys][k][0]=0;continue;}
+  if(!xz_usb_release_mounted||!xz_usb_release_mounted(stick_lingering[phys][k])){
+   char root[XZ_UR_POINT];
+   memcpy(root,stick_lingering[phys][k],sizeof root);
+   root[sizeof root-1]=0;
+   stick_lingering[phys][k][0]=0;
+   stick_report_gone(phys,1,root);
+  }
+ }
+}
+static void stick_lingering_add(int phys,const char *root) {
+ for(int k=0;k<XZ_STICK_LINGERING;k++)
+  if(stick_lingering[phys][k][0]&&!strcmp(stick_lingering[phys][k],root))return;
+ stick_lingering_sweep_port(phys);
+ for(int k=0;k<XZ_STICK_LINGERING;k++)if(!stick_lingering[phys][k][0]){
+  size_t n=strlen(root)+1;
+  if(n<=sizeof stick_lingering[0][0])memcpy(stick_lingering[phys][k],root,n);
+  return;
+ }
+}
 static void stick_seen(int slot,int found,const struct xz_shmedia *media) {
- static char was[XZ_SHMEDIA_SLOTS][XZ_UR_POINT],displaced[2][XZ_UR_POINT];
  int phys=slot_physical(slot);
  int hub=((__atomic_load_n(&media_hub_ports,__ATOMIC_ACQUIRE)>>phys)&1u)||slot>=XZ_SHMEDIA_PHYSICAL_SLOTS;
- if(displaced[phys][0]&&found&&!strcmp(displaced[phys],media->root))displaced[phys][0]=0;
- if(slot<XZ_SHMEDIA_PHYSICAL_SLOTS&&displaced[phys][0]&&(!xz_usb_release_mounted||!xz_usb_release_mounted(displaced[phys]))){
-  stick_report_gone(phys,1,displaced[phys]);
-  displaced[phys][0]=0;
+ if(found){
+  for(int k=0;k<XZ_STICK_LINGERING;k++)
+   if(stick_lingering[phys][k][0]&&!strcmp(stick_lingering[phys][k],media->root))stick_lingering[phys][k][0]=0;
  }
- if(found&&!strcmp(was[slot],media->root))return;
- if((found||!media->probe_error)&&was[slot][0]){
-  if(found&&hub&&xz_usb_release_mounted&&xz_usb_release_mounted(was[slot]))
-   snprintf(displaced[phys],sizeof displaced[0],"%s",was[slot]);
-  else
-   stick_report_gone(phys,hub,was[slot]);
-  was[slot][0]=0;
+ if(slot<XZ_SHMEDIA_PHYSICAL_SLOTS)stick_lingering_sweep_port(phys);
+ if(found&&!strcmp(stick_was[slot],media->root)){if(hub)stick_was_hub[slot]=1;return;}
+ if((found||!media->probe_error)&&stick_was[slot][0]){
+  int had_hub=hub||stick_was_hub[slot];
+  if(!stick_in_other_slot(slot,stick_was[slot])){
+   if(had_hub&&xz_usb_release_mounted&&xz_usb_release_mounted(stick_was[slot]))
+    stick_lingering_add(phys,stick_was[slot]);
+   else
+    stick_report_gone(phys,had_hub,stick_was[slot]);
+  }
+  stick_was[slot][0]=0;stick_was_hub[slot]=0;
  }
- if(found){size_t n=strlen(media->root)+1;if(n<=sizeof was[0])memcpy(was[slot],media->root,n);}
+ if(found){
+  size_t n=strlen(media->root)+1;
+  if(n<=sizeof stick_was[0]){memcpy(stick_was[slot],media->root,n);stick_was_hub[slot]=hub;}
+ }
 }
 void xz_shell_runtime_usb_pulled(int slot,int due) {
  if(slot!=1&&slot!=2)return;
@@ -2782,6 +2819,7 @@ static void scan_usb(void) {
    next?path:loading?"loading":"none",usb[slot].tracks,found,media.source[0]?media.source:"-",why,media.probe_error,
    opened?__atomic_load_n(&opener[slot].took_ms,__ATOMIC_RELAXED):0u);xz_log(line);}
  }
+ for(int phys=0;phys<2;phys++)stick_lingering_sweep_port(phys);
 }
 
 /* ---- DECK 3 / DECK 4: the players' resolver and master BPM (extra_decks.h; the players' worker) ----
@@ -3300,57 +3338,63 @@ static void *worker(void *unused) {
    pthread_mutex_unlock(&mutex);analysis_build(slot,"after_first_list");lock_as("worker");worked=1;
   }
   if(!worked&&(finfo_want.pending||fload_unread_locked()>=0))worked=finfo_job();
-  if(!worked&&cue_want.pending&&cue_want.slot>=0&&usb[cue_want.slot].lib&&analysis_ready_locked(cue_want.slot)&&cue_want.pending){
-   int slot=cue_want.slot;uint32_t id=cue_want.id;cue_want.pending=0;
-   if(!cue_find(slot,id)){
-    struct xz_shmedia media=usb[slot].media;
-    struct xz_shlib *lib=usb[slot].lib;const struct xz_shlib_track *t=xz_shlib_track(lib,id);
-    char track[1024];snprintf(track,sizeof track,"%s",t?xz_shlib_text(lib,t->file_path):"");
-    pthread_mutex_unlock(&mutex);
-    static struct xz_shana_cue got[CUE_POINTS];char dir[1024];int n=-1;
-    if(track[0]&&!xz_shana_find(analysis[slot].index,track,dir,sizeof dir))n=xz_shana_cue_list(dir,got,CUE_POINTS);
-    int live=media_still_current(slot,&media);
-    lock_as("worker");
-    if(!live)scan_soon=1;
-    if(live&&usb[slot].lib==lib&&!cue_find(slot,id)){
-     struct cue_cache *c=&cue_cache[0];
-     for(int i=0;i<CUE_CACHE;i++){if(!cue_cache[i].state){c=&cue_cache[i];break;}if(cue_cache[i].used<c->used)c=&cue_cache[i];}
-     c->slot=slot;c->id=id;c->state=n>=0?1:-1;c->n=n>0?n:0;c->used=++preview_clock;if(n>0)memcpy(c->c,got,(size_t)n*sizeof *got);
-     if(refreshed)fill_slots_locked();
-     dirty_flag=1;
+  if(!worked&&cue_want.pending&&cue_want.slot>=0&&usb[cue_want.slot].lib){
+   int want_slot=cue_want.slot;
+   if(analysis_ready_locked(want_slot)&&cue_want.pending&&cue_want.slot==want_slot&&usb[want_slot].lib&&analysis[want_slot].index){
+    int slot=want_slot;uint32_t id=cue_want.id;cue_want.pending=0;
+    if(!cue_find(slot,id)){
+     struct xz_shmedia media=usb[slot].media;
+     struct xz_shlib *lib=usb[slot].lib;const struct xz_shlib_track *t=xz_shlib_track(lib,id);
+     char track[1024];snprintf(track,sizeof track,"%s",t?xz_shlib_text(lib,t->file_path):"");
+     pthread_mutex_unlock(&mutex);
+     static struct xz_shana_cue got[CUE_POINTS];char dir[1024];int n=-1;
+     if(track[0]&&!xz_shana_find(analysis[slot].index,track,dir,sizeof dir))n=xz_shana_cue_list(dir,got,CUE_POINTS);
+     int live=media_still_current(slot,&media);
+     lock_as("worker");
+     if(!live)scan_soon=1;
+     if(live&&usb[slot].lib==lib&&!cue_find(slot,id)){
+      struct cue_cache *c=&cue_cache[0];
+      for(int i=0;i<CUE_CACHE;i++){if(!cue_cache[i].state){c=&cue_cache[i];break;}if(cue_cache[i].used<c->used)c=&cue_cache[i];}
+      c->slot=slot;c->id=id;c->state=n>=0?1:-1;c->n=n>0?n:0;c->used=++preview_clock;if(n>0)memcpy(c->c,got,(size_t)n*sizeof *got);
+      if(refreshed)fill_slots_locked();
+      dirty_flag=1;
+     }
     }
+    worked=1;
    }
-   worked=1;
   }
-  if(!worked&&preview_want.n&&preview_want.slot>=0&&usb[preview_want.slot].lib&&analysis_ready_locked(preview_want.slot)&&preview_want.n){
-   int slot=preview_want.slot;uint32_t id=preview_want.id[--preview_want.n];
-   if(!preview_find(slot,id)){
-    struct xz_shmedia media=usb[slot].media;
-    struct xz_shlib *lib=usb[slot].lib;
-    const struct xz_shlib_track *t=xz_shlib_track(lib,id);
-    char track[1024];snprintf(track,sizeof track,"%s",t?xz_shlib_text(lib,t->file_path):"");
-    pthread_mutex_unlock(&mutex);
-    /* Only this thread changes the analysis index and frees libraries. */
-    struct xz_shell_column col[PREVIEW_COLS];uint32_t n=0;char dir[1024];uint8_t *bands=NULL;uint32_t count=0;
-    if(track[0]&&!xz_shana_find(analysis[slot].index,track,dir,sizeof dir)&&!xz_shana_preview(dir,&bands,&count)){
-     struct xz_shell_column *binned=bin_columns(bands,count,PREVIEW_COLS,band_peak(bands,count),&n);
-     if(binned&&n<=PREVIEW_COLS)memcpy(col,binned,(size_t)n*sizeof *col);else n=0;
-     free(binned);
+  if(!worked&&preview_want.n&&preview_want.slot>=0&&usb[preview_want.slot].lib){
+   int want_slot=preview_want.slot;
+   if(analysis_ready_locked(want_slot)&&preview_want.n&&preview_want.slot==want_slot&&usb[want_slot].lib&&analysis[want_slot].index){
+    int slot=want_slot;uint32_t id=preview_want.id[--preview_want.n];
+    if(!preview_find(slot,id)){
+     struct xz_shmedia media=usb[slot].media;
+     struct xz_shlib *lib=usb[slot].lib;
+     const struct xz_shlib_track *t=xz_shlib_track(lib,id);
+     char track[1024];snprintf(track,sizeof track,"%s",t?xz_shlib_text(lib,t->file_path):"");
+     pthread_mutex_unlock(&mutex);
+     /* Only this thread changes the analysis index and frees libraries. */
+     struct xz_shell_column col[PREVIEW_COLS];uint32_t n=0;char dir[1024];uint8_t *bands=NULL;uint32_t count=0;
+     if(track[0]&&!xz_shana_find(analysis[slot].index,track,dir,sizeof dir)&&!xz_shana_preview(dir,&bands,&count)){
+      struct xz_shell_column *binned=bin_columns(bands,count,PREVIEW_COLS,band_peak(bands,count),&n);
+      if(binned&&n<=PREVIEW_COLS)memcpy(col,binned,(size_t)n*sizeof *col);else n=0;
+      free(binned);
+     }
+     free(bands);
+     int live=media_still_current(slot,&media);
+     lock_as("worker");
+     if(!live)scan_soon=1;
+     if(live&&usb[slot].lib==lib&&!preview_find(slot,id)){
+      struct preview *p=&previews[0];
+      for(int i=0;i<PREVIEW_CACHE;i++){if(!previews[i].state){p=&previews[i];break;}if(previews[i].used<p->used)p=&previews[i];}
+      p->slot=slot;p->id=id;p->state=n?1:-1;p->n=n;p->used=++preview_clock;memcpy(p->col,col,(size_t)n*sizeof *col);
+      preview_reads++;
+      if(refreshed)fill_slots_locked();
+      dirty_flag=1;
+     }
     }
-    free(bands);
-    int live=media_still_current(slot,&media);
-    lock_as("worker");
-    if(!live)scan_soon=1;
-    if(live&&usb[slot].lib==lib&&!preview_find(slot,id)){
-     struct preview *p=&previews[0];
-     for(int i=0;i<PREVIEW_CACHE;i++){if(!previews[i].state){p=&previews[i];break;}if(previews[i].used<p->used)p=&previews[i];}
-     p->slot=slot;p->id=id;p->state=n?1:-1;p->n=n;p->used=++preview_clock;memcpy(p->col,col,(size_t)n*sizeof *col);
-     preview_reads++;
-     if(refreshed)fill_slots_locked();
-     dirty_flag=1;
-    }
+    worked=1;
    }
-   worked=1;
   }
   if(!worked){
    if(now-last_scan<1000u&&1000u-(now-last_scan)<wait_ms)wait_ms=1000u-(now-last_scan);
@@ -6529,6 +6573,7 @@ static int start_locked(void) {
  le_count=0;
  memset(mys,0,sizeof mys);memset(&mys_job,0,sizeof mys_job);memset(mys_state,0,sizeof mys_state);memset(mys_result,0,sizeof mys_result);dj_pick=-1;mys_readonly=!xz_mods_may_write();
  memset(&util,0,sizeof util);memset(cue_cache,0,sizeof cue_cache);memset(&cue_want,0,sizeof cue_want);memset(previews,0,sizeof previews);preview_want.n=0;preview_clock=0;
+ memset(stick_was,0,sizeof stick_was);memset(stick_was_hub,0,sizeof stick_was_hub);memset(stick_lingering,0,sizeof stick_lingering);
  util.trial=xz_shut_trial(!xz_mods_may_write(),flag("XZ_MODS_SHELL_UTILITY_WRITES"));util.poll_now=1;
  on_air_word=0;on_air_valid=0;__atomic_store_n(&util_on_air_display,-1,__ATOMIC_RELEASE);__atomic_store_n(&util_jog_ring_indicator,0,__ATOMIC_RELEASE);
  check_guards();

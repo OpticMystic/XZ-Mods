@@ -720,6 +720,75 @@ static void prepared_short_slew_and_bass_test(void)
     puts("PASS 1-frame prepared stem slew, verify neutrality and 4-stem bass source_work retention");
 }
 
+struct h6_trace_state {
+    int aligned;
+    int64_t last_position;
+    int paused, pause_seen;
+    uint32_t previous_levels[4];
+};
+static struct h6_trace_state h6_state;
+
+/* [H6] Verify stream_hook snaps deck->slew_levels on unproven muted hold and pause->mute->resume/jump so 8-frame
+ * blocks never pass 0.9375f (-0.56 dBFS) into xz_oc_stream_mix4_trace. */
+static void paused_mute_jump_no_slew_pop_test(void)
+{
+    static const struct xz_oc_page_source src = {.have = noop_live_have, .page = noop_live_page};
+    struct xz_oc_live desc = {.source = &src, .codec = 1, .frames = 32768, .page_count = 1, .deck_frames = 32768};
+    char err[160] = "";
+    struct xz_oc_stream *live = xz_oc_stream_open_live(&desc, 44100, "/media/usb1/h6.mp3", err, sizeof err);
+    assert(live);
+
+    unsigned char *memory = low_native_fixture();
+    struct publication p = {0};
+    memset(decks, 0, sizeof(decks));
+    memset(&h6_state, 0, sizeof(h6_state));
+    ready_publication(&p, memory);
+    p.reader_frames = 32768;
+    native_put(stream_reader + 0x84, 4096); /* ring covers [0, 4096) only */
+    p.prepared = live;
+
+    const float unity4[4] = {1, 1, 1, 1};
+    const float mute_vocals[4] = {1, 1, 0, 1};
+    assert(xz_audio_set_levels4_for_generation(0, 42, unity4) == 0);
+    float block8[256] = {0};
+    for (int i = 0; i < 16; ++i) block8[i] = 0.8f;
+    assert(stream_hook(memory, 0, block8, 8) == 0x12345678);
+    assert(decks[0].slew_gen == 42 && decks[0].slew_levels[2] == 1.0f);
+
+    /* Case A: Pause -> mute vocals -> 8-frame unproven block outside ring (pos 20000) -> ring catches up -> 8-frame proven block. */
+    xz_audio_hint_paused(0, 1);
+    assert(xz_audio_set_levels4_for_generation(0, 42, mute_vocals) == 0);
+    for (int i = 0; i < 16; ++i) block8[i] = 0.8f;
+    assert(stream_hook(memory, 20000, block8, 8) == 0x12345678); /* unproven: ring covers [0, 4096) */
+    assert(decks[0].slew_levels[2] == 0.0f);
+    xz_audio_hint_paused(0, 0);
+    native_put(stream_reader + 0x84, 30000); /* ring now covers 20008 */
+    for (int i = 0; i < 16; ++i) block8[i] = 0.8f;
+    assert(stream_hook(memory, 20008, block8, 8) == 0x12345678); /* first proven 8-frame block */
+    assert(decks[0].slew_levels[2] == 0.0f); /* snapped to 0.0f, NEVER 0.9375f! */
+
+    /* Case B: Pause -> restore unity -> play proven block -> pause -> mute drums -> immediate proven 8-frame block (0 unproven blocks). */
+    assert(xz_audio_set_levels4_for_generation(0, 42, unity4) == 0);
+    assert(stream_hook(memory, 20016, block8, 128) == 0x12345678);
+    assert(decks[0].slew_levels[0] == 1.0f);
+    const float mute_drums[4] = {0, 1, 1, 1};
+    xz_audio_hint_paused(0, 1);
+    assert(xz_audio_set_levels4_for_generation(0, 42, mute_drums) == 0);
+    xz_audio_hint_paused(0, 0);
+    assert(stream_hook(memory, 20200, block8, 8) == 0x12345678);
+    assert(decks[0].slew_levels[0] == 0.0f); /* snapped on pause->resume, NEVER 0.9375f! */
+
+    __atomic_store_n(&decks[0].published, NULL, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&running, 0, __ATOMIC_RELEASE);
+    xz_oc_stream_close(live);
+    assert(munmap(memory, FIXTURE_BYTES) == 0);
+    unproven_calls = 0;
+    unproven_position = 0;
+    memset(unproven_levels, 0, sizeof(unproven_levels));
+    memset(decks, 0, sizeof(decks));
+    puts("PASS [H6] paused stem mute snaps deck->slew_levels across unproven and 8-frame proven blocks with zero 0.9375f pop");
+}
+
 int main(void) {
  live_offer_under_copy_demand_test();
  {struct xz_oc_open_diagnostics d={1,{"STEM WINDOW ALLOCATION FAILED: window=0 role=1 bytes=1536000 errno=12"}};
@@ -733,6 +802,7 @@ int main(void) {
  disabled_start_test();
  enabled_stream_test();
  prepared_short_slew_and_bass_test();
+ paused_mute_jump_no_slew_pop_test();
  jump_ring_test();
  race_test();
  lingering_reader_test();

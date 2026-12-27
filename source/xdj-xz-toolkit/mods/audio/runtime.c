@@ -52,6 +52,7 @@ struct deck_state {
     uint32_t levels[4];
     uint32_t slew_gen;
     float slew_levels[4];
+    int paused, was_paused;
     uint32_t source_work;
     uint32_t mixed, skipped;
     /* Why a block after the native read was or was not mixed (see prove_source). moved and cue blocks
@@ -175,9 +176,11 @@ void xz_audio_hint_position(int index,int32_t frame){
     release(deck);
 }
 void xz_audio_hint_paused(int index,int paused){
-    if(index<0||index>=DECKS||!__atomic_load_n(&running,__ATOMIC_ACQUIRE)||
-       !__atomic_load_n(&enabled,__ATOMIC_ACQUIRE))return;
+    if(index<0||index>=DECKS||!__atomic_load_n(&running,__ATOMIC_ACQUIRE))return;
     struct deck_state *deck=&decks[index];
+    __atomic_store_n(&deck->paused,paused?1:0,__ATOMIC_RELEASE);
+    if(paused)__atomic_store_n(&deck->was_paused,1,__ATOMIC_RELEASE);
+    if(!__atomic_load_n(&enabled,__ATOMIC_ACQUIRE))return;
     struct publication *p=acquire(deck);if(!p)return;
     uint32_t gen=__atomic_load_n(&deck->generation,__ATOMIC_SEQ_CST);
     if(p->generation==gen&&p->prepared)xz_oc_stream_paused(p->prepared,paused);
@@ -321,6 +324,8 @@ static uint32_t cancel_deck(int index, enum xz_audio_state state)
     deck->pending_kind = 2;
     deck->pending_generation = gen;
     deck->history_valid = 0;
+    __atomic_store_n(&deck->paused, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&deck->was_paused, 0, __ATOMIC_RELEASE);
     memset(&deck->status, 0, sizeof(deck->status));
     deck->status.state = state == XZ_AUDIO_STOPPED ||
         __atomic_load_n(&enabled, __ATOMIC_ACQUIRE) ? state : XZ_AUDIO_DISABLED;
@@ -613,18 +618,18 @@ static uint32_t stream_hook(void *self, int32_t position, void *buffer, uint32_t
             float applied_values[4] = {values[0], values[1], values[2], values[3]};
             int slew_unity = 1;
             if (p->prepared) {
-                if (deck->slew_gen != gen) {
+                int is_paused = __atomic_load_n(&deck->paused, __ATOMIC_ACQUIRE);
+                int snap_slew = is_paused || (!is_paused && __atomic_exchange_n(&deck->was_paused, 0, __ATOMIC_ACQ_REL));
+                if (deck->slew_gen != gen || snap_slew || span.frames >= 128u) {
                     memcpy(deck->slew_levels, values, sizeof(deck->slew_levels));
                     deck->slew_gen = gen;
-                } else if (span.frames < 128u) {
+                } else {
                     float step = (float)span.frames / 128.0f;
                     for (unsigned r = 0; r < 4; ++r) {
                         float diff = values[r] - deck->slew_levels[r];
                         deck->slew_levels[r] = diff > step ? deck->slew_levels[r] + step :
                                                (diff < -step ? deck->slew_levels[r] - step : values[r]);
                     }
-                } else {
-                    memcpy(deck->slew_levels, values, sizeof(deck->slew_levels));
                 }
                 memcpy(applied_values, deck->slew_levels, sizeof(applied_values));
                 for (unsigned r = 0; r < 4; ++r) slew_unity &= applied_values[r] == 1.0f;
@@ -672,14 +677,22 @@ static uint32_t stream_hook(void *self, int32_t position, void *buffer, uint32_t
                 struct xz_stem_levels levels = get_levels(deck);
                 uint32_t bass_bits = __atomic_load_n(&deck->levels[3], __ATOMIC_RELAXED);
                 float bass; memcpy(&bass, &bass_bits, 4);
+                const float values[4] = {levels.drums, levels.harmonics, levels.vocals, bass};
                 float level = levels.drums;
+                size_t unproven_applied = 0;
                 if (level != 1 && level >= 0 && level <= 1 && levels.harmonics == level && levels.vocals == level &&
                     (xz_oc_stream_stem_count(p->prepared) < 4 || bass == level)) {
                     float *pcm = (float *)buffer + span.skip * 2;
                     for (uint32_t k = 0; k < span.frames * 2; ++k) pcm[k] *= level;
+                    unproven_applied = span.frames;
                 } else {
-                    const float values[4] = {levels.drums, levels.harmonics, levels.vocals, bass};
-                    xz_oc_stream_unproven(p->prepared, (float *)buffer + span.skip * 2, span.frames, span.source_position, values);
+                    unproven_applied = xz_oc_stream_unproven(p->prepared, (float *)buffer + span.skip * 2,
+                                                             span.frames, span.source_position, values);
+                }
+                if (unproven_applied || __atomic_load_n(&deck->paused, __ATOMIC_ACQUIRE) ||
+                    __atomic_load_n(&deck->was_paused, __ATOMIC_ACQUIRE)) {
+                    memcpy(deck->slew_levels, values, sizeof(deck->slew_levels));
+                    deck->slew_gen = gen;
                 }
             }
             if(native_started){

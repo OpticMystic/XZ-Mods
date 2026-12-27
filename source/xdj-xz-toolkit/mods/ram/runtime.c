@@ -358,11 +358,25 @@ static void empty_file(int fd)
     if (ftruncate(fd, 0)) {}
     close(fd);
 }
-/* The stock may close decoder_fd at this very moment: closed, or another file by now, both mean it is not on ours. */
+/* The stock may close decoder_fd at this very moment: closed, or another file by now, both mean it is not on ours.
+ * Read /proc/self/fd symlinks under mutex instead of fstat(decoder_fd) so we never block on a FUSE stick GETATTR
+ * outside swapping or race with stock fclose(FILE *) under TSan. */
 static int decoder_on(int file, int decoder_fd)
 {
+    if (file < 0 || decoder_fd < 0) return 0;
+    pthread_mutex_lock(&mutex);
+    char ram_link[64], dec_link[64], ram_target[160], dec_target[160];
+    snprintf(ram_link, sizeof(ram_link), "/proc/self/fd/%d", file);
+    snprintf(dec_link, sizeof(dec_link), "/proc/self/fd/%d", decoder_fd);
+    ssize_t rn = readlink(ram_link, ram_target, sizeof(ram_target));
+    ssize_t dn = readlink(dec_link, dec_target, sizeof(dec_target));
+    int same = rn > 0 && rn < (ssize_t)sizeof(ram_target) && rn == dn && !memcmp(ram_target, dec_target, (size_t)rn);
     struct stat ram, decoder;
-    return !fstat(file, &ram) && !fstat(decoder_fd, &decoder) && ram.st_dev == decoder.st_dev && ram.st_ino == decoder.st_ino;
+    if (same)
+        same = !fstat(file, &ram) && !stat(dec_link, &decoder) &&
+            ram.st_dev == decoder.st_dev && ram.st_ino == decoder.st_ino;
+    pthread_mutex_unlock(&mutex);
+    return same;
 }
 /* Its mapping is gone. */
 static void leave_file(int file, int decoder_fd)
@@ -510,6 +524,7 @@ static void release_copy(int index, uint32_t epoch, struct binding source)
             dup2(fd, source.decoder_fd) >= 0) {
             fcntl(source.decoder_fd, F_SETFD, source.decoder_flags);
             *((unsigned char *)source.stream + 0x330) = 1;
+            deck->ram_decoder = -1;
             ++deck->epoch;
             message(deck, XZ_RAM_EMPTY, "RAM RELEASED / USB PLAYBACK RETAINED");
         } else message(deck, XZ_RAM_READY, "USB SOURCE UNAVAILABLE / RAM COPY RETAINED");

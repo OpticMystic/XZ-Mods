@@ -139,6 +139,7 @@ int xz_oc_worker_schedule(void);
 /* A deck's stems are being opened (1, then 0). While any deck's are, xz_oc_stems_urgent() is 1 and the RAM copies of
  * the tracks (ram/cache.c) leave the stick to it, as they do while a stream builds its first seconds. */
 void xz_oc_stems_opening(int on);
+int xz_oc_stems_opening_held(void);
 int xz_oc_stems_urgent(void);
 
 struct xz_oc_stream;

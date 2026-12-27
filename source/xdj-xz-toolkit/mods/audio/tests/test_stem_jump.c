@@ -255,6 +255,56 @@ static void unproven(void) {
     deck_close(&s);
 }
 
+/* [H5] & [H6] (stream half): Stem mute armed while paused before first proven block after load (s->last_position == -1,
+ * aligned == 1) holds 0.000000 silence across unproven and unbuilt blocks on PLAY / Hot Cue / paused seek; and muting
+ * while paused after playing at unity clears pre-pause last_output and latches held_source = 0.0f with 0 pop. */
+static void paused_armed_mute(void) {
+    static struct xz_oc_stream s;
+    const float muted4[4] = {1, 1, 0, 1};
+    /* 1. [H5] Armed mute before first proven block (last_position == -1, aligned == 1), both with and without paused=1. */
+    for (int with_pause_hint = 0; with_pause_hint < 2; ++with_pause_hint) {
+        deck_open(&s, 1); /* capture_state == 3 (aligned from file), last_position == -1, no store/window built */
+        if (with_pause_hint) xz_oc_stream_paused(&s, 1);
+        for (unsigned i = 0; i < BLOCK * 2; i++) out[i] = .75f;
+        EXPECT(xz_oc_stream_unproven(&s, out, BLOCK, RATE * 10, muted4) == BLOCK);
+        for (unsigned i = 0; i < BLOCK * 2; i++) EXPECT(out[i] == 0.0f);
+        EXPECT(s.last_position == -1);
+        if (with_pause_hint) xz_oc_stream_paused(&s, 0);
+        listen_again();
+        int64_t at = play_for(&s, RATE * 10, 40, no_vocals);
+        report(with_pause_hint ? "armed mute before first block (paused->play)" : "armed mute before first block (hot cue/seek)");
+        EXPECT(heard.held == 40 && heard.full == 0 && heard.other == 0 && heard.loudest == 0.0f);
+        (void)at;
+        deck_close(&s);
+    }
+    /* 2. [H5] Paused seek while deck_paused == 1 before first proven block holds 0.0f without counting misses. */
+    deck_open(&s, 1);
+    xz_oc_stream_paused(&s, 1);
+    listen_again();
+    play_for(&s, RATE * 20, 4, no_vocals);
+    EXPECT(heard.held == 4 && heard.full == 0 && heard.loudest == 0.0f);
+    xz_oc_stream_paused(&s, 0);
+    listen_again();
+    play_for(&s, RATE * 20 + BLOCK * 4, 20, no_vocals);
+    EXPECT(heard.held == 20 && heard.full == 0 && heard.loudest == 0.0f);
+    deck_close(&s);
+
+    /* 3. [H6] Playing at unity (non-zero last_output), pause, mute stem, resume/jump: zero ramp pop from pre-pause audio. */
+    deck_open(&s, 1);
+    play_for(&s, RATE, 8, unity);
+    EXPECT(s.last_output_valid && (fabsf(s.last_output[0]) > 1e-3f || fabsf(s.last_output[1]) > 1e-3f));
+    xz_oc_stream_paused(&s, 1);
+    for (unsigned i = 0; i < BLOCK * 2; i++) out[i] = .8f;
+    EXPECT(xz_oc_stream_unproven(&s, out, BLOCK, RATE + BLOCK * 8, muted4) == BLOCK);
+    for (unsigned i = 0; i < BLOCK * 2; i++) EXPECT(out[i] == 0.0f);
+    xz_oc_stream_paused(&s, 0);
+    listen_again();
+    play_for(&s, RATE + BLOCK * 9, 16, no_vocals);
+    report("mute while paused then resume without jump");
+    EXPECT(heard.held == 16 && heard.full == 0 && heard.other == 0 && heard.loudest == 0.0f);
+    deck_close(&s);
+}
+
 /* What still ends in the full mix: stems that are over for the track, at once; a refused RAM copy, and decks 3/4,
  * after 1.5 s. */
 static void fail_open(void) {
@@ -286,6 +336,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(name, "previous")) covered_previous_mix();
     else if (!strcmp(name, "realign")) realign();
     else if (!strcmp(name, "unproven")) unproven();
+    else if (!strcmp(name, "paused-armed")) paused_armed_mute();
     else if (!strcmp(name, "fail-open")) fail_open();
     else return 2;
     printf("PASS %s\n", name);
