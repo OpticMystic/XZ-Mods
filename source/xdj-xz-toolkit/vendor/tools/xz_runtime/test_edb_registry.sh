@@ -8,7 +8,7 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 LOADER=${XZ_LOADER:-$HERE/orchestrator.sh}  # XZ_LOADER=<released bootstrap.sh> shows the failure without the fix
-WORK=$(mktemp -d /root/xz-edb-registry-test.XXXXXX) || exit 1
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/xz-edb-registry-test.XXXXXX" 2>/dev/null || mktemp -d /root/xz-edb-registry-test.XXXXXX) || exit 1
 FAILED=0
 PIDS=""
 cleanup() { for p in $PIDS; do kill -KILL "$p" 2>/dev/null; done; rm -rf "$WORK"; }
