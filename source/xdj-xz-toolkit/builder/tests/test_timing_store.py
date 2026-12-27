@@ -100,6 +100,46 @@ class TimingStoreTests(DataRootTest):
         with self.assertRaisesRegex(ValueError, 'preset'):
             engines.estimate_separation_seconds('nope', FRAMES, device='cpu')
 
+    def test_concurrent_separation_and_publish_timings_preserve_both(self):
+        import threading
+        errors = []
+        barrier = threading.Barrier(3)
+
+        def write_sep():
+            try:
+                barrier.wait()
+                for i in range(10):
+                    engines.record_timing('balanced', 'mps', timing(0.2 + i * 0.01, load=4))
+            except BaseException as exc:
+                errors.append(exc)
+
+        def write_pub():
+            try:
+                barrier.wait()
+                for i in range(10):
+                    engines.record_publish_timing(FRAMES, (0.1 + i * 0.01) * 180, 44100)
+            except BaseException as exc:
+                errors.append(exc)
+
+        def read_loop():
+            try:
+                barrier.wait()
+                for _ in range(20):
+                    engines.estimate_track_seconds('balanced', FRAMES, device='mps', rate=44100)
+            except BaseException as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=fn) for fn in (write_sep, write_pub, read_loop)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errors, [])
+        store = engines.read_timings()
+        self.assertEqual(len(store['balanced/mps']['rates']), engines.TIMING_RUNS)
+        self.assertEqual(len(store['publish/44100']['rates']), engines.TIMING_RUNS)
+        self.assertEqual(list(engines.data_root().glob('.timings.*.tmp')), [])
+
 
 class PlannedDeviceTests(DataRootTest):
     def marker(self, preset, device, mtime):

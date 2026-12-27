@@ -9,7 +9,7 @@ import math
 import sys
 import numpy as np
 import soundfile as sf
-from scipy.signal import resample_poly
+from scipy.signal import firwin, resample_poly
 import importlib.util
 
 def _sibling(name):
@@ -30,6 +30,17 @@ def read_audio(path, target=None):
     if not 0<info.frames/info.samplerate<=MAX_SOURCE_FRAMES/RATE:raise ValueError(Path(path).name+': audio is empty or too long')
     factor=math.gcd(info.samplerate,RATE);up,down=RATE//factor,info.samplerate//factor
     frames=-(-info.frames*up//down)
+    if up==down and info.channels==2:
+        audio=np.memmap(target,dtype=np.float32,mode='w+',shape=(frames,2)) if target else np.empty((frames,2),dtype=np.float32)
+        try:
+            # One read call: libsndfile 1.2.2 returns wrong samples when a VBR MP3 is read in several calls.
+            with sf.SoundFile(path) as source:count=len(source.read(out=audio))
+            if count!=info.frames or not all(np.isfinite(audio[start:start+BLOCK]).all() for start in range(0,count,BLOCK)):
+                raise ValueError(Path(path).name+': invalid audio samples')
+        except BaseException:
+            if target:_close(audio);_unlink(Path(target))
+            raise
+        return audio
     decoded=Path(str(target)+'.decoded') if target else None
     raw=np.memmap(decoded,dtype=np.float32,mode='w+',shape=(info.frames,info.channels)) if target else np.empty((info.frames,info.channels),dtype=np.float32)
     try:
@@ -38,14 +49,18 @@ def read_audio(path, target=None):
         if count!=info.frames or not all(np.isfinite(raw[start:start+BLOCK]).all() for start in range(0,count,BLOCK)):
             raise ValueError(Path(path).name+': invalid audio samples')
         audio=np.memmap(target,dtype=np.float32,mode='w+',shape=(frames,2)) if target else np.empty((frames,2),dtype=np.float32)
-        block=down*max(1,min(2048,65536//down))
-        radius=-(-10*max(up,down)//up);context=-(-radius//down)*down
-        for start in range(0,info.frames,block):
-            end=min(info.frames,start+block);first,last=max(0,start-context),min(info.frames,end+context)
-            samples=raw[first:last]
-            converted=resample_poly(samples,up,down,axis=0) if up!=down else samples
-            out_first,out_last=start*up//down,-(-end*up//down);trim=(start-first)*up//down
-            audio[out_first:out_last]=converted[trim:trim+out_last-out_first]  # mono broadcasts to both channels
+        if up==down:
+            for start in range(0,info.frames,BLOCK):
+                audio[start:start+BLOCK]=raw[start:start+BLOCK]  # mono broadcasts to both channels
+        else:
+            block=down*max(1,262144//down)
+            radius=-(-10*max(up,down)//up);context=-(-radius//down)*down
+            window=firwin(2*10*max(up,down)+1,1.0/max(up,down),window=('kaiser',5.0)).astype(np.float32)
+            for start in range(0,info.frames,block):
+                end=min(info.frames,start+block);first,last=max(0,start-context),min(info.frames,end+context)
+                converted=resample_poly(raw[first:last],up,down,axis=0,window=window)
+                out_first,out_last=start*up//down,-(-end*up//down);trim=(start-first)*up//down
+                audio[out_first:out_last]=converted[trim:trim+out_last-out_first]  # mono broadcasts to both channels
     finally:
         if decoded:_close(raw);_unlink(decoded)
     return audio
