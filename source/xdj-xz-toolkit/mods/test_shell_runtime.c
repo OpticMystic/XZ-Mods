@@ -1336,14 +1336,17 @@ static void extra_decks(void) {
   l.index=1;memset(&d,0,sizeof d);
   o=xz_shrt_ts_jog(&d,&l,100,100,6000);assert(!o.swallow);        /* not held: stock's jog */
   o=xz_shrt_ts_key(&d,&l,0,1,6000);assert(!o.swallow);             /* TRACK SEARCH back held (once: stock) */
-  o=xz_shrt_ts_jog(&d,&l,50,100,6010);assert(o.swallow&&o.act==XZ_SHRT_TS_NONE);
-  o=xz_shrt_ts_jog(&d,&l,250,100,6020);assert(o.act==XZ_SHRT_TS_STEP&&o.row==5);  /* 3 steps: 2, 4 (3 has no id), 5 */
+  o=xz_shrt_ts_jog(&d,&l,50,100,6010);assert(o.swallow&&o.act==XZ_SHRT_TS_NONE&&o.release); /* stock lets go of it, once */
+  o=xz_shrt_ts_jog(&d,&l,250,100,6020);assert(o.act==XZ_SHRT_TS_STEP&&o.row==5&&!o.release);  /* 3 steps: 2, 4 (3 has no id), 5 */
   assert(!xz_shrt_ts_tick(&d,6020+XZ_SHRT_TS_SETTLE_MS-1).act);
   o=xz_shrt_ts_tick(&d,6020+XZ_SHRT_TS_SETTLE_MS);assert(o.act==XZ_SHRT_TS_LOAD&&o.row==5);
   o=xz_shrt_ts_jog(&d,&l,-200,100,7000);assert(o.act==XZ_SHRT_TS_STEP&&o.row==0);
   o=xz_shrt_ts_jog(&d,&l,-100,100,7010);assert(o.act==XZ_SHRT_TS_START);
-  o=xz_shrt_ts_key(&d,&l,0,0,7020);assert(o.act==XZ_SHRT_TS_LOAD&&o.row==0&&!o.swallow);
+  o=xz_shrt_ts_key(&d,&l,0,0,7020);assert(o.act==XZ_SHRT_TS_LOAD&&o.row==0&&o.swallow); /* stock had its release */
   o=xz_shrt_ts_jog(&d,&l,500,100,7030);assert(!o.swallow);         /* released: stock's jog again */
+  /* Forward held: stock never saw the press, so there is nothing for it to let go of. */
+  l.index=1;o=xz_shrt_ts_key(&d,&l,1,1,7100);assert(o.swallow);l.index=2;o=xz_shrt_ts_jog(&d,&l,100,100,7110);assert(o.swallow&&o.row==4&&!o.release);
+  o=xz_shrt_ts_key(&d,&l,1,0,7120);assert(o.swallow&&o.act==XZ_SHRT_TS_LOAD&&o.row==4);
   /* Not MODERN's track (list unknown): stock's own TRACK SEARCH for every press and the jog. */
   l.known=0;o=xz_shrt_ts_key(&d,&l,1,1,8000);assert(!o.swallow&&o.act==XZ_SHRT_TS_NONE);
   o=xz_shrt_ts_jog(&d,&l,500,100,8010);assert(!o.swallow);xz_shrt_ts_key(&d,&l,1,0,8020);

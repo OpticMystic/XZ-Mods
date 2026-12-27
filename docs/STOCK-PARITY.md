@@ -38,7 +38,7 @@ Every input path was checked:
 | I6 | MASTER TEMPO while KEY SYNC is engaged | `ui_runtime.c:1340-1360` | That one press ends KEY SYNC instead of toggling Master Tempo; otherwise stock. |
 | I7 | Gate cue / smart cue | `runtime.c:654`, `cue/` | Off by default (`runtime.c:691`). |
 | I8 | MODERN shell: every browse-section key, the rotary selector and the whole touch screen | `shell_runtime_core.c:16-37`, `shell_runtime.c:3553` | See section 5. LOAD on the play screen is inert (`shell/shell.c:445`). |
-| I9 | TRACK SEARCH (GLOBAL key path) | `deck_select.c:400-406` | Passes on a stock side. Super Fast Track Search still fails on the unit: diagnosis pending (controls). |
+| I9 | TRACK SEARCH (GLOBAL key path) | `deck_select.c:400-406` | On a stock side it goes to MODERN's list for a track MODERN loaded from one (`ui_runtime.c` key hook, `xz_shell_runtime_track_search`), else to stock. Super Fast Track Search: cause found and fixed, unit check pending (D6). |
 | I10 | REKORDBOX button | `settings.c:19` `.rekordbox_press=XZ_REKORDBOX_INTERFACE`, `shell_runtime_core.c:94-104` | Press switches MODERN/CLASSIC by default; the stock action (rekordbox EXPORT library over LINK Export) is on SHIFT + REKORDBOX (`.rekordbox_shift=XZ_REKORDBOX_STOCK`). |
 | I11 | Native hooks that keep stock behaviour | USB STOP / unload / record-complete (`ram/removal.c:148-156`), load and track info from RAM (`ram/presentation.c:163-173`), stem audio (`audio/runtime.c:1023-1025`), CLASSIC skins (`ui/native_skin_runtime.c:506-513`), lamps (`ui/native_led.c:382`), jog LCD (`jog_display_runtime.c:881`), SYNC with decks 3/4 (`sync_link_runtime.c:1040-1055`) | Each keeps the stock result for decks 1/2 by design; covered by the passes that built them. |
 
@@ -51,7 +51,7 @@ Every input path was checked:
 | D3 | SEARCH scan held | 40 | works | works (4x, speed provisional) | n/a | `extra_player.c:3274-3291`, EXTRA_DECKS.md | M |
 | D4 | **Super Fast Search** (SEARCH held + jog) | 41 | works (untouched) | implemented, unit check pending: the jog scans in its own direction at 4x to 8x by its speed; a still jog returns to normal play; SEARCH released ends it (was: the jog bent the speed) | n/a | `extra_player.c` `fast_search_turn`, `test_extra_player.c` `test_super_fast_search` | H |
 | D5 | TRACK SEARCH: next track / start of track / twice: previous | 40 | works | works (twice window 500 ms provisional) | n/a | `extra_player.c:3099-3137` | H |
-| D6 | **Super Fast Track Search** (TRACK SEARCH held + jog) | 41 | **broken** after a MODERN load (probable cause: MODERN loads by track id, message 0x40e, so stock has no list position to step; works after a CLASSIC load; needs the unit check in the controls report, section 1) | implemented, unit check pending: the jog steps through the saved order and the deck loads the track it stops on, or the one reached when TRACK SEARCH is released (was: missing) | n/a | controls report; `extra_player.c` `track_search_turn`, `deck_select.c:404-412`, `test_extra_player.c` `test_super_fast_track_search` | M |
+| D6 | **Super Fast Track Search** (TRACK SEARCH held + jog) | 41 | implemented, unit check pending (was: broken after a MODERN load). A load by id (message 0x40e) gives stock no list position, so the mods step MODERN's own list; that was in place, but its load never came while TRACK SEARCH back was held: the mods passed that press to stock, and stock refuses every load by id during a track operation (`Total_Main_CheckLoadExec` 0xbe03c, `Pub_Total_GetTrackSearchOpe` 0xa947c) and starts the current track again every 500, then 100 ms (`PnlCom_RcvTrackSearchSt_Rept` 0xc770c). Now the first jog turn ends the hold for stock, and the load waits until stock's track search is idle (at most 2 s). One hold also lasts through a slow load, a playing deck plays on, and a load stock refuses (LOAD LOCK on a playing deck, which stock's own track search does not check) leaves the list where the deck is. After a CLASSIC load stock's own works | implemented, unit check pending: the jog steps through the saved order and the deck loads the track it stops on, or the one reached when TRACK SEARCH is released (was: missing) | n/a | decks 1/2: `shell_runtime.c` `xz_shell_runtime_track_search`, `ts_stock_busy`, `shell_runtime_core.c` `xz_shrt_ts_jog`, `ui_runtime.c` `stock_track_back_up`, `tests/verify_track_search.py`; decks 3/4: `extra_player.c` `track_search_turn`, `deck_select.c:404-412`, `test_extra_player.c` `test_super_fast_track_search` | M |
 | D7 | Tempo slider, 0.02/0.05/0.5 % steps | 41-42 | works | works | works | EXTRA_DECKS.md TEMPO RANGE | H |
 | D8 | TEMPO range ±6/10/16/WIDE; WIDE -100 % stops | 42 | works | works | works | `extra_player.c:3152-3163` | H |
 | D9 | MASTER TEMPO; kept after power off | 42 | works (I6) | partly: works, not kept after power off | works | `extra_player.c:3221-3234`; no persistence found | M |
@@ -241,13 +241,15 @@ waits for a decision.
    on tracks without stems. Owner: whether a stem track should keep stem pads on HOT CUE A-D by default.]
 2. **Loading while another deck plays** starts at the playing position, playing, with SYNC (D52). [Unit: the
    controls report traces it to MODERN loading decks 1/2 with message 0x40e (stock's duplicate load); its unit
-   check separates the causes. The same root probably breaks Super Fast Track Search on decks 1/2 (D6) and may
-   skip stock's hot-cue bank request (D38).]
+   check separates the causes. The same root may skip stock's hot-cue bank request (D38). Super Fast Track Search
+   on decks 1/2 (D6) had its own cause, see 5.]
 3. **Needle search on decks 1/2 in MODERN** (D46, S13). [Implemented: MODERN's SEEK runs stock's own
    0x4128 handler. Decks 3/4 follow LOCK/UNLOCK. Unit: touch the overview with LOCK while a playing deck's platter is
    held in VINYL mode, and let go of the screen before the platter.]
 4. **Beat jump and deck 3/4 SYNC** (D41, D47). [Implemented: deck 3/4 jumps land on the beat. Unit: U-T1 to U-T4.]
-5. **Super Fast Track Search** (D6). [Implemented on decks 3/4. Decks 1/2: unit, see 2.]
+5. **Super Fast Track Search** (D6). [Implemented on all four decks. Unit: on decks 1/2 after a MODERN load, hold
+   TRACK SEARCH back and turn the jog, stop with the key still held, then again and let go; the same with TRACK
+   SEARCH forward, with the deck paused and playing.]
 6. **HOT CUE AUTO LOAD** (D38). [Decks 3/4 follow it, stock default included (owner, 2026-11-23): implemented.
    Decks 1/2: the stem-pad cause is fixed; the load-path check needs the unit.]
 7. **Track rating edit in MODERN** (S7). [Unit: needs stock's rating writer (`RatingEditEnter` / `RatingParamEnter`)
@@ -284,6 +286,7 @@ yet. What to try on the unit for each: `C:\xzb\fb1123\parity-REPORT.md`.
 | NEEDLE LOCK on decks 3/4 follows UTILITY (D46) | implemented, unit check pending | `72e7a9ac` |
 | Super Fast Search on decks 3/4 (D4) | implemented, unit check pending | `3fe39a4e` |
 | Super Fast Track Search on decks 3/4 (D6) | implemented, unit check pending | `3fe39a4e` |
+| Super Fast Track Search on decks 1/2 after a MODERN load (D6) | implemented, unit check pending | `fix/modern-super-fast-search` |
 | Hot cues A-D on decks 1/2 for tracks without stems (I2, D35-D39) | implemented, unit check pending | `895ddb41` |
 | Deck 3/4 jump landing: BEAT JUMP, hot cue recall, loop exit, RELOOP/EXIT, SLIP return keep the beat (D41, D47; timing report's patch) | implemented, unit check pending | `2d3fefaf` |
 | AUTO PLAY MODE on decks 3/4 (D57) | implemented, unit check pending | `e884071f` |

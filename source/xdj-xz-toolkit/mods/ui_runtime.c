@@ -2415,6 +2415,16 @@ static int rekordbox_run_locked(int action);
    MODS stay the way out (owner 2026-10-29: "stuck in classic mode view"). Its stock job, and SHIFT's by default,
    still goes to the player. Decided at the press; the rest of that contact follows it. 1 = the key is taken. */
 static int rekordbox_window_contact;
+/* Stock's TRACK SEARCH back goes up now, with the DJ's finger still on it (shell_runtime.h xz_shrt_ts_*). IKeyManager::sendKey
+   (0x2ea3f8) sends every key as the same object, filled in anew: code +8, operation +11 (low nibble), value +12, speed +16 and
+   position +20. This jog turn's object is filled in the same way, given to stock's onKey, and put back. */
+static void stock_track_back_up(void *self,void *input){
+    unsigned char *key=input,was[24];uint16_t code=0x4213;
+    memcpy(was+8,key+8,16);
+    memcpy(key+8,&code,2);key[11]=(unsigned char)((key[11]&0xf0u)|2u);memset(key+12,0,12);
+    stock_global_key(self,input);
+    memcpy(key+8,was+8,16);
+}
 static int rekordbox_over_window(const void *input){
     if(!input||!__atomic_load_n(&started,__ATOMIC_ACQUIRE))return 0;
     uint16_t key;memcpy(&key,(const unsigned char *)input+8,2);
@@ -2480,7 +2490,9 @@ static void menu_back_key_hook(void *self,const void *input){
     /* TRACK SEARCH (and its jog) on DECK 1/2 over MODERN's list, for a track MODERN loaded from a list. */
     if(!off&&input&&channel>=1&&channel<=2&&(key==0x4212||key==0x4213||key==0x4305)&&xz_shell_runtime_track_search){
         int32_t delta=0;if(key==0x4305)memcpy(&delta,(const unsigned char *)input+12,4);
-        if(xz_shell_runtime_track_search(key,channel,operation,delta))return;
+        int taken=xz_shell_runtime_track_search(key,channel,operation,delta);
+        if(taken==XZ_SHELL_TS_TAKEN_RELEASE&&stock_global_key)stock_track_back_up(self,(void *)(uintptr_t)input);
+        if(taken)return;
     }
     /* REKORDBOX: decided once, here at the press (SHIFT read now), for both the shell and the handler hook. */
     int rekordbox_press=input&&key==REKORDBOX_KEY_CODE&&operation==0&&__atomic_load_n(&started,__ATOMIC_ACQUIRE);

@@ -55,7 +55,9 @@ void xz_shell_runtime_stop(void);
 /* The shell runs only in the MODERN interface: starts it (thread, USB scan) on MODERN, stops it on
    CLASSIC. The stop happens off the caller's thread; drawing ends at once. Safe under the UI lock. */
 int xz_shell_runtime_follow_interface(int modern);
-/* ui_runtime.c's key hook: TRACK SEARCH 0x4212/0x4213 and the jog 0x4305 of a side driving DECK 1/2. 1 = taken. */
+/* ui_runtime.c's key hook: TRACK SEARCH 0x4212/0x4213 and the jog 0x4305 of a side driving DECK 1/2. 0 = stock's, 1 = taken,
+   XZ_SHELL_TS_TAKEN_RELEASE = taken, and stock must now get the release of the TRACK SEARCH back (0x4213) it saw pressed. */
+#define XZ_SHELL_TS_TAKEN_RELEASE 2
 int xz_shell_runtime_track_search(uint16_t code, unsigned channel, unsigned op, int32_t delta);
 /* Lock-free: the shell owns the screen now. */
 int xz_shell_runtime_owns(void);
@@ -224,13 +226,17 @@ int xz_shrt_on_air(uint32_t state, int deck, int display);
    list for a load by id (its track count comes from its database for a list load only). Forward loads the next
    row; back goes to stock (the start of the current track) and pressed twice within XZ_SHRT_TS_PREV_MS loads the
    previous row; held, the jog moves one row per step_ticks and the row it rests on (XZ_SHRT_TS_SETTLE_MS) or the
-   one reached at the release loads. Rows with id 0 are skipped, as on decks 3/4. */
+   one reached at the release loads. Rows with id 0 are skipped, as on decks 3/4.
+   Stock saw TRACK SEARCH back pressed. While it is held stock refuses every load by id ("no LOAD during a track
+   operation", Total_Main_CheckLoadExec 0xbe03c, Pub_Total_GetTrackSearchOpe 0xa947c) and starts the current track again
+   every 500, then 100 ms (PnlCom_RcvTrackSearchSt_Rept 0xc770c). So the first jog turn ends that hold for stock
+   (release = 1), and the key's own release is swallowed later. */
 #define XZ_SHRT_TS_PREV_MS 500u
 #define XZ_SHRT_TS_SETTLE_MS 400u
 struct xz_shrt_ts_list { int known; uint32_t index, count; uint32_t (*id)(const void *ctx, uint32_t row); const void *ctx; };
 struct xz_shrt_ts_deck { int held, swallowed, pending, prev_known; int32_t ticks; uint32_t target, at, prev_at; };
 enum xz_shrt_ts_do { XZ_SHRT_TS_NONE, XZ_SHRT_TS_LOAD, XZ_SHRT_TS_END, XZ_SHRT_TS_START, XZ_SHRT_TS_STEP };
-struct xz_shrt_ts_out { int swallow; enum xz_shrt_ts_do act; uint32_t row; };
+struct xz_shrt_ts_out { int swallow; enum xz_shrt_ts_do act; uint32_t row; int release; };
 /* A TRACK SEARCH press or release (next: forward key). */
 struct xz_shrt_ts_out xz_shrt_ts_key(struct xz_shrt_ts_deck *, const struct xz_shrt_ts_list *, int next, int pressed, uint32_t now);
 /* A jog turn on that side (signed ticks): swallowed while TRACK SEARCH is held over a known list. */
