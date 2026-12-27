@@ -5,12 +5,15 @@
 # It replaces the player and puts everything back when the new one does not prove itself:
 #   the new player writes its pid to "healthy" once its port is open and its interface thread answered (dev_bridge.c,
 #   probe), within HEALTH_S (IMAGE_S for an image, whose loader works first); after that it must live SETTLE_S more.
+# Whatever stops it in the middle, the lines at the end of this file notice, write it down and get a player running.
+# Its standard output and error are the reload log.
 # gen_dev_bridge_reload.py turns this file into dev_bridge_reload.h, with the loader's own functions for the stick
 # notices and the Pro DJ Link registry in place of the @...@ line.
+DIR="$XZ_ROOT/dev/shm/xz-dev-bridge"
+echo $$ > "$DIR/pending"   # the sign of life dev_bridge.c waits for, so it comes first
 KIND="$1"; OLD_PID="$2"; USB="$3"; ID="$4"
 shift 4
 export PATH="$XZ_ROOT/usr/sbin:$XZ_ROOT/usr/bin:$XZ_ROOT/sbin:$XZ_ROOT/bin:$PATH"
-DIR="$XZ_ROOT/dev/shm/xz-dev-bridge"
 STICK="$XZ_ROOT$USB"
 LOG="$DIR/reload.log"
 SESSION="$STICK/XZ_RUNTIME/session.txt"
@@ -26,11 +29,9 @@ export EDB_BIN="$XZ_ROOT/usr/bin"
 SHORT_SLEEP_MODE=int
 if usleep 10000 2>/dev/null; then SHORT_SLEEP_MODE=usleep; elif sleep 0.01 2>/dev/null; then SHORT_SLEEP_MODE=float; fi
 
-echo $$ > "$DIR/pending"
-: > "$LOG"
-cd / || exit 1
+cd /
 trap 'rm -f "$DIR/pending"' 0
-trap 'exit 1' 1 2 15
+trap : 1 2 15   # not ignored, which the player would inherit: it is the part below that ends, and this one that tidies up
 
 log() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$LOG" 2>/dev/null
@@ -158,14 +159,28 @@ rollback() { # <function> [arguments of rbp ...]
     exit 1
 }
 
+# Puts the file of before back; nothing to do when the new one never got its place.
+restore() {
+    if [ "$KIND" = library ]; then
+        [ ! -f "$DIR/previous.so" ] || mv -f "$DIR/previous.so" "$MODS_RAM"
+    elif [ -f "$DIR/image-replaced" ]; then
+        cp "$IMAGE.xzdev-prev" "$IMAGE.xzdev-new" && sync && mv -f "$IMAGE.xzdev-new" "$IMAGE" && sync
+    fi || log "the previous file could not be put back"
+    rm -f "$DIR/image-replaced"
+}
+
+replace() { # [arguments of rbp ...]
+log "supervisor $$ replaces the player ($KIND)"
 result running "replacing the player"
+rm -f "$DIR/previous.so" "$DIR/previous.part" "$DIR/image-replaced"
 sleep 1   # the reply to the client is on its way
 case "$KIND" in
 library)
-    cp "$MODS_RAM" "$DIR/previous.so" && chmod 755 "$DIR/next.so" && mv -f "$DIR/next.so" "$MODS_RAM" ||
-        { result failed "the library could not be put in place; the player was not touched"; exit 1; }
+    cp "$MODS_RAM" "$DIR/previous.part" && chmod 755 "$DIR/previous.part" "$DIR/next.so" && mv -f "$DIR/previous.part" "$DIR/previous.so" &&
+        mv -f "$DIR/next.so" "$MODS_RAM" ||
+        { rm -f "$DIR/previous.part" "$DIR/previous.so"; result failed "the library could not be put in place; the player was not touched"; exit 1; }
     if ! run_library "$@"; then
-        cp "$DIR/previous.so" "$DIR/next.so" && chmod 755 "$DIR/next.so" && mv -f "$DIR/next.so" "$MODS_RAM"
+        restore
         rollback run_library "$@"
     fi
     rm -f "$DIR/previous.so"
@@ -173,12 +188,13 @@ library)
     ;;
 image)
     # There is a complete autoexec.bin on the stick at every moment: a copy first, then one rename.
-    cp "$IMAGE" "$IMAGE.xzdev-prev" && sync && mv -f "$IMAGE.xzdev-new" "$IMAGE" && sync ||
+    cp "$IMAGE" "$IMAGE.xzdev-prev" && sync && : > "$DIR/image-replaced" && mv -f "$IMAGE.xzdev-new" "$IMAGE" && sync ||
         { result failed "the image could not be put in place; the player was not touched"; exit 1; }
     if ! run_image "$@"; then
-        cp "$IMAGE.xzdev-prev" "$IMAGE.xzdev-new" && sync && mv -f "$IMAGE.xzdev-new" "$IMAGE" && sync
+        restore
         rollback run_image "$@"
     fi
+    rm -f "$DIR/image-replaced"
     result ok "the uploaded image runs; the one before it is autoexec.bin.xzdev-prev on the stick"
     ;;
 *)
@@ -186,3 +202,19 @@ image)
     exit 1
     ;;
 esac
+}
+
+# In a process of its own, so that this one is left when it is killed, runs out of memory or stops at an error.
+( replace "$@" )
+status=$?
+case "$(cat "$DIR/result.json" 2>/dev/null)" in
+*'"state":"ok"'*|*'"state":"rolled-back"'*|*'"state":"failed"'*) exit "$status" ;;
+esac
+log "the reload was cut off with status $status"
+if live_player; then
+    result failed "the reload was cut off; the player that runs was left alone, power-cycle the unit"
+else
+    restore
+    ( rollback "run_$KIND" "$@" )
+fi
+exit 1

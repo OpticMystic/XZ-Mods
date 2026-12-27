@@ -6,10 +6,13 @@
 #include "../bench_keys.h"
 #include "../dev_bridge.h"
 #include "../runtime.h"
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/fb.h>
 #include <pthread.h>
+#include <signal.h>
+#include <spawn.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -64,6 +67,35 @@ EXPORT int ioctl(int fd, unsigned long request, ...) {
         return 0;
     }
     return (int)syscall(SYS_ioctl, fd, request, argument);
+}
+
+/* posix_spawn and sigfillset as the unit's glibc 2.13 has them (__spawni at 0xb4444 of its libc-2.13.so): the child walks
+ * the signals 1 to 65 of the default set and ends with 127 when sigaction refuses one, sigfillset sets number 65 too,
+ * and the caller gets 0 and a pid whatever happens in the child. A newer host does neither, and hid that the
+ * supervisor never ran on the unit. "no-shell" makes every child end before exec. */
+EXPORT int sigfillset(sigset_t *set) {
+    memset(set, 0xff, sizeof *set);
+    sigdelset(set, 32); sigdelset(set, 33);
+    return 0;
+}
+EXPORT int posix_spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *actions, const posix_spawnattr_t *attributes,
+                       char *const argv[], char *const environment[]) {
+    static int (*real)(pid_t *, const char *, const posix_spawn_file_actions_t *, const posix_spawnattr_t *, char *const[], char *const[]);
+    sigset_t set;
+    short flags = 0;
+    int refused = flag("no-shell");
+    if (!real) *(void **)&real = dlsym(RTLD_NEXT, "posix_spawn");
+    if (attributes) { posix_spawnattr_getflags(attributes, &flags); posix_spawnattr_getsigdefault(attributes, &set); }
+    if (flags & POSIX_SPAWN_SETSIGDEF)
+        for (unsigned number = 1; number <= 65; number++) {
+            unsigned char byte = ((unsigned char *)&set)[(number - 1) / 8];
+            if (byte >> ((number - 1) % 8) & 1 && (number == SIGKILL || number == SIGSTOP || number == 32 || number == 33 || number == 65)) refused = 1;
+        }
+    if (!refused && !real(pid, path, actions, attributes, argv, environment)) return 0;
+    pid_t child = fork();
+    if (!child) _exit(127);
+    *pid = child;
+    return 0;
 }
 
 int xz_ui_runtime_dev_touch(int down, unsigned x, unsigned y) {

@@ -5,13 +5,15 @@
   off        no token, or a bad one: the process makes no socket and no thread, ever
   auth       a wrong token gets nothing, on any command; other interfaces and subnets are not served
   commands   screen, keys, jog, touch, logs, recordings, status
-  reload     library and image: upload, restart, and the way back from every kind of bad build
+  reload     library and image: upload, restart, and the way back from every kind of bad build; the stand-in's
+             posix_spawn behaves as the unit's glibc 2.13 (test_dev_bridge_player.c)
   mutants    each guard and feature is broken in a copy of the sources, and the test named for it must fail
 
 Usage: python verify_dev_bridge.py [--skip-mutants] [--library libxz-mods-development.so] [TEST ...]
 """
 import argparse
 import concurrent.futures
+import contextlib
 import hashlib
 import importlib.util
 import io
@@ -104,12 +106,18 @@ def free_port():
         return s.getsockname()[1]
 
 
+def ignores():
+    """A player that ignores signals its successor must not. Without SIGCHLD nobody can wait for a child's status."""
+    for number in (signal.SIGHUP, signal.SIGUSR1, signal.SIGCHLD):
+        signal.signal(number, signal.SIG_IGN)
+
+
 class Unit:
     """A unit's file system in a folder, and the player running in it."""
 
-    def __init__(self, token=TOKEN, kind='shell', build='base', interface='lo', health=6, usb='/' + STICK):
+    def __init__(self, token=TOKEN, kind='shell', build='base', interface='lo', health=6, usb='/' + STICK, deaf=False):
         self.root = Path(tempfile.mkdtemp(prefix='unit-', dir=folder))
-        self.port, self.kind, self.process = free_port(), kind, None
+        self.port, self.kind, self.process, self.deaf = free_port(), kind, None, deaf
         for name in ('dev/shm', 'root/pdj', 'tmp', 'usr/bin', 'usr/local/pdj', f'{STICK}/VJTOOLS', f'{STICK}/XZ_RUNTIME', f'{STICK}/PIONEER REC'):
             (self.root / name).mkdir(parents=True)
         for name, text in TOOLS.items():
@@ -140,7 +148,7 @@ class Unit:
         device = os.open(self.root / 'stock-device', os.O_CREAT | os.O_RDWR)
         os.set_inheritable(device, True)
         fixed = ['setarch', '-R'] if self.kind == 'tsan' else []
-        self.process = subprocess.Popen([*fixed, './rbp', '-r', '-h two words'], cwd=self.root / 'root/pdj', env=env, pass_fds=[device],
+        self.process = subprocess.Popen([*fixed, './rbp', '-r', '-h two words'], cwd=self.root / 'root/pdj', env=env, pass_fds=[device], preexec_fn=ignores if self.deaf else None,
                                         stdout=subprocess.DEVNULL, stderr=open(self.root / 'stderr', 'wb'))
         os.close(device)
         self.wait(lambda: 'start ' in self.text('calls.log') or self.process.poll() is not None, 'the player to start')
@@ -446,10 +454,13 @@ class Commands(Case):
         with u.bridge() as b:
             for name in ('/etc/passwd', '../session', 'session/', 'dev-bridge.token', 'rec:usb1/sda1/secret.txt', 'rec:usb1/sda1/../VJTOOLS/dev-bridge.token',
                          'rec:usb1/../sda1/REC001.WAV', 'rec:usb3/sda1/REC001.WAV', 'rec:usb1/sda1/RECTMP.WAV', 'rec:usb1/sda1/', 'rec:usb1/' + 'a' * 60 + '/REC001.WAV',
-                         'session\0', 'rec:usb1//REC001.WAV'):
+                         'rec:usb1/sda1/secret.xztel', 'rec:usb1/sda1/REC001.xztel.txt', 'rec:usb1/sda1/REC001.WAV.xztel', 'rec:usb1/sda1/REC.xztel',
+                         'rec:usb1/sda1/../REC001.xztel', 'session\0', 'rec:usb1//REC001.WAV'):
                 with self.subTest(name=name):
                     self.refused(-22, b.get, name, io.BytesIO())
-            self.refused(-40, b.get, 'rec:usb1/sda1/REC001.WAV', io.BytesIO())
+            (u.stick / 'PIONEER REC/REC001.xztel').symlink_to(u.stick / 'VJTOOLS/dev-bridge.token')
+            for name in ('REC001.WAV', 'REC001.xztel'):
+                self.refused(-40, b.get, 'rec:usb1/sda1/' + name, io.BytesIO())
             self.assertEqual(b.files(), [])
 
     def test_recordings(self):
@@ -472,6 +483,40 @@ class Commands(Case):
         self.assertEqual([h['ms'] for h in report['holes']], [6.8])
         self.assertEqual((u.root / 'got/REC002.WAV').read_bytes(), bad.read_bytes())
         self.assertFalse(list((u.root / 'got').glob('*.part')))
+
+    def test_sidecar(self):
+        """RECnnn.xztel is listed and served by name; the newest recording, --all and --check stay about sound."""
+        u = self.on()
+        sound, beside = u.stick / 'PIONEER REC/REC014.WAV', u.stick / 'PIONEER REC/REC014.xztel'
+        recording(sound)
+        beside.write_bytes(bytes(range(256)) * 700)
+        (u.stick / 'PIONEER REC/REC015.xztel').write_bytes(b'alone')
+        listed = json.loads(u.client('--json', 'download-rec', '--list').stdout)
+        self.assertEqual([f['name'].rsplit('/', 1)[1] for f in listed], ['REC014.WAV', 'REC014.xztel', 'REC015.xztel'])
+        for options in ((), ('--all',)):
+            done = u.client('--json', 'download-rec', '--check', '-o', 'got', *options)
+            self.assertEqual((done.returncode, [r['file'] for r in json.loads(done.stdout)]), (0, ['got/REC014.WAV']), done.stderr)
+        done = u.client('download-rec', 'rec014.xztel', '--check', '-o', 'got')
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, b'got/REC014.xztel'), done.stderr)
+        self.assertEqual((u.root / 'got/REC014.xztel').read_bytes(), beside.read_bytes())
+
+    def test_newest_recording(self):
+        """By number. The unit's clock starts at the same time at every power-on, so REC006 of a long evening can look
+        newer than REC012 of the next."""
+        u = self.on()
+        other = u.root / 'media/usb2/sdb1/PIONEER REC'
+        other.mkdir(parents=True)
+        for path, modified in ((u.stick / 'PIONEER REC/REC006.WAV', 9000), (u.stick / 'PIONEER REC/REC012.WAV', 1000),
+                               (other / 'rec012.wav', 2000), (other / 'REC009.WAV', 8000)):
+            path.write_bytes(str(path).encode())
+            os.utime(path, (modified, modified))
+        done = u.client('--json', 'download-rec', '-o', 'got')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([p.read_bytes() for p in (u.root / 'got').iterdir()], [str(other / 'rec012.wav').encode()])
+        (other / 'rec012.wav').unlink()
+        self.assertEqual(json.loads(u.client('--json', 'download-rec', '-o', 'got').stdout)[0]['file'], 'got/REC012.WAV')
+        listed = json.loads(u.client('--json', 'download-rec', '--list').stdout)
+        self.assertEqual([f['name'].rsplit('/', 1)[1] for f in listed], ['REC006.WAV', 'REC009.WAV', 'REC012.WAV'])
 
     def test_self_test(self):
         u = self.on()
@@ -555,6 +600,26 @@ class Ears(unittest.TestCase):
         r = self.check(repeat=64 * 700)
         self.assertEqual((r['ok'], len(r['repeats'])), (False, 1), r)
 
+    def test_installed_alone(self):
+        """The one file, copied to a folder of its own, still checks recordings."""
+        with tempfile.TemporaryDirectory(dir=folder) as place:
+            place = Path(place)
+            (place / 'bin').mkdir()
+            shutil.copy2(CLIENT, place / 'bin')
+            recording(place / 'good.wav')
+            recording(place / 'bad.wav', repeat=64 * 700)
+            for name, code, word in (('good.wav', 0, b' 0 repeats'), ('bad.wav', 1, b' 1 repeats')):
+                done = subprocess.run([sys.executable, '-I', str(place / 'bin' / CLIENT.name), 'check-rec', name], capture_output=True, cwd=place)
+                self.assertEqual((done.returncode, word in done.stdout), (code, True), done.stderr + done.stdout)
+
+    def test_same_as_check_recording_gaps(self):
+        import inspect
+        import check_recording_gaps as original
+        for name in ('frames', 'gaps'):
+            self.assertEqual(inspect.getsource(getattr(hw, name)), inspect.getsource(getattr(original, name)))
+        for name in ('RING', 'BLOCK', 'LOOP', 'PAGE'):
+            self.assertEqual(getattr(hw, name), getattr(original, name))
+
     def test_silence(self):
         r = self.check(level=0)
         self.assertEqual((r['ok'], r['rms_dbfs']), (False, None))
@@ -573,7 +638,7 @@ class Reload(Case):
         return s
 
     def test_library(self):
-        u = self.on()
+        u = self.on(deaf=True)
         old = u.process.pid
         done = self.upload(u, 'second')
         self.assertEqual(done.returncode, 0, done.stderr + done.stdout + u.text('dev/shm/xz-dev-bridge/reload.log').encode())
@@ -586,7 +651,8 @@ class Reload(Case):
             print('NOTE no CAP_SYS_NICE here, which the player has: its priority is not checked')
             second = second.replace('nice=10', 'nice=0')
         # As the loader starts it: same arguments, normal priority, every core, none of the old player's open files.
-        self.assertEqual(second.split(' ', 1)[1], first.split(' ', 1)[1].replace('inherited=1', 'inherited=0'))
+        self.assertEqual(second.split(' ', 1)[1], first.split(' ', 1)[1].replace('inherited=1', 'inherited=0').replace('signals=0/10201', 'signals=0/0'))
+        self.assertIn('signals=0/10201', first)
         self.assertIn('inherited=1', first)
         self.assertIn('nice=0', second)
         self.assertIn('args=-r -h two words', second)
@@ -612,6 +678,103 @@ class Reload(Case):
 
     def test_library_that_dies_after_its_first_answer(self):
         self.rolls_back(3)
+
+    def supervisor(self, u):
+        """An upload under way: the supervisor and the process of its own in which it works."""
+        with u.bridge() as b:
+            self.assertFalse(b.status()['reload_running'])
+            pid = b.apply(hw.LIBRARY, b.upload(library('mute', 2), hw.LIBRARY))['supervisor']
+        def worker():
+            for name in os.listdir('/proc'):
+                try:
+                    if name.isdigit() and Path(f'/proc/{name}/stat').read_text().rsplit(') ', 1)[1].split()[1] == str(pid):
+                        if b'reload.sh' in Path(f'/proc/{name}/cmdline').read_bytes():
+                            return int(name)
+                except OSError:
+                    pass
+        u.wait(worker, 'the supervisor to work')
+        return pid, worker()
+
+    def told(self, u, text):
+        for name in ('dev/shm/xz-dev-bridge/reload.log', STICK + '/XZ_RUNTIME/session.txt'):
+            self.assertIn(text, u.text(name))
+
+    def test_supervisor_that_never_begins(self):
+        """BUG 2 of the first live test: the child ends with 127, posix_spawn says 0, and nobody ever heard of it."""
+        u = self.on()
+        (u.root / 'no-shell').touch()
+        done = self.upload(u, 'second')
+        self.assertEqual(done.returncode, 1)
+        self.assertIn(b'before its first line (exit status 127); the player was not touched', done.stderr)
+        self.told(u, 'failed: the supervisor ended before its first line (exit status 127)')
+        s = self.running(u, 'base')
+        self.assertEqual((s['pid'], s['reload']['state']), (u.process.pid, 'failed'))
+        (u.root / 'no-shell').unlink()
+        self.assertEqual(self.upload(u, 'second').returncode, 0)      # and nothing is stuck
+        self.running(u, 'second')
+
+    def test_supervisor_that_never_begins_unseen(self):
+        """The same when the player ignores SIGCHLD."""
+        u = self.on(deaf=True)
+        (u.root / 'no-shell').touch()
+        done = self.upload(u, 'second')
+        self.assertIn(b'before its first line (exit status unknown); the player was not touched', done.stderr)
+        self.assertEqual(self.running(u, 'base')['pid'], u.process.pid)
+
+    def test_shell_errors_reach_the_log(self):
+        u = self.on()
+        (u.own / 'result.next').mkdir(parents=True)                   # the script cannot write its result
+        u.own.chmod(0o700)
+        with u.bridge() as b:
+            b.apply(hw.LIBRARY, b.upload(library('second'), hw.LIBRARY))
+        u.wait(lambda: 'result.next' in u.text('dev/shm/xz-dev-bridge/reload.log'), 'the shell\'s own message', 10)
+
+    def test_client_against_an_old_build(self):
+        """17ca62f0 answered with a supervisor's pid and then nothing: the client says so, and does not wait for minutes."""
+        class Old:
+            status = staticmethod(lambda: {'pid': 7, 'reload': None, 'reload_running': False})
+            upload = staticmethod(lambda path, kind: bytes(32))
+            apply = staticmethod(lambda kind, sha, force: {'reload': 5, 'supervisor': 8})
+            close = staticmethod(lambda: None)
+        args = hw.parser().parse_args(['ota-reload', str(library('second')), '--any-library'])
+        said, began = io.StringIO(), time.monotonic()
+        with contextlib.redirect_stderr(said):
+            self.assertEqual(args.run(Old, args), 1)
+        self.assertLess(time.monotonic() - began, 10)
+        self.assertIn('The reload never began', said.getvalue())
+
+    def test_supervisor_killed_before_it_acts(self):
+        u = self.on()
+        pid, _ = self.supervisor(u)
+        os.killpg(pid, signal.SIGKILL)                                # all of it: it has a group of its own
+        u.wait(lambda: 'cut off (signal 9)' in u.text('dev/shm/xz-dev-bridge/reload.log'), 'the player to notice, without a client')
+        self.told(u, 'failed: the supervisor was cut off')
+        s = self.running(u, 'base')
+        self.assertEqual((s['pid'], s['reload']['state'], s['reload']['kind']), (u.process.pid, 'failed', 'library'))
+
+    def test_worker_killed_without_a_player(self):
+        """The part that works dies between two players: the other part restores the previous build."""
+        u = self.on(health=20)
+        _, worker = self.supervisor(u)
+        u.wait(lambda: len(u.text('starts.log').splitlines()) == 2, 'the new player')
+        time.sleep(0.3)
+        for pid in (*u.pids(), worker):
+            os.kill(pid, signal.SIGKILL)
+        u.wait(lambda: 'rolled-back' in u.text('dev/shm/xz-dev-bridge/result.json') and not (u.own / 'pending').exists(), 'the previous build')
+        self.told(u, 'the reload was cut off with status 137')
+        self.running(u, 'base')
+        self.assertEqual(u.ram.read_bytes(), library().read_bytes())
+
+    def test_worker_killed_beside_a_player(self):
+        u = self.on(health=20)
+        _, worker = self.supervisor(u)
+        u.wait(lambda: len(u.text('starts.log').splitlines()) == 2, 'the new player')
+        time.sleep(0.3)
+        player = u.pids()
+        os.kill(worker, signal.SIGKILL)
+        u.wait(lambda: '"failed"' in u.text('dev/shm/xz-dev-bridge/result.json') and not (u.own / 'pending').exists(), 'the verdict')
+        self.told(u, 'failed: the reload was cut off; the player that runs was left alone')
+        self.assertEqual(u.pids(), player)
 
     def test_nothing_restarts_on_a_bad_upload(self):
         u = self.on()
@@ -731,6 +894,14 @@ MUTANTS = {
     'reload: no health check': ('dev_bridge_reload.sh.in', '    healthy "$HEALTH_S" || return 1\n', '', 'Reload.test_library_that_never_answers'),
     'reload: does not wait after the first answer': ('dev_bridge_reload.sh.in', 'sleep "$SETTLE_S"', 'return 0', 'Reload.test_library_that_dies_after_its_first_answer'),
     'reload: image not restored': ('dev_bridge_reload.sh.in', 'cp "$IMAGE.xzdev-prev" "$IMAGE.xzdev-new"', 'true', 'Reload.test_image_whose_player_dies'),
+    # What 17ca62f0 did. The unit's posix_spawn answers it with a child that never runs, and 0.
+    'reload: every signal in the default set': ('dev_bridge_runtime.c', 'xz_spawn_default_signals(&all);', 'sigfillset(&all); sigdelset(&all, SIGKILL); sigdelset(&all, SIGSTOP);', 'Reload.test_library'),
+    'reload: a pid counts as a start': ('dev_bridge.c', 'rc = supervisor_started(why); }', 'rc = 0; (void)supervisor_started; }', 'Reload.test_supervisor_that_never_begins'),
+    'reload: a lost status goes unnoticed': ('dev_bridge.c', 'int lost = gone < 0 && errno == ECHILD;', 'int lost = 0;', 'Reload.test_supervisor_that_never_begins_unseen'),
+    'reload: a killed supervisor goes unnoticed': ('dev_bridge.c', '(void)reload_running();                  /*', '/*', 'Reload.test_supervisor_killed_before_it_acts'),
+    'reload: nothing takes over': ('dev_bridge_reload.sh.in', '( replace "$@" )', 'replace "$@"', 'Reload.test_worker_killed_without_a_player'),
+    'reload: the shell talks to nobody': ('dev_bridge_runtime.c', 'addopen(&actions, i, log, O_WRONLY', 'addopen(&actions, i, "/dev/null", O_WRONLY', 'Reload.test_shell_errors_reach_the_log'),
+    'reload: hands its ignored signals on': ('dev_bridge_runtime.c', 'POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF | ', 'POSIX_SPAWN_SETSIGMASK | ', 'Reload.test_library'),
     'reload: hands its open files on': ('dev_bridge_runtime.c', 'rc = posix_spawn_file_actions_addclose(&actions, (int)number);', 'rc = 0;', 'Reload.test_library'),
     'reload: hands its priority on': ('dev_bridge_runtime.c', '(void)setpriority(PRIO_PROCESS, thread, 0);', '', 'Reload.test_library'),
 }
