@@ -244,7 +244,7 @@ The key readout and Key Sync are explained in [The play screen](play-screen) and
 
 ### Key match colours and key before title
 
-**KEY MATCH COLOURS** colours keys green or amber by how well they mix with the master deck, in the track list and on the play screen. Green means the key mixes with the master's key and sits within 25 cents of it. Amber means it would mix, but it is detuned by more than 25 cents. **KEY BEFORE TITLE** puts the key in front of each title in the track list. See [Browsing and loading](browse).
+**KEY MATCH COLOURS** colours keys green or amber by how well they mix with the master deck, in the track list and on the play screen. Green means the key mixes with the master's key and sits within 25 cents of it. Amber means it would mix, but it is detuned by more than 25 cents. In MODERN the whole row of a green track is lit: see [Tracks that mix with the master deck](browse#tracks-that-mix-with-the-master-deck). **KEY BEFORE TITLE** puts the key in front of each title in the track list. See [Browsing and loading](browse).
 
 ## Deck colours
 

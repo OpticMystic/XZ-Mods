@@ -262,7 +262,8 @@ void sh_deck_overview(struct xz_canvas c, struct xz_shell_rect r, const struct x
 int sh_deck_quarters(const struct xz_shell *u, const struct xz_shell_model *m, struct xz_canvas c, struct xz_shell_rect band);
 struct xz_shell_rect sh_strip_cell(const struct xz_shell_model *m, struct xz_shell_rect band, int deck);
 /* Traffic-light ink for a key against the master deck's key (shell_wave.c): green, amber or plain. With
-   no master key read it falls back to the runtime's matches_master flag. */
+   no master key read it falls back to the runtime's matches_master flag. sh_key_ink_cents is a deck's playing key
+   against the proven master; sh_key_ink a listed track's key against the lists' master (xz_shell_model.key_master). */
 enum { SH_KEY_GREEN=0x52d794, SH_KEY_AMBER=0xffbd59 };
 uint32_t sh_key_ink_cents(const struct xz_shell_model *,const char *,int,int,uint32_t);
 uint32_t sh_key_ink(const struct xz_shell_model *m, const char *key, int matches_master, uint32_t plain);

@@ -584,6 +584,28 @@ const char *xz_shell_master_key(const struct xz_shell_model *m) {
  }
  return NULL;
 }
+int xz_shell_key_master_read(const struct xz_shell_model *m, struct xz_shell_key_master *out) {
+ *out=(struct xz_shell_key_master){.deck=-1};
+ int answered=0;
+ for(int d=0;m&&d<sh_deck_count(m);d++){
+  const struct xz_shell_deck *k=&m->deck[d];
+  if(!sh_has(k,XZ_SHELL_F_MASTER))continue;
+  answered=1;
+  if(!k->master||(sh_has(k,XZ_SHELL_F_LOADED)&&!k->loaded))continue;
+  out->deck=d;
+  if(sh_has(k,XZ_SHELL_F_KEY)&&k->key&&strlen(k->key)<sizeof out->key){
+   memcpy(out->key,k->key,strlen(k->key)+1);
+   out->proven=!sh_has(k,XZ_SHELL_F_KEY_PROOF)||k->key_proof>=0;
+   out->cents=out->proven&&sh_has(k,XZ_SHELL_F_KEY_ORIGINAL)?k->key_cents:0;
+  }
+  break;
+ }
+ return answered;
+}
+static uint32_t match_ink(const char *key,int cents,const char *master,int master_cents,uint32_t plain){
+ if(xz_shell_key_match(key,master)!=XZ_SHELL_KEY_MATCH_GREEN)return plain;
+ return abs(cents-master_cents)>25?SH_KEY_AMBER:SH_KEY_GREEN;
+}
 uint32_t sh_key_ink_cents(const struct xz_shell_model *m,const char *key,int cents,int matches_master,uint32_t plain){
  if(m&&m->mods_settings_known&&!m->browse_traffic)return plain;
  const char *master=xz_shell_master_key(m);
@@ -591,15 +613,13 @@ uint32_t sh_key_ink_cents(const struct xz_shell_model *m,const char *key,int cen
  int residual=0;
  for(int d=0;d<sh_deck_count(m);d++)if(sh_has(&m->deck[d],XZ_SHELL_F_MASTER)&&m->deck[d].master&&
     sh_has(&m->deck[d],XZ_SHELL_F_KEY_ORIGINAL))residual=m->deck[d].key_cents;
- enum xz_shell_key_match match=xz_shell_key_match(key,master);
- if(match==XZ_SHELL_KEY_MATCH_GREEN&&abs(cents-residual)>25)match=XZ_SHELL_KEY_MATCH_AMBER;
- switch(match){
- case XZ_SHELL_KEY_MATCH_GREEN:return SH_KEY_GREEN;
- case XZ_SHELL_KEY_MATCH_AMBER:return SH_KEY_AMBER;
- default:return plain;
- }
+ return match_ink(key,cents,master,residual,plain);
 }
 
 uint32_t sh_key_ink(const struct xz_shell_model *m,const char *key,int matches_master,uint32_t plain){
- return sh_key_ink_cents(m,key,0,matches_master,plain);
+ if(m&&m->mods_settings_known&&!m->browse_traffic)return plain;
+ struct xz_shell_key_master read;const struct xz_shell_key_master *k=&read;
+ if(m&&m->key_master_known)k=&m->key_master;else xz_shell_key_master_read(m,&read);
+ if(!k->key[0])return matches_master?SH_GREEN:plain;
+ return match_ink(key,0,k->key,k->cents,plain);
 }

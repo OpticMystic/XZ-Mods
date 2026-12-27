@@ -437,6 +437,14 @@ int xz_shrt_extra_notice(uint32_t *seen, const struct xz_extra_decks *s, uint32_
    words as the CLASSIC banner (deck_view.h xz_deck_view_pair_notice): the notice for this refresh, or NULL.
    seen keeps the last pair and when it was looked at. The route down, a refresh gap of a second or more (the
    shell was not drawing) and any view but 2 DECKS adopt the new pair silently. */
+/* model.key_master for this refresh, after xz_shrt_extra_map: the master deck's key the track lists light compatible
+   rows against (shell.h xz_shell_key_master_read). track: each deck's loaded track, 0 unknown. One refresh can miss a
+   healthy master (its observation is older than XZ_MASTER_MAX_AGE_MS or was being written) or its playing key (a key
+   block not heard for 150 ms); the last confirmed key then stays for up to XZ_SHRT_KEY_MASTER_HOLD_MS, so the rows do
+   not blink. Another master, no master or another track on the master deck is an answer and applies at once. */
+#define XZ_SHRT_KEY_MASTER_HOLD_MS 500u /* as ui_runtime.c XZ_KEY_MASTER_HOLD_MS */
+struct xz_shrt_key_hold { int valid; uint32_t at_ms, track; struct xz_shell_key_master master; };
+void xz_shrt_key_master(struct xz_shrt_key_hold *, struct xz_shell_model *, const uint32_t track[XZ_SHELL_DECKS], uint32_t now_ms);
 struct xz_shrt_pair_seen { int valid; unsigned pair; uint32_t at_ms; };
 const char *xz_shrt_pair_notice(struct xz_shrt_pair_seen *, const struct xz_shell_model *, int deck_view, uint32_t now_ms);
 /* DECK VIEW follows the loopback cable on MODERN (shell_runtime.c cable_tick_locked runs one step per owner tick).

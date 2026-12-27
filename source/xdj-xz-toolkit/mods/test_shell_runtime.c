@@ -1261,10 +1261,53 @@ static void extra_decks(void) {
  puts("PASS four decks: snapshot mapping, route flips, capabilities, LOAD/SEEK routing, refusals, notices, active deck, row copy, columns");
 }
 
+/* The lists' master key: read from any deck, held over one missed observation, never over an answer. */
+static void key_master(void) {
+#define KNOW(d,f) m.deck[d].known|=XZ_SHELL_KNOWN(XZ_SHELL_F_##f)
+#define LOSE(d,f) m.deck[d].known&=~XZ_SHELL_KNOWN(XZ_SHELL_F_##f)
+#define STEP(at) xz_shrt_key_master(&h,&m,track,at)
+#define IS(d,k) (m.key_master_known&&m.key_master.deck==(d)&&!strcmp(m.key_master.key,k))
+ struct xz_shell_model m;struct xz_shrt_key_hold h={0};uint32_t track[XZ_SHELL_DECKS]={11,12,13,14};
+ static const char *const keys[4]={"8A","9A","3A","5B"};
+ memset(&m,0,sizeof m);m.deck_count=4;
+ for(int d=0;d<4;d++){m.deck[d].loaded=1;m.deck[d].key=keys[d];KNOW(d,LOADED);KNOW(d,KEY);KNOW(d,MASTER);}
+ STEP(1000);assert(IS(-1,""));
+ /* Every deck can be the master, and a change of master applies on the same refresh. */
+ for(int d=0;d<4;d++){for(int i=0;i<4;i++)m.deck[i].master=i==d;STEP(1000+(uint32_t)d);assert(IS(d,keys[d]));}
+ /* One late observation: map_master clears every deck's flag. The key stays, but not for ever. */
+ for(int d=0;d<4;d++){LOSE(d,MASTER);m.deck[d].master=0;}
+ STEP(1100);assert(IS(3,"5B"));STEP(1003+XZ_SHRT_KEY_MASTER_HOLD_MS-1);assert(IS(3,"5B"));
+ STEP(1003+XZ_SHRT_KEY_MASTER_HOLD_MS);assert(IS(-1,""));STEP(1700);assert(IS(-1,""));
+ /* "No master" is an answer: it clears at once. */
+ for(int d=0;d<4;d++)KNOW(d,MASTER);
+ m.deck[2].master=1;STEP(2000);assert(IS(2,"3A"));m.deck[2].master=0;STEP(2001);assert(IS(-1,""));
+ /* The key changes under the same master: the next refresh follows. */
+ m.deck[2].master=1;STEP(2100);m.deck[2].key="4A";STEP(2133);assert(IS(2,"4A"));
+ /* A playing key not heard for a moment: the proven one stays, then the track's key takes over. */
+ KNOW(2,KEY_PROOF);KNOW(2,KEY_ORIGINAL);m.deck[2].key_proof=1;m.deck[2].key_cents=12;STEP(2200);assert(IS(2,"4A")&&m.key_master.proven&&m.key_master.cents==12);
+ LOSE(2,KEY_ORIGINAL);m.deck[2].key_proof=-1;m.deck[2].key="3A";STEP(2300);assert(IS(2,"4A")&&m.key_master.cents==12);
+ STEP(2200+XZ_SHRT_KEY_MASTER_HOLD_MS);assert(IS(2,"3A")&&!m.key_master.proven&&m.key_master.cents==0);
+ /* Before the first proof there is nothing to hold: the track's key at once. */
+ memset(&h,0,sizeof h);STEP(3000);assert(IS(2,"3A")&&!m.key_master.proven);
+ /* Another track on the master deck, or the deck emptied, ends the hold. */
+ m.deck[2].key_proof=1;STEP(3100);assert(IS(2,"3A")&&m.key_master.proven);
+ track[2]=99;m.deck[2].key_proof=-1;m.deck[2].key="11B";STEP(3110);assert(IS(2,"11B"));
+ m.deck[2].key_proof=1;STEP(3200);m.deck[2].loaded=0;STEP(3210);assert(IS(-1,""));
+ /* The route going down takes decks 3 and 4 away with it. */
+ m.deck[2].loaded=1;STEP(3300);assert(IS(2,"11B"));m.deck_count=2;LOSE(0,MASTER);LOSE(1,MASTER);STEP(3310);assert(IS(-1,""));
+ /* The clock may wrap. */
+ KNOW(0,MASTER);m.deck[0].master=1;STEP(UINT32_MAX-10u);LOSE(0,MASTER);m.deck[0].master=0;STEP(20u);assert(IS(0,"8A"));
+ /* The key text is a copy. */
+ {char text[8]="8A";m.deck[0].key=text;KNOW(0,MASTER);m.deck[0].master=1;STEP(5000);text[0]='1';assert(IS(0,"8A"));}
+#undef KNOW
+#undef LOSE
+#undef STEP
+#undef IS
+}
 int main(int argc, char **argv) {
  assert(argc==2);
  fx_track_build(&track,1);
- key_table();verdicts();load_verdicts();contacts();touches();pushes();timed_holds();history_rule();on_air_rule();hand_off();playhead();commands();writable_settings();extra_decks();library(argv[1]);my_tags(argv[1]);
+ key_table();verdicts();load_verdicts();contacts();touches();pushes();timed_holds();history_rule();on_air_rule();hand_off();playhead();commands();writable_settings();extra_decks();key_master();library(argv[1]);my_tags(argv[1]);
  puts("PASS shell runtime");
  return 0;
 }

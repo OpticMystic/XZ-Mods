@@ -24,7 +24,7 @@ The TRACK category of USB1, sorted by title, with PREVIEW on and a row touched.
 8 @ 230,131 Played | A green note marks a track you have played.
 9 @ 630,212 On a deck | A blue number says the track is loaded on that deck.
 10 @ 600,306 LOAD | Appears on the row you touched. Tap 1 or 2 to load the track on that deck.
-11 @ 785,306 Key colour | Green or amber means the key mixes with the master deck's key.
+11 @ 785,306 Key colour | A row lit green mixes with the master deck's key. An amber key would mix, but it is out of tune with the master.
 12 @ 110,418 Deck strip | Both decks' time, overview, tempo, key and BPM stay in view while you browse.
 ```
 
@@ -63,6 +63,24 @@ modern:browse-deck2-not-loaded Deck 2 empty in the deck strip
 
 The preview column starts hidden. One tap on **PREVIEW** shows it, and XZ Mods remembers your choice on the USB (`browse_preview`). PREVIEW is touch only.
 
+### Tracks that mix with the master deck {modern}
+
+Rows light up green when the track mixes with the key the master deck plays now: a green edge, a green background and a green key. Track lists, playlists, the tag list and search results all do it.
+
+| Master plays | Green rows |
+|---|---|
+| 8A (Am) | 8A (Am), 7A (Dm), 9A (Em) and 8B (C) |
+| 12B (E) | 12B (E), 11B (A), 1B (B) and 12A (Dbm) |
+
+- The rule is the same key, one step either way on the key wheel, or the relative major or minor. It works the same whether your keys are written as numbers or as letters.
+- Any deck can be the master, decks 3 and 4 included. The list follows when the master moves to another deck, or when its key changes with a new track, a key shift or the tempo with MASTER TEMPO off.
+- An amber key would mix, but the master is more than 25 cents off its tuning. The row is not lit.
+- The highlighted row stays blue and keeps the green edge.
+- The row lights with the KEY column hidden too.
+- Nothing lights without a master deck, or when the master's track or the listed track has no key.
+
+**KEY MATCH COLOURS** in **SCREEN** turns this on and off. It is on by default.
+
 ### Loading a track {modern}
 
 There are three ways to load the highlighted track:
@@ -95,8 +113,8 @@ Press [[INFO]] or tap **INFO** to open a panel with the highlighted track's deta
 
 ```gallery {modern}
 modern:browse-info The INFO panel: BPM, KEY, TIME, RATING, COLOR, PLAYED and ON DECK
-modern:r5-browse-info-panel The INFO panel opened with [[INFO]] while keys are colour coded
-modern:r5-browse-traffic-keys Keys coloured against deck 1's Fm
+modern:r5-browse-info-panel The INFO panel opened with [[INFO]] while matching rows are lit
+modern:r5-browse-traffic-keys Rows lit green against deck 1's Fm
 ```
 
 ### Sort, columns and the track menu {modern}
@@ -377,7 +395,7 @@ You can also set the conditions in your DJ software before you export. The playe
 | Setting | MODS | What it does | Default |
 |---|---|---|---|
 | `browse_preview` | PREVIEW tile in MODERN browse | Shows the preview waveform column in MODERN browse | Hidden |
-| `browse_traffic` | **SCREEN**, KEY MATCH COLOURS | Colours keys that mix with the master deck's key, in both interfaces | On |
+| `browse_traffic` | **SCREEN**, KEY MATCH COLOURS | Colours keys that mix with the master deck's key, in both interfaces, and lights their rows in MODERN | On |
 | `browse_key_prefix` | **SCREEN**, KEY BEFORE TITLE | Puts the key first in each CLASSIC browse row | On |
 | `browse_1`, `browse_2`, `browse_3` | none | The three fields in each CLASSIC browse row, in order. Each is TITLE, ARTIST, KEY or BPM | TITLE, KEY, BPM |
 | `modern_browse_columns` | COLUMNS in the MODERN [[MENU]] panel | The columns of the MODERN track list. TITLE always shows | Automatic |

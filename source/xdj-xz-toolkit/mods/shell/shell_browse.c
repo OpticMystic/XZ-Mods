@@ -15,6 +15,7 @@
 
 enum {
  W=XZ_SHELL_WIDTH, HEAD_H=44, HEAD_HIT=36, SRC_W=64, RAIL_W=64, RAIL_ITEM=47, RAIL_SLOTS=8,
+ KEY_ROW_EDGE=4, KEY_ROW_TINT=70, /* a row that mixes with the master: its green edge in pixels, its tint over black of 256 */
  COL_Y=44, COL_H=36, LIST_Y=80, ROW_H=38, ROWS=9, SEARCH_ROWS=4,
  STRIP_Y=422, STRIP_H=XZ_SHELL_HEIGHT-STRIP_Y, HALF_W=W/2,
  KB_Y=232, KB_ROW=47, KB_KEY_H=44, KB_X=8, KB_W=W-16, KB_UNITS=24,
@@ -618,6 +619,10 @@ static void render_row(const struct xz_shell *u, const struct xz_shell_model *m,
  int grabbed=u->grab.active&&index==u->grab.to;
  int selected=!rail_focused(u)&&index<limit&&index==v->cursor&&r&&!grabbed;
  uint32_t bg=selected?SH_BLUE:grabbed?0x3a2a08:index%2?SH_ROW_ALT:SH_BLACK;
+ /* A track that mixes with the master deck: the whole row is lit green, with or without the KEY column. */
+ uint32_t key_ink=r&&r->kind==XZ_SHELL_ROW_TRACK&&rknown(r,XZ_SHELL_RF_KEY)&&r->key?sh_key_ink(m,r->key,r->key_matches_master,SH_WHITE):SH_WHITE;
+ int lit=key_ink==SH_KEY_GREEN&&!grabbed;
+ if(lit&&!selected)bg=xz_blend(SH_BLACK,SH_KEY_GREEN,KEY_ROW_TINT); /* one green, odd or even: it has no levels */
  xz_rect(c,list_x(s),y,list_w(s),ROW_H,bg);
  if(grabbed){xz_border(c,list_x(s),y,list_w(s),ROW_H,SH_KEY_AMBER);xz_border(c,list_x(s)+1,y+1,list_w(s)-2,ROW_H-2,SH_KEY_AMBER);}
  for(int i=1;i<n;i++)if(!selected||cols[i-1].kind==COL_PREVIEW)xz_rect(c,cols[i].x,y,1,ROW_H,selected?SH_BLACK:SH_RAIL);
@@ -683,7 +688,7 @@ static void render_row(const struct xz_shell *u, const struct xz_shell_model *m,
    break;
   case XZ_SHELL_COL_KEY:
    if(rknown(r,XZ_SHELL_RF_KEY)&&r->key){
-    char key[8];uint32_t ink=sh_key_ink(m,r->key,r->key_matches_master,SH_WHITE);
+    char key[8];uint32_t ink=key_ink;
     /* On the blue cursor row the light moves into a bar beside the key, where it still reads. */
     if(selected&&ink!=SH_WHITE){xz_rect(c,x-6,y+10,3,ROW_H-20,ink);ink=SH_WHITE;}
     sh_text_fit(c,x,ty,room,sh_key_text(r->key,sh_key_display(u,m),key,sizeof key),SH_TEXT,ink);
@@ -720,6 +725,8 @@ static void render_row(const struct xz_shell *u, const struct xz_shell_model *m,
    break;
   }
  }
+ /* Last, over the PREVIEW cell: the row's edge, which also marks the blue cursor row. */
+ if(lit)xz_rect(c,list_x(s),y,KEY_ROW_EDGE,ROW_H,SH_KEY_GREEN);
 }
 static void render_info_pane(const struct xz_shell *u, const struct xz_shell_model *m, struct xz_canvas c, const struct sess *v) {
  enum xz_shell_screen s=xz_shell_screen(u);

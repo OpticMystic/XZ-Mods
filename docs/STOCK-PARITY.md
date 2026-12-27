@@ -156,7 +156,7 @@ reads or changes those controls. CH3/CH4 carry decks 3/4 when the input selector
 | S13 | Needle search on the waveform; NEEDLE LOCK | 63 | | | **broken** for decks 1/2: `XZ_SHELL_CAP_SEEK` is off for them (`shell_runtime_core.c:589-598`) and the runtime has no SEEK handler; fix needs a unit capture of stock key 0x4128 (controls report section 3) | `shell/BACKLOG.md:38` | H |
 | S14 | SHORTCUT (TRACK, PLAYLIST, SEARCH, MATCHING, settings, DECK SELECT, MY SETTINGS) | 68, 129 | | | works | `shell/shell_settings.c` | M |
 | S15 | TRACK FILTER; held: conditions; MASTER DECK import | 68, 79 | | | works (FILTER panel) | `shell_runtime.c:937` | M |
-| S16 | Key match (green key icon) | 79 | | | works (key traffic lights) | `key/traffic.c` | M |
+| S16 | Key match (green key icon) | 79 | | | works: MODERN lights the whole row of a track in the master's key, one step on the key wheel or its relative key, against a master on any deck 1-4; amber key text when the master is over 25 cents off. CLASSIC keeps stock's own green, with the mods' playing key as the master. KEY MATCH COLOURS turns it off | `shell/shell_wave.c` `sh_key_ink`, `shell/shell_browse.c` `render_row`, `shell_runtime_core.c` `xz_shrt_key_master`; CLASSIC `key/traffic.c` | H |
 | S17 | Information Jump (INFO, select an item) | 81 | | | works | `shell_runtime.c:2386` | M |
 | S18 | HISTORY lists; delete / delete all; mark played / unplayed | 83-84 | | | partly: edits go to the sidecar, not the stick's history (N13; unit) | `shell_runtime.c:1660-1673` | M |
 | S19 | LOAD 1 / LOAD 2 | 68, 113 | works (MODERN loads the highlighted row) | works | works | `shell/shell_browse.c:2168-2174` | H |
