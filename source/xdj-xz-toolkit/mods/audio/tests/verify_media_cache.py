@@ -48,7 +48,9 @@ def main():
     source=a.source.resolve();source=source/'audio' if (source/'audio/stem_media.c').exists() else source
     temporary=tempfile.TemporaryDirectory(prefix='xz-media-cache-') if not a.out else None;out=Path(temporary.name) if temporary else a.out.resolve();out.mkdir(parents=True,exist_ok=True)
     report={'hardware_tested':False,'sanitize':a.sanitize,'source':str(source),'source_sha256':{},'results':{}};stage=out/'build';audio=stage/'audio';tests=audio/'tests';tests.mkdir(parents=True,exist_ok=True)
-    for rel in AUDIO_FILES:
+    # AAC since 2026-12-26; --source may name an older tree without it.
+    aac=[x.relative_to(source).as_posix() for x in [*sorted(source.glob('*aac*.h')),*sorted(source.glob('faad3*.h')),*sorted(source.glob('vendor/faad3/*'))]]
+    for rel in [*AUDIO_FILES,*aac]:
         data=(source/rel).read_bytes();dest=audio/rel;dest.parent.mkdir(parents=True,exist_ok=True);dest.write_bytes(data);report['source_sha256'][rel]=hashlib.sha256(data).hexdigest()
     # The shared headers the decoder includes from the mods folder (../xz_cloexec.h since 92cd666).
     for header in sorted(source.parent.glob('*.h')):

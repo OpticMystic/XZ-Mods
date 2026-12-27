@@ -177,9 +177,12 @@ as unverified. Synthetic pitch tests do not establish subjective music quality.
   PCM WAV/AIFF, then test long compressed tracks and repeated backward seeks.
 - Qualify reconnect and route loss, including Classic notices. The independent
   POC application must remain closed while the runtime owns the interface.
-- AAC/M4A remains unsupported: the local inventory found no portable AAC
-  decoder plus MP4 demux/seek/edit-list implementation that could be qualified
-  for ARM32 soft-float and GLIBC_2.4.
+- AAC-LC in MP4/M4A plays through `audio/aac_reader.h` and the vendored FAAD3
+  decoder (`audio/vendor/faad3/UPSTREAM.md`), on the stock player's untrimmed
+  timeline. ALAC, HE-AAC, protected and raw ADTS files are refused by name.
+  Emulated and host-tested only: play the same M4A on a stock deck and on
+  deck 3 and 4, check the beat grids line up and listen for dropouts with all
+  four decks on AAC.
 - Lamps follow the manual's states (`xz_extra_lamp`, ui/native_led.c): PLAY lit
   while playing and flashing when paused; CUE lit while playing or at the cue,
   flashing elsewhere; LOOP IN/OUT lit while playing or looping, with the adjusted
