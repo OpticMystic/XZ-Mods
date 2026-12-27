@@ -95,12 +95,13 @@ static int mounted(void *ctx, const char *mount) {
 }
 
 /* Starts the supervisor (dev_bridge_reload.sh.in) as a process of its own that outlives this player: none of the
- * player's descriptors, no preloaded library, and the scheduling a player started by the loader has, because the
- * next player inherits all of it. */
+ * player's descriptors, no preloaded library, a process group of its own, and the scheduling a player started by the
+ * loader has, because the next player inherits all of it. What the shell itself has to say goes to the reload log.
+ * A pid here does not mean the script runs (xz_spawn.h): dev_bridge.c waits for its first sign of life. */
 static int reload(void *ctx, const char *script, const char *kind, const char *stick, const char *id) {
     extern char **environ;
     static char arguments[4096];
-    char self[16], preload[600] = "XZ_DEV_PRELOAD=";
+    char self[16], log[256], preload[600] = "XZ_DEV_PRELOAD=";
     char *argv[72] = {(char *)"/bin/sh", (char *)(uintptr_t)script, (char *)(uintptr_t)kind, self,
                       (char *)(uintptr_t)stick, (char *)(uintptr_t)id};
     size_t count = 0, kept = 0, used = 0;
@@ -118,8 +119,11 @@ static int reload(void *ctx, const char *script, const char *kind, const char *s
     char **environment = calloc(count + 2, sizeof *environment);
     if (!environment) return -ENOMEM;
     for (size_t i = 0; i < count; i++) {
-        if (!strncmp(environ[i], "LD_PRELOAD=", 11)) snprintf(preload, sizeof preload, "XZ_DEV_PRELOAD=%s", environ[i] + 11);
-        else environment[kept++] = environ[i];
+        if (strncmp(environ[i], "LD_PRELOAD=", 11)) environment[kept++] = environ[i];
+        else if (snprintf(preload, sizeof preload, "XZ_DEV_PRELOAD=%s", environ[i] + 11) >= (int)sizeof preload) {
+            free(environment);
+            return -ENAMETOOLONG;
+        }
     }
     environment[kept] = preload;
 
@@ -128,7 +132,9 @@ static int reload(void *ctx, const char *script, const char *kind, const char *s
     int rc = posix_spawn_file_actions_init(&actions);
     if (rc) { free(environment); return -rc; }
     if ((rc = posix_spawnattr_init(&attributes))) { posix_spawn_file_actions_destroy(&actions); free(environment); return -rc; }
-    for (int i = 0; i < 3 && !rc; i++) rc = posix_spawn_file_actions_addopen(&actions, i, "/dev/null", i ? O_WRONLY : O_RDONLY, 0);
+    snprintf(log, sizeof log, "%s" XZ_DEV_FOLDER "/reload.log", XZ_DEV_ROOT);
+    rc = posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
+    for (int i = 1; i < 3 && !rc; i++) rc = posix_spawn_file_actions_addopen(&actions, i, log, O_WRONLY | O_CREAT | O_APPEND, 0600);
     DIR *open_files = opendir("/proc/self/fd");
     struct dirent *entry;
     if (!open_files && !rc) rc = errno;
@@ -140,11 +146,11 @@ static int reload(void *ctx, const char *script, const char *kind, const char *s
     }
     if (open_files) closedir(open_files);
     sigset_t none, all;
-    sigemptyset(&none); sigfillset(&all);
-    sigdelset(&all, SIGKILL); sigdelset(&all, SIGSTOP);
+    sigemptyset(&none); xz_spawn_default_signals(&all);
     if (!rc) rc = posix_spawnattr_setsigmask(&attributes, &none);
     if (!rc) rc = posix_spawnattr_setsigdefault(&attributes, &all);
-    if (!rc) rc = posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF);
+    if (!rc) rc = posix_spawnattr_setpgroup(&attributes, 0);
+    if (!rc) rc = posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETPGROUP);
     if (!rc && xz_spawn_without_copy(&attributes)) rc = EINVAL;
     cpu_set_t own, every;
     CPU_ZERO(&every);

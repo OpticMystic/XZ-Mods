@@ -22,6 +22,7 @@ import argparse
 import array
 import contextlib
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -61,7 +62,7 @@ GLOBAL_KEYS = {'BROWSE': 0x209, 'TAG_LIST': 0x20a, 'MASTER_REC': 0x401, 'TRACK_M
 
 
 # The unit's errno numbers are Linux's; this computer's may differ.
-ERRORS = {2: 'not there', 11: 'try again', 13: 'not allowed', 16: 'busy', 22: 'not valid', 28: 'no space', 95: 'not supported',
+ERRORS = {2: 'not there', 10: 'did not start', 11: 'try again', 13: 'not allowed', 16: 'busy', 22: 'not valid', 28: 'no space', 95: 'not supported',
           110: 'timed out', 116: 'another track is loaded now'}
 
 
@@ -212,6 +213,44 @@ def png(pixels):
 
 # ---------------------------------------------------------------- ears
 
+# From tools/check_recording_gaps.py, word for word (mods/tests/verify_dev_bridge.py compares them), so that a copy of
+# this one file in ~/.local/bin can check recordings too.
+
+RING, BLOCK, LOOP, PAGE = 1000000, 64, 128, 512
+
+
+def frames(path):
+    data = open(path, "rb").read()
+    at = data.find(b"data")
+    if data[:4] != b"RIFF" or at < 0 or struct.unpack("<H", data[22:24])[0] != 2 or struct.unpack("<H", data[34:36])[0] != 16:
+        sys.exit(path + ": not a 16-bit stereo WAV file")
+    pcm = array.array("h")
+    pcm.frombytes(data[at + 8:at + 8 + (len(data) - at - 8) // 4 * 4])
+    if sys.byteorder == "big":
+        pcm.byteswap()
+    return pcm
+
+
+def gaps(pcm):
+    """(first frame after the stall, frames until the sound goes on) of each."""
+    found, run, loud = [], 0, 0
+    back = 2 * LOOP
+    for n in range(LOOP, len(pcm) // 2 + 1):
+        i = 2 * n
+        if n < len(pcm) // 2 and -3 < pcm[i] - pcm[i - back] < 3 and -3 < pcm[i + 1] - pcm[i + 1 - back] < 3:
+            run += 1
+            loud = max(loud, abs(pcm[i]), abs(pcm[i + 1]))
+            continue
+        if run >= 24 and loud > 600:
+            start = n - run
+            if found and start - found[-1][1] <= LOOP + 2:
+                found[-1][1] = n
+            else:
+                found.append([start, n])
+        run = loud = 0
+    return [(start - LOOP, end - start + LOOP) for start, end in found if start % BLOCK == 0]
+
+
 def dbfs(value):
     import math
     return round(20 * math.log10(value / 32768), 1) if value > 0 else None
@@ -224,11 +263,9 @@ def check_recording(path):
     holes     exact digital zero for 1 ms to 1 s with sound right before and after it
     clicks    one step between two samples far above every step around it, louder than -24 dBFS"""
     import math
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import check_recording_gaps
-    pcm = check_recording_gaps.frames(str(path))
+    pcm = frames(str(path))
     count = len(pcm) // 2
-    repeats = [(start, length) for start, length in check_recording_gaps.gaps(pcm)] if count > 256 else []
+    repeats = [(start, length) for start, length in gaps(pcm)] if count > 256 else []
     left, right = pcm[0::2], pcm[1::2]
     total = sum(v * v for v in pcm)
     peak = max(max(pcm, default=0), -min(pcm, default=0))
@@ -418,15 +455,28 @@ def report_text(r):
     return '\n'.join(lines)
 
 
+def is_sound(name):
+    """Not a RECnnn.xztel, which lies beside its recording and is only fetched by name."""
+    return name.upper().endswith('.WAV')
+
+
+def recording_age(f):
+    """Sorts recordings, the newest last. By number: the unit has no clock battery and starts every power-on in the same
+    minute of 2019, so its times only tell two files of the same number, on two sticks, apart."""
+    number = re.search(r'REC(\d+)\.\w+$', f['name'], re.I)
+    return int(number.group(1)) if number else -1, f['modified'], f['name']
+
+
 def cmd_download_rec(bridge, args):
-    files = sorted(bridge.files(), key=lambda f: (f['modified'], f['name']))
+    files = sorted(bridge.files(), key=recording_age)
     if args.list:
         show(args, files, '\n'.join(f"{f['name']}  {f['bytes']}" for f in files) or 'no recordings')
         return 0
     if args.name:
         wanted = [f for f in files if args.name.upper() in (f['name'].upper(), f['name'].upper().rsplit('/', 1)[-1])]
     else:
-        wanted = files if args.all else files[-1:]
+        sound = [f for f in files if is_sound(f['name'])]
+        wanted = sound if args.all else sound[-1:]
     if not wanted:
         raise SystemExit('No such recording on the unit.' if args.name else 'No recordings on the unit.')
     names = [f['name'].rsplit('/', 1)[-1] for f in wanted]
@@ -436,10 +486,10 @@ def cmd_download_rec(bridge, args):
         # The same number exists on two sticks: keep them apart.
         target = args.output / (name if names.count(name) == 1 else f['name'].split(':', 1)[1].replace('/', '-'))
         fetch(bridge, f['name'], target)
-        report = check_recording(target) if args.check else {'file': str(target), 'bytes': f['bytes']}
+        report = check_recording(target) if args.check and is_sound(name) else {'file': str(target), 'bytes': f['bytes']}
         ok = ok and report.get('ok', True)
         reports.append(report)
-    show(args, reports, '\n'.join(report_text(r) if args.check else r['file'] for r in reports))
+    show(args, reports, '\n'.join(report_text(r) if 'ok' in r else r['file'] for r in reports))
     return 0 if ok else 1
 
 
@@ -447,6 +497,14 @@ def cmd_check_rec(args):
     reports = [check_recording(p) for p in args.files]
     show(args, reports, '\n'.join(map(report_text, reports)))
     return 0 if all(r['ok'] for r in reports) else 1
+
+
+def reload_log(bridge):
+    """The supervisor's log, to standard error: why a reload failed."""
+    with contextlib.suppress(Refused, OSError):
+        log = io.BytesIO()
+        bridge.get('reload-log', log)
+        print(log.getvalue().decode('utf-8', 'replace'), end='', file=sys.stderr)
 
 
 def cmd_ota_reload(bridge, args):
@@ -459,11 +517,16 @@ def cmd_ota_reload(bridge, args):
         raise SystemExit(f'{args.file} is not an autoexec.bin: its size is not a multiple of 512')
     before = bridge.status()['pid']
     sha = bridge.upload(args.file, kind)
-    number = bridge.apply(kind, sha, args.force)['reload']
+    try:
+        number = bridge.apply(kind, sha, args.force)['reload']
+    except Refused as error:
+        if error.status == -10:              # the supervisor did not start
+            reload_log(bridge)
+        raise
     print(f'reload {number}: {args.file.name} {sha.hex()[:16]} replaces player PID {before}', file=sys.stderr)
     bridge.close()
     deadline = time.monotonic() + args.wait
-    last = None
+    last, idle = None, 0
     while time.monotonic() < deadline:
         time.sleep(1)
         try:
@@ -471,8 +534,16 @@ def cmd_ota_reload(bridge, args):
         except (OSError, ConnectionError):
             continue                     # the player is between two lives
         last = status.get('reload') or {}
+        # Builds up to 17ca62f0 say yes to a reload whose supervisor never ran: nothing runs, nothing was written.
+        idle = idle + 1 if not last and not status['reload_running'] and status['pid'] == before else 0
+        if idle >= 5:
+            print(f'The reload never began: player PID {before} still runs and there is no supervisor. The build on the unit is '
+                  'too old to reload over the network. Put the new autoexec.bin on its stick by hand once.', file=sys.stderr)
+            return 1
         if last.get('id') == number and last.get('state') != 'running' and not status['reload_running']:
             show(args, {**last, 'pid_before': before, 'pid': status['pid']}, f"{last['state']}: {last['detail']} (PID {status['pid']})")
+            if last['state'] != 'ok':
+                reload_log(bridge)
             return 0 if last['state'] == 'ok' else 1
     print(f'No result after {args.wait} s; the last one seen: {last}. "logs reload-log" has the supervisor\'s log.', file=sys.stderr)
     return 1
@@ -571,8 +642,8 @@ def parser():
     c = command('logs', cmd_logs, 'print or save a log')
     c.add_argument('name', nargs='?', default='session', choices=('session', 'mods-log', 'crash-log', 'player-log', 'reload-log'))
     c.add_argument('-o', '--output', type=Path)
-    c = command('download-rec', cmd_download_rec, 'download recordings: the newest one, or by name')
-    c.add_argument('name', nargs='?', help='REC001.WAV, or the full name --list shows')
+    c = command('download-rec', cmd_download_rec, 'download recordings: the newest one (the highest number), or by name')
+    c.add_argument('name', nargs='?', help='REC001.WAV, its REC001.xztel, or the full name --list shows')
     c.add_argument('-o', '--output', type=Path, default=Path('.'), help='folder')
     c.add_argument('--list', action='store_true')
     c.add_argument('--all', action='store_true')

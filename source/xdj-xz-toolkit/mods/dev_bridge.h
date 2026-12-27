@@ -41,7 +41,7 @@ enum xz_dev_command {
     XZ_DEV_OP,              /* u32 op, u32 deck, i32 args[4] (bench_keys.h, bench_adapter.h) -> i32 status, i32 args[4] */
     XZ_DEV_TAP,             /* u16 x, u16 y, u32 hold in ms */
     XZ_DEV_FILES,           /* JSON: recordings on both USB ports */
-    XZ_DEV_GET,             /* a name: session, mods-log, crash-log, player-log, reload-log, rec:usbN/<partition>/RECnnn.WAV */
+    XZ_DEV_GET,             /* a name: session, mods-log, crash-log, player-log, reload-log, rec:usbN/<partition>/RECnnn.WAV or .xztel */
     XZ_DEV_OTA_PUT,         /* u32 kind, u32 0, sha256[32], then the file */
     XZ_DEV_OTA_APPLY,       /* u32 kind, u32 flags (1 even while playing or recording), sha256[32] -> JSON */
 };
@@ -57,7 +57,8 @@ struct xz_dev_env {
     size_t (*runtime_json)(void *ctx, char *out, size_t capacity);     /* one JSON object, 0 when busy */
     int (*busy)(void *ctx);                                            /* 1 plays or records, 0 idle, <0 cannot tell */
     int (*mounted)(void *ctx, const char *mount);                      /* 0 while the stick is being taken away */
-    int (*reload)(void *ctx, const char *script, const char *kind, const char *stick, const char *id); /* pid or -errno */
+    /* pid or -errno. A pid is no proof that the script runs: xz_spawn.h. */
+    int (*reload)(void *ctx, const char *script, const char *kind, const char *stick, const char *id);
     void (*closed)(void *ctx);                                         /* the port is closed for good */
 };
 

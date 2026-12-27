@@ -39,6 +39,7 @@
 #define IDLE_MS 15000u       /* between two requests of one connection */
 #define STALL_MS 10000u      /* no byte of a payload moved */
 #define OP_MS 1500u
+#define SUPERVISOR_MS 3000u  /* from its start to its first line: the "pending" file with its pid */
 #ifdef XZ_DEV_BRIDGE_TEST
 #define TOKEN_LOOK_MS 200u
 #else
@@ -57,7 +58,7 @@ static struct {
     struct staged staged[3];
     unsigned refused;         /* wrong tokens in a row */
     uint32_t request_id;      /* bench requests */
-    pid_t reload;
+    pid_t reload;             /* the supervisor, this player's child, while it runs */
     int probing;              /* a reload waits for this player to prove itself */
     uint32_t probe_at;
 } bridge;
@@ -208,11 +209,12 @@ static int hash_file(const char *path, uint64_t *bytes, unsigned char sha[32]) {
     xz_sha256_final(&c, sha);
     return 0;
 }
+/* RECnnn.WAV, or the RECnnn.xztel a runtime may write beside it. */
 static int recording_name(const char *name) {
     size_t digits = 0;
     if (strncasecmp(name, "REC", 3)) return 0;
     while (isdigit((unsigned char)name[3 + digits])) digits++;
-    return digits && digits <= 9 && !strcasecmp(name + 3 + digits, ".WAV");
+    return digits && digits <= 9 && (!strcasecmp(name + 3 + digits, ".WAV") || !strcasecmp(name + 3 + digits, ".xztel"));
 }
 static const char *const recording_folders[] = {"PIONEER REC", "PIONEER/REC"};
 static int partition_name(const char *name) {
@@ -308,7 +310,7 @@ static int command_files(int client, uint32_t id) {
             for (unsigned f = 0; f < 2; f++) {
                 snprintf(folder, sizeof folder, "%s%s/%s", XZ_DEV_ROOT, mount, recording_folders[f]);
                 DIR *recordings = opendir(folder);
-                while (recordings && count < 256 && (entry = readdir(recordings))) {
+                while (recordings && count < 512 && (entry = readdir(recordings))) {
                     struct stat st;
                     if (!recording_name(entry->d_name)) continue;
                     snprintf(path, sizeof path, "%s/%s", folder, entry->d_name);
@@ -338,16 +340,93 @@ static size_t small_file(const char *name, char *out, size_t size) {
     out[n] = 0;
     return (size_t)n;
 }
-/* The supervisor of a reload runs. The file holds its pid; one left behind by a killed supervisor does not count. */
+/* A line in the reload log; the supervisor appends its own. first empties the log: a new reload begins.
+ * Also in the mods' log and in session.txt, which outlives a power cycle. */
+__attribute__((format(printf, 2, 3))) static void reload_note(int first, const char *format, ...) {
+    char text[300], line[400], path[PATH_BYTES];
+    va_list list;
+    va_start(list, format); vsnprintf(text, sizeof text, format, list); va_end(list);
+    uint32_t now = now_ms();                         /* not the date: localtime_r takes a lock the player shares */
+    snprintf(line, sizeof line, "DEV_BRIDGE reload: %s", text);
+    xz_log(line);
+    for (int session = 0; session < 2; session++) {
+        if (session && !mounted(bridge.stick)) break;
+        if (session) snprintf(path, sizeof path, "%s%s/XZ_RUNTIME/session.txt", XZ_DEV_ROOT, bridge.stick);
+        else snprintf(path, sizeof path, "%s" XZ_DEV_FOLDER "/reload.log", XZ_DEV_ROOT);
+        int n = snprintf(line, sizeof line, "[up %u.%03u s] %s%s\n", now / 1000u, now % 1000u, session ? "DEV_RELOAD: " : "", text);
+        int fd = open(path, O_WRONLY | O_APPEND | O_NOFOLLOW | O_CLOEXEC | (session ? 0 : O_CREAT) | (first && !session ? O_TRUNC : 0), 0600);
+        if (fd < 0) continue;
+        ssize_t written = write(fd, line, (size_t)n);
+        (void)written;
+        close(fd);
+    }
+}
+/* The end of a reload whose supervisor cannot tell: into the log and into result.json, where the client looks. */
+static void reload_failed(uint32_t id, const char *kind, const char *why) {
+    char path[PATH_BYTES], next[PATH_BYTES], text[512];
+    reload_note(0, "failed: %s", why);
+    snprintf(path, sizeof path, "%s" XZ_DEV_FOLDER "/result.json", XZ_DEV_ROOT);
+    snprintf(next, sizeof next, "%s" XZ_DEV_FOLDER "/result.next", XZ_DEV_ROOT);
+    int n = snprintf(text, sizeof text, "{\"id\":%u,\"kind\":\"%s\",\"state\":\"failed\",\"detail\":\"%s\"}", id, kind, why);
+    int fd = open(next, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) return;
+    int ok = write(fd, text, (size_t)n) == n;
+    if (!close(fd) && ok) (void)rename(next, path);
+}
+static void ending(int status, char out[48]) {
+    if (WIFSIGNALED(status)) snprintf(out, 48, "signal %d", WTERMSIG(status));
+    else snprintf(out, 48, "exit status %d", WEXITSTATUS(status));
+}
+/* The supervisor of a reload runs. The file holds its pid, and the supervisor takes it away when it ends. One that is
+ * still there without its process was left by a supervisor that was killed: that is written down, once. */
 static int reload_running(void) {
-    char text[32];
+    char text[32], last[768], how[48] = "killed", why[160], path[PATH_BYTES];
+    int status;
     if (bridge.reload > 0) {
-        pid_t gone = waitpid(bridge.reload, NULL, WNOHANG);
+        pid_t gone = waitpid(bridge.reload, &status, WNOHANG);
         if (!gone) return 1;
+        if (gone == bridge.reload) ending(status, how);
         bridge.reload = 0;
     }
-    long pid = small_file("pending", text, sizeof text) ? strtol(text, NULL, 10) : 0;
-    return pid > 1 && !kill((pid_t)pid, 0);
+    if (!small_file("pending", text, sizeof text)) return 0;
+    long pid = strtol(text, NULL, 10);
+    if (pid > 1 && !kill((pid_t)pid, 0)) return 1;
+    snprintf(path, sizeof path, "%s" XZ_DEV_FOLDER "/pending", XZ_DEV_ROOT);
+    if (unlink(path)) return 0;                      /* it has just ended by itself */
+    small_file("result.json", last, sizeof last);
+    if (last[0] && !strstr(last, "\"state\":\"running\"")) return 0;
+    const char *number = strstr(last, "\"id\":");
+    snprintf(why, sizeof why, "the supervisor was cut off (%s); player PID %ld runs and was not checked", how, (long)getpid());
+    reload_failed(number ? (uint32_t)strtoul(number + 5, NULL, 10) : 0, strstr(last, "\"image\"") ? "image" : "library", why);
+    return 0;
+}
+/* Waits for the first line of the supervisor's script. 0, or -errno with the reason in why; then no supervisor is
+ * left and the player was not touched. */
+static int supervisor_started(char why[160]) {
+    char text[32], how[48];
+    uint32_t began = now_ms();
+    int status;
+    for (;;) {
+        if (small_file("pending", text, sizeof text) && strtol(text, NULL, 10) == (long)bridge.reload) return 0;
+        pid_t gone = waitpid(bridge.reload, &status, WNOHANG);
+        /* It ended, and a player that ignores SIGCHLD or waits for any child took the status away. */
+        int lost = gone < 0 && errno == ECHILD;
+        if (gone == bridge.reload || lost) {
+            if (lost) snprintf(how, sizeof how, "exit status unknown"); else ending(status, how);
+            snprintf(why, 160, "the supervisor ended before its first line (%s); the player was not touched", how);
+            break;
+        }
+        if (stopping() || now_ms() - began >= SUPERVISOR_MS) {
+            /* Its whole group: it may have started something, and it must not wake up later. */
+            (void)kill(-bridge.reload, SIGKILL); (void)kill(bridge.reload, SIGKILL);
+            (void)waitpid(bridge.reload, NULL, 0);
+            snprintf(why, 160, "the supervisor did not begin within %u ms; the player was not touched", SUPERVISOR_MS);
+            break;
+        }
+        usleep(10000);
+    }
+    bridge.reload = 0;
+    return -ECHILD;
 }
 static int run_op(uint32_t op, uint32_t deck, const int32_t args[4], struct xz_bench_result *result) {
     struct xz_bench_request q = {XZ_BENCH_VERSION, 0, (uint32_t)getpid(), op, deck, {args[0], args[1], args[2], args[3]}};
@@ -525,7 +604,7 @@ static int write_script(char path[PATH_BYTES]) {
 }
 static int command_apply(int client, uint32_t id, const unsigned char *payload) {
     uint32_t kind = get32(payload), flags = get32(payload + 4);
-    char path[PATH_BYTES], script[PATH_BYTES], pending[PATH_BYTES], number[16], out[96];
+    char path[PATH_BYTES], script[PATH_BYTES], old[PATH_BYTES], number[16], out[96], why[160];
     unsigned char sha[32];
     uint64_t bytes;
     int busy, rc;
@@ -544,11 +623,15 @@ static int command_apply(int client, uint32_t id, const unsigned char *payload) 
         return refuse(client, XZ_DEV_OTA_APPLY, id, -EIO, "the uploaded file changed");
     if ((rc = own_folder()) || (rc = write_script(script))) return refuse(client, XZ_DEV_OTA_APPLY, id, rc, "cannot write the supervisor");
     snprintf(number, sizeof number, "%u", id);
-    snprintf(pending, sizeof pending, "%s" XZ_DEV_FOLDER "/result.json", XZ_DEV_ROOT);
-    unlink(pending);
+    static const char *const stale[] = {"result.json", "pending", "healthy"};
+    for (unsigned i = 0; i < 3; i++) { snprintf(old, sizeof old, "%s" XZ_DEV_FOLDER "/%s", XZ_DEV_ROOT, stale[i]); unlink(old); }
+    reload_note(1, "%u: %s of %llu bytes, SHA-256 %02x%02x%02x%02x%02x%02x%02x%02x..., replaces player PID %ld", id, kinds[kind],
+                (unsigned long long)bytes, sha[0], sha[1], sha[2], sha[3], sha[4], sha[5], sha[6], sha[7], (long)getpid());
     rc = bridge.env.reload ? bridge.env.reload(bridge.env.ctx, script, kinds[kind], bridge.stick, number) : -EOPNOTSUPP;
-    if (rc < 0) return refuse(client, XZ_DEV_OTA_APPLY, id, rc, "cannot start the supervisor");
-    bridge.reload = rc;
+    if (rc < 0) snprintf(why, sizeof why, "cannot start the supervisor (error %d); the player was not touched", -rc);
+    else { bridge.reload = rc; rc = supervisor_started(why); }
+    if (rc) { reload_failed(id, kinds[kind], why); return refuse(client, XZ_DEV_OTA_APPLY, id, rc, why); }
+    rc = bridge.reload;
     snprintf(out, sizeof out, "{\"reload\":%u,\"supervisor\":%d}", id, rc);
     return reply(client, XZ_DEV_OTA_APPLY, id, 0, out, strlen(out));
 }
@@ -654,6 +737,7 @@ static void *bridge_main(void *unused) {
         if (now_ms() - looked >= TOKEN_LOOK_MS || listener < 0) {
             if (!token_present()) { xz_log("DEV_BRIDGE token or stick gone; port closed"); break; }
             looked = now_ms();
+            (void)reload_running();                  /* so that a killed supervisor is written down without a client */
         }
         if (listener < 0) {
             listener = listen_on_lan();
