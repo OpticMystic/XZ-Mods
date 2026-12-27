@@ -14,6 +14,7 @@
 #include "play_notice.h"
 /* Optional parts: harnesses without them show no RAM card, and an absent column count means nothing is known. */
 #pragma weak xz_layered_wave_native_columns
+#pragma weak xz_layered_wave_deck_view
 #pragma weak xz_ram_notice_two_lane
 #pragma weak xz_ram_notice_four_lane
 #include "../runtime.h"
@@ -46,7 +47,8 @@ static _Thread_local uint16_t scratch[XZ_NATIVE_WAVE_PIXELS];
 static _Thread_local struct {uintptr_t gr,hw,thread;uint16_t *pixels;int pitch,deck,x,y;} footer;
 static _Thread_local uint16_t footer_scratch[300*34];
 __attribute__((visibility("default"))) uint32_t xz_native_wave_skin_v1[4]={1};
-static int transformed, drawn_layout, observed, observe_only, focus_verified;
+static int transformed, drawn_layout, observed, observe_only, focus_verified, align_verified;
+static _Thread_local int64_t align_last_lag_us;
 /* Four decks: route_up from the draw thread's snapshot at the wave lock; four_drawn is the drawn
    lane order + 1 after a successful four-deck frame, the geometry touches map against. */
 static int route_up, four_drawn;
@@ -260,16 +262,132 @@ static void style_main_wave(uint16_t *pixels,uint32_t count){
  xz_layered_wave_restore(pixels);
 }
 /* The raw syscall, as shell_runtime.c: clock_gettime is GLIBC_2.17 and librt is not an allowed dependency. */
-static uint32_t monotonic_ms(void){
+static uint64_t monotonic_us(void){
  struct timespec t;if(xz_clock_gettime_compat(CLOCK_MONOTONIC,&t))return 0;
- return (uint32_t)((uint64_t)t.tv_sec*1000u+(uint64_t)t.tv_nsec/1000000u);
+ return (uint64_t)t.tv_sec*1000000u+(uint64_t)t.tv_nsec/1000u;
+}
+static uint32_t monotonic_ms(void){
+ return (uint32_t)(monotonic_us()/1000u);
+}
+static uint32_t le_u32(const unsigned char *p){uint32_t v;memcpy(&v,p,4);return v;}
+static double le_f64(const unsigned char *p){double v;memcpy(&v,p,8);return v;}
+static int valid_ptr(uint32_t base,unsigned offset,size_t n){
+ return base>=0x10000u&&!(base&3u)&&(uint64_t)base+offset+n<=UINT32_MAX;
+}
+struct native_deck_rate {
+ int valid,playing;
+ double axis_speed,eff_speed;
+ uint64_t pos_us;
+};
+/* Lock-free native deck speed and live engine position ([player+0xe78]) for waveform zoom and phase alignment. */
+static void native_rates_read(unsigned mask,struct native_deck_rate out[2]){
+ memset(out,0,2*sizeof *out);
+ if(!align_verified||!mask)return;
+ uint32_t engine,range[2];
+ if(word(0x010e9688,&engine)||!valid_ptr(engine,12,8)||xz_read_memory(engine+12,range,8)||
+    range[1]<range[0]||((range[1]-range[0])&3u)||range[1]-range[0]>16u)return;
+ unsigned count=(range[1]-range[0])/4u;
+ for(unsigned d=0;d<2&&d<count;d++){
+  if(!(mask&(1u<<d)))continue;
+  uint32_t player,tempo,pause_state[6],cur,check;
+  unsigned char state[0x44],speed[0x64];
+  if(!valid_ptr(range[0],d*4,4)||word(range[0]+d*4,&player)||!valid_ptr(player,0xe64,sizeof state)||
+     xz_read_memory(player+0xe64,state,sizeof state)||!state[2])continue;
+  tempo=le_u32(state+0x38);
+  if(!valid_ptr(tempo,0,sizeof speed)||xz_read_memory(tempo,speed,sizeof speed))continue;
+  if(!valid_ptr(player,0xec8,sizeof pause_state)||xz_read_memory(player+0xec8,pause_state,sizeof pause_state)||
+     !valid_ptr(pause_state[0],8,4)||word(pause_state[0]+8,&cur))continue;
+  if(word(range[0]+d*4,&check)||check!=player)continue;
+  int32_t frames=(int32_t)(cur==pause_state[4]?pause_state[5]:le_u32(state+(state[0x18]?0x1c:0x14)));
+  if(frames<0)continue;
+  double bend=le_f64(speed+0x38);
+  double base=1.0+(speed[0x45]||!speed[0x60]?le_f64(speed+0x30):le_f64(speed+0x50)+le_f64(speed+0x58));
+  if(!(base>=0.25&&base<=4.0)||!(bend>=-4.0&&bend<=4.0))continue;
+  double eff=base+bend;
+  if(!(eff>=0.0&&eff<=8.0))eff=base;
+  out[d].valid=1;
+  out[d].playing=!!state[0x13]&&!state[0x40];
+  out[d].axis_speed=base;
+  out[d].eff_speed=eff;
+  out[d].pos_us=(uint64_t)((double)frames*(1000000.0/44100.0)+0.5);
+ }
+}
+static void wave_align_prepare(const struct xz_extra_decks *extra,uint32_t *now_ms_out,
+ uint32_t *column_us_out,unsigned *bg_out,struct xz_extra_wave_align *align){
+ uint64_t now_us=monotonic_us();
+ *now_ms_out=(uint32_t)(now_us/1000u);
+ memset(align,0,sizeof *align);
+ align->now_us=now_us;
+ uint32_t col_us=0;unsigned bg=1;
+ xz_layered_wave_view(&col_us,&bg);
+ *column_us_out=col_us;*bg_out=bg;
+ if(!xz_layered_wave_deck_view)return;
+ struct xz_layered_wave_deck_zoom z={0};
+ xz_layered_wave_deck_view(&z);
+ *bg_out=z.background;
+ if(!z.seen_mask)return;
+ struct native_deck_rate r[2];
+ native_rates_read(z.seen_mask|z.playhead_mask,r);
+ uint32_t wall_ns[2]={0,0};
+ for(unsigned d=0;d<2;d++)if((z.seen_mask&(1u<<d))&&z.column_ns[d]){
+  double sp=r[d].valid?r[d].axis_speed:1.0;
+  wall_ns[d]=(uint32_t)((double)z.column_ns[d]/sp+0.5);
+ }
+ int focus=xz_native_focus_deck(),sync_master=-1;
+ if(extra&&extra->route_up){
+  for(unsigned i=0;i<XZ_EXTRA_DECKS;i++){
+   const struct xz_extra_deck *ed=&extra->deck[i];
+   if(ed->loaded&&(ed->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_SYNC))&&ed->sync.requested&&
+      (ed->sync.master_deck==0||ed->sync.master_deck==1)){
+    sync_master=ed->sync.master_deck;break;
+   }
+  }
+  if(sync_master<0&&(extra->master_actual.deck==0||extra->master_actual.deck==1))
+   sync_master=extra->master_actual.deck;
+ }
+ unsigned ref=(z.seen_mask&2u)?1u:0u;
+ if(sync_master>=0&&(z.seen_mask&(1u<<(unsigned)sync_master))&&
+    (!r[0].valid&&!r[1].valid?1:r[sync_master].playing||!r[1-sync_master].playing))
+  ref=(unsigned)sync_master;
+ else if(r[0].valid&&r[0].playing&&!(r[1].valid&&r[1].playing)&&(z.seen_mask&1u))ref=0u;
+ else if(r[1].valid&&r[1].playing&&!(r[0].valid&&r[0].playing)&&(z.seen_mask&2u))ref=1u;
+ else if(focus>=0&&(z.seen_mask&(1u<<(unsigned)focus)))ref=(unsigned)focus;
+ uint32_t chosen_ns=wall_ns[ref];
+ if(z.seen_mask==3u&&wall_ns[0]&&wall_ns[1]&&focus>=0){
+  uint32_t diff=wall_ns[0]>wall_ns[1]?wall_ns[0]-wall_ns[1]:wall_ns[1]-wall_ns[0];
+  if(diff*64u<=chosen_ns)chosen_ns=wall_ns[focus];
+ }
+ if(chosen_ns){
+  align->column_ns=chosen_ns;
+  *column_us_out=chosen_ns/1000u;
+ }
+ int lag_deck=-1;
+ if(sync_master>=0&&(z.playhead_mask&(1u<<(unsigned)sync_master))&&r[sync_master].valid&&r[sync_master].playing)
+  lag_deck=sync_master;
+ else if((z.playhead_mask&(1u<<ref))&&r[ref].valid&&r[ref].playing)
+  lag_deck=(int)ref;
+ else for(int d=0;d<2;d++)if((z.playhead_mask&(1u<<(unsigned)d))&&r[d].valid&&r[d].playing){lag_deck=d;break;}
+ if(lag_deck>=0&&r[lag_deck].eff_speed>=0.25){
+  uint64_t drawn_us=((uint64_t)z.playhead_sample[lag_deck]*1000000ULL+75ULL)/150ULL;
+  int64_t delta_us=(int64_t)r[lag_deck].pos_us-(int64_t)drawn_us;
+  int64_t lag=(int64_t)((double)delta_us/r[lag_deck].eff_speed);
+  int64_t max_lag=(int64_t)(z.column_ns[lag_deck]?z.column_ns[lag_deck]/1000u:106667u)+80000;
+  if(lag>=-15000&&lag<=max_lag){
+   align_last_lag_us=lag;
+   align->lag_us=lag;
+  }else{
+   align->lag_us=align_last_lag_us;
+  }
+ }else if(!(r[0].valid&&r[0].playing)&&!(r[1].valid&&r[1].playing)){
+  align_last_lag_us=0;
+ }
 }
 /* The card's input this frame: the runtime's route observation, its rest timer and the encoder focus. A
    READY report this frame's snapshot has not caught up with reads as starting. */
 static void card_prepare(uint32_t now){
  uint32_t success=card_success_step(four_frame_live,now);
  card_frame=(struct xz_route_card_input){0};card_frame.focus=-1;
- if(four_frame_live&&!success){card_shown_last=0;return;}
+ if(four_frame_live&&!success){card_frame.state=XZ_EXTRA_ROUTE_READY;card_shown_last=0;return;}
  card_status=xz_extra_decks_route_status();
  int state=four_frame_live?XZ_EXTRA_ROUTE_READY:card_status.state==XZ_EXTRA_ROUTE_READY?XZ_EXTRA_ROUTE_STARTING:(int)card_status.state;
  if(!card_shown_last||state!=card_state_last)card_since=now?now:1;
@@ -284,19 +402,20 @@ static void card_prepare(uint32_t now){
 /* Both DECK 3/4 lanes, the native lanes' deck tags and the open detail panel (extra_detail.h), before the
    theme. Decks 3 and 4 down: the native tags and a dark tint in their lanes; the card comes after the theme. */
 static void draw_extra(uint16_t *pixels,uint32_t count){
- uint32_t now=monotonic_ms();
+ uint32_t now=0,col_us=0;unsigned bg=1;struct xz_extra_wave_align align;
+ wave_align_prepare(&extra,&now,&col_us,&bg,&align);
  four_frame_detail=four_frame_live?__atomic_load_n(&detail_deck,__ATOMIC_ACQUIRE):-1;
  card_prepare(now);
- struct xz_four_frame frame={&extra,four_frame_order,now,0,1,four_frame_detail,detail_notice_now(now),!four_frame_live};
- xz_layered_wave_view(&frame.column_us,&frame.background);
- xz_four_frame_draw(pixels,count,&frame,extra_marks);
+ struct xz_four_frame frame={&extra,four_frame_order,now,col_us,bg,four_frame_detail,detail_notice_now(now),!four_frame_live};
+ xz_four_frame_draw_aligned(pixels,count,&frame,&align,extra_marks);
 }
 /* 2 DECKS with a side on DECK 3 or 4: its half before the theme, the one theme pass with the native decks'
    and the software halves' layer pixels kept, then the banner over the finished surface. */
 static void draw_two(uint16_t *pixels,uint32_t count){
- struct xz_two_frame f={&extra,two_frame_pair,monotonic_ms(),0,1};
- xz_layered_wave_view(&f.column_us,&f.background);
- xz_two_frame_draw(pixels,count,&f,extra_marks);
+ uint32_t now=0,col_us=0;unsigned bg=1;struct xz_extra_wave_align align;
+ wave_align_prepare(&extra,&now,&col_us,&bg,&align);
+ struct xz_two_frame f={&extra,two_frame_pair,now,col_us,bg};
+ xz_two_frame_draw_aligned(pixels,count,&f,&align,extra_marks);
 }
 static void style_two(uint16_t *pixels,uint32_t count){
  if(count!=XZ_NATIVE_WAVE_PIXELS||!xz_mods_native_style_v1())return;
@@ -439,8 +558,14 @@ int xz_native_inline_start(int (*enabled)(void),xz_native_wave_render render,voi
     static const unsigned char lock_guard[8]={0x38,0x40,0x2d,0xe9,0x00,0x40,0xa0,0xe1};
     static const unsigned char unlock_guard[8]={0x10,0x40,0x2d,0xe9,0x58,0xd0,0x4d,0xe2};
     static const unsigned char focus_guard[16]={0x10,0x3d,0x05,0xe3,0x20,0x32,0x40,0xe3,0x00,0x00,0x93,0xe5,0x1e,0xff,0x2f,0xe1};
+    static const unsigned char clock_a[16]={0x0c,0x30,0x90,0xe5,0x10,0x20,0x90,0xe5,0x02,0x20,0x63,0xe0,0x42,0x01,0x51,0xe1};
+    static const unsigned char clock_b[12]={0x9c,0x3e,0x90,0xe5,0x28,0x00,0x93,0xe5,0x1e,0xff,0x2f,0xe1};
+    static const unsigned char clock_c[16]={0x04,0x00,0x90,0xe5,0x00,0x00,0x50,0xe3,0xa0,0x06,0x90,0x15,0x1e,0xff,0x2f,0xe1};
     unsigned char actual[16];
     focus_verified=!xz_read_memory(0xf3cc4,actual,sizeof(actual))&&!memcmp(actual,focus_guard,sizeof(actual));
+    align_verified=!xz_read_memory(0x494ec,actual,16)&&!memcmp(actual,clock_a,16)&&
+        !xz_read_memory(0x61a28,actual,12)&&!memcmp(actual,clock_b,12)&&
+        !xz_read_memory(0x3ae58,actual,16)&&!memcmp(actual,clock_c,16);
     requested=enabled;renderer=render;renderer_context=context;
     observe_only=0; /* Persisted row layout is the sole visibility choice. */
     if(!stock_lock&&xz_hook_arm(0x156958,lock_guard,(void *)lock_hook,(void **)&stock_lock))return -1;

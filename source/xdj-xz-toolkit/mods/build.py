@@ -392,7 +392,8 @@ def main() -> None:
         lab_objects.append(str(target))
     # Display/model math only. VFP instructions keep the stock soft-float call ABI;
     # preserve IEEE precision and prohibit multiply/add contraction.
-    display_math_sources = ("shell/shell_wave.c", "shell_runtime.c", "shell_runtime_core.c", "arcade/native_clock.c")
+    display_math_sources = ("shell/shell_wave.c", "shell_runtime.c", "shell_runtime_core.c", "arcade/native_clock.c",
+                            "ui/native_wave_runtime.c", "ui/extra_lane.c")
     display_math_objects = []
     for source in display_math_sources:
         target = args.output.resolve() / (pathlib.Path(source).stem + "-display-vfp.o")
@@ -436,8 +437,8 @@ def main() -> None:
                str(ROOT / "ui/stem_pads.c"), str(ROOT / "ui/beat_jump.c"),
                str(ROOT / "ui/native_led.c"),
                str(ROOT / "ui/native_wave.c"),
-               str(ROOT / "ui/native_wave_runtime.c"),
-               str(ROOT / "ui/extra_lane.c"), str(ROOT / "ui/extra_detail.c"),
+               display_math_objects[4],
+               display_math_objects[5], str(ROOT / "ui/extra_detail.c"),
                str(ROOT / "ui/classic_mixer.c"), str(ROOT / "ui/classic_mixer_runtime.c"), str(ROOT / "ui/classic_column.c"),
                str(ROOT / "ui/layered_wave.c"), str(ROOT / "ui/layered_wave_source.c"), str(layered_object),
                str(ROOT / "ui/native_skin_runtime.c"),

@@ -98,6 +98,7 @@ int xz_extra_detail_draw(uint16_t *pixels,size_t stride,size_t count,const struc
    (xz_four_layout_pixels): both DECK 3/4 lanes, the native lanes' deck tags, then the open panel. The
    runtime and the offline previews both draw through this. detail is the panel's deck index or -1. */
 struct xz_extra_lane_marks; /* extra_lane.h; marks: XZ_EXTRA_DECKS of them, or NULL */
+struct xz_extra_wave_align;
 struct xz_four_frame {
  const struct xz_extra_decks *decks;
  int order;                 /* enum xz_four_order */
@@ -108,6 +109,8 @@ struct xz_four_frame {
                                covers them after the theme); decks may be NULL */
 };
 int xz_four_frame_draw(uint16_t *pixels,size_t count,const struct xz_four_frame *,struct xz_extra_lane_marks *marks);
+int xz_four_frame_draw_aligned(uint16_t *pixels,size_t count,const struct xz_four_frame *,
+ const struct xz_extra_wave_align *,struct xz_extra_lane_marks *marks);
 /* After a theme pass over the drawn frame: the deck number boxes (deck_colour.h) again, in their own colours,
    where xz_four_frame_draw put them for the same frame. */
 void xz_four_identity_draw(uint16_t *pixels,size_t count,const struct xz_four_frame *);
