@@ -54,7 +54,7 @@ MUTANTS = [
     ('reader', 'shell_analysis.c', 'if(found&&beat==out[found-1].beat)found--;', 'if(found&&beat==out[found-1].beat)continue;'),
     ('reader', 'shell_analysis.c', 'if(found==cap)return (int)found;', ''),
     ('reader', 'shell_analysis.c', '(mood==2?mid:low)[kind]', 'mid[kind]'),
-    ('reader', 'shell_analysis.c', 'length<=INT32_MAX&&', 'length<=ANALYSIS_CAP&&'),
+    ('reader', 'shell_analysis.c', 'length<=INT32_MAX&&(uint64_t)at+12<=length){ /* any', 'length<=ANALYSIS_CAP&&(uint64_t)at+12<=length){ /* any'),
     ('reader', 'anlz_extra.c', 'free(a->grid);free(a->phrases);', 'free(a->grid);'),
     ('decks', 'shell_runtime.c', '   phrase_n=xz_shana_phrases(dir,phrases,XZ_PHRASE_CAP);', ''),
     ('decks', 'shell_runtime.c', 'memory_count_cache[d]=-1;phrase_count_cache[d]=0;', 'memory_count_cache[d]=-1;'),
