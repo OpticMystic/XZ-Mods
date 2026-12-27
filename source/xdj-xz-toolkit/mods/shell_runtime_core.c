@@ -195,9 +195,9 @@ struct xz_shrt_ts_out xz_shrt_ts_tick(struct xz_shrt_ts_deck *d, uint32_t now) {
  return o;
 }
 int xz_shrt_on_air(uint32_t state, int deck, int display) {
- if(display<0||deck<0||deck>1)return -1;
+ if(display<0||deck<0||deck>3)return -1;
  if(!display)return 0;
- return ((state>>(deck?16:24))&0xffu)==1u;
+ return ((state>>(24-8*deck))&0xffu)==1u;
 }
 int xz_shrt_load_double_tap(struct xz_shrt_load_taps *t, int deck, uint32_t now) {
  if(!t||deck<0||deck>1)return 0;
