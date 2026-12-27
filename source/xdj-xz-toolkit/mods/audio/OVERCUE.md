@@ -49,7 +49,13 @@ read files, lock a mutex, or wait. Unchanged full-mix playback retains the nativ
 samples. A pending new selection keeps a covered previous mix or native
 audio until its cache is ready. Once a mute is applied, a cache miss cannot
 restore that stem. If all matching cache coverage is lost, the remaining
-native-source contribution is retained and prepared contributions wait for data.
+native-source contribution is retained and prepared contributions wait for data,
+however long the stick takes: with a stem fully muted the deck is quiet until its
+part is decoded, and it never plays the full mix instead. A jump of 16,384 frames
+or more to a part that is not decoded puts a still pending selection in force the
+same way (a loop's wrap does not count). The full mix comes back by itself only when
+the stems end for the track, or after 1.5 s while a RAM copy of the stem files is
+refused. `tests/verify_stem_jump.py` holds these rules.
 Any selection reads at most two singles, because the quietest stem is carried by
 the native source. Windows follow the playing direction. Four consecutive backward
 blocks place new windows behind the playhead, so reverse playback refills about as
