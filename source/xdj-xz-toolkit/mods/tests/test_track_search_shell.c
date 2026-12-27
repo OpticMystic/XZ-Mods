@@ -42,14 +42,15 @@ int xz_extra_order_matches(const struct xz_extra_order *o, int source, uint64_t 
 #define PANEL 0x2249590u
 #define TASK 0x2229ac8u
 static struct stock {
- uint32_t state, id; uint8_t kind; int playing; /* the deck: 7 loading, 18 loaded */
+ uint32_t state, substate, id; uint8_t kind; int playing; /* the deck: 7 loading (substate 14 on 0x40e), 18 loaded */
  uint32_t loading, land_at; int resume;
+ uint32_t db_id, db_at; uint8_t db_kind; int unload_ok; /* 0x40e -> 0x3fe -> 0x13a4 -> ui::Player::isTrackLoadable (0x27e220) */
  uint32_t back, was, panel, panel_sent, sent_at, task, task_at; int repeats; /* the key, its machine, the current track's reload */
  uint32_t engine_cnt, engine_id, engine_done_at; /* TotalMainIf_XdjLoadMusic (+0x1660/+0x1668) -> PlayEngine -> play_history */
  uint32_t post, post_at; uint8_t post_kind;             /* a load by id in the mailbox */
  int restarts, refused, taken, plays, keys, jogs, touches, wedged;
 } stock[2];
-static uint32_t begin_ms = 5, load_ms = 200, task_delay_ms, engine_tail_ms;
+static uint32_t begin_ms = 5, db_ms = 12, load_ms = 200, task_delay_ms, engine_tail_ms;
 static int load_lock, other_firmware, auto_cue, stock_refuse_all, strict_126_wedge;
 static struct xz_cl_ts_ticket ts_ticket[2];
 int xz_read_memory(uint32_t a, void *out, size_t n) {
@@ -82,8 +83,23 @@ static void stock_step(uint32_t now) {
   struct stock *s = &stock[d];
   if (s->wedged) { s->state = 7; continue; }
   if (s->task_at && (int32_t)(now - s->task_at) >= 0) { s->task_at = 0; restart(s, now); }
-  if (s->state == 7 && (int32_t)(now - s->land_at) >= 0) { s->id = s->loading; s->state = 18; s->playing = s->resume; s->resume = 0; }
-  if (s->engine_cnt && (int32_t)(now - s->engine_done_at) >= 0) s->engine_cnt = 0;
+  /* Stage 2 of 0x40e on firmware 1.26: DbClientTASK replies 0x13a4 -> Total_MainLoadMessageProc(0x13a4) -> 0xbff30
+     TotalMainIf_XdjLoadMusic(deck, &DBIF_MusicInfo) -> ui::Player::loadTrack (0x283fdc) ->
+     ui::Player::isTrackLoadable (0x27e220). If isTrackLoadable returns false (LOAD LOCK on a playing deck without our
+     0x27e220 bypass, or 0xbf19c {0,0} clear failed), loadTrack returns early at 0x283ff4 without emitting 0x7d2,
+     wedging stTotalWk[deck] in state 7 / substate 14 forever. */
+  if (s->db_at && (int32_t)(now - s->db_at) >= 0) {
+   uint32_t id = s->db_id, id_hi = ((uint32_t)s->db_kind << 8) | 0x00010000u;
+   s->db_at = 0; s->db_id = 0;
+   s->engine_cnt++; s->engine_id = id;
+   int player_loadable = !(load_lock && s->playing) || xz_classic_load_ts_loadable(ts_ticket, d, 0, id_hi, id, now);
+   if (!player_loadable || !s->unload_ok) { s->wedged = 1; s->state = 7; s->substate = 14; continue; }
+   uint32_t remain = load_ms > db_ms ? load_ms - db_ms : 1u;
+   s->playing = 0; s->loading = id; s->kind = s->db_kind; s->land_at = now + remain; s->resume = 0;
+   s->engine_done_at = s->land_at + engine_tail_ms;
+  }
+  if (!s->db_at && s->state == 7 && (int32_t)(now - s->land_at) >= 0) { s->id = s->loading; s->state = 18; s->substate = 18; s->playing = s->resume; s->resume = 0; }
+  if (!s->db_at && s->engine_cnt && (int32_t)(now - s->engine_done_at) >= 0) s->engine_cnt = 0;
   if (s->task && s->state != 7 && now - s->land_at >= 60) { s->task = 0; s->panel_sent = 0; } /* its task hears of the end by a message, later */
   if (now % 50 == 30) { /* the Sentinel task looks at the key now and then */
    if (!s->panel && s->back && !s->was) {
@@ -100,14 +116,21 @@ static void stock_step(uint32_t now) {
   if (s->post && (int32_t)(now - s->post_at) >= 0) {
    uint32_t id = s->post; s->post = 0;
    uint32_t id_hi = ((uint32_t)s->post_kind << 8) | 0x00010000u;
-   int ts_bypass = xz_classic_load_ts_take(ts_ticket, d, 2u, id_hi, id, now);
+   int busy = xz_classic_load_dnd_busy(d, 2u, id_hi, s->state);
+   if (busy) xz_classic_load_ts_cancel(ts_ticket, d);
+   int ts_bypass = !busy && xz_classic_load_ts_take(ts_ticket, d, 2u, id_hi, id, now);
    if (strict_126_wedge && (s->state == 7 || s->engine_cnt || s->panel_sent || s->task_at)) {
-    if (!xz_classic_load_dnd_busy(d, 2u, id_hi, s->state)) { s->wedged = 1; s->state = 7; continue; }
+    if (!busy) { s->wedged = 1; s->state = 7; continue; }
     s->refused++; continue;
    }
-   if (stock_refuse_all || s->back || s->panel || s->panel_sent || s->task || s->state == 7 || (load_lock && s->playing && !ts_bypass)) { s->refused++; continue; }
-   s->taken++; s->playing = 0; s->state = 7; s->loading = id; s->kind = s->post_kind; s->land_at = now + load_ms; s->resume = 0;
-   s->engine_cnt++; s->engine_id = id; s->engine_done_at = now + load_ms + engine_tail_ms;
+   if (stock_refuse_all || busy || s->back || s->panel || s->panel_sent || s->task || s->state == 7 || (load_lock && s->playing && !ts_bypass)) { s->refused++; continue; }
+   /* Stage 1 of 0x40e on firmware 1.26: Total commits state 7 / substate 14 (0xbf164..0xbf178), synchronously calls
+      TotalMainIf_XdjLoadMusic(deck, {0,0}) at 0xbf19c -> ui::Player::isTrackLoadable(player, {0,0}), and posts 0x3fe
+      to DbClientTASK (0xbf328). PlayEngine is STILL playing until 0x13a4 passes ui::Player::isTrackLoadable! */
+   s->taken++; s->state = 7; s->substate = 14;
+   s->engine_cnt++; s->engine_id = 0;
+   s->unload_ok = !(load_lock && s->playing) || xz_classic_load_ts_loadable(ts_ticket, d, 1, 0u, 0u, now);
+   s->db_id = id; s->db_kind = s->post_kind; s->db_at = now + db_ms;
   }
  }
 }
@@ -168,7 +191,7 @@ static void begin(int d, int row, int playing) {
  memset(stock, 0, sizeof stock); memset(sent, 0, sizeof sent); memset(ts_ticket, 0, sizeof ts_ticket); memset(&model, 0, sizeof model); memset(ts_list, 0, sizeof ts_list); memset(ts_deck, 0, sizeof ts_deck);
  memset(ts_post, 0, sizeof ts_post); memset(ts_play, 0, sizeof ts_play); memset(load_fence, 0, sizeof load_fence); memset(engine_busy_since, 0, sizeof engine_busy_since);
  ts_held_mask = 0; ts_touch_mask = 0; notice_text[0] = 0;
- begin_ms = 5; load_ms = 200; task_delay_ms = 0; engine_tail_ms = 0; load_lock = other_firmware = auto_cue = stock_refuse_all = strict_126_wedge = 0;
+ begin_ms = 5; db_ms = 12; load_ms = 200; task_delay_ms = 0; engine_tail_ms = 0; load_lock = other_firmware = auto_cue = stock_refuse_all = strict_126_wedge = 0;
  __atomic_store_n(&enabled, 1, __ATOMIC_RELEASE); load_enabled = 1; guards = 1u << G_LOAD;
  fx_model_full(&model, &fixture_track); bx_tracks(&browse_fixture, &library, XZ_SHELL_BROWSE); model.browse = &browse_fixture; model.capabilities |= XZ_SHELL_CAP_LOAD;
  for (int i = 0; i < 2; i++) { model.deck[i].caps_off = 0; stock[i].state = 18; stock[i].id = 7; stock[i].kind = 2; }
@@ -224,12 +247,29 @@ static void refused(void) {
 }
 static void playing_load_lock(void) {
  for (int d = 0; d < 2; d++) {
-  /* Stock 1.26 checks LOAD LOCK on ordinary LOAD (0x711 / plain 0x40e), never on TRACK SEARCH (0x4b1). */
-  begin(d, 1, 1); load_lock = 1;
+  /* Stock 1.26 checks LOAD LOCK on ordinary LOAD (0x711 / plain 0x40e), never on TRACK SEARCH (0x4b1).
+     On 0x40e, firmware 1.26 checks BOTH Total_Main_CheckLoadLock (0xbf0e4 -> 0xbddd4) AND
+     ui::Player::isTrackLoadable (0x27e220, at 0xbf19c {0,0} and 0x13a4 -> 0xbff30 -> 0x283fdc). */
+  begin(d, 1, 1); load_lock = 1; strict_126_wedge = 1; db_ms = 25;
   modern_load(d, 2); run(600);
-  assert(stock[d].refused == 1 && stock[d].id == row_id[1] && stock[d].playing);
+  assert(!stock[d].wedged && stock[d].refused == 1 && stock[d].id == row_id[1] && stock[d].playing);
   stock[d].refused = 0; memset(sent, 0, sizeof sent);
-  /* Reload row 1 paused, then play under LOAD LOCK and test both TRACK SEARCH << + jog and >> + jog. */
+  /* 1. Single >> tap on a PLAYING deck with LOAD LOCK = ON (exact xz-hil-v2 Bug A repro): reload row 1 paused, start
+     playing under LOAD LOCK, then tap >>. Must load row 2 and play on, never wedging in state 7 / substate 14. Also
+     exercise a mid-flight cancel before 0x13a4 lands (db_ms = 25): an in-flight COMMITTED ticket must still satisfy
+     0x13a4's ui::Player::isTrackLoadable check! */
+  stock[d].playing = 0; modern_load(d, 1); run(600); stock[d].playing = 1; run(40); memset(sent, 0, sizeof sent); stock[d].taken = 0;
+  key(d, NEXT, 0); key(d, NEXT, 2);
+  for (int w = 0; w < 200 && stock[d].state != 7; w++) run(1);
+  assert(stock[d].state == 7 && stock[d].substate == 14 && stock[d].db_at != 0);
+  xz_classic_load_track_search(d, 0, 0, 0, clock_ms); /* mid-flight cancel must not strip COMMITTED 0x13a4 ticket */
+  run(800);
+  on_deck(d, 2); assert(stock[d].playing && sent[d].n == 1 && sent[d].id[0] == row_id[2]);
+  /* Ordinary LOAD right after single >> tap still obeys LOAD LOCK. */
+  modern_load(d, 0); run(600);
+  assert(!stock[d].wedged && stock[d].refused == 1 && stock[d].id == row_id[2] && stock[d].playing);
+  stock[d].refused = 0; memset(sent, 0, sizeof sent);
+  /* 2. Reload row 1 paused, then play under LOAD LOCK and test both TRACK SEARCH << + jog and >> + jog. */
   stock[d].playing = 0; modern_load(d, 1); run(600); stock[d].playing = 1; run(40); memset(sent, 0, sizeof sent); stock[d].taken = 0;
   key(d, BACK, 0); run(120); touch(d, 0); steps(d, 3); touch(d, 2); run(900);
   on_deck(d, 5); assert(stock[d].playing && !stock[d].touches);
@@ -238,9 +278,9 @@ static void playing_load_lock(void) {
   on_deck(d, 7); assert(stock[d].playing && !stock[d].touches);
   /* Ordinary LOAD right after TRACK SEARCH still obeys LOAD LOCK. */
   modern_load(d, 0); run(600);
-  assert(stock[d].refused == 1 && stock[d].id == row_id[7] && stock[d].playing);
+  assert(!stock[d].wedged && stock[d].refused == 1 && stock[d].id == row_id[7] && stock[d].playing);
  }
- puts("PASS playing DECK 1/2 under LOAD LOCK: TRACK SEARCH << and >> + jog load and play on while ordinary LOAD stays locked");
+ puts("PASS playing DECK 1/2 under LOAD LOCK: single >> tap and << / >> + jog pass both Total and ui::Player::isTrackLoadable while ordinary LOAD stays locked");
 }
 static void platter_touch(void) {
  for (int d = 0; d < 2; d++) {
@@ -349,8 +389,13 @@ static void rapid_multi_jump(void) {
   assert(!stock[d].wedged && !stock[d].refused && stock[d].state == 18 && stock[d].id == qa_id[6] && stock[d].playing);
   assert(sent[d].n == 2 && sent[d].id[1] == qa_id[6]);
 
-  /* 4. Deck remains healthy after rapid SFS jumps: an ordinary paused MODERN LOAD succeeds cleanly (never wedged in
-     'DECK 1 IS STILL LOADING'). */
+  /* 4. Ordinary LOAD while still playing + LOAD LOCK = ON remains locked after rapid SFS jumps, and a paused LOAD
+     when unlocked succeeds cleanly (never wedged in 'DECK 1 IS STILL LOADING'). */
+  struct xz_shell_action locked_qa5 = {XZ_SHELL_ACT_LOAD, d, 5, (int32_t)qa_id[4]};
+  lock_as("test"); execute_locked(&locked_qa5, 1, now_ms()); pthread_mutex_unlock(&mutex);
+  run(600);
+  assert(!stock[d].wedged && stock[d].refused == 1 && stock[d].id == qa_id[6] && stock[d].playing);
+  stock[d].refused = 0;
   load_lock = 0; stock[d].playing = 0; run(40);
   struct xz_shell_action load_qa5 = {XZ_SHELL_ACT_LOAD, d, 5, (int32_t)qa_id[4]};
   lock_as("test"); execute_locked(&load_qa5, 1, now_ms()); pthread_mutex_unlock(&mutex);

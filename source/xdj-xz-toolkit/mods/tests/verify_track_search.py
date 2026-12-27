@@ -22,7 +22,7 @@ args.out.mkdir(parents=True, exist_ok=True)
 sys.path.insert(0, str(root / 'shell'))
 from shell_sources import SHELL_SOURCES  # noqa: E402
 
-OTHER = ['classic_load.c', 'shell_library.c', 'usb_folders.c', 'usb_file_info.c', 'shell_playlists.c', 'shell_mysettings.c',
+OTHER = ['shell_library.c', 'usb_folders.c', 'usb_file_info.c', 'shell_playlists.c', 'shell_mysettings.c',
          'my_settings.c', 'shell_analysis.c', 'shell_utility.c', 'pdb/pdb.c', 'onelib/onelib.c', 'onelib/onelib_crypto.c',
          'ui/layered_wave_source.c', 'ui/layered_wave.c', *('shell/' + str(path) for path in SHELL_SOURCES)]
 SANITIZE = {'host': [], 'arm': ['-mcpu=cortex-a9', '-mfpu=vfpv3', '-mfloat-abi=softfp'],
@@ -44,6 +44,10 @@ MUTANTS = {
     'panel_sent': ('shell_runtime.c', '(back||state||queued||sent||run);', '(back||state||run);'),
     'engine_tail': ('shell_runtime.c', '||deck_engine_loading_locked(d,now))continue;', '||0)continue;'),
     'back_loading': ('shell_runtime.c', 'if(op==0&&ts_deck[d].held&&!o.swallow&&ts_deck_loading_locked(d,now))ts_deck[d].swallowed=o.swallow=1;', ''),
+    'player_loadable': ('classic_load.c', 'side[deck].armed = XZ_CL_TS_COMMITTED;', 'side[deck].armed = XZ_CL_TS_IDLE;'),
+    'player_unload_40e': ('classic_load.c', 'if(in_dnd_proc && !id_hi && !id_lo) return 1;',
+                          'if(0 && in_dnd_proc && !id_hi && !id_lo) return 1;'),
+    'commit_preserve': ('classic_load.c', '&& side[deck].armed == XZ_CL_TS_ARMED)', ')'),
 }
 
 
@@ -66,29 +70,39 @@ def compiler(target):
             '-Wall', '-Wextra', '-Werror', '-Wno-misleading-indentation', '-Wno-format-truncation', '-I' + linux(root), *SANITIZE[target]]
 
 
-def build(target, name, runtime=None, core=None):
-    """The test's own object and shell_runtime_core.c; the rest comes from the target's shared objects."""
+def build(target, name, runtime=None, core=None, classic=None):
+    """The test's own object, shell_runtime_core.c and classic_load.c; the rest comes from the target's shared objects."""
     prefix = 'arm-linux-gnueabi-' if target == 'arm' else ''
-    obj, core_obj, binary = (linux(args.out / f'{name}{suffix}') for suffix in ('.o', '-core.o', ''))
+    obj, core_obj, classic_obj, binary = (linux(args.out / f'{name}{suffix}') for suffix in ('.o', '-core.o', '-classic.o', ''))
     define = [f'-DSHELL_RUNTIME="{linux(runtime)}"', '-Wno-unused'] if runtime else []
     run([*compiler(target), *define, '-c', linux(root / 'tests/test_track_search_shell.c'), '-o', obj])
     run([prefix + 'objcopy', '--remove-section=.init_array', '--remove-section=.fini_array', obj])
     run([*compiler(target), '-c', linux(core or root / 'shell_runtime_core.c'), '-o', core_obj])
-    run([*compiler(target), '-Wl,--gc-sections', obj, core_obj, *(linux(p) for p in shared[target]), '-pthread', '-ldl', '-lm', '-o', binary])
+    run([*compiler(target), '-c', linux(classic or root / 'classic_load.c'), '-o', classic_obj])
+    run([*compiler(target), '-Wl,--gc-sections', obj, core_obj, classic_obj, *(linux(p) for p in shared[target]), '-pthread', '-ldl', '-lm', '-o', binary])
     return binary
 
 
 def case(job):
     if job in SANITIZE:
         runner = ['qemu-arm', '-L', '/usr/arm-linux-gnueabi'] if job == 'arm' else ['setarch', '-R'] if job == 'tsan' and args.tsan_no_aslr else []
-        return f'{job}: ' + run([*runner, build(job, job)]).stdout.strip()
+        out = run([*runner, build(job, job)]).stdout.strip()
+        if job == 'arm':
+            arm_cc = [c for c in compiler('arm') if c != '-DXZ_CLASSIC_LOAD_PORTABLE_TEST']
+            arm_bin = linux(args.out / 'classic-load-arm')
+            run([*arm_cc, linux(root / 'tests/test_classic_load_arm.c'), linux(root / 'classic_load.c'),
+                 linux(root / 'classic_popup.c'), '-pthread', '-o', arm_bin])
+            run([*runner, arm_bin, '--partial'])
+            out += '\n' + run([*runner, arm_bin]).stdout.strip()
+        return f'{job}: ' + out
     name, old, new = MUTANTS[job[len('mutant-'):]]
     text = (root / name).read_text(encoding='utf-8')
     if text.count(old) != 1:
         raise RuntimeError(f'{job}: its text is not in {name} once')
     source = args.out / f'{job}.c'
     source.write_text(text.replace(old, new), encoding='utf-8')
-    result = run([build('host', job, **{'core' if 'core' in name else 'runtime': source})], check=False)
+    kind = 'core' if 'core' in name else 'classic' if 'classic' in name else 'runtime'
+    result = run([build('host', job, **{kind: source})], check=False)
     if not result.returncode or 'Assertion' not in result.stderr:
         raise RuntimeError(f'{job}: passes without that part of the fix\n{result.stdout}{result.stderr}')
     return f'{job}: fails as it must, {result.stderr.strip().splitlines()[-1].split(": ", 1)[-1][:150]}'
