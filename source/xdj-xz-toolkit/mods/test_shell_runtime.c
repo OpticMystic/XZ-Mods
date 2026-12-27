@@ -15,6 +15,7 @@
 #include "shell/shell_browse.h"
 #include "shell/shell_settings.h"
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -264,7 +265,7 @@ static void pushes(void) {
  r=xz_push_read(2,2);assert(r.phase==XZ_PUSH_NONE&&r.state==2);
  assert(xz_push_marked(XZ_PUSH_MARK_DOWN)&&xz_push_marked(XZ_PUSH_MARK_HELD)&&!xz_push_marked(0)&&!xz_push_marked(2)&&!xz_push_marked(3));
  /* A click acts on its release. */
- struct xz_shrt_push p={0,0};
+ struct xz_shrt_push p={0};
  assert(xz_shrt_push_event(&p,XZ_PUSH_DOWN)==-1&&xz_shrt_push_event(&p,XZ_PUSH_NONE)==-1);
  assert(xz_shrt_push_event(&p,XZ_PUSH_UP)==XZ_SHELL_ENCODER_PUSH);
  /* A hold acts once, at the hold; its release does nothing, never a click as well. */
@@ -276,7 +277,24 @@ static void pushes(void) {
     without its hold, nothing. */
  assert(xz_shrt_push_event(&p,XZ_PUSH_UP)==XZ_SHELL_ENCODER_PUSH);
  assert(xz_shrt_push_event(&p,XZ_PUSH_UP_HELD)==-1);
- puts("PASS encoder push: stock entry phases read once and written back; a click on its release, a hold once, never both");
+ /* Timed hold for a selector push swallowed on UiMain before stock's 500 ms timer: due once at 500 ms,
+    release after it is never a click, short release cancels the timer, explicit hold cancels the timer,
+    and 32-bit clock wrap works. */
+ memset(&p,0,sizeof p);
+ xz_shrt_push_press(&p,1000u);
+ assert(!xz_shrt_push_due(&p,1000u)&&!xz_shrt_push_due(&p,1499u));
+ assert(xz_shrt_push_due(&p,1500u)&&!xz_shrt_push_due(&p,2000u));
+ assert(xz_shrt_push_event(&p,XZ_PUSH_HOLD)==-1&&xz_shrt_push_event(&p,XZ_PUSH_UP)==-1);
+ xz_shrt_push_press(&p,3000u);
+ assert(!xz_shrt_push_due(&p,3200u)&&xz_shrt_push_event(&p,XZ_PUSH_UP)==XZ_SHELL_ENCODER_PUSH);
+ assert(!xz_shrt_push_due(&p,9000u));
+ xz_shrt_push_press(&p,4000u);
+ assert(xz_shrt_push_event(&p,XZ_PUSH_HOLD)==XZ_SHELL_ENCODER_HOLD&&!xz_shrt_push_due(&p,9000u));
+ assert(xz_shrt_push_event(&p,XZ_PUSH_UP)==-1);
+ xz_shrt_push_press(&p,UINT32_MAX-100u);
+ assert(!xz_shrt_push_due(&p,398u)&&xz_shrt_push_due(&p,399u)&&!xz_shrt_push_due(&p,500u));
+ assert(xz_shrt_push_event(&p,XZ_PUSH_UP)==-1);
+ puts("PASS encoder push: stock entry phases read once and written back; a click on its release, a hold once (direct or timed 500 ms), never both");
 }
 
 /* Holds of swallowed keys, timed with stock's KeyInput::getLongPressTime. */
@@ -461,7 +479,56 @@ static void playhead(void) {
  xz_shrt_frame_mark(&f,1000000);xz_shrt_frame_mark(&f,1016667);xz_shrt_frame_mark(&f,1050000);xz_shrt_frame_mark(&f,3000000);
  assert(f.frames==4&&f.gap_max_us==33333&&f.late==1);
  assert(f.hist[0]==0&&f.hist[1]==1&&f.hist[2]==0&&f.hist[3]==1&&f.hist[4]==0); /* the 1.95 s idle gap is not counted */
+ /* The display step reaches every frame of a 3-frame refresh cycle (22, 38 and 55 ms ahead) in full, holds at
+    XZ_SHRT_DISPLAY_STEP_MS, and never runs past the native-progress guard. */
+ struct xz_shrt_position s={.native_progress_at=1000,.native_poll_at=1000,.native_rate=1000000,.base_at=1000,.base_us=5000000};
+ assert(xz_shrt_native_display_step(&s,1022)==5022000&&xz_shrt_native_display_step(&s,1038)==5038000);
+ assert(xz_shrt_native_display_step(&s,1055)==5055000);
+ assert(xz_shrt_native_display_step(&s,1200)==5000000+XZ_SHRT_DISPLAY_STEP_MS*1000);
+ s=(struct xz_shrt_position){.native_progress_at=1000,.native_poll_at=1120,.native_rate=1000000,.base_at=1120,.base_us=5000000};
+ assert(xz_shrt_native_display_step(&s,1200)==5000000+(XZ_SHRT_NATIVE_PROGRESS_MS-120)*1000);
  puts("PASS playhead: motion window, smoothed tempo-predicted position, snaps, held readings, jog hold, scratch, brake, frame gap statistics");
+}
+
+/* The follower of a deck moved by hand (xz_shrt_jog_*). Readings every 16 ms, drawn 24 ms after each. */
+static void jog_follower(void) {
+ struct xz_shrt_jog j;memset(&j,0,sizeof j);uint64_t t=5000000;int64_t us=9000000,shown=0,last;
+ /* The first frame has no speed and no earlier position: the reading. Then the measured speed, forwards or back. */
+ xz_shrt_jog_sample(&j,us,t,NULL);assert(xz_shrt_jog_step(&j,t+24000)==us&&j.active);
+ for(int i=0;i<30;i++){t+=16000;us+=8000;xz_shrt_jog_sample(&j,us,t,NULL);shown=xz_shrt_jog_step(&j,t+24000);}
+ assert(fabs(j.rate-.5)<1e-9&&llabs(shown-(us+12000))<=500&&!xz_shrt_jog_irregular(&j,500000)&&xz_shrt_jog_irregular(&j,1000000));
+ /* A turn: from the second reading on it runs backwards, and never again forwards. */
+ for(int i=0;i<20;i++){
+  t+=16000;us-=16000;last=shown;xz_shrt_jog_sample(&j,us,t,NULL);shown=xz_shrt_jog_step(&j,t+24000);assert(shown<last);
+ }
+ assert(llabs(shown-(us-24000))<=500);
+ /* It stops: every step is toward the reading, none passes it, and it ends exactly there. */
+ for(int i=0;i<12;i++){t+=16000;last=shown;xz_shrt_jog_sample(&j,us,t,NULL);shown=xz_shrt_jog_step(&j,t+24000);assert(shown>=last&&shown<=us);}
+ assert(shown==us&&j.rate==0);
+ /* The same reading or the same frame again changes nothing. */
+ xz_shrt_jog_sample(&j,us+5000,t,NULL);assert(xz_shrt_jog_step(&j,t+24000)==us&&xz_shrt_jog_step(&j,t+20000)==us);
+ /* A cue jump is taken at once; a loop goes round at the speed it had. */
+ for(int i=0;i<10;i++){t+=16000;us+=16000;xz_shrt_jog_sample(&j,us,t,NULL);xz_shrt_jog_step(&j,t+24000);}
+ t+=16000;us+=16000-500000;xz_shrt_jog_sample(&j,us,t,NULL);assert(llabs(xz_shrt_jog_step(&j,t+24000)-(us+24000))<=500);
+ /* A spin faster than any jump rule is still a movement from its second reading on. */
+ for(int i=0;i<3;i++){t+=16000;us-=100000;xz_shrt_jog_sample(&j,us,t,NULL);}
+ assert(j.rate<-6);
+ /* A stalled source is forecast XZ_SHRT_DISPLAY_STEP_MS at most, and a break or a clock set back starts afresh. */
+ memset(&j,0,sizeof j);double one=1;xz_shrt_jog_sample(&j,1000000,t,&one);xz_shrt_jog_step(&j,t+10000);
+ for(int i=2;i<30;i++)shown=xz_shrt_jog_step(&j,t+(uint64_t)i*10000);
+ assert(shown<=1000000+XZ_SHRT_DISPLAY_STEP_MS*1000+10000);
+ t+=5000000;xz_shrt_jog_sample(&j,2000000,t,NULL);assert(j.count==1&&j.rate==0&&xz_shrt_jog_step(&j,t+24000)==2000000);
+ xz_shrt_jog_sample(&j,3000000,1000000,NULL);assert(j.count==1&&xz_shrt_jog_step(&j,1024000)==3000000);
+ /* Taken over from and given back to ordinary play without a step, also across the 32-bit millisecond wrap. */
+ uint64_t near=((uint64_t)UINT32_MAX+3)*1000u;struct xz_shrt_position p={0},q={0};
+ p.display.valid=1;p.display.at=UINT32_MAX-4;p.display.shown_us=7000000;p.display.rate=1000000;
+ memset(&j,0,sizeof j);xz_shrt_jog_carry(&j,&p,near);assert(j.shown&&j.shown_us==7000000&&j.shown_at==((uint64_t)UINT32_MAX-4)*1000u);
+ xz_shrt_jog_sample(&j,7000000-16000,near-16000,NULL);xz_shrt_jog_sample(&j,7000000,near,NULL);
+ shown=xz_shrt_jog_step(&j,near+8000);xz_shrt_jog_release(&j,&q,near+24000);
+ assert(q.display.valid&&q.display.at==(uint32_t)((near+8000)/1000u)&&llabs(q.display.shown_us-shown)<=1000&&!j.active&&!j.shown);
+ /* A position drawn long ago is not given back. */
+ memset(&q,0,sizeof q);j.active=j.shown=1;j.shown_at=near;xz_shrt_jog_release(&j,&q,near+900000);assert(!q.display.valid&&!j.active);
+ puts("PASS jog follower: measured speed, turn, stop, jump, loop, spin, stall, break, handover");
 }
 
 static void commands(void) {
@@ -571,6 +638,86 @@ static struct xz_shlib_list *build(struct xz_shlib *L, enum xz_shell_screen s, e
  struct xz_shlib_list *l=NULL;
  assert(!xz_shlib_build(L,&r,&l)&&l);
  return l;
+}
+/* TRACK FILTER from the shell's conditions to the rows, one condition at a time, over the whole library: a row is
+   shown exactly when a separate statement of stock's rule (BrwsFltr_IsMatchFilterCondition, 1.26) keeps its track. */
+static int filtered(struct xz_shlib *L, const struct xz_shlib_filter *f, uint32_t id) {
+ struct xz_shlib_request r;struct xz_shlib_list *l=NULL;int hit=0;
+ memset(&r,0,sizeof r);r.screen=XZ_SHELL_BROWSE;r.category=XZ_SHELL_CAT_TRACK;r.filter=*f;
+ assert(!xz_shlib_build(L,&r,&l)&&l);
+ for(int32_t i=0;i<l->total;i++)hit+=l->id[i]==id;
+ xz_shlib_list_free(l);assert(hit<=1);
+ return hit;
+}
+/* Stock's key numbers: 1A=1, 1B=2 .. 12B=24; 0 for a track without a key. */
+static int stock_key_no(const char *key) {
+ static const char *const names[24]={"Abm","B","Ebm","F#","Bbm","Db","Fm","Ab","Cm","Eb","Gm","Bb","Dm","F","Am","C","Em","G","Bm","D","F#m","A","Dbm","E"};
+ if(key&&!strcmp(key,"F\xe2\x99\xafm"))return 21;     /* the fixture writes one with a sharp sign */
+ for(int i=0;i<24;i++)if(key&&(!strcmp(key,names[i])||!strcmp(key,xz_shell_filter_key_name(i+1))))return i+1;
+ assert(!key||!key[0]);                             /* a fixture key this table does not know */
+ return 0;
+}
+/* UpdateFilterSetting_Key (0x211788): the key, its relative, and the neighbours two numbers away, round the wheel. */
+static int stock_keeps_key(int track, int chosen) {
+ if(!track)return 0;
+ int relative=chosen&1?chosen+1:chosen-1,down=chosen>2?chosen-2:chosen+22,up=chosen<23?chosen+2:chosen-22;
+ return track==chosen||track==relative||track==down||track==up;
+}
+static void test_filter_request(struct xz_shlib *L) {
+ struct xz_shell_filter f;struct xz_shell_model m;struct xz_shlib_filter q;
+ uint32_t tracks=xz_shlib_track_count(L);int keyed=0,kept,all;
+ memset(&m,0,sizeof m);
+#define EACH(t) for(uint32_t n_=0;n_<tracks;n_++)for(const struct xz_shlib_track *t=xz_shlib_track_at(L,n_);t;t=NULL)
+ /* The predicate for KEY itself: every pair of the 24 keys, against stock's four numbers. */
+ for(int a=1;a<=24;a++)for(int c=1;c<=24;c++)
+  assert((xz_shell_key_match(xz_shell_filter_key_name(a),xz_shell_filter_key_name(c))==XZ_SHELL_KEY_MATCH_GREEN)==stock_keeps_key(a,c));
+ assert(!xz_shell_filter_key_name(0)[0]&&!xz_shell_filter_key_name(25)[0]&&!xz_shell_filter_key_name(-1)[0]);
+ /* BPM RANGE, both ends included. */
+ memset(&f,0,sizeof f);f.bpm=XZ_SHELL_FILTER_BPM_RANGE;
+ EACH(edge){
+  f.bpm_min_x100=f.bpm_max_x100=(int32_t)edge->bpm_x100;
+  assert(!xz_shrt_filter_request(&f,&m,NULL,0,&q)&&q.on&&filtered(L,&q,edge->id));
+  f.bpm_min_x100++;f.bpm_max_x100+=2;assert(!xz_shrt_filter_request(&f,&m,NULL,0,&q)&&!filtered(L,&q,edge->id));
+ }
+ /* A chosen KEY needs no master deck. */
+ for(int no=1;no<=24;no++){
+  memset(&f,0,sizeof f);f.key_no=no;assert(!xz_shrt_filter_request(&f,&m,NULL,0,&q));
+  EACH(t){int own=stock_key_no(xz_shlib_text(L,t->key));keyed+=own>0;assert(filtered(L,&q,t->id)==stock_keeps_key(own,no));}
+ }
+ assert(keyed>24);
+ /* RATING: at least, and stock's exact (BrwsFltrFnc_Rating_Equal). */
+ for(int exact=0;exact<2;exact++)for(int stars=1;stars<=5;stars++){
+  memset(&f,0,sizeof f);f.rating_min=stars;f.rating_exact=exact;assert(!xz_shrt_filter_request(&f,&m,NULL,0,&q));
+  EACH(t)assert(filtered(L,&q,t->id)==(exact?t->rating==stars:t->rating>=stars));
+ }
+ kept=0;memset(&f,0,sizeof f);f.rating_min=4;xz_shrt_filter_request(&f,&m,NULL,0,&q);EACH(t)kept+=filtered(L,&q,t->id);
+ all=0;f.rating_exact=1;xz_shrt_filter_request(&f,&m,NULL,0,&q);EACH(t)all+=filtered(L,&q,t->id);
+ assert(all<kept);                                  /* the fixture tells the two apart */
+ /* COLOR: any ticked colour (BrwsFltrFnc_Color_Or); a track without a colour never. */
+ for(unsigned set=1;set<256;set+=set<8?1:31){
+  memset(&f,0,sizeof f);f.colors=set;assert(!xz_shrt_filter_request(&f,&m,NULL,0,&q));
+  EACH(t)assert(filtered(L,&q,t->id)==(t->color_id&&((set>>(t->color_id-1))&1u)));
+ }
+ /* The master deck's BPM and key, from whichever of the four decks is the master. */
+ memset(&f,0,sizeof f);f.bpm=XZ_SHELL_FILTER_BPM_MASTER;f.bpm_spread=4;f.key_compatible=1;
+ assert(xz_shrt_filter_request(&f,&m,NULL,0,&q)==(XZ_SHRT_FILTER_NO_BPM|XZ_SHRT_FILTER_NO_KEY)&&!q.bpm_max_x100&&!q.master_key[0]);
+ for(int d=0;d<XZ_SHELL_DECKS;d++){
+  memset(&m,0,sizeof m);
+  for(int i=0;i<XZ_SHELL_DECKS;i++){
+   m.deck[i].known=XZ_SHELL_KNOWN(XZ_SHELL_F_MASTER)|XZ_SHELL_KNOWN(XZ_SHELL_F_BPM)|XZ_SHELL_KNOWN(XZ_SHELL_F_KEY);
+   m.deck[i].bpm_x100=9000+i*1000;m.deck[i].key=xz_shell_filter_key_name(i+1);m.deck[i].master=i==d;
+  }
+  assert(!xz_shrt_filter_request(&f,&m,NULL,0,&q));
+  assert(q.bpm_min_x100==9000+d*1000-400&&q.bpm_max_x100==9000+d*1000+400&&!strcmp(q.master_key,m.deck[d].key));
+  m.deck[d].known&=~XZ_SHELL_KNOWN(XZ_SHELL_F_KEY);
+  assert(xz_shrt_filter_request(&f,&m,NULL,0,&q)==XZ_SHRT_FILTER_NO_KEY&&q.bpm_max_x100&&!q.master_key[0]);
+ }
+ /* MY TAG bits name the published tags. */
+ {static const struct xz_shell_my_tag tags[3]={{71,"a"},{72,"b"},{73,"c"}};
+  memset(&f,0,sizeof f);f.my_tags=5;f.my_tags_any=1;
+  assert(!xz_shrt_filter_request(&f,&m,tags,3,&q)&&q.my_tag_count==2&&q.my_tags[0]==71&&q.my_tags[1]==73&&q.my_tags_any==1);}
+#undef EACH
+ puts("PASS TRACK FILTER per condition against stock's rules: BPM range, chosen key (24x24), rating at least/exact, colour, master on any of 4 decks");
 }
 /* MY TAG (exportExt.pdb beside the export, pdb/make_fixture.py make_ext): the filtered TRACK list equals the set
    computed straight from the exportExt.pdb links with the reader, for every combination below (AND and OR). */
@@ -771,6 +918,7 @@ static void library(const char *path) {
  assert(!xz_shlib_build(L,&r,&l));
  {int has101=0,has404=0;for(int i=0;i<l->total;i++){has101|=l->id[i]==101;has404|=l->id[i]==404;}assert(has101&&!has404);}
  xz_shlib_list_free(l);
+ test_filter_request(L);
  /* Rows carry album, genre and date added; every column sorts. */
  l=build(L,XZ_SHELL_BROWSE,XZ_SHELL_CAT_TRACK,0,NULL,NULL);
  n=xz_shlib_window(L,l,0,NULL,0,rows);
@@ -928,10 +1076,17 @@ static void extra_decks(void) {
  assert(!(m.deck[3].known&XZ_SHELL_KNOWN(XZ_SHELL_F_LOOP_EDIT)));
  s.deck[0].loop.edit=s.deck[1].loop.edit=0;s.deck[1].loop.active=1;xz_shrt_extra_map(&m,&s,parts,500000,10000);
  assert(!(m.deck[2].known&XZ_SHELL_KNOWN(XZ_SHELL_F_LOOP_EDIT)));
- s.deck[0].known|=XZ_EXTRA_KNOWN(XZ_EXTRA_F_MEMORY_CUES);s.deck[0].memory_count=1;
+ s.deck[0].known|=XZ_EXTRA_KNOWN(XZ_EXTRA_F_MEMORY_CUES);s.deck[0].memory_count=2;
  s.deck[0].memory_cue[0]=(struct xz_extra_cue){1,5000,0xff8000,6000};
+ xz_shell_cue_copy_comment(s.deck[0].memory_comment[0],sizeof s.deck[0].memory_comment[0],"Drop");
+ s.deck[0].memory_cue[1]=(struct xz_extra_cue){1,9000,0x20c8ff,0};
+ s.deck[0].memory_comment[1][0]=0;
+ s.deck[1].known|=XZ_EXTRA_KNOWN(XZ_EXTRA_F_MEMORY_CUES);s.deck[1].memory_count=1;
+ s.deck[1].memory_cue[0]=(struct xz_extra_cue){1,7000,0x9b3cff,0};
+ xz_shell_cue_copy_comment(s.deck[1].memory_comment[0],sizeof s.deck[1].memory_comment[0],"Outro");
  xz_shrt_extra_map(&m,&s,parts,500000,10000);
- assert((m.deck[2].known&XZ_SHELL_KNOWN(XZ_SHELL_F_MEMORY_CUES))&&m.deck[2].memory_count==1&&m.deck[2].memory_cue[0].ms==5000&&m.deck[2].memory_cue[0].is_loop);
+ assert((m.deck[2].known&XZ_SHELL_KNOWN(XZ_SHELL_F_MEMORY_CUES))&&m.deck[2].memory_count==2&&m.deck[2].memory_cue[0].ms==5000&&m.deck[2].memory_cue[0].is_loop&&!strcmp(m.deck[2].memory_cue[0].comment,"Drop")&&!m.deck[2].memory_cue[1].comment[0]);
+ assert((m.deck[3].known&XZ_SHELL_KNOWN(XZ_SHELL_F_MEMORY_CUES))&&m.deck[3].memory_count==1&&m.deck[3].memory_cue[0].ms==7000&&!strcmp(m.deck[3].memory_cue[0].comment,"Outro"));
  /* Unknown bits stay clear; a stale, future or missing stamp is not extrapolated; no parts, no wave. */
  s.deck[0].known=XZ_EXTRA_KNOWN(XZ_EXTRA_F_ELAPSED)|XZ_EXTRA_KNOWN(XZ_EXTRA_F_LOOP);s.deck[0].elapsed_at_ms=10001;
  s.deck[1].elapsed_at_ms=0;s.deck[1].source=7;
@@ -1181,17 +1336,47 @@ static void extra_decks(void) {
   l.index=1;memset(&d,0,sizeof d);
   o=xz_shrt_ts_jog(&d,&l,100,100,6000);assert(!o.swallow);        /* not held: stock's jog */
   o=xz_shrt_ts_key(&d,&l,0,1,6000);assert(!o.swallow);             /* TRACK SEARCH back held (once: stock) */
-  o=xz_shrt_ts_jog(&d,&l,50,100,6010);assert(o.swallow&&o.act==XZ_SHRT_TS_NONE);
-  o=xz_shrt_ts_jog(&d,&l,250,100,6020);assert(o.act==XZ_SHRT_TS_STEP&&o.row==5);  /* 3 steps: 2, 4 (3 has no id), 5 */
+  o=xz_shrt_ts_jog(&d,&l,50,100,6010);assert(o.swallow&&o.act==XZ_SHRT_TS_NONE&&o.release); /* stock lets go of it, once */
+  o=xz_shrt_ts_jog(&d,&l,250,100,6020);assert(o.act==XZ_SHRT_TS_STEP&&o.row==5&&!o.release);  /* 3 steps: 2, 4 (3 has no id), 5 */
   assert(!xz_shrt_ts_tick(&d,6020+XZ_SHRT_TS_SETTLE_MS-1).act);
   o=xz_shrt_ts_tick(&d,6020+XZ_SHRT_TS_SETTLE_MS);assert(o.act==XZ_SHRT_TS_LOAD&&o.row==5);
   o=xz_shrt_ts_jog(&d,&l,-200,100,7000);assert(o.act==XZ_SHRT_TS_STEP&&o.row==0);
   o=xz_shrt_ts_jog(&d,&l,-100,100,7010);assert(o.act==XZ_SHRT_TS_START);
-  o=xz_shrt_ts_key(&d,&l,0,0,7020);assert(o.act==XZ_SHRT_TS_LOAD&&o.row==0&&!o.swallow);
+  o=xz_shrt_ts_key(&d,&l,0,0,7020);assert(o.act==XZ_SHRT_TS_LOAD&&o.row==0&&o.swallow); /* stock had its release */
   o=xz_shrt_ts_jog(&d,&l,500,100,7030);assert(!o.swallow);         /* released: stock's jog again */
+  /* Forward held: stock never saw the press, so there is nothing for it to let go of. */
+  l.index=1;o=xz_shrt_ts_key(&d,&l,1,1,7100);assert(o.swallow);l.index=2;o=xz_shrt_ts_jog(&d,&l,100,100,7110);assert(o.swallow&&o.row==4&&!o.release);
+  o=xz_shrt_ts_key(&d,&l,1,0,7120);assert(o.swallow&&o.act==XZ_SHRT_TS_LOAD&&o.row==4);
   /* Not MODERN's track (list unknown): stock's own TRACK SEARCH for every press and the jog. */
   l.known=0;o=xz_shrt_ts_key(&d,&l,1,1,8000);assert(!o.swallow&&o.act==XZ_SHRT_TS_NONE);
   o=xz_shrt_ts_jog(&d,&l,500,100,8010);assert(!o.swallow);xz_shrt_ts_key(&d,&l,1,0,8020);
+  /* Rapid multi-track spin (QA10 -> QA05: delta=-200 over 1200 ms at step_ticks=810, plus sub-step/boundary turns >400 ms):
+     sub-step turns and list-boundary turns must refresh the 400 ms settle timer so no premature mid-spin LOAD fires. */
+  static const uint32_t qa[10]={201,202,203,204,205,206,207,208,209,210};
+  struct ts_ctx qctx={qa};
+  struct xz_shrt_ts_list ql={1,9,10,id,&qctx};
+  memset(&d,0,sizeof d);
+  o=xz_shrt_ts_key(&d,&ql,0,1,10000);assert(!o.swallow&&o.act==XZ_SHRT_TS_NONE);
+  int steps_seen=0;uint32_t last_row=9;
+  for(uint32_t t=10050;t<=11200;t+=50){
+   o=xz_shrt_ts_jog(&d,&ql,-200,810,t);
+   assert(o.swallow&&o.act!=XZ_SHRT_TS_LOAD);
+   if(o.act==XZ_SHRT_TS_STEP){steps_seen++;last_row=o.row;}
+   assert(xz_shrt_ts_tick(&d,t).act==XZ_SHRT_TS_NONE);
+  }
+  assert(steps_seen==5&&last_row==4);
+  /* Keep turning sub-step packets for 500 ms across 100 ms ticks, then spin against START OF TRACK LIST for 500 ms:
+     still zero mid-spin XZ_SHRT_TS_LOAD until the platter rests 400 ms or the key releases. */
+  for(uint32_t t=11300;t<=11700;t+=100){
+   o=xz_shrt_ts_jog(&d,&ql,-10,810,t);assert(o.swallow&&o.act==XZ_SHRT_TS_NONE);
+   assert(xz_shrt_ts_tick(&d,t).act==XZ_SHRT_TS_NONE);
+  }
+  for(uint32_t t=11800;t<=12600;t+=100){
+   o=xz_shrt_ts_jog(&d,&ql,-900,810,t);assert(o.swallow&&(o.act==XZ_SHRT_TS_STEP||o.act==XZ_SHRT_TS_START));
+   assert(xz_shrt_ts_tick(&d,t).act==XZ_SHRT_TS_NONE);
+  }
+  assert(d.target==0&&d.pending);
+  o=xz_shrt_ts_key(&d,&ql,0,0,12650);assert(o.swallow&&o.act==XZ_SHRT_TS_LOAD&&o.row==0);
  }
  puts("PASS TRACK SEARCH on DECK 1/2 over MODERN's list: next, back once/twice, held jog steps, rest and release loads");
  /* Notices: once per notice_seq, only while fresh, never empty. */
@@ -1261,10 +1446,53 @@ static void extra_decks(void) {
  puts("PASS four decks: snapshot mapping, route flips, capabilities, LOAD/SEEK routing, refusals, notices, active deck, row copy, columns");
 }
 
+/* The lists' master key: read from any deck, held over one missed observation, never over an answer. */
+static void key_master(void) {
+#define KNOW(d,f) m.deck[d].known|=XZ_SHELL_KNOWN(XZ_SHELL_F_##f)
+#define LOSE(d,f) m.deck[d].known&=~XZ_SHELL_KNOWN(XZ_SHELL_F_##f)
+#define STEP(at) xz_shrt_key_master(&h,&m,track,at)
+#define IS(d,k) (m.key_master_known&&m.key_master.deck==(d)&&!strcmp(m.key_master.key,k))
+ struct xz_shell_model m;struct xz_shrt_key_hold h={0};uint32_t track[XZ_SHELL_DECKS]={11,12,13,14};
+ static const char *const keys[4]={"8A","9A","3A","5B"};
+ memset(&m,0,sizeof m);m.deck_count=4;
+ for(int d=0;d<4;d++){m.deck[d].loaded=1;m.deck[d].key=keys[d];KNOW(d,LOADED);KNOW(d,KEY);KNOW(d,MASTER);}
+ STEP(1000);assert(IS(-1,""));
+ /* Every deck can be the master, and a change of master applies on the same refresh. */
+ for(int d=0;d<4;d++){for(int i=0;i<4;i++)m.deck[i].master=i==d;STEP(1000+(uint32_t)d);assert(IS(d,keys[d]));}
+ /* One late observation: map_master clears every deck's flag. The key stays, but not for ever. */
+ for(int d=0;d<4;d++){LOSE(d,MASTER);m.deck[d].master=0;}
+ STEP(1100);assert(IS(3,"5B"));STEP(1003+XZ_SHRT_KEY_MASTER_HOLD_MS-1);assert(IS(3,"5B"));
+ STEP(1003+XZ_SHRT_KEY_MASTER_HOLD_MS);assert(IS(-1,""));STEP(1700);assert(IS(-1,""));
+ /* "No master" is an answer: it clears at once. */
+ for(int d=0;d<4;d++)KNOW(d,MASTER);
+ m.deck[2].master=1;STEP(2000);assert(IS(2,"3A"));m.deck[2].master=0;STEP(2001);assert(IS(-1,""));
+ /* The key changes under the same master: the next refresh follows. */
+ m.deck[2].master=1;STEP(2100);m.deck[2].key="4A";STEP(2133);assert(IS(2,"4A"));
+ /* A playing key not heard for a moment: the proven one stays, then the track's key takes over. */
+ KNOW(2,KEY_PROOF);KNOW(2,KEY_ORIGINAL);m.deck[2].key_proof=1;m.deck[2].key_cents=12;STEP(2200);assert(IS(2,"4A")&&m.key_master.proven&&m.key_master.cents==12);
+ LOSE(2,KEY_ORIGINAL);m.deck[2].key_proof=-1;m.deck[2].key="3A";STEP(2300);assert(IS(2,"4A")&&m.key_master.cents==12);
+ STEP(2200+XZ_SHRT_KEY_MASTER_HOLD_MS);assert(IS(2,"3A")&&!m.key_master.proven&&m.key_master.cents==0);
+ /* Before the first proof there is nothing to hold: the track's key at once. */
+ memset(&h,0,sizeof h);STEP(3000);assert(IS(2,"3A")&&!m.key_master.proven);
+ /* Another track on the master deck, or the deck emptied, ends the hold. */
+ m.deck[2].key_proof=1;STEP(3100);assert(IS(2,"3A")&&m.key_master.proven);
+ track[2]=99;m.deck[2].key_proof=-1;m.deck[2].key="11B";STEP(3110);assert(IS(2,"11B"));
+ m.deck[2].key_proof=1;STEP(3200);m.deck[2].loaded=0;STEP(3210);assert(IS(-1,""));
+ /* The route going down takes decks 3 and 4 away with it. */
+ m.deck[2].loaded=1;STEP(3300);assert(IS(2,"11B"));m.deck_count=2;LOSE(0,MASTER);LOSE(1,MASTER);STEP(3310);assert(IS(-1,""));
+ /* The clock may wrap. */
+ KNOW(0,MASTER);m.deck[0].master=1;STEP(UINT32_MAX-10u);LOSE(0,MASTER);m.deck[0].master=0;STEP(20u);assert(IS(0,"8A"));
+ /* The key text is a copy. */
+ {char text[8]="8A";m.deck[0].key=text;KNOW(0,MASTER);m.deck[0].master=1;STEP(5000);text[0]='1';assert(IS(0,"8A"));}
+#undef KNOW
+#undef LOSE
+#undef STEP
+#undef IS
+}
 int main(int argc, char **argv) {
  assert(argc==2);
  fx_track_build(&track,1);
- key_table();verdicts();load_verdicts();contacts();touches();pushes();timed_holds();history_rule();on_air_rule();hand_off();playhead();commands();writable_settings();extra_decks();library(argv[1]);my_tags(argv[1]);
+ key_table();verdicts();load_verdicts();contacts();touches();pushes();timed_holds();history_rule();on_air_rule();hand_off();playhead();jog_follower();commands();writable_settings();extra_decks();key_master();library(argv[1]);my_tags(argv[1]);
  puts("PASS shell runtime");
  return 0;
 }

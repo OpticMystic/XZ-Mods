@@ -117,7 +117,43 @@ enum xz_shell_play_mode { XZ_SHELL_PLAY_SINGLE, XZ_SHELL_PLAY_CONTINUE };
 /* AS_DECK shows the key text as read; the others convert it (Fm <-> 4A). */
 enum xz_shell_key_display { XZ_SHELL_KEY_AS_DECK, XZ_SHELL_KEY_CLASSIC, XZ_SHELL_KEY_ALPHANUMERIC };
 
-struct xz_shell_cue { int set; int32_t ms; uint32_t rgb; int is_loop; };
+#define XZ_SHELL_CUE_COMMENT 64
+struct xz_shell_cue { int set; int32_t ms; uint32_t rgb; int is_loop; char comment[XZ_SHELL_CUE_COMMENT]; };
+/* Strict RFC 3629 UTF-8 scalar step for s[0..left-1]: returns 1..4 for a non-NUL valid codepoint
+   (rejecting overlongs, UTF-16 surrogates U+D800..U+DFFF, and > U+10FFFF), or 0 otherwise. */
+static inline size_t xz_shell_cue_utf8_step(const unsigned char *s, size_t left) {
+ if(!s||!left||!s[0])return 0;
+ unsigned char b0=s[0];
+ if(b0<0x80u)return 1;
+ if(b0>=0xc2u&&b0<=0xdfu)return left>=2&&(s[1]&0xc0u)==0x80u?2:0;
+ if(b0>=0xe0u&&b0<=0xefu){
+  if(left<3||(s[1]&0xc0u)!=0x80u||(s[2]&0xc0u)!=0x80u)return 0;
+  if((b0==0xe0u&&s[1]<0xa0u)||(b0==0xedu&&s[1]>0x9fu))return 0;
+  return 3;
+ }
+ if(b0>=0xf0u&&b0<=0xf4u){
+  if(left<4||(s[1]&0xc0u)!=0x80u||(s[2]&0xc0u)!=0x80u||(s[3]&0xc0u)!=0x80u)return 0;
+  if((b0==0xf0u&&s[1]<0x90u)||(b0==0xf4u&&s[1]>0x8fu))return 0;
+  return 4;
+ }
+ return 0;
+}
+/* Bounded UTF-8 copy for cue comments: never reads past cap-1 of src (even if un-terminated), supports
+   dst==src in-place sanitization, never splits multi-byte sequences, and zero-fills trailing dst bytes. */
+static inline void xz_shell_cue_copy_comment(char *dst, size_t cap, const char *src) {
+ if(!dst||!cap)return;
+ size_t at=0;
+ if(src&&cap>1){
+  const unsigned char *s=(const unsigned char *)src;
+  while(at+1<cap){
+   size_t n=xz_shell_cue_utf8_step(s,cap-1-at);
+   if(!n)break;
+   if(dst!=(const void *)src)for(size_t k=0;k<n;k++)dst[at+k]=(char)s[k];
+   at+=n;s+=n;
+  }
+ }
+ for(size_t i=at;i<cap;i++)dst[i]=0;
+}
 struct xz_shell_beat { int32_t ms; uint8_t beat_in_bar; }; /* 1..4 */
 struct xz_shell_column { uint8_t low, mid, high; };
 /* count columns cover span_ms of audio from the track start, evenly. */
@@ -147,6 +183,13 @@ static inline const char *xz_shell_sync_label(int status,int master_deck){
  }
 }
 
+/* The master deck as the track lists compare against it. key is a copy: it outlives the deck it came from. */
+struct xz_shell_key_master {
+ int deck;                           /* 0..3, -1 no master */
+ int proven;                         /* key is the playing key, not only the track's */
+ int cents;                          /* the playing key's tuning offset, 0 while not proven */
+ char key[8];                        /* "" = nothing to compare against */
+};
 struct xz_shell_deck {
  uint64_t known;
  int loaded;
@@ -158,6 +201,7 @@ struct xz_shell_deck {
  int tempo_range;                    /* percent; 100 = WIDE */
  int master_tempo, master, sync, playing, cue_standby;
  int needle_locked;
+ int platter_held;                   /* DECK 1/2: held or turned in VINYL mode; stays playing, but NEEDLE LOCK lets go */
  enum xz_shell_sync_status sync_status;
  int sync_master_deck;
  uint32_t master_scope;             /* bits for decks governed by this master; 12 means software3/4 only */
@@ -337,6 +381,10 @@ struct xz_shell_model {
     drawn), 1 searching (a grey ring), 2 a stems server connected (a solid dot), 3 the server gone (a red dot). */
  int live_server;
  int mods_settings_known,stem_order,key_format,key_feedback,browse_traffic; /* shared MODS policy, zero = legacy caller */
+ /* The master key the track lists light compatible rows against (shell_runtime.h xz_shrt_key_master). Known 0: the
+    renderer reads it from the decks itself, with nothing held over a missed observation. */
+ int key_master_known;
+ struct xz_shell_key_master key_master;
  int stem_rgb_known;
  uint32_t wave_band_rgb[3];           /* custom 3-BAND low/mid/high RGB888; zero keeps STANDARD */
  uint32_t stem_rgb[3];               /* stem pad colours: drums, harmonics, vocal (0xRRGGBB) */
@@ -400,7 +448,8 @@ enum xz_shell_key {
  XZ_SHELL_KEY_SOURCE, XZ_SHELL_KEY_TAG_TRACK, XZ_SHELL_KEY_TIME_MODE, XZ_SHELL_KEY_QUANTIZE, XZ_SHELL_KEY_LOAD,
  XZ_SHELL_KEY_SOURCE_USB1, XZ_SHELL_KEY_SOURCE_USB2, /* the two USB buttons: browse that stick, or the picker */
  XZ_SHELL_KEY_TRACK_FILTER,          /* pressed: the filter on or off with its conditions (XZ manual p.79); the
-                                        FILTER panel when no condition is set (over BROWSE when another screen is up) */
+                                        FILTER panel when no condition is set (over BROWSE when another screen is up).
+                                        Over the open FILTER panel it closes the panel, as stock's conditions screen */
  XZ_SHELL_KEY_SOURCE_LINK, XZ_SHELL_KEY_SOURCE_COMPUTER, /* the LINK and computer source buttons: the picker at that slot */
  XZ_SHELL_KEY_BROWSE_HOLD,           /* always open SEARCH, even when it is already visible */
  XZ_SHELL_KEY_TAG_TRACK_HOLD,        /* held TAG TRACK/REMOVE: on TAG LIST, removes the highlighted track */
@@ -532,7 +581,10 @@ struct xz_shell_filter {
  int bpm_spread;                     /* BPM_MASTER: within this many BPM of the master deck's BPM */
  int32_t bpm_min_x100, bpm_max_x100; /* BPM_RANGE, inclusive */
  int key_compatible;                 /* keys the traffic light marks green or amber against the master key */
+ int key_no;                         /* a chosen key and the keys that mix with it: stock's key numbers, 1A=1, 1B=2 ..
+                                        12B=24; 0 = none. key_compatible and key_no are never both set */
  int rating_min;                     /* 0 = any, else at least this many stars */
+ int rating_exact;                   /* rating_min stars and no others, as stock's RATING condition */
  uint32_t colors;                    /* bit i = colour tag i (shell_browse.h XZ_SHELL_TAG_COLOR_*); 0 = any */
  uint32_t my_tags;                   /* bit i = browse model my_tags[i]; 0 = any */
  int my_tags_any;                    /* 0: a track carries every chosen MY TAG (AND), 1: any of them (OR) */
@@ -687,11 +739,17 @@ int32_t xz_shell_overview_ms(const struct xz_shell_model *, int32_t total_ms, in
    describes and clamped to 0..total_ms when the total is known. -1 when elapsed is not known. */
 double xz_shell_elapsed_precise(const struct xz_shell_model *,int deck);
 int32_t xz_shell_elapsed_now(const struct xz_shell_model *, int deck);
-/* Key traffic light against the master deck's key: GREEN same key or its relative, AMBER one step on
-   the key wheel either way, NONE anything else, UNKNOWN when either key is unread or unparsed. The
-   master is the deck with XZ_SHELL_F_MASTER and master set; its key is deck.key with XZ_SHELL_F_KEY. */
+/* Key traffic light against the master deck's key: GREEN the same key, its relative or one step on the key wheel
+   either way, NONE anything else, UNKNOWN when either key is unread or unparsed. AMBER is the callers' (shell_wave.c):
+   a GREEN key more than 25 cents off the master's tuning. The master is the deck with XZ_SHELL_F_MASTER and master
+   set; its key is deck.key with XZ_SHELL_F_KEY. */
 enum xz_shell_key_match { XZ_SHELL_KEY_MATCH_UNKNOWN, XZ_SHELL_KEY_MATCH_NONE, XZ_SHELL_KEY_MATCH_AMBER, XZ_SHELL_KEY_MATCH_GREEN };
 enum xz_shell_key_match xz_shell_key_match(const char *key, const char *master_key);
 /* The master deck's key text, or NULL. */
 const char *xz_shell_master_key(const struct xz_shell_model *);
+/* The key a track list lights against, in *out. As xz_shell_master_key, but a software deck whose playing key is not
+   proven yet (key_proof -1) answers with its track's key. Returns 0 when the decks do not say which one is master (no
+   deck has XZ_SHELL_F_MASTER), else 1: out->deck is the master, -1 with no master, and out->key is empty when the
+   master has no key to compare. */
+int xz_shell_key_master_read(const struct xz_shell_model *, struct xz_shell_key_master *out);
 #endif

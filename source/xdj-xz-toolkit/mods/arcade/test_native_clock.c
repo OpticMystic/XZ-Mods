@@ -74,6 +74,42 @@ static void test_partial_clock_evidence(void){
     }
     puts("PASS partial clock evidence: observed manual/stop/identity survives later rejection; missing reads invent no boundary");
 }
+/* Stock's jog state (player +0xec4), read only behind the exact code of the two getters its NEEDLE SEARCH asks. The
+   states it searches a playing deck in under NEEDLE LOCK are 1 (isJogScratching), 2 and 3 (isJogSpinning2): the
+   result of running onKey_NeedleSearch of the 1.26 rbp for every state. */
+static uint32_t scratching[15]={0xe590300c,0xe5902010,0xe0632002,0xe1510142,0x2a000007,0xe7930101,0xe3500000,
+    0x012fff1e,0xe5900ec4,0xe2403001,0xe2730000,0xe0a00003,0xe12fff1e,0xe3a00000,0xe12fff1e};
+static uint32_t spinning[14]={0xe590300c,0xe5902010,0xe0632002,0xe1510142,0x2a000008,0xe7930101,0xe3500000,
+    0x012fff1e,0xe5900ec4,0xe2400002,0xe3500001,0x83a00000,0x93a00001,0xe12fff1e};
+static int read_platter(void *context,uint32_t address,void *out,size_t n){
+    const struct read_fault *fault=context;
+    if(fault&&address==fault->address)return -1;
+    if(address==0x4a064&&n==sizeof scratching){memcpy(out,scratching,n);return 0;}
+    if(address==0x4a0e0&&n==sizeof spinning){memcpy(out,spinning,n);return 0;}
+    return read_memory(NULL,address,out,n);
+}
+static void test_platter_held(void){
+    struct xz_arcade_track_clock out;
+    for(unsigned state=0;state<8;state++){
+        put(player,0xec4,state);
+        assert(xz_native_position_clock_read_timed(read_platter,NULL,0,&out,NULL,NULL));
+        assert((out.observed&XZ_ARCADE_CLOCK_PLATTER)&&out.playing&&out.platter_held==(state>=1&&state<=3));
+    }
+    put(player,0xec4,1);
+    /* Other code at either getter, or an unreadable state: no evidence, and never a hold. */
+    for(unsigned i=0;i<15+14;i++){
+        uint32_t *at=i<15?&scratching[i]:&spinning[i-15];*at^=1;
+        assert(xz_native_position_clock_read_timed(read_platter,NULL,0,&out,NULL,NULL));
+        assert(!(out.observed&XZ_ARCADE_CLOCK_PLATTER)&&!out.platter_held);*at^=1;
+    }
+    struct read_fault missing[]={{0x20ec4,4},{0x4a064,0},{0x4a0e0,0}};
+    for(unsigned i=0;i<sizeof missing/sizeof missing[0];i++){
+        assert(xz_native_position_clock_read_timed(read_platter,&missing[i],0,&out,NULL,NULL));
+        assert(!(out.observed&XZ_ARCADE_CLOCK_PLATTER)&&!out.platter_held);
+    }
+    put(player,0xec4,0);
+    puts("PASS platter hold: stock's jog states 1 to 3 behind both getters' exact code; anything else reads as not held");
+}
 int main(void){
     put(engine,12,0x10100);put(engine,16,0x10104);put(players,0,0x20000);
     put(player,0xc8,0x30000);put(reader,4,0x31000);put(impl,0x6a0,0x32000);
@@ -84,6 +120,7 @@ int main(void){
     for(unsigned i=0;i<4;i++){units[i*8]=(unsigned char)(i+1);units[i*8+2]=0xe0;units[i*8+3]=0x2e;put(units,i*8+4,1000+i*500);}
     double pitch=.10;memcpy(tempo+0x30,&pitch,8);
     test_partial_clock_evidence();
+    test_platter_held();
     assert(xz_arcade_native_clock_valid(read_memory,NULL));struct xz_arcade_track_clock out;
     assert(xz_arcade_native_clock_read(read_memory,NULL,0,&out));assert(fabsf(out.bpm-132)<.001f&&fabsf(out.bar_phase-.75f)<.001f&&out.playing);
     for(unsigned i=0;i<4;i++){units[i*8+2]=0x50;units[i*8+3]=0x46;put(units,i*8+4,1000+i*333);}

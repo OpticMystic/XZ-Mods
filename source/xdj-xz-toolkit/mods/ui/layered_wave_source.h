@@ -16,6 +16,14 @@ void xz_wave_load_free(struct xz_wave_load *);
 /* Rekordbox PWV6/PWV7 store low, mid, high — the runtime band order; retained as a no-op helper. */
 void xz_wave_decode_bands(uint8_t *bands,uint32_t count);
 
+/* The library's own answer to "where is this deck path's analysis" (shell_runtime.c): writes the path of its
+ * ANLZ files without the extension. 0 found; -1 the library lists the track and it has no analysis (nothing to
+ * search for); 1 no mounted library lists the track. Weak: a build without the shell has none. */
+int xz_track_analysis(const char *source,char *base,size_t capacity);
+/* State of root's USBANLZ folder and its group folders (device and modification times); 0 when there is none.
+ * Unchanged means a new search of the stick would find what the last one did. */
+uint64_t xz_wave_analysis_signature(const char *root);
+
 /* Exposed for tests. */
 int xz_anlz_section(const uint8_t *file,size_t n,const char tag[4],uint32_t entry_size,size_t *entries,uint32_t *count);
 int xz_anlz_track_path(const uint8_t *file,size_t n,char *out,size_t capacity);

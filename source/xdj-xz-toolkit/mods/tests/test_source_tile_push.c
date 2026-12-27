@@ -171,6 +171,29 @@ int main(void){
   checks++;
   if(handoff.handed){failures++;fprintf(stderr,"WRONG jump %d without a list: handed to stock (%s)\n",j,xz_shell_screen_name(xz_shell_screen(&shell)));}
  }
+ /* 7. Swallowed selector push timed 500 ms hold (UiMain interception): hold fires once at 500 ms without
+       stock's op 1 timer and release does not click; losing ownership before release clears the timer. */
+ start(FOLDERS);
+ tap_key(USB1);
+ assert(xz_shell_screen(&shell)==XZ_SHELL_BROWSE);
+ {
+  uint32_t holds_before=xz_mods_shell_proof_v1.timed_holds;
+  assert(xz_shell_runtime_selector_push(1,theme,XZ_PUSH_DOWN)==1);
+  assert(push_state.down&&push_state.timed&&!push_state.held);
+  uint32_t t0=push_state.at;
+  lock_as("test");hold_tick_locked(t0+499u,1);pthread_mutex_unlock(&mutex);
+  assert(!push_state.held&&xz_mods_shell_proof_v1.timed_holds==holds_before);
+  lock_as("test");hold_tick_locked(t0+500u,1);pthread_mutex_unlock(&mutex);
+  assert(push_state.held&&!push_state.timed&&xz_mods_shell_proof_v1.timed_holds==holds_before+1);
+  assert(xz_shell_runtime_selector_push(1,theme,XZ_PUSH_UP)==1);
+  assert(!push_state.down&&!push_state.held&&!push_state.timed);
+  /* Ownership lost mid-press: release with eligible=0 clears the pending timer cleanly. */
+  assert(xz_shell_runtime_selector_push(1,theme,XZ_PUSH_DOWN)==1);
+  assert(push_state.down&&push_state.timed);
+  assert(xz_shell_runtime_selector_push(0,theme,XZ_PUSH_UP)==0);
+  assert(!push_state.down&&!push_state.held&&!push_state.timed);
+  checks++;
+ }
  printf("%s source tile push through the runtime: %d checks (USB 2 without an export and CAN'T READ: key again, encoder push, "
         "two touches, no handler; USB 1 with a library; MATCHING jump): %d wrong\n",failures?"FAIL":"PASS",checks,failures);
  return failures!=0;

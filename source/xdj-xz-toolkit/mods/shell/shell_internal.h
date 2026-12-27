@@ -43,6 +43,9 @@ size_t sh_screen_key(struct xz_shell *, const struct xz_shell_model *, enum xz_s
 size_t sh_back(struct xz_shell *, const struct xz_shell_model *, struct xz_shell_action out[XZ_SHELL_ACTIONS]);
 /* A screen's own step up for BACK: sets *taken when it used the key (closed a panel, climbed a level). */
 size_t sh_browse_back_step(struct xz_shell *, const struct xz_shell_model *, struct xz_shell_action out[XZ_SHELL_ACTIONS], int *taken);
+/* The FILTER panel, opened over the list. A filter that compares with the master deck is applied again with the
+   master's BPM and key of now, as stock's conditions screen does when it opens. */
+size_t sh_browse_open_filter(struct xz_shell *, struct xz_shell_action out[XZ_SHELL_ACTIONS], size_t n);
 size_t sh_settings_back_step(struct xz_shell *, const struct xz_shell_model *, struct xz_shell_action out[XZ_SHELL_ACTIONS], int *taken);
 size_t sh_source_back_step(struct xz_shell *, const struct xz_shell_model *, struct xz_shell_action out[XZ_SHELL_ACTIONS], int *taken);
 
@@ -156,6 +159,7 @@ int sh_num_drawable(enum sh_num_face face, const char *s);
 /* Small marks. */
 void sh_triangle(struct xz_canvas c, int cx, int y, int size, int down, uint32_t color);
 void sh_note(struct xz_canvas c, int x, int y, uint32_t color);
+void sh_blit_rgb565_scaled(struct xz_canvas c, const uint16_t *src, int src_side, int x, int y, int dst_w, int dst_h);
 void sh_usb_icon(struct xz_canvas c, int x, int y, uint32_t color);
 void sh_info_icon(struct xz_canvas c, int cx, int cy, uint32_t color);
 /* The side mark, as the owner drew it: a black w x h box centred on cx, cy stands for the unit, with its two
@@ -262,7 +266,8 @@ void sh_deck_overview(struct xz_canvas c, struct xz_shell_rect r, const struct x
 int sh_deck_quarters(const struct xz_shell *u, const struct xz_shell_model *m, struct xz_canvas c, struct xz_shell_rect band);
 struct xz_shell_rect sh_strip_cell(const struct xz_shell_model *m, struct xz_shell_rect band, int deck);
 /* Traffic-light ink for a key against the master deck's key (shell_wave.c): green, amber or plain. With
-   no master key read it falls back to the runtime's matches_master flag. */
+   no master key read it falls back to the runtime's matches_master flag. sh_key_ink_cents is a deck's playing key
+   against the proven master; sh_key_ink a listed track's key against the lists' master (xz_shell_model.key_master). */
 enum { SH_KEY_GREEN=0x52d794, SH_KEY_AMBER=0xffbd59 };
 uint32_t sh_key_ink_cents(const struct xz_shell_model *,const char *,int,int,uint32_t);
 uint32_t sh_key_ink(const struct xz_shell_model *m, const char *key, int matches_master, uint32_t plain);

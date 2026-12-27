@@ -567,6 +567,92 @@ static void test_back_key_through_shell(void) {
  assert(xz_shell_screen(&u)==XZ_SHELL_PLAY);
  puts("PASS physical BACK climbs a folder, BACK_HOLD goes to the top, and BACK at the top leaves the list");
 }
+/* ---- harmonic rows: the whole row of a track that mixes with the master deck is lit ---- */
+enum { ROW_PLAIN, ROW_AMBER, ROW_GREEN };
+static struct xz_shell_rect row_rect(const struct xz_shell *u, const struct xz_shell_model *m, int i) {
+ return xz_shell_browse_rect(u,m,XZ_SHELL_BR_ROW,i);
+}
+static int row_count(struct xz_shell_rect r, uint32_t color) {
+ int n=0;uint16_t want=rgb565(color);
+ for(int y=r.y;y<r.y+r.h;y++)for(int x=r.x;x<r.x+r.w;x++)n+=at(frame(buffer_a),x,y)==want;
+ return n;
+}
+/* What visible row i shows: a green edge and tint (GREEN), amber ink only, or neither. */
+static int row_state(const struct xz_shell *u, const struct xz_shell_model *m, int i) {
+ struct xz_shell_rect r=row_rect(u,m,i);
+ int edge=1,any=0;
+ for(int y=r.y;y<r.y+r.h;y++)for(int x=r.x;x<r.x+4;x++){int g=at(frame(buffer_a),x,y)==rgb565(SH_KEY_GREEN);edge&=g;any|=g;}
+ assert(edge==any);                                              /* the whole edge or none of it */
+ int tint=row_count(r,xz_blend(SH_BLACK,SH_KEY_GREEN,70)),cursor=row_count(r,SH_BLUE);
+ if(edge){assert(tint>r.w*r.h/2||cursor>r.w*r.h/2);return ROW_GREEN;} /* tinted, or the blue cursor row with the edge */
+ assert(tint==0);
+ return row_count(r,SH_KEY_AMBER)>20?ROW_AMBER:ROW_PLAIN;
+}
+static void harmonic_list(struct xz_shell *u, struct xz_shell_model *m, struct xz_shell_browse_model *b, struct xz_shell_browse_row *rows,
+                          const char *const *keys, int n) {
+ model(m,b);bx_tracks(b,&lib,XZ_SHELL_BROWSE);
+ for(int i=0;i<n;i++){rows[i]=lib.tracks[i];rows[i].key=keys[i];rows[i].key_matches_master=0;rows[i].on_deck=0;rows[i].tagged=0;rows[i].stems_available=0;}
+ b->rows=rows;b->window_start=0;b->window_count=n;b->total=n;
+ open_screen(u,m,XZ_SHELL_KEY_BROWSE,XZ_SHELL_BROWSE);
+ u->stack[u->depth-1].cursor=n-1;                                /* the last row carries the cursor */
+}
+static void master_is(struct xz_shell_model *m, int deck, const char *key) {
+ for(int d=0;d<XZ_SHELL_DECKS;d++){
+  m->deck[d].master=d==deck;m->deck[d].known|=XZ_SHELL_KNOWN(XZ_SHELL_F_MASTER);
+  m->deck[d].known&=~XZ_SHELL_KNOWN(XZ_SHELL_F_KEY_PROOF)&~XZ_SHELL_KNOWN(XZ_SHELL_F_KEY_ORIGINAL);
+ }
+ if(deck>=0){m->deck[deck].loaded=1;m->deck[deck].key=key;m->deck[deck].known|=XZ_SHELL_KNOWN(XZ_SHELL_F_LOADED)|XZ_SHELL_KNOWN(XZ_SHELL_F_KEY);}
+}
+static void expect_rows(const struct xz_shell *u, const struct xz_shell_model *m, const char *want, int line) {
+ render_checked(u,m,buffer_a);
+ for(int i=0;want[i];i++){
+  int state=row_state(u,m,i),w=want[i]=='G'?ROW_GREEN:want[i]=='a'?ROW_AMBER:ROW_PLAIN;
+  if(state!=w){fprintf(stderr,"line %d: row %d (%s) state %d, want %d\n",line,i,m->browse->rows[i].key?m->browse->rows[i].key:"-",state,w);abort();}
+ }
+}
+#define ROWS_ARE(want) expect_rows(&u,&m,want,__LINE__)
+static void test_harmonic_rows(void) {
+ struct xz_shell u;struct xz_shell_model m;struct xz_shell_browse_model b;struct xz_shell_browse_row rows[9];
+ /* 8A: itself, 7A and 9A, 8B; not 6A, 10A, 7B or 9B. The same tracks spelled as letters and as numbers. */
+ static const char *const numbers[9]={"8A","7A","9A","8B","6A","10A","7B","9B","3A"};
+ static const char *const letters[9]={"Am","Dm","Em","C","Gm","Bm","F","G","Bbm"};
+ static const char *const masters[2]={"8A","Am"};
+ for(int k=0;k<4;k++){
+  harmonic_list(&u,&m,&b,rows,k&1?letters:numbers,9);
+  master_is(&m,0,masters[k>>1]);ROWS_ARE("GGGG.....");
+ }
+ /* The wheel closes: 12A and 1A are neighbours, 12B and 1B too. */
+ static const char *const wrap[9]={"12A","1A","11A","12B","2A","1B","11B","C#m","Abm"};
+ harmonic_list(&u,&m,&b,rows,wrap,9);master_is(&m,0,"12A");ROWS_ARE("GGGG...GG");
+ master_is(&m,0,"12B");ROWS_ARE("G..G.GGG.");
+ /* Row 7 is C#m = 12A, row 8 is Abm = 1A and carries the cursor: lit by its edge while blue. */
+ master_is(&m,0,"1A");ROWS_ARE("GG..GG.GG");
+ /* The master's key changes, the master moves deck, it goes away. */
+ harmonic_list(&u,&m,&b,rows,numbers,9);m.deck_count=4;
+ master_is(&m,0,"8A");ROWS_ARE("GGGG.....");
+ master_is(&m,0,"10A");ROWS_ARE("..G..G...");
+ master_is(&m,1,"3A");ROWS_ARE("........G");
+ for(int d=2;d<4;d++){master_is(&m,d,"Am");ROWS_ARE("GGGG.....");}
+ /* A software deck whose playing key is not proven yet compares by its track's key. */
+ m.deck[3].known|=XZ_SHELL_KNOWN(XZ_SHELL_F_KEY_PROOF);m.deck[3].key_proof=-1;ROWS_ARE("GGGG.....");
+ master_is(&m,-1,NULL);ROWS_ARE(".........");
+ master_is(&m,0,NULL);ROWS_ARE(".........");                       /* a master with no key */
+ master_is(&m,0,"8A");m.deck[0].loaded=0;ROWS_ARE(".........");     /* nothing loaded on it */
+ /* More than 25 cents off the master's tuning: amber key, no lit row. */
+ master_is(&m,0,"8A");m.deck[0].known|=XZ_SHELL_KNOWN(XZ_SHELL_F_KEY_ORIGINAL);
+ m.deck[0].key_cents=25;ROWS_ARE("GGGG.....");m.deck[0].key_cents=-26;ROWS_ARE("aaaa.....");
+ /* KEY MATCH COLOURS off: nothing. */
+ master_is(&m,0,"8A");m.mods_settings_known=1;m.browse_traffic=0;ROWS_ARE(".........");
+ m.browse_traffic=1;ROWS_ARE("GGGG.....");
+ /* The runtime's master wins over the decks' own flags; an empty one lights nothing. */
+ m.key_master_known=1;m.key_master=(struct xz_shell_key_master){.deck=1,.proven=1,.key="3A"};ROWS_ARE("........G");
+ m.key_master=(struct xz_shell_key_master){.deck=-1};ROWS_ARE(".........");m.key_master_known=0;
+ /* With the KEY column off the row still says it. */
+ b.columns[0]=XZ_SHELL_COL_TITLE;b.columns[1]=XZ_SHELL_COL_BPM;b.column_count=2;ROWS_ARE("GGGG.....");
+ /* Unknown keys and folders are never lit. */
+ rows[0].known&=~(1u<<XZ_SHELL_RF_KEY);rows[1].key="?";rows[2].kind=XZ_SHELL_ROW_FOLDER;rows[2].known&=~(1u<<XZ_SHELL_RF_EDITED);rows[3].key=NULL;ROWS_ARE(".........");
+ puts("PASS harmonic rows: same, one step and relative in both notations, master key and deck changes, tuning, setting, no master");
+}
 int main(void) {
  fx_track_build(&track,7);
  bx_build(&lib);
@@ -582,6 +668,7 @@ int main(void) {
  test_unknown_and_bounds();
  test_deterministic();
  test_back_key_through_shell();
+ test_harmonic_rows();
  puts("PASS browse");
  return 0;
 }

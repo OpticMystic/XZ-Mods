@@ -458,6 +458,11 @@
    "why": "software deck SYNC engage, tempo and beat alignment"
   },
   {
+   "path": "source/xdj-xz-toolkit/mods/shell_runtime_core.c",
+   "chapter": "browse",
+   "why": "TRACK SEARCH over MODERN's list on decks 1 and 2: next, previous, and held with the jog (xz_shrt_ts_*)"
+  },
+  {
    "path": "source/xdj-xz-toolkit/mods/ui/menu_key.c",
    "chapter": "mods-menu",
    "why": "what MENU does on each screen"

@@ -227,7 +227,8 @@ static struct xz_play_key play_key;
 static uint64_t play_key_instance;
 static int play_key_raw_down;
 static int panel_contact; /* the current contact began on MODS in MODERN */
-static void play_key_open_locked(int deck){xz_play_key_open(&play_key,deck);play_key.instance=++play_key_instance;}
+static void selector_push_cancel_shell_locked(void);
+static void play_key_open_locked(int deck){selector_push_cancel_shell_locked();xz_play_key_open(&play_key,deck);play_key.instance=++play_key_instance;}
 static struct xz_classic_key_slots classic_keys;
 static int classic_key_visible;
 static int play_key_dirty;
@@ -250,7 +251,7 @@ extern void xz_dj_runtime_save(const struct xz_ui *) __attribute__((weak));
 static struct xz_ui_dj dj_view;
 static xz_stock_touch stock_touch;
 static void (*forward_touch)(int, int, int);
-static int started, visible, audio_available, key_available, forwarded_down;
+static int started, visible, audio_available, key_available, forwarded_down, shell_returning;
 struct xz_touch_diagnostic {
  uint32_t version,size,received,completed,downs,ups,last_down,last_x,last_y,last_ms,max_ms,actions,last_action;
 };
@@ -576,26 +577,32 @@ static void arcade_input_publish_locked(void){
  __atomic_store_n(&arcade_input_pending,arcade_present||xz_wave_rider_present()||xz_rhythm_lab_present()||arcade_contact_count,__ATOMIC_RELEASE);
 }
 int xz_ui_runtime_arcade_input_pending(void){return __atomic_load_n(&started,__ATOMIC_ACQUIRE)&&__atomic_load_n(&arcade_input_pending,__ATOMIC_ACQUIRE);}
+static int shell_key_setup_active;
+static void shell_return_arm_locked(void);
 static void rhythm_lab_to_dj(void) {
     xz_rhythm_lab_close();arcade_input_publish_locked();xz_native_touch_visible(&touch,0);
-    __atomic_store_n(&visible,0,__ATOMIC_RELEASE);model.fb_takeover=lab_previous_takeover;
+    model.fb_takeover=lab_previous_takeover;
     __atomic_store_n(&fb_takeover_active,model.fb_takeover,__ATOMIC_RELEASE);xz_ui_navigate(&ui,XZ_UI_GAMES);
+    shell_return_arm_locked();
+    __atomic_store_n(&visible,0,__ATOMIC_RELEASE);
 }
 static void wave_rider_to_dj(void) {
     xz_wave_rider_close();arcade_input_publish_locked();
     xz_native_touch_visible(&touch,0);
-    __atomic_store_n(&visible,0,__ATOMIC_RELEASE);
     model.fb_takeover=wave_rider_previous_takeover;
     __atomic_store_n(&fb_takeover_active,model.fb_takeover,__ATOMIC_RELEASE);
     xz_ui_navigate(&ui,XZ_UI_GAMES);
+    shell_return_arm_locked();
+    __atomic_store_n(&visible,0,__ATOMIC_RELEASE);
 }
 static void arcade_to_dj(void) {
     arcade_present=0;arcade.leave=0;arcade_input_publish_locked();
     xz_native_touch_visible(&touch,0);
-    __atomic_store_n(&visible,0,__ATOMIC_RELEASE);
     model.fb_takeover=arcade_previous_takeover;
     __atomic_store_n(&fb_takeover_active,model.fb_takeover,__ATOMIC_RELEASE);
     xz_ui_navigate(&ui,XZ_UI_EXTRAS);
+    shell_return_arm_locked();
+    __atomic_store_n(&visible,0,__ATOMIC_RELEASE);
 }
 /* Entering the paused screen, or DJ VIEW pressed on it, returns to the deck. */
 static int arcade_leaving(int was_music){
@@ -784,8 +791,11 @@ static void wave_configure(void) {
 _Static_assert((int)XZ_UI_INTERFACE_CLASSIC==(int)XZ_INTERFACE_CLASSIC&&(int)XZ_UI_INTERFACE_MODERN==(int)XZ_INTERFACE_MODERN&&(int)XZ_UI_MODERN_THEMES==(int)XZ_MODERN_THEME_COUNT,"one interface numbering");
 /* Interface choice owns drawing; the shared media/SYNC worker remains active in CLASSIC. */
 static void shell_follow_interface_locked(void) {
-    if(started&&xz_shell_runtime_follow_interface&&xz_shell_runtime_follow_interface(!xz_mods_is_off()&&model.ui_interface==XZ_UI_INTERFACE_MODERN))
+    if(!started||!xz_shell_runtime_follow_interface)return;
+    int modern=!xz_mods_is_off()&&model.ui_interface==XZ_UI_INTERFACE_MODERN;
+    if(xz_shell_runtime_follow_interface(modern))
         xz_log("FLAGSHIP shell unavailable; the restyled stock screen stays");
+    else if(modern)shell_return_arm_locked();
 }
 /* The lock-free copy of "the interface is CLASSIC" that the stock-window yield reads (stock_dialog_up). Every
    write of model.ui_interface publishes it. Until 2026-10-29 only an INTERFACE or THEME press did, so a player
@@ -793,7 +803,9 @@ static void shell_follow_interface_locked(void) {
    key from MODERN whenever the shell was not drawing (at boot, after MODS closed), and the shell, asked only
    from the frame that had already yielded, never came back. */
 static void interface_publish_locked(void) {
-    __atomic_store_n(&stock_counter_classic,xz_mods_is_off()||model.ui_interface==XZ_UI_INTERFACE_CLASSIC,__ATOMIC_RELEASE);
+    int classic=xz_mods_is_off()||model.ui_interface==XZ_UI_INTERFACE_CLASSIC;
+    if(classic)__atomic_store_n(&shell_returning,0,__ATOMIC_RELEASE);
+    __atomic_store_n(&stock_counter_classic,classic,__ATOMIC_RELEASE);
 }
 static void appearance_changed(void) {
     interface_publish_locked();
@@ -1074,15 +1086,26 @@ static int report_place_locked(void){
     case XZ_MENU_AT_OTHER:return XZ_SUPPORT_AT_OTHER;
     default:return XZ_SUPPORT_AT_UNKNOWN;}
 }
+static void shell_return_arm_locked(void){
+    int want=model.ui_interface==XZ_UI_INTERFACE_MODERN&&!xz_mods_is_off()&&!touch.visible&&
+        !arcade_present&&!xz_rhythm_lab_present()&&!xz_wave_rider_present()&&!xz_doom_running()&&
+        (!takeover_on_screen()||(xz_shell_runtime_mods_open&&xz_shell_runtime_mods_open()))&&
+        xz_shell_runtime_frame!=NULL;
+    __atomic_store_n(&shell_returning,want,__ATOMIC_RELEASE);
+}
 static void panel_show_locked(void){
     if(!touch.visible)report_before=report_place_locked();
+    selector_push_cancel_shell_locked();
     play_key.open=0;play_key_dirty=1;__atomic_store_n(&play_key_visible,0,__ATOMIC_RELEASE);
+    __atomic_store_n(&shell_returning,0,__ATOMIC_RELEASE);
     xz_native_touch_visible(&touch,1);__atomic_store_n(&visible,1,__ATOMIC_RELEASE);
 }
 /* A setup that ends back on the play screen (to_play) closes MODS. */
 static void panel_hide_locked(int to_play){
-    xz_native_touch_visible(&touch,0);__atomic_store_n(&visible,0,__ATOMIC_RELEASE);
     if(to_play&&xz_shell_runtime_close_mods)xz_shell_runtime_close_mods();
+    xz_native_touch_visible(&touch,0);
+    shell_return_arm_locked();
+    __atomic_store_n(&visible,0,__ATOMIC_RELEASE);
 }
 static uint32_t pc_link_epoch=1;
 static unsigned pc_available_roles;
@@ -1503,7 +1526,7 @@ static void sdk_refresh(void) {
     xz_sdk_ui_model_read(&model.sdk, fresh ? &sdk_read : NULL, sdk_display_busy());
     struct xz_sdk_ui_change change = xz_sdk_ui_session_step(&sdk_session, model.sdk.foreground, model.fb_takeover);
     sdk_takeover(change);
-    if (change.close_panel && touch.visible) { xz_native_touch_visible(&touch, 0); __atomic_store_n(&visible, 0, __ATOMIC_RELEASE); }
+    if (change.close_panel && touch.visible) { xz_native_touch_visible(&touch, 0); shell_return_arm_locked(); __atomic_store_n(&visible, 0, __ATOMIC_RELEASE); }
 }
 static void sdk_apply(const struct xz_ui_action *a) {
     struct xz_sdk_ui_plan plan;
@@ -1874,6 +1897,7 @@ static void apply(void *context, const struct xz_ui_action *actions, size_t coun
             ui.history_count=0;
             xz_native_skin_request_repaint();
             xz_native_touch_visible(&touch, 0);
+            shell_return_arm_locked();
             __atomic_store_n(&visible, 0, __ATOMIC_RELEASE);
             break;
         case XZ_UI_RAM_DECK:
@@ -1884,7 +1908,8 @@ static void apply(void *context, const struct xz_ui_action *actions, size_t coun
             break;
         case XZ_UI_RAM_CHOOSE:
             if(xz_shell_runtime_key_setup_load&&xz_shell_runtime_key_setup_load(a->deck)){
-                xz_native_touch_visible(&touch,0);__atomic_store_n(&visible,0,__ATOMIC_RELEASE);
+                shell_key_setup_active=1;
+                xz_native_touch_visible(&touch,0);shell_return_arm_locked();__atomic_store_n(&visible,0,__ATOMIC_RELEASE);
                 ui.ram_setup=1;ui.ram_step=1;
             }else snprintf(ui.notice,sizeof(ui.notice),"Track browser unavailable; check the loaded source.");
             break;
@@ -2015,7 +2040,7 @@ static void apply(void *context, const struct xz_ui_action *actions, size_t coun
         case XZ_UI_OPEN_UTILITY:
             /* The player's own settings: MODS steps aside (it reopens where it was) and the shell shows UTILITY. */
             if(!xz_shell_runtime_show_utility||!xz_shell_runtime_show_utility()){snprintf(ui.notice,sizeof(ui.notice),"%s","UTILITY IS NOT AVAILABLE NOW");break;}
-            xz_native_touch_visible(&touch,0);__atomic_store_n(&visible,0,__ATOMIC_RELEASE);
+            xz_native_touch_visible(&touch,0);shell_return_arm_locked();__atomic_store_n(&visible,0,__ATOMIC_RELEASE);
             xz_native_skin_request_repaint();
             break;
         case XZ_UI_BROWSE_PREVIEW:
@@ -2061,7 +2086,8 @@ static void apply(void *context, const struct xz_ui_action *actions, size_t coun
                 play_key.open=0;
                 if(a->deck>=2&&!r.route_up){xz_ui_navigate(&ui,XZ_UI_FOUR_DECKS);panel_show_locked();}
                 else if(xz_shell_runtime_key_setup_load&&xz_shell_runtime_key_setup_load(a->deck)){
-                    xz_native_touch_visible(&touch,0);__atomic_store_n(&visible,0,__ATOMIC_RELEASE);
+                    shell_key_setup_active=1;
+                    xz_native_touch_visible(&touch,0);shell_return_arm_locked();__atomic_store_n(&visible,0,__ATOMIC_RELEASE);
                 }else {play_key.open=1;snprintf(ui.notice,sizeof ui.notice,"TRACK BROWSER UNAVAILABLE / RETRY");}
             }
             int live=have&&k.playing_valid&&k.audio_state==XZ_KEY_AUDIO_APPLIED&&
@@ -2181,15 +2207,20 @@ static uint32_t shell_ui_refreshed_ms; /* last UI model refresh while the shell 
    writes this: a frame whose UI lock is busy reuses it instead of skipping a vblank. */
 static struct xz_shell_runtime_frame_input shell_input_cache;
 static int shell_input_cached;
+static int shell_active_locked(void){
+    return model.ui_interface==XZ_UI_INTERFACE_MODERN||
+        (xz_shell_runtime_mods_open&&xz_shell_runtime_mods_open())||
+        shell_key_setup_active;
+}
 /* The shell may own the screen only while MODS, a game, Doom and the VJ takeover leave it free. */
 static int shell_eligible_locked(void){
     /* MODS (the shell's own in MODERN) opens over the VJ takeover, as the panel does in CLASSIC. */
     return !xz_mods_is_off()&&!touch.visible&&game_locked()==GAME_NONE&&!xz_doom_running()&&
         (!takeover_on_screen()||(xz_shell_runtime_mods_open&&xz_shell_runtime_mods_open()));
 }
-static int shell_owns_locked(void){return xz_shell_runtime_owns&&shell_eligible_locked()&&xz_shell_runtime_owns();}
+static int shell_owns_locked(void){return xz_shell_runtime_owns&&shell_eligible_locked()&&shell_active_locked()&&xz_shell_runtime_owns();}
 static void shell_frame_input_locked(struct xz_shell_runtime_frame_input *in){
-    memset(in,0,sizeof(*in));in->eligible=shell_eligible_locked();in->theme=model.theme;in->key_controls_open=play_key.open;
+    memset(in,0,sizeof(*in));in->eligible=shell_eligible_locked()&&shell_active_locked();in->theme=model.theme;in->key_controls_open=play_key.open;
     in->controller_locale=model.controller_locale;
     in->browse_preview=model.browse_preview;
     in->stems_known=1;in->stems_on=model.modern_stems!=XZ_STEM_LAYOUT_HIDDEN;
@@ -2351,6 +2382,19 @@ static int modern_menu_contact;
    release; 0 leaves the press to stock (its own job there), and a hold always does. */
 #define MENU_KEY_CODE 0x20bu
 static int classic_menu_contact;
+/* Rotary selector push (0x4207, channel 0, op 0..3) intercepted on UiMain (IKeyManager::onKey):
+   0 = passed to stock, 1 = owned by panel/game/Doom/play_key/deck_view, 2 = owned by MODERN shell. */
+#define SELECTOR_PUSH_KEY_CODE 0x4207u
+enum { SELECTOR_PUSH_NONE = 0, SELECTOR_PUSH_UI = 1, SELECTOR_PUSH_SHELL = 2 };
+static int selector_push_contact;
+static int selector_push_on_key(unsigned operation);
+static void selector_push_cancel_shell_locked(void){
+    if(selector_push_contact==SELECTOR_PUSH_SHELL){
+        if(xz_shell_runtime_selector_push)
+            xz_shell_runtime_selector_push(0,model.theme,(int)XZ_PUSH_UP_HELD);
+        selector_push_contact=SELECTOR_PUSH_UI;
+    }
+}
 static void mods_panel_open_locked(void);
 static enum game game_locked(void);
 /* Where a CLASSIC short MENU lands: MODS, a game, the VJ view, then the stock screen. The stock probe (shell
@@ -2371,6 +2415,16 @@ static int rekordbox_run_locked(int action);
    MODS stay the way out (owner 2026-10-29: "stuck in classic mode view"). Its stock job, and SHIFT's by default,
    still goes to the player. Decided at the press; the rest of that contact follows it. 1 = the key is taken. */
 static int rekordbox_window_contact;
+/* Stock's TRACK SEARCH back goes up now, with the DJ's finger still on it (shell_runtime.h xz_shrt_ts_*). IKeyManager::sendKey
+   (0x2ea3f8) sends every key as the same object, filled in anew: code +8, operation +11 (low nibble), value +12, speed +16 and
+   position +20. This jog turn's object is filled in the same way, given to stock's onKey, and put back. */
+static void stock_track_back_up(void *self,void *input){
+    unsigned char *key=input,was[24];uint16_t code=0x4213;
+    memcpy(was+8,key+8,16);
+    memcpy(key+8,&code,2);key[11]=(unsigned char)((key[11]&0xf0u)|2u);memset(key+12,0,12);
+    stock_global_key(self,input);
+    memcpy(key+8,was+8,16);
+}
 static int rekordbox_over_window(const void *input){
     if(!input||!__atomic_load_n(&started,__ATOMIC_ACQUIRE))return 0;
     uint16_t key;memcpy(&key,(const unsigned char *)input+8,2);
@@ -2389,6 +2443,24 @@ static int rekordbox_over_window(const void *input){
 }
 static void menu_back_key_hook(void *self,const void *input){
     if(stock_dialog_up()){
+        if(input&&__atomic_load_n(&started,__ATOMIC_ACQUIRE)){
+            uint16_t k=0;memcpy(&k,(const unsigned char *)input+8,2);
+            unsigned ch=((const unsigned char *)input)[10],op=((const unsigned char *)input)[11]&15;
+            if(k==SELECTOR_PUSH_KEY_CODE&&ch==0&&op<=3){
+                pthread_mutex_lock(&ui_mutex);
+                int owned=0;
+                if(op==0){
+                    selector_push_cancel_shell_locked();
+                    selector_push_contact=SELECTOR_PUSH_NONE;
+                }else if(selector_push_contact!=SELECTOR_PUSH_NONE){
+                    owned=1;
+                    selector_push_cancel_shell_locked();
+                    if(op==2||op==3)selector_push_contact=SELECTOR_PUSH_NONE;
+                }
+                pthread_mutex_unlock(&ui_mutex);
+                if(owned)return;
+            }
+        }
         if(!rekordbox_over_window(input))stock_global_key(self,input);
         return;
     }
@@ -2415,10 +2487,12 @@ static void menu_back_key_hook(void *self,const void *input){
         return;
     }
     if(deck_key)return;
-    /* TRACK SEARCH (and its jog) on DECK 1/2 over MODERN's list, for a track MODERN loaded from a list. */
-    if(!off&&input&&channel>=1&&channel<=2&&(key==0x4212||key==0x4213||key==0x4305)&&xz_shell_runtime_track_search){
+    /* TRACK SEARCH (and its jog / platter touch) on DECK 1/2 over MODERN's list, for a track MODERN loaded from a list. */
+    if(!off&&input&&channel>=1&&channel<=2&&(key==0x4212||key==0x4213||key==0x4305||key==0x4306)&&xz_shell_runtime_track_search){
         int32_t delta=0;if(key==0x4305)memcpy(&delta,(const unsigned char *)input+12,4);
-        if(xz_shell_runtime_track_search(key,channel,operation,delta))return;
+        int taken=xz_shell_runtime_track_search(key,channel,operation,delta);
+        if(taken==XZ_SHELL_TS_TAKEN_RELEASE&&stock_global_key)stock_track_back_up(self,(void *)(uintptr_t)input);
+        if(taken)return;
     }
     /* REKORDBOX: decided once, here at the press (SHIFT read now), for both the shell and the handler hook. */
     int rekordbox_press=input&&key==REKORDBOX_KEY_CODE&&operation==0&&__atomic_load_n(&started,__ATOMIC_ACQUIRE);
@@ -2431,7 +2505,24 @@ static void menu_back_key_hook(void *self,const void *input){
         }else rekordbox_latch.valid=0;
         pthread_mutex_unlock(&ui_mutex);
     }
-    if(off){if(stock_global_key)stock_global_key(self,input);return;}
+    if(off){
+        if(input&&key==SELECTOR_PUSH_KEY_CODE&&channel==0&&operation<=3&&__atomic_load_n(&started,__ATOMIC_ACQUIRE)){
+            pthread_mutex_lock(&ui_mutex);
+            int owned=0;
+            if(operation==0){
+                selector_push_cancel_shell_locked();
+                selector_push_contact=SELECTOR_PUSH_NONE;
+            }else if(selector_push_contact!=SELECTOR_PUSH_NONE){
+                owned=1;
+                selector_push_cancel_shell_locked();
+                if(operation==2||operation==3)selector_push_contact=SELECTOR_PUSH_NONE;
+            }
+            pthread_mutex_unlock(&ui_mutex);
+            if(owned)return;
+        }
+        if(stock_global_key)stock_global_key(self,input);
+        return;
+    }
     /* MODERN with MODS open: the screen keys the shell owns leave MODS and do their job on the screen under it,
        in the same press (as they did from MODERN's own MODS screen); a short MENU closes MODS, a held MENU opens
        UTILITY. BACK stays the menu's, the button next to LINK has its own path. */
@@ -2522,6 +2613,9 @@ static void menu_back_key_hook(void *self,const void *input){
         if(consumed&&key==LINK_KEY_CODE&&operation==0)xz_ui_runtime_on_source_key(0);
         if(consumed)return;
     }
+    if(input&&key==SELECTOR_PUSH_KEY_CODE&&channel==0&&operation<=3&&__atomic_load_n(&started,__ATOMIC_ACQUIRE)){
+        if(selector_push_on_key(operation))return;
+    }
     if(key==0x4208){
         pthread_mutex_lock(&ui_mutex);
         int live=operation==0&&__atomic_load_n(&started,__ATOMIC_ACQUIRE);
@@ -2592,7 +2686,7 @@ static void mods_off_set_locked(int off){
         if(xz_classic_mixer_runtime_hide)xz_classic_mixer_runtime_hide();
         touch.capture=touch.opening_contact=0;ui.down=0;
         dv.contact=0;inline_contact=inline_wave_contact=four_contact=0;
-        memset(&mixer_contact,0,sizeof mixer_contact);panel_contact=0;classic_menu_contact=0;
+        memset(&mixer_contact,0,sizeof mixer_contact);panel_contact=0;classic_menu_contact=0;selector_push_cancel_shell_locked();
         __atomic_store_n(&fb_takeover_active,0,__ATOMIC_RELEASE);
         if(xz_metrics_enable)xz_metrics_enable(0);
         __atomic_store_n(&xz_mods_ram_debug_v1.enabled,0,__ATOMIC_RELEASE);
@@ -2714,6 +2808,81 @@ static int encoder_rotate_hook(int delta) {
         if(owned){xz_native_skin_request_repaint();return 1;}
     }
     return stock_encoder_rotate?stock_encoder_rotate(delta):0;
+}
+/* Rotary selector push (0x4207, channel 0, op 0..3) on UiMain (IKeyManager::onKey): bypasses stock's
+   BrowseUiIfDpl::onKey -> UiKey_KeyPush -> Ui_EventTask -> UiKey_EncoderPush queue so pushes work
+   immediately after boot whenever MODERN, MODS, a game, Doom, play_key or Classic DECK VIEW owns input.
+   Contacts not owned at press pass whole to stock_global_key; owned contacts stay swallowed through hold
+   and release so stock never sees a half contact and encoder_push_hook never double-delivers. */
+static int selector_push_on_key(unsigned operation){
+    int consumed=0,shell=0,repaint=0;
+    pthread_mutex_lock(&ui_mutex);
+    if(selector_push_contact!=SELECTOR_PUSH_NONE){
+        consumed=1;
+        if(operation==1){
+            if(selector_push_contact==SELECTOR_PUSH_SHELL&&!touch.visible&&
+               xz_shell_runtime_selector_push&&shell_eligible_locked()){
+                shell=xz_shell_runtime_selector_push(1,model.theme,(int)XZ_PUSH_HOLD);
+                if(shell)shell_ui_requests_locked();
+            }else{
+                selector_push_cancel_shell_locked();
+            }
+        }else if(operation==2||operation==3){
+            int owner=selector_push_contact;
+            selector_push_contact=SELECTOR_PUSH_NONE;
+            if(owner==SELECTOR_PUSH_SHELL&&xz_shell_runtime_selector_push){
+                int eligible=!touch.visible&&shell_eligible_locked();
+                shell=xz_shell_runtime_selector_push(eligible,model.theme,(int)XZ_PUSH_UP);
+                if(shell)shell_ui_requests_locked();
+            }
+        }
+        pthread_mutex_unlock(&ui_mutex);
+        if(shell){
+            int which=xz_shell_runtime_take_stock_key?xz_shell_runtime_take_stock_key():-1;
+            if(which>=0){
+                int ran=xz_ui_runtime_stock_source_key(which,1);
+                if(xz_shell_runtime_stock_key_ran)xz_shell_runtime_stock_key_ran(which,ran);
+            }
+        }
+        return consumed;
+    }
+    if(operation!=0){
+        pthread_mutex_unlock(&ui_mutex);
+        return 0;
+    }
+    if(play_key.open){
+        selector_push_contact=SELECTOR_PUSH_UI;consumed=1;
+    }else if(deck_view_encoder_locked(0,1,1)){
+        selector_push_contact=SELECTOR_PUSH_UI;consumed=1;
+    }else if(menu_owns_keys_locked()){
+        struct xz_ui_action actions[XZ_UI_ACTIONS];
+        size_t n=xz_ui_encoder_push(&ui,&model,actions);
+        if(n)apply(NULL,actions,n);
+        inline_layout_publish();
+        selector_push_contact=SELECTOR_PUSH_UI;consumed=1;repaint=1;
+    }else if(game_locked()!=GAME_NONE){
+        game_push_locked(game_locked());
+        selector_push_contact=SELECTOR_PUSH_UI;consumed=1;repaint=1;
+    }else if(!touch.visible&&xz_shell_runtime_selector_push&&shell_eligible_locked()){
+        shell=xz_shell_runtime_selector_push(1,model.theme,(int)XZ_PUSH_DOWN);
+        if(shell){
+            selector_push_contact=SELECTOR_PUSH_SHELL;consumed=1;
+            shell_ui_requests_locked();
+        }else if(xz_doom_nav(XZ_GAME_NAV_ENTER)){
+            selector_push_contact=SELECTOR_PUSH_UI;consumed=1;repaint=1;
+        }
+    }else if(!touch.visible&&xz_doom_nav(XZ_GAME_NAV_ENTER)){
+        selector_push_contact=SELECTOR_PUSH_UI;consumed=1;repaint=1;
+    }
+    pthread_mutex_unlock(&ui_mutex);
+    if(shell){
+        int which=xz_shell_runtime_take_stock_key?xz_shell_runtime_take_stock_key():-1;
+        if(which>=0){
+            int ran=xz_ui_runtime_stock_source_key(which,1);
+            if(xz_shell_runtime_stock_key_ran)xz_shell_runtime_stock_key_ran(which,ran);
+        }
+    }else if(repaint)xz_native_skin_request_repaint();
+    return consumed;
 }
 static int (*stock_encoder_push)(void *,void *,void *,void *);
 /* A pass the mods take: the state goes back as stock's own handler leaves it (encoder_push.h). Only into
@@ -3141,7 +3310,7 @@ static struct ui_refresh_cfg ui_refresh_cfg_locked(uint32_t now,int shell_backgr
     cfg.browse_traffic=model.browse_traffic;
     cfg.now_ms=now;
     cfg.need_ram_debug_sample=model.ram_debug&&(!xz_mods_ram_debug_v1.samples||(uint32_t)(now-ram_debug_sample_ms)>=1000u);
-    cfg.need_aux=allow_aux&&(!cfg.shell_background||!aux_poll_ms||(uint32_t)(now-aux_poll_ms)>=2000u);
+    cfg.need_aux=allow_aux&&(touch.visible||!aux_poll_ms||(uint32_t)(now-aux_poll_ms)>=2000u);
     return cfg;
 }
 static void ui_refresh_gather(struct ui_refresh_snap *s,const struct ui_refresh_cfg *cfg){
@@ -3214,7 +3383,7 @@ static void ui_refresh_gather(struct ui_refresh_snap *s,const struct ui_refresh_
                     ?xz_live_stems_note(d,tmp_line,sizeof tmp_line,s->live_brief[d],sizeof s->live_brief[d]):0;
                 if(!s->live_level[d])s->live_brief[d][0]=0;
                 s->has_live_progress[d]=xz_live_stems_progress&&xz_live_stems_progress(d,&s->live_progress[d]);
-                if(!cfg->shell_background){
+                if(cfg->touch_visible){
                     s->overview_ran[d]=1;
                     s->overview_ok[d]=xz_audio_waveform(d,2,s->overview[d],sizeof s->overview[d],NULL);
                 }
@@ -3298,7 +3467,7 @@ static void ui_refresh_commit_locked(const struct ui_refresh_snap *s,struct ui_r
         xz_sdk_ui_model_read(&model.sdk,s->sdk_fresh?&sdk_read:NULL,sdk_display_busy());
         struct xz_sdk_ui_change change=xz_sdk_ui_session_step(&sdk_session,model.sdk.foreground,model.fb_takeover);
         sdk_takeover(change);
-        if(change.close_panel&&touch.visible){xz_native_touch_visible(&touch,0);__atomic_store_n(&visible,0,__ATOMIC_RELEASE);}
+        if(change.close_panel&&touch.visible){xz_native_touch_visible(&touch,0);shell_return_arm_locked();__atomic_store_n(&visible,0,__ATOMIC_RELEASE);}
     }
     /* PC stems commit (no native memory reads under ui_mutex) */
     pc_available_roles=s->pc_available_roles;
@@ -4550,15 +4719,22 @@ int xz_ui_runtime_native_wave_visible(void){
 }
 /* The receiver treats a shell-owned screen exactly like the open panel. */
 __attribute__((visibility("default"))) int xz_mods_visible_v1(void) {
-    if(xz_mods_is_off()||stock_dialog_up())return 0;
-    return __atomic_load_n(&visible, __ATOMIC_ACQUIRE)||__atomic_load_n(&play_key_visible,__ATOMIC_ACQUIRE)||(xz_shell_runtime_owns&&xz_shell_runtime_owns());
+    if(xz_mods_is_off())return 0;
+    int vis=__atomic_load_n(&visible, __ATOMIC_ACQUIRE);
+    int returning=__atomic_load_n(&shell_returning,__ATOMIC_ACQUIRE);
+    int owns=xz_shell_runtime_owns&&xz_shell_runtime_owns();
+    if(vis||returning||owns)return 1;
+    if(!__atomic_load_n(&play_key_visible,__ATOMIC_ACQUIRE))return 0;
+    return !stock_dialog_up();
 }
-/* Lock-free: the next xz_mods_render_v1 that draws writes every pixel (the shell owns the screen), so
-   the receiver can skip copying its base frame under it. */
+/* Lock-free: the next xz_mods_render_v1 that draws writes every pixel (the shell owns the screen, or
+   MODS is open in MODERN), so the receiver can skip copying its base frame under it. */
 __attribute__((visibility("default"))) int xz_mods_full_frame_v1(void) {
-    if(xz_mods_is_off()||stock_dialog_up())return 0;
-    return !__atomic_load_n(&visible, __ATOMIC_ACQUIRE)&&!takeover_on_screen()&&
-        xz_shell_runtime_owns&&xz_shell_runtime_owns();
+    if(xz_mods_is_off()||takeover_on_screen())return 0;
+    if(__atomic_load_n(&visible, __ATOMIC_ACQUIRE))
+        return !__atomic_load_n(&stock_counter_classic,__ATOMIC_ACQUIRE);
+    if(__atomic_load_n(&shell_returning,__ATOMIC_ACQUIRE))return 1;
+    return xz_shell_runtime_owns&&xz_shell_runtime_owns();
 }
 
 __attribute__((visibility("default"))) int xz_mods_native_touch_v1(void) {
@@ -4566,8 +4742,9 @@ __attribute__((visibility("default"))) int xz_mods_native_touch_v1(void) {
 }
 
 __attribute__((visibility("default"))) int xz_mods_takeover_v1(void) {
-    if(xz_mods_is_off()||stock_dialog_up())return 0;
-    return takeover_link_shown();
+    if(xz_mods_is_off()||!takeover_link_shown())return 0;
+    if(__atomic_load_n(&stock_counter_classic,__ATOMIC_ACQUIRE)&&stock_dialog_up())return 0;
+    return 1;
 }
 
 /* Native Shortcut screen: window index 29 with the shortcut controller alive. */
@@ -4801,7 +4978,11 @@ static int render_mods_frame_mode(uint16_t *pixels, uint32_t width,
         uint32_t height, uint32_t stride, const struct xz_vj_connection_v1 *connection,int full_only) {
     if (!__atomic_load_n(&started, __ATOMIC_ACQUIRE) || !pixels || width != 800 || height != 480 || stride < 800 || stride > 16384)
         return 0;
-    if(xz_mods_is_off()||stock_dialog_up())return 0;
+    if(xz_mods_is_off())return 0;
+    /* MODERN PLAY polls stock_dialog inside shell_runtime's 33 ms refresh; skip the redundant
+       per-frame syscall poll here unless CLASSIC, MODS panel, or non-shell ownership is active. */
+    if((__atomic_load_n(&stock_counter_classic,__ATOMIC_ACQUIRE)||__atomic_load_n(&visible,__ATOMIC_ACQUIRE)||
+        !(xz_shell_runtime_owns&&xz_shell_runtime_owns()))&&stock_dialog_up())return 0;
     struct xz_ram_usage ram_usage={0};
     if(xz_ram_usage)xz_ram_usage(&ram_usage);
     if (pthread_mutex_trylock(&ui_mutex) != 0) {
@@ -4814,7 +4995,7 @@ static int render_mods_frame_mode(uint16_t *pixels, uint32_t width,
             return xz_shell_runtime_frame(pixels,stride,&shell_input_cache)>0;
         }
         if(full_only)return 0;
-        if(!__atomic_load_n(&visible,__ATOMIC_ACQUIRE)&&
+        if(!__atomic_load_n(&visible,__ATOMIC_ACQUIRE)&&!__atomic_load_n(&shell_returning,__ATOMIC_ACQUIRE)&&
            !takeover_on_screen()&&!(xz_shell_runtime_owns&&xz_shell_runtime_owns())) {
             int drawn=0;
             uint32_t scene;
@@ -4885,10 +5066,12 @@ static int render_mods_frame_mode(uint16_t *pixels, uint32_t width,
         uint32_t owner=__atomic_load_n(&shell_ui_owner_ms,__ATOMIC_ACQUIRE);
         int owner_stale=!__atomic_load_n(&shell_ui_owner_seen,__ATOMIC_ACQUIRE)||now-owner>=200u;
         int fallback_due=age>=100u&&!(xz_shell_runtime_will_refresh&&xz_shell_runtime_will_refresh());
-        if(!shell_path||!shell_ui_refreshed_ms||age>=200u||(owner_stale&&fallback_due)){
+        int classic_idle=!shell_path&&!touch.visible&&!play_key.open&&!arcade_present&&!xz_rhythm_lab_present()&&!xz_wave_rider_present();
+        int classic_due=!shell_path&&(!classic_idle||age>=50u);
+        if(classic_due||!shell_ui_refreshed_ms||age>=200u||(shell_path&&owner_stale&&fallback_due)){
             refresh_timed(2,shell_path);shell_ui_refreshed_ms=now?now:1;
             __atomic_store_n(&shell_ui_refresh_pending,0,__ATOMIC_RELEASE);
-        }else if(age>=75u)__atomic_store_n(&shell_ui_refresh_pending,1,__ATOMIC_RELEASE);
+        }else if(shell_path&&age>=75u)__atomic_store_n(&shell_ui_refresh_pending,1,__ATOMIC_RELEASE);
     }
     if (connection && connection->version == 1 && connection->size == sizeof(*connection)) {
         memcpy(device_ip, connection->ipv4, sizeof(device_ip)); device_ip[15] = 0;
@@ -4921,6 +5104,7 @@ static int render_mods_frame_mode(uint16_t *pixels, uint32_t width,
         pthread_mutex_unlock(&ui_mutex);
         int drawn=xz_shell_runtime_frame(pixels,stride,&in);
         if(drawn){
+            __atomic_store_n(&shell_returning,0,__ATOMIC_RELEASE);
             int valid=play_key_binding_valid(&key_frame);
             if(drawn>0&&key_frame.open){
                 if(valid)xz_play_key_render(&key_frame,&key_view,pixels,stride);
@@ -4936,45 +5120,66 @@ static int render_mods_frame_mode(uint16_t *pixels, uint32_t width,
         }
         if(full_only)return 0;
         if(pthread_mutex_trylock(&ui_mutex)!=0)return 0;
+        if(shell_key_setup_active&&(!xz_shell_runtime_owns||!xz_shell_runtime_owns()))shell_key_setup_active=0;
     }
-    int result,shell=0,classic=0;
+    int result,shell=0,classic=0,was_returning=__atomic_load_n(&shell_returning,__ATOMIC_ACQUIRE);
+    if(touch.visible||!shell_eligible_locked()){
+        if(was_returning)__atomic_store_n(&shell_returning,0,__ATOMIC_RELEASE);
+        was_returning=0;
+    }
     key_frame_cache.enabled=0;
     badge_frame_cache.valid=0;
     game_frame.count=0;
     struct xz_shell_runtime_frame_input shell_input;
-    if(xz_shell_runtime_frame){
+    int shell_may_draw=0;
+    if(xz_shell_runtime_frame&&(shell_active_locked()||!xz_shell_runtime_owns||xz_shell_runtime_owns())){
         shell_frame_input_locked(&shell_input);
-        /* Tell the shell it lost the screen to MODS or a game, so it stops claiming it. */
-        if(!shell_input.eligible)xz_shell_runtime_frame(pixels,stride,&shell_input);
+        shell_may_draw=shell_input.eligible;
+        /* Tell the shell it lost the screen to MODS, CLASSIC or a game once, so it stops claiming it
+           without hitting shell_runtime's mutex on every subsequent Classic Flip(). */
+        if(!shell_input.eligible&&(!xz_shell_runtime_owns||xz_shell_runtime_owns()))
+            xz_shell_runtime_frame(pixels,stride,&shell_input);
     }
     if(xz_rhythm_lab_present())result=xz_rhythm_lab_draw(pixels,(size_t)stride*height,stride,xz_game_milliseconds(),&game_frame);
     else if(xz_wave_rider_present())result=xz_wave_rider_draw(pixels,(size_t)stride*height,stride,xz_game_milliseconds(),&game_frame);
     else if(arcade_present){
         arcade_tick();
         if(arcade_present)result=xz_arcade_render_targets(&arcade,pixels,(size_t)stride*height,stride,&game_frame);
-        else {badge(pixels,stride);result=1;}
+        else if(xz_shell_runtime_frame&&(shell_frame_input_locked(&shell_input),(shell=xz_shell_runtime_frame(pixels,stride,&shell_input))!=0)){
+            __atomic_store_n(&shell_returning,0,__ATOMIC_RELEASE);result=shell>0;
+        }else{
+            int ret=__atomic_exchange_n(&shell_returning,0,__ATOMIC_ACQ_REL);
+            if(ret&&!takeover_on_screen())result=0;
+            else{badge(pixels,stride);result=1;}
+        }
         xz_arcade_proof_v1.frames++;
         xz_arcade_proof_v1.phase=arcade.phase;xz_arcade_proof_v1.mode=arcade.mode;
         xz_arcade_proof_v1.live=arcade.live;xz_arcade_proof_v1.deck=arcade.clock_deck;
         xz_arcade_proof_v1.bpm=arcade.bpm;xz_arcade_proof_v1.x=arcade.x;xz_arcade_proof_v1.y=arcade.y;
     }
     else if (touch.visible) { model.clock_ms = xz_game_milliseconds(); model.recorder = xz_recorder_reading(model.clock_ms); counter_errors_locked(); result = xz_ui_render(&ui, &model, pixels, (size_t)stride * height, stride); }
-    else if (xz_shell_runtime_frame&&(shell=xz_shell_runtime_frame(pixels,stride,&shell_input))!=0) result = shell>0;
+    else if (shell_may_draw&&xz_shell_runtime_frame&&(shell=xz_shell_runtime_frame(pixels,stride,&shell_input))!=0) { __atomic_store_n(&shell_returning,0,__ATOMIC_RELEASE); result = shell>0; }
     else {
-        xz_key_frame_cache_store(&key_frame_cache,model.theme,model.key_feedback,takeover_on_screen(),key_strip);
-        badge_frame_cache.valid=!takeover_on_screen()&&!xz_read_memory(0x3c6fc7c,&badge_frame_cache.scene,4);
-        badge_frame_cache.ram_debug=model.ram_debug;badge_frame_cache.ram_valid=model.ram_debug_valid;
-        badge_frame_cache.ram_free_mib=model.ram_free_mib;
-        badge_frame_cache.metrics_enabled=model.metrics_enabled;badge_frame_cache.metrics=model.metrics;
-        badge_frame_cache.theme=model.theme;badge_frame_cache.layout=xz_classic_stems_lamp(model.stems_overlay,xz_deck_layout_get()!=XZ_LAYOUT_TWO);
-        badge_frame_cache.takeover=takeover_on_screen();
-        badge_frame_cache.vj=model.connection.enabled&&model.connection.connected&&xz_native_play_visible();
-        badge_frame_cache.shortcut=shortcut_visible();
-        badge_frame_cache.selected=model.wave_mode==2?3:model.wave_mode==1?2:shortcut_stock_rgb();
-        for(int i=0;i<3;i++)badge_frame_cache.colors[i]=xz_ui_model_stem_color(&model,i);
-        badge(pixels,stride);result=1;
-        classic=model.ui_interface==XZ_UI_INTERFACE_CLASSIC&&!takeover_on_screen();
-        classic_mixer_present(pixels,stride,(size_t)stride*height,classic,model.theme,key_strip);
+        if(shell_key_setup_active&&(!xz_shell_runtime_owns||!xz_shell_runtime_owns()))shell_key_setup_active=0;
+        __atomic_store_n(&shell_returning,0,__ATOMIC_RELEASE);
+        if(was_returning&&!takeover_on_screen()){
+            result=0;
+        }else{
+            xz_key_frame_cache_store(&key_frame_cache,model.theme,model.key_feedback,takeover_on_screen(),key_strip);
+            badge_frame_cache.valid=!takeover_on_screen()&&!xz_read_memory(0x3c6fc7c,&badge_frame_cache.scene,4);
+            badge_frame_cache.ram_debug=model.ram_debug;badge_frame_cache.ram_valid=model.ram_debug_valid;
+            badge_frame_cache.ram_free_mib=model.ram_free_mib;
+            badge_frame_cache.metrics_enabled=model.metrics_enabled;badge_frame_cache.metrics=model.metrics;
+            badge_frame_cache.theme=model.theme;badge_frame_cache.layout=xz_classic_stems_lamp(model.stems_overlay,xz_deck_layout_get()!=XZ_LAYOUT_TWO);
+            badge_frame_cache.takeover=takeover_on_screen();
+            badge_frame_cache.vj=model.connection.enabled&&model.connection.connected&&xz_native_play_visible();
+            badge_frame_cache.shortcut=shortcut_visible();
+            badge_frame_cache.selected=model.wave_mode==2?3:model.wave_mode==1?2:shortcut_stock_rgb();
+            for(int i=0;i<3;i++)badge_frame_cache.colors[i]=xz_ui_model_stem_color(&model,i);
+            badge(pixels,stride);result=1;
+            classic=model.ui_interface==XZ_UI_INTERFACE_CLASSIC&&!takeover_on_screen();
+            classic_mixer_present(pixels,stride,(size_t)stride*height,classic,model.theme,key_strip);
+        }
     }
     if(!classic&&xz_classic_mixer_runtime_hide)xz_classic_mixer_runtime_hide();
     if(result&&!touch.visible&&game_locked()==GAME_NONE&&!takeover_on_screen()){
@@ -4998,7 +5203,10 @@ static pthread_mutex_t stock_counter_mutex=XZ_MUTEX_INITIALIZER;
 static uint16_t stock_counter_pixels[2][XZ_STOCK_COUNTER_W*XZ_STOCK_COUNTER_H];
 static uint32_t stock_counter_cached_ids[2];
 static unsigned stock_counter_valid;
-__attribute__((visibility("default"))) unsigned xz_mods_stock_counter_mask_v1(void){return stock_counter_mask(NULL);}
+__attribute__((visibility("default"))) unsigned xz_mods_stock_counter_mask_v1(void){
+    if(!__atomic_load_n(&stock_counter_classic,__ATOMIC_ACQUIRE))return 0;
+    return stock_counter_mask(NULL);
+}
 __attribute__((visibility("default"))) void xz_mods_native_frame_v1(const uint16_t *pixels,uint32_t width,uint32_t height,uint32_t stride){
     if(!pixels||width!=800||height!=480||stride<800||stride>16384)return;
     uint32_t ids[2]={0};unsigned mask=stock_counter_mask(ids);
@@ -5028,14 +5236,21 @@ __attribute__((visibility("default"))) int xz_mods_render_v1(uint16_t *pixels,ui
         uint32_t height,uint32_t stride,const struct xz_vj_connection_v1 *connection){
     if(!__atomic_load_n(&started,__ATOMIC_ACQUIRE)||xz_mods_is_off())return 0;
     if(!pixels||width!=800||height!=480||stride<800||stride>16384)return 0;
-    uint32_t ids[2]={0};unsigned mask=stock_counter_mask(ids);
     int classic=__atomic_load_n(&stock_counter_classic,__ATOMIC_ACQUIRE);
+    static _Thread_local unsigned previous_mask;
+    if(!classic&&!__atomic_load_n(&visible,__ATOMIC_ACQUIRE)){
+        if(previous_mask){
+            pthread_mutex_lock(&stock_counter_mutex);stock_counter_valid=0;pthread_mutex_unlock(&stock_counter_mutex);
+            previous_mask=0;
+        }
+        return render_mods_frame(pixels,width,height,stride,connection);
+    }
+    uint32_t ids[2]={0};unsigned mask=stock_counter_mask(ids);
     if(mask&&!pthread_mutex_trylock(&ui_mutex)){
         classic=model.ui_interface==XZ_UI_INTERFACE_CLASSIC;
         __atomic_store_n(&stock_counter_classic,classic,__ATOMIC_RELEASE);
         pthread_mutex_unlock(&ui_mutex);
     }
-    static _Thread_local unsigned previous_mask;
     if(!mask&&previous_mask){
         pthread_mutex_lock(&stock_counter_mutex);stock_counter_valid=0;pthread_mutex_unlock(&stock_counter_mutex);
     }
@@ -5065,6 +5280,7 @@ int xz_ui_runtime_start(int audio_ready, int key_ready, int stems_enabled) {
     if (started) return 0;
     memset(&play_key,0,sizeof play_key);classic_keys.shown=classic_keys.painted=0;play_key_dirty=play_key_back_contact=play_key_raw_down=0;
     __atomic_store_n(&play_key_visible,0,__ATOMIC_RELEASE);__atomic_store_n(&classic_key_visible,0,__ATOMIC_RELEASE);
+    __atomic_store_n(&shell_returning,0,__ATOMIC_RELEASE);
     settings_usb[0] = 0; settings_pending = settings_created = 0; settings_flash_at = 0;
     memset(&settings_profile,0,sizeof(settings_profile)); settings_slot=-1;
     __atomic_store_n(&profile_slot,~0u,__ATOMIC_RELAXED);
@@ -5213,9 +5429,11 @@ void xz_ui_runtime_stop(void) {
     __atomic_store_n(&shell_ui_refresh_pending,0,__ATOMIC_RELEASE);
     __atomic_store_n(&owner_handoff,OWNER_IDLE,__ATOMIC_RELEASE);
     aux_poll_ms=0;
+    __atomic_store_n(&shell_returning, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&visible, 0, __ATOMIC_RELEASE);
     if(xz_classic_mixer_runtime_stop)xz_classic_mixer_runtime_stop();
     pthread_mutex_lock(&ui_mutex);
+    selector_push_contact=SELECTOR_PUSH_NONE;
     arcade_present=0;arcade_contact_count=0;memset(arcade_contacts,0,sizeof arcade_contacts);arcade_input_publish_locked();memset(&arcade_input,0,sizeof(arcade_input));
     xz_wave_rider_close();arcade_input_publish_locked();
     xz_rhythm_lab_close();arcade_input_publish_locked();

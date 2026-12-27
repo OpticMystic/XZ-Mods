@@ -15,6 +15,7 @@
 
 enum {
  W=XZ_SHELL_WIDTH, HEAD_H=44, HEAD_HIT=36, SRC_W=64, RAIL_W=64, RAIL_ITEM=47, RAIL_SLOTS=8,
+ KEY_ROW_EDGE=4, KEY_ROW_TINT=70, /* a row that mixes with the master: its green edge in pixels, its tint over black of 256 */
  COL_Y=44, COL_H=36, LIST_Y=80, ROW_H=38, ROWS=9, SEARCH_ROWS=4,
  STRIP_Y=422, STRIP_H=XZ_SHELL_HEIGHT-STRIP_Y, HALF_W=W/2,
  KB_Y=232, KB_ROW=47, KB_KEY_H=44, KB_X=8, KB_W=W-16, KB_UNITS=24,
@@ -166,8 +167,15 @@ static struct xz_shell_rect key_rect(int i) {
  return (struct xz_shell_rect){x0,KB_Y+2+keys[i].row*KB_ROW,x1-x0,KB_KEY_H};
 }
 
+static const struct { const char *name; uint32_t rgb; } tag_colors[XZ_SHELL_TAG_COLOR_COUNT]={
+ {"PINK",0xf870b8},{"RED",0xe8302c},{"ORANGE",0xf08a24},{"YELLOW",0xf2d42c},
+ {"GREEN",0x42c84a},{"AQUA",0x36c8d8},{"BLUE",0x2a6cf0},{"PURPLE",0x9a54e0}
+};
+/* The header's filter chips: one per condition that applies, ending left of the FILTER tile. */
+enum { FC_BPM, FC_KEY, FC_RATING, FC_COLOR, FC_TAG, FC_MORE, FC_MAX, CHIP_ROOM=224, CHIP_GAP=4, CHIP_PAD=7, CHIP_MIN=40, CHIP_CROSS=14 };
+struct fchip { int cond, cross; char text[20]; struct xz_shell_rect r; };
 static int filter_active(const struct xz_shell_filter *f);
-static void filter_summary(const struct xz_shell_filter *f, char *out, size_t cap);
+static int filter_chips(const struct xz_shell *u, const struct xz_shell_model *m, struct fchip out[FC_MAX]);
 struct xz_shell_rect xz_shell_browse_rect(const struct xz_shell *u, const struct xz_shell_model *m, enum xz_shell_browse_region r, int index) {
  static const struct xz_shell_rect none={0,0,0,0};
  if(!u||u->depth<1||u->depth>XZ_SHELL_STACK)return none;
@@ -189,10 +197,8 @@ struct xz_shell_rect xz_shell_browse_rect(const struct xz_shell *u, const struct
  case XZ_SHELL_BR_INFO:return (struct xz_shell_rect){HEAD_RIGHT-TILE_W,0,TILE_W,HEAD_HIT};
  case XZ_SHELL_BR_FILTER:return filters?(struct xz_shell_rect){HEAD_RIGHT-3*TILE_W-4,0,TILE_W,HEAD_HIT}:none;
  case XZ_SHELL_BR_FILTER_CHIP:{
-  if(!filters||!filter_active(&u->filter))return none;
-  char text[48];filter_summary(&u->filter,text,sizeof text);
-  int w=sh_min(200,sh_text_width((struct xz_canvas){NULL,W,W,XZ_SHELL_HEIGHT,XZ_THEME_FLAGSHIP},text,SH_SMALL)+38);
-  return (struct xz_shell_rect){tiles_x-8-w,4,w,HEAD_HIT-8};
+  struct fchip chips[FC_MAX];
+  return index>=0&&index<filter_chips(u,m,chips)?chips[index].r:none;
  }
  case XZ_SHELL_BR_PANEL:return st.side_open&&u->panel.kind!=XZ_SHELL_PANEL_INFO?(struct xz_shell_rect){W-INFO_W,HEAD_H,INFO_W,STRIP_Y-HEAD_H}:none;
  case XZ_SHELL_BR_PANEL_ROW:
@@ -260,6 +266,9 @@ static struct sess session(const struct xz_shell *u, const struct xz_shell_brows
  return r;
 }
 
+int xz_shell_browse_first_row(const struct xz_shell *u, const struct xz_shell_browse_model *b) {
+ return list_screen(xz_shell_screen(u))?session(u,b).scroll:0;
+}
 const struct xz_shell_browse_row *xz_shell_browse_highlight(const struct xz_shell *u, const struct xz_shell_model *m) {
  enum xz_shell_screen s=xz_shell_screen(u);
  if(!list_screen(s))return NULL;
@@ -382,17 +391,23 @@ static int rail_focused(const struct xz_shell *u) {
  return xz_shell_screen(u)==XZ_SHELL_BROWSE&&top_view(u)->focus!=FOCUS_LIST;
 }
 int sh_browse_at_root(const struct xz_shell *u) { return u->depth>=1&&u->depth<=XZ_SHELL_STACK&&rail_focused(u); }
+static int rail_window(int first, int cursor, int n) {
+ if(n<=0)return 0;
+ cursor=sh_max(0,sh_min(n-1,cursor));
+ if(cursor<first)first=cursor;
+ if(cursor>=first+RAIL_SLOTS)first=cursor-RAIL_SLOTS+1;
+ return sh_max(0,sh_min(first,n-RAIL_SLOTS));
+}
 static void rail_follow(int n) {
+ if(n<=0){st.rail_cursor=0;st.rail_first=0;return;}
  st.rail_cursor=sh_max(0,sh_min(n-1,st.rail_cursor));
- if(st.rail_cursor<st.rail_first)st.rail_first=st.rail_cursor;
- if(st.rail_cursor>=st.rail_first+RAIL_SLOTS)st.rail_first=st.rail_cursor-RAIL_SLOTS+1;
- st.rail_first=rail_first(n);
+ st.rail_first=rail_window(st.rail_first,st.rail_cursor,n);
 }
 static void render_rail(const struct xz_shell *u, const struct xz_shell_model *m, struct xz_canvas c) {
  const struct xz_shell_browse_model *b=m->browse;
- int entries[RAIL_MAX],n=rail_entries(m,entries),first=rail_first(n);
+ int entries[RAIL_MAX],n=rail_entries(m,entries);
  int focused=rail_focused(u),cursor=top_view(u)->focus?st.rail_cursor:rail_current(b,entries,n);
- if(!top_view(u)->focus)first=sh_max(0,sh_min(cursor,n-RAIL_SLOTS));
+ int first=top_view(u)->focus?rail_first(n):rail_window(st.rail_first,cursor,n);
  xz_rect(c,0,HEAD_H,RAIL_W,STRIP_Y-HEAD_H,SH_RAIL);
  for(int slot=0;slot<RAIL_SLOTS&&first+slot<n;slot++){
   int k=entries[first+slot],y=HEAD_H+slot*RAIL_ITEM;
@@ -457,6 +472,31 @@ static void render_field(const struct xz_shell *u, const struct xz_shell_model *
  }
  if(open&&((m->clock_ms/500)&1)==0)xz_rect(c,*st.query?tx:x+27,y+6,2,17,SH_BLUE);
 }
+static void star(struct xz_canvas c, int x, int y, uint32_t ink);
+static int color_step(uint32_t colors);
+static void render_filter_chips(const struct xz_shell *u, const struct xz_shell_model *m, struct xz_canvas c) {
+ struct fchip chips[FC_MAX];
+ int n=filter_chips(u,m,chips);
+ for(int i=0;i<n;i++){
+  const struct fchip *k=&chips[i];
+  int more=k->cond==FC_MORE,x=k->r.x+CHIP_PAD,cy=k->r.y+k->r.h/2,ink=more?SH_WHITE:SH_BLACK;
+  xz_rect(c,k->r.x,k->r.y,k->r.w,k->r.h,more?SH_TILE:SH_KEY_AMBER);
+  if(more)xz_border(c,k->r.x,k->r.y,k->r.w,k->r.h,SH_KEY_AMBER);
+  if(k->text[0]){sh_text(c,x,cy-SH_CAP_SMALL/2,k->text,SH_SMALL,(uint32_t)ink);x+=sh_text_width(c,k->text,SH_SMALL)+3;}
+  if(k->cond==FC_RATING)star(c,x,cy-5,SH_BLACK);
+  if(k->cond==FC_COLOR){
+   int step=color_step(u->filter.colors);
+   for(int t=0;t<XZ_SHELL_TAG_COLOR_COUNT;t++)if((u->filter.colors>>t)&1u){
+    xz_rect(c,x,cy-6,step-1,12,SH_BLACK);xz_rect(c,x+1,cy-5,step-3,10,tag_colors[t].rgb);x+=step;
+   }
+  }
+  if(k->cross){
+   int cx=k->r.x+k->r.w-11;
+   xz_line16(c,(cx-4)*16,(cy-4)*16,(cx+4)*16,(cy+4)*16,24,SH_BLACK);
+   xz_line16(c,(cx+4)*16,(cy-4)*16,(cx-4)*16,(cy+4)*16,24,SH_BLACK);
+  }
+ }
+}
 static void render_header(const struct xz_shell *u, const struct xz_shell_model *m, struct xz_canvas c) {
  enum xz_shell_screen s=xz_shell_screen(u);
  const struct xz_shell_browse_model *b=m->browse;
@@ -479,14 +519,7 @@ static void render_header(const struct xz_shell *u, const struct xz_shell_model 
   for(int i=0;i<5;i++)xz_rect(c,fl.x+6+i,fl.y+9+i,10-2*i,1,ink);
   xz_rect(c,fl.x+10,fl.y+14,2,5,ink);
  }
- if(chip.w){
-  char text[48];filter_summary(&u->filter,text,sizeof text);
-  xz_rect(c,chip.x,chip.y,chip.w,chip.h,SH_KEY_AMBER);
-  sh_text_fit(c,chip.x+8,chip.y+(chip.h-SH_CAP_SMALL)/2,chip.w-34,text,SH_SMALL,SH_BLACK);
-  int cx=chip.x+chip.w-14,cy=chip.y+chip.h/2;
-  xz_line16(c,(cx-5)*16,(cy-5)*16,(cx+5)*16,(cy+5)*16,28,SH_BLACK);
-  xz_line16(c,(cx+5)*16,(cy-5)*16,(cx-5)*16,(cy+5)*16,28,SH_BLACK);
- }
+ render_filter_chips(u,m,c);
  if(s==XZ_SHELL_SEARCH){render_field(u,m,c);return;}
  int right=(chip.w?chip.x:fl.w?fl.x:pv.x)-10;
  if(s==XZ_SHELL_TAG_LIST){
@@ -581,11 +614,7 @@ static void deck_badge(struct xz_canvas c, int x, int y, int deck, uint32_t fill
  sh_text_center(c,x+7,y+3,text,SH_SMALL,ink);
 }
 static void render_thumb(struct xz_canvas c, const uint16_t *art, int art_side, int x, int y, int side) {
- if(!art||art_side<=0||side<=0)return;
- for(int yy=0;yy<side;yy++)for(int xx=0;xx<side;xx++){
-  uint16_t p=art[(size_t)(yy*art_side/side)*(size_t)art_side+(size_t)(xx*art_side/side)];
-  xz_rect(c,x+xx,y+yy,1,1,xz_theme_rgb888(p));
- }
+ sh_blit_rgb565_scaled(c,art,art_side,x,y,side,side);
 }
 static void render_load_chip(const struct xz_shell *u, const struct xz_shell_model *m, struct xz_canvas c) {
  struct xz_shell_rect l=xz_shell_browse_rect(u,m,XZ_SHELL_BR_LOAD,0);
@@ -615,6 +644,10 @@ static void render_row(const struct xz_shell *u, const struct xz_shell_model *m,
  int grabbed=u->grab.active&&index==u->grab.to;
  int selected=!rail_focused(u)&&index<limit&&index==v->cursor&&r&&!grabbed;
  uint32_t bg=selected?SH_BLUE:grabbed?0x3a2a08:index%2?SH_ROW_ALT:SH_BLACK;
+ /* A track that mixes with the master deck: the whole row is lit green, with or without the KEY column. */
+ uint32_t key_ink=r&&r->kind==XZ_SHELL_ROW_TRACK&&rknown(r,XZ_SHELL_RF_KEY)&&r->key?sh_key_ink(m,r->key,r->key_matches_master,SH_WHITE):SH_WHITE;
+ int lit=key_ink==SH_KEY_GREEN&&!grabbed;
+ if(lit&&!selected)bg=xz_blend(SH_BLACK,SH_KEY_GREEN,KEY_ROW_TINT); /* one green, odd or even: it has no levels */
  xz_rect(c,list_x(s),y,list_w(s),ROW_H,bg);
  if(grabbed){xz_border(c,list_x(s),y,list_w(s),ROW_H,SH_KEY_AMBER);xz_border(c,list_x(s)+1,y+1,list_w(s)-2,ROW_H-2,SH_KEY_AMBER);}
  for(int i=1;i<n;i++)if(!selected||cols[i-1].kind==COL_PREVIEW)xz_rect(c,cols[i].x,y,1,ROW_H,selected?SH_BLACK:SH_RAIL);
@@ -680,7 +713,7 @@ static void render_row(const struct xz_shell *u, const struct xz_shell_model *m,
    break;
   case XZ_SHELL_COL_KEY:
    if(rknown(r,XZ_SHELL_RF_KEY)&&r->key){
-    char key[8];uint32_t ink=sh_key_ink(m,r->key,r->key_matches_master,SH_WHITE);
+    char key[8];uint32_t ink=key_ink;
     /* On the blue cursor row the light moves into a bar beside the key, where it still reads. */
     if(selected&&ink!=SH_WHITE){xz_rect(c,x-6,y+10,3,ROW_H-20,ink);ink=SH_WHITE;}
     sh_text_fit(c,x,ty,room,sh_key_text(r->key,sh_key_display(u,m),key,sizeof key),SH_TEXT,ink);
@@ -717,6 +750,8 @@ static void render_row(const struct xz_shell *u, const struct xz_shell_model *m,
    break;
   }
  }
+ /* Last, over the PREVIEW cell: the row's edge, which also marks the blue cursor row. */
+ if(lit)xz_rect(c,list_x(s),y,KEY_ROW_EDGE,ROW_H,SH_KEY_GREEN);
 }
 static void render_info_pane(const struct xz_shell *u, const struct xz_shell_model *m, struct xz_canvas c, const struct sess *v) {
  enum xz_shell_screen s=xz_shell_screen(u);
@@ -898,7 +933,7 @@ enum { PANEL_X=W-INFO_W, PANEL_HEAD=36, PANEL_ROW=34, PANEL_ROWS=(STRIP_Y-HEAD_H
 enum { PAGE_MAIN, PAGE_ADD, PAGE_NEW, PAGE_RENAME, PAGE_TAG_PLAYLIST, PAGE_CUES };
 enum pk {
  PK_HEAD, PK_SORT, PK_COLUMN, PK_FILTER_OPEN, PK_NEW, PK_RENAME, PK_DELETE, PK_ADD_OPEN, PK_REMOVE, PK_MOVE, PK_ADD_TO, PK_SAVE,
- PK_F_BPM, PK_F_FROM, PK_F_TO, PK_F_KEY, PK_F_RATING, PK_F_COLOR, PK_F_TAG, PK_F_TAG_MATCH, PK_F_CLEAR, PK_NOTE, PK_SEARCH,
+ PK_F_BPM, PK_F_FROM, PK_F_TO, PK_F_KEY, PK_F_KEY_SET, PK_F_RATING, PK_F_RATING_EXACT, PK_F_COLOR, PK_F_TAG, PK_F_TAG_MATCH, PK_F_CLEAR, PK_NOTE, PK_SEARCH,
  PK_CLASSIC, /* a stick listed by folder: open it in the CLASSIC browser */
  PK_MY_LOAD, PK_MY_SAVE, PK_PROFILE, PK_PROFILE_SAVE, PK_MY_OWN, PK_MY_WAVE, PK_MY_STORED,
  PK_TAG_TOGGLE, PK_TAG_ALL, PK_TAG_CLEAR, PK_TAG_PLAYLIST, PK_PLAYED, PK_HISTORY_DELETE, PK_HISTORY_ALL,
@@ -910,28 +945,89 @@ static const char *const sort_label[XZ_SHELL_COL_COUNT]={
  [XZ_SHELL_COL_KEY]="KEY",[XZ_SHELL_COL_RATING]="RATING",[XZ_SHELL_COL_COLOR]="COLOR",[XZ_SHELL_COL_TIME]="TIME",
  [XZ_SHELL_COL_ALBUM]="ALBUM",[XZ_SHELL_COL_GENRE]="GENRE",[XZ_SHELL_COL_DATE_ADDED]="DATE ADDED"
 };
-static const struct { const char *name; uint32_t rgb; } tag_colors[XZ_SHELL_TAG_COLOR_COUNT]={
- {"PINK",0xf870b8},{"RED",0xe8302c},{"ORANGE",0xf08a24},{"YELLOW",0xf2d42c},
- {"GREEN",0x42c84a},{"AQUA",0x36c8d8},{"BLUE",0x2a6cf0},{"PURPLE",0x9a54e0}
-};
 static const int bpm_spreads[]={2,4,6,10};
 int xz_shell_filter_conditions(const struct xz_shell_filter *f) {
- return f->bpm!=XZ_SHELL_FILTER_BPM_OFF||f->key_compatible||f->rating_min>0||f->colors||f->my_tags;
+ return f->bpm!=XZ_SHELL_FILTER_BPM_OFF||f->key_compatible||f->key_no||f->rating_min>0||f->colors||f->my_tags;
 }
 /* On: a condition is set and TRACK FILTER has not switched it off. */
 static int filter_active(const struct xz_shell_filter *f) { return !f->off&&xz_shell_filter_conditions(f); }
-/* The active-filter chip's words, most telling first. */
-static void filter_summary(const struct xz_shell_filter *f, char *out, size_t cap) {
- size_t used=0;out[0]=0;
-#define PART(...) do{ if(used&&used+3<cap){memcpy(out+used," \xc2\xb7 ",4);used+=4;} \
-  int written_=snprintf(out+used,cap>used?cap-used:0,__VA_ARGS__);if(written_>0)used=(size_t)sh_min((int)cap-1,(int)(used+(size_t)written_)); }while(0)
- if(f->bpm==XZ_SHELL_FILTER_BPM_MASTER)PART("BPM \xb1%d",f->bpm_spread);
- else if(f->bpm==XZ_SHELL_FILTER_BPM_RANGE)PART("BPM %d-%d",(int)(f->bpm_min_x100/100),(int)(f->bpm_max_x100/100));
- if(f->key_compatible)PART("KEY");
- if(f->rating_min>0)PART("%d+ STARS",f->rating_min);
- if(f->colors){int k=0;for(int i=0;i<XZ_SHELL_TAG_COLOR_COUNT;i++)k+=(f->colors>>i)&1;PART(k==1?"1 COLOR":"%d COLORS",k);}
- if(f->my_tags)PART("MY TAG");
-#undef PART
+/* A chosen key as this screen writes keys. With the notation left to the tracks, the way the listed tracks (else
+   the master deck) write theirs. */
+static const char *chosen_key_text(const struct xz_shell *u, const struct xz_shell_model *m, char *buffer, size_t cap) {
+ enum xz_shell_key_display mode=sh_key_display(u,m);
+ if(mode==XZ_SHELL_KEY_AS_DECK){
+  const char *seen=xz_shell_master_key(m);
+  const struct xz_shell_browse_model *b=m->browse;
+  for(int i=0;b&&b->rows&&i<b->window_count&&i<XZ_SHELL_BROWSE_WINDOW;i++)
+   if(rknown(&b->rows[i],XZ_SHELL_RF_KEY)&&b->rows[i].key&&b->rows[i].key[0]){seen=b->rows[i].key;break;}
+  mode=seen&&seen[0]>='1'&&seen[0]<='9'?XZ_SHELL_KEY_ALPHANUMERIC:XZ_SHELL_KEY_CLASSIC;
+ }
+ return sh_key_text(xz_shell_filter_key_name(u->filter.key_no),mode,buffer,cap);
+}
+/* Pixels per colour on the COLOR chip: narrower when many are ticked. */
+static int color_step(uint32_t colors) {
+ int k=0;for(int i=0;i<XZ_SHELL_TAG_COLOR_COUNT;i++)k+=(int)((colors>>i)&1u);
+ return k<=4?11:7;
+}
+static int filter_chips(const struct xz_shell *u, const struct xz_shell_model *m, struct fchip out[FC_MAX]) {
+ if(!m||!(m->capabilities&XZ_SHELL_CAP_FILTER)||!filter_active(&u->filter))return 0;
+ const struct xz_shell_filter *f=&u->filter;
+ struct xz_canvas measure={NULL,W,W,XZ_SHELL_HEIGHT,XZ_THEME_FLAGSHIP};
+ int n=0,total=-CHIP_GAP;
+ for(int k=FC_BPM;k<=FC_TAG;k++){
+  struct fchip *o=&out[n];
+  int extra=0;
+  memset(o,0,sizeof *o);o->cond=k;
+  switch(k){
+  case FC_BPM:
+   if(f->bpm==XZ_SHELL_FILTER_BPM_OFF)continue;
+   if(f->bpm==XZ_SHELL_FILTER_BPM_MASTER)snprintf(o->text,sizeof o->text,"BPM \xb1%d",f->bpm_spread%1000);
+   else snprintf(o->text,sizeof o->text,"BPM %d-%d",(int)(f->bpm_min_x100/100)%1000,(int)(f->bpm_max_x100/100)%1000);
+   break;
+  case FC_KEY:{
+   char key[8];
+   if(f->key_no)snprintf(o->text,sizeof o->text,"KEY %.8s",chosen_key_text(u,m,key,sizeof key));
+   else if(f->key_compatible)snprintf(o->text,sizeof o->text,"KEY");
+   else continue;
+   break;
+  }
+  case FC_RATING:
+   if(f->rating_min<=0)continue;
+   snprintf(o->text,sizeof o->text,f->rating_exact?"%d":"%d+",f->rating_min%10);extra=3+9;break;
+  case FC_COLOR:
+   if(!f->colors)continue;
+   for(int i=0;i<XZ_SHELL_TAG_COLOR_COUNT;i++)if((f->colors>>i)&1u)extra+=color_step(f->colors);
+   break;
+  default:
+   if(!f->my_tags)continue;
+   snprintf(o->text,sizeof o->text,"MY TAG");
+  }
+  o->r=(struct xz_shell_rect){0,4,sh_max(CHIP_MIN,sh_text_width(measure,o->text,SH_SMALL)+extra+2*CHIP_PAD),HEAD_HIT-8};
+  total+=o->r.w+CHIP_GAP;n++;
+ }
+ if(total+n*CHIP_CROSS<=CHIP_ROOM)for(int i=0;i<n;i++){out[i].cross=1;out[i].r.w+=CHIP_CROSS;total+=CHIP_CROSS;}
+ else if(total>CHIP_ROOM){
+  int left=0;
+  while(n>1&&total+CHIP_GAP+CHIP_MIN>CHIP_ROOM){n--;left++;total-=out[n].r.w+CHIP_GAP;}
+  memset(&out[n],0,sizeof out[n]);out[n].cond=FC_MORE;
+  snprintf(out[n].text,sizeof out[n].text,"+%d",left%10);
+  out[n].r=(struct xz_shell_rect){0,4,CHIP_MIN,HEAD_HIT-8};
+  total+=CHIP_GAP+CHIP_MIN;n++;
+ }
+ int x=HEAD_RIGHT-3*(TILE_W+2)+2-8-total;
+ for(int i=0;i<n;i++){out[i].r.x=x;x+=out[i].r.w+CHIP_GAP;}
+ return n;
+}
+/* A chip touched: that condition off, the others stay. */
+static void drop_condition(struct xz_shell_filter *f, int cond) {
+ switch(cond){
+ case FC_BPM:f->bpm=XZ_SHELL_FILTER_BPM_OFF;f->bpm_spread=0;f->bpm_min_x100=f->bpm_max_x100=0;break;
+ case FC_KEY:f->key_compatible=f->key_no=0;break;
+ case FC_RATING:f->rating_min=f->rating_exact=0;break;
+ case FC_COLOR:f->colors=0;break;
+ case FC_TAG:f->my_tags=0;f->my_tags_any=0;break;
+ default:break;
+ }
 }
 static const struct xz_shell_browse_row *highlight_row(const struct xz_shell *u, const struct xz_shell_model *m) {
  return xz_shell_browse_highlight(u,m);
@@ -978,14 +1074,7 @@ static int menu_items(const struct xz_shell *u, const struct xz_shell_model *m, 
  int n=0;
  if(!matches(b,s))return 0;
  const struct xz_shell_browse_row *r=highlight_row(u,m);
- if(u->panel.page==PAGE_ADD){
-  n=add(out,n,PK_HEAD,0,xz_l10n_authored("ADD TO PLAYLIST"));
-  if(bknown(b,XZ_SHELL_BF_PLAYLISTS)&&b->playlists)for(int i=0;i<b->playlist_count&&n<MAX_PITEMS;i++){
-   n=add(out,n,PK_ADD_TO,i,b->playlists[i].name?b->playlists[i].name:"---");
-   if(b->playlists[i].tracks>=0)snprintf(out[n-1].text,sizeof out[n-1].text,"%d",(int)sh_min(b->playlists[i].tracks,99999));
-  }
-  return n;
- }
+ if(u->panel.page==PAGE_ADD)return add(out,n,PK_HEAD,0,xz_l10n_authored("ADD TO PLAYLIST")); /* the playlists: panel_list */
  if(u->panel.page==PAGE_NEW||u->panel.page==PAGE_RENAME||u->panel.page==PAGE_TAG_PLAYLIST)return add(out,n,PK_SAVE,0,xz_l10n_authored("SAVE"));
  if(u->panel.page>=PAGE_CUES)return cue_items(u,m,out);
  const int armed_at=u->panel.armed?u->panel.cursor:-1;
@@ -1067,9 +1156,9 @@ static int menu_items(const struct xz_shell *u, const struct xz_shell_model *m, 
  }
  return n;
 }
-static void stars_text(char *out, size_t cap, int count) {
+static void stars_text(char *out, size_t cap, int count, int exact) {
  if(count<=0){snprintf(out,cap,"ANY");return;}
- snprintf(out,cap,"%d+ STARS",count);
+ snprintf(out,cap,exact?count==1?"%d STAR":"%d STARS":"%d+ STARS",count);
 }
 static int filter_items(const struct xz_shell *u, const struct xz_shell_model *m, struct pitem *out) {
  const struct xz_shell_filter *f=&u->filter;
@@ -1092,10 +1181,17 @@ static int filter_items(const struct xz_shell *u, const struct xz_shell_model *m
  out[n-1].on=f->key_compatible;
  const char *master=xz_shell_master_key(m);
  if(master){char key[8];snprintf(out[n-1].text,sizeof out[n-1].text,"%s",sh_key_text(master,sh_key_display(u,m),key,sizeof key));}
+ /* Any other key, for when the next track's key is known and no deck plays it. */
+ n=add(out,n,PK_F_KEY_SET,0,xz_l10n_authored("CHOSEN KEY"));
+ if(f->key_no){char key[8];snprintf(out[n-1].text,sizeof out[n-1].text,"%s",chosen_key_text(u,m,key,sizeof key));}
+ else snprintf(out[n-1].text,sizeof out[n-1].text,"OFF");
+ out[n-1].on=f->key_no>0;
  n=add(out,n,PK_HEAD,0,xz_l10n_authored("RATING"));
- n=add(out,n,PK_F_RATING,0,xz_l10n_authored("AT LEAST"));
- stars_text(out[n-1].text,sizeof out[n-1].text,f->rating_min);
+ n=add(out,n,PK_F_RATING,0,f->rating_exact?xz_l10n_authored("EXACTLY"):xz_l10n_authored("AT LEAST"));
+ stars_text(out[n-1].text,sizeof out[n-1].text,f->rating_min,f->rating_exact);
  out[n-1].on=f->rating_min>0;
+ n=add(out,n,PK_F_RATING_EXACT,0,xz_l10n_authored("ONLY THIS RATING"));
+ out[n-1].on=f->rating_exact;
  n=add(out,n,PK_HEAD,0,xz_l10n_authored("COLOR"));
  for(int i=0;i<XZ_SHELL_TAG_COLOR_COUNT;i++){
   n=add(out,n,PK_F_COLOR,i,tag_colors[i].name);
@@ -1236,12 +1332,32 @@ static int panel_items(const struct xz_shell *u, const struct xz_shell_model *m,
  if(u->panel.kind==XZ_SHELL_PANEL_MENU)return menu_items(u,m,out);
  return 0;
 }
-static int selectable_item(const struct pitem *it) { return it->kind!=PK_HEAD&&it->kind!=PK_NOTE&&it->kind!=PK_MY_STATE; }
+/* The open panel's rows: the ones built for it (at most MAX_PITEMS), then, on ADD TO PLAYLIST, every playlist of the
+   stick. Those are made one at a time as they are drawn or chosen, so their number has no limit and costs nothing. */
+struct plist { int n, fixed; const struct xz_shell_playlist_ref *playlists; struct pitem item[MAX_PITEMS]; };
+static void panel_list(const struct xz_shell *u, const struct xz_shell_model *m, struct plist *l) {
+ const struct xz_shell_browse_model *b=m->browse;
+ l->n=l->fixed=panel_items(u,m,l->item);l->playlists=NULL;
+ if(u->panel.kind==XZ_SHELL_PANEL_MENU&&u->panel.page==PAGE_ADD&&l->fixed&&bknown(b,XZ_SHELL_BF_PLAYLISTS)&&b->playlists&&b->playlist_count>0){
+  l->playlists=b->playlists;l->n+=b->playlist_count;
+ }
+}
+static struct pitem panel_item(const struct plist *l, int i) {
+ if(i<l->fixed)return l->item[i];
+ const struct xz_shell_playlist_ref *p=&l->playlists[i-l->fixed];
+ struct pitem it={PK_ADD_TO,i-l->fixed,p->name?p->name:"---","",0,0,NULL};
+ if(p->tracks>=0)snprintf(it.text,sizeof it.text,"%d",(int)sh_min(p->tracks,99999));
+ return it;
+}
+static int selectable_item(const struct plist *l, int i) {
+ enum pk k=i<l->fixed?l->item[i].kind:PK_ADD_TO;
+ return k!=PK_HEAD&&k!=PK_NOTE&&k!=PK_MY_STATE;
+}
 /* The panel cursor on a selectable row: the stored one, else the first. -1 when there is none. */
-static int panel_cursor(const struct xz_shell *u, const struct pitem *items, int n) {
+static int panel_cursor(const struct xz_shell *u, const struct plist *l) {
  int c=u->panel.cursor;
- if(c>=0&&c<n&&selectable_item(&items[c]))return c;
- for(int i=0;i<n;i++)if(selectable_item(&items[i]))return i;
+ if(c>=0&&c<l->n&&selectable_item(l,c))return c;
+ for(int i=0;i<l->n;i++)if(selectable_item(l,i))return i;
  return -1;
 }
 /* MY SETTINGS keeps its foot for what the focused row does. */
@@ -1277,8 +1393,8 @@ static void check_box(struct xz_canvas c, int x, int y, int on, uint32_t ink) {
  if(on)xz_rect(c,x+3,y+3,8,8,ink);
 }
 static void render_panel(const struct xz_shell *u, const struct xz_shell_model *m, struct xz_canvas c) {
- struct pitem items[MAX_PITEMS];
- int n=panel_items(u,m,items),cur=panel_cursor(u,items,n),sc=panel_scroll(u,cur,n);
+ struct plist l;panel_list(u,m,&l);
+ int n=l.n,cur=panel_cursor(u,&l),sc=panel_scroll(u,cur,n);
  int x0=PANEL_X,y0=HEAD_H,h=STRIP_Y-HEAD_H;
  xz_rect(c,x0,y0,INFO_W,h,SH_CHROME);
  xz_rect(c,x0,y0,1,h,SH_BLACK);
@@ -1307,7 +1423,7 @@ static void render_panel(const struct xz_shell *u, const struct xz_shell_model *
  struct xz_canvas body=xz_sub(c,x0+1,y0+PANEL_HEAD,INFO_W-1,h-PANEL_HEAD);
  int rows=panel_rows(u);
  for(int row=0;row<rows&&sc+row<n;row++){
-  const struct pitem *it=&items[sc+row];
+  const struct pitem shown=panel_item(&l,sc+row),*it=&shown;
   int y=row*PANEL_ROW,w=INFO_W-1;
   if(it->kind==PK_HEAD){
    sh_text_fit(body,12,y+16,w-24,it->label,SH_SMALL,SH_DIM);
@@ -1323,7 +1439,7 @@ static void render_panel(const struct xz_shell *u, const struct xz_shell_model *
    continue;
   }
   int focused=sc+row==cur;
-  int armed=u->panel.armed&&focused&&(it->kind==PK_F_FROM||it->kind==PK_F_TO);
+  int armed=u->panel.armed&&focused&&(it->kind==PK_F_FROM||it->kind==PK_F_TO||it->kind==PK_F_KEY_SET);
   uint32_t bg=focused?(armed?SH_WHITE:SH_BLUE):SH_CHROME,ink=armed?SH_BLUE:it->on<0&&!focused?SH_DIM:SH_WHITE;
   if(it->kind==PK_DELETE&&it->on)bg=SH_RED;
   if((it->kind==PK_MY_SAVE||it->kind==PK_PROFILE_SAVE)&&it->on&&focused){bg=SH_WHITE;ink=SH_BLUE;}
@@ -1336,7 +1452,7 @@ static void render_panel(const struct xz_shell *u, const struct xz_shell_model *
    if(it->on)xz_disc(body,x+7,y+PANEL_ROW/2,3,ink);
    if(it->on)sh_triangle(body,right-6,y+12,6,matches(m->browse,xz_shell_screen(u))&&m->browse->sort_descending,ink);
    x+=22;break;
-  case PK_COLUMN:case PK_F_KEY:case PK_F_TAG:
+  case PK_COLUMN:case PK_F_KEY:case PK_F_RATING_EXACT:case PK_F_TAG:
    check_box(body,x,y+10,it->on,ink);x+=22;break;
   case PK_F_COLOR:
    xz_rect(body,x,y+10,14,14,it->swatch);
@@ -1373,11 +1489,12 @@ static void render_panel(const struct xz_shell *u, const struct xz_shell_model *
   uint32_t value_ink=focused?ink:it->kind==PK_PROFILE?(it->on>0?SH_WHITE:SH_DIM):it->on>0?SH_KEY_AMBER:SH_DIM;
   if(tw)sh_text_fit(body,right-tw-(it->kind==PK_F_COLOR?20:0),y+(PANEL_ROW-(vface==SH_TEXT?SH_CAP_TEXT:SH_CAP_SMALL))/2-1,tw,it->text,vface,value_ink);
  }
- if(rows<PANEL_ROWS&&cur>=0&&items[cur].help){
+ const char *help=rows<PANEL_ROWS&&cur>=0?panel_item(&l,cur).help:NULL;
+ if(help){
   /* what the focused row does */
   int hy=rows*PANEL_ROW;
   char lines[4][SH_WRAP_CHARS];
-  int k=sh_wrap(items[cur].help,INFO_W-26,lines,4);
+  int k=sh_wrap(help,INFO_W-26,lines,4);
   xz_rect(body,0,hy,INFO_W-1,HELP_ROWS*PANEL_ROW,SH_BLACK);
   xz_rect(body,12,hy+3,INFO_W-25,1,SH_RAIL);
   for(int i=0;i<k;i++)sh_text(body,12,hy+10+i*14,lines[i],SH_SMALL,0xd8d8d8);
@@ -1408,6 +1525,11 @@ static int32_t master_bpm_x100(const struct xz_shell_model *m) {
  return 12000;
 }
 static void close_panel(struct xz_shell *u) { memset(&u->panel,0,sizeof u->panel); }
+size_t sh_browse_open_filter(struct xz_shell *u, struct xz_shell_action out[XZ_SHELL_ACTIONS], size_t n) {
+ const struct xz_shell_filter *f=&u->filter;
+ close_panel(u);u->grab.active=0;u->panel.kind=XZ_SHELL_PANEL_FILTER;
+ return filter_active(f)&&(f->bpm==XZ_SHELL_FILTER_BPM_MASTER||f->key_compatible)?op(out,n,XZ_SHELL_BROWSE_FILTER,1):n;
+}
 /* MY SETTINGS rows. SAVE rows arm on the first push and write on the second. */
 static size_t my_activate(struct xz_shell *u, const struct xz_shell_model *m, const struct pitem *it, int was_armed, struct xz_shell_action out[XZ_SHELL_ACTIONS], size_t n) {
  if(!my_open(m))return n;
@@ -1472,7 +1594,7 @@ static size_t activate_item(struct xz_shell *u, const struct xz_shell_model *m, 
   mask^=1u<<it->value;
   return op(out,n,XZ_SHELL_BROWSE_SET_COLUMNS,(int32_t)mask);
  }
- case PK_FILTER_OPEN:close_panel(u);u->panel.kind=XZ_SHELL_PANEL_FILTER;return n;
+ case PK_FILTER_OPEN:return sh_browse_open_filter(u,out,n);
  case PK_SEARCH:close_panel(u);return n+sh_key(u,m,XZ_SHELL_KEY_SEARCH,-1,out+n);
  case PK_CLASSIC:
   /* The runtime runs the stick's own USB key (an encoder push), as a SOURCE tile that says CLASSIC BROWSER does. */
@@ -1566,9 +1688,10 @@ static size_t activate_item(struct xz_shell *u, const struct xz_shell_model *m, 
    }
   }else f->bpm=XZ_SHELL_FILTER_BPM_OFF;
   return apply_filter(u,out,n);
- case PK_F_FROM:case PK_F_TO:u->panel.armed=!was_armed;return n;
- case PK_F_KEY:f->key_compatible=!f->key_compatible;return apply_filter(u,out,n);
+ case PK_F_FROM:case PK_F_TO:case PK_F_KEY_SET:u->panel.armed=!was_armed;return n;
+ case PK_F_KEY:f->key_compatible=!f->key_compatible;f->key_no=0;return apply_filter(u,out,n);
  case PK_F_RATING:f->rating_min=(f->rating_min+1)%6;return apply_filter(u,out,n);
+ case PK_F_RATING_EXACT:f->rating_exact=!f->rating_exact;return apply_filter(u,out,n);
  case PK_F_COLOR:f->colors^=1u<<it->value;return apply_filter(u,out,n);
  case PK_F_TAG:f->my_tags^=1u<<it->value;return apply_filter(u,out,n);
  case PK_F_TAG_MATCH:f->my_tags_any=!f->my_tags_any;return apply_filter(u,out,n);
@@ -1584,30 +1707,40 @@ static size_t dial_bound(struct xz_shell *u, int to, int delta, struct xz_shell_
  if(f->bpm_min_x100>f->bpm_max_x100){if(to)f->bpm_min_x100=f->bpm_max_x100;else f->bpm_max_x100=f->bpm_min_x100;}
  return apply_filter(u,out,n);
 }
+/* The chosen key being dialled: OFF, then the 24 keys in wheel order (1A, 1B, 2A ..), round and round. */
+static size_t dial_key(struct xz_shell *u, int delta, struct xz_shell_action out[XZ_SHELL_ACTIONS], size_t n) {
+ struct xz_shell_filter *f=&u->filter;
+ f->key_no=((f->key_no+delta%25)%25+25)%25;
+ if(f->key_no)f->key_compatible=0;
+ return apply_filter(u,out,n);
+}
 static size_t panel_turn(struct xz_shell *u, const struct xz_shell_model *m, int delta, struct xz_shell_action out[XZ_SHELL_ACTIONS]) {
- struct pitem items[MAX_PITEMS];
- int n=panel_items(u,m,items),cur=panel_cursor(u,items,n);
+ struct plist l;panel_list(u,m,&l);
+ int n=l.n,cur=panel_cursor(u,&l);
  if(cur<0)return 0;
- if(u->panel.armed&&(items[cur].kind==PK_F_FROM||items[cur].kind==PK_F_TO))return dial_bound(u,items[cur].kind==PK_F_TO,delta,out,0);
+ enum pk kind=panel_item(&l,cur).kind;
+ if(u->panel.armed&&(kind==PK_F_FROM||kind==PK_F_TO))return dial_bound(u,kind==PK_F_TO,delta,out,0);
+ if(u->panel.armed&&kind==PK_F_KEY_SET)return dial_key(u,delta,out,0);
  int step=delta>0?1:-1;
  for(int k=delta>0?delta:-delta;k>0;k--){
   int next=cur+step;
-  while(next>=0&&next<n&&!selectable_item(&items[next]))next+=step;
+  while(next>=0&&next<n&&!selectable_item(&l,next))next+=step;
   if(next<0||next>=n)break;
   cur=next;
  }
  if(cur!=u->panel.cursor)u->panel.armed=0;
  u->panel.cursor=cur;
  u->panel.scroll=panel_scroll(u,cur,n);
- if(cur>0&&u->panel.scroll==cur&&!selectable_item(&items[cur-1]))u->panel.scroll=cur-1;
+ if(cur>0&&u->panel.scroll==cur&&!selectable_item(&l,cur-1))u->panel.scroll=cur-1;
  return 0;
 }
 static size_t panel_push(struct xz_shell *u, const struct xz_shell_model *m, struct xz_shell_action out[XZ_SHELL_ACTIONS]) {
- struct pitem items[MAX_PITEMS];
- int n=panel_items(u,m,items),cur=panel_cursor(u,items,n);
+ struct plist l;panel_list(u,m,&l);
+ int cur=panel_cursor(u,&l);
  if(cur<0)return 0;
  u->panel.cursor=cur;
- return activate_item(u,m,&items[cur],out,0);
+ struct pitem it=panel_item(&l,cur);
+ return activate_item(u,m,&it,out,0);
 }
 static size_t panel_touch(struct xz_shell *u, const struct xz_shell_model *m, int x, int y, struct xz_shell_action out[XZ_SHELL_ACTIONS]) {
  if(y<HEAD_H+PANEL_HEAD){
@@ -1615,13 +1748,14 @@ static size_t panel_touch(struct xz_shell *u, const struct xz_shell_model *m, in
   return 0;
  }
  if(naming(u))return 0;
- struct pitem items[MAX_PITEMS];
- int n=panel_items(u,m,items),cur=panel_cursor(u,items,n),sc=panel_scroll(u,cur,n);
+ struct plist l;panel_list(u,m,&l);
+ int n=l.n,cur=panel_cursor(u,&l),sc=panel_scroll(u,cur,n);
  int row=(y-HEAD_H-PANEL_HEAD)/PANEL_ROW,i=sc+row;
- if(row>=panel_rows(u)||i<0||i>=n||!selectable_item(&items[i]))return 0;
+ if(row>=panel_rows(u)||i<0||i>=n||!selectable_item(&l,i))return 0;
  if(i!=cur)u->panel.armed=0;
  u->panel.cursor=i;
- return activate_item(u,m,&items[i],out,0);
+ struct pitem it=panel_item(&l,i);
+ return activate_item(u,m,&it,out,0);
 }
 
 static void render_keyboard(const struct xz_shell *u, struct xz_canvas c, const struct sess *v) {
@@ -1764,11 +1898,11 @@ static void remember(const struct xz_shell_browse_model *b, enum xz_shell_screen
  snprintf(st.memory[k].source,sizeof st.memory[k].source,"%s",b->source_name?b->source_name:"");
  st.memory[k].cursor=v->cursor;st.memory[k].scroll=v->scroll;
 }
-static void begin(struct xz_shell_view *v, const struct xz_shell_browse_model *b, enum xz_shell_screen s) {
+static void begin(struct xz_shell_view *v, const struct xz_shell_model *m, enum xz_shell_screen s) {
+ const struct xz_shell_browse_model *b=m->browse;
  v->focus=s==XZ_SHELL_BROWSE?FOCUS_RAIL:s==XZ_SHELL_SEARCH?FOCUS_KEYBOARD:FOCUS_LIST;
  if(s==XZ_SHELL_BROWSE){
-  int entries[RAIL_MAX],n=0;
-  if(b)for(int k=0;k<XZ_SHELL_CAT_COUNT;k++)if((b->category_known>>k)&1)entries[n++]=k;
+  int entries[RAIL_MAX],n=rail_entries(m,entries);
   st.rail_cursor=rail_current(b,entries,n);rail_follow(n);
  }
  st.touched=-1;st.jump=0;st.pressed=-1;st.target=T_NONE;st.confirm=0;st.dragging=0;
@@ -1963,6 +2097,17 @@ static size_t request_window(const struct xz_shell_browse_model *b, enum xz_shel
  st.last_request=start;
  return op(out,n,XZ_SHELL_BROWSE_REQUEST_WINDOW,start);
 }
+/* The list is being made: no rows, no total. The view already holds the place it will open at (BACK), and a clamp to the
+   nothing there is now would send it to the top. */
+static int being_made(const struct xz_shell_browse_model *b, enum xz_shell_screen s) {
+ return matches(b,s)&&!bknown(b,XZ_SHELL_BF_TOTAL)&&!b->rows;
+}
+/* The last action opens another list: the model still holds the one being left, whose length says nothing about it. */
+static int leaves_list(const struct xz_shell_action *out, size_t n) {
+ if(!n||out[n-1].kind!=XZ_SHELL_ACT_BROWSE)return 0;
+ int o=out[n-1].id;
+ return o==XZ_SHELL_BROWSE_OPEN||o==XZ_SHELL_BROWSE_UP||o==XZ_SHELL_BROWSE_TOP||o==XZ_SHELL_BROWSE_CATEGORY;
+}
 static size_t turn(struct xz_shell *u, const struct xz_shell_model *m, int delta, struct xz_shell_action out[XZ_SHELL_ACTIONS], size_t n) {
  enum xz_shell_screen s=xz_shell_screen(u);
  const struct xz_shell_browse_model *b=m->browse;
@@ -1970,6 +2115,7 @@ static size_t turn(struct xz_shell *u, const struct xz_shell_model *m, int delta
  int rows=xz_shell_browse_rows_visible(u);
  int32_t limit=row_limit(b,s);
  st.touched=-1;
+ if(being_made(b,s))return n;
  if(st.jump){
   if(matches(b,s)&&b->letters&&b->letter_count>0){
    int at=0;
@@ -2046,12 +2192,17 @@ static size_t touch_down(struct xz_shell *u, const struct xz_shell_model *m, int
   if(sh_inside(xz_shell_browse_rect(u,m,XZ_SHELL_BR_PREVIEW,0),x,y)){return emit(out,n,(struct xz_shell_action){XZ_SHELL_ACT_BROWSE_PREVIEW,-1,!m->browse_preview,0});}
   if(sh_inside(xz_shell_browse_rect(u,m,XZ_SHELL_BR_INFO,0),x,y))return sh_key(u,m,XZ_SHELL_KEY_INFO,-1,out);
   if(sh_inside(xz_shell_browse_rect(u,m,XZ_SHELL_BR_FILTER,0),x,y)){
-   enum xz_shell_panel_kind was=u->panel.kind;
+   if(u->panel.kind!=XZ_SHELL_PANEL_FILTER)return sh_browse_open_filter(u,out,n);
    close_panel(u);u->grab.active=0;
-   if(was!=XZ_SHELL_PANEL_FILTER)u->panel.kind=XZ_SHELL_PANEL_FILTER;
    return n;
   }
-  if(sh_inside(xz_shell_browse_rect(u,m,XZ_SHELL_BR_FILTER_CHIP,0),x,y)){memset(&u->filter,0,sizeof u->filter);return apply_filter(u,out,n);}
+  struct fchip chips[FC_MAX];
+  int chip_count=filter_chips(u,m,chips);
+  for(int i=0;i<chip_count;i++)if(sh_inside(chips[i].r,x,y)){
+   if(chips[i].cond==FC_MORE)return u->panel.kind==XZ_SHELL_PANEL_FILTER?n:sh_browse_open_filter(u,out,n);
+   drop_condition(&u->filter,chips[i].cond);
+   return apply_filter(u,out,n);
+  }
   if(sh_inside(xz_shell_browse_rect(u,m,XZ_SHELL_BR_FIELD,0),x,y)){
    st.keyboard_hidden=!st.keyboard_hidden;v->focus=st.keyboard_hidden?FOCUS_LIST:FOCUS_KEYBOARD;
    follow_cursor(v,xz_shell_browse_rows_visible(u));return n;
@@ -2190,11 +2341,11 @@ size_t sh_browse_back_step(struct xz_shell *u, const struct xz_shell_model *m, s
  if(u->panel.kind!=XZ_SHELL_PANEL_NONE){close_panel(u);return 0;}
  if(st.jump){st.jump=0;return 0;}
  if(s==XZ_SHELL_SEARCH){
-  if(!v->focus)begin(v,m->browse,s);
+  if(!v->focus)begin(v,m,s);
   if(v->focus==FOCUS_KEYBOARD){st.keyboard_hidden=1;v->focus=FOCUS_LIST;return 0;}
  }
  if(list_screen(s)&&matches(m->browse,s)&&depth_of(m->browse)>0&&!source_absent(m,s)){
-  if(!v->focus)begin(v,m->browse,s);
+  if(!v->focus)begin(v,m,s);
   return up(v,s,out,0);
  }
  if(s==XZ_SHELL_BROWSE&&v->focus==FOCUS_LIST&&!source_absent(m,s)){
@@ -2222,13 +2373,13 @@ static size_t list_input(struct xz_shell *u, const struct xz_shell_model *m, con
  if(e->kind==XZ_SHELL_KEY&&e->key==XZ_SHELL_KEY_LOAD){
   const struct xz_shell_browse_row *r=xz_shell_browse_highlight(u,m);
   if(!r||r->kind!=XZ_SHELL_ROW_TRACK||e->deck<0||e->deck>=sh_deck_count(m))return 0;
-  if((m->capabilities&XZ_SHELL_CAP_LOAD)&&!v->focus)begin(v,b,s);
+  if((m->capabilities&XZ_SHELL_CAP_LOAD)&&!v->focus)begin(v,m,s);
   /* The key already identifies its native or software deck. Keep stock one-press LOAD. */
   return load(u,m,r,e->deck,out,0);
  }
  int depth=u->depth;
  sync(u);
- if(!v->focus)begin(v,b,s);
+ if(!v->focus)begin(v,m,s);
  size_t n=0;
  /* An open panel or a picked-up track takes the encoder. */
  if(panel_open(u)&&(e->kind==XZ_SHELL_ENCODER_TURN||e->kind==XZ_SHELL_ENCODER_PUSH||e->kind==XZ_SHELL_ENCODER_HOLD)){
@@ -2297,7 +2448,7 @@ static size_t list_input(struct xz_shell *u, const struct xz_shell_model *m, con
  case XZ_SHELL_ENCODER_PUSH:n=push(u,m,out,0);break;
  case XZ_SHELL_ENCODER_HOLD:st.jump=!st.jump;st.touched=-1;break;
  }
- if(u->depth!=depth||xz_shell_screen(u)!=s)return n;
+ if(u->depth!=depth||xz_shell_screen(u)!=s||being_made(b,s)||leaves_list(out,n))return n;
  int rows=xz_shell_browse_rows_visible(u);
  clamp_view(&v->cursor,&v->scroll,row_limit(b,s),rows);
  n=request_window(b,s,v,rows,out,n);

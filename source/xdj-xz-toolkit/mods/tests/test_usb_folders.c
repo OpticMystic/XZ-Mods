@@ -428,6 +428,22 @@ int main(int argc,char **argv) {
  assert(!xz_extra_resolve_track(2,one,&resolved)&&!strcmp(resolved.path+strlen(resolved.path)-strlen("/Music/A/one.mp3"),"/Music/A/one.mp3")&&
         !strncmp(resolved.path,mounted[1].root,strlen(mounted[1].root))&&!strcmp(resolved.title,"one.mp3")&&!resolved.artist[0]);
  puts("PASS decks 3/4 resolve a file to its path on the stick, titled by file name");
+ /* TRACK FILTER's action reaches the filter the worker builds lists with: DECK 3's BPM as the master, a chosen key,
+    an exact rating; without a master deck the BPM condition is left out with a notice, the others stay. */
+ pthread_mutex_lock(&mutex);
+ {struct xz_shell_deck was[XZ_SHELL_DECKS];memcpy(was,model.deck,sizeof was);
+  for(int d=0;d<XZ_SHELL_DECKS;d++){model.deck[d].known|=K(MASTER)|K(BPM);model.deck[d].bpm_x100=10000+1000*d;model.deck[d].master=d==2;}
+  struct xz_shell kept=shell;xz_shell_init(&shell);
+  shell.filter.bpm=XZ_SHELL_FILTER_BPM_MASTER;shell.filter.bpm_spread=6;shell.filter.key_no=15;shell.filter.rating_min=4;shell.filter.rating_exact=1;
+  notice_text[0]=0;browse_action(1,XZ_SHELL_BROWSE_FILTER);
+  assert(active_filter.on&&active_filter.bpm_min_x100==11400&&active_filter.bpm_max_x100==12600&&!notice_text[0]);
+  assert(!strcmp(active_filter.master_key,"8A")&&active_filter.rating_min==4&&active_filter.rating_exact);
+  model.deck[2].master=0;browse_action(1,XZ_SHELL_BROWSE_FILTER);
+  assert(active_filter.on&&!active_filter.bpm_max_x100&&active_filter.rating_exact&&!strcmp(notice_text,"NO MASTER DECK: BPM FILTER OFF"));
+  browse_action(0,XZ_SHELL_BROWSE_FILTER);assert(!active_filter.on&&!active_filter.rating_min&&!active_filter.master_key[0]);
+  shell=kept;memcpy(model.deck,was,sizeof was);notice_text[0]=0;}
+ pthread_mutex_unlock(&mutex);
+ puts("PASS TRACK FILTER in the runtime: DECK 3 as the master, a chosen key and an exact rating reach the worker's filter; off clears it");
  /* capabilities: nothing to filter, no edits written to a stick without a library */
  pthread_mutex_lock(&mutex);browse_source=1;fill_slots_locked();uint32_t caps=xz_mods_shell_proof_v1.capabilities;
  fill_source();int by_folder=source_model.device[1].by_folder,reading=source_model.device[1].reading;
@@ -570,7 +586,7 @@ int main(int argc,char **argv) {
  reset();
  openers_stop();
  for(int s=0;s<2;s++){analysis_drop(s);xz_shpl_free(&edits[s]);}
- pthread_mutex_lock(&resolver_lock);for(int s=0;s<2;s++)if(own[s].lib||own[s].index)own_drop(s);pthread_mutex_unlock(&resolver_lock);
+ pthread_mutex_lock(&resolver_lock);for(int s=0;s<2;s++)if(own[s].lib)own_drop(s);pthread_mutex_unlock(&resolver_lock);
  drain_retired();
  puts("PASS a USB stick without a rekordbox library in MODERN");
  return 0;

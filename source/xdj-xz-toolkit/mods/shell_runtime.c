@@ -110,7 +110,6 @@ int xz_plus_seam_ready(void);
 #define TOTAL_WK 0x2247cacu          /* stTotalWk: deck load records at +0x1610 + deck*0x60 */
 #define PLAY_LIFECYCLE 0x1b31f4cu    /* st_ui_playmode_wave_data + 0x7c (mods/ui/NATIVE_LAYOUT.md) */
 #define MENU_VISIBLE 0x224e608u      /* uiBrowse + 0x14, read by getBrowseMenuDispOn */
-#define GRID_CAP 4096u
 #define WAVE_SCROLL_CAP 32768u       /* shell_model.c keeps this many; bin before the hand-over */
 #define WAVE_OVERVIEW 1024u
 #define PWV7_PER_SECOND 150u         /* rekordbox detail waveform rate (inferred, as layered_wave) */
@@ -177,13 +176,15 @@ static struct { uint32_t start, frames, calls, flips, skipped, busy, pump, ticks
 /* Playhead and motion per deck (model thread), the caution debounce, header-button requests for
    ui_runtime.c, the MENU key passed to stock, and the LOAD confirmation read a second later. */
 static struct xz_shrt_position position[XZ_SHELL_NATIVE_DECKS];
+static struct xz_shrt_jog jog_view[XZ_SHELL_DECKS]; /* the drawn position of a deck moved by hand (shell_runtime.h) */
 static uint32_t xp_revision=1,xp_source_fence[2];
 static void xp_apply_locked(void);
 static void xp_invalidate_locked(void);
 static void xp_cancel_pending(void);
 static void xp_update_allowed_locked(void);
 static int xp_touch_allowed_locked(void);
-static void xp_reset_position(unsigned d){xp_invalidate_locked();xp_source_fence[d]++;xz_shrt_position_reset(position+d);}
+static void xp_reset_observed(unsigned d){xp_invalidate_locked();xp_source_fence[d]++;xz_shrt_position_reset(position+d);}
+static void xp_reset_position(unsigned d){xp_reset_observed(d);memset(jog_view+d,0,sizeof *jog_view);} /* another source: no movement carries over */
 static struct xz_shrt_motion motion[XZ_SHELL_NATIVE_DECKS];
 static struct xz_shrt_caution caution_state;
 /* The audio engine's position and speed per deck, read in this refresh (model thread). */
@@ -197,6 +198,11 @@ static unsigned follow_bits; /* decks whose playhead follows the engine readings
 static uint64_t (*next_present)(void);
 /* About half a frame from the vblank to the beam reaching the lanes (middle rows of 525 lines). */
 #define SCANOUT_MID_US 8000u
+/* One panel frame (61.58 Hz), rounded up. Every frame between two refreshes must be able to forecast to its own
+   scan-out: the last read's greatest age, the lock wait, the vblank and the scan-out, plus 2 ms of rounding. */
+#define PANEL_FRAME_US 16300u
+_Static_assert(XZ_SHRT_DISPLAY_STEP_MS*1000u>=XZ_SHRT_REFRESH_MS*1000u+FRAME_LOCK_US+PANEL_FRAME_US+SCANOUT_MID_US+2000u,
+ "a frame between refreshes must not reach the display-step limit");
 /* Per-frame playhead step against the ideal (render clock delta x tempo), for the SHELL line. */
 static struct { int32_t last[XZ_SHELL_NATIVE_DECKS]; uint32_t last_clock; int valid; } step;
 static const int zoom_pps[XZ_SHELL_ZOOM_MAX+1]={32,48,64,96,128,192,256}; /* shell_play.c lane pixels per second */
@@ -206,7 +212,7 @@ static int deck_view_request=-1; /* XZ_SHELL_UI_DECK_VIEW, under the mutex */
 static int menu_passed;
 static int quick_return; /* a key passed to stock that leaves stock on PLAY (TAG TRACK) */
 /* One slot per stock deck: a DJ loads both decks seconds apart after putting a stick in. */
-static struct { int pending, tries, attempt; uint32_t id, before, at, generation; uint8_t device_kind; } load_check[XZ_SHELL_NATIVE_DECKS];
+static struct { int pending, tries, attempt, ts; uint32_t id, before, at, generation; uint8_t device_kind; } load_check[XZ_SHELL_NATIVE_DECKS];
 /* A newly mounted USB: the stock player takes about 30 s (measured, 1 TB stick) before it accepts a LOAD for
    it, and drops earlier requests without a word. A LOAD to an empty deck in that time is repeated every
    LOAD_AGAIN_MS until the deck takes it or LOAD_STARTING_MS have passed since the mount. Only an empty deck:
@@ -266,6 +272,7 @@ extern void xz_audio_hint_position(int,int32_t) __attribute__((weak));
 extern void xz_audio_hint_paused(int,int) __attribute__((weak));
 #pragma weak xz_extra_decks_route_status
 #pragma weak xz_extra_decks_rescan
+extern void xz_classic_load_track_search(int deck,uint8_t device_kind,uint32_t track_id,int allow,uint32_t now_ms) __attribute__((weak));
 static struct { uint32_t second, lines, dropped; } key_log;
 
 /* ---- clocks and reads ---- */
@@ -318,10 +325,10 @@ static unsigned native_input_mask(void) {
 }
 static void native_observed_position(int d,struct xz_shell_deck *deck,int32_t source_ms,uint32_t source_at,int32_t ui_ms) {
  int32_t clamped=source_ms;
- xp_reset_position((unsigned)d);
+ xp_reset_observed((unsigned)d); /* the same source: jog_view keeps the drawn position */
  position[d].valid=1;position[d].base_us=(int64_t)clamped*1000;position[d].base_at=source_at;
  position[d].read_at=source_at;position[d].read_ms=ui_ms;
- deck->elapsed_ms=clamped;deck->elapsed_at_ms=0;
+ deck->elapsed_ms=clamped;deck->elapsed_fraction_ms=0;deck->elapsed_at_ms=0;
 }
 /* The stock UTILITY items (shell_utility.h). raw/known are written on the owner tick under the mutex.
    trial: a RAM trial (writes.h: read-only flag without the loader's boot marker), where nothing may be saved.
@@ -488,10 +495,9 @@ static struct list_edit { int slot; enum list_edit_kind kind; int op; uint32_t v
 static unsigned le_count;
 static struct { int slot; struct xz_shell_playlist_edit e; } pl_queue[PL_QUEUE];
 static unsigned pl_head, pl_count;
-#define PL_REFS 128
-static struct xz_shlib_playlist_ref refs[2][PL_REFS];
-static int ref_count[2];
-static struct xz_shell_playlist_ref playlist_refs[PL_REFS];
+/* Every playlist of the stick, whatever their number: one block the worker builds (publish_refs), the shell's rows
+   first and the names they point at behind them. Swapped under the mutex, freed after it. */
+static struct { int n; struct xz_shell_playlist_ref *list; } refs[2];
 static struct { int deck, stem, value; } stem_queue[8];
 static unsigned stem_count;
 static void publish_refs(int slot);
@@ -852,6 +858,7 @@ static uint32_t open_folder(int slot) {
  }
  return 0;
 }
+/* The window starts over; fill_browse moves it to the rows on screen once the new list is there. */
 static void list_rebuild(struct list_slot *ls) { ls->wanted++;ls->window_start=0;ls->keep_shown=0;xz_wake_set(&wake); }
 static void choose_source(void) {
  if(browse_source>=0&&usb[browse_source].lib)return;
@@ -899,6 +906,11 @@ static struct cue_cache *cue_find(int slot, uint32_t id) {
 static struct preview *preview_find(int slot, uint32_t id) {
  for(int i=0;i<PREVIEW_CACHE;i++)if(previews[i].state&&previews[i].slot==slot&&previews[i].id==id)return &previews[i];
  return NULL;
+}
+/* Under mutex. "This track has none" was the older index's answer: with a new one the rows ask again. */
+static void forget_none_locked(int slot) {
+ for(int i=0;i<PREVIEW_CACHE;i++)if(previews[i].state<0&&previews[i].slot==slot)previews[i].state=0;
+ for(int i=0;i<CUE_CACHE;i++)if(cue_cache[i].state<0&&cue_cache[i].slot==slot)cue_cache[i].state=0;
 }
 /* Under mutex. The browse stick's MY TAGs for the FILTER panel (exportExt.pdb, shell_library.h): the tags that
    carry tracks, in rekordbox's order, at most 32 (the shell's bit mask). Names are copied: the library may go. */
@@ -977,8 +989,18 @@ static void fill_browse(struct xz_shlib *lib) {
  browse.sort_column=(enum xz_shell_browse_column)l->sort_column;browse.sort_descending=l->sort_descending;
  if(l->letter_count){browse.letters=l->letters;browse.letter_count=l->letter_count;}
  int32_t start=ls->window_start;
+ /* The rows on screen are always in the window. A rebuilt list (BACK, TAG TRACK, an edit, a filter) starts its window
+    at 0 while the screen returns to its place deep in the list; the shell asks for a window on input only, so those
+    rows stayed blank until the DJ touched something. */
+ if(view>=0){
+  int on_top=view==shell.depth-1,shown=xz_shell_browse_rows_visible(&shell);
+  int32_t top=on_top?xz_shell_browse_first_row(&shell,&browse):shell.stack[view].scroll,end=top+shown;
+  if(end>l->total)end=l->total;
+  if(end>top&&(top<start||end>start+XZ_SHELL_BROWSE_WINDOW))start=top-(XZ_SHELL_BROWSE_WINDOW-shown)/2;
+ }
  if(start>l->total-XZ_SHELL_BROWSE_WINDOW)start=l->total-XZ_SHELL_BROWSE_WINDOW;
  if(start<0)start=0;
+ ls->window_start=start;
  uint32_t on_deck[2]={0,0};unsigned on_known=0;
  for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++)if(loaded[d].known){
   on_known|=1u<<d;
@@ -1048,9 +1070,7 @@ static void fill_browse(struct xz_shlib *lib) {
   if(e&&(e->created||e->renamed||e->has_tracks))rows[i].known|=1u<<XZ_SHELL_RF_EDITED;
  }
  if(model.capabilities&XZ_SHELL_CAP_PLAYLIST_EDIT){
-  int n=ref_count[browse_source];
-  for(int i=0;i<n;i++)playlist_refs[i]=(struct xz_shell_playlist_ref){refs[browse_source][i].id,refs[browse_source][i].name,refs[browse_source][i].tracks};
-  browse.playlists=playlist_refs;browse.playlist_count=n;browse.known|=BF(PLAYLISTS);
+  browse.playlists=refs[browse_source].list;browse.playlist_count=refs[browse_source].n;browse.known|=BF(PLAYLISTS);
  }
 }
 static void fill_extra_info(void) {
@@ -1142,6 +1162,33 @@ static int util_hot_cue_color=-1; /* UTILITY HOT CUE COLOR: -1 unread, 0 OFF, 1 
 static int util_hot_cue_auto_load=-1; /* UTILITY HOT CUE AUTO LOAD getter value, -1 unread; atomic, for decks 3/4 */
 static int util_auto_cue_level=-1; /* UTILITY AUTO CUE LEVEL getter value (0..7 dB levels, 8 MEMORY), -1 unread */
 static int util_slip_flashing=-1; /* UTILITY SLIP FLASHING: -1 unread, 0 OFF, 1 ON; atomic, for the deck 3/4 lamps */
+static int slots_ready,slots_dirty;
+static void publish_util_flags_locked(void) {
+ static int idx_init,idx_nl,idx_ll,idx_ap,idx_hc,idx_sf,idx_oa,idx_hl,idx_al;
+ if(!idx_init){
+  idx_nl=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_NEEDLE_LOCK);
+  idx_ll=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_LOAD_LOCK);
+  idx_ap=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHRT_UTIL_ID(3));
+  idx_hc=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_HOT_CUE_COLOR);
+  idx_sf=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_SLIP_FLASHING);
+  idx_oa=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_ON_AIR_DISPLAY);
+  idx_hl=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_HOT_CUE_AUTO_LOAD);
+  idx_al=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_AUTO_CUE_LEVEL);
+  idx_init=1;
+ }
+ /* NEEDLE LOCK for the play screen (an overview touch does not seek while it is set and the deck plays). */
+ model.settings.needle_lock_known=idx_nl>=0&&util.known[idx_nl];
+ model.settings.needle_lock=idx_nl>=0&&util.known[idx_nl]&&util.raw[idx_nl]==1;
+ /* LOAD LOCK for every LOAD the shell sends (stock's own receiver refuses decks 1/2 too; DECK 3/4 only here). */
+ model.settings.load_lock=idx_ll>=0&&util.known[idx_ll]&&util.raw[idx_ll]==1;
+ /* AUTO PLAY MODE for decks 3/4 (manual p.120; choices OFF, ON). Sent with the quantize grid on every refresh. */
+ __atomic_store_n(&util_auto_play,idx_ap>=0&&util.known[idx_ap]&&util.raw[idx_ap]==1,__ATOMIC_RELEASE);
+ __atomic_store_n(&util_hot_cue_color,idx_hc>=0&&util.known[idx_hc]?util.raw[idx_hc]==1:-1,__ATOMIC_RELEASE);
+ __atomic_store_n(&util_slip_flashing,idx_sf>=0&&util.known[idx_sf]?util.raw[idx_sf]==1:-1,__ATOMIC_RELEASE);
+ util_on_air_display=idx_oa>=0&&util.known[idx_oa]?util.raw[idx_oa]==1:-1;
+ __atomic_store_n(&util_hot_cue_auto_load,idx_hl>=0&&util.known[idx_hl]&&util.raw[idx_hl]>=0&&util.raw[idx_hl]<=2?(int)util.raw[idx_hl]:-1,__ATOMIC_RELEASE);
+ __atomic_store_n(&util_auto_cue_level,idx_al>=0&&util.known[idx_al]&&util.raw[idx_al]>=0&&util.raw[idx_al]<=8?(int)util.raw[idx_al]:-1,__ATOMIC_RELEASE);
+}
 static void fill_settings(void) {
  const struct xz_shell_settings *s=&model.settings;
  setting_items[0]=(struct xz_shell_setting_item){XZ_SHELL_ITEM_TIME_MODE,XZ_SHELL_SETTING_CAT_DJ_SETTING,"TIME MODE",time_choices,2,
@@ -1158,34 +1205,24 @@ static void fill_settings(void) {
   setting_notes[n++]=NULL;
  }
  settings_model=(struct xz_shell_settings_model){(uint32_t)n,setting_items,setting_notes};
- /* NEEDLE LOCK for the play screen (an overview touch does not seek while it is set and the deck plays). */
- int nl=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_NEEDLE_LOCK);
- model.settings.needle_lock_known=nl>=0&&util.known[nl];
- model.settings.needle_lock=nl>=0&&util.known[nl]&&util.raw[nl]==1;
- /* LOAD LOCK for every LOAD the shell sends (stock's own receiver refuses decks 1/2 too; DECK 3/4 only here). */
- int ll=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_LOAD_LOCK);
- model.settings.load_lock=ll>=0&&util.known[ll]&&util.raw[ll]==1;
- /* AUTO PLAY MODE for decks 3/4 (manual p.120; choices OFF, ON). Sent with the quantize grid on every refresh. */
- int ap=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHRT_UTIL_ID(3));
- __atomic_store_n(&util_auto_play,ap>=0&&util.known[ap]&&util.raw[ap]==1,__ATOMIC_RELEASE);
- int hc=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_HOT_CUE_COLOR);
- __atomic_store_n(&util_hot_cue_color,hc>=0&&util.known[hc]?util.raw[hc]==1:-1,__ATOMIC_RELEASE);
- int sf=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_SLIP_FLASHING);
- __atomic_store_n(&util_slip_flashing,sf>=0&&util.known[sf]?util.raw[sf]==1:-1,__ATOMIC_RELEASE);
- int oa=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_ON_AIR_DISPLAY);
- util_on_air_display=oa>=0&&util.known[oa]?util.raw[oa]==1:-1;
- int hl=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_HOT_CUE_AUTO_LOAD);
- __atomic_store_n(&util_hot_cue_auto_load,hl>=0&&util.known[hl]&&util.raw[hl]>=0&&util.raw[hl]<=2?(int)util.raw[hl]:-1,__ATOMIC_RELEASE);
- int al=xz_shut_find(xz_shut_defs,XZ_SHUT_DEFS,XZ_SHELL_ITEM_AUTO_CUE_LEVEL);
- __atomic_store_n(&util_auto_cue_level,al>=0&&util.known[al]&&util.raw[al]>=0&&util.raw[al]<=8?(int)util.raw[al]:-1,__ATOMIC_RELEASE);
+ publish_util_flags_locked();
+}
+/* The capabilities before the per-deck ones, from the last fill_slots_locked; deck_caps_locked splits them over the
+   decks the model has now. Mapping a DECK 3/4 snapshot clears both decks, caps_off included, so this runs after every
+   map: a frame drawn before the next fill would otherwise offer DECK 3/4 stock's own edits (GRID beside ZOOM). */
+static uint32_t shared_caps;
+static uint32_t deck_caps_locked(void) {
+ int lib=browse_source>=0&&usb[browse_source].lib;
+ return xz_shrt_extra_caps(&model,shared_caps,lib&&load_enabled&&has(G_LOAD),lib,xz_runtime_deck_select_toggle!=NULL,xz_stock_needle_search!=NULL);
 }
 static int util_writable_any(void) {
  for(int i=0;i<XZ_SHUT_DEFS;i++)if(!xz_shut_reason(&xz_shut_defs[i],util.get_ok[i],util.set_ok[i],util.trial))return 1;
  return 0;
 }
-/* Rebuilds every slot the runtime owns. Called after each refresh and after any swap, so the model
-   never points at retired memory. */
-static void fill_slots_locked(void) {
+/* Rebuilds every slot the runtime owns. Called with full=1 after any swap/input, and full=0 from
+   refresh_locked() so steady 30 Hz PLAY refreshes skip off-screen browse/info/settings rebuilds. */
+static void fill_slots_impl_locked(int full) {
+ int prev_source=browse_source;
  choose_source();
  struct xz_shlib *lib=browse_source>=0?usb[browse_source].lib:NULL;
  uint32_t caps=XZ_SHELL_CAP_SOURCE;
@@ -1199,10 +1236,19 @@ static void fill_slots_locked(void) {
  if(last_input.stem_muted_known[0]||last_input.stem_muted_known[1])caps|=XZ_SHELL_CAP_STEM_MUTE|XZ_SHELL_CAP_STEM_GAIN|XZ_SHELL_CAP_STEM_BYPASS;
  if(stock_edit_ready(XZ_SHRT_CMD_GRID))caps|=XZ_SHELL_CAP_GRID|XZ_SHELL_CAP_GRID_EDIT;
  if(lib&&load_enabled&&has(G_LOAD)&&stock_edit_ready(XZ_SHRT_CMD_CUE_SEEK))caps|=XZ_SHELL_CAP_CUE_LIST;
- caps=xz_shrt_extra_caps(&model,caps,lib&&load_enabled&&has(G_LOAD),lib!=NULL,xz_runtime_deck_select_toggle!=NULL,xz_stock_needle_search!=NULL);
+ shared_caps=caps;caps=deck_caps_locked();
  model.settings.writable=0;
  for(int id=0;id<XZ_SHELL_SETTING_COUNT;id++)
   if(xz_shrt_setting_writable(id,has(G_TIME_MODE),has(G_QUANTIZE)))model.settings.writable|=(uint64_t)1<<id;
+ int need_full=full||!slots_ready||slots_dirty||prev_source!=browse_source||xz_shell_screen(&shell)!=XZ_SHELL_PLAY;
+ if(!need_full){
+  if(!lib)model.browse=NULL;
+  fill_source();model.source=&source_model;
+  publish_util_flags_locked();
+  mod_tabs[FOUR_DECKS_TAB].attention=last_input.four_decks_attention;
+  __atomic_store_n(&xz_mods_shell_proof_v1.capabilities,caps,__ATOMIC_RELAXED);
+  return;
+ }
  if(lib){fill_browse(lib);model.browse=&browse;}else model.browse=NULL;
  fill_source();model.source=&source_model;
  fill_settings();model.settings_screen=&settings_model;
@@ -1232,8 +1278,10 @@ static void fill_slots_locked(void) {
   model.my_settings=&mys_model;
  }
  fill_info();model.info=&info_model;
+ slots_ready=1;slots_dirty=0;
  __atomic_store_n(&xz_mods_shell_proof_v1.capabilities,caps,__ATOMIC_RELAXED);
 }
+static void fill_slots_locked(void) { fill_slots_impl_locked(1); }
 
 /* ---- waves (worker -> model thread) ---- */
 /* A deck's wave job runs in two stages on the worker: the 3-band wave (published at once), then the
@@ -1266,8 +1314,24 @@ static struct {
 /* The deck's memory cues as published to the model (model thread); -1 = not read. */
 static struct xz_shell_cue memory_cache[XZ_SHELL_NATIVE_DECKS][XZ_SHELL_MEMORY_CUES];
 static int memory_count_cache[XZ_SHELL_NATIVE_DECKS]={-1,-1};
-static struct xz_shell_beat grid_cache[XZ_SHELL_NATIVE_DECKS][GRID_CAP];
-static uint32_t grid_count[XZ_SHELL_NATIVE_DECKS];
+/* The loaded track's beat grid, the worker's own array moved in; the model borrows it (xz_shell_model_set_grid).
+   A grid a deck lets go of goes on grid_retired (under mutex, linked through its own first bytes) and the worker
+   frees it: a long set's grid is large enough that free() gives its pages back to the kernel, which the frame
+   thread must not wait for. */
+static struct xz_shell_beat *grid_cache[XZ_SHELL_NATIVE_DECKS];
+static void *grid_retired;
+_Static_assert(sizeof(struct xz_shell_beat)>=sizeof(void *),"a retired grid links through its first beat");
+static void grid_retire_locked(struct xz_shell_beat *grid) {
+ if(!grid)return;
+ memcpy(grid,&grid_retired,sizeof grid_retired);grid_retired=grid;
+}
+/* Model thread: deck d's grid is now grid (owned from here, NULL for none) and the one before it is retired. */
+static void grid_set_locked(int d, struct xz_shell_beat *grid, uint32_t count) {
+ struct xz_shell_beat *old=grid_cache[d];
+ grid_cache[d]=grid;xz_shell_model_set_grid(storage,d,grid,count);grid_retire_locked(old);
+}
+/* Worker, without the lock. */
+static void grids_free(void *list) { while(list){void *next;memcpy(&next,list,sizeof next);free(list);list=next;} }
 static char wave_path[XZ_SHELL_NATIVE_DECKS][XZ126_READER_PATH_MAX]; /* worker only: the file whose wave is published */
 /* Worker only. The loaded track's analysis folder whose memory points are published: stock writes its DAT and EXT
    when a memory point is stored or deleted during play (MAnlz_SaveCue / MAnlz_DeleteCue), so the worker checks
@@ -1281,19 +1345,16 @@ static void free_wave(int d) {
 static void apply_waves_locked(void) {
  for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++){
   if(!wave_ready[d].gen)continue;
+  struct xz_shell_beat *grid=wave_ready[d].grid;wave_ready[d].grid=NULL;
   if(wave_ready[d].gen==wave_job[d].wanted){
    unsigned p=wave_ready[d].parts;
    if(p&PART_WAVE)xz_shell_model_set_wave(storage,d,wave_ready[d].scroll,wave_ready[d].scroll_n,wave_ready[d].span,
                                           wave_ready[d].overview,wave_ready[d].overview_n,wave_ready[d].span);
-   if(p&PART_GRID){
-    grid_count[d]=0;
-    if(wave_ready[d].grid&&wave_ready[d].grid_n<=GRID_CAP){
-     memcpy(grid_cache[d],wave_ready[d].grid,wave_ready[d].grid_n*sizeof *wave_ready[d].grid);grid_count[d]=wave_ready[d].grid_n;
-    }
-   }
+   if(p&PART_GRID){grid_set_locked(d,grid,wave_ready[d].grid_n);grid=NULL;}
    if(p&PART_STEMS)xz_shell_model_set_stems_partial(storage,d,wave_ready[d].stems,wave_ready[d].stems_valid,wave_ready[d].stems_n,wave_ready[d].stems_span);
    if(p&PART_CUES){memcpy(memory_cache[d],wave_ready[d].cues,sizeof memory_cache[d]);memory_count_cache[d]=wave_ready[d].cues_n;}
   }
+  grid_retire_locked(grid); /* of a track no longer wanted */
   free_wave(d);
  }
 }
@@ -1346,7 +1407,8 @@ static int deck_source(unsigned deck, struct xz126_deck_source *s) {
 }
 /* The native beat grid of the loaded track, as native_clock.c reaches it: 8-byte
    records {u16 beat in bar, u16 bpm x100, u32 ms}, plus the grid offset at +0x28.
-   Beat time = ms + offset (inferred from native_clock.c's phase formula). */
+   Beat time = ms + offset (inferred from native_clock.c's phase formula). A grid past XZ_SHELL_GRID_CAP
+   keeps its first beats. */
 static int read_grid(unsigned deck, struct xz_shell_beat **out, uint32_t *count) {
  uint32_t engine,range[2],player,reader,impl,info,again;unsigned char grid[0x3c];
  *out=NULL;*count=0;
@@ -1357,8 +1419,8 @@ static int read_grid(unsigned deck, struct xz_shell_beat **out, uint32_t *count)
  uint32_t present,begin,end,offset_raw;
  memcpy(&present,grid+0x24,4);memcpy(&offset_raw,grid+0x28,4);memcpy(&begin,grid+0x34,4);memcpy(&end,grid+0x38,4);
  int32_t offset=(int32_t)offset_raw;
- if(!present||end<=begin||(end-begin)%8||(end-begin)/8>GRID_CAP||offset<-3600000||offset>3600000||!pointer(begin,end-begin))return 0;
- uint32_t n=(end-begin)/8;
+ if(!present||end<=begin||(end-begin)%8||offset<-3600000||offset>3600000||!pointer(begin,end-begin))return 0;
+ uint32_t n=(end-begin)/8;if(n>XZ_SHELL_GRID_CAP)n=XZ_SHELL_GRID_CAP;
  unsigned char *raw=malloc((size_t)n*8);struct xz_shell_beat *beats=malloc((size_t)n*sizeof *beats);
  if(!raw||!beats||xz_read_memory(begin,raw,(size_t)n*8)){free(raw);free(beats);return 0;}
  int ok=1;
@@ -1448,6 +1510,7 @@ static void analysis_build(int slot, const char *why) {
  struct xz_shana *old=analysis[slot].index;analysis[slot].index=next;
  struct xz_shana_stems *old_stems=analysis[slot].stems;analysis[slot].stems=stems;
  pthread_mutex_unlock(&analysis_lock);
+ forget_none_locked(slot);
  if(refreshed)fill_slots_locked();dirty_flag=1;
  pthread_mutex_unlock(&mutex);
  xz_shana_free(old);xz_shana_stems_free(old_stems);
@@ -1475,12 +1538,23 @@ static void folder_analysis(int slot) {
  pthread_mutex_lock(&mutex);pthread_mutex_lock(&analysis_lock);
  struct xz_shana *old=analysis[slot].index;analysis[slot].index=next;analysis[slot].tracks=count;
  pthread_mutex_unlock(&analysis_lock);
+ forget_none_locked(slot);
  if(refreshed)fill_slots_locked();dirty_flag=1;
  pthread_mutex_unlock(&mutex);
  xz_shana_free(old);
  analysis[slot].build_us=mono_us()-t;analysis[slot].builds++;
  if(debug){char line[160];snprintf(line,sizeof line,"SHELL_ANALYSIS: usb%d reason=folder_walk entries=%u build_ms=%u builds=%u",
   slot+1,xz_shana_count(next),(unsigned)(analysis[slot].build_us/1000u),analysis[slot].builds);xz_log(line);}
+}
+/* Worker, mutex held (released around a build). A row's preview or cue list can be read: the slot's index is there. Without
+   one every lookup misses, and that miss used to be kept as "this track has none" for as long as the stick stayed in. The
+   index is built here when the first list's own build has not come round (a DJ on PLAYLIST or SEARCH, BROWSE never opened);
+   one that could not be built is tried again after SIGNATURE_CHECK_MS, and the wish stays. */
+static int analysis_ready_locked(int slot) {
+ if(analysis[slot].index)return 1;
+ if(!analysis[slot].root[0]||(!analysis[slot].pending&&mono_us()-analysis[slot].built_us<(uint64_t)SIGNATURE_CHECK_MS*1000u))return 0;
+ pthread_mutex_unlock(&mutex);analysis_build(slot,"first_row");lock_as("worker");
+ return analysis[slot].index!=NULL;
 }
 /* Caller holds the shell mutex; the worker has sole write access to analysis. */
 static void analysis_drop(int slot) {
@@ -2267,7 +2341,8 @@ static void scan_usb(void) {
   usb[slot].free_bytes=free_bytes;usb[slot].total_bytes=total_bytes;usb[slot].rdonly=rdonly;
   snprintf(usb[slot].root,sizeof usb[slot].root,"%s",next?root:"");
   /* This stick's playlist edits: read from its sidecar below, or gone with it. */
-  xz_shpl_free(&edits[slot]);ref_count[slot]=0;
+  xz_shpl_free(&edits[slot]);
+  struct xz_shell_playlist_ref *old_refs=refs[slot].list;refs[slot].list=NULL;refs[slot].n=0;
   if(!same_mount){for(unsigned i=0;i<played_n;)if(played[i].kind==2+slot)played[i]=played[--played_n];else i++;}
   if(!found)usb_mounted_ms[slot]=0;else if(!same_mount)usb_mounted_ms[slot]=now_ms()|1u;
   for(int k=0;k<XZ_SHELL_NATIVE_DECKS;k++)
@@ -2279,6 +2354,7 @@ static void scan_usb(void) {
   if(refreshed)fill_slots_locked();
   dirty_flag=1;
   pthread_mutex_unlock(&mutex);
+  free(old_refs);
   drain_retired();
   /* The analysis index and stem map belong to the stick, not to export.pdb (the deck writes its history
      there): keep them while the same stick stays mounted with the same analysis, rebuild on a new
@@ -2323,28 +2399,28 @@ static void scan_usb(void) {
 }
 
 /* ---- DECK 3 / DECK 4: the players' resolver and master BPM (extra_decks.h; the players' worker) ----
-   While the shell has the stick's library and analysis index (FLAGSHIP), the row is copied from them under
-   their locks. Otherwise (CLASSIC, where the shell does not run, or before its first scan) the resolver
-   keeps its own copy per stick, opened on the first LOAD, reopened when export.pdb changes and dropped when
-   the stick goes; once the shell serves a stick fully, that copy is dropped. Lock order: mutex, then
-   analysis_lock; resolver_lock is never held with either. */
+   While the shell has the stick's library (FLAGSHIP), the row is copied from it under its lock. Otherwise
+   (CLASSIC, where the shell does not run, or before its first scan) the resolver keeps its own copy per
+   stick, opened on the first LOAD, reopened when export.pdb changes and dropped when the stick goes; once
+   the shell serves a stick, that copy is dropped. The analysis folder is the row's own analysis path, checked
+   by opening that one file (xz_shana_locate): never a search of the stick, which opened a file per track of
+   the library before the first LOAD on DECK 3/4 went on. Lock order: mutex, then analysis_lock;
+   resolver_lock is never held with either. */
 #define RESOLVER_ARENA ((size_t)1u<<20)  /* the reader only: no list is built from this copy */
 static pthread_mutex_t resolver_lock=XZ_MUTEX_INITIALIZER;
-static struct { char db[1024], root[1024]; struct stat st; struct xz_shmedia media; struct xz_shlib *lib; struct xz_shana *index; uint64_t signature, checked_us; } own[2];
-static void own_drop_index(int slot) { xz_shana_free(own[slot].index);own[slot].index=NULL;own[slot].signature=0; }
-static void own_drop(int slot) { xz_shlib_free(own[slot].lib);own_drop_index(slot);memset(&own[slot],0,sizeof own[slot]); }
+static struct { char db[1024], root[1024]; struct stat st; struct xz_shmedia media; struct xz_shlib *lib; } own[2];
+static void own_drop(int slot) { xz_shlib_free(own[slot].lib);memset(&own[slot],0,sizeof own[slot]); }
 static void own_forget(int slot) {
  pthread_mutex_lock(&resolver_lock);
- if(own[slot].lib||own[slot].index)own_drop(slot);
+ if(own[slot].lib)own_drop(slot);
  pthread_mutex_unlock(&resolver_lock);
 }
 /* The stick's export as mounted now, or NULL. resolver_lock held. */
 static struct xz_shlib *own_library(int slot) {
  struct xz_shmedia media;int found=current_media(slot,&media);
  const char *path=media.database,*root=media.root;struct stat st=media.file;
- if(!found){if(own[slot].lib||own[slot].index)own_drop(slot);return NULL;}
+ if(!found){if(own[slot].lib)own_drop(slot);return NULL;}
  if(own[slot].lib&&xz_shmedia_same(&own[slot].media,&media))return own[slot].lib;
- if(!xz_shmedia_same_mount(&own[slot].media,&media))own_drop_index(slot);
  xz_shlib_free(own[slot].lib);own[slot].lib=NULL;
  struct xz_shlib *lib=NULL;struct stat after;
  if(xz_shlib_open(path,RESOLVER_ARENA,&lib)||!safe_file(path,&after)||!same_file(&st,&after)||!media_still_current(slot,&media)){xz_shlib_free(lib);return NULL;}
@@ -2352,22 +2428,41 @@ static struct xz_shlib *own_library(int slot) {
  snprintf(own[slot].db,sizeof own[slot].db,"%s",path);snprintf(own[slot].root,sizeof own[slot].root,"%s",root);
  return lib;
 }
-/* The track's ANLZ folder from the resolver's own index of root. resolver_lock held. 0 = found. */
-static int own_analysis(int slot, const char *root, const char *track, char *dir, size_t cap) {
- if(strcmp(own[slot].root,root)){own_drop_index(slot);snprintf(own[slot].root,sizeof own[slot].root,"%s",root);}
- uint64_t now=mono_us();
- if(!own[slot].index){
-  uint32_t files=0;
-  own[slot].signature=xz_shana_signature(root);own[slot].checked_us=now;
-  if(xz_shana_build(root,&own[slot].index,&files))own[slot].index=NULL;
+/* A database analysis path is under 80 characters (shell_analysis.c); a longer one is not rekordbox's and finds nothing. */
+#define ANALYSIS_FILE 96
+/* The rows of lib that name the file at track (its path below the stick's root): how many, with the first max rows'
+   analysis paths. A walk of the rows in memory, no reads. The lock that keeps lib is held. */
+static int track_analysis_rows(const struct xz_shlib *lib, const char *track, char (*file)[ANALYSIS_FILE], int max) {
+ int n=0;
+ for(uint32_t i=0,count=xz_shlib_track_count(lib);i<count&&n<max;i++){
+  const struct xz_shlib_track *t=xz_shlib_track_at(lib,i);
+  if(!strcasecmp(xz_shlib_text(lib,t->file_path),track))snprintf(file[n++],ANALYSIS_FILE,"%s",xz_shlib_text(lib,t->analysis_path));
  }
- if(!xz_shana_find(own[slot].index,track,dir,cap))return 0;
- /* A miss rebuilds only when the stick's analysis really changed, as the shell's own index does. */
- if(now-own[slot].checked_us<(uint64_t)SIGNATURE_CHECK_MS*1000u)return -1;
- own[slot].checked_us=now;
- if(xz_shana_signature(root)==own[slot].signature)return -1;
- own_drop_index(slot);
- return own_analysis(slot,root,track,dir,cap);
+ return n;
+}
+/* CLASSIC's own waveforms and the arcade's (ui/layered_wave_source.h; their worker threads). They know a deck by its
+   file only, and searched every analysis file on the stick for it. */
+int xz_track_analysis(const char *source, char *base, size_t cap) {
+ if(!source||!base||!cap)return 1;
+ for(int slot=0;slot<2;slot++){
+  struct xz_shmedia media;if(!current_media(slot,&media))continue;
+  size_t root=strlen(media.root);
+  if(!root||strncmp(source,media.root,root)||source[root]!='/')continue;
+  char file[2][ANALYSIS_FILE];int rows=0;
+  pthread_mutex_lock(&mutex);
+  const struct xz_shlib *lib=usb[slot].lib;
+  if(lib&&xz_shmedia_same_mount(&usb[slot].media,&media)&&usb[slot].generation==media.generation)rows=track_analysis_rows(lib,source+root,file,2);
+  else lib=NULL;
+  pthread_mutex_unlock(&mutex);
+  if(!lib){
+   pthread_mutex_lock(&resolver_lock);
+   rows=track_analysis_rows(own_library(slot),source+root,file,2);
+   pthread_mutex_unlock(&resolver_lock);
+  }
+  for(int i=0;i<rows;i++)if(!xz_shana_locate(media.root,&(struct xz_shana_path){source+root,file[i]},base,cap))return 0;
+  return rows?-1:1;
+ }
+ return 1;
 }
 static void set_anlz(struct xz_extra_track *out, const char *dir) {
  if(strlen(dir)<sizeof out->anlz_dir)snprintf(out->anlz_dir,sizeof out->anlz_dir,"%s",dir);
@@ -2380,7 +2475,7 @@ int xz_extra_resolve_track(int source, uint32_t track_id, struct xz_extra_track 
  struct xz_shmedia current;if(!current_media(slot,&current)){
   pthread_mutex_lock(&mutex);scan_soon=1;xz_wake_set(&wake);pthread_mutex_unlock(&mutex);return -1;
  }
- char track[1024]="",root[1024]="",dir[1024];
+ char track[1024]="",root[1024]="",file[ANALYSIS_FILE]="",dir[1024];
  pthread_mutex_lock(&mutex);
  struct xz_shlib *lib=usb[slot].lib;
  if(lib&&(!xz_shmedia_same_mount(&usb[slot].media,&current)||usb[slot].generation!=current.generation)){lib=NULL;scan_soon=1;xz_wake_set(&wake);}
@@ -2389,6 +2484,7 @@ int xz_extra_resolve_track(int source, uint32_t track_id, struct xz_extra_track 
   const struct xz_shlib_track *t=xz_shlib_track(lib,track_id);
   if(t){
    snprintf(track,sizeof track,"%s",xz_shlib_text(lib,t->file_path));snprintf(root,sizeof root,"%s",usb[slot].root);
+   snprintf(file,sizeof file,"%s",xz_shlib_text(lib,t->analysis_path));
    rc=xz_shrt_extra_track(out,source,track_id,root,track,xz_shlib_text(lib,t->title),xz_shlib_text(lib,t->artist),
     xz_shlib_text(lib,t->key),t->bpm_x100);
    if(!rc)out->autoload_hot_cues=t->autoload_hot_cues;
@@ -2397,15 +2493,8 @@ int xz_extra_resolve_track(int source, uint32_t track_id, struct xz_extra_track 
  pthread_mutex_unlock(&mutex);
  if(shell_lib){
   if(rc)return -1;
-  int indexed=0,found=0;
-  pthread_mutex_lock(&analysis_lock);
-  if(analysis[slot].index&&!strcmp(analysis[slot].root,root)){indexed=1;found=!xz_shana_find(analysis[slot].index,track,dir,sizeof dir);}
-  pthread_mutex_unlock(&analysis_lock);
-  pthread_mutex_lock(&resolver_lock);
-  if(indexed){if(own[slot].lib||own[slot].index)own_drop(slot);}
-  else found=!own_analysis(slot,root,track,dir,sizeof dir);
-  pthread_mutex_unlock(&resolver_lock);
-  if(found)set_anlz(out,dir);
+  own_forget(slot);
+  if(!xz_shana_locate(root,&(struct xz_shana_path){track,file},dir,sizeof dir))set_anlz(out,dir);
   return 0;
  }
  pthread_mutex_lock(&resolver_lock);
@@ -2416,9 +2505,10 @@ int xz_extra_resolve_track(int source, uint32_t track_id, struct xz_extra_track 
   rc=xz_shrt_extra_track(out,source,track_id,root,track,xz_shlib_text(lib,t->title),xz_shlib_text(lib,t->artist),
    xz_shlib_text(lib,t->key),t->bpm_x100);
   if(!rc)out->autoload_hot_cues=t->autoload_hot_cues;
-  if(!rc&&!own_analysis(slot,root,track,dir,sizeof dir))set_anlz(out,dir);
+  snprintf(file,sizeof file,"%s",xz_shlib_text(lib,t->analysis_path));
  }
  pthread_mutex_unlock(&resolver_lock);
+ if(t&&!rc&&!xz_shana_locate(root,&(struct xz_shana_path){track,file},dir,sizeof dir))set_anlz(out,dir);
  return rc;
 }
 /* Title and artist by rekordbox id, for the tracklist (tracklist_runtime.c, its writer thread). Copied from the
@@ -2470,14 +2560,25 @@ int xz_extra_resolve_track_checked(int source,uint32_t id,uint64_t generation,st
    edit applies to the authoritative set under the lock, the set is written to the stick atomically, and
    on a refused write the set goes back to what is on the stick and the shell says why. */
 static void publish_refs(int slot) {
- struct xz_shpl_set copy;struct xz_shlib_playlist_ref out[PL_REFS];int n=0;
+ struct xz_shpl_set copy;struct xz_shell_playlist_ref *list=NULL;int n=0;
  pthread_mutex_lock(&mutex);struct xz_shlib *lib=usb[slot].lib;int ok=!xz_shpl_copy(&copy,&edits[slot]);pthread_mutex_unlock(&mutex);
  if(!ok)return;
- if(lib)n=xz_shlib_playlist_refs(lib,&copy,out,PL_REFS);
+ int most=xz_shlib_playlist_refs_most(lib,&copy);
+ if(most>0){
+  if(!(list=malloc((size_t)most*(sizeof *list+sizeof(struct xz_shlib_playlist_ref))))){xz_shpl_free(&copy);return;} /* the list shown stays */
+  struct xz_shlib_playlist_ref *names=(struct xz_shlib_playlist_ref *)(void *)(list+most);
+  n=xz_shlib_playlist_refs(lib,&copy,names,most);
+  for(int i=0;i<n;i++)list[i]=(struct xz_shell_playlist_ref){names[i].id,names[i].name,names[i].tracks};
+ }
  xz_shpl_free(&copy);
  pthread_mutex_lock(&mutex);
- if(usb[slot].lib==lib){memcpy(refs[slot],out,(size_t)n*sizeof *out);ref_count[slot]=n;if(refreshed)fill_slots_locked();dirty_flag=1;}
+ if(usb[slot].lib==lib){
+  struct xz_shell_playlist_ref *old=refs[slot].list;refs[slot].list=list;refs[slot].n=n;list=old;
+  if(refreshed)fill_slots_locked();
+  dirty_flag=1;
+ }
  pthread_mutex_unlock(&mutex);
+ free(list);
 }
 /* TAG LIST and HISTORY edits: applied to a copy of the stick's sidecar set, saved, then swapped in (or
    dropped with a notice when the stick refused the write). Worker only. */
@@ -2545,7 +2646,11 @@ static void run_list_edit(const struct list_edit *j) {
  else if(j->kind==LE_HISTORY&&j->op==XZ_SHELL_HISTORY_DELETE)snprintf(text,sizeof text,"HISTORY DELETED");
  if(text[0])notice_locked(now_ms(),text);
  xz_shpl_free(&before);
- for(int k=0;k<L_COUNT;k++)if(lists[k].requested&&lists[k].source==j->slot)list_rebuild(&lists[k]);
+ for(int k=0;k<L_COUNT;k++)if(lists[k].requested&&lists[k].source==j->slot){
+  /* A tag changes a mark on the rows, not the rows, everywhere but on the TAG LIST: they stay on screen meanwhile. */
+  int keep=j->kind==LE_TAG&&k!=L_TAG&&lists[k].result&&(lists[k].built==lists[k].wanted||lists[k].keep_shown);
+  list_rebuild(&lists[k]);lists[k].keep_shown=keep;
+ }
  if(refreshed)fill_slots_locked();
  dirty_flag=1;
  pthread_mutex_unlock(&mutex);
@@ -2675,6 +2780,7 @@ static void *worker(void *unused) {
    __atomic_store_n(&browser_worker_stage,0,__ATOMIC_RELAXED);
    last_scan=now;first=0;continue;
   }
+  if(grid_retired){void *grids=grid_retired;grid_retired=NULL;pthread_mutex_unlock(&mutex);grids_free(grids);lock_as("worker");}
   int worked=0;uint32_t wait_ms=250u;
   /* A deck 1/2 LOAD waiting for its file's header comes first: the DJ waits for it, the read is one small header. */
   fload_sweep_locked(now_ms());
@@ -2806,56 +2912,62 @@ static void *worker(void *unused) {
   }
   if(!worked&&(finfo_want.pending||fload_unread_locked()>=0))worked=finfo_job();
   if(!worked&&cue_want.pending&&cue_want.slot>=0&&usb[cue_want.slot].lib){
-   int slot=cue_want.slot;uint32_t id=cue_want.id;cue_want.pending=0;
-   if(!cue_find(slot,id)){
-    struct xz_shmedia media=usb[slot].media;
-    struct xz_shlib *lib=usb[slot].lib;const struct xz_shlib_track *t=xz_shlib_track(lib,id);
-    char track[1024];snprintf(track,sizeof track,"%s",t?xz_shlib_text(lib,t->file_path):"");
-    pthread_mutex_unlock(&mutex);
-    static struct xz_shana_cue got[CUE_POINTS];char dir[1024];int n=-1;
-    if(track[0]&&analysis[slot].index&&!xz_shana_find(analysis[slot].index,track,dir,sizeof dir))n=xz_shana_cue_list(dir,got,CUE_POINTS);
-    int live=media_still_current(slot,&media);
-    lock_as("worker");
-    if(!live)scan_soon=1;
-    if(live&&usb[slot].lib==lib&&!cue_find(slot,id)){
-     struct cue_cache *c=&cue_cache[0];
-     for(int i=0;i<CUE_CACHE;i++){if(!cue_cache[i].state){c=&cue_cache[i];break;}if(cue_cache[i].used<c->used)c=&cue_cache[i];}
-     c->slot=slot;c->id=id;c->state=n>=0?1:-1;c->n=n>0?n:0;c->used=++preview_clock;if(n>0)memcpy(c->c,got,(size_t)n*sizeof *got);
-     if(refreshed)fill_slots_locked();
-     dirty_flag=1;
+   int want_slot=cue_want.slot;
+   if(analysis_ready_locked(want_slot)&&cue_want.pending&&cue_want.slot==want_slot&&usb[want_slot].lib&&analysis[want_slot].index){
+    int slot=want_slot;uint32_t id=cue_want.id;cue_want.pending=0;
+    if(!cue_find(slot,id)){
+     struct xz_shmedia media=usb[slot].media;
+     struct xz_shlib *lib=usb[slot].lib;const struct xz_shlib_track *t=xz_shlib_track(lib,id);
+     char track[1024];snprintf(track,sizeof track,"%s",t?xz_shlib_text(lib,t->file_path):"");
+     pthread_mutex_unlock(&mutex);
+     static struct xz_shana_cue got[CUE_POINTS];char dir[1024];int n=-1;
+     if(track[0]&&!xz_shana_find(analysis[slot].index,track,dir,sizeof dir))n=xz_shana_cue_list(dir,got,CUE_POINTS);
+     int live=media_still_current(slot,&media);
+     lock_as("worker");
+     if(!live)scan_soon=1;
+     if(live&&usb[slot].lib==lib&&!cue_find(slot,id)){
+      struct cue_cache *c=&cue_cache[0];
+      for(int i=0;i<CUE_CACHE;i++){if(!cue_cache[i].state){c=&cue_cache[i];break;}if(cue_cache[i].used<c->used)c=&cue_cache[i];}
+      c->slot=slot;c->id=id;c->state=n>=0?1:-1;c->n=n>0?n:0;c->used=++preview_clock;if(n>0)memcpy(c->c,got,(size_t)n*sizeof *got);
+      if(refreshed)fill_slots_locked();
+      dirty_flag=1;
+     }
     }
+    worked=1;
    }
-   worked=1;
   }
   if(!worked&&preview_want.n&&preview_want.slot>=0&&usb[preview_want.slot].lib){
-   int slot=preview_want.slot;uint32_t id=preview_want.id[--preview_want.n];
-   if(!preview_find(slot,id)){
-    struct xz_shmedia media=usb[slot].media;
-    struct xz_shlib *lib=usb[slot].lib;
-    const struct xz_shlib_track *t=xz_shlib_track(lib,id);
-    char track[1024];snprintf(track,sizeof track,"%s",t?xz_shlib_text(lib,t->file_path):"");
-    pthread_mutex_unlock(&mutex);
-    /* Only this thread changes the analysis index and frees libraries. */
-    struct xz_shell_column col[PREVIEW_COLS];uint32_t n=0;char dir[1024];uint8_t *bands=NULL;uint32_t count=0;
-    if(track[0]&&analysis[slot].index&&!xz_shana_find(analysis[slot].index,track,dir,sizeof dir)&&!xz_shana_preview(dir,&bands,&count)){
-     struct xz_shell_column *binned=bin_columns(bands,count,PREVIEW_COLS,band_peak(bands,count),&n);
-     if(binned&&n<=PREVIEW_COLS)memcpy(col,binned,(size_t)n*sizeof *col);else n=0;
-     free(binned);
+   int want_slot=preview_want.slot;
+   if(analysis_ready_locked(want_slot)&&preview_want.n&&preview_want.slot==want_slot&&usb[want_slot].lib&&analysis[want_slot].index){
+    int slot=want_slot;uint32_t id=preview_want.id[--preview_want.n];
+    if(!preview_find(slot,id)){
+     struct xz_shmedia media=usb[slot].media;
+     struct xz_shlib *lib=usb[slot].lib;
+     const struct xz_shlib_track *t=xz_shlib_track(lib,id);
+     char track[1024];snprintf(track,sizeof track,"%s",t?xz_shlib_text(lib,t->file_path):"");
+     pthread_mutex_unlock(&mutex);
+     /* Only this thread changes the analysis index and frees libraries. */
+     struct xz_shell_column col[PREVIEW_COLS];uint32_t n=0;char dir[1024];uint8_t *bands=NULL;uint32_t count=0;
+     if(track[0]&&!xz_shana_find(analysis[slot].index,track,dir,sizeof dir)&&!xz_shana_preview(dir,&bands,&count)){
+      struct xz_shell_column *binned=bin_columns(bands,count,PREVIEW_COLS,band_peak(bands,count),&n);
+      if(binned&&n<=PREVIEW_COLS)memcpy(col,binned,(size_t)n*sizeof *col);else n=0;
+      free(binned);
+     }
+     free(bands);
+     int live=media_still_current(slot,&media);
+     lock_as("worker");
+     if(!live)scan_soon=1;
+     if(live&&usb[slot].lib==lib&&!preview_find(slot,id)){
+      struct preview *p=&previews[0];
+      for(int i=0;i<PREVIEW_CACHE;i++){if(!previews[i].state){p=&previews[i];break;}if(previews[i].used<p->used)p=&previews[i];}
+      p->slot=slot;p->id=id;p->state=n?1:-1;p->n=n;p->used=++preview_clock;memcpy(p->col,col,(size_t)n*sizeof *col);
+      preview_reads++;
+      if(refreshed)fill_slots_locked();
+      dirty_flag=1;
+     }
     }
-    free(bands);
-    int live=media_still_current(slot,&media);
-    lock_as("worker");
-    if(!live)scan_soon=1;
-    if(live&&usb[slot].lib==lib&&!preview_find(slot,id)){
-     struct preview *p=&previews[0];
-     for(int i=0;i<PREVIEW_CACHE;i++){if(!previews[i].state){p=&previews[i];break;}if(previews[i].used<p->used)p=&previews[i];}
-     p->slot=slot;p->id=id;p->state=n?1:-1;p->n=n;p->used=++preview_clock;memcpy(p->col,col,(size_t)n*sizeof *col);
-     preview_reads++;
-     if(refreshed)fill_slots_locked();
-     dirty_flag=1;
-    }
+    worked=1;
    }
-   worked=1;
   }
   if(!worked){
    if(now-last_scan<1000u&&1000u-(now-last_scan)<wait_ms)wait_ms=1000u-(now-last_scan);
@@ -3076,27 +3188,10 @@ static void matching_follow(void) {
 static void apply_filter(int on) {
  memset(&active_filter,0,sizeof active_filter);
  if(on){
-  const struct xz_shell_filter *f=&shell.filter;
-  const struct xz_shell_deck *master=NULL;
-  for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++)if((model.deck[d].known&K(MASTER))&&model.deck[d].master)master=&model.deck[d];
-  active_filter.on=1;
-  if(f->bpm==XZ_SHELL_FILTER_BPM_RANGE){active_filter.bpm_min_x100=f->bpm_min_x100;active_filter.bpm_max_x100=f->bpm_max_x100;}
-  else if(f->bpm==XZ_SHELL_FILTER_BPM_MASTER){
-   if(master&&(master->known&K(BPM))){
-    int32_t spread=f->bpm_spread*100;
-    active_filter.bpm_min_x100=master->bpm_x100-spread;active_filter.bpm_max_x100=master->bpm_x100+spread;
-    if(active_filter.bpm_min_x100<1)active_filter.bpm_min_x100=1;
-   }else notice_locked(now_ms(),"NO MASTER DECK: BPM FILTER OFF");
-  }
-  if(f->key_compatible){
-   if(master&&(master->known&K(KEY))&&master->key)snprintf(active_filter.master_key,sizeof active_filter.master_key,"%s",master->key);
-   else notice_locked(now_ms(),"NO MASTER KEY: KEY FILTER OFF");
-  }
-  active_filter.rating_min=f->rating_min;active_filter.colors=f->colors;
   /* MY TAG: the panel's bits name the published tags of the browse stick (publish_tags_locked). */
-  for(int i=0;i<pub_tag_count&&active_filter.my_tag_count<XZ_SHLIB_FILTER_TAGS;i++)
-   if((f->my_tags>>i)&1u)active_filter.my_tags[active_filter.my_tag_count++]=pub_tags[i].id;
-  active_filter.my_tags_any=f->my_tags_any;
+  unsigned missing=xz_shrt_filter_request(&shell.filter,&model,pub_tags,pub_tag_count,&active_filter);
+  if(missing&XZ_SHRT_FILTER_NO_BPM)notice_locked(now_ms(),"NO MASTER DECK: BPM FILTER OFF");
+  if(missing&XZ_SHRT_FILTER_NO_KEY)notice_locked(now_ms(),"NO MASTER KEY: KEY FILTER OFF");
  }
  for(int k=0;k<L_COUNT;k++)if(lists[k].requested)list_rebuild(&lists[k]);
 }
@@ -3191,13 +3286,14 @@ static void my_settings_save(int source, uint32_t now, const struct xz_shms_file
  mys_job.slot=slot;mys_job.kinds=kinds;snprintf(mys_job.done,sizeof mys_job.done,done,slot+1);mys_job.pending=1;
  xz_wake_set(&wake);
 }
+static void ts_remember_locked(int d, const struct xz_shell_action *a);
 /* Only immutable pointer/ordinal selection under the UI mutex. The worker already copied IDs. */
 static void extra_load_order_locked(const struct xz_shell_action *a,struct xz_extra_deck_event *player){
  player->load.media_generation=usb[browse_source].generation;
  player->load.route_epoch=xz_extra_decks_epoch();
  struct list_slot *ls=&lists[shown_list(NULL)];
  uint32_t row=a->value>0?(uint32_t)a->value-1:UINT32_MAX;
- if(ls->built==ls->wanted&&ls->source==browse_source&&
+ if((ls->built==ls->wanted||ls->keep_shown)&&ls->source==browse_source&&
     xz_extra_order_matches(ls->order,player->load.source,player->load.media_generation,row,player->load.track_id)){
   player->load.order=ls->order;player->load.order_index=row;
  }
@@ -3494,6 +3590,9 @@ static void execute_locked(const struct xz_shell_action *out, size_t n, uint32_t
     int32_t ms=model.browse->cues[a->value].ms;
     c=(struct xz_shrt_command){XZ_SHRT_CMD_LOAD,a->deck,0,(uint32_t)a->id,(uint8_t)(2+browse_source),now,usb[browse_source].generation};
     queue_command(&c);
+    {int view=-1;(void)shown_list(&view);
+     struct xz_shell_action la={XZ_SHELL_ACT_LOAD,a->deck,view>=0?shell.stack[view].cursor+1:0,a->id};
+     ts_remember_locked(a->deck,&la);}
     if(ms>=0){cue_seek[a->deck].track=(uint32_t)a->id;cue_seek[a->deck].ms=(uint32_t)ms;cue_seek[a->deck].until=now+15000u;
      __atomic_store_n(&cue_seek[a->deck].pending,1,__ATOMIC_RELEASE);}
    }else refuse();
@@ -3522,9 +3621,11 @@ static void note_menu_locked(void) {
 }
 static void deliver_locked(const struct xz_shell_event *e, uint32_t now) {
  xp_invalidate_locked();if(e->kind==XZ_SHELL_TOUCH_DOWN&&!xp_touch_allowed_locked())return;
+ enum xz_shell_screen before=xz_shell_screen(&shell);
  struct xz_shell_action out[XZ_SHELL_ACTIONS];
  size_t n=xz_shell_input(&shell,&model,e,out);
  execute_locked(out,n,now);
+ if(!n&&xz_shell_screen(&shell)!=before&&refreshed)fill_slots_locked();
  look_publish_locked();
  note_menu_locked();xp_update_allowed_locked();
 }
@@ -3549,10 +3650,11 @@ static struct {
  int source,wave_valid,grid_valid;
 } extra_seen[XZ_EXTRA_DECKS];
 static struct xz_shell_column extra_scroll[XZ_EXTRA_DECKS][WAVE_SCROLL_CAP], extra_overview[XZ_EXTRA_DECKS][WAVE_OVERVIEW];
-static struct xz_shell_beat extra_grid[XZ_EXTRA_DECKS][GRID_CAP];
+static struct xz_shell_beat extra_grid[XZ_EXTRA_DECKS][XZ_SHELL_GRID_CAP];
 static struct xz_shrt_extra_parts extra_parts[XZ_EXTRA_DECKS];
 static uint32_t extra_notice_seen;
 static struct xz_shrt_pair_seen pair_seen;
+static struct xz_shrt_key_hold key_hold;
 static void extra_reset(void) {
  memset(extra_seen,0,sizeof extra_seen);memset(extra_parts,0,sizeof extra_parts);memset(&extra,0,sizeof extra);
 }
@@ -3571,8 +3673,8 @@ static void extra_parts_of(int i, const struct xz_extra_deck *d) {
   p->scroll=extra_scroll[i];p->overview=extra_overview[i];p->span_ms=d->wave.span_ms;
   extra_seen[i].wave_valid=1;extra_seen[i].count=d->wave.count;extra_seen[i].span=d->wave.span_ms;extra_seen[i].normalization=d->wave.normalization;
  }
- /* A grid longer than the buffer is left out whole, as the native grid is. */
- int grid=(d->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_GRID))&&d->grid&&d->grid_count&&d->grid_count<=GRID_CAP;
+ /* anlz_extra.c reads no grid longer than the buffer. */
+ int grid=(d->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_GRID))&&d->grid&&d->grid_count&&d->grid_count<=XZ_SHELL_GRID_CAP;
  if(!grid){p->grid=NULL;p->grid_n=0;extra_seen[i].grid_valid=0;}
  else if(changed||!extra_seen[i].grid_valid||d->grid_count!=extra_seen[i].grid_count){
   for(uint32_t k=0;k<d->grid_count;k++)extra_grid[i][k]=(struct xz_shell_beat){d->grid[k].ms,d->grid[k].beat_in_bar};
@@ -3690,6 +3792,13 @@ static void extra_refresh_locked(uint32_t now) {
     possibly before native/model reads or a wait for the publisher. */
  uint32_t wall=now_ms(),mono=(uint32_t)(mono_us()/1000u);
  xz_shrt_extra_map(&model,&extra,extra_parts,wall,mono);
+ {
+  uint32_t track[XZ_SHELL_DECKS]={0};
+  for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++)if(loaded[d].known)track[d]=loaded[d].id;
+  for(int i=0;i<XZ_EXTRA_DECKS;i++)if(extra.deck[i].loaded)track[XZ_EXTRA_FIRST_DECK+i]=extra.deck[i].track_id;
+  xz_shrt_key_master(&key_hold,&model,track,mono);
+ }
+ deck_caps_locked();
  deck_view_route_locked(now,&route_status);
  /* 2 DECKS: a side switching deck says where it went, as the CLASSIC banner does. */
  const char *switched=xz_shrt_pair_notice(&pair_seen,&model,xz_deck_view_valid(xz_deck_layout_get()),mono);
@@ -4107,6 +4216,7 @@ static void refresh_locked(uint32_t now, const struct xz_shell_runtime_frame_inp
    engine[d].manual=(clock_ok&&clock.manual)||
     ((clock.observed&XZ_ARCADE_CLOCK_TRANSPORT)&&(clock.jog_touching||clock.requested_playing!=clock.effective_playing))||
     ((clock.observed&XZ_ARCADE_CLOCK_RAMP)&&clock.ramp_active);
+   input.platter_held=(clock.observed&XZ_ARCADE_CLOCK_PLATTER)&&clock.platter_held;
   }else xp_reset_position((unsigned)d);
   if(clock_ok){
    engine[d].ok=1;engine[d].position_frames=clock.position_frames;engine[d].position_ms=clock.position_ms;engine[d].speed=clock.speed;
@@ -4125,7 +4235,6 @@ static void refresh_locked(uint32_t now, const struct xz_shell_runtime_frame_inp
    input.known|=K(PLAYING);if(clock.phase_valid)input.known|=K(BAR_PHASE);
    sec.clock_reads++;
   }
-  if(grid_count[d]){input.grid=grid_cache[d];input.grid_count=grid_count[d];input.known|=K(GRID);}
   if(memory_count_cache[d]>=0){memcpy(input.memory_cue,memory_cache[d],sizeof input.memory_cue);input.memory_count=memory_count_cache[d];input.known|=K(MEMORY_CUES);}
   /* The loaded track's artist and artwork from the export of the stick it came from (the stat frame has none). */
   if(settled(&loaded[d])&&(loaded[d].device_kind==2||loaded[d].device_kind==3)&&usb[loaded[d].device_kind-2].lib){
@@ -4151,7 +4260,7 @@ static void refresh_locked(uint32_t now, const struct xz_shell_runtime_frame_inp
   {int stick=settled(&loaded[d])&&(loaded[d].device_kind==2||loaded[d].device_kind==3);
    int playing=(input.known&K(PLAYING))&&input.playing;
    if(xz_shrt_history_step(&played_history[d],playing,stick?(int)loaded[d].device_kind-1:0,stick?loaded[d].id:0,now)){
-    played_add(loaded[d].device_kind,loaded[d].id);dirty_flag=1;
+    played_add(loaded[d].device_kind,loaded[d].id);slots_dirty=1;dirty_flag=1;
     if(debug){char line[96];snprintf(line,sizeof line,"SHELL_PLAYED: deck %d track %u after %u ms of play",d+1,(unsigned)loaded[d].id,XZ_SHRT_HISTORY_MS);xz_log(line);}
    }}
   unsigned kind=loaded[d].known?loaded[d].device_kind:0;
@@ -4200,7 +4309,7 @@ static void refresh_locked(uint32_t now, const struct xz_shell_runtime_frame_inp
   memset(&model.deck[d].wave,0,sizeof model.deck[d].wave);memset(&model.deck[d].overview,0,sizeof model.deck[d].overview);memset(&model.deck[d].stems,0,sizeof model.deck[d].stems);
   model.deck[d].grid=NULL;model.deck[d].grid_count=0;
   model.deck[d].memory_count=0;memset(model.deck[d].memory_cue,0,sizeof model.deck[d].memory_cue);
-  wave_job[d].wanted++;wave_job[d].retry_at=0;wave_job[d].requested_us=mono_us();grid_count[d]=0;xz_wake_set(&wake);
+  wave_job[d].wanted++;wave_job[d].retry_at=0;wave_job[d].requested_us=mono_us();grid_set_locked(d,NULL,0);xz_wake_set(&wake);
   xp_reset_position((unsigned)d);memset(&motion[d],0,sizeof motion[d]);
  }
  /* Playhead. The position comes from the audio engine (native clock: the player's sample position and its
@@ -4225,9 +4334,20 @@ static void refresh_locked(uint32_t now, const struct xz_shell_runtime_frame_inp
    diff=(int32_t)((int64_t)engine[d].position_ms-ui_now);
    if(diff<ENGINE_AGREE_MS&&diff> -ENGINE_AGREE_MS){source_ms=(int32_t)engine[d].position_ms;source_at=engine[d].at_ms?engine[d].at_ms:1;rate=engine_rate;from_engine=1;}
   }
+  if(from_engine){
+   xz_shrt_jog_carry(&jog_view[d],&position[d],engine[d].observed_mono_us);
+   /* The player says when the platter stops the deck and when it lets go: the speed of that instant is known (none,
+      or the pitch speed with no ramp), two readings before it could be measured. */
+   double edge=k->playing?rate/1000000.:0;
+   int known=jog_view[d].count&&jog_view[d].playing!=!!k->playing&&!(k->playing&&engine[d].manual);
+   xz_shrt_jog_sample(&jog_view[d],(int64_t)engine[d].position_frames*1000000/44100,engine[d].observed_mono_us,known?&edge:NULL);
+   jog_view[d].playing=!!k->playing;
+  }else jog_view[d].count=0;
   /* A jog hold, scratch or brake moves the engine position at a speed other than the pitch speed: the
-     playhead then follows each engine reading with no extrapolation (and the model refreshes every frame). */
-  if((input_follow>>d&1u)||engine[d].manual){native_observed_position(d,k,source_ms,source_at,ui_ms);following|=1u<<d;}
+     playhead then follows each engine reading at the speed the readings show (jog_view, drawn below), the model
+     refreshes every frame, and this lasts until the deck runs at its pitch speed again (in a loop, whose jumps are no
+     speed, only as long as the hand does). */
+  if((input_follow>>d&1u)||engine[d].manual||(from_engine&&k->playing&&!((k->known&K(LOOP))&&k->loop.active)&&xz_shrt_jog_irregular(&jog_view[d],rate))){native_observed_position(d,k,source_ms,source_at,ui_ms);following|=1u<<d;}
   else if(!k->playing&&!from_engine&&position[d].valid&&ui_ms==position[d].read_ms){
    int64_t ms=(position[d].base_us+(position[d].base_us<0?-500:500))/1000;
    k->elapsed_ms=ms<INT32_MIN?INT32_MIN:ms>INT32_MAX?INT32_MAX:(int32_t)ms;k->elapsed_at_ms=(input_follow>>d&1u)?0:(position[d].base_at?position[d].base_at:1);
@@ -4310,7 +4430,8 @@ static void refresh_locked(uint32_t now, const struct xz_shell_runtime_frame_inp
  if(period<__atomic_load_n(&period_ms,__ATOMIC_RELAXED))dirty_flag=1; /* playback started: draw now */
  __atomic_store_n(&period_ms,period,__ATOMIC_RELAXED);
  refreshed=1;
- fill_slots_locked();
+ if(changed)slots_dirty=1;
+ fill_slots_impl_locked(0);
  last_refresh_ms=now;
  uint32_t took=(uint32_t)(now_us()-began);
  sec.refresh_us+=took;sec.refreshes++;if(took>sec.refresh_max)sec.refresh_max=took;
@@ -4361,6 +4482,31 @@ static int menu_render_frame_locked(uint16_t *pixels,size_t stride) {
  xz_l10n_frame(last_input.controller_locale);
  return xz_shell_render_frame(&shell,&model,pixels,stride)?1:-1;
 }
+/* A position already at the frame's instant: the renderer adds nothing. */
+static void draw_at(struct xz_shell_deck *k,double ms){k->elapsed_ms=(int32_t)ms;k->elapsed_fraction_ms=ms-k->elapsed_ms;k->elapsed_at_ms=0;}
+/* DECK 3/4 under the platter. Each touch and release starts a new generation whose speed is not known until its first
+   block is heard: the ordinary projection fell back to the anchor at once, waited there, and jumped ahead when the
+   speed came. The follower takes over at the touch and gives the lane back once it is
+   where the ordinary projection (*at, when projected) puts it. 0: draw the projection. */
+static int extra_jog_position(struct xz_shrt_jog *j,const struct xz_extra_deck *s,uint64_t target_us,int projected,double *at){
+ const struct xz_extra_timeline *t=&s->timeline;
+ int held=s->platter_contact||s->held_playing||(!s->playing&&!s->cue_play&&t->moving);
+ double us;uint64_t stamp;
+ double rate=t->moving&&(t->flags&XZ_EXTRA_TIMELINE_RATE)?t->rate_ppm/1000000.:0; /* measured on whole blocks: exact */
+ uint32_t stamp_ms=t->at_ms?t->at_ms:s->elapsed_at_ms;
+ stamp=(uint64_t)((int64_t)(target_us/1000u)+(int32_t)(stamp_ms-(uint32_t)(target_us/1000u)))*1000u+500u;
+ if(!xz_extra_project_display_us(s,stamp,&us))us=s->elapsed_ms;
+ if(stamp_ms)xz_shrt_jog_sample(j,(int64_t)(us*1000.),stamp,&rate);
+ if(!j->count)return 0;
+ if(!held&&!j->active){
+  j->shown=projected;j->shown_at=target_us;if(projected)j->shown_us=(int64_t)(*at*1000.);
+  return 0;
+ }
+ if(held)j->held_at=target_us;
+ double shown=xz_shrt_jog_step(j,target_us)/1000.;
+ if(!held&&projected&&target_us-j->held_at>XZ_SHRT_JOG_HOLD_US&&fabs(shown-*at)<1.){j->active=0;j->shown_us=(int64_t)(*at*1000.);return 0;}
+ *at=shown;return 1;
+}
 int xz_shell_runtime_frame(uint16_t *pixels, size_t stride, const struct xz_shell_runtime_frame_input *in) {
  if(!__atomic_load_n(&enabled,__ATOMIC_ACQUIRE)||!in||!pixels||stride<XZ_SHELL_WIDTH)return 0;
  uint64_t began_us=now_us();
@@ -4399,6 +4545,9 @@ int xz_shell_runtime_frame(uint16_t *pixels, size_t stride, const struct xz_shel
   uint32_t color=xz_band_palette_color(in->band_colors[i],0);
   display_changed|=model.wave_band_rgb[i]!=color;model.wave_band_rgb[i]=color;
  }
+ if(in->dj_known!=last_input.dj_known||in->dj_count!=last_input.dj_count||
+    (in->dj_known&&in->dj_count>0&&in->dj_count<=XZ_SHELL_RUNTIME_DJ&&
+     memcmp(in->dj,last_input.dj,(size_t)in->dj_count*sizeof(in->dj[0]))!=0))slots_dirty=1;
  last_input=*in;
 
  if(!enabled||!candidate(in->eligible,in->theme)){set_owns(0);goto done;}
@@ -4407,16 +4556,17 @@ int xz_shell_runtime_frame(uint16_t *pixels, size_t stride, const struct xz_shel
  int art_changed=art_rev!=__atomic_load_n(&shown_art_revision,__ATOMIC_ACQUIRE);
  uint32_t input_revision=__atomic_load_n(&native_input_revision,__ATOMIC_ACQUIRE);
  int input_changed=input_revision!=shown_native_input;
- int owned=owns_flag,due=dirty_flag||extra_changed||art_changed||input_changed||in->key_controls_open||key_overlay_changed||waveform_changed||display_changed||now-last_drawn_ms>=period_ms;
+ int owned=owns_flag,due=dirty_flag||slots_dirty||extra_changed||art_changed||input_changed||in->key_controls_open||key_overlay_changed||waveform_changed||display_changed||now-last_drawn_ms>=period_ms;
  if(owned&&!due){sec.skipped++;result=-1;goto done;}
- /* Off screen (handed off or yielding to a caution) the model still refreshes, at 10 Hz, to see the way back. */
- if(!owned&&refreshed&&now-last_refresh_ms<100u)goto done;
+ /* While handed off to stock, poll at 10 Hz to see the way back. When returning from MODS or a game
+    (not handed off), reclaim immediately on the first frame so no stock CLASSIC frame flashes through. */
+ if(!owned&&refreshed&&xz_shrt_handoff_yields(&handoff)&&!dirty_flag&&now-last_refresh_ms<100u)goto done;
  /* The model refreshes at most every XZ_SHRT_REFRESH_MS (the native reads cost more than a frame can
     spare); frames in between redraw the same model with a newer clock, and the renderer advances the
     playhead from elapsed_at_ms. */
  if(!owned||!refreshed||input_changed||follow_bits||now-last_refresh_ms>=XZ_SHRT_REFRESH_MS){
   uint64_t r0=now_us();refresh_locked(now,in);wf.refresh_us=(uint32_t)(now_us()-r0);
- }else if(extra_changed||art_changed||display_changed){
+ }else if(extra_changed||art_changed||display_changed||slots_dirty){
   if(extra_changed||art_changed){extra_refresh_locked(now);extra_source_look_locked();ram_only_locked();live_note_locked();}
   if(art_changed||display_changed){
    for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++){
@@ -4434,8 +4584,8 @@ int xz_shell_runtime_frame(uint16_t *pixels, size_t stride, const struct xz_shel
      }
     }
    }
-   fill_slots_locked();
   }
+  if(art_changed||display_changed||slots_dirty)fill_slots_impl_locked(art_changed||slots_dirty||xz_shell_screen(&shell)!=XZ_SHELL_PLAY);
   uint32_t period=xz_shrt_frame_period_ms(xz_shell_screen(&shell),xz_shrt_moving_decks(&model)!=0),motion=xz_shell_motion_ms(&shell,&model);
   __atomic_store_n(&period_ms,motion&&motion<period?motion:period,__ATOMIC_RELAXED);
  }
@@ -4501,6 +4651,10 @@ int xz_shell_runtime_frame(uint16_t *pixels, size_t stride, const struct xz_shel
  uint64_t native_target_us=native_target_valid&&target_lead_us>=0&&target_lead_us<100000?target_mono+(uint64_t)target_lead_us:0;
  for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++){
   struct xz_shrt_position *p=&position[d];struct xz_shell_deck *k=&model.deck[d];
+  if((follow_bits>>d&1u)&&native_target_us&&jog_view[d].count){
+   draw_at(k,xz_shrt_jog_step(&jog_view[d],native_target_us)/1000.);p->display.valid=0;continue;
+  }
+  xz_shrt_jog_release(&jog_view[d],p,native_target_us);
   if((native_target_valid||p->display.valid)&&!engine[d].manual&&p->native_seen&&k->playing&&p->native_rate>0){
    int64_t us=native_target_valid?xz_shrt_native_display_step(p,native_target):p->display.shown_us;
    k->elapsed_ms=(int32_t)(us/1000);k->elapsed_fraction_ms=us/1000.-k->elapsed_ms;k->elapsed_at_ms=model.clock_ms;k->playback_projection_age_ms=XZ_SHELL_TIMELINE_EXTRAPOLATE_MS;
@@ -4513,8 +4667,12 @@ int xz_shell_runtime_frame(uint16_t *pixels, size_t stride, const struct xz_shel
  if(native_target_us&&!extra_draw_old(model.clock_ms))for(int i=0;i<XZ_EXTRA_DECKS&&XZ_EXTRA_FIRST_DECK+i<model.deck_count;i++){
   struct xz_shell_deck *k=&model.deck[XZ_EXTRA_FIRST_DECK+i];const struct xz_extra_deck *s=&extra.deck[i];
   double at;
-  if(!(k->known&K(LOADED))||!k->loaded||!(s->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_TIMELINE))||
-     !xz_extra_project_display_us(s,native_target_us,&at))continue;
+  if(!(k->known&K(LOADED))||!k->loaded||!(s->known&XZ_EXTRA_KNOWN(XZ_EXTRA_F_TIMELINE))){
+   memset(&jog_view[XZ_EXTRA_FIRST_DECK+i],0,sizeof *jog_view);continue;
+  }
+  int projected=xz_extra_project_display_us(s,native_target_us,&at);
+  if(extra_jog_position(&jog_view[XZ_EXTRA_FIRST_DECK+i],s,native_target_us,projected,&at)){draw_at(k,at);k->known|=K(ELAPSED);continue;}
+  if(!projected)continue;
   k->elapsed_ms=(int32_t)at;k->elapsed_fraction_ms=at-k->elapsed_ms;k->known|=K(ELAPSED);
   k->elapsed_at_ms=model.clock_ms?model.clock_ms:1;k->playback_projection_age_ms=XZ_SHELL_TIMELINE_EXTRAPOLATE_MS;
  }
@@ -4578,6 +4736,19 @@ static void hold_tick_locked(uint32_t now, int owns) {
    char line[120];
    snprintf(line,sizeof line,"SHELL_KEY: code=0x%x phase=hold source=timer after=%ums owns=%d screen=%s",
     k->code,(unsigned)xz_shrt_hold_ms(k->code),owns,xz_shell_screen_name(xz_shell_screen(&shell)));
+   xz_log(line);
+  }
+ }
+ if(xz_shrt_push_due(&push_state,now)){
+  if(owns){
+   struct xz_shell_event e={XZ_SHELL_ENCODER_HOLD,0,0,0,XZ_SHELL_KEY_COUNT,-1};
+   push_input=1;deliver_locked(&e,now);push_input=0;xz_mods_shell_proof_v1.encoder_events++;
+  }
+  xz_mods_shell_proof_v1.timed_holds++;
+  if(key_log_allowed(now)){
+   char line[120];
+   snprintf(line,sizeof line,"SHELL_KEY: code=0x4207 phase=hold source=timer after=%ums owns=%d screen=%s",
+    (unsigned)XZ_SHRT_PUSH_HOLD_MS,owns,xz_shell_screen_name(xz_shell_screen(&shell)));
    xz_log(line);
   }
  }
@@ -4759,10 +4930,13 @@ int xz_shell_runtime_selector_push(int eligible, int theme, int phase) {
   uint32_t now=now_ms();
   hold_tick_locked(now,owns);
   int kind=xz_shrt_push_event(&push_state,phase);
+  if(phase==XZ_PUSH_DOWN)xz_shrt_push_press(&push_state,now);
   if(kind>=0){
    struct xz_shell_event e={(enum xz_shell_event_kind)kind,0,0,0,XZ_SHELL_KEY_COUNT,-1};
    push_input=1;deliver_locked(&e,now);push_input=0;xz_mods_shell_proof_v1.encoder_events++;
   }
+ }else if(phase==XZ_PUSH_UP||phase==XZ_PUSH_UP_HELD){
+  memset(&push_state,0,sizeof push_state);
  }
  pthread_mutex_unlock(&mutex);
  return owns;
@@ -4800,6 +4974,8 @@ int xz_shell_runtime_show_utility(void) {
  lock_as("show_utility");
  int ok=storage!=NULL;
  if(ok){
+  if(refreshed)fill_slots_locked();
+  else slots_dirty=1;
   xz_shell_mods_show(&shell,&model,0);
   ok=xz_shell_screen(&shell)==XZ_SHELL_UTILITY;
   if(ok){
@@ -4887,10 +5063,43 @@ static const char *load_reason(int rc) {
  return rc==LOAD_OK?"posted":rc==LOAD_GUARD?"code_guard":rc==LOAD_NOT_POSTED?"native_returned_0":
   rc==LOAD_STATE_UNREADABLE?"deck_state_unreadable":rc==LOAD_DECK_LOADING?"deck_loading":rc==LOAD_SOURCE_CHANGED?"source_changed":"unknown";
 }
+#define LOAD_FENCE_MS 250u
+#define ENGINE_LOAD_WAIT_MS 4000u
+static struct { int active; uint32_t at_ms, id, before_id; uint8_t kind; } load_fence[XZ_SHELL_NATIVE_DECKS];
+static uint32_t engine_busy_since[XZ_SHELL_NATIVE_DECKS];
+static void load_fence_arm_locked(int d, uint32_t id, uint32_t before_id, uint8_t kind, uint32_t now) {
+ if((unsigned)d>=XZ_SHELL_NATIVE_DECKS)return;
+ load_fence[d].active=1;load_fence[d].at_ms=now;load_fence[d].id=id;load_fence[d].before_id=before_id;load_fence[d].kind=kind;
+}
+/* Covers the mailbox transit between 0x135728 posting 0x40e and Total_MainTASK setting stTotalWk[d].state = 7. */
+static int load_fence_busy_locked(int d, uint32_t now) {
+ if((unsigned)d>=XZ_SHELL_NATIVE_DECKS||!load_fence[d].active)return 0;
+ if((uint32_t)(now-load_fence[d].at_ms)>=LOAD_FENCE_MS){load_fence[d].active=0;return 0;}
+ struct loaded l=read_loaded(d);
+ if(!l.known)return 1;
+ if(l.state==7||l.state==9||l.state==2){load_fence[d].active=0;return 1;}
+ if(load_fence[d].id!=load_fence[d].before_id&&settled(&l)&&l.id==load_fence[d].id&&l.device_kind==load_fence[d].kind){
+  load_fence[d].active=0;return 0;
+ }
+ return 1;
+}
+/* Stock's TotalMainIf_XdjLoadMusic (0x9d434) increments stTotalWk[deck]+0x1660 and writes the target music_id to
+   +0x1664..+0x166b; db::DbIF::play_history (0xfcc10) zeroes +0x1660 when UiMain finishes PlayEngine's
+   LoadResultHandler and posts 0x7d2 (compare Pub_Total_GetMusicMaxTime_mSec 0xa90a4). */
+static int deck_engine_loading_locked(int d, uint32_t now) {
+ uint32_t wk,ins,cnt,id_lo;
+ if((unsigned)d>=XZ_SHELL_NATIVE_DECKS||!word(0x9d570u,&wk)||wk!=TOTAL_WK||!word(0x9d45cu,&ins)||ins!=0xe301c660u||
+    !word(TOTAL_WK+0x1660u+(uint32_t)d*0x60u,&cnt)||!word(TOTAL_WK+0x1668u+(uint32_t)d*0x60u,&id_lo)||!cnt||!id_lo){
+  if((unsigned)d<XZ_SHELL_NATIVE_DECKS)engine_busy_since[d]=0;
+  return 0;
+ }
+ if(!engine_busy_since[d])engine_busy_since[d]=now?now:1u;
+ return (uint32_t)(now-engine_busy_since[d])<ENGINE_LOAD_WAIT_MS;
+}
 static int load_refused(const struct xz_shrt_command *c) {
  uint32_t state;
  if(!word(TOTAL_WK+0x1610u+(uint32_t)c->deck*0x60u,&state))return LOAD_STATE_UNREADABLE;
- return state==7||state==9?LOAD_DECK_LOADING:LOAD_OK;
+ return state==7||state==9||state==2?LOAD_DECK_LOADING:LOAD_OK;
 }
 /* Debug only: the raw LOAD LOCK setting (id 0x60), read in bulk, for the SHELL_COMMAND line. The shell
    does not act on it any more; stock's receiver applies LOAD LOCK itself. UINT32_MAX = unreadable. */
@@ -4950,8 +5159,20 @@ static int run_command(const struct xz_shrt_command *c,struct native_sync_load_b
      a kind 3/4 load as a duplicate (stTotalWk deck +0x166c, Total_MainLoadMessageProc 0xbf260), and the deck then
      starts at the master's position, playing, with SYNC on (fb1125/controls issue 1). */
   unsigned char id[8]={0,c->device_kind,1,0};memcpy(id+4,&c->track_id,4);
-  lock_as("tick");*boundary=native_sync_load_before_locked(c->deck);pthread_mutex_unlock(&mutex);
-  return ((int(*)(int,void *,int))(uintptr_t)0x135728)(c->deck,id,2)?LOAD_OK:LOAD_NOT_POSTED;
+  lock_as("tick");
+  uint32_t t=now_ms();
+  if(load_fence_busy_locked(c->deck,t)||deck_engine_loading_locked(c->deck,t)){pthread_mutex_unlock(&mutex);return LOAD_DECK_LOADING;}
+  struct loaded was=read_loaded(c->deck);
+  *boundary=native_sync_load_before_locked(c->deck);
+  pthread_mutex_unlock(&mutex);
+  if(xz_classic_load_track_search)xz_classic_load_track_search(c->deck,c->device_kind,c->track_id,(c->value&XZ_SHRT_LOAD_TS)!=0,t);
+  int posted=((int(*)(int,void *,int))(uintptr_t)0x135728)(c->deck,id,2);
+  if(posted){
+   lock_as("tick");load_fence_arm_locked(c->deck,c->track_id,was.known?was.id:0,c->device_kind,now_ms());pthread_mutex_unlock(&mutex);
+   return LOAD_OK;
+  }
+  if(xz_classic_load_track_search&&(c->value&XZ_SHRT_LOAD_TS))xz_classic_load_track_search(c->deck,0,0,0,now_ms());
+  return LOAD_NOT_POSTED;
  }
  default:return -1;
  }
@@ -5065,26 +5286,33 @@ static void cue_seek_step(uint32_t now) {
 #else
 #define TS_STEP_TICKS ((int32_t)(6480/8)) /* stock playengine::JogPulse JOG_MAX_COUNT; build.py passes the same */
 #endif
-/* valid: the deck holds (or is loading) the track this list gave it; only a settled different track clears it. */
-static struct { struct xz_extra_order *order; uint32_t index, track, from, asked_ms; int slot, valid; } ts_list[XZ_SHELL_NATIVE_DECKS];
+/* valid: the deck holds (or is loading) the track this list gave it; only a settled different track clears it.
+   from: the track the deck still shows until stock starts the load, from_row its row (TS_NO_ROW: not from this list). */
+#define TS_NO_ROW UINT32_MAX
+static struct { struct xz_extra_order *order; uint32_t index, track, from, from_row, asked_ms; int slot, valid; } ts_list[XZ_SHELL_NATIVE_DECKS];
 static struct xz_shrt_ts_deck ts_deck[XZ_SHELL_NATIVE_DECKS];
 /* Counters for the bench (op 31 deck page): keys seen, jog turns seen, jog turns used, loads asked. */
 static uint32_t ts_count[XZ_SHELL_NATIVE_DECKS][4];
+static int ts_playing[XZ_SHELL_NATIVE_DECKS]; /* the deck played when TRACK SEARCH was pressed */
 static uint32_t ts_held_mask; /* atomic: a side with TRACK SEARCH held over MODERN's list takes its jog */
+static uint32_t ts_touch_mask; /* atomic: platter top (0x4306) pressed while TRACK SEARCH was held over MODERN's list */
 static struct { int pending; uint32_t track, until; } ts_play[XZ_SHELL_NATIVE_DECKS];
-static struct { int pending, playing, slot, posted; uint32_t id, posted_ms, posted_id; } ts_post[XZ_SHELL_NATIVE_DECKS];
+static struct { int pending, playing, slot, posted; uint32_t id, posted_ms, posted_id, posted_row; } ts_post[XZ_SHELL_NATIVE_DECKS];
 static void ts_forget_locked(int d) { xz_extra_order_release(ts_list[d].order);memset(&ts_list[d],0,sizeof ts_list[d]); }
 /* A MODERN LOAD to DECK 1/2 from a list: keep that list (the order the worker built for it) for TRACK SEARCH. */
 static void ts_remember_locked(int d, const struct xz_shell_action *a) {
  if(d<0||d>=XZ_SHELL_NATIVE_DECKS)return;
+ memset(&ts_post[d],0,sizeof ts_post[d]);ts_post[d].posted_row=TS_NO_ROW;
+ __atomic_store_n(&ts_play[d].pending,0,__ATOMIC_RELEASE);
  ts_forget_locked(d);
  if(browse_source<0)return;
  struct list_slot *ls=&lists[shown_list(NULL)];
  uint32_t row=a->value>0?(uint32_t)a->value-1:UINT32_MAX;
- if(ls->built!=ls->wanted||ls->source!=browse_source||
+ if(!(ls->built==ls->wanted||ls->keep_shown)||ls->source!=browse_source||
     !xz_extra_order_matches(ls->order,browse_source+1,usb[browse_source].generation,row,(uint32_t)a->id))return;
  xz_extra_order_retain(ls->order);
  {struct loaded was=read_loaded(d);ts_list[d].from=settled(&was)?was.id:0;ts_list[d].asked_ms=now_ms();}
+ ts_list[d].from_row=ts_post[d].posted_row=TS_NO_ROW;
  ts_list[d].order=ls->order;ts_list[d].index=row;ts_list[d].track=(uint32_t)a->id;ts_list[d].slot=browse_source;ts_list[d].valid=1;
 }
 static uint32_t ts_row_id(const void *ctx, uint32_t row) { return xz_extra_order_id(ctx,row); }
@@ -5098,10 +5326,39 @@ static void ts_view_locked(int d, struct xz_shrt_ts_list *l) {
  /* A deck still loading keeps the last answer: right after a step (or stock's own back-to-start reload) the next
     press or jog turn must still move through the list (unit, 2026-11-25: back twice and held + jog failed). */
  /* Until stock starts a load asked for (3 s), the deck still shows the track it is leaving. */
- int leaving=ts_list[d].from&&now.id==ts_list[d].from&&(uint32_t)(now_ms()-ts_list[d].asked_ms)<3000u;
- if(settled(&now)&&!leaving)ts_list[d].valid=now.id==ts_list[d].track&&now.device_kind==(uint8_t)(slot+2);
+ int leaving=ts_post[d].pending||(ts_list[d].from&&now.id==ts_list[d].from&&(uint32_t)(now_ms()-ts_list[d].asked_ms)<3000u);
+ uint32_t row=ts_list[d].index;
+ if(settled(&now)&&!leaving){
+  /* Stock refused the load (LOAD LOCK on a playing deck), or has not come to it: the deck still holds the row it had, so
+     the list goes on from there. The row asked for is kept, in case it still comes. */
+  int stays=now.id!=ts_list[d].track&&now.id==ts_list[d].from&&ts_list[d].from_row!=TS_NO_ROW;
+  if(stays)row=ts_list[d].from_row;
+  ts_list[d].valid=(stays||now.id==ts_list[d].track)&&now.device_kind==(uint8_t)(slot+2);
+ }
  if(!ts_list[d].valid)return;
- l->known=1;l->index=ts_list[d].index;l->count=xz_extra_order_count(o);l->id=ts_row_id;l->ctx=o;
+ l->known=1;l->index=row;l->count=xz_extra_order_count(o);l->id=ts_row_id;l->ctx=o;
+}
+/* mutex held. The deck plays, or will once the track TRACK SEARCH loaded is in. */
+static int ts_deck_playing(int d) {
+ return ((model.deck[d].known&K(PLAYING))&&model.deck[d].playing)||__atomic_load_n(&ts_play[d].pending,__ATOMIC_ACQUIRE);
+}
+/* Stock's own TRACK SEARCH is at work on the deck: its key is down or not yet read as up (PnlCom_RcvTrackSearch's record,
+   0x2249590 + deck*84: +8 the back key, +32 the state), or its task still loads the current track again (0x2229ac8 +
+   deck*32). It refuses a load by id until then (shell_runtime.h xz_shrt_ts_*). The two addresses are read from the literals
+   of the functions that decide it; on other code this says no, and the load goes out as before. */
+#define TS_STOCK_WAIT_MS 2000u /* a load is posted anyway after this, for stock to answer */
+static int ts_stock_busy(int d) {
+ uint32_t panel,task,back,state,queued=0,sent=0,run;
+ if(!word(0xc7e44u,&panel)||panel!=0x2249590u||!word(0xa9518u,&task)||task!=0x2229ac8u)return 0;
+ (void)word(panel+(uint32_t)d*84u+36u,&queued);
+ (void)word(panel+(uint32_t)d*84u+40u,&sent);
+ return word(panel+(uint32_t)d*84u+8u,&back)&&word(panel+(uint32_t)d*84u+32u,&state)&&word(task+(uint32_t)d*32u,&run)&&
+  (back||state||queued||sent||run);
+}
+static int ts_deck_loading_locked(int d, uint32_t now) {
+ struct loaded on=read_loaded(d);
+ return ts_post[d].pending||(on.known&&(on.state==7||on.state==9||on.state==2))||
+  load_fence_busy_locked(d,now)||deck_engine_loading_locked(d,now);
 }
 static void ts_act_locked(int d, const struct xz_shrt_ts_out *o, uint32_t now) {
  char text[40];
@@ -5113,36 +5370,70 @@ static void ts_act_locked(int d, const struct xz_shrt_ts_out *o, uint32_t now) {
   uint32_t id=xz_extra_order_id(ts_list[d].order,o->row);int slot=ts_list[d].slot;
   if(!id||slot<0||slot>1||!usb[slot].generation)return;
   /* As stock's TRACK SEARCH: a playing deck plays the new track, a paused one waits at its cue (AUTO CUE). */
-  int playing=(model.deck[d].known&K(PLAYING))&&model.deck[d].playing;
+  struct loaded on=read_loaded(d);
+  int playing=ts_deck_playing(d)||(!settled(&on)&&ts_playing[d]); /* a loading deck shows no play state */
   /* The load itself goes out from the owner tick once the deck is not loading (ts_post_locked): MODERN's LOAD
      refuses a loading deck, so a second step right after the first was lost (unit, r108: TRACK SEARCH held + jog
      stopped one row short). Only the latest target is kept; the steps in between never load. */
-  if(!ts_post[d].pending)ts_post[d].playing=playing;
+  int passed=ts_post[d].pending;
+  if(!passed)ts_post[d].playing=playing;
   ts_post[d].pending=1;ts_post[d].id=id;ts_post[d].slot=slot;
-  ts_list[d].from=ts_list[d].track;ts_list[d].asked_ms=now;
+  __atomic_store_n(&ts_play[d].pending,0,__ATOMIC_RELEASE); /* the track passed on the way does not start first */
+  /* What the deck shows until stock starts this load: the track it holds, or the one it is still loading. */
+  if(!settled(&on)||(on.id==ts_list[d].track&&!passed)){ts_list[d].from=ts_list[d].track;ts_list[d].from_row=ts_list[d].index;}
+  else if(on.id!=ts_list[d].from){ts_list[d].from=on.id;ts_list[d].from_row=TS_NO_ROW;}
+  ts_list[d].asked_ms=now;
   ts_list[d].index=o->row;ts_list[d].track=id;ts_list[d].valid=1;
  }
 }
 int xz_shell_runtime_track_search(uint16_t code, unsigned channel, unsigned op, int32_t delta) {
  if(!__atomic_load_n(&enabled,__ATOMIC_ACQUIRE)||channel<1||channel>2)return 0;
  int d=(int)channel-1;
+ if(code==0x4306){
+  /* Stock's Player::touchJog (0x6bef0) ignores platter-top scratch while m_isTrackSearching is set. Here stock does
+     not know TRACK SEARCH is held (forward was swallowed, back was released at the first turn), so a platter touch
+     begun during the hold is swallowed with its release and never brakes the playing deck. */
+  if(op>3)return 0;
+  uint32_t bit=1u<<d;
+  if(op==0){
+   if(!(__atomic_load_n(&ts_held_mask,__ATOMIC_ACQUIRE)&bit))return 0;
+   lock_as("track_search");
+   struct xz_shrt_ts_list l;ts_view_locked(d,&l);
+   int swallow=ts_deck[d].held&&l.known;
+   if(swallow)__atomic_or_fetch(&ts_touch_mask,bit,__ATOMIC_ACQ_REL);
+   pthread_mutex_unlock(&mutex);
+   return swallow;
+  }
+  if(!(__atomic_load_n(&ts_touch_mask,__ATOMIC_ACQUIRE)&bit))return 0;
+  if(op>=2)__atomic_and_fetch(&ts_touch_mask,~bit,__ATOMIC_ACQ_REL);
+  return 1;
+ }
  if(code==0x4305){if(op!=4||!delta||!(__atomic_load_n(&ts_held_mask,__ATOMIC_ACQUIRE)&(1u<<d)))return 0;}
  else if(code!=0x4212&&code!=0x4213)return 0;
  uint32_t now=now_ms();
  lock_as("track_search");
  struct xz_shrt_ts_list l;ts_view_locked(d,&l);
- struct xz_shrt_ts_out o={0,XZ_SHRT_TS_NONE,0};
+ struct xz_shrt_ts_out o={0,XZ_SHRT_TS_NONE,0,0};
  ts_count[d][code==0x4305?1:0]++;
- if(code==0x4305)o=xz_shrt_ts_jog(&ts_deck[d],&l,delta,TS_STEP_TICKS,now);
- if(code==0x4305&&o.swallow)ts_count[d][2]++;
- else if(op==1)o.swallow=ts_deck[d].swallowed;          /* a hold follows its press */
- else o=xz_shrt_ts_key(&ts_deck[d],&l,code==0x4212,op==0,now);
- if(ts_deck[d].held&&l.known)__atomic_or_fetch(&ts_held_mask,1u<<d,__ATOMIC_ACQ_REL);
+ if(code==0x4305){                                      /* never a key: a turn over no list must not end the hold */
+  o=xz_shrt_ts_jog(&ts_deck[d],&l,delta,TS_STEP_TICKS,now);ts_count[d][2]+=(uint32_t)o.swallow;
+ }else if(op==1)o.swallow=ts_deck[d].swallowed;          /* a hold follows its press */
+ else{
+  if(op==0){
+   ts_playing[d]=ts_deck_playing(d);
+   /* A press starts from the row the deck holds; the one stock did not load is given up. */
+   if(l.known&&l.index!=ts_list[d].index){ts_list[d].index=l.index;ts_list[d].track=ts_list[d].from;}
+  }
+  o=xz_shrt_ts_key(&ts_deck[d],&l,code==0x4212,op==0,now);
+  if(op==0&&ts_deck[d].held&&!o.swallow&&ts_deck_loading_locked(d,now))ts_deck[d].swallowed=o.swallow=1;
+ }
+ /* Held over the list until the key is up: a moment without a list (a load on its way) must not end it. */
+ if(ts_deck[d].held)__atomic_or_fetch(&ts_held_mask,1u<<d,__ATOMIC_ACQ_REL);
  else __atomic_and_fetch(&ts_held_mask,~(1u<<d),__ATOMIC_ACQ_REL);
  ts_act_locked(d,&o,now);
  if(o.act!=XZ_SHRT_TS_NONE)dirty_flag=1;
  pthread_mutex_unlock(&mutex);
- return o.swallow;
+ return o.release?XZ_SHELL_TS_TAKEN_RELEASE:o.swallow;
 }
 /* Owner tick, mutex held: the row the jog rested on loads. */
 static void ts_tick_locked(uint32_t now) {
@@ -5157,7 +5448,9 @@ static void ts_tick_locked(uint32_t now) {
    struct loaded l=read_loaded(d);
    if(!settled(&l)||l.id!=ts_post[d].posted_id)continue;
   }
-  if(!word(TOTAL_WK+0x1610u+(uint32_t)d*0x60u,&state)||state==7||state==9)continue;
+  if(!word(TOTAL_WK+0x1610u+(uint32_t)d*0x60u,&state)||state==7||state==9||state==2)continue;
+  if(load_fence_busy_locked(d,now)||deck_engine_loading_locked(d,now))continue;
+  if((uint32_t)(now-ts_list[d].asked_ms)<TS_STOCK_WAIT_MS&&ts_stock_busy(d))continue;
   int slot=ts_post[d].slot;
   if(slot<0||slot>1||!usb[slot].generation){ts_post[d].pending=0;continue;}
   /* A file of a stick listed by folder: its header first (the worker reads it), then the post. */
@@ -5165,10 +5458,13 @@ static void ts_tick_locked(uint32_t now) {
   /* A row only in Device Library Plus goes to stock's database seam first, as MODERN's LOAD does. */
   if(xz_shlib_is_plus_id(ts_post[d].id)&&plus_offer_locked(slot,ts_post[d].id)){ts_post[d].pending=0;notice_locked(now,plus_refusal(slot));continue;}
   struct xz_shrt_command c={XZ_SHRT_CMD_LOAD,d,0,ts_post[d].id,(uint8_t)(slot+2),now,usb[slot].generation};
+  c.value|=XZ_SHRT_LOAD_TS;
   queue_command(&c);ts_count[d][3]++;
   ts_list[d].asked_ms=now;
   ts_play[d].pending=ts_post[d].playing;ts_play[d].track=ts_post[d].id;ts_play[d].until=now+15000u;
-  ts_post[d].pending=0;ts_post[d].posted=1;ts_post[d].posted_ms=now;ts_post[d].posted_id=ts_post[d].id;
+  /* The deck shows the track passed on the way until stock starts this load. */
+  {struct loaded on=read_loaded(d);if(settled(&on)&&ts_post[d].posted&&on.id==ts_post[d].posted_id){ts_list[d].from=on.id;ts_list[d].from_row=ts_post[d].posted_row;}}
+  ts_post[d].pending=0;ts_post[d].posted=1;ts_post[d].posted_ms=now;ts_post[d].posted_id=ts_post[d].id;ts_post[d].posted_row=ts_list[d].index;
  }
 }
 /* Owner tick, without the mutex: a deck that was playing plays the track TRACK SEARCH loaded, once it is in. */
@@ -5301,9 +5597,28 @@ static void history_tick(uint32_t now) {
  }
 }
 #include "bench_adapter.h"
+static void cancel_deferred_native_locked(void) {
+ struct xz_shrt_command drop;
+ while(xz_shrt_queue_pop(&queue,&drop)){}
+ for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++){
+  dup_wait[d].armed=0;
+  memset(&ts_deck[d],0,sizeof ts_deck[d]);
+  ts_post[d].pending=ts_post[d].posted=0;
+  __atomic_store_n(&ts_play[d].pending,0,__ATOMIC_RELEASE);
+  __atomic_store_n(&cue_seek[d].pending,0,__ATOMIC_RELEASE);
+  fload[d].pending=load_check[d].pending=load_again[d].pending=0;
+  load_fence[d].active=0;engine_busy_since[d]=0;
+ }
+ __atomic_store_n(&ts_held_mask,0u,__ATOMIC_RELEASE);
+ __atomic_store_n(&ts_touch_mask,0u,__ATOMIC_RELEASE);
+}
 void xz_shell_runtime_owner_tick(void) {
  SYO_INC(OWNER_TICK);
- if(!__atomic_load_n(&enabled,__ATOMIC_ACQUIRE)){SYO_INC(OWNER_DISABLED);SYO_REC(OWNER,2,0,0,0);return;}
+ int off=xz_mods_is_off&&xz_mods_is_off();
+ if(!__atomic_load_n(&enabled,__ATOMIC_ACQUIRE)||off){
+  if(off&&!pthread_mutex_trylock(&mutex)){cancel_deferred_native_locked();pthread_mutex_unlock(&mutex);}
+  SYO_INC(OWNER_DISABLED);SYO_REC(OWNER,2,0,0,0);return;
+ }
  SYO_INC(OWNER_ENABLED);
  if(xz_bench_control_tick&&__atomic_load_n(&bench_gate,__ATOMIC_SEQ_CST)){
   __atomic_add_fetch(&bench_active,1u,__ATOMIC_SEQ_CST);
@@ -5336,12 +5651,12 @@ void xz_shell_runtime_owner_tick(void) {
    struct xz_shrt_command c={XZ_SHRT_CMD_DUPLICATE,d,0,0,0,now,0};queue_command(&c);
   }
  }
- struct { int due,tries,attempt;uint32_t id,before,generation;uint8_t kind; } due_checks[XZ_SHELL_NATIVE_DECKS];
+ struct { int due,tries,attempt,ts;uint32_t id,before,generation;uint8_t kind; } due_checks[XZ_SHELL_NATIVE_DECKS];
  memset(due_checks,0,sizeof due_checks);
  for(int k=0;k<XZ_SHELL_NATIVE_DECKS;k++){
   if(load_check[k].pending&&(int32_t)(now-load_check[k].at)>=0){
    due_checks[k].due=1;due_checks[k].id=load_check[k].id;due_checks[k].before=load_check[k].before;due_checks[k].kind=load_check[k].device_kind;
-   due_checks[k].tries=load_check[k].tries;due_checks[k].attempt=load_check[k].attempt;due_checks[k].generation=load_check[k].generation;
+   due_checks[k].tries=load_check[k].tries;due_checks[k].attempt=load_check[k].attempt;due_checks[k].ts=load_check[k].ts;due_checks[k].generation=load_check[k].generation;
    load_check[k].pending=0;
   }
   if(load_again[k].pending&&(int32_t)(now-load_again[k].at)>=0){
@@ -5381,8 +5696,8 @@ void xz_shell_runtime_owner_tick(void) {
   if(c->kind==XZ_SHRT_CMD_LOAD&&!rc){
    load_check[c->deck].pending=1;load_check[c->deck].id=c->track_id;load_check[c->deck].device_kind=c->device_kind;
    load_check[c->deck].before=before.known?before.id:UINT32_MAX;load_check[c->deck].at=now_ms()+1000u;load_check[c->deck].tries=0;
-   load_check[c->deck].attempt=(int)c->value;load_check[c->deck].generation=c->media_generation;
-   if(!c->value)load_again[c->deck].pending=0;   /* the DJ chose again */
+   load_check[c->deck].attempt=(int)(c->value&~XZ_SHRT_LOAD_TS);load_check[c->deck].ts=(int)(c->value&XZ_SHRT_LOAD_TS);load_check[c->deck].generation=c->media_generation;
+   if(!(c->value&~XZ_SHRT_LOAD_TS))load_again[c->deck].pending=0;   /* the DJ chose again */
    /* The worker reads the new track's wave while the deck loads it. */
    if(c->device_kind==2||c->device_kind==3){
     hint[c->deck].pending=1;hint[c->deck].slot=c->device_kind-2;hint[c->deck].id=c->track_id;hint[c->deck].posted_us=mono_us();
@@ -5392,6 +5707,14 @@ void xz_shell_runtime_owner_tick(void) {
   }else if(c->kind==XZ_SHRT_CMD_UTILITY){
    if(rc){util.set_fails++;notice_locked(now_ms(),XZ_SHUT_NOTE_FIRMWARE);}else util.sets++;
    util.poll_now=1;
+  }else if(c->kind==XZ_SHRT_CMD_LOAD&&rc==LOAD_DECK_LOADING&&(c->value&XZ_SHRT_LOAD_TS)){
+   if(ts_post[c->deck].posted&&ts_post[c->deck].posted_id==c->track_id){
+    ts_post[c->deck].posted=0;
+    if(!ts_post[c->deck].pending){
+     ts_post[c->deck].pending=1;
+     __atomic_store_n(&ts_play[c->deck].pending,0,__ATOMIC_RELEASE);
+    }
+   }
   }else if(c->kind==XZ_SHRT_CMD_LOAD){
    char text[48];
    snprintf(text,sizeof text,rc==LOAD_DECK_LOADING?"DECK %d IS STILL LOADING":"DECK %d DID NOT ACCEPT THE LOAD",c->deck+1);
@@ -5416,7 +5739,7 @@ void xz_shell_runtime_owner_tick(void) {
   }
  }
  for(int check_deck=0;check_deck<XZ_SHELL_NATIVE_DECKS;check_deck++)if(due_checks[check_deck].due){
-  int check_tries=due_checks[check_deck].tries,check_attempt=due_checks[check_deck].attempt;
+  int check_tries=due_checks[check_deck].tries,check_attempt=due_checks[check_deck].attempt,check_ts=due_checks[check_deck].ts;
   uint32_t check_id=due_checks[check_deck].id,check_before=due_checks[check_deck].before,check_generation=due_checks[check_deck].generation;
   uint8_t check_kind=due_checks[check_deck].kind;
   /* The LOAD request is asynchronous: report what the deck holds a second later. */
@@ -5434,13 +5757,13 @@ void xz_shell_runtime_owner_tick(void) {
    /* Still loading: look again in a second. */
    load_check[check_deck].pending=1;load_check[check_deck].id=check_id;load_check[check_deck].device_kind=check_kind;
    load_check[check_deck].before=check_before;load_check[check_deck].at=now_ms()+1000u;load_check[check_deck].tries=check_tries+1;
-   load_check[check_deck].attempt=check_attempt;load_check[check_deck].generation=check_generation;
+   load_check[check_deck].attempt=check_attempt;load_check[check_deck].ts=check_ts;load_check[check_deck].generation=check_generation;
   }else if(!match&&check_kind>=2&&check_kind<=3&&usb[check_kind-2].lib&&usb[check_kind-2].generation==check_generation&&
            usb_mounted_ms[check_kind-2]&&(uint32_t)(now_ms()-usb_mounted_ms[check_kind-2])<LOAD_STARTING_MS&&
            (!l.known||!l.id||l.state==6||l.state==1)&&check_attempt<LOAD_STARTING_TRIES&&!load_check[check_deck].pending){
    /* The stock player is still starting this USB and dropped the request: ask again shortly. */
    load_again[check_deck].pending=1;load_again[check_deck].at=now_ms()+LOAD_AGAIN_MS;
-   load_again[check_deck].command=(struct xz_shrt_command){XZ_SHRT_CMD_LOAD,check_deck,check_attempt+1,check_id,check_kind,0,check_generation};
+   load_again[check_deck].command=(struct xz_shrt_command){XZ_SHRT_CMD_LOAD,check_deck,(check_attempt+1)|check_ts,check_id,check_kind,0,check_generation};
    if(!check_attempt){char text[48];snprintf(text,sizeof text,"USB STARTING / DECK %d LOADS WHEN READY",check_deck+1);notice_locked(now_ms(),text);}
   }else if(!match){
    char text[48];snprintf(text,sizeof text,"DECK %d DID NOT LOAD THE TRACK",check_deck+1);notice_locked(now_ms(),text);
@@ -5464,7 +5787,7 @@ int xz_shell_runtime_start(void) { pthread_mutex_lock(&lifecycle);int rc=start_l
 void xz_shell_runtime_stop(void) { pthread_mutex_lock(&lifecycle);stop_locked();pthread_mutex_unlock(&lifecycle); }
 int xz_shell_runtime_follow_interface(int modern) {
  __atomic_store_n(&interface_modern,!!modern,__ATOMIC_RELEASE);
- if(!modern){pthread_mutex_lock(&mutex);set_owns(0);pthread_mutex_unlock(&mutex);}
+ if(!modern){pthread_mutex_lock(&mutex);memset(&push_state,0,sizeof push_state);set_owns(0);pthread_mutex_unlock(&mutex);}
  /* The shared control worker must keep media incarnations current in CLASSIC too. Drawing still
   * depends on candidate(eligible,theme). No wave request is needed by the native clock publisher. */
  return __atomic_load_n(&enabled,__ATOMIC_ACQUIRE)?0:xz_shell_runtime_start();
@@ -5479,10 +5802,12 @@ static int start_locked(void) {
  if(!storage){xz_log("FLAGSHIP shell unavailable: no memory for the model");return -1;}
  xz_shell_init(&shell);key_setup_browser=0;note_menu_locked();look_publish_locked();
  display_input_known=0;wave_color_explicit=0;
- memset(&model,0,sizeof model);startup_track_seen=0;model.startup_idle=1;memset(&handoff,0,sizeof handoff);memset(&queue,0,sizeof queue);
+ memset(&model,0,sizeof model);startup_track_seen=0;model.startup_idle=1;slots_ready=0;slots_dirty=0;memset(&handoff,0,sizeof handoff);memset(&queue,0,sizeof queue);
  model.deck_count=XZ_SHELL_NATIVE_DECKS;extra_reset();memset(&cable,0,sizeof cable);
  memset(position,0,sizeof position);memset(motion,0,sizeof motion);memset(&caution_state,0,sizeof caution_state);
- memset(&load_check,0,sizeof load_check);ui_requests=0;ui_requests_at=0;menu_passed=0;menu_inert=0;notice_pending=0;notice_text[0]=0;
+ memset(&load_check,0,sizeof load_check);memset(&contacts,0,sizeof contacts);memset(&push_state,0,sizeof push_state);ui_requests=0;ui_requests_at=0;menu_passed=0;menu_inert=0;notice_pending=0;notice_text[0]=0;
+ memset(ts_deck,0,sizeof ts_deck);memset(ts_post,0,sizeof ts_post);memset(ts_play,0,sizeof ts_play);__atomic_store_n(&ts_held_mask,0u,__ATOMIC_RELEASE);__atomic_store_n(&ts_touch_mask,0u,__ATOMIC_RELEASE);
+ memset(load_fence,0,sizeof load_fence);memset(engine_busy_since,0,sizeof engine_busy_since);
 
  for(int k=0;k<L_COUNT;k++)list_reset(&lists[k],k);
  ui_action_count=0;stock_key_pending=-1;push_input=0;
@@ -5516,16 +5841,20 @@ static void stop_locked(void) {
  openers_stop();
  if(art_ctx&&xz_shart_destroy){xz_shart_destroy(art_ctx);art_ctx=NULL;}
  pthread_mutex_lock(&mutex);
+ memset(&contacts,0,sizeof contacts);memset(&push_state,0,sizeof push_state);
  set_owns(0);native_sync_clear();
  model.browse=NULL;model.source=NULL;model.info=NULL;model.settings_screen=NULL;model.mods=NULL;model.my_settings=NULL;model.help=NULL;
  for(int k=0;k<L_COUNT;k++){retire_list(lists[k].result);xz_extra_order_release(lists[k].order);lists[k].order=NULL;lists[k].result=NULL;}
  for(int i=0;i<2;i++){if(usb[i].lib&&retired.libs<4)retired.lib[retired.libs++]=usb[i].lib;usb[i].lib=NULL;}
- for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++){free_wave(d);prefetch_drop(d);}
+ for(int i=0;i<2;i++){free(refs[i].list);refs[i].list=NULL;refs[i].n=0;} /* model.browse is gone: nothing points at them */
+ for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++){ts_forget_locked(d);free_wave(d);prefetch_drop(d);grid_set_locked(d,NULL,0);}
+ __atomic_store_n(&ts_held_mask,0u,__ATOMIC_RELEASE);__atomic_store_n(&ts_touch_mask,0u,__ATOMIC_RELEASE);
+ void *grids=grid_retired;grid_retired=NULL;
  for(int i=0;i<2;i++)analysis_drop(i); /* the worker has stopped: nothing else uses them */
- free(storage);storage=NULL;refreshed=0;
+ free(storage);storage=NULL;refreshed=0;slots_ready=0;slots_dirty=0;
  xz_mods_shell_proof_v1.enabled=0;
  pthread_mutex_unlock(&mutex);
- drain_retired();
+ grids_free(grids);drain_retired();
 }
 
 int xz_shell_runtime_screen(void) {

@@ -224,6 +224,15 @@ static void test_play_states(void) {
  assert(send(&u,&m,XZ_SHELL_TOUCH_DOWN,ov.x+ov.w/2,ov.y+ov.h/2,0)==1&&out[0].kind==XZ_SHELL_ACT_SEEK);
  send(&u,&m,XZ_SHELL_TOUCH_UP,0,0,0);
  m.deck[0].playing=1;
+ /* A playing DECK 1/2 held by the platter in VINYL mode stays playing in stock's engine, and stock searches it under
+    LOCK (manual p.63); letting go locks it again, also in the middle of a drag. */
+ u.notice=NULL;m.deck[0].platter_held=1;
+ assert(!sh_needle_locked(&m,&m.deck[0]));
+ assert(send(&u,&m,XZ_SHELL_TOUCH_DOWN,ov.x+ov.w/2,ov.y+ov.h/2,0)==1&&out[0].kind==XZ_SHELL_ACT_SEEK&&out[0].deck==0&&!u.notice);
+ assert(send(&u,&m,XZ_SHELL_TOUCH_MOVE,ov.x+ov.w/3,ov.y+ov.h/2,0)==1&&out[0].kind==XZ_SHELL_ACT_SEEK);
+ m.deck[0].platter_held=0;
+ assert(send(&u,&m,XZ_SHELL_TOUCH_MOVE,ov.x+ov.w/4,ov.y+ov.h/2,0)==0);
+ send(&u,&m,XZ_SHELL_TOUCH_UP,0,0,0);
  /* Grid mode: RESET, SNAP, SHIFT on the active deck's lane. */
  send(&u,&m,XZ_SHELL_ENCODER_HOLD,0,0,0);assert(u.grid_mode);
  render(&u,&m,pixels);

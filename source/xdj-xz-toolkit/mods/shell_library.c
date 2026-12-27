@@ -747,13 +747,13 @@ static int keep(const struct xz_shlib *L, uint32_t id, const struct xz_shlib_fil
  const struct xz_shlib_track *t=xz_shlib_track(L,id);
  if(!t)return 0;
  if((f->bpm_min_x100||f->bpm_max_x100)&&((int32_t)t->bpm_x100<f->bpm_min_x100||(f->bpm_max_x100&&(int32_t)t->bpm_x100>f->bpm_max_x100)))return 0;
- if(f->rating_min&&t->rating<f->rating_min)return 0;
+ if(f->rating_min&&(f->rating_exact?t->rating!=f->rating_min:t->rating<f->rating_min))return 0;
  if(f->my_tag_count>0){
   int hits=0,n=f->my_tag_count>XZ_SHLIB_FILTER_TAGS?XZ_SHLIB_FILTER_TAGS:f->my_tag_count;
   for(int i=0;i<n;i++)hits+=xz_shlib_track_has_tag(L,id,f->my_tags[i]);
   if(f->my_tags_any?!hits:hits<n)return 0;
  }
- if(f->colors&&(!t->color_id||!((f->colors>>(t->color_id-1u))&1u)))return 0;
+ if(f->colors&&(!t->color_id||t->color_id>32||!((f->colors>>(t->color_id-1u))&1u)))return 0;
  if(f->master_key[0]){
   enum xz_shell_key_match m=xz_shell_key_match(xz_shlib_text(L,t->key),f->master_key);
   if(m!=XZ_SHELL_KEY_MATCH_GREEN&&m!=XZ_SHELL_KEY_MATCH_AMBER)return 0;
@@ -889,6 +889,10 @@ int xz_shlib_playlist_is_folder(const struct xz_shlib *L, uint32_t id) {
 const char *xz_shlib_playlist_name(const struct xz_shlib *L, uint32_t id) {
  const struct node *n=L?find_node(L->playlists,L->playlist_count,id):NULL;
  return n?xz_shlib_text(L,n->name):"";
+}
+int xz_shlib_playlist_refs_most(const struct xz_shlib *L, const struct xz_shpl_set *edits) {
+ uint64_t n=(uint64_t)(L?L->playlist_count:0)+(edits?edits->n:0);
+ return n>INT32_MAX/256?INT32_MAX/256:(int)n; /* a block of these always fits a 32-bit size */
 }
 int xz_shlib_playlist_refs(struct xz_shlib *L, const struct xz_shpl_set *edits, struct xz_shlib_playlist_ref *out, int capacity) {
  int n=0;

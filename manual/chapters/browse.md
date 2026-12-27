@@ -24,7 +24,7 @@ The TRACK category of USB1, sorted by title, with PREVIEW on and a row touched.
 8 @ 230,131 Played | A green note marks a track you have played.
 9 @ 630,212 On a deck | A blue number says the track is loaded on that deck.
 10 @ 600,306 LOAD | Appears on the row you touched. Tap 1 or 2 to load the track on that deck.
-11 @ 785,306 Key colour | Green or amber means the key mixes with the master deck's key.
+11 @ 785,306 Key colour | A row lit green mixes with the master deck's key. An amber key would mix, but it is out of tune with the master.
 12 @ 110,418 Deck strip | Both decks' time, overview, tempo, key and BPM stay in view while you browse.
 ```
 
@@ -63,6 +63,24 @@ modern:browse-deck2-not-loaded Deck 2 empty in the deck strip
 
 The preview column starts hidden. One tap on **PREVIEW** shows it, and XZ Mods remembers your choice on the USB (`browse_preview`). PREVIEW is touch only.
 
+### Tracks that mix with the master deck {modern}
+
+Rows light up green when the track mixes with the key the master deck plays now: a green edge, a green background and a green key. Track lists, playlists, the tag list and search results all do it.
+
+| Master plays | Green rows |
+|---|---|
+| 8A (Am) | 8A (Am), 7A (Dm), 9A (Em) and 8B (C) |
+| 12B (E) | 12B (E), 11B (A), 1B (B) and 12A (Dbm) |
+
+- The rule is the same key, one step either way on the key wheel, or the relative major or minor. It works the same whether your keys are written as numbers or as letters.
+- Any deck can be the master, decks 3 and 4 included. The list follows when the master moves to another deck, or when its key changes with a new track, a key shift or the tempo with MASTER TEMPO off.
+- An amber key would mix, but the master is more than 25 cents off its tuning. The row is not lit.
+- The highlighted row stays blue and keeps the green edge.
+- The row lights with the KEY column hidden too.
+- Nothing lights without a master deck, or when the master's track or the listed track has no key.
+
+**KEY MATCH COLOURS** in **SCREEN** turns this on and off. It is on by default.
+
 ### Loading a track {modern}
 
 There are three ways to load the highlighted track:
@@ -86,6 +104,14 @@ modern:browse-touched-load-off Loading not available on this list: the row highl
 modern:browse-touched-load-off-notice SELECT A TRACK, THEN PRESS LOAD
 ```
 
+### Stepping through the list from the deck {modern}
+
+[[TRACK SEARCH]] follows the list a track was loaded from. Forward loads the next track. Back returns to the start of the track, and back twice quickly loads the previous one.
+
+To go further, hold [[TRACK SEARCH]] in either direction and turn the jog. Each eighth of a turn moves one track, and a notice counts along, such as **TRACK 5 OF 48**. Stop turning for a moment, or let go of the button, and the deck loads the track you stopped on. The tracks you passed are not loaded.
+
+A playing deck 1 or 2 plays the new track as soon as it is loaded, and a paused one waits at its cue. Decks 3 and 4 follow [AUTO CUE](four-decks#what-decks-3-and-4-can-do). [[TRACK SEARCH]] works while a deck plays even when **LOAD LOCK** is on, as on the player.
+
 ### INFO panel {modern}
 
 Press [[INFO]] or tap **INFO** to open a panel with the highlighted track's details beside the list. The list narrows to make room. Tracks with exported artwork on the USB also show album cover thumbnails in MODERN track lists, the INFO panel, the INFO screen and play deck headers, unless **ALBUM ARTWORK** is set to **HIDE** in MODERN UTILITY (**DISPLAY (LCD)**).
@@ -95,8 +121,8 @@ Press [[INFO]] or tap **INFO** to open a panel with the highlighted track's deta
 
 ```gallery {modern}
 modern:browse-info The INFO panel: BPM, KEY, TIME, RATING, COLOR, PLAYED and ON DECK
-modern:r5-browse-info-panel The INFO panel opened with [[INFO]] while keys are colour coded
-modern:r5-browse-traffic-keys Keys coloured against deck 1's Fm
+modern:r5-browse-info-panel The INFO panel opened with [[INFO]] while matching rows are lit
+modern:r5-browse-traffic-keys Rows lit green against deck 1's Fm
 ```
 
 ### Sort, columns and the track menu {modern}
@@ -128,7 +154,7 @@ modern:parity-history-menu HISTORY: ADD ALL TO TAG LIST, DELETE HISTORY and DELE
 
 ### Filter {modern}
 
-Tap **FILTER**, or hold [[TRACK FILTER]] for a second, to set the filters and narrow the list without leaving it. Press [[TRACK FILTER]] to turn the filter off and on again: the filters you set stay. Each USB keeps its own filters while it stays in. The filters stay on while you move between categories, and a chip in the header says which are on.
+Tap **FILTER**, or hold [[TRACK FILTER]] for a second, to set the filters and narrow the list without leaving it. Press [[TRACK FILTER]] to turn the filter off and on again: the filters you set stay. While the panel is open, [[TRACK FILTER]] closes it. Each USB keeps its own filters while it stays in. The filters stay on while you move between categories, and the header shows a chip for each one that is on.
 
 ```nav filter Filter {modern}
 ```
@@ -137,15 +163,19 @@ Tap **FILTER**, or hold [[TRACK FILTER]] for a second, to set the filters and na
 |---|---|
 | BPM | Tracks within a range of the master deck's BPM, for example MASTER ±6 |
 | MATCH MASTER KEY | Tracks whose key mixes with the master deck's key |
-| AT LEAST | Tracks rated at least that many stars |
+| CHOSEN KEY | Tracks whose key mixes with a key you pick, with no master deck needed. Push the rotary selector, turn it to the key, and push again. **OFF** is between the last key and the first. It replaces MATCH MASTER KEY |
+| AT LEAST | Tracks rated at least that many stars. Tick **ONLY THIS RATING** for tracks with exactly that many, as the player's own filter does. The row then reads **EXACTLY** |
 | COLOR | Tracks with any of the colours you tick |
 | MY TAG | Tracks with the MY TAGs you tick. **ALL TAGS** keeps tracks that carry every one, **ANY TAG** tracks that carry at least one. The tags come from your DJ software: tag tracks there and export again |
 
-**CLEAR ALL FILTERS** in the panel, or a tap on the chip, turns every filter off. Filters that compare with the master deck need one. Without it you see **NO MASTER DECK: BPM FILTER OFF** or **NO MASTER KEY: KEY FILTER OFF**.
+Tap a chip to turn that filter off and keep the others. When there is no room for every chip, the last one counts the rest, for example **+1**, and opens the panel. **CLEAR ALL FILTERS** in the panel turns every filter off.
+
+The master deck can be any of the four decks. Its BPM and key are read when you change a filter, turn the filter on, or open the panel. Filters that compare with the master deck need one. Without it you see **NO MASTER DECK: BPM FILTER OFF** or **NO MASTER KEY: KEY FILTER OFF**.
 
 ```gallery {modern}
 modern:r5-browse-filter-panel TRACK FILTER with BPM, key, rating and colour filters on
-modern:r5-browse-filter-chip The filter chip in the header. Tap it to clear every filter
+modern:r5-browse-filter-chosen A BPM range, a chosen key and an exact rating
+modern:r5-browse-filter-chip One chip for each filter in the header. Tap a chip to turn that filter off
 ```
 
 ### Search {modern}
@@ -196,7 +226,7 @@ Tap **PLAYLIST** in the BROWSE category rail, or on the SHORTCUT screen, to open
 | NEW PLAYLIST | Makes a playlist in the folder that is open. Type its name on the keyboard |
 | RENAME | Renames the highlighted playlist |
 | DELETE | Deletes the highlighted playlist. Push again to confirm |
-| ADD TO PLAYLIST | Adds the highlighted track to a playlist you pick |
+| ADD TO PLAYLIST | Adds the highlighted track to a playlist you pick. Every playlist on the USB is listed |
 | REMOVE FROM PLAYLIST | Takes the highlighted track out of the playlist |
 | MOVE TRACK | Picks up a track. Turn the encoder to move it, push to drop it |
 
@@ -377,7 +407,7 @@ You can also set the conditions in your DJ software before you export. The playe
 | Setting | MODS | What it does | Default |
 |---|---|---|---|
 | `browse_preview` | PREVIEW tile in MODERN browse | Shows the preview waveform column in MODERN browse | Hidden |
-| `browse_traffic` | **SCREEN**, KEY MATCH COLOURS | Colours keys that mix with the master deck's key, in both interfaces | On |
+| `browse_traffic` | **SCREEN**, KEY MATCH COLOURS | Colours keys that mix with the master deck's key, in both interfaces, and lights their rows in MODERN | On |
 | `browse_key_prefix` | **SCREEN**, KEY BEFORE TITLE | Puts the key first in each CLASSIC browse row | On |
 | `browse_1`, `browse_2`, `browse_3` | none | The three fields in each CLASSIC browse row, in order. Each is TITLE, ARTIST, KEY or BPM | TITLE, KEY, BPM |
 | `modern_browse_columns` | COLUMNS in the MODERN [[MENU]] panel | The columns of the MODERN track list. TITLE always shows | Automatic |

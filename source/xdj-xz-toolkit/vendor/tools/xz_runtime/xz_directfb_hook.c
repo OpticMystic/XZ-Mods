@@ -12,6 +12,7 @@
 #include <linux/fb.h>
 #include <pthread.h>
 #include "../../../mods/xz_mutex.h"
+#include "../../../mods/xz_wake.h"
 #include <sched.h>
 #include <stdarg.h>
 #include <sys/ioctl.h>
@@ -150,8 +151,23 @@ static void stock_frame_pace(void) {
 }
 /* Pacing above only runs when the stock thread draws a frame. If it loops through its event dispatch without
  * drawing (for example while it waits on a device removal), this gives the core 1 ms in every 20 ms so kernel
- * work for that core still runs. The runtime calls it from the stock event hook. */
+ * work for that core still runs. The runtime calls it from the stock event hook.
+ * Only active while the overlay owns the screen: in Classic mode gui_task already yields on stock flips,
+ * so injecting usleep(1000) every 20 ms here only adds lag to Classic UI rendering. */
+static int overlay_is_active(void);
+static uint32_t dp_state_atomic;
+static struct xz_wake overlay_wake;
+static uint32_t overlay_wake_seen;
+static void overlay_wake_threads(void) {
+    xz_wake_set(&overlay_wake);
+}
+static void overlay_wait_quiesce(unsigned ms) {
+    uint32_t ticket = xz_wake_ticket(&overlay_wake);
+    if (xz_display_threads_quiesce(overlay_is_active(), (int)__atomic_load_n(&dp_state_atomic, __ATOMIC_ACQUIRE)))
+        xz_wake_wait(&overlay_wake, ticket, ms);
+}
 void xz_stock_breath(void) {
+    if (!overlay_is_active()) return;
     if (!__atomic_load_n(&stock_frame_floor_us, __ATOMIC_ACQUIRE)) return;
     uint64_t now = monotonic_us();
     if (now >= stock_rested_us && now - stock_rested_us < 20000u) return;
@@ -583,9 +599,12 @@ ssize_t write(int fd, const void *buffer, size_t count) {
     return original_write(fd, buffer, count);
 }
 
+static volatile uint32_t vsync_fb_pan_epoch;
+
 int ioctl(int fd, unsigned long request, ...) {
     va_list args;
     void *argument;
+    int rc;
     if (!original_ioctl) original_ioctl = (IoctlFn)dlsym(RTLD_NEXT, "ioctl");
     va_start(args, request);
     argument = va_arg(args, void *);
@@ -615,7 +634,11 @@ int ioctl(int fd, unsigned long request, ...) {
     if (vsync_fb_fd >= 0 && fd != vsync_fb_fd && ((request >> 8) & 0xfful) == (unsigned long)'F') {
         __atomic_add_fetch(&xz_vsync_diag_v1[11], 1u, __ATOMIC_RELAXED);
     }
-    return original_ioctl(fd, request, argument);
+    rc = original_ioctl(fd, request, argument);
+    if (rc == 0 && (request == FBIOPAN_DISPLAY || request == FBIOPUT_VSCREENINFO)) {
+        __atomic_add_fetch(&vsync_fb_pan_epoch, 1u, __ATOMIC_RELEASE);
+    }
+    return rc;
 }
 
 static void write_runtime_stats_if_due(void) {
@@ -736,6 +759,7 @@ static void publish_filmstrip_content(void) {
 static void mark_overlay_activity(void) {
     uint32_t stamp = wallclock_ms();
     last_activity_ms = stamp ? stamp : 1u;
+    overlay_wake_threads();
 }
 
 static int vj_overlay_is_active(void) {
@@ -835,7 +859,7 @@ static const uint8_t *composite_for_present(struct preparation_budget *budget, u
     if (mods_render && mods_full_frame && mods_full_frame()) {
         if (budget) budget->render_calls++;
         if (render_mods(mods_present_frame, 800, 480, 800)) return (const uint8_t *)mods_present_frame;
-        if (dp_render_request.token || mods_panel_visible()) return NULL;
+        if (dp_render_request.token || mods_panel_visible() || !vj_overlay_is_active()) return NULL;
     }
     if(dp_render_request.token)return NULL;
     /* Restore from RAW before current overlays, clearing moved/expired pixels.
@@ -1123,6 +1147,15 @@ static void *vsync_waiter(void *argument) {
         if(requested!=__atomic_load_n(&dp_waiter_applied,__ATOMIC_ACQUIRE)){
             __atomic_store_n(&dp_waiter_applied,dp_set_cpu(requested)?requested:UINT32_MAX,__ATOMIC_RELEASE);
         }
+        if (xz_display_threads_quiesce(overlay_is_active(), (int)__atomic_load_n(&dp_state_atomic, __ATOMIC_ACQUIRE))) {
+            /* Classic owns the screen: stay out of MXCFB_WAIT_FOR_VSYNC so kernel fb_info->lock is
+             * 100% free for Classic gui_task flips. Keep vsync_state (VSYNC_LOCKED) so re-entering
+             * MODERN locks onto the very next hardware blank without re-probing. */
+            last = 0;
+            last_mono = 0;
+            overlay_wait_quiesce(20u);
+            continue;
+        }
         /* The kernel holds the framebuffer's lock for the whole of this ioctl. Sitting in it back to back kept
          * the lock about 97% of the time, and this thread took it again before a waiter could run: a stock
          * flip from the interface thread (same core, lower priority) then never got it. Seen on the unit: one
@@ -1234,6 +1267,7 @@ static void vsync_start(int fd) {
  * next blank), in gettimeofday microseconds. 0 while the presenter has no timeline yet. */
 __attribute__((visibility("default"))) uint64_t xz_receiver_next_present_us_v1(void) {
     if(dp_render_request.token)return dp_render_request.target_wall_us;
+    if(xz_display_threads_quiesce(overlay_is_active(), (int)__atomic_load_n(&dp_state_atomic, __ATOMIC_ACQUIRE))) return 0;
     uint64_t query_begin = xz_pt_capture ? xz_pt_mono() : 0;
     uint32_t target_sequence = 0, target_period = 0;
     uint64_t now = monotonic_us(), at = 0;
@@ -1243,7 +1277,7 @@ __attribute__((visibility("default"))) uint64_t xz_receiver_next_present_us_v1(v
         at = vsync_last_us;
         target_sequence = vsync_sequence; target_period = (uint32_t)period;
         pthread_mutex_unlock(&vsync_mutex);
-        if (at) while (at <= now) { at += period; target_sequence++; }
+        at = xz_next_present_project(at, now, period, &target_sequence);
     } else {
         at = timer_next_us;
         if (at && at < now) at = now;
@@ -1258,6 +1292,10 @@ static uint64_t presenter_last_blank_us;     /* presenter only: wall timestamp o
 static uint64_t presenter_last_blank_mono_us;/* presenter only: mono timestamp of last presented logical blank */
 static uint32_t presenter_flywheel_run;      /* presenter only: consecutive missed-IRQ flywheel bridges */
 static int dp_state;
+static inline void dp_set_state(int s) {
+    dp_state = s;
+    __atomic_store_n(&dp_state_atomic, (uint32_t)s, __ATOMIC_RELEASE);
+}
 static void presenter_wait(uint64_t *deadline_us) {
     dp_blank.valid=0;
     xz_pt_wait_entry();
@@ -1445,6 +1483,13 @@ static void *framebuffer_presenter(void *unused) {
         log_line("ERROR framebuffer presenter mmap failed");
         return NULL;
     }
+    uint8_t *scanout = mapping;
+    if ((uint64_t)var.xoffset * 2u + 1600u <= (uint64_t)fix.line_length &&
+        ((uint64_t)var.yoffset + 480u) * (uint64_t)fix.line_length <= (uint64_t)fix.smem_len) {
+        scanout = mapping + (size_t)var.yoffset * (size_t)fix.line_length + (size_t)var.xoffset * 2u;
+    }
+    int was_overlay = 0;
+    uint32_t seen_pan_epoch = __atomic_load_n(&vsync_fb_pan_epoch, __ATOMIC_ACQUIRE);
     log_line("FRAMEBUFFER_BG_SCANOUT_PRESENTER_STARTED target_hz=60 mode=800x480x1");
     __atomic_store_n(&overlay_file_enabled, access("/tmp/xz_overlay_enabled", F_OK) == 0, __ATOMIC_RELEASE);
     if (xz_frame_copy_initialize()) log_line("FRAME_COPY_LIBC_READY aligned RGB565 buffer");
@@ -1463,13 +1508,45 @@ static void *framebuffer_presenter(void *unused) {
     uint64_t prepare_total = 0, prepare_max = 0, raw_total = 0, raw_max = 0;
     unsigned budget_samples = 0, copy_samples = 0, compose_samples = 0, render_attempts = 0, raw_patches = 0;
     for (;;) {
+        if (xz_display_threads_quiesce(overlay_is_active(), dp_state)) {
+            was_overlay = 0;
+            prepared = NULL;
+            deadline_us = 0;
+            presenter_last_blank_us = 0;
+            presenter_last_blank_mono_us = 0;
+            presenter_flywheel_run = 0;
+            xz_pt_cancel();
+            write_runtime_stats_if_due();
+            overlay_wait_quiesce(20u);
+            continue;
+        }
         if(dp_state){xz_pt_enabled=0;xz_pt_capture=0;xz_pt_cancel();__atomic_store_n(&xz_present_timing_control_v1[2],0u,__ATOMIC_RELEASE);}
         else xz_pt_begin();
         presenter_wait(&deadline_us);
         int overlay_enabled = overlay_is_active();
+        if (!overlay_enabled) {
+            was_overlay = 0;
+        } else {
+            uint32_t pan_epoch = __atomic_load_n(&vsync_fb_pan_epoch, __ATOMIC_ACQUIRE);
+            if (!was_overlay || pan_epoch != seen_pan_epoch) {
+                struct fb_var_screeninfo cur_var;
+                int vrc = original_ioctl ? original_ioctl(fd, FBIOGET_VSCREENINFO, &cur_var)
+                                         : ioctl(fd, FBIOGET_VSCREENINFO, &cur_var);
+                if (vrc == 0) {
+                    var = cur_var;
+                    if ((uint64_t)var.xoffset * 2u + 1600u <= (uint64_t)fix.line_length &&
+                        ((uint64_t)var.yoffset + 480u) * (uint64_t)fix.line_length <= (uint64_t)fix.smem_len)
+                        scanout = mapping + (size_t)var.yoffset * (size_t)fix.line_length + (size_t)var.xoffset * 2u;
+                    else
+                        scanout = mapping;
+                }
+                seen_pan_epoch = pan_epoch;
+                was_overlay = 1;
+            }
+        }
         if(dp_state){
             prepared=NULL;
-            if(dp_state==1)dp_consume(mapping,fix.line_length,overlay_enabled,&presented_sequence);
+            if(dp_state==1)dp_consume(scanout,fix.line_length,overlay_enabled,&presented_sequence);
             if(dp_state==2)dp_drain();
             write_runtime_stats_if_due();
             continue;
@@ -1499,7 +1576,7 @@ static void *framebuffer_presenter(void *unused) {
                 last_present_started = started;
                 xz_pt_copy_begin(sequence, fix.line_length == 1600u);
                 uint64_t copy_start = monotonic_us();
-                xz_frame_copy_present(mapping, fix.line_length, prepared);
+                xz_frame_copy_present(scanout, fix.line_length, prepared);
                 uint64_t copy_us = monotonic_us() - copy_start;
                 xz_pt_copy_end();
                 copy_total += copy_us; copy_samples++;
@@ -1644,6 +1721,8 @@ static DFBResult hooked_primary_flip(
 ) {
     capture_mods_native(thiz);
     int overlay_enabled = overlay_is_active();
+    uint32_t prev_overlay = __atomic_exchange_n(&overlay_wake_seen, (uint32_t)(overlay_enabled != 0), __ATOMIC_ACQ_REL);
+    if (overlay_enabled && !prev_overlay) overlay_wake_threads();
     int mods_drawn;
     DFBResult result;
     int native_primary = diagnostic_primary_active(overlay_enabled);

@@ -69,13 +69,20 @@ static void letter(struct xz_canvas c,int x,int y,const struct xz_font_glyph *g,
  if(left+cols>c.width)cols=c.width-left;
  if(top+rows>c.height)rows=c.height-top;
  uint16_t solid=rgb(color);
+ unsigned cr=(color>>16)&255,cg=(color>>8)&255,cb=color&255;
  for(int row=first_row;row<rows;row++){
   const unsigned char *coverage=&xz_font_coverage[g->offset+(unsigned)row*g->width];
-  uint16_t *line=&c.p[(size_t)(top+row)*c.stride+(size_t)left];
+  uint16_t *line=&c.p[(size_t)(top+row)*c.stride+(size_t)(left+first_col)];
   for(int col=first_col;col<cols;col++){
    unsigned a=coverage[col];
    if(!a)continue;
-   if(a>=255)line[col]=solid;else blend_pixel(&line[col],color,a);
+   uint16_t *dst=&line[col-first_col];
+   if(a>=255){*dst=solid;continue;}
+   unsigned old=*dst,inv=255u-a;
+   unsigned r=div255(expand5[(old>>11)&31]*inv+cr*a+127u);
+   unsigned gg=div255(expand6[(old>>5)&63]*inv+cg*a+127u);
+   unsigned b=div255(expand5[old&31]*inv+cb*a+127u);
+   *dst=rgb((r<<16)|(gg<<8)|b);
   }
  }
 }
