@@ -40,6 +40,10 @@ MUTANTS = {
     'load_lock': ('shell_runtime.c', 'c.value|=XZ_SHRT_LOAD_TS;', ''),
     'platter': ('shell_runtime.c', 'if(code==0x4306){', 'if(0&&code==0x4306){'),
     'keep_shown': ('shell_runtime.c', '!(ls->built==ls->wanted||ls->keep_shown)', 'ls->built!=ls->wanted'),
+    'settle_spin': ('shell_runtime_core.c', 'if(delta&&d->pending)d->at=now;', ''),
+    'panel_sent': ('shell_runtime.c', '(back||state||queued||sent||run);', '(back||state||run);'),
+    'engine_tail': ('shell_runtime.c', '||deck_engine_loading_locked(d,now))continue;', '||0)continue;'),
+    'back_loading': ('shell_runtime.c', 'if(op==0&&ts_deck[d].held&&!o.swallow&&ts_deck_loading_locked(d,now))ts_deck[d].swallowed=o.swallow=1;', ''),
 }
 
 
