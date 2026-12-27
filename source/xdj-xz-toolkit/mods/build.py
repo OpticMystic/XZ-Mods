@@ -267,6 +267,8 @@ def inspect(path: pathlib.Path) -> dict:
             if tags.get("DT_RELCOUNT", 0) and tags.get("DT_JMPREL"):
                 if tags.get("DT_REL", 0) + tags.get("DT_RELSZ", 0) != tags["DT_JMPREL"]:
                     raise ValueError("XZ glibc 2.13 needs contiguous REL and PLT relocation tables")
+        # Static TLS is paid by every thread of the player (mods/xz_draw_slots.h; tests/verify_thread_storage.py).
+        thread_local_bytes = sum(s["p_memsz"] for s in elf.iter_segments() if s["p_type"] == "PT_TLS")
         nodelete = bool(dynamic and any(tag.entry.d_tag == "DT_FLAGS_1" and tag.entry.d_val & 8
                                        for tag in dynamic.iter_tags()))
         if elf["e_type"] == "ET_DYN" and not nodelete:
@@ -278,7 +280,7 @@ def inspect(path: pathlib.Path) -> dict:
                    if s.name and s["st_shndx"] == "SHN_UNDEF"]
         return {"architecture": "ARM32 soft-float ABI", "libraries": libraries,
                 "symbol_versions": sorted(versions), "imports": sorted(imports),
-                "nodelete": nodelete, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+                "nodelete": nodelete, "thread_local_bytes": thread_local_bytes, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
 
 
 def main() -> None:

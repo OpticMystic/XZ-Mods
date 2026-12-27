@@ -1,9 +1,13 @@
 /* SPDX-License-Identifier: MIT */
 #include "native_wave.h"
 #include "wave_viewport.h"
+#include "../xz_draw_slots.h"
 #include <string.h>
 
-static _Thread_local uint16_t rows[XZ_NATIVE_WAVE_ROWS_PIXELS];
+/* The stem rows of one frame, per drawing thread (xz_draw_slots.h). */
+struct wave_rows {uint16_t pixels[XZ_NATIVE_WAVE_ROWS_PIXELS];};
+XZ_DRAW_SLOT_POOL(struct wave_rows,wave_rows)
+void xz_native_wave_prepare(void){wave_rows_prepare(1);}
 
 int xz_native_wave_scene_valid(const struct xz_native_wave_scene *s) {
     return s && s->enabled && !s->panel_open &&
@@ -70,6 +74,8 @@ int xz_native_wave_finish_styled_after(struct xz_native_wave_pair *p,const struc
     if(inline_rows){
         struct xz_wave_layout g;if(!xz_wave_layout_get(inline_rows,&g))return 0;
         size_t row_pixels=536*g.control_height;
+        struct wave_rows *own=wave_rows();if(!own)return 0;
+        uint16_t *rows=own->pixels;
         if(!xz_wave_layout_pixels(scratch,XZ_NATIVE_WAVE_PIXELS,536,inline_rows) ||
            !render(context,rows,row_pixels*2,536,536,(int)g.control_height*2))return 0;
         memcpy(scratch+536*g.control_y[0],rows,row_pixels*sizeof(*rows));
@@ -111,6 +117,8 @@ int xz_native_wave_finish_pair(struct xz_native_wave_pair *p,const struct xz_nat
     if(inline_rows&&native){
         struct xz_wave_layout g;if(!xz_wave_layout_get(inline_rows,&g))return 0;
         size_t row_pixels=536*g.control_height;
+        struct wave_rows *own=wave_rows();if(!own)return 0;
+        uint16_t *rows=own->pixels;
         if(!xz_wave_layout_pixels_decks(scratch,XZ_NATIVE_WAVE_PIXELS,536,inline_rows,native) ||
            !render(context,rows,row_pixels*2,536,536,(int)g.control_height*2))return 0;
         for(unsigned d=0;d<2;d++)if(native&(1u<<d))memcpy(scratch+536*g.control_y[d],rows+d*row_pixels,row_pixels*sizeof(*rows));

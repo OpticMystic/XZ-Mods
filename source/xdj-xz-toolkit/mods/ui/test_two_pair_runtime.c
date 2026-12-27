@@ -128,6 +128,13 @@ static unsigned banner_pixels(void){
  return n;
 }
 
+static unsigned buffer_sets(void){unsigned n=0;for(unsigned i=0;i<XZ_DRAW_SLOTS;i++)n+=wave_buffers_taken[i];return n;}
+static void *asking_thread(void *unused){
+ (void)unused;(void)xz_native_two_pair();(void)xz_native_inline_active();(void)xz_native_four_order();
+ assert(!wave_buffers_held());return NULL;
+}
+static void *drawing_thread(void *unused){(void)unused;assert(!wave_buffers_held());frame(11000);return NULL;}
+
 int main(void){
  for(unsigned i=0;i<536*268;i++)stock_frame[i]=(uint16_t)(0x1000+i*7919u%4096u);
  stock_lock=stock_lock_fixture;stock_unlock=stock_unlock_fixture;
@@ -220,6 +227,22 @@ int main(void){
  frame(10080);assert(stock_rows(0,267)&&!xz_native_play_notice(&fixture,10080,said));
  sides(1,1,0);frame(10096);assert(banner_pixels()==plain);
  puts("PASS notices: nothing on the wave surface; a refusal reaches the top-bar text, a quiet one nowhere");
+ fixture.notice[0]=0;fixture.notice_seq=0;
+
+ /* Buffers belong to drawing threads (xz_draw_slots.h): this thread has the only set. Another thread that only asks
+    what is painted takes none; one that draws gets its own and gives it back; with none left the frame stays the
+    player's, the analysis hold balanced, and the first thread's picture is what it was. */
+ pthread_t other;
+ sides(1,1,0);frame(11000);static uint16_t mine[536*268];memcpy(mine,surface,sizeof mine);
+ assert(buffer_sets()==1);
+ assert(!pthread_create(&other,NULL,asking_thread,NULL)&&!pthread_join(other,NULL)&&buffer_sets()==1);
+ assert(!pthread_create(&other,NULL,drawing_thread,NULL)&&!pthread_join(other,NULL));
+ assert(buffer_sets()==1&&!memcmp(mine,surface,sizeof mine));
+ for(unsigned i=1;i<XZ_DRAW_SLOTS;i++)wave_buffers_taken[i]=1;
+ assert(!pthread_create(&other,NULL,drawing_thread,NULL)&&!pthread_join(other,NULL)&&stock_rows(0,267));
+ frame(11000);assert(!memcmp(mine,surface,sizeof mine));
+ for(unsigned i=1;i<XZ_DRAW_SLOTS;i++)wave_buffers_taken[i]=0;
+ puts("PASS wave buffers: none for a thread that only asks, one set per drawing thread, a stock frame without one");
 
  /* Stock unlocks every window it draws through the hook. One that is not an overview this thread captured goes
     straight to stock: no stock-window observation, where every unlock used to make two. */
