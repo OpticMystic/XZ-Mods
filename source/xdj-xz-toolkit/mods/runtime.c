@@ -21,6 +21,9 @@
 #include "deck_select.h"
 #include "deck_input_trace.h"
 #include "xz_bench_control.h"
+#include "dev_bridge.h"
+#pragma weak xz_dev_bridge_start
+#pragma weak xz_dev_bridge_stop
 #pragma weak xz_bench_control_start
 #pragma weak xz_bench_control_stop
 extern int xz_shell_runtime_bench_gate(int) __attribute__((weak));
@@ -880,9 +883,12 @@ __attribute__((constructor)) static void start(void) {
       else if (xz_plus_seam_start && xz_plus_seam_start())
           xz_log("Device Library Plus on decks 1/2 unavailable: database guard or hook slot refused (MODERN refuses those loads)"); }
     { extern int xz_classic_load_start(void); if (xz_classic_load_start()) xz_log("Classic LOAD into DECK 3/4 unavailable: guard or hook slot refused"); }
+    /* Developer bridge: nothing at all without VJTOOLS/dev-bridge.token on this stick (dev_bridge.h). */
+    if(xz_dev_bridge_start&&xz_dev_bridge_start()<0)xz_log("Developer bridge unavailable");
 }
 
 __attribute__((destructor)) static void stop(void) {
+    if(xz_dev_bridge_stop)xz_dev_bridge_stop(); /* first: it uses the bench queue and the touch hook */
     int bench_quiet=!xz_shell_runtime_bench_gate||xz_shell_runtime_bench_gate(0);
     xz_kernel_guard_stop();
     if(xz_diary_stop)xz_diary_stop();
