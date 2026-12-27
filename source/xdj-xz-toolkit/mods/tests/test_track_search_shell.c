@@ -20,6 +20,7 @@ static int sim_gettimeofday(struct timeval *t, void *zone);
 #undef gettimeofday
 #include "../shell/shell_internal.h"
 #include "../shell/browse_fixtures.h"
+#include "../classic_load.h"
 #include <assert.h>
 
 static int sim_gettimeofday(struct timeval *t, void *zone) {
@@ -45,9 +46,10 @@ static struct stock {
  uint32_t loading, land_at; int resume;
  uint32_t back, was, panel, sent_at, task; int repeats; /* the key, its machine, the current track's reload */
  uint32_t post, post_at; uint8_t post_kind;             /* a load by id in the mailbox */
- int restarts, refused, taken, plays, keys, jogs;
+ int restarts, refused, taken, plays, keys, jogs, touches;
 } stock[2];
-static uint32_t begin_ms = 5, load_ms = 200; static int load_lock, other_firmware, auto_cue;
+static uint32_t begin_ms = 5, load_ms = 200; static int load_lock, other_firmware, auto_cue, stock_refuse_all;
+static struct xz_cl_ts_ticket ts_ticket[2];
 int xz_read_memory(uint32_t a, void *out, size_t n) {
  for (int d = 0; d < 2; d++) {
   uint32_t at = TOTAL_WK + 0x1610u + (uint32_t)d * 0x60u;
@@ -81,14 +83,21 @@ static void stock_step(uint32_t now) {
   }
   if (s->post && (int32_t)(now - s->post_at) >= 0) {
    uint32_t id = s->post; s->post = 0;
-   if (s->back || s->panel || s->task || s->state == 7 || (load_lock && s->playing)) { s->refused++; continue; }
+   uint32_t id_hi = ((uint32_t)s->post_kind << 8) | 0x00010000u;
+   int ts_bypass = xz_classic_load_ts_take(ts_ticket, d, 2u, id_hi, id, now);
+   if (stock_refuse_all || s->back || s->panel || s->task || s->state == 7 || (load_lock && s->playing && !ts_bypass)) { s->refused++; continue; }
    s->taken++; s->playing = 0; s->state = 7; s->loading = id; s->kind = s->post_kind; s->land_at = now + load_ms; s->resume = 0;
   }
  }
 }
 static struct { int n; uint32_t id[32]; } sent[2];
+void xz_classic_load_track_search(int deck, uint8_t device_kind, uint32_t track_id, int allow, uint32_t now) {
+ if (allow) xz_classic_load_ts_arm(ts_ticket, deck, device_kind, track_id, now);
+ else xz_classic_load_ts_cancel(ts_ticket, deck);
+}
 int ts_queue_push(struct xz_shrt_queue *q, const struct xz_shrt_command *c) {
  (void)q; assert(c->kind == XZ_SHRT_CMD_LOAD && (unsigned)c->deck < 2 && sent[c->deck].n < 32); sent[c->deck].id[sent[c->deck].n++] = c->track_id;
+ xz_classic_load_track_search(c->deck, c->device_kind, c->track_id, (c->value & XZ_SHRT_LOAD_TS) != 0, clock_ms);
  struct stock *s = &stock[c->deck]; s->post = c->track_id; s->post_kind = c->device_kind; s->post_at = clock_ms + begin_ms; return 1;
 }
 int xz_runtime_bench_transport(int d, int operation, int32_t value) { assert(operation == 1 && value == 1); stock[d].plays++; stock[d].playing = 1; return 0; }
@@ -119,6 +128,10 @@ static void jog(int d, int ticks) {
  if (taken == XZ_SHELL_TS_TAKEN_RELEASE) stock_key(d, BACK, 2);
  if (!taken) stock[d].jogs++;
 }
+static void touch(int d, unsigned op) {
+ int taken = xz_shell_runtime_track_search(0x4306, (unsigned)d + 1, op, 0); assert(taken == 0 || taken == 1);
+ if (!taken) stock[d].touches++;
+}
 static void steps(int d, int n) { for (int i = 0; i < abs(n) * 9; i++) { jog(d, n > 0 ? 90 : -90); run(5); } } /* one row an eighth of a turn */
 static void modern_load(int d, int row) {
  struct xz_shell_action a = {XZ_SHELL_ACT_LOAD, d, row + 1, (int32_t)row_id[row]};
@@ -127,15 +140,15 @@ static void modern_load(int d, int row) {
 static uint64_t plain_library[4096]; /* any library that is not listed by folder: only that is read of it */
 static struct bx_library library; static struct fx_track fixture_track; static struct xz_shell_browse_model browse_fixture;
 static void begin(int d, int row, int playing) {
- memset(stock, 0, sizeof stock); memset(sent, 0, sizeof sent); memset(&model, 0, sizeof model); memset(ts_list, 0, sizeof ts_list); memset(ts_deck, 0, sizeof ts_deck);
- memset(ts_post, 0, sizeof ts_post); memset(ts_play, 0, sizeof ts_play); ts_held_mask = 0; notice_text[0] = 0;
- begin_ms = 5; load_ms = 200; load_lock = other_firmware = auto_cue = 0;
+ memset(stock, 0, sizeof stock); memset(sent, 0, sizeof sent); memset(ts_ticket, 0, sizeof ts_ticket); memset(&model, 0, sizeof model); memset(ts_list, 0, sizeof ts_list); memset(ts_deck, 0, sizeof ts_deck);
+ memset(ts_post, 0, sizeof ts_post); memset(ts_play, 0, sizeof ts_play); ts_held_mask = 0; ts_touch_mask = 0; notice_text[0] = 0;
+ begin_ms = 5; load_ms = 200; load_lock = other_firmware = auto_cue = stock_refuse_all = 0;
  __atomic_store_n(&enabled, 1, __ATOMIC_RELEASE); load_enabled = 1; guards = 1u << G_LOAD;
  fx_model_full(&model, &fixture_track); bx_tracks(&browse_fixture, &library, XZ_SHELL_BROWSE); model.browse = &browse_fixture; model.capabilities |= XZ_SHELL_CAP_LOAD;
  for (int i = 0; i < 2; i++) { model.deck[i].caps_off = 0; stock[i].state = 18; stock[i].id = 7; stock[i].kind = 2; }
  xz_shell_init(&shell); usb[0].generation = media_published[0] = 5; usb[0].status = USB_READY; usb[0].lib = (struct xz_shlib *)plain_library; browse_source = 0;
  free(list); list = malloc(sizeof *list + sizeof row_id); assert(list); list->source = 1; list->generation = 5; list->count = 8; memcpy(list->id, row_id, sizeof row_id);
- lists[L_BROWSE].order = list; lists[L_BROWSE].source = 0; lists[L_BROWSE].built = lists[L_BROWSE].wanted = 1;
+ lists[L_BROWSE].order = list; lists[L_BROWSE].source = 0; lists[L_BROWSE].built = lists[L_BROWSE].wanted = 1; lists[L_BROWSE].keep_shown = 0;
  modern_load(d, row); run(600); assert(stock[d].id == row_id[row] && stock[d].state == 18 && stock[d].taken == 1);
  stock[d].playing = playing; run(40); memset(sent, 0, sizeof sent); stock[d].taken = 0;
 }
@@ -177,11 +190,54 @@ static void next_held(void) {
 }
 static void refused(void) {
  for (int d = 0; d < 2; d++) {
-  begin(d, 1, 1); load_lock = 1; /* LOAD LOCK: a playing deck takes no track */
+  begin(d, 1, 1); stock_refuse_all = 1; /* stock refuses the 0x40e load (e.g. CheckLoadExec / hook unavailable) */
   key(d, NEXT, 0); key(d, NEXT, 2); run(5000); assert(stock[d].refused == 1 && stock[d].id == row_id[1]);
-  stock[d].refused = 0; stock[d].playing = 0; run(40); key(d, BACK, 0); run(100); steps(d, 1); key(d, BACK, 2); run(900); on_deck(d, 2);
+  stock[d].refused = 0; stock_refuse_all = 0; stock[d].playing = 0; run(40); key(d, BACK, 0); run(100); steps(d, 1); key(d, BACK, 2); run(900); on_deck(d, 2);
  }
- puts("PASS a load stock refuses (LOAD LOCK) leaves the list where the deck is");
+ puts("PASS a load stock refuses leaves the list where the deck is");
+}
+static void playing_load_lock(void) {
+ for (int d = 0; d < 2; d++) {
+  /* Stock 1.26 checks LOAD LOCK on ordinary LOAD (0x711 / plain 0x40e), never on TRACK SEARCH (0x4b1). */
+  begin(d, 1, 1); load_lock = 1;
+  modern_load(d, 2); run(600);
+  assert(stock[d].refused == 1 && stock[d].id == row_id[1] && stock[d].playing);
+  stock[d].refused = 0; memset(sent, 0, sizeof sent);
+  /* Reload row 1 paused, then play under LOAD LOCK and test both TRACK SEARCH << + jog and >> + jog. */
+  stock[d].playing = 0; modern_load(d, 1); run(600); stock[d].playing = 1; run(40); memset(sent, 0, sizeof sent); stock[d].taken = 0;
+  key(d, BACK, 0); run(120); touch(d, 0); steps(d, 3); touch(d, 2); run(900);
+  on_deck(d, 5); assert(stock[d].playing && !stock[d].touches);
+  key(d, BACK, 2); run(100);
+  key(d, NEXT, 0); run(60); touch(d, 0); steps(d, 1); key(d, NEXT, 2); touch(d, 2); run(1200);
+  on_deck(d, 7); assert(stock[d].playing && !stock[d].touches);
+  /* Ordinary LOAD right after TRACK SEARCH still obeys LOAD LOCK. */
+  modern_load(d, 0); run(600);
+  assert(stock[d].refused == 1 && stock[d].id == row_id[7] && stock[d].playing);
+ }
+ puts("PASS playing DECK 1/2 under LOAD LOCK: TRACK SEARCH << and >> + jog load and play on while ordinary LOAD stays locked");
+}
+static void platter_touch(void) {
+ for (int d = 0; d < 2; d++) {
+  begin(d, 1, 1);
+  /* Platter touched before TRACK SEARCH: its release still reaches stock so isJogTouching clears. */
+  touch(d, 0); assert(stock[d].touches == 1);
+  key(d, BACK, 0); run(80); steps(d, 1); touch(d, 2); assert(stock[d].touches == 2);
+  /* Platter touched while TRACK SEARCH is held: press, hold and release (even after key release) are swallowed. */
+  touch(d, 0); touch(d, 1); key(d, BACK, 2); touch(d, 2); assert(stock[d].touches == 2);
+  run(900); on_deck(d, 2);
+  touch(d, 0); touch(d, 2); assert(stock[d].touches == 4);
+ }
+ puts("PASS platter-top touch (0x4306) during TRACK SEARCH hold is swallowed cleanly without leaking contact state");
+}
+static void keep_shown_and_cue(void) {
+ for (int d = 0; d < 2; d++) {
+  begin(d, 0, 0);
+  /* Background rebuild (TAG TRACK / folder update) with keep_shown = 1 still remembers the displayed order. */
+  lists[L_BROWSE].wanted = lists[L_BROWSE].built + 1; lists[L_BROWSE].keep_shown = 1;
+  modern_load(d, 1); run(600); on_deck(d, 1);
+  key(d, BACK, 0); run(80); steps(d, 1); key(d, BACK, 2); run(900); on_deck(d, 2);
+ }
+ puts("PASS background list rebuild with keep_shown retains the displayed order for Super Fast Track Search");
 }
 static void late(void) {
  for (int d = 0; d < 2; d++) {
@@ -223,6 +279,6 @@ static void race(void) {
 }
 int main(void) {
  setvbuf(stdout, NULL, _IOLBF, 0); clock_ms = 100000; bx_build(&library); fx_track_build(&fixture_track, 1); (void)&bx_folders;
- back_held(); quick(); next_held(); refused(); late(); stock_own(); race();
+ back_held(); quick(); next_held(); refused(); playing_load_lock(); platter_touch(); keep_shown_and_cue(); late(); stock_own(); race();
  free(list); puts("TRACK SEARCH SHELL GREEN"); return 0;
 }

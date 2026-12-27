@@ -430,7 +430,7 @@ On a side that controls deck 3 or 4, these controls work on that deck {experimen
 
 The [[PLAY/PAUSE]], [[CUE]], [[IN/CUE]] and [[OUT]] lamps work as on decks 1 and 2: at the cue point CUE is lit and PLAY/PAUSE flashes, and during a loop IN/CUE and OUT flash.
 
-On decks 3 and 4, TRACK SEARCH respects AUTO CUE and LOAD LOCK. With LOAD LOCK on, a playing deck keeps its track. With AUTO CUE on, a newly loaded track waits at its cue point. With AUTO CUE off, a deck that was playing continues with the new track; a paused deck stays paused.
+On decks 3 and 4, [[TRACK SEARCH]] follows AUTO CUE and works while the deck plays even with **LOAD LOCK** on, as on decks 1 and 2. With AUTO CUE on, a newly loaded track waits at its cue point. With AUTO CUE off, a deck that was playing continues with the new track; a paused deck stays paused.
 
 Decks 3 and 4 load the hot cues, memory points and beat grid your DJ software exported with the track. Hot cues and memory points you set on decks 3 and 4 are saved on the music stick for those decks only. Decks 1 and 2 and your DJ software do not see them, and the exported library stays unchanged.
 

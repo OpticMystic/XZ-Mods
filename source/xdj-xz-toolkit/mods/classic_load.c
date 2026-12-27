@@ -50,6 +50,24 @@ enum xz_cl_verdict xz_classic_load_message(struct xz_classic_load *state, const 
  return XZ_CL_DELIVER;
 }
 
+void xz_classic_load_ts_arm(struct xz_cl_ts_ticket side[2], int deck, uint8_t device_kind, uint32_t track_id, uint32_t now_ms) {
+ if(!side || deck < 0 || deck > 1) return;
+ if((device_kind != 2 && device_kind != 3) || !track_id || track_id == UINT32_MAX) { side[deck].armed = 0; return; }
+ side[deck] = (struct xz_cl_ts_ticket){ .armed = 1, .device_kind = device_kind, .track_id = track_id, .until_ms = now_ms + XZ_CLASSIC_TS_LOAD_MS };
+}
+
+void xz_classic_load_ts_cancel(struct xz_cl_ts_ticket side[2], int deck) {
+ if(side && deck >= 0 && deck <= 1) side[deck].armed = 0;
+}
+
+int xz_classic_load_ts_take(struct xz_cl_ts_ticket side[2], int deck, uint32_t kind, uint32_t id_hi, uint32_t id_lo, uint32_t now_ms) {
+ if(!side || deck < 0 || deck > 1 || kind != 2u || !side[deck].armed) return 0;
+ if(expired(now_ms, side[deck].until_ms)) { side[deck].armed = 0; return 0; }
+ if((id_hi & 0xffu) || ((id_hi >> 8) & 0xffu) != side[deck].device_kind || id_lo != side[deck].track_id) return 0;
+ side[deck].armed = 0;
+ return 1;
+}
+
 #ifndef XZ_CLASSIC_LOAD_PORTABLE_TEST
 #include "runtime.h"
 #include "doom/native_bridge.h"
@@ -63,6 +81,7 @@ _Static_assert(sizeof(void*)==4,"XZ classic LOAD pointer ABI");
 /* Firmware 1.26. Total_MainLoadMessageProc(id, message) and the sender its 0x711 branch uses for 0x3fc,
    Total_MainSendMessage_Arg.constprop.5(id, mailbox, reply mailbox, row, then eight stack words). */
 #define TOTAL_LOAD_PROC 0xbe400u
+#define TOTAL_CHECK_LOAD_LOCK 0xbddd4u
 #define TOTAL_SEND_ARG 0xb9858u
 #define MBX_DB_CLIENT 0x3eabe90u        /* one mailbox word per native deck */
 #define MBX_TOTAL_MAIN 0x2247c94u
@@ -70,12 +89,16 @@ _Static_assert(sizeof(void*)==4,"XZ classic LOAD pointer ABI");
 #define MSG_ROW_REQUEST 0x3fcu
 
 typedef int (*load_proc_fn)(uint32_t, void *);
+typedef int (*check_load_lock_fn)(int);
 typedef int (*send_arg_fn)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t,
                            uint32_t, uint32_t, uint32_t, uint32_t);
 static load_proc_fn stock_proc;
+static check_load_lock_fn stock_check_load_lock;
 static int installed;
 static pthread_mutex_t mutex = XZ_MUTEX_INITIALIZER;
 static struct xz_classic_load state;
+static struct xz_cl_ts_ticket ts_tickets[2];
+static _Thread_local int ts_bypass_deck; /* 1 + deck on Total_MainTASK during an armed TRACK SEARCH 0x40e */
 static struct xz_cp_state popup_requests;
 static struct { uint32_t route_epoch; uint64_t media[2]; } physical_open[2];
 #pragma weak xz_extra_source_generation
@@ -108,7 +131,34 @@ static int ask_row_tagged(int deck, uint32_t row, uint32_t title_flag, uint32_t 
                                           0, 0, 0, 0, 0, 0) != 0;
 }
 
+static int check_load_lock_hook(int deck) {
+ if(!mods_is_off() && (deck == 0 || deck == 1) && ts_bypass_deck == deck + 1) return 0;
+ return stock_check_load_lock(deck);
+}
+
+void xz_classic_load_track_search(int deck, uint8_t device_kind, uint32_t track_id, int allow, uint32_t now_ms) {
+ if(!__atomic_load_n(&installed, __ATOMIC_ACQUIRE) || deck < 0 || deck > 1) return;
+ pthread_mutex_lock(&mutex);
+ if(allow) xz_classic_load_ts_arm(ts_tickets, deck, device_kind, track_id, now_ms);
+ else xz_classic_load_ts_cancel(ts_tickets, deck);
+ pthread_mutex_unlock(&mutex);
+}
+
 static int load_proc_hook(uint32_t id, void *message) {
+ if(message && id == XZ_CL_MSG_DND_LOAD) {
+  int deck = (int)field(message, 0x44), allow = 0;
+  pthread_mutex_lock(&mutex);
+  if(mods_is_off()) xz_classic_load_ts_cancel(ts_tickets, deck);
+  else if(stock_check_load_lock)
+   allow = xz_classic_load_ts_take(ts_tickets, deck, field(message, 0x40), field(message, 0x24), field(message, 0x28), xz_game_milliseconds());
+  pthread_mutex_unlock(&mutex);
+  if(allow) {
+   int prev = ts_bypass_deck; ts_bypass_deck = deck + 1;
+   int rc = stock_proc(id, message);
+   ts_bypass_deck = prev;
+   return rc;
+  }
+ }
  if(message && id == XZ_CL_MSG_ROW_TRACK) {
   uint32_t token = field(message, 0x54);
   if ((token & 0xffff0000u) == XZ_CP_TOKEN_PREFIX) {
@@ -176,6 +226,10 @@ int xz_classic_load_start(void) {
  if(xz_read_memory(TOTAL_SEND_ARG, actual, 8) || memcmp(actual, send_guard, 8)) return -1;
  if(xz_read_memory(LITERAL_POOL, words, 8) || memcmp(words, pool, 8)) return -1;
  if(xz_hook_arm(TOTAL_LOAD_PROC, proc_guard, (void *)load_proc_hook, (void **)&stock_proc)) return -1;
+ static const unsigned char lock_guard[8] = {0x70,0x40,0x2d,0xe9,0x00,0x50,0xa0,0xe1};
+ if(!stock_check_load_lock && !xz_read_memory(TOTAL_CHECK_LOAD_LOCK, actual, 8) && !memcmp(actual, lock_guard, 8))
+  if(xz_hook_arm(TOTAL_CHECK_LOAD_LOCK, lock_guard, (void *)check_load_lock_hook, (void **)&stock_check_load_lock))
+   xz_log("MODERN TRACK SEARCH: CheckLoadLock hook unavailable; LOAD LOCK still blocks playing native decks");
  __atomic_store_n(&installed, 1, __ATOMIC_RELEASE);
  if(popup_start()) xz_log("Classic native popup: extra rows unavailable; native LOAD retained");
  return 0;

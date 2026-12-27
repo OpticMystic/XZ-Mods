@@ -22,7 +22,7 @@ args.out.mkdir(parents=True, exist_ok=True)
 sys.path.insert(0, str(root / 'shell'))
 from shell_sources import SHELL_SOURCES  # noqa: E402
 
-OTHER = ['shell_library.c', 'usb_folders.c', 'usb_file_info.c', 'shell_playlists.c', 'shell_mysettings.c',
+OTHER = ['classic_load.c', 'shell_library.c', 'usb_folders.c', 'usb_file_info.c', 'shell_playlists.c', 'shell_mysettings.c',
          'my_settings.c', 'shell_analysis.c', 'shell_utility.c', 'pdb/pdb.c', 'onelib/onelib.c', 'onelib/onelib_crypto.c',
          'ui/layered_wave_source.c', 'ui/layered_wave.c', *('shell/' + str(path) for path in SHELL_SOURCES)]
 SANITIZE = {'host': [], 'arm': ['-mcpu=cortex-a9', '-mfpu=vfpv3', '-mfloat-abi=softfp'],
@@ -37,6 +37,9 @@ MUTANTS = {
     'passed': ('shell_runtime.c', 'on.id==ts_post[d].posted_id){', '0){'),
     'playing': ('shell_runtime.c', 'ts_deck_playing(d)||(!settled(&on)&&ts_playing[d]);', '(model.deck[d].known&K(PLAYING))&&model.deck[d].playing;'),
     'refused': ('shell_runtime.c', '&&ts_list[d].from_row!=TS_NO_ROW;', '&&0;'),
+    'load_lock': ('shell_runtime.c', 'c.value|=XZ_SHRT_LOAD_TS;', ''),
+    'platter': ('shell_runtime.c', 'if(code==0x4306){', 'if(0&&code==0x4306){'),
+    'keep_shown': ('shell_runtime.c', '!(ls->built==ls->wanted||ls->keep_shown)', 'ls->built!=ls->wanted'),
 }
 
 
@@ -54,7 +57,8 @@ def run(command, check=True):
 
 
 def compiler(target):
-    return ['arm-linux-gnueabi-gcc' if target == 'arm' else 'gcc', '-std=c11', '-O1', '-g', '-UNDEBUG', '-ffunction-sections', '-fdata-sections',
+    return ['arm-linux-gnueabi-gcc' if target == 'arm' else 'gcc', '-std=c11', '-O1', '-g', '-UNDEBUG',
+            '-DXZ_CLASSIC_LOAD_PORTABLE_TEST', '-ffunction-sections', '-fdata-sections',
             '-Wall', '-Wextra', '-Werror', '-Wno-misleading-indentation', '-Wno-format-truncation', '-I' + linux(root), *SANITIZE[target]]
 
 
