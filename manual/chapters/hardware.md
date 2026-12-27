@@ -41,7 +41,7 @@ The XDJ-XZ from above: the browse section with the touch screen at the top centr
 | [[SHIFT]] + [[BUTTON ABOVE LINK]] | Hold [[SHIFT]] on either deck and press it. Does the second choice on the same page. The default is ITS OWN JOB. |
 | [[LINK]] | In CLASSIC, its normal job. In MODERN, the first press opens SOURCE with the LINK tile highlighted, and a second press opens LINK in the CLASSIC browser. With the screen switch key set to LINK it also switches the VJ.Tools view on and off. |
 | [[SHORTCUT]] | Opens the SHORTCUT screen. In MODERN this is MODERN's own SHORTCUT screen. |
-| [[LOAD]] | Loads the highlighted track into the deck that side controls: deck 1 or 3, deck 2 or 4. |
+| [[LOAD]] | Loads the highlighted track into the deck that side controls: deck 1 or 3, deck 2 or 4. Pressed twice quickly, it copies the master deck's track instead. See [Instant Doubles](four-decks#instant-doubles). |
 | [[TIME MODE]], [[DECK QUANTIZE]] | Their normal job on decks 1 and 2. For decks 3 and 4, see [Quantize](performance#quantize) and [Four decks](four-decks). |
 
 A short press of [[MENU]] keeps its normal job wherever it has one. What a short press does in each place:

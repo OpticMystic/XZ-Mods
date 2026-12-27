@@ -40,6 +40,8 @@ struct xz_sync_native_snapshot {
  unsigned read_count;
  unsigned playing_native_mask;       /* coherent stock transport candidates; independent of master availability */
 };
+/* The track that snapshot belongs to, as a LOAD names it. */
+struct xz_sync_native_load { int source; uint32_t track_id; uint64_t media_generation; };
 typedef int (*xz_sync_native_read_fn)(void *,uint32_t,void *,size_t);
 typedef uint64_t (*xz_sync_native_now_us)(void *);
 /* Caller supplies all I/O and time. Run on the UI/clock publisher; audio callbacks copy its cache.
