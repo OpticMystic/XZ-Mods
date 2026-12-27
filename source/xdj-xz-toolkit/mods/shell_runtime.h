@@ -31,9 +31,11 @@ struct xz_shell_runtime_frame_input {
  struct xz_shell_runtime_key key[XZ_SHELL_NATIVE_DECKS];
  int browse_preview; /* applied saved preference from ui_runtime, default collapsed */
  int stems_known, stems_on;   /* the STEMS overlay layout (lights the shell's STEMS header button) */
- int stem_muted_known[XZ_SHELL_NATIVE_DECKS];  /* the deck plays 3-stem local stems: stem_muted is meaningful */
- unsigned stem_muted[XZ_SHELL_NATIVE_DECKS];   /* bit 0 drums, 1 harmonics, 2 vocal */
- int stem_bypass[XZ_SHELL_NATIVE_DECKS]; /* Native stem BYPASS state. */
+ /* The stem state of all four decks; decks 3 and 4 from extra_stems.h. */
+ int stem_muted_known[XZ_SHELL_DECKS];  /* the deck plays 3-stem local stems: stem_muted is meaningful */
+ unsigned stem_muted[XZ_SHELL_DECKS];   /* bit 0 drums, 1 harmonics, 2 vocal */
+ int stem_bypass[XZ_SHELL_DECKS]; /* Stem BYPASS state. */
+ unsigned char stem_state[XZ_SHELL_DECKS]; /* enum xz_shell_stem_state, for a deck without stem_muted_known */
  int stem_rgb_known; uint32_t stem_rgb[3]; /* stem pad colours 0xRRGGBB: drums, harmonics, vocal */
  int cached;                  /* ui_runtime.c's UI lock was busy: this is the previous frame's input */
  /* DJ profiles on the sticks: dj_runtime's view, copied (entry i = view entry i). */
@@ -47,7 +49,7 @@ struct xz_shell_runtime_frame_input {
  int stem_order;
  int stems_overlay;           /* MODERN's stem layout (settings modern_stems): enum xz_shell_stem_layout */
  int rekordbox_known, rekordbox_assign[2]; /* the REKORDBOX button's press and SHIFT + press (enum xz_rekordbox_action) */
- int stem_level_known[XZ_SHELL_NATIVE_DECKS]; float stem_level[XZ_SHELL_NATIVE_DECKS][3]; /* the stem levels 0..1 (drums, harmonics, vocal) */
+ int stem_level_known[XZ_SHELL_DECKS]; float stem_level[XZ_SHELL_DECKS][3]; /* the stem levels 0..1 (drums, harmonics, vocal) */
  struct xz_shell_runtime_dj { char name[48]; int usb, stick_active, locked, damaged, has_accent; uint32_t accent; } dj[XZ_SHELL_RUNTIME_DJ];
 };
 int xz_shell_runtime_start(void);
@@ -56,6 +58,9 @@ void xz_shell_runtime_stop(void);
    CLASSIC. The stop happens off the caller's thread; drawing ends at once. Safe under the UI lock. */
 int xz_shell_runtime_follow_interface(int modern);
 /* ui_runtime.c's key hook: TRACK SEARCH 0x4212/0x4213 and the jog 0x4305 of a side driving DECK 1/2. 1 = taken. */
+/* Instant Doubles asked for on DECK 1/2 (deck 0/1): 1 when a DECK 3/4 is the sync master and its track is on its way to
+   that deck, so stock must not see the key; 0 when the copy is stock's own (its master is DECK 1/2, or none). */
+int xz_shell_runtime_double(int deck);
 int xz_shell_runtime_track_search(uint16_t code, unsigned channel, unsigned op, int32_t delta);
 /* Lock-free: the shell owns the screen now. */
 int xz_shell_runtime_owns(void);
@@ -216,9 +221,10 @@ int xz_shrt_load_double_tap(struct xz_shrt_load_taps *, int deck, uint32_t now);
    and on expiry registers the track once (DbProxy::reqRegHistory). Manual p.83: "Tracks that have been played
    for approximately 1 minute are stored on the playing history list ... displayed in green". Returns 1 at the
    step the track becomes played. The rule is xz_shrt_history_step below (shared with decks 3/4). */
-/* ON AIR on DECK 1/2 as stock shows it (CmnFunc_CmnInfo_IsDispMixerOnAir 0x139304): UTILITY ON AIR DISPLAY on, and
-   the mixer's on-air state for the channel is 1 (UiGetMixerOnAir 0xc8728 reads ui::MixerCpuCom::getOnairState, the
-   word at +0x194: byte 3 is channel 1, byte 2 channel 2). 1 on air, 0 not, -1 unknown (display setting unread). */
+/* ON AIR on DECK 1..4 as stock shows it (CmnFunc_CmnInfo_IsDispMixerOnAir 0x139304): UTILITY ON AIR DISPLAY on,
+   and the mixer's on-air state for the channel is 1 (UiGetMixerOnAir 0xc8728 / UiGetMixerOnAir4ch 0xc87bc read
+   ui::MixerCpuCom::getOnairState, the word at +0x194: bytes 3..0 are channels 1..4). 1 on air, 0 not, -1 unknown
+   (display setting unread or deck out of range). */
 int xz_shrt_on_air(uint32_t state, int deck, int display);
 /* TRACK SEARCH on DECK 1/2 over MODERN's list (manual pp.40-41), for a track MODERN loaded from a list: stock has no
    list for a load by id (its track count comes from its database for a list load only). Forward loads the next
@@ -406,7 +412,9 @@ int32_t xz_shrt_rate_from_tempo(int32_t tempo_x100);
    seek input. */
 #define XZ_SHRT_DECK_CAPS (XZ_SHELL_CAP_SEEK|XZ_SHELL_CAP_LOAD|XZ_SHELL_CAP_SET_SETTING|XZ_SHELL_CAP_GRID|\
  XZ_SHELL_CAP_GRID_EDIT|XZ_SHELL_CAP_TAG_TRACK|XZ_SHELL_CAP_STEM_MUTE|XZ_SHELL_CAP_STEM_GAIN|XZ_SHELL_CAP_STEM_BYPASS|XZ_SHELL_CAP_CUE_LIST)
-#define XZ_SHRT_EXTRA_CAPS (XZ_SHELL_CAP_SEEK|XZ_SHELL_CAP_LOAD)
+/* Stem controls show and act only while the deck's stem state is known (its track has stems). */
+#define XZ_SHRT_EXTRA_STEM_CAPS (XZ_SHELL_CAP_STEM_MUTE|XZ_SHELL_CAP_STEM_GAIN|XZ_SHELL_CAP_STEM_BYPASS)
+#define XZ_SHRT_EXTRA_CAPS (XZ_SHELL_CAP_SEEK|XZ_SHELL_CAP_LOAD|XZ_SHRT_EXTRA_STEM_CAPS)
 /* A player's wave (lane and overview columns) and beat grid, converted by the runtime into memory it keeps
    (the snapshot's arrays are the players'). */
 struct xz_shrt_extra_parts {
@@ -418,6 +426,9 @@ struct xz_shrt_extra_parts {
    this refresh's model clock; mono_now the monotonic ms that s->deck[].elapsed_at_ms counts in. */
 void xz_shrt_extra_map(struct xz_shell_model *, const struct xz_extra_decks *s, const struct xz_shrt_extra_parts parts[XZ_EXTRA_DECKS],
                        uint32_t model_now, uint32_t mono_now);
+/* ON AIR for DECK 3/4 from the mixer's 4-channel state word (CH3 byte 1, CH4 byte 0). Route down, a deck count
+   below 4, or an unreadable/unguarded state clears both decks' ON AIR bits (matching tracklist_runtime.c). */
+void xz_shrt_extra_on_air(struct xz_shell_model *, int route_up, int state_valid, uint32_t state, int display);
 /* The model's capabilities and every deck's caps_off for its deck count. caps: the runtime's capabilities
    without LOAD; native_load / extra_load: LOAD works for the native decks / the players; deck_select: the
    runtime can switch the sides (XZ_SHELL_ACT_DECK_SELECT). Two decks: caps (with LOAD when native_load) and

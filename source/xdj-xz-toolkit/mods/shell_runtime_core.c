@@ -195,9 +195,9 @@ struct xz_shrt_ts_out xz_shrt_ts_tick(struct xz_shrt_ts_deck *d, uint32_t now) {
  return o;
 }
 int xz_shrt_on_air(uint32_t state, int deck, int display) {
- if(display<0||deck<0||deck>1)return -1;
+ if(display<0||deck<0||deck>=XZ_SHELL_DECKS)return -1;
  if(!display)return 0;
- return ((state>>(deck?16:24))&0xffu)==1u;
+ return ((state>>(unsigned)(8*(3-deck)))&0xffu)==1u;
 }
 int xz_shrt_load_double_tap(struct xz_shrt_load_taps *t, int deck, uint32_t now) {
  if(!t||deck<0||deck>1)return 0;
@@ -666,6 +666,16 @@ void xz_shrt_extra_map(struct xz_shell_model *m, const struct xz_extra_decks *s,
  m->sides_extra=(uint8_t)((s->left_on_3?1u:0u)|(s->right_on_4?2u:0u));
  map_master(m,s,mono_now);
 }
+void xz_shrt_extra_on_air(struct xz_shell_model *m, int route_up, int state_valid, uint32_t state, int display) {
+ if(!m)return;
+ for(int i=0;i<XZ_EXTRA_DECKS;i++){
+  struct xz_shell_deck *d=&m->deck[XZ_EXTRA_FIRST_DECK+i];
+  d->on_air=0;d->known&=~XZ_SHELL_KNOWN(XZ_SHELL_F_ON_AIR);
+  if(!route_up||m->deck_count<XZ_EXTRA_FIRST_DECK+i+1||!state_valid)continue;
+  int on=xz_shrt_on_air(state,XZ_EXTRA_FIRST_DECK+i,display);
+  if(on>=0){d->on_air=on;d->known|=XZ_SHELL_KNOWN(XZ_SHELL_F_ON_AIR);}
+ }
+}
 uint32_t xz_shrt_extra_caps(struct xz_shell_model *m, uint32_t caps, int native_load, int extra_load, int deck_select, int native_seek) {
  caps&=~(uint32_t)(XZ_SHELL_CAP_LOAD|XZ_SHELL_CAP_SEEK|XZ_SHELL_CAP_DECK_SELECT);
  for(int d=0;d<XZ_SHELL_DECKS;d++)m->deck[d].caps_off=0;
@@ -695,6 +705,9 @@ enum xz_shrt_extra_route xz_shrt_extra_action(const struct xz_shell_model *m, co
  if(m->deck_count!=XZ_SHELL_NATIVE_DECKS+XZ_EXTRA_DECKS)return XZ_SHRT_EXTRA_REFUSE;
  uint32_t caps=m->capabilities&~m->deck[a->deck].caps_off;
  memset(e,0,sizeof *e);e->deck=i;e->pressed=1;
+ /* Stem mutes, levels and BYPASS go the way decks 1 and 2 go (ui_runtime.c), not through the player. */
+ if((a->kind==XZ_SHELL_ACT_STEM_MUTE||a->kind==XZ_SHELL_ACT_STEM_GAIN||a->kind==XZ_SHELL_ACT_STEM_BYPASS)&&
+    (caps&XZ_SHELL_CAP_STEM_MUTE)&&(m->deck[a->deck].known&XZ_SHELL_KNOWN(XZ_SHELL_F_STEM_MUTE)))return XZ_SHRT_EXTRA_NONE;
  if(a->kind==XZ_SHELL_ACT_LOAD&&(caps&XZ_SHELL_CAP_LOAD)&&a->id>0&&(browse_slot==0||browse_slot==1)){
   e->kind=XZ_EXTRA_IN_LOAD;e->load.source=browse_slot+1;e->load.track_id=(uint32_t)a->id;
   return XZ_SHRT_EXTRA_INPUT;

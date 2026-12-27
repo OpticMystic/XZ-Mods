@@ -12,6 +12,9 @@ struct xz_wave_load {uint8_t *bands;uint32_t count,normalization;unsigned kind;}
 /* source is the deck reader's absolute path, e.g. /media/usb1/sda2/Contents/... */
 int xz_wave_load_three_band(const char *source,struct xz_wave_load *out);
 int xz_wave_load_stems(const char *source,struct xz_wave_load *out);
+/* xz_wave_load_stems for a deck that may move on: cancelled (may be NULL) is asked while the track is hashed to find its
+ * stems by content, the one long read here, and ends the load with -1. */
+int xz_wave_load_stems_with(const char *source,struct xz_wave_load *out,int (*cancelled)(void *),void *context);
 void xz_wave_load_free(struct xz_wave_load *);
 /* Rekordbox PWV6/PWV7 store low, mid, high — the runtime band order; retained as a no-op helper. */
 void xz_wave_decode_bands(uint8_t *bands,uint32_t count);

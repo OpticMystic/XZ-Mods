@@ -225,6 +225,9 @@ void xz_extra_decks_set_vinyl_speed_mode(int mode);
 int xz_extra_decks_usb_capture(int action,uint32_t ms,uint32_t out[3]);
 struct xz_sync_native_snapshot;
 int xz_extra_native_sync_clock(struct xz_sync_native_snapshot *); /* cache copy only, never native I/O */
+struct xz_sync_native_load;
+/* The same cache with the track the native master plays; 1 only while both belong to one qualified load from USB 1/2. */
+int xz_extra_native_sync_source(struct xz_sync_native_snapshot *,struct xz_sync_native_load *);
 
 /* The cheap read the input layer makes on every key: whether the players run at all, and whether the
    CH3/CH4 route is live. Lock-free. */

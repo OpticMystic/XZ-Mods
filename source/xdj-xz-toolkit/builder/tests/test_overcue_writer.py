@@ -312,6 +312,10 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(manifest["source"]["mp3"], {**mp3, "timeline": "player"})
         self.assertEqual((manifest["source"]["codec"], manifest["source"]["sample_rate"]), ("mp3", 44100))
         self.assertEqual(manifest["runtime"]["latency_pad_frames"], 2405)
+        _, plain = self.publish("plain", seed=3, file_path="/Contents/a.mp3", codec="mp3",
+                                source={"sample_rate": 48000, "mp3": {"lame_tag": False, "delay_frames": 0, "padding_frames": 0}})
+        manifest = json.loads((self.root / "CDJMODS/stems" / plain["bundle"] / "overcue-manifest.json").read_text())
+        self.assertEqual((manifest["runtime"]["latency_pad_frames"], manifest["source"]["sample_rate"]), (0, 48000))
 
     def test_index_reader_accepts_16_mib_but_not_more(self):
         mods=self.root/'CDJMODS';mods.mkdir()
@@ -323,25 +327,121 @@ class PublishTests(unittest.TestCase):
         path.write_bytes(raw+b' '*(writer.MAX_INDEX_JSON+1-len(raw)))
         with self.assertRaisesRegex(ValueError,'16 MiB'):writer.read_index(mods)
 
-    def test_index_write_limit_depends_on_existing_size(self):
+    def stem_entry(self, number, **changes):
+        """An index entry as this writer writes it, for a track that is not on the USB."""
+        digest = lambda text: hashlib.sha256(f"{number}{text}".encode()).hexdigest()
+        entry = {"bundle": digest("bundle")[:16], "file_path": f"/Contents/Some Artist/Some Album/{number:05d} Some Track (Original Mix).mp3",
+                 "frames": 12345678, "three_part": 1, "page_bytes": 131072, "page_codec": "flac-44k1", "sample_rate": 44100,
+                 "preparation_profile": "cdj2000-44k1/1", "source_timing_policy": "decoded-timeline/1"}
+        for role in writer.ROLES:
+            entry[role.replace("-", "_") + "_sha256"] = digest(role)
+            entry[role.replace("-", "_") + "_page_table_sha256"] = digest(role + "table")
+        return {**entry, "source_sha256": digest("source"), "source_size": 9000000 + number, "separation": "model", **changes}
+
+    def test_index_grows_past_4_mib_to_3764_stems(self):
+        # A USB stopped at about 2,250 stems: an index still below 4 MiB was refused the entry that took it past.
+        mods = self.root / "CDJMODS"
+        mods.mkdir()
+        path = mods / "index.json"
+        tracks = {str(number): self.stem_entry(number) for number in range(1000, 3200)}
+
+        def write(size=0):
+            index = {"schema": writer.INDEX_SCHEMA, "tracks": tracks, "updated": ""}
+            index["updated"] = "x" * max(0, size - len(json.dumps(index, separators=(",", ":"))))
+            path.write_text(json.dumps(index, separators=(",", ":")))
+
+        write(4 * 1024 * 1024 - 100)
+        self.assertEqual(path.stat().st_size, 4 * 1024 * 1024 - 100)
+        self.publish("crossing")
+        self.assertGreater(path.stat().st_size, 4 * 1024 * 1024)
+        self.assertEqual(len(writer.read_index(mods)[0]["tracks"]), len(tracks) + 1)
+        for number in range(1000 + len(tracks), 1000 + 3763):
+            tracks[str(number)] = self.stem_entry(number)
+        write()
+        self.publish("library", seed=5)
+        written = writer.read_index(mods)[0]["tracks"]
+        self.assertEqual(len(written), 3764)
+        self.assertEqual({key: entry for key, entry in written.items() if key != "12"}, tracks)
+        self.assertLess(path.stat().st_size, writer.MAX_INDEX_JSON)
+
+    def test_index_past_the_players_limit_is_refused(self):
         mods=self.root/'CDJMODS';mods.mkdir()
         path=mods/'index.json'
-        index={'schema':writer.INDEX_SCHEMA,'tracks':{},'padding':'x'*(writer.MAX_JSON-100)}
-        original=json.dumps(index,separators=(',',':')).encode()
-        self.assertLessEqual(len(original),writer.MAX_JSON)
+        original=json.dumps({'schema':writer.INDEX_SCHEMA,'tracks':{},'padding':'x'*(writer.MAX_INDEX_JSON-100)},separators=(',',':')).encode()
+        self.assertLessEqual(len(original),writer.MAX_INDEX_JSON)
         path.write_bytes(original)
-        with self.assertRaisesRegex(ValueError,'4 MiB'):self.publish('small-index')
+        with self.assertRaisesRegex(ValueError,'16 MiB'):self.publish('full-index')
         self.assertEqual(path.read_bytes(),original)
-        path.write_bytes(original+b' '*200)
-        self.publish('large-index')
-        written,raw=writer.read_index(mods)
-        self.assertGreater(len(raw),writer.MAX_JSON)
-        self.assertEqual(written['padding'],index['padding'])
-        self.assertIn('12',written['tracks'])
-        _, plain = self.publish("plain", seed=3, file_path="/Contents/a.mp3", codec="mp3",
-                                source={"sample_rate": 48000, "mp3": {"lame_tag": False, "delay_frames": 0, "padding_frames": 0}})
-        manifest = json.loads((self.root / "CDJMODS/stems" / plain["bundle"] / "overcue-manifest.json").read_text())
-        self.assertEqual((manifest["runtime"]["latency_pad_frames"], manifest["source"]["sample_rate"]), (0, 48000))
+
+    def index_entry(self, key="12"):
+        return json.loads((self.root / "CDJMODS/index.json").read_text())["tracks"][key]
+
+    def test_entry_names_the_size_of_its_source(self):
+        size = self.track.stat().st_size
+        self.publish("sized", source={"size": size})
+        self.assertEqual(self.index_entry()["source_size"], size)
+        for bad in (0, -1, 1.5, "20", True):
+            with self.assertRaisesRegex(ValueError, "Source size"):
+                self.publish(f"bad-{bad}", source={"size": bad})
+        # A caller that does not know the size does not take a known one away, and none is made up for a missing file.
+        self.publish("unknown")
+        self.assertEqual(self.index_entry()["source_size"], size)
+        self.publish("other", seed=3, track_id=13, file_path="/Contents/b.wav")
+        self.assertNotIn("source_size", self.index_entry("13"))
+
+    def test_entry_of_an_earlier_version_gets_its_size(self):
+        size = self.track.stat().st_size
+        self.publish("first")
+        path = self.root / "CDJMODS/index.json"
+        index = json.loads(path.read_text())
+        del index["tracks"]["12"]["source_size"]
+        path.write_text(json.dumps(index))
+        before = self.index_entry()
+        _, again = self.publish("second", source={"size": size})
+        self.assertEqual(self.index_entry(), {**before, "source_size": size})
+        self.assertFalse(again["reused"])
+        self.assertTrue(self.publish("third", source={"size": size})[1]["reused"])
+
+    def test_sizes_are_added_to_our_older_entries_only(self):
+        mods = self.root / "CDJMODS"
+        names = ("kept", "edited", "gone", "theirs")
+        for number, name in enumerate(names, 20):
+            track = self.root / "Contents" / f"{name}.wav"
+            track.write_bytes(name.encode() * 50)
+            os.utime(track, (1700000000, 1700000000))
+            self.source_sha = hashlib.sha256(track.read_bytes()).hexdigest()
+            self.publish(name, seed=number, track_id=number, file_path=f"/Contents/{name}.wav")
+        index = json.loads((mods / "index.json").read_text())
+        manifest = mods / "stems" / index["tracks"]["23"]["bundle"] / "overcue-manifest.json"
+        manifest.write_text(manifest.read_text().replace('"XZ Mods"', '"OverCue"'))
+        # What an earlier version left behind.
+        for entry in index["tracks"].values():
+            entry.pop("source_size", None)
+        (mods / "index.json").write_text(json.dumps(index))
+        writer._SIZELESS.clear()
+        edited = self.root / "Contents/edited.wav"
+        edited.write_bytes(b"new tags" * 90)
+        later = manifest.stat().st_mtime + 60
+        os.utime(edited, (later, later))
+        (self.root / "Contents/gone.wav").unlink()
+        self.source_sha = hashlib.sha256(self.track.read_bytes()).hexdigest()
+        self.publish("new", source={"size": self.track.stat().st_size})
+        written = json.loads((mods / "index.json").read_text())["tracks"]
+        self.assertEqual(written["20"], {**index["tracks"]["20"], "source_size": 200})
+        for key in ("21", "22", "23"):
+            self.assertEqual(written[key], index["tracks"][key])
+
+    def test_adding_sizes_can_be_cancelled(self):
+        class Cancelled(Exception):
+            pass
+
+        class Job(QuietJob):
+            def check(self):
+                raise Cancelled
+
+        index = {"tracks": {"1": {"bundle": "0" * 16, "file_path": "/Contents/a.wav", "source_sha256": "a" * 64}}}
+        with self.assertRaises(Cancelled):
+            writer.add_source_sizes(self.root, self.root / "CDJMODS/stems", index, Job())
 
     def test_publish_verify_reuse_and_replace(self):
         (self.root / "CDJMODS").mkdir()

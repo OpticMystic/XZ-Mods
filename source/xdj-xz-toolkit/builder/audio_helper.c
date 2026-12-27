@@ -1,30 +1,47 @@
 /* SPDX-License-Identifier: MIT
- * Uses the pinned dr_libs in mods/audio/vendor; their licenses remain in headers.
+ * Uses the pinned dr_libs in mods/audio/vendor; their licenses remain in headers. AAC is read by the player's own
+ * mods/audio/aac_reader.h (MIT) and vendor/faad3 (LGPL-2.1-or-later, sources and COPYING in that folder).
  * This is a desktop helper, not XZ firmware. Output PCM is streamed in 4096 frames.
  *
  * inspect INPUT          -> JSON describing the decoded stream
  * convert INPUT NEW.wav  -> 16-bit stereo WAV at the source sample rate
  *
  * Accepts WAV (RIFF, RF64 or Wave64; integer or float PCM, any depth), AIFF and
- * AIFC (uncompressed, sowt or float), FLAC (any depth, ID3v2 tag allowed) and MP3,
- * mono or stereo, 8 kHz to 192 kHz. Mono is duplicated to both channels.
+ * AIFC (uncompressed, sowt or float), FLAC (any depth, ID3v2 tag allowed), MP3 and
+ * AAC-LC in MP4/M4A, mono or stereo, 8 kHz to 192 kHz (AAC from 32 kHz). Mono is
+ * duplicated to both channels.
  * A 44.1 kHz 16-bit stereo WAV converts byte for byte.
  *
  * A failure prints one line to stderr, "code: detail", and exits 1. The codes are
  * stable; the desktop backend turns each into a plain-language message:
- *   open      the input cannot be opened          format    not WAV, AIFF, FLAC or MP3
+ *   open      the input cannot be opened          format    not WAV, AIFF, FLAC, MP3 or AAC
  *   damaged   its header cannot be read           encoding  compressed audio inside WAV or AIFF
  *   rate      sample rate outside 8 to 192 kHz    channels  more than two channels
  *   length    longer than the stem format allows  empty     no audio frames
  *   truncated fewer or more frames than declared  output    output exists or cannot be created
- *   write     writing the output failed
+ *   write     writing the output failed           alac      Apple Lossless in an M4A
+ *   he-aac    HE-AAC in an M4A                     aac-type  protected, surround, below 32 kHz, raw ADTS
+ *                                                           AAC, or another codec in an MP4
  *
  * MP3 decodes every audio frame, the way a player does. A gapless decoder
  * would drop the LAME encoder delay plus its own 529-frame decoder delay at
  * the start and the encoder padding at the end; the JSON "mp3" object reports
  * those counts so a writer can record them, but the PCM keeps them, so the
  * prepared stems sit on the player's full-mix timeline.
+ *
+ * AAC follows the same rule: every access unit is 1024 frames and the MP4 edit list is
+ * ignored, so the encoder's delay (1024 frames in ffmpeg's files, 2112 in Apple's) stays
+ * in front, as it does on all four decks. The samples are those decks 3 and 4 play.
  */
+#define _FILE_OFFSET_BITS 64
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
+#if defined(__clang__)
+/* The AAC decoder computes in float. Without this an Apple silicon build rounds a few samples the other way than
+   the player and an Intel build do. */
+#pragma STDC FP_CONTRACT OFF
+#endif
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
@@ -44,6 +61,7 @@
 #include "dr_wav.h"
 #define DR_MP3_IMPLEMENTATION
 #include "dr_mp3.h"
+#include "../mods/audio/aac_reader.h"
 
 /* 4096 pages of 128 KiB of 96 kHz stereo s16, expressed as source frames at 44.1 kHz. */
 #define MAX_FRAMES_44100 ((UINT64_C(4096) * 131072 / 4) * 147 / 320)
@@ -98,6 +116,20 @@ static int is_mp3_start(const unsigned char *magic) {
     if (!memcmp(magic, "ID3", 3)) return 1;
     return magic[0] == 0xFF && (magic[1] & 0xE0) == 0xE0;
 }
+/* Raw AAC (ADTS): its sync word passes for MPEG audio, but the layer bits are never an MP3's. An ID3v2 tag may precede it. */
+static int is_adts(FILE *input) {
+    unsigned char header[10] = {0};
+    long at = 0;
+    int found = 0;
+    if (fread(header, 1, 10, input) >= 2 && !memcmp(header, "ID3", 3)) {
+        at = 10 + ((long)(header[6] & 127) << 21 | (long)(header[7] & 127) << 14 | (long)(header[8] & 127) << 7 | (header[9] & 127))
+           + (header[5] & 0x10 ? 10 : 0);
+        header[0] = header[1] = 0;
+        if (fseek(input, at, SEEK_SET) || fread(header, 1, 2, input) != 2) header[0] = 0;
+    }
+    found = header[0] == 0xFF && (header[1] & 0xF6) == 0xF0;
+    return fseek(input, 0, SEEK_SET) ? -1 : found;
+}
 static int is_wav_container(const unsigned char *magic) {
     /* RIFF, big-endian RIFX, RF64, Wave64 (its GUID starts "riff") and AIFF/AIFC ("FORM"). */
     return !memcmp(magic, "RIFF", 4) || !memcmp(magic, "RIFX", 4) || !memcmp(magic, "RF64", 4)
@@ -118,6 +150,14 @@ static long flac_after_id3(FILE *input) {
     return fseek(input, found, SEEK_SET) ? -1 : found;
 }
 
+/* The next frames as the decoder made them: its own 16-bit samples, one access unit at a time. */
+static uint64_t read_aac(struct xz_aac *aac, uint64_t first, uint64_t total, int16_t *pcm) {
+    float one[2];
+    if (first >= total || xz_aac_read(aac, first, 1, one) != 1) return 0;
+    memcpy(pcm, aac->pcm, sizeof aac->pcm);
+    return XZ_AAC_FRAME;
+}
+
 static int run(int argc, char **argv) {
     int convert = argc == 4 && !strcmp(argv[1], "convert");
     if (!convert && !(argc == 3 && !strcmp(argv[1], "inspect"))) {
@@ -127,8 +167,9 @@ static int run(int argc, char **argv) {
     drflac *flac = NULL;
     drwav wav;
     drmp3 mp3;
-    int wav_open = 0, mp3_open = 0, okay = 0;
-    unsigned char magic[4];
+    struct xz_aac *aac = NULL;
+    int wav_open = 0, mp3_open = 0, okay = 0, adts = 0;
+    unsigned char magic[8] = {0};
     uint64_t frames = 0, expected = 0, mp3_delay = 0, mp3_padding = 0;
     unsigned rate = 0, channels = 0, bits = 0;
     int16_t pcm[4096*2];
@@ -136,7 +177,7 @@ static int run(int argc, char **argv) {
     char problem[112] = "";
 #define FAIL(...) do { snprintf(problem, sizeof(problem), __VA_ARGS__); goto done; } while (0)
     if (!input) FAIL("open: the file cannot be opened");
-    if (fread(magic, 1, 4, input) != 4 || fseek(input, 0, SEEK_SET)) FAIL("empty: the file is too short to hold audio");
+    if (fread(magic, 1, 8, input) < 4 || fseek(input, 0, SEEK_SET)) FAIL("empty: the file is too short to hold audio");
     if (!memcmp(magic, "ID3", 3) && (flac_base = flac_after_id3(input)) < 0) FAIL("damaged: the file cannot be read");
     if (!memcmp(magic, "fLaC", 4) || flac_base > 0) {
         flac = drflac_open(read_bytes, flac_seek, flac_tell, input, NULL);
@@ -151,6 +192,23 @@ static int run(int argc, char **argv) {
             FAIL("encoding: compressed %s audio, format 0x%X", kind, (unsigned)wav.translatedFormatTag);
         expected=wav.totalPCMFrameCount; rate=wav.sampleRate; channels=wav.channels; bits=wav.bitsPerSample;
         format=kind[0] == 'A' ? "aiff" : "wav";
+    } else if (!memcmp(magic + 4, "ftyp", 4)) {
+        int why = XZ_MEDIA_UNREADABLE;
+        aac = calloc(1, sizeof(*aac));
+        if (!aac) FAIL("damaged: out of memory");
+        if (!xz_aac_init(aac, input, &why)) {
+            if (why == XZ_MEDIA_ALAC) FAIL("alac: Apple Lossless audio");
+            if (why == XZ_MEDIA_HE_AAC) FAIL("he-aac: HE-AAC audio");
+            if (why == XZ_MEDIA_AAC_TYPE) FAIL("aac-type: not plain stereo or mono AAC-LC");
+            FAIL("damaged: no AAC audio track can be read");
+        }
+        /* The player plays what a cut file still has. Stems made from it would not fit the whole track. */
+        if (aac->cut) FAIL("truncated: only %llu frames are in the file", (unsigned long long)aac->units * XZ_AAC_FRAME);
+        expected=(uint64_t)aac->units*XZ_AAC_FRAME; rate=aac->rate; channels=aac->channels; bits=16;
+        format="aac";
+    } else if ((adts = is_adts(input)) != 0) {
+        if (adts < 0) FAIL("damaged: the file cannot be read");
+        FAIL("aac-type: a raw AAC stream");
     } else if (is_mp3_start(magic)) {
         mp3_open = drmp3_init(&mp3, read_bytes, mp3_seek, mp3_tell, NULL, input, NULL);
         if (!mp3_open) FAIL("damaged: no MP3 audio frame can be read");
@@ -162,7 +220,7 @@ static int run(int argc, char **argv) {
          * Keep every frame: that is the timeline the player's own decoder produces. */
         mp3_delay=mp3.delayInPCMFrames; mp3_padding=mp3.paddingInPCMFrames;
         mp3.delayInPCMFrames=0; mp3.paddingInPCMFrames=0;
-    } else FAIL("format: not WAV, AIFF, FLAC or MP3 audio");
+    } else FAIL("format: not WAV, AIFF, FLAC, MP3 or AAC audio");
     if (rate < MIN_RATE || rate > MAX_RATE) FAIL("rate: %u Hz", rate);
     if (channels < 1 || channels > 2) FAIL("channels: %u", channels);
     if (expected && expected * 44100 > MAX_FRAMES_44100 * (uint64_t)rate)
@@ -180,9 +238,10 @@ static int run(int argc, char **argv) {
     for (;;) {
         uint64_t got = flac ? drflac_read_pcm_frames_s16(flac,4096,pcm)
                      : wav_open ? drwav_read_pcm_frames_s16(&wav,4096,pcm)
+                     : aac ? read_aac(aac,frames,expected,pcm)
                      : drmp3_read_pcm_frames_s16(&mp3,4096,pcm);
         if (!got) break;
-        if (channels == 1) {
+        if (channels == 1 && !aac) { /* the AAC reader has duplicated it already */
             for (uint64_t i = got; i-- > 0;) { pcm[i*2] = pcm[i]; pcm[i*2+1] = pcm[i]; }
         }
         frames += got;
@@ -208,6 +267,7 @@ done:
     if (flac) drflac_close(flac);
     if (wav_open) drwav_uninit(&wav);
     if (mp3_open) drmp3_uninit(&mp3);
+    if (aac) { xz_aac_close(aac); free(aac); }
     if (input) fclose(input);
     if (output && fclose(output)) okay=0;
     if (!okay) {
@@ -251,3 +311,6 @@ int main(int argc, char **argv) {
     return run(argc,argv);
 #endif
 }
+
+/* Last: the decoder's own macros and static names reach nothing above. */
+#include "../mods/audio/faad3_lc.h"

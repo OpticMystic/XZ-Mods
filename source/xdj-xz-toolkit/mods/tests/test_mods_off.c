@@ -132,8 +132,10 @@ int main(void) {
     assert(xz_ui_runtime_pad_color(0, 0, &rgb, &lit) != 0);
     assert(settings_pending == 0 && settings_save_revision == rev_before);
 
-    /* 2. CLASSIC mode + SHIFT+REKORDBOX = MODS OFF. */
+    /* 2. CLASSIC mode + SHIFT+REKORDBOX = MODS OFF + lazy Classic skin theme routing. */
+    assert(fixture_skin_theme == 0); /* MODERN with shell available keeps Classic skin pack unloaded (theme 0) */
     s.ui_interface = XZ_UI_INTERFACE_CLASSIC;
+    s.classic_theme = 7;
     s.theme = xz_settings_look(s.ui_interface, s.classic_theme);
     s.rekordbox_press = XZ_REKORDBOX_INTERFACE;
     s.rekordbox_shift = XZ_REKORDBOX_MODS_OFF;
@@ -143,16 +145,25 @@ int main(void) {
     settings_pending = 0;
     rev_before = settings_save_revision;
     pthread_mutex_unlock(&ui_mutex);
+    assert(fixture_skin_theme == 7); /* Switching MODERN -> Classic themed requests the Classic skin pack */
     assert(!xz_mods_is_off() && last_metrics_en == 1);
     assert(rekordbox_contact(1, 1) == 1 && xz_mods_is_off() == 1);
+    assert(fixture_skin_theme == 0);
     assert(last_metrics_en == 0 && !xz_mods_ram_debug_v1.enabled && !present());
     /* Plain REKORDBOX (assigned to INTERFACE) now passes to stock while MODS OFF. */
     stock_rb_before = fake_stock_calls;
     assert(rekordbox_contact(0, 0) == 0 && fake_stock_calls == stock_rb_before + 1 && model.ui_interface == XZ_UI_INTERFACE_CLASSIC);
     /* SHIFT+REKORDBOX restores MODS cleanly. */
     assert(rekordbox_contact(1, 1) == 1 && xz_mods_is_off() == 0);
+    assert(fixture_skin_theme == 7);
     assert(last_metrics_en == 1 && xz_mods_ram_debug_v1.enabled == 1 && present());
     assert(settings_pending == 0 && settings_save_revision == rev_before);
+    /* Switching Classic themed -> MODERN via appearance_changed releases Classic skin pack (theme 0). */
+    pthread_mutex_lock(&ui_mutex);
+    model.ui_interface = XZ_UI_INTERFACE_MODERN;
+    appearance_changed();
+    pthread_mutex_unlock(&ui_mutex);
+    assert(fixture_skin_theme == 0 && fake_shell_running);
 
     puts("PASS MODS OFF: session-only yield/restore in MODERN & CLASSIC, stock passthrough over dialogs, settings/guards preserved");
     return 0;

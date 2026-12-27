@@ -301,6 +301,7 @@ int xz_ur_unmount(struct xz_ur_wrapper *w, const struct xz_ur_env *e, const char
 #include <unistd.h>
 
 extern void xz_shell_runtime_usb_stopping(int slot) __attribute__((weak));
+extern void xz_oc_index_cache_invalidate(const char *prefix) __attribute__((weak));
 
 static pthread_mutex_t hide_lock = XZ_MUTEX_INITIALIZER;
 static struct xz_ur_hidden_set hidden_set;
@@ -467,6 +468,7 @@ void xz_usb_release_begin(int slot) {
  snprintf(line, sizeof line, "USB_RELEASE: USB STOP on slot %d: %d partition(s) hidden from the mods", slot, n);
  xz_log(line);
  if (xz_shell_runtime_usb_stopping) xz_shell_runtime_usb_stopping(slot);
+ if (xz_oc_index_cache_invalidate) xz_oc_index_cache_invalidate(slot == 1 ? "/media/usb1/" : "/media/usb2/");
  /* DECK 3/4 and the stem streams let go of the slot on their own threads; the unmount waits for their answers. A
     pulled stick may have no mount left to compare: it is asked again unless asked moments ago. */
  pthread_mutex_lock(&board_lock);

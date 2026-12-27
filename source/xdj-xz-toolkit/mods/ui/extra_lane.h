@@ -31,9 +31,17 @@ struct xz_extra_lane_view {
 /* What a lane drew in layer colours, for the theme pass. */
 struct xz_extra_lane_marks { struct xz_layered_data look; struct xz_layered_col col[XZ_WAVE_WIDTH]; };
 
+/* Sub-microsecond wall-clock zoom and stock playhead-lag compensation for live frames. */
+struct xz_extra_wave_align {
+ uint32_t column_ns; /* wall-clock nanoseconds per column (0: use view column_us * 1000) */
+ uint64_t now_us;    /* monotonic frame clock in us (0: now_ms * 1000 + 500) */
+ int64_t lag_us;     /* wall-clock us between live native engine and stock's drawn playhead */
+};
 /* The playing position: elapsed_ms moved on by the time since elapsed_at_ms at the tempo, at most
    one second, inside the track. 0 when ELAPSED is unknown. */
 int xz_extra_lane_position_ms(const struct xz_extra_deck *,uint32_t now_ms,int32_t *out);
+int xz_extra_lane_position_aligned_us(const struct xz_extra_deck *,uint32_t now_ms,
+ const struct xz_extra_wave_align *,int64_t *out_us);
 /* Draws deck number 3 or 4 into rows lane_y..lane_y+63 of a surface 536 pixels wide. Every lane
    pixel is written. NULL deck draws as unloaded. marks may be NULL. */
 int xz_extra_lane_draw(uint16_t *pixels,size_t stride,size_t count,unsigned lane_y,unsigned number,
@@ -41,10 +49,16 @@ int xz_extra_lane_draw(uint16_t *pixels,size_t stride,size_t count,unsigned lane
 /* Four-channel layout: waveform and deck tag only; the main readouts live in the bottom mixer panels. */
 int xz_extra_lane_draw_wave(uint16_t *pixels,size_t stride,size_t count,unsigned lane_y,unsigned number,
  const struct xz_extra_deck *,const struct xz_extra_lane_view *,struct xz_extra_lane_marks *marks);
+int xz_extra_lane_draw_wave_aligned(uint16_t *pixels,size_t stride,size_t count,unsigned lane_y,unsigned number,
+ const struct xz_extra_deck *,const struct xz_extra_lane_view *,const struct xz_extra_wave_align *,
+ struct xz_extra_lane_marks *marks);
 /* 2 DECKS with a side on this deck: a whole native lane, XZ_WAVE_NATIVE_LANE_HEIGHT rows at lane_y, drawn as the
    native lane it replaces (no tag: the side column beside it names the deck, as it names DECK 1 and 2). */
 int xz_extra_lane_draw_full(uint16_t *pixels,size_t stride,size_t count,unsigned lane_y,unsigned number,
  const struct xz_extra_deck *,const struct xz_extra_lane_view *,struct xz_extra_lane_marks *marks);
+int xz_extra_lane_draw_full_aligned(uint16_t *pixels,size_t stride,size_t count,unsigned lane_y,unsigned number,
+ const struct xz_extra_deck *,const struct xz_extra_lane_view *,const struct xz_extra_wave_align *,
+ struct xz_extra_lane_marks *marks);
 /* A lane's deck number (1..4) in its badge (deck_colour.h), XZ_FOUR_NUMBER_BOX square at x, y:
    the first part of every lane tag, and of the lane numbers beside an open detail panel. */
 #define XZ_FOUR_NUMBER_BOX 13
@@ -187,6 +201,8 @@ struct xz_two_frame {
 /* Draws every half pair names, before the theme (the stock halves of the other sides are left alone).
    marks: two, by side, cleared first (a side not in pair stays clear), or NULL. */
 int xz_two_frame_draw(uint16_t *pixels,size_t count,const struct xz_two_frame *,struct xz_extra_lane_marks marks[2]);
+int xz_two_frame_draw_aligned(uint16_t *pixels,size_t count,const struct xz_two_frame *,
+ const struct xz_extra_wave_align *,struct xz_extra_lane_marks marks[2]);
 /* The theme pass rule (LAYERED_WAVE.md) for the software halves of pair, keep as xz_four_protect's. */
 void xz_two_protect(unsigned pair,const struct xz_extra_lane_marks marks[2],const uint16_t *pixels,uint8_t *keep);
 void xz_two_restore(unsigned pair,const struct xz_extra_lane_marks marks[2],uint16_t *pixels,const uint8_t *keep);

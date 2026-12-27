@@ -80,6 +80,16 @@ static uint32_t ram_debug_sample_ms;
 #pragma weak xz_ram_usage
 #include "ui/native_touch.h"
 #include "ui/stem_pads.h"
+/* DECK 3/4 stems (extra_stems.h): the engine keeps what the DJ set; pads, screens and lamps here only ask it. */
+#include "extra_stems.h"
+#pragma weak xz_extra_stems_set_enabled
+#pragma weak xz_extra_stems_controls
+#pragma weak xz_extra_stems_controls_try
+#pragma weak xz_extra_stems_set_mute
+#pragma weak xz_extra_stems_set_level
+#pragma weak xz_extra_stems_set_bypass
+#pragma weak xz_extra_stems_status_json
+#pragma weak xz_extra_decks_epoch
 #include "pc_control/stems.h"
 #include "pc_control/wave.h"
 #include "ui/native_led.h"
@@ -343,6 +353,24 @@ static int link_hold_step(struct link_hold *h,int raw,uint32_t now){
     return h->live;
 }
 static struct xz_stem_pads pads;
+static struct xz_stem_pads extra_pads; /* DECK 3/4: who holds which pad; the mutes are the engine's */
+static uint32_t extra_pads_epoch;
+/* USB STEMS on or off, all four decks. */
+static void stems_set_enabled(int on){
+    xz_audio_set_enabled(on);
+    if(xz_extra_stems_set_enabled)xz_extra_stems_set_enabled(on);
+}
+/* A mute, level or BYPASS of DECK 3 (deck 2) or DECK 4 (deck 3); 1 when the deck is one of them. A refusal (the track
+   just changed, or has no stems) does nothing, as on decks 1 and 2. */
+static int extra_stem_control(int deck,int kind,int stem,float value){
+    if(deck<2||deck>3)return 0;
+    struct xz_extra_stem_controls c;
+    if(!xz_extra_stems_controls||!xz_extra_stems_controls(deck-2,&c)||!c.on_track)return 1;
+    if(kind==XZ_UI_MUTE&&stem>=0&&stem<3)(void)xz_extra_stems_set_mute(deck-2,c.generation,(unsigned)stem,!((c.muted>>stem)&1u));
+    else if(kind==XZ_UI_LEVEL&&stem>=0&&stem<3)(void)xz_extra_stems_set_level(deck-2,c.generation,(unsigned)stem,value);
+    else if(kind==XZ_UI_BYPASS)(void)xz_extra_stems_set_bypass(deck-2,c.generation,value!=0);
+    return 1;
+}
 static struct xz_jump_state jump_state;
 static int deck_page[2] = {-1,-1}; /* stock's pad page per deck: atomic (the LED hook's thread stores it) */
 /* Who holds ui_mutex for long, and what the stem pads showed meanwhile (wavejump, 2026-11-28). Counters since start
@@ -498,9 +526,10 @@ __attribute__((visibility("default"))) size_t xz_mods_stem_status_json_v1(char *
        state only, no track text. null when this runtime has neither. */
     {
         /* "live": live stems (live_stems.h): the helper, the provider and each deck's session. */
-        static const char *const names[3]={",\"recorder\":",",\"tracklist\":",",\"live\":"};
-        size_t (*const parts[3])(char *,size_t)={xz_recorder_status_json,xz_tracklist_status_json,xz_live_stems_status_json};
-        for(int i=0;i<3;i++){
+        /* "software": the prepared stems of decks 3 and 4 (extra_stems.h). */
+        static const char *const names[4]={",\"recorder\":",",\"tracklist\":",",\"live\":",",\"software\":"};
+        size_t (*const parts[4])(char *,size_t)={xz_recorder_status_json,xz_tracklist_status_json,xz_live_stems_status_json,xz_extra_stems_status_json};
+        for(int i=0;i<4;i++){
             size_t head=strlen(names[i]);
             if(used+head+5>capacity)return 0;
             memcpy(out+used,names[i],head);used+=head;
@@ -523,6 +552,19 @@ static enum xz_ui_usb_reason usb_stem_reason(const struct xz_audio_status *state
     case XZ_AUDIO_EXPERIMENTAL_READY:return XZ_UI_USB_WHY_NONE;
     case XZ_AUDIO_CACHE_MISSING:return XZ_UI_USB_WHY_NOT_PREPARED;
     default:return XZ_UI_USB_WHY_ERROR;
+    }
+}
+
+/* MODERN's stem row while a deck has no stem buttons (enum xz_shell_stem_state). The look for a track's stems takes
+   from a second to tens of seconds: until it has an answer the row says so, never that there are none. */
+static unsigned char shell_stem_state(const struct xz_audio_status *state){
+    if(!audio_available||!(model.enabled&XZ_UI_STEM))return XZ_SHELL_STEMS_NONE;
+    switch(state->state){
+    case XZ_AUDIO_LOADING_TRACK:case XZ_AUDIO_DECODING:case XZ_AUDIO_PREPARED_ALIGNING:case XZ_AUDIO_PREPARED_BUFFERING:
+        return XZ_SHELL_STEMS_LOADING;
+    case XZ_AUDIO_PREPARED_ERROR:case XZ_AUDIO_DECODE_FAILED:case XZ_AUDIO_ALIGNMENT_BLOCKED:
+    case XZ_AUDIO_CACHE_CHOICE_INVALID:case XZ_AUDIO_CACHE_AMBIGUOUS:return XZ_SHELL_STEMS_FAILED;
+    default:return XZ_SHELL_STEMS_NONE;
     }
 }
 
@@ -783,9 +825,24 @@ static void wave_configure(void) {
    included, reads the derived model.theme. */
 _Static_assert((int)XZ_UI_INTERFACE_CLASSIC==(int)XZ_INTERFACE_CLASSIC&&(int)XZ_UI_INTERFACE_MODERN==(int)XZ_INTERFACE_MODERN&&(int)XZ_UI_MODERN_THEMES==(int)XZ_MODERN_THEME_COUNT,"one interface numbering");
 /* Interface choice owns drawing; the shared media/SYNC worker remains active in CLASSIC. */
+static int shell_unavailable;
 static void shell_follow_interface_locked(void) {
-    if(started&&xz_shell_runtime_follow_interface&&xz_shell_runtime_follow_interface(!xz_mods_is_off()&&model.ui_interface==XZ_UI_INTERFACE_MODERN))
-        xz_log("FLAGSHIP shell unavailable; the restyled stock screen stays");
+    int modern = !xz_mods_is_off() && model.ui_interface == XZ_UI_INTERFACE_MODERN;
+    if (!started || !xz_shell_runtime_follow_interface) {
+        shell_unavailable = modern ? 1 : 0;
+        return;
+    }
+    int rc = xz_shell_runtime_follow_interface(modern);
+    shell_unavailable = modern && rc != 0;
+    if (rc) xz_log("FLAGSHIP shell unavailable; the restyled stock screen stays");
+}
+/* In MODERN mode with the FLAGSHIP shell running, the Classic DirectFB skin pack (~35.3 MiB) is not
+   needed: keep the native skin adapter on theme 0 so imagedata.dat is loaded lazily only if the user
+   switches to a styled Classic theme (or if the FLAGSHIP shell is unavailable). */
+static int native_skin_theme_locked(void) {
+    if (xz_mods_is_off()) return 0;
+    if (model.ui_interface == XZ_UI_INTERFACE_MODERN && !shell_unavailable) return 0;
+    return model.theme;
 }
 /* The lock-free copy of "the interface is CLASSIC" that the stock-window yield reads (stock_dialog_up). Every
    write of model.ui_interface publishes it. Until 2026-10-29 only an INTERFACE or THEME press did, so a player
@@ -799,8 +856,10 @@ static void appearance_changed(void) {
     interface_publish_locked();
     int look = xz_settings_look(model.ui_interface, model.classic_theme);
     if (look == model.theme) return;
-    model.theme = look; if(!xz_mods_is_off())xz_native_skin_request(look); wave_configure();
+    model.theme = look;
     shell_follow_interface_locked();
+    if(!xz_mods_is_off())xz_native_skin_request(native_skin_theme_locked());
+    wave_configure();
 }
 /* The XZ owns applied settings. Browsing nominates a USB without applying it;
    boot restore and explicit profile actions choose settings. A queued edit
@@ -1749,7 +1808,7 @@ static void apply(void *context, const struct xz_ui_action *actions, size_t coun
             refresh_local();
             if(!audio_available){snprintf(ui.notice,sizeof(ui.notice),"STEM ENGINE MISSING / UPDATE USB LOADER IN XZ MODS");break;}
             if(a->index==0){ui.stem_setup_step=(model.enabled&XZ_UI_STEM)?2:1;snprintf(ui.notice,sizeof(ui.notice),"%s",xz_ui_usb_next_step(xz_ui_usb_blocked(&model,deck)));}
-            else if(a->index==1){requested_stems=1;model.enabled|=XZ_UI_STEM;xz_audio_set_enabled(1);levels(0);levels(1);ui.stem_setup_step=2;settings_queue();refresh_local();}
+            else if(a->index==1){requested_stems=1;model.enabled|=XZ_UI_STEM;stems_set_enabled(1);levels(0);levels(1);ui.stem_setup_step=2;settings_queue();refresh_local();}
             /* Live verify means a prepared track is actually playing stems, not just an engine present. */
             else if((model.deck[deck].ready&XZ_UI_STEM)&&audio_status[deck].prepared&&audio_status[deck].state==XZ_AUDIO_EXPERIMENTAL_READY){panel_hide_locked(1);inline_redraw_pending=1;}
             else snprintf(ui.notice,sizeof(ui.notice),"%s",model.deck[deck].stem_error&&*model.deck[deck].stem_error?
@@ -1904,7 +1963,7 @@ static void apply(void *context, const struct xz_ui_action *actions, size_t coun
                 uint32_t next = a->value != 0 ? model.enabled | (uint32_t)a->index : model.enabled & ~(uint32_t)a->index;
                 if (a->index == XZ_UI_STEM) {
                     requested_stems = a->value != 0;
-                    xz_audio_set_enabled(a->value != 0); model.enabled = next;
+                    stems_set_enabled(a->value != 0); model.enabled = next;
                     if (a->value != 0) { levels(0); levels(1); }
                     for(int deck=0;deck<2;deck++)model.deck[deck].usb_reason=usb_stem_reason(&audio_status[deck]);
                 }
@@ -1916,6 +1975,7 @@ static void apply(void *context, const struct xz_ui_action *actions, size_t coun
         case XZ_UI_STEM_BANK:
             if(a->index>=0&&a->index<=1){model.stem_bank=a->index;pads.bank=a->index;}break;
         case XZ_UI_LEVEL:
+            if (extra_stem_control(a->deck,XZ_UI_LEVEL,a->index,a->value)) break;
             if (local_stem_source(a->deck) && a->index >= 0 && a->index < xz_stem_count(model.deck[a->deck].stem_count)) {
                 if (a->value > 0) {
                     pads.muted[a->deck] &= ~(1u << a->index);
@@ -1926,6 +1986,7 @@ static void apply(void *context, const struct xz_ui_action *actions, size_t coun
             }
             break;
         case XZ_UI_MUTE:
+            if (a->deck>=2) { if (a->phase == XZ_UI_PRESS) (void)extra_stem_control(a->deck,XZ_UI_MUTE,a->index,0); break; }
             if (local_stem_source(a->deck) && a->index >= 0 && a->index < xz_stem_count(model.deck[a->deck].stem_count)) {
                 if (a->phase != XZ_UI_PRESS) break;
                 pads.muted[a->deck] ^= 1u << a->index;
@@ -1935,6 +1996,7 @@ static void apply(void *context, const struct xz_ui_action *actions, size_t coun
             }
             break;
         case XZ_UI_BYPASS:
+            if (extra_stem_control(a->deck,XZ_UI_BYPASS,0,a->value)) break;
             if (local_stem_source(a->deck)) { model.deck[a->deck].bypass = a->value != 0; levels(a->deck); inline_redraw_pending=1; }
             break;
         case XZ_UI_BAND_COLOR:
@@ -2197,6 +2259,17 @@ static void shell_frame_input_locked(struct xz_shell_runtime_frame_input *in){
         /* 3-stem local playback only: with four stems or PC stems the bits mean something else. */
         in->stem_muted_known[d]=(model.deck[d].ready&XZ_UI_STEM)&&model.deck[d].pc_stems.source==XZ_UI_SOURCE_LOCAL&&model.deck[d].stem_count!=4;
         in->stem_muted[d]=model.deck[d].muted;in->stem_bypass[d]=model.deck[d].bypass!=0;
+        in->stem_state[d]=model.deck[d].pc_stems.source==XZ_UI_SOURCE_LOCAL?shell_stem_state(&audio_status[d]):XZ_SHELL_STEMS_NONE;
+    }
+    if(xz_extra_stems_controls)for(int d=0;d<2;d++){
+        struct xz_extra_stem_controls c;
+        if(!xz_extra_stems_controls(d,&c))continue;
+        struct xz_audio_status es={.state=c.state};
+        in->stem_state[d+2]=shell_stem_state(&es);
+        if(!c.on_track)continue;
+        in->stem_muted_known[d+2]=in->stem_level_known[d+2]=1;
+        in->stem_muted[d+2]=c.muted;in->stem_bypass[d+2]=c.bypass;
+        for(int i=0;i<3;i++)in->stem_level[d+2][i]=c.level[i];
     }
     in->stem_rgb_known=1;for(int i=0;i<3;i++)in->stem_rgb[i]=xz_ui_model_stem_color(&model,i);
     in->four_decks_attention=xz_ui_four_decks_attention(&model);
@@ -2300,8 +2373,10 @@ static void shell_ui_requests_locked(void){
     if((requests&XZ_SHELL_UI_STEM_MUTE)&&xz_shell_runtime_take_stem_mute){
         int deck,stem,value;
         while(xz_shell_runtime_take_stem_mute(&deck,&stem,&value)){
-            if(deck<0||deck>1||stem<0||stem>2)continue;
-            int muted=(int)((model.deck[deck].muted>>stem)&1u);
+            if(deck<0||deck>3||stem<0||stem>2)continue;
+            struct xz_extra_stem_controls c={0};
+            if(deck>1&&(!xz_extra_stems_controls||!xz_extra_stems_controls(deck-2,&c)))continue;
+            int muted=(int)(((deck>1?c.muted:(unsigned)model.deck[deck].muted)>>stem)&1u);
             if(muted!=value){struct xz_ui_action act={.kind=XZ_UI_MUTE,.phase=XZ_UI_PRESS,.deck=deck,.index=stem};apply(NULL,&act,1);}
         }
     }
@@ -2596,7 +2671,7 @@ static void mods_off_set_locked(int off){
         __atomic_store_n(&fb_takeover_active,0,__ATOMIC_RELEASE);
         if(xz_metrics_enable)xz_metrics_enable(0);
         __atomic_store_n(&xz_mods_ram_debug_v1.enabled,0,__ATOMIC_RELEASE);
-        if(audio_available)xz_audio_set_enabled(0);
+        if(audio_available)stems_set_enabled(0);
         __atomic_store_n(&mods_off,1,__ATOMIC_RELEASE);
         interface_publish_locked();
         shell_follow_interface_locked();
@@ -2609,9 +2684,9 @@ static void mods_off_set_locked(int off){
         __atomic_store_n(&fb_takeover_active,model.fb_takeover,__ATOMIC_RELEASE);
         if(xz_metrics_enable)xz_metrics_enable(model.metrics_enabled);
         __atomic_store_n(&xz_mods_ram_debug_v1.enabled,model.ram_debug,__ATOMIC_RELEASE);
-        if(audio_available)xz_audio_set_enabled(requested_stems);
+        if(audio_available)stems_set_enabled(requested_stems);
         shell_follow_interface_locked();
-        xz_native_skin_request(model.theme);
+        xz_native_skin_request(native_skin_theme_locked());
         wave_configure();
         inline_layout_publish();
     }
@@ -3860,7 +3935,7 @@ int xz_ui_runtime_pad(const struct xz_cue_event *event,unsigned *trace_flags) {
         /* An explicit unused-combo action activates the same stem state. An
            automatic-on-load preference must not silently defeat this gesture. */
         if(!(model.enabled&XZ_UI_STEM)){
-            requested_stems=1;model.enabled|=XZ_UI_STEM;xz_audio_set_enabled(1);
+            requested_stems=1;model.enabled|=XZ_UI_STEM;stems_set_enabled(1);
             levels(1-deck);settings_queue();
         }
         model.deck[deck].muted = pads.muted[deck];
@@ -3881,6 +3956,56 @@ int xz_ui_runtime_pad(const struct xz_cue_event *event,unsigned *trace_flags) {
     return consumed||jump_consumed;
 }
 
+/* DECK 3/4's pads and pad mode buttons, on their way to the player (runtime.c deck_outcome): the same rules as
+   xz_ui_runtime_pad. The deck's track has stems and the pads show the stem page: they mute. SHIFT + a pad mode button
+   mutes on any page. 1: a stem control took it, and the player never sees the press nor its release. */
+int xz_ui_runtime_extra_pad(const struct xz_extra_deck_event *e) {
+    if(!e||e->deck<0||e->deck>1||(e->kind!=XZ_EXTRA_IN_HOT_CUE&&e->kind!=XZ_EXTRA_IN_PAD_MODE)||!xz_extra_stems_controls||
+       !__atomic_load_n(&started,__ATOMIC_ACQUIRE)||xz_mods_is_off())return 0;
+    struct xz_extra_decks extra;
+    int mode=xz_extra_decks_snapshot&&xz_extra_decks_snapshot(&extra)?extra.deck[e->deck].pad_mode:-1;
+    struct xz_cue_event event={.deck=e->deck,.pad=-1,.mode_button=-1,.pad_page=mode>=0&&mode<4?mode:-1,.shift=e->shift,
+        .operation=!e->pressed?2:e->held?1:0};
+    if(e->kind==XZ_EXTRA_IN_HOT_CUE)event.pad=e->hot_cue;else event.mode_button=e->hot_cue;
+    pthread_mutex_lock(&ui_mutex);
+    /* A route that went took its releases with it. */
+    uint32_t epoch=xz_extra_decks_epoch?xz_extra_decks_epoch():0;
+    if(epoch!=extra_pads_epoch){extra_pads_epoch=epoch;memset(&extra_pads,0,sizeof extra_pads);}
+    struct xz_extra_stem_controls c={0};
+    int have=xz_extra_stems_controls(e->deck,&c),toggle=-1;
+    int active=have&&c.on_track&&(model.enabled&XZ_UI_STEM)&&event.mode_button!=3&&
+        !(model.jump.enabled&&event.pad_page==3&&event.pad>=0);
+    extra_pads.bank=model.stem_bank;extra_pads.order=model.stem_order;extra_pads.count[e->deck]=3;
+    if(have)extra_pads.muted[e->deck]=c.muted;
+    int consumed=xz_stem_control_event(&extra_pads,&event,active,model.stem_page,model.shift_pages,&toggle);
+    if(have&&toggle==XZ_STEM_PAD_BYPASS)(void)xz_extra_stems_set_bypass(e->deck,c.generation,!c.bypass);
+    else if(have&&toggle>=0)(void)xz_extra_stems_set_mute(e->deck,c.generation,(unsigned)toggle,(extra_pads.muted[e->deck]>>toggle)&1u);
+    pthread_mutex_unlock(&ui_mutex);
+    return consumed;
+}
+/* The stem lamp of a DECK 3/4 pad (0..7) while the deck's pads are on page; 0: not a stem pad. The LED hook's thread
+   only, which never waits here: while a lock is busy a pad keeps its last answer for that page (pad_answer below). */
+static struct { int page,answer,lit,valid; unsigned rgb; } extra_pad_answer[2][8];
+int xz_ui_runtime_extra_pad_color(int deck,int page,int pad,unsigned *rgb,int *lit) {
+    if(!__atomic_load_n(&started,__ATOMIC_ACQUIRE)||xz_mods_is_off()||deck<0||deck>1||pad<0||pad>7||!xz_extra_stems_controls_try)return 0;
+    struct xz_extra_stem_controls c;int answer=0,l=0,have=0;unsigned r=0;
+    if(!pthread_mutex_trylock(&ui_mutex)){
+        if((have=xz_extra_stems_controls_try(deck,&c))){
+            int slot=pad-(model.stem_bank==1?4:0);
+            if(slot>=0&&slot<4&&c.on_track&&(model.enabled&XZ_UI_STEM)&&model.pad_feedback&&page==model.stem_page&&
+               !(model.jump.enabled&&page==3))
+                answer=xz_stem_pad_led(xz_stem_pad_role(model.stem_order,3,slot),model.stem_colors,c.muted,c.level,c.bypass,&r,&l);
+        }
+        pthread_mutex_unlock(&ui_mutex);
+    }
+    if(!have){
+        if(!extra_pad_answer[deck][pad].valid||extra_pad_answer[deck][pad].page!=page)return 0;
+        *rgb=extra_pad_answer[deck][pad].rgb;*lit=extra_pad_answer[deck][pad].lit;return extra_pad_answer[deck][pad].answer;
+    }
+    extra_pad_answer[deck][pad].page=page;extra_pad_answer[deck][pad].answer=answer;extra_pad_answer[deck][pad].rgb=r;
+    extra_pad_answer[deck][pad].lit=l;extra_pad_answer[deck][pad].valid=1;
+    *rgb=r;*lit=l;return answer;
+}
 /* The pad colour the LED hook asked for last, per pad, with the pad page it was worked out for. When ui_mutex is
    busy (a UI refresh holds it, on the owner tick or on the presenter), the hook gets this answer again instead of 0:
    0 handed the pad back to stock's own colour for that LED packet, and a stem pad blinked to its hot cue colour
@@ -4713,7 +4838,7 @@ void xz_ui_runtime_profile_snapshot(struct xz_settings *out) {
     pthread_mutex_lock(&ui_mutex); *out = settings_snapshot(); pthread_mutex_unlock(&ui_mutex);
 }
 static void profile_apply_locked(const struct xz_settings *saved,const char *origin) {
-    int previous_theme=model.theme;
+    int previous_theme=model.theme,previous_interface=model.ui_interface,previous_skin=native_skin_theme_locked();
     settings_revision++;settings_profile_applies++;settings_owner_valid=0;
     model.settings_status="PROFILE APPLIED / NOT SAVED";
     if(model.stems_overlay!=saved->stems_overlay){stem_layout_revision++;stem_layout_origin=origin;}
@@ -4745,10 +4870,12 @@ static void profile_apply_locked(const struct xz_settings *saved,const char *ori
     model.enabled = xz_runtime_cue_flags();performance_publish_locked();
     tracklist_apply_locked(saved->recording_tracklist);
     live_stems_apply_locked(xz_live_stems_setting_on(saved->live_stems));
-    if (audio_available) { xz_audio_set_enabled(xz_mods_is_off()?0:saved->stems); if (saved->stems) model.enabled |= XZ_UI_STEM; }
+    if (audio_available) { stems_set_enabled(xz_mods_is_off()?0:saved->stems); if (saved->stems) model.enabled |= XZ_UI_STEM; }
     model.fb_takeover=xz_sdk_ui_session_profile(&sdk_session,saved->fb_takeover);
     __atomic_store_n(&fb_takeover_active,xz_mods_is_off()?0:model.fb_takeover,__ATOMIC_RELEASE);
-    if(!xz_mods_is_off()&&previous_theme!=model.theme)xz_native_skin_request(model.theme);
+    int next_skin=native_skin_theme_locked();
+    if(!xz_mods_is_off()&&started&&(next_skin!=previous_skin||previous_theme!=model.theme||previous_interface!=model.ui_interface))
+        xz_native_skin_request(next_skin);
     wave_configure();
     inline_layout_publish();
 }
@@ -5078,6 +5205,7 @@ int xz_ui_runtime_start(int audio_ready, int key_ready, int stems_enabled) {
     if(xz_key_browser_start())xz_log("Key browser index worker unavailable");
     if(xz_key_traffic_start())xz_log("Effective-key traffic-light adapter unavailable: firmware guard rejected");
     memset(&model, 0, sizeof(model));
+    shell_unavailable = 0;
     settings_owner_valid=settings_target_empty=0;
     model.jump=xz_jump_defaults();
     memset(&jump_state,0,sizeof(jump_state));
@@ -5127,7 +5255,7 @@ int xz_ui_runtime_start(int audio_ready, int key_ready, int stems_enabled) {
     settings_readonly = !xz_mods_may_write();
     if (settings_readonly) model.settings_status = "CHANGES LAST UNTIL REBOOT";
     performance_publish_locked();wave_configure();
-    if(audio_ready)xz_audio_set_enabled(requested_stems);
+    if(audio_ready)stems_set_enabled(requested_stems);
     for(size_t i=0;i<sizeof pads.count/sizeof pads.count[0];i++)pads.count[i]=3;
     for(size_t i=0;i<sizeof model.deck/sizeof model.deck[0];i++) {
         model.deck[i].groove_active = model.deck[i].sample_active = -1;
@@ -5185,7 +5313,8 @@ int xz_ui_runtime_start(int audio_ready, int key_ready, int stems_enabled) {
     if(model.metrics_enabled&&xz_metrics_enable)xz_metrics_enable(1);
     if (xz_native_inline_start(inline_enabled,render_inline,NULL)) xz_log("Native inline stems unavailable: window ABI guard failed");
     if (xz_native_led_start()) xz_log("Native pad LED feedback unavailable");
-    if (xz_native_skin_start(model.theme)) xz_log("Native whole-interface theme adapter unavailable");
+    pthread_mutex_lock(&ui_mutex);int initial_skin=native_skin_theme_locked();pthread_mutex_unlock(&ui_mutex);
+    if (xz_native_skin_start(initial_skin)) xz_log("Native whole-interface theme adapter unavailable");
     xz_log("UI touch adapter installed; MODS badge opens the panel");
     /* Private RAM acceptance can open the menu without synthesizing a DJ key.
        Ordinary USB boot never sets this flag. */

@@ -8,6 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "extra_decks.h"
+#include "shell_analysis.h"
 
 /* Hot cues from ANLZ0000.EXT (PCO2 list type 1, PCP2 entries with colours) or ANLZ0000.DAT (PCOB list
    type 1, PCPT entries, no colour: the default colour below). Entry hot_cue 1..8 is pad A..H; a stored loop keeps its end in end_ms (a loop hot cue), and counts as a
@@ -26,13 +27,20 @@ struct xz_anlz_extra {
  int hot_cues_found;                   /* a hot cue list was read (it may hold no pads) */
  struct xz_extra_cue hot_cue[XZ_EXTRA_HOT_CUES];
  struct xz_extra_beat *grid; uint32_t grid_count; int32_t grid_bpm_x100;
+ int active_loop_found;                /* active loop from DAT PCOB (status 4) */
+ struct xz_shana_cue active_loop;
+ int memory_cues_count;                /* memory cues from DAT PCOB (-1 when none) */
+ struct xz_shell_cue memory_cues[XZ_SHELL_MEMORY_CUES];
+ int cue_list_count;                   /* memory cue list from EXT PCO2, else DAT PCOB (-1 when none) */
+ struct xz_shana_cue cue_list[XZ_SHELL_MEMORY_CUES];
 };
 /* dir names a track's analysis either as its folder (files ANLZ0000.*) or as the analysis file without its
    extension (".../ANLZ0000"); both forms reach the players. xz_anlz_named: 1 for the second form.
    xz_anlz_file: the path of that analysis file with the given extension ("DAT", "EXT", "2EX"); 1 = written. */
 int xz_anlz_named(const char *dir);
 int xz_anlz_file(char *out, size_t cap, const char *dir, const char *extension);
-/* Reads the track's .EXT for hot cues, falling back to its .DAT, and the DAT's grid. Worker
+/* Single-pass folder loader: reads .EXT at most once and .DAT at most once, extracting hot cues,
+   beat grid, active loop, memory cues and extended cue list without redundant USB reads. Worker
    thread only (file IO). Always fills *out; missing parts stay empty. */
 void xz_anlz_extra_load(const char *dir, struct xz_anlz_extra *out);
 void xz_anlz_extra_free(struct xz_anlz_extra *);

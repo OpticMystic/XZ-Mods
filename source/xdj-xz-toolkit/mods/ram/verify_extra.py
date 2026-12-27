@@ -62,7 +62,7 @@ for name in ['ram/budget.c', 'ram/cache.c', 'ram/file.c', 'ram/extra.c',
 for name, inputs in [('budget', objects[:1]), ('cache', objects[1:2]), ('extra', objects)]:
     binary = out / ('test-' + name)
     run('link-' + name, flags + [linux(ROOT / 'ram' / ('test_' + name + '.c')), *inputs,
-                               *(['-Wl,--wrap=close', '-Wl,--wrap=dup2', '-Wl,--wrap=pread64'] if name == 'extra' else []), '-lm', '-o', linux(binary)])
+                               *(['-Wl,--wrap=close', '-Wl,--wrap=dup2', '-Wl,--wrap=dup', '-Wl,--wrap=fstat', '-Wl,--wrap=fstat64', '-Wl,--wrap=pread64'] if name == 'extra' else []), '-lm', '-o', linux(binary)])
 negative = run('assertions-disabled', flags + ['-DNDEBUG', '-c', linux(ROOT / 'ram/test_budget.c'), '-o', linux(out / 'negative.o')], True)
 assert b'RAM acceptance requires active assertions' in negative.stderr
 run('budget', [linux(out / 'test-budget')])
@@ -113,7 +113,7 @@ if args.suite in ('all', 'native'):
         copied.write_text(source.replace('"/tmp/', '"' + linux(out) + '/'))
         binary = out / ('test-native-' + name)
         run('link-native-' + name, flags + ['-fno-pie', '-no-pie', linux(copied), *(linux(ROOT / x) for x in sources), '-o', linux(binary)])
-        modes = ['', '--auto', '--presentation', '--scalars', '--display-assets', '--stop-key'] if name == 'runtime' else ['']
+        modes = ['', '--auto', '--presentation', '--scalars', '--display-assets', '--stop-key', '--leak', '--attach-close'] if name == 'runtime' else ['']
         for mode in modes:
             run('native-' + name + mode, [linux(binary), *([mode] if mode else [])])
 print('PASS source-only RAM suite ' + args.suite, flush=True)

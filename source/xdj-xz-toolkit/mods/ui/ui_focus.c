@@ -213,6 +213,10 @@ static void coverage(const struct xz_ui_model *m, const struct xz_ui_widget *a, 
  unsigned feature=feature_of(a);out->feature=feature;out->works_on=0;out->excluded=NULL;
  if(!feature)return;
  for(int d=0;d<4;d++)if(xz_deck_caps(m,d)&feature)out->works_on|=1u<<d;
+ /* DJ software plays on decks 1 and 2, and CLASSIC draws stem rows only there. */
+ int first_two=feature==XZ_DECK_CAN_STEMS&&(((a->kind==XZ_UI_FEATURE_LINK||a->kind==XZ_UI_PANEL)&&a->index==XZ_UI_PC_STEMS)||
+  (a->kind==XZ_UI_STEMS_OVERLAY&&m->ui_interface==XZ_UI_INTERFACE_CLASSIC));
+ if(first_two){out->works_on&=3u;if(out->works_on==3u)out->excluded="Decks 1 and 2 only.";}
  static const int order[4]={2,0,1,3};
  for(int k=0;k<4&&!out->excluded;k++){
   int d=order[k];
@@ -245,7 +249,6 @@ static const char *grid_body(const struct xz_ui_model *m,unsigned f){
  switch(f){
  case XZ_DECK_CAN_PLAYING_KEY:return "Decks 3 and 4 show the track's own key: it does not follow their tempo in this version.";
  case XZ_DECK_CAN_KEY_SYNC:return "Decks 3 and 4 cannot shift key in this version, so key sync stays on decks 1 and 2.";
- case XZ_DECK_CAN_STEMS:return "Decks 3 and 4 are software players. They cannot split a track into stems in this version, so the stem pads and stem buttons stay on decks 1 and 2.";
  case XZ_DECK_CAN_RAM:return "RAM tracks need the RAM engine; new deck 3/4 copies also need the loopback route.";
  default:return "Works on decks 1 and 2 in this version.";
  }
@@ -272,7 +275,7 @@ static const char *section_body(const struct xz_ui *u,const struct xz_ui_model *
   if(u->page!=XZ_UI_STEM_PADS)break;
   if(k==3)return xz_l10n_authored("BEAT JUMP gives stem pads, but page 2 jumps always win its pads and page 1 jumps win while page 1 is MY SIZES. With page 1 on STOCK, its pads use this mode's stem bank.");
   return xz_l10n_authored("The pad mode button that gives stem pads. SHIFT + HOT CUE, BEAT LOOP or SLIP LOOP always gives stem pads too.");
- case XZ_UI_PAD_FEEDBACK:if(k)return xz_l10n_authored("On decks 1 and 2, STEM COLOURS lights stem pads in their stem colours and dims muted stems. OFF leaves the pad lights to the player.");break;
+ case XZ_UI_PAD_FEEDBACK:if(k)return xz_l10n_authored("STEM COLOURS lights stem pads in their stem colours and dims muted stems. OFF leaves the pad lights to the player.");break;
  case XZ_UI_STEMS_OVERLAY:if(k)return xz_l10n_authored("Where the stem buttons sit on the 2 DECKS play screen. Tap a button to mute that stem; drag along it to set its level. The STEMS button steps through these; in 4 DECKS it shows or hides them.");break;
  case XZ_UI_BROWSE_TRAFFIC:return xz_l10n_authored("Colours keys in the track list green or amber by how well they mix with the master deck.");
  case XZ_UI_OPEN_UTILITY:return xz_l10n_authored("The player's own settings: quantize, auto cue, play mode, the display and more. MODS closes and they open.");
@@ -318,7 +321,7 @@ static const char *body(const struct xz_ui *u,const struct xz_ui_model *m,const 
  case XZ_UI_STEM_PAGE:return "Pad mode that holds the stem shortcuts. Shortcuts replace that mode's pads.";
  case XZ_UI_STEM_PAD_CONFIG:return "Push to move stem shortcuts between pads A-D and E-H.";
  case XZ_UI_STEM_BANK:return "Which four pads carry the stem shortcuts.";
- case XZ_UI_PAD_FEEDBACK:return "Stem pad lights on decks 1 and 2 show colors and dim muted stems.";
+ case XZ_UI_PAD_FEEDBACK:return "Stem pad lights show colors and dim muted stems.";
  case XZ_UI_SHIFT_PAGES:return "SHIFT + a pad mode button gives the four stem actions in that order.";
  case XZ_UI_SHIFT_KEYSYNC:return "SHIFT + SYNC matches this deck's key to the master deck.";
  case XZ_UI_KEY_SHIFT:return k<0?"Lowers the deck key one semitone.":k>0?"Raises the deck key one semitone.":"Removes explicit key shift. With Master Tempo off, tempo can still change the key.";

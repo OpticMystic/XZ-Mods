@@ -17,7 +17,8 @@
 #define make_dir(p) mkdir(p,0755)
 #endif
 /* The stems loader in layered_wave_source.c needs the OverCue bundle lookup; this test never asks it. */
-int xz_oc_bundle(const char *source,char *folder,size_t capacity){(void)source;(void)folder;(void)capacity;return -1;}
+struct xz_oc_open_options;
+int xz_oc_bundle_with(const char *source,char *folder,size_t capacity, const struct xz_oc_open_options *options) { (void)options;(void)source;(void)folder;(void)capacity;return -1;}
 
 static size_t be(uint8_t *o,uint32_t v){o[0]=(uint8_t)(v>>24);o[1]=(uint8_t)(v>>16);o[2]=(uint8_t)(v>>8);o[3]=(uint8_t)v;return 4;}
 static void put(const char *path,const uint8_t *data,size_t n){FILE *f=fopen(path,"wb");assert(f);assert(fwrite(data,1,n,f)==n);fclose(f);}

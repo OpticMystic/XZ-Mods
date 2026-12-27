@@ -20,7 +20,7 @@ void xz_pc_wave_state(void){}
 int xz_pc_wave_native_stamp(unsigned s,struct xz_pc_wave_stamp *out){(void)s;(void)out;return 0;}
 int xz_pc_wave_load(unsigned a,struct xz_wave_load *b,unsigned *c,uint32_t *d,uint32_t *e){(void)a;(void)b;(void)c;(void)d;(void)e;return -1;}
 int xz_pc_wave_current(unsigned a,unsigned b,uint32_t c,uint32_t d,uint32_t e){(void)a;(void)b;(void)c;(void)d;(void)e;return 0;}
-int xz_wave_load_stems(const char *p,struct xz_wave_load *out){(void)p;(void)out;loads++;return -1;}
+int xz_wave_load_stems_with(const char *p,struct xz_wave_load *out,int (*cancelled)(void *),void *context){(void)cancelled;(void)context;(void)p;(void)out;loads++;return -1;}
 int xz_wave_load_three_band(const char *p,struct xz_wave_load *out){
  (void)p;loads++;out->bands=calloc(3,1);assert(out->bands);out->count=out->normalization=1;out->kind=XZ_LAYERED_THREE_BAND;return 0;
 }

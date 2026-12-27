@@ -31,7 +31,9 @@ already put on the USB, and nothing is written.
   once per 15 s. PWV7 is then read from `ANLZ0000.2EX`, taking the entry offset
   from the section's own header length (24 bytes for PWV7, 20 for PWV6).
 - Stems: `xz_oc_bundle()` resolves the bundle folder from `CDJMODS/index.json`
-  without opening or hashing audio.
+  without opening stem audio. A track no entry names by path is hashed only when an
+  entry could still match it by size (`audio/OVERCUE.md`), and the search ends when
+  the deck moves on.
 - Normalization is the 99.5th percentile of low+mid+high, so a few clipped
   transients do not flatten the track. Zoomed out, a column shows its loudest sample.
 

@@ -497,6 +497,42 @@ static void test_other_counts(void) {
  puts("PASS deck counts other than 2 and 4 behave as 2");
 }
 
+static uint16_t rgb565(uint32_t c) { return (uint16_t)(((c>>8)&0xf800)|((c>>5)&0x7e0)|((c>>3)&31)); }
+static int count_color(const uint16_t *f, struct xz_shell_rect r, uint32_t color) {
+ int n=0;
+ for(int y=r.y;y<r.y+r.h;y++)for(int x=r.x;x<r.x+r.w;x++)n+=f[y*STRIDE+x]==rgb565(color);
+ return n;
+}
+/* ON AIR badge renders identically on all 4 decks (both number order 1 2 3 4 and mixer order 3 1 2 4). */
+static void test_on_air_four(void) {
+ struct xz_shell u;struct xz_shell_model m;
+ xz_shell_init(&u);
+ for(int order=0;order<2;order++){
+  fx_model_four(&m,&track);m.wave_order=order;
+  for(int d=0;d<4;d++){m.deck[d].known|=XZ_SHELL_KNOWN(XZ_SHELL_F_ON_AIR);m.deck[d].on_air=0;}
+  fill(buffer_a,0x0000);assert(xz_shell_render(&u,&m,frame(buffer_a),STRIDE));check_guards(buffer_a);
+  int base[4];
+  for(int d=0;d<4;d++){
+   struct xz_shell_rect lane=rect(&m,XZ_SHELL_R_LANE,d);
+   struct xz_shell_rect corner={lane.x+lane.w-80,lane.y+20,80,22};
+   base[d]=count_color(frame(buffer_a),corner,SH_RED);
+  }
+  for(int d=0;d<4;d++){
+   m.deck[d].on_air=1;
+   fill(buffer_b,0x0000);assert(xz_shell_render(&u,&m,frame(buffer_b),STRIDE));check_guards(buffer_b);
+   for(int k=0;k<4;k++){
+    struct xz_shell_rect lane=rect(&m,XZ_SHELL_R_LANE,k);
+    struct xz_shell_rect corner={lane.x+lane.w-80,lane.y+20,80,22};
+    int got=count_color(frame(buffer_b),corner,SH_RED);
+    if(k==d)assert(got>base[k]+100);
+    else assert(got==base[k]);
+   }
+   m.deck[d].on_air=0;
+  }
+ }
+ puts("PASS four-deck ON AIR: badge renders on every deck 1..4 in number and mixer orders");
+}
+
 /* Every four-deck state covers the frame and stays inside it. */
 static void test_frames(void) {
  struct xz_shell u;struct xz_shell_model m;
@@ -532,6 +568,7 @@ int main(void) {
  test_refusal();
  test_players();
  test_other_counts();
+ test_on_air_four();
  test_frames();
  puts("PASS four decks");
  return 0;

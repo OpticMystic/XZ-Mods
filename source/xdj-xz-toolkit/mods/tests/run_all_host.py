@@ -33,7 +33,7 @@ GROUPS = ('ui/verify_*.py', 'ram/verify.py', 'shell/verify.py', 'onelib/verify.p
 # Runs of one suite: each entry is the argument list of one invocation. A suite not listed runs once without
 # extra arguments. Output folders, --zig, --arch where required and --firmware are added by the runner.
 VARIANTS = {
-    'ram/verify.py': [[], ['--auto'], ['--stop-key'], ['--presentation'], ['--display-assets'], ['--scalars'], ['--attach-close']],
+    'ram/verify.py': [[], ['--auto'], ['--stop-key'], ['--presentation'], ['--display-assets'], ['--scalars'], ['--attach-close'], ['--leak']],
     'ui/verify_runtime_controls.py': [[], ['--ram-only']],
     'ui/verify_owner_refresh.py': [[], ['--ram-only']],
     'tests/verify_stock_completion.py': [['--suite', s] for s in (

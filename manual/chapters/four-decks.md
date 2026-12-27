@@ -279,12 +279,13 @@ modern:mixer-3-2 Mixer order 3 1 2 4, left side on deck 3
 modern:browse-3-2 BROWSE: the four-deck strip shows the marks and the title on each deck
 ```
 
-Stem buttons show in a half row under a deck's waveform, only for decks 1 and 2 and only while the deck's track has prepared stems. Decks 3 and 4 have no stems. A deck without stems shows no stem buttons and its waveform keeps the whole lane.
+Stem buttons show in a half row under a deck's waveform while the deck's track has prepared stems, on all four decks. Tap a button to mute its stem, or slide sideways on it to set the stem's level from 0 to 100 %. A deck without stems shows no stem buttons and its waveform keeps the whole lane.
 
 **STEMS** in the top bar shows or hides the stem buttons on all four lanes: one tap hides them, the next shows them. The screen says **STEM BUTTONS HIDDEN** or **STEM BUTTONS SHOWN**, and **STEMS** is lit while they show. Your 2 DECKS stem layout does not apply here and does not change. See [Stems](stems).
 
 ```gallery {modern}
-modern:play-4deck-stems-shown Stem buttons on decks 1 and 2. STEMS is lit
+modern:play-4deck-stems-all Tracks with stems on all four decks, drums muted on deck 3
+modern:play-4deck-stems-shown Tracks with stems on decks 1 and 2 only. STEMS is lit
 modern:play-4deck-stems-hidden One tap of STEMS: the stem buttons are hidden and every waveform has its whole lane
 modern:play-4deck-stems-deck2-none Deck 2's track has no prepared stems: no stem buttons, the whole lane
 modern:play-4deck-stems-bypass BYPASS on deck 2
@@ -365,7 +366,8 @@ Decks 3 and 4 are software players. They follow the player's own controls on the
 | Waveform colours, key notation, titles | Yes | Yes |
 | Playing key | Yes | Yes |
 | Key sync and key shift | Yes | Yes. Both can shift together; new shifts check measured audio headroom. |
-| Stems | Yes, with USB stems set up | No. Decks 3 and 4 have no stems. |
+| Prepared stems | Yes, with USB stems set up | Yes, with USB stems set up. In CLASSIC, from the pads only. See [Stems](stems). |
+| Live stems from a computer | Yes | No |
 | RAM tracks | Yes | Yes, while the loopback cable is connected. See [RAM tracks](performance#ram-tracks). |
 | Hot cues, memory points and beat grid from your library | Yes | Yes |
 
@@ -375,12 +377,13 @@ On a side that controls deck 3 or 4, these controls work on that deck {experimen
 |---|---|
 | [[PLAY/PAUSE]], [[CUE]] | Play and pause, back cue and cue audition. With VINYL on, pause brakes to a stop at the VINYL SPEED ADJUST rate. |
 | [[HOT CUE]], [[BEAT LOOP]], [[SLIP LOOP]], [[BEAT JUMP]] | Set the pad mode of deck 3 or 4. Deck 1 or 2 on that side keeps its own mode. |
-| Pads | Hot cues, beat loops, slip loops and beat jumps, as on decks 1 and 2. |
+| Pads | Hot cues, beat loops, slip loops and beat jumps, as on decks 1 and 2. While the deck's track has stems, the [stem pads](stems#stem-pads) mute them. |
 | [[IN/CUE]], [[OUT]], [[RELOOP/EXIT]] | Manual loops, reloop and exit. During a loop, press [[IN/CUE]] or [[OUT]] and turn the jog to move that end of the loop; the loop keeps playing while you turn. |
 | [[SLIP]], [[DIRECTION REV]], [[VINYL]] | Slip, reverse and vinyl mode. |
 | Jog | Turn the side while the deck plays to bend its speed. The faster you turn, the more it bends, so a gentle nudge moves it only a little. With VINYL on, scratch on the platter top. For a backspin, spin the platter and let go: the deck follows the platter until it stops, then plays on. |
 | [[TEMPO RANGE]], [[TEMPO RESET]], [[MASTER TEMPO]] | Tempo range up to WIDE, original speed, and key lock while the tempo moves. |
 | [[SYNC]], [[MASTER]] | Follow the master deck's tempo, and with QUANTIZE its beat. Make this deck the master. See [SYNC on decks 3 and 4](#sync-on-decks-3-and-4). |
+| [[SYNC]] held, [[LOAD]] twice | Instant Doubles: the master deck's track, at its position. See [Instant Doubles](#instant-doubles). |
 | [[SHIFT]] + [[SYNC]], [[MASTER TEMPO]] | KEY SYNC to the master deck, and back to the deck's own key. See [Keys and KEY SYNC](performance#keys-and-key-sync). |
 | [[DECK QUANTIZE]] | Cue, loop and hot cue points land on the beat. [[DECK QUANTIZE]] switches every deck. [[SHIFT]] + [[DECK QUANTIZE]] switches only this side's deck. |
 | [[MEMORY]], [[DELETE]], [[CUE/LOOP CALL]] | Store, delete and call memory points. |
@@ -389,6 +392,18 @@ On a side that controls deck 3 or 4, these controls work on that deck {experimen
 On decks 3 and 4, TRACK SEARCH respects AUTO CUE. With AUTO CUE on, a newly loaded track waits at its cue point. With AUTO CUE off, a deck that was playing continues with the new track; a paused deck stays paused.
 
 Decks 3 and 4 load the hot cues, memory points and beat grid your DJ software exported with the track. Hot cues and memory points you set on decks 3 and 4 are saved on the music stick for those decks only. Decks 1 and 2 and your DJ software do not see them, and the exported library stays unchanged.
+
+### Instant Doubles {experimental}
+
+Instant Doubles puts the master deck's track on another deck, at the same place, playing if the master plays. It works between all four decks: from deck 1 or 2 to deck 3 or 4, and back.
+
+- Hold [[SYNC]] for a second on the deck that should take the track. Or press [[LOAD]] twice, quickly.
+- The track comes from the deck that is MASTER. If you press on the master itself, it takes the track of the other deck of its pair: 1 and 2, or 3 and 4.
+- Between the pairs (1 and 2, 3 and 4) the copy plays forward, and a running loop is not copied. From deck 3 to 4 or back, loop and reverse are copied too.
+- Holding [[SYNC]] also switches SYNC, as every press does. The copy starts in time with the master, at its tempo. With SYNC on, it also stays on the master's beat.
+- The first press of a double [[LOAD]] loads the highlighted track, and the second replaces it.
+- LOAD LOCK counts here too: a playing deck 1 or 2 takes no track.
+- **DOUBLES: MASTER TRACK NOT READY** means the master is still loading, or its track does not come from a music stick in this player. **DOUBLES SOURCE CHANGED** means the master got another track meanwhile. The new track is loaded, but it waits at its cue.
 
 ### SYNC on decks 3 and 4 {experimental}
 
@@ -446,7 +461,7 @@ The detail panel adds a line about the reason, for example:
 - Decks 1 and 2 must be stopped or paused while decks 3 and 4 start.
 - Keep the music stick connected while you play. A deck 3 or 4 track is copied into the player's memory as soon as it is loaded, starting where the deck plays, when there is room ([RAM tracks](performance#ram-tracks)). Until that copy is complete the deck reads the stick.
 - **USB STOP** on the music stick: a deck 3 or 4 track that is fully in memory keeps playing. A track that still reads from that stick stops at once and the deck is emptied. Stop or let such a deck finish before you press USB STOP.
-- Decks 3 and 4 play WAV, AIFF, FLAC, MP3 and Ogg Vorbis files. AAC and M4A files do not play on decks 3 and 4.
+- Decks 3 and 4 play WAV, AIFF, FLAC, MP3, Ogg Vorbis and AAC (M4A) files. An M4A plays when it holds normal AAC, called AAC-LC. An M4A that holds something else is refused with a notice, and the deck keeps the track it had: ALAC NOT SUPPORTED ON DECK 3/4 (Apple Lossless), HE-AAC NOT SUPPORTED ON DECK 3/4 (low-bitrate AAC), or AAC TYPE NOT SUPPORTED ON DECK 3/4 (copy-protected, surround, below 32 kHz, or a raw .aac file). Export such a track as WAV, AIFF or FLAC to play it there.
 - A deck 3 or 4 master reads MASTER when decks 1 and 2 can follow it too, and 3/4 MASTER when it drives decks 3 and 4 only.
 - With deck 3 or 4 as master, press [[SYNC]] on a playing deck 1 or 2 and it takes the master's tempo and lines up on its beat, as with a deck 1 or 2 master. To line it up again, press [[SYNC]] off and on.
 - Press [[MASTER]] on a playing deck 3 or 4 and it is master at once. The MASTER buttons show the change.

@@ -327,7 +327,8 @@ static void lane_numbers(uint16_t *pixels,const struct xz_four_layout *g,const s
   lane_number_box(c,g,deck);
  }
 }
-int xz_four_frame_draw(uint16_t *pixels,size_t count,const struct xz_four_frame *f,struct xz_extra_lane_marks *marks){
+int xz_four_frame_draw_aligned(uint16_t *pixels,size_t count,const struct xz_four_frame *f,
+ const struct xz_extra_wave_align *align,struct xz_extra_lane_marks *marks){
  struct xz_four_layout g;
  if(!pixels||!f||(!f->decks&&!f->placeholders)||count<(size_t)XZ_WAVE_WIDTH*XZ_WAVE_HEIGHT||!xz_four_layout_get(f->order,&g))return 0;
  if(f->placeholders){
@@ -344,7 +345,7 @@ int xz_four_frame_draw(uint16_t *pixels,size_t count,const struct xz_four_frame 
  struct xz_extra_lane_view view={f->now_ms,f->column_us,f->background,0};
  for(unsigned i=0;i<XZ_EXTRA_DECKS;i++){
   view.lit=i?s->right_on_4:s->left_on_3;
-  xz_extra_lane_draw_wave(pixels,XZ_WAVE_WIDTH,count,g.lane_y[2+i],3+i,&s->deck[i],&view,marks?&marks[i]:NULL);
+  xz_extra_lane_draw_wave_aligned(pixels,XZ_WAVE_WIDTH,count,g.lane_y[2+i],3+i,&s->deck[i],&view,align,marks?&marks[i]:NULL);
  }
  xz_four_badge_draw(pixels,XZ_WAVE_WIDTH,count,g.lane_y[0],1,!s->left_on_3);
  xz_four_badge_draw(pixels,XZ_WAVE_WIDTH,count,g.lane_y[1],2,!s->right_on_4);
@@ -354,6 +355,9 @@ int xz_four_frame_draw(uint16_t *pixels,size_t count,const struct xz_four_frame 
   lane_numbers(pixels,&g,s);
  }
  return 1;
+}
+int xz_four_frame_draw(uint16_t *pixels,size_t count,const struct xz_four_frame *f,struct xz_extra_lane_marks *marks){
+ return xz_four_frame_draw_aligned(pixels,count,f,NULL,marks);
 }
 /* The theme pass recolours the whole surface; the number boxes go back on in their own colours, exactly
    where xz_four_frame_draw put them. Writes only those boxes. */

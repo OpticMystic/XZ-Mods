@@ -63,7 +63,7 @@ def main():
                         str(root / 'audio/stem_decode.c'),
                         str(root / 'audio/vendor/miniz/miniz_tinfl.c'),
                         str(root / 'audio/vendor/sha256/sha256.c'),
-                        '-lm', '-o', str(binary)], check=True)
+                        '-pthread', '-lm', '-o', str(binary)], check=True)
         # Sibling entries expose repeated searches back to the enclosing tracks
         # object. Enough metadata keeps this shaped like the actual catalog.
         tracks = {str(i): {'bundle': f'{i:016x}', 'file_path': f'/Contents/Track {i:04d}.mp3',

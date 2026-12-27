@@ -33,7 +33,8 @@ int xz_read_memory(uint32_t address,void *out,size_t n){
  if(address!=0x11ed0c8u+12u||n!=sizeof(canonical))return -1;
  memcpy(out,canonical,n);return 0;
 }
-int xz_oc_bundle(const char *path,char *out,size_t n){(void)path;(void)out;(void)n;return -1;}
+struct xz_oc_open_options;
+int xz_oc_bundle_with(const char *path,char *out,size_t n, const struct xz_oc_open_options *options) { (void)options;(void)path;(void)out;(void)n;return -1;}
 static void put32(uint8_t *out,uint32_t value){for(unsigned i=0;i<4;i++)out[i]=(uint8_t)(value>>(8*i));}
 static void put64(uint8_t *out,uint64_t value){for(unsigned i=0;i<8;i++)out[i]=(uint8_t)(value>>(8*i));}
 static uint8_t *make_packet(size_t *size,uint8_t hash[32]){
