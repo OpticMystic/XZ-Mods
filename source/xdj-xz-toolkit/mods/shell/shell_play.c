@@ -771,11 +771,15 @@ static void render_lane(const struct play_layout *L, const struct xz_shell *u, c
    if(x1>x0)xz_rect(c,x0,ly,x1-x0,lh,xz_blend(SH_BLACK,SH_LOOP,48));
   }
   sh_deck_lane_axis(c,(struct xz_shell_rect){WAVE_X,ly,WAVE_W,lh},lh/2-L->edge,u,m,d,v.head_px-(v.ph_x-WAVE_X),v.axis);
-  /* STEMS with no stem layer draws 3BAND, and says whether stems are still loading or absent. */
+  /* STEMS with no stem layer draws 3BAND, and says whether stems are still loading or absent.
+     Software decks 3 and 4 publish no stem waveform layer, so omit "NO STEMS" once stems are active on the deck. */
   if(sh_deck_wave_color(u,d)==XZ_SHELL_WAVE_STEMS&&!sh_stem_wave_ready(d)){
    int state=sh_has(d,XZ_SHELL_F_STEM_STATE)?d->stem_state:XZ_SHELL_STEMS_NONE;
-   const char *hint=(state==XZ_SHELL_STEMS_LOADING||live_note_level(d)==1)?"LOADING STEMS...":"NO STEMS";
-   lane_caption(c,WAVE_X+WAVE_W-6-sh_text_width(c,hint,SH_SMALL),ly+lh-tick_h-SH_CAP_SMALL-6,hint,SH_DIM);
+   int loading=state==XZ_SHELL_STEMS_LOADING||live_note_level(d)==1;
+   if(loading||!(deck>=2&&sh_has(d,XZ_SHELL_F_STEM_MUTE))){
+    const char *hint=loading?"LOADING STEMS...":"NO STEMS";
+    lane_caption(c,WAVE_X+WAVE_W-6-sh_text_width(c,hint,SH_SMALL),ly+lh-tick_h-SH_CAP_SMALL-6,hint,SH_DIM);
+   }
   }
   if(sh_has(d,XZ_SHELL_F_GRID)&&d->grid&&d->grid_count){
    uint32_t begin=sh_axis_lower(d->grid,d->grid_count,first);
