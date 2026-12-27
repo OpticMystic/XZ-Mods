@@ -64,13 +64,17 @@ static void cue_dat(const char *path,const char *track){
  be(o+list+8,(uint32_t)(n-list));
  be(o+8,(uint32_t)n);put(path,o,n);
 }
-/* An EXT with the extended memory list: a commented cue with a colour, a loop without a comment, a hot cue. */
-static size_t pcp2(uint8_t *o,uint32_t hot,uint8_t type,uint32_t ms,uint32_t end,const char *comment,uint32_t rgb){
+/* An EXT with the extended memory list: a commented cue with trailing RGB, a cue with Rekordbox
+   byte 0x1c color_id, a loop without a comment, a hot cue. */
+static size_t pcp2_id(uint8_t *o,uint32_t hot,uint8_t type,uint32_t ms,uint32_t end,uint8_t color_id,const char *comment,uint32_t rgb){
  size_t clen=comment?(strlen(comment)+1)*2:0,len=44+clen+4;memset(o,0,len);
- memcpy(o,"PCP2",4);be(o+4,16);be(o+8,(uint32_t)len);be(o+12,hot);o[16]=type;be(o+20,ms);be(o+24,end);be(o+40,(uint32_t)clen);
+ memcpy(o,"PCP2",4);be(o+4,16);be(o+8,(uint32_t)len);be(o+12,hot);o[16]=type;be(o+20,ms);be(o+24,end);o[28]=color_id;be(o+40,(uint32_t)clen);
  for(size_t i=0;comment&&i<=strlen(comment);i++){o[44+2*i]=0;o[45+2*i]=(uint8_t)comment[i];}
  uint8_t *k=o+44+clen;k[0]=rgb?1:0;k[1]=(uint8_t)(rgb>>16);k[2]=(uint8_t)(rgb>>8);k[3]=(uint8_t)rgb;
  return len;
+}
+static size_t pcp2(uint8_t *o,uint32_t hot,uint8_t type,uint32_t ms,uint32_t end,const char *comment,uint32_t rgb){
+ return pcp2_id(o,hot,type,ms,end,0,comment,rgb);
 }
 static void cue_ext(const char *path){
  static uint8_t o[4096];size_t n=28;memcpy(o,"PMAI",4);be(o+4,28);memset(o+12,0,16);
@@ -222,7 +226,91 @@ int main(void){
   assert(n==2&&list[0].ms==2500&&!strcmp(list[0].comment,"Drop 1")&&list[0].rgb==0x10a0ff&&list[1].loop&&list[1].end_ms==13000&&!list[1].comment[0]);
   assert(xz_shana_cue_list(cue_dir,list,1)==1);
   assert(xz_shana_cue_list("shell-analysis-fixture/none",list,8)==-1);
-  puts("PASS CUE/LOOP LIST: EXT memory list with comments and colours, DAT fallback, cap, missing files");
+  /* xz_shana_memory_cues reads EXT PCO2 colours and comments first (including byte 0x1c color_id 1..8). */
+  n=xz_shana_memory_cues(cue_dir,cues);
+  assert(n==2&&cues[0].ms==2500&&cues[0].rgb==0x10a0ff&&!cues[0].is_loop&&!strcmp(cues[0].comment,"Drop 1")&&cues[1].ms==9000&&cues[1].rgb==0&&cues[1].is_loop&&!cues[1].comment[0]);
+  {
+   static const uint32_t palette[9]={0,0xff3c78,0xe62828,0xff8c1a,0xffdc28,0x28e028,0x20c8ff,0x2050ff,0x9b3cff};
+   static uint8_t o[4096];size_t m=28;memcpy(o,"PMAI",4);be(o+4,28);memset(o+12,0,16);
+   size_t l=m;memcpy(o+m,"PCO2",4);be(o+m+4,20);be(o+m+12,0);memset(o+m+16,0,4);m+=20;
+   /* All 8 Rekordbox memory cue color_ids (1..8), uncoloured (0), out-of-range (9), plus minimal 40-byte entry. */
+   for(uint8_t cid=0;cid<=9;cid++)m+=pcp2_id(o+m,0,1,(uint32_t)(cid+1)*1000u,0xffffffffu,cid,cid==1?"Buildup":NULL,0);
+   /* Minimal 40-byte PCP2 entry without comment/trailing RGB, carrying color_id 6 (Aqua). */
+   memset(o+m,0,40);memcpy(o+m,"PCP2",4);be(o+m+4,16);be(o+m+8,40);be(o+m+12,0);o[m+16]=1;be(o+m+20,11000);be(o+m+24,0xffffffffu);o[m+28]=6;m+=40;
+   /* Long comment (>64 bytes) to verify bounded NUL-terminated truncation with zero overflow. */
+   m+=pcp2_id(o+m,0,1,12000,0xffffffffu,8,"Very long memory cue comment describing the big second drop transition cleanly",0);
+   be(o+l+8,(uint32_t)(m-l));be(o+8,(uint32_t)m);put(cue_file,o,m);
+   n=xz_shana_memory_cues(cue_dir,cues);
+   assert(n==12);
+   for(int i=0;i<=8;i++)assert(cues[i].ms==(i+1)*1000&&cues[i].rgb==palette[i]);
+   assert(!cues[0].comment[0]&&!strcmp(cues[1].comment,"Buildup")&&!cues[2].comment[0]);
+   assert(cues[9].ms==10000&&cues[9].rgb==0&&!cues[9].comment[0]);
+   assert(cues[10].ms==11000&&cues[10].rgb==palette[6]&&!cues[10].comment[0]);
+   assert(cues[11].ms==12000&&cues[11].rgb==palette[8]&&strlen(cues[11].comment)==XZ_SHELL_CUE_COMMENT-1&&!strncmp(cues[11].comment,"Very long memory cue comment",28));
+   /* Safe bounded UTF-8 truncation: never splits a multi-byte sequence, handles NULL/empty/invalid trailing bytes. */
+   {
+    char buf[10];
+    xz_shell_cue_copy_comment(buf,sizeof buf,"Drop");assert(!strcmp(buf,"Drop"));
+    xz_shell_cue_copy_comment(buf,sizeof buf,NULL);assert(!buf[0]);
+    /* "12345678" (8 bytes) + "\xc3\xa9" (2 bytes): 10 bytes + NUL > 10, so must stop at 8 without splitting UTF-8. */
+    xz_shell_cue_copy_comment(buf,sizeof buf,"12345678\xc3\xa9");assert(!strcmp(buf,"12345678"));
+    /* "1234567" (7 bytes) + "\xc3\xa9" (2 bytes) + NUL == 10: fits cleanly. */
+    xz_shell_cue_copy_comment(buf,sizeof buf,"1234567\xc3\xa9");assert(!strcmp(buf,"1234567\xc3\xa9"));
+    /* 4-byte UTF-8 U+1F3B5 ("\xf0\x9f\x8e\xb5"): fits at offset 5 (5+4+1==10), rejected at offset 6 without splitting. */
+    xz_shell_cue_copy_comment(buf,sizeof buf,"12345\xf0\x9f\x8e\xb5");assert(!strcmp(buf,"12345\xf0\x9f\x8e\xb5"));
+    xz_shell_cue_copy_comment(buf,sizeof buf,"123456\xf0\x9f\x8e\xb5");assert(!strcmp(buf,"123456"));
+    /* Invalid UTF-8 lead, RFC 3629 overlongs, UTF-16 surrogates, and > U+10FFFF stop cleanly at the valid prefix. */
+    xz_shell_cue_copy_comment(buf,sizeof buf,"Ok\xff" "bad");assert(!strcmp(buf,"Ok"));
+    xz_shell_cue_copy_comment(buf,sizeof buf,"A\xc0\xaf" "B");assert(!strcmp(buf,"A"));
+    xz_shell_cue_copy_comment(buf,sizeof buf,"B\xe0\x80\xaf" "C");assert(!strcmp(buf,"B"));
+    xz_shell_cue_copy_comment(buf,sizeof buf,"C\xed\xa0\x80" "D");assert(!strcmp(buf,"C"));
+    xz_shell_cue_copy_comment(buf,sizeof buf,"D\xf0\x80\x80\x80" "E");assert(!strcmp(buf,"D"));
+    xz_shell_cue_copy_comment(buf,sizeof buf,"E\xf4\x90\x80\x80" "F");assert(!strcmp(buf,"E"));
+    /* Heap-exact un-terminated src ending with partial 4-byte UTF-8 lead bytes (ASan boundary proof) + in-place copy. */
+    char *raw_heap=malloc(XZ_SHELL_CUE_COMMENT);assert(raw_heap);
+    memset(raw_heap,'A',XZ_SHELL_CUE_COMMENT-2);
+    raw_heap[XZ_SHELL_CUE_COMMENT-2]=(char)0xf0;
+    raw_heap[XZ_SHELL_CUE_COMMENT-1]=(char)0x90;
+    char dst64[XZ_SHELL_CUE_COMMENT];
+    xz_shell_cue_copy_comment(dst64,sizeof dst64,raw_heap);
+    assert(strlen(dst64)==XZ_SHELL_CUE_COMMENT-2&&!dst64[XZ_SHELL_CUE_COMMENT-2]&&!dst64[XZ_SHELL_CUE_COMMENT-1]);
+    xz_shell_cue_copy_comment(raw_heap,XZ_SHELL_CUE_COMMENT,raw_heap);
+    assert(strlen(raw_heap)==XZ_SHELL_CUE_COMMENT-2&&!raw_heap[XZ_SHELL_CUE_COMMENT-2]&&!raw_heap[XZ_SHELL_CUE_COMMENT-1]);
+    free(raw_heap);
+    /* Null / negative cap guards. */
+    assert(xz_shana_cue_list(cue_dir,NULL,4)==-1&&xz_shana_cue_list(cue_dir,list,-1)==-1&&xz_shana_memory_cues(cue_dir,NULL)==-1);
+   }
+   /* PCP2 UTF-16BE edge cases: leading U+FEFF BOM stripped, valid surrogate pair decoded, odd clen & lone surrogate stop cleanly. */
+   {
+    m=28;memcpy(o,"PMAI",4);be(o+4,28);memset(o+12,0,16);
+    l=m;memcpy(o+m,"PCO2",4);be(o+m+4,20);be(o+m+12,0);memset(o+m+16,0,4);m+=20;
+    /* Entry 1: UTF-16BE BOM (FE FF) + "Vox" + NUL (10 bytes). */
+    {uint8_t u16[]={0xfe,0xff,0x00,'V',0x00,'o',0x00,'x',0x00,0x00};
+     size_t el=44+sizeof u16+4;memset(o+m,0,el);memcpy(o+m,"PCP2",4);be(o+m+4,16);be(o+m+8,(uint32_t)el);
+     o[m+16]=1;be(o+m+20,1500);be(o+m+24,0xffffffffu);o[m+28]=3;be(o+m+40,(uint32_t)sizeof u16);
+     memcpy(o+m+44,u16,sizeof u16);m+=el;}
+    /* Entry 2: Odd clen (5 bytes: "Hi" + trailing odd byte 0xAA) and Entry 3: "Go" + lone high surrogate D8 00. */
+    {uint8_t u16_odd[]={0x00,'H',0x00,'i',0xaa};
+     size_t el=44+sizeof u16_odd+4;memset(o+m,0,el);memcpy(o+m,"PCP2",4);be(o+m+4,16);be(o+m+8,(uint32_t)el);
+     o[m+16]=1;be(o+m+20,2500);be(o+m+24,0xffffffffu);be(o+m+40,(uint32_t)sizeof u16_odd);
+     memcpy(o+m+44,u16_odd,sizeof u16_odd);m+=el;}
+    {uint8_t u16_sur[]={0x00,'G',0x00,'o',0xd8,0x00};
+     size_t el=44+sizeof u16_sur+4;memset(o+m,0,el);memcpy(o+m,"PCP2",4);be(o+m+4,16);be(o+m+8,(uint32_t)el);
+     o[m+16]=1;be(o+m+20,3500);be(o+m+24,0xffffffffu);be(o+m+40,(uint32_t)sizeof u16_sur);
+     memcpy(o+m+44,u16_sur,sizeof u16_sur);m+=el;}
+    be(o+l+8,(uint32_t)(m-l));be(o+8,(uint32_t)m);put(cue_file,o,m);
+    n=xz_shana_memory_cues(cue_dir,cues);
+    assert(n==3&&!strcmp(cues[0].comment,"Vox")&&!strcmp(cues[1].comment,"Hi")&&!strcmp(cues[2].comment,"Go"));
+   }
+   /* Restore EXT with hot-cue-only PCO2 (type 1): memory cues must fall back to DAT PCOB (no colour/comment). */
+   m=28;memcpy(o,"PMAI",4);be(o+4,28);memset(o+12,0,16);
+   l=m;memcpy(o+m,"PCO2",4);be(o+m+4,20);be(o+m+12,1);memset(o+m+16,0,4);m+=20;
+   m+=pcp2(o+m,1,1,700,0xffffffffu,NULL,0x00ff00);
+   be(o+l+8,(uint32_t)(m-l));be(o+8,(uint32_t)m);put(cue_file,o,m);
+   n=xz_shana_memory_cues(cue_dir,cues);
+   assert(n==2&&cues[0].ms==2500&&cues[0].rgb==0&&!cues[0].comment[0]&&cues[1].ms==9000&&cues[1].is_loop&&!cues[1].comment[0]);
+  }
+  puts("PASS CUE/LOOP LIST & colored memory cues: EXT PCP2 color_id 1..8, comments, UTF-8 truncation, minimal entry, DAT fallback");
  }
  /* A stick without USBANLZ gives an empty index, not an error. */
  assert(!xz_shana_build("shell-analysis-fixture/none",&a,&files)&&a&&!xz_shana_count(a)&&!files);xz_shana_free(a);

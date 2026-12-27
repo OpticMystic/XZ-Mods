@@ -399,6 +399,10 @@ static void number_box(struct xz_canvas c, int x, int y, int h, int deck, int li
  sh_num(c,x+(NUMBER_BOX_W-sh_num_width(SH_NUM_MID,text))/2,y+(h-sh_num_cap(SH_NUM_MID))/2,text,SH_NUM_MID,xz_deck_box_ink(deck,live,bg));
 }
 static uint32_t cue_color(const struct xz_shell_cue *q) { return q->is_loop?SH_LOOP:q->rgb&0xffffff; }
+static uint32_t memory_cue_color(const struct xz_shell_cue *q) {
+ uint32_t rgb=q->rgb&0xffffff;
+ return rgb?rgb:q->is_loop?SH_LOOP:SH_MEMORY;
+}
 static uint32_t ink_on(uint32_t fill) { return xz_theme_luma(fill)>150?SH_BLACK:SH_WHITE; }
 
 /* ---- ABLETON LINK ----
@@ -701,6 +705,80 @@ static void lane_caption(struct xz_canvas c, int x, int y, const char *text, uin
  xz_rect(c,x-2,y-1,sh_text_width(c,text,SH_SMALL)+4,SH_CAP_SMALL+3,SH_BLACK);
  sh_text(c,x,y,text,SH_SMALL,ink);
 }
+static uint32_t cue_utf8_decode(const unsigned char *s, size_t step) {
+ if(step==1)return s[0];
+ if(step==2)return ((uint32_t)(s[0]&0x1fu)<<6)|(s[1]&0x3fu);
+ if(step==3)return ((uint32_t)(s[0]&0x0fu)<<12)|((uint32_t)(s[1]&0x3fu)<<6)|(s[2]&0x3fu);
+ return ((uint32_t)(s[0]&0x07u)<<18)|((uint32_t)(s[1]&0x3fu)<<12)|((uint32_t)(s[2]&0x3fu)<<6)|(s[3]&0x3fu);
+}
+static int cue_cp_skip(uint32_t cp) {
+ return cp==0x00adu||cp==0xfeffu||(cp>=0x200bu&&cp<=0x200fu)||(cp>=0x202au&&cp<=0x202eu)||(cp>=0x2060u&&cp<=0x2064u);
+}
+static int cue_cp_space(uint32_t cp) {
+ return cp<=0x20u||(cp>=0x7fu&&cp<=0xa0u)||cp==0x1680u||(cp>=0x2000u&&cp<=0x200au)||
+  cp==0x2028u||cp==0x2029u||cp==0x202fu||cp==0x205fu||cp==0x3000u;
+}
+/* Fits a cue comment into max_w pixels in SH_SMALL, stripping invisible/BOM chars, collapsing controls/NBSP/spaces,
+   normalizing common smart punctuation, and truncating cleanly at UTF-8 boundaries with "...".
+   Returns the drawn pixel width, or 0 when empty or nothing fits. */
+static int fit_cue_comment(struct xz_canvas c, const char *raw, size_t raw_cap, int max_w, char *out, size_t out_cap) {
+ if(!raw||!raw_cap||max_w<=0||!out||out_cap<5)return 0;
+ char clean[XZ_SHELL_CUE_COMMENT*2];
+ size_t n=0;
+ for(size_t i=0;i<raw_cap&&raw[i];){
+  size_t step=xz_shell_cue_utf8_step((const unsigned char *)raw+i,raw_cap-i);
+  if(!step)break;
+  uint32_t cp=cue_utf8_decode((const unsigned char *)raw+i,step);
+  i+=step;
+  if(cue_cp_skip(cp))continue;
+  if(cue_cp_space(cp)){
+   if(n&&clean[n-1]!=' '&&n+1<sizeof clean)clean[n++]=' ';
+   continue;
+  }
+  const char *rep=NULL;size_t rlen=0;
+  if(cp==0x2018u||cp==0x2019u||cp==0x201au||cp==0x2032u){rep="'";rlen=1;}
+  else if(cp==0x201cu||cp==0x201du||cp==0x201eu||cp==0x2033u){rep="\"";rlen=1;}
+  else if((cp>=0x2010u&&cp<=0x2015u)||cp==0x2212u){rep="-";rlen=1;}
+  else if(cp==0x2026u){rep="...";rlen=3;}
+  if(rep){
+   if(n+rlen>=sizeof clean)break;
+   memcpy(clean+n,rep,rlen);n+=rlen;
+  }else{
+   if(n+step>=sizeof clean)break;
+   memcpy(clean+n,raw+i-step,step);n+=step;
+  }
+ }
+ while(n&&clean[n-1]==' ')n--;
+ if(!n)return 0;
+ if(n>=out_cap){
+  size_t cut=0;
+  while(cut<n){
+   size_t step=xz_shell_cue_utf8_step((const unsigned char *)clean+cut,n-cut);
+   if(!step||cut+step>=out_cap)break;
+   cut+=step;
+  }
+  n=cut;
+  while(n&&clean[n-1]==' ')n--;
+  if(!n)return 0;
+ }
+ clean[n]=0;
+ int full_w=sh_text_width(c,clean,SH_SMALL);
+ if(full_w<=max_w){memcpy(out,clean,n+1);return full_w;}
+ int dots_w=sh_text_width(c,"...",SH_SMALL),room=max_w-dots_w;
+ if(room<=0)return 0;
+ size_t used=0;
+ for(size_t i=0;i<n;){
+  size_t step=xz_shell_cue_utf8_step((const unsigned char *)clean+i,n-i);
+  if(!step||used+step+4>out_cap)break;
+  memcpy(out+used,clean+i,step);out[used+step]=0;
+  if(sh_text_width(c,out,SH_SMALL)>room){out[used]=0;break;}
+  used+=step;i+=step;
+ }
+ while(used&&(out[used-1]==' '||out[used-1]=='.'))used--;
+ if(!used)return 0;
+ memcpy(out+used,"...",4);
+ return sh_text_width(c,out,SH_SMALL);
+}
 /* LOOP IN / OUT ADJUST (XZ manual pp.47-48), the same on all four decks: the edge the jog moves is a 3 px
    yellow column (the adjust colour of CLASSIC's DECK 3 / 4 lanes) and a yellow chip on the loop's side of it
    names the edge by its button as printed on the unit (IN, OUT) with the point's time. The chip flips to the
@@ -800,8 +878,9 @@ static void render_lane(const struct play_layout *L, const struct xz_shell *u, c
   if(sh_has(d,XZ_SHELL_F_MEMORY_CUES))for(int i=0;i<d->memory_count&&i<XZ_SHELL_MEMORY_CUES;i++){
    const struct xz_shell_cue *q=&d->memory_cue[i];
    if(!q->set||q->ms<first||q->ms>last)continue;
-   int x=lane_x(&v,q->ms);
-   xz_rect(c,x,ly,1,tick_h+2,SH_MEMORY);xz_rect(c,x,ly+lh-tick_h-2,1,tick_h+2,SH_MEMORY);
+   int x=lane_x(&v,q->ms);uint32_t col=memory_cue_color(q);
+   sh_triangle(lane,x-WAVE_X,0,5,1,col);
+   xz_rect(lane,x-WAVE_X,0,1,tick_h+2,col);xz_rect(lane,x-WAVE_X,lh-tick_h-2,1,tick_h+2,col);
   }
   if(sh_has(d,XZ_SHELL_F_CUE_POINT)&&d->cue_ms>=first&&d->cue_ms<=last)
    sh_triangle(c,lane_x(&v,d->cue_ms),ly+lh-7,5,0,SH_LOOP);
@@ -821,18 +900,46 @@ static void render_lane(const struct play_layout *L, const struct xz_shell *u, c
    if(d->loop.beats_num>0)snprintf(text,sizeof text,"%s BEAT LOOP",beats);else snprintf(text,sizeof text,"LOOP");
    lane_caption(c,WAVE_X+6,ly+tick_h+3,text,SH_LOOP);
   }
-  /* beat countdown to the next cue ahead of the playhead, in bars.beats */
+  /* beat countdown to the next cue ahead of the playhead (up to 32 bars / 128 beats), in bars.beats */
   if(v.axis.grid){
-   int32_t next=INT32_MAX;
-   if(sh_has(d,XZ_SHELL_F_HOT_CUES))for(int i=0;i<XZ_SHELL_HOT_CUES;i++)if(d->hot_cue[i].set&&d->hot_cue[i].ms>elapsed&&d->hot_cue[i].ms<next)next=d->hot_cue[i].ms;
-   if(sh_has(d,XZ_SHELL_F_MEMORY_CUES))for(int i=0;i<d->memory_count&&i<XZ_SHELL_MEMORY_CUES;i++)if(d->memory_cue[i].set&&d->memory_cue[i].ms>elapsed&&d->memory_cue[i].ms<next)next=d->memory_cue[i].ms;
-   if(sh_has(d,XZ_SHELL_F_CUE_POINT)&&d->cue_ms>elapsed&&d->cue_ms<next)next=d->cue_ms;
+   int32_t next=INT32_MAX;uint32_t next_color=SH_MEMORY;const char *next_comment=NULL;
+   if(sh_has(d,XZ_SHELL_F_HOT_CUES))for(int i=0;i<XZ_SHELL_HOT_CUES;i++)if(d->hot_cue[i].set&&d->hot_cue[i].ms>elapsed&&d->hot_cue[i].ms<next){
+    next=d->hot_cue[i].ms;next_color=cue_color(&d->hot_cue[i]);if(!next_color)next_color=SH_GREEN;
+    next_comment=d->hot_cue[i].comment[0]?d->hot_cue[i].comment:NULL;
+   }
+   if(sh_has(d,XZ_SHELL_F_MEMORY_CUES))for(int i=0;i<d->memory_count&&i<XZ_SHELL_MEMORY_CUES;i++)if(d->memory_cue[i].set&&d->memory_cue[i].ms>elapsed){
+    if(d->memory_cue[i].ms<next){
+     next=d->memory_cue[i].ms;next_color=memory_cue_color(&d->memory_cue[i]);
+     next_comment=d->memory_cue[i].comment[0]?d->memory_cue[i].comment:NULL;
+    }else if(d->memory_cue[i].ms==next&&!next_comment&&d->memory_cue[i].comment[0]){
+     next_comment=d->memory_cue[i].comment;
+    }
+   }
+   if(sh_has(d,XZ_SHELL_F_CUE_POINT)&&d->cue_ms>elapsed&&d->cue_ms<next){next=d->cue_ms;next_color=SH_LOOP;next_comment=NULL;}
    if(next!=INT32_MAX){
     uint32_t a=sh_axis_lower(d->grid,d->grid_count,elapsed),b=sh_axis_lower(d->grid,d->grid_count,next);
     if(a<d->grid_count&&d->grid[a].ms==elapsed)a++;
     if(b<d->grid_count&&d->grid[b].ms==next)b++;
-    unsigned beats=b>=a?b-a:65;
-    if(beats<=64){snprintf(text,sizeof text,"%u.%u",beats/4,beats%4);lane_caption(c,v.ph_x+5,ly+tick_h+3,text,SH_WHITE);}
+    unsigned beats=b>=a?b-a:129;
+    if(beats<=128){
+     snprintf(text,sizeof text,"%u.%u",beats/4,beats%4);
+     int tw=sh_text_width(c,text,SH_SMALL),cx=v.ph_x+5,cy=ly+tick_h+3;
+     xz_rect(c,cx-2,cy-1,tw+13,SH_CAP_SMALL+3,SH_BLACK);
+     sh_triangle(c,cx+3,cy+3,4,1,next_color);
+     sh_text(c,cx+9,cy,text,SH_SMALL,SH_WHITE);
+     if(next_comment){
+      int lx=cx+tw+13,right_edge=WAVE_X+WAVE_W-4;
+      if(sh_has(d,XZ_SHELL_F_ON_AIR)&&d->on_air)right_edge-=sh_text_width(c,"ON AIR",SH_SMALL)+16;
+      int max_w=sh_min(160,right_edge-lx-4);
+      char label[XZ_SHELL_CUE_COMMENT+4];
+      int lw=fit_cue_comment(c,next_comment,XZ_SHELL_CUE_COMMENT,max_w,label,sizeof label);
+      if(lw>0){
+       xz_rect(c,lx-2,cy-1,lw+6,SH_CAP_SMALL+3,SH_BLACK);
+       xz_rect(c,lx-1,cy+1,1,SH_CAP_SMALL-1,xz_blend(SH_BLACK,next_color,180));
+       sh_text(c,lx+2,cy,label,SH_SMALL,SH_WHITE);
+      }
+     }
+    }
    }
   }
   /* The slip ghost: a dashed amber line where the track will land when SLIP lets go. */
@@ -952,7 +1059,7 @@ static void render_overview(const struct play_layout *L, const struct xz_shell *
  /* marker row above: hot cue letter chips and memory cue marks */
  if(timed&&sh_has(d,XZ_SHELL_F_MEMORY_CUES))for(int i=0;i<d->memory_count&&i<XZ_SHELL_MEMORY_CUES;i++){
   const struct xz_shell_cue *q=&d->memory_cue[i];
-  if(q->set)sh_triangle(c,overview_x(ov,q->ms,d->total_ms),chip_y+7,4,1,SH_MEMORY);
+  if(q->set)sh_triangle(c,overview_x(ov,q->ms,d->total_ms),chip_y+7,4,1,memory_cue_color(q));
  }
  if(timed&&sh_has(d,XZ_SHELL_F_HOT_CUES))for(int i=0;i<XZ_SHELL_HOT_CUES;i++){
   const struct xz_shell_cue *q=&d->hot_cue[i];

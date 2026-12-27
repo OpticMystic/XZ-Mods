@@ -272,7 +272,14 @@ void xz_shell_model_set_input(struct xz_shell_model_storage *s,int deck,const st
         if(!n||n>=TITLE_BYTES)d.known&=~K(ARTIST);
         else {memmove(v->artist,d.artist,n+1);d.artist=v->artist;}
     }
-    if((d.known&K(MEMORY_CUES))&&(d.memory_count<0||d.memory_count>XZ_SHELL_MEMORY_CUES))d.known&=~K(MEMORY_CUES);
+    if(d.known&K(MEMORY_CUES)){
+        if(d.memory_count<0||d.memory_count>XZ_SHELL_MEMORY_CUES)d.known&=~K(MEMORY_CUES);
+        else {
+            for(int i=0;i<d.memory_count;i++)
+                xz_shell_cue_copy_comment(d.memory_cue[i].comment,sizeof d.memory_cue[i].comment,d.memory_cue[i].comment);
+            for(int i=d.memory_count;i<XZ_SHELL_MEMORY_CUES;i++)memset(&d.memory_cue[i],0,sizeof d.memory_cue[i]);
+        }
+    }
     if(d.known&K(KEY)){
         size_t n=0;if(d.key)while(n<KEY_BYTES&&d.key[n])++n;
         if(!n||n>=KEY_BYTES)d.known&=~K(KEY);

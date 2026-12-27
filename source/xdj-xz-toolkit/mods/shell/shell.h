@@ -117,7 +117,43 @@ enum xz_shell_play_mode { XZ_SHELL_PLAY_SINGLE, XZ_SHELL_PLAY_CONTINUE };
 /* AS_DECK shows the key text as read; the others convert it (Fm <-> 4A). */
 enum xz_shell_key_display { XZ_SHELL_KEY_AS_DECK, XZ_SHELL_KEY_CLASSIC, XZ_SHELL_KEY_ALPHANUMERIC };
 
-struct xz_shell_cue { int set; int32_t ms; uint32_t rgb; int is_loop; };
+#define XZ_SHELL_CUE_COMMENT 64
+struct xz_shell_cue { int set; int32_t ms; uint32_t rgb; int is_loop; char comment[XZ_SHELL_CUE_COMMENT]; };
+/* Strict RFC 3629 UTF-8 scalar step for s[0..left-1]: returns 1..4 for a non-NUL valid codepoint
+   (rejecting overlongs, UTF-16 surrogates U+D800..U+DFFF, and > U+10FFFF), or 0 otherwise. */
+static inline size_t xz_shell_cue_utf8_step(const unsigned char *s, size_t left) {
+ if(!s||!left||!s[0])return 0;
+ unsigned char b0=s[0];
+ if(b0<0x80u)return 1;
+ if(b0>=0xc2u&&b0<=0xdfu)return left>=2&&(s[1]&0xc0u)==0x80u?2:0;
+ if(b0>=0xe0u&&b0<=0xefu){
+  if(left<3||(s[1]&0xc0u)!=0x80u||(s[2]&0xc0u)!=0x80u)return 0;
+  if((b0==0xe0u&&s[1]<0xa0u)||(b0==0xedu&&s[1]>0x9fu))return 0;
+  return 3;
+ }
+ if(b0>=0xf0u&&b0<=0xf4u){
+  if(left<4||(s[1]&0xc0u)!=0x80u||(s[2]&0xc0u)!=0x80u||(s[3]&0xc0u)!=0x80u)return 0;
+  if((b0==0xf0u&&s[1]<0x90u)||(b0==0xf4u&&s[1]>0x8fu))return 0;
+  return 4;
+ }
+ return 0;
+}
+/* Bounded UTF-8 copy for cue comments: never reads past cap-1 of src (even if un-terminated), supports
+   dst==src in-place sanitization, never splits multi-byte sequences, and zero-fills trailing dst bytes. */
+static inline void xz_shell_cue_copy_comment(char *dst, size_t cap, const char *src) {
+ if(!dst||!cap)return;
+ size_t at=0;
+ if(src&&cap>1){
+  const unsigned char *s=(const unsigned char *)src;
+  while(at+1<cap){
+   size_t n=xz_shell_cue_utf8_step(s,cap-1-at);
+   if(!n)break;
+   if(dst!=(const void *)src)for(size_t k=0;k<n;k++)dst[at+k]=(char)s[k];
+   at+=n;s+=n;
+  }
+ }
+ for(size_t i=at;i<cap;i++)dst[i]=0;
+}
 struct xz_shell_beat { int32_t ms; uint8_t beat_in_bar; }; /* 1..4 */
 struct xz_shell_column { uint8_t low, mid, high; };
 /* count columns cover span_ms of audio from the track start, evenly. */

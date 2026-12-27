@@ -17,6 +17,7 @@
 #define XZ_EXTRA_FIRST_DECK 2      /* the zero-based deck number of index 0 */
 #define XZ_EXTRA_HOT_CUES 8
 #define XZ_EXTRA_MEMORY_CUES 16
+#define XZ_EXTRA_CUE_COMMENT 64
 #define XZ_EXTRA_TEXT 96
 
 enum xz_extra_field {
@@ -151,6 +152,7 @@ struct xz_extra_deck {
  struct xz_extra_cue stored_cue[XZ_EXTRA_HOT_CUES];
  unsigned hot_called;                 /* HOT CUE CALL: bit n, pad n was called since CALL was entered */
  struct xz_extra_cue memory_cue[XZ_EXTRA_MEMORY_CUES];unsigned memory_count;
+ char memory_comment[XZ_EXTRA_MEMORY_CUES][XZ_EXTRA_CUE_COMMENT];
  /* stored: a loop RELOOP can return to; edit: 0 none, 1 LOOP IN adjust, 2 LOOP OUT adjust. */
  struct { int active; int32_t in_ms, out_ms; int stored, edit; } loop;
  int held_playing;                     /* a vinyl hold that resumes playback on release */
