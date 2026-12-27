@@ -439,7 +439,7 @@ def main() -> None:
                str(ROOT / "ui/native_window_keys.c"),
                # FLAGSHIP source closure shares its small UI renderers with UI_SOURCES.
                *(str(ROOT / "shell" / name) for name in SHELL_SOURCES if name != "shell_wave.c" and name not in {"../ui/" + item for item in UI_SOURCES}),
-               str(ROOT / "xz_bench_control.c"), str(ROOT / "bench_keys.c"), str(ROOT / "bench_lights.c"), str(ROOT / "master_lights.c"), str(ROOT / "shell_model.c"), display_math_objects[1], display_math_objects[2], display_math_objects[0], str(ROOT / "sync_native.c"),
+               str(ROOT / "xz_bench_control.c"), str(ROOT / "dev_bridge.c"), str(ROOT / "dev_bridge_runtime.c"), str(ROOT / "bench_keys.c"), str(ROOT / "bench_lights.c"), str(ROOT / "master_lights.c"), str(ROOT / "shell_model.c"), display_math_objects[1], display_math_objects[2], display_math_objects[0], str(ROOT / "sync_native.c"),
                str(ROOT / "sync_link_plan.c"), str(ROOT / "sync_link_runtime.c"), str(ROOT / "jog_display.c"), str(ROOT / "jog_display_wave.c"), str(ROOT / "jog_display_runtime.c"),
                str(ROOT / "djlink_facts.c"), str(ROOT / "djlink_runtime.c"),
                str(ROOT / "link_clock.c"), str(ROOT / "link_policy.c"), str(ROOT / "link_runtime.c"),

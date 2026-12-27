@@ -405,5 +405,70 @@ class LiveInsertPolicyTest(unittest.TestCase):
         self.assertLess(defer, kill)
 
 
+class OtaAutoBridgeHandoffTest(unittest.TestCase):
+    """Verify stage_auto_bridge atomic OTA restaging and start_auto_bridge dead-player handoff."""
+
+    @staticmethod
+    def _md5(data: bytes) -> str:
+        import hashlib
+        return hashlib.md5(data).hexdigest()
+
+    def test_stage_and_start_auto_bridge_ota_handoff(self):
+        raw = LOADER.read_text(encoding='utf-8')
+        rbp_gone = 'rbp_pid_gone() {' + raw.split('rbp_pid_gone() {', 1)[1].split('\nlive_player()', 1)[0]
+        block = rbp_gone + '\n' + raw.split('# PRIVATE_AUTO_BRIDGE_BEGIN\n', 1)[1].split('# PRIVATE_AUTO_BRIDGE_END', 1)[0]
+        bridge_v2 = b'#!/bin/sh\nexit 0\n'
+        ko_data = b'ko-bytes'
+        detach_data = b'#!/bin/sh\n"$@" &\n'
+        with tempfile.TemporaryDirectory() as root:
+            body = (
+                f'ROOT="{root}"\nPAYLOAD_ROOT="$ROOT/payload"\nLOG="$ROOT/session.txt"\n'
+                'mkdir -p "$PAYLOAD_ROOT/tools/auto-bridge"\n'
+                'log() { echo "$1" >> "$LOG"; }\n'
+                'file_md5() { md5sum "$1" 2>/dev/null | awk \'{print $1}\'; }\n'
+                + block
+                .replace('/dev/shm', '$ROOT/shm')
+                .replace('/proc', '$ROOT/fakeproc')
+                .replace('5d5f74ff16806aad2b2e97bac765808d', self._md5(bridge_v2))
+                .replace('5758787588f11479dbcca905f294ea69', self._md5(ko_data))
+                .replace('ba080b47a9a12ec4dc11eb37807b0533', self._md5(detach_data))
+                + rf"""
+AR="$ROOT/shm/xz-auto-4bb9db00a2ab"
+FD="$ROOT/shm/xz-four-deck"
+mkdir -p "$AR" "$FD" "$ROOT/fakeproc"
+printf 'old-v1-bridge' > "$AR/xz-auto-bridge"
+printf '%s' 'ko-bytes' > "$PAYLOAD_ROOT/tools/auto-bridge/xz_hub_depth.ko"
+printf '#!/bin/sh\nexit 0\n' > "$PAYLOAD_ROOT/tools/auto-bridge/xz-auto-bridge"
+printf '#!/bin/sh\n"$@" &\n' > "$PAYLOAD_ROOT/tools/auto-bridge/detach"
+stage_auto_bridge || exit 41
+[ "$(file_md5 "$AR/xz-auto-bridge")" = "{self._md5(bridge_v2)}" ] || exit 42
+
+mkdir -p "$ROOT/fakeproc/700" "$ROOT/fakeproc/500"
+printf '700 (xz-auto-bridge) S 1\n' > "$ROOT/fakeproc/700/stat"
+printf '%s\000--run\000500\000' "$AR/xz-auto-bridge" > "$ROOT/fakeproc/700/cmdline"
+printf '500 (rbp) S 1\n' > "$ROOT/fakeproc/500/stat"
+printf '700\n' > "$FD/bridge.pid"
+kill() {{
+    if [ "$1" = -0 ]; then [ -d "$ROOT/fakeproc/$2" ] && return 0; return 1; fi
+    if [ "$1" = -TERM ] && [ "$2" = 700 ]; then
+        rm -rf "$ROOT/fakeproc/700" "$FD/bridge.pid"
+        return 0
+    fi
+    return 0
+}}
+if start_auto_bridge 600; then exit 43; fi
+grep -q "another owner exists; startup refused" "$LOG" || exit 44
+
+printf '500 (rbp) Z 1\n' > "$ROOT/fakeproc/500/stat"
+start_auto_bridge 600 || exit 45
+[ -f "$FD/handoff" ] || exit 46
+grep -q "requested for native PID=600" "$LOG" || exit 47
+"""
+            )
+            res = subprocess.run([BASH, '-c', body], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)
