@@ -153,6 +153,11 @@ int main(void){
  /* A full-frame renderer draws the whole present frame: no VJ base is composed under it. */
  mods_full_frame=fake_full_frame;full_frame=1;draw_result=1;
  {unsigned draws=base_draws;out=composite_for_present(NULL,NULL);assert(out==(const uint8_t*)mods_present_frame&&base_draws==draws);}
+ /* Declining a full-frame render when neither MODS nor VJ is active returns NULL (never an uninitialized VJ frame);
+    declining when VJ IS active falls back to composing the VJ base. */
+ draw_result=0;visible=0;vj_active=0;assert(composite_for_present(NULL,NULL)==NULL);
+ vj_active=1;{unsigned draws=base_draws;assert(composite_for_present(NULL,NULL)==(const uint8_t*)vj_composite_frame&&base_draws==draws+1);}
+ vj_active=0;draw_result=1;
  /* Display-pipeline slots: an async destination gets a frame only for a slot request with a full-frame
     renderer, and the synchronous present yields while a slot is being rendered on this thread. */
  {uint16_t slot[8]={0};

@@ -26,6 +26,7 @@ int xz_extra_decks_snapshot_held(struct xz_extra_decks *out,struct xz_extra_anal
 void xz_extra_decks_release_analysis(struct xz_extra_decks *out,struct xz_extra_analysis_hold *h){(void)out;(void)h;}
 #undef xz_shell_render
 #include "shell/shell_axis.h"
+#include <math.h>
 #include <assert.h>
 void xz_extra_order_release(struct xz_extra_order *o){assert(!o);}
 int xz_shell_render(const struct xz_shell *,const struct xz_shell_model *,uint16_t *,size_t);
@@ -90,6 +91,7 @@ int xz_native_position_clock_read_timed(xz_arcade_memory_read r,void *p,unsigned
    scheduling, frame-time selection, and renderer are unchanged own C. */
 void xz_shell_model_set_input(struct xz_shell_model_storage *s,int d,const struct xz_shell_deck *i,unsigned kind){(void)s;(void)d;(void)i;(void)kind;}
 void xz_shell_model_set_wave(struct xz_shell_model_storage *s,int d,const struct xz_shell_column *a,size_t n,uint32_t span,const struct xz_shell_column *b,size_t bn,uint32_t bs){(void)s;(void)d;(void)a;(void)n;(void)span;(void)b;(void)bn;(void)bs;}
+void xz_shell_model_set_stems_partial(struct xz_shell_model_storage *s,int d,const struct xz_shell_column *a,const uint8_t *v,size_t n,uint32_t span){(void)s;(void)d;(void)a;(void)v;(void)n;(void)span;}
 void xz_shell_model_set_stems(struct xz_shell_model_storage *s,int d,const struct xz_shell_column *a,size_t n,uint32_t span){(void)s;(void)d;(void)a;(void)n;(void)span;}
 unsigned xz_shell_model_refresh(struct xz_shell_model *m,struct xz_shell_model_storage *s,xz_shell_read_fn r,uint32_t at){
  (void)s;(void)r;fake_us+=(unsigned)model_cost*1000u;memset(m,0,sizeof *m);m->clock_ms=at;
@@ -103,7 +105,8 @@ int xz_shell_model_fx_raw(const struct xz_shell_model_storage *s,unsigned char o
 uint32_t xz_shell_model_holds(const struct xz_shell_model_storage *s){(void)s;return 0;}
 uint32_t xz_shell_model_fx_failures(const struct xz_shell_model_storage *s){(void)s;return 0;}
 void xz_shell_model_diagnostics(const struct xz_shell_model_storage *s,uint32_t out[4]){(void)s;memset(out,0,4*sizeof *out);}
-static uint64_t fake_present(void){present_calls++;return fake_us+8000;}
+static uint64_t panel_us; /* 0: always 8 ms ahead; else the next blank of a panel with this period */
+static uint64_t fake_present(void){present_calls++;return panel_us?(fake_us/panel_us+1)*panel_us:fake_us+8000;}
 int fixture_render(const struct xz_shell *u,const struct xz_shell_model *m,uint16_t *pixels,size_t stride){
  unsigned before=wall_calls+mono_calls;render_calls++;
  int result=xz_shell_render(u,m,pixels,stride);
@@ -191,6 +194,33 @@ static void temporal_frames(void){
   }
  }
 }
+/* PLAY on the real panel (61.58 Hz, 16.24 ms): each frame starts shortly after a blank and is shown at the next.
+   The refresh then lands every 2 or 3 frames. Whatever the mix, DECK 1/2 must advance by the track time between
+   two scan-outs: a forecast that stops short on a 3-frame cycle shows as one short step and one long one. */
+static void panel_cadence(void){
+ static const unsigned late[]={300,900,2100,300,1500,600,3000};
+ for(int jitter=0;jitter<2;jitter++){
+  effective=12000;reset();panel_us=16240;read_cost[0]=read_cost[1]=model_cost=1;
+  double last[2]={0},worst=0;uint32_t last_clock=0,last_read=0,debug_us=0;unsigned cycles[5]={0},run=0;
+  for(unsigned i=0;i<310;i++){
+   fake_us=(100+(uint64_t)i)*panel_us+(jitter?late[i%7]:300u);paint();
+   if(last_refresh_ms!=last_read){if(i>=30)cycles[run<4?run:4]++;run=0;last_read=last_refresh_ms;}
+   run++;
+   if(i<30)sec.jitter_us_max=0;
+   else if(sec.jitter_us_max>debug_us)debug_us=sec.jitter_us_max;
+   for(int d=0;d<2;d++){
+    double at=model.deck[d].elapsed_ms+model.deck[d].elapsed_fraction_ms;
+    if(i>=30){double off=fabs(at-last[d]-(double)(model.clock_ms-last_clock)*rate_at(d)/1e6);if(off>worst)worst=off;}
+    last[d]=at;
+   }
+   last_clock=model.clock_ms;
+  }
+  panel_us=0;
+  printf("PANEL 61.58Hz late_starts=%d refresh_cycles_2/3/4+=%u/%u/%u worst_step_error_ms=%.2f debug_step_jitter_ms=%.1f\n",jitter,cycles[2],cycles[3],cycles[4],worst,debug_us/1000.);
+  check(cycles[2]&&cycles[3],"the refresh beats between 2 and 3 panel frames");
+  check(worst<=2.,"DECK 1/2 step stays within 2 ms of the scan-out interval across a 3-frame refresh cycle");
+ }
+}
 static void boundaries(void){
  effective=12000;reset();snapshot_cost=24;paint();
  check(sh_has(&model.deck[2],XZ_SHELL_F_PLAYBACK_RATE),"snapshot published during copy is aged against clocks sampled after copy");
@@ -249,7 +279,7 @@ int main(int argc,char **argv){
   printf("%s waveform retention checks=%u failures=%u\n",failures?"RED":"PASS",checks,failures);return !!failures;
  }
 
- if(argc>1)output=argv[1];temporal_frames();boundaries();coarse_attribution();
+ if(argc>1)output=argv[1];temporal_frames();panel_cadence();boundaries();coarse_attribution();
  printf("%s cadence checks=%u failures=%u frames=%u exact_lane_frames=%u max_source_error_ms=%d max_impulse_offset_px=%d max_motion_delta_error_ms=%d\n",failures?"RED":"PASS",checks,failures,frames,exact_frames,max_source_error,max_lane_offset,max_delta_error);
  return !!failures;
 }
