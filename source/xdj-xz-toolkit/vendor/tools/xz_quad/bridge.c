@@ -155,6 +155,25 @@ static int process_set(pid_t pid)
     return ok && found == 1;
 }
 
+/* The firmware's own short-lived children carry its name until they exec, so one extra "rbp" is not a new
+ * application. Only a set that stays wrong for over half a second ends the helper. */
+static int debounce_wait(int milliseconds);
+static int process_set_settled(pid_t pid)
+{
+    for (unsigned i = 0; i < 3; i++) {
+        if (process_set(pid)) return 1;
+        if (i < 2 && !debounce_wait(300)) return 0;
+    }
+    return 0;
+}
+
+static int64_t monotonic_ms(void)
+{
+    struct timespec now;
+    if (syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &now)) return 0;
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
 /* Process-local, immutable boot/media ownership; never persisted or caller supplied. */
 enum binding_state { BINDING_NEW, BINDING_ACTIVE, BINDING_RETIRED };
 enum admission_result { ADMIT_WAIT, ADMIT_READY, ADMIT_UNSUPPORTED, ADMIT_RACE, ADMIT_FATAL };
@@ -628,7 +647,7 @@ static enum admission_result binding_admit(struct binding *binding, struct nativ
     struct observation second;
     enum admission_result result = ADMIT_FATAL;
     const char *reason = "FATAL_PROCESS_SET_CHANGE";
-    if (native && !process_set(native->pid)) goto done;
+    if (native && !process_set_settled(native->pid)) goto done;
     reason = "WAIT_NATIVE_PAUSED"; result = ADMIT_WAIT;
     if (native && !native_stopped(native)) goto done;
     result = observe_music(&candidate.identity, &candidate.volume_fd, &candidate.block_fd, &reason, candidate.media_index, candidate.scope);
@@ -638,7 +657,7 @@ static enum admission_result binding_admit(struct binding *binding, struct nativ
     reason = "RACE_MUSIC_CAPTURE"; result = ADMIT_RACE;
     if (memcmp(&candidate.identity, &second, sizeof(second))) goto done;
     reason = "FATAL_PROCESS_SET_CHANGE"; result = ADMIT_FATAL;
-    if (native && !process_set(native->pid)) goto done;
+    if (native && !process_set_settled(native->pid)) goto done;
     reason = "WAIT_NATIVE_PAUSED"; result = ADMIT_WAIT;
     if (native && !native_stopped(native)) goto done;
     candidate.state = BINDING_ACTIVE;
@@ -683,7 +702,7 @@ static int qualify_native(struct native *native, pid_t pid)
     native->memory = -1;
     native->engine = native->begin = native->count = 0;
     native->start = start_time(pid);
-    if (!native->start || !process_set(pid)) return 0;
+    if (!native->start || !process_set_settled(pid)) return 0;
     snprintf(path, sizeof(path), "/proc/%d/exe", pid);
     if (!hash_file(path, RBP_SHA, 0, NULL)) return 0;
     snprintf(path, sizeof(path), "/proc/%d/environ", pid);
@@ -984,6 +1003,38 @@ static int shared_hub_waiting(void)
     return 0;
 }
 
+/* KOBJ_ADD for an external high-speed hub can precede its configuration sysfs attributes during boot. */
+static int shared_hub_settling(void)
+{
+    if (loopback_present() || !attribute("2-1", "idVendor", "0451") || !attribute("2-1", "idProduct", "8027"))
+        return 0;
+    for (unsigned top = 1; top <= 2; top++) {
+        const struct xz_quad_port *port = xz_quad_port(top);
+        if (!port || !attribute(port->usb, "bDeviceClass", "09")) continue;
+        if (attribute(port->usb, "idVendor", "2b73") && attribute(port->usb, "idProduct", "002e")) continue;
+        char path[256], text[16];
+        snprintf(path, sizeof(path), USB "%s/speed", port->usb);
+        int n = text_file(path, text, sizeof(text));
+        if (n > 0 && strcmp(text, "480")) continue;
+        struct stat driver;
+        snprintf(path, sizeof(path), USB "%s/%s:1.0/driver", port->usb, port->usb);
+        if (lstat(path, &driver) == 0 || errno != ENOENT) continue;
+        DIR *dir = opendir(USB);
+        if (!dir) continue;
+        struct dirent *entry;
+        int children = 0;
+        errno = 0;
+        while ((entry = readdir(dir))) {
+            size_t length = strlen(port->usb);
+            if (!strncmp(entry->d_name, port->usb, length) && entry->d_name[length] == '.') children = 1;
+        }
+        int error = errno;
+        if (closedir(dir) || error || children) continue;
+        return 1;
+    }
+    return 0;
+}
+
 static int route_binding_check(struct route_binding *binding)
 {
     struct observation unit;
@@ -1009,18 +1060,6 @@ static int route_unit_check(struct route_binding *binding)
     return 0;
 }
 
-/* The firmware's own short-lived children carry its name until they exec, so one extra "rbp" is not a new
- * application. Only a set that stays wrong for over half a second ends the helper. */
-static int debounce_wait(int milliseconds);
-static int process_set_settled(pid_t pid)
-{
-    for (unsigned i = 0; i < 3; i++) {
-        if (process_set(pid)) return 1;
-        if (i < 2 && !debounce_wait(300)) return 0;
-    }
-    return 0;
-}
-
 /* The loopback hub left the selected top port and sits alone in the other one. */
 static int loopback_moved(unsigned loopback_port)
 {
@@ -1040,7 +1079,7 @@ static enum admission_result route_binding_admit(struct route_binding *binding, 
 {
     if (binding->state != BINDING_NEW) { binding->reason = "FATAL_BINDING_NOT_NEW"; return ADMIT_FATAL; }
     binding->reason = "FATAL_PROCESS_SET_CHANGE";
-    if (!process_set(native->pid)) return ADMIT_FATAL;
+    if (!process_set_settled(native->pid)) return ADMIT_FATAL;
     binding->reason = "WAIT_NATIVE_PAUSED";
     if (!native_stopped(native)) return ADMIT_WAIT;
     struct route_binding candidate = {0};
@@ -1055,14 +1094,18 @@ static enum admission_result route_binding_admit(struct route_binding *binding, 
         candidate.loopback_port = top;
     }
     if (!candidate.loopback_port && shared_hub_waiting()) candidate.loopback_port = SHARED_HUB;
-    if (!candidate.loopback_port) { binding->reason = candidate.reason; return ADMIT_WAIT; }
+    if (!candidate.loopback_port) {
+        if (shared_hub_settling()) candidate.reason = "WAIT_MUSIC_HUB";
+        binding->reason = candidate.reason;
+        return ADMIT_WAIT;
+    }
     candidate.reason = "UNSUPPORTED_UNIT_OR_USB2_TOPOLOGY";
     if (!unit_identity(&candidate.unit)) { binding->reason = candidate.reason; return ADMIT_UNSUPPORTED; }
     if (!music_inventory(route_music_port(candidate.loopback_port), &candidate.reason)) {
         binding->reason = candidate.reason; return ADMIT_UNSUPPORTED;
     }
     binding->reason = "FATAL_PROCESS_SET_CHANGE";
-    if (!process_set(native->pid)) return ADMIT_FATAL;
+    if (!process_set_settled(native->pid)) return ADMIT_FATAL;
     binding->reason = "WAIT_NATIVE_PAUSED";
     if (!native_stopped(native)) return ADMIT_WAIT;
     candidate.state = BINDING_ACTIVE;
@@ -1356,7 +1399,7 @@ static int run_bridge(struct native *native, const char *module, struct route_bi
     const char *refusal = access(MODULE, F_OK) == 0 ? "TERMINATED_FOREIGN_MODULE" :
         access(NODE, F_OK) == 0 ? "TERMINATED_FOREIGN_NODE" :
         access(RUN "/stop", F_OK) == 0 ? "TERMINATED_STOP_MARKER" :
-        !process_set(native->pid) ? "TERMINATED_PROCESS_SET_CHANGE" : NULL;
+        !process_set_settled(native->pid) ? "TERMINATED_PROCESS_SET_CHANGE" : NULL;
     if (refusal) {
         state_log(refusal);
         state_log("STOPPED_WITH_ERROR");
@@ -1386,7 +1429,9 @@ static int run_bridge(struct native *native, const char *module, struct route_bi
     const char *reason = NULL;
     struct route route = {0};
     struct music_hub music_attempt[2];
+    struct { int64_t bound_ms; unsigned polls; } hub_settle[2];
     memset(music_attempt, 0, sizeof(music_attempt));
+    memset(hub_settle, 0, sizeof(hub_settle));
     int rearm = 0;
 admission:
     for (;;) {
@@ -1403,7 +1448,7 @@ admission:
             if (admission != ADMIT_READY) {
                 if (admission == ADMIT_FATAL) { reason = "TERMINATED_STOPPED_MEDIA_ADMISSION"; failed = 1; goto done; }
                 state_log(binding->reason);
-                event_wait(events, 1000);
+                event_wait(events, !strcmp(binding->reason, "WAIT_MUSIC_HUB") ? 300 : 1000);
                 continue;
             }
         }
@@ -1438,7 +1483,7 @@ admission:
         access(MODULE, F_OK) == 0 || access(NODE, F_OK) == 0) goto admission;
     if (!command("/sbin/insmod", module, "apply=1", "adopt_existing=1", port_option, "music_hubs=1")) { reason = "TERMINATED_APPLY_LOAD_FAILURE"; failed = 1; goto done; }
     loaded = 1;
-    state_log("WAIT_LOOPBACK");
+    state_log(loopback_port == SHARED_HUB ? "WAIT_MUSIC_HUB" : "WAIT_LOOPBACK");
     while (!stopping && native_alive(native) && access(RUN "/stop", F_OK) != 0) {
         if (!process_set_settled(native->pid)) { reason = "TERMINATED_PROCESS_SET_CHANGE"; failed = 1; break; }
         if (!route_unit_check(binding)) { reason = "TERMINATED_ROUTE_IDENTITY"; failed = 1; break; }
@@ -1446,10 +1491,20 @@ admission:
             /* RETRY: try a failed bind again without a replug. Every bind guard below still runs. */
             route.bind_attempted = 0;
             memset(music_attempt, 0, sizeof(music_attempt));
+            memset(hub_settle, 0, sizeof(hub_settle));
         }
+        struct music_hub prev_attempt[2];
+        memcpy(prev_attempt, music_attempt, sizeof(prev_attempt));
         const char *music_reason;
         if (!service_music_hub(native, binding, music_attempt, &music_reason)) {
             reason = music_reason; failed = 1; break;
+        }
+        for (unsigned t = 0; t < 2; t++) {
+            if (!*music_attempt[t].name) memset(&hub_settle[t], 0, sizeof(hub_settle[t]));
+            else if (memcmp(&prev_attempt[t], &music_attempt[t], sizeof(music_attempt[t]))) {
+                hub_settle[t].bound_ms = monotonic_ms();
+                hub_settle[t].polls = 0;
+            }
         }
         if (music_reason && !status_route_ready) state_log(music_reason);
         /* Once seen, wait for the module to let go of its hubs even while everything is unplugged. */
@@ -1516,8 +1571,23 @@ admission:
             route.published = device;
             status_route_ready = 1;
             state_log("READY_CH3_CH4");
-        } else if (!*device.hub && !(loopback_port == SHARED_HUB && music_reason)) state_log("WAIT_LOOPBACK");
-        event_wait(events, 2000);
+        } else if (!*device.hub && !status_route_ready) {
+            int hub_settling = 0;
+            if (loopback_port == SHARED_HUB) {
+                int64_t now_ms = monotonic_ms();
+                for (unsigned t = 0; t < 2; t++) {
+                    if (!*music_attempt[t].name) continue;
+                    if (hub_settle[t].polls < 50u &&
+                        (!now_ms || !hub_settle[t].bound_ms || now_ms - hub_settle[t].bound_ms < 15000)) {
+                        hub_settle[t].polls++;
+                        hub_settling = 1;
+                    }
+                }
+            }
+            if (!(loopback_port == SHARED_HUB && music_reason))
+                state_log(hub_settling ? "WAIT_MUSIC_HUB" : "WAIT_LOOPBACK");
+        }
+        event_wait(events, !status_route_ready ? 300 : 2000);
         continue;
 readmit:
         /* The module holds no hub any more: unload it and admit the cable where it is now from scratch, as a fresh
@@ -1531,6 +1601,7 @@ readmit:
         loaded = 0; rearm = 0;
         memset(&route, 0, sizeof(route));
         memset(music_attempt, 0, sizeof(music_attempt));
+        memset(hub_settle, 0, sizeof(hub_settle));
         memset(binding, 0, sizeof(*binding));
         goto admission;
     }

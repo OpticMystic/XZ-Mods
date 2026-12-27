@@ -40,6 +40,7 @@
 #pragma weak xz_ram_extra_status
 #pragma weak xz_ram_extra_command
 #pragma weak xz_xp_set_ram_service
+#pragma weak xz_xp_set_start_remain
 #pragma weak xz_xp_set_stem_service
 #pragma weak xz_extra_stems_service
 #pragma weak xz_extra_stems_start
@@ -616,23 +617,18 @@ static void route_scan_finish(uint32_t now,unsigned attempted) {
   __atomic_store_n(&route_scan,(uint32_t)(now-route_scan_at)>=600u?0:2,__ATOMIC_RELEASE);
  pthread_mutex_unlock(&route_wake_lock);
 }
-static void route_check_status(int node,xz_usb_result refused,unsigned attempted) {
- int up=!!__atomic_load_n(&link_epoch,__ATOMIC_ACQUIRE);
- struct route_bridge b={0};
- if(!up)b=route_bridge_read(XZ_EXTRA_SHM_DIR "/xz-four-deck",XZ_EXTRA_PROC_DIR);
- uint32_t now=now_ms();
- route_status_publish(route_observed(&b,node,up,route_ever_up,route_faults,refused),now,up);
- route_scan_finish(now,attempted);
-}
 /* RETRY. A running four-deck helper takes the marker as "check and bind again now"; a helper that has stopped is
    started again with the loader's own launch script (detach + run.sh, staged by the orchestrator for this rbp).
    Connector thread only. The new helper repeats every check of a first start, and a second one refuses itself. */
 #ifndef XZ_EXTRA_AUTO_DIR
 #define XZ_EXTRA_AUTO_DIR XZ_EXTRA_SHM_DIR "/xz-auto-4bb9db00a2ab"
 #endif
+#ifndef XZ_EXTRA_AUTO_UID
+#define XZ_EXTRA_AUTO_UID 0
+#endif
 static int route_root_file(const char *path) {
  struct stat st;
- return !lstat(path,&st)&&S_ISREG(st.st_mode)&&!st.st_uid&&!(st.st_mode&022);
+ return !lstat(path,&st)&&S_ISREG(st.st_mode)&&st.st_uid==(uid_t)XZ_EXTRA_AUTO_UID&&!(st.st_mode&022);
 }
 static __attribute__((noinline)) int route_max_fd(void) {
  long open_max=sysconf(_SC_OPEN_MAX);
@@ -664,6 +660,75 @@ static void route_bridge_retry(void) {
  if(child>0)while(waitpid(child,&status,0)<0&&errno==EINTR){}
  xz_log(child>0&&WIFEXITED(status)&&!WEXITSTATUS(status)?"DECK 3/4 route: RETRY started the four-deck helper again":
         "DECK 3/4 route: RETRY could not start the four-deck helper");
+}
+enum { ROUTE_BOOT_RETRY_MAX=5u, ROUTE_BOOT_RETRY_INTERVAL_MS=2000u };
+static unsigned route_boot_retries;
+static int route_boot_retry_armed,route_boot_pending;
+static uint32_t route_boot_retry_at;
+static void route_boot_reset(void) {
+ route_boot_retries=0;route_boot_retry_armed=0;route_boot_pending=0;route_boot_retry_at=0;
+}
+static int route_auto_helper_staged(void) {
+ return access(XZ_EXTRA_SHM_DIR "/xz-four-deck/stop",F_OK)!=0&&
+  route_root_file(XZ_EXTRA_AUTO_DIR "/detach")&&route_root_file(XZ_EXTRA_AUTO_DIR "/run.sh");
+}
+static int route_bridge_running(const char *proc) {
+ DIR *dir=opendir(proc);if(!dir)return 0;
+ int alive=0;unsigned long long start=0;
+ for(struct dirent64 *e;!alive&&(e=readdir64(dir));) {
+  char *end;errno=0;long pid=strtol(e->d_name,&end,10);
+  if(!errno&&!*end&&pid>0&&route_bridge_process(proc,pid,&start))alive=1;
+ }
+ closedir(dir);return alive;
+}
+static int route_terminal_permanent(const char *terminal) {
+ return !strncmp(terminal,"TERMINATED_FOREIGN_",19)||
+  !strcmp(terminal,"TERMINATED_STOP_MARKER")||
+  !strcmp(terminal,"TERMINATED_SIGNAL")||
+  !strcmp(terminal,"TERMINATED_PROBE_LOAD_FAILURE")||
+  !strcmp(terminal,"TERMINATED_PROBE_UNLOAD_FAILURE")||
+  !strcmp(terminal,"TERMINATED_APPLY_LOAD_FAILURE")||
+  !strcmp(terminal,"TERMINATED_NATIVE_END_OR_IDENTITY_CHANGE");
+}
+static int route_bridge_dead_terminal(const char *dir,struct route_bridge *dead) {
+ char path[PATH_MAX],buf[2048];struct stat st;
+ memset(dead,0,sizeof *dead);
+ snprintf(path,sizeof path,"%s/status.json",dir);
+ if(!route_read_file(path,buf,sizeof buf,&st)||st.st_uid!=(uid_t)XZ_EXTRA_AUTO_UID)return 0;
+ return route_bridge_parse(buf,dead)&&dead->terminal[0]!=0;
+}
+/* While the orchestrator-staged helper is qualifying rbp before writing bridge.pid, or recovering from an early
+   boot race without a permanent refusal, keep status in STARTING and automatically re-launch if it exited. */
+static void route_boot_recover(struct route_bridge *b,int node,int up,uint32_t now,int allow_spawn) {
+ route_boot_pending=0;
+ if(up||route_ever_up||node||b->valid||!route_auto_helper_staged())return;
+ struct route_bridge dead={0};
+ int has_dead=route_bridge_dead_terminal(XZ_EXTRA_SHM_DIR "/xz-four-deck",&dead);
+ if(has_dead&&route_terminal_permanent(dead.terminal)){*b=dead;return;}
+ if(route_bridge_running(XZ_EXTRA_PROC_DIR)) {
+  b->valid=1;strcpy(b->reason,"WAIT_NATIVE_DECKS");b->terminal[0]=0;
+  route_boot_pending=1;return;
+ }
+ if(route_boot_retries<ROUTE_BOOT_RETRY_MAX) {
+  if(allow_spawn&&(!route_boot_retry_armed||(uint32_t)(now-route_boot_retry_at)>=ROUTE_BOOT_RETRY_INTERVAL_MS)) {
+   route_boot_retry_armed=1;route_boot_retry_at=now;route_boot_retries++;
+   route_bridge_retry();
+   *b=route_bridge_read(XZ_EXTRA_SHM_DIR "/xz-four-deck",XZ_EXTRA_PROC_DIR);
+   if(b->valid)return;
+  }
+  b->valid=1;strcpy(b->reason,"WAIT_NATIVE_DECKS");b->terminal[0]=0;
+  route_boot_pending=1;return;
+ }
+ if(has_dead)*b=dead;
+}
+static void route_check_status(int node,xz_usb_result refused,unsigned attempted) {
+ int up=!!__atomic_load_n(&link_epoch,__ATOMIC_ACQUIRE);
+ struct route_bridge b={0};
+ if(!up)b=route_bridge_read(XZ_EXTRA_SHM_DIR "/xz-four-deck",XZ_EXTRA_PROC_DIR);
+ uint32_t now=now_ms();
+ route_boot_recover(&b,node,up,now,attempted!=1);
+ route_status_publish(route_observed(&b,node,up,route_ever_up,route_faults,refused),now,up);
+ route_scan_finish(now,attempted);
 }
 static void rest(unsigned ms) {
  pthread_mutex_lock(&route_wake_lock);
@@ -948,7 +1013,7 @@ static void *connector(void *unused) {
     this worker enter only after the public pointer and availability agree. */
  while(!__atomic_load_n(&route.published,__ATOMIC_ACQUIRE)&&!__atomic_load_n(&route.quit,__ATOMIC_ACQUIRE))rest(1);
  if(__atomic_load_n(&route.quit,__ATOMIC_ACQUIRE))return NULL;
- route_ever_up=route_last_up=0;route_faults=0;
+ route_ever_up=route_last_up=0;route_faults=0;route_boot_reset();
  uint32_t epoch = 0;
  xz_usb_result refused = XZ_USB_OK;
  unsigned rank_tick=0;int rank=XZ_CONNECTOR_RANK;
@@ -1083,7 +1148,7 @@ int xz_extra_decks_start(void) {
                          1, 1}; /* VINYL mode and QUANTIZE on at start, as the stock decks */
  struct xz_xp_players *p = xz_xp_create(&env);
  if (!p) return -1;
- xz_xp_set_start_remain(p, 1); /* TIME MODE = REMAIN on at start, matching stock decks 1/2 */
+ if(xz_xp_set_start_remain)xz_xp_set_start_remain(p, 1); /* TIME MODE = REMAIN on at start, matching stock decks 1/2 */
  if(xz_ram_extra_create&&xz_ram_extra_player_service&&xz_xp_set_ram_service){
   struct xz_ram_extra *service=xz_ram_extra_create(NULL,ram_route,ram_generation);
   if(service){

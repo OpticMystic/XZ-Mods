@@ -390,7 +390,7 @@ start_auto_bridge() {
         fi
     fi
     stage_auto_bridge || return 1
-    printf '%s\n' '#!/bin/sh' "exec nice -n 19 $auto_root/xz-auto-bridge --run $auto_pid > $auto_root/launch.log 2>&1" > "$auto_root/run.sh" || return 1
+    printf '%s\n' '#!/bin/sh' "exec nice -n 5 $auto_root/xz-auto-bridge --run $auto_pid > $auto_root/launch.log 2>&1" > "$auto_root/run.sh" || return 1
     "$auto_root/detach" "$auto_root/run.sh" || return 1
     log "AUTO_BRIDGE: requested for native PID=$auto_pid; RAM status is /dev/shm/xz-four-deck/status."
 }
