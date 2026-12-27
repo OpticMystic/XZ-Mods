@@ -116,6 +116,10 @@ void xz_xp_set_quantize_grid(struct xz_xp_players *,unsigned denominator,int kno
 /* UTILITY AUTO PLAY MODE (manual pp.40, 120): on, a track played to its end loads and plays the next track of
    the order it was browsed in, from its start, until the last one. Any thread; one atomic store. */
 void xz_xp_set_auto_play(struct xz_xp_players *,int on);
+/* UTILITY LOAD LOCK (manual p.120; stock default UNLOCK): on, a playing deck refuses a new track across
+   LOAD, Instant Doubles, TRACK SEARCH and Pro DJ Link. Any thread; one atomic store. */
+void xz_xp_set_load_lock(struct xz_xp_players *,int on);
+int xz_xp_deck_load_locked(const struct xz_xp_players *,int deck);
 /* UTILITY HOT CUE AUTO LOAD (manual p.55), as the stock getter returns it. Until set: rekordbox SETTING, the stock
    default. OFF: a load leaves the pads empty (HOT CUE CALL still calls the stored cues). ON: every load and track
    search calls the track's hot cues up. rekordbox SETTING: only tracks rekordbox flagged, and not on a track search
@@ -187,6 +191,11 @@ enum xz_xp_release { XZ_XP_RELEASE_NOTHING, XZ_XP_RELEASE_KEPT, XZ_XP_RELEASE_UN
 typedef void (*xz_xp_release_answer)(void *ctx, int deck, int slot, uint32_t stop, enum xz_xp_release what);
 void xz_xp_set_release_answer(struct xz_xp_players *, xz_xp_release_answer, void *ctx);
 unsigned xz_xp_release_source(struct xz_xp_players *, int slot, uint32_t stop);
+/* The same for one stick (usb_stick.h) of the slot, when several share it: a deck whose track or running load is on
+   another stick answers NOTHING and is not touched. slot is only what the answer names. Up to XZ_XP_GONE_STICKS
+   requests wait per deck; one more is not taken (no answer follows). */
+#define XZ_XP_GONE_STICKS 4
+unsigned xz_xp_release_stick(struct xz_xp_players *, int slot, const char *stick, uint32_t stop);
 int xz_xp_needs_native_sync(const struct xz_xp_players *);
 int xz_xp_use_native_master(struct xz_xp_players *); /* 1 changed, 0 already native-reference mode */
 void xz_xp_notice(struct xz_xp_players *, const char *text);

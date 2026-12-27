@@ -39,6 +39,7 @@ int xz_link_runtime_start(void);
 void xz_link_runtime_stop(void);
 /* The setting changed (0 off, 1 send). Takes effect on the next service pass. */
 void xz_link_runtime_set_enabled(int mode);
+int xz_link_runtime_enabled(void); /* one atomic read: LINK follows the stock clock (shell_runtime.c native_sync_demand) */
 void xz_link_runtime_publish(const struct xz_extra_decks *held);
 /* One service pass. Returns the wake period it wants in ms (XZ_LINK_SERVICE_MS while on), 0 for the caller's own. */
 unsigned xz_link_runtime_service(void);

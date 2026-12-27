@@ -22,6 +22,7 @@
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/sysinfo.h>
 #include <sys/time.h>
 #include <time.h>
@@ -361,6 +362,8 @@ static void load(int index, uint32_t epoch, struct binding source)
     bytes = (uint32_t)before.st_size;
     error = "NOT ENOUGH FREE RAM / KEEP USB CONNECTED";
     if (xz_ram_reserve(&ticket, XZ_RAM_ORIGINAL, bytes) != XZ_RAM_ADMITTED) goto finish;
+    struct statvfs disk;
+    if (!statvfs("/dev/shm", &disk) && (uint64_t)disk.f_bavail * disk.f_frsize < (uint64_t)bytes + (32u << 20)) goto finish;
     pthread_mutex_lock(&mutex);
     if (decks[index].epoch == epoch) decks[index].status.bytes = bytes;
     pthread_mutex_unlock(&mutex);
@@ -375,6 +378,13 @@ static void load(int index, uint32_t epoch, struct binding source)
         data = NULL;
         goto finish;
     }
+#if defined(__arm__) && defined(__linux__)
+    if (!xz_lowzone_contains(data)) {
+        munmap(data, bytes);
+        data = NULL;
+        goto finish;
+    }
+#endif
     error = "CANNOT PIN TRACK IN RAM / KEEP USB CONNECTED";
     if (xz_lowzone_mlock(data, bytes)) goto finish;
     error = "RAM LOAD INTERRUPTED / RECONNECT USB AND RETRY";

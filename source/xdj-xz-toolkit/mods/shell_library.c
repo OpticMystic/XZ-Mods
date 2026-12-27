@@ -119,26 +119,26 @@ static int on_playlist(void *user, const pdb_playlist *p) { struct xz_shlib *L=u
 static int on_history(void *user, const pdb_playlist *p) { struct xz_shlib *L=user;return add_node(L,&L->history,&L->history_count,&L->history_cap,p); }
 /* Each playlist's track count, from one walk of the entry table at open (GitHub #8: ADD TO PLAYLIST's list walked
    the whole table once per playlist, inside the worker: 600 playlists of a 19,500-track export, about half a
-   minute on the host under ASan). by_node_id orders indexes into L->playlists by id. */
-static const struct node *count_nodes;
-static int by_node_id(const void *a, const void *b) {
- uint32_t x=count_nodes[*(const uint32_t *)a].id,y=count_nodes[*(const uint32_t *)b].id;
- return x<y?-1:x>y;
+   minute on the host under ASan). Stateless (id, index) pairs keep concurrent USB openers reentrant. */
+struct node_order { uint32_t id, index; };
+static int by_node_order(const void *a, const void *b) {
+ const struct node_order *x=a,*y=b;
+ return x->id<y->id?-1:x->id>y->id?1:x->index<y->index?-1:x->index>y->index;
 }
-struct counting { struct xz_shlib *L; const uint32_t *order; };
+struct counting { struct xz_shlib *L; const struct node_order *order; };
 static int count_entry(void *user, uint32_t playlist, uint32_t track) {
  (void)track;struct counting *c=user;struct xz_shlib *L=c->L;
  uint32_t lo=0,hi=L->playlist_count;
- while(lo<hi){uint32_t mid=lo+(hi-lo)/2;if(L->playlists[c->order[mid]].id<playlist)lo=mid+1;else hi=mid;}
- if(lo<L->playlist_count&&L->playlists[c->order[lo]].id==playlist)L->playlists[c->order[lo]].entries++;
+ while(lo<hi){uint32_t mid=lo+(hi-lo)/2;if(c->order[mid].id<playlist)lo=mid+1;else hi=mid;}
+ if(lo<L->playlist_count&&c->order[lo].id==playlist)L->playlists[c->order[lo].index].entries++;
  return 0;
 }
 static void count_entries(struct xz_shlib *L) {
  if(!L->playlist_count)return;
- uint32_t *order=malloc((size_t)L->playlist_count*sizeof *order);
+ struct node_order *order=malloc((size_t)L->playlist_count*sizeof *order);
  if(!order)return;
- for(uint32_t i=0;i<L->playlist_count;i++){order[i]=i;L->playlists[i].entries=0;}
- count_nodes=L->playlists;qsort(order,L->playlist_count,sizeof *order,by_node_id);
+ for(uint32_t i=0;i<L->playlist_count;i++){order[i]=(struct node_order){L->playlists[i].id,i};L->playlists[i].entries=0;}
+ qsort(order,L->playlist_count,sizeof *order,by_node_order);
  struct counting c={L,order};
  if(pdb_each_entry(L->db,0,count_entry,&c)!=PDB_OK)for(uint32_t i=0;i<L->playlist_count;i++)L->playlists[i].entries=-1;
  free(order);
@@ -425,7 +425,7 @@ static pdb_text group_name(char *buf, size_t size, enum xz_shell_browse_category
    the export walked every track page twice and joined seven names per track for each list, seconds a list on
    the player with a large library). The names are the open's own copies; an id the export lacks reads empty,
    as the reader's lookup gives it. Freed by xz_shlib_build when the list is done. */
-static pdb_category index_category; /* qsort has no context argument; builds run on one thread */
+static _Thread_local pdb_category index_category; /* qsort has no context argument; per-thread for concurrent callers */
 static int by_index(const void *a, const void *b) { return pdb_index_compare(a,b,index_category); }
 static int memory_index(struct xz_shlib *L, pdb_category c, pdb_index *out) {
  *out=(pdb_index){NULL,0};
@@ -572,7 +572,7 @@ static int build_dirs(struct xz_shlib *L) {
  L->dirs_state=1;return 0;
 }
 static int by_dir_name(const void *a, const void *b);
-static const struct xz_shlib *dir_library;
+static _Thread_local const struct xz_shlib *dir_library;
 static int build_folder(struct xz_shlib *L, const struct xz_shlib_request *r, struct xz_shlib_list *l, uint32_t *cap) {
  if(build_dirs(L))return -1;
  uint32_t parent=r->depth?r->path[r->depth-1]:0;
@@ -610,7 +610,7 @@ static int build_matching(struct xz_shlib *L, const struct xz_shlib_request *r, 
   if(keep(L,index.entries[i].track_id,&r->matching)&&row_add(l,cap,XZ_SHELL_ROW_TRACK,index.entries[i].track_id,NULL,0))return -1;
  return 0;
 }
-static const struct node *sort_nodes_base;
+static _Thread_local const struct node *sort_nodes_base;
 static int by_sort(const void *a, const void *b) {
  const struct node *x=&sort_nodes_base[*(const uint32_t *)a],*y=&sort_nodes_base[*(const uint32_t *)b];
  return x->sort<y->sort?-1:x->sort>y->sort?1:x->id<y->id?-1:x->id>y->id;
@@ -669,10 +669,10 @@ static int build_tree(struct xz_shlib *L, const struct xz_shlib_request *r, stru
  return 0;
 }
 
-/* Sorting a track list by a column. qsort has no context argument; builds run on one thread. */
-static const struct xz_shlib *sort_library;
-static const struct xz_shlib_track *const *sort_tracks; /* per list row, found once before the sort */
-static int sort_column, sort_descending;
+/* Sorting a track list by a column. qsort has no context argument; per-thread so concurrent list builds cannot race. */
+static _Thread_local const struct xz_shlib *sort_library;
+static _Thread_local const struct xz_shlib_track *const *sort_tracks; /* per list row, found once before the sort */
+static _Thread_local int sort_column, sort_descending;
 static int fold_compare(const char *a, const char *b);
 static int by_dir_name(const void *a, const void *b) {
  uint32_t x=*(const uint32_t *)a,y=*(const uint32_t *)b;

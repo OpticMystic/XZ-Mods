@@ -277,15 +277,14 @@ int xz_extra_lamp(const struct xz_extra_deck *d,uint32_t id){
  switch(id){
   /* p.45: paused at the cue, CUE lights and PLAY/PAUSE flashes. Playing: both lit (owner, stock deck).
      Paused away from the cue: CUE flashes (p.45 cue adjust). */
-  case XZ_LED_ID_PLAY_PAUSE:return !d->loaded?off:playing?on:flash;
+  case XZ_LED_ID_PLAY_PAUSE:return !d->loaded?off:playing&&!d->cue_play?on:flash;
   case XZ_LED_ID_CUE:return !d->loaded?off:playing||d->elapsed_ms==d->cue_ms?on:flash;
-  /* pp.47-48: adjusting one loop end flashes that button rapidly and turns the other off. Otherwise
-     both are lit while a track plays or loops (owner, stock deck). */
+  /* pp.47-48: adjusting one loop end flashes that button rapidly and turns the other off. In a loop both
+     flash, otherwise both are lit, also without a track (stock's Player::checkLedStat, 0x27f074). */
   case XZ_LED_ID_LOOP_IN:case XZ_LED_ID_LOOP_OUT:{
    int self=id==XZ_LED_ID_LOOP_IN?1:2;
-   if(!d->loaded)return off;
-   if(d->loop.edit)return d->loop.edit==self?flash:off;
-   return playing||d->loop.active?on:off;
+   if(!d->loaded||!d->loop.active)return on;
+   return !d->loop.edit||d->loop.edit==self?flash:off;
   }
   case XZ_LED_ID_RELOOP_EXIT:return d->loaded&&(d->loop.active||d->loop.stored)?on:off;
   case XZ_LED_ID_REVERSE:return d->loaded&&d->reverse?on:off;            /* p.42 */

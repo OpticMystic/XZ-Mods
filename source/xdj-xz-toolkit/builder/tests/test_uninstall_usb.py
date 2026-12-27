@@ -1,7 +1,9 @@
 import hashlib
 import json
 import os
+import struct
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -83,10 +85,36 @@ class UninstallUsbTests(unittest.TestCase):
         (self.volume / 'DJPROFILE').mkdir(parents=True, exist_ok=True)
         (self.volume / 'DJPROFILE/DJPROFILE.json').write_text('{"keep": true}')
 
-    def _build(self, folder, *args):
+    def _build(self, folder, *args, **kwargs):
         path = Path(folder) / 'autoexec.bin'
         path.write_bytes(b'new loader')
         return {'image': str(path)}
+
+    def _publish_flac_bundle(self, track_id, file_path, rate, frames=64):
+        roles_dir = self.root / f'roles-{track_id}-{rate}'
+        render_roles(roles_dir, frames)
+        result = json.loads((roles_dir / 'result.json').read_text())
+        result['sample_rate'] = rate
+        (roles_dir / 'result.json').write_text(json.dumps(result))
+        packed = self.root / f'packed-{track_id}-{rate}'
+        packed.mkdir()
+        magic = writer.PROFILES[rate]['magic']
+        total = frames * 4
+        pages = -(-total // writer.PAGE_BYTES)
+        for idx, role in enumerate(writer.ROLES):
+            payload = f'flac-page-{rate}-{track_id}-{idx}'.encode() * 4
+            header = magic + struct.pack('>IIQ', writer.PAGE_BYTES, pages, total)
+            offset = 24 + 48 * pages
+            entry = struct.pack('>QII', offset, len(payload), total) + hashlib.sha256(payload).digest()
+            (packed / writer.role_file(role)).write_bytes(header + entry * pages + payload)
+        src_bytes = f'music-{track_id}-{rate}'.encode()
+        with patch.object(writer, 'verify_role', side_effect=lambda p, _sha, fr, rt=writer.UNLABELLED_RATE: writer._read_flac_table_sha(p, fr, rt)):
+            receipt = writer._publish(
+                self.volume, file_path, track_id, hashlib.sha256(src_bytes).hexdigest(),
+                'wav', roles_dir, 'test', 'test', self.job, packed=packed,
+                source={'sample_rate': rate, 'frames': frames},
+            )
+        return self.mods / 'stems' / receipt['bundle'], receipt
 
     def _assert_music_preserved(self):
         self.assertEqual((self.volume / 'Contents/track.wav').read_bytes(), b'music data')
@@ -285,6 +313,76 @@ class UninstallUsbTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 usb.preview_uninstall_usb(self.volume, include_stems=True)
             self.assertEqual(outside.read_text(), 'do not delete')
+
+    def test_flac_44k1_and_96k_stem_bundles_are_removed_and_tampered_bundles_survive(self):
+        bundle_44k, receipt_44k = self._publish_flac_bundle(44, '/Contents/flac44.wav', 44100)
+        bundle_96k, receipt_96k = self._publish_flac_bundle(96, '/Contents/flac96.wav', 96000)
+        self.assertEqual(receipt_44k['page_codec'], 'flac-44k1')
+        self.assertEqual(receipt_96k['page_codec'], 'flac-96k')
+        self.assertTrue((bundle_44k / writer.role_file('drums')).is_file())
+        self.assertTrue((bundle_96k / writer.role_file('vocal')).is_file())
+
+        # A 44.1 kHz folder renamed to a three-part/1 name must not be treated as canonical.
+        bogus = self.mods / 'stems' / ('e' * 16)
+        bogus.mkdir()
+        for item in bundle_44k.iterdir():
+            (bogus / item.name).write_bytes(item.read_bytes())
+
+        plan = usb.preview_uninstall_usb(self.volume, include_stems=True)
+        planned = {f['path'] for f in plan['files']}
+        for folder in (self.bundle, bundle_44k, bundle_96k):
+            for role in writer.ROLES:
+                self.assertIn((folder / writer.role_file(role)).relative_to(self.volume).as_posix(), planned)
+            self.assertIn((folder / 'overcue-manifest.json').relative_to(self.volume).as_posix(), planned)
+        self.assertFalse(any(p.startswith(bogus.relative_to(self.volume).as_posix() + '/') for p in planned))
+
+        # Simulate an interrupted removal after all 7 role files of bundle_44k were unlinked, leaving its manifest.
+        def interrupt_after_44k_roles(*args, **kwargs):
+            if not any((bundle_44k / writer.role_file(r)).exists() for r in writer.ROLES) and (bundle_44k / 'overcue-manifest.json').exists():
+                raise RuntimeError('interrupted flac removal')
+
+        with patch.object(self.job, 'progress', side_effect=interrupt_after_44k_roles):
+            with self.assertRaisesRegex(RuntimeError, 'interrupted flac removal'):
+                usb.uninstall_usb(self.volume, plan['identity'], plan, self.job, include_stems=True)
+        self.assertTrue((bundle_44k / 'overcue-manifest.json').is_file())
+
+        retry = usb.preview_uninstall_usb(self.volume, include_stems=True)
+        retry_paths = {f['path'] for f in retry['files']}
+        self.assertIn((bundle_44k / 'overcue-manifest.json').relative_to(self.volume).as_posix(), retry_paths)
+        usb.uninstall_usb(self.volume, retry['identity'], retry, self.job, include_stems=True)
+
+        self.assertFalse(self.bundle.exists())
+        self.assertFalse(bundle_44k.exists())
+        self.assertFalse(bundle_96k.exists())
+        self.assertTrue((bogus / 'overcue-manifest.json').is_file())
+        self._assert_music_preserved()
+
+    def test_uninstall_hashes_aged_payload_once_and_never_three_times(self):
+        bundle_44k, _ = self._publish_flac_bundle(55, '/Contents/aged.wav', 44100)
+        usb._DIGEST_CACHE.clear()
+        real_digest = usb.digest
+        counts: dict[str, int] = {}
+
+        def counting_digest(path):
+            key = Path(path).resolve().relative_to(self.volume).as_posix()
+            counts[key] = counts.get(key, 0) + 1
+            return real_digest(path)
+
+        future_ns = time.time_ns() + 10_000_000_000
+        flags = dict(include_settings=True, include_games=True, include_stems=True)
+        with patch.object(usb, 'digest', side_effect=counting_digest), patch.object(usb.time, 'time_ns', return_value=future_ns):
+            plan = usb.preview_uninstall_usb(self.volume, **flags)
+            usb.uninstall_usb(self.volume, plan['identity'], plan, self.job, **flags)
+
+        flac_drums = (bundle_44k / writer.role_file('drums')).relative_to(self.volume).as_posix()
+        self.assertEqual(counts.get(flac_drums), 1)
+        self.assertEqual(counts.get('VJTOOLS/Games/Doom/doom1.wad'), 1)
+        self.assertEqual(counts.get('autoexec.bin'), 1)
+        for path, count in counts.items():
+            if path != usb._STEM_INDEX:
+                self.assertEqual(count, 1, f'{path} hashed {count} times instead of 1')
+        self.assertFalse(bundle_44k.exists())
+        self._assert_music_preserved()
 
 
 if __name__ == '__main__':

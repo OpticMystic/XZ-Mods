@@ -4,6 +4,7 @@
 #include "extra.h"
 #include "file.h"
 #include "budget.h"
+#include "../usb_stick.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -41,6 +42,7 @@ struct xz_ram_extra {
     struct xz_wake wake; /* wakes the worker; never a condition variable, see xz_wake.h */
     pthread_t thread;
     struct session *deck[2], *retired;
+    struct xz_stem_media *retired_media;
     unsigned retired_count;
     uint64_t serial;
     int stop;
@@ -50,6 +52,10 @@ struct xz_ram_extra {
     uint32_t reading[2]; /* atomics, written by the deck workers: the reader's file offset in 4 KiB, plus one */
     struct xz_wake lead_wake; /* wakes the leading thread when a deck starts or stops sounding */
     pthread_t lead_thread;
+    int closing_media, lead_busy;
+    unsigned lead_source;
+    char lead_path[1024];
+    struct session *closing_session;
 };
 /* Leading.
  *
@@ -129,20 +135,24 @@ static int lead(struct xz_ram_extra *p) {
             if (s->lead_to < end) {
                 from = s->lead_to; to = end - from > LEAD_PASS ? from + LEAD_PASS : end;
                 s->lead_to = to; memcpy(path, s->path, sizeof(path)); wanted = 1; /* the same size; terminated */
+                p->lead_busy = 1; p->lead_source = s->status.key.source;
+                memcpy(p->lead_path, s->path, sizeof(p->lead_path));
             }
         }
         pthread_mutex_unlock(&p->lock);
         if (!wanted) continue;
         if (xz_ram_extra_lead_probe) xz_ram_extra_lead_probe(deck, from, to - from);
         int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-        if (fd < 0) continue;
-        while (from < to) {
-            size_t count = to - from > sizeof(scratch) ? sizeof(scratch) : (size_t)(to - from);
-            ssize_t n; do { n = pread(fd, scratch, count, (off_t)from); } while (n < 0 && errno == EINTR);
-            if (n <= 0) break;
-            from += (uint64_t)n;
+        if (fd >= 0) {
+            while (from < to) {
+                size_t count = to - from > sizeof(scratch) ? sizeof(scratch) : (size_t)(to - from);
+                ssize_t n; do { n = pread(fd, scratch, count, (off_t)from); } while (n < 0 && errno == EINTR);
+                if (n <= 0) break;
+                from += (uint64_t)n;
+            }
+            close(fd);
         }
-        close(fd);
+        pthread_mutex_lock(&p->lock); p->lead_busy = 0; pthread_mutex_unlock(&p->lock);
     }
     return leading;
 }
@@ -210,13 +220,27 @@ static void *work(void *context) {
     setpriority(PRIO_PROCESS, 0, XZ_RAM_COPY_NICE); /* this thread only; see budget.h */
     for (;;) {
         pthread_mutex_lock(&p->lock);
+        if (p->retired_media) {
+            struct xz_stem_media *media = p->retired_media;
+            p->retired_media = NULL;
+            p->closing_media = 1;
+            pthread_mutex_unlock(&p->lock);
+            xz_stem_media_close_list(media);
+            pthread_mutex_lock(&p->lock); p->closing_media = 0;
+            pthread_mutex_unlock(&p->lock);
+            continue;
+        }
         struct session *s = p->retired;
         if (s) {
             p->retired = s->next;
+            p->closing_session = s;
             pthread_mutex_unlock(&p->lock);
-            xz_stem_media_close(s->media); dispose_candidate(s); free(s);
-            pthread_mutex_lock(&p->lock); --p->retired_count;
-            pthread_mutex_unlock(&p->lock); continue;
+            if (s->media) xz_stem_media_close(s->media);
+            dispose_candidate(s);
+            pthread_mutex_lock(&p->lock); p->closing_session = NULL; --p->retired_count;
+            pthread_mutex_unlock(&p->lock);
+            free(s);
+            continue;
         }
         int task = 0;
         /* Cleanup before admission, manual before automatic. One slot per deck. */
@@ -301,18 +325,17 @@ static void retire(void *context, unsigned deck, struct xz_stem_media *media) {
     struct xz_ram_extra *p = context;
     pthread_mutex_lock(&p->lock);
     struct session *s = p->deck[deck];
-    if(s){++s->request;s->cancelled=1;s->queued=0;}
-    /* Lifecycle only: bound the retired queue even if a source read is blocked. */
-    while (p->retired_count >= 8) {   /* the worker empties the queue; look again shortly */
-        pthread_mutex_unlock(&p->lock); xz_wake_set(&p->wake);
-        struct timespec nap = {0, 2000000}; nanosleep(&nap, NULL);
-        pthread_mutex_lock(&p->lock);
-    }
     if (s) {
+        s->cancelled = 1; s->queued = 0;
         s->retired = 1; ++s->request; s->media = media;
         s->next = p->retired; p->retired = s; ++p->retired_count; p->deck[deck] = NULL;
         pthread_mutex_unlock(&p->lock); xz_wake_set(&p->wake);
-    } else { pthread_mutex_unlock(&p->lock); xz_stem_media_close(media); }
+    } else if (media) {
+        xz_stem_media_dispose_push(&p->retired_media, media);
+        pthread_mutex_unlock(&p->lock); xz_wake_set(&p->wake);
+    } else {
+        pthread_mutex_unlock(&p->lock);
+    }
 }
 static void bind(void *context, unsigned deck, struct xz_stem_media *media, unsigned source,
                  uint32_t track, uint64_t generation, const char *path, unsigned assets) {
@@ -321,8 +344,10 @@ static void bind(void *context, unsigned deck, struct xz_stem_media *media, unsi
     if (!s) return;
     s->owner = p; s->media = media; s->file = (struct xz_ram_file)XZ_RAM_FILE_INIT;
     s->source_fd = s->old_fd = s->restore_fd = -1; s->assets = assets; s->index = deck;
-    int fd = -1;
-    (void)xz_stem_media_source_snapshot(media, &s->original, &fd); close_owned(&fd);
+    /* This is the deck's real-time thread when a background load is committed. An fstat or a close on the stick waits
+       behind the stick's whole request queue, so the identity is the one the reader took when it was opened, on the
+       loader's thread. The worker compares it with the file before it copies (ram/file.c). */
+    xz_stem_media_source_identity(media, &s->original);
     snprintf(s->path, sizeof(s->path), "%s", path);
     s->status.key = (struct xz_ram_track_key){0, generation, track, source};
     s->status.bytes = s->original.bytes <= UINT32_MAX ? (uint32_t)s->original.bytes : UINT32_MAX;
@@ -426,24 +451,64 @@ static void keep_for_good(struct session *s) {
         s->releasing = s->prepared = 0; s->cleanup = 1;
     }
 }
-void xz_ram_extra_source_gone(struct xz_ram_extra *p, unsigned slot) {
+static void gone(struct xz_ram_extra *p, unsigned source, const char *stick) {
     if (!p) return;
     pthread_mutex_lock(&p->lock);
     for (unsigned i = 0; i < 2; ++i) {
         struct session *s = p->deck[i];
-        if (s && s->status.key.source == slot && s->attached && !s->failed) keep_for_good(s);
+        if (!s || !((source && s->status.key.source == source) || xz_usb_on_stick(s->path, stick))) continue;
+        if (s->attached && !s->failed) keep_for_good(s);
+        else {
+            s->gone = s->cancelled = 1; ++s->request; s->queued = s->prepared = 0;
+            if (s->busy || s->source_fd >= 0 || s->old_fd >= 0 || s->restore_fd >= 0) s->cleanup = 1;
+        }
     }
     pthread_mutex_unlock(&p->lock); xz_wake_set(&p->wake);
 }
+void xz_ram_extra_source_gone(struct xz_ram_extra *p, unsigned slot) {
+    /* The port's drives behind a hub are sources 3 and up: their files lie under the same port. */
+    gone(p, slot, slot == 1u ? "/media/usb1/" : slot == 2u ? "/media/usb2/" : "");
+}
+void xz_ram_extra_stick_gone(struct xz_ram_extra *p, const char *stick) { gone(p, 0, stick); }
+static int session_on_target(const struct session *s, unsigned slot, const char *stick) {
+    return (slot && s->status.key.source == slot) || xz_usb_on_stick(s->path, stick);
+}
 static int release(void *context, unsigned deck, struct xz_stem_media *media) {
     struct xz_ram_extra *p = context;
+    int wake = 0;
     pthread_mutex_lock(&p->lock);
     struct session *s = p->deck[deck];
     int kept = s && s->media == media && s->attached && !s->failed;
-    if (kept) keep_for_good(s);
+    if (s && s->media == media) {
+        if (kept) keep_for_good(s);
+        else {
+            s->gone = s->cancelled = 1; ++s->request; s->queued = s->prepared = 0;
+            if (s->busy || s->source_fd >= 0 || s->old_fd >= 0 || s->restore_fd >= 0) s->cleanup = 1;
+        }
+        wake = 1;
+    }
     pthread_mutex_unlock(&p->lock);
-    if (kept) xz_wake_set(&p->wake);
+    if (wake) xz_wake_set(&p->wake);
     return kept;
+}
+static int busy(void *context, unsigned slot, const char *stick) {
+    struct xz_ram_extra *p = context;
+    if (!p) return 0;
+    int active = 0;
+    pthread_mutex_lock(&p->lock);
+    if (p->retired_media || p->closing_media) active = 1;
+    else if (p->closing_session && session_on_target(p->closing_session, slot, stick)) active = 1;
+    else if (p->lead_busy && ((slot && p->lead_source == slot) || xz_usb_on_stick(p->lead_path, stick))) active = 1;
+    for (const struct session *r = p->retired; !active && r; r = r->next)
+        if (session_on_target(r, slot, stick)) active = 1;
+    for (unsigned i = 0; !active && i < 2; ++i) {
+        const struct session *s = p->deck[i];
+        if (s && session_on_target(s, slot, stick) &&
+            (s->busy || s->cleanup || s->source_fd >= 0 || s->old_fd >= 0 || s->restore_fd >= 0))
+            active = 1;
+    }
+    pthread_mutex_unlock(&p->lock);
+    return active;
 }
 enum xz_ram_result xz_ram_extra_command(struct xz_ram_extra *p, unsigned deck, enum xz_ram_command cmd,
                                        const struct xz_ram_track_key *expected) {
@@ -472,7 +537,7 @@ enum xz_ram_result xz_ram_extra_command(struct xz_ram_extra *p, unsigned deck, e
     pthread_mutex_unlock(&p->lock); xz_wake_set(&p->wake); return result;
 }
 struct xz_ram_player_service xz_ram_extra_player_service(struct xz_ram_extra *p) {
-    return (struct xz_ram_player_service){p, invalidate, bind, step, retire, status, release, reading};
+    return (struct xz_ram_player_service){p, invalidate, bind, step, retire, status, release, reading, busy};
 }
 struct xz_ram_extra *xz_ram_extra_create(void *context, uint32_t (*route)(void *), uint64_t (*generation)(void *, unsigned)) {
     if (!route || !generation) return NULL;
@@ -495,5 +560,6 @@ void xz_ram_extra_destroy(struct xz_ram_extra *p) {
     pthread_mutex_lock(&p->lock); p->stop = 1; pthread_mutex_unlock(&p->lock);
     xz_wake_set(&p->wake); xz_wake_set(&p->lead_wake);
     pthread_join(p->thread, NULL); pthread_join(p->lead_thread, NULL);
+    xz_stem_media_close_list(p->retired_media);
     pthread_mutex_destroy(&p->lock); free(p);
 }

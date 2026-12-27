@@ -44,6 +44,10 @@ size_t sh_back(struct xz_shell *, const struct xz_shell_model *, struct xz_shell
 /* A screen's own step up for BACK: sets *taken when it used the key (closed a panel, climbed a level). */
 size_t sh_browse_back_step(struct xz_shell *, const struct xz_shell_model *, struct xz_shell_action out[XZ_SHELL_ACTIONS], int *taken);
 size_t sh_settings_back_step(struct xz_shell *, const struct xz_shell_model *, struct xz_shell_action out[XZ_SHELL_ACTIONS], int *taken);
+struct xz_shell_source_model;
+/* The drives behind the hub of tile 0 or 1; 0 when the port has no list of its own (one drive, no hub, status unknown). */
+int sh_source_hub_count(const struct xz_shell_source_model *, int tile);
+int sh_source_open_hub(struct xz_shell *, const struct xz_shell_model *, int tile); /* the list of a hub's drives; 0 = none */
 size_t sh_source_back_step(struct xz_shell *, const struct xz_shell_model *, struct xz_shell_action out[XZ_SHELL_ACTIONS], int *taken);
 
 /* The only reader of model.deck_count (shell.h). */
@@ -69,11 +73,10 @@ static inline int sh_four_view(const struct xz_shell_model *m) { return sh_deck_
 /* LOAD LOCK (UTILITY, stock default UNLOCK; XDJ-XZ manual: no new track while playing): stock refuses its own decks
    itself, DECK 3/4 had no guard. The shell refuses a playing deck under LOCK on all four alike. */
 static inline int sh_deck_load_locked(const struct xz_shell_model *m, int deck) {
- return m&&m->settings.load_lock&&(unsigned)deck<4u&&m->deck[deck].playing;
+ return xz_shell_deck_load_locked(m, deck);
 }
 static inline const char *sh_load_lock_notice(int deck) {
- static const char *const text[4]={"LOAD LOCK: DECK 1 IS PLAYING","LOAD LOCK: DECK 2 IS PLAYING","LOAD LOCK: DECK 3 IS PLAYING","LOAD LOCK: DECK 4 IS PLAYING"};
- return text[deck&3];
+ return xz_shell_load_lock_notice(deck);
 }
 /* Lists that offer the decks (the LOAD menu, the row LOAD chips, CUE/LOOP LIST's deck) read in the lanes' order:
    four decks in MIXER ORDER are 3, 1, 2, 4 (ui/deck_layout.h), otherwise 1, 2, 3, 4. Position to deck and back. */

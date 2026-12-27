@@ -158,6 +158,7 @@ struct xz_shell_deck {
  int tempo_range;                    /* percent; 100 = WIDE */
  int master_tempo, master, sync, playing, cue_standby;
  int needle_locked;
+ int held_playing;                   /* DECK 3/4: held or scratching during playback; playing=0 for NEEDLE LOCK, still LOAD LOCKed */
  enum xz_shell_sync_status sync_status;
  int sync_master_deck;
  uint32_t master_scope;             /* bits for decks governed by this master; 12 means software3/4 only */
@@ -390,6 +391,14 @@ struct xz_shell_model {
  struct xz_shell_ableton ableton;
 };
 
+static inline int xz_shell_deck_load_locked(const struct xz_shell_model *m, int deck) {
+ return m&&m->settings.load_lock&&(unsigned)deck<4u&&(m->deck[deck].playing||m->deck[deck].held_playing);
+}
+static inline const char *xz_shell_load_lock_notice(int deck) {
+ static const char *const text[4]={"LOAD LOCK: DECK 1 IS PLAYING","LOAD LOCK: DECK 2 IS PLAYING","LOAD LOCK: DECK 3 IS PLAYING","LOAD LOCK: DECK 4 IS PLAYING"};
+ return text[deck&3];
+}
+
 enum xz_shell_event_kind {
  XZ_SHELL_TOUCH_DOWN, XZ_SHELL_TOUCH_MOVE, XZ_SHELL_TOUCH_UP,
  XZ_SHELL_ENCODER_TURN, XZ_SHELL_ENCODER_PUSH, XZ_SHELL_ENCODER_HOLD, XZ_SHELL_KEY
@@ -459,6 +468,7 @@ enum xz_shell_action_kind {
  XZ_SHELL_ACT_WAVE_ORDER, /* value 0 numeric or 1 mixer, saved DECK VIEW preference */
  XZ_SHELL_ACT_DECK_LAYOUT, /* DECK VIEW: value enum xz_deck_layout; display only, no deck assignment */
  XZ_SHELL_ACT_ROUTE_RESCAN, /* connector wake only */
+ XZ_SHELL_ACT_EJECT,       /* id = a hub drive's slot + 1 (shell_source.h): the runtime ejects that stick alone */
  XZ_SHELL_ACT_BROWSE_PREVIEW, /* value 0 hidden/collapsed, 1 shown; queued settings edit */
  XZ_SHELL_ACT_ABLETON_LINK  /* PLAY's ABLETON LINK control: value 1 enabled, 0 disabled. The runtime runs MODS >
                                CONNECT > NETWORK's own ABLETON LINK action (setting, runtime and save alike) */

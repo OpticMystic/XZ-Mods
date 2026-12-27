@@ -23,6 +23,8 @@ struct xz_ram_player_service {
      * track still plays from the stick the service keeps the megabyte after that place read ahead (ram/extra.c,
      * "Leading"). */
     void (*reading)(void *, unsigned, uint32_t);
+    /* 1 while any background worker still holds or is closing a stick descriptor on slot (1/2, 0 stick-only) or stick. */
+    int (*busy)(void *, unsigned, const char *);
 };
 #define XZ_RAM_STEP_PLAYING 1 /* the deck is sounding: what it reads next must not wait for another deck's load */
 #define XZ_RAM_STEP_LOADED 2  /* a track is on the deck */
@@ -38,4 +40,6 @@ enum xz_ram_result xz_ram_extra_command(struct xz_ram_extra *, unsigned, enum xz
 /* The stick in USB slot 1 or 2 is going, from the thread that began the stop, before the decks hear of it: an
  * attached copy of a track from it is never handed back to the stick (a pending RAM release is dropped). */
 void xz_ram_extra_source_gone(struct xz_ram_extra *, unsigned slot);
+/* The same for one stick (usb_stick.h) of a port that holds several: tracks from the others keep their choice. */
+void xz_ram_extra_stick_gone(struct xz_ram_extra *, const char *stick);
 #endif

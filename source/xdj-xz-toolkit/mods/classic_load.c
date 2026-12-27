@@ -79,6 +79,13 @@ static struct xz_classic_load state;
 static struct xz_cp_state popup_requests;
 static struct { uint32_t route_epoch; uint64_t media[2]; } physical_open[2];
 #pragma weak xz_extra_source_generation
+#pragma weak xz_extra_stock_source
+#pragma weak xz_extra_decks_load_locked
+/* The CLASSIC browser lists the stick stock works from: behind a hub that need not be the port's source 1 or 2. */
+static int stock_source(int port) { return xz_extra_stock_source?xz_extra_stock_source(port):port; }
+static uint64_t stock_generation(int port) {
+ int source=xz_extra_source_generation?stock_source(port):0;return source?xz_extra_source_generation(source):0;
+}
 extern int xz_mods_is_off(void) __attribute__((weak));
 static inline int mods_is_off(void){return xz_mods_is_off&&xz_mods_is_off();}
 static int popup_reply(uint32_t token, uint32_t hi, uint32_t lo);
@@ -120,6 +127,11 @@ static int load_proc_hook(uint32_t id, void *message) {
  switch(verdict) {
  case XZ_CL_PASS: return stock_proc(id, message);
  case XZ_CL_ASK: {
+  if(xz_extra_decks_load_locked&&xz_extra_decks_load_locked(view.deck)) {
+   pthread_mutex_lock(&mutex);xz_classic_load_cancel(&state,view.deck);pthread_mutex_unlock(&mutex);
+   COUNT(2);popup_notice(view.deck?"LOAD LOCK: DECK 4 IS PLAYING":"LOAD LOCK: DECK 3 IS PLAYING");
+   return 1;
+  }
   uint32_t token=popup_begin((unsigned)view.deck);
   pthread_mutex_lock(&mutex);xz_classic_load_cancel(&state,view.deck);pthread_mutex_unlock(&mutex);
   if(token&&ask_row_tagged(view.deck,view.row,view.title_flag,token)) { COUNT(0); return 1; }
@@ -129,8 +141,14 @@ static int load_proc_hook(uint32_t id, void *message) {
   return 1;
  }
  case XZ_CL_DELIVER:
+  load.load.source=stock_source(load.load.source);
   if(xz_extra_deck_input(&load)) COUNT(1);
-  else { COUNT(2); xz_log("Classic LOAD: the DECK 3/4 player refused the track"); }
+  else {
+   COUNT(2);
+   if(xz_extra_decks_load_locked&&xz_extra_decks_load_locked(load.deck))
+    popup_notice(load.deck?"LOAD LOCK: DECK 4 IS PLAYING":"LOAD LOCK: DECK 3 IS PLAYING");
+   else xz_log("Classic LOAD: the DECK 3/4 player refused the track");
+  }
   return 1;
  case XZ_CL_REFUSE:
   COUNT(3); popup_notice("CLASSIC LOAD REFUSED / SELECT USB TRACK AGAIN");
@@ -187,7 +205,7 @@ static uint32_t popup_begin(unsigned extra) {
  uint64_t media[2];uint32_t epoch=xz_extra_decks_epoch();
  pthread_mutex_lock(&mutex);media[0]=physical_open[extra].media[0];media[1]=physical_open[extra].media[1];
  int current=physical_open[extra].route_epoch==epoch;
- uint32_t token=current&&media[0]==xz_extra_source_generation(1)&&media[1]==xz_extra_source_generation(2)?
+ uint32_t token=current&&media[0]==stock_generation(1)&&media[1]==stock_generation(2)?
   xz_cp_begin(&popup_requests,extra,epoch,media,xz_game_milliseconds()):0;
  pthread_mutex_unlock(&mutex);return token;
 }
@@ -199,8 +217,12 @@ static int popup_reply(uint32_t token,uint32_t hi,uint32_t lo) {
  if(result==2) {
   struct xz_extra_deck_event load;memset(&load,0,sizeof load);
   load.kind=XZ_EXTRA_IN_LOAD;load.pressed=1;load.deck=(int)selected.deck;
-  load.load.source=(int)selected.source;load.load.track_id=selected.track_id;load.load.media_generation=selected.media_generation;load.load.route_epoch=selected.route_epoch;
-  if(!xz_extra_deck_input(&load))popup_notice("EXTRA PLAYER REFUSED USB LOAD");
+  load.load.source=stock_source((int)selected.source);load.load.track_id=selected.track_id;load.load.media_generation=selected.media_generation;load.load.route_epoch=selected.route_epoch;
+  if(!xz_extra_deck_input(&load)) {
+   COUNT(2);
+   popup_notice(xz_extra_decks_load_locked&&xz_extra_decks_load_locked(load.deck)?
+    (load.deck?"LOAD LOCK: DECK 4 IS PLAYING":"LOAD LOCK: DECK 3 IS PLAYING"):"EXTRA PLAYER REFUSED USB LOAD");
+  }
  } else if(result==1) popup_notice("SOURCE OR ROUTE CHANGED / USB LOAD REFUSED");
  return result;
 }
@@ -209,8 +231,7 @@ static int popup_send_hook(void *self,void *out,void *request) {
  pthread_mutex_lock(&mutex);memset(&popup_open,0,sizeof popup_open);pthread_mutex_unlock(&mutex);
  popup_scope.self=self;popup_scope.out=out;popup_scope.request=request;
  popup_scope.route_epoch=xz_extra_decks_epoch();
- popup_scope.media[0]=xz_extra_source_generation?xz_extra_source_generation(1):0;
- popup_scope.media[1]=xz_extra_source_generation?xz_extra_source_generation(2):0;
+ popup_scope.media[0]=stock_generation(1);popup_scope.media[1]=stock_generation(2);
  int result=stock_popup_send(self,out,request);
  memset(&popup_scope,0,sizeof popup_scope);return result;
 }
@@ -285,6 +306,15 @@ static void popup_select_hook(void *self,void *context,void *message) {
   if(target==0||target==1){pthread_mutex_lock(&mutex);xz_classic_load_cancel(&state,target);popup_requests.pending[target].token=0;pthread_mutex_unlock(&mutex);}
   stock_popup_select(self,context,message);return;
  }
+ if(xz_extra_decks_load_locked&&xz_extra_decks_load_locked(target-2)) {
+  COUNT(2);
+  popup_notice((target-2)?"LOAD LOCK: DECK 4 IS PLAYING":"LOAD LOCK: DECK 3 IS PLAYING");
+  if(popup_refuse(context,message,rows,count,index))return;
+  uint16_t cancel=UINT16_MAX;
+  for(uint16_t i=0;i<count;i++)if(rows[i].kind==4){cancel=i;break;}
+  if(cancel!=UINT16_MAX){unsigned char shadow[0x80];memcpy(shadow,message,sizeof shadow);memcpy(shadow+0x78,&cancel,2);stock_popup_select(self,context,shadow);}
+  return;
+ }
  uint32_t row,title,epoch=xz_extra_decks_epoch(),token=0;
  uint64_t media[2];int current;
  pthread_mutex_lock(&mutex);
@@ -292,7 +322,7 @@ static void popup_select_hook(void *self,void *context,void *message) {
  current=popup_open.self==self&&popup_open.count==count&&popup_open.route_epoch==epoch;
  pthread_mutex_unlock(&mutex);
  current=current&&epoch&&xz_extra_decks_route().route_up&&xz_extra_source_generation&&
-  media[0]==xz_extra_source_generation(1)&&media[1]==xz_extra_source_generation(2);
+  media[0]==stock_generation(1)&&media[1]==stock_generation(2);
  if(current&&popup_context(address,&row,&title)) {
   pthread_mutex_lock(&mutex);token=xz_cp_begin(&popup_requests,(unsigned)target-2,epoch,media,xz_game_milliseconds());pthread_mutex_unlock(&mutex);
  }
@@ -328,8 +358,7 @@ int xz_classic_load_divert_arm(int side) {
   return 0;
  pthread_mutex_lock(&mutex);
  physical_open[side].route_epoch=xz_extra_decks_epoch();
- physical_open[side].media[0]=xz_extra_source_generation?xz_extra_source_generation(1):0;
- physical_open[side].media[1]=xz_extra_source_generation?xz_extra_source_generation(2):0;
+ physical_open[side].media[0]=stock_generation(1);physical_open[side].media[1]=stock_generation(2);
  xz_classic_load_arm(&state, side, xz_game_milliseconds());
  pthread_mutex_unlock(&mutex);
  return 1;

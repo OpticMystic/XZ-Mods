@@ -76,6 +76,11 @@ int32_t xz_shell_model_master_bpm(xz_shell_read_fn read);
    so any thread may call it (the tracklist sampler does). */
 int xz_shell_model_title(xz_shell_read_fn read, unsigned deck, char *out, size_t cap);
 
+/* A native deck's position now, for a view that draws more often than the model is refreshed: five short reads
+   instead of a refresh. total_ms is the model's: 0, with *elapsed_ms untouched, when the stat frame has another
+   track's or cannot be read. Only for a deck whose model has ELAPSED (the refresh checked the guard). */
+int xz_shell_model_elapsed(xz_shell_read_fn read, unsigned deck, int32_t total_ms, int32_t *elapsed_ms);
+
 /* Qualified Utility quantize subdivision: denominator 1,2,4,8. Unknown returns
  * zero and clears *denominator; this does not infer a deck's QUANTIZE on/off. */
 int xz_shell_model_quantize_grid(xz_shell_read_fn read, unsigned *denominator);

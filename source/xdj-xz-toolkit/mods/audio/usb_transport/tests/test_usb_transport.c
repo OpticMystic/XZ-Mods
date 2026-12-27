@@ -94,6 +94,15 @@ static xz_usb_transport *fixture(void) {
     t->fade_limit = 0; /* these tests check queue and generation identity, sample for sample; test_jump_fade turns it on */
     return t;
 }
+/* open_with_io for the threaded queue-identity tests: every sample on the wire must be one that was submitted, so the
+   fades are off, and are switched off before the pump runs (it reads the limit). */
+static xz_usb_result open_unfaded(xz_usb_transport **out) {
+    xz_usb_transport *t = allocate_transport(&fake_io); assert(t);
+    t->fade_limit = 0;
+    xz_usb_result result = setup(t, "fake"); assert(result == XZ_USB_OK);
+    assert(!pthread_create(&t->worker, NULL, worker, t)); t->threaded = 1; *out = t;
+    return result;
+}
 static void dispose(xz_usb_transport *t) {
     restore(t); pthread_mutex_destroy(&t->snapshot_lock); free(t);
 }
@@ -214,7 +223,7 @@ static void test_clock_position_and_failure(void) {
 static void test_threaded_stream(void) {
     memset(&f, 0, sizeof(f)); f.time = 1000000; f.verify_pcm = 1;
     xz_usb_transport *t = NULL;
-    assert(open_with_io("fake", &t, &fake_io) == XZ_USB_OK && t);
+    assert(open_unfaded(&t) == XZ_USB_OK && t);
     unsigned sent[2] = {0}; const unsigned total = 1000 * XZ_USB_BLOCK_FRAMES;
     uint64_t deadline = monotonic_us() + 10000000;
     while ((sent[0] < total || sent[1] < total) && monotonic_us() < deadline) {
@@ -254,7 +263,7 @@ static void *racing_producer(void *arg) {
 static void test_concurrent_seek(void) {
     memset(&f, 0, sizeof(f)); f.time = 1000000; f.verify_generation = 1;
     xz_usb_transport *t = NULL;
-    assert(open_with_io("fake", &t, &fake_io) == XZ_USB_OK); t->fade_limit = 0;
+    assert(open_unfaded(&t) == XZ_USB_OK);
     store32(&producer_done, 0); pthread_t producer;
     assert(!pthread_create(&producer, NULL, racing_producer, t));
     uint32_t generation = 1;
@@ -272,7 +281,7 @@ static void test_close_timeout_retains_worker(void) {
     memset(&f, 0, sizeof(f)); f.time = 1000000;
     store32(&hang_reap, 1); store32(&entered_reap, 0);
     xz_usb_transport *t = NULL;
-    assert(open_with_io("fake", &t, &fake_io) == XZ_USB_OK); t->fade_limit = 0;
+    assert(open_unfaded(&t) == XZ_USB_OK);
     uint64_t deadline = monotonic_us() + 3000000;
     while (!load32(&entered_reap) && monotonic_us() < deadline) sched_yield();
     assert(load32(&entered_reap));
@@ -362,7 +371,7 @@ void test_atomic_completed_prefix_and_other_deck(void) {
 }
 void test_atomic_concurrent_transitions(void) {
  memset(&f,0,sizeof f);f.time=1000000;f.verify_generation=1;xz_usb_transport *t=NULL;
- assert(open_with_io("fake",&t,&fake_io)==XZ_USB_OK);t->fade_limit=0;
+ assert(open_unfaded(&t)==XZ_USB_OK);
  store32(&producer_done,0);pthread_t producer;assert(!pthread_create(&producer,NULL,racing_producer,t));
  uint32_t generation=1;unsigned again=0,busy=0;
  for(unsigned i=0;i<2000;) {
@@ -467,9 +476,145 @@ static void test_jump_fade(void) {
     dispose(t);
     puts("PASS jump fade: no step at a generation switch while the old audio sounds, exact new audio after 64 frames");
 }
+/* Underrun: the queue runs dry while a deck sounds, and is refilled. The wire of both decks is kept as it goes out,
+   in packets of 11 frames as the pump takes them. */
+struct rig { xz_usb_transport *t; uint8_t wire[OUT_BYTES * 4096]; unsigned at, frames[2]; };
+static struct rig rig;
+static void rig_open(unsigned fade) {
+    memset(&rig, 0, sizeof rig); rig.t = fixture(); store32(&rig.t->state, XZ_USB_RUNNING); rig.t->fade_limit = fade;
+}
+static void rig_pull(unsigned frames) {
+    while (frames) {
+        unsigned n = frames < 11 ? frames : 11;
+        assert(rig.at + n <= 4096);
+        for (unsigned d = 0; d < 2; ++d) {
+            struct contribution c = {.generation = load32(&rig.t->queue[d].generation)};
+            take_frames(rig.t, d, &c, rig.wire + rig.at * OUT_BYTES, n, rig.at);
+            rig.frames[d] += c.frames;
+        }
+        rig.at += n; frames -= n;
+    }
+}
+static int32_t rig_at(unsigned d, unsigned ch, unsigned frame) { return unpack(rig.wire + frame * OUT_BYTES + (4 + 2 * d + ch) * 3); }
+static double rig_step(unsigned from, unsigned to) { /* the largest sample step on DECK 3 between two wire frames */
+    double most = 0;
+    for (unsigned i = from; i < to; ++i) for (unsigned ch = 0; ch < 2; ++ch) {
+        double step = fabs((double)rig_at(0, ch, i) - rig_at(0, ch, i - 1)) / 8388608.;
+        if (step > most) most = step;
+    }
+    return most;
+}
+#define W1K (6.283185307179586 * 1000. / 44100.)
+static void rig_sine(xz_usb_deck deck, uint32_t gen, unsigned frames, double phase) {
+    float pcm[512]; sine(pcm, frames, phase);
+    assert(xz_usb_transport_submit(rig.t, deck, gen, pcm, frames, 1) == XZ_USB_OK);
+}
+static void rig_exact(unsigned at, unsigned from, unsigned frames, double phase) { /* wire frame at is frame 0 of the sine */
+    float pcm[512]; sine(pcm, frames, phase); uint8_t want[3];
+    for (unsigned i = from; i < frames; ++i) for (unsigned ch = 0; ch < 2; ++ch) {
+        pack24(want, (int32_t)(pcm[2 * i + ch] * 8388608.f));
+        assert(rig_at(0, ch, at + i) == unpack(want));
+    }
+}
+static void test_underrun_ramp(void) {
+    const double normal = .5 * W1K, top = 1.5707963267948966;
+    double cut[2] = {0};
+    /* The worst place for both edges: the audio stops on a crest and comes back on one. The gap begins on a packet
+       boundary (nothing in hand to fade), inside a packet, and is shorter or longer than the decay. */
+    static const struct { unsigned first, gap; } shape[] = {{220, 300}, {220, 1}, {256, 300}, {256, 64}, {256, 65}, {256, 5}, {256, 30}, {97, 1000}};
+    for (unsigned fade = 0; fade <= FADE_FRAMES; fade += FADE_FRAMES)
+    for (unsigned k = 0; k < sizeof shape / sizeof *shape; ++k) {
+        unsigned first = shape[k].first, gap = shape[k].gap, back = first + gap;
+        rig_open(fade);
+        rig_sine(XZ_USB_DECK_3, 1, first, top - W1K * (first - 1));
+        for (unsigned n = 0; n < 6; ++n) { float pcm[512]; constant(pcm, 256, .125f); assert(xz_usb_transport_submit(rig.t, XZ_USB_DECK_4, 1, pcm, 256, 1) == XZ_USB_OK); }
+        rig_pull(back); assert(rig.frames[0] == first); /* the decay is not audio: it is counted as missing */
+        rig_sine(XZ_USB_DECK_3, 1, 200, top); rig_pull(200); assert(rig.frames[0] == first + 200);
+        double out = rig_step(first, back), in = rig_step(back, back + 70);
+        rig_exact(0, 0, first, top - W1K * (first - 1)); /* the audio before the gap is untouched */
+        if (!fade) {
+            if (gap > 1) { if (out > cut[0]) cut[0] = out; if (in > cut[1]) cut[1] = in; }
+            rig_exact(back, 0, 200, top);
+        } else {
+            assert(out <= normal && in <= 1.25 * normal);
+            int32_t level = rig_at(0, 0, first - 1), before = level;
+            for (unsigned i = first; i < back; ++i) {
+                int32_t v = rig_at(0, 0, i); assert(v == rig_at(0, 1, i) && v <= before && v >= 0);
+                unsigned n = i - first; assert(v == (n < 64 ? (int32_t)((int64_t)level * (64 - n) / 65) : 0));
+                before = v;
+            }
+            rig_exact(back, 64, 200, top); /* the audio is itself again after the ramp */
+        }
+        for (unsigned i = 0; i < rig.at && i < 6 * 256; ++i) assert(rig_at(1, 0, i) == 1048576 && rig_at(1, 1, i) == 1048576);
+        for (unsigned i = 0; i < rig.at; ++i) for (unsigned ch = 0; ch < 12; ++ch) if (ch < 4 || ch > 7) assert(!unpack(rig.wire + i * OUT_BYTES + ch * 3));
+        dispose(rig.t);
+    }
+    assert(cut[0] > 6 * normal && cut[1] > 6 * normal); /* without the ramp both edges are clicks: the test can fail */
+
+    /* Dry again inside the ramp back in, and dry inside a jump's fade: from where the wire is, never from old audio. */
+    rig_open(FADE_FRAMES);
+    rig_sine(XZ_USB_DECK_3, 1, 256, top - W1K * 255); rig_pull(256 + 20);
+    rig_sine(XZ_USB_DECK_3, 1, 20, top); rig_pull(20 + 7);
+    rig_sine(XZ_USB_DECK_3, 1, 100, -top); rig_pull(100);
+    assert(rig_step(1, rig.at) <= 1.25 * normal);
+    rig_exact(rig.at - 100, 64, 100, -top); dispose(rig.t);
+    rig_open(FADE_FRAMES);
+    rig_sine(XZ_USB_DECK_3, 1, 256, top - W1K * 99); rig_pull(100); uint32_t gen;
+    float pcm[512]; sine(pcm, 20, -top);
+    assert(xz_usb_transport_flush_and_submit(rig.t, XZ_USB_DECK_3, 1, pcm, 20, 1, &gen) == XZ_USB_OK && gen == 2);
+    rig_pull(20 + 200); assert(!rig_at(0, 0, rig.at - 1) && !rig.t->queue[0].fade_frames && !rig.t->queue[0].fade_at);
+    unsigned back = rig.at; rig_sine(XZ_USB_DECK_3, 2, 200, top); rig_pull(200);
+    assert(rig_step(1, rig.at) <= 1.35 * normal); /* the jump's own crossfade of opposite crests is the 1.35 */
+    rig_exact(back, 64, 200, top); dispose(rig.t);
+
+    /* The queue ran dry and the deck then jumps: the first block of the new generation ends the same gap. Audio of the
+       old generation that arrived too late to sound is not faded from. */
+    for (unsigned late = 0; late < 2; ++late) {
+        rig_open(FADE_FRAMES);
+        rig_sine(XZ_USB_DECK_3, 1, 256, top - W1K * 255); rig_pull(256 + 300);
+        if (late) rig_sine(XZ_USB_DECK_3, 1, 256, top);
+        sine(pcm, 200, top); back = rig.at;
+        assert(xz_usb_transport_flush_and_submit(rig.t, XZ_USB_DECK_3, 1, pcm, 200, 1, &gen) == XZ_USB_OK && gen == 2);
+        rig_pull(200); assert(rig_step(1, rig.at) <= 1.25 * normal);
+        rig_exact(back, 64, 200, top); dispose(rig.t);
+    }
+
+    /* A deck that was stopped: its last sample decays too, and PLAY from silence keeps the attack at the cue point
+       sample for sample. A start inside the decay meets it without a step. */
+    rig_open(FADE_FRAMES);
+    rig_sine(XZ_USB_DECK_3, 1, 256, top - W1K * 99); rig_pull(100);
+    assert(xz_usb_transport_flush(rig.t, XZ_USB_DECK_3, &gen) == XZ_USB_OK); rig_pull(300);
+    assert(rig_step(1, rig.at) <= normal && !rig_at(0, 0, 100 + 64) && !rig_at(0, 0, rig.at - 1));
+    back = rig.at; rig_sine(XZ_USB_DECK_3, gen, 200, top); rig_pull(200); rig_exact(back, 0, 200, top);
+    assert(xz_usb_transport_flush(rig.t, XZ_USB_DECK_3, &gen) == XZ_USB_OK); rig_pull(12);
+    back = rig.at; rig_sine(XZ_USB_DECK_3, gen, 200, top); rig_pull(200);
+    assert(rig_step(back - 12, rig.at) <= 1.25 * normal); rig_exact(back, 64, 200, top); dispose(rig.t);
+    rig_open(FADE_FRAMES); rig_pull(50); rig_sine(XZ_USB_DECK_3, 1, 200, top); rig_pull(200); /* the first PLAY */
+    rig_exact(50, 0, 200, top); dispose(rig.t);
+
+    /* Full scale: both limits, through a gap and back at the opposite limit, stay inside 24 bits without wrapping. */
+    for (int sign = -1; sign <= 1; sign += 2) {
+        rig_open(FADE_FRAMES); constant(pcm, 256, (float)sign);
+        assert(xz_usb_transport_submit(rig.t, XZ_USB_DECK_3, 1, pcm, 256, 1) == XZ_USB_OK); rig_pull(256 + 3);
+        constant(pcm, 256, (float)-sign);
+        assert(xz_usb_transport_submit(rig.t, XZ_USB_DECK_3, 1, pcm, 256, 1) == XZ_USB_OK); rig_pull(256);
+        for (unsigned i = 1; i < rig.at; ++i) assert(rig_at(0, 0, i) * sign <= rig_at(0, 0, i - 1) * sign);
+        assert(rig_step(1, rig.at) <= 2.1 / 65); dispose(rig.t);
+    }
+
+    /* Through whole packet groups: the missing frames are still counted, decay included. */
+    xz_usb_transport *t = fixture(); assert(setup(t, "fake") == XZ_USB_OK); step(t, 32); t->fade_limit = FADE_FRAMES;
+    constant(pcm, 256, .5f); assert(xz_usb_transport_submit(t, XZ_USB_DECK_3, 1, pcm, 256, 1000) == XZ_USB_OK);
+    uint64_t sent = t->live.wire_submitted_frames, missing = t->live.deck[0].underrun_frames; step(t, 16);
+    assert(t->live.deck[0].staged_frames == 256 && t->live.deck[0].source_after_staged == 1000);
+    assert(t->live.deck[0].underrun_frames - missing == t->live.wire_submitted_frames - sent - 256);
+    dispose(t);
+    printf("UNDERRUN without the ramp: step going out %.2f, coming back %.2f of full scale (the audio's own: %.3f)\n", cut[0], cut[1], normal);
+    puts("PASS underrun ramp: 64-frame decay and return at every packet offset and gap length, dry inside a ramp or a jump fade, late old audio, stop/start attack exact, full scale, counters");
+}
 int main(void) {
     atomic_init(&hang_reap, 0);
-    test_jump_fade(); atomic_init(&entered_reap, 0); atomic_init(&producer_done, 0);
+    test_jump_fade(); test_underrun_ramp(); atomic_init(&entered_reap, 0); atomic_init(&producer_done, 0);
     test_exact_source_coordinates();
     test_packing_and_backpressure(); test_flush_and_future_generation(); test_cursor_wrap();
     test_setup_rollback(); test_clock_position_and_failure(); test_threaded_stream();

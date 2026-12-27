@@ -13,8 +13,8 @@ enum xz_led_color_mode { XZ_LED_STOCK=0, XZ_LED_REPLACE=1, XZ_LED_HUE=2 };
 /* A colour function's enabled value for a pad that flashes (HOT CUE CALL, p.54); 1 lit, 0 dark. */
 #define XZ_LED_PAD_FLASH 2
 enum xz_led_id {
- XZ_LED_ID_CUE=1,
- XZ_LED_ID_PLAY_PAUSE=2,
+ XZ_LED_ID_PLAY_PAUSE=1, /* stock's own names and MIDI notes (LedDefID2Text 0x2c9b80, setMidiDataFromLedDefID 0x2c9154) */
+ XZ_LED_ID_CUE=2,
  XZ_LED_ID_VINYL=3,
  XZ_LED_ID_BEAT_SYNC=4,
  XZ_LED_ID_MASTER=5,

@@ -415,6 +415,14 @@ int xz_shell_model_title(xz_shell_read_fn read,unsigned deck,char *out,size_t ca
     memcpy(out,text,n);out[n]=0;
     return 1;
 }
+int xz_shell_model_elapsed(xz_shell_read_fn read,unsigned deck,int32_t total_ms,int32_t *elapsed_ms){
+    uint32_t at[3];unsigned char now[8],again[8];int32_t elapsed;
+    if(!read||!elapsed_ms||deck>=XZ_SHELL_NATIVE_DECKS||!chain(read,deck,at)||
+       !stable(read,at[2]+8,now,again,sizeof now)||u32(now)!=(uint32_t)total_ms)return 0;
+    memcpy(&elapsed,now+4,sizeof elapsed);
+    if(elapsed<-XZ_SHELL_PREROLL_LIMIT_MS)return 0;
+    *elapsed_ms=elapsed;return 1;
+}
 int xz_shell_model_quantize_grid(xz_shell_read_fn read,unsigned *denominator){
     struct setting_pair list[SETTINGS_CAP];uint32_t count=0,value=0,failures=0;
     if(denominator)*denominator=0;

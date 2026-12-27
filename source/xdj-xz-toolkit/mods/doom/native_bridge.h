@@ -3,7 +3,9 @@
 #ifndef XZ_GAME_NATIVE_BRIDGE_H
 #define XZ_GAME_NATIVE_BRIDGE_H
 #include <stdint.h>
+#ifndef XZ_GAME_INPUT_PATH
 #define XZ_GAME_INPUT_PATH "/dev/shm/xz-doom-input-v2"
+#endif
 #define XZ_GAME_INPUT_MAGIC UINT32_C(0x58444731)
 #define XZ_GAME_INPUT_VERSION 2u
 /* Browse encoder, BACK and the menu key arrive as discrete taps. The DJ app

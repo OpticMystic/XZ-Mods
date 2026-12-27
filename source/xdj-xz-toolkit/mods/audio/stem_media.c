@@ -40,9 +40,11 @@ struct xz_stem_media {
     FILE *file;
     uint32_t rate;
     uint64_t frames, position;
+    struct xz_media_identity source; /* the file at open; zero when unknown */
     uint64_t source_at; /* file offset after the decoder's last read, plus one; 0 before the first */
     /* Approximately 100 ms between seek points, at most 192 KiB per decoder. */
     drmp3_seek_point *seek_points;
+    int seek_borrowed; /* seek_points belongs to an xz_media_index */
     /* Fixed source-PCM tiles, at most 512 KiB, allocated on first read. */
     float *pcm_cache;
     uint64_t cache_first[MP3_CACHE_TILES];
@@ -50,6 +52,7 @@ struct xz_stem_media {
     unsigned cache_next, cache_attempted;
     /* XZ_STEM_MEDIA_STOCK_GRID: silent frames before the decoded audio (an MP3 Xing/Info frame's samples). */
     uint32_t lead;
+    struct xz_stem_media *dispose_next;
 };
 
 static size_t media_read(void *f, void *out, size_t bytes) { return fread(out, 1, bytes, f); }
@@ -81,12 +84,14 @@ int xz_media_same(const struct xz_media_identity *a, const struct xz_media_ident
         a->modified == b->modified && a->changed == b->changed &&
         a->modified_ns == b->modified_ns && a->changed_ns == b->changed_ns;
 }
+void xz_stem_media_source_identity(const struct xz_stem_media *m, struct xz_media_identity *id) {
+    *id = m ? m->source : (struct xz_media_identity){0};
+}
 int xz_stem_media_source_snapshot(struct xz_stem_media *m, struct xz_media_identity *id, int *fd) {
     *fd = -1;
 #ifndef _WIN32
     if (!m || !xz_media_identify(fileno(m->file), id)) return 0;
-    *fd = dup(fileno(m->file));
-    if (*fd >= 0 && fcntl(*fd, F_SETFD, FD_CLOEXEC)) { close(*fd); *fd = -1; }
+    *fd = fcntl(fileno(m->file), F_DUPFD_CLOEXEC, 0);
 #else
     (void)m; (void)id;
 #endif
@@ -95,9 +100,7 @@ int xz_stem_media_source_snapshot(struct xz_stem_media *m, struct xz_media_ident
 int xz_stem_media_source_dup(struct xz_stem_media *m) {
 #ifndef _WIN32
     if (!m) return -1;
-    int fd = dup(fileno(m->file));
-    if (fd >= 0 && fcntl(fd, F_SETFD, FD_CLOEXEC)) { close(fd); fd = -1; }
-    return fd;
+    return fcntl(fileno(m->file), F_DUPFD_CLOEXEC, 0);
 #else
     (void)m; return -1;
 #endif
@@ -122,7 +125,7 @@ int xz_stem_media_replace_file(struct xz_stem_media *m, const struct xz_media_id
      * offset (above). */
     int moved = fcntl(prepared, flags & FD_CLOEXEC ? F_DUPFD_CLOEXEC : F_DUPFD, 0);
     if (moved < 0) return 0;
-    m->file->_fileno = moved; *old_fd = target;
+    m->file->_fileno = moved; clearerr(m->file); *old_fd = target;
     return 1;
 #else
     *old_fd = dup(target);
@@ -146,8 +149,21 @@ void xz_stem_media_close(struct xz_stem_media *m) {
     }
     if (m->file) fclose(m->file);
     free(m->pcm_cache);
-    free(m->seek_points);
+    if (!m->seek_borrowed) free(m->seek_points);
     free(m);
+}
+void xz_stem_media_dispose_push(struct xz_stem_media **head, struct xz_stem_media *m) {
+    if (!head || !m) return;
+    m->dispose_next = *head;
+    *head = m;
+}
+void xz_stem_media_close_list(struct xz_stem_media *head) {
+    while (head) {
+        struct xz_stem_media *next = head->dispose_next;
+        head->dispose_next = NULL;
+        xz_stem_media_close(head);
+        head = next;
+    }
 }
 
 /* Which encoder wrote an MP3's Xing/Info tag extension: drmp3_init reports the tag (from "Xing"/"Info") during the
@@ -179,7 +195,29 @@ static void mp3_tag_meta(void *user, const drmp3_metadata *md) {
        and stock keeps both untrimmed on decks 1/2. */
     mp3_tag_encoder_lame = n >= at + 4 && ascii_ieq4(p + at, "lame");
 }
-struct xz_stem_media *xz_stem_media_open(const char *path, int untrimmed) {
+/* What an open learns by reading the whole file. Immutable once made; the seek table follows the struct. */
+struct xz_media_index {
+    struct xz_media_identity source;
+    int mp3;
+    uint64_t frames;
+    uint32_t points;
+    drmp3_seek_point point[];
+};
+struct xz_media_index *xz_stem_media_index(const struct xz_stem_media *m) {
+    if (!m || !m->source.bytes) return NULL;
+    uint32_t points = 0;
+    if (m->kind == MEDIA_MP3) {
+        /* Without its table every open would scan the file, and every seek would decode up to its target. */
+        if (!m->seek_points || !(points = m->decoder.mp3.seekPointCount)) return NULL;
+    }
+    struct xz_media_index *x = malloc(sizeof(*x) + points * sizeof(x->point[0]));
+    if (!x) return NULL;
+    x->source = m->source; x->mp3 = m->kind == MEDIA_MP3; x->frames = m->frames; x->points = points;
+    if (points) memcpy(x->point, m->seek_points, points * sizeof(x->point[0]));
+    return x;
+}
+void xz_media_index_free(struct xz_media_index *x) { free(x); }
+static struct xz_stem_media *media_open(const char *path, int untrimmed, struct xz_media_index *index) {
     unsigned char magic[4];
     FILE *f = fopen(path, XZ_FOPEN_READ_CLOEXEC); /* a helper the player starts must not hold the stick */
     if (!f) return NULL;
@@ -188,6 +226,7 @@ struct xz_stem_media *xz_stem_media_open(const char *path, int untrimmed) {
     struct xz_stem_media *m = calloc(1, sizeof(*m));
     if (!m) { fclose(f); return NULL; }
     m->file = f;
+    if (!xz_media_identify(fileno(f), &m->source)) m->source = (struct xz_media_identity){0};
     unsigned channels;
     if (!memcmp(magic, "fLaC", 4)) {
         m->kind = MEDIA_FLAC; m->decoder.flac = drflac_open(media_read, flac_seek, flac_tell, f, NULL);
@@ -229,6 +268,15 @@ struct xz_stem_media *xz_stem_media_open(const char *path, int untrimmed) {
         if (untrimmed == XZ_STEM_MEDIA_STOCK_GRID && (m->decoder.mp3.isVBR || m->decoder.mp3.isCBR))
             m->lead = m->decoder.mp3.sampleRate >= 32000 ? 1152u : 576u;
         m->rate = m->decoder.mp3.sampleRate; channels = m->decoder.mp3.channels;
+        if (index) {
+            if (!index->mp3 || !drmp3_bind_seek_table(&m->decoder.mp3, index->points, index->point)) {
+                xz_stem_media_close(m); return NULL;
+            }
+            m->frames = index->frames; m->seek_points = index->point; m->seek_borrowed = 1;
+            m->position = UINT64_MAX; /* the first read seeks, as the scan's rewind does */
+            m->cache_attempted = 1; /* reads whole tiles once: a PCM tile cache would only cost its 512 KiB */
+            return m;
+        }
         m->frames = drmp3_get_pcm_frame_count(&m->decoder.mp3);
         uint64_t desired = m->frames / (m->rate / 10u);
         uint32_t count = desired > 8192u ? 8192u : desired < 2048u ? 2048u : (uint32_t)desired;
@@ -249,6 +297,17 @@ struct xz_stem_media *xz_stem_media_open(const char *path, int untrimmed) {
     } else { fclose(f); free(m); return NULL; }
     if (channels != 2 || m->rate < 32000 || m->rate > 96000 || !m->frames || m->frames > UINT32_MAX) {
         xz_stem_media_close(m); return NULL;
+    }
+    return m;
+}
+
+struct xz_stem_media *xz_stem_media_open(const char *path, int untrimmed) {
+    return media_open(path, untrimmed, NULL);
+}
+struct xz_stem_media *xz_stem_media_open_indexed(const char *path, int untrimmed, struct xz_media_index *index) {
+    struct xz_stem_media *m = index ? media_open(path, untrimmed, index) : NULL;
+    if (m && (!xz_media_same(&m->source, &index->source) || m->frames != index->frames)) {
+        xz_stem_media_close(m); m = NULL;
     }
     return m;
 }

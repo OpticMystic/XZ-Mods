@@ -267,6 +267,8 @@ def inspect(path: pathlib.Path) -> dict:
             if tags.get("DT_RELCOUNT", 0) and tags.get("DT_JMPREL"):
                 if tags.get("DT_REL", 0) + tags.get("DT_RELSZ", 0) != tags["DT_JMPREL"]:
                     raise ValueError("XZ glibc 2.13 needs contiguous REL and PLT relocation tables")
+        # Static TLS is paid by every thread of the player (mods/xz_draw_slots.h; tests/verify_thread_storage.py).
+        thread_local_bytes = sum(s["p_memsz"] for s in elf.iter_segments() if s["p_type"] == "PT_TLS")
         nodelete = bool(dynamic and any(tag.entry.d_tag == "DT_FLAGS_1" and tag.entry.d_val & 8
                                        for tag in dynamic.iter_tags()))
         if elf["e_type"] == "ET_DYN" and not nodelete:
@@ -278,7 +280,7 @@ def inspect(path: pathlib.Path) -> dict:
                    if s.name and s["st_shndx"] == "SHN_UNDEF"]
         return {"architecture": "ARM32 soft-float ABI", "libraries": libraries,
                 "symbol_versions": sorted(versions), "imports": sorted(imports),
-                "nodelete": nodelete, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+                "nodelete": nodelete, "thread_local_bytes": thread_local_bytes, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
 
 
 def main() -> None:
@@ -408,7 +410,7 @@ def main() -> None:
                "-O2", "-s", "-std=c11", "-Wall", "-Wextra", "-Werror", "-fPIC", "-shared",
                "-fvisibility=hidden", "-Wl,--no-undefined", "-Wl,-z,nodelete",
                "-Wl,-T," + str(ROOT / "xz-relocations.ld"),
-               str(ROOT / "runtime.c"), str(ROOT / "crash_record.c"), str(ROOT / "kernel_guard.c"), str(ROOT / "core_use.c"), str(ROOT / "games_gate.c"), str(ROOT / "xz_thread.c"), str(ROOT / "usb_probe.c"), str(ROOT / "usb_release.c"), str(ROOT / "cue/cue.c"), str(ROOT / "cue/native.c"),
+               str(ROOT / "runtime.c"), str(ROOT / "crash_record.c"), str(ROOT / "kernel_guard.c"), str(ROOT / "core_use.c"), str(ROOT / "games_gate.c"), str(ROOT / "xz_thread.c"), str(ROOT / "stick_cores.c"), str(ROOT / "recorder_ring.c"), str(ROOT / "stock_gap.c"), str(ROOT / "usb_probe.c"), str(ROOT / "usb_release.c"), str(ROOT / "usb_stock.c"), str(ROOT / "cue/cue.c"), str(ROOT / "cue/native.c"),
                str(ROOT / "deck_select.c"), str(ROOT / "extra_decks.c"), str(ROOT / "extra_cue_store.c"), str(ROOT / "tracklist.c"), str(ROOT / "tracklist_file.c"), str(ROOT / "tracklist_runtime.c"), str(ROOT / "classic_load.c"), str(ROOT / "classic_popup.c"), str(ROOT / "stock_dialog.c"),
                str(player_object), str(ROOT / "anlz_extra.c"), str(transport_object),
                str(ROOT / "doom/native_bridge.c"),
@@ -543,6 +545,8 @@ def main() -> None:
         "xz-wake-test": ["-pthread", str(ROOT / "tests/test_xz_wake.c")],
         "recorder-state-test": ["-DXZ_RECORDER_STATE_NO_RUNTIME", str(ROOT / "recorder_state.c"), str(ROOT / "tests/test_recorder_state.c")],
         "bench-keys-test": ["-DXZ_BENCH_KEYS_NO_RUNTIME", str(ROOT / "bench_keys.c"), str(ROOT / "tests/test_bench_keys.c")],
+        # The stick stock works from on each port, and the notice that hands a port over to another stick (usb_stock.h).
+        "usb-stock-test": [str(ROOT / "usb_stock.c"), str(ROOT / "tests/test_usb_stock.c")],
         # USB STOP with the mods running: the unmount policy and the hidden mounts (usb_release.h).
         "usb-release-test": ["-DXZ_USB_RELEASE_NO_RUNTIME", str(ROOT / "usb_release.c"), str(ROOT / "tests/test_usb_release.c")],
         # MASTER / BEAT SYNC lights with DECK 3/4 (master_lights.h) and their bench read-out (bench_lights.h).

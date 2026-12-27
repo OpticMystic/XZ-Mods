@@ -52,9 +52,11 @@ samples from both the track and its stems, so the two timelines agree.
 
 The XDJ-XZ 1.26 function `ui_PlayMode_Wave_SetUpData` is at `0x1fab28`, guard
 `f04f2de98052a0e1`. It receives deck, screen column, first sample, end sample in
-r0-r3, background mode on the stack and zoom in s0. The wrapper calls stock with
-those arguments, then replaces the upper half of that column while the 536x268
-surface is locked. The stock caller mirrors the upper half, then draws half-beat
+r0-r3, background mode on the stack and zoom in s0. The wrapper draws the upper half of that column
+itself while the 536x268 surface is locked, and calls stock with those arguments
+only where it cannot (no data yet, past the track's end, stock's own mode): stock
+writes those same 52 pixels and nothing else, 1.6 to 1.8 million instructions a
+frame for both decks. The stock caller mirrors the upper half, then draws half-beat
 and cue marks and the playhead.
 
 The adapter is compiled separately with `-mfloat-abi=softfp -mfpu=neon` so its
