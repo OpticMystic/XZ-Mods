@@ -129,6 +129,8 @@ modern:r5-browse-traffic-keys Rows lit green against deck 1's Fm
 
 Press [[MENU]] or tap a column title. The MENU panel opens on the right with the sort order, the columns to show, and the actions for the highlighted track.
 
+Tick **COMMENT** under COLUMNS to see the comment your DJ software saved with each track. It takes the place of other columns only when you ask for more than fit: then COMMENT is the first to go, and TITLE always keeps its room. You can sort by it too.
+
 ```nav browse-cue-loop-load Sort, columns and the track menu {modern}
 ```
 
@@ -148,6 +150,8 @@ modern:r5-browse-menu-sort Sort by: one choice at a time
 modern:r5-browse-menu-columns COLUMNS: tick the columns the list shows
 modern:browse-preview-off-columns Six columns with PREVIEW off, sorted by BPM, highest first
 modern:browse-preview-off-color-time COLOR and TIME columns
+modern:browse-comment-column COMMENT: the note saved with each track. A long one takes two lines
+modern:browse-comment-info INFO beside the list shows the highlighted track's comment at its foot
 modern:parity-tag-marks Check marks on tracks in the tag list
 modern:parity-history-menu HISTORY: ADD ALL TO TAG LIST, DELETE HISTORY and DELETE ALL HISTORIES
 ```

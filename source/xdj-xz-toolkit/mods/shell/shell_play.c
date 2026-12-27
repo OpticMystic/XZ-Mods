@@ -11,6 +11,7 @@
 #include "shell_internal.h"
 #include "../ui/ui_about.h"
 #include "shell_axis.h"
+#include "shell_deck_extras.h"
 #include "../ui/layout_cycle.h"
 #include "../ui/deck_view.h"
 #include "../ui/route_card.h"
@@ -28,7 +29,7 @@ enum {
  CHIP_Y=1, CHIP_H=24, CHIP_PAD=5, CHIP_GAP=6, CHIP_LINE1=2, CHIP_LINE2=13,
  /* INFO's touch target meets STEMS's as STEMS meets MODS (shell.c header_hit): no dead column between them. */
  INFO_W=44, INFO_X=XZ_SHELL_HEADER_X-INFO_W, FX_X=251, FX_Y=2, FX_H=22,
- ALERT_BTN_W=150, GRID_BTN_W=78, GRID_BTN_GAP=4, HIT_H=44,
+ STATUS_DY=78, ALERT_BTN_W=150, GRID_BTN_W=78, GRID_BTN_GAP=4, HIT_H=44,
  /* The BEAT FX strip ends here in every view and state: the REC slot and the DECK VIEW button follow it. */
  FX_END=498
 };
@@ -901,6 +902,45 @@ static int32_t slip_now(const struct xz_shell_model *m, const struct xz_shell_de
  if(sh_has(d,XZ_SHELL_F_TOTAL)&&d->total_ms>0&&e>d->total_ms)e=d->total_ms;
  return (int32_t)e;
 }
+/* Looking ahead (shell_deck_extras.h): a blue frame round the lane and one chip beside the place under the finger, with
+   the bars to it from the playhead and its time. The frame, the white line and the word tell it from the playing view. */
+static void render_look(struct xz_canvas c, const struct lane_view *v, const struct xz_shell_deck *d, struct xz_shell_rect band, int tick_h, int32_t from, int32_t ms) {
+ char t[48],clock[16],frac[8];int32_t beats=0;
+ fmt_time(clock,sizeof clock,ms,frac,sizeof frac);
+ if(sh_look_beats(d,from,ms,&beats)){
+  uint32_t n=(uint32_t)(beats<0?-(int64_t)beats:beats);
+  snprintf(t,sizeof t,"%s %u.%u BARS \xc2\xb7 %s",beats<0?"BACK":"AHEAD",(unsigned)(n/4u),(unsigned)(n%4u),clock);
+ }else snprintf(t,sizeof t,"%s \xc2\xb7 %s",ms<from?"BACK":"AHEAD",clock);
+ int now=lane_x(v,from);
+ if(now>=band.x&&now<band.x+band.w)xz_rect(c,now,band.y,1,band.h,SH_PLAYHEAD);
+ xz_rect(c,v->ph_x-1,band.y,3,band.h,SH_BLUE);xz_rect(c,v->ph_x,band.y,1,band.h,SH_WHITE);
+ xz_border(c,band.x,band.y,band.w,band.h,SH_METER_DECK);
+ int w=sh_text_width(c,t,SH_SMALL)+12;
+ xz_rect(c,v->ph_x+5,band.y+tick_h+1,w,SH_CAP_SMALL+7,SH_BLUE);
+ sh_text(c,v->ph_x+11,band.y+tick_h+5,t,SH_SMALL,SH_WHITE);
+}
+/* The hot cues' names, right of their letters (shell_deck_extras.h). keep: the readout beside the playhead, which a
+   name never runs under. Drawn on the lane alone, so a name scrolls in and out at its edges. */
+static int fit_cue_comment(struct xz_canvas c, const char *raw, size_t raw_cap, int max_w, char *out, size_t out_cap);
+static void render_cue_names(struct xz_canvas lane, const struct lane_view *v, const struct xz_shell_deck *d, int y, int keep_x, int keep_w) {
+ if(sh_has(d,XZ_SHELL_F_HOT_CUES))for(int i=0;i<XZ_SHELL_HOT_CUES;i++){
+  const struct xz_shell_cue *q=&d->hot_cue[i];
+  if(!q->set||!q->comment[0])continue;
+  int x=lane_x(v,q->ms)-WAVE_X;
+  if(x>=lane.width||x<-(SH_LABEL_DX+SH_LABEL_MAX+4))continue;
+  int32_t next_ms=INT32_MAX;
+  for(int j=0;j<XZ_SHELL_HOT_CUES;j++)if(d->hot_cue[j].set&&d->hot_cue[j].ms>q->ms&&d->hot_cue[j].ms<next_ms)next_ms=d->hot_cue[j].ms;
+  if(sh_has(d,XZ_SHELL_F_MEMORY_CUES))for(int j=0;j<d->memory_count&&j<XZ_SHELL_MEMORY_CUES;j++)
+   if(d->memory_cue[j].set&&d->memory_cue[j].ms>q->ms&&d->memory_cue[j].ms<next_ms)next_ms=d->memory_cue[j].ms;
+  int64_t next=next_ms==INT32_MAX?INT_MAX:track_px(v->axis,next_ms)-track_px(v->axis,q->ms)+x;
+  int room=sh_label_room(x,next>INT_MAX?INT_MAX:(int)next);
+  char label[XZ_SHELL_CUE_COMMENT+4];
+  int w=room?fit_cue_comment(lane,q->comment,sizeof q->comment,room,label,sizeof label):0;
+  if(!w||sh_label_blocked(x,SH_LABEL_DX+w+4,keep_x,keep_w))continue;
+  xz_rect(lane,x+12,y,w+5,12,SH_BLACK);
+  sh_text(lane,x+SH_LABEL_DX,y+1,label,SH_SMALL,xz_blend(cue_color(q),SH_WHITE,150));
+ }
+}
 static void render_lane(const struct play_layout *L, const struct xz_shell *u, const struct xz_shell_model *m, struct xz_canvas c, int deck) {
  const struct xz_shell_deck *d=&m->deck[deck];
  struct xz_shell_rect band=wave_band(L,u,m,deck);
@@ -912,10 +952,11 @@ static void render_lane(const struct play_layout *L, const struct xz_shell *u, c
  if(fx_on_deck(m,deck))xz_rect(c,COL_W,lane_y(L,m,deck),2,L->lane_h,SH_RED);
  int loaded=sh_has(d,XZ_SHELL_F_LOADED)&&d->loaded;
  int32_t elapsed=loaded?xz_shell_elapsed_now(m,deck):-1;
+ int looking=sh_looking(u,m,deck),keep_x=0,keep_w=0; /* looking: the lane shows u->look.ms, not the playhead */
  struct lane_view v={0,sh_axis(zoom_pps[u->zoom<0?0:u->zoom>XZ_SHELL_ZOOM_MAX?XZ_SHELL_ZOOM_MAX:u->zoom],d),playhead_x(u)};
  if(loaded&&sh_has(d,XZ_SHELL_F_ELAPSED)){
   /* Every deck at its microsecond: DECK 3/4 come projected to the frame's instant too (ledger 1e). */
-  {v.head_px=sh_axis_px_us(v.axis,sh_elapsed_us(m,deck));}
+  {v.head_px=sh_axis_px_us(v.axis,looking?(int64_t)u->look.ms*1000:sh_elapsed_us(m,deck));}
   int32_t first=lane_ms(&v,WAVE_X),last=lane_ms(&v,WAVE_X+WAVE_W);
   first=first<INT32_MIN+50?INT32_MIN:first-50;last=last>INT32_MAX-50?INT32_MAX:last+50;
   struct xz_canvas lane=xz_sub(c,WAVE_X,ly,WAVE_W,lh);
@@ -984,7 +1025,7 @@ static void render_lane(const struct play_layout *L, const struct xz_shell *u, c
    lane_caption(c,WAVE_X+6,ly+tick_h+3,text,SH_LOOP);
   }
   /* beat countdown to the next cue ahead of the playhead (up to 32 bars / 128 beats), in bars.beats */
-  if(sh_has(d,XZ_SHELL_F_GRID)&&d->grid&&d->grid_count){
+  if(!looking&&sh_has(d,XZ_SHELL_F_GRID)&&d->grid&&d->grid_count){
    int32_t next=INT32_MAX;uint32_t next_color=SH_MEMORY;const char *next_comment=NULL;
    if(sh_has(d,XZ_SHELL_F_HOT_CUES))for(int i=0;i<XZ_SHELL_HOT_CUES;i++)if(d->hot_cue[i].set&&d->hot_cue[i].ms>elapsed&&d->hot_cue[i].ms<next){
     next=d->hot_cue[i].ms;next_color=cue_color(&d->hot_cue[i]);if(!next_color)next_color=SH_GREEN;
@@ -1010,6 +1051,7 @@ static void render_lane(const struct play_layout *L, const struct xz_shell *u, c
      xz_rect(c,cx-2,cy-1,tw+13,SH_CAP_SMALL+3,SH_BLACK);
      sh_triangle(c,cx+3,cy+3,4,1,next_color);
      sh_text(c,cx+9,cy,text,SH_SMALL,SH_WHITE);
+     keep_x=v.ph_x-WAVE_X;keep_w=tw+18;
      if(next_comment){
       int lx=cx+tw+13,right_edge=WAVE_X+WAVE_W-4;
       struct xz_shell_rect oa=on_air_rect(L,u,m,deck);
@@ -1025,11 +1067,14 @@ static void render_lane(const struct play_layout *L, const struct xz_shell *u, c
        xz_rect(c,lx-2,cy-1,lw+6,SH_CAP_SMALL+3,SH_BLACK);
        xz_rect(c,lx-1,cy+1,1,SH_CAP_SMALL-1,xz_blend(SH_BLACK,next_color,180));
        sh_text(c,lx+2,cy,label,SH_SMALL,SH_WHITE);
+       keep_w+=lw+6;
       }
      }
     }
    }
   }
+  if(looking){keep_x=v.ph_x-WAVE_X-2;keep_w=230;}
+  render_cue_names(lane,&v,d,tick_h+1,keep_x,keep_w);
   /* The slip ghost: a dashed amber line where the track will land when SLIP lets go. */
   int32_t ghost=slip_now(m,d);
   if(ghost>=0){
@@ -1042,7 +1087,15 @@ static void render_lane(const struct play_layout *L, const struct xz_shell *u, c
   if(sh_has(d,XZ_SHELL_F_LOOP_EDIT))render_loop_edit(c,&v,d,ly,lh,tick_h);
  }else if(sh_has(d,XZ_SHELL_F_LOADED)&&!d->loaded)
   sh_text_center(c,WAVE_X+WAVE_W/2,ly+lh/2-7,"Not Loaded.",SH_TEXT,0x5a5a5a);
- xz_rect(c,v.ph_x,ruler_top,1,lh+title_h,SH_PLAYHEAD);
+ if(looking)render_look(c,&v,d,band,tick_h,elapsed,u->look.ms);
+ else xz_rect(c,v.ph_x,ruler_top,1,lh+title_h,SH_PLAYHEAD);
+ /* The phase meter: right of the playhead in the title's band. A lane without a title has it left of the playhead on the
+    beat ruler, over what has been played, so it never hides the mark of a cue still to come (the ruler along the
+    lane's foot stays). */
+ if(!looking&&!alert_on(d)){
+  struct sh_phase phase=sh_phase_read(m,deck);
+  sh_meter_draw(c,title_h?sh_meter_rect(v.ph_x+10,ruler_top+2):sh_meter_rect(v.ph_x-10-SH_METER_FULL_W,ruler_top),&phase);
+ }
  /* Whole track in RAM with no waveform (USB out): one calm card across the lane, in the alert's place. */
  if(!alert_on(d)&&ram_card_on(d)){
   int h=xz_ram_notice_height(lh,tick_h);
@@ -1190,6 +1243,11 @@ static void render_overview(const struct play_layout *L, const struct xz_shell *
   xz_rect(c,ov.x+ov.w-w-2,ov.y+2,w,14,lit?SH_KEY_AMBER:0x2a2a2a);
   sh_text(c,ov.x+ov.w-w+3,ov.y+4,"NEEDLE LOCK",SH_SMALL,lit?SH_BLACK:SH_DIM);
  }
+ /* Looking ahead: the place under the finger. */
+ if(timed&&sh_looking(u,m,deck)){
+  int lx=overview_x(ov,u->look.ms,d->total_ms);
+  xz_rect(c,sh_max(ov.x,lx-1),ov.y,3,ov.h,SH_BLUE);xz_rect(c,lx,ov.y,1,ov.h,SH_WHITE);
+ }
  /* minute scale */
  if(!L->strip.scale)return;
  int scale_y=bar_y+5;
@@ -1335,6 +1393,13 @@ static void render_strip(const struct play_layout *L, const struct xz_shell *u, 
     sh_chip(c,mx,my,label,limited?SH_LOOP:SH_BLUE,SH_WHITE,0);
    }
   }else sh_chip(c,mx,my,"SYNC",SH_BLUE,SH_WHITE,0);
+ }
+ /* What the deck's buttons are set to (shell_deck_extras.h): boxed chips under the time where the strip is wide, one
+    line of words under the title in a quarter strip. */
+ {
+  struct sh_status status[SH_CHIPS];int brief=S->artist_y<0,n=sh_deck_status(m,deck,brief,status);
+  if(brief)sh_status_draw(c,sx+badge_w+8,right-16,s.y+13,0,status,n);
+  else sh_status_draw(c,sx,sx+S->lamps_dx-6,s.y+STATUS_DY,1,status,n);
  }
  /* BPM box */
  int bx=sx+S->bpm_dx,bw=right-bx,by=s.y+S->bpm_dy,bh=S->bpm_h;
@@ -1808,6 +1873,10 @@ int sh_needle_locked(const struct xz_shell_model *m, const struct xz_shell_deck 
  return m->settings.needle_lock_known&&m->settings.needle_lock&&
   (d->needle_locked||(sh_has(d,XZ_SHELL_F_PLAYING)&&d->playing&&!d->platter_held));
 }
+/* The overview under the finger while it may not search: the lane looks there (shell_deck_extras.h). */
+static void look(struct xz_shell *u, const struct xz_shell_model *m, int deck, int x) {
+ if(sh_look_allowed(m,deck))sh_look_at(u,m,deck,xz_shell_overview_ms(m,m->deck[deck].total_ms,x,deck));
+}
 static size_t seek(struct xz_shell *u, const struct xz_shell_model *m, int deck, int x, struct xz_shell_action out[XZ_SHELL_ACTIONS], size_t n) {
  const struct xz_shell_deck *d=&m->deck[deck];
  if(!(sh_deck_caps(m,deck)&XZ_SHELL_CAP_SEEK)||!sh_has(d,XZ_SHELL_F_TOTAL)||d->total_ms<=0)return n;
@@ -1942,7 +2011,7 @@ static int stem_button_at(const struct xz_shell *u, const struct xz_shell_model 
 static size_t touch_down(struct xz_shell *u, const struct xz_shell_model *m, int x, int y, struct xz_shell_action out[XZ_SHELL_ACTIONS]) {
  const struct play_layout *L=layout_of(m);
  size_t n=0;
- u->down=1;u->down_region=XZ_SHELL_TOUCH_OTHER;u->down_deck=u->deck;
+ u->down=1;u->down_region=XZ_SHELL_TOUCH_OTHER;u->down_deck=u->deck;u->look.on=0;
  if(overlay_touch_down(u,m,x,y,out,&n))return n;
  note_input(u,m);u->deck_view.focus=XZ_SHELL_FOCUS_NONE;
  /* A placeholder's column, lane and strip take the touch and do nothing. */
@@ -2014,6 +2083,7 @@ static size_t touch_down(struct xz_shell *u, const struct xz_shell_model *m, int
   if(sh_inside(xz_shell_play_rect(m,XZ_SHELL_R_LANE,deck),x,y))return activate(u,deck,out,n);
   if(sh_inside(hit_up(xz_shell_play_rect(m,XZ_SHELL_R_OVERVIEW,deck)),x,y)){
    u->down_region=XZ_SHELL_TOUCH_OVERVIEW;u->down_deck=deck;
+   if(sh_needle_locked(m,&m->deck[deck]))look(u,m,deck,x);
    return seek(u,m,deck,x,out,n);
   }
   if(sh_inside(xz_shell_play_rect(m,XZ_SHELL_R_TIME,deck),x,y)){
@@ -2051,6 +2121,8 @@ static size_t play_input_model(struct xz_shell *u, const struct xz_shell_model *
  case XZ_SHELL_TOUCH_DOWN:u->deck_view.contact=0;return touch_down(u,m,e->x,e->y,out);
  case XZ_SHELL_TOUCH_MOVE:
   if(u->down&&u->down_region==XZ_SHELL_TOUCH_STEM)return stem_slide(u,m,e->x,out);
+  /* A touch that began by looking never turns into a search, whatever the lock does under it. */
+  if(u->down&&u->down_region==XZ_SHELL_TOUCH_OVERVIEW&&u->look.on){look(u,m,u->down_deck,e->x);return 0;}
   if(u->down&&u->down_region==XZ_SHELL_TOUCH_OVERVIEW&&!sh_needle_locked(m,&m->deck[u->down_deck]))return seek(u,m,u->down_deck,e->x,out,0);
   return 0;
  case XZ_SHELL_TOUCH_UP:{
@@ -2062,7 +2134,7 @@ static size_t play_input_model(struct xz_shell *u, const struct xz_shell_model *
     n=emit(out,0,(struct xz_shell_action){XZ_SHELL_ACT_STEM_MUTE,deck,!muted,stem});
    }
   }
-  u->down=0;u->down_region=XZ_SHELL_TOUCH_NONE;
+  u->down=0;u->down_region=XZ_SHELL_TOUCH_NONE;u->look.on=0;
   return n;
  }
  case XZ_SHELL_ENCODER_TURN:{

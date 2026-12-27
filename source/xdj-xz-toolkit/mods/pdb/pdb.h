@@ -16,6 +16,7 @@ typedef struct {
     uint16_t duration_seconds;
     uint8_t rating, color_id;
     pdb_text title, artist, album, genre, key, label, color, file_path, artwork_path, date_added, analysis_path;
+    pdb_text comment; /* string 16 of the track row, the DJ's own note */
     pdb_text autoload_hot_cues; /* string 7 of the track row: "ON" when rekordbox sets Hot Cue Auto Load for the track */
 } pdb_track;
 typedef struct {

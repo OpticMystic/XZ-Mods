@@ -56,7 +56,7 @@ enum xz_shell_browse_category {
 enum xz_shell_browse_column {
  XZ_SHELL_COL_NUMBER, XZ_SHELL_COL_TITLE, XZ_SHELL_COL_ARTIST, XZ_SHELL_COL_BPM, XZ_SHELL_COL_KEY,
  XZ_SHELL_COL_RATING, XZ_SHELL_COL_COLOR, XZ_SHELL_COL_TIME, XZ_SHELL_COL_ALBUM, XZ_SHELL_COL_GENRE,
- XZ_SHELL_COL_DATE_ADDED, XZ_SHELL_COL_COUNT
+ XZ_SHELL_COL_DATE_ADDED, XZ_SHELL_COL_COMMENT, XZ_SHELL_COL_COUNT
 };
 /* Colour tags in their stock order, for xz_shell_filter.colors bits and the colour rows. */
 enum xz_shell_tag_color {
@@ -74,6 +74,7 @@ enum xz_shell_browse_row_field {
  XZ_SHELL_RF_TAGGED,                    /* tagged: the track is on this device's TAG LIST */
  XZ_SHELL_RF_STEMS,                     /* the USB catalog maps this track to a stem bundle */
  XZ_SHELL_RF_ARTWORK,                   /* RGB565 square thumbnail (artwork, artwork_side) */
+ XZ_SHELL_RF_COMMENT,                   /* the DJ's note on the track; clear when it has none */
  XZ_SHELL_RF_COUNT
 };
 struct xz_shell_browse_row {
@@ -96,6 +97,7 @@ struct xz_shell_browse_row {
  int stems_available;
  const uint16_t *artwork;               /* RGB565 square thumbnail, or NULL */
  int artwork_side;
+ const char *comment;                   /* RF_COMMENT */
 };
 /* One memory point of the highlighted track for the CUE/LOOP LIST (XZ manual pp.81-82). */
 struct xz_shell_cue_entry {

@@ -280,6 +280,7 @@ struct deck {
  uint64_t cue;
  struct hot hot[XZ_EXTRA_HOT_CUES];
  struct hot saved_hot[XZ_EXTRA_HOT_CUES];unsigned called_hot;
+ struct xz_shell_hot_name hot_names[XZ_EXTRA_HOT_CUES]; /* the loaded track's, from its analysis */
  struct { int armed, engaged; uint64_t in,out; } active_loop;
  struct { int down,extend;uint32_t at;uint64_t in; } auto_button;
  struct { int active;unsigned head,count,start,length,read;uint64_t after;
@@ -449,6 +450,7 @@ struct prepared_load {
  uint64_t frames;
  struct analysis *analysis;
  struct hot hot[XZ_EXTRA_HOT_CUES], saved_hot[XZ_EXTRA_HOT_CUES];
+ struct xz_shell_hot_name hot_names[XZ_EXTRA_HOT_CUES];
  struct memory_point memory[XZ_SHELL_MEMORY_CUES];
  int memory_count;
  struct { int armed; uint64_t in, out; } active_loop;
@@ -1950,6 +1952,8 @@ static void publish(struct xz_xp_players *p, struct deck *d, uint32_t now) {
   for (int i = 0; i < XZ_EXTRA_HOT_CUES; ++i)
    if (d->hot[i].set) v.hot_cue[i] = (struct xz_extra_cue){1, to_ms(d, d->hot[i].at), d->hot[i].rgb,
                                                            d->hot[i].loop ? to_ms(d, d->hot[i].end) : 0};
+  for (int i = 0; i < XZ_EXTRA_HOT_CUES; ++i)
+   xz_shell_cue_copy_comment(v.hot_comment[i], sizeof v.hot_comment[i], xz_shell_hot_name(d->hot_names, i, v.hot_cue[i].set, v.hot_cue[i].ms));
   for (int i = 0; i < XZ_EXTRA_HOT_CUES; ++i) v.stored_cue[i] = saved_hot(d, &d->saved_hot[i]);
   v.hot_called = d->called_hot;
   v.memory_count=(unsigned)d->memory_count;
@@ -2005,6 +2009,7 @@ static void publish(struct xz_xp_players *p, struct deck *d, uint32_t now) {
    v.slip_ms=to_ms(d,slip_frame(d,now));
    /* In a slip pause only this moves: twenty steps a second, not a new view on every pass. */
    if(!v.timeline.moving)v.slip_ms-=v.slip_ms%50;
+   else v.slip_at_ms=now?now:1;
   }
   v.known|=XZ_EXTRA_KNOWN(XZ_EXTRA_F_TIMELINE)|XZ_EXTRA_KNOWN(XZ_EXTRA_F_KEY_STATE);
   struct xz_deck_key *k=&v.key_state;
@@ -2210,6 +2215,7 @@ static int load_inner(struct xz_xp_players *p, struct deck *d, const struct xz_e
    d->hot[i] = (struct hot){1, to_frames(d, extra.hot_cue[i].ms), extra.hot_cue[i].rgb, 0, 0};
    d->hot[i].loop = stored_loop_end(d, extra.hot_cue[i].ms, extra.hot_cue[i].end_ms, &d->hot[i].end);
   }
+ memcpy(d->hot_names,extra.hot_names,sizeof d->hot_names);
  d->called_hot=0;
  if(d->pad_mode==XZ_EXTRA_PAD_CALL)d->pad_mode=XZ_EXTRA_PAD_HOT_CUE;
  d->active_loop.armed=d->active_loop.engaged=0;d->rev_rsv.active=d->hot_rsv.active=0;
@@ -2472,6 +2478,7 @@ static void prepare_load(struct xz_xp_players *p, int deck_index, const struct l
    res->hot[i] = (struct hot){1, to_frames_rate(res->rate, res->frames, extra.hot_cue[i].ms), extra.hot_cue[i].rgb, 0, 0};
    res->hot[i].loop = stored_loop_end_rate(res->rate, res->frames, extra.hot_cue[i].ms, extra.hot_cue[i].end_ms, &res->hot[i].end);
   }
+ memcpy(res->hot_names, extra.hot_names, sizeof res->hot_names);
  if (extra.active_loop_found &&
      stored_loop_end_rate(res->rate, res->frames, extra.active_loop.ms, extra.active_loop.end_ms, &res->active_loop.out)) {
   res->active_loop.in = to_frames_rate(res->rate, res->frames, extra.active_loop.ms);
@@ -2776,6 +2783,7 @@ static void commit_async_load(struct xz_xp_players *p, struct deck *d, uint32_t 
  d->analysis = res->analysis; res->analysis = NULL;
  memcpy(d->hot, res->hot, sizeof d->hot);
  memcpy(d->saved_hot, res->saved_hot, sizeof d->saved_hot);
+ memcpy(d->hot_names, res->hot_names, sizeof d->hot_names);
  d->called_hot = 0;
  if (d->pad_mode == XZ_EXTRA_PAD_CALL) d->pad_mode = XZ_EXTRA_PAD_HOT_CUE;
  d->active_loop.armed = res->active_loop.armed; d->active_loop.engaged = 0;

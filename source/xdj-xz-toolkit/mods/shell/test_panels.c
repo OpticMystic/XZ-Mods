@@ -255,8 +255,8 @@ static void test_menu_panel(void) {
  assert(push(&u,&m)==1&&is_op(&out[0],XZ_SHELL_BROWSE_SORT)&&out[0].value==XZ_SHELL_COL_NUMBER);
  turn(&u,&m,1);
  assert(push(&u,&m)==1&&is_op(&out[0],XZ_SHELL_BROWSE_SORT)&&out[0].value==(XZ_SHELL_COL_TITLE|1<<8));
- /* COLUMNS: past the eleven sort keys and the header; NUMBER is shown, so its row hides it. */
- turn(&u,&m,10);
+ /* COLUMNS: past the twelve sort keys and the header; NUMBER is shown, so its row hides it. */
+ turn(&u,&m,11);
  assert(push(&u,&m)==1&&is_op(&out[0],XZ_SHELL_BROWSE_SET_COLUMNS));
  uint32_t mask=(uint32_t)out[0].value;
  assert((mask&1u<<XZ_SHELL_COL_TITLE)&&!(mask&1u<<XZ_SHELL_COL_NUMBER)&&(mask&1u<<XZ_SHELL_COL_BPM)&&(mask&1u<<XZ_SHELL_COL_KEY));

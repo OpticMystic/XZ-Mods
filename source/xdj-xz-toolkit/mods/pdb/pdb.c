@@ -536,10 +536,13 @@ static int track_row(pdb *d, const unsigned char *r, size_t n, uint32_t page, si
         int rc = decode(d, r + offset, n - offset, texts[i]);
         if (rc) return rc;
     }
-    /* Hot Cue Auto Load (string 7) is optional: one that cannot be read leaves it unset, never the track out. */
+    /* Hot Cue Auto Load (string 7) and the comment (string 16) are optional: one that cannot be read leaves it unset,
+       never the track out. */
     {
         size_t offset = u16(r + 0x5e + 7 * 2);
         if (offset >= n || decode(d, r + offset, n - offset, &t.autoload_hot_cues)) t.autoload_hot_cues = empty;
+        offset = u16(r + 0x5e + 16 * 2);
+        if (offset >= n || decode(d, r + offset, n - offset, &t.comment)) t.comment = empty;
     }
     const uint32_t types[] = {2, 3, 1, 5, 4, 6, 13};
     const uint32_t ids[] = {t.artist_id, t.album_id, t.genre_id, t.key_id, t.label_id, t.color_id, t.artwork_id};

@@ -53,6 +53,7 @@ struct deck_storage {
     int stems_partial;
     uint32_t scroll_count, scroll_span, overview_count, overview_span, stems_count, stems_span;
     int hot_out_known;int32_t hot_out[XZ_SHELL_HOT_CUES];
+    struct xz_shell_hot_name hot_names[XZ_SHELL_HOT_CUES];
     /* Last complete native snapshot (before runtime inputs), for HOLD_MS. */
     struct xz_shell_deck held;char held_title[TITLE_BYTES];
     int held_valid;uint32_t held_at,held_id;
@@ -61,7 +62,7 @@ struct xz_shell_model_storage {
     struct deck_storage deck[XZ_SHELL_NATIVE_DECKS];
     uint32_t caution, guard_failures[4], fx_failures, holds;
     /* Code bytes never change once they matched, so a verified guard is not read again. */
-    unsigned guard_ok, fx_guard_ok, slip_guard_ok, loop_edit_guard_ok, counter_guard_ok;
+    unsigned guard_ok, fx_guard_ok, slip_guard_ok, reverse_guard_ok, pad_guard_ok, loop_edit_guard_ok, counter_guard_ok;
     unsigned char fx_raw[12];int fx_raw_ok;
     /* Cached indices of the three settings read during PLAY (TIME_MODE deck 0/1 and QUANTIZE).
        Fast ticks read those 3 slots, so a changed value shows on the next refresh. A changed head (root, list,
@@ -249,6 +250,35 @@ static void slip_fields(struct xz_shell_deck *d,const struct native_deck *n,uint
     uint32_t ghost=u32(f+0x258);
     if(d->slip&&(f[0x3c]&8)&&ghost<=INT32_MAX){d->slip_ms=(int32_t)ghost;d->slip_at_ms=now_ms?now_ms:1;d->known|=K(SLIP_POSITION);}
 }
+/* DIRECTION REV from the same frame: StatWatcher::getPlayReverseOn 0x249a84 (+0x2d bit 1), which PlayerInnards::getStat
+   0x28a378 fills from DjEngineIF::getReverse. The guard is the getter's load for each deck. */
+static int reverse_guards(xz_shell_read_fn read){
+    static const unsigned char code[16]={0x2d,0x00,0xd3,0xe5,0xd0,0x00,0xe0,0xe7,0x1e,0xff,0x2f,0xe1,0x2d,0x00,0xd0,0xe5};
+    unsigned char b[16];return bytes(read,0x249ab8,b,16)&&!memcmp(b,code,16);
+}
+/* What the pads do: PlayerInnards +0x80, written by the four pad mode keys (onKey_HotCue 0x28ca70 clears it,
+   onKey_AutoBeatLoop, onKey_SlipBeatLoop and onKey_BeatJumpLoopMove write 2, 3 and 4) and by onEv_HotCueCall 0x2893d4
+   (1 while CALL is up). The guards are those three stores and the clearing key's test. The object is reached as
+   ui_runtime.c key_player does, and its channel byte must name the deck. */
+static const struct { uint32_t at; unsigned char code[16]; } pad_stores[4]={
+    {0x28ca98,{0x80,0x30,0x90,0xe5,0x00,0x00,0x53,0xe3,0x01,0x00,0x00,0x1a,0x03,0x00,0xa0,0xe1}},
+    {0x28cb14,{0x02,0x30,0xa0,0xe3,0x80,0x30,0x80,0xe5,0x30,0x30,0x9f,0xe5,0x26,0x10,0xd0,0xe5}},
+    {0x28cb8c,{0x03,0x30,0xa0,0xe3,0x80,0x30,0x80,0xe5,0x30,0x30,0x9f,0xe5,0x26,0x10,0xd0,0xe5}},
+    {0x28cc04,{0x04,0x30,0xa0,0xe3,0x80,0x30,0x80,0xe5,0x30,0x30,0x9f,0xe5,0x26,0x10,0xd0,0xe5}}};
+static int pad_guards(xz_shell_read_fn read){
+    unsigned char b[16];
+    for(unsigned i=0;i<4;i++)if(!bytes(read,pad_stores[i].at,b,16)||memcmp(b,pad_stores[i].code,16))return 0;
+    return 1;
+}
+static void pad_fields(struct xz_shell_deck *d,xz_shell_read_fn read,unsigned deck){
+    static const unsigned char mode_of[5]={XZ_SHELL_PAD_HOT_CUE,XZ_SHELL_PAD_CALL,XZ_SHELL_PAD_BEAT_LOOP,XZ_SHELL_PAD_SLIP_LOOP,XZ_SHELL_PAD_BEAT_JUMP};
+    uint32_t manager,array,count,player,innards,mode;unsigned char channel;
+    if(!word(read,0x1c8a308,&manager)||!pointer(manager,0x4c)||!word(read,manager+0x40,&array)||
+       !word(read,manager+0x48,&count)||count<2||!pointer(array,8)||!word(read,array+deck*4,&player)||
+       !pointer(player,0x13c)||!word(read,player+0x138,&innards)||!pointer(innards,0x84)||
+       !bytes(read,innards+0x26,&channel,1)||channel!=deck+1||!word(read,innards+0x80,&mode)||mode>4)return;
+    d->pad_mode=mode_of[mode];d->known|=K(PAD_MODE);
+}
 /* LOOP IN / OUT ADJUST (XZ manual pp.47-48) from the same per-deck frame, at the bytes the stock getters read:
    StatWatcher::getPlayLoopInAdjustOn 0x249ad0 (+0x2e bit 3), getPlayLoopOutAdjustOn 0x249b1c (+0x2e bit 4) and
    getPlayAdjustTime 0x249a44 (+0x10). PlayerInnards::getStat 0x28a378 fills the bits from DjEngineIF::
@@ -312,6 +342,7 @@ static void frame_fields(struct xz_shell_deck *d,struct deck_storage *storage,co
         int loop=u16(f+0x76+off)!=0&&out!=UINT32_MAX&&out>in;
         cue->set=!!(in||loop||cue->rgb);
         cue->ms=(int32_t)in;cue->is_loop=loop;
+        xz_shell_cue_copy_comment(cue->comment,sizeof cue->comment,xz_shell_hot_name(storage->hot_names,(int)j,cue->set,cue->ms));
         storage->hot_out[j]=out==UINT32_MAX?-1:(int32_t)out;
         /* shell_cue has no out_ms member; see the separate read-only getter. */
     }
@@ -556,6 +587,10 @@ unsigned xz_shell_model_refresh(struct xz_shell_model *m,struct xz_shell_model_s
                 d->auto_cue=auto_value[deck];d->known|=K(AUTO_CUE);
                 if(!s->slip_guard_ok)s->slip_guard_ok=slip_guards(read);
                 if(s->slip_guard_ok)slip_fields(d,&n,now_ms);
+                if(!s->reverse_guard_ok)s->reverse_guard_ok=(unsigned)reverse_guards(read);
+                if(s->reverse_guard_ok){d->reverse=!!(n.frame[0x2d]&2);d->known|=K(REVERSE);}
+                if(!s->pad_guard_ok)s->pad_guard_ok=(unsigned)pad_guards(read);
+                if(s->pad_guard_ok)pad_fields(d,read,deck);
                 if(s->loop_edit_guard_ok)loop_edit_fields(d,&n);
             }
         }
@@ -595,7 +630,12 @@ unsigned xz_shell_model_refresh(struct xz_shell_model *m,struct xz_shell_model_s
         if(v->grid){d->grid=v->grid;d->grid_count=v->grid_count;d->known|=K(GRID);}
         if(have_counter&&xz_stock_counter_alert(u32(counter_ids+deck*4),&d->alert))d->known|=K(ALERT);
         else{d->known&=~K(ALERT);memset(&d->alert,0,sizeof d->alert);}
-        if(identity(d,v)){changed|=1u<<deck;v->scroll_count=v->overview_count=v->stems_count=0;v->stems_partial=0;}
+        if(identity(d,v)){
+            changed|=1u<<deck;v->scroll_count=v->overview_count=v->stems_count=0;v->stems_partial=0;
+            /* The names of the track before are not this one's. */
+            memset(v->hot_names,0,sizeof v->hot_names);
+            for(int j=0;j<XZ_SHELL_HOT_CUES;j++)d->hot_cue[j].comment[0]=v->held.hot_cue[j].comment[0]=0;
+        }
         /* Hide old data while identity is unreadable, without declaring a new
          * track on a transient failed/torn read. */
         int current=v->identity_valid&&v->identity_loaded&&(d->known&(K(LOADED)|K(TITLE)|K(TOTAL)))==(K(LOADED)|K(TITLE)|K(TOTAL))&&d->loaded;
@@ -663,6 +703,11 @@ void xz_shell_model_set_stems_partial(struct xz_shell_model_storage *s,int deck,
 }
 void xz_shell_model_set_stems(struct xz_shell_model_storage *s,int deck,const struct xz_shell_column *stems,size_t count,uint32_t span_ms){
     xz_shell_model_set_stems_partial(s,deck,stems,NULL,count,span_ms);
+}
+void xz_shell_model_set_hot_names(struct xz_shell_model_storage *s,int deck,const struct xz_shell_hot_name names[XZ_SHELL_HOT_CUES]){
+    if(!s||deck<0||deck>=XZ_SHELL_NATIVE_DECKS)return;
+    struct deck_storage *d=s->deck+deck;
+    if(names)memmove(d->hot_names,names,sizeof d->hot_names);else memset(d->hot_names,0,sizeof d->hot_names);
 }
 int xz_shell_model_has_stems(const struct xz_shell_model_storage *s,int deck){
     return s&&deck>=0&&deck<XZ_SHELL_NATIVE_DECKS&&s->deck[deck].stems_count;

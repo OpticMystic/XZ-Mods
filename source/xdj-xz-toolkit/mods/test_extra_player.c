@@ -262,6 +262,15 @@ static void pcp2(struct buf *b, uint32_t hot, uint8_t type, uint32_t ms, uint32_
  pad_to(b, b->n + 4);
  close_section(b, e);
 }
+/* The same with a name of its own, text in ASCII. */
+static void pcp2_named(struct buf *b, uint32_t hot, uint8_t type, uint32_t ms, uint32_t clen, const char *text) {
+ uint32_t e = open_section(b, "PCP2", 16);
+ u32(b, hot); u8(b, type); u8(b, 0); u16(b, 0); u32(b, ms); u32(b, 0xffffffffu);
+ u8(b, 0); pad_to(b, e + 40);
+ u32(b, clen); for (const char *c = text; *c; c++) u16(b, (uint16_t)(uint8_t)*c);
+ u16(b, 0); pad_to(b, b->n + 4);
+ close_section(b, e);
+}
 static void write_file(const char *name, const struct buf *b) {
  char path[1100]; snprintf(path, sizeof path, "%s/%s", anlz_dir, name);
  FILE *out = fopen(path, "wb"); assert(out);
@@ -313,6 +322,34 @@ static void test_parsers(void) {
  close_section(&plain, list); file_end(&plain);
  assert(xz_anlz_hot_cues(plain.b, plain.n, hot) == 2);
  assert(hot[2].rgb == XZ_ANLZ_CUE_RGB && hot[3].rgb == XZ_ANLZ_LOOP_RGB);
+ /* Names (shell_analysis.h): by pad, from the hot cue list only; the DAT and a file without the list have none. */
+ struct xz_shell_hot_name names[XZ_SHELL_HOT_CUES];
+ assert(xz_shana_hot_names_buf(ext.b, ext.n, names) == 2 && names[0].ms == 300 && !strcmp(names[0].text, "A") &&
+        names[7].ms == 1500 && !strcmp(names[7].text, "A") && !names[1].text[0]);
+ assert(xz_shana_hot_names_buf(dat.b, dat.n, names) == -1 && !names[0].text[0] && xz_shana_hot_names_buf(two.b, two.n, names) == -1);
+ static struct buf named; file_start(&named);
+ uint32_t mem = open_section(&named, "PCO2", 20);
+ u32(&named, 0); u16(&named, 1); u16(&named, 0);
+ pcp2_named(&named, 0, 1, 900, 12, "Mem 1"); close_section(&named, mem);
+ mem = open_section(&named, "PCO2", 20);
+ u32(&named, 1); u16(&named, 5); u16(&named, 0);
+ pcp2_named(&named, 2, 1, 700, 14, "VOCAL "); pcp2_named(&named, 3, 2, 800, 14, "DROP 2");
+ pcp2_named(&named, 2, 1, 750, 14, "SECOND");      /* a pad's first entry counts, as its cue does */
+ pcp2_named(&named, 9, 1, 760, 14, "NO PAD"); pcp2_named(&named, 4, 7, 770, 14, "NOTYPE");
+ pcp2_named(&named, 5, 1, 780, 0, ""); pcp2_named(&named, 6, 1, 790, 60000, "LENGTH");
+ close_section(&named, mem); file_end(&named);
+ assert(xz_shana_hot_names_buf(named.b, named.n, names) == 2);
+ assert(names[1].ms == 700 && !strcmp(names[1].text, "VOCAL ") && !strcmp(names[2].text, "DROP 2") && !names[3].text[0] &&
+        names[4].ms == 780 && !names[4].text[0] && !names[5].text[0]);
+ for (uint32_t cut = 0; cut <= named.n; ++cut) {   /* every cut of the file, in a block of its own for ASan */
+  uint8_t *part = malloc(cut ? cut : 1); assert(part); memcpy(part, named.b, cut);
+  int got = xz_shana_hot_names_buf(part, cut, names); assert(got >= -1 && got <= 2); free(part);
+ }
+ for (uint32_t at = 0; at + 4 <= named.n; at += 2) {   /* and every size and count broken */
+  struct buf wild = named; set32(&wild, at, 0xffffffffu); (void)xz_shana_hot_names_buf(wild.b, wild.n, names);
+  set32(&wild, at, 0); (void)xz_shana_hot_names_buf(wild.b, wild.n, names);
+ }
+ assert(xz_shana_hot_names_buf(NULL, 100, names) == -1 && xz_shana_hot_names_buf(named.b, named.n, NULL) == -1);
  struct xz_extra_beat *grid; uint32_t count; int32_t bpm;
  assert(!xz_anlz_beat_grid(dat.b, dat.n, &grid, &count, &bpm));
  assert(count == 4 && bpm == 12000 && grid[0].ms == 100 && grid[0].beat_in_bar == 1 && grid[3].ms == 1600 && grid[3].beat_in_bar == 4);
@@ -398,6 +435,7 @@ static void test_players(void) {
  assert(a->track_bpm_x100 == 12000 && a->bpm_x100 == 12000 && a->tempo_x100 == 0 && a->master == 0 && !a->loop.active);
  assert(a->hot_cue[0].set && a->hot_cue[0].ms == 300 && a->hot_cue[0].rgb == 0x305aff && a->hot_cue[7].set && a->hot_cue[7].ms == 1500);
  assert(!a->hot_cue[1].set);
+ assert(!strcmp(a->hot_comment[0], "A") && !strcmp(a->hot_comment[7], "A") && !a->hot_comment[1][0]);
  {
   struct xz_extra_decks held={0};struct xz_extra_analysis_hold hold={0};assert(xz_xp_read_held(p,&held,&hold));
   const struct xz_extra_deck *h=&held.deck[0];
@@ -467,6 +505,7 @@ static void test_players(void) {
  before = flushes(0);
  assert(input(pad)); step();
  assert(view.deck[0].hot_cue[1].set && view.deck[0].hot_cue[1].ms == (int32_t)(heard * 1000 / 44100));
+ assert(!view.deck[0].hot_comment[1][0]);   /* a cue the DJ just set has no name */
  assert(flushes(0) == before && debug(0).state == XZ_XP_PLAYING);
  press(0, XZ_EXTRA_IN_PLAY);
  pad.hot_cue = 0; before = flushes(0);
@@ -810,7 +849,9 @@ static void test_controls(void) {
  assert(debug(0).position >= in && debug(0).position < debug(0).loop_out);
  {/* the background, for the jog display: 800 ms on, past the loop's end */
   int32_t from=(int32_t)(in*1000/ms_frames(0,1000));
-  assert(view.deck[0].slip_ms > from + 700 && view.deck[0].slip_ms < from + 1000 && view.deck[0].slip_ms > view.deck[0].loop.out_ms);}
+  assert(view.deck[0].slip_ms > from + 700 && view.deck[0].slip_ms < from + 1000 && view.deck[0].slip_ms > view.deck[0].loop.out_ms);
+  /* Stamped when it was true, so a frame drawn later moves the ghost on by the time between. */
+  assert(view.deck[0].slip_at_ms && clock_ms - view.deck[0].slip_at_ms <= 50u);}
  pad_key(0, 4, 0);
  assert(!debug(0).loop_active && !view.deck[0].slip_active && view.deck[0].active_pad == -1);
  assert(debug(0).position > in + ms_frames(0, 700) && debug(0).position < in + ms_frames(0, 1000));

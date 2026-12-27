@@ -61,7 +61,7 @@ static int equal(pdb_text s, const char *text) { return s.len == strlen(text) &&
 static int inspect_track(void *user, const pdb_track *t) {
     size_t *count = user; (*count)++;
     const pdb_text texts[] = {t->title, t->artist, t->album, t->genre, t->key, t->label,
-                             t->color, t->file_path, t->artwork_path, t->date_added, t->analysis_path};
+                             t->color, t->file_path, t->artwork_path, t->date_added, t->analysis_path, t->comment};
     for (size_t i = 0; i < sizeof(texts) / sizeof(texts[0]); ++i) text_ok(texts[i]);
     assert(t->rating <= 5);
     return 0;
@@ -79,6 +79,9 @@ static int expected_track(void *user, const pdb_track *t) {
     assert(equal(t->date_added, "2026-10-18") && equal(t->label, "Independent"));
     /* Hot Cue Auto Load: string 7, "ON" on the one track rekordbox flagged, empty on the others. */
     assert(equal(t->autoload_hot_cues, t->id == 101 ? "ON" : ""));
+    /* The comment: string 16, short ASCII, UTF-16, long ASCII, and none. */
+    if (t->id == 303) assert(t->comment.len == 400 && !memcmp(t->comment.data, "long note long note ", 20));
+    else assert(equal(t->comment, t->id == 101 ? "Warm up, no vocals" : t->id == 202 ? "mix → 夏 / énergie 7" : ""));
     if (t->id == 101) {
         assert(equal(t->title, "Alpha Night") && equal(t->artist, "Night Artist"));
         assert(equal(t->album, "First Album") && equal(t->genre, "House") && equal(t->key, "8A"));

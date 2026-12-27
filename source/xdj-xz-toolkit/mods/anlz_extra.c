@@ -125,6 +125,7 @@ void xz_anlz_extra_load(const char *dir, struct xz_anlz_extra *out) {
  if(xz_anlz_file(path,sizeof path,dir,"EXT")&&(f=read_all(path,&n))){
   out->hot_cues_found=xz_anlz_hot_cues(f,n,out->hot_cue)>=0;
   out->cue_list_count=xz_shana_cue_list_ext_buf(f,n,out->cue_list,XZ_SHELL_MEMORY_CUES);
+  (void)xz_shana_hot_names_buf(f,n,out->hot_names);
   free(f);
  }
  if(xz_anlz_file(path,sizeof path,dir,"DAT")&&(f=read_all(path,&n))){

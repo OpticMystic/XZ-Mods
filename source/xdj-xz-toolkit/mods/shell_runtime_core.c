@@ -681,6 +681,20 @@ static void map_deck(struct xz_shell_deck *d, const struct xz_extra_deck *s, con
  if(EK(TEMPO_RANGE)){d->tempo_range=s->tempo_range;d->known|=SK(TEMPO_RANGE);}
  if(EK(MASTER_TEMPO)){d->master_tempo=!!s->master_tempo;d->known|=SK(MASTER_TEMPO);}
  if(EK(VINYL)){d->vinyl=!!s->vinyl;d->known|=SK(VINYL);}
+ /* SLIP, DIRECTION REV and the pad mode are the player's own from its start, with or without a track, so the players
+    give them no known bit. While SLIP plays on underneath, the ghost playhead stands where it is. */
+ d->slip=!!s->slip;d->reverse=!!s->reverse;d->known|=SK(SLIP)|SK(REVERSE);
+ if(s->slip&&s->slip_active&&s->loaded&&s->slip_ms>=0){
+  d->slip_ms=s->slip_ms;d->known|=SK(SLIP_POSITION);
+  uint32_t age=mono_now-s->slip_at_ms;
+  if(s->slip_at_ms&&(int32_t)age>=0&&age<60000u){d->slip_at_ms=model_now-age;if(!d->slip_at_ms)d->slip_at_ms=1;}
+ }
+ {
+  static const unsigned char pad_of[]={[XZ_EXTRA_PAD_HOT_CUE]=XZ_SHELL_PAD_HOT_CUE,[XZ_EXTRA_PAD_BEAT_LOOP]=XZ_SHELL_PAD_BEAT_LOOP,
+   [XZ_EXTRA_PAD_SLIP_LOOP]=XZ_SHELL_PAD_SLIP_LOOP,[XZ_EXTRA_PAD_BEAT_JUMP]=XZ_SHELL_PAD_BEAT_JUMP,
+   [XZ_EXTRA_PAD_NONE]=XZ_SHELL_PAD_OFF,[XZ_EXTRA_PAD_CALL]=XZ_SHELL_PAD_CALL};
+  if((unsigned)s->pad_mode<sizeof pad_of){d->pad_mode=pad_of[s->pad_mode];d->known|=SK(PAD_MODE);}
+ }
  if(EK(QUANTIZE)){
   unsigned den=s->quantize_den;int valid=den==1||den==2||den==4||den==8;
   d->quantize_on=!!s->quantize;d->quantize_num=valid?1:0;d->quantize_den=valid?(int)den:0;d->known|=SK(QUANTIZE);
@@ -705,6 +719,8 @@ static void map_deck(struct xz_shell_deck *d, const struct xz_extra_deck *s, con
  if(EK(HOT_CUES)){
   for(int i=0;i<XZ_SHELL_HOT_CUES;i++)
    d->hot_cue[i]=(struct xz_shell_cue){.set=!!s->hot_cue[i].set,.ms=s->hot_cue[i].ms,.rgb=s->hot_cue[i].rgb,.is_loop=s->hot_cue[i].end_ms>s->hot_cue[i].ms};
+  for(int i=0;i<XZ_SHELL_HOT_CUES;i++)if(d->hot_cue[i].set)
+   xz_shell_cue_copy_comment(d->hot_cue[i].comment,sizeof d->hot_cue[i].comment,s->hot_comment[i]);
   d->known|=SK(HOT_CUES);
  }
  if(EK(LOOP)){

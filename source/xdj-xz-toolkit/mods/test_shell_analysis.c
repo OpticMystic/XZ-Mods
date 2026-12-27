@@ -227,6 +227,27 @@ int main(void){
   assert(n==2&&list[0].ms==2500&&!strcmp(list[0].comment,"Drop 1")&&list[0].rgb==0x10a0ff&&list[1].loop&&list[1].end_ms==13000&&!list[1].comment[0]);
   assert(xz_shana_cue_list(cue_dir,list,1)==1);
   assert(xz_shana_cue_list("shell-analysis-fixture/none",list,8)==-1);
+  {
+   /* Hot cue names from the same file: the loader reads the cue lists alone and gives what the buffer parser gives. */
+   struct xz_shell_hot_name names[XZ_SHELL_HOT_CUES],same[XZ_SHELL_HOT_CUES];
+   static uint8_t o[8192];size_t m=28;memcpy(o,"PMAI",4);be(o+4,28);memset(o+12,0,16);
+   memcpy(o+m,"PWV5",4);be(o+m+4,24);be(o+m+8,24+400);memset(o+m+12,0x5a,412);m+=424; /* a section to step over */
+   for(int type=0;type<2;type++){
+    size_t l=m;memcpy(o+m,"PCO2",4);be(o+m+4,20);be(o+m+12,(uint32_t)type);memset(o+m+16,0,4);m+=20;
+    if(!type)m+=pcp2_id(o+m,0,1,2500,0xffffffffu,0,"Memory",0);
+    else for(uint32_t h=1;h<=8;h++){char t[16];snprintf(t,sizeof t,"CUE %u",(unsigned)h);m+=pcp2_id(o+m,h,h==4?2:1,h*1000u,h==4?6000u:0xffffffffu,0,h==7?NULL:t,0x203040);}
+    be(o+l+8,(uint32_t)(m-l));
+   }
+   be(o+8,(uint32_t)m);
+   char names_file[640];snprintf(names_file,sizeof names_file,"%s/ANLZ0000.EXT",cue_dir);put(names_file,o,m);
+   assert(xz_shana_hot_names(cue_dir,names)==7&&xz_shana_hot_names_buf(o,m,same)==7&&!memcmp(names,same,sizeof names));
+   for(int h=0;h<8;h++){char t[16];snprintf(t,sizeof t,"CUE %d",h+1);assert(names[h].ms==(h+1)*1000&&!strcmp(names[h].text,h==6?"":t));}
+   for(size_t cut=0;cut<m;cut+=13){put(names_file,o,cut);assert(xz_shana_hot_names(cue_dir,names)<=7);}
+   remove(names_file);assert(xz_shana_hot_names(cue_dir,names)==-1&&!names[0].text[0]);
+   assert(xz_shana_hot_names(NULL,names)==-1&&xz_shana_hot_names(cue_dir,NULL)==-1);
+   cue_ext(names_file); /* as the checks below expect it */
+   puts("PASS hot cue names: by pad from the EXT's hot cue list, memory names left out, cut and missing files");
+  }
   /* xz_shana_memory_cues reads EXT PCO2 colours and comments first (including byte 0x1c color_id 1..8). */
   n=xz_shana_memory_cues(cue_dir,cues);
   assert(n==2&&cues[0].ms==2500&&cues[0].rgb==0x10a0ff&&!cues[0].is_loop&&!strcmp(cues[0].comment,"Drop 1")&&cues[1].ms==9000&&cues[1].rgb==0&&cues[1].is_loop&&!cues[1].comment[0]);

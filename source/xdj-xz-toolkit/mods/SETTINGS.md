@@ -352,9 +352,11 @@ A runtime older than one of these bits rejects a record that sets it.
 
 The audit also found MODERN's browse column mask in RAM. Optional field 57,
 `modern_browse_columns`, now saves it. 0 keeps the automatic columns. Values
-1 to 2047 select bits in this order: NUMBER, TITLE, ARTIST, BPM, KEY, RATING,
-COLOR, TIME, ALBUM, GENRE, DATE ADDED. TITLE is always included when a custom
-mask is applied. This is an advanced numeric field in the desktop schema.
+1 to 4095 select bits in this order: NUMBER, TITLE, ARTIST, BPM, KEY, RATING,
+COLOR, TIME, ALBUM, GENRE, DATE ADDED, COMMENT. TITLE is always included when a
+custom mask is applied. This is an advanced numeric field in the desktop schema.
+A runtime older than the COMMENT bit (2048) rejects a record that sets it, so
+switch that column off before going back to an older build.
 The on-deck browse column picker remains the normal way to choose columns.
 
 Records may stop at 47, 50, 56, 57, 58, 59, 60, 61 or 62 fields. A partial colour or display block

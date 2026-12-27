@@ -77,8 +77,8 @@ int main(int argc, char **argv) {
   const struct xz_shlib_track *t=xz_shlib_track_at(L,i);
   if(i)assert(xz_shlib_track_at(L,i-1)->id<t->id);
   assert(xz_shlib_is_plus_id(t->id)==(t->id>=XZ_SHLIB_PLUS_BASE));
-  printf("TRACK %u|%s|%s|%s|%s|%u|%u|%u|%s\n",t->id,xz_shlib_text(L,t->title),xz_shlib_text(L,t->file_path),xz_shlib_text(L,t->artist),
-   xz_shlib_text(L,t->key),t->bpm_x100,t->rating,t->color_id,xz_shlib_text(L,t->date_added));
+  printf("TRACK %u|%s|%s|%s|%s|%u|%u|%u|%s|%s\n",t->id,xz_shlib_text(L,t->title),xz_shlib_text(L,t->file_path),xz_shlib_text(L,t->artist),
+   xz_shlib_text(L,t->key),t->bpm_x100,t->rating,t->color_id,xz_shlib_text(L,t->date_added),xz_shlib_text(L,t->comment));
   struct xz_shell_info_track info_row;assert(xz_shlib_info(L,t->id,XZ_SHELL_SRC_USB1,&info_row)==1&&info_row.track_id==(int32_t)t->id);
  }
  /* TRACK: each row once */

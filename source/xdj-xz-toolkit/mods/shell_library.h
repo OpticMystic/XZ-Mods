@@ -17,6 +17,7 @@
 #include "shell_playlists.h"
 
 #define XZ_SHLIB_PATH_DEPTH 8
+#define XZ_SHLIB_COMMENT 160 /* bytes of a comment kept: more than INFO's line shows, and a bound on a large library's pool */
 struct xz_shlib;
 struct xz_shlib_track {
  uint32_t id, artist_id, album_id, genre_id, key_id, bpm_x100, duration_ms, bitrate;
@@ -28,6 +29,7 @@ struct xz_shlib_track {
  uint32_t artwork_path;  /* database path of the album cover file (/PIONEER/Artwork/...); 0 if none */
  uint32_t file_path;   /* the full path below the USB root, e.g. /Contents/Artist/Album/track.mp3 */
  uint32_t color;       /* the colour's name from the export (COLOR list group names) */
+ uint32_t comment;     /* the DJ's note, at most XZ_SHLIB_COMMENT bytes */
  uint32_t file_size;   /* a Plus-only row: the file's size in bytes from Device Library Plus; 0 unknown */
 };
 /* The track filter, applied on the worker over the whole list (tracks only; folders stay). Zero = none. */

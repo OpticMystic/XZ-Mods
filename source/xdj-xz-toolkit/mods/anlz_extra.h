@@ -33,6 +33,7 @@ struct xz_anlz_extra {
  struct xz_shell_cue memory_cues[XZ_SHELL_MEMORY_CUES];
  int cue_list_count;                   /* memory cue list from EXT PCO2, else DAT PCOB (-1 when none) */
  struct xz_shana_cue cue_list[XZ_SHELL_MEMORY_CUES];
+ struct xz_shell_hot_name hot_names[XZ_SHELL_HOT_CUES]; /* hot cue names from EXT PCO2; the DAT has none */
 };
 /* dir names a track's analysis either as its folder (files ANLZ0000.*) or as the analysis file without its
    extension (".../ANLZ0000"); both forms reach the players. xz_anlz_named: 1 for the second form.

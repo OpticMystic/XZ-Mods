@@ -570,3 +570,68 @@ int xz_shana_memory_cues(const char *dir, struct xz_shell_cue out[XZ_SHELL_MEMOR
  }
  return count;
 }
+/* ---- hot cue names ---- */
+/* One PCO2 section of n bytes from its four letters. Returns the names it gave, -1 when it is not the hot cue list. The
+   first entry of a pad counts, as the pads' own loader has it (anlz_extra.c). */
+static int hot_names_of(const uint8_t *tag, size_t n, struct xz_shell_hot_name out[XZ_SHELL_HOT_CUES], unsigned *seen) {
+ if(n<20||memcmp(tag,"PCO2",4))return -1;
+ uint32_t head=be32(tag+4);
+ if(head<20||head>n||be32(tag+12)!=1)return -1;
+ int named=0;
+ for(size_t e=head;n-e>=44;){
+  uint32_t eh=be32(tag+e+4),et=be32(tag+e+8);
+  if(memcmp(tag+e,"PCP2",4)||eh<16||et<eh||et<44||et>n-e)break;
+  uint32_t hot=be32(tag+e+12),ms=be32(tag+e+20),clen=be32(tag+e+40);uint8_t type=tag[e+16];
+  if(hot>=1&&hot<=XZ_SHELL_HOT_CUES&&(type==1||type==2)&&ms<=INT32_MAX&&!((*seen>>(hot-1))&1u)){
+   struct xz_shell_hot_name *o=&out[hot-1];*seen|=1u<<(hot-1);
+   o->ms=(int32_t)ms;
+   if(clen&&clen<=et-44)utf16be(tag+e+44,clen,o->text,sizeof o->text);
+   named+=o->text[0]!=0;
+  }
+  e+=et;
+ }
+ return named;
+}
+int xz_shana_hot_names_buf(const uint8_t *f, size_t n, struct xz_shell_hot_name out[XZ_SHELL_HOT_CUES]) {
+ if(!out)return -1;
+ memset(out,0,sizeof *out*XZ_SHELL_HOT_CUES);
+ if(!f||n<12||memcmp(f,"PMAI",4))return -1;
+ int count=-1;unsigned seen=0;
+ uint32_t at=be32(f+4),length=be32(f+8);if(length>n)length=(uint32_t)n;
+ while(at>=12&&(uint64_t)at+12<=length){
+  uint32_t head=be32(f+at+4),total=be32(f+at+8);
+  if(head<12||total<head||total>length-at)break;
+  int got=hot_names_of(f+at,total,out,&seen);
+  if(got>=0)count=(count<0?0:count)+got;
+  at+=total;
+ }
+ return count;
+}
+#define HOT_LIST_CAP (1u<<20) /* a cue list is a few KB */
+int xz_shana_hot_names(const char *dir, struct xz_shell_hot_name out[XZ_SHELL_HOT_CUES]) {
+ if(!out)return -1;
+ memset(out,0,sizeof *out*XZ_SHELL_HOT_CUES);
+ char path[PATH_CAP];uint8_t head[12];int count=-1;unsigned seen=0;
+ if(!dir||analysis_file(path,sizeof path,dir,"EXT"))return -1;
+ FILE *f=fopen(path,"rb");if(!f)return -1;
+ if(fread(head,1,sizeof head,f)==sizeof head&&!memcmp(head,"PMAI",4)){
+  uint32_t at=be32(head+4),length=be32(head+8);
+  while(at>=12&&length<=INT32_MAX&&(uint64_t)at+12<=length){
+   if(fseek(f,(long)at,SEEK_SET)||fread(head,1,sizeof head,f)!=sizeof head)break;
+   uint32_t h=be32(head+4),total=be32(head+8);
+   if(h<12||total<h||total>length-at)break;
+   if(!memcmp(head,"PCO2",4)&&total<=HOT_LIST_CAP){
+    uint8_t *tag=malloc(total);
+    if(!tag)break;
+    memcpy(tag,head,sizeof head);
+    if(fread(tag+sizeof head,1,total-sizeof head,f)==total-sizeof head){
+     int got=hot_names_of(tag,total,out,&seen);
+     if(got>=0)count=(count<0?0:count)+got;
+    }
+    free(tag);
+   }
+   at+=total;
+  }
+ }
+ fclose(f);return count;
+}

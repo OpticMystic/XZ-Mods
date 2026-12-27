@@ -30,7 +30,10 @@ with tempfile.TemporaryDirectory(prefix='xz-shell-runtime-') as folder:
     (folder / 'exportExt.pdb').write_bytes(make_ext())  # MY TAG beside the export
     binary = folder / 'test-shell-runtime.exe'
     subprocess.run(common + ['-UNDEBUG'] + [str(p) for p in sources] + ['-o', str(binary)], check=True)
-    subprocess.run([str(binary), str(fixture)], check=True, cwd=folder)
+    # A rekordbox 7 export's Device Library Plus; copied, so nothing is written beside the fixture.
+    plus = folder / 'exportLibrary.db'
+    plus.write_bytes((ROOT.parent / 'builder/tests/fixtures/onelibrary/rekordbox7-sample/exportLibrary.db').read_bytes())
+    subprocess.run([str(binary), str(fixture), str(plus)], check=True, cwd=folder)
     negative = subprocess.run(common + ['-DNDEBUG', '-c', str(ROOT / 'test_shell_runtime.c'), '-o', str(folder / 'negative.o')],
                               capture_output=True, text=True)
     if negative.returncode == 0 or 'Shell runtime acceptance requires active assertions' not in negative.stderr:

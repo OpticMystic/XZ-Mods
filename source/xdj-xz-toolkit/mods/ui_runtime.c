@@ -2053,7 +2053,7 @@ static void apply(void *context, const struct xz_ui_action *actions, size_t coun
         case XZ_UI_BAND_COLORS_RESET:
             memset(model.band_colors,0,sizeof model.band_colors);wave_configure();break;
         case XZ_UI_SHELL_BROWSE_COLUMNS:
-            if(a->value>=0&&a->value<=2047&&a->value==(int)a->value)modern_browse_columns=(int)a->value;
+            if(a->value>=0&&a->value<=4095&&a->value==(int)a->value)modern_browse_columns=(int)a->value;
             break;
         case XZ_UI_SHELL_DISPLAY: {
             int value=(int)a->value;
@@ -2337,6 +2337,9 @@ static void shell_frame_input_locked(struct xz_shell_runtime_frame_input *in){
     in->stem_rgb_known=1;for(int i=0;i<4;i++)in->stem_rgb[i]=xz_ui_model_local_stem_color(&model,i);
     in->four_decks_attention=xz_ui_four_decks_attention(&model);
     in->look_known=1;in->ui_interface=model.ui_interface;in->modern_theme=model.modern_theme;in->wave_mode=model.wave_mode;
+    in->cue_modes_known=1;in->gate_cue=!!(model.enabled&XZ_UI_GATE);in->smart_cue=!!(model.enabled&XZ_UI_SMART);
+    /* The page xz_stem_control_event answers on, 0..3 in the pad mode buttons' order; BEAT JUMP's own sizes come first. */
+    in->pad_stems_mode=(model.enabled&XZ_UI_STEM)&&model.stem_page>=0&&model.stem_page<4&&!(model.stem_page==3&&model.jump.enabled)?1+model.stem_page:0;
     in->stem_order=model.stem_order;in->key_format=model.key_format;in->key_feedback=model.key_feedback;in->browse_traffic=model.browse_traffic;
     for(int i=0;i<3;i++){in->stem_colors[i]=model.stem_colors[i];in->band_colors[i]=model.band_colors[i];}
     in->modern_browse_columns=modern_browse_columns;

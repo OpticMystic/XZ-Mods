@@ -85,6 +85,7 @@ enum xz_shell_field {
  XZ_SHELL_F_RAM_ONLY,
  XZ_SHELL_F_LIVE_NOTE,
  XZ_SHELL_F_STEM_STATE,
+ XZ_SHELL_F_REVERSE, XZ_SHELL_F_PAD_MODE,
  XZ_SHELL_FIELD_COUNT
 };
 /* The deck carries the 3-stem waveform layer (struct xz_shell_deck stems, XZ_SHELL_F_STEM_WAVE). */
@@ -158,6 +159,19 @@ static inline void xz_shell_cue_copy_comment(char *dst, size_t cap, const char *
  }
  for(size_t i=at;i<cap;i++)dst[i]=0;
 }
+/* What rekordbox called a track's hot cue (shell_analysis.h xz_shana_hot_names), kept apart from the deck's live cues:
+   a pad has its name only while its cue still is the one that was named. */
+struct xz_shell_hot_name { int32_t ms; char text[XZ_SHELL_CUE_COMMENT]; };
+#define XZ_SHELL_HOT_NAME_MS 30 /* cue times come back from the players' sample positions; a cue this close is the same */
+static inline const char *xz_shell_hot_name(const struct xz_shell_hot_name names[XZ_SHELL_HOT_CUES], int pad, int set, int32_t ms) {
+ if(!names||!set||pad<0||pad>=XZ_SHELL_HOT_CUES||!names[pad].text[0])return "";
+ int64_t off=(int64_t)ms-names[pad].ms;
+ return off>=-XZ_SHELL_HOT_NAME_MS&&off<=XZ_SHELL_HOT_NAME_MS?names[pad].text:"";
+}
+/* What a deck's pads do (XZ_SHELL_F_PAD_MODE): the four pad mode buttons, HOT CUE CALL, and OFF (SHIFT + HOT CUE on
+   decks 3 and 4). */
+enum xz_shell_pad_mode { XZ_SHELL_PAD_HOT_CUE, XZ_SHELL_PAD_BEAT_LOOP, XZ_SHELL_PAD_SLIP_LOOP, XZ_SHELL_PAD_BEAT_JUMP,
+ XZ_SHELL_PAD_CALL, XZ_SHELL_PAD_OFF, XZ_SHELL_PAD_MODES };
 struct xz_shell_beat { int32_t ms; uint8_t beat_in_bar; }; /* 1..4 */
 struct xz_shell_column { uint8_t low, mid, high; };
 /* count columns cover span_ms of audio from the track start, evenly. */
@@ -257,6 +271,8 @@ struct xz_shell_deck {
                                         move (the ghost playhead), read at slip_at_ms like elapsed_ms */
  uint32_t slip_at_ms;
  int vinyl;                          /* XZ_SHELL_F_VINYL: the jog is in VINYL mode */
+ int reverse;                        /* XZ_SHELL_F_REVERSE: DIRECTION is on REV */
+ int pad_mode;                       /* XZ_SHELL_F_PAD_MODE: enum xz_shell_pad_mode */
  /* XZ_SHELL_F_SOURCE_LOOK: the MY SETTINGS colours of the stick the loaded track came from. While
     display.usb_colors allows, the deck's tile takes background_rgb and its waveforms take wave_color. */
  struct xz_shell_source_look {
@@ -402,6 +418,9 @@ struct xz_shell_model {
  enum xz_shell_stem_layout stem_layout; /* modern_stems, the 2 DECKS view's: there the header STEMS button asks
                                         the runtime to step it (XZ_SHELL_ACT_TOGGLE_STEMS, in xz_shell_stem_cycle
                                         order, as the classic STEMS button does) */
+ int cue_modes_known, gate_cue, smart_cue; /* MODS' GATE CUE and SMART CUE, one setting for every deck */
+ int pad_stems_mode;                 /* 1 + the enum xz_shell_pad_mode whose pads A-D switch the stems of a deck that
+                                        has stem buttons; 0 none */
  int four_stems_hidden;              /* a 4 DECKS view hides its stem buttons (settings hidden_parts
                                         XZ_HIDE_FOUR_STEMS): there the header STEMS button asks the runtime to show
                                         or hide them, one press each, and stem_layout does not apply */
@@ -660,6 +679,9 @@ struct xz_shell {
  /* 4 DECKS' stem panel (xz_shell_stem_panel): the deck picked with a D1-D4 tab, plus one (0: none), and the active
     deck then. The panel shows the active deck; a picked one instead, until another deck becomes the active one. */
  struct { int deck, active; } stem_tab;
+ /* Looking ahead (shell_deck_extras.h): an overview touch that may not search (XZ_SHELL_TOUCH_OVERVIEW, down_deck)
+    shows the lane at ms until it is released. Drawing only: no action is sent. on: 1 while it lasts. */
+ struct { int on; int32_t ms, total_ms; uint32_t at; } look;
  /* One line the shell raises itself when a key or control cannot act here (static text), shown like
     model.notice; the runtime may also read it as the reason for a hand-off. */
  const char *notice;

@@ -83,4 +83,10 @@ int xz_shana_active_loop_buf(const uint8_t *dat, size_t n, struct xz_shana_cue *
 int xz_shana_memory_cues_buf(const uint8_t *dat, size_t n, struct xz_shell_cue out[XZ_SHELL_MEMORY_CUES]);
 int xz_shana_cue_list_ext_buf(const uint8_t *ext, size_t n, struct xz_shana_cue *out, int cap);
 int xz_shana_cue_list_dat_buf(const uint8_t *dat, size_t n, struct xz_shana_cue *out, int cap);
+/* The names of hot cues A..H from ANLZ0000.EXT's extended hot cue list (PCO2 type 1, PCP2 entries: hot cue 1..8, time,
+   comment as UTF-16BE). The DAT's PCOB list has no names, so a track with only that has none here. Always fills out (no
+   text: no name). Returns how many cues have one, -1 when there is no such list. The file loader reads the section
+   headers and the cue lists only; worker thread. */
+int xz_shana_hot_names_buf(const uint8_t *ext, size_t n, struct xz_shell_hot_name out[XZ_SHELL_HOT_CUES]);
+int xz_shana_hot_names(const char *dir, struct xz_shell_hot_name out[XZ_SHELL_HOT_CUES]);
 #endif

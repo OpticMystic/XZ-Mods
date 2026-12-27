@@ -92,10 +92,10 @@ struct col { int kind, x, w; };
 static const int col_width[COL_KINDS]={
  [XZ_SHELL_COL_NUMBER]=60,[XZ_SHELL_COL_TITLE]=0,[XZ_SHELL_COL_ARTIST]=170,[XZ_SHELL_COL_BPM]=76,
  [XZ_SHELL_COL_KEY]=60,[XZ_SHELL_COL_RATING]=78,[XZ_SHELL_COL_COLOR]=72,[XZ_SHELL_COL_TIME]=64,
- [XZ_SHELL_COL_ALBUM]=150,[XZ_SHELL_COL_GENRE]=110,[XZ_SHELL_COL_DATE_ADDED]=104,[COL_PREVIEW]=112
+ [XZ_SHELL_COL_ALBUM]=150,[XZ_SHELL_COL_GENRE]=110,[XZ_SHELL_COL_DATE_ADDED]=104,[XZ_SHELL_COL_COMMENT]=170,[COL_PREVIEW]=112
 };
 /* Least useful first; TITLE always stays. */
-static const int drop_order[]={XZ_SHELL_COL_DATE_ADDED,XZ_SHELL_COL_GENRE,XZ_SHELL_COL_ALBUM,XZ_SHELL_COL_COLOR,XZ_SHELL_COL_RATING,
+static const int drop_order[]={XZ_SHELL_COL_COMMENT,XZ_SHELL_COL_DATE_ADDED,XZ_SHELL_COL_GENRE,XZ_SHELL_COL_ALBUM,XZ_SHELL_COL_COLOR,XZ_SHELL_COL_RATING,
  XZ_SHELL_COL_TIME,XZ_SHELL_COL_ARTIST,COL_PREVIEW,XZ_SHELL_COL_NUMBER,XZ_SHELL_COL_BPM,XZ_SHELL_COL_KEY};
 #define MAX_COLS (XZ_SHELL_BROWSE_COLUMNS+2)
 /* PREVIEW only over tracks: a folder level has nothing to preview. */
@@ -551,6 +551,7 @@ static const char *column_label(int kind, const struct xz_shell_browse_model *b,
  case XZ_SHELL_COL_ALBUM:return "ALBUM";
  case XZ_SHELL_COL_GENRE:return "GENRE";
  case XZ_SHELL_COL_DATE_ADDED:return "ADDED";
+ case XZ_SHELL_COL_COMMENT:return "COMMENT";
  case XZ_SHELL_COL_BPM:return "BPM";
  case XZ_SHELL_COL_KEY:return "KEY";
  case XZ_SHELL_COL_RATING:return "RATING";
@@ -597,6 +598,16 @@ static inline void pv_vspan(struct xz_canvas c, int x, int y0, int y1, uint16_t 
  if(y0>=y1)return;
  uint16_t *p=c.p+(size_t)y0*c.stride+(size_t)x;
  for(int yy=y0;yy<y1;yy++,p+=c.stride)*p=ink;
+}
+/* A comment on two lines of the small face, dy apart; a longer one runs on to the end of the second and closes with "...". */
+static void comment_lines(struct xz_canvas c, int x, int y, int dy, int width, const char *text) {
+ char line[3][SH_WRAP_CHARS];int n=sh_wrap(text,width,line,3);
+ if(n>0)sh_text(c,x,y,line[0],SH_SMALL,SH_WHITE);
+ if(n==2)sh_text(c,x,y+dy,line[1],SH_SMALL,SH_WHITE);
+ if(n>2){
+  char rest[2*SH_WRAP_CHARS];snprintf(rest,sizeof rest,"%s %s",line[1],line[2]);
+  sh_text_fit(c,x,y+dy,width,rest,SH_SMALL,SH_WHITE);
+ }
 }
 static void render_preview_cell(struct xz_canvas c, const struct xz_shell_browse_row *r, const struct col *k, int y) {
  if(!c.p||!rknown(r,XZ_SHELL_RF_PREVIEW)||!r->preview||!r->preview_count)return;
@@ -746,6 +757,11 @@ static void render_row(const struct xz_shell *u, const struct xz_shell_model *m,
   case XZ_SHELL_COL_ALBUM:
    if(rknown(r,XZ_SHELL_RF_ALBUM)&&r->album)sh_text_fit(c,x,ty,room,r->album,SH_TEXT,SH_WHITE);
    break;
+  case XZ_SHELL_COL_COMMENT:
+   if(!rknown(r,XZ_SHELL_RF_COMMENT)||!r->comment)break;
+   if(sh_text_width(c,r->comment,SH_TEXT)<=room)sh_text(c,x,ty,r->comment,SH_TEXT,SH_WHITE);
+   else comment_lines(c,x,sh_text_width(c,r->comment,SH_SMALL)<=room?y+14:y+7,14,room,r->comment);
+   break;
   case XZ_SHELL_COL_GENRE:
    if(rknown(r,XZ_SHELL_RF_GENRE)&&r->genre)sh_text_fit(c,x,ty,room,r->genre,SH_TEXT,SH_WHITE);
    break;
@@ -832,8 +848,15 @@ static void render_info_pane(const struct xz_shell *u, const struct xz_shell_mod
   if(!known)sh_text_right(c,right,y+1,"--",SH_TEXT,SH_DIM);
   else if(text[0])sh_text_right(c,right,y+1,text,SH_TEXT,ink);
  }
- if(!u->display.artwork_hidden&&rknown(r,XZ_SHELL_RF_ARTWORK)&&r->artwork&&r->artwork_side>0&&y0+66+line*36+54<=STRIP_Y){
-  render_thumb(c,r->artwork,r->artwork_side,x0+INFO_W/2-24,STRIP_Y-54,48);
+ int foot=y0+66+line*36+54<=STRIP_Y;
+ int cover=foot&&!u->display.artwork_hidden&&rknown(r,XZ_SHELL_RF_ARTWORK)&&r->artwork&&r->artwork_side>0;
+ int note=foot&&rknown(r,XZ_SHELL_RF_COMMENT)&&r->comment&&*r->comment;
+ if(cover)render_thumb(c,r->artwork,r->artwork_side,note?x:x0+INFO_W/2-24,STRIP_Y-54,48);
+ /* The DJ's note at the pane's foot, two lines, beside the cover when there is one. */
+ if(note){
+  int nx=x+(cover?58:0),nw=x0+INFO_W-14-nx;
+  sh_text(c,nx,STRIP_Y-51,"COMMENT",SH_SMALL,SH_DIM);
+  comment_lines(c,nx,STRIP_Y-35,15,nw,r->comment);
  }
 }
 /* The letter under the cursor in the alphabet index, or 0. */
@@ -968,7 +991,7 @@ struct pitem { enum pk kind; int value; const char *label; char text[28]; int on
 static const char *const sort_label[XZ_SHELL_COL_COUNT]={
  [XZ_SHELL_COL_NUMBER]="TRACK No.",[XZ_SHELL_COL_TITLE]="TITLE",[XZ_SHELL_COL_ARTIST]="ARTIST",[XZ_SHELL_COL_BPM]="BPM",
  [XZ_SHELL_COL_KEY]="KEY",[XZ_SHELL_COL_RATING]="RATING",[XZ_SHELL_COL_COLOR]="COLOR",[XZ_SHELL_COL_TIME]="TIME",
- [XZ_SHELL_COL_ALBUM]="ALBUM",[XZ_SHELL_COL_GENRE]="GENRE",[XZ_SHELL_COL_DATE_ADDED]="DATE ADDED"
+ [XZ_SHELL_COL_ALBUM]="ALBUM",[XZ_SHELL_COL_GENRE]="GENRE",[XZ_SHELL_COL_DATE_ADDED]="DATE ADDED",[XZ_SHELL_COL_COMMENT]="COMMENT"
 };
 static const int bpm_spreads[]={2,4,6,10};
 int xz_shell_filter_conditions(const struct xz_shell_filter *f) {

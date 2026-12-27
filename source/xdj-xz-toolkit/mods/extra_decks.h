@@ -155,6 +155,7 @@ struct xz_extra_deck {
  unsigned hot_called;                 /* HOT CUE CALL: bit n, pad n was called since CALL was entered */
  struct xz_extra_cue memory_cue[XZ_EXTRA_MEMORY_CUES];unsigned memory_count;
  char memory_comment[XZ_EXTRA_MEMORY_CUES][XZ_EXTRA_CUE_COMMENT];
+ char hot_comment[XZ_EXTRA_HOT_CUES][XZ_EXTRA_CUE_COMMENT]; /* the hot cues' rekordbox names, "" without one */
  /* stored: a loop RELOOP can return to; edit: 0 none, 1 LOOP IN adjust, 2 LOOP OUT adjust. */
  struct { int active; int32_t in_ms, out_ms; int stored, edit; } loop;
  int held_playing;                     /* a vinyl hold that resumes playback on release */
@@ -162,6 +163,7 @@ struct xz_extra_deck {
  int slip_active;                      /* SLIP: playback continues silently in the background */
  int scan_x10;                         /* SEARCH held while playing: the scan speed in tenths, negative backwards; 0 no scan */
  int32_t slip_ms;                      /* where that background is, while slip_active; the jog display's marks use it */
+ uint32_t slip_at_ms;                  /* monotonic ms when slip_ms was true, while the deck moves; 0 = not stamped */
  const struct xz_extra_beat *grid; uint32_t grid_count;
  struct xz_extra_wave wave;
  struct xz_extra_timeline timeline;

@@ -3,6 +3,7 @@
 #endif
 #include "four_deck_fixtures.h"
 #include "shell_axis.h"
+#include "shell_deck_extras.h"
 #include "shell_internal.h"
 #include <assert.h>
 #include <stdio.h>
@@ -166,6 +167,11 @@ static void test_89_vs_178_alignment_and_scroll(void){
  }
 }
 
+/* The phase meter names the master, so it changes with a handover; its box is left out of the comparison. */
+static int in_meter(int x,int y,struct xz_shell_rect lane){
+ int ph=98+350;
+ return y<lane.y+11&&x>=ph+10-2*(10+SH_METER_FULL_W)&&x<ph+10+SH_METER_FULL_W&&x!=ph;
+}
 /* 120 BPM at +6.67% aligns with 128 BPM at 0%; master handover and SYNC flags do not move the lane. */
 static void test_beatmatch_and_master_handover(void){
  struct xz_shell u;struct xz_shell_model m,view;
@@ -197,7 +203,7 @@ static void test_beatmatch_and_master_handover(void){
  for(int d=0;d<2;d++){
   struct xz_shell_rect lane=xz_shell_play_rect(&view,XZ_SHELL_R_LANE,d);
   int diff=0;
-  for(int y=lane.y;y<lane.y+lane.h;y++)for(int x=lane.x;x<lane.x+lane.w;x++)diff+=frame_a[y*STRIDE+x]!=frame_b[y*STRIDE+x];
+  for(int y=lane.y;y<lane.y+lane.h;y++)for(int x=lane.x;x<lane.x+lane.w;x++)if(!in_meter(x,y,lane))diff+=frame_a[y*STRIDE+x]!=frame_b[y*STRIDE+x];
   cases++;
   if(diff){failures++;fprintf(stderr,"FAIL master handover jumped lane %d by %d pixels\n",d+1,diff);}
  }

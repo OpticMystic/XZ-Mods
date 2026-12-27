@@ -36,11 +36,14 @@ def named(kind, ident, text, far=False):
 
 TRACKS = [
     dict(id=101, title="Alpha Night", artist=1, album=10, genre=20, key=30, color=1,
-         path="/Contents/Alpha Night.mp3", bpm=12800, duration=240, rating=5, number=1, artwork=40, autoload="ON"),
+         path="/Contents/Alpha Night.mp3", bpm=12800, duration=240, rating=5, number=1, artwork=40, autoload="ON",
+         comment="Warm up, no vocals"),
     dict(id=202, title="Été 東京 🎵", artist=2, album=11, genre=21, key=31, color=2,
-         path="/Contents/Été 東京 🎵.flac", bpm=12345, duration=301, rating=3, number=2, artwork=41),
+         path="/Contents/Été 東京 🎵.flac", bpm=12345, duration=301, rating=3, number=2, artwork=41,
+         comment="mix → 夏 / énergie 7"),
     dict(id=303, title="beta " + "extended mix " * 12, artist=1, album=10, genre=20, key=30, color=1,
-         path="/Contents/beta.wav", bpm=9000, duration=99, rating=0, number=3, artwork=0),
+         path="/Contents/beta.wav", bpm=9000, duration=99, rating=0, number=3, artwork=0,
+         comment="long note " * 40),
     dict(id=404, title="Straße", artist=999, album=0, genre=0, key=0, color=0,
          path="/Contents/Deep/Cuts/strasse.mp3", bpm=12800, duration=180, rating=4, number=4, artwork=0),
 ]
@@ -56,7 +59,7 @@ def track(t):
         put(row, at, fmt, value)
     for i in range(21):
         value = {7: t.get("autoload", ""), 10: "2026-10-18", 14: "/PIONEER/USBANLZ/P001/00000001/ANLZ0000.DAT",
-                 17: t["title"], 20: t["path"]}.get(i, "")
+                 16: t.get("comment", ""), 17: t["title"], 20: t["path"]}.get(i, "")
         put(row, 0x5e + i * 2, "H", len(row))
         row += string(value, "long" if i == 20 and t["id"] == 101 else None)
     return row

@@ -77,7 +77,7 @@ struct xz_settings {
                               plus XZ_HIDE_FOUR_STEMS (bit 4), XZ_HIDE_ARTWORK (bit 5) and XZ_FOUR_STEMS_LANES (bit 6) */
     int network_dhcp; /* field 59, default on; only MODS-owned DHCP */
     int controller_locale; /* wire field 58; 0 English, 1..14 independent mod locales */
-    int modern_browse_columns; /* optional field 57: shell column bitmask, 0 keeps automatic columns, 0..2047 */
+    int modern_browse_columns; /* optional field 57: shell column bitmask, 0 keeps automatic columns, 0..4095 */
     int pro_dj_link_decks; /* field 60, default off: DECK 3 and DECK 4 announced on Pro DJ Link (djlink_runtime.h) */
     int ableton_link; /* field 61, enum xz_ableton_link, default off (link_runtime.h) */
     int recording_tracklist; /* field 62, default XZ_RECORDING_TRACKLIST_DEFAULT: a TXT/CUE list beside each MASTER REC

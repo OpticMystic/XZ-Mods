@@ -914,6 +914,11 @@ static void library(const char *path) {
  assert(!strcmp(info.file_name,"Alpha Night.mp3")&&(info.known&XZ_SHELL_KNOWN(XZ_SHELL_I_FILE_NAME)));
  assert(xz_shlib_info(L,404,XZ_SHELL_SRC_USB2,&info)&&!(info.links&XZ_SHELL_KNOWN(XZ_SHELL_I_ALBUM))&&!(info.known&XZ_SHELL_KNOWN(XZ_SHELL_I_KEY)));
  assert(!xz_shlib_info(L,1,XZ_SHELL_SRC_USB1,&info)&&!info.known);
+ /* The comment: known only when the track has one, one line, at most XZ_SHLIB_COMMENT bytes. */
+ assert(xz_shlib_info(L,101,XZ_SHELL_SRC_USB1,&info)&&(info.known&XZ_SHELL_KNOWN(XZ_SHELL_I_COMMENT))&&!strcmp(info.comment,"Warm up, no vocals"));
+ assert(xz_shlib_info(L,202,XZ_SHELL_SRC_USB1,&info)&&!strcmp(info.comment,"mix \xe2\x86\x92 \xe5\xa4\x8f / \xc3\xa9nergie 7"));
+ assert(xz_shlib_info(L,303,XZ_SHELL_SRC_USB1,&info)&&strlen(info.comment)>=XZ_SHLIB_COMMENT-1&&strlen(info.comment)<=XZ_SHLIB_COMMENT&&!strncmp(info.comment,"long note long note",19));
+ assert(xz_shlib_info(L,404,XZ_SHELL_SRC_USB1,&info)&&!(info.known&XZ_SHELL_KNOWN(XZ_SHELL_I_COMMENT))&&!info.comment);
  /* Filter on the worker over the whole list: BPM range, rating, colour, key. */
  memset(&r,0,sizeof r);r.screen=XZ_SHELL_BROWSE;r.category=XZ_SHELL_CAT_TRACK;
  r.filter.on=1;r.filter.bpm_min_x100=12000;r.filter.bpm_max_x100=13000;
@@ -933,7 +938,13 @@ static void library(const char *path) {
  n=xz_shlib_window(L,l,0,NULL,0,rows);
  for(int i=0;i<n;i++)if(rows[i].id==101)assert((rows[i].known&(1u<<XZ_SHELL_RF_ALBUM))&&!strcmp(rows[i].album,"First Album")&&
   !strcmp(rows[i].genre,"House")&&(rows[i].known&(1u<<XZ_SHELL_RF_DATE_ADDED))&&rows[i].date_added==20261018);
+ for(int i=0;i<n;i++){
+  int has=rows[i].id!=404;assert(!!(rows[i].known&(1u<<XZ_SHELL_RF_COMMENT))==has);
+  if(rows[i].id==101)assert(!strcmp(rows[i].comment,"Warm up, no vocals"));
+ }
  xz_shlib_list_free(l);
+ memset(&r,0,sizeof r);r.screen=XZ_SHELL_BROWSE;r.category=XZ_SHELL_CAT_TRACK;r.sort_set=1;r.sort_column=XZ_SHELL_COL_COMMENT;
+ assert(!xz_shlib_build(L,&r,&l)&&l->total==4&&l->id[0]==404&&l->id[1]==303&&l->id[2]==202&&l->id[3]==101);xz_shlib_list_free(l);
  for(int c=0;c<XZ_SHELL_COL_COUNT;c++)if((xz_shlib_sort_keys()>>c)&1u){
   memset(&r,0,sizeof r);r.screen=XZ_SHELL_BROWSE;r.category=XZ_SHELL_CAT_TRACK;r.sort_set=1;r.sort_column=c;
   assert(!xz_shlib_build(L,&r,&l)&&l->total==4);xz_shlib_list_free(l);
@@ -1062,7 +1073,8 @@ static void extra_decks(void) {
    XZ_SHELL_KNOWN(XZ_SHELL_F_BPM)|XZ_SHELL_KNOWN(XZ_SHELL_F_TRACK_BPM)|XZ_SHELL_KNOWN(XZ_SHELL_F_TEMPO)|XZ_SHELL_KNOWN(XZ_SHELL_F_MASTER)|
    XZ_SHELL_KNOWN(XZ_SHELL_F_KEY)|XZ_SHELL_KNOWN(XZ_SHELL_F_CUE_POINT)|XZ_SHELL_KNOWN(XZ_SHELL_F_HOT_CUES)|XZ_SHELL_KNOWN(XZ_SHELL_F_LOOP)|
    XZ_SHELL_KNOWN(XZ_SHELL_F_GRID)|XZ_SHELL_KNOWN(XZ_SHELL_F_WAVE)|XZ_SHELL_KNOWN(XZ_SHELL_F_OVERVIEW)|
-   XZ_SHELL_KNOWN(XZ_SHELL_F_TEMPO_RANGE)|XZ_SHELL_KNOWN(XZ_SHELL_F_MASTER_TEMPO)|XZ_SHELL_KNOWN(XZ_SHELL_F_VINYL);
+   XZ_SHELL_KNOWN(XZ_SHELL_F_TEMPO_RANGE)|XZ_SHELL_KNOWN(XZ_SHELL_F_MASTER_TEMPO)|XZ_SHELL_KNOWN(XZ_SHELL_F_VINYL)|
+   XZ_SHELL_KNOWN(XZ_SHELL_F_SLIP)|XZ_SHELL_KNOWN(XZ_SHELL_F_REVERSE)|XZ_SHELL_KNOWN(XZ_SHELL_F_PAD_MODE);
   assert(k->known==want);
   assert(k->title==s.deck[d-2].title&&!strcmp(k->title,d==2?"Extra 3":"Extra 4")&&k->artist==s.deck[d-2].artist&&k->key==s.deck[d-2].key);
   assert(k->source==(d==2?XZ_SHELL_SRC_USB1:XZ_SHELL_SRC_USB2)&&k->loaded&&k->playing==(d==3));
@@ -1101,12 +1113,36 @@ static void extra_decks(void) {
  s.deck[1].elapsed_at_ms=0;s.deck[1].source=7;
  memset(&parts[1],0,sizeof parts[1]);
  xz_shrt_extra_map(&m,&s,parts,500000,10000);
- assert(m.deck[2].known==(XZ_SHELL_KNOWN(XZ_SHELL_F_LOADED)|XZ_SHELL_KNOWN(XZ_SHELL_F_ELAPSED)|XZ_SHELL_KNOWN(XZ_SHELL_F_LOOP)));
+ assert(m.deck[2].known==(XZ_SHELL_KNOWN(XZ_SHELL_F_LOADED)|XZ_SHELL_KNOWN(XZ_SHELL_F_ELAPSED)|XZ_SHELL_KNOWN(XZ_SHELL_F_LOOP)|
+  XZ_SHELL_KNOWN(XZ_SHELL_F_SLIP)|XZ_SHELL_KNOWN(XZ_SHELL_F_REVERSE)|XZ_SHELL_KNOWN(XZ_SHELL_F_PAD_MODE)));
  assert(m.deck[2].elapsed_at_ms==0&&m.deck[2].loop.beats_num==0&&!m.deck[2].title);
  assert(!m.deck[2].memory_count);
  assert(m.deck[3].elapsed_at_ms==0&&!(m.deck[3].known&(XZ_SHELL_KNOWN(XZ_SHELL_F_SOURCE)|XZ_SHELL_KNOWN(XZ_SHELL_F_WAVE)|XZ_SHELL_KNOWN(XZ_SHELL_F_GRID))));
  s.deck[0].elapsed_at_ms=10000-61000;xz_shrt_extra_map(&m,&s,parts,500000,10000);assert(m.deck[2].elapsed_at_ms==0);
  s.deck[0].elapsed_at_ms=10000;xz_shrt_extra_map(&m,&s,parts,0,10000);assert(m.deck[2].elapsed_at_ms==1);
+ /* SLIP, REV and the pad mode, with and without a track; the ghost playhead with its own time while the background runs. */
+ extra_snapshot(&s);
+ xz_shrt_extra_map(&m,&s,parts,500000,10000);
+ for(int d=2;d<4;d++){
+  const uint64_t bits=XZ_SHELL_KNOWN(XZ_SHELL_F_SLIP)|XZ_SHELL_KNOWN(XZ_SHELL_F_REVERSE)|XZ_SHELL_KNOWN(XZ_SHELL_F_PAD_MODE);
+  assert((m.deck[d].known&bits)==bits&&!m.deck[d].slip&&!m.deck[d].reverse&&m.deck[d].pad_mode==XZ_SHELL_PAD_HOT_CUE&&!(m.deck[d].known&XZ_SHELL_KNOWN(XZ_SHELL_F_SLIP_POSITION)));
+ }
+ s.deck[0].slip=1;s.deck[1].reverse=1;xz_shrt_extra_map(&m,&s,parts,500000,10000);
+ assert(m.deck[2].slip&&!m.deck[2].reverse&&!m.deck[3].slip&&m.deck[3].reverse&&!(m.deck[2].known&XZ_SHELL_KNOWN(XZ_SHELL_F_SLIP_POSITION)));
+ s.deck[0].slip_active=1;s.deck[0].slip_ms=61500;s.deck[0].slip_at_ms=9980;xz_shrt_extra_map(&m,&s,parts,500000,10000);
+ assert((m.deck[2].known&XZ_SHELL_KNOWN(XZ_SHELL_F_SLIP_POSITION))&&m.deck[2].slip_ms==61500&&m.deck[2].slip_at_ms==499980);
+ s.deck[0].slip_at_ms=0;xz_shrt_extra_map(&m,&s,parts,500000,10000);assert(!m.deck[2].slip_at_ms);
+ s.deck[0].slip_at_ms=9980;xz_shrt_extra_map(&m,&s,parts,20,10000);assert(m.deck[2].slip_at_ms==1);
+ s.deck[0].slip_at_ms=10050;xz_shrt_extra_map(&m,&s,parts,500000,10000);assert(!m.deck[2].slip_at_ms); /* from the future: not stamped */
+ s.deck[0].loaded=0;xz_shrt_extra_map(&m,&s,parts,500000,10000);assert(!(m.deck[2].known&XZ_SHELL_KNOWN(XZ_SHELL_F_SLIP_POSITION)));
+ {static const int from[]={XZ_EXTRA_PAD_HOT_CUE,XZ_EXTRA_PAD_BEAT_LOOP,XZ_EXTRA_PAD_SLIP_LOOP,XZ_EXTRA_PAD_BEAT_JUMP,XZ_EXTRA_PAD_NONE,XZ_EXTRA_PAD_CALL},
+   to[]={XZ_SHELL_PAD_HOT_CUE,XZ_SHELL_PAD_BEAT_LOOP,XZ_SHELL_PAD_SLIP_LOOP,XZ_SHELL_PAD_BEAT_JUMP,XZ_SHELL_PAD_OFF,XZ_SHELL_PAD_CALL};
+  for(int k=0;k<6;k++){s.deck[1].pad_mode=from[k];xz_shrt_extra_map(&m,&s,parts,500000,10000);assert(m.deck[3].pad_mode==to[k]);}
+  s.deck[1].pad_mode=6;xz_shrt_extra_map(&m,&s,parts,500000,10000);assert(!(m.deck[3].known&XZ_SHELL_KNOWN(XZ_SHELL_F_PAD_MODE)));
+  s.deck[1].pad_mode=-1;xz_shrt_extra_map(&m,&s,parts,500000,10000);assert(!(m.deck[3].known&XZ_SHELL_KNOWN(XZ_SHELL_F_PAD_MODE)));}
+ /* Hot cue names go with their cue. */
+ extra_snapshot(&s);snprintf(s.deck[0].hot_comment[2],sizeof s.deck[0].hot_comment[2],"DROP 1");snprintf(s.deck[0].hot_comment[3],sizeof s.deck[0].hot_comment[3],"NO CUE");
+ xz_shrt_extra_map(&m,&s,parts,500000,10000);assert(!strcmp(m.deck[2].hot_cue[2].comment,"DROP 1")&&!m.deck[2].hot_cue[3].comment[0]&&!m.deck[3].hot_cue[2].comment[0]);
  /* The EMERGENCY LOOP banner stands for as long as the deck loops, playing or paused, and only on that deck. */
  extra_snapshot(&s);
  for(int i=0;i<XZ_EXTRA_DECKS;i++)s.deck[i].known|=XZ_EXTRA_KNOWN(XZ_EXTRA_F_KEY_STATE);
@@ -1534,10 +1570,21 @@ static void key_master(void) {
 #undef STEP
 #undef IS
 }
+/* Device Library Plus comments (content.djComment), read from a real rekordbox 7 export: every track has the same one. */
+static void plus_comments(const char *path) {
+ struct xz_shlib *L=NULL;struct xz_shlib_plus_info read;struct xz_shell_info_track info;
+ assert(!xz_shlib_open_plus(path,NULL,&L,&read)&&L&&xz_shlib_track_count(L)>0);
+ for(uint32_t i=0;i<xz_shlib_track_count(L);i++){
+  assert(xz_shlib_info(L,xz_shlib_track_at(L,i)->id,XZ_SHELL_SRC_USB1,&info)==1);
+  assert((info.known&XZ_SHELL_KNOWN(XZ_SHELL_I_COMMENT))&&!strcmp(info.comment,"CC BY 4.0 - incompetech.com"));
+ }
+ xz_shlib_free(L);puts("PASS Device Library Plus: each track's comment, from a rekordbox 7 export");
+}
 int main(int argc, char **argv) {
- assert(argc==2);
+ assert(argc==2||argc==3);
  fx_track_build(&track,1);
  key_table();verdicts();load_verdicts();contacts();touches();pushes();timed_holds();history_rule();on_air_rule();hand_off();playhead();jog_follower();commands();writable_settings();extra_decks();key_master();library(argv[1]);my_tags(argv[1]);
+ if(argc==3)plus_comments(argv[2]);
  puts("PASS shell runtime");
  return 0;
 }

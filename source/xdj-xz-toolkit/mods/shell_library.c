@@ -90,6 +90,21 @@ static uint32_t text_add(struct xz_shlib *L, const char *s, size_t n) {
  return at;
 }
 static uint32_t text_of(struct xz_shlib *L, pdb_text t) { return text_add(L,t.data,t.data?t.len:0); }
+/* A comment: one line (control characters and runs of spaces become one space), cut at a character within
+   XZ_SHLIB_COMMENT bytes. Nothing but spaces is no comment. */
+static uint32_t comment_add(struct xz_shlib *L, const char *s, size_t n) {
+ char out[XZ_SHLIB_COMMENT+1];size_t at=0;
+ for(size_t i=0;s&&i<n;){
+  unsigned char c=(unsigned char)s[i];
+  if(c<=0x20||c==0x7f){if(at&&out[at-1]!=' '&&at<XZ_SHLIB_COMMENT)out[at++]=' ';i++;continue;}
+  size_t step=xz_shell_cue_utf8_step((const unsigned char *)s+i,n-i);
+  if(!step){i++;continue;}
+  if(at+step>XZ_SHLIB_COMMENT)break;
+  memcpy(out+at,s+i,step);at+=step;i+=step;
+ }
+ while(at&&out[at-1]==' ')at--;
+ return at?text_add(L,out,at):0;
+}
 static int on_track(void *user, const pdb_track *t) {
  struct xz_shlib *L=user;
  if(grow((void **)&L->tracks,&L->cap,L->count+1,sizeof *L->tracks)||
@@ -104,6 +119,7 @@ static int on_track(void *user, const pdb_track *t) {
  r->title=text_of(L,t->title);r->artist=text_of(L,t->artist);r->album=text_of(L,t->album);
  r->genre=text_of(L,t->genre);r->label=text_of(L,t->label);r->key=text_of(L,t->key);
  r->date_added=text_of(L,t->date_added);r->analysis_path=text_of(L,t->analysis_path);r->artwork_path=text_of(L,t->artwork_path);r->color=text_of(L,t->color);
+ r->comment=comment_add(L,t->comment.data,t->comment.len);
  const char *path=t->file_path.data;size_t n=path?t->file_path.len:0,base=0;
  for(size_t i=0;i<n;i++)if(path[i]=='/')base=i+1;
  r->file_name=text_add(L,path?path+base:NULL,n-base);
@@ -702,6 +718,7 @@ static int by_column(const void *a, const void *b) {
  case XZ_SHELL_COL_TIME:c=x->duration_ms<y->duration_ms?-1:x->duration_ms>y->duration_ms;break;
  case XZ_SHELL_COL_ALBUM:c=fold_compare(xz_shlib_text(sort_library,x->album),xz_shlib_text(sort_library,y->album));break;
  case XZ_SHELL_COL_GENRE:c=fold_compare(xz_shlib_text(sort_library,x->genre),xz_shlib_text(sort_library,y->genre));break;
+ case XZ_SHELL_COL_COMMENT:c=fold_compare(xz_shlib_text(sort_library,x->comment),xz_shlib_text(sort_library,y->comment));break;
  case XZ_SHELL_COL_DATE_ADDED:c=strcmp(xz_shlib_text(sort_library,x->date_added),xz_shlib_text(sort_library,y->date_added));break;
  default:break;
  }
@@ -852,7 +869,7 @@ void xz_shlib_list_free(struct xz_shlib_list *l) {
 uint32_t xz_shlib_sort_keys(void) {
  uint32_t k=0;
  static const enum xz_shell_browse_column all[]={XZ_SHELL_COL_NUMBER,XZ_SHELL_COL_TITLE,XZ_SHELL_COL_ARTIST,XZ_SHELL_COL_BPM,
-  XZ_SHELL_COL_KEY,XZ_SHELL_COL_RATING,XZ_SHELL_COL_COLOR,XZ_SHELL_COL_TIME,XZ_SHELL_COL_ALBUM,XZ_SHELL_COL_GENRE,XZ_SHELL_COL_DATE_ADDED};
+  XZ_SHELL_COL_KEY,XZ_SHELL_COL_RATING,XZ_SHELL_COL_COLOR,XZ_SHELL_COL_TIME,XZ_SHELL_COL_ALBUM,XZ_SHELL_COL_GENRE,XZ_SHELL_COL_DATE_ADDED,XZ_SHELL_COL_COMMENT};
  for(size_t i=0;i<sizeof all/sizeof *all;i++)k|=1u<<all[i];
  return k;
 }
@@ -947,6 +964,7 @@ int xz_shlib_window(const struct xz_shlib *L, const struct xz_shlib_list *l, int
   if(t->bpm_x100&&t->bpm_x100<=INT32_MAX){r->bpm_x100=(int32_t)t->bpm_x100;r->known|=RF(BPM);}
   if(t->duration_ms){r->duration_ms=(int32_t)t->duration_ms;r->known|=RF(DURATION);}
   r->album=xz_shlib_text(L,t->album);r->genre=xz_shlib_text(L,t->genre);r->known|=RF(ALBUM)|RF(GENRE);
+  if(t->comment){r->comment=xz_shlib_text(L,t->comment);r->known|=RF(COMMENT);}
   {
    /* The export stores YYYY-MM-DD. */
    const char *d=xz_shlib_text(L,t->date_added);int32_t v=0,digits=0;
@@ -982,6 +1000,7 @@ int xz_shlib_info(const struct xz_shlib *L, uint32_t id, enum xz_shell_source so
  if(t->bitrate&&t->bitrate<=INT32_MAX){o->bitrate_kbps=(int32_t)t->bitrate;o->known|=IF(BITRATE);}
  if(t->date_added){o->date_added=xz_shlib_text(L,t->date_added);o->known|=IF(DATE_ADDED);}
  if(t->file_name){o->file_name=xz_shlib_text(L,t->file_name);o->known|=IF(FILE_NAME);}
+ if(t->comment){o->comment=xz_shlib_text(L,t->comment);o->known|=IF(COMMENT);}
  /* Catalog ids for the information jump; 0 means the track has none. */
  if(t->artist_id&&t->artist_id<=INT32_MAX){o->artist_id=(int32_t)t->artist_id;o->links|=IF(ARTIST);}
  if(t->album_id&&t->album_id<=INT32_MAX){o->album_id=(int32_t)t->album_id;o->links|=IF(ALBUM);}
@@ -997,7 +1016,7 @@ int xz_shlib_info(const struct xz_shlib *L, uint32_t id, enum xz_shell_source so
    Plus-only rows join the export's ARTIST/ALBUM/GENRE/KEY group of the same name; playlists, folders and HISTORY
    sessions match by name level by level; MY TAG by category name and tag name. See libplus REPORT section 2. */
 struct ptrack { uint32_t cid, artist, album, genre, label, key, color, image, bpm, length, bitrate, rating, autoload, size, type;
-                uint32_t title, path, date, anlz, file; uint32_t row; /* the merged row id */ };
+                uint32_t title, path, date, anlz, file, comment; uint32_t row; /* the merged row id */ };
 struct pname { uint32_t id, name; };
 struct pnode { uint32_t id, parent, seq, name; uint8_t folder; uint32_t first, count; uint32_t row; };
 struct pent { uint32_t node, seq, content; };
@@ -1005,7 +1024,7 @@ struct ptag { uint32_t id, seq, name, attribute, parent; uint32_t row; };
 struct plink { uint32_t tag, content; };
 enum { PN_ARTIST, PN_ALBUM, PN_GENRE, PN_LABEL, PN_KEY, PN_COLOR, PN_IMAGE, PN_COUNT };
 struct xz_shlib_plus {
- char *text; size_t used, cap; int failed, has_image;
+ char *text; size_t used, cap; int failed, has_image, has_comment;
  struct ptrack *t; uint32_t tn, tcap;
  struct pname *names[PN_COUNT]; uint32_t nn[PN_COUNT], ncap[PN_COUNT];
  struct pnode *nodes[2]; uint32_t nodes_n[2], nodes_cap[2]; /* 0 playlists, 1 history */
@@ -1043,7 +1062,8 @@ static int on_pcontent(void *user, int64_t rowid, const struct xz_onelib_value *
  t->length=pint(&v[10]);t->bitrate=pint(&v[11]);t->date=ptext(P,&v[12]);t->path=ptext(P,&v[13]);
  t->file=ptext(P,&v[14]);t->anlz=ptext(P,&v[15]);t->autoload=pint(&v[16])?1u:0u;
  t->size=pint(&v[17]);t->type=pint(&v[18]);
- if(P->has_image)t->image=pint(&v[19]);
+ if(P->has_comment)t->comment=ptext(P,&v[19]);
+ if(P->has_image)t->image=pint(&v[20]);
  return P->failed?XZ_OL_NOMEM:0;
 }
 struct pname_scan { struct xz_shlib_plus *P; int kind; };
@@ -1118,11 +1138,11 @@ int xz_shlib_plus_read(const char *path, const int *cancel, struct xz_shlib_plus
   if(!P->text)rc=XZ_OL_NOMEM;else P->text[0]=0;
  }
  if(!rc){
-  P->has_image=xz_onelib_has_column(db,"content","image_id");
+  P->has_image=xz_onelib_has_column(db,"content","image_id");P->has_comment=xz_onelib_has_column(db,"content","djComment");
   static const char *const content[]={"content_id","title","artist_id_artist","album_id","genre_id","label_id","key_id",
    "color_id","rating","bpmx100","length","bitrate","dateAdded","path","fileName","analysisDataFilePath","isHotCueAutoLoadOn",
-   "fileSize","fileType","image_id"};
-  rc=xz_onelib_scan(db,"content",content,P->has_image?20:19,on_pcontent,P);
+   "fileSize","fileType","djComment","image_id"};
+  rc=xz_onelib_scan(db,"content",content,P->has_image?21:20,on_pcontent,P); /* a missing column reads NULL */
  }
  static const char *const name_tables[PN_COUNT][2]={{"artist","artist_id"},{"album","album_id"},{"genre","genre_id"},
   {"label","label_id"},{"key","key_id"},{"color","color_id"},{"image","image_id"}};
@@ -1472,6 +1492,7 @@ int xz_shlib_merge_plus(struct xz_shlib *L, struct xz_shlib_plus *P) {
   r->artwork_path=text_copy(L,PNAME(PN_IMAGE,p->image));
 #undef PNAME
   r->date_added=text_copy(L,ptext_at(P,p->date));
+  s=ptext_at(P,p->comment);r->comment=comment_add(L,s,strlen(s));
   r->analysis_path=text_copy(L,ptext_at(P,p->anlz));
   s=ptext_at(P,p->path);{size_t len=strlen(s),base=0;for(size_t k=0;k<len;k++)if(s[k]=='/'||s[k]=='\\')base=k+1;
    r->file_name=text_add(L,s+base,len-base);r->file_path=text_add(L,s,len);}

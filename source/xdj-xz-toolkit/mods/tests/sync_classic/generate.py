@@ -87,6 +87,7 @@ static int fixture_wave_requests,fixture_refreshes;
 static void fixture_wave_clear(void){fixture_wave_requests++;}
 #define xz_shell_model_set_wave(...) fixture_wave_clear()
 #define xz_shell_model_set_stems(...) ((void)0)
+#define xz_shell_model_set_hot_names(...) ((void)0)
 static void set_owns(int on){owns_flag=on;}
 static void roll_second(uint32_t now){(void)now;}
 static int xz_native_skin_on_owner_thread(void){return 1;}

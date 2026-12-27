@@ -48,6 +48,8 @@ struct xz_shell_runtime_frame_input {
  int band_colors[3];
  int modern_wave_color, wave_position, key_display, wave_zoom, usb_colors, hidden_parts;
  int stem_order;
+ int cue_modes_known, gate_cue, smart_cue; /* MODS' GATE CUE and SMART CUE */
+ int pad_stems_mode;          /* 1 + the pad mode (HOT CUE, BEAT LOOP, SLIP LOOP, BEAT JUMP) whose pads switch stems */
  int stems_overlay;           /* MODERN's stem layout (settings modern_stems): enum xz_shell_stem_layout */
  int rekordbox_known, rekordbox_assign[2]; /* the REKORDBOX button's press and SHIFT + press (enum xz_rekordbox_action) */
  int stem_level_known[XZ_SHELL_DECKS]; float stem_level[XZ_SHELL_DECKS][4]; /* the stem levels 0..1 (drums, harmonics, vocal, bass) */

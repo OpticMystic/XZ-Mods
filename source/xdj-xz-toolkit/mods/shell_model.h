@@ -55,6 +55,10 @@ void xz_shell_model_set_stems_partial(struct xz_shell_model_storage *storage, in
                                       const struct xz_shell_column *stems, const uint8_t *valid,
                                       size_t count, uint32_t span_ms);
 int xz_shell_model_has_stems(const struct xz_shell_model_storage *storage, int deck);
+/* The names of the loaded track's hot cues, copied (NULL clears them; a new track clears them too). A cue gets its name
+   as its comment while it is still where the name was given (shell.h xz_shell_hot_name). */
+void xz_shell_model_set_hot_names(struct xz_shell_model_storage *storage, int deck,
+                                  const struct xz_shell_hot_name names[XZ_SHELL_HOT_CUES]);
 
 /* Legacy raw browse caution ID for diagnostics. Visibility is owned by stock_dialog.c live-window reads. */
 uint32_t xz_shell_model_caution(const struct xz_shell_model_storage *storage);

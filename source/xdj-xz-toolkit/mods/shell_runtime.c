@@ -1529,7 +1529,7 @@ static void fill_slots_locked(void) { fill_slots_impl_locked(1); }
 #define GRID_RETRY_MS 250u
 #define LIVE_STEM_WAVE_RETRY_MS 500u /* live stems on their way: poll for newly analysed blocks */
 #define GRID_GIVE_UP_MS 6000u
-enum { PART_WAVE=1u, PART_GRID=2u, PART_STEMS=4u, PART_CUES=8u };
+enum { PART_WAVE=1u, PART_GRID=2u, PART_STEMS=4u, PART_CUES=8u, PART_HOT_NAMES=32u };
 struct wave_request {
  uint32_t track_id;
  uint8_t device_kind;
@@ -1547,6 +1547,7 @@ static struct {
  struct xz_shell_column *scroll, *overview, *stems; uint8_t *stems_valid; uint32_t scroll_n, overview_n, span, stems_n, stems_span;
  struct xz_shell_beat *grid; uint32_t grid_n;
  struct xz_shell_cue cues[XZ_SHELL_MEMORY_CUES]; int cues_n;
+ struct xz_shell_hot_name hot_names[XZ_SHELL_HOT_CUES];
 } wave_ready[XZ_SHELL_NATIVE_DECKS];
 /* The deck's memory cues as published to the model (model thread); -1 = not read. */
 static struct xz_shell_cue memory_cache[XZ_SHELL_NATIVE_DECKS][XZ_SHELL_MEMORY_CUES];
@@ -1590,6 +1591,7 @@ static void apply_waves_locked(void) {
    if(p&PART_GRID){grid_set_locked(d,grid,wave_ready[d].grid_n);grid=NULL;}
    if(p&PART_STEMS)xz_shell_model_set_stems_partial(storage,d,wave_ready[d].stems,wave_ready[d].stems_valid,wave_ready[d].stems_n,wave_ready[d].stems_span);
    if(p&PART_CUES){memcpy(memory_cache[d],wave_ready[d].cues,sizeof memory_cache[d]);memory_count_cache[d]=wave_ready[d].cues_n;}
+   if(p&PART_HOT_NAMES)xz_shell_model_set_hot_names(storage,d,wave_ready[d].hot_names);
   }
   grid_retire_locked(grid); /* of a track no longer wanted */
   free_wave(d);
@@ -1602,6 +1604,20 @@ static int post_cues(int d, uint32_t gen, const struct xz_shell_cue *cues, int c
   if(wave_ready[d].gen!=gen)free_wave(d);
   wave_ready[d].gen=gen;memcpy(wave_ready[d].cues,cues,sizeof wave_ready[d].cues);wave_ready[d].cues_n=count;
   wave_ready[d].parts|=PART_CUES;dirty_flag=1;
+ }
+ pthread_mutex_unlock(&mutex);
+ return current;
+}
+/* Worker: the loaded track's hot cue names from its analysis folder, for decks 1 and 2 (stock's own cues carry none). */
+static int post_hot_names(int d, uint32_t gen, const char *dir) {
+ struct xz_shell_hot_name names[XZ_SHELL_HOT_CUES];
+ (void)xz_shana_hot_names(dir,names);
+ pthread_mutex_lock(&mutex);
+ int current=gen==wave_job[d].wanted;
+ if(current){
+  if(wave_ready[d].gen!=gen)free_wave(d);
+  wave_ready[d].gen=gen;memcpy(wave_ready[d].hot_names,names,sizeof names);
+  wave_ready[d].parts|=PART_HOT_NAMES;dirty_flag=1;
  }
  pthread_mutex_unlock(&mutex);
  return current;
@@ -2072,6 +2088,10 @@ static int wave_step(int d, uint32_t gen, uint64_t requested_us, const struct wa
   if(count>=0){
    if(!wave_source_matches(d,request,expected,&after)||!media_still_current(expected_slot,&request->media))return 0;
    if(!post_cues(d,gen,cues,count))return 1;
+  }
+  if(cue_watch[d].gen==gen){ /* the folder was found */
+   if(!wave_source_matches(d,request,expected,&after)||!media_still_current(expected_slot,&request->media))return 0;
+   if(!post_hot_names(d,gen,dir))return 1;
   }
   if(debug){char line[120];snprintf(line,sizeof line,"SHELL_CUES: deck=%d memory_cues=%d",d+1,count);xz_log(line);}
  }
@@ -3286,7 +3306,7 @@ static void *worker(void *unused) {
    char dir[1024];snprintf(dir,sizeof dir,"%s",cue_watch[d].dir);uint64_t old=cue_watch[d].signature;
    pthread_mutex_unlock(&mutex);
    uint64_t signature=xz_shana_cue_signature(dir);int count=-2;struct xz_shell_cue cues[XZ_SHELL_MEMORY_CUES];
-   if(signature&&signature!=old){memset(cues,0,sizeof cues);count=xz_shana_memory_cues(dir,cues);if(count>=0)post_cues(d,gen,cues,count);}
+   if(signature&&signature!=old){memset(cues,0,sizeof cues);count=xz_shana_memory_cues(dir,cues);if(count>=0&&post_cues(d,gen,cues,count))(void)post_hot_names(d,gen,dir);}
    lock_as("worker");
    if(cue_watch[d].gen==gen){cue_watch[d].checked=now_ms();if(count>=0||!signature)cue_watch[d].signature=signature;}
    if(count>=0){
@@ -4933,6 +4953,7 @@ static void refresh_locked(uint32_t now, const struct xz_shell_runtime_frame_inp
   memset(&wave_job[d].request,0,sizeof wave_job[d].request);wave_job[d].request.track_id=id;wave_job[d].request.device_kind=kind;
   if(slot>=0)wave_job[d].request.media=usb[slot].media;
   xz_shell_model_set_wave(storage,d,NULL,0,0,NULL,0,0);xz_shell_model_set_stems(storage,d,NULL,0,0);
+  xz_shell_model_set_hot_names(storage,d,NULL);
   model.deck[d].known&=~(K(WAVE)|K(OVERVIEW)|K(STEM_WAVE)|K(GRID)|K(MEMORY_CUES));
   memset(&model.deck[d].wave,0,sizeof model.deck[d].wave);memset(&model.deck[d].overview,0,sizeof model.deck[d].overview);memset(&model.deck[d].stems,0,sizeof model.deck[d].stems);
   model.deck[d].grid=NULL;model.deck[d].grid_count=0;
@@ -5248,6 +5269,8 @@ int xz_shell_runtime_frame(uint16_t *pixels, size_t stride, const struct xz_shel
    look_publish_locked();
   }
  }
+ /* GATE CUE, SMART CUE and the pad page that switches stems, for the deck strips' status chips. */
+ model.cue_modes_known=in->cue_modes_known;model.gate_cue=in->gate_cue;model.smart_cue=in->smart_cue;model.pad_stems_mode=in->pad_stems_mode;
  /* The stem buttons' layout: MODERN's own modern_stems (ui_runtime.c sends it as stems_overlay). */
  model.mods_settings_known=in->look_known;model.stem_order=in->stem_order;
  model.key_format=(int)shell.display.key_display;model.key_feedback=in->key_feedback;model.browse_traffic=in->browse_traffic;
