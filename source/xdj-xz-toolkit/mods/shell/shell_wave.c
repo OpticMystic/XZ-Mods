@@ -4,8 +4,8 @@
    deck reads the same on the play screen, the status strips and the lists.
 
    Waveforms write RGB565 spans straight into the canvas: one palette lookup per
-   colour mode, no division per pixel. Lanes sample the track by absolute beat
-   pixel, so an audio column lands on the same
+   colour mode, no division per pixel. Lanes sample the track by real-time
+   tempo-scaled pixel, so an audio column lands on the same
    pixel phase every frame while the lane scrolls and nothing shimmers. */
 #include "shell_internal.h"
 #include "shell_axis.h"
@@ -126,64 +126,30 @@ static void column_bottom(const struct span_canvas *s, int x, int base, const in
  vspan(s,x,base-scale[peak],base,ink);
 }
 
-/* Columns per track pixel in 16.16, and the columns pixel p shows: the ones whose start falls
-   within half a pixel of p's centre, so a sound lands on the pixel its time rounds to, the same
+/* Columns per track pixel in 16.16 (at nominal 1x) or 32.32 (when tempo-scaled),
+   and the columns pixel p shows: the ones whose start falls within half a pixel
+   of p's centre, so a sound lands on the pixel its time rounds to, the same
    rounding the playhead and every marker use. */
-struct lane_sampler {
- uint64_t centre,step,half; unsigned shift;
- struct sh_wave_axis axis; const struct xz_shell_wave *wave;
- int64_t pixel,until; int segmented,fresh;
-};
-static uint64_t sample_fixed(double value){return value>=(double)UINT64_MAX?UINT64_MAX:(uint64_t)value;}
-/* One setup per visible segment, then integer additions per pixel. Inverse
-   sampling uses half-pixel edges, so a peak and its source-time marker share
-   the same rounding, including the pixel straddling a tempo-grid transition. */
-static void lane_segment(struct lane_sampler *s,double edge){
- struct sh_wave_axis a=s->axis;
- double ms,step;
- s->until=INT64_MAX;
- if(a.grid){
-  int ppb=a.pps/2;
-  int64_t ordinal=sh_axis_floor((int64_t)(edge<0?edge-1:edge),ppb);
-  uint32_t i=a.regular?a.lo:ordinal<(int64_t)a.lo?a.lo:ordinal>=(int64_t)a.hi?a.hi-1:(uint32_t)ordinal;
-  int64_t span=a.regular?a.regular:(int64_t)a.grid[i+1].ms-a.grid[i].ms;
-  step=(double)span/ppb;ms=a.grid[i].ms+(edge-(double)i*ppb)*step;
-  if(!a.regular&&i<a.hi-1)s->until=(int64_t)(i+1)*ppb;
- }else{
-  step=a.bpm?12000000./((double)a.pps*a.bpm):1000.*a.rate/((double)a.pps*10000.);
-  ms=edge*step;
- }
- double columns=(double)s->wave->count/s->wave->span_ms*4294967296.;
- s->centre=ms>0?sample_fixed(ms*columns):0;
- s->step=sample_fixed(step*columns);s->shift=32;
-}
+struct lane_sampler { uint64_t centre,step,half; unsigned shift; };
+static uint64_t sample_fixed(double value){return !(value>0)?0:value>=(double)UINT64_MAX?UINT64_MAX:(uint64_t)value;}
 static struct lane_sampler lane_sampler(const struct xz_shell_wave *w,struct sh_wave_axis axis,int64_t first){
  struct lane_sampler s={0};
- int identity=axis.grid?axis.regular==500&&axis.grid[axis.lo].ms==(int64_t)axis.lo*500:!axis.bpm||axis.bpm==12000;
- if(!identity){
-  s.axis=axis;s.wave=w;s.pixel=first;s.segmented=1;s.fresh=1;
-  lane_segment(&s,(double)first-.5);return s;
- }
+ uint32_t rate=axis.rate?axis.rate:10000u;
  if(first<0)first=0;
- if(axis.rate==10000){
+ if(rate==10000u){
   uint64_t cpp=((uint64_t)w->count*1000u<<16)/((uint64_t)w->span_ms*(uint64_t)axis.pps);
-  s.step=cpp?cpp:1;s.shift=16;s.centre=(uint64_t)first*s.step;
+  s.step=cpp?cpp:1;s.shift=16;
+  s.centre=(uint64_t)first>UINT64_MAX/s.step?UINT64_MAX:(uint64_t)first*s.step;
  }else{
-  /* One division per lane.32 fractional bits retain sparse data at very slow
+  /* One division per lane. 32 fractional bits retain sparse data at very slow
      positive tempo; anchor before quantizing the step so long source offsets
      do not accumulate step-rounding error. No floating work in the pixel loop. */
-  double step=(double)w->count*1000.*4294967296.*axis.rate/((double)w->span_ms*axis.pps*10000.);
+  double step=(double)w->count*1000.*4294967296.*rate/((double)w->span_ms*axis.pps*10000.);
   s.step=sample_fixed(step);s.shift=32;s.centre=sample_fixed((double)first*step);
  }
  s.half=s.step/2;return s;
 }
 static void lane_range(struct lane_sampler *s,uint64_t *from,uint64_t *to){
- if(s->segmented){
-  *from=s->centre>>32;
-  if(s->fresh||(double)s->pixel+.5>=s->until){lane_segment(s,(double)s->pixel+.5);s->fresh=0;}
-  else s->centre=UINT64_MAX-s->centre<s->step?UINT64_MAX:s->centre+s->step;
-  *to=s->centre>>32;s->pixel++;return;
- }
  *from=(s->centre>s->half?s->centre-s->half:0)>>s->shift;
  *to=(UINT64_MAX-s->centre<s->half?UINT64_MAX:s->centre+s->half)>>s->shift;
  s->centre=UINT64_MAX-s->centre<s->step?UINT64_MAX:s->centre+s->step;
@@ -240,7 +206,7 @@ static void stem_inks(const struct xz_shell_model *m, const struct xz_shell_deck
  }
 }
 /* The loudest source column of [from,to). A narrow transient must survive
-   beat-normalized low zoom just as it does in the original waveform. */
+   tempo-scaled low zoom just as it does in the original waveform. */
 static const struct xz_shell_column *stem_pick(const struct xz_shell_wave *w, uint32_t from, uint32_t to, int detail) {
  if(to<=from)to=from+1;
  if(to>w->count)to=w->count;
