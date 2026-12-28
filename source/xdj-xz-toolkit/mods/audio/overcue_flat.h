@@ -97,6 +97,7 @@ struct xz_oc_flat {
     void *context;
     int next_first;             /* the segment after the playhead is taken without a margin (xz_oc_flat_slide_limit);
                                    set by the stream before the store is published */
+    uint32_t moves;             /* worker only: frames the playhead moves on while a chunk is built (xz_oc_flat_aim); 0 it stands */
 };
 
 static inline double xz_oc_flat_bessel(double x) {
@@ -480,6 +481,16 @@ static inline int xz_oc_flat_build_next(struct xz_oc_flat *f, int64_t near, int 
 }
 
 static inline void xz_oc_flat_reach(const struct xz_oc_flat *f, int64_t at, int reverse, uint64_t *lead, uint64_t *behind);
+/* Worker: the place to build from. After a jump of a playing deck the playhead's chunk is not built, and when the
+ * playhead leaves it sooner than it can be built (a slow stick, the other decks' work), it is built for nothing and
+ * the deck waits for the one after it too: that one is built first. */
+static inline int64_t xz_oc_flat_aim(const struct xz_oc_flat *f, int64_t near, int reverse) {
+    if (reverse || !f->moves || near < 0 || (uint64_t)near >= f->frames) return near;
+    uint32_t c = (uint32_t)((uint64_t)near / XZ_OC_FLAT_CHUNK), next = c + 1;
+    uint64_t edge = (uint64_t)next * XZ_OC_FLAT_CHUNK;
+    if (f->ready[c] || next >= f->chunks || f->ready[next] || !f->seg[next / f->per_segment] || (uint64_t)near + f->moves <= edge) return near;
+    return (int64_t)edge;
+}
 /* Worker, each pass: rank, slide toward the pool's grant, build one chunk. As xz_oc_flat_build_next. keep_near as
  * xz_oc_flat_slide. While priming (< 4 s lead ahead of `near`), defer far-away segment allocations (`take_places`)
  * so synchronous pool extents (`posix_fallocate`) never delay the playhead's first chunks. */
@@ -502,7 +513,7 @@ static inline int xz_oc_flat_pass_keep(struct xz_oc_flat *f, int64_t near, int r
         }
     }
     xz_oc_flat_slide_limit(f, xz_stem_pool_grant(f->holder), keep_near, take_places);
-    return xz_oc_flat_build_next(f, near, reverse);
+    return xz_oc_flat_build_next(f, xz_oc_flat_aim(f, near, reverse), reverse);
 }
 static inline int xz_oc_flat_pass(struct xz_oc_flat *f, int64_t near, int reverse, const int32_t *anchors, unsigned count) {
     return xz_oc_flat_pass_keep(f, near, reverse, anchors, count, 0);

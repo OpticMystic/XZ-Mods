@@ -224,6 +224,7 @@ struct xz_oc_stream {
        the track file is the deck's audio, frame for frame. Store only, as a live stream, but with a prepared stream's
        rules for a part the store does not hold. Set before the worker starts. */
     int owned, owned_media;
+    uint32_t step_ms[2]; /* worker only: how long the last two chunks took. Two chunks share a page, so the longer one is a chunk's cost */
     int64_t moved_at; uint32_t moved_ms; /* worker only: the deck's position last seen, and when it last changed */
     int short_flag, yield_next; /* worker only: counted in live_short; the next pass yields to a deck that is short */
     int onair_flag; /* worker only: counted in onair_short */
@@ -621,8 +622,11 @@ static int flat_service(struct xz_oc_stream *s){
        the store yields, stream_worker keeps the windows filled although the store still covers. */
     /* A live stream has no windows to fall back to: a grant taken away is given back at once and the deck plays
        the full mix. */
+    uint32_t cost=s->step_ms[0]>s->step_ms[1]?s->step_ms[0]:s->step_ms[1];
+    flat->moves=!s->live&&s->moved_ms&&(uint32_t)(now-s->moved_ms)<500u?(uint32_t)((uint64_t)(cost<2000u?cost:2000u)*s->rate/1000u):0;
     int step=xz_oc_flat_pass_keep(flat,near,reverse,anchors,count,!s->live&&!s->owned&&held&&!windows_cover_playhead(s));
     s->flat_stepped=step>0;
+    if(step>0){s->step_ms[1]=s->step_ms[0];s->step_ms[0]=worker_ms()-now;}
     unsigned grant=xz_stem_pool_grant(flat->holder);
     if(step<0){
         /* A stem file cannot be read: nothing more can be built, so the pool gets every segment back. */

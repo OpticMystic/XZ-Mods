@@ -75,6 +75,7 @@ document (`stems`).
 ```sh
 python3 mods/audio/tests/verify_raw4.py                       # FLAC, WAV, AIFF, MP3, AAC on decks 1/2 and 3/4; --sanitizer thread; --arm
 python3 mods/audio/tests/verify_stem_faults.py                # damaged pages, a stick that reads wrong, very short tracks
+python3 mods/audio/tests/verify_stem_jumps.py                 # what is built first after a jump; --bench over a slow stick
 python3 mods/tests/verify_extra_stems.py                      # decks 3/4 through the real player
 python3 mods/tests/verify_extra_stem_wave.py --out DIR        # the STEMS waveform of decks 3/4
 python3 -m unittest builder.tests.test_raw4                   # the desktop side

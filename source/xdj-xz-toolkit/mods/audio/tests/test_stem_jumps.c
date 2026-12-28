@@ -1,0 +1,190 @@
+/* SPDX-License-Identifier: MIT */
+/* Who builds first after a jump (verify_stem_jumps.py). The streams are the real ones over a real set; every stem page
+   costs PAGE_MS on one of two worker cores, as on the unit.
+     aim                              the store alone: a chunk the playhead leaves before it can be built is not built first
+     turns SOURCE DECK.s16            a deck with seconds ahead stands back for one that has just jumped
+     bench SECONDS EVERY_S:deck12|deck34:TRACK...   up to four decks play and jump; how long their stems are away
+                                      (STICK_MBS, 10; PAGE_MS, 12) */
+#ifdef NDEBUG
+#error these checks are assertions
+#endif
+#define _GNU_SOURCE
+#include "../overcue_stream.c"
+#include <assert.h>
+#include <math.h>
+#include <semaphore.h>
+#include <stdio.h>
+#include <unistd.h>
+static double now_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec + (double)t.tv_nsec / 1e9; }
+static void rest(double s) { if (s <= 0) return; struct timespec d = {(time_t)s, (long)((s - floor(s)) * 1e9)}; nanosleep(&d, NULL); }
+
+/* ---- the stick (one request of at most 128 KiB at a time, in order) and the cores ---- */
+static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t turn = PTHREAD_COND_INITIALIZER;
+static uint64_t tickets, serving, bytes_read; /* bytes_read: atomic */
+static double stick_mbs = 10, page_ms = 12;
+static int slow; /* atomic */
+static sem_t cores;
+static void stick(size_t n) {
+    while (n) {
+        size_t k = n > 131072 ? 131072 : n;
+        pthread_mutex_lock(&gate); uint64_t mine = tickets++;
+        while (serving != mine) pthread_cond_wait(&turn, &gate);
+        pthread_mutex_unlock(&gate);
+        rest((double)k / (stick_mbs * 1e6)); __atomic_add_fetch(&bytes_read, k, __ATOMIC_RELAXED);
+        pthread_mutex_lock(&gate); serving++; pthread_cond_broadcast(&turn); pthread_mutex_unlock(&gate);
+        n -= k;
+    }
+}
+size_t __real_fread(void *, size_t, size_t, FILE *);
+size_t __wrap_fread(void *out, size_t size, size_t n, FILE *f) {
+    if (__atomic_load_n(&slow, __ATOMIC_ACQUIRE) && size * n > 16384) stick(size * n);
+    return __real_fread(out, size, n, f);
+}
+struct drflac;
+void *__real_drflac_open_memory(const void *, size_t, const void *);
+void *__wrap_drflac_open_memory(const void *data, size_t n, const void *room) {
+    if (__atomic_load_n(&slow, __ATOMIC_ACQUIRE)) { while (sem_wait(&cores)) {} rest(page_ms / 1000); sem_post(&cores); }
+    return __real_drflac_open_memory(data, n, room);
+}
+
+/* ---- aim ---- */
+static uint32_t order[64], orders;
+static int note(void *context, unsigned single, int64_t first, size_t frames, int16_t *out) {
+    (void)context; memset(out, 0, frames * 4);
+    if (!single && orders < 64) order[orders++] = (uint32_t)(first / XZ_OC_FLAT_CHUNK);
+    return 0;
+}
+static uint32_t first_built(uint32_t moves, int64_t near, int reverse, uint32_t *second) {
+    struct xz_oc_flat *f = xz_oc_flat_create(44100, 44100, 40 * XZ_OC_FLAT_CHUNK, 0, 4, note, NULL); assert(f);
+    xz_oc_flat_want(f, XZ_STEM_ENGAGED, 1); f->moves = moves; orders = 0;
+    for (int i = 0; i < 3; i++) assert(xz_oc_flat_pass(f, near, reverse, NULL, 0) == 1);
+    uint32_t got = order[0]; *second = order[1];
+    f->moves = 0; while (xz_oc_flat_pass(f, near, reverse, NULL, 0) == 1) {}
+    assert(xz_oc_flat_complete(f)); xz_oc_flat_destroy(f);
+    return got;
+}
+static void aim(void) {
+    const int64_t near = 5 * XZ_OC_FLAT_CHUNK + 14000; uint32_t second; /* 2,384 frames before the chunk's end */
+    assert(first_built(0, near, 0, &second) == 5 && second == 6);    /* a deck that stands */
+    assert(first_built(2384, near, 0, &second) == 5 && second == 6); /* built just in time */
+    assert(first_built(2385, near, 0, &second) == 6 && second == 5); /* not in time: the next one, and then this one */
+    assert(first_built(30000, near, 1, &second) == 5);               /* backward: as before */
+    assert(first_built(1u << 30, 39 * XZ_OC_FLAT_CHUNK + 9, 0, &second) == 39); /* no chunk after the last */
+    puts("PASS the chunk the playhead will be in when it is built comes first");
+}
+
+/* ---- playing decks ---- */
+struct deck { const char *path; struct xz_oc_stream *s; float *pcm; uint64_t frames; int owned; double every; unsigned seed;
+              double away[1024], third[1024], lost, played; unsigned aways, thirds, never, late; };
+static uint64_t lead_ms(struct xz_oc_stream *s, int64_t at) {
+    struct xz_oc_flat *f = __atomic_load_n(&s->flat, __ATOMIC_SEQ_CST); uint64_t lead = 0, behind = 0;
+    if (!f) return 0;
+    xz_oc_flat_reach(f, at, 0, &lead, &behind);
+    return (uint64_t)at + lead >= f->frames ? 1000000 : lead * 1000 / s->rate;
+}
+static uint32_t built(struct xz_oc_stream *s) { return __atomic_load_n(&__atomic_load_n(&s->flat, __ATOMIC_SEQ_CST)->built, __ATOMIC_ACQUIRE); }
+static uint32_t dice(unsigned *x) { *x ^= *x << 13; *x ^= *x >> 17; return *x ^= *x << 5; }
+static void open_deck(struct deck *d) {
+    char error[200] = ""; const int mode = d->owned ? XZ_STEM_MEDIA_STOCK_GRID : XZ_STEM_MEDIA_UNTRIMMED_ALL;
+    struct xz_stem_media *m = xz_stem_media_open(d->path, mode); assert(m && xz_stem_media_rate(m) == 44100);
+    d->frames = xz_stem_media_frames(m); d->pcm = malloc(d->frames * 8); assert(d->pcm);
+    for (uint64_t at = 0, n; at < d->frames; at += n) {
+        n = d->frames - at < 65536 ? d->frames - at : 65536; assert(!xz_stem_media_read(m, (int64_t)at, n, d->pcm + at * 2));
+    }
+    xz_stem_media_close(m);
+    d->s = d->owned ? xz_oc_stream_open_owned(d->path, 44100, d->frames, mode, error, sizeof error, NULL, NULL)
+                    : xz_oc_stream_open(d->path, 44100, error, sizeof error);
+    if (!d->s) fprintf(stderr, "%s\n", error);
+    assert(d->s);
+    if (!d->owned) xz_oc_stream_track_frames(d->s, d->frames);
+    const int32_t start = 0; xz_oc_stream_anchors(d->s, &start, 1); xz_oc_stream_engaged(d->s, 1);
+}
+static void block(struct deck *d, int64_t at) {
+    static const float cut[4] = {1, 1, 0, 1}; float pcm[1024];
+    memcpy(pcm, d->pcm + at * 2, sizeof pcm); xz_oc_stream_mix4_trace(d->s, pcm, 512, at, cut, NULL);
+}
+/* Two decks. The first has seconds ahead and goes on building. When the second jumps, the first finishes the chunk it is
+   at, and at most another until the second one's worker has finished its own and seen the jump: 8 or 9 chunks in five
+   jumps. Before decks stood back for a worse one it built 18 to 20. */
+static void turns(const char *source) {
+    static struct deck d[2]; int64_t at[2] = {44100 * 2, 44100 * 2}; unsigned during = 0, jumps = 0, waits = 0;
+    for (int i = 0; i < 2; i++) { d[i].path = source; d[i].owned = i; open_deck(&d[i]); xz_oc_stream_position(d[i].s, (int32_t)at[i]); }
+    __atomic_store_n(&slow, 1, __ATOMIC_RELEASE);
+    for (double t = now_s(); lead_ms(d[0].s, at[0]) < 3000 || lead_ms(d[1].s, at[1]) < 3000;) { assert(now_s() - t < 30); rest(.005); }
+    int64_t to[2] = {44100 * 50, 44100 * 60}; at[0] = to[0]; int out = 0; uint32_t mark = 0; double began = now_s();
+    for (uint64_t n = 0; jumps < 5 || out; n++) {
+        while (now_s() - began < (double)n * 512 / 44100) rest(.001);
+        assert(now_s() - began < 60);
+        uint64_t lead = lead_ms(d[0].s, at[0]);
+        if (!out && jumps < 5 && lead >= 2000 && lead < 9000 && lead_ms(d[1].s, at[1]) >= 700) {
+            to[1] = to[1] == 44100 * 60 ? 44100 * 20 + (int64_t)jumps * 44100 * 4 : 44100 * 60; /* never where it has been */
+            if (!lead_ms(d[1].s, to[1])) { at[1] = to[1]; jumps++; out = 1; waits = 0; }
+        }
+        if (out == 1 && __atomic_load_n(&onair_critical, __ATOMIC_RELAXED)) { out = 2; mark = built(d[0].s); }
+        for (int i = 0; i < 2; i++) { if ((uint64_t)at[i] + 512 > d[i].frames) at[i] = 0; block(&d[i], at[i]); at[i] += 512; }
+        if (out && ++waits > 1 && lead_ms(d[1].s, at[1])) { if (out == 2) during += built(d[0].s) - mark; out = 0; }
+    }
+    printf("  %u jumps; meanwhile the deck with seconds ahead built %u chunks\n", jumps, during);
+    assert(during <= 13);
+    for (int i = 0; i < 2; i++) { xz_oc_stream_close(d[i].s); free(d[i].pcm); }
+    puts("PASS the deck that jumped builds first");
+}
+
+/* ---- bench ---- */
+static double length_s;
+static void *play(void *context) {
+    struct deck *d = context; int64_t at = (int64_t)(d->frames / 3);
+    double began = now_s(), jump = d->every > 0 ? d->every : 1e9, away = -1, since = -1;
+    for (uint64_t n = 0;; n++) {
+        double t = (double)n * 512 / 44100; if (t >= length_s) return NULL;
+        while (now_s() - began < t) rest(.001);
+        if (t >= jump) {
+            int64_t to; do to = (int64_t)(dice(&d->seed) % (d->frames - 44100u * 6u)); while (llabs(to - at) < 44100 * 20);
+            d->never += away >= 0; d->late += since >= 0; at = to; jump += d->every; away = since = t;
+        }
+        if ((uint64_t)at + 512 > d->frames) at = 0;
+        block(d, at); at += 512;
+        struct xz_oc_status now; xz_oc_stream_status(d->s, &now);
+        if (now.starvation) d->lost += 512. / 44100;
+        d->played += 512. / 44100;
+        if (away >= 0 && !now.starvation) { d->away[d->aways++ & 1023u] = (t - away) * 1000; away = -1; }
+        if (since >= 0 && lead_ms(d->s, at) >= 3000) { d->third[d->thirds++ & 1023u] = (t - since) * 1000; since = -1; }
+    }
+}
+static int less(const void *a, const void *b) { double x = *(const double *)a, y = *(const double *)b; return (x > y) - (x < y); }
+static void say(const char *name, double *v, unsigned n) {
+    qsort(v, n, sizeof *v, less);
+    printf("%s median %.0f ms, 90%% %.0f, worst %.0f", name, n ? v[n / 2] : 0., n ? v[n * 9 / 10] : 0., n ? v[n - 1] : 0.);
+}
+static void bench(int argc, char **argv) {
+    static struct deck d[4]; pthread_t thread[4]; int n = argc - 3; assert(n > 0 && n <= 4);
+    length_s = atof(argv[2]); assert(length_s > 0 && length_s <= 600);
+    for (int i = 0; i < n; i++) {
+        char *kind = strchr(argv[3 + i], ':'), *path = kind ? strchr(kind + 1, ':') : NULL; assert(path);
+        d[i] = (struct deck){.path = path + 1, .every = atof(argv[3 + i]), .owned = !strncmp(kind, ":deck34", 7), .seed = 1234567u + (unsigned)i * 7919u};
+        open_deck(&d[i]); xz_oc_stream_position(d[i].s, (int32_t)(d[i].frames / 3));
+    }
+    __atomic_store_n(&slow, 1, __ATOMIC_RELEASE);
+    for (int i = 0; i < n; i++) for (double t = now_s(); lead_ms(d[i].s, (int64_t)(d[i].frames / 3)) < 12000;) { assert(now_s() - t < 60); rest(.01); }
+    for (int i = 0; i < n; i++) assert(!pthread_create(&thread[i], NULL, play, &d[i]));
+    for (int i = 0; i < n; i++) pthread_join(thread[i], NULL);
+    for (int i = 0; i < n; i++) {
+        struct xz_oc_status now; xz_oc_stream_status(d[i].s, &now);
+        printf("deck %d, %u of %u segments: ", i + 1, now.store_held, now.store_need); say("stems back after", d[i].away, d[i].aways);
+        printf(" (%u not before the next jump); ", d[i].never); say("3 s ahead after", d[i].third, d[i].thirds);
+        printf(" (%u not); without stems %.1f %% of the time\n", d[i].late, 100 * d[i].lost / d[i].played);
+    }
+    for (int i = 0; i < n; i++) { xz_oc_stream_close(d[i].s); free(d[i].pcm); }
+}
+
+int main(int argc, char **argv) {
+    setvbuf(stdout, NULL, _IOLBF, 0); assert(argc > 1);
+    if (getenv("STICK_MBS")) stick_mbs = atof(getenv("STICK_MBS"));
+    if (getenv("PAGE_MS")) page_ms = atof(getenv("PAGE_MS"));
+    sem_init(&cores, 0, 2);
+    if (!strcmp(argv[1], "aim")) aim();
+    else if (!strcmp(argv[1], "turns")) turns(argv[2]);
+    else { assert(!strcmp(argv[1], "bench")); bench(argc, argv); }
+    return 0;
+}
