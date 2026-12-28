@@ -3,9 +3,11 @@ and broken copies that must fail. With the player's own recorder: tests/stock_re
 
   python tests/verify_rec_flush.py"""
 import shutil, subprocess, tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 root = Path(__file__).resolve().parents[1]
 text = (root / 'rec_flush.c').read_text(encoding='utf-8')
+FLUSH_OPEN = 'int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC), result = 0;\n    struct stat is;\n    if (fd'
 BROKEN = {
     'flushed at once when a file begins': ('.next_ms = now_ms + XZ_REC_FLUSH_EVERY_MS};', '.next_ms = now_ms};'),
     'no back-off on a slow stick': ('(f->slow ? XZ_REC_FLUSH_SLOW_EVERY_MS : XZ_REC_FLUSH_EVERY_MS)', 'XZ_REC_FLUSH_EVERY_MS'),
@@ -14,9 +16,19 @@ BROKEN = {
     'the next file inherits the count': ('if (f->recording && (!recording || generation != f->generation)) {', 'if (f->recording && !recording) {'),
     'a lap is told at every look': ('    if (times <= told->times) return 0;', '    if (!times) return 0;'),
     'the next file is silent': ('    if (told->generation != generation) { told->generation = generation; told->times = 0; }', '    told->generation = generation;'),
-    'the handle is kept': ('    close(fd);\n    return result;', '    return result;'),
-    'a link is followed': ('O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC', 'O_RDONLY | O_NONBLOCK | O_CLOEXEC'),
-    'opened for writing': ('O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC', 'O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC'),
+    'the handle is kept': ('    else if (fsync(fd)) result = -errno;\n    close(fd);', '    else if (fsync(fd)) result = -errno;'),
+    'a link is followed': (FLUSH_OPEN, FLUSH_OPEN.replace('O_NOFOLLOW | ', '')),
+    'opened for writing': (FLUSH_OPEN, FLUSH_OPEN.replace('O_RDONLY', 'O_RDWR')),
+    'no pieces': ('    if (!p->left) return 0;\n    *from', '    return 0;\n    *from'),
+    'a piece twice the size': ('*bytes = (uint32_t)(p->done + XZ_REC_PIECE - *from);', '*bytes = (uint32_t)(p->done + 2 * XZ_REC_PIECE - *from);'),
+    'the header goes with the first piece': ('*from = p->done ? p->done : 4096u;', '*from = p->done;'),
+    'the open piece is written': ('const uint64_t whole = size / XZ_REC_PIECE * XZ_REC_PIECE;', 'const uint64_t whole = (size + XZ_REC_PIECE - 1) / XZ_REC_PIECE * XZ_REC_PIECE;'),
+    'the next file is not begun again': ('    if (size < p->done) p->done = 0;', '    if (size < p->done) return 0;'),
+    'the flush does not wait for the pieces': ('return p->off || !p->left ||', 'return 1 ||'),
+    'the flush waits for ever': ('|| now_ms - f->next_ms >= XZ_REC_FLUSH_LATE_MS;', ';'),
+    'exFAT is asked': ('else if (XZ_REC_FS(fd) == 0x65735546) result = -EOPNOTSUPP;', ''),
+    'a refused piece counts': ('if (!result) { p->done', 'if (1) { p->done'),
+    'the handle of a piece is kept': ('p->pieces++; result = 1; }\n    }\n    close(fd);', 'p->pieces++; result = 1; }\n    }'),
     'a cut path is used': ('return n > 0 && (unsigned long)n < size ? 0 : -1;', 'return n > 0 ? 0 : -1;'),
 }
 with tempfile.TemporaryDirectory(prefix='xz-rec-flush-') as folder:
@@ -30,15 +42,19 @@ with tempfile.TemporaryDirectory(prefix='xz-rec-flush-') as folder:
         shutil.copy(root / 'tests/test_rec_flush.c', tree / 'tests')
         subprocess.run(['gcc', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', *extra, '-DXZ_REC_FLUSH_NO_RUNTIME', '-fsanitize=address,undefined',
                         '-fno-sanitize-recover=all', '-I' + str(root), str(tree / 'tests/test_rec_flush.c'), '-o', str(tree / 'test')], check=True)
-        return subprocess.run([str(tree / 'test'), str(tree / 'stick')], capture_output=True, text=True, timeout=120)
+        return subprocess.run([str(tree / 'test'), str(tree / 'stick')], capture_output=True, text=True, timeout=20)
     good = run('good', text)
     print(good.stdout.strip())
     if good.returncode:
         raise SystemExit(good.stderr[-3000:])
-    for index, (name, (old, new)) in enumerate(BROKEN.items()):
+    def broken(item):
+        index, (name, (old, new)) = item
         assert text.count(old) == 1, name
-        if run(f'broken-{index}', text.replace(old, new), '-w').returncode == 0:
-            raise SystemExit('the broken copy "' + name + '" passed')
+        return name, run(f'broken-{index}', text.replace(old, new), '-w').returncode
+    with ThreadPoolExecutor(4) as pool: # small programs: a compiler each
+        for name, code in pool.map(broken, enumerate(BROKEN.items())):
+            if code == 0:
+                raise SystemExit('the broken copy "' + name + '" passed')
     print(f'PASS {len(BROKEN)} broken copies fail')
 assert '"rec_flush.c"' in (root / 'build.py').read_text(encoding='utf-8')
 assert 'xz_rec_flush_service)xz_rec_flush_service()' in (root / 'network/service.c').read_text(encoding='utf-8')

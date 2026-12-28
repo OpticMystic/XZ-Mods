@@ -11,6 +11,8 @@
  * player goes). H_FIX=1 starts rec_rescue.c first. tests/stock_rec_check.py FOLDER reads the files back.
  * H_FLUSH_MS=n flushes the file being recorded every n ms with rec_flush.c (40 s at the speed of audio with a new
  * file every 15 s and H_FLUSH_MS=200: about 198 flushes, no error, the three files follow each other without a gap).
+ * H_SERVICE=1 starts rec_flush.c's own thread as the player does (pieces, and a flush every ten seconds); H_GONE=n takes the file's name
+ * away after n seconds, as a pulled stick does. qemu-arm -strace shows its arm_sync_file_range calls.
  * H_WATCH=1 runs the lap count of recorder_state.c on the ring's real indices: with a write that stalls 30 s
  * (arguments 60 0 1 50 30000) one lap, and the file has two jumps; with 15 s none, and none. With H_FLUSH_MS=1000 as well the flusher stands
  * still in fsync for the 30 s (the harness holds fsync back while the write stalls) and the watch, another thread, still
@@ -35,9 +37,9 @@ static double t0;
 #define LOG(...) do{fprintf(stderr,"[%7.3f] ",now()-t0);fprintf(stderr,__VA_ARGS__);fputc('\n',stderr);}while(0)
 static unsigned char *W;
 static uint32_t w(uint32_t off){uint32_t v;memcpy(&v,W+off,4);return v;}
-static volatile int last_code=999,codes;
+static volatile int last_code=999,codes;static volatile int new_files;
 /* The recorder's listener: slot 14 (+0x38) is (this, code, text). 2 started, 3 stopped, 4 new file; negative: -2 no room, -3 ring full, -4 write error. */
-static int listen(void *self,int code,const char *text){(void)self;last_code=code;codes++;
+static int listen(void *self,int code,const char *text){(void)self;last_code=code;codes++;if(code==4)__sync_fetch_and_add(&new_files,1);
   LOG("recorder says %d %s",code,(uintptr_t)text>0x10000?text:"");return 0;}
 static int other(void){return 0;}
 static void *vtable[24];
@@ -75,6 +77,16 @@ static void *flush_loop(void *x){int ms=atoi((const char*)x);
     if(r&&r!=-ENOENT&&!flush_errors)LOG("first flush error %d on %s",r,flush_path);
     if(r&&r!=-ENOENT)flush_errors++;else if(!r)flushes++;if(us>flush_longest_us)flush_longest_us=us;}
   return NULL;}
+/* What recorder_state.c says of the recorder, from the harness's own object: a new generation with every new file. */
+#include "../recorder_state.h"
+extern void xz_rec_flush_service(void);
+static char service_folder[200];
+int xz_recorder_state(struct xz_recorder_state *out){
+  memset(out,0,sizeof *out);if(!service_folder[0])return -1;
+  out->known=1;out->recording=W[0x94]!=0;out->generation=1u+(uint32_t)new_files;
+  if(out->recording)snprintf(out->file,sizeof out->file,"%s/REC%03u.WAV",service_folder,(unsigned)w(0xa8));
+  return 0;}
+uint32_t xz_recorder_lapped(uint32_t generation,uint32_t *at){(void)generation;*at=0;return 0;}
 /* lap watch: the arithmetic of recorder_state.c on the real ring indices (Compressor +8 read, +0xc write), twice a second */
 static volatile int watch_stop;
 static void *lap_watch(void *x){(void)x;uint32_t comp=w(0x84);int32_t lr=0,lw=0;long long ahead=0;int seen=0,laps=0;
@@ -108,6 +120,8 @@ static int test_main(int argc,char **argv,char **envp){(void)envp;
   LOG("after prepare: state %u can record %u error %u file number %u, free %llu",w(0x98),W[0x95],W[0x135],w(0xa8),(unsigned long long)w(0xb8)|((unsigned long long)w(0xbc)<<32));
   post(1);usleep(300000);
   if(getenv("H_WATCH")){pthread_t wt;pthread_create(&wt,NULL,lap_watch,NULL);}
+  if(getenv("H_SERVICE")){snprintf(service_folder,sizeof service_folder,"%s",argv[1]);xz_rec_flush_service();}
+  int gone=getenv("H_GONE")?atoi(getenv("H_GONE")):0;
   if(getenv("H_FLUSH_MS")){pthread_t ft;snprintf(flush_path,sizeof flush_path,"%s/RECTMP.WAV",argv[1]);pthread_create(&ft,NULL,flush_loop,getenv("H_FLUSH_MS"));}
   LOG("after start: recording %u state %u",W[0x94],w(0x98));
   if(!W[0x94]){LOG("VERDICT did not start");_exit(3);}
@@ -115,6 +129,7 @@ static int test_main(int argc,char **argv,char **envp){(void)envp;
   static float block[64][2];uint64_t frame=0,total=(uint64_t)(seconds*44100);double begin=now();
   uint32_t compressor=w(0x84);
   while(frame<total&&W[0x94]){
+    if(gone&&now()-begin>gone){char name[300];snprintf(name,sizeof name,"%s/RECTMP.WAV",argv[1]);LOG("the file's name goes: %d",unlink(name));gone=0;}
     for(int i=0;i<64;i++,frame++){float v=(float)((frame%20011u)/20011.0*0.2-0.1);block[i][0]=v;block[i][1]=-v;}
     F(0x7dce0,int(*)(void*,void*,int))(W,block,64);
     F(0x27144,void(*)(void*))(W+0x3c); /* as the audio thread: hand the pooled messages over */
@@ -126,7 +141,7 @@ static int test_main(int argc,char **argv,char **envp){(void)envp;
   if(getenv("H_WATCH")){watch_stop=1;usleep(600000);}
   if(getenv("H_KILL")){LOG("VERDICT killed while recording (power loss as far as the player goes)");kill(getpid(),SIGKILL);}
   if(W[0x94]){post(2);for(int i=0;i<1000&&last_code!=3&&last_code>-1;i++)usleep(10000);}
-  usleep(300000);
+  usleep(getenv("H_SERVICE")?1500000:300000); /* its last word on the recording */
   LOG("VERDICT ended: last word of the recorder %d, %d words",last_code,codes);_exit(0);
 }
 int __libc_start_main(int (*main)(int,char**,char**),int argc,char **argv,void (*init)(void),void (*fini)(void),void (*rtld_fini)(void),void *stack_end){

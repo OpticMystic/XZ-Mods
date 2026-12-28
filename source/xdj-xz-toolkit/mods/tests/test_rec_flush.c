@@ -2,8 +2,41 @@
 /* rec_flush.c: when a recording is flushed, and what a flush does to the file. Built by verify_rec_flush.py. */
 #undef NDEBUG
 #define _GNU_SOURCE
+#include <stdint.h>
+/* The stick: which pages of the recording wait to be written, as the kernel would have it. */
+#define PAGES 4096u
+static unsigned char dirty[PAGES];
+static unsigned longest_queue, ranges, refuse, header_out, open_page_out;
+static uint64_t length; /* of the recording */
+static long fs_type = 0x4d44; /* vfat */
+static unsigned out(uint64_t from, uint64_t to)
+{
+    unsigned n = 0;
+    for (uint64_t p = from / 4096u; p * 4096u < to; p++) { n += dirty[p]; dirty[p] = 0; }
+    return n;
+}
+static int range_model(int fd, uint64_t from, uint32_t bytes)
+{
+    (void)fd;
+    if (refuse) return -38;
+    ranges++;
+    if (from < 4096u) header_out++;
+    if (from + bytes > length) open_page_out++;
+    unsigned n = out(from, from + bytes);
+    if (n > longest_queue) longest_queue = n;
+    return 0;
+}
+static long fs_model(int fd) { (void)fd; return fs_type; }
+#define XZ_REC_RANGE range_model
+#define XZ_REC_FS fs_model
 #include "../rec_flush.c"
 #include <assert.h>
+static void record(int fd, uint32_t bytes) /* as the recorder: the audio at the end, then the header */
+{
+    for (uint64_t p = length / 4096u; p * 4096u < length + bytes; p++) dirty[p] = 1;
+    length += bytes; dirty[0] = 1;
+    assert(!ftruncate(fd, (off_t)length));
+}
 int main(int argc, char **argv)
 {
     assert(argc == 2);
@@ -65,6 +98,46 @@ int main(int argc, char **argv)
     assert(!symlink(name, link) && xz_rec_flush_file(link) == -ELOOP);
     assert(xz_rec_flush_file(argv[1]) == -EINVAL);                                /* a folder */
     assert(!chmod(name, 0444) && xz_rec_flush_file(name) == 0);                   /* reading is all it needs */
+    /* In pieces. A minute of recording, 32 KiB every 186 ms: no write and no flush hands the stick more than 64 KiB of audio at once. */
+    int rec = open(name, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    if (rec < 0) { assert(!unlink(name)); rec = open(name, O_RDWR | O_CREAT | O_TRUNC, 0644); }
+    assert(rec >= 0);
+    struct xz_rec_pace p = {0};
+    unsigned longest_flush = 0;
+    for (uint32_t ms = 0, made = 0, look = 0; ms < 10000u; ms += 2) {
+        if (ms >= made * 186u) { record(rec, 32768u); made++; }
+        if (ms >= look) { int r = xz_rec_pace_file(name, &p); assert(r >= 0); look = ms + xz_rec_pace_rest(&p, r ? 60u : 0u) + (r ? 60u : 0u); }
+        if (ms % 5000u == 4998u) { for (unsigned k = 0; xz_rec_pace_file(name, &p) > 0; k++) assert(k < 100u); unsigned n = out(0, length); if (n > longest_flush) longest_flush = n; }
+    }
+    assert(p.pieces == length / XZ_REC_PIECE && ranges == p.pieces);
+    assert(longest_queue <= 16u && longest_flush <= 17u); /* the open piece and the header; the flush alone: 216 pages in 5 s */
+    assert(!header_out && !open_page_out);
+    assert(xz_rec_pace_file(name, &p) == 0 && !p.left);
+    /* The next file has the name: from its beginning, and never its first page. */
+    length = 0; record(rec, 3u * XZ_REC_PIECE - 1u); ranges = 0;
+    assert(xz_rec_pace_file(name, &p) == 1 && p.done == XZ_REC_PIECE && p.left == XZ_REC_PIECE && xz_rec_pace_file(name, &p) == 1 &&
+           !xz_rec_pace_file(name, &p) && ranges == 2 && !header_out && !open_page_out && dirty[0]);
+    /* Past 4 GiB nothing wraps. */
+    struct xz_rec_pace far = {.done = (uint64_t)XZ_REC_PIECE << 17}; uint64_t from; uint32_t bytes;
+    assert(xz_rec_pace_next(&far, far.done + XZ_REC_PIECE, &from, &bytes) && from == 8589934592ull && bytes == XZ_REC_PIECE);
+    /* Behind the recorder: half of the stick for the readers, all of it for the recording when it is a megabyte behind. */
+    assert(xz_rec_pace_rest(&(struct xz_rec_pace){.left = XZ_REC_PIECE}, 60) == 60 && xz_rec_pace_rest(&(struct xz_rec_pace){.left = XZ_REC_PIECE}, 900) == 200 &&
+           !xz_rec_pace_rest(&(struct xz_rec_pace){.left = 1u << 20}, 60) && xz_rec_pace_rest(&(struct xz_rec_pace){0}, 60) == 250);
+    /* A due flush lets the pieces go first, three seconds at most; without pieces it does not wait. */
+    struct xz_rec_flush due = {.recording = 1, .next_ms = 4294967000u};
+    assert(!xz_rec_flush_now(&due, &(struct xz_rec_pace){.left = XZ_REC_PIECE}, due.next_ms + 2999u) &&
+           xz_rec_flush_now(&due, &(struct xz_rec_pace){.left = XZ_REC_PIECE}, due.next_ms + 3000u) &&
+           xz_rec_flush_now(&due, &(struct xz_rec_pace){0}, due.next_ms) && xz_rec_flush_now(&due, &(struct xz_rec_pace){.left = XZ_REC_PIECE, .off = 1}, due.next_ms));
+    /* Where it cannot be done: said, nothing counted, no handle kept. */
+    record(rec, XZ_REC_PIECE); refuse = 1; ranges = p.pieces;
+    assert(xz_rec_pace_file(name, &p) == -38 && p.pieces == ranges);
+    refuse = 0; fs_type = 0x65735546; /* exFAT, through FUSE */
+    assert(xz_rec_pace_file(name, &p) == -EOPNOTSUPP && p.pieces == ranges);
+    assert(xz_rec_pace_file(other, &p) == -ENOENT && xz_rec_pace_file(link, &p) == -ELOOP && xz_rec_pace_file(argv[1], &p) == -EINVAL);
+    after = open("/dev/null", O_RDONLY); close(after);
+    assert(after == rec + 1); /* no handle left */
+    close(rec);
+    puts("PASS the recording goes to the stick in pieces of 64 KiB as it grows, without its header and its open end");
     puts("PASS a recording is flushed ten seconds after it began and every ten seconds from the end of the last flush, every 30 after a slow one; the file is only read");
     return 0;
 }

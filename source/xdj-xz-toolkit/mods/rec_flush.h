@@ -24,6 +24,27 @@ int xz_rec_flush_due(struct xz_rec_flush *, int recording, uint32_t generation, 
                      struct xz_rec_flush_summary *summary);
 /* After a flush: how long it took (result 0 done, else failed). Returns 1 when this one was the first slow one. */
 int xz_rec_flush_done(struct xz_rec_flush *, int result, uint32_t took_ms, uint32_t now_ms);
+/* Between the flushes: the recording goes to the stick a piece at a time, as it grows (rec_flush.c says why). */
+#define XZ_REC_PIECE 65536u         /* one command of the stick's driver, which takes 120 KiB at most */
+#define XZ_REC_PIECE_LOOK_MS 250u   /* the recorder makes a piece in 372 ms */
+#define XZ_REC_PIECE_REST_MS 200u   /* behind: the longest rest between two pieces */
+#define XZ_REC_PIECE_BEHIND (1u << 20) /* this far behind: no rest */
+struct xz_rec_pace {
+    uint32_t generation;  /* of the recording file */
+    uint64_t done;        /* the pieces below this offset are on the stick */
+    uint64_t left;        /* whole pieces not on it yet, in bytes, as of the last look */
+    uint32_t pieces, longest_ms;
+    int off;              /* this file cannot be written like that: the flush alone, as before */
+};
+/* The next piece of a file of `size` bytes: 1 and its place, or 0 when none is whole yet. */
+int xz_rec_pace_next(struct xz_rec_pace *, uint64_t size, uint64_t *from, uint32_t *bytes);
+/* The rest after a piece: until the next look, or, behind the recorder, as long as the piece took. */
+uint32_t xz_rec_pace_rest(const struct xz_rec_pace *, uint32_t took_ms);
+/* A flush is due: now, or first the pieces that are still to go? It waits for them XZ_REC_FLUSH_LATE_MS at most. */
+#define XZ_REC_FLUSH_LATE_MS 3000u
+int xz_rec_flush_now(const struct xz_rec_flush *, const struct xz_rec_pace *, uint32_t now_ms);
+/* One look at the file: writes the next whole piece out and waits for it. 1 written, 0 nothing to write, or -errno. */
+int xz_rec_pace_file(const char *path, struct xz_rec_pace *);
 /* A lapped ring (recorder_state.h xz_recorder_lapped) is told once for every time it happens in a recording file.
  * 1: tell now. The service's tick asks, about once a second, not the thread that flushes: that one stands still with
  * the stick. */
