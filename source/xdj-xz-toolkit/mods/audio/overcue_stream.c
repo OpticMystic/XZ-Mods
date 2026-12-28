@@ -1517,7 +1517,11 @@ static int file_align_step(struct xz_oc_stream *s){
     if(!__atomic_compare_exchange_n(&s->capture_state,&expected,1,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return 0;
     int64_t at=s->file_base+(int64_t)file_seconds[s->file_try]*s->rate;
     int result=0;
-    if((uint64_t)at+CAPTURE>=xz_stem_media_frames(s->media))s->file_try++;
+    /* Past the end (a track of a second, or a deck that stands near the end): spread over the track instead. Two places
+       are needed, and decks 3/4 have no other way to line up. */
+    const uint64_t length=xz_stem_media_frames(s->media);
+    if((uint64_t)at+CAPTURE>=length&&length>CAPTURE)at=(int64_t)(s->file_try*(length-CAPTURE)/FILE_PLACES);
+    if((uint64_t)at+CAPTURE>=length)s->file_try++;
     else if(xz_stem_media_read(s->media,at-s->file_shift,CAPTURE,s->capture.pcm)){
         file_say(s,"the track file stopped reading; the deck's own audio will line it up once it plays");
         file_close(s);s->file_align=-1;

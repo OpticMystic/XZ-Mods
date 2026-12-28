@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Four-stem sets (audio/RAW4.md) with a damaged page, a stick that reads wrong.
+"""Four-stem sets (audio/RAW4.md) with a damaged page, a stick that reads wrong, and very short tracks.
 
     python3 mods/audio/tests/verify_stem_faults.py [--cc gcc] [--sanitizer address,undefined|thread|''] [--only PART] [--jobs 4]
 
@@ -53,6 +53,7 @@ def make(root):
     for deck in ('deck12', 'deck34'):
         cases[f'reads that fail once: {deck}'] = 'reads', source, good / 'deck.s16', good, deck
         cases[f'a stick that is gone: {deck}'] = 'pulled', source, good / 'deck.s16', good, deck
+        cases[f'opened near the end: {deck}'] = 'lines-up', source, good / 'deck.s16', good, len(pcm) // 2 - 3000, deck
     for stem, page in (('drums', 9), ('bass', 0), ('inst', len(pcm) // 2 // 32768)):
         folder = root / f'damaged-{stem}'
         shutil.copytree(good, folder)
@@ -60,6 +61,11 @@ def make(root):
         for deck in ('deck12', 'deck34'):
             cases[f'damaged page {page} of {stem}: {deck}'] = ('damaged', folder / 'Contents/a/full.wav', folder / 'deck.s16', folder, stem,
                                                                page, deck)
+    for frames in (6000, RATE // 2, RATE + 1500):
+        folder = root / f'short-{frames}'
+        source = track(folder, noise(2, frames))
+        for deck in ('deck12', 'deck34'):
+            cases[f'a track of {frames} frames: {deck}'] = 'lines-up', source, folder / 'deck.s16', folder, 0, deck
     return cases
 
 
