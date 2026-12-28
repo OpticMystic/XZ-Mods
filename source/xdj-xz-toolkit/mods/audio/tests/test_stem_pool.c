@@ -162,9 +162,35 @@ static void scripted(void) {
     clock_ms += 1; xz_stem_pool_service(); assert(status().cap == XZ_STEM_POOL_EXTENTS);
     settle();
     assert(count[b] == 18 && count[a] == 37 && status().mapped == 55);
+
+    /* The RAM disk is full and stays so: the limit does not go up to see, every 5 s, whether it still is, and no grant moves.
+       With room again it goes up within 5 s. */
+    want(b, XZ_STEM_ENGAGED, 10, 3); settle();
+    want(b, XZ_STEM_ENGAGED, 18, 3);
+    refuse_with = 2;
+    assert(status().mapped == 47 && !xz_stem_pool_take(b) && xz_stem_pool_refusal() == 2 && status().cap == 47);
+    settle();
+    for (unsigned second = 0; second < 60; second++) {
+        clock_ms += 1000; xz_stem_pool_service();
+        assert(status().cap == 47 && xz_stem_pool_grant(b) == 18 && xz_stem_pool_grant(a) == 29);
+    }
+    refuse_with = 0;
+    clock_ms += 5000; xz_stem_pool_service();
+    assert(status().cap == XZ_STEM_POOL_EXTENTS);
+    settle();
+    assert(count[b] == 18 && count[a] == 37 && status().mapped == 55);
+    /* No address space, on the other hand, is something only another try can tell. */
+    want(b, XZ_STEM_ENGAGED, 10, 3); settle();
+    want(b, XZ_STEM_ENGAGED, 18, 3);
+    refuse_with = 3;
+    assert(!xz_stem_pool_take(b) && status().cap == 47);
+    clock_ms += 5000; xz_stem_pool_service();
+    assert(status().cap == XZ_STEM_POOL_EXTENTS);
+    refuse_with = 0;
+    settle();
     empty_all();
     printf("PASS pool scripted: joins, grants after each want, hand-over without allocation, release when nobody is short, "
-           "tracks first for 30 s, refusal backoff for 5 s, empty at the end\n");
+           "tracks first for 30 s, refusal backoff for 5 s and for as long as the RAM disk is full, empty at the end\n");
 }
 
 static void limited(void) {

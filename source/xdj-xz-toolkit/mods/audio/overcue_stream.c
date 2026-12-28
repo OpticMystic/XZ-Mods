@@ -747,6 +747,11 @@ static void page_poll(void *context){
     s->hurried=1;xz_oc_worker_hurry(1);
     for(unsigned r=0;r<XZ_OC_MAX_ROLES;r++)s->assets.role[r].hurry=1;
 }
+/* Worker, in a pass without flat_service: the store builds nothing, and keeps nothing that another deck is waiting for. */
+static void shed(struct xz_oc_stream *s,int aligned){
+    if(aligned&&s->flat&&!s->flat_failed&&!s->live)
+        (void)xz_oc_flat_shed(s->flat,__atomic_load_n(&s->desired,__ATOMIC_ACQUIRE),__atomic_load_n(&s->reverse,__ATOMIC_RELAXED));
+}
 /* Worker, after alignment: the store asks the pool for room, slides its bubble after the playhead, builds a chunk. */
 static int flat_service(struct xz_oc_stream *s){
     if(!s->flat_policy||s->foreign||s->flat_failed)return 0;
@@ -2144,6 +2149,7 @@ static void *stream_worker(void *context){
            track's own file, have the stick first (ram/budget.h); outside a track-load window, an unaligned
            stream able to align or an aligned deck still priming the first 2 s at its cue point goes on building. */
         if(store_first&&!s->pinned&&!s->flat_released&&!on_air_short&&!cue_short&&xz_ram_track_load_busy&&xz_ram_track_load_busy()){
+            shed(s,aligned);
             diag_phase(s,3);worker_rest(s,&pace,IDLE_MS);continue;
         }
         /* Alignment reads the prepared full mix: with stems from a RAM copy, not before the copy is in RAM. */
@@ -2190,6 +2196,7 @@ static void *stream_worker(void *context){
         int stand_back=!on_air_short?__atomic_load_n(cue_short?&onair_critical:&onair_short,__ATOMIC_RELAXED)>0:
             (!on_air_critical&&__atomic_load_n(&onair_critical,__ATOMIC_RELAXED)>0)||
             (page_ahead&&__atomic_load_n(&onair_out,__ATOMIC_RELAXED)>0)||turn_waits;
+        if(stand_back)shed(s,aligned);
         if(aligned&&!stand_back&&flat_service(s)<0){__atomic_store_n(&s->state,XZ_OC_ERROR,__ATOMIC_RELEASE);break;}
         const struct xz_oc_flat *flat=aligned&&!s->flat_failed&&!s->flat_yielding?s->flat:NULL;
         unsigned flat_grant=flat?xz_stem_pool_grant(flat->holder):0;

@@ -153,20 +153,25 @@ static inline int xz_oc_flat_quiet(struct xz_oc_flat *f) {
     }
 }
 
-/* Worker: segment s loses its extent, which goes back to the pool. 0 when readers stayed inside too long. */
-static inline int xz_oc_flat_drop(struct xz_oc_flat *f, uint32_t s) {
+/* Worker: segment s, which holds one, loses its extent; NULL when readers stayed inside too long. The caller owns it. */
+static inline int16_t *xz_oc_flat_clear(struct xz_oc_flat *f, uint32_t s) {
     int16_t *extent = f->seg[s];
-    if (!extent) return 1;
     __atomic_store_n(&f->seg[s], NULL, __ATOMIC_SEQ_CST);
-    if (!xz_oc_flat_quiet(f)) { __atomic_store_n(&f->seg[s], extent, __ATOMIC_SEQ_CST); return 0; }
+    if (!xz_oc_flat_quiet(f)) { __atomic_store_n(&f->seg[s], extent, __ATOMIC_SEQ_CST); return NULL; }
     uint32_t first = s * f->per_segment, end = first + f->per_segment < f->chunks ? first + f->per_segment : f->chunks, cleared = 0;
     for (uint32_t c = first; c < end; c++)
         if (f->ready[c]) { cleared += (f->ready[c] & f->all) == f->all; __atomic_store_n(&f->ready[c], 0, __ATOMIC_RELAXED); }
     __atomic_sub_fetch(&f->built, cleared, __ATOMIC_RELEASE);
     __atomic_sub_fetch(&f->held, 1, __ATOMIC_RELEASE);
     __atomic_add_fetch(&f->drops, 1, __ATOMIC_RELAXED);
-    xz_stem_pool_give(f->holder, extent);
-    return 1;
+    return extent;
+}
+/* Worker: segment s loses its extent, which goes back to the pool. 0 when readers stayed inside too long. */
+static inline int xz_oc_flat_drop(struct xz_oc_flat *f, uint32_t s) {
+    if (!f->seg[s]) return 1;
+    int16_t *extent = xz_oc_flat_clear(f, s);
+    if (extent) xz_stem_pool_give(f->holder, extent);
+    return extent != NULL;
 }
 
 static inline void xz_oc_flat_destroy(struct xz_oc_flat *f) {
@@ -489,11 +494,32 @@ static inline void xz_oc_flat_slide_limit(struct xz_oc_flat *f, unsigned grant, 
     }
     if (can_take && held < grant && best_missing != UINT32_MAX) {
         int16_t *extent = xz_stem_pool_take(f->holder);
+        /* The pool has none left, although the grant allows one more: other decks have not given theirs back yet, or the system
+           refused. The playhead does not wait for them (it did, 3 to 7 s in full mixes with every deck's stems on): its
+           segment, and the next, take the place of the one this deck wants least. */
+        if (!extent && f->place[best_missing] < 2u && worst != UINT32_MAX && f->seg[worst] && f->place[worst] > f->place[best_missing])
+            extent = xz_oc_flat_clear(f, worst);
         if (extent) {
             __atomic_store_n(&f->seg[best_missing], extent, __ATOMIC_SEQ_CST);
             __atomic_add_fetch(&f->held, 1, __ATOMIC_RELEASE);
         }
     }
+}
+/* Worker of a deck that stands back for another: what it holds beyond its grant goes to the pool now, all of it. The deck it
+ * stands back for may be waiting for just that. The playhead's segment and the next stay (a grant is 2 at least); a smaller one is
+ * the pass's own matter (keep_near above). Returns the segments given back. */
+static inline unsigned xz_oc_flat_shed(struct xz_oc_flat *f, int64_t near, int reverse) {
+    const unsigned grant = xz_stem_pool_grant(f->holder);
+    unsigned given = 0;
+    if ((grant < XZ_OC_FLAT_MIN_GRANT && grant < f->segments) || __atomic_load_n(&f->held, __ATOMIC_RELAXED) <= grant) return 0;
+    xz_oc_flat_rank(f, near, reverse, f->anchor, f->anchors, f->rank, f->place);
+    while (__atomic_load_n(&f->held, __ATOMIC_RELAXED) > grant) {
+        uint32_t worst = UINT32_MAX;
+        for (uint32_t s = 0; s < f->segments; s++) if (f->seg[s] && (worst == UINT32_MAX || f->place[s] > f->place[worst])) worst = s;
+        if (worst == UINT32_MAX || !xz_oc_flat_drop(f, worst)) break;
+        given++;
+    }
+    return given;
 }
 static inline void xz_oc_flat_slide(struct xz_oc_flat *f, unsigned grant, int keep_near) {
     xz_oc_flat_slide_limit(f, grant, keep_near, 0);

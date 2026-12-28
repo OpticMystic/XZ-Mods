@@ -94,6 +94,7 @@ python3 mods/audio/tests/verify_stem_faults.py                # damaged pages, a
 python3 mods/audio/tests/verify_stem_set.py --seconds 40     # a long set on four decks: loads, jumps, mutes, stick stops, no growth
 python3 mods/audio/tests/verify_short_blocks.py               # MASTER TEMPO off: the mix a frame at a time, the same samples, and its cost
 python3 mods/audio/tests/verify_stem_minus.py                # a mute as the track less one stem: the same samples, never the muted stem
+python3 mods/audio/tests/verify_stem_dry_pool.py             # the memory for stems is all taken: the playhead's part is there all the same
 python3 mods/audio/tests/verify_stem_jumps.py                 # what is built first after a jump; --bench over a slow stick
 python3 mods/tests/verify_extra_stems.py                      # decks 3/4 through the real player
 python3 mods/tests/verify_extra_stem_wave.py --out DIR        # the STEMS waveform of decks 3/4

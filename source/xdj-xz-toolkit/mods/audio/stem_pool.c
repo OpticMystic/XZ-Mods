@@ -56,6 +56,7 @@ static struct {
     uint32_t refusals_seen;
     int track_lowered, refusal_lowered;
     unsigned track_cap, refusal_cap;
+    int refusal_why;
     uint32_t track_since, refusal_since; /* 0: not stamped yet (the lowering came through want, without a clock) */
 } stem_pool = {.limit = XZ_STEM_POOL_EXTENTS, .cap = XZ_STEM_POOL_EXTENTS};
 static _Thread_local int pool_refusal;
@@ -77,6 +78,17 @@ unsigned xz_stem_pool_disk_free_mib(void) {
 #endif
 }
 
+/* Room for one more extent on the RAM disk, and 32 MiB to spare (see pool_extent_alloc). One system call. */
+static int pool_disk_room(void) {
+    if (xz_stem_pool_host_refuse) return xz_stem_pool_host_refuse() != 2;
+#if defined(__arm__) && defined(__linux__)
+    struct statvfs disk;
+    return !statvfs("/dev/shm", &disk) && (uint64_t)disk.f_bavail * disk.f_frsize >= (uint64_t)XZ_STEM_EXTENT_BYTES + (32u << 20);
+#else
+    return 1;
+#endif
+}
+
 /* One extent from the system: refusal codes as the store used them. On the unit a RAM-disk file whose pages are
  * written first and mapped afterwards. A plain anonymous mapping would find its pages in page faults, and with free
  * memory at its floor each fault reclaims page cache while it holds the memory-map lock; every thread that then
@@ -91,10 +103,9 @@ static void *pool_extent_alloc(int *fd, int *why) {
     /* Never run the RAM disk out of blocks: on Linux 3.0 a failing posix_fallocate keeps every page it wrote until
        the file is emptied, and meanwhile any shared mapping of a RAM-disk file whose pages are not yet allocated
        dies with SIGBUS on first touch, and other writers (the log, RAM tracks) fail. Keep 32 MiB spare. */
-    struct statvfs disk;
     void *map = MAP_FAILED;
     int file = -1;
-    if (statvfs("/dev/shm", &disk) || (uint64_t)disk.f_bavail * disk.f_frsize < (uint64_t)XZ_STEM_EXTENT_BYTES + (32u << 20)) *why = 2;
+    if (!pool_disk_room()) *why = 2;
     else {
         char name[] = "/dev/shm/xz-ram-flat-XXXXXX";
         file = mkstemp(name);
@@ -157,7 +168,12 @@ static void pool_refresh_locked(uint32_t now) {
         if (stem_pool.track_lowered && !stem_pool.track_since) stem_pool.track_since = now;
         if (stem_pool.refusal_lowered && !stem_pool.refusal_since) stem_pool.refusal_since = now;
         if (stem_pool.track_lowered && now - stem_pool.track_since >= XZ_STEM_POOL_TRACK_HOLD_MS) stem_pool.track_lowered = 0;
-        if (stem_pool.refusal_lowered && now - stem_pool.refusal_since >= XZ_STEM_POOL_REFUSAL_HOLD_MS) stem_pool.refusal_lowered = 0;
+        /* A full RAM disk is still full: trying anyway raised the limit by one or two for a moment, twelve times a minute, and
+           each time the grants of all decks moved by up to twelve segments that had to be decoded again. */
+        if (stem_pool.refusal_lowered && now - stem_pool.refusal_since >= XZ_STEM_POOL_REFUSAL_HOLD_MS) {
+            if (stem_pool.refusal_why == 2 && !pool_disk_room()) stem_pool.refusal_since = now;
+            else stem_pool.refusal_lowered = 0;
+        }
     }
     unsigned cap = stem_pool.limit;
     if (stem_pool.track_lowered && stem_pool.track_cap < cap) cap = stem_pool.track_cap;
@@ -275,6 +291,7 @@ void *xz_stem_pool_take(int holder) {
     if (!map) {
         stem_pool.mapped--;
         pool_refusal = why ? why : 4;
+        stem_pool.refusal_why = pool_refusal;
         stem_pool.refusal_cap = stem_pool.mapped; stem_pool.refusal_lowered = 1; stem_pool.refusal_since = pool_now_ms();
         pool_refresh_locked(0);
         pthread_mutex_unlock(&pool_lock);
