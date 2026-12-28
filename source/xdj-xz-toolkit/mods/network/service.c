@@ -25,6 +25,8 @@ extern void xz_stick_cores_service(void) __attribute__((weak));
 /* recorder_ring.c: MASTER REC's memory is ready before the audio thread writes it. message_pool.c: the audio thread's messages
    without the heap's lock. stock_gap.c: dropouts of decks 1/2. */
 extern void xz_message_pool_service(void) __attribute__((weak));
+/* code_pages.c: no page fault for the audio thread on code it has not run before. */
+extern void xz_code_pages_service(void) __attribute__((weak));
 extern void xz_recorder_ring_service(void) __attribute__((weak));
 extern void xz_stock_gap_service(void) __attribute__((weak));
 
@@ -87,7 +89,7 @@ static void *worker(void *p) {
             if(xz_djlink_runtime_service){pthread_mutex_unlock(&s->mutex);xz_djlink_runtime_service();pthread_mutex_lock(&s->mutex);}
             if(xz_crash_record_service&&++s->crash_tick>=10){s->crash_tick=0;pthread_mutex_unlock(&s->mutex);xz_crash_record_service();pthread_mutex_lock(&s->mutex);}
             if(++s->stick_tick>=10){s->stick_tick=0;pthread_mutex_unlock(&s->mutex);if(xz_stick_cores_service)xz_stick_cores_service();
-                if(xz_recorder_ring_service)xz_recorder_ring_service();if(xz_message_pool_service)xz_message_pool_service();if(xz_stock_gap_service)xz_stock_gap_service();pthread_mutex_lock(&s->mutex);}
+                if(xz_recorder_ring_service)xz_recorder_ring_service();if(xz_code_pages_service)xz_code_pages_service();if(xz_message_pool_service)xz_message_pool_service();if(xz_stock_gap_service)xz_stock_gap_service();pthread_mutex_lock(&s->mutex);}
             if(s->disable_dhcp&&!s->queued&&!s->stopping){
                 s->disable_dhcp=0;
                 if(ticket&&v.applied_known){
