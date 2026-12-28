@@ -30,7 +30,9 @@
 #define SEARCH 8192
 /* At 44.1 kHz: <=2.90 ms fades. Decks 1/2 hold a muted mix for as long as the worker can still decode the part
    (after a jump, just after a load, that can take longer than any fixed time: the stick is busy with the tracks). The
-   1.5 s limit is for stems that may never come: a RAM copy that was refused, and decks 3/4, which have no windows. */
+   1.5 s limit is for stems that may never come: a RAM copy that was refused, and on decks 3/4 a track not lined up yet or
+   a store the pool has no room for (they have no windows). Decks 3/4 lined up and with a store hold like decks 1/2: a muted
+   stem came back 1.5 s after a jump there, and only there. */
 #define STARVE_RAMP_FRAMES 128u
 #define STARVE_UNITY_AFTER_MS 1500u
 /* A block this far from the last one is a jump (hot cue, beat jump, search), not play, jog or the time-stretcher. */
@@ -52,6 +54,23 @@ int xz_oc_worker_schedule(void){
     prctl(PR_SET_NAME,"XZStemWorker",0,0,0);
 #endif
     return 0;
+}
+/* This worker's deck plays and is about to run out of stems, or has none: just after a jump. A page takes 6 to 7 ms to
+   decode, and last in line on cores 0 and 2 beside four playing decks it took 250 to 300 ms, nearly all of it waiting for a
+   core (unit, 2026-12-28; the stick was 30 ms of it), so a deck with a stem muted was silent for up to 2.5 s after a jump.
+   Core 3 has the stock audio thread alone, FIFO 99, and is about 60 % idle: until the deck has its seconds the worker runs
+   there, where that thread takes the core from it at any moment. The core has to be said: the kernel's balancer moves no
+   thread this light, and with core 3 merely allowed nothing changed. The caller asks for this once per change. */
+#define HURRY_NICE 0
+static void xz_oc_worker_hurry(int on){
+#if defined(__linux__) && defined(__arm__)
+    cpu_set_t mask;CPU_ZERO(&mask);
+    if(on)CPU_SET(3,&mask);else{CPU_SET(0,&mask);CPU_SET(2,&mask);}
+    setpriority(PRIO_PROCESS,0,on?HURRY_NICE:10);
+    (void)pthread_setaffinity_np(pthread_self(),sizeof(mask),&mask);
+#else
+    (void)on;
+#endif
 }
 struct window { int64_t first; float *pcm[3]; unsigned masks; int access, valid; };
 /* The deck's own audio, as the audio thread sees it, for lining the stems up: blocks of the track at their source
@@ -256,6 +275,8 @@ struct xz_oc_stream {
     int turn; uint32_t turn_ms; /* worker only: holds one of onair_turns; since when it waits for one */
     int out_flag; uint32_t out_ms; /* worker only: counted in onair_out; since when the playhead's part is not built */
     int urgent_flag; /* worker only: counted in stems_urgent */
+    int hurried; /* worker only: it runs on core 3 (xz_oc_worker_hurry) */
+    int store_coming; /* the worker's: lined up and the store has its room, so a part that is missing will be built */
     /* Worker only: the playing deck's check runs, and gives way when the deck has no stems (check_gives_way). When the deck last
        jumped, for taking it up again. */
     int checking; uint32_t jump_ms;
@@ -1803,6 +1824,7 @@ static void *stream_worker(void *context){
         if(gone_serve(s)){
             if(s->onair_flag){__atomic_sub_fetch(&onair_short,1,__ATOMIC_RELAXED);s->onair_flag=0;}
             if(s->critical_flag){__atomic_sub_fetch(&onair_critical,1,__ATOMIC_RELAXED);s->critical_flag=0;}
+            if(s->hurried){s->hurried=0;xz_oc_worker_hurry(0);}
             if(s->out_flag){__atomic_sub_fetch(&onair_out,1,__ATOMIC_RELAXED);s->out_flag=0;}
             turn_give(&s->turn);
             if(s->urgent_flag){__atomic_sub_fetch(&stems_urgent,1,__ATOMIC_RELAXED);s->urgent_flag=0;}
@@ -1928,6 +1950,7 @@ static void *stream_worker(void *context){
                 if(!s->turn_ms)s->turn_ms=now?now:1u;
                 turn_waits=(uint32_t)(now-s->turn_ms)<XZ_OC_ONAIR_OUT_MS;
             }
+            if(on_air_critical!=s->hurried){s->hurried=on_air_critical;xz_oc_worker_hurry(on_air_critical);}
             if(on_air_critical!=s->critical_flag){__atomic_add_fetch(&onair_critical,on_air_critical?1:-1,__ATOMIC_RELAXED);s->critical_flag=on_air_critical;}
         }
         int cue_short=0;
@@ -2022,6 +2045,7 @@ static void *stream_worker(void *context){
         const struct xz_oc_flat *flat=aligned&&!s->flat_failed&&!s->flat_yielding?s->flat:NULL;
         unsigned flat_grant=flat?xz_stem_pool_grant(flat->holder):0;
         int flat_granted=flat&&(s->flat_released||flat_grant>=XZ_OC_FLAT_MIN_GRANT||flat_grant>=flat->segments);
+        if(s->store_coming!=flat_granted)__atomic_store_n(&s->store_coming,flat_granted,__ATOMIC_RELEASE);
         int64_t flat_desired=__atomic_load_n(&s->desired,__ATOMIC_ACQUIRE);
         if(flat&&(s->flat_released||flat_granted||stand_back||
                   xz_oc_flat_covers_toward(flat,flat_desired,s->rate*2u,__atomic_load_n(&s->reverse,__ATOMIC_RELAXED),&flat->need))){
@@ -2098,6 +2122,7 @@ static void *stream_worker(void *context){
     if(s->short_flag){__atomic_sub_fetch(&live_short,1,__ATOMIC_RELAXED);s->short_flag=0;}
     if(s->onair_flag){__atomic_sub_fetch(&onair_short,1,__ATOMIC_RELAXED);s->onair_flag=0;}
     if(s->critical_flag){__atomic_sub_fetch(&onair_critical,1,__ATOMIC_RELAXED);s->critical_flag=0;}
+    if(s->hurried){s->hurried=0;xz_oc_worker_hurry(0);}
     if(s->out_flag){__atomic_sub_fetch(&onair_out,1,__ATOMIC_RELAXED);s->out_flag=0;}
     turn_give(&s->turn);
     if(s->urgent_flag){__atomic_sub_fetch(&stems_urgent,1,__ATOMIC_RELAXED);s->urgent_flag=0;}
@@ -2629,7 +2654,7 @@ size_t xz_oc_stream_mix4_trace(struct xz_oc_stream *s,float *pcm,size_t frames,i
         if(!was_starved||(was_starved==XZ_OC_STARVE_HELD&&!s->live&&!s->owned))s->held_source=old.source;
         uint32_t advance=(prev_pos>=0&&dist>0&&dist<frames)?(uint32_t)dist:(uint32_t)frames;
         s->starve_frames=advance>UINT32_MAX-s->starve_frames?UINT32_MAX:s->starve_frames+advance;
-        int bounded=s->owned||was_starved==XZ_OC_STARVE_UNITY||__atomic_load_n(&s->waiting_ram,__ATOMIC_RELAXED);
+        int bounded=(s->owned&&!__atomic_load_n(&s->store_coming,__ATOMIC_ACQUIRE))||was_starved==XZ_OC_STARVE_UNITY||__atomic_load_n(&s->waiting_ram,__ATOMIC_RELAXED);
         starved=error||s->live||(bounded&&(uint64_t)s->starve_frames*1000>=(uint64_t)s->rate*STARVE_UNITY_AFTER_MS)?
             XZ_OC_STARVE_UNITY:XZ_OC_STARVE_HELD;
         requested=(struct xz_oc_plan){.source=starved==XZ_OC_STARVE_UNITY?1:s->held_source};

@@ -216,7 +216,8 @@ Their stems (`extra_stems.c`) use the same stream and store as above through `xz
   engage keeps its store. (Until 2026-12-27 it stayed PRELOAD, and a deck 1 or 2 that began to use its stems took
   segments from a deck 3 or 4 in the middle of a mix.)
 - With no windows, a block the store does not hold is played with the levels
-  held for up to 1.5 s (quiet, with a stem fully muted), then the whole track. So the store takes the segment after the
+  held (quiet, with a stem fully muted) until its part is built, as on decks 1 and 2. Only on a track that is not lined up
+  yet, or when the pool has no room for its store, does the whole track follow after 1.5 s. So the store takes the segment after the
   playhead without the slide margin (`overcue_flat.h` `next_first`): with the margin a deck reached the last segment of
   a track longer than its grant before the store had taken it. `tests/verify_extra_stems.py` plays a muted deck across
   every segment edge of such a track, forward and in reverse.
