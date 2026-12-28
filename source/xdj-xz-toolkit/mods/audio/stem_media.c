@@ -432,6 +432,27 @@ int xz_stem_media_lossless(const struct xz_stem_media *m) { return m && (m->kind
 int xz_stem_media_aac(const struct xz_stem_media *m) { return m && m->kind == MEDIA_AAC; }
 uint64_t xz_stem_media_source_offset(const struct xz_stem_media *m) { return m ? m->source_at : 0; }
 
+/* A seek near the last read of a FLAC. dr_flac searches the whole file for every place, with probes megabytes apart. On the
+   unit each can be a read of a busy stick, and REV seeks 11 times a second: steps of 50 to 213 ms on 2026-12-28, of which
+   5 ms were work. But a frame is never larger than its samples stored plainly, so the last read's end in the file and the
+   distance in samples say between which bytes the place is. Where that does not hold (a damaged file) the whole file is
+   searched as before. */
+#define FLAC_NEAR_FRAMES (1u << 18)
+static int flac_place(struct xz_stem_media *m, uint64_t target) {
+    drflac *flac = m->decoder.flac;
+    uint64_t at = m->position, blocks = 3u * (uint64_t)flac->maxBlockSizeInPCMFrames;
+    uint64_t away = target < at ? at - target : target - at, frame = (uint64_t)flac->channels * ((flac->bitsPerSample + 7u) / 8u);
+    if (at != UINT64_MAX && at && m->source_at > 1u && blocks && away <= FLAC_NEAR_FRAMES) {
+        /* The file was read up to 4 KiB further than it was decoded. Headers and footers take under 32 bytes a block. */
+        uint64_t end = m->source_at - 1u, before = blocks, after = blocks;
+        if (target < at) before += away; else after += away;
+        before = before * frame + away / 16u + 16384u; after = after * frame + away / 16u + 16384u;
+        /* Twice: the bytes at the lower bound can pass for a frame's header, CRC and all. Not those at another one. */
+        for (unsigned again = 0; again < 2; again++, before += blocks * frame / 2u + 977u)
+            if (drflac_seek_to_pcm_frame_between(flac, target, end > before ? end - before : 0, end + after)) return 1;
+    }
+    return drflac_seek_to_pcm_frame(flac, target);
+}
 static int media_read_uncached(struct xz_stem_media *m, int64_t first, size_t frames, float *out) {
     if (!m || !out || frames > 262144) return -1;
     memset(out, 0, frames * 2 * sizeof(*out));
@@ -446,7 +467,7 @@ static int media_read_uncached(struct xz_stem_media *m, int64_t first, size_t fr
         int ok = 0;
         switch (m->kind) {
         case MEDIA_WAV: ok = drwav_seek_to_pcm_frame(&m->decoder.wav, (uint64_t)first); break;
-        case MEDIA_FLAC: ok = drflac_seek_to_pcm_frame(m->decoder.flac, (uint64_t)first); break;
+        case MEDIA_FLAC: ok = flac_place(m, (uint64_t)first); break;
         case MEDIA_MP3: {
             /* dr_mp3's internal currentPCMFrame includes encoder delay, while
              * read counts and this API use trimmed PCM. Discard a logical delta;

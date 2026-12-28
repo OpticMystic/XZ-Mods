@@ -76,14 +76,16 @@ static int counted_step(void *s, unsigned d, struct xz_stem_media *m, int use) {
     in_step = 1; int r = real_step(s, d, m, use); in_step = 0; return r;
 }
 static atomic_uint lead_count[2], lead_most;
-static _Atomic uint64_t lead_first[2], lead_total[2];
+static _Atomic uint64_t lead_first[2], lead_total[2], lead_low; /* lead_low: the lowest place read, DECK 4 */
 static void lead_seen(unsigned deck, uint64_t from, uint64_t bytes) {
     assert(deck < 2);
     if (!atomic_load(&lead_count[deck])) atomic_store(&lead_first[deck], from);
     if (bytes > atomic_load(&lead_most)) atomic_store(&lead_most, (unsigned)bytes);
+    if (deck && from < atomic_load(&lead_low)) atomic_store(&lead_low, from);
     atomic_fetch_add(&lead_total[deck], bytes); atomic_fetch_add(&lead_count[deck], 1);
 }
 static void lead_reset(void) {
+    atomic_store(&lead_low, UINT64_MAX);
     for (unsigned d = 0; d < 2; d++) { atomic_store(&lead_count[d], 0); atomic_store(&lead_total[d], 0); }
     atomic_store(&lead_most, 0);
 }
@@ -179,6 +181,23 @@ int main(int argc,char **argv) {
         assert(atomic_load(&lead_first[1])==from);
         uint64_t rest=original[1].bytes-from<(1u<<20)?original[1].bytes-from:(1u<<20);
         lead_until(1,rest);for(unsigned i=0;i<300;i++)tick();assert(atomic_load(&lead_total[1])==rest);
+        /* Playing backward from there: the half megabyte before the reader, the nearest piece first and each once; more of it
+           as the reader moves on; nothing after the reader. Cued, it is not led backward. */
+        const uint64_t half=512u<<10,piece=256u<<10,want=from<half?from:half;
+        uint32_t here=(uint32_t)(from>>12)+1u;
+        lead_reset();ops.step(s,1,m[1],0);ops.reading(s,1,here|XZ_RAM_READING_BACK);for(unsigned i=0;i<600;i++)tick();
+        assert(!atomic_load(&lead_count[1]));
+        ops.step(s,1,m[1],1);lead_until(1,want);for(unsigned i=0;i<600;i++)tick();
+        assert(atomic_load(&lead_total[1])==want&&atomic_load(&lead_low)==from-want);
+        assert(atomic_load(&lead_first[1])+(want<piece?want:piece)==from);
+        if(from>half+65536u){
+            lead_reset();ops.reading(s,1,(here-16u)|XZ_RAM_READING_BACK);lead_until(1,65536u);for(unsigned i=0;i<600;i++)tick();
+            assert(atomic_load(&lead_total[1])==65536u&&atomic_load(&lead_low)==from-half-65536u);
+        }
+        lead_reset();ops.reading(s,1,here);for(unsigned i=0;i<600;i++)tick();
+        assert(!atomic_load(&lead_count[1]));                            /* forward again: all of it was read before */
+        ops.retire(s,1,m[1]);m[1]=xz_stem_media_open(argv[3],untrimmed);assert(m[1]); /* as the parts below expect it */
+        ops.bind(s,1,m[1],1,42,11,argv[3],XZ_RAM_CUES|XZ_RAM_WAVE|XZ_RAM_GRID);
     }
     ops.step(s,0,m[0],0);xz_ram_extra_lead_probe=NULL;
     /* New load attempt invalidates old requests, even the same track ID. */

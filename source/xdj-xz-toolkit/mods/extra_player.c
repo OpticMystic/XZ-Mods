@@ -5556,7 +5556,7 @@ void xz_xp_step(struct xz_xp_players *p, int index) {
   uint64_t at=xz_stem_media_source_offset(d->r->media);
   uint32_t unit=at?(uint32_t)((at-1u)>>12)+1u:0u;
   if(d->r->slot>=0)unit=d->preread.slot[d->r->slot].resume; /* playing a decoded cue point: where its reader goes on */
-  p->ram.reading(p->ram.context,(unsigned)index,unit);
+  p->ram.reading(p->ram.context,(unsigned)index,unit&&d->state==XZ_XP_PLAYING&&reversed(d)?unit|XZ_RAM_READING_BACK:unit);
  }
  if(p->ram.step&&d->r->media&&p->ram.step(p->ram.context,(unsigned)index,d->r->media,
     XZ_RAM_STEP_LOADED|(streaming(d->state)?XZ_RAM_STEP_PLAYING:0))<0){

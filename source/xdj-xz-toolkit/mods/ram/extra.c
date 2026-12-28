@@ -78,12 +78,15 @@ struct xz_ram_extra {
  *    that waits cued has it read again every few seconds, in case the kernel dropped it meanwhile. It reads the stretch and throws it away. It opens the file for that moment only:
  *    no descriptor stays on the stick, and nothing is read once the stick is going (gone) or the copy is
  *    attached.
+ *  - A deck that plays backward (REV) reads its file in small steps toward the start, where the kernel reads nothing
+ *    ahead by itself. It is led there: the half megabyte before its reader, the nearest piece first.
  *  - The copy takes the pieces at the reader's place first (ram/cache.h, wanted and lead) and keeps those coming
  *    even while another deck loads, so what was led is in RAM soonest and is read from the stick once.
  * The copy is asked for as soon as a track is loaded, not at the first PLAY, so a track that was cued for a few
  * seconds plays from RAM from its first sample. The reader's place is the decoder's real file offset
  * (xz_stem_media_source_offset), exact for every format. */
 #define LEAD_BYTES (1u << 20)
+#define LEAD_BACK_BYTES (512u << 10)
 #define LEAD_PASS (256u << 10)
 #define LEAD_EVERY_MS 100u
 #define LEAD_AGAIN_PASSES 32u /* a cued deck: about every eight seconds at the idle pace of 250 ms */
@@ -120,6 +123,8 @@ static int lead(struct xz_ram_extra *p) {
         char path[sizeof(((struct session *)0)->path)];
         uint64_t from = 0, to = 0; int wanted = 0;
         uint32_t unit = __atomic_load_n(&p->reading[deck], __ATOMIC_RELAXED);
+        int back = (unit & XZ_RAM_READING_BACK) != 0;
+        unit &= ~XZ_RAM_READING_BACK;
         pthread_mutex_lock(&p->lock);
         struct session *s = p->deck[deck];
         if (s && !s->attached && !s->gone && !s->retired && !s->failed && s->original.bytes && current(s)) {
@@ -131,10 +136,13 @@ static int lead(struct xz_ram_extra *p) {
             else if (s->lead_known && s->lead_to >= end && ++s->lead_idle >= LEAD_AGAIN_PASSES) s->lead_known = 0;
             /* Start again at the reader after a jump, or when it has run past what was read for it. */
             if (!s->lead_known || at < s->lead_from || at > s->lead_to) { s->lead_known = 1; s->lead_idle = 0; s->lead_from = s->lead_to = at; }
+            uint64_t low = at > LEAD_BACK_BYTES ? at - LEAD_BACK_BYTES : 0;
+            back = back && sounding;
             if (sounding || s->lead_to < end) leading = 1;
-            if (s->lead_to < end) {
-                from = s->lead_to; to = end - from > LEAD_PASS ? from + LEAD_PASS : end;
-                s->lead_to = to; memcpy(path, s->path, sizeof(path)); wanted = 1; /* the same size; terminated */
+            if (back ? s->lead_from > low : s->lead_to < end) {
+                if (back) { to = s->lead_from; from = to - low > LEAD_PASS ? to - LEAD_PASS : low; s->lead_from = from; }
+                else { from = s->lead_to; to = end - from > LEAD_PASS ? from + LEAD_PASS : end; s->lead_to = to; }
+                memcpy(path, s->path, sizeof(path)); wanted = 1; /* the same size; terminated */
                 p->lead_busy = 1; p->lead_source = s->status.key.source;
                 memcpy(p->lead_path, s->path, sizeof(p->lead_path));
             }
@@ -176,7 +184,7 @@ static void reading(void *context, unsigned deck, uint32_t unit) {
 /* The copy's view of the reader (ram/cache.h): where it reads, and how far ahead it must not wait. */
 static uint32_t copy_wanted(void *context) {
     struct session *s = context;
-    uint32_t unit = __atomic_load_n(&s->owner->reading[s->index], __ATOMIC_RELAXED);
+    uint32_t unit = __atomic_load_n(&s->owner->reading[s->index], __ATOMIC_RELAXED) & ~XZ_RAM_READING_BACK;
     return unit && unit - 1u < (UINT32_MAX >> 12) ? (unit - 1u) << 12 : UINT32_MAX;
 }
 static uint32_t copy_lead(void *context) {

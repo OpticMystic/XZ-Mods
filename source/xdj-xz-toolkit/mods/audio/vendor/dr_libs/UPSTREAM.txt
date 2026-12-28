@@ -8,3 +8,4 @@ dr_mp3.h, 2026-12-27: drmp3_scan(), drmp3_scan_seek_points() and drmp3_scan_free
 from one pass over the file (upstream takes three), and init seeks over an ID3v2 tag instead of reading it.
 dr_flac.h, 2026-12-28: a frame header is checked by its CRC before its bit depth, and a block size of 65536 is passed over. A
 seek probe that met such bytes inside a frame was answered like the end of the stream (audio/tests/verify_flac_seek.py).
+drflac_seek_to_pcm_frame_between() is new: the binary search between two bytes the caller knows.

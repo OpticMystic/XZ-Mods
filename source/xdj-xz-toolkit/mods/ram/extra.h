@@ -21,11 +21,12 @@ struct xz_ram_player_service {
     /* Where the deck's reader is in its file, from the deck's worker on every pass: the offset its last read
      * of the source ended at, in 4 KiB units, plus one (0: not known). One atomic store, nothing else. While the
      * track still plays from the stick the service keeps the megabyte after that place read ahead (ram/extra.c,
-     * "Leading"). */
+     * "Leading"), or with XZ_RAM_READING_BACK the half megabyte before it: the deck plays backward. */
     void (*reading)(void *, unsigned, uint32_t);
     /* 1 while any background worker still holds or is closing a stick descriptor on slot (1/2, 0 stick-only) or stick. */
     int (*busy)(void *, unsigned, const char *);
 };
+#define XZ_RAM_READING_BACK 0x80000000u /* a unit is 4 KiB: no file on these sticks comes near it */
 #define XZ_RAM_STEP_PLAYING 1 /* the deck is sounding: what it reads next must not wait for another deck's load */
 #define XZ_RAM_STEP_LOADED 2  /* a track is on the deck */
 /* Test probe, NULL in the runtime: called for every stretch the worker reads ahead by itself. */

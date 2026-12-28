@@ -78,4 +78,14 @@ with tempfile.TemporaryDirectory(prefix='xz-flac-seek-') as folder:
     print('as it was:', old.stdout.strip())
     if old.returncode == 0:
         raise SystemExit('FAIL the check of the bit depth before the CRC was not noticed')
-    print('PASS FLAC seeks: false frame headers are passed over; the old order of the checks fails')
+    path.write_bytes(text.encode())
+    media = folder / 'tree/audio/stem_media.c'
+    near = 'if (drflac_seek_to_pcm_frame_between('
+    plain = media.read_bytes().decode()
+    assert plain.count(near) == 1
+    media.write_bytes(plain.replace(near, 'if (0 && drflac_seek_to_pcm_frame_between(').encode())
+    far = run('far', folder / 'tree/audio')
+    print('searching the whole file:', far.stdout.strip())
+    if far.returncode == 0:
+        raise SystemExit('FAIL REV searches the whole file for every tile, and nothing noticed')
+    print('PASS FLAC seeks: false frame headers are passed over, REV stays in one place of the file; both old ways fail')

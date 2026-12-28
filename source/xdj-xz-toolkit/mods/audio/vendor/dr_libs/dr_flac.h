@@ -998,6 +998,12 @@ Return Value
 */
 DRFLAC_API drflac_bool32 drflac_seek_to_pcm_frame(drflac* pFlac, drflac_uint64 pcmFrameIndex);
 
+/*
+XZ local patch: the same for a caller that knows between which bytes of the file the frame starts. Reads nothing before byteLo and little
+after byteHi. When it returns false the bounds were wrong or the stream is damaged: the position is unknown, seek with the function above.
+*/
+DRFLAC_API drflac_bool32 drflac_seek_to_pcm_frame_between(drflac* pFlac, drflac_uint64 pcmFrameIndex, drflac_uint64 byteLo, drflac_uint64 byteHi);
+
 
 
 #ifndef DR_FLAC_NO_STDIO
@@ -11785,6 +11791,38 @@ DRFLAC_API drflac_uint64 drflac_read_pcm_frames_f32(drflac* pFlac, drflac_uint64
     return framesRead;
 }
 
+
+/* XZ local patch: see the declaration. */
+DRFLAC_API drflac_bool32 drflac_seek_to_pcm_frame_between(drflac* pFlac, drflac_uint64 pcmFrameIndex, drflac_uint64 byteLo, drflac_uint64 byteHi)
+{
+#if !defined(DR_FLAC_NO_CRC)
+    if (pFlac == NULL || pFlac->firstFLACFramePosInBytes == 0 || pcmFrameIndex >= pFlac->totalPCMFrameCount || byteHi <= byteLo) {
+        return DRFLAC_FALSE;
+    }
+#ifndef DR_FLAC_NO_OGG
+    if (pFlac->container == drflac_container_ogg) {
+        return DRFLAC_FALSE;
+    }
+#endif
+    if (byteLo < pFlac->firstFLACFramePosInBytes) {
+        byteLo = pFlac->firstFLACFramePosInBytes;
+    }
+
+    DRFLAC_ZERO_MEMORY(&pFlac->currentFLACFrame, sizeof(pFlac->currentFLACFrame));
+    if (byteHi > byteLo && drflac__seek_to_byte(&pFlac->bs, byteLo) &&
+        drflac__read_next_flac_frame_header(&pFlac->bs, pFlac->bitsPerSample, &pFlac->currentFLACFrame.header)) {
+        drflac__get_pcm_frame_range_of_current_flac_frame(pFlac, &pFlac->currentPCMFrame, NULL);
+        if (pFlac->currentPCMFrame <= pcmFrameIndex && drflac__seek_to_pcm_frame__binary_search_internal(pFlac, pcmFrameIndex, byteLo, byteHi)) {
+            pFlac->currentPCMFrame = pcmFrameIndex;
+            return DRFLAC_TRUE;
+        }
+    }
+    drflac__seek_to_first_frame(pFlac);
+#else
+    (void)pFlac; (void)pcmFrameIndex; (void)byteLo; (void)byteHi;
+#endif
+    return DRFLAC_FALSE;
+}
 
 DRFLAC_API drflac_bool32 drflac_seek_to_pcm_frame(drflac* pFlac, drflac_uint64 pcmFrameIndex)
 {
