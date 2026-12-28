@@ -2,13 +2,15 @@
 /* Runs the player's own MASTER REC (firmware 1.26: mixerengine::WavWriter with its thread and Compressor) inside the real
  * rbp under qemu-arm, with the unit's libraries. Not built by build.py. Set up as tests/stock_load_harness.c says, then
  *   zig cc -target arm-linux-gnueabi.2.13 -mcpu=cortex_a9 -O1 -shared -fPIC -o /r/rec.so tests/stock_rec_harness.c \
- *       rec_rescue.c -I. -ldl -lpthread -lm -Wl,-T,xz-relocations.ld
+ *       rec_rescue.c rec_flush.c -I. -ldl -lpthread -lm -Wl,-T,xz-relocations.ld
  *   chroot /r /bin/sh -c "LD_PRELOAD=/rec.so /rbp FOLDER SECONDS SPLIT_SECONDS [REALTIME [STALL_AFTER_WRITES STALL_MS]]"
  * It records a sawtooth of SECONDS into FOLDER (as fast as the recorder takes it, or at the speed of audio with
  * REALTIME 1), with a new file every SPLIT_SECONDS (0: the player's own three hours), and prints every word the
  * recorder says to its listener: 2 started, 3 stopped, 4 new file, -2 no room left, -4 a write failed.
  * H_KILL=1 ends the process by a kill while it records, which leaves RECTMP.WAV as a power cut does (as far as the
  * player goes). H_FIX=1 starts rec_rescue.c first. tests/stock_rec_check.py FOLDER reads the files back.
+ * H_FLUSH_MS=n flushes the file being recorded every n ms with rec_flush.c (40 s at the speed of audio with a new
+ * file every 15 s and H_FLUSH_MS=200: about 198 flushes, no error, the three files follow each other without a gap).
  * The rescue: H_KILL=1 for 12 s, then again without H_KILL: with H_FIX=0 only the new REC001.WAV is left, with H_FIX=1
  * also RECOVERED01.WAV with the 12 s. */
 #define _GNU_SOURCE
@@ -60,6 +62,14 @@ int xz_hook_arm(uint32_t address,const unsigned char expected[8],void *replaceme
   uintptr_t page=address&~(uintptr_t)4095;if(mprotect((void*)page,8192,PROT_READ|PROT_WRITE|PROT_EXEC))return -1;
   uint32_t patch[2]={0xe51ff004,(uint32_t)(uintptr_t)replacement};*original=tr;memcpy((void*)(uintptr_t)address,patch,8);
   __builtin___clear_cache((char*)(uintptr_t)address,(char*)(uintptr_t)address+8);return 0;}
+/* rec_flush.c against the running recorder: the file is flushed every H_FLUSH_MS, as its thread does every 10 s. */
+extern int xz_rec_flush_file(const char *path);
+static char flush_path[512];static volatile int flush_stop,flushes,flush_errors,flush_longest_us;
+static void *flush_loop(void *x){int ms=atoi((const char*)x);
+  while(!flush_stop){usleep((useconds_t)ms*1000);double b=now();int r=xz_rec_flush_file(flush_path);int us=(int)((now()-b)*1e6);
+    if(r&&r!=-ENOENT&&!flush_errors)LOG("first flush error %d on %s",r,flush_path);
+    if(r&&r!=-ENOENT)flush_errors++;else if(!r)flushes++;if(us>flush_longest_us)flush_longest_us=us;}
+  return NULL;}
 static void on_alarm(int s){(void)s;static const char m[]="VERDICT harness timeout\n";if(write(2,m,sizeof m-1)){}_exit(12);}
 static int test_main(int argc,char **argv,char **envp){(void)envp;
   setvbuf(stderr,NULL,_IOLBF,0);t0=now();signal(SIGALRM,on_alarm);
@@ -81,6 +91,7 @@ static int test_main(int argc,char **argv,char **envp){(void)envp;
   post(0);usleep(300000);
   LOG("after prepare: state %u can record %u error %u file number %u, free %llu",w(0x98),W[0x95],W[0x135],w(0xa8),(unsigned long long)w(0xb8)|((unsigned long long)w(0xbc)<<32));
   post(1);usleep(300000);
+  if(getenv("H_FLUSH_MS")){pthread_t ft;snprintf(flush_path,sizeof flush_path,"%s/RECTMP.WAV",argv[1]);pthread_create(&ft,NULL,flush_loop,getenv("H_FLUSH_MS"));}
   LOG("after start: recording %u state %u",W[0x94],w(0x98));
   if(!W[0x94]){LOG("VERDICT did not start");_exit(3);}
   /* the audio thread: 64 frames at a time; a sawtooth that never repeats within a file, well below the limiter */
@@ -94,6 +105,7 @@ static int test_main(int argc,char **argv,char **envp){(void)envp;
     else{uint32_t backlog;memcpy(&backlog,(void*)(uintptr_t)(compressor+16),4);if(backlog>200000u)usleep(2000);}
   }
   LOG("fed %llu frames (%.1f s of audio) in %.1f s; recording %u",(unsigned long long)frame,frame/44100.0,now()-begin,W[0x94]);
+  if(getenv("H_FLUSH_MS")){flush_stop=1;LOG("flushed %d times while it recorded, %d errors, the longest %d us",flushes,flush_errors,flush_longest_us);}
   if(getenv("H_KILL")){LOG("VERDICT killed while recording (power loss as far as the player goes)");kill(getpid(),SIGKILL);}
   if(W[0x94]){post(2);for(int i=0;i<1000&&last_code!=3&&last_code>-1;i++)usleep(10000);}
   usleep(300000);

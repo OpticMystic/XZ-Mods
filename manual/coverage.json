@@ -748,6 +748,11 @@
    "why": "the Windows notification for a report from the XZ"
   },
   {
+   "path": "source/xdj-xz-toolkit/mods/rec_flush.c",
+   "chapter": "extras",
+   "why": "how much of a recording's end a power cut can take: the recording is made safe on the stick every ten seconds"
+  },
+  {
    "path": "source/xdj-xz-toolkit/mods/rec_rescue.c",
    "chapter": "extras",
    "why": "a recording cut off by a power cut or a restart is saved as RECOVEREDnn.WAV when REC is pressed again, with a notice"
