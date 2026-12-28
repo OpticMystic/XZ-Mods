@@ -332,12 +332,12 @@ int main(int argc, char **argv) {
  xz_settings_default(&cfg);
  assert((cfg.hidden_parts & XZ_HIDE_ARTWORK) == 0);
  cfg.hidden_parts = XZ_HIDDEN_PARTS_MAX;
- assert(cfg.hidden_parts == 63);
+ assert(cfg.hidden_parts == XZ_HIDDEN_PARTS_MAX);
  char serialized[1024];
  int nbytes = xz_settings_format(&cfg, serialized, sizeof(serialized));
  assert(nbytes > 0 && nbytes < 1023);
  struct xz_settings parsed;
- assert(xz_settings_parse(serialized, &parsed) == 0 && parsed.hidden_parts == 63);
+ assert(xz_settings_parse(serialized, &parsed) == 0 && parsed.hidden_parts == XZ_HIDDEN_PARTS_MAX);
 
  struct xz_shell u;
  xz_shell_init(&u);

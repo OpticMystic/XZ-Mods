@@ -35,11 +35,13 @@ static void model(struct xz_shell_model *m, enum xz_shell_stem_layout layout) {
  m->stems_known=1;m->stems_on=layout!=XZ_SHELL_STEMS_HIDDEN;m->stem_layout_known=1;m->stem_layout=layout;
  for(int d=0;d<4;d++)stems(m,d,d<2);
 }
+static struct xz_shell_rect lane_of(const struct xz_shell_model *m, int d) { return xz_shell_play_rect(m,XZ_SHELL_R_LANE,d); }
 /* The runtime's half (ui_runtime.c XZ_UI_STEMS_OVERLAY with XZ_UI_STEMS_BUTTON): one press of STEMS. */
 static enum xz_stems_press press(const struct xz_shell *u, struct xz_shell_model *m) {
- enum xz_stems_press p=xz_stems_press(1,sh_play_four(u,m),m->four_stems_hidden);
- if(p==XZ_STEMS_PRESS_SHOW)m->four_stems_hidden=0;
- else if(p==XZ_STEMS_PRESS_HIDE)m->four_stems_hidden=1;
+ enum xz_stems_press p=xz_stems_press(1,sh_play_four(u,m),m->four_stems_hidden,m->four_stems_lanes);
+ if(p==XZ_STEMS_PRESS_PANEL)m->four_stems_hidden=m->four_stems_lanes=0;
+ else if(p==XZ_STEMS_PRESS_LANES){m->four_stems_hidden=0;m->four_stems_lanes=1;}
+ else if(p==XZ_STEMS_PRESS_HIDE){m->four_stems_hidden=1;m->four_stems_lanes=0;}
  else if(p==XZ_STEMS_PRESS_STEP){
   int at=0;while(at<XZ_SHELL_STEM_LAYOUTS&&xz_shell_stem_cycle[at]!=m->stem_layout)at++;
   m->stem_layout=xz_shell_stem_cycle[(at+1)%XZ_SHELL_STEM_LAYOUTS];
@@ -73,13 +75,24 @@ static void test_one_press_each(void) {
   assert(xz_shell_input(&u,&m,&(struct xz_shell_event){XZ_SHELL_TOUCH_DOWN,XZ_SHELL_STEMS_X+10,10,0,0,-1},out)==1&&
    out[0].kind==XZ_SHELL_ACT_TOGGLE_STEMS);
   xz_shell_input(&u,&m,&(struct xz_shell_event){XZ_SHELL_TOUCH_UP,XZ_SHELL_STEMS_X+10,10,0,0,-1},out);
-  /* One press: every stem button gone, the layout untouched, STEMS dark. */
+  /* One press: a row on the waveform of each deck with stems, all of them at once, and no panel. */
+  assert(press(&u,&m)==XZ_STEMS_PRESS_LANES&&!strcmp(xz_stems_press_notice(XZ_STEMS_PRESS_LANES),"STEM BUTTONS ON EACH WAVEFORM"));
+  assert(xz_shell_stem_panel(&m).h==0&&m.stem_layout==(enum xz_shell_stem_layout)layout);
+  for(int d=0;d<4;d++){
+   struct xz_shell_rect row=xz_shell_stem_row(&m,d),lane=lane_of(&m,d);
+   assert(xz_shell_stem_tab(&m,d).h==0&&(row.h>0)==(d<2)&&lane.h==76);
+   if(d>=2)continue;
+   assert(row.y>=lane.y&&row.y+row.h<=lane.y+lane.h);
+   for(int s=0;s<3;s++){struct xz_shell_rect b=xz_shell_stem_button(&u,&m,d,s);assert(b.h>=row.h&&b.w>=44&&b.y+b.h>row.y);}
+  }
+  render(&u,&m,pixels);assert(header_lit(pixels)&&!header_marks(pixels));
+  /* The next: every stem button gone, the layout untouched, STEMS dark. */
   assert(press(&u,&m)==XZ_STEMS_PRESS_HIDE&&!strcmp(xz_stems_press_notice(XZ_STEMS_PRESS_HIDE),"STEM BUTTONS HIDDEN"));
   assert(decks_with(&m)==0&&xz_shell_stem_panel(&m).h==0&&m.stem_layout==(enum xz_shell_stem_layout)layout);
   for(int d=0;d<4;d++)for(int s=0;s<3;s++)assert(xz_shell_stem_button(&u,&m,d,s).h==0);
   render(&u,&m,pixels);assert(!header_lit(pixels)&&!header_marks(pixels));
-  /* The next press: back, as they were. */
-  assert(press(&u,&m)==XZ_STEMS_PRESS_SHOW&&!strcmp(xz_stems_press_notice(XZ_STEMS_PRESS_SHOW),"STEM BUTTONS SHOWN"));
+  /* The next press: the panel again. */
+  assert(press(&u,&m)==XZ_STEMS_PRESS_PANEL&&!strcmp(xz_stems_press_notice(XZ_STEMS_PRESS_PANEL),"STEM BUTTONS IN ONE PANEL"));
   assert(decks_with(&m)==2&&m.stem_layout==(enum xz_shell_stem_layout)layout);
   render(&u,&m,pixels);assert(header_lit(pixels));
  }
@@ -89,12 +102,45 @@ static void test_one_press_each(void) {
  struct xz_shell_model view;xz_shell_play_projection(&u,&m,&view);
  /* ... whose lanes hold the connection card, so the stems keep their half rows there. */
  assert(sh_play_four(&u,&m)&&view.play_view_count==4&&view.play_placeholders&&xz_shell_stem_row(&view,1).h==24&&!xz_shell_stem_panel(&view).h);
- assert(press(&u,&m)==XZ_STEMS_PRESS_HIDE);
+ assert(press(&u,&m)==XZ_STEMS_PRESS_LANES&&press(&u,&m)==XZ_STEMS_PRESS_HIDE);
  xz_shell_play_projection(&u,&m,&view);assert(xz_shell_stem_row(&view,1).h==0);
- puts("PASS four-lane STEMS: one press hides every stem button, one shows them; layout untouched; lamp follows, no marks");
+ puts("PASS four-lane STEMS: panel, a row on each waveform, hidden, one press each; layout untouched; lamp follows, no marks");
 }
 
-static struct xz_shell_rect lane_of(const struct xz_shell_model *m, int d) { return xz_shell_play_rect(m,XZ_SHELL_R_LANE,d); }
+/* The rows on the waveforms: every deck's buttons answer at once, with three and with four stems and BYPASS; no two
+   controls share a pixel; a tap mutes the stem of the deck it stands on and a slide sets its level. */
+static size_t touch(struct xz_shell *u, const struct xz_shell_model *m, enum xz_shell_event_kind kind, int x, int y);
+static void faders(struct xz_shell_model *m, int bypass, int count_);
+static void test_lane_rows(void) {
+ for(int n=3;n<=4;n++)for(int order=0;order<2;order++){
+  struct xz_shell u;xz_shell_init(&u);
+  struct xz_shell_model m;faders(&m,1,n);m.wave_order=order;m.four_stems_lanes=1;
+  assert(!xz_shell_stem_panel(&m).h);
+  for(int d=0;d<4;d++){
+   struct xz_shell_rect lane=lane_of(&m,d);
+   for(int s=0;s<=n;s++){
+    struct xz_shell_rect b=s<n?xz_shell_stem_button(&u,&m,d,s):xz_shell_bypass_button(&u,&m,d);
+    assert(b.h>=24&&b.w>=44&&b.y+b.h<=lane.y+lane.h+2);
+    for(int e=0;e<4;e++)for(int t=0;t<=n;t++){
+     if(e==d&&t==s)continue;
+     struct xz_shell_rect o=t<n?xz_shell_stem_button(&u,&m,e,t):xz_shell_bypass_button(&u,&m,e);
+     assert(b.x+b.w<=o.x||o.x+o.w<=b.x||b.y+b.h<=o.y||o.y+o.h<=b.y);
+    }
+    int x=b.x+b.w/2,y=b.y+b.h-6;
+    size_t got=touch(&u,&m,XZ_SHELL_TOUCH_DOWN,x,y);
+    if(!got)got=touch(&u,&m,XZ_SHELL_TOUCH_UP,x,y);else{struct xz_shell_action first=out[0];touch(&u,&m,XZ_SHELL_TOUCH_UP,x,y);out[0]=first;}
+    assert(got==1&&out[0].deck==d&&(s==n?out[0].kind==XZ_SHELL_ACT_STEM_BYPASS:out[0].kind==XZ_SHELL_ACT_STEM_MUTE));
+   }
+  }
+  render(&u,&m,pixels);
+  /* Each stem keeps its place from left to right when STEMS steps between the rows and the panel. */
+  for(int s=0;s<n;s++)for(int t=0;t<n;t++){
+   m.four_stems_lanes=1;int rows=xz_shell_stem_button(&u,&m,u.deck,s).x<xz_shell_stem_button(&u,&m,u.deck,t).x;
+   m.four_stems_lanes=0;assert(rows==(xz_shell_stem_button(&u,&m,u.deck,s).x<xz_shell_stem_button(&u,&m,u.deck,t).x));
+  }
+ }
+ puts("PASS stem rows on four waveforms: 3 and 4 stems and BYPASS on every deck, each touch reaches its own deck");
+}
 static void test_no_stems(void) {
  struct xz_shell u;xz_shell_init(&u);
  struct xz_shell_model m;
@@ -352,7 +398,7 @@ int main(void) {
  test_two_decks_unchanged();
  test_flush();
  test_stem_waves();
- test_tabs();test_tab_order();
+ test_tabs();test_tab_order();test_lane_rows();
  test_dots();
  test_panel_faders();
  return 0;

@@ -1931,15 +1931,18 @@ static void apply(void *context, const struct xz_ui_action *actions, size_t coun
             xz_native_touch_visible(&touch,0); __atomic_store_n(&visible,0,__ATOMIC_RELEASE);
             break;
         case XZ_UI_STEMS_OVERLAY:
-            /* The STEMS button in a 4 DECKS view shows or hides the stem buttons, one press each; the 2 DECKS
-               layout stays as it is (wave_viewport.h xz_stems_press). */
+            /* The STEMS button in a 4 DECKS view steps the stem buttons' place: panel, each waveform, hidden; the
+               2 DECKS layout stays as it is (wave_viewport.h xz_stems_press). */
             if(a->index==XZ_UI_STEMS_BUTTON){
                 enum xz_stems_press press=xz_stems_press(model.ui_interface==XZ_UI_INTERFACE_MODERN,
-                    xz_deck_layout_get()!=XZ_LAYOUT_TWO,(modern_display.hidden_parts&XZ_HIDE_FOUR_STEMS)!=0);
+                    xz_deck_layout_get()!=XZ_LAYOUT_TWO,(modern_display.hidden_parts&XZ_HIDE_FOUR_STEMS)!=0,
+                    (modern_display.hidden_parts&XZ_FOUR_STEMS_LANES)!=0);
                 if(press!=XZ_STEMS_PRESS_STEP){
-                    if(press==XZ_STEMS_PRESS_SHOW)modern_display.hidden_parts&=~XZ_HIDE_FOUR_STEMS;
-                    else if(press==XZ_STEMS_PRESS_HIDE)modern_display.hidden_parts|=XZ_HIDE_FOUR_STEMS;
-                    stems_notice_locked(press==XZ_STEMS_PRESS_SHOW&&!requested_stems&&!pc_present?
+                    int shows=press==XZ_STEMS_PRESS_PANEL||press==XZ_STEMS_PRESS_LANES;
+                    if(shows||press==XZ_STEMS_PRESS_HIDE)modern_display.hidden_parts=
+                        (modern_display.hidden_parts&~(XZ_HIDE_FOUR_STEMS|XZ_FOUR_STEMS_LANES))|
+                        (press==XZ_STEMS_PRESS_HIDE?XZ_HIDE_FOUR_STEMS:press==XZ_STEMS_PRESS_LANES?XZ_FOUR_STEMS_LANES:0);
+                    stems_notice_locked(shows&&!requested_stems&&!pc_present?
                         "STEM ROWS SHOW ONCE STEMS ARE ON IN MODS":xz_stems_press_notice(press));
                     xz_native_skin_request_repaint();
                     break;

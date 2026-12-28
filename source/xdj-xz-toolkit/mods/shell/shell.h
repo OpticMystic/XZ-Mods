@@ -405,6 +405,7 @@ struct xz_shell_model {
  int four_stems_hidden;              /* a 4 DECKS view hides its stem buttons (settings hidden_parts
                                         XZ_HIDE_FOUR_STEMS): there the header STEMS button asks the runtime to show
                                         or hide them, one press each, and stem_layout does not apply */
+ int four_stems_lanes;               /* there they stand on each deck's waveform, not in the panel (XZ_FOUR_STEMS_LANES) */
  const char *notice;                 /* one short caps sentence, e.g. "DECK 1 DID NOT LOAD THE TRACK"; NULL = none */
  uint32_t notice_at_ms;              /* clock_ms when it was raised; shown while clock_ms - notice_at_ms < XZ_SHELL_NOTICE_MS */
  uint32_t clock_ms;                  /* animation and playhead extrapolation */
@@ -738,7 +739,7 @@ struct xz_shell_rect xz_shell_play_rect(const struct xz_shell_model *, enum xz_s
    buttons show (its track has stems) and only while four_stems_hidden is clear; a deck without one keeps
    its whole lane, and GRID edit takes the active deck's row while it shows. */
 struct xz_shell_rect xz_shell_stem_row(const struct xz_shell_model *, int deck);
-/* 4 DECKS, while the STEMS button shows the stems and a deck has any: the four waveforms stand flush, with no row
+/* 4 DECKS, while the STEMS button has the stems in the panel (not four_stems_lanes) and a deck has any: the four waveforms stand flush, with no row
    between them, so their beat grids run straight down through all four; each deck's column carries a dot per stem
    (V I B D); and one panel between the waveforms and the strips holds the shown deck's stems as large faders, BYPASS, and
    a D1-D4 tab per deck, in the order of the lanes (1 2 3 4, or 3 1 2 4). No deck has a stem row then (xz_shell_stem_row is empty). Zero size: no panel. With DECK 3 and 4

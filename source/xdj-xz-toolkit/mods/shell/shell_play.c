@@ -200,7 +200,7 @@ static int stem_row_full(int layout) { return layout==XZ_SHELL_STEMS_BELOW_FULL|
 static int stem_buttons(const struct xz_shell_model *m, int deck);
 static int live_note_level(const struct xz_shell_deck *d);
 static int panel_wanted(const struct xz_shell_model *m) {
- if(!m||m->play_placeholders)return 0;
+ if(!m||m->play_placeholders||(m->four_stems_lanes&&!m->four_stems_hidden))return 0;
  for(int d=0;d<4;d++)if(live_note_level(&m->deck[d])||(!m->four_stems_hidden&&stem_buttons(m,d)))return 1;
  return 0;
 }
@@ -1384,12 +1384,14 @@ static int panel_stem(const struct xz_shell_model *m, int stems, int slot) {
  }
  return -1;
 }
-/* The stem of a deck's button slot, and back. */
+/* The stem of a deck's button slot, and back. Both places of the 4 DECKS view, the panel and the rows on the waveforms,
+   keep one order; 2 DECKS keeps the pads'. */
+static int four_order(const struct xz_shell_model *m) { return sh_play_deck_count(m)==4; }
 static int slot_stem(const struct xz_shell_model *m, int deck, int slot) {
- return is_panel(m)?panel_stem(m,sh_stem_count(&m->deck[deck]),slot):stem_at(m,slot);
+ return four_order(m)?panel_stem(m,sh_stem_count(&m->deck[deck]),slot):stem_at(m,slot);
 }
 static int stem_slot_of(const struct xz_shell_model *m,int deck,int stem){
- if(is_panel(m)){for(int slot=0;slot<4;slot++)if(slot_stem(m,deck,slot)==stem)return slot;return -1;}
+ if(four_order(m)){for(int slot=0;slot<4;slot++)if(slot_stem(m,deck,slot)==stem)return slot;return -1;}
  if(stem==XZ_STEM_BASS)return BASS_SLOT;
  for(int slot=0;slot<3;slot++)if(stem_at(m,slot)==stem)return slot;
  return -1;

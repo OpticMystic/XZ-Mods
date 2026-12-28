@@ -55,6 +55,7 @@ static int valid(const struct xz_settings *s) {
 #define FIELDS 64
 #define READOUTS_OPT_IN_FIELD 63
 #define MODERN_COLUMNS_FIELD 56
+#define HIDDEN_PARTS_FIELD 55 /* seven bits: up to three digits */
 #define BAND_COLORS_BLOCK 47
 #define MODERN_DISPLAY_BLOCK 50
 #define BROWSE_PREVIEW_BLOCK 46
@@ -112,7 +113,7 @@ int xz_settings_parse_present(const char *text, struct xz_settings *out, unsigne
             if (!value) return -1;
             value = value*10 + *text++ - '0';
         }
-        if(i==MODERN_COLUMNS_FIELD)for(int digit=2;digit<4&&*text>='0'&&*text<='9';digit++)value=value*10+*text++-'0';
+        if(i==MODERN_COLUMNS_FIELD||i==HIDDEN_PARTS_FIELD)for(int digit=2;digit<(i==HIDDEN_PARTS_FIELD?3:4)&&*text>='0'&&*text<='9';digit++)value=value*10+*text++-'0';
         if (*text++ != '\n') return -1;
         *values[i] = value;
     }

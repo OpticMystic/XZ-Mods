@@ -299,7 +299,8 @@ Pressing STEMS meanwhile leaves it alone and says STEM BUTTONS SHOW IN 2 DECKS
 VIEW, and the STEMS lamp and its layout marks stay dark, because no stem
 buttons are on screen (`wave_viewport.h` `xz_stems_press`,
 `xz_classic_stems_lamp`). MODERN's four lanes do draw stem buttons; there STEMS
-shows or hides them (`settings.h` `XZ_HIDE_FOUR_STEMS`).
+steps one panel below them, a row on each waveform, and hidden (`settings.h`
+`XZ_FOUR_STEMS_LANES`, `XZ_HIDE_FOUR_STEMS`).
 
 ## Touch
 

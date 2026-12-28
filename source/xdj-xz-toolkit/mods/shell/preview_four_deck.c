@@ -100,7 +100,7 @@ int main(int argc, char **argv) {
   xz_shell_input(&u,&all,&(struct xz_shell_event){XZ_SHELL_TOUCH_UP,t.x+t.w/2,t.y+t.h/2,0,0,-1},out);
   shot(&u,&all,"play-4deck-four-stems-tab-3");
   u.stem_tab.deck=2;all.deck[1].stem_bypass=1;shot(&u,&all,"play-4deck-four-stems-bypass");u.stem_tab.deck=0;
-  all.wave_order=1;shot(&u,&all,"play-4deck-four-stems-mixer");all.wave_order=0;
+  all.wave_order=1;shot(&u,&all,"play-4deck-four-stems-mixer");all.four_stems_lanes=1;shot(&u,&all,"play-4deck-four-stems-lanes");all.four_stems_lanes=0;all.wave_order=0;
   all.deck[3].known|=XZ_SHELL_KNOWN(XZ_SHELL_F_ALERT);all.deck[3].alert=(struct xz_shell_alert){XZ_SHELL_ALERT_EMERGENCY_LOOP,NULL,NULL};
   shot(&u,&all,"play-4deck-four-stems-alert");}
  /* Deck 2's track has no prepared stems: no dots; the panel says so when deck 2 is shown. */

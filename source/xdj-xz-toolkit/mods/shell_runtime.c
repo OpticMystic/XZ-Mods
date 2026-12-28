@@ -5168,10 +5168,12 @@ int xz_shell_runtime_frame(uint16_t *pixels, size_t stride, const struct xz_shel
  last_call_ms=now;int key_overlay_changed=last_input.key_controls_open!=in->key_controls_open;
  int waveform_changed=last_input.look_known!=in->look_known||last_input.wave_mode!=in->wave_mode;
  int display_changed=apply_display_input(in);
- /* 4 DECKS: the stem buttons shown or hidden (the STEMS button there; ui_runtime.c saves it in hidden_parts). */
+ /* 4 DECKS: the stem buttons' place, or hidden (the STEMS button there; ui_runtime.c saves it in hidden_parts). */
  if(in->look_known){
   int four_hidden=(in->hidden_parts&XZ_HIDE_FOUR_STEMS)!=0;
-  display_changed|=model.four_stems_hidden!=four_hidden;model.four_stems_hidden=four_hidden;
+  int four_lanes=(in->hidden_parts&XZ_FOUR_STEMS_LANES)!=0;
+  display_changed|=model.four_stems_hidden!=four_hidden||model.four_stems_lanes!=four_lanes;
+  model.four_stems_hidden=four_hidden;model.four_stems_lanes=four_lanes;
  }
  if(in->look_known)for(int i=0;i<3;i++){
   uint32_t color=xz_band_palette_color(in->band_colors[i],0);

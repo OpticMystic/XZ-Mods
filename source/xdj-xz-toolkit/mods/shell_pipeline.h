@@ -31,7 +31,7 @@ static struct xp_geometry xp_geometry_now(void){
  struct xp_geometry k;memset(&k,0,sizeof k);
  k.screen=xz_shell_screen(&shell);k.depth=shell.depth;k.popup=shell.popup.kind;k.panel=shell.panel.kind;k.zoom=shell.zoom;k.grid=shell.grid_mode;k.deck=shell.deck;
  k.requested_count=shell.play_decks;k.wave_color=shell.display.wave_color;k.wave_override=shell.display.wave_color_override;k.wave_position=shell.display.wave_position;k.display_hidden=shell.display.hidden;k.route_state=model.route_state;k.stems_known=model.stems_known;k.stems_on=model.stems_on;
- k.view=model.layout_preference;k.count=model.deck_count;k.order=model.wave_order;k.sides=model.sides_extra;k.stem_known=model.stem_layout_known;k.stem_layout=model.stem_layout;k.stem_order=model.stem_order;k.hidden=model.four_stems_hidden;k.stem_tab=shell.stem_tab.deck;k.caps=model.capabilities;
+ k.view=model.layout_preference;k.count=model.deck_count;k.order=model.wave_order;k.sides=model.sides_extra;k.stem_known=model.stem_layout_known;k.stem_layout=model.stem_layout;k.stem_order=model.stem_order;k.hidden=model.four_stems_hidden|model.four_stems_lanes<<1;k.stem_tab=shell.stem_tab.deck;k.caps=model.capabilities;
  for(int d=0;d<2;d++){k.native_id[d]=loaded[d].id;k.native_kind[d]=loaded[d].device_kind;k.native_fence[d]=xp_source_fence[d];k.extra_load[d]=extra.deck[d].timeline.load_revision;k.extra_route[d]=extra.deck[d].timeline.route_epoch;}
  for(int d=0;d<4;d++){k.deck_known[d]=model.deck[d].known;k.length[d]=model.deck[d].total_ms;k.deck_caps[d]=model.deck[d].caps_off;}
  return k;

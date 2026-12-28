@@ -164,7 +164,7 @@ If stems are off when you tap **STEMS**, the layout still changes, and a notice 
 
 ### Stem buttons in 4 DECKS {modern}
 
-In a 4 DECKS view the four waveforms stand directly on top of each other, so you can follow the beat lines straight down through all four decks. The stems have one panel below them. **STEMS** is a switch there: one tap hides the panel, and the screen says **STEM BUTTONS HIDDEN**. The next tap brings them back and says **STEM BUTTONS SHOWN**. **STEMS** is lit while they show and has no layout marks. Your 2 DECKS layout does not change, and XZ Mods saves the 4 DECKS choice on the USB separately.
+In a 4 DECKS view the four waveforms stand directly on top of each other, so you can follow the beat lines straight down through all four decks. The stems have one panel below them. **STEMS** steps through three places there, one tap each: this panel, a row of buttons on every deck's own waveform, and hidden. The screen says **STEM BUTTONS IN ONE PANEL**, **STEM BUTTONS ON EACH WAVEFORM** or **STEM BUTTONS HIDDEN**. **STEMS** is lit while buttons show and has no layout marks. Your 2 DECKS layout does not change, and XZ Mods saves the 4 DECKS choice on the USB separately.
 
 ```nav nav-a-four-stems Stem buttons in 4 DECKS {modern}
 ```
@@ -240,7 +240,7 @@ The order puts the stems where your fingers expect them. It changes the pads and
 | DRUMS / VOCALS / HARMONICS | |
 | DRUMS / HARMONICS / VOCALS | |
 
-The layered STEMS waveform and the stem row for DJ software keep their own order. With four stems, pads A, B and C follow the order and pad D is BASS. The 4 DECKS panel puts BASS beside INST.
+The layered STEMS waveform and the stem row for DJ software keep their own order. With four stems, pads A, B and C follow the order and pad D is BASS. The 4 DECKS view puts BASS beside INST, in the panel and on the waveforms.
 
 ## Stem colours
 
