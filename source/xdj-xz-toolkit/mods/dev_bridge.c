@@ -574,9 +574,16 @@ static int receive(int client, const char *part, uint64_t bytes, const unsigned 
     if (close(fd) && !rc) { rc = -errno; *why = "the file could not be written"; }
     xz_sha256_final(&c, sha);
     if (!rc && memcmp(sha, want, sizeof sha)) { rc = -EBADMSG; *why = "the SHA-256 does not match what arrived"; }
-    uint64_t read_back = 0;
-    if (!rc && (hash_file(part, &read_back, again) || read_back != bytes || memcmp(again, sha, sizeof sha))) {
-        rc = -EIO; *why = "the file does not read back as it was sent";
+    if (!rc) {
+        uint64_t read_back = 0;
+        if ((rc = hash_file(part, &read_back, again))) *why = "the file cannot be read back from the stick";
+        else if (read_back != bytes || memcmp(again, sha, sizeof sha)) {
+            /* Read once more, to say which it is: a stick that wrote wrong data, or one that read right data wrong. */
+            int second = hash_file(part, &read_back, again);
+            rc = -EIO;
+            *why = !second && read_back == bytes && !memcmp(again, sha, sizeof sha) ? "the file read back wrong once and right the second time: check the stick"
+                                                                                    : "the file does not read back as it was sent: check the stick";
+        }
     }
     if (rc) unlink(part);
     return rc;
