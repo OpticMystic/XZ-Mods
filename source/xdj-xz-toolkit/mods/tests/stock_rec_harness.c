@@ -11,6 +11,8 @@
  * player goes). H_FIX=1 starts rec_rescue.c first. tests/stock_rec_check.py FOLDER reads the files back.
  * H_FLUSH_MS=n flushes the file being recorded every n ms with rec_flush.c (40 s at the speed of audio with a new
  * file every 15 s and H_FLUSH_MS=200: about 198 flushes, no error, the three files follow each other without a gap).
+ * H_WATCH=1 runs the lap count of recorder_state.c on the ring's real indices: with a write that stalls 30 s
+ * (arguments 60 0 1 50 30000) one lap, and the file has two jumps; with 15 s none, and none.
  * The rescue: H_KILL=1 for 12 s, then again without H_KILL: with H_FIX=0 only the new REC001.WAV is left, with H_FIX=1
  * also RECOVERED01.WAV with the 12 s. */
 #define _GNU_SOURCE
@@ -70,6 +72,15 @@ static void *flush_loop(void *x){int ms=atoi((const char*)x);
     if(r&&r!=-ENOENT&&!flush_errors)LOG("first flush error %d on %s",r,flush_path);
     if(r&&r!=-ENOENT)flush_errors++;else if(!r)flushes++;if(us>flush_longest_us)flush_longest_us=us;}
   return NULL;}
+/* lap watch: the arithmetic of recorder_state.c on the real ring indices (Compressor +8 read, +0xc write), twice a second */
+static volatile int watch_stop;
+static void *lap_watch(void *x){(void)x;uint32_t comp=w(0x84);int32_t lr=0,lw=0;long long ahead=0;int seen=0,laps=0;
+  while(!watch_stop){int32_t r,wr;memcpy(&r,(void*)(uintptr_t)(comp+8),4);memcpy(&wr,(void*)(uintptr_t)(comp+12),4);
+    long long back=(((long long)wr-r)%1000000+1000000)%1000000;
+    if(!seen){seen=1;ahead=back;}else{long long put=(((long long)wr-lw)%1000000+1000000)%1000000,taken=(((long long)r-lr)%1000000+1000000)%1000000;
+      ahead+=put-taken;if(ahead>=1000000){laps++;uint32_t written=w(0x7c);LOG("lap watch: the ring is lapped (%d), %.2f s into the file",laps,written/44100.0);ahead=back;}else if(ahead<0)ahead=back;}
+    lr=r;lw=wr;usleep(500000);}
+  LOG("lap watch: %d laps seen",laps);return NULL;}
 static void on_alarm(int s){(void)s;static const char m[]="VERDICT harness timeout\n";if(write(2,m,sizeof m-1)){}_exit(12);}
 static int test_main(int argc,char **argv,char **envp){(void)envp;
   setvbuf(stderr,NULL,_IOLBF,0);t0=now();signal(SIGALRM,on_alarm);
@@ -91,6 +102,7 @@ static int test_main(int argc,char **argv,char **envp){(void)envp;
   post(0);usleep(300000);
   LOG("after prepare: state %u can record %u error %u file number %u, free %llu",w(0x98),W[0x95],W[0x135],w(0xa8),(unsigned long long)w(0xb8)|((unsigned long long)w(0xbc)<<32));
   post(1);usleep(300000);
+  if(getenv("H_WATCH")){pthread_t wt;pthread_create(&wt,NULL,lap_watch,NULL);}
   if(getenv("H_FLUSH_MS")){pthread_t ft;snprintf(flush_path,sizeof flush_path,"%s/RECTMP.WAV",argv[1]);pthread_create(&ft,NULL,flush_loop,getenv("H_FLUSH_MS"));}
   LOG("after start: recording %u state %u",W[0x94],w(0x98));
   if(!W[0x94]){LOG("VERDICT did not start");_exit(3);}
@@ -106,6 +118,7 @@ static int test_main(int argc,char **argv,char **envp){(void)envp;
   }
   LOG("fed %llu frames (%.1f s of audio) in %.1f s; recording %u",(unsigned long long)frame,frame/44100.0,now()-begin,W[0x94]);
   if(getenv("H_FLUSH_MS")){flush_stop=1;LOG("flushed %d times while it recorded, %d errors, the longest %d us",flushes,flush_errors,flush_longest_us);}
+  if(getenv("H_WATCH")){watch_stop=1;usleep(600000);}
   if(getenv("H_KILL")){LOG("VERDICT killed while recording (power loss as far as the player goes)");kill(getpid(),SIGKILL);}
   if(W[0x94]){post(2);for(int i=0;i<1000&&last_code!=3&&last_code>-1;i++)usleep(10000);}
   usleep(300000);

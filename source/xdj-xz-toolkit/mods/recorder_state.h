@@ -31,6 +31,11 @@ int xz_recorder_last_result(void);   /* 0 when none since start */
  * since the current file began. -1 (both 0) when not recording, not known, or the ring could not be read. */
 int xz_recorder_backlog(uint32_t *now_frames, uint32_t *max_frames);
 
+/* How often the ring was lapped in the recording file of `generation` (audio lost and out of order, see the tracker),
+ * and where in the file the first time (ms). 0 when never, or when that file is not the current one. Something must
+ * poll xz_recorder_state more often than every 22 s for this to see it (rec_flush.c does, twice a second). */
+uint32_t xz_recorder_lapped(uint32_t generation, uint32_t *at_ms);
+
 /* The recorder as one JSON object for the runtime's status reply (TCP 46710, ui_runtime.c). Polls once. No track
  * names; the file is given as its base name RECnnn.WAV only. Returns the length, 0 when it does not fit. */
 size_t xz_recorder_status_json(char *out, size_t capacity);
@@ -72,6 +77,14 @@ struct xz126_recorder_tracker {
     int backlog_known;        /* the ring indices were read at the last sample */
     uint32_t backlog;         /* ring frames captured but not yet written, at the last poll */
     uint32_t backlog_max;     /* largest backlog seen by polls in the current file */
+    /* The ring lapped: the audio thread wrote over audio the writer had not taken yet, because a write to the stick
+     * stood still for longer than the ring holds (22.7 s). The player does not notice it. Counted from the indices of
+     * polls less than a ring apart: frames put in minus frames taken, not wrapped. */
+    int lap_seen;
+    int32_t lap_read, lap_write;
+    int64_t lap_ahead;
+    uint32_t lapped;          /* times in the current file */
+    uint32_t lapped_at_ms;    /* where in the file the first damage begins */
 };
 
 /* One poll. Fills *out (always, known=0 on failure) and returns the reason. */

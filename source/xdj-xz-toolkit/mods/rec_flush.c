@@ -6,6 +6,8 @@
 #include "runtime.h"
 #include "xz_thread.h"
 #pragma weak xz_recorder_state
+#pragma weak xz_recorder_lapped
+extern void xz_shell_runtime_notice(const char *text) __attribute__((weak));
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -93,6 +95,7 @@ static void *flusher(void *unused)
     struct xz_rec_flush_summary summary;
     char path[300], line[200];
     int was_off = 0;
+    uint32_t lap_generation = 0, lap_told = 0;
     (void)unused;
     for (;;) {
         struct timespec nap = {0, 500000000};
@@ -105,6 +108,20 @@ static void *flusher(void *unused)
                      (unsigned)summary.flushes, (unsigned)summary.failed, (unsigned)summary.longest_ms,
                      summary.slow ? "; the stick was slow, so every 30 s" : "");
             xz_log(line);
+        }
+        /* A write to the stick that stood still for longer than the recorder's ring holds: the player goes on as if
+           nothing had happened, and the file has a stretch of audio missing and out of order from there. It cannot be
+           put right; the DJ must know. Once for every time it happens. */
+        if (recording && xz_recorder_lapped) {
+            uint32_t at = 0, times = xz_recorder_lapped(rec.generation, &at);
+            if (lap_generation != rec.generation) { lap_generation = rec.generation; lap_told = 0; }
+            if (times > lap_told) {
+                lap_told = times;
+                snprintf(line, sizeof line, "MASTER REC: the stick was too slow for the recording: a write stood still for more than 22 s and audio "
+                         "is lost (time %u, about %02u:%02u:%02u into the file)", (unsigned)times, (unsigned)(at / 3600000u), (unsigned)(at / 60000u % 60u), (unsigned)(at / 1000u % 60u));
+                xz_log(line);
+                if (xz_shell_runtime_notice) xz_shell_runtime_notice("RECORDING: USB STICK TOO SLOW");
+            }
         }
         if (due) {
             int off = !access(XZ_REC_FLUSH_OFF, F_OK);

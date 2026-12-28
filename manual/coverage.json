@@ -750,7 +750,7 @@
   {
    "path": "source/xdj-xz-toolkit/mods/rec_flush.c",
    "chapter": "extras",
-   "why": "how much of a recording's end a power cut can take: the recording is made safe on the stick every ten seconds"
+   "why": "how much of a recording's end a power cut can take (the recording is made safe on the stick every ten seconds), and the notice RECORDING: USB STICK TOO SLOW"
   },
   {
    "path": "source/xdj-xz-toolkit/mods/rec_rescue.c",

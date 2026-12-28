@@ -223,6 +223,10 @@ The player's own recorder (MASTER REC) works with XZ Mods. While it records, a r
 
 The player starts a new file by itself after three hours of recording, without a gap: a long set is in `REC001.WAV`, `REC002.WAV` and so on.
 
+### A stick that is too slow
+
+The player holds 22 seconds of audio for the stick. When one write to the stick takes longer than that, audio is lost at that place in the recording, and the player alone says nothing. XZ Mods shows **RECORDING: USB STICK TOO SLOW** when it happens. The recording goes on; that place in it is damaged. Use a faster stick for the next one.
+
 ### A recording that was cut off
 
 While it records, the player keeps the audio in a file called `RECTMP.WAV` and gives it its name (`REC003.WAV`) only when the recording stops. When the power goes or the player restarts during a recording, `RECTMP.WAV` stays on the stick with the set so far, and the player alone would erase it the next time REC is pressed.
