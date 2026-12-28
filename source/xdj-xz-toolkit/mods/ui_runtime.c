@@ -169,6 +169,7 @@ static uint32_t ram_debug_sample_ms;
 #pragma weak xz_shell_pipeline_accept
 #pragma weak xz_shell_runtime_frame
 #pragma weak xz_shell_runtime_touch
+#pragma weak xz_shell_runtime_touch_begin
 #pragma weak xz_shell_runtime_key
 #pragma weak xz_shell_runtime_encoder_turn
 #pragma weak xz_shell_runtime_encoder_push
@@ -4904,6 +4905,10 @@ static void touch_hook_impl(void *self, const struct xz_touch_status *status, co
     /* A touch that closes MODS (CLOSE, UTILITY, a setup that ends on the play screen) keeps the rest
        of its contact: the shell under it never sees it as a tap on its own MODS button. */
     if(fresh)panel_contact=touch.visible;
+    /* The release that ended the last contact may not have reached the shell: below, MODS keeps the one of the touch
+       that closed it, and a game keeps its own. The shell would take this press for more of that
+       contact and drop it, so tell it that a new one begins. */
+    if(fresh&&xz_shell_runtime_touch_begin)xz_shell_runtime_touch_begin();
     /* A game left on the press (its on-screen exit) still owns this contact: hand it the release here, or it
        keeps the contact and swallows the next tap on the MODERN screen. */
     if(panel_contact&&!touch.visible){

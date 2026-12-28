@@ -219,31 +219,7 @@ int xz_shrt_contact_follow(struct xz_shrt_contacts *c, uint16_t code, unsigned c
  return -1;
 }
 
-struct xz_shrt_touch_step xz_shrt_touch_route(struct xz_shrt_touch *t, int owns, int x, int y, int down, int stock_down) {
- struct xz_shrt_touch_step s={0,0,-1,t->x,t->y};
- /* Native releases may clear the coordinates; the release keeps the last ones. */
- if(down||x||y){t->x=x;t->y=y;s.x=x;s.y=y;}
- switch(t->owner){
- case XZ_SHRT_T_NONE:
-  if(!down){s.to_stock=!owns;return s;}
-  if(!owns){t->owner=XZ_SHRT_T_STOCK;s.to_stock=1;return s;}
-  if(stock_down){t->owner=XZ_SHRT_T_SWALLOW;s.release_stock=1;return s;}
-  t->owner=XZ_SHRT_T_SHELL;s.event=XZ_SHELL_TOUCH_DOWN;return s;
- case XZ_SHRT_T_SHELL:
-  s.event=down?XZ_SHELL_TOUCH_MOVE:XZ_SHELL_TOUCH_UP;
-  if(!down)t->owner=XZ_SHRT_T_NONE;
-  return s;
- case XZ_SHRT_T_STOCK:
-  /* The shell took the screen mid-gesture: end the stock gesture now and keep the rest. */
-  if(owns&&down){s.release_stock=stock_down;t->owner=XZ_SHRT_T_SWALLOW;return s;}
-  s.to_stock=1;if(!down)t->owner=XZ_SHRT_T_NONE;
-  return s;
- case XZ_SHRT_T_SWALLOW:
-  if(!down)t->owner=XZ_SHRT_T_NONE;
-  return s;
- }
- return s;
-}
+#include "shell_touch_route.h"
 
 int xz_shrt_push_event(struct xz_shrt_push *p, int phase) {
  switch((enum xz_push_phase)phase){

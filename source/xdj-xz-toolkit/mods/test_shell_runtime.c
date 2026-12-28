@@ -246,6 +246,13 @@ static void touches(void) {
  s=xz_shrt_touch_route(&t,0,80,80,1,0);assert(s.to_stock);
  s=xz_shrt_touch_route(&t,1,0,0,0,1);assert(s.to_stock&&!s.release_stock);
  s=xz_shrt_touch_route(&t,0,0,0,0,0);assert(s.to_stock);
+ /* A contact whose release never came here (MODS keeps the one that closed it) ends when the next one begins. */
+ for(int owns=0;owns<2;owns++){
+  s=xz_shrt_touch_route(&t,owns,30,30,1,0);assert(t.owner==(owns?XZ_SHRT_T_SHELL:XZ_SHRT_T_STOCK));
+  xz_shrt_touch_begin(&t);
+  s=xz_shrt_touch_route(&t,1,90,95,1,0);assert(s.event==XZ_SHELL_TOUCH_DOWN&&!s.to_stock&&!s.release_stock&&s.x==90&&s.y==95);
+  s=xz_shrt_touch_route(&t,1,0,0,0,0);assert(s.event==XZ_SHELL_TOUCH_UP&&s.x==90);
+ }
  puts("PASS touch ownership: shell contacts, stock contacts, synthesized stock release, opening contact swallowed");
 }
 

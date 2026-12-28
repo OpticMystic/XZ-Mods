@@ -94,6 +94,9 @@ int xz_shell_runtime_frame(uint16_t *pixels, size_t stride, const struct xz_shel
 enum xz_shell_touch_result { XZ_SHELL_TOUCH_TO_STOCK, XZ_SHELL_TOUCH_TAKEN, XZ_SHELL_TOUCH_TAKEN_RELEASE_STOCK };
 /* stock_down: the native solver's previous status had a contact down. */
 int xz_shell_runtime_touch(int eligible, int theme, int x, int y, int down, int stock_down);
+/* A finger came down on a panel nobody touched. Call it before the press is routed: a contact whose release went to
+   another owner ends here instead of swallowing the new one. */
+void xz_shell_runtime_touch_begin(void);
 /* IKeyManager::onKey input: code at +8, channel at +0xa, op = low nibble of +0xb. 1 = swallow. */
 int xz_shell_runtime_key(int eligible, int theme, uint16_t code, unsigned channel, unsigned op);
 /* LOAD of a side whose controls drive DECK 3 / 4 (side 0 left, 1 right), decided by runtime.c's deck select:
@@ -271,6 +274,8 @@ enum xz_shrt_touch_owner { XZ_SHRT_T_NONE, XZ_SHRT_T_SHELL, XZ_SHRT_T_STOCK, XZ_
 struct xz_shrt_touch { enum xz_shrt_touch_owner owner; int x, y; };
 struct xz_shrt_touch_step { int to_stock, release_stock, event; /* event: -1 or enum xz_shell_event_kind */ int x, y; };
 struct xz_shrt_touch_step xz_shrt_touch_route(struct xz_shrt_touch *, int owns, int x, int y, int down, int stock_down);
+/* A new contact begins: nobody owns it yet, whoever had the last one. */
+void xz_shrt_touch_begin(struct xz_shrt_touch *);
 
 /* MENU follows the general probe: its hold opens the shell's own UTILITY, so the key is swallowed on
    every screen that has it. A short MENU that would hand off to stock's menu popup (list screens) is

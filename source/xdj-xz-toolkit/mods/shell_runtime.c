@@ -5572,6 +5572,12 @@ int xz_shell_runtime_touch(int eligible, int theme, int x, int y, int down, int 
  pthread_mutex_unlock(&mutex);
  return s.to_stock?XZ_SHELL_TOUCH_TO_STOCK:s.release_stock?XZ_SHELL_TOUCH_TAKEN_RELEASE_STOCK:XZ_SHELL_TOUCH_TAKEN;
 }
+void xz_shell_runtime_touch_begin(void) {
+ if(!__atomic_load_n(&enabled,__ATOMIC_ACQUIRE))return;
+ lock_as("touch");
+ xz_shrt_touch_begin(&touch_state);
+ pthread_mutex_unlock(&mutex);
+}
 int xz_shell_runtime_encoder_turn(int eligible, int theme, int delta) {
  if(!__atomic_load_n(&enabled,__ATOMIC_ACQUIRE)||!delta)return 0;
  pthread_mutex_lock(&mutex);
