@@ -49,6 +49,9 @@ uint32_t xz_rec_pace_rest(const struct xz_rec_pace *, uint32_t took_ms);
 #define XZ_REC_HOLD_LOOK_MS 50u
 int xz_rec_hold(struct xz_rec_pace *, int wanted, uint32_t now_ms);
 void xz_rec_held(struct xz_rec_pace *);
+/* Any thread: the recording has more than XZ_REC_BEHIND bytes to go to the stick. Bulk readers of a stick wait for it. */
+#define XZ_REC_BEHIND (4u * XZ_REC_PIECE)
+int xz_rec_behind(void);
 /* A flush is due: now, or first the deck (`hold`) and the pieces that are still to go? For both together it waits
  * XZ_REC_FLUSH_LATE_MS at most. */
 #define XZ_REC_FLUSH_LATE_MS 3000u

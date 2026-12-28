@@ -181,6 +181,8 @@ static uint32_t clock_ms(void)
     syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &t); /* glibc 2.13 keeps clock_gettime in librt */
     return (uint32_t)((uint64_t)t.tv_sec * 1000u + (uint64_t)t.tv_nsec / 1000000u);
 }
+static int behind; /* atomic */
+int xz_rec_behind(void) { return __atomic_load_n(&behind, __ATOMIC_RELAXED); }
 static void nap_ms(uint32_t ms)
 {
     struct timespec nap = {ms / 1000u, (long)(ms % 1000u) * 1000000l};
@@ -242,6 +244,7 @@ static void *flusher(void *unused)
                 xz_log(line);
             }
         }
+        __atomic_store_n(&behind, recording && !off && !pieces.off && pieces.left >= XZ_REC_BEHIND, __ATOMIC_RELAXED);
         nap_ms(rest);
     }
     return NULL;

@@ -75,6 +75,10 @@ names it, and everything else plays on. After 32 such pages the stems end for th
   44.1 kHz). Not for a deck at another rate, nor where the muted stem's page is damaged; on decks 1/2 a lossy track waits for
   the playing deck's check of the stems' place. In between, the muted stem's place is held as before.
 
+- **The muted stem of the whole track** stays in the kernel's file cache, compressed (`keep_ahead`, 4.3 MiB a minute): a jump
+  to a part that is not built then waits for no stick, only for the decoding. It is read ahead while the decks play on calmly,
+  never within ten seconds of a deck without stems, and shares what the RAM ledger counts as free beyond its reserve
+  (`keep_share`) between the decks; the kernel takes it back when it needs the memory. Off with `/dev/shm/xz-stem-ahead.off`.
 - **After a jump** the stick is asked for the pages of the next three seconds at once (`xz_oc_ask`), one page only while a
   playing deck has nothing at its playhead. A page read through the file's buffer alone is two or three reads, each of which
   waits behind whatever else the stick does.

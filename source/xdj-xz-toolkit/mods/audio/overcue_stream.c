@@ -274,6 +274,8 @@ struct xz_oc_stream {
     int turn; uint32_t turn_ms; /* worker only: holds one of onair_turns; since when it waits for one */
     int out_flag; uint32_t out_ms; /* worker only: counted in onair_out; since when the playhead's part is not built */
     int urgent_flag; /* worker only: counted in stems_urgent */
+    /* Worker only: the stem that is kept in the kernel's cache (keep_ahead). */
+    unsigned keep_roles; int keep_flag, keep_said, keep_rest, keep_failed; uint32_t keep_most, keep_ms;
     int covered; /* worker only: the deck had stems at its playhead when this pass began to build (jumped_away) */
     int hurried; /* worker only: it runs on core 3 (xz_oc_worker_hurry) */
     int store_coming; /* the worker's: lined up and the store has its room, so a part that is missing will be built */
@@ -654,6 +656,7 @@ static int onair_critical;
    ahead leaves the stick and the two cores to them. Counted for XZ_OC_ONAIR_OUT_MS at most, so a deck whose part never
    comes holds nobody. */
 static int onair_out;
+static uint32_t any_out_ms; /* atomic: when that last began for any deck, 0 never. A loop, and a jump to a built place, are not in it */
 int xz_oc_stems_out(void){return __atomic_load_n(&onair_out,__ATOMIC_RELAXED)>0;}
 /* As many of them build at a time as there are worker cores (atomic: the turns taken): four at once each took four times
    as long, and the first was back when the last was. A deck waits for a turn for XZ_OC_ONAIR_OUT_MS at most and then builds
@@ -844,6 +847,96 @@ static int flat_service(struct xz_oc_stream *s){
     ram_bytes_publish(s);
     return 0;
 }
+/* ---- the whole track's muted stem in memory ----
+   What a jump to a part that is not built waits for is the stick: most of the time without stems was reads that stood behind
+   other readers and the recording. A set with one stem muted plays from that one stem (struct xz_oc_need `minus`), 4.3 MiB a
+   minute as FLAC. So the deck's worker reads that file ahead, from the playhead outward, into the kernel's own cache: a jump then
+   costs the decoding, 6 to 7 ms a page. It is nobody's memory: the player has no swap, so the kernel takes file pages back
+   when it wants room, those that were read once first, and the RAM ledger counts them as free (ram/budget.c).
+   One piece of 120 KiB at a time for all decks, then a rest as long as it took, in turn with the store's own next chunk, and
+   only while no playing deck is under 3 s, no track loads, the recording is not behind and no deck was without stems for ten seconds:
+   read on between jumps, on a slow stick, it made the very jumps slower that it is for (model: longest silence 2.0 s instead of
+   0.75). In that time the pages the store reads of that stem stay in the cache, which costs nothing.
+   Given back: at the unload, when the stick goes, for another stem, and from the far end when memory gets short. /dev/shm/xz-stem-ahead.off turns it off, within two seconds. */
+#define KEEP_LOOK_MS 2000u
+#define KEEP_RESERVE (64u<<20)  /* XZ_RAM_RESERVE: never counted as room */
+#define KEEP_LOW (16u<<20)      /* less than this over it: all goes back */
+#define KEEP_GROW (32u<<20)     /* less than this over it: no more is read */
+#ifndef KEEP_OFF
+#define KEEP_OFF "/dev/shm/xz-stem-ahead.off"
+#endif
+#if defined(__linux__)
+extern int xz_rec_behind(void) __attribute__((weak));
+static int keep_off(void){return !access(KEEP_OFF,F_OK);}
+#else
+static int (*xz_rec_behind)(void);
+static int keep_off(void){return 1;}
+#endif
+static int keepers; /* atomic: decks that keep a stem, or want to */
+/* Atomic: a deck reads a piece. One for all decks: four of them in the stick's queue were half a megabyte in front of the first page
+   of a deck that jumped, and the read-ahead made worse what it is for. */
+static int keep_reads;
+static uint32_t keep_after; /* atomic, ms: no piece before; 0 none yet */
+#define KEEP_CALM_MS 10000u
+static void keep_count(struct xz_oc_stream *s,int on){
+    if(on!=s->keep_flag){__atomic_add_fetch(&keepers,on?1:-1,__ATOMIC_RELAXED);s->keep_flag=on;}
+}
+/* Pieces a deck may keep when `free` bytes are there for all, and it has `have`. */
+static uint32_t keep_share(uint64_t free,int decks,uint32_t have){
+    if(free<(uint64_t)KEEP_RESERVE+KEEP_LOW)return 0;
+    const uint64_t over=free-KEEP_RESERVE;
+    const uint32_t share=(uint32_t)(over/(unsigned)(decks>0?decks:1)/XZ_OC_KEEP_PIECE);
+    return over<KEEP_GROW&&share>have?have:share;
+}
+static void keep_end(struct xz_oc_stream *s){
+    for(unsigned r=0;r<XZ_OC_MAX_ROLES;r++)xz_oc_keep_over(&s->assets.role[r]);
+    keep_count(s,0);s->keep_roles=0;s->keep_most=0;s->keep_ms=0;
+}
+/* One step. Sets keep_rest when a piece was read. */
+static void keep_ahead(struct xz_oc_stream *s){
+    s->keep_rest=0;
+    const struct xz_oc_flat *flat=s->flat;
+    if(!raw_set(s)||s->live||s->files_closed||!flat||!xz_ram_available_now)return;
+    /* Every stem at 100 %, or a mix that needs the sum: what is kept stays, the DJ may bring the mute back. */
+    if(flat->need.minus&&flat->need.minus!=s->keep_roles){
+        for(unsigned r=0;r<XZ_OC_MAX_ROLES;r++)if(!(flat->need.minus>>r&1u))xz_oc_keep_over(&s->assets.role[r]);
+        s->keep_roles=flat->need.minus;s->keep_said=s->keep_failed=0;s->keep_ms=0;
+    }
+    if(!s->keep_roles)return;
+    if(xz_oc_flat_complete(flat)){keep_end(s);return;} /* all of it is decoded already */
+    uint32_t count=0,now=worker_ms();unsigned roles=0;
+    for(unsigned r=0;r<XZ_OC_MAX_ROLES;r++){count+=s->assets.role[r].kept_count;roles+=s->keep_roles>>r&1u;}
+    if(!s->keep_ms||(uint32_t)(now-s->keep_ms)>=KEEP_LOOK_MS){
+        s->keep_ms=now?now:1u;
+        if(keep_off()){for(unsigned r=0;r<XZ_OC_MAX_ROLES;r++)xz_oc_keep_over(&s->assets.role[r]);keep_count(s,0);s->keep_most=0;return;}
+        keep_count(s,1);
+        s->keep_most=keep_share(xz_ram_available_now(),__atomic_load_n(&keepers,__ATOMIC_RELAXED),count);
+    }
+    const uint32_t out=__atomic_load_n(&any_out_ms,__ATOMIC_RELAXED);
+    const int busy=s->keep_failed||!flat->need.minus||(out&&(uint32_t)(now-out)<KEEP_CALM_MS)||__atomic_load_n(&onair_critical,__ATOMIC_RELAXED)>0||xz_oc_stems_urgent()||
+        (xz_ram_track_load_window&&xz_ram_track_load_window())||(xz_rec_behind&&xz_rec_behind());
+    const uint32_t after=__atomic_load_n(&keep_after,__ATOMIC_RELAXED);
+    if(!busy&&((after&&(int32_t)(now-after)<0)||__atomic_exchange_n(&keep_reads,1,__ATOMIC_ACQUIRE)))return;
+    const int64_t at=__atomic_load_n(&s->desired,__ATOMIC_ACQUIRE);int did=0;
+    for(unsigned r=0;r<XZ_OC_MAX_ROLES&&!did;r++){
+        if(!(s->keep_roles>>r&1u))continue;
+        did=xz_oc_keep(&s->assets.role[r],at+flat->direct_shift,s->keep_most/roles,!busy);
+    }
+    if(did==2){
+        const uint32_t end=worker_ms(),took=end-now;
+        __atomic_store_n(&keep_after,end+(took<1u?1u:took<2000u?took:2000u),__ATOMIC_RELAXED);
+        s->keep_rest=1; /* and look again soon */
+    }
+    if(!busy)__atomic_store_n(&keep_reads,0,__ATOMIC_RELEASE);
+    if(did<0)s->keep_failed=1; /* what is there stays, and no more is tried: the store's own read says what is wrong with the stick */
+    if(did)return;
+    if(!s->keep_said&&count&&s->keep_most&&!busy){
+        s->keep_said=1;
+        char line[140];snprintf(line,sizeof line,"STEMS ahead: %u KiB of the muted stem are in memory, compressed; room for %u KiB",
+                                (unsigned)(count*(XZ_OC_KEEP_PIECE>>10)),(unsigned)(s->keep_most*(XZ_OC_KEEP_PIECE>>10)));
+        if(xz_log)xz_log(line);
+    }
+}
 /* ---- a stick that goes (USB STOP or pulled) ---- */
 /* Worker: an open stem file of this stream lies on prefix, a port or one stick (usb_stick.h). Files copied to RAM (ram/pin.c) no longer name the
    stick: their descriptors were replaced by the copies. */
@@ -856,6 +949,7 @@ static int files_on(const struct xz_oc_stream *s,const char *prefix){
     return !copied;
 }
 static void close_files(struct xz_oc_stream *s){
+    keep_end(s);
     if(s->media){xz_stem_media_close(s->media);s->media=NULL;if(s->file_align==1)s->file_align=-1;}
     if(s->foreign)xz_foreign_release_audio(s->foreign);else xz_oc_assets_release_audio(&s->assets);
     s->files_closed=1;
@@ -1992,7 +2086,7 @@ static void *stream_worker(void *context){
                 on_air_short=on_air_critical=1;
             if(on_air_short!=s->onair_flag){__atomic_add_fetch(&onair_short,on_air_short?1:-1,__ATOMIC_RELAXED);s->onair_flag=on_air_short;}
             if(!on_air_out)s->out_ms=0;
-            else if(!s->out_ms)s->out_ms=now?now:1u;
+            else if(!s->out_ms){s->out_ms=now?now:1u;__atomic_store_n(&any_out_ms,s->out_ms,__ATOMIC_RELAXED);}
             else if((uint32_t)(now-s->out_ms)>=XZ_OC_ONAIR_OUT_MS)on_air_out=0;
             if(on_air_out!=s->out_flag){__atomic_add_fetch(&onair_out,on_air_out?1:-1,__ATOMIC_RELAXED);s->out_flag=on_air_out;}
             /* Kept until a second is built. Only a deck with nothing at its playhead waits for one: with half a second left
@@ -2110,9 +2204,10 @@ static void *stream_worker(void *context){
             int ready=s->flat_released||!req||(flat_desired>=0&&xz_oc_flat_covers_for(flat,flat_desired,1,&flat->need));
             __atomic_store_n(&s->state,ready?XZ_OC_READY:XZ_OC_BUFFERING,__ATOMIC_RELEASE);
             if(!stand_back&&!s->flat_stepped)source_check(s);
+            if(!stand_back)keep_ahead(s);else s->keep_rest=0;
             /* A pass that built a chunk goes straight on, unless it stands back. */
             if(s->flat_released||stand_back)worker_rest(s,&pace,IDLE_MS);
-            else if(s->flat_stepped)worker_rest(s,&pace,1u);
+            else if(s->flat_stepped||s->keep_rest)worker_rest(s,&pace,1u);
             else worker_idle(s,&pace,IDLE_MS);
             continue;
         }
@@ -2179,7 +2274,7 @@ static void *stream_worker(void *context){
     if(s->critical_flag){__atomic_sub_fetch(&onair_critical,1,__ATOMIC_RELAXED);s->critical_flag=0;}
     if(s->hurried){s->hurried=0;xz_oc_worker_hurry(0);}
     if(s->out_flag){__atomic_sub_fetch(&onair_out,1,__ATOMIC_RELAXED);s->out_flag=0;}
-    turn_give(&s->turn);
+    turn_give(&s->turn);keep_end(s);
     if(s->urgent_flag){__atomic_sub_fetch(&stems_urgent,1,__ATOMIC_RELAXED);s->urgent_flag=0;}
     /* Stopped on an error: a stick that goes is still answered, by closing the files, until the stream closes. */
     for(;;){

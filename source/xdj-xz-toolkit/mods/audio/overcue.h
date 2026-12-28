@@ -56,6 +56,7 @@ struct xz_oc_file {
     /* The owner's worker, or NULL: called while a page is read and decoded, every few milliseconds of work. It may set hurry. */
     void (*poll)(void *context); void *poll_context;
     uint32_t asked_from, asked_to; /* the owner's worker: pages the stick was asked for ahead (xz_oc_ask) */
+    unsigned char *kept; uint32_t kept_count; int keep_room; /* the owner's worker: a bit per piece of the file that is kept (xz_oc_keep) */
     unsigned char *arena; size_t arena_used; /* the FLAC decoder's working area, reused for every page */
     struct xz_ram_file_pin ram;
 };
@@ -135,6 +136,13 @@ int xz_oc_read(struct xz_oc_file *, int64_t first, size_t frames, int16_t *stere
 #define XZ_OC_ASK_PAGES 8u
 void xz_oc_ask(struct xz_oc_file *, int64_t first, size_t frames);
 static inline void xz_oc_ask_over(struct xz_oc_file *f) { f->asked_from = f->asked_to = 0; }
+/* The owner's worker: keeps the file, compressed, in the kernel's cache around the page of `frame`, at most `most` pieces of
+ * XZ_OC_KEEP_PIECE bytes (one command of the stick's driver): what comes next first, a third as far behind. One step a call, and
+ * it waits for the stick once at most, and only with `read`; without it, pages that are read anyway stay: 0 nothing to do; 1 a piece was given back; 2 one was read; -1 it cannot be read.
+ * The kernel may drop the pages when it needs the memory; they are read again then, like any other. */
+#define XZ_OC_KEEP_PIECE 122880u
+int xz_oc_keep(struct xz_oc_file *, int64_t frame, uint32_t most, int read);
+void xz_oc_keep_over(struct xz_oc_file *); /* gives all of it back; closing the file does */
 /* A live bundle: the four files of a track as a provider describes them (live_stems.h). Role 0 drums,
  * 1 harmonics, 2 vocal, 3 full mix. codec 1 zlib pages, 3 FLAC pages at 96 kHz, 4 FLAC pages at 44.1 kHz. */
 struct xz_oc_live {

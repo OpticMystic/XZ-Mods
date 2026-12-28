@@ -31,6 +31,7 @@ static void cache_release(FILE *file,uint64_t offset,uint64_t bytes){
 static void cache_ask(FILE *file,uint64_t offset,uint64_t bytes){
     (void)posix_fadvise(fileno(file),(off_t)offset,(off_t)bytes,POSIX_FADV_WILLNEED);
 }
+static int cache_wait(FILE *file,uint64_t offset){char byte;return pread(fileno(file),&byte,1,(off_t)offset)==1;}
 /* A track that is loading on any deck has the USB to itself (ram/budget.h), and so has a deck whose stems are being
    opened or primed: hashing a whole track is the longest read there is and the least pressing. */
 extern int xz_oc_stems_urgent(void) __attribute__((weak));
@@ -53,6 +54,7 @@ static int hash_cancelled(const struct xz_oc_open_options *o){return o&&o->cance
 static void usb_stand_back(const struct xz_oc_open_options *o){(void)o;}
 static void cache_release(FILE *file,uint64_t offset,uint64_t bytes){(void)file;(void)offset;(void)bytes;}
 static void cache_ask(FILE *file,uint64_t offset,uint64_t bytes){(void)file;(void)offset;(void)bytes;}
+static int cache_wait(FILE *file,uint64_t offset){(void)file;(void)offset;return 0;}
 static void (*xz_ram_file_unpin)(struct xz_ram_file_pin *);
 #endif
 /* Parent links keep sibling-heavy catalog parsing linear. */
@@ -425,6 +427,62 @@ static void decoder_give(void *memory,void *user){
     if(!p||(f->arena&&p>=f->arena&&p<f->arena+XZ_OC_DECODER_AREA))return;
     free(p);
 }
+static int kept(const struct xz_oc_file *f,uint32_t piece){return f->kept&&f->kept[piece>>3]>>(piece&7u)&1u;}
+/* The page is decoded: its bytes leave the kernel's cache, but for the pieces that are kept, or will be. */
+static void page_release(struct xz_oc_file *f,const struct xz_oc_page *p){
+    uint64_t at=p->offset,end=at+p->compressed;
+    if(f->kept&&f->keep_room)return;
+    while(at<end){
+        const uint32_t piece=(uint32_t)(at/XZ_OC_KEEP_PIECE);uint64_t to=(uint64_t)(piece+1u)*XZ_OC_KEEP_PIECE;
+        if(to>end)to=end;
+        if(!kept(f,piece))cache_release(f->file,at,to-at);
+        at=to;
+    }
+}
+static uint32_t keep_pieces(const struct xz_oc_file *f){
+    const struct xz_oc_page *last=f->pages+f->page_count-1;
+    return (uint32_t)((last->offset+last->compressed+XZ_OC_KEEP_PIECE-1)/XZ_OC_KEEP_PIECE);
+}
+static void keep_give(struct xz_oc_file *f,uint32_t piece){
+    f->kept[piece>>3]&=(unsigned char)~(1u<<(piece&7u));f->kept_count--;
+    cache_release(f->file,(uint64_t)piece*XZ_OC_KEEP_PIECE,XZ_OC_KEEP_PIECE);
+}
+void xz_oc_keep_over(struct xz_oc_file *f){
+    if(!f->kept)return;
+    if(f->file&&!f->ram.mapping)cache_release(f->file,0,(uint64_t)keep_pieces(f)*XZ_OC_KEEP_PIECE);
+    free(f->kept);f->kept=NULL;f->kept_count=0;f->keep_room=0;
+}
+int xz_oc_keep(struct xz_oc_file *f,int64_t frame,uint32_t most,int read){
+    if(!f||!f->file||f->live||f->ram.mapping||!f->page_count)return 0;
+    const uint32_t pieces=keep_pieces(f),none=UINT32_MAX;
+    if(!f->kept){
+        if(!most)return 0;
+        f->kept=calloc(pieces/8u+1u,1);if(!f->kept)return 0;
+    }
+    f->keep_room=f->kept_count<most;
+    uint64_t page=frame<0?0:(uint64_t)frame*4u/XZ_OC_PAGE;if(page>=f->page_count)page=f->page_count-1;
+    const uint32_t here=(uint32_t)(f->pages[page].offset/XZ_OC_KEEP_PIECE);
+    uint32_t want=none,far=none,want_cost=none,far_cost=0;
+    for(uint32_t i=0;i<pieces;i++){
+        const uint32_t cost=i>=here?i-here:(here-i)*3u;
+        if(kept(f,i)){if(far==none||cost>far_cost){far=i;far_cost=cost;}}
+        else if(cost<want_cost){want=i;want_cost=cost;}
+    }
+    if(f->kept_count>most){keep_give(f,far);return 1;}
+    if(want==none||!most||!read)return 0;
+    if(f->kept_count==most){ /* full: only for a place that is clearly nearer, so a deck that plays on does not swap all the time */
+        if(want_cost+8u>=far_cost)return 0;
+        keep_give(f,far);
+    }
+    const struct xz_oc_page *last=f->pages+f->page_count-1;
+    const uint64_t at=(uint64_t)want*XZ_OC_KEEP_PIECE,length=last->offset+last->compressed;
+    const uint64_t bytes=length-at<XZ_OC_KEEP_PIECE?length-at:XZ_OC_KEEP_PIECE;
+    /* Asked for in one command; then its last byte is read, which waits for it: never a second one in the stick's queue. */
+    cache_ask(f->file,at,bytes);
+    if(!cache_wait(f->file,at+bytes-1))return -1;
+    f->kept[want>>3]|=(unsigned char)(1u<<(want&7u));f->kept_count++;
+    return 2;
+}
 static int page_look(struct xz_oc_file *f,uint32_t index){
     if(index>=f->page_count)return -1;
     unsigned slot=0;
@@ -448,7 +506,7 @@ static int page_look(struct xz_oc_file *f,uint32_t index){
         *p=entry;
     }else{
     if(p->offset>LONG_MAX||fseek(f->file,(long)p->offset,SEEK_SET)||fread(f->compressed,1,p->compressed,f->file)!=p->compressed)return -1;
-    if(!f->ram.mapping)cache_release(f->file,p->offset,p->compressed); /* a RAM copy has no second copy */
+    if(!f->ram.mapping)page_release(f,p); /* a RAM copy has no second copy */
     }
     size_t n;
     if(f->codec>=3){
@@ -544,6 +602,7 @@ int xz_oc_read(struct xz_oc_file *f,int64_t first,size_t count,int16_t *out){
 /* A RAM copy is unmapped, emptied and only then closed, so its pages return whatever still names the file. */
 static void close_file(struct xz_oc_file *f){
     int copied=f->ram.mapping!=NULL;
+    xz_oc_keep_over(f);
     if(copied&&xz_ram_file_unpin)xz_ram_file_unpin(&f->ram);
     if(f->file){
 #if defined(__linux__)
