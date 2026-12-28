@@ -129,6 +129,25 @@ static void capture_add(struct deck_capture *c,const float *pcm,size_t frames,in
     c->stray=0;
 }
 #define MIX_CACHE_FRAMES 512u
+/* Per planned single: where it lies in a chunk's base (overcue_flat.h layout), and its gain. */
+struct flat_render {float source,gain[3];size_t single[3];unsigned count;};
+/* Audio thread only. With MASTER TEMPO off the stock player asks for its track a frame at a time, 55,000 times a second and
+   deck, and each call worked everything out again: 2,100 to 2,700 instructions, half of core 3 for two decks with a stem
+   muted (unit, 2026-12-28). What the last full pass found is kept here, for blocks inside the same chunk at the same
+   levels. xz_oc_stream_mix_again uses it, or says that the full pass is needed. */
+enum mix_kind { MIX_FULL, MIX_STORE, MIX_HELD, MIX_TRACK }; /* stems of the store; the share every stem has; every stem at 100 % */
+#define MIX_NEWS_FRAMES 64u /* how old the position the worker reads may be */
+struct mix_fast {
+    enum mix_kind kind;
+    uint32_t level[4];
+    uint32_t low, count;           /* deck frames of the chunk */
+    const struct xz_oc_flat *flat; /* NULL: no store */
+    int16_t *const *slot; const int16_t *extent, *base; const uint8_t *ready;
+    int built;                     /* the chunk was built then; it has to be now, or not to be, as then */
+    int64_t said;                  /* the position last told to the worker */
+    uint32_t held_most;            /* MIX_HELD: frames after which the share gives way to the track */
+    struct flat_render render;
+};
 struct mix_frame {int64_t position,window_first;uint32_t epoch;float native[2],raw[2],mixed[2];};
 static int window_acquire(struct window *w){
     int readers=__atomic_load_n(&w->access,__ATOMIC_ACQUIRE);
@@ -236,6 +255,7 @@ struct xz_oc_stream {
     /* Pages of stem files found damaged (single << 16 | page), under damaged_lock. */
     uint32_t damaged[32]; unsigned damaged_count;
     struct xz_oc_flat *retired; /* worker only: a store given up for a new alignment; freed at close (readers may hold it) */
+    struct mix_fast fast;
     struct mix_frame mix_cache[MIX_CACHE_FRAMES];
 };
 static float sample(const float *pcm,size_t frames,double at,int channel){
@@ -2164,7 +2184,8 @@ void xz_oc_stream_source_gone(struct xz_oc_stream *s,const char *prefix,xz_oc_go
 size_t xz_oc_stream_ram_bytes(const struct xz_oc_stream *s){return s?__atomic_load_n(&s->ram_bytes,__ATOMIC_ACQUIRE):0;}
 size_t xz_oc_stream_window_bytes(const struct xz_oc_stream *s){return s?__atomic_load_n(&s->window_bytes,__ATOMIC_ACQUIRE):0;}
 void xz_oc_stream_loop_start(struct xz_oc_stream *s,int32_t position){
-    if(s&&__atomic_exchange_n(&s->loop_start,position,__ATOMIC_ACQ_REL)!=position)xz_wake_set(&s->wake);
+    /* Asked for every block; written only when it is news. */
+    if(s&&__atomic_load_n(&s->loop_start,__ATOMIC_RELAXED)!=position&&__atomic_exchange_n(&s->loop_start,position,__ATOMIC_ACQ_REL)!=position)xz_wake_set(&s->wake);
 }
 void xz_oc_stream_engaged(struct xz_oc_stream *s,int on){
     if(!s)return;
@@ -2194,8 +2215,6 @@ static struct window *find_window(struct xz_oc_stream *s,const struct xz_oc_plan
     }
     return NULL;
 }
-/* Per planned single: where it lies in a chunk's base (overcue_flat.h layout), and its gain. */
-struct flat_render {float source,gain[3];size_t single[3];unsigned count;};
 static struct flat_render flat_plan(const struct xz_oc_stream *s,const struct xz_oc_plan *p){
     struct flat_render out={.source=p->source};
     double scale=stream_scale(s);
@@ -2231,6 +2250,78 @@ static size_t flat_mix_neon(const struct flat_render *p,const int16_t *base,size
     return i;
 }
 #endif
+/* The full pass has mixed the block that ends at frame `last` at these levels: what the next blocks of its chunk need. */
+static void mix_keep(struct xz_oc_stream *s,const struct xz_oc_flat *flat,int64_t last,enum mix_kind kind,const float applied[4],const struct flat_render *render,const int16_t *base){
+    struct mix_fast *f=&s->fast;
+    f->kind=MIX_FULL;
+    if(s->live||s->foreign||last<0||last>INT32_MAX||(flat&&(uint64_t)last>=flat->frames))return;
+    const uint32_t c=(uint32_t)last/XZ_OC_FLAT_CHUNK;
+    f->low=c*XZ_OC_FLAT_CHUNK;f->count=XZ_OC_FLAT_CHUNK;
+    if(flat&&flat->frames-f->low<f->count)f->count=(uint32_t)(flat->frames-f->low);
+    memcpy(f->level,applied,sizeof f->level);
+    f->flat=flat;f->built=base!=NULL;f->base=base;f->said=last;f->render=*render;
+    if(flat){
+        f->slot=(int16_t *const *)&flat->seg[c/flat->per_segment];f->ready=&flat->ready[c];
+        f->extent=base?base-(size_t)(c%flat->per_segment)*flat->lanes*XZ_OC_FLAT_SINGLE:NULL;
+    }
+    f->kind=kind;
+}
+/* What a full pass does with a block of the same kind, and nothing else. -1: the full pass is needed. */
+int xz_oc_stream_mix_again(struct xz_oc_stream *s,float *pcm,size_t frames,int64_t position,const float levels[4]){
+    struct mix_fast *f=&s->fast;
+    uint32_t asked[4];memcpy(asked,levels,sizeof asked);
+    struct xz_oc_flat *flat=__atomic_load_n(&s->flat,__ATOMIC_SEQ_CST); /* once: the worker may take it away at any moment */
+    if(f->kind==MIX_FULL||position<f->low||position-f->low+(int64_t)frames>f->count||
+       ((asked[0]^f->level[0])|(asked[1]^f->level[1])|(asked[2]^f->level[2])|(asked[3]^f->level[3]))||
+       flat!=f->flat||
+       (__atomic_load_n(&s->verify_wanted,__ATOMIC_RELAXED)&&__atomic_load_n(&s->verify_state,__ATOMIC_RELAXED)!=2))return -1;
+    const int64_t step=position-s->last_position;
+    if(f->kind==MIX_STORE){
+        /* The reader protocol of overcue_flat.h: count in, then look whether the chunk is still where it was. */
+        xz_oc_flat_enter(flat);
+        if(__atomic_load_n(f->slot,__ATOMIC_SEQ_CST)!=f->extent||!__atomic_load_n(f->ready,__ATOMIC_ACQUIRE)){xz_oc_flat_leave(flat);return -1;}
+    }else{
+        if(flat&&(__atomic_load_n(f->slot,__ATOMIC_ACQUIRE)&&__atomic_load_n(f->ready,__ATOMIC_ACQUIRE))!=f->built)return -1;
+        if(f->kind==MIX_HELD){
+            if(__atomic_load_n(&s->deck_paused,__ATOMIC_ACQUIRE)|__atomic_load_n(&s->pause_seen,__ATOMIC_RELAXED)|__atomic_load_n(&s->waiting_ram,__ATOMIC_RELAXED)||
+               __atomic_load_n(&s->state,__ATOMIC_RELAXED)!=XZ_OC_BUFFERING||
+               /* A window may come to hold the part at any moment: with any about, the full pass looks each time. */
+               __atomic_load_n(&s->published,__ATOMIC_ACQUIRE)>=0||__atomic_load_n(&s->loop_published,__ATOMIC_ACQUIRE)>=0)return -1;
+            uint32_t dist=(uint32_t)(step<0?-step:step),held=s->starve_frames+(dist&&dist<frames?dist:(uint32_t)frames);
+            if(held>=f->held_most)return -1;
+            s->starve_frames=held;
+            __atomic_store_n(&s->misses,s->misses+1u,__ATOMIC_RELAXED);
+            __atomic_store_n(&s->starve_last_frames,held,__ATOMIC_RELAXED);
+            if(held>s->starve_max_frames)__atomic_store_n(&s->starve_max_frames,held,__ATOMIC_RELAXED);
+        }
+    }
+    int run=s->direction_run;
+    run=step<0?(run<0?run-1:-1):step>0?(run>0?run+1:1):0;
+    s->direction_run=run;s->last_position=position;
+    if(run<=-DIRECTION_BLOCKS||run>=DIRECTION_BLOCKS){const int reverse=run<0;if(s->reverse!=reverse)__atomic_store_n(&s->reverse,reverse,__ATOMIC_RELAXED);}
+    if(position-f->said>=(int64_t)MIX_NEWS_FRAMES||f->said-position>=(int64_t)MIX_NEWS_FRAMES){
+        f->said=position;__atomic_store_n(&s->desired,position,__ATOMIC_RELEASE);
+        const uint32_t sc=s->seen_count,k=sc%8u;
+        __atomic_store_n(&s->seen_position[k],position,__ATOMIC_RELAXED);__atomic_store_n(&s->seen_frames[k],(uint32_t)frames,__ATOMIC_RELAXED);
+        __atomic_store_n(&s->seen_count,sc+1u,__ATOMIC_RELEASE);
+    }
+    int mixed=0;
+    if(f->kind!=MIX_TRACK&&!(f->kind==MIX_HELD&&f->render.source==1)){
+        const size_t at=(size_t)(position-f->low)*2;size_t i=0;
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+        if(f->kind==MIX_STORE&&frames>=4)i=flat_mix_neon(&f->render,f->base,at,pcm,frames)*2;
+#endif
+        for(;i<frames*2;i++){
+            float value=f->kind==MIX_STORE?flat_sample(&f->render,f->base,at+i,pcm[i]):pcm[i]*f->render.source;
+            pcm[i]=value>1?1:value< -1?-1:value;
+        }
+        __atomic_store_n(&s->blocks,s->blocks+1u,__ATOMIC_RELAXED);
+        mixed=(int)frames;
+    }
+    if(f->kind==MIX_STORE)xz_oc_flat_leave(flat);
+    memcpy(s->last_output,pcm+(frames-1)*2,sizeof(s->last_output));s->last_output_valid=1;
+    return mixed;
+}
 /* Audio thread. Every frame of the block is built: mix by deck frame, no window and no wait. The block is walked in
    runs that end at chunk edges, each read through the base its chunk had when the block entered the store. */
 static size_t flat_mix(struct xz_oc_stream *s,const struct xz_oc_flat *flat,const int16_t *const *bases,float *pcm,size_t frames,int64_t position,
@@ -2240,7 +2331,11 @@ static size_t flat_mix(struct xz_oc_stream *s,const struct xz_oc_flat *flat,cons
     int changed=was_starved!=0;__atomic_store_n(&s->starved,0,__ATOMIC_RELAXED);
     for(unsigned r=0;r<stem_count(s);r++){changed|=previous[r]!=applied[r];uint32_t bits;memcpy(&bits,applied+r,4);__atomic_store_n(&s->previous_levels[r],bits,__ATOMIC_RELAXED);}
     if(out){out[1]=plan_masks(&requested);out[2]=plan_masks(&old);out[3]|=16u;memcpy(out+8,&requested.source,4);memcpy(out+9,requested.gain,8);memcpy(out+11,&old.source,4);out[15]=(uint32_t)was_starved;}
+    const int64_t last=position+(int64_t)frames-1;
+    const int16_t *last_base=(uint64_t)last<flat->frames?bases[(uint64_t)last/XZ_OC_FLAT_CHUNK-(uint64_t)position/XZ_OC_FLAT_CHUNK]:NULL;
     if(requested.source==1&&!plan_masks(&requested)&&!changed){
+        const struct flat_render track={.source=1};
+        if(last_base)mix_keep(s,flat,last,MIX_TRACK,applied,&track,last_base);
         memcpy(s->last_output,pcm+(frames-1)*2,sizeof(s->last_output));s->last_output_valid=1;return 0;
     }
     struct flat_render now=flat_plan(s,&requested),before=flat_plan(s,&old);
@@ -2279,6 +2374,7 @@ static size_t flat_mix(struct xz_oc_stream *s,const struct xz_oc_flat *flat,cons
     }
     memcpy(s->last_output,pcm+(frames-1)*2,sizeof(s->last_output));s->last_output_valid=1;
     __atomic_fetch_add(&s->blocks,1,__ATOMIC_RELAXED);
+    if(last_base&&(plan_masks(&requested)||requested.source!=1))mix_keep(s,flat,last,MIX_STORE,applied,&now,last_base);
     return frames;
 }
 void xz_oc_stream_track_frames(struct xz_oc_stream *s,uint64_t deck_frames){
@@ -2315,6 +2411,8 @@ size_t xz_oc_stream_unproven(struct xz_oc_stream *s,float *pcm,size_t frames,int
 size_t xz_oc_stream_mix4_trace(struct xz_oc_stream *s,float *pcm,size_t frames,int64_t position,const float levels[4],uint32_t out[16]){
     if(out){memset(out,0,64);out[4]=UINT32_MAX;}
     if(!s||!pcm||!frames||frames>65536||position<0)return 0;
+    if(!out){int mixed=xz_oc_stream_mix_again(s,pcm,frames,position,levels);if(mixed>=0)return (size_t)mixed;}
+    s->fast.kind=MIX_FULL;
     struct xz_oc_plan requested;
     if(stream_plan(s,levels,&requested))return 0;
     int64_t prev_pos=s->last_position;
@@ -2451,6 +2549,12 @@ size_t xz_oc_stream_mix4_trace(struct xz_oc_stream *s,float *pcm,size_t frames,i
         out[4]=w?(uint32_t)(w-s->window):UINT32_MAX;out[5]=w?w->masks:0;
         if(w)memcpy(out+6,&w->first,8);
         memcpy(out+8,&requested.source,4);memcpy(out+9,requested.gain,8);memcpy(out+11,&old.source,4);out[15]=(uint32_t)was_starved;
+    }
+    if(starved&&!error&&aligned&&!s->live){
+        const struct flat_render share={.source=requested.source};const int64_t last=position+(int64_t)frames-1;
+        mix_keep(s,flat,last,MIX_HELD,applied,&share,NULL);
+        if(flat&&s->fast.kind&&xz_oc_flat_covers(flat,last,1))s->fast.kind=MIX_FULL; /* built meanwhile: the full pass looks */
+        s->fast.held_most=starved==XZ_OC_STARVE_HELD&&s->owned?(uint32_t)(((uint64_t)s->rate*STARVE_UNITY_AFTER_MS+999u)/1000u):UINT32_MAX;
     }
     int changed=was_starved!=starved;__atomic_store_n(&s->starved,starved,__ATOMIC_RELAXED);
     for(unsigned r=0;r<stem_count(s);r++){changed|=previous[r]!=applied[r];uint32_t bits;memcpy(&bits,applied+r,4);__atomic_store_n(&s->previous_levels[r],bits,__ATOMIC_RELAXED);}

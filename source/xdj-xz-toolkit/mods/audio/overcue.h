@@ -244,6 +244,9 @@ void xz_oc_stream_wave(struct xz_oc_stream *, unsigned role, unsigned char *bins
 void xz_oc_stream_trace_state(struct xz_oc_stream *,uint32_t out[10]);
 size_t xz_oc_stream_mix_trace(struct xz_oc_stream *,float *,size_t,int64_t,const float[3],uint32_t out[16]);
 size_t xz_oc_stream_mix4_trace(struct xz_oc_stream *,float *,size_t,int64_t,const float[4],uint32_t out[16]);
+/* Audio thread: xz_oc_stream_mix4_trace for a block just like the last, or -1 with nothing done when it is not. It is asked
+ * there first; a caller with very short blocks asks it itself. */
+int xz_oc_stream_mix_again(struct xz_oc_stream *,float *,size_t,int64_t,const float[4]);
 /* Audio thread, decks 1/2: a block that may not be the track's audio at `position` (runtime.c prove_source), so no stem
  * can be mixed into it. With a stem muted or turned down it keeps only the share of it that every stem has; otherwise it
  * is left alone. Returns the frames changed. */
