@@ -2323,7 +2323,9 @@ static void shell_frame_input_locked(struct xz_shell_runtime_frame_input *in){
         if(!xz_extra_stems_controls(d,&c))continue;
         struct xz_audio_status es={.state=c.state};
         in->stem_state[d+2]=shell_stem_state(&es);
-        if(!c.on_track)continue;
+        /* No buttons while the track is looked up, as on decks 1 and 2: the row says LOADING, and how many stems there are is
+           not known yet. The pads work already. */
+        if(!c.on_track||c.state==XZ_AUDIO_LOADING_TRACK)continue;
         in->stem_muted_known[d+2]=in->stem_level_known[d+2]=1;
         in->stem_count[d+2]=(unsigned char)xz_stem_count((int)c.stems);
         in->stem_muted[d+2]=c.muted;in->stem_bypass[d+2]=c.bypass;

@@ -106,6 +106,8 @@ int main(void){
    shell_frame_input_locked(&in);assert(in.stem_state[1]==want[s]&&in.stem_state[0]==XZ_SHELL_STEMS_NONE&&!in.stem_state[2]&&!in.stem_state[3]);}
   fake[0].state=XZ_AUDIO_LOADING_TRACK;fake[1].state=XZ_AUDIO_CACHE_MISSING;
   shell_frame_input_locked(&in);assert(in.stem_state[2]==XZ_SHELL_STEMS_LOADING&&in.stem_state[3]==XZ_SHELL_STEMS_NONE);
+  assert(!in.stem_muted_known[2]&&!in.stem_level_known[2]); /* the row says so and has no buttons yet, as on decks 1 and 2 */
+  fake[0].state=XZ_AUDIO_PREPARED_ALIGNING;shell_frame_input_locked(&in);assert(in.stem_muted_known[2]&&in.stem_state[2]==XZ_SHELL_STEMS_LOADING);
   fake[0].state=fake[1].state=0;
   model.enabled=0;audio_status[1].state=XZ_AUDIO_LOADING_TRACK;shell_frame_input_locked(&in);assert(!in.stem_state[1]);model.enabled=XZ_UI_STEM;}
  stems_set_enabled(1);assert(fake_enabled==1);stems_set_enabled(0);assert(!fake_enabled);
