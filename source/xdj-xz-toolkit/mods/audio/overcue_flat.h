@@ -117,6 +117,8 @@ struct xz_oc_flat {
     xz_oc_flat_reader read;
     xz_oc_flat_have have;       /* live sources only; set by the stream before the store is published */
     void *context;
+    int (*leave)(void *context); /* worker, between two singles of a chunk, or NULL: the deck needs another place now. The rest
+                                    of the chunk is built on a later pass */
     int32_t anchor[XZ_OC_FLAT_ANCHORS]; unsigned anchors; /* worker only: as the last pass was given them */
     int modest;                 /* worker only: somebody else needs the stick: what lies ahead of the playhead, and no more */
     unsigned wish;              /* worker only: segments the playhead and the anchors need (xz_oc_flat_anchored) */
@@ -298,8 +300,10 @@ static inline int xz_oc_flat_build_some(struct xz_oc_flat *f, uint32_t chunk, in
     uint64_t begin = (uint64_t)chunk * XZ_OC_FLAT_CHUNK, end = begin + XZ_OC_FLAT_CHUNK;
     if (end > f->frames) end = f->frames;
     int16_t *base = extent + (size_t)(chunk % f->per_segment) * f->lanes * XZ_OC_FLAT_SINGLE;
+    int some = 0;
     for (unsigned r = 0; r < f->singles; r++) {
         if (!(which >> r & 1u) || f->ready[chunk] >> r & 1u) continue;
+        if (some++ && f->leave && f->leave(f->context)) return 0;
         int16_t *out = base + (size_t)r * XZ_OC_FLAT_SINGLE;
         int got;
         f->marred = 0;

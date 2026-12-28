@@ -4,7 +4,7 @@
     python3 mods/audio/tests/verify_stem_jumps.py [--cc gcc] [--sanitizer address,undefined|thread|'']
     python3 mods/audio/tests/verify_stem_jumps.py --bench 40 4.5:deck12:/usb/Contents/A.flac 4.5:deck34:/usb/Contents/B.wav
 
---only runs some of them (aim, ask, turns, behind, chase, first, check).
+--only runs some of them (aim, turns, behind, chase, first, cues, modest, check, ask, leave).
 --bench plays up to four tracks that have a set, each jumping every so many seconds, over a model of the unit: a stick
 of STICK_MBS (10) megabytes a second for all, and PAGE_MS (12) for a stem page on one of two cores. A model, not a
 measurement on the unit: there, four decks that jumped together were like PAGE_MS=65. Linux host, FFmpeg.
@@ -60,7 +60,8 @@ def main():
         parts = {'aim': {}, 'turns': {'XZ_MODS_STEM_POOL_EXTENTS': '20', 'PAGE_MS': '90'}, 'behind': {'PAGE_MS': '50'},
                  'chase': {'XZ_MODS_STEM_POOL_EXTENTS': '32', 'PAGE_MS': '110'}, 'first': {'XZ_MODS_STEM_POOL_EXTENTS': '16', 'PAGE_MS': '130'},
                  'cues': {'XZ_MODS_STEM_POOL_EXTENTS': '20', 'PAGE_MS': '80'}, 'modest': {'PAGE_MS': '60'},
-                 'check': {'XZ_MODS_STEM_POOL_EXTENTS': '8'}, 'ask': {'XZ_MODS_STEM_POOL_EXTENTS': '8', 'PAGE_MS': '30'}}
+                 'check': {'XZ_MODS_STEM_POOL_EXTENTS': '8'}, 'ask': {'XZ_MODS_STEM_POOL_EXTENTS': '8', 'PAGE_MS': '30'},
+                 'leave': {'XZ_MODS_STEM_POOL_EXTENTS': '8', 'PAGE_MS': '60'}}
         parts = {name: extra for name, extra in parts.items() if not args.only or name in args.only}
         with ThreadPoolExecutor(4) as pool:
             results = [pool.submit(run, [*prefix, root / 'test', name, source], env={**environment, **extra}) for name, extra in parts.items()]

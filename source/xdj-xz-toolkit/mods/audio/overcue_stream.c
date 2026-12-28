@@ -274,6 +274,7 @@ struct xz_oc_stream {
     int turn; uint32_t turn_ms; /* worker only: holds one of onair_turns; since when it waits for one */
     int out_flag; uint32_t out_ms; /* worker only: counted in onair_out; since when the playhead's part is not built */
     int urgent_flag; /* worker only: counted in stems_urgent */
+    int covered; /* worker only: the deck had stems at its playhead when this pass began to build (jumped_away) */
     int hurried; /* worker only: it runs on core 3 (xz_oc_worker_hurry) */
     int store_coming; /* the worker's: lined up and the store has its room, so a part that is missing will be built */
     /* Worker only: the playing deck's check runs, and gives way when the deck has no stems (check_gives_way). When the deck last
@@ -726,6 +727,23 @@ static int check_gives_way(struct xz_oc_stream *s){
     need_take(s);
     return at>=0&&(uint64_t)at<s->flat->frames&&!xz_oc_flat_covers_for(s->flat,at,1,&s->flat->need);
 }
+/* Worker, in the middle of a chunk that was begun for a deck with stems at its playhead: the deck has jumped to a place without.
+   A deck with three seconds ahead is built for last in line on cores 0 and 2, all four stems of a chunk, and the jump was
+   noticed when the chunk was done: 0.45 to 1.6 s of the silence after a jump were over before its worker knew of it (unit,
+   2026-12-28). So it is looked for after every stem, and while a page is decoded; the worker then hurries through the page it
+   is at (core 3, no SHA-256) and leaves the rest of the chunk. */
+static int jumped_away(void *context){
+    struct xz_oc_stream *s=context;const struct xz_oc_flat *flat=s->flat;
+    if(!s->covered||!flat)return 0;
+    const int64_t at=__atomic_load_n(&s->desired,__ATOMIC_ACQUIRE);
+    return at>=0&&(uint64_t)at<flat->frames&&!xz_oc_flat_covers_for(flat,at,1,&flat->need);
+}
+static void page_poll(void *context){
+    struct xz_oc_stream *s=context;
+    if(s->hurried||!jumped_away(s))return;
+    s->hurried=1;xz_oc_worker_hurry(1);
+    for(unsigned r=0;r<XZ_OC_MAX_ROLES;r++)s->assets.role[r].hurry=1;
+}
 /* Worker, after alignment: the store asks the pool for room, slides its bubble after the playhead, builds a chunk. */
 static int flat_service(struct xz_oc_stream *s){
     if(!s->flat_policy||s->foreign||s->flat_failed)return 0;
@@ -738,6 +756,7 @@ static int flat_service(struct xz_oc_stream *s){
         flat=xz_oc_flat_create(s->rate,stem_rate(s),stem_frames(s),s->offset,stem_count(s),flat_read,s);
         if(!flat)return 0;
         if(s->live)flat->have=flat_have;
+        else flat->leave=jumped_away;
         s->flat_began_ms=now;s->klass=XZ_STEM_IDLE;
         __atomic_store_n(&s->flat_chunks_now,flat->chunks,__ATOMIC_RELAXED);__atomic_store_n(&s->flat_built_now,0,__ATOMIC_RELAXED);
         __atomic_store_n(&s->store_need,flat->segments,__ATOMIC_RELAXED);
@@ -770,9 +789,11 @@ static int flat_service(struct xz_oc_stream *s){
     /* A playing deck that is short itself builds beside others that are. Its own lead, then: the cues and the rest wait until
        every other deck has its twelve seconds and no track loads. */
     flat->modest=!s->live&&(__atomic_load_n(&onair_short,__ATOMIC_RELAXED)>s->onair_flag||(xz_ram_track_load_busy&&xz_ram_track_load_busy()));
+    s->covered=!s->live&&near>=0&&(uint64_t)near<flat->frames&&xz_oc_flat_covers_for(flat,near,1,&flat->need);
     int step=xz_oc_flat_pass_keep(flat,near,reverse,anchors,count,!s->live&&!s->owned&&held&&!windows_cover_playhead(s));
     s->flat_stepped=step>0;
-    if(step>0){s->step_ms[1]=s->step_ms[0];s->step_ms[0]=worker_ms()-now;}
+    const int left=jumped_away(s);s->covered=0; /* a chunk that was left says nothing about what one costs */
+    if(step>0&&!left){s->step_ms[1]=s->step_ms[0];s->step_ms[0]=worker_ms()-now;}
     unsigned grant=xz_stem_pool_grant(flat->holder);
     if(step<0){
         /* A stem file cannot be read: nothing more can be built, so the pool gets every segment back. */
@@ -2200,6 +2221,7 @@ static struct xz_oc_stream *stream_open_kind(const char *path,uint32_t rate,int 
     for(unsigned r=0;r<4;r++){float one=1;memcpy(&s->previous_levels[r],&one,4);}
     /* Window buffers (11.7 MiB per 3-stem deck) are lazily allocated on the worker thread in ensure_windows()
        only when a window refill is actually needed (foreign stems, flat store disabled/failed/yielding). */
+    for(unsigned r=0;r<XZ_OC_MAX_ROLES;r++){s->assets.role[r].poll=page_poll;s->assets.role[r].poll_context=s;}
     s->running=1;
     int thread_error=stem_worker_create(&s->worker,stream_worker,s);
     if(thread_error){if(thread_error==EAGAIN||thread_error==ENOMEM)*failure=OPEN_RESOURCE;snprintf(error,capacity,"STEM WORKER CREATE FAILED: rc=%d",thread_error);s->running=0;xz_oc_stream_close(s);return NULL;}

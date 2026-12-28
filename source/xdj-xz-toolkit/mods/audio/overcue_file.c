@@ -82,7 +82,6 @@ static int digest_matches(const unsigned char digest[32], const char *hexstr) {
     return parse_hex32(hexstr, expected) && !memcmp(digest, expected, 32);
 }
 #define XZ_OC_HASH_CACHE_MIN_BYTES 262144
-static void hash(const void *data,size_t n,unsigned char out[32]) { SHA256_CTX c;sha256_init(&c);sha256_update(&c,data,n);sha256_final(&c,out); }
 #if defined(__linux__)
 /* Cache SHA-256 of regular source files >= 256 KiB keyed by (path, dev, ino, size, mtime, ctime) so a track
  * loaded on a stick with CDJMODS/index.json is hashed at most once across xz_oc_open, xz_oc_bundle, UI
@@ -462,7 +461,12 @@ static int page_look(struct xz_oc_file *f,uint32_t index){
         uint64_t frames=p->bytes/4;
         int valid=decoder->sampleRate==f->sample_rate&&decoder->channels==2&&decoder->bitsPerSample==16&&
                   decoder->totalPCMFrameCount==frames;
-        uint64_t got=valid?drflac_read_pcm_frames_s16(decoder,frames,(int16_t *)raw):0;
+        uint64_t got=0;
+        while(valid&&got<frames){ /* a FLAC frame at a time, about: the worker's deck may jump in the meantime */
+            if(f->poll)f->poll(f->poll_context);
+            const uint64_t left=frames-got,n4=left<4096u?left:4096u,now=drflac_read_pcm_frames_s16(decoder,n4,(int16_t *)raw+got*2);
+            got+=now;if(now!=n4)break;
+        }
         int16_t extra[2];
         if(got!=frames||drflac_read_pcm_frames_s16(decoder,1,extra))valid=0;
         drflac_close(decoder);if(!valid)return XZ_OC_DAMAGED;
@@ -475,7 +479,11 @@ static int page_look(struct xz_oc_file *f,uint32_t index){
 #if defined(DR_FLAC_NO_CRC)
 #error the frame checksums are all that a page read in a hurry is held to
 #endif
-    if(!(f->hurry&&f->codec>=3&&!f->live)){hash(raw,n,sum);if(memcmp(sum,p->sha,32))return XZ_OC_DAMAGED;}
+    if(!(f->hurry&&f->codec>=3&&!f->live)){
+        SHA256_CTX c;sha256_init(&c);
+        for(size_t at=0;at<n;at+=16384u){if(f->poll)f->poll(f->poll_context);sha256_update(&c,raw+at,n-at<16384u?n-at:16384u);}
+        sha256_final(&c,sum);if(memcmp(sum,p->sha,32))return XZ_OC_DAMAGED;
+    }
     f->cached_page[slot]=index;f->age[slot]=++f->clock;return (int)slot;
 }
 /* A read that failed or came back wrong is done once more: the page was dropped from the kernel's cache, so the stick is
@@ -489,6 +497,9 @@ static int page_read(struct xz_oc_file *f,uint32_t index){
 #endif
     return page_look(f,index);
 }
+static void ask_pages(struct xz_oc_file *f,uint32_t from,uint32_t to){
+    cache_ask(f->file,f->pages[from].offset,f->pages[to-1].offset+f->pages[to-1].compressed-f->pages[from].offset);
+}
 void xz_oc_ask(struct xz_oc_file *f,int64_t first,size_t frames){
     if(!f||!f->file||f->live||f->ram.mapping||!frames||!f->page_count)return;
     if(first<0){if((uint64_t)-first>=frames)return;frames-=(size_t)-first;first=0;}
@@ -496,11 +507,10 @@ void xz_oc_ask(struct xz_oc_file *f,int64_t first,size_t frames){
     if(low>=f->page_count)return;
     uint32_t from=(uint32_t)low,to=high<f->page_count?(uint32_t)high:f->page_count;
     if(to-from>XZ_OC_ASK_PAGES)to=from+XZ_OC_ASK_PAGES;
-    if(from>=f->asked_from&&from<=f->asked_to&&f->asked_to){ /* it goes on from what was asked for */
-        from=f->asked_to;if(from>=to)return;
-        f->asked_to=to;
-    }else{f->asked_from=from;f->asked_to=to;}
-    cache_ask(f->file,f->pages[from].offset,f->pages[to-1].offset+f->pages[to-1].compressed-f->pages[from].offset);
+    if(f->asked_to&&from<=f->asked_to&&to>=f->asked_from){ /* beside or over what was asked for: only what is missing at its ends */
+        if(from<f->asked_from){ask_pages(f,from,f->asked_from);f->asked_from=from;}
+        if(to>f->asked_to){ask_pages(f,f->asked_to,to);f->asked_to=to;}
+    }else{f->asked_from=from;f->asked_to=to;ask_pages(f,from,to);}
 }
 int xz_oc_verify(struct xz_oc_file *f){
     if(!f||!f->file)return -1;

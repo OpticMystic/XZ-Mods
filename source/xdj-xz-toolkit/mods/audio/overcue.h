@@ -53,6 +53,8 @@ struct xz_oc_file {
     /* The owner's worker: a playing deck has little built ahead, so a FLAC page is held to the checksums of its own
        frames (CRC-8 and CRC-16) and its length, not to its SHA-256, which costs twice what decoding it does. */
     int hurry;
+    /* The owner's worker, or NULL: called while a page is read and decoded, every few milliseconds of work. It may set hurry. */
+    void (*poll)(void *context); void *poll_context;
     uint32_t asked_from, asked_to; /* the owner's worker: pages the stick was asked for ahead (xz_oc_ask) */
     unsigned char *arena; size_t arena_used; /* the FLAC decoder's working area, reused for every page */
     struct xz_ram_file_pin ram;
