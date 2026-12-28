@@ -246,14 +246,15 @@ static enum xz_net_result follow(void *p,int enabled,const struct xz_net_control
         struct xz_net_lease lease={0};enum xz_net_result r=l->io.client_poll(l->io.context,f->client_token,&lease,0,c);
         if(r==XZ_NET_OK){
             if(lease.kind==XZ_NET_LEASE_BOUND||lease.kind==XZ_NET_LEASE_RENEW){
-                f->lease_valid=1;f->lease=lease.address;f->lease_expires_ms=os_now(l)+(uint64_t)lease.seconds*1000;
+                f->misses=0;f->lease_valid=1;f->lease=lease.address;f->lease_expires_ms=os_now(l)+(uint64_t)lease.seconds*1000;
             }else f->lease_valid=0;
-        }else if(r!=XZ_NET_PENDING){f->client_running=0;f->lease_valid=0;f->next_client_ms=os_now(l)+XZ_NET_FOLLOW_RETRY_MS;}
+        }else if(r!=XZ_NET_PENDING){f->client_running=0;f->lease_valid=0;f->next_client_ms=os_now(l)+xz_net_follow_retry_ms(++f->misses);}
     }
     struct xz_net_snapshot s;enum xz_net_result r=XZ_NET_OK;unsigned applied=0;
     for(unsigned n=0;n<4;n++){
         r=detect(l,c,&s,&e);if(r)break;  /* a busy unit: look again next pass */
         struct xz_net_adapter *a=NULL;for(unsigned i=0;i<s.count;i++)if(!strcmp(s.adapter[i].id.name,"eth0"))a=&s.adapter[i];
+        if((!a||a->link_up==XZ_NET_NO)&&f->misses){f->misses=0;f->next_client_ms=0;} /* another cable: ask at once */
         struct xz_net_follow_step st=xz_net_follow_decide(a,f,enabled,os_now(l));
         if(st.action==XZ_NET_FOLLOW_IDLE){f->mode=st.mode;snprintf(e.detail,sizeof e.detail,"%s",st.why);break;}
         if(!a){r=XZ_NET_NO_ADAPTER;break;}

@@ -2,13 +2,18 @@
 #define _GNU_SOURCE
 #include "code_pages.h"
 #include "runtime.h"
+#include "xz_thread.h"
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <link.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/resource.h>
+#include <time.h>
 #include <unistd.h>
 
 /* Linux maps a page of a program when it is first used, in a page fault, and a fault waits while another thread maps or
@@ -24,7 +29,11 @@
  * had run 700 times a second until then. So what the audio thread uses of files is locked in memory (LOCKED below: the
  * player, the mods, and the C and sound libraries), and the kernel is told not to move pages to make large free blocks
  * (extfrag_threshold: 1000 is "never worth it"); it then frees pages of the file cache for them, as kernels before
- * 2.6.35 did. Moving also took pages that belong to no file, such as the mods' own variables. */
+ * 2.6.35 did.
+ *
+ * It still moves some when free memory is low, also pages that belong to no file: the player's heap and variables. So
+ * what is in use of those is locked too, again each minute for what came since (xz_code_pages_pin). The unit has no swap,
+ * such pages never leave the memory anyway, so this costs none. A page that is locked is not moved (Linux 3.0). */
 #define PAGE 4096u
 #define LOCK_AT_ONCE (64u * PAGE) /* a fault of another thread waits for one such piece at most */
 #ifndef XZ_CODE_PAGES_MOVES
@@ -53,6 +62,31 @@ int xz_code_pages_lock(const void *from, size_t bytes)
     for (uintptr_t at = (uintptr_t)from & ~(uintptr_t)(PAGE - 1u); at < end; at += LOCK_AT_ONCE)
         if (mlock((const void *)at, end - at < LOCK_AT_ONCE ? end - at : LOCK_AT_ONCE)) failed = errno;
     return failed;
+}
+size_t xz_code_pages_pin(const void *from, size_t bytes)
+{
+    enum { LOOK = 1024, HOLE = 16 }; /* pages */
+    unsigned char there[LOOK];
+    uintptr_t at = (uintptr_t)from & ~(uintptr_t)(PAGE - 1u), begin = 0, last = 0;
+    const uintptr_t end = ((uintptr_t)from + bytes + PAGE - 1u) & ~(uintptr_t)(PAGE - 1u);
+    size_t kept = 0;
+    for (; at < end; at += LOOK * PAGE) {
+        size_t n = (end - at) / PAGE < LOOK ? (end - at) / PAGE : LOOK;
+        if (mincore((void *)at, n * PAGE, there)) memset(there, 0, sizeof there);
+        for (size_t i = 0; i <= n; i++) {
+            uintptr_t page = at + i * PAGE;
+            if (i < n && (there[i] & 1u)) {
+                if (!begin) begin = page;
+                last = page;
+            }
+            /* A run ends at a hole, at the end, and where this look ends. */
+            if (begin && (i == n || page - last > HOLE * PAGE)) {
+                if (!mlock((const void *)begin, last + PAGE - begin)) kept += last + PAGE - begin;
+                begin = 0;
+            }
+        }
+    }
+    return kept;
 }
 int xz_code_pages_library(const char *path)
 {
@@ -92,6 +126,76 @@ static int object(struct dl_phdr_info *info, size_t size, void *context)
     }
     return 0;
 }
+/* The variables that start as zero, of the player and of the mods; what lies in their files is locked above. */
+static int variables(struct dl_phdr_info *info, size_t size, void *context)
+{
+    size_t *kept = context;
+    (void)size;
+    if (info->dlpi_name && info->dlpi_name[0] && !strstr(info->dlpi_name, "/libxz-")) return 0;
+    for (unsigned i = 0; i < info->dlpi_phnum; i++) {
+        const ElfW(Phdr) *part = &info->dlpi_phdr[i];
+        if (part->p_type != PT_LOAD || part->p_memsz <= part->p_filesz) continue;
+        *kept += xz_code_pages_pin((const void *)(info->dlpi_addr + part->p_vaddr + part->p_filesz), part->p_memsz - part->p_filesz);
+    }
+    return 0;
+}
+static size_t pin_heap(void)
+{
+    char line[256];
+    size_t kept = 0;
+    FILE *maps = fopen("/proc/self/maps", "re");
+    if (!maps) return 0;
+    while (fgets(line, sizeof line, maps)) {
+        char *next;
+        unsigned long from = strtoul(line, &next, 16), to = *next == '-' ? strtoul(next + 1, NULL, 16) : 0;
+        if (strstr(line, "[heap]") && to > from) kept += xz_code_pages_pin((const void *)from, to - from);
+    }
+    fclose(maps);
+    return kept;
+}
+/* The stack of stock's audio thread, where it is while the thread waits for the next 64 frames, and around it. */
+static size_t pin_audio_stack(void)
+{
+    size_t kept = 0;
+    DIR *tasks = opendir("/proc/self/task");
+    if (!tasks) return 0;
+    for (struct dirent *e; (e = readdir(tasks));) {
+        char path[64], text[512], *at;
+        FILE *f;
+        snprintf(path, sizeof path, "/proc/self/task/%.10s/stat", e->d_name);
+        if (e->d_name[0] == '.' || !(f = fopen(path, "re"))) continue;
+        size_t n = fread(text, 1, sizeof text - 1, f);
+        fclose(f);
+        text[n] = 0;
+        if (!strstr(text, "(JuceALSA)") || !(at = strrchr(text, ')'))) continue;
+        for (unsigned field = 2; at && field < 29; field++) at = strchr(at + 1, ' '); /* 29: the stack pointer */
+        unsigned long sp = at ? strtoul(at, NULL, 10) : 0;
+        if (sp > 65536u) kept += xz_code_pages_pin((const void *)(sp - 65536u), 131072u);
+    }
+    closedir(tasks);
+    return kept;
+}
+static void *pin(void *unused)
+{
+    size_t told = 0;
+    prctl(PR_SET_NAME, "xz-pin", 0, 0, 0);
+    for (;;) {
+        size_t kept = 0;
+        dl_iterate_phdr(variables, &kept);
+        size_t own = kept, heap = pin_heap(), stack = pin_audio_stack();
+        kept += heap + stack;
+        if (kept > told + (4u << 20)) {
+            char line[160];
+            snprintf(line, sizeof line, "MEMORY kept in place for the audio thread: variables %u KiB, heap %u KiB, its stack %u KiB",
+                     (unsigned)(own / 1024u), (unsigned)(heap / 1024u), (unsigned)(stack / 1024u));
+            xz_log(line);
+            told = kept;
+        }
+        struct timespec minute = {told ? 60 : 5, 0};
+        nanosleep(&minute, NULL);
+    }
+    return unused;
+}
 void xz_code_pages_service(void)
 {
     static int done;
@@ -105,5 +209,7 @@ void xz_code_pages_service(void)
     snprintf(line, sizeof line, "CODE PAGES ready: %u KiB, %ld page faults taken here, not by the audio thread; locked %u KiB (error %d), moving pages %s",
              (unsigned)(sum.bytes / 1024u), sum.faults, (unsigned)(sum.locked / 1024u), sum.failed, stay ? "still on" : "off");
     xz_log(line);
+    pthread_t thread;
+    if (!XZ_WORKER_CREATE(&thread, pin, NULL)) pthread_detach(thread);
 }
 #endif

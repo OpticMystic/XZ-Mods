@@ -9,7 +9,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #include <sys/stat.h>
-static char logged[256];
+static char logged[256]; /* written by two threads, one after the other */
 void xz_log(const char *line) { snprintf(logged, sizeof logged, "%s", line); }
 static const unsigned char *map;
 static size_t bytes;
@@ -48,8 +48,11 @@ static long locked_in_all(void)
     fclose(f);
     return kib;
 }
+static char zeroes[8u << 20]; /* as the player's variables */
 int main(void)
 {
+    memset(zeroes, 1, sizeof zeroes);
+    for (unsigned i = 0; i < 1000; i++) memset(malloc(4000), 1, 4000);
     char name[] = "/tmp/xz-code-pages-XXXXXX", block[4096];
     int fd = mkstemp(name);
     bytes = 3000 * sizeof block;
@@ -80,6 +83,25 @@ int main(void)
     fd = mkstemp(switched);
     assert(fd >= 0 && write(fd, "500\n", 4) == 4 && !xz_code_pages_stay(switched));
     assert(pread(fd, text, sizeof text - 1, 0) == 5 && !strcmp(text, "1000\n") && !unlink(switched) && xz_code_pages_stay(switched) == -1);
+    /* Memory of no file: what is used is kept, holes nobody used stay empty, and a second pass takes what came since. */
+    enum { MANY = 5000 };
+    unsigned char *own = mmap(NULL, MANY * sizeof block, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0), seen[MANY];
+    assert(own != MAP_FAILED);
+    madvise(own, MANY * sizeof block, MADV_NOHUGEPAGE);
+    for (unsigned i = 0; i < 1500; i++) own[i * sizeof block] = 1;         /* over the end of one look */
+    own[1510 * sizeof block] = 1;                                           /* a small hole: filled */
+    for (unsigned i = 3000; i < 3003; i++) own[i * sizeof block] = 1;
+    own[3080 * sizeof block] = own[3300 * sizeof block] = 1;                /* a large one between them, in one look */
+    assert(xz_code_pages_pin(own + 5, MANY * sizeof block - 10) >= 1503 * sizeof block);
+    assert(!mincore(own, MANY * sizeof block, seen));
+    unsigned used = 0;
+    for (unsigned i = 0; i < MANY; i++) used += seen[i] & 1;
+    assert(used == 1500 + 11 + 3 + 2 && locked_kib(own, MANY * sizeof block) == 4l * used);
+    own[4000 * sizeof block] = 1;
+    assert(xz_code_pages_pin(own, MANY * sizeof block) == (used + 1) * sizeof block && locked_kib(own, MANY * sizeof block) == 4l * (used + 1));
+    assert(!munmap(own + 2000 * sizeof block, 500 * sizeof block) && xz_code_pages_pin(own, MANY * sizeof block) > 0); /* part of it is gone */
+    munmap(own, MANY * sizeof block);
+    const long before = locked_in_all();
     /* The service finds the program, locks it and says so, once. */
     xz_code_pages_service();
     unsigned kib = 0;
@@ -91,7 +113,11 @@ int main(void)
     assert(part && sscanf(part, "locked %u KiB (error %d)", &kib, &error) == 2 && kib > 1000 && !error && locked_in_all() >= (long)kib);
     logged[0] = 0;
     xz_code_pages_service();
-    assert(!logged[0]);
+    assert(strncmp(logged, "CODE PAGES", 10));
+    for (unsigned i = 0; i < 200 && !strstr(logged, "MEMORY kept"); i++) usleep(10000);
+    unsigned variables_kib = 0, heap_kib = 0;
+    assert(sscanf(logged, "MEMORY kept in place for the audio thread: variables %u KiB, heap %u KiB", &variables_kib, &heap_kib) == 2);
+    assert(variables_kib >= 8192 && heap_kib >= 1024 && locked_in_all() - before >= (long)(kib + variables_kib + heap_kib) - 64); /* a page at each end may count twice */
     puts("PASS code pages: read ahead by one thread and locked, no fault left for the audio thread");
     return 0;
 }

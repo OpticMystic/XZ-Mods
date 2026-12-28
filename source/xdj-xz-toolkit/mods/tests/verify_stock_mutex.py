@@ -10,7 +10,7 @@ parser.add_argument('--firmware', type=Path)
 args = parser.parse_args()
 text = (root / 'stock_mutex.c').read_text(encoding='utf-8')
 words = [(int(a, 16), int(w, 16)) for a, w in re.findall(r'\{(0x[0-9a-f]{6})u, (0xe[0-9a-f]{7})u\}', text)]
-assert len(words) == 12, len(words)
+assert len(words) == 25, len(words)
 if args.firmware:
     data = args.firmware.read_bytes()
     headers, count = struct.unpack_from('<I', data, 28)[0], struct.unpack_from('<H', data, 44)[0]
@@ -20,12 +20,16 @@ if args.firmware:
         assert struct.unpack_from('<I', data, offset + address - start)[0] == word, hex(address)
         if word >> 24 == 0xeb:                      # a call: of the import that is changed?
             target = address + 8 + ((word & 0xffffff ^ 0x800000) - 0x800000) * 4
-            assert target == 0xe984, hex(target)
-    print("PASS the listed instructions are the player's, and each calls pthread_mutex_init")
+            assert target == {0x357cd4: 0xf0c8, 0x357c80: 0xf77c, 0x35b17c: 0xf77c, 0x357c40: 0xeda4}.get(address, 0xe984), hex(target)
+    print("PASS the listed instructions are the player's, and each calls the import that is changed")
 BROKEN = {
     'nothing lends': ('!pthread_mutexattr_setprotocol(&lending, PTHREAD_PRIO_INHERIT)', '!pthread_mutexattr_setprotocol(&lending, PTHREAD_PRIO_NONE)'),
     'every mutex lends': ('from != makers[i].call + 4u', '0'),
     'the event does not lend': ('    {0x357b44u, 0xebf2db8eu},', '    {0x357b48u, 0xebf2db8eu},'),
+    'a signal wakes nobody': ('FUTEX_WAKE | FUTEX_PRIVATE_FLAG, INT_MAX', 'FUTEX_WAKE | FUTEX_PRIVATE_FLAG, 0'),
+    'a signal wakes one': ('FUTEX_WAKE | FUTEX_PRIVATE_FLAG, INT_MAX', 'FUTEX_WAKE | FUTEX_PRIVATE_FLAG, 1'),
+    'the time is never up': ('until ? &end : NULL, NULL,', 'NULL, NULL,'),
+    'a signal takes the lock of glibc': ('    __atomic_add_fetch(signals_of(event), 1u, __ATOMIC_SEQ_CST);', '    pthread_cond_broadcast(event); __atomic_add_fetch(signals_of(event), 1u, __ATOMIC_SEQ_CST);'),
     'the type is lost': ('(lending = *asked, 0)', 'pthread_mutexattr_init(&lending)'),
 }
 with tempfile.TemporaryDirectory(prefix='xz-stock-mutex-') as folder:
@@ -41,7 +45,10 @@ with tempfile.TemporaryDirectory(prefix='xz-stock-mutex-') as folder:
         shutil.copy(root / 'tests/test_stock_mutex.c', tree / 'tests')
         subprocess.run(['gcc', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', *extra, '-DXZ_STOCK_MUTEX_NO_RUNTIME', '-fsanitize=address,undefined',
                         '-fno-sanitize-recover=all', '-I' + str(root), str(tree / 'tests/test_stock_mutex.c'), '-pthread', '-o', str(tree / 'test')], check=True)
-        return subprocess.run([str(tree / 'test'), str(folder / 'words')], capture_output=True, text=True, timeout=60)
+        try:
+            return subprocess.run([str(tree / 'test'), str(folder / 'words')], capture_output=True, text=True, timeout=60 if name == 'good' else 10)
+        except subprocess.TimeoutExpired:  # asleep for good
+            return subprocess.CompletedProcess([], 1, '', 'timeout')
 
     good = run('good', text)
     print(good.stdout.strip())

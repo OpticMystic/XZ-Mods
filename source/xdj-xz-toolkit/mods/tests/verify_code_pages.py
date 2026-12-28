@@ -17,11 +17,15 @@ with tempfile.TemporaryDirectory(prefix='xz-code-pages-') as folder:
                                  ('locks nothing', without('if (mlock((const void *)at,', 'if (0 && mlock((const void *)at,'), False),
                                  ('the service locks nothing', without('(failed = xz_code_pages_lock(from, part->p_filesz))', '(failed = 0)'), False),
                                  ('no C library', without('"/libc.", ', ''), False),
+                                 ('leaves out the last page', without('last + PAGE - begin)) kept', 'last - begin)) kept'), False),
+                                 ('fills every hole', without('HOLE = 16', 'HOLE = 1600'), False),
+                                 ('no heap', without('strstr(line, "[heap]")', 'strstr(line, "[none]")'), False),
+                                 ('no variables', without('part->p_memsz <= part->p_filesz', 'part->p_memsz'), False),
                                  ('pages may move', without('"1000\\n"', '"0500\\n"'), False)):
         tree = Path(folder) / name.replace(' ', '-')
         (tree / 'tests').mkdir(parents=True)
         (tree / 'code_pages.c').write_text(source, encoding='utf-8')
-        for file in ('code_pages.h', 'runtime.h'):
+        for file in ('code_pages.h', 'runtime.h', 'xz_thread.h'):
             shutil.copy(root / file, tree / file)
         shutil.copy(root / 'tests/test_code_pages.c', tree / 'tests')
         subprocess.run(['gcc', '-std=gnu11', '-O2', '-g', '-Wall', '-Wextra', '-Werror', '-I' + str(root), str(tree / 'tests/test_code_pages.c'),
