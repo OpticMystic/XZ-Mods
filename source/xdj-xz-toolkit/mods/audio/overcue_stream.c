@@ -2420,16 +2420,17 @@ static void mix_keep(struct xz_oc_stream *s,const struct xz_oc_flat *flat,int64_
     }
     f->kind=kind;
 }
-/* What a full pass does with a block of the same kind, and nothing else. -1: the full pass is needed. */
+/* What a full pass does with a block of the same kind, and nothing else. -1: the full pass is needed; also for the first
+ * block after a pause, which takes its mark away. */
 int xz_oc_stream_mix_again(struct xz_oc_stream *s,float *pcm,size_t frames,int64_t position,const float levels[4]){
     struct mix_fast *f=&s->fast;
     uint32_t asked[4];memcpy(asked,levels,sizeof asked);
+    const uint32_t other=(asked[0]^f->level[0])|(asked[1]^f->level[1])|(asked[2]^f->level[2])|(asked[3]^f->level[3]);
     struct xz_oc_flat *flat=__atomic_load_n(&s->flat,__ATOMIC_SEQ_CST); /* once: the worker may take it away at any moment */
     if(f->kind==MIX_FULL||position<f->low||position-f->low+(int64_t)frames>f->count||
-       ((asked[0]^f->level[0])|(asked[1]^f->level[1])|(asked[2]^f->level[2])|(asked[3]^f->level[3]))||
+       ((other|(uint32_t)__atomic_load_n(&s->pause_seen,__ATOMIC_RELAXED))&&(other||!__atomic_load_n(&s->deck_paused,__ATOMIC_ACQUIRE)))||
        flat!=f->flat||
-       (__atomic_load_n(&s->verify_wanted,__ATOMIC_RELAXED)&&__atomic_load_n(&s->verify_state,__ATOMIC_RELAXED)!=2)||
-       (__atomic_load_n(&s->pause_seen,__ATOMIC_RELAXED)&&!__atomic_load_n(&s->deck_paused,__ATOMIC_ACQUIRE)))return -1;
+       (__atomic_load_n(&s->verify_wanted,__ATOMIC_RELAXED)&&__atomic_load_n(&s->verify_state,__ATOMIC_RELAXED)!=2))return -1;
     const int64_t step=position-s->last_position;
     if(f->kind==MIX_STORE){
         /* The reader protocol of overcue_flat.h: count in, then look whether the chunk is still where it was. */
