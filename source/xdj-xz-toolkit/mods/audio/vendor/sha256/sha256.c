@@ -21,8 +21,6 @@
 #define ROTLEFT(a,b) (((a) << (b)) | ((a) >> (32-(b))))
 #define ROTRIGHT(a,b) (((a) >> (b)) | ((a) << (32-(b))))
 
-#define CH(x,y,z) (((x) & (y)) ^ (~(x) & (z)))
-#define MAJ(x,y,z) (((x) & (y)) ^ ((x) & (z)) ^ ((y) & (z)))
 #define EP0(x) (ROTRIGHT(x,2) ^ ROTRIGHT(x,13) ^ ROTRIGHT(x,22))
 #define EP1(x) (ROTRIGHT(x,6) ^ ROTRIGHT(x,11) ^ ROTRIGHT(x,25))
 #define SIG0(x) (ROTRIGHT(x,7) ^ ROTRIGHT(x,18) ^ ((x) >> 3))
@@ -41,36 +39,41 @@ static const WORD k[64] = {
 };
 
 /*********************** FUNCTION DEFINITIONS ***********************/
+/* XZ Mods: the eight words stay in their registers and the names move instead, and the schedule is 16 words made as they
+   are needed. The rounds are the published ones. A stem worker spent three quarters of its time in the plain version. */
+#define WORD_AT(p) (((WORD)(p)[0] << 24) | ((WORD)(p)[1] << 16) | ((WORD)(p)[2] << 8) | (WORD)(p)[3])
+#define FIRST(i) (m[i] = load_word(data + (i) * 4))
+#define NEXT(i) (m[(i) & 15] += SIG1(m[((i) - 2) & 15]) + m[((i) - 7) & 15] + SIG0(m[((i) - 15) & 15]))
+#define ROUND(a,b,c,d,e,f,g,h,n,w) do { \
+	WORD t = h + EP1(e) + (g ^ (e & (f ^ g))) + k[n] + (w); \
+	d += t; \
+	h = t + EP0(a) + ((a & b) | (c & (a | b))); \
+} while (0)
+#define ROUNDS(n,W) \
+	ROUND(a,b,c,d,e,f,g,h,(n)+0,W((n)+0)); ROUND(h,a,b,c,d,e,f,g,(n)+1,W((n)+1)); \
+	ROUND(g,h,a,b,c,d,e,f,(n)+2,W((n)+2)); ROUND(f,g,h,a,b,c,d,e,(n)+3,W((n)+3)); \
+	ROUND(e,f,g,h,a,b,c,d,(n)+4,W((n)+4)); ROUND(d,e,f,g,h,a,b,c,(n)+5,W((n)+5)); \
+	ROUND(c,d,e,f,g,h,a,b,(n)+6,W((n)+6)); ROUND(b,c,d,e,f,g,h,a,(n)+7,W((n)+7))
+
+static WORD load_word(const BYTE *p)
+{
+#if defined(__GNUC__) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+	WORD w;
+	memcpy(&w, p, 4);
+	return __builtin_bswap32(w);
+#else
+	return WORD_AT(p);
+#endif
+}
+
 void sha256_transform(SHA256_CTX *ctx, const BYTE data[])
 {
-	WORD a, b, c, d, e, f, g, h, i, j, t1, t2, m[64];
+	WORD m[16];
+	WORD a = ctx->state[0], b = ctx->state[1], c = ctx->state[2], d = ctx->state[3];
+	WORD e = ctx->state[4], f = ctx->state[5], g = ctx->state[6], h = ctx->state[7];
 
-	for (i = 0, j = 0; i < 16; ++i, j += 4)
-		m[i] = ((WORD)data[j] << 24) | ((WORD)data[j + 1] << 16) | ((WORD)data[j + 2] << 8) | (WORD)data[j + 3];
-	for ( ; i < 64; ++i)
-		m[i] = SIG1(m[i - 2]) + m[i - 7] + SIG0(m[i - 15]) + m[i - 16];
-
-	a = ctx->state[0];
-	b = ctx->state[1];
-	c = ctx->state[2];
-	d = ctx->state[3];
-	e = ctx->state[4];
-	f = ctx->state[5];
-	g = ctx->state[6];
-	h = ctx->state[7];
-
-	for (i = 0; i < 64; ++i) {
-		t1 = h + EP1(e) + CH(e,f,g) + k[i] + m[i];
-		t2 = EP0(a) + MAJ(a,b,c);
-		h = g;
-		g = f;
-		f = e;
-		e = d + t1;
-		d = c;
-		c = b;
-		b = a;
-		a = t1 + t2;
-	}
+	ROUNDS(0, FIRST); ROUNDS(8, FIRST);
+	ROUNDS(16, NEXT); ROUNDS(24, NEXT); ROUNDS(32, NEXT); ROUNDS(40, NEXT); ROUNDS(48, NEXT); ROUNDS(56, NEXT);
 
 	ctx->state[0] += a;
 	ctx->state[1] += b;
@@ -98,15 +101,25 @@ void sha256_init(SHA256_CTX *ctx)
 
 void sha256_update(SHA256_CTX *ctx, const BYTE data[], size_t len)
 {
-	WORD i;
+	size_t i = 0;
 
-	for (i = 0; i < len; ++i) {
+	/* XZ Mods: whole blocks are taken from where they lie, not byte by byte through the buffer. */
+	if (!ctx->datalen)
+		for (; len - i >= 64; i += 64) {
+			sha256_transform(ctx, data + i);
+			ctx->bitlen += 512;
+		}
+	for (; i < len; ++i) {
 		ctx->data[ctx->datalen] = data[i];
 		ctx->datalen++;
 		if (ctx->datalen == 64) {
 			sha256_transform(ctx, ctx->data);
 			ctx->bitlen += 512;
 			ctx->datalen = 0;
+			for (; len - i > 64; i += 64) {
+				sha256_transform(ctx, data + i + 1);
+				ctx->bitlen += 512;
+			}
 		}
 	}
 }
