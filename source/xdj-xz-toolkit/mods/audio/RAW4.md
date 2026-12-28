@@ -68,6 +68,12 @@ names it, and everything else plays on. After 32 such pages the stems end for th
   levels, with one term less, and the track's own bits while all four are at 100 %. No lock, allocation or file on the audio
   thread.
 
+- **A mute with one stem decoded**: the track less the muted stem is the sum of the other three, so after a jump the store
+  builds that one stem first, three seconds of it on every playing deck, and then the others. Until they are there the mix is
+  made that way; as soon as they are, from the sum. At 0 and 100 % both give the same samples (16-bit lossless tracks at
+  44.1 kHz). Not for a deck at another rate, nor where the muted stem's page is damaged; on decks 1/2 a lossy track waits for
+  the playing deck's check of the stems' place. In between, the muted stem's place is held as before.
+
 Decks 1/2 say `XZ RAW 4` as the format and 4 as the stem count; decks 3/4 the same in the `software` part of the status
 document (`stems`).
 
@@ -78,6 +84,7 @@ python3 mods/audio/tests/verify_raw4.py                       # FLAC, WAV, AIFF,
 python3 mods/audio/tests/verify_stem_faults.py                # damaged pages, a stick that reads wrong, very short tracks
 python3 mods/audio/tests/verify_stem_set.py --seconds 40     # a long set on four decks: loads, jumps, mutes, stick stops, no growth
 python3 mods/audio/tests/verify_short_blocks.py               # MASTER TEMPO off: the mix a frame at a time, the same samples, and its cost
+python3 mods/audio/tests/verify_stem_minus.py                # a mute as the track less one stem: the same samples, never the muted stem
 python3 mods/audio/tests/verify_stem_jumps.py                 # what is built first after a jump; --bench over a slow stick
 python3 mods/tests/verify_extra_stems.py                      # decks 3/4 through the real player
 python3 mods/tests/verify_extra_stem_wave.py --out DIR        # the STEMS waveform of decks 3/4

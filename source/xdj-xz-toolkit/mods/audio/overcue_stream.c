@@ -143,7 +143,9 @@ struct mix_fast {
     uint32_t low, count;           /* deck frames of the chunk */
     const struct xz_oc_flat *flat; /* NULL: no store */
     int16_t *const *slot; const int16_t *extent, *base; const uint8_t *ready;
-    int built;                     /* the chunk was built then; it has to be now, or not to be, as then */
+    struct xz_oc_need need;        /* MIX_STORE: the stems it uses; else what a mix from the store would need */
+    uint8_t sum;                   /* MIX_STORE of the track less a stem: the stems of the sum, which goes before it; else 0 */
+    int minus_ok, built;           /* as it was then; built: the chunk had what the mix needs, and has to now, or not to, as then */
     int64_t said;                  /* the position last told to the worker */
     uint32_t held_most;            /* MIX_HELD: frames after which the share gives way to the track */
     struct flat_render render;
@@ -248,6 +250,9 @@ struct xz_oc_stream {
     int short_flag, yield_next; /* worker only: counted in live_short; the next pass yields to a deck that is short */
     int onair_flag; /* worker only: counted in onair_short */
     int critical_flag; /* worker only: counted in onair_critical */
+    /* Track minus stem. need_word: what the levels in force need (struct xz_oc_need, a byte each), the audio thread's; 0 until
+       it has asked. minus_ok: the deck's own audio is the sum of the stems, at the place the store has them; the worker's. */
+    uint32_t need_word; int minus_ok, lossless;
     int turn; uint32_t turn_ms; /* worker only: holds one of onair_turns; since when it waits for one */
     int out_flag; uint32_t out_ms; /* worker only: counted in onair_out; since when the playhead's part is not built */
     int urgent_flag; /* worker only: counted in stems_urgent */
@@ -294,6 +299,28 @@ static unsigned plan_masks(const struct xz_oc_plan *p){return p->mask[0]|p->mask
  * never selected, so at most two singles are needed (three of a raw set's four): the deck's own audio carries that
  * stem's level for all of them. For a raw set, whose stems add up to the track, this is the sum of the four stems at
  * their levels, less one multiply-add, and with every stem at 100% the track's own samples. */
+static int stream_plan(const struct xz_oc_stream *s,const float *levels,struct xz_oc_plan *out);
+/* The mix that takes the fewest stems: the deck's own audio, the sum of all, at the level most stems have, and more or less
+ * of the others. One stem muted: the track less that stem, one single to decode where the sum of the rest takes three. */
+static struct xz_oc_need least_plan(const float *levels,unsigned count,int minus,struct xz_oc_plan *out){
+    struct xz_oc_need need={0,0,0};
+    float low=levels[0],base=levels[0];unsigned most=0,k=0;
+    for(unsigned r=0;r<count;r++){
+        unsigned same=0;
+        for(unsigned i=0;i<count;i++)same+=levels[i]==levels[r];
+        if(same>most||(same==most&&levels[r]>base)){most=same;base=levels[r];}
+        if(levels[r]<low)low=levels[r];
+    }
+    for(unsigned r=0;r<count;r++)if(levels[r]>low)need.sum|=(uint8_t)(1u<<r);
+    if(!need.sum){need.sum=(uint8_t)((1u<<count)-1u);return need;} /* any stem may be asked for next */
+    if(!minus||count-most>=(unsigned)__builtin_popcount(need.sum))return need;
+    *out=(struct xz_oc_plan){.source=base};
+    for(unsigned r=0;r<count;r++)if(levels[r]!=base){
+        need.minus|=(uint8_t)(1u<<r);if(levels[r]<base)need.below|=(uint8_t)(1u<<r);
+        out->mask[k]=1u<<r;out->gain[k++]=levels[r]-base;
+    }
+    return need;
+}
 static int stream_plan(const struct xz_oc_stream *s,const float *levels,struct xz_oc_plan *out){
     if(plan_levels(levels,stem_count(s),out))return -1;
     if(s->foreign)return 0;
@@ -340,7 +367,7 @@ static int damaged_note(struct xz_oc_stream *s,uint32_t key){
 /* Frames of one single for a store or a window. The stick sometimes stores a block wrong, and a set is a hundred megabytes:
    the stem is silent for such a page (0.7 s) and plays on after it. Ending the stems there instead brought every muted
    stem back, for the rest of the track. */
-static int single_read(struct xz_oc_stream *s,unsigned single,struct xz_oc_file *file,int64_t first,size_t frames,int16_t *output){
+static int single_read(struct xz_oc_stream *s,unsigned single,struct xz_oc_file *file,int64_t first,size_t frames,int16_t *output,int *marred){
     const int64_t page=XZ_OC_PAGE/4;
     if(!s->live&&__atomic_load_n(&s->damaged_count,__ATOMIC_RELAXED)==0){
         int got=xz_oc_read(file,first,frames,output);
@@ -351,7 +378,7 @@ static int single_read(struct xz_oc_stream *s,unsigned single,struct xz_oc_file 
         size_t n=frames-done;if((int64_t)n>left)n=(size_t)left;
         uint32_t key=(uint32_t)single<<16|(uint32_t)(at<0?0:at/page);
         int known=at>=0&&damaged_known(s,key),got=known?XZ_OC_DAMAGED:xz_oc_read(file,at,n,output+done*2);
-        if(got==XZ_OC_DAMAGED&&(known||damaged_note(s,key))){memset(output+done*2,0,n*4);got=0;}
+        if(got==XZ_OC_DAMAGED&&(known||damaged_note(s,key))){memset(output+done*2,0,n*4);got=0;if(marred)*marred=1;}
         if(got)return got;
         done+=n;
     }
@@ -382,7 +409,7 @@ static int prepared_read(struct xz_oc_stream *s,unsigned mask,int64_t first,size
     int16_t raw[4096];
     for(size_t offset=0;offset<frames;){
         size_t n=frames-offset;if(n>2048)n=2048;
-        int got=single<0?xz_oc_read(file,first+(int64_t)offset,n,raw):single_read(s,(unsigned)single,file,first+(int64_t)offset,n,raw);
+        int got=single<0?xz_oc_read(file,first+(int64_t)offset,n,raw):single_read(s,(unsigned)single,file,first+(int64_t)offset,n,raw,NULL);
         if(got)return got; /* 1: a live page is not published yet */
         for(size_t i=0;i<n*2;i++)output[offset*2+i]=raw[i]/32768.0f;
         offset+=n;
@@ -548,7 +575,8 @@ static int flat_read(void *context,unsigned single,int64_t first,size_t frames,i
     if(!file)return -1;
     for(size_t done=0;done<frames;){
         size_t n=frames-done;if(n>96000u)n=96000u;
-        int got=single_read(s,single,file,first+(int64_t)done,n,stereo+done*2);
+        int marred=0,got=single_read(s,single,file,first+(int64_t)done,n,stereo+done*2,&marred);
+        if(marred&&s->flat)s->flat->marred=1;
         if(got)return got<0?-1:1;
         done+=n;
     }
@@ -621,6 +649,20 @@ void xz_oc_stems_opening(int on){
     stems_opening_self+=delta;
     if(stems_opening_self<0)stems_opening_self=0;
     __atomic_add_fetch(&stems_opening,delta,__ATOMIC_RELAXED);
+}
+/* Worker: what the deck plays, for the order the store is built in. */
+static void need_take(struct xz_oc_stream *s){
+    struct xz_oc_flat *flat=s->flat;
+    if(!flat||s->live)return;
+    /* The deck's audio less a stem is the other stems only where both are the same samples at the same place. A deck of 3/4
+       reads the file the stems were lined up from. On decks 1/2 the playing deck has to have confirmed the place, but for a
+       lossless track of the stock reader's length whose stems start with it. */
+    const int sure=s->owned||s->aligned_from==XZ_OC_ALIGNED_PLAYING||s->aligned_from==XZ_OC_ALIGNED_FILE_CHECKED||
+        s->aligned_from==XZ_OC_ALIGNED_FILE_CORRECTED||(s->lossless&&!s->file_shift&&!flat->direct_shift);
+    const int ok=sure&&raw_set(s)&&flat->direct&&s->scale==1;
+    if(ok!=s->minus_ok)__atomic_store_n(&s->minus_ok,ok,__ATOMIC_RELEASE);
+    const uint32_t word=__atomic_load_n(&s->need_word,__ATOMIC_ACQUIRE);
+    flat->need=(struct xz_oc_need){word&255u?(uint8_t)word:flat->all,ok?(uint8_t)(word>>8):0,(uint8_t)(word>>16)};
 }
 /* Worker, after alignment: the store asks the pool for room, slides its bubble after the playhead, builds a chunk. */
 static int flat_service(struct xz_oc_stream *s){
@@ -1540,6 +1582,7 @@ static int file_align_step(struct xz_oc_stream *s){
                      s->media?"its rate is not the deck's":"not readable");
             file_say(s,line);file_close(s);s->file_align=-1;return 0;
         }
+        s->lossless=xz_stem_media_lossless(s->media);
         int64_t desired=__atomic_load_n(&s->desired,__ATOMIC_ACQUIRE);
         s->file_base=desired>0?desired:0;s->file_align=1;s->file_try=0;
         /* The stock reader's track can be longer or shorter than this decode by a few frames at its start: an MP3's
@@ -1597,6 +1640,7 @@ static int file_align_step(struct xz_oc_stream *s){
 static void flat_retire(struct xz_oc_stream *s){
     struct xz_oc_flat *flat=s->flat;
     if(!flat)return;
+    __atomic_store_n(&s->minus_ok,0,__ATOMIC_RELEASE);
     __atomic_store_n(&s->flat,NULL,__ATOMIC_SEQ_CST);
     struct xz_stem_want none={XZ_STEM_IDLE,0,0,0};xz_stem_pool_want(flat->holder,&none);
     int left=0;
@@ -1734,6 +1778,7 @@ static void *stream_worker(void *context){
         pace.ticket=xz_wake_ticket(&s->wake);
         if(!__atomic_load_n(&s->running,__ATOMIC_ACQUIRE))break;
         diag_say(s,aligned);
+        need_take(s);
         if(gone_serve(s)){
             if(s->onair_flag){__atomic_sub_fetch(&onair_short,1,__ATOMIC_RELAXED);s->onair_flag=0;}
             if(s->critical_flag){__atomic_sub_fetch(&onair_critical,1,__ATOMIC_RELAXED);s->critical_flag=0;}
@@ -1780,7 +1825,7 @@ static void *stream_worker(void *context){
                 s->live_source->report(s->live_context,page,flat?flat->chunks:0,flat?__atomic_load_n(&flat->built,__ATOMIC_ACQUIRE):0);
             }
             int covered=flat&&(s->flat_released||xz_oc_flat_covers_toward(flat,desired,(size_t)s->rate*XZ_OC_LIVE_LEAD_S,
-                                                                             __atomic_load_n(&s->reverse,__ATOMIC_RELAXED)));
+                                                                             __atomic_load_n(&s->reverse,__ATOMIC_RELAXED),&flat->need));
             if(s->live_source->coverage)s->live_source->coverage(s->live_context,aligned&&covered);
             {
                 /* Short decks first: counted while not covered; a deck covered XZ_OC_LIVE_YIELD_LEAD_MS ahead builds
@@ -1813,7 +1858,7 @@ static void *stream_worker(void *context){
                     int64_t ahead=desired+(int64_t)s->rate*XZ_OC_LIVE_LEAD_S;
                     uint64_t first=desired>0?(uint64_t)desired/XZ_OC_FLAT_CHUNK:0,last=ahead>0?(uint64_t)ahead/XZ_OC_FLAT_CHUNK:0;
                     if(last>=flat->chunks)last=flat->chunks?flat->chunks-1:0;
-                    for(uint64_t c=first;c<=last&&c<flat->chunks;c++)need+=!__atomic_load_n(&flat->ready[c],__ATOMIC_ACQUIRE);
+                    for(uint64_t c=first;c<=last&&c<flat->chunks;c++)need+=!xz_oc_flat_done(flat,(uint32_t)c);
                     if(!need)need=1; /* not covered yet: at least the pass that says so */
                 }
                 s->live_source->state(s->live_context,aligned,moving,!aligned&&(moving||s->file_align==0||s->file_align==1),need);
@@ -1826,7 +1871,7 @@ static void *stream_worker(void *context){
         int store_first=s->store_first&&!s->flat_failed&&!s->foreign;
         /* On air and short: the deck plays (its position moved in the last half second) and its store holds less
            than XZ_OC_ONAIR_FLOOR_S ahead, short of the track's end. */
-        int on_air_short=0,on_air_critical=0,on_air_out=0,second_ahead=0,turn_waits=0,lead_now=0;
+        int on_air_short=0,on_air_critical=0,on_air_out=0,second_ahead=0,turn_waits=0,lead_now=0,page_ahead=0;
         {
             int64_t desired=__atomic_load_n(&s->desired,__ATOMIC_ACQUIRE);uint32_t now=worker_ms();
             if(desired!=s->moved_at){s->moved_at=desired;s->moved_ms=now?now:1u;}
@@ -1839,6 +1884,9 @@ static void *stream_worker(void *context){
                 on_air_critical=!to_end&&lead<(uint64_t)s->rate*XZ_OC_ONAIR_CRITICAL_S;
                 on_air_out=!lead&&(uint64_t)desired<flat->frames;
                 second_ahead=lead>=s->rate;lead_now=lead>0;
+                /* With one stem to decode, each deck without stems gets that one before any gets its second page. */
+                const uint64_t cost=s->step_ms[0]>s->step_ms[1]?s->step_ms[0]:s->step_ms[1]; /* its next page has to come in time */
+                page_ahead=second_ahead||(flat->need.minus&&lead*1000u>=(uint64_t)s->rate*(250u+2u*cost));
             }else if(aligned&&store_first&&!s->flat&&desired>=0&&s->moved_ms&&(uint32_t)(now-s->moved_ms)<500u)
                 /* Playing and lined up, but without a store yet: the shortest of all. Counted as not short it stood
                    back, and so never made its store, until the other playing deck was 12 s ahead. */
@@ -1851,7 +1899,7 @@ static void *stream_worker(void *context){
             /* Kept until a second is built. Only a deck with nothing at its playhead waits for one: with half a second left
                the wait would make the hole. It counts until three seconds are built, and is not begun again on the way. */
             if(!on_air_critical)s->turn_ms=0;
-            if(!on_air_critical||second_ahead)turn_give(&s->turn);
+            if(!on_air_critical||page_ahead)turn_give(&s->turn);
             else if(!turn_take(&s->turn)&&!lead_now){
                 if(!s->turn_ms)s->turn_ms=now?now:1u;
                 turn_waits=(uint32_t)(now-s->turn_ms)<XZ_OC_ONAIR_OUT_MS;
@@ -1945,18 +1993,18 @@ static void *stream_worker(void *context){
            first: after a jump of several decks at once each built its next seconds in turn with those that had none. */
         int stand_back=!on_air_short?__atomic_load_n(cue_short?&onair_critical:&onair_short,__ATOMIC_RELAXED)>0:
             (!on_air_critical&&__atomic_load_n(&onair_critical,__ATOMIC_RELAXED)>0)||
-            (second_ahead&&__atomic_load_n(&onair_out,__ATOMIC_RELAXED)>0)||turn_waits;
+            (page_ahead&&__atomic_load_n(&onair_out,__ATOMIC_RELAXED)>0)||turn_waits;
         if(aligned&&!stand_back&&flat_service(s)<0){__atomic_store_n(&s->state,XZ_OC_ERROR,__ATOMIC_RELEASE);break;}
         const struct xz_oc_flat *flat=aligned&&!s->flat_failed&&!s->flat_yielding?s->flat:NULL;
         unsigned flat_grant=flat?xz_stem_pool_grant(flat->holder):0;
         int flat_granted=flat&&(s->flat_released||flat_grant>=XZ_OC_FLAT_MIN_GRANT||flat_grant>=flat->segments);
         int64_t flat_desired=__atomic_load_n(&s->desired,__ATOMIC_ACQUIRE);
         if(flat&&(s->flat_released||flat_granted||stand_back||
-                  xz_oc_flat_covers_toward(flat,flat_desired,s->rate*2u,__atomic_load_n(&s->reverse,__ATOMIC_RELAXED)))){
+                  xz_oc_flat_covers_toward(flat,flat_desired,s->rate*2u,__atomic_load_n(&s->reverse,__ATOMIC_RELAXED),&flat->need))){
             /* When the store has pool capacity (or is standing back for another on-air deck), keep
                service moving instead of stalling flat_service behind 2 s throwaway window decodes. */
             unsigned req=__atomic_load_n(&s->request_masks,__ATOMIC_ACQUIRE);
-            int ready=s->flat_released||!req||(flat_desired>=0&&xz_oc_flat_covers(flat,flat_desired,1));
+            int ready=s->flat_released||!req||(flat_desired>=0&&xz_oc_flat_covers_for(flat,flat_desired,1,&flat->need));
             __atomic_store_n(&s->state,ready?XZ_OC_READY:XZ_OC_BUFFERING,__ATOMIC_RELEASE);
             if(!stand_back&&!s->flat_stepped)source_check(s);
             /* A pass that built a chunk goes straight on, unless it stands back. */
@@ -2251,9 +2299,10 @@ static size_t flat_mix_neon(const struct flat_render *p,const int16_t *base,size
 }
 #endif
 /* The full pass has mixed the block that ends at frame `last` at these levels: what the next blocks of its chunk need. */
-static void mix_keep(struct xz_oc_stream *s,const struct xz_oc_flat *flat,int64_t last,enum mix_kind kind,const float applied[4],const struct flat_render *render,const int16_t *base){
+static void mix_keep(struct xz_oc_stream *s,const struct xz_oc_flat *flat,int64_t last,enum mix_kind kind,const float applied[4],const struct flat_render *render,const int16_t *base,
+                     const struct xz_oc_need *need,unsigned sum){
     struct mix_fast *f=&s->fast;
-    f->kind=MIX_FULL;
+    f->kind=MIX_FULL;f->need=*need;f->sum=(uint8_t)sum;f->minus_ok=__atomic_load_n(&s->minus_ok,__ATOMIC_RELAXED);
     if(s->live||s->foreign||last<0||last>INT32_MAX||(flat&&(uint64_t)last>=flat->frames))return;
     const uint32_t c=(uint32_t)last/XZ_OC_FLAT_CHUNK;
     f->low=c*XZ_OC_FLAT_CHUNK;f->count=XZ_OC_FLAT_CHUNK;
@@ -2279,11 +2328,12 @@ int xz_oc_stream_mix_again(struct xz_oc_stream *s,float *pcm,size_t frames,int64
     if(f->kind==MIX_STORE){
         /* The reader protocol of overcue_flat.h: count in, then look whether the chunk is still where it was. */
         xz_oc_flat_enter(flat);
-        if(__atomic_load_n(f->slot,__ATOMIC_SEQ_CST)!=f->extent||!__atomic_load_n(f->ready,__ATOMIC_ACQUIRE)){xz_oc_flat_leave(flat);return -1;}
+        const int16_t *extent=__atomic_load_n(f->slot,__ATOMIC_SEQ_CST);const unsigned ready=__atomic_load_n(f->ready,__ATOMIC_ACQUIRE);
+        if(extent!=f->extent||!xz_oc_flat_plays(ready,&f->need)||(f->sum&&(ready&f->sum)==f->sum)){xz_oc_flat_leave(flat);return -1;}
     }else{
-        if(flat&&(__atomic_load_n(f->slot,__ATOMIC_ACQUIRE)&&__atomic_load_n(f->ready,__ATOMIC_ACQUIRE))!=f->built)return -1;
+        if(flat&&(__atomic_load_n(f->slot,__ATOMIC_ACQUIRE)&&xz_oc_flat_plays(__atomic_load_n(f->ready,__ATOMIC_ACQUIRE),&f->need))!=f->built)return -1;
         if(f->kind==MIX_HELD){
-            if(__atomic_load_n(&s->deck_paused,__ATOMIC_ACQUIRE)|__atomic_load_n(&s->pause_seen,__ATOMIC_RELAXED)|__atomic_load_n(&s->waiting_ram,__ATOMIC_RELAXED)||
+            if((__atomic_load_n(&s->minus_ok,__ATOMIC_RELAXED)^f->minus_ok)|__atomic_load_n(&s->deck_paused,__ATOMIC_ACQUIRE)|__atomic_load_n(&s->pause_seen,__ATOMIC_RELAXED)|__atomic_load_n(&s->waiting_ram,__ATOMIC_RELAXED)||
                __atomic_load_n(&s->state,__ATOMIC_RELAXED)!=XZ_OC_BUFFERING||
                /* A window may come to hold the part at any moment: with any about, the full pass looks each time. */
                __atomic_load_n(&s->published,__ATOMIC_ACQUIRE)>=0||__atomic_load_n(&s->loop_published,__ATOMIC_ACQUIRE)>=0)return -1;
@@ -2325,7 +2375,8 @@ int xz_oc_stream_mix_again(struct xz_oc_stream *s,float *pcm,size_t frames,int64
 /* Audio thread. Every frame of the block is built: mix by deck frame, no window and no wait. The block is walked in
    runs that end at chunk edges, each read through the base its chunk had when the block entered the store. */
 static size_t flat_mix(struct xz_oc_stream *s,const struct xz_oc_flat *flat,const int16_t *const *bases,float *pcm,size_t frames,int64_t position,
-                       struct xz_oc_plan requested,struct xz_oc_plan old,const float previous[4],const float applied[4],uint32_t *out){
+                       struct xz_oc_plan requested,struct xz_oc_plan old,const float previous[4],const float applied[4],uint32_t *out,
+                       const struct xz_oc_need *need,unsigned sum,const float share[2]){
     int was_starved=__atomic_load_n(&s->starved,__ATOMIC_RELAXED);
     if(was_starved)old=(struct xz_oc_plan){.source=was_starved==XZ_OC_STARVE_UNITY?1:s->held_source};
     int changed=was_starved!=0;__atomic_store_n(&s->starved,0,__ATOMIC_RELAXED);
@@ -2335,12 +2386,14 @@ static size_t flat_mix(struct xz_oc_stream *s,const struct xz_oc_flat *flat,cons
     const int16_t *last_base=(uint64_t)last<flat->frames?bases[(uint64_t)last/XZ_OC_FLAT_CHUNK-(uint64_t)position/XZ_OC_FLAT_CHUNK]:NULL;
     if(requested.source==1&&!plan_masks(&requested)&&!changed){
         const struct flat_render track={.source=1};
-        if(last_base)mix_keep(s,flat,last,MIX_TRACK,applied,&track,last_base);
+        if(last_base)mix_keep(s,flat,last,MIX_TRACK,applied,&track,last_base,need,0);
         memcpy(s->last_output,pcm+(frames-1)*2,sizeof(s->last_output));s->last_output_valid=1;return 0;
     }
     struct flat_render now=flat_plan(s,&requested),before=flat_plan(s,&old);
     size_t ramp=frames<STARVE_RAMP_FRAMES?frames:STARVE_RAMP_FRAMES;
-    /* Frames past the end of the prepared audio carry the native share only, as the windows do. */
+    /* Frames past the end of the prepared audio carry the native share only, as the windows do: that of the quietest stem,
+       share[0], whatever the mix is made from. */
+    const float before_end=was_starved?old.source:share[1];
     uint64_t first=(uint64_t)position,inside=first>=flat->frames?0:flat->frames-first;
     static const int16_t silence[2];
     for(size_t i=0;i<frames;){
@@ -2365,7 +2418,7 @@ static size_t flat_mix(struct xz_oc_stream *s,const struct xz_oc_flat *flat,cons
        for(unsigned c=0;c<2;c++){
         float native=pcm[i*2+c],value,from;
         if(i<inside){size_t at=(size_t)((first+i)%XZ_OC_FLAT_CHUNK)*2+c;value=flat_sample(&now,base,at,native);from=changed&&i<ramp?flat_sample(&before,base,at,native):0;}
-        else{value=native*now.source+(float)silence[c];from=native*before.source;}
+        else{value=native*share[0]+(float)silence[c];from=native*before_end;}
         if(changed&&i<ramp){float f=(float)(i+1)/(float)ramp;value=from*(1-f)+value*f;}
         if(out){float peak;memcpy(&peak,out+14,4);if(fabsf(value)>peak){peak=fabsf(value);memcpy(out+14,&peak,4);}out[12]+=value>1||value< -1;out[13]+=!isfinite(value);}
         pcm[i*2+c]=value>1?1:value< -1?-1:value;
@@ -2374,7 +2427,7 @@ static size_t flat_mix(struct xz_oc_stream *s,const struct xz_oc_flat *flat,cons
     }
     memcpy(s->last_output,pcm+(frames-1)*2,sizeof(s->last_output));s->last_output_valid=1;
     __atomic_fetch_add(&s->blocks,1,__ATOMIC_RELAXED);
-    if(last_base&&(plan_masks(&requested)||requested.source!=1))mix_keep(s,flat,last,MIX_STORE,applied,&now,last_base);
+    if(last_base&&(plan_masks(&requested)||requested.source!=1))mix_keep(s,flat,last,MIX_STORE,applied,&now,last_base,need,sum);
     return frames;
 }
 void xz_oc_stream_track_frames(struct xz_oc_stream *s,uint64_t deck_frames){
@@ -2431,6 +2484,11 @@ size_t xz_oc_stream_mix4_trace(struct xz_oc_stream *s,float *pcm,size_t frames,i
     }
     s->last_position=position;
     if(out)out[0]=plan_masks(&requested);
+    /* What a mix at these levels needs of the store: told to the worker, which builds that first. */
+    struct xz_oc_plan less={0};const int minus_ok=__atomic_load_n(&s->minus_ok,__ATOMIC_ACQUIRE);
+    const struct xz_oc_need need=least_plan(levels,stem_count(s),1,&less);
+    const uint32_t need_word=(uint32_t)need.sum|(uint32_t)need.minus<<8|(uint32_t)need.below<<16;
+    if(s->need_word!=need_word){__atomic_store_n(&s->need_word,need_word,__ATOMIC_RELEASE);news=1;}
     /* A live stream's levels wait for the store whenever they are off unity, also when no single is needed for
        them (all stems at one level): until the part has arrived the deck plays the full mix. Bit 12 says so. */
     int live_wanted=s->live&&(plan_masks(&requested)||requested.source!=1);
@@ -2475,9 +2533,14 @@ size_t xz_oc_stream_mix4_trace(struct xz_oc_stream *s,float *pcm,size_t frames,i
     /* Move to the store when a second ahead is built, stay while this block is: no flapping at the edge of
        a store that is still being built. */
     int reversed=__atomic_load_n(&s->reverse,__ATOMIC_RELAXED);
-    int held=flat&&xz_oc_flat_bases(flat,position,frames,bases);
+    /* The sum of the stems that are heard, or the track less the others where those are not decoded yet: the same samples for
+       a lossless track. One of the two for the whole block. */
+    const struct xz_oc_need sum_only={need.sum,0,0},less_only={0,minus_ok?need.minus:0,need.below};
+    struct xz_oc_need used=sum_only,either={need.sum,less_only.minus,need.below};
+    int held=flat&&xz_oc_flat_bases_for(flat,position,frames,bases,&sum_only);
+    if(flat&&!held&&less_only.minus&&xz_oc_flat_bases_for(flat,position,frames,bases,&less_only)){held=1;used=less_only;}
     int use_flat=held&&(s->flat_active||
-        xz_oc_flat_covers_toward(flat,reversed?position+(int64_t)frames-1:position,(size_t)s->rate*(s->live?XZ_OC_LIVE_LEAD_S:1u),reversed));
+        xz_oc_flat_covers_toward(flat,reversed?position+(int64_t)frames-1:position,(size_t)s->rate*(s->live?XZ_OC_LIVE_LEAD_S:1u),reversed,&either));
     int switching=plan_masks(&requested)!=plan_masks(&old);
     /* A live stream has no windows: what the store does not hold is played as the full mix, at once. */
     struct window *w=NULL;
@@ -2491,7 +2554,16 @@ size_t xz_oc_stream_mix4_trace(struct xz_oc_stream *s,float *pcm,size_t frames,i
     }
     s->flat_active=use_flat;
     if(use_flat){
-        size_t mixed=flat_mix(s,flat,bases,pcm,frames,position,requested,old,previous,applied,out);
+        const float share[2]={requested.source,old.source};
+        if(memcmp(previous,applied,sizeof previous)&&plan_masks(&old)){
+            /* The fade begins at the mix before, made from what is there of it; else at the share every stem had. */
+            struct xz_oc_plan was={0};const struct xz_oc_need n=least_plan(previous,stem_count(s),minus_ok,&was),a={n.sum,0,0},b={0,n.minus,n.below};
+            const int16_t *there[XZ_OC_FLAT_BLOCK_CHUNKS];
+            if(!xz_oc_flat_bases_for(flat,position,frames,there,&a))
+                old=n.minus&&xz_oc_flat_bases_for(flat,position,frames,there,&b)?was:(struct xz_oc_plan){.source=old.source};
+        }
+        if(used.minus)requested=less;
+        size_t mixed=flat_mix(s,flat,bases,pcm,frames,position,requested,old,previous,applied,out,&used,used.minus?need.sum:0,share);
         xz_oc_flat_leave(flat);return mixed;
     }
     if(flat)xz_oc_flat_leave(flat);
@@ -2552,8 +2624,8 @@ size_t xz_oc_stream_mix4_trace(struct xz_oc_stream *s,float *pcm,size_t frames,i
     }
     if(starved&&!error&&aligned&&!s->live){
         const struct flat_render share={.source=requested.source};const int64_t last=position+(int64_t)frames-1;
-        mix_keep(s,flat,last,MIX_HELD,applied,&share,NULL);
-        if(flat&&s->fast.kind&&xz_oc_flat_covers(flat,last,1))s->fast.kind=MIX_FULL; /* built meanwhile: the full pass looks */
+        mix_keep(s,flat,last,MIX_HELD,applied,&share,NULL,&either,0);
+        if(flat&&s->fast.kind&&xz_oc_flat_covers_for(flat,last,1,&either))s->fast.kind=MIX_FULL; /* built meanwhile: the full pass looks */
         s->fast.held_most=starved==XZ_OC_STARVE_HELD&&s->owned?(uint32_t)(((uint64_t)s->rate*STARVE_UNITY_AFTER_MS+999u)/1000u):UINT32_MAX;
     }
     int changed=was_starved!=starved;__atomic_store_n(&s->starved,starved,__ATOMIC_RELAXED);

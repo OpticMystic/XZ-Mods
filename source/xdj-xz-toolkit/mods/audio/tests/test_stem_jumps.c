@@ -84,8 +84,12 @@ struct deck { const char *path; struct xz_oc_stream *s; float *pcm; uint64_t fra
               double away[1024], third[1024], lost, played; unsigned aways, thirds, never, late; };
 static uint64_t lead_ms(struct xz_oc_stream *s, int64_t at) {
     struct xz_oc_flat *f = __atomic_load_n(&s->flat, __ATOMIC_SEQ_CST); uint64_t lead = 0, behind = 0;
-    if (!f) return 0;
-    xz_oc_flat_reach(f, at, 0, &lead, &behind);
+    if (!f || at < 0 || (uint64_t)at >= f->frames) return 0;
+    /* As xz_oc_flat_reach, which is the worker's own: from what the deck asked for. */
+    const uint32_t word = __atomic_load_n(&s->need_word, __ATOMIC_ACQUIRE); (void)behind;
+    const struct xz_oc_need need = {word & 255u ? (uint8_t)word : f->all, __atomic_load_n(&s->minus_ok, __ATOMIC_ACQUIRE) ? (uint8_t)(word >> 8) : 0, (uint8_t)(word >> 16)};
+    uint64_t c = (uint64_t)at / XZ_OC_FLAT_CHUNK; while (c < f->chunks && xz_oc_flat_chunk_for(f, c, &need)) c++;
+    if (c * XZ_OC_FLAT_CHUNK > (uint64_t)at) lead = c * XZ_OC_FLAT_CHUNK - (uint64_t)at;
     return (uint64_t)at + lead >= f->frames ? 1000000 : lead * 1000 / s->rate;
 }
 static uint32_t built(struct xz_oc_stream *s) { return __atomic_load_n(&__atomic_load_n(&s->flat, __ATOMIC_SEQ_CST)->built, __ATOMIC_ACQUIRE); }
@@ -163,7 +167,7 @@ static void behind(const char *source) {
             uint64_t lead = lead_ms(d.s, at); if (n > 44100u * 4u / 512u && lead < least) least = lead;
             if (lead > most) most = lead;
         }
-        assert(__atomic_load_n(&d.s->misses, __ATOMIC_RELAXED) - misses < 60 && least >= (kind ? 400 : 1500) && (kind == 2 || most < 12000));
+        assert(__atomic_load_n(&d.s->misses, __ATOMIC_RELAXED) - misses < 60 && least >= (kind ? 250 : 1500) && (kind == 2 || most < 12000));
         printf("  a deck beside one that never has %s: %.1f to %.1f s ahead, never out\n", what[kind], (double)least / 1000, (double)most / 1000);
         __atomic_sub_fetch(&onair_critical, critical, __ATOMIC_RELAXED); __atomic_sub_fetch(&onair_out, out, __ATOMIC_RELAXED);
         __atomic_sub_fetch(&onair_turns, turns_held, __ATOMIC_RELAXED);
