@@ -3,7 +3,9 @@
     python3 tools/check_recording_gaps.py REC001.WAV [...]
 
 When the player's audio thread stands still, its sound hardware goes on playing and recording the same 128 frames.
-The recording then repeats itself, sample for sample, 128 frames apart, from a 64-frame block edge on. Music does not.
+The recording then repeats itself, sample for sample, 128 frames apart. Music does not. A repeat of a few frames counts when it
+starts at a 64-frame block edge, as most do. One of 90 frames or more counts anywhere: after a stall of 5 ms and of 25 ms the repeats
+began between two edges (2026-12-29), and this check had called both recordings clean.
 Prints each place and how long it lasted. "At a memory page" marks the ones that start where the recorder's memory enters a
 new 4 KiB page in the first 22.7 seconds: page faults, see source/xdj-xz-toolkit/mods/recorder_ring.c. Reads only."""
 import array
@@ -11,6 +13,7 @@ import struct
 import sys
 
 RING, BLOCK, LOOP, PAGE = 1000000, 64, 128, 512
+SURE = 90  # equal frames in a row that need no block edge
 
 
 def frames(path):
@@ -27,22 +30,25 @@ def frames(path):
 
 def gaps(pcm):
     """(first frame after the stall, frames until the sound goes on) of each."""
-    found, run, loud = [], 0, 0
+    found, run, loud, exact = [], 0, 0, 0
     back = 2 * LOOP
     for n in range(LOOP, len(pcm) // 2 + 1):
         i = 2 * n
         if n < len(pcm) // 2 and -3 < pcm[i] - pcm[i - back] < 3 and -3 < pcm[i + 1] - pcm[i + 1 - back] < 3:
             run += 1
+            exact += pcm[i] == pcm[i - back] and pcm[i + 1] == pcm[i + 1 - back] and pcm[i:i + 2] != pcm[i - 2:i]
             loud = max(loud, abs(pcm[i]), abs(pcm[i + 1]))
             continue
         if run >= 24 and loud > 600:
             start = n - run
+            sure = start % BLOCK == 0 or exact >= SURE
             if found and start - found[-1][1] <= LOOP + 2:
                 found[-1][1] = n
+                found[-1][2] |= sure and exact >= SURE
             else:
-                found.append([start, n])
-        run = loud = 0
-    return [(start - LOOP, end - start + LOOP) for start, end in found if start % BLOCK == 0]
+                found.append([start, n, sure])
+        run = loud = exact = 0
+    return [(start - LOOP, end - start + LOOP) for start, end, sure in found if sure]
 
 
 def main(paths):

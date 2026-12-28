@@ -229,6 +229,7 @@ def png(pixels):
 # this one file in ~/.local/bin can check recordings too.
 
 RING, BLOCK, LOOP, PAGE = 1000000, 64, 128, 512
+SURE = 90  # equal frames in a row that need no block edge
 
 
 def frames(path):
@@ -245,22 +246,25 @@ def frames(path):
 
 def gaps(pcm):
     """(first frame after the stall, frames until the sound goes on) of each."""
-    found, run, loud = [], 0, 0
+    found, run, loud, exact = [], 0, 0, 0
     back = 2 * LOOP
     for n in range(LOOP, len(pcm) // 2 + 1):
         i = 2 * n
         if n < len(pcm) // 2 and -3 < pcm[i] - pcm[i - back] < 3 and -3 < pcm[i + 1] - pcm[i + 1 - back] < 3:
             run += 1
+            exact += pcm[i] == pcm[i - back] and pcm[i + 1] == pcm[i + 1 - back] and pcm[i:i + 2] != pcm[i - 2:i]
             loud = max(loud, abs(pcm[i]), abs(pcm[i + 1]))
             continue
         if run >= 24 and loud > 600:
             start = n - run
+            sure = start % BLOCK == 0 or exact >= SURE
             if found and start - found[-1][1] <= LOOP + 2:
                 found[-1][1] = n
+                found[-1][2] |= sure and exact >= SURE
             else:
-                found.append([start, n])
-        run = loud = 0
-    return [(start - LOOP, end - start + LOOP) for start, end in found if start % BLOCK == 0]
+                found.append([start, n, sure])
+        run = loud = exact = 0
+    return [(start - LOOP, end - start + LOOP) for start, end, sure in found if sure]
 
 
 def dbfs(value):

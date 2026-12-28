@@ -619,6 +619,12 @@ class Ears(unittest.TestCase):
         r = self.check(repeat=64 * 700)
         self.assertEqual((r['ok'], len(r['repeats'])), (False, 1), r)
 
+    def test_repeat_between_block_edges(self):
+        for at in (64 * 700 + 17, 64 * 700 + 41):
+            r = self.check(repeat=at)
+            self.assertEqual((r['ok'], len(r['repeats'])), (False, 1), r)
+            self.assertAlmostEqual(r['repeats'][0]['at'], (at - 128) / 44100, delta=.001)
+
     def test_installed_alone(self):
         """The one file, copied to a folder of its own, still checks recordings."""
         with tempfile.TemporaryDirectory(dir=folder) as place:
@@ -636,7 +642,7 @@ class Ears(unittest.TestCase):
         import check_recording_gaps as original
         for name in ('frames', 'gaps'):
             self.assertEqual(inspect.getsource(getattr(hw, name)), inspect.getsource(getattr(original, name)))
-        for name in ('RING', 'BLOCK', 'LOOP', 'PAGE'):
+        for name in ('RING', 'BLOCK', 'LOOP', 'PAGE', 'SURE'):
             self.assertEqual(getattr(hw, name), getattr(original, name))
 
     def test_silence(self):
