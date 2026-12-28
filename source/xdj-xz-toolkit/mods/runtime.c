@@ -57,6 +57,7 @@ static int kart_display_ready(void) { return xz_sdk_host_foreground() && xz_mods
 #include "xz_md5.h"
 #include "stock_mutex.h"
 #include "stock_thread.h"
+#include "xz_log_file.h"
 #include "xz_mutex.h"
 #include <sched.h>
 #include <stdint.h>
@@ -111,22 +112,11 @@ static int enabled(const char *name) {
 
 
 
-/* One append write per line, no stdio. fopen allocates the FILE, glibc 2.13 maps its buffer with mmap and fclose
- * unmaps it (the process's memory-map lock, twice), and both take the global FILE list lock: a real-time caller
- * (the DECK 3/4 connector's trails) waited behind normal-priority threads for any of them. The file is opened
- * without O_CREAT first, because an O_CREAT open takes the RAM disk's directory lock even when the file exists. */
+/* The log: a file in RAM with a limit, see xz_log_file.h. A real-time thread never moves the full file. */
+static int log_may_move(void) { int policy = sched_getscheduler(0); return policy != SCHED_FIFO && policy != SCHED_RR; }
 void xz_log(const char *message) {
-    static const char path[] = "/dev/shm/xz-mods.log";
-    int saved = errno;
-    if (!message) message = "(null)";
-    int fd = open(path, O_WRONLY | O_APPEND | O_CLOEXEC);
-    if (fd < 0 && errno == ENOENT) fd = open(path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0666);
-    if (fd >= 0) {
-        struct iovec line[2] = {{(void *)message, strlen(message)}, {(void *)"\n", 1}};
-        while (writev(fd, line, 2) < 0 && errno == EINTR) {}
-        close(fd);
-    }
-    errno = saved;
+    static uint32_t written = XZ_LOG_LOOK_EVERY; /* the first line of a player looks: the file may be an earlier player's */
+    xz_log_append("/dev/shm/xz-mods.log", "/dev/shm/xz-mods.log.1", XZ_LOG_LIMIT, XZ_LOG_LOOK_EVERY, &written, log_may_move, message);
 }
 
 /* Guarded reads of native memory. On the XZ kernel every pread of /proc/self/mem walks the page tables and
