@@ -31,6 +31,10 @@ BROKEN = {
     'the header is left as it was': ('    if (!memcmp(right, header, sizeof right)) return 0;', '    if (right[0]) return 0;'),
     'a file without audio is moved': ('is.st_size <= (off_t)XZ_REC_HEADER) return 0;', 'is.st_size < 0) return 0;'),
     'any file of that name is moved': ('        if (repaired < 0) return 0;', ''),
+    'the claim is not asked': ('    if (claim && !claim(context)) return 0;\n', ''),
+    'another file under the name is taken': ('    if (claim && !claim(context)) return 0;\n    if (!same(leftover, &is)) return 0;\n', '    if (claim && !claim(context)) return 0;\n'),
+    'the header is changed before the claim': ('    if (claim && !claim(context)) return 0;\n    if (!same(leftover, &is)) return 0;\n    int fd = open(leftover, O_RDWR | O_NOFOLLOW | O_CLOEXEC);\n',
+                                               '    int fd = open(leftover, O_RDWR | O_NOFOLLOW | O_CLOEXEC);\n    if (fd >= 0) xz_rec_header_repair(fd, (uint64_t)is.st_size);\n    if (claim && !claim(context)) { if (fd >= 0) close(fd); return 0; }\n'),
     'half a frame is counted': ('uint64_t data = (bytes - XZ_REC_HEADER) & ~(uint64_t)3;', 'uint64_t data = (bytes - XZ_REC_HEADER);'),
 }
 with tempfile.TemporaryDirectory(prefix='xz-rec-rescue-') as folder:

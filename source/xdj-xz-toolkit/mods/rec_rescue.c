@@ -29,7 +29,6 @@
  * length (a cut in the middle of a write leaves one that does not) and the first free name RECOVEREDnn.WAV beside it.
  * Then stock opens its new file as before. The recorder's thread is a real-time one: the file work is done by a thread
  * of normal priority that it waits for, at the start of a recording, before any audio is taken. */
-static int le32(const unsigned char *p) { return (int)p[0] | (int)p[1] << 8 | (int)p[2] << 16 | (int)((unsigned)p[3] << 24); }
 static void put32(unsigned char *p, uint32_t v) { p[0] = (unsigned char)v; p[1] = (unsigned char)(v >> 8); p[2] = (unsigned char)(v >> 16); p[3] = (unsigned char)(v >> 24); }
 
 int xz_rec_header_repair(int fd, uint64_t bytes)
@@ -44,16 +43,23 @@ int xz_rec_header_repair(int fd, uint64_t bytes)
     put32(right + 4, (uint32_t)(data + XZ_REC_HEADER - 8));
     put32(right + 112, (uint32_t)data);
     if (!memcmp(right, header, sizeof right)) return 0;
-    (void)le32;
     return pwrite(fd, right, sizeof right, 0) == (ssize_t)sizeof right ? 1 : -1;
 }
 
-int xz_rec_rescue(const char *leftover, char name[32])
+/* Still the file that was looked at first: a new recording of the player has another inode, or another length. */
+static int same(const char *path, const struct stat *first)
+{
+    struct stat now;
+    return !lstat(path, &now) && S_ISREG(now.st_mode) && now.st_dev == first->st_dev && now.st_ino == first->st_ino && now.st_size == first->st_size;
+}
+int xz_rec_rescue(const char *leftover, char name[32], int (*claim)(void *), void *context)
 {
     struct stat is;
     name[0] = 0;
     const char *slash = leftover ? strrchr(leftover, '/') : NULL;
     if (!slash || lstat(leftover, &is) || !S_ISREG(is.st_mode) || is.st_size <= (off_t)XZ_REC_HEADER) return 0;
+    if (claim && !claim(context)) return 0;
+    if (!same(leftover, &is)) return 0;
     int fd = open(leftover, O_RDWR | O_NOFOLLOW | O_CLOEXEC);
     if (fd >= 0) {
         /* Not a recording of the player's: leave it to the player, as before. */
@@ -71,6 +77,7 @@ int xz_rec_rescue(const char *leftover, char name[32])
         snprintf(to, sizeof to, "%.*sRECOVERED%02u.WAV", (int)folder, leftover, n);
         if (!lstat(to, &taken)) continue;       /* never over a file that is there */
         if (errno != ENOENT) { error = errno; continue; }
+        if (!same(leftover, &is)) return 0;
         if (!rename(leftover, to)) { snprintf(name, 32, "RECOVERED%02u.WAV", n); return 1; }
         error = errno;                          /* this name would not do: the next one */
         if (error == ENOENT || error == EROFS || error == EIO) break; /* the file or the stick is gone */
@@ -93,11 +100,19 @@ extern void xz_shell_runtime_notice(const char *text) __attribute__((weak));
 #define WAIT_MS 20000u              /* a stick that does not answer: then the player goes on as it always did */
 static int (*stock_create_file)(void *writer);
 
-struct job { char path[768]; uint32_t state; }; /* state: 0 working, 1 done, 2 given up by the one who waited */
-static void work(struct job *job)
+/* state: 0 looking, 3 the helper has the file (from before its first change to the end), 1 done, 2 given up by the
+   recorder's thread, which then goes on and makes a new RECTMP.WAV. Exactly one of 3 and 2 follows 0. */
+struct job { char path[768]; uint32_t state; };
+static int claim_job(void *context)
+{
+    struct job *job = context;
+    uint32_t looking = 0;
+    return job ? __atomic_compare_exchange_n(&job->state, &looking, 3u, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) : 1;
+}
+static void work(struct job *job, int claimed)
 {
     char name[32], line[1024];
-    int result = xz_rec_rescue(job->path, name), error = errno;
+    int result = xz_rec_rescue(job->path, name, claimed ? NULL : claim_job, job), error = errno;
     if (result > 0) {
         __atomic_add_fetch(&saved_count, 1u, __ATOMIC_RELAXED);
         snprintf(line, sizeof line, "MASTER REC: an unfinished recording was left in %s; saved as %s before the new recording begins", job->path, name);
@@ -112,7 +127,8 @@ static void work(struct job *job)
 static void *helper(void *argument)
 {
     struct job *job = argument;
-    work(job);
+    work(job, 0);
+    /* Given up meanwhile: nobody waits, and nothing was touched. Otherwise the one who waits frees it. */
     if (__atomic_exchange_n(&job->state, 1u, __ATOMIC_ACQ_REL) == 2u) free(job);
     return NULL;
 }
@@ -136,13 +152,19 @@ static int create_file_hook(void *writer)
                 !pthread_attr_setdetachstate(&normal, PTHREAD_CREATE_DETACHED) && !pthread_create(&thread, &normal, helper, job);
             pthread_attr_destroy(&normal);
         }
-        if (!made) { work(job); free(job); } /* no thread to be had: here, rather than lose the recording */
+        if (!made) { work(job, 1); free(job); } /* no thread to be had: here, rather than lose the recording */
         else {
             struct timespec nap = {0, 5000000};
             unsigned waited = 0;
-            while (!__atomic_load_n(&job->state, __ATOMIC_ACQUIRE) && waited < WAIT_MS) { nanosleep(&nap, NULL); waited += 5; }
-            if (__atomic_exchange_n(&job->state, 2u, __ATOMIC_ACQ_REL) == 1u) free(job);
-            else xz_log("MASTER REC: saving the unfinished recording takes too long; the player goes on");
+            uint32_t looking = 0;
+            while (__atomic_load_n(&job->state, __ATOMIC_ACQUIRE) != 1u && waited < WAIT_MS) { nanosleep(&nap, NULL); waited += 5; }
+            /* Give up only while the helper has not touched the file; once it has it, wait for it to finish. */
+            if (__atomic_compare_exchange_n(&job->state, &looking, 2u, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+                xz_log("MASTER REC: the stick does not answer; the unfinished recording is not saved and the player goes on");
+            else {
+                while (__atomic_load_n(&job->state, __ATOMIC_ACQUIRE) != 1u) nanosleep(&nap, NULL);
+                free(job);
+            }
         }
     }
     return stock_create_file(writer);
