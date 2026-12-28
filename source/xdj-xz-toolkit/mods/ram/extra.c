@@ -36,6 +36,8 @@ struct session {
     int playing;               /* atomic: the deck is sounding (written by step, read by both workers) */
     uint64_t lead_from, lead_to; int lead_known; /* the stretch of the file the leading thread has read */
     unsigned lead_idle;        /* leading thread: passes since a cued deck's stretch was last read */
+    struct xz_ram_again again; /* the copy was refused for want of memory: when it is asked for again (budget.h) */
+    int ask_again;             /* that time is over: the deck's next step asks */
 };
 struct xz_ram_extra {
     pthread_mutex_t lock;
@@ -108,6 +110,9 @@ static const char *failure(enum xz_ram_reason r) {
     case XZ_RAM_HANDOFF_FAILED: return "The player could not attach the RAM file.";
     default: return "The RAM copy was interrupted before it became ready.";
     }
+}
+static int want_of_memory(enum xz_ram_reason r) {
+    return r == XZ_RAM_BUDGET_FULL || r == XZ_RAM_FREE_LOW || r == XZ_RAM_PIN_FAILED;
 }
 static void close_owned(int *fd) { if (*fd >= 0) close(*fd); *fd = -1; }
 static void dispose_candidate(struct session *s) {
@@ -251,12 +256,19 @@ static void *work(void *context) {
             continue;
         }
         int task = 0;
-        /* Cleanup before admission, manual before automatic. One slot per deck. */
-        for (int priority = 0; priority < 3 && !task; ++priority) for (unsigned i = 0; i < 2; ++i) {
+        for (unsigned i = 0; i < 2; ++i) {
+            s = p->deck[i];
+            if (s && !s->busy && !s->queued && !s->ask_again && s->status.state == XZ_RAM_ERROR &&
+                xz_ram_again_due(&s->again)) s->ask_again = 1;
+        }
+        /* Cleanup before admission, manual before automatic, a deck that sounds before one that is cued: the cued one
+         * loses nothing by waiting. One slot per deck. */
+        for (int priority = 0; priority < 4 && !task; ++priority) for (unsigned i = 0; i < 2; ++i) {
             s = p->deck[i]; if (!s || s->busy) continue;
             if (!priority && s->cleanup) task = 1;
             else if (!priority && s->releasing && !s->prepared) task = 2;
-            else if (priority && s->queued && s->source_fd >= 0 && s->manual == (priority == 1)) task = 3;
+            else if (priority && s->queued && s->source_fd >= 0 && s->manual == (priority == 1) &&
+                     (priority != 2 || __atomic_load_n(&s->playing, __ATOMIC_RELAXED))) task = 3;
             if (task) break;
         }
         if (!task) {
@@ -300,6 +312,8 @@ static void *work(void *context) {
                 if (!s->cancelled) state(s, XZ_RAM_ERROR, XZ_RAM_INTERRUPTED, failure(XZ_RAM_INTERRUPTED));
             } else if (error != XZ_RAM_OK) {
                 s->status.phase = XZ_RAM_IDLE; state(s, XZ_RAM_ERROR, error, failure(error));
+                if (want_of_memory(error)) xz_ram_again_refused(&s->again, error == XZ_RAM_BUDGET_FULL, s->original.bytes);
+                else memset(&s->again, 0, sizeof(s->again));
             } else { s->prepared = 1; s->status.phase = XZ_RAM_ATTACHING;
                 snprintf(s->status.message, sizeof(s->status.message), "Copy complete; attaching to the player."); }
         } else if (task == 2 && s->gone) {
@@ -374,7 +388,7 @@ static void bind(void *context, unsigned deck, struct xz_stem_media *media, unsi
 }
 static void request(struct session *s, int manual) {
     ++s->request; s->active_request = s->request; s->cancelled = 0;
-    s->queued = 1; s->manual = manual; s->route = s->owner->route(s->owner->context);
+    s->ask_again = 0; s->queued = 1; s->manual = manual; s->route = s->owner->route(s->owner->context);
     s->status.copied = 0; s->status.phase = XZ_RAM_QUEUED;
     state(s, XZ_RAM_LOADING, XZ_RAM_OK, "Keep the music USB connected until copying finishes.");
 }
@@ -395,7 +409,7 @@ static int step(void *context, unsigned deck, struct xz_stem_media *media, int u
     unsigned before = work_mark(s);
     refresh(s);
     __atomic_store_n(&s->playing, (use & XZ_RAM_STEP_PLAYING) != 0, __ATOMIC_RELAXED);
-    if (use && !s->blocked && s->status.state == XZ_RAM_EMPTY && s->status.can_request) request(s, 0);
+    if (use && !s->blocked && (s->status.state == XZ_RAM_EMPTY || s->ask_again) && s->status.can_request) request(s, 0);
     if (!s->attached && (s->queued || s->prepared) && (p->route(p->context) != s->route || !current(s))) {
         ++s->request; s->queued = s->prepared = 0; s->cleanup = 1;
         state(s, XZ_RAM_ERROR, XZ_RAM_INTERRUPTED, failure(XZ_RAM_INTERRUPTED));

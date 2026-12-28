@@ -5,6 +5,7 @@
 #error RAM acceptance requires active assertions
 #endif
 #include "file.h"
+#include "budget.h"
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -21,6 +22,9 @@ static int allocate_file(int fd,off_t start,off_t bytes){stage=2;return fault==2
 static void *map_file(void *addr,size_t n,int prot,int flags,int fd,off_t off){stage=3;return fault==3?MAP_FAILED:mmap(addr,n,prot,flags,fd,off);}
 static int pin_file(const void *addr,size_t n){stage=4;return fault==4?-1:mlock(addr,n);}
 static int protect_file(void *addr,size_t n,int prot){stage=5;return fault==5?-1:mprotect(addr,n,prot);}
+#include <sys/statvfs.h>
+static int disk_room(const char *path,struct statvfs *d){int r=statvfs(path,d);if(fault==9)d->f_bavail=1;return r;}
+#define statvfs(path,room) disk_room(path,room)
 #define mkstemp make_file
 #define posix_fallocate allocate_file
 #define mmap map_file
@@ -28,6 +32,7 @@ static int protect_file(void *addr,size_t n,int prot){stage=5;return fault==5?-1
 #define mprotect protect_file
 #include "file.c"
 #undef mkstemp
+#undef statvfs
 #undef posix_fallocate
 #undef mmap
 #undef mlock
@@ -47,13 +52,18 @@ int main(int argc,char **argv){
  assert(argc==2);source=open(argv[1],O_RDWR|O_CREAT|O_TRUNC,0600);assert(source>=0);
  unsigned char bytes[73729];for(unsigned i=0;i<sizeof bytes;i++)bytes[i]=(unsigned char)(i*43+7);
  struct xz_ram_copy copy={NULL,read_bytes,cancel,progress,NULL,NULL};
- for(fault=0;fault<=8;fault++){
+ for(fault=0;fault<=9;fault++){
   assert(pwrite(source,bytes,sizeof bytes,0)==sizeof bytes);
   struct xz_media_identity id;assert(xz_media_identify(source,&id));
   struct xz_ram_file f=XZ_RAM_FILE_INIT;copied=stage=0;cancel_at=UINT32_MAX;
+  uint32_t refusals=xz_ram_track_refusals();
   enum xz_ram_reason r=xz_ram_file_prepare(&f,source,&id,&copy);
   if(!fault){assert(r==XZ_RAM_OK&&copied==sizeof bytes&&!memcmp(bytes,f.mapping,sizeof bytes));}
   else assert(r!=XZ_RAM_OK);
+  /* RAM disk full, no address space, no pin: the stems have to give memory back, and they look at this count. */
+  unsigned told=xz_ram_track_refusals()-refusals,want=(fault>=2&&fault<=4)||fault==9;
+  if(told!=want)fprintf(stderr,"fault %d: %u refusals told, wanted %u\n",fault,told,want);
+  assert(told==want);
   /* A descriptor that outlives the file's owner, as a deleted /dev/shm file does on the unit: no page may stay. */
   int spy=f.fd>=0?dup(f.fd):-1;
   xz_ram_file_dispose(&f);xz_ram_file_dispose(&f);

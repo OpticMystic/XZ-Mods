@@ -49,6 +49,7 @@ def run(label, command, fail=False):
 
 
 flags = ['gcc', '-O1', '-g', '-std=c11', '-Wall', '-Wextra', '-Werror', '-UNDEBUG',
+         '-DXZ_RAM_AGAIN_MS=60u',  # 4 s on the unit
          '-Wno-misleading-indentation', '-pthread', '-fno-sanitize-recover=all',
          '-fsanitize=' + args.sanitizer, '-I' + linux(ROOT / 'ram'), '-I' + linux(ROOT)]
 if args.sanitizer == 'thread':
@@ -113,7 +114,7 @@ if args.suite in ('all', 'native'):
         copied.write_text(source.replace('"/tmp/', '"' + linux(out) + '/'))
         binary = out / ('test-native-' + name)
         run('link-native-' + name, flags + ['-fno-pie', '-no-pie', linux(copied), *(linux(ROOT / x) for x in sources), '-o', linux(binary)])
-        modes = ['', '--auto', '--presentation', '--scalars', '--display-assets', '--stop-key', '--leak', '--attach-close'] if name == 'runtime' else ['']
+        modes = ['', '--auto', '--again', '--presentation', '--scalars', '--display-assets', '--stop-key', '--leak', '--attach-close'] if name == 'runtime' else ['']
         for mode in modes:
             run('native-' + name + mode, [linux(binary), *([mode] if mode else [])])
 print('PASS source-only RAM suite ' + args.suite, flush=True)

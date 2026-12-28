@@ -1,3 +1,6 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE /* syscall */
+#endif
 #include "../diary/diary.h"
 #pragma weak xz_diary_busy_begin
 #pragma weak xz_diary_busy_end
@@ -8,6 +11,8 @@
 #include <fcntl.h>
 #include <stdlib.h>
 #include <sys/sysinfo.h>
+#include <sys/syscall.h>
+#include <time.h>
 #include <unistd.h>
 #include <string.h>
 static pthread_mutex_t lock = XZ_MUTEX_INITIALIZER;
@@ -176,6 +181,28 @@ uint64_t xz_ram_round(uint64_t n) {
 }
 static uint32_t track_refusals;
 uint32_t xz_ram_track_refusals(void) { return __atomic_load_n(&track_refusals, __ATOMIC_ACQUIRE); }
+void xz_ram_track_refused(void) { __atomic_add_fetch(&track_refusals, 1, __ATOMIC_RELEASE); }
+static uint32_t again_clock_ms(void) {
+    struct timespec t = {0, 0};
+    (void)syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &t); /* glibc 2.13 has the function in librt only */
+    return (uint32_t)t.tv_sec * 1000u + (uint32_t)(t.tv_nsec / 1000000);
+}
+void xz_ram_again_refused(struct xz_ram_again *a, int limit, uint64_t bytes) {
+    a->wait = !a->wait || limit ? XZ_RAM_AGAIN_MS : a->wait < (XZ_RAM_AGAIN_MS << 8) ? a->wait * 2u : a->wait;
+    a->at = again_clock_ms(); a->limit = limit; a->bytes = bytes;
+}
+int xz_ram_again_due(struct xz_ram_again *a) {
+    if (!a->wait) return 0;
+    uint32_t now = again_clock_ms();
+    if (now - a->at < a->wait) return 0;
+    if (!a->limit) return 1;
+    a->at = now;
+    pthread_mutex_lock(&lock);
+    uint64_t originals = usage.original_pending + usage.original_held;
+    int room = originals <= XZ_RAM_TOTAL_LIMIT && xz_ram_round(a->bytes) <= XZ_RAM_TOTAL_LIMIT - originals;
+    pthread_mutex_unlock(&lock);
+    return room;
+}
 static enum xz_ram_admission reserve_locked(unsigned assets, uint64_t n, int yielding) {
     if (assets && (n > UINT64_MAX - usage.assets_held ||
         usage.assets_pending > UINT64_MAX - usage.assets_held - n)) return XZ_RAM_BAD_SIZE;
@@ -187,7 +214,7 @@ static enum xz_ram_admission reserve_locked(unsigned assets, uint64_t n, int yie
     const uint64_t charges[] = {headroom, usage.original_pending, usage.assets_pending, n};
     for (unsigned i = 0; i < 4; ++i) {
         if (charges[i] > free) {
-            if (!assets) __atomic_add_fetch(&track_refusals, 1, __ATOMIC_RELEASE);
+            if (!assets) xz_ram_track_refused();
             return XZ_RAM_LOW_MEMORY;
         }
         free -= charges[i];

@@ -69,6 +69,24 @@ int xz_ram_assets_reserve(uint64_t);
  * watch xz_ram_track_refusals() and return the memory when the count moves: tracks come first. */
 int xz_ram_assets_reserve_yielding(uint64_t);
 uint32_t xz_ram_track_refusals(void);
+/* A track copy was refused for want of memory by somebody else than the ledger (the RAM disk, the address zone). */
+void xz_ram_track_refused(void);
+/* Asking again.
+ *
+ * A track copy that finds no memory is refused, and the stem pool gives some back when it sees the refusal, a second
+ * or two too late for the copy it was given back for. Nobody asked again, so that track was played from the stick
+ * until the next load, a stick that four decks' stems are read from as well: DECK 3/4 dropped out for up to a second
+ * whenever its queue was long. So both workers ask again by this record, one a loaded track, all zero to begin with.
+ *  - Want of memory: first after XZ_RAM_AGAIN_MS, then after twice as long each time. Every refusal takes memory from
+ *    the stems, and a track there is no room for at all must not empty their pool over and over.
+ *  - The tracks' own limit (XZ_RAM_TOTAL_LIMIT): no stem can help there. Looked at every XZ_RAM_AGAIN_MS, and asked
+ *    for only when the track fits, so nothing is refused and no message flickers meanwhile. */
+#ifndef XZ_RAM_AGAIN_MS
+#define XZ_RAM_AGAIN_MS 4000u
+#endif
+struct xz_ram_again { uint32_t at, wait; uint64_t bytes; int limit; };
+void xz_ram_again_refused(struct xz_ram_again *, int limit, uint64_t bytes);
+int xz_ram_again_due(struct xz_ram_again *); /* worker threads; the owner of the record holds its own lock */
 void xz_ram_assets_publish(uint64_t);
 void xz_ram_assets_cancel(uint64_t);
 void xz_ram_assets_release(uint64_t);

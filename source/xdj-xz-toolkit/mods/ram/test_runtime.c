@@ -338,6 +338,7 @@ static void emptied(int spy, const char *when)
     if (held_bytes(spy)) { fprintf(stderr, "FAIL %ld bytes stay in /dev/shm after %s\n", held_bytes(spy), when); assert(0); }
     close(spy);
 }
+static uint64_t no_memory(void){return 0;}
 int main(int argc, char **argv)
 {
     if(argc==2&&!strcmp(argv[1],"--leak")){
@@ -485,6 +486,20 @@ int main(int argc, char **argv)
         usleep(400000);xz_ram_status(0,&s);assert(s.state==XZ_RAM_EMPTY);
         xz_ram_stop();fclose(files[0]);unlink(test_path);
         puts("PASS automatic playing-track retention, paused deck exclusion and explicit release remains released");return 0;
+    }
+    if(argc==2&&!strcmp(argv[1],"--again")){
+        /* A playing track whose copy found no memory is asked for again by itself, and its copy made once there is room. */
+        snprintf(test_path,sizeof(test_path),"/tmp/xz-ram-again-%ld",(long)getpid());
+        memset(fixture,0x5a,sizeof(fixture));assert(!xz_ram_start());fixture_write(65536);
+        xz_ram_free_sampler(no_memory);uint32_t first=xz_ram_track_refusals();
+        player[0][0xe77]=1;bind_deck(0);wait_state(0,XZ_RAM_ERROR);
+        for(int i=0;i<4000&&xz_ram_track_refusals()-first<2u;i++)usleep(1000);
+        if(xz_ram_track_refusals()-first<2u){fprintf(stderr,"FAIL a refused copy of DECK 1 is never asked for again\n");assert(0);}
+        xz_ram_free_sampler(NULL);
+        struct xz_ram_status s;for(int i=0;i<8000;i++){xz_ram_status(0,&s);if(s.state==XZ_RAM_READY)break;usleep(1000);}
+        if(s.state!=XZ_RAM_READY){fprintf(stderr,"FAIL no copy of DECK 1 although there is room again\n");assert(0);}
+        xz_ram_stop();fclose(files[0]);unlink(test_path);
+        puts("PASS a refused copy of DECK 1/2 is made once there is room");return 0;
     }
     if(argc==2&&!strcmp(argv[1],"--attach-close")){
         snprintf(test_path,sizeof(test_path),"/tmp/xz-ram-attach-%ld",(long)getpid());

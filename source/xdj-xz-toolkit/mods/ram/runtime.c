@@ -42,6 +42,7 @@ struct deck {
     uint32_t epoch, player, reader;
     unsigned device, node;
     int bound, pending, auto_blocked, manual;
+    struct xz_ram_again again; /* the copy was refused for want of memory: when it is asked for again (budget.h) */
     /* The worker is putting the RAM file in place of the decoder's stick descriptor, without the mutex (load). */
     int swapping;
     unsigned stock_users;
@@ -300,6 +301,7 @@ void xz_ram_bind(int index, const struct xz126_deck_source *source)
             deck->bound = 1;
             deck->ui_player=0;
             deck->auto_blocked = 0;
+            memset(&deck->again, 0, sizeof(deck->again));
             deck->status.copied = deck->status.bytes = 0;
             message(deck, XZ_RAM_EMPTY, "PLAY TRACK FOR AUTO RAM / OR LOAD NOW");
             if(binding->identity.st_size<=0||(uint64_t)binding->identity.st_size>XZ_RAM_TRACK_LIMIT)
@@ -408,7 +410,7 @@ static void load(int index, uint32_t epoch, struct binding source)
     struct xz_ram_ticket ticket = {0};
     unsigned char *data = NULL;
     uint32_t bytes = 0;
-    int ram_fd = -1, given = 0;
+    int ram_fd = -1, given = 0, limit = 0, refused = 0; /* refused: for want of memory; limit: of the tracks' own */
     const char *error = "USB TRACK UNAVAILABLE / RECONNECT AND RETRY";
     context.fd = open(source.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (context.fd < 0 || fstat(context.fd, &before) || !same_file(&before, &source.identity)) goto finish;
@@ -416,9 +418,10 @@ static void load(int index, uint32_t epoch, struct binding source)
     if (before.st_size <= 0 || (uint64_t)before.st_size > XZ_RAM_TRACK_LIMIT) goto finish;
     bytes = (uint32_t)before.st_size;
     error = "NOT ENOUGH FREE RAM / KEEP USB CONNECTED";
-    if (xz_ram_reserve(&ticket, XZ_RAM_ORIGINAL, bytes) != XZ_RAM_ADMITTED) goto finish;
+    enum xz_ram_admission admitted = xz_ram_reserve(&ticket, XZ_RAM_ORIGINAL, bytes);
+    if (admitted != XZ_RAM_ADMITTED) { limit = admitted == XZ_RAM_FULL; refused = 1; goto finish; }
     struct statvfs disk;
-    if (!statvfs("/dev/shm", &disk) && (uint64_t)disk.f_bavail * disk.f_frsize < (uint64_t)bytes + (32u << 20)) goto finish;
+    if (!statvfs("/dev/shm", &disk) && (uint64_t)disk.f_bavail * disk.f_frsize < (uint64_t)bytes + (32u << 20)) { xz_ram_track_refused(); refused = 1; goto finish; }
     pthread_mutex_lock(&mutex);
     if (decks[index].epoch == epoch) decks[index].status.bytes = bytes;
     pthread_mutex_unlock(&mutex);
@@ -430,13 +433,13 @@ static void load(int index, uint32_t epoch, struct binding source)
     int reserved = ram_fd >= 0 && !posix_fallocate(ram_fd, 0, bytes);
     data = reserved ? xz_lowzone_mmap(bytes, PROT_READ | PROT_WRITE, MAP_SHARED, ram_fd, 0) : MAP_FAILED;
     if (data == MAP_FAILED) {
-        data = NULL;
+        data = NULL; xz_ram_track_refused(); refused = 1;
         goto finish;
     }
 #if defined(__arm__) && defined(__linux__)
     if (!xz_lowzone_contains(data)) {
         munmap(data, bytes);
-        data = NULL;
+        data = NULL; xz_ram_track_refused(); refused = 1;
         goto finish;
     }
 #endif
@@ -505,8 +508,11 @@ finish:
     if (ram_fd >= 0 && !given) empty_file(ram_fd);
     if (error) {
         pthread_mutex_lock(&mutex);
-        if (decks[index].epoch == epoch && decks[index].status.state == XZ_RAM_LOADING)
+        if (decks[index].epoch == epoch && decks[index].status.state == XZ_RAM_LOADING) {
             message(&decks[index], XZ_RAM_ERROR, error);
+            if (refused) xz_ram_again_refused(&decks[index].again, limit, bytes);
+            else memset(&decks[index].again, 0, sizeof(decks[index].again));
+        }
         pthread_mutex_unlock(&mutex);
     }
 }
@@ -556,7 +562,8 @@ static void *work(void *unused)
                 old_file = deck->ram_file; deck->ram_file = 0; old_decoder = deck->ram_decoder;
                 break;
             }
-            if(!deck->pending&&deck->bound&&!deck->auto_blocked&&deck->status.state==XZ_RAM_EMPTY&&
+            if(!deck->pending&&deck->bound&&!deck->auto_blocked&&
+               (deck->status.state==XZ_RAM_EMPTY||(deck->status.state==XZ_RAM_ERROR&&xz_ram_again_due(&deck->again)))&&
                deck->source.identity.st_size>0&&(uint64_t)deck->source.identity.st_size<=XZ_RAM_TRACK_LIMIT){
                 unsigned char playing=0;
                 if(!xz_read_memory(deck->player+0xe77,&playing,1)&&playing==1){

@@ -2,10 +2,13 @@
 #ifdef NDEBUG
 #error RAM acceptance requires active assertions
 #endif
+#define _GNU_SOURCE
 #include "budget.h"
 #include <assert.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <string.h>
+#include <unistd.h>
 static uint64_t free_bytes;
 static uint64_t sample(void) { return free_bytes; }
 static void empty(void) {
@@ -171,5 +174,29 @@ int main(void) {
     assert(!xz_ram_track_load_window());
     xz_ram_native_load_begin(); xz_ram_native_load_opened(); xz_ram_native_loads_settled(); /* never seen: the guess */
     assert(xz_ram_track_load_window());
+    /* Asking again after a refusal (budget.h). The tracks' own limit: due only once the track fits, and later looks are
+       no refusals; want of memory: due after a wait that doubles. */
+    {
+        struct xz_ram_ticket a={0}, b={0};
+        struct xz_ram_again again={0};
+        assert(!xz_ram_again_due(&again));
+        assert(xz_ram_reserve(&a,XZ_RAM_ORIGINAL,XZ_RAM_TRACK_LIMIT)==XZ_RAM_ADMITTED&&xz_ram_reserve(&b,XZ_RAM_ORIGINAL,XZ_RAM_TRACK_LIMIT)==XZ_RAM_ADMITTED);
+        uint32_t refusals=xz_ram_track_refusals();
+        xz_ram_again_refused(&again,1,4096);
+        assert(!xz_ram_again_due(&again));
+        for(int i=0;i<4;i++){usleep(XZ_RAM_AGAIN_MS*1500u);assert(!xz_ram_again_due(&again));}
+        xz_ram_return(&b);
+        usleep(XZ_RAM_AGAIN_MS*1500u);assert(xz_ram_again_due(&again));
+        xz_ram_return(&a);
+        assert(xz_ram_track_refusals()==refusals);
+        memset(&again,0,sizeof again);
+        xz_ram_again_refused(&again,0,4096);assert(again.wait==XZ_RAM_AGAIN_MS&&!xz_ram_again_due(&again));
+        usleep(XZ_RAM_AGAIN_MS*1500u);assert(xz_ram_again_due(&again));
+        xz_ram_again_refused(&again,0,4096);assert(again.wait==2u*XZ_RAM_AGAIN_MS);
+        usleep(XZ_RAM_AGAIN_MS*1200u);assert(!xz_ram_again_due(&again));
+        for(int i=0;i<20;i++)xz_ram_again_refused(&again,0,4096);
+        assert(again.wait==XZ_RAM_AGAIN_MS<<8);
+        xz_ram_track_refused();assert(xz_ram_track_refusals()==refusals+1u);
+    }
     puts("PASS shared original/assets ledger: boundaries, page rounding, 24 deck orders, pending/held, concurrent admission, reclaimable Active(file), copy_pause");
 }

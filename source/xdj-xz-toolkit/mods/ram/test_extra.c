@@ -8,6 +8,7 @@
 #include "../audio/stem_media.h"
 #include <assert.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -119,6 +120,10 @@ static void compare(struct xz_stem_media *m,struct xz_stem_media *ref,int64_t at
     float a[2048],b[2048];assert(n<=1024);
     assert(!xz_stem_media_read(m,at,n,a)&&!xz_stem_media_read(ref,at,n,b));assert(!memcmp(a,b,n*2*sizeof(float)));
 }
+static uint64_t no_memory(void) { return 0; }
+static uint32_t now_ms(void) { struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return (uint32_t)(t.tv_sec*1000+t.tv_nsec/1000000); }
+static atomic_int turn_over;
+static void *hold_turn(void *p) { xz_ram_copy_lock(1);while(!atomic_load(&turn_over))tick();xz_ram_copy_unlock();return p; }
 int main(int argc,char **argv) {
     assert(argc==4||argc==5); /* reference, disposable USB1, disposable USB2, optional untrimmed MP3 */
     int untrimmed=argc==5?atoi(argv[4]):0;
@@ -200,6 +205,52 @@ int main(int argc,char **argv) {
         ops.bind(s,1,m[1],1,42,11,argv[3],XZ_RAM_CUES|XZ_RAM_WAVE|XZ_RAM_GRID);
     }
     ops.step(s,0,m[0],0);xz_ram_extra_lead_probe=NULL;
+    /* A copy refused for want of memory is asked for again by itself, later each time, and made once there is room. */
+    {
+        ops.retire(s,1,m[1]);m[1]=xz_stem_media_open(argv[3],untrimmed);assert(m[1]);
+        ops.bind(s,1,m[1],1,42,11,argv[3],XZ_RAM_CUES|XZ_RAM_WAVE|XZ_RAM_GRID);
+        xz_ram_free_sampler(no_memory);
+        uint32_t first=xz_ram_track_refusals(),at[4]={0};
+        for(unsigned i=0;i<8000&&xz_ram_track_refusals()-first<3u;i++){
+            ops.step(s,1,m[1],1);tick();
+            uint32_t n=xz_ram_track_refusals()-first;if(n&&n<4u&&!at[n])at[n]=now_ms();
+        }
+        if(!at[3])fprintf(stderr,"a refused copy was asked for %u times\n",xz_ram_track_refusals()-first);
+        assert(at[1]&&at[2]&&at[3]);
+        if(at[3]-at[2]<XZ_RAM_AGAIN_MS*3u/2u)fprintf(stderr,"asked again after %u, then %u ms\n",at[2]-at[1],at[3]-at[2]);
+        assert(at[2]-at[1]>=XZ_RAM_AGAIN_MS/2u&&at[3]-at[2]>=XZ_RAM_AGAIN_MS*3u/2u);
+        xz_ram_free_sampler(NULL);
+        unsigned i=0;for(;i<8000&&status(s,1).state!=XZ_RAM_READY;i++){ops.step(s,1,m[1],1);tick();}
+        if(status(s,1).state!=XZ_RAM_READY)fprintf(stderr,"no copy although there is room again\n");
+        assert(status(s,1).state==XZ_RAM_READY);
+        first=xz_ram_track_refusals();for(i=0;i<1500;i++){ops.step(s,1,m[1],1);tick();}
+        assert(status(s,1).state==XZ_RAM_READY&&xz_ram_track_refusals()==first);
+        ops.retire(s,1,m[1]);m[1]=xz_stem_media_open(argv[3],untrimmed);assert(m[1]); /* as the parts below expect it */
+        ops.bind(s,1,m[1],1,42,11,argv[3],XZ_RAM_CUES|XZ_RAM_WAVE|XZ_RAM_GRID);
+    }
+    /* Both decks wait for a copy: the one that sounds is copied first, although the cued one is deck 3 and asked first. */
+    {
+        r=status(s,0);assert(xz_ram_extra_command(s,0,XZ_RAM_LOAD,&r.key)==XZ_RAM_ACCEPTED);
+        block_copy(s,&ops,m[0],0);for(unsigned i=0;i<8000&&status(s,0).phase!=XZ_RAM_COPYING;i++)tick();
+        ops.retire(s,0,m[0]);m[0]=xz_stem_media_open(argv[2],untrimmed);assert(m[0]); /* the worker is held in the old copy */
+        ops.bind(s,0,m[0],1,42,11,argv[2],XZ_RAM_CUES|XZ_RAM_WAVE|XZ_RAM_GRID);
+        pthread_t holder;assert(!pthread_create(&holder,NULL,hold_turn,NULL));
+        for(unsigned i=0;i<100;i++)tick();         /* it waits as a manual copy does, so it has the next turn */
+        ops.step(s,0,m[0],XZ_RAM_STEP_LOADED);ops.step(s,1,m[1],XZ_RAM_STEP_LOADED|XZ_RAM_STEP_PLAYING);
+        assert(status(s,0).phase==XZ_RAM_QUEUED&&status(s,1).phase==XZ_RAM_QUEUED);
+        atomic_store(&read_gate,0);
+        for(unsigned i=0;i<8000&&status(s,0).phase!=XZ_RAM_COPYING&&status(s,1).phase!=XZ_RAM_COPYING;i++)tick();
+        if(status(s,1).phase!=XZ_RAM_COPYING)fprintf(stderr,"the cued deck was copied before the one that sounds\n");
+        assert(status(s,1).phase==XZ_RAM_COPYING&&status(s,0).phase==XZ_RAM_QUEUED);
+        atomic_store(&turn_over,1);assert(!pthread_join(holder,NULL));
+        for(unsigned d=0;d<2;d++){
+            for(unsigned i=0;i<8000&&status(s,d).state!=XZ_RAM_READY;i++){ops.step(s,0,m[0],XZ_RAM_STEP_LOADED);ops.step(s,1,m[1],XZ_RAM_STEP_LOADED);tick();}
+            assert(status(s,d).state==XZ_RAM_READY);
+            ops.retire(s,d,m[d]);m[d]=xz_stem_media_open(argv[d+2],untrimmed);assert(m[d]); /* as the parts below expect it */
+            ops.bind(s,d,m[d],1,42,11,argv[d+2],XZ_RAM_CUES|XZ_RAM_WAVE|XZ_RAM_GRID);
+        }
+        r=status(s,0);
+    }
     /* New load attempt invalidates old requests, even the same track ID. */
     ops.invalidate(s,0);wait_state(s,&ops,m[0],0,XZ_RAM_EMPTY);
     assert(xz_ram_extra_command(s,0,XZ_RAM_LOAD,&r.key)==XZ_RAM_STALE);r=status(s,0);
