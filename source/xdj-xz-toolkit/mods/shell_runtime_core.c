@@ -385,6 +385,9 @@ unsigned xz_shrt_moving_decks(const struct xz_shell_model *m) {
  return bits;
 }
 
+int xz_shrt_reverse_plays(const struct xz_shell_deck *k, int transport) {
+ return transport&&((k->known>>XZ_SHELL_F_REVERSE)&1u)&&k->reverse;
+}
 int xz_shrt_motion_step(struct xz_shrt_motion *m, int32_t elapsed_ms, uint32_t read_at) {
  if(!m->valid){m->valid=1;m->last_ms=elapsed_ms;m->changed_at=read_at-XZ_SHRT_MOTION_MS;return 0;} /* one reading proves nothing */
  if(elapsed_ms!=m->last_ms){m->last_ms=elapsed_ms;m->changed_at=read_at;}

@@ -408,6 +408,10 @@ struct xz_shell_ableton xz_shrt_ableton(const struct xz_link_glance *);
 #define XZ_SHRT_MOTION_MS 300u
 struct xz_shrt_motion { int valid; int32_t last_ms; uint32_t changed_at; };
 int xz_shrt_motion_step(struct xz_shrt_motion *, int32_t elapsed_ms, uint32_t read_at);
+/* DECK 1/2 in DIRECTION REV: stock moves the position itself and marks the deck as it does for a hand on the platter, so the
+   clock says "not playing" while the deck sounds and stock's own screen shows PLAY. transport: stock asks for play, the deck
+   runs and no hand is on it. 1 when the deck is to count as playing. */
+int xz_shrt_reverse_plays(const struct xz_shell_deck *, int transport);
 
 /* Playhead smoother. The stat frame's elapsed time is coarse and read at the refresh rate; extrapolating
    from each raw reading makes the scrolling lane step back and forth by the reading's jitter. This keeps

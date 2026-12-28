@@ -439,6 +439,10 @@ static void hand_off(void) {
 /* The playhead the shell publishes must advance smoothly between and across readings. */
 static void playhead(void) {
  struct xz_shrt_motion mo;memset(&mo,0,sizeof mo);
+ /* REV: playing by stock's transport alone; not in forward play, with a hand on the platter, paused, or unknown. */
+ struct xz_shell_deck rv={.known=XZ_SHELL_KNOWN(XZ_SHELL_F_REVERSE),.reverse=1};
+ assert(xz_shrt_reverse_plays(&rv,1)&&!xz_shrt_reverse_plays(&rv,0));rv.reverse=0;assert(!xz_shrt_reverse_plays(&rv,1));
+ rv.reverse=1;rv.known=0;assert(!xz_shrt_reverse_plays(&rv,1));
  assert(!xz_shrt_motion_step(&mo,1000,0)&&!xz_shrt_motion_step(&mo,1000,33)); /* first readings: unknown -> stopped */
  assert(xz_shrt_motion_step(&mo,1030,66)&&xz_shrt_motion_step(&mo,1030,300)&&!xz_shrt_motion_step(&mo,1030,366));
  struct xz_shrt_position p;xz_shrt_position_reset(&p);int32_t ms;uint32_t at;

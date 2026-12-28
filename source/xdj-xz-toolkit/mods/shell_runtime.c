@@ -207,7 +207,7 @@ static struct xz_shrt_caution caution_state;
 /* The audio engine's position and speed per deck, read in this refresh (model thread). */
 #define ENGINE_AGREE_MS 1500
 static struct { int ok; uint32_t position_ms,at_ms; float speed;
- uint32_t position_frames,observed_mono_ms;uint64_t observed_mono_us,observation_span_us;unsigned manual; } engine[XZ_SHELL_NATIVE_DECKS];
+ uint32_t position_frames,observed_mono_ms;uint64_t observed_mono_us,observation_span_us;unsigned manual,transport; } engine[XZ_SHELL_NATIVE_DECKS];
 static uint32_t sync_logged[XZ_SHELL_NATIVE_DECKS];
 static unsigned follow_bits; /* decks whose playhead follows the engine readings (jog hold, scratch) */
 #define FRAME_LOCK_US 4000u
@@ -4881,6 +4881,9 @@ static void refresh_locked(uint32_t now, const struct xz_shell_runtime_frame_inp
     ((clock.observed&XZ_ARCADE_CLOCK_TRANSPORT)&&(clock.jog_touching||clock.requested_playing!=clock.effective_playing))||
     ((clock.observed&XZ_ARCADE_CLOCK_RAMP)&&clock.ramp_active);
    input.platter_held=(clock.observed&XZ_ARCADE_CLOCK_PLATTER)&&clock.platter_held;
+   /* Stock's own word that the deck runs, with no hand on it (xz_shrt_reverse_plays). */
+   engine[d].transport=(clock.observed&XZ_ARCADE_CLOCK_TRANSPORT)&&(clock.observed&XZ_ARCADE_CLOCK_PLATTER)&&
+    clock.requested_playing&&clock.effective_playing&&!clock.jog_touching&&!clock.platter_held;
   }else xp_reset_position((unsigned)d);
   if(clock_ok){
    engine[d].ok=1;engine[d].position_frames=clock.position_frames;engine[d].position_ms=clock.position_ms;engine[d].speed=clock.speed;
@@ -4990,6 +4993,7 @@ static void refresh_locked(uint32_t now, const struct xz_shell_runtime_frame_inp
   if(!(k->known&K(ELAPSED))||!(k->known&K(LOADED))||!k->loaded){xp_reset_position((unsigned)d);memset(&motion[d],0,sizeof motion[d]);continue;}
   int moved=xz_shrt_motion_step(&motion[d],k->elapsed_ms,k->elapsed_at_ms);
   if(!(k->known&K(PLAYING))){k->playing=moved;k->known|=K(PLAYING);}
+  if(xz_shrt_reverse_plays(k,(int)engine[d].transport))k->playing=1;
   int32_t ui_ms=k->elapsed_ms;uint32_t ui_at=k->elapsed_at_ms;
   int32_t source_ms=ui_ms;uint32_t source_at=ui_at;
   int32_t rate=xz_shrt_rate_from_tempo(k->known&K(TEMPO)?k->tempo_x100:0),engine_rate=0;int from_engine=0;int32_t diff=0;
