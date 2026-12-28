@@ -129,11 +129,16 @@ the address zone, each a RAM-disk file written before it is mapped. `XZ_MODS_STE
 The pool's arbiter (`stem_arbiter.h`, a pure function) shares the extents. A stream is PRELOAD once aligned, and
 ENGAGED while any stem level of its deck is off unity and for 120 s after the levels return to unity. Each asks for
 a floor of 8 extents (95 s); an engaged deck whose track fits is held whole, the one that engaged first keeps it;
-what is left raises the smallest grants first. Two five-and-a-half-minute tracks are 28 extents each; a premix gets
+an engaged deck may first ask for more, up to 14, for the places the DJ jumps to (`wish`: its anchors' segments and four
+around the playhead), before another is held whole; what is left raises the smallest grants first. Two five-and-a-half-minute tracks are 28 extents each; a premix gets
 what the other deck's track leaves. A store granted less than its track holds a bubble: the playhead's segment
-and the next one in the playing direction, the anchors (the track start and the loop start; cue point and hot cues
-come through `xz_audio_set_anchors` once their reading is confirmed), then segments ahead at cost d and behind at
-3d, so about three quarters of a bubble lie ahead. The bubble slides one segment per worker pass. A grant below
+and the next one in the playing direction, the segment behind it, the anchors, then segments ahead at cost d and behind
+at 3d. The anchors are, in this order, the start of the loop that plays, the cue point, the track's active loop, hot cues
+A to H, the track start and the memory points on either side of the playhead. Decks 1 and 2 read them from the stock
+player's own tables ten times a second (`runtime.c` `tell_anchors`, `native_reader.h` `xz126_deck_cues_read`), so they are
+what the pads play now on every screen; decks 3 and 4 know their own (`extra_player.c` `stem_hint`). A segment is built
+from the playhead on; once six seconds lie ahead, the first three seconds at every anchor come next, of the stems the
+deck plays now, and only then the rest: a jump to a hot cue finds its stems there. The bubble slides one segment per worker pass. A grant below
 two segments is no store, unless the track has only one segment. Where the bubble does not reach, the windows play.
 
 The store's reader protocol: the audio callback counts itself in the store's busy count for the whole block and
@@ -218,7 +223,7 @@ Their stems (`extra_stems.c`) use the same stream and store as above through `xz
 - With no windows, a block the store does not hold is played with the levels
   held (quiet, with a stem fully muted) until its part is built, as on decks 1 and 2. Only on a track that is not lined up
   yet, or when the pool has no room for its store, does the whole track follow after 1.5 s. So the store takes the segment after the
-  playhead without the slide margin (`overcue_flat.h` `next_first`): with the margin a deck reached the last segment of
+  playhead without the slide margin (`overcue_flat.h` `xz_oc_flat_slide_limit`), on every deck: with the margin a deck reached the last segment of
   a track longer than its grant before the store had taken it. `tests/verify_extra_stems.py` plays a muted deck across
   every segment edge of such a track, forward and in reverse.
 - The mix happens at the deck's source frames, below tempo, scratch, reverse, loops and Master Tempo, in runs of at

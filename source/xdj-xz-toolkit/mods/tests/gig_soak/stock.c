@@ -48,6 +48,7 @@ static uint32_t impl_at(int d) { return self_at(d) + 0x1411000; }
 static uint32_t scratch_at(void) { return low + 2 * DECK_SPAN; }
 static uint32_t player_at(int d) { return scratch_at() + 0x1000 + (uint32_t)d * 0x200; }
 static uint32_t file_at(int d) { return scratch_at() + 0x2000 + (uint32_t)d * 0x40; }
+static uint32_t cues_at(int d) { return scratch_at() + 0x3000 + (uint32_t)d * 0x400; } /* nine cues of 68 bytes, the IN point at +0x24 */
 static uint32_t rec_ring_at(void) { return scratch_at() + SCRATCH; }
 static struct { uint32_t at, n; unsigned char *bytes; } region[8]; static unsigned regions; /* fixed before any thread runs */
 void gig_memory_map(uint32_t address, uint32_t n) {
@@ -98,6 +99,8 @@ static int stock_load(void *reader, const void *track) {
  unsigned char one = 1; gig_memory_bytes(reader_at(d) + 0x9c, &one, 1); gig_memory_bytes(reader_at(d) + 0x69, &one, 1);
  return 0;
 }
+/* The current cue (0) or hot cue A to H; frame -1 clears it. */
+void gig_stock_cue(int d, unsigned cue, int32_t frame) { CHECK((unsigned)d < 2 && cue < 9); gig_memory_put(cues_at(d) + cue * 68u + 0x24u, (uint32_t)frame); }
 static void stock_unload(void *reader) {
  unsigned char none = 0; uint32_t r = (uint32_t)(uintptr_t)reader;
  gig_memory_bytes(r + 0x9c, &none, 1); gig_memory_bytes(r + 0x69, &none, 1);
@@ -469,6 +472,8 @@ void gig_stock_start(void) {
   gig_memory_put(self_at(d) + 4, reader_at(d)); gig_memory_put(reader_at(d), READER_VPTR); gig_memory_put(reader_at(d) + 4, impl_at(d));
   gig_memory_put(reader_at(d) + 0x0c, 44100); gig_memory_put(reader_at(d) + 0x140da00u, UINT32_MAX);
   gig_memory_put(impl_at(d) + 0x694, file_at(d)); deck[d].stick = -1;
+  gig_memory_put(reader_at(d) + 0xa8, cues_at(d));
+  for (unsigned k = 0; k < 9; k++) gig_stock_cue(d, k, -1);
  }
  gig_rec_layout(engine, scratch_at() + 0x4000, rec_ring_at());
  for (int port = 0; port < 2; port++) { port_state[port].known = port_state[port].idle = 1; }

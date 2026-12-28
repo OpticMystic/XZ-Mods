@@ -9,9 +9,20 @@
 static uint32_t probe_generation_add(uint32_t *,uint32_t,int);
 #define __atomic_add_fetch probe_generation_add
 #define xz_oc_stream_unproven probe_unproven /* the stream's own rule: test_stem_jump.c */
+#define xz_oc_stream_anchors probe_anchors /* what the store is told of the deck's cues */
+#define xz_oc_stream_playhead probe_playhead
 #include "../runtime.c"
+#undef xz_oc_stream_anchors
+#undef xz_oc_stream_playhead
 #undef xz_oc_stream_unproven
 #undef __atomic_add_fetch
+static int32_t told_frame[32];static unsigned told_count,told_calls;static int64_t told_playhead; /* atomics: the worker's */
+void probe_anchors(struct xz_oc_stream *s,const int32_t *frame,unsigned count){
+ (void)s;assert(count<=XZ_OC_STREAM_ANCHORS);
+ for(unsigned i=0;i<count;i++)__atomic_store_n(told_frame+i,frame[i],__ATOMIC_RELAXED);
+ __atomic_store_n(&told_count,count,__ATOMIC_RELAXED);__atomic_add_fetch(&told_calls,1,__ATOMIC_RELEASE);
+}
+int64_t probe_playhead(const struct xz_oc_stream *s){(void)s;return __atomic_load_n(&told_playhead,__ATOMIC_RELAXED);}
 static unsigned unproven_calls;static int64_t unproven_position;static float unproven_levels[4];
 size_t probe_unproven(struct xz_oc_stream *s,float *pcm,size_t frames,int64_t position,const float levels[4]){
  (void)s;unproven_calls++;unproven_position=position;memcpy(unproven_levels,levels,sizeof(unproven_levels));
@@ -789,7 +800,61 @@ static void paused_mute_jump_no_slew_pop_test(void)
     puts("PASS [H6] paused stem mute snaps deck->slew_levels across unproven and 8-frame proven blocks with zero 0.9375f pop");
 }
 
+/* Decks 1/2 tell the store where their cues are, from stock's own tables, as decks 3/4 do; on the deck's worker, and only
+ * when something changed. Player 0x11000, its reader 0x11200, the track's 0x11300 (setup). */
+static void cue_put(unsigned cue,uint32_t frame){put(0x18000+cue*0x44+0x24,frame);}
+static int told(const int32_t *want,unsigned count){
+ if(__atomic_load_n(&told_count,__ATOMIC_ACQUIRE)!=count)return 0;
+ for(unsigned i=0;i<count;i++)if(__atomic_load_n(told_frame+i,__ATOMIC_RELAXED)!=want[i])return 0;
+ return 1;
+}
+#define TOLD(...) told((const int32_t[]){__VA_ARGS__},sizeof((const int32_t[]){__VA_ARGS__})/4)
+static void anchors_test(void){
+ static const struct xz_oc_page_source src={.have=noop_live_have,.page=noop_live_page};
+ struct xz_oc_live desc={.source=&src,.codec=1,.frames=32768,.page_count=1,.deck_frames=32768};
+ char err[160]="";
+ struct publication *p=calloc(1,sizeof *p);assert(p);
+ p->prepared=xz_oc_stream_open_live(&desc,44100,"/media/usb1/cues.wav",err,sizeof err);assert(p->prepared);
+ memset(decks,0,sizeof decks);memset(test_memory,0,sizeof test_memory);setup();
+ p->generation=decks[0].generation=5;p->player=0x11000;p->reader=0x11200;p->reader_impl=0x11300;p->reader_rate=44100;p->reader_frames=44100*300;
+ __atomic_store_n(&decks[0].published,p,__ATOMIC_SEQ_CST);
+ tell_anchors(&decks[0]);assert(!told_calls); /* stock has no table yet */
+ put(0x112a8,0x18000);for(unsigned i=0;i<9;i++)cue_put(i,UINT32_MAX);
+ put(0x11f08,0x18300);put(0x18308,INT32_MAX);
+ tell_anchors(&decks[0]);assert(told_calls==1&&TOLD(0));       /* nothing set: the track's start */
+ cue_put(0,1000);cue_put(1,2000);cue_put(8,9000);cue_put(3,44100*300); /* D is past the end: the track before's, for a moment */
+ tell_anchors(&decks[0]);assert(told_calls==2&&TOLD(1000,2000,9000,0));
+ for(int i=0;i<5;i++)tell_anchors(&decks[0]);
+ assert(told_calls==2);                                         /* the same cues are no news */
+ cue_put(3,0);cue_put(1,UINT32_MAX);                            /* a hot cue at the very start; A deleted */
+ tell_anchors(&decks[0]);assert(told_calls==3&&TOLD(1000,0,9000));
+ put(0x18308,7777);                                             /* the track's active loop */
+ tell_anchors(&decks[0]);assert(TOLD(1000,7777,0,9000));
+ /* Memory points at 1, 2 and 4 s, and the playhead: the ones on either side, not the one it stands on. */
+ put(0x119a4,0x18400);put(0x18404,0x18500);put(0x18408,0x18500+3*36);
+ put(0x18504,1000);put(0x18504+36,2000);put(0x18504+72,4000);
+ told_playhead=88200;tell_anchors(&decks[0]);assert(TOLD(1000,7777,0,9000,176400,44100));
+ told_playhead=88200+44100;tell_anchors(&decks[0]);assert(TOLD(1000,7777,0,9000,176400,88200));
+ /* All of them: the memory point behind is the one that goes without. */
+ for(unsigned i=1;i<9;i++)cue_put(i,100000*i);
+ tell_anchors(&decks[0]);assert(told_count==XZ_OC_STREAM_ANCHORS&&told_frame[2]==100000&&told_frame[9]==800000&&told_frame[10]==0&&told_frame[11]==176400&&told_frame[12]==88200);
+ /* Another load: the tables may be the next track's. The stream of the track before hears nothing of them. */
+ unsigned calls=told_calls;decks[0].generation=6;cue_put(1,5);tell_anchors(&decks[0]);assert(told_calls==calls);
+ p->generation=6;tell_anchors(&decks[0]);assert(told_calls==calls+1&&told_frame[2]==5);
+ /* The deck's worker does it by itself. */
+ pthread_t thread;pthread_mutex_lock(&control_mutex);__atomic_store_n(&enabled,1,__ATOMIC_RELEASE);__atomic_store_n(&running,1,__ATOMIC_RELEASE);
+ cue_put(2,123456);calls=told_calls;pthread_mutex_unlock(&control_mutex);
+ assert(!pthread_create(&thread,NULL,worker_main,&decks[0]));
+ for(int i=0;__atomic_load_n(&told_calls,__ATOMIC_ACQUIRE)==calls;i++){assert(i<3000);struct timespec t={0,1000000};nanosleep(&t,NULL);}
+ assert(__atomic_load_n(told_frame+3,__ATOMIC_RELAXED)==123456);
+ __atomic_store_n(&running,0,__ATOMIC_RELEASE);xz_wake_set(&changed);pthread_join(thread,NULL);
+ assert(!decks[0].published&&!decks[0].draining); /* the worker closed the stream */
+ __atomic_store_n(&enabled,0,__ATOMIC_RELEASE);memset(decks,0,sizeof decks);memset(test_memory,0,sizeof test_memory);
+ puts("PASS decks 1/2 tell the store their cue, hot cues, active loop and memory points when they change, and only then");
+}
+
 int main(void) {
+ anchors_test();
  live_offer_under_copy_demand_test();
  {struct xz_oc_open_diagnostics d={1,{"STEM WINDOW ALLOCATION FAILED: window=0 role=1 bytes=1536000 errno=12"}};
  struct cancel_context c={&decks[1],decks[1].generation};

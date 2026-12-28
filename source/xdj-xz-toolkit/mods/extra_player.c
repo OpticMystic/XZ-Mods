@@ -2102,7 +2102,8 @@ static struct analysis *load_analysis(const char *dir, struct xz_anlz_extra *ext
  return a;
 }
 
-/* Each pass: where the store has to be ready. The deck's own head, its cue and its hot cues, exactly. */
+/* Each pass: where the store has to be ready. The deck's own head, its cue and its hot cues, exactly; the most wanted
+   first, in the order audio/runtime.c tell_anchors gives them for decks 1 and 2. */
 static void stem_anchor_add(int32_t anchor[XZ_XP_STEM_ANCHORS],unsigned *n,uint64_t frame){
  if(*n>=XZ_XP_STEM_ANCHORS||frame>INT32_MAX)return;
  int32_t v=(int32_t)frame;
@@ -2117,6 +2118,9 @@ static void stem_hint(struct deck *d){
  if(!block.stream){m->anchored=NULL;return;}
  unsigned n=0;int32_t anchor[XZ_XP_STEM_ANCHORS]={0};
  stem_anchor_add(anchor,&n,d->cue);
+ if(d->active_loop.armed)stem_anchor_add(anchor,&n,d->active_loop.in);
+ for(unsigned i=0;i<XZ_EXTRA_HOT_CUES;i++)if(d->hot[i].set)stem_anchor_add(anchor,&n,d->hot[i].at);
+ stem_anchor_add(anchor,&n,0);
  uint64_t at=d->pos>>32,slack=d->r->rate/100u;
  const struct memory_point *next=NULL,*back=NULL;
  for(int i=0;i<d->memory_count;i++){
@@ -2126,9 +2130,6 @@ static void stem_hint(struct deck *d){
  }
  if(next)stem_anchor_add(anchor,&n,next->at);
  if(back)stem_anchor_add(anchor,&n,back->at);
- if(d->active_loop.armed)stem_anchor_add(anchor,&n,d->active_loop.in);
- for(unsigned i=0;i<XZ_EXTRA_HOT_CUES&&n<XZ_XP_STEM_ANCHORS;i++)if(d->hot[i].set)stem_anchor_add(anchor,&n,d->hot[i].at);
- stem_anchor_add(anchor,&n,0);
  /* Only news: the store must never see the list half written while nothing changed. */
  int same=m->anchored==block.stream&&m->anchors==n&&!memcmp(m->anchor,anchor,sizeof anchor);
  memcpy(m->anchor,anchor,sizeof anchor);m->anchors=n;m->anchored=block.stream;

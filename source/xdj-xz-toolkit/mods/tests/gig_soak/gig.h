@@ -69,6 +69,7 @@ void gig_rec_track_mark(void);
 int gig_recording(void);
 void gig_stock_press(int deck);                  /* PLAY/PAUSE on deck 0/1 */
 void gig_stock_seek(int deck, int32_t ms);
+void gig_stock_cue(int deck, unsigned cue, int32_t frame); /* 0 the cue, 1 to 8 hot cues A to H; -1 clears it */
 void gig_stock_stop_usb(int port);               /* USB STOP held */
 int gig_stock_stopping(int port);
 int gig_stock_loaded(int deck, uint32_t *id);

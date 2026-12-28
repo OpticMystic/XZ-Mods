@@ -32,11 +32,13 @@
 #define DECKS 2
 #define PCM_CAP ((size_t)128 * 1024 * 1024)
 #define PCM_READER_VPTR UINT32_C(0x003b8330)
+#define MEMORY_POINTS 64u /* of a track's memory points, those that are looked at */
+#define WATCH_MS 100      /* how often the worker looks at a deck with stems: a few hundred bytes of stock's memory */
 
 struct publication {
     struct xz_stem_decoded decoded;
     struct xz_oc_stream *prepared;
-    uint32_t generation, reader, reader_impl, reader_frames;
+    uint32_t generation, player, reader, reader_impl, reader_rate, reader_frames;
     struct publication *next; /* worker only: on its deck's draining list */
     char path[1024];          /* the track, for the stem waveform's owner check */
 };
@@ -70,6 +72,13 @@ struct deck_state {
      * its source as captured then. 0: none. */
     uint32_t live_generation;
     struct xz126_deck_source live_source;
+    /* Worker only: the places the DJ can jump to, as this generation's stream was last told them (tell_anchors). */
+    struct {
+        uint32_t generation;
+        int32_t frame[XZ_OC_STREAM_ANCHORS];
+        unsigned count, memories;
+        uint32_t memory_at[3], memory_ms[MEMORY_POINTS];
+    } told;
 };
 static struct deck_state decks[DECKS];
 static _Thread_local struct xz_audio_batch *source_batch;
@@ -1113,15 +1122,17 @@ static void publish_stream(struct deck_state *deck, struct publication *p, const
 {
     struct cancel_context context = {deck, gen};
     struct xz126_deck_source source = *source_in;
+    p->player = source.player;
     p->reader = source.reader;
     p->reader_impl = source.reader_impl;
     p->generation = gen;
+    p->reader_rate = source.reader_rate;
     p->reader_frames = source.reader_frames;
     snprintf(p->path, sizeof p->path, "%s", source.path);
     pthread_mutex_lock(&control_mutex);
     if (!cancelled(&context)) {
         if (p->prepared) {
-            /* The track start is always worth keeping ready; cue and hot cues come through xz_audio_set_anchors. */
+            /* The track start is always worth keeping ready; the worker adds the cues (tell_anchors). */
             const int32_t start = 0;
             xz_oc_stream_anchors(p->prepared, &start, 1);
             xz_oc_stream_engaged(p->prepared, levels_engaged(deck));
@@ -1170,6 +1181,55 @@ static void live_open(int index)
     publish_stream(deck, p, &deck->live_source, gen);
 }
 
+/* Worker, every pass: tells the deck's stem store where the DJ can jump to, so the first seconds there are built before a
+ * jump and not after it. As decks 3 and 4 do it (extra_player.c stem_hint), from stock's own tables: they hold what the
+ * pads play now, whoever set it, on every screen. Guarded reads, about 700 bytes; the stream hears only of changes. */
+static void anchor_add(int32_t frame[XZ_OC_STREAM_ANCHORS], unsigned *n, int64_t at, uint32_t frames)
+{
+    if (at < 0 || at >= frames || *n >= XZ_OC_STREAM_ANCHORS) return;
+    for (unsigned i = 0; i < *n; ++i) if (frame[i] == at) return;
+    frame[(*n)++] = (int32_t)at;
+}
+static void tell_anchors(struct deck_state *deck)
+{
+    struct publication *p = acquire(deck);
+    if (!p) return;
+    struct xz126_deck_cues cues;
+    if (p->prepared && p->generation == __atomic_load_n(&deck->generation, __ATOMIC_SEQ_CST) &&
+        !xz126_deck_cues_read(read_worker, NULL, p->player, p->reader, &cues)) {
+        if (deck->told.generation != p->generation) {
+            memset(&deck->told, 0, sizeof(deck->told));
+            deck->told.generation = p->generation;
+        }
+        int points = xz126_memory_points_read(read_worker, NULL, p->reader_impl, deck->told.memory_at, deck->told.memory_ms, MEMORY_POINTS);
+        if (points >= 0) deck->told.memories = (unsigned)points;
+        int32_t frame[XZ_OC_STREAM_ANCHORS] = {0};
+        unsigned n = 0;
+        anchor_add(frame, &n, cues.cue[0], p->reader_frames);
+        anchor_add(frame, &n, cues.armed, p->reader_frames);
+        for (unsigned i = 1; i < XZ126_CUES; ++i) anchor_add(frame, &n, cues.cue[i], p->reader_frames);
+        anchor_add(frame, &n, 0, p->reader_frames);
+        /* CUE/LOOP CALL: the memory points on either side of the playhead, but for the one it stands on. */
+        const int64_t at = xz_oc_stream_playhead(p->prepared), slack = p->reader_rate / 100;
+        int64_t next = -1, back = -1;
+        for (unsigned i = 0; i < deck->told.memories; ++i) {
+            const int64_t m = (int64_t)((uint64_t)deck->told.memory_ms[i] * p->reader_rate / 1000u);
+            if (m > at + slack && (next < 0 || m < next)) next = m;
+            if (m + slack < at && m > back) back = m;
+        }
+        anchor_add(frame, &n, next, p->reader_frames);
+        anchor_add(frame, &n, back, p->reader_frames);
+        /* The generation again: a load may have begun, and the tables may be the next track's. */
+        if ((n != deck->told.count || memcmp(frame, deck->told.frame, sizeof(frame))) &&
+            p->generation == __atomic_load_n(&deck->generation, __ATOMIC_SEQ_CST)) {
+            memcpy(deck->told.frame, frame, sizeof(frame));
+            deck->told.count = n;
+            xz_oc_stream_anchors(p->prepared, frame, n);
+        }
+    }
+    release(deck);
+}
+
 static void *worker_main(void *own)
 {
     struct deck_state *deck = own;
@@ -1189,7 +1249,8 @@ static void *worker_main(void *own)
             source = deck->pending; gen = deck->pending_generation;
             deck->pending_kind = 0;
         } else if (__atomic_load_n(&running, __ATOMIC_ACQUIRE))
-            xz_wake_wait_locked(&changed, &control_mutex, deck->draining ? 10 : 1000);
+            xz_wake_wait_locked(&changed, &control_mutex, deck->draining ? 10 :
+                                __atomic_load_n(&deck->published, __ATOMIC_SEQ_CST) ? WATCH_MS : 1000);
         pthread_mutex_unlock(&control_mutex);
         if (kind) {
             live_forget(index, gen);
@@ -1197,6 +1258,7 @@ static void *worker_main(void *own)
             if (kind == 1) prepare_deck(index, source, gen);
         }
         live_open(index);
+        tell_anchors(deck);
         if (deck->draining) drain(deck, 0);
     }
     /* Stopping: wait for the readers as long as it takes, a second at a time, so the log says why. */
@@ -1226,26 +1288,6 @@ int xz_audio_set_levels4_for_generation(int deck,uint32_t generation,const float
     int current=generation==__atomic_load_n(&decks[deck].generation,__ATOMIC_SEQ_CST);
     if(current){store_levels(&decks[deck],values);publish_engaged(&decks[deck]);}
     pthread_mutex_unlock(&control_mutex);return current?0:-1;
-}
-int xz_audio_set_anchors(int deck,uint32_t generation,const uint32_t *ms,unsigned count){
-    if(deck<0||deck>=DECKS||(count&&!ms))return -1;
-    pthread_mutex_lock(&control_mutex);
-    struct deck_state *d=&decks[deck];
-    int current=generation==__atomic_load_n(&d->generation,__ATOMIC_SEQ_CST);
-    struct publication *p=current?acquire(d):NULL;
-    if(p){
-        if(p->prepared){
-            int32_t frames[XZ_AUDIO_ANCHORS];unsigned n=0;uint32_t rate=d->status.reader_rate;
-            frames[n++]=0;
-            for(unsigned i=0;i<count&&n<XZ_AUDIO_ANCHORS;i++){
-                uint64_t frame=(uint64_t)ms[i]*rate/1000u;
-                if(frame<p->reader_frames)frames[n++]=(int32_t)frame;
-            }
-            xz_oc_stream_anchors(p->prepared,frames,n);
-        }
-        release(d);
-    }
-    pthread_mutex_unlock(&control_mutex);return p?0:-1;
 }
 
 void xz_audio_set_enabled(int on)

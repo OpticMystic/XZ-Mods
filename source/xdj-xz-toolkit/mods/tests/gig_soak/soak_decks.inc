@@ -154,7 +154,7 @@ static void *native_main(void *unused) { /* decks 1/2 on stock's own controls, w
    }
    break;
   case 6: xz_shell_runtime_double(d); DID(doubles); break;
-  default: { uint32_t ms[3] = {gig_below(20000), gig_below(20000), gig_below(20000)}; if (!xz_audio_get_status(d, &s)) xz_audio_set_anchors(d, s.generation, ms, 3); }
+  default: gig_stock_cue(d, gig_below(9), gig_below(4) ? (int32_t)gig_below(20000) * 441 / 10 : -1);
   }
   gig_nap(60 + gig_below(200));
  }
