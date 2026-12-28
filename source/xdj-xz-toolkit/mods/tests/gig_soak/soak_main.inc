@@ -44,7 +44,8 @@ static void sound_check(void) {
   int32_t at = 0; uint32_t from = gig_ms();
   UNTIL(10000, (picture(&s), s.deck[d].playing), "DECK %d does not play: elapsed %d, contact %d, held %d, notice \"%s\"", d + 3, s.deck[d].elapsed_ms, s.deck[d].platter_contact, s.deck[d].held_playing, s.notice);
   at = s.deck[d].elapsed_ms;
-  UNTIL(10000, (picture(&s), abs(s.deck[d].elapsed_ms - at) > 400), "DECK %d plays on the spot at %d ms: contact %d, slip %d, tempo %d", d + 3, s.deck[d].elapsed_ms, s.deck[d].platter_contact, s.deck[d].slip_active, s.deck[d].tempo_x100);
+  /* The plan may have left the deck near the bottom of WIDE: at -96 % ten seconds are 400 ms of the track, at -100 % it stands. */
+  UNTIL(10000, (picture(&s), abs(s.deck[d].elapsed_ms - at) > 380 * (10000 + s.deck[d].tempo_x100) / 10000 || s.deck[d].tempo_x100 <= -10000), "DECK %d plays on the spot at %d ms: contact %d, slip %d, tempo %d", d + 3, s.deck[d].elapsed_ms, s.deck[d].platter_contact, s.deck[d].slip_active, s.deck[d].tempo_x100);
   (void)from;
   if (s.deck[d].platter_contact || s.deck[d].cue_play || s.deck[d].scan_x10) FAIL("DECK %d keeps a control nobody holds: platter %d, cue %d, search %d", d + 3, s.deck[d].platter_contact, s.deck[d].cue_play, s.deck[d].scan_x10);
  }
