@@ -34,6 +34,13 @@ int main(int argc, char **argv)
     assert(!xz_rec_flush_due(&f, 0, 0, t + 135000, &ended, &s) && !ended);        /* said once */
     assert(!xz_rec_flush_due(&f, 1, 6, t + 136000, NULL, NULL) && !xz_rec_flush_due(&f, 0, 0, t + 137000, NULL, NULL)); /* nobody listens: fine */
 
+    /* A lapped ring is told once each time, per recording file. */
+    struct xz_rec_lap_told told = {0, 0};
+    assert(!xz_rec_lap_tell(&told, 3, 0) && !xz_rec_lap_tell(&told, 3, 0));
+    assert(xz_rec_lap_tell(&told, 3, 1) && !xz_rec_lap_tell(&told, 3, 1) && !xz_rec_lap_tell(&told, 3, 1));
+    assert(xz_rec_lap_tell(&told, 3, 2) && !xz_rec_lap_tell(&told, 3, 2));
+    assert(!xz_rec_lap_tell(&told, 4, 0) && xz_rec_lap_tell(&told, 4, 1) && !xz_rec_lap_tell(&told, 4, 1)); /* the next file: from nothing */
+    assert(xz_rec_lap_tell(&told, 5, 2) && !xz_rec_lap_tell(&told, 5, 1));     /* two between two looks: one telling */
     char path[64], tight[30];
     assert(!xz_rec_flush_path("/media/usb2/sdb1/PIONEER REC/REC003.WAV", path, sizeof path) && !strcmp(path, "/media/usb2/sdb1/PIONEER REC/RECTMP.WAV"));
     assert(xz_rec_flush_path("REC003.WAV", path, sizeof path) == -1 && xz_rec_flush_path("/REC003.WAV", path, sizeof path) == -1 &&

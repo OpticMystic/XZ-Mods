@@ -12,7 +12,9 @@
  * H_FLUSH_MS=n flushes the file being recorded every n ms with rec_flush.c (40 s at the speed of audio with a new
  * file every 15 s and H_FLUSH_MS=200: about 198 flushes, no error, the three files follow each other without a gap).
  * H_WATCH=1 runs the lap count of recorder_state.c on the ring's real indices: with a write that stalls 30 s
- * (arguments 60 0 1 50 30000) one lap, and the file has two jumps; with 15 s none, and none.
+ * (arguments 60 0 1 50 30000) one lap, and the file has two jumps; with 15 s none, and none. With H_FLUSH_MS=1000 as well the flusher stands
+ * still in fsync for the 30 s (the harness holds fsync back while the write stalls) and the watch, another thread, still
+ * reports the one lap.
  * The rescue: H_KILL=1 for 12 s, then again without H_KILL: with H_FIX=0 only the new REC001.WAV is left, with H_FIX=1
  * also RECOVERED01.WAV with the 12 s. */
 #define _GNU_SOURCE
@@ -45,10 +47,11 @@ static void *message(int kind,int a){
   F(0x3540f8,void(*)(void*,int,int,int,void*))(m,0x1234,0,0,NULL);
   uint32_t *p=m;p[0]=0x3b6b38;p[6]=(uint32_t)kind;p[7]=(uint32_t)a;p[8]=0;p[9]=0;return m;}
 static void post(int kind){F(0x3ca08,int(*)(void*,void*))(W+0x3c,message(kind,0));}
+static volatile int stalling;
 static int slow_after=-1,slow_ms,writes;
 size_t fwrite(const void *p,size_t size,size_t n,FILE *f){
   static size_t (*real)(const void*,size_t,size_t,FILE*);if(!real)real=dlsym(RTLD_NEXT,"fwrite");
-  if(f!=stderr&&f!=stdout){writes++;if(slow_after>=0&&writes>slow_after&&slow_ms){LOG("fwrite %d stalls for %d ms",writes,slow_ms);usleep((useconds_t)slow_ms*1000);slow_after=-1;}}
+  if(f!=stderr&&f!=stdout){writes++;if(slow_after>=0&&writes>slow_after&&slow_ms){LOG("fwrite %d stalls for %d ms",writes,slow_ms);stalling=1;usleep((useconds_t)slow_ms*1000);stalling=0;slow_after=-1;}}
   return real(p,size,n,f);}
 /* What the mods' runtime gives rec_rescue.c: its log, guarded reads and the entry hook (as runtime.c xz_hook_arm). */
 #include <sys/mman.h>
@@ -81,6 +84,8 @@ static void *lap_watch(void *x){(void)x;uint32_t comp=w(0x84);int32_t lr=0,lw=0;
       ahead+=put-taken;if(ahead>=1000000){laps++;uint32_t written=w(0x7c);LOG("lap watch: the ring is lapped (%d), %.2f s into the file",laps,written/44100.0);ahead=back;}else if(ahead<0)ahead=back;}
     lr=r;lw=wr;usleep(500000);}
   LOG("lap watch: %d laps seen",laps);return NULL;}
+/* A stick that stands still does so for everybody: while the recorder's write stalls, fsync of the same file waits too. */
+int fsync(int fd){static int (*real)(int);if(!real)real=dlsym(RTLD_NEXT,"fsync");while(stalling)usleep(10000);return real(fd);}
 static void on_alarm(int s){(void)s;static const char m[]="VERDICT harness timeout\n";if(write(2,m,sizeof m-1)){}_exit(12);}
 static int test_main(int argc,char **argv,char **envp){(void)envp;
   setvbuf(stderr,NULL,_IOLBF,0);t0=now();signal(SIGALRM,on_alarm);

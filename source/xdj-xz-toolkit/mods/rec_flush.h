@@ -3,7 +3,8 @@
 #define XZ_REC_FLUSH_H
 #include <stdint.h>
 /* While MASTER REC runs, what the player has recorded is made safe on the stick every ten seconds. See rec_flush.c.
- * Called about once a second from the runtime's service thread; starts its own thread the first time. */
+ * Called about once a second from the runtime's service thread; starts its own thread the first time, and looks
+ * every time whether the recorder's ring was lapped (the notice RECORDING: USB STICK TOO SLOW). */
 void xz_rec_flush_service(void) __attribute__((weak));
 
 /* ---- Host-testable parts ---- */
@@ -23,6 +24,11 @@ int xz_rec_flush_due(struct xz_rec_flush *, int recording, uint32_t generation, 
                      struct xz_rec_flush_summary *summary);
 /* After a flush: how long it took (result 0 done, else failed). Returns 1 when this one was the first slow one. */
 int xz_rec_flush_done(struct xz_rec_flush *, int result, uint32_t took_ms, uint32_t now_ms);
+/* A lapped ring (recorder_state.h xz_recorder_lapped) is told once for every time it happens in a recording file.
+ * 1: tell now. The service's tick asks, about once a second, not the thread that flushes: that one stands still with
+ * the stick. */
+struct xz_rec_lap_told { uint32_t generation, times; };
+int xz_rec_lap_tell(struct xz_rec_lap_told *, uint32_t generation, uint32_t times);
 /* The path the player writes while it records, from the name the file will have: ".../RECTMP.WAV". 0, or -1. */
 int xz_rec_flush_path(const char *final_name, char *out, unsigned long size);
 /* Opens the file read-only, makes it safe, closes it. 0, or -errno. Never keeps the file open. */

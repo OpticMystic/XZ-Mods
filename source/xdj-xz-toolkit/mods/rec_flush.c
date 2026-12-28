@@ -60,6 +60,13 @@ int xz_rec_flush_done(struct xz_rec_flush *f, int result, uint32_t took_ms, uint
     f->next_ms = now_ms + (f->slow ? XZ_REC_FLUSH_SLOW_EVERY_MS : XZ_REC_FLUSH_EVERY_MS);
     return first_slow;
 }
+int xz_rec_lap_tell(struct xz_rec_lap_told *told, uint32_t generation, uint32_t times)
+{
+    if (told->generation != generation) { told->generation = generation; told->times = 0; }
+    if (times <= told->times) return 0;
+    told->times = times;
+    return 1;
+}
 int xz_rec_flush_path(const char *final_name, char *out, unsigned long size)
 {
     const char *slash = final_name ? strrchr(final_name, '/') : NULL;
@@ -95,7 +102,6 @@ static void *flusher(void *unused)
     struct xz_rec_flush_summary summary;
     char path[300], line[200];
     int was_off = 0;
-    uint32_t lap_generation = 0, lap_told = 0;
     (void)unused;
     for (;;) {
         struct timespec nap = {0, 500000000};
@@ -108,20 +114,6 @@ static void *flusher(void *unused)
                      (unsigned)summary.flushes, (unsigned)summary.failed, (unsigned)summary.longest_ms,
                      summary.slow ? "; the stick was slow, so every 30 s" : "");
             xz_log(line);
-        }
-        /* A write to the stick that stood still for longer than the recorder's ring holds: the player goes on as if
-           nothing had happened, and the file has a stretch of audio missing and out of order from there. It cannot be
-           put right; the DJ must know. Once for every time it happens. */
-        if (recording && xz_recorder_lapped) {
-            uint32_t at = 0, times = xz_recorder_lapped(rec.generation, &at);
-            if (lap_generation != rec.generation) { lap_generation = rec.generation; lap_told = 0; }
-            if (times > lap_told) {
-                lap_told = times;
-                snprintf(line, sizeof line, "MASTER REC: the stick was too slow for the recording: a write stood still for more than 22 s and audio "
-                         "is lost (time %u, about %02u:%02u:%02u into the file)", (unsigned)times, (unsigned)(at / 3600000u), (unsigned)(at / 60000u % 60u), (unsigned)(at / 1000u % 60u));
-                xz_log(line);
-                if (xz_shell_runtime_notice) xz_shell_runtime_notice("RECORDING: USB STICK TOO SLOW");
-            }
         }
         if (due) {
             int off = !access(XZ_REC_FLUSH_OFF, F_OK);
@@ -141,10 +133,28 @@ static void *flusher(void *unused)
     }
     return NULL;
 }
+/* A write to the stick that stood still for longer than the recorder's ring holds: the player goes on as if nothing had
+   happened, and the file has a stretch of audio missing and out of order from there. It cannot be put right; the DJ
+   must know. Looked at here, on the service's tick, by a thread that never touches a stick: in just that case the
+   flusher's own fsync stands still with the recorder's write, for as long as it lasts. */
+static void watch_ring(void)
+{
+    static struct xz_rec_lap_told told;
+    struct xz_recorder_state rec;
+    char line[200];
+    if (!xz_recorder_state || !xz_recorder_lapped || xz_recorder_state(&rec) || !rec.known || !rec.recording) return;
+    uint32_t at = 0, times = xz_recorder_lapped(rec.generation, &at);
+    if (!xz_rec_lap_tell(&told, rec.generation, times)) return;
+    snprintf(line, sizeof line, "MASTER REC: the stick was too slow for the recording: a write stood still for more than 22 s and audio "
+             "is lost (time %u, about %02u:%02u:%02u into the file)", (unsigned)times, (unsigned)(at / 3600000u), (unsigned)(at / 60000u % 60u), (unsigned)(at / 1000u % 60u));
+    xz_log(line);
+    if (xz_shell_runtime_notice) xz_shell_runtime_notice("RECORDING: USB STICK TOO SLOW");
+}
 void xz_rec_flush_service(void)
 {
     static int started;
     pthread_t thread;
+    watch_ring();
     if (started) return;
     started = 1; /* once: when no thread can be had now, recordings are as safe as the player alone makes them */
     if (XZ_WORKER_CREATE(&thread, flusher, NULL)) xz_log("MASTER REC flush: no thread; recordings are not flushed");
