@@ -44,6 +44,9 @@ int xz126_deck_source_read(xz126_read_fn read, void *context,
 #define XZ126_CUES 9u
 struct xz126_deck_cues { int32_t cue[XZ126_CUES], armed; };
 int xz126_deck_cues_read(xz126_read_fn read, void *context, uint32_t player, uint32_t reader, struct xz126_deck_cues *out);
+/* Worker only: does the deck play, and where is it, in frames of its reader: the place it was sent to when stock has not
+ * taken it there yet, as arcade/native_clock.c reads both. Returns 0, or -1 when that cannot be read. */
+int xz126_deck_place_read(xz126_read_fn read, void *context, uint32_t player, int *playing, int32_t *frame);
 /* Worker only: the memory points of the loaded track in ms, as stock took them at the load (ReaderImpl +0x6a4,
  * updateMemoryCueInfo 0x39a3c: a vector of 36 bytes each, the time at +4). *at tells one list from the next: call with 0
  * first; while it is still the same list the answer is -1 and nothing is copied. Else the number of points (at most most). */

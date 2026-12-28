@@ -9,10 +9,17 @@
 static uint32_t probe_generation_add(uint32_t *,uint32_t,int);
 #define __atomic_add_fetch probe_generation_add
 #define xz_oc_stream_unproven probe_unproven /* the stream's own rule: test_stem_jump.c */
+#include "../overcue.h" /* under its own names first */
+void probe_anchors(struct xz_oc_stream *,const int32_t *,unsigned);int64_t probe_playhead(const struct xz_oc_stream *);
+void probe_position(struct xz_oc_stream *,int32_t);void probe_paused(struct xz_oc_stream *,int);
 #define xz_oc_stream_anchors probe_anchors /* what the store is told of the deck's cues */
 #define xz_oc_stream_playhead probe_playhead
+#define xz_oc_stream_position probe_position
+#define xz_oc_stream_paused probe_paused
 #include "../runtime.c"
 #undef xz_oc_stream_anchors
+#undef xz_oc_stream_position
+#undef xz_oc_stream_paused
 #undef xz_oc_stream_playhead
 #undef xz_oc_stream_unproven
 #undef __atomic_add_fetch
@@ -22,6 +29,9 @@ void probe_anchors(struct xz_oc_stream *s,const int32_t *frame,unsigned count){
  for(unsigned i=0;i<count;i++)__atomic_store_n(told_frame+i,frame[i],__ATOMIC_RELAXED);
  __atomic_store_n(&told_count,count,__ATOMIC_RELAXED);__atomic_add_fetch(&told_calls,1,__ATOMIC_RELEASE);
 }
+static int32_t told_position=-1;static int told_paused=-1; /* atomics */
+void probe_position(struct xz_oc_stream *s,int32_t at){__atomic_store_n(&told_position,at,__ATOMIC_RELEASE);xz_oc_stream_position(s,at);}
+void probe_paused(struct xz_oc_stream *s,int on){__atomic_store_n(&told_paused,on,__ATOMIC_RELEASE);xz_oc_stream_paused(s,on);}
 int64_t probe_playhead(const struct xz_oc_stream *s){(void)s;return __atomic_load_n(&told_playhead,__ATOMIC_RELAXED);}
 static unsigned unproven_calls;static int64_t unproven_position;static float unproven_levels[4];
 size_t probe_unproven(struct xz_oc_stream *s,float *pcm,size_t frames,int64_t position,const float levels[4]){
@@ -841,12 +851,21 @@ static void anchors_test(void){
  /* Another load: the tables may be the next track's. The stream of the track before hears nothing of them. */
  unsigned calls=told_calls;decks[0].generation=6;cue_put(1,5);tell_anchors(&decks[0]);assert(told_calls==calls);
  p->generation=6;tell_anchors(&decks[0]);assert(told_calls==calls+1&&told_frame[2]==5);
+ /* Whether it stands and where, also with a stem muted: a place stock has not taken it to yet, one it has, and one of the
+    pause's own. A deck that plays says its place itself. */
+ enabled=running=1;put(0x11ec8,0x18310);put(0x18318,3);put(0x11ed8,4);test_memory[0x1e66]=1;
+ put(0x11e78,1000);put(0x11e80,2000);tell_place(&decks[0]);assert(told_paused==1&&told_position==1000&&decks[0].paused);
+ const float cut[4]={1,1,0,1};assert(!xz_audio_set_levels4_for_generation(0,6,cut)&&(decks[0].source_work&1u));
+ test_memory[0x1e7c]=1;tell_place(&decks[0]);assert(told_position==2000);
+ put(0x11ed8,3);put(0x11edc,3000);tell_place(&decks[0]);assert(told_position==3000);
+ test_memory[0x1e77]=1;put(0x11edc,4000);tell_place(&decks[0]);assert(told_paused==0&&told_position==3000&&!decks[0].paused);
+ test_memory[0x1e77]=0;enabled=running=0;
  /* The deck's worker does it by itself. */
  pthread_t thread;pthread_mutex_lock(&control_mutex);__atomic_store_n(&enabled,1,__ATOMIC_RELEASE);__atomic_store_n(&running,1,__ATOMIC_RELEASE);
  cue_put(2,123456);calls=told_calls;pthread_mutex_unlock(&control_mutex);
  assert(!pthread_create(&thread,NULL,worker_main,&decks[0]));
  for(int i=0;__atomic_load_n(&told_calls,__ATOMIC_ACQUIRE)==calls;i++){assert(i<3000);struct timespec t={0,1000000};nanosleep(&t,NULL);}
- assert(__atomic_load_n(told_frame+3,__ATOMIC_RELAXED)==123456);
+ assert(__atomic_load_n(told_frame+3,__ATOMIC_RELAXED)==123456&&__atomic_load_n(&told_paused,__ATOMIC_ACQUIRE)==1&&__atomic_load_n(&told_position,__ATOMIC_ACQUIRE)==4000);
  __atomic_store_n(&running,0,__ATOMIC_RELEASE);xz_wake_set(&changed);pthread_join(thread,NULL);
  assert(!decks[0].published&&!decks[0].draining); /* the worker closed the stream */
  __atomic_store_n(&enabled,0,__ATOMIC_RELEASE);memset(decks,0,sizeof decks);memset(test_memory,0,sizeof test_memory);

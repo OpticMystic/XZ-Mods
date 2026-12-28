@@ -4,7 +4,7 @@
      run SEED ROUNDS      random parts of random stems there, some damaged, levels, block sizes: a muted stem is never heard, and
                           at 0 and 100 % every sample is the sum of the stems that are on, whichever way it was made
      order                what is built first, and that the rest waits for every playing deck
-     sure SOURCE deck12|deck34 yes|no    whether the player may do it with this track before it plays */
+     sure SOURCE deck12|deck34 yes|no [converted]    whether the player may do it with this track before it plays */
 #ifdef NDEBUG
 #error these checks are assertions
 #endif
@@ -115,22 +115,23 @@ static void order(void) {
     xz_oc_stream_close(s);
     puts("PASS the muted stem first, three seconds of it; the others after it, or at once where it is damaged");
 }
-static void sure(const char *source, int owned, int yes) {
+static void sure(const char *source, int owned, int yes, int converted) {
     char error[200] = ""; struct xz_stem_media *m = xz_stem_media_open(source, owned ? XZ_STEM_MEDIA_STOCK_GRID : XZ_STEM_MEDIA_UNTRIMMED_ALL); assert(m);
     const uint64_t length = xz_stem_media_frames(m); const uint32_t rate = xz_stem_media_rate(m); xz_stem_media_close(m);
     struct xz_oc_stream *s = owned ? xz_oc_stream_open_owned(source, rate, length, XZ_STEM_MEDIA_STOCK_GRID, error, sizeof error, NULL, NULL) : xz_oc_stream_open(source, rate, error, sizeof error);
     if (!s) fprintf(stderr, "%s\n", error);
-    assert(s); if (!owned) xz_oc_stream_track_frames(s, length);
+    assert(s); if (converted) xz_oc_stream_converted(s);
+    if (!owned) xz_oc_stream_track_frames(s, length);
     xz_oc_stream_position(s, 0); struct xz_oc_status now; struct timespec t = {0, 5000000}; int i = 0;
     do { nanosleep(&t, NULL); xz_oc_stream_status(s, &now); assert(now.state != XZ_OC_ERROR && ++i < 4000); } while (!now.aligned_from || now.store_lead_ms < 1000);
     nanosleep(&(struct timespec){0, 100000000}, NULL);
     assert(__atomic_load_n(&s->minus_ok, __ATOMIC_ACQUIRE) == yes);
-    xz_oc_stream_close(s); printf("PASS %s before it plays: %s\n", owned ? "decks 3/4" : "decks 1/2", yes ? "the track less a stem will do" : "only the sum of the others");
+    xz_oc_stream_close(s); printf("PASS %s%s before it plays: %s\n", owned ? "decks 3/4" : "decks 1/2", converted ? ", converted by stock," : "", yes ? "the track less a stem will do" : "only the sum of the others");
 }
 int main(int argc, char **argv) {
     assert(argc > 1);
     if (!strcmp(argv[1], "run")) run((uint32_t)atoi(argv[2]), (unsigned)atoi(argv[3]));
     else if (!strcmp(argv[1], "order")) order();
-    else sure(argv[2], !strcmp(argv[3], "deck34"), !strcmp(argv[4], "yes"));
+    else sure(argv[2], !strcmp(argv[3], "deck34"), !strcmp(argv[4], "yes"), argc > 5);
     return 0;
 }

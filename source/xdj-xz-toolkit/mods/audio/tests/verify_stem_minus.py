@@ -73,6 +73,7 @@ def main():
             raw4.bundle(folder, raw4.split(full), name=file)
             for deck in ('deck12', 'deck34'):
                 print(f'{title}: ' + run([root / 'test', 'sure', source, deck, 'no' if title == 'MP3' and deck == 'deck12' else 'yes']).decode(), end='')
+            print(f'{title}: ' + run([root / 'test', 'sure', source, 'deck12', 'no', 'converted']).decode(), end='')  # as a 48 kHz track on decks 1/2
 
 
 if __name__ == '__main__':

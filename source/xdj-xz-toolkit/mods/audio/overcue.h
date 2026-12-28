@@ -259,6 +259,10 @@ size_t xz_oc_stream_unproven(struct xz_oc_stream *,float *stereo,size_t frames,i
 /* A prepared stream: the stock reader's track length in deck frames. From then on, while not lined up, the stream
    lines up from the track file (as a live stream does), so stems apply before the deck has played. Once. */
 void xz_oc_stream_track_frames(struct xz_oc_stream *,uint64_t deck_frames);
+/* Decks 1/2: the stock player converts the track to the reader's rate. Its audio is then not the sum of the stems, whose
+   converter was another, so a mute is always made from the other stems and never from the track less the muted one. Before
+   the first block. */
+void xz_oc_stream_converted(struct xz_oc_stream *);
 unsigned xz_oc_stream_stem_count(const struct xz_oc_stream *);
 const char *xz_oc_stream_format(const struct xz_oc_stream *);
 int xz_oc_stream_has_wave(const struct xz_oc_stream *, unsigned role);

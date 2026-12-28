@@ -178,7 +178,8 @@ void xz_audio_hint_position(int index,int32_t frame){
     if(index<0||index>=DECKS||frame<0||!__atomic_load_n(&running,__ATOMIC_ACQUIRE)||
        !__atomic_load_n(&enabled,__ATOMIC_ACQUIRE))return;
     struct deck_state *deck=&decks[index];
-    if(__atomic_load_n(&deck->source_work,__ATOMIC_ACQUIRE)&1u)return;
+    /* The audio thread says it itself while the stems are in use, but for a deck that stands. */
+    if((__atomic_load_n(&deck->source_work,__ATOMIC_ACQUIRE)&1u)&&!__atomic_load_n(&deck->paused,__ATOMIC_ACQUIRE))return;
     struct publication *p=acquire(deck);if(!p)return;
     uint32_t gen=__atomic_load_n(&deck->generation,__ATOMIC_SEQ_CST);
     if(p->generation==gen&&p->prepared&&(uint32_t)frame<p->reader_frames)
@@ -1063,6 +1064,7 @@ static void prepare_deck(int index, struct xz126_deck_source source, uint32_t ge
         uint32_t stops = stick ? __atomic_load_n(&stick_stops[stick - 1], __ATOMIC_ACQUIRE) : 0;
         p->prepared = xz_oc_stream_open_retry(source.path, source.reader_rate, prepared_error, sizeof(prepared_error), cancelled, &context, &diagnostics);
         /* The stream's worker holds the stick itself from here (cue_short) until its first seconds are built. */
+        if (p->prepared && source.file_rate != source.reader_rate) xz_oc_stream_converted(p->prepared);
         if (p->prepared) xz_oc_stream_track_frames(p->prepared, source.reader_frames);
         if (listed) xz_oc_stems_opening(0);
         /* Its stick began to go while the stream opened: the stop asked the streams it saw, not this one. */
@@ -1230,6 +1232,23 @@ static void tell_anchors(struct deck_state *deck)
     release(deck);
 }
 
+/* Worker, every pass: whether the deck stands, and where. MODERN says it at every refresh (shell_runtime.c); on the CLASSIC
+ * screen nobody did, so a deck moved while it stood had its stems built where it had been, and a mute pressed meanwhile
+ * was not in force at PLAY where its part was missing. Decks 3 and 4 say it themselves (extra_stems.c hint). */
+static void tell_place(struct deck_state *deck)
+{
+    int playing;
+    int32_t frame;
+    uint32_t player = 0;
+    struct publication *p = acquire(deck);
+    if (!p) return;
+    if (p->prepared && p->generation == __atomic_load_n(&deck->generation, __ATOMIC_SEQ_CST)) player = p->player;
+    release(deck);
+    if (!player || xz126_deck_place_read(read_worker, NULL, player, &playing, &frame)) return;
+    xz_audio_hint_paused((int)(deck - decks), !playing);
+    if (!playing) xz_audio_hint_position((int)(deck - decks), frame);
+}
+
 static void *worker_main(void *own)
 {
     struct deck_state *deck = own;
@@ -1258,6 +1277,7 @@ static void *worker_main(void *own)
             if (kind == 1) prepare_deck(index, source, gen);
         }
         live_open(index);
+        tell_place(deck);
         tell_anchors(deck);
         if (deck->draining) drain(deck, 0);
     }

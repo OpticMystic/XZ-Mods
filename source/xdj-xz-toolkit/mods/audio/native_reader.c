@@ -108,6 +108,20 @@ int xz126_deck_cues_read(xz126_read_fn read, void *context, uint32_t player,
     return 0;
 }
 
+int xz126_deck_place_read(xz126_read_fn read, void *context, uint32_t player,
+                          int *playing, int32_t *frame)
+{
+    unsigned char state[0x44], pause[24];
+    uint32_t current;
+    if (!read || !playing || !frame || (player & 3) || !address_ok(player, 0xee0) ||
+        read(context, player + 0xe64, state, sizeof(state)) || !state[2] ||
+        read(context, player + 0xec8, pause, sizeof(pause)) ||
+        word(read, context, little(pause), 8, &current)) return -1;
+    *playing = state[0x13] && !state[0x40];
+    *frame = (int32_t)(current == little(pause + 16) ? little(pause + 20) : little(state + (state[0x18] ? 0x1c : 0x14)));
+    return *frame < 0 ? -1 : 0;
+}
+
 #define POINT_BYTES 36u
 int xz126_memory_points_read(xz126_read_fn read, void *context, uint32_t reader_impl,
                              uint32_t at[3], uint32_t *ms, unsigned most)

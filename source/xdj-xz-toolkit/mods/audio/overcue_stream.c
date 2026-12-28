@@ -286,6 +286,7 @@ struct xz_oc_stream {
     int deck_paused, pause_seen; /* engine writes (atomic): 1 while paused; pause_seen latches across resume. Beside fast, which every block looks at */
     struct mix_fast fast;
     struct mix_frame mix_cache[MIX_CACHE_FRAMES];
+    int converted; /* xz_oc_stream_converted: atomic, set once */
 };
 static float sample(const float *pcm,size_t frames,double at,int channel){
     if(at<0||at>=(double)(frames-1))return 0;
@@ -688,7 +689,7 @@ static void need_take(struct xz_oc_stream *s){
        lossless track of the stock reader's length whose stems start with it. */
     const int sure=s->owned||s->aligned_from==XZ_OC_ALIGNED_PLAYING||s->aligned_from==XZ_OC_ALIGNED_FILE_CHECKED||
         s->aligned_from==XZ_OC_ALIGNED_FILE_CORRECTED||(s->lossless&&!s->file_shift&&!flat->direct_shift);
-    const int ok=sure&&raw_set(s)&&flat->direct&&s->scale==1;
+    const int ok=sure&&!__atomic_load_n(&s->converted,__ATOMIC_ACQUIRE)&&raw_set(s)&&flat->direct&&s->scale==1;
     if(ok!=s->minus_ok)__atomic_store_n(&s->minus_ok,ok,__ATOMIC_RELEASE);
     const uint32_t word=__atomic_load_n(&s->need_word,__ATOMIC_ACQUIRE);
     flat->need=(struct xz_oc_need){word&255u?(uint8_t)word:flat->all,ok?(uint8_t)(word>>8):0,(uint8_t)(word>>16)};
@@ -2492,6 +2493,7 @@ void xz_oc_stream_track_frames(struct xz_oc_stream *s,uint64_t deck_frames){
     __atomic_store_n(&s->file_ready,1,__ATOMIC_RELEASE);
     xz_wake_set(&s->wake);
 }
+void xz_oc_stream_converted(struct xz_oc_stream *s){if(s)__atomic_store_n(&s->converted,1,__ATOMIC_RELEASE);}
 /* Audio thread: the levels last heard are off unity, so stems lined up with this track are in use. */
 static int levels_in_force(const struct xz_oc_stream *s){
     const float one=1;uint32_t unity;memcpy(&unity,&one,4);
