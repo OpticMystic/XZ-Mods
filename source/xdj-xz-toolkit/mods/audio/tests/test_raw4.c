@@ -289,7 +289,7 @@ static void bubble(const char *source) {
         far += 512; nap(2);
     }
     assert(back);
-    for (int i = 0; i < 40; i++, far += 512) steady(p.s, cut, far, 512);
+    for (int i = 0; i < 40; i++, far += 512) { steady(p.s, cut, far, 512); nap(11); } /* no faster than it plays: the store is built as it goes */
     printf("  a far jump outside every kept part: stems back after %.0f ms of audio, exact from then on\n", (double)waited / 44.1);
     xz_oc_stream_close(p.s);
     puts("PASS rolling window: plays through, hot cues, far jump");
