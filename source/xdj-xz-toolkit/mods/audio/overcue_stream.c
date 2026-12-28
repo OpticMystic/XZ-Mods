@@ -695,6 +695,31 @@ static void need_take(struct xz_oc_stream *s){
     flat->need=(struct xz_oc_need){word&255u?(uint8_t)word:flat->all,ok?(uint8_t)(word>>8):0,(uint8_t)(word>>16)};
 }
 _Static_assert(XZ_OC_STREAM_ANCHORS==XZ_OC_FLAT_ANCHORS-1,"the loop start is the store's last anchor");
+/* Worker: the deck is about to run out, or has nothing: the pages of what it plays next are asked for at once. The page reader
+   takes a page in two or three reads (its buffer is a cluster of the stick), and behind other readers and the recording
+   each of them waited for its turn; so did each page after it.
+   While a deck has nothing at its playhead (this one: `out`) only the chunk that is built next is asked for: the first pages
+   of other decks that jumped too would wait behind the rest. And a deck asks when it is its turn to build, not before: by
+   then the playhead has left the page it would have asked for. In a model of the busy stick (verify_stem_jumps.py --bench)
+   decks were 8 % of the time without stems instead of 9, and three seconds ahead a third sooner. */
+#define ASK_S 3u
+static void ask_ahead(struct xz_oc_stream *s,const struct xz_oc_flat *flat,int64_t at,int reverse,int out){
+    const unsigned which=flat->need.minus?flat->need.minus:flat->need.sum;
+    const int one=out||__atomic_load_n(&onair_out,__ATOMIC_RELAXED)>0;
+    const uint64_t span=one?1u:(uint64_t)s->rate*(which&(which-1u)?1u:ASK_S); /* one stem: all of it; several: a second of each */
+    if(out)at=xz_oc_flat_aim(flat,at,reverse);
+    else if(one){uint64_t lead=0,behind=0;xz_oc_flat_reach(flat,at,reverse,&lead,&behind);at+=reverse?-(int64_t)lead-1:(int64_t)lead;}
+    int64_t from=reverse?at-(int64_t)span:at,to=reverse?at:at+(int64_t)span;
+    if(from<0)from=0;
+    if((uint64_t)to>=flat->frames)to=(int64_t)flat->frames-1;
+    if(to<from)return;
+    uint32_t a=(uint32_t)((uint64_t)from/XZ_OC_FLAT_CHUNK),b=(uint32_t)((uint64_t)to/XZ_OC_FLAT_CHUNK);
+    while(a<b&&xz_oc_flat_plays(flat->ready[a],&flat->need))a++;
+    while(b>a&&xz_oc_flat_plays(flat->ready[b],&flat->need))b--;
+    int64_t low,high;size_t count,last;
+    xz_oc_flat_chunk_span(flat,a,&low,&count);xz_oc_flat_chunk_span(flat,b,&high,&last);
+    for(unsigned r=0;r<stem_count(s);r++)if(which>>r&1u)xz_oc_ask(xz_oc_mix_file(&s->assets,1u<<r),low,(size_t)(high-low)+last);
+}
 static int check_gives_way(struct xz_oc_stream *s){
     if(!s->checking||!s->flat||s->flat_failed)return 0;
     const int64_t at=__atomic_load_n(&s->desired,__ATOMIC_ACQUIRE);
@@ -1957,6 +1982,8 @@ static void *stream_worker(void *context){
                 if(!s->turn_ms)s->turn_ms=now?now:1u;
                 turn_waits=(uint32_t)(now-s->turn_ms)<XZ_OC_ONAIR_OUT_MS;
             }
+            if(on_air_critical&&flat&&!s->foreign&&!turn_waits)ask_ahead(s,flat,desired,__atomic_load_n(&s->reverse,__ATOMIC_RELAXED),!lead_now);
+            else if(s->critical_flag)for(unsigned r=0;r<XZ_OC_MAX_ROLES;r++)xz_oc_ask_over(&s->assets.role[r]);
             if(on_air_critical!=s->hurried){s->hurried=on_air_critical;xz_oc_worker_hurry(on_air_critical);}
             if(on_air_critical!=s->critical_flag){__atomic_add_fetch(&onair_critical,on_air_critical?1:-1,__ATOMIC_RELAXED);s->critical_flag=on_air_critical;}
         }

@@ -28,6 +28,9 @@ static void cache_release(FILE *file,uint64_t offset,uint64_t bytes){
     uint64_t begin=offset&~UINT64_C(4095),end=(offset+bytes)&~UINT64_C(4095);
     if(end>begin)(void)posix_fadvise(fileno(file),(off_t)begin,(off_t)(end-begin),POSIX_FADV_DONTNEED);
 }
+static void cache_ask(FILE *file,uint64_t offset,uint64_t bytes){
+    (void)posix_fadvise(fileno(file),(off_t)offset,(off_t)bytes,POSIX_FADV_WILLNEED);
+}
 /* A track that is loading on any deck has the USB to itself (ram/budget.h), and so has a deck whose stems are being
    opened or primed: hashing a whole track is the longest read there is and the least pressing. */
 extern int xz_oc_stems_urgent(void) __attribute__((weak));
@@ -49,6 +52,7 @@ static void usb_stand_back(const struct xz_oc_open_options *o){
 static int hash_cancelled(const struct xz_oc_open_options *o){return o&&o->cancelled&&o->cancelled(o->context);}
 static void usb_stand_back(const struct xz_oc_open_options *o){(void)o;}
 static void cache_release(FILE *file,uint64_t offset,uint64_t bytes){(void)file;(void)offset;(void)bytes;}
+static void cache_ask(FILE *file,uint64_t offset,uint64_t bytes){(void)file;(void)offset;(void)bytes;}
 static void (*xz_ram_file_unpin)(struct xz_ram_file_pin *);
 #endif
 /* Parent links keep sibling-heavy catalog parsing linear. */
@@ -484,6 +488,19 @@ static int page_read(struct xz_oc_file *f,uint32_t index){
     struct timespec moment={0,20000000};nanosleep(&moment,NULL);
 #endif
     return page_look(f,index);
+}
+void xz_oc_ask(struct xz_oc_file *f,int64_t first,size_t frames){
+    if(!f||!f->file||f->live||f->ram.mapping||!frames||!f->page_count)return;
+    if(first<0){if((uint64_t)-first>=frames)return;frames-=(size_t)-first;first=0;}
+    const uint64_t page=XZ_OC_PAGE/4u,low=(uint64_t)first/page,high=((uint64_t)first+frames-1)/page+1;
+    if(low>=f->page_count)return;
+    uint32_t from=(uint32_t)low,to=high<f->page_count?(uint32_t)high:f->page_count;
+    if(to-from>XZ_OC_ASK_PAGES)to=from+XZ_OC_ASK_PAGES;
+    if(from>=f->asked_from&&from<=f->asked_to&&f->asked_to){ /* it goes on from what was asked for */
+        from=f->asked_to;if(from>=to)return;
+        f->asked_to=to;
+    }else{f->asked_from=from;f->asked_to=to;}
+    cache_ask(f->file,f->pages[from].offset,f->pages[to-1].offset+f->pages[to-1].compressed-f->pages[from].offset);
 }
 int xz_oc_verify(struct xz_oc_file *f){
     if(!f||!f->file)return -1;

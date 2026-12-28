@@ -53,6 +53,7 @@ struct xz_oc_file {
     /* The owner's worker: a playing deck has little built ahead, so a FLAC page is held to the checksums of its own
        frames (CRC-8 and CRC-16) and its length, not to its SHA-256, which costs twice what decoding it does. */
     int hurry;
+    uint32_t asked_from, asked_to; /* the owner's worker: pages the stick was asked for ahead (xz_oc_ask) */
     unsigned char *arena; size_t arena_used; /* the FLAC decoder's working area, reused for every page */
     struct xz_ram_file_pin ram;
 };
@@ -127,6 +128,11 @@ void xz_oc_index_cache_stats(struct xz_oc_index_cache_stats *out);
  * published yet, the frames are not written, ask again later. */
 #define XZ_OC_DAMAGED (-3)
 int xz_oc_read(struct xz_oc_file *, int64_t first, size_t frames, int16_t *stereo);
+/* The owner's worker: asks the stick for the pages of frames [first, first + frames), all at once, and does not wait. A page
+ * that was asked for since the last xz_oc_ask_over is not asked for again: once decoded it leaves the kernel's cache. */
+#define XZ_OC_ASK_PAGES 8u
+void xz_oc_ask(struct xz_oc_file *, int64_t first, size_t frames);
+static inline void xz_oc_ask_over(struct xz_oc_file *f) { f->asked_from = f->asked_to = 0; }
 /* A live bundle: the four files of a track as a provider describes them (live_stems.h). Role 0 drums,
  * 1 harmonics, 2 vocal, 3 full mix. codec 1 zlib pages, 3 FLAC pages at 96 kHz, 4 FLAC pages at 44.1 kHz. */
 struct xz_oc_live {

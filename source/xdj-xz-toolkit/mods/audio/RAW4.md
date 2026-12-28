@@ -75,6 +75,10 @@ names it, and everything else plays on. After 32 such pages the stems end for th
   44.1 kHz). Not for a deck at another rate, nor where the muted stem's page is damaged; on decks 1/2 a lossy track waits for
   the playing deck's check of the stems' place. In between, the muted stem's place is held as before.
 
+- **After a jump** the stick is asked for the pages of the next three seconds at once (`xz_oc_ask`), one page only while a
+  playing deck has nothing at its playhead. A page read through the file's buffer alone is two or three reads, each of which
+  waits behind whatever else the stick does.
+
 Decks 1/2 say `XZ RAW 4` as the format and 4 as the stem count; decks 3/4 the same in the `software` part of the status
 document (`stems`).
 

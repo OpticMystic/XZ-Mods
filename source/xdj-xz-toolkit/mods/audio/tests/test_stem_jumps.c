@@ -8,8 +8,9 @@
      check SOURCE                     the playing deck's check of the alignment waits while the deck has no stems, and is cheap
      cues SOURCE                      a jump to any hot cue finds its first seconds built, on decks 1/2 and 3/4
      modest SOURCE                    the cues wait while another playing deck is short, or a track loads
+     ask SOURCE                       after a jump the pages of the next seconds are asked for at once, and none twice
      bench SECONDS EVERY_S:deck12|deck34:TRACK...   up to four decks play and jump; how long their stems are away
-                                      (STICK_MBS, 10; PAGE_MS, 12) */
+                                      (STICK_MBS, 10; PAGE_MS, 12; LOAD_MBS, other use of the stick; NO_ASK=1) */
 #ifdef NDEBUG
 #error these checks are assertions
 #endif
@@ -17,33 +18,62 @@
 #include "../overcue_stream.c"
 #include <assert.h>
 #include <math.h>
+#include <fcntl.h>
 #include <semaphore.h>
+#include <sys/stat.h>
 #include <stdio.h>
 #include <unistd.h>
 static double now_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec + (double)t.tv_nsec / 1e9; }
 static void rest(double s) { if (s <= 0) return; struct timespec d = {(time_t)s, (long)((s - floor(s)) * 1e9)}; nanosleep(&d, NULL); }
 
-/* ---- the stick (one request of at most 128 KiB at a time, in order) and the cores ---- */
+/* ---- the stick (one command of at most 120 KiB at a time, in order) and the cores ---- */
 static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t turn = PTHREAD_COND_INITIALIZER;
-static uint64_t tickets, serving, bytes_read; /* bytes_read: atomic */
+static double free_at;       /* under gate: when the last command in the queue is done */
+static uint64_t bytes_read;  /* atomic */
+static double load_mbs;      /* LOAD_MBS: other readers and writers of the stick, 120 KiB at a time */
 static double stick_mbs = 10, page_ms = 12;
 static int slow; /* atomic */
 static sem_t cores;
-static void stick(size_t n) {
-    while (n) {
-        size_t k = n > 131072 ? 131072 : n;
-        pthread_mutex_lock(&gate); uint64_t mine = tickets++;
-        while (serving != mine) pthread_cond_wait(&turn, &gate);
-        pthread_mutex_unlock(&gate);
-        rest((double)k / (stick_mbs * 1e6)); __atomic_add_fetch(&bytes_read, k, __ATOMIC_RELAXED);
-        pthread_mutex_lock(&gate); serving++; pthread_cond_broadcast(&turn); pthread_mutex_unlock(&gate);
-        n -= k;
+static double stick(size_t n) { /* into the queue; when it is done */
+    pthread_mutex_lock(&gate); const double now = now_s();
+    if (free_at < now) free_at = now;
+    const double done = free_at += (double)n / (stick_mbs * 1e6); pthread_mutex_unlock(&gate);
+    __atomic_add_fetch(&bytes_read, n, __ATOMIC_RELAXED);
+    return done;
+}
+static void *other_use(void *unused) {
+    for (double at = now_s();; at += 122880 / (load_mbs * 1e6)) { rest(at - now_s()); if (__atomic_load_n(&slow, __ATOMIC_ACQUIRE)) stick(122880); }
+    return unused;
+}
+/* What was asked for ahead and is not read yet: the kernel's cache, as far as the test needs it. */
+static struct asked { dev_t dev; ino_t file; int64_t from, to; double done; } asked[256];
+static unsigned asks, twice, pages_waited, pages_there; /* under gate */
+static uint64_t asked_bytes;
+static struct asked *asked_for(const struct stat *is, int64_t at) {
+    for (unsigned i = 0; i < 256; i++) if (asked[i].to > at && asked[i].from <= at && asked[i].file == is->st_ino && asked[i].dev == is->st_dev) return &asked[i];
+    return NULL;
+}
+int __real_posix_fadvise64(int, off_t, off_t, int);
+int __wrap_posix_fadvise64(int fd, off_t at, off_t n, int what) {
+    struct stat is;
+    if (what == POSIX_FADV_WILLNEED && !getenv("NO_ASK") && !fstat(fd, &is)) {
+        double done = now_s(); if (__atomic_load_n(&slow, __ATOMIC_ACQUIRE)) done = stick((size_t)n);
+        pthread_mutex_lock(&gate); twice += asked_for(&is, at) != NULL || asked_for(&is, at + n - 1) != NULL;
+        asked[asks++ % 256u] = (struct asked){is.st_dev, is.st_ino, at, at + n, done}; asked_bytes += (uint64_t)n; pthread_mutex_unlock(&gate);
     }
+    return __real_posix_fadvise64(fd, at, n, what);
 }
 size_t __real_fread(void *, size_t, size_t, FILE *);
 size_t __wrap_fread(void *out, size_t size, size_t n, FILE *f) {
-    if (__atomic_load_n(&slow, __ATOMIC_ACQUIRE) && size * n > 16384) stick(size * n);
+    if (size * n > 16384 && size * n < 131072 + 65536) { /* a stem page */
+        struct stat is; int64_t at = ftell(f); double done = -1; assert(!fstat(fileno(f), &is));
+        pthread_mutex_lock(&gate); struct asked *a = asked_for(&is, at);
+        if (a) { done = a->done; pages_there++; if (a->from == at) a->from = at + (int64_t)(size * n); } else pages_waited++;
+        pthread_mutex_unlock(&gate);
+        /* Not asked for: the page reader's buffer is a cluster (32 KiB), and each part is asked for when the one before has come. */
+        if (a) rest(done - now_s());
+        else if (__atomic_load_n(&slow, __ATOMIC_ACQUIRE)) for (size_t left = size * n; left;) { size_t k = left > 32768 ? 32768 : left; rest(stick(k) - now_s()); left -= k; }
+    }
     return __real_fread(out, size, n, f);
 }
 struct drflac;
@@ -360,10 +390,39 @@ static void chase(const char *source) {
     puts("PASS slow cores: the stems still come back");
 }
 
+/* A deck with one stem muted jumps: the pages it plays next are asked for in one go, before the first is read, and none twice. */
+static void ask(const char *source) {
+    static struct deck d; d = (struct deck){.path = source, .owned = 1}; open_deck(&d); int64_t at = 44100 * 2; xz_oc_stream_position(d.s, (int32_t)at);
+    float cut[4] = {1, 1, 0, 1}, pcm[1024]; unsigned jumps = 0, far = 0;
+    const double began = now_s(); double calm = 0;
+    __atomic_store_n(&slow, 1, __ATOMIC_RELEASE);
+    for (uint64_t n = 0; jumps < 6; n++) {
+        while (now_s() - began < (double)n * 512 / 44100) rest(.001);
+        assert(now_s() - began < 60);
+        memcpy(pcm, d.pcm + at * 2, sizeof pcm); xz_oc_stream_mix4_trace(d.s, pcm, 512, at, cut, NULL); at += 512;
+        if (lead_ms(d.s, at) < 3500) { calm = 0; continue; }
+        if (!calm) calm = now_s();
+        if (now_s() - calm < .3) continue;
+        pthread_mutex_lock(&gate);
+        if (far) { printf("  jump %u: %u pages asked for in time, %u not, %u asks, %llu KiB\n", jumps, pages_there, pages_waited, asks, (unsigned long long)(asked_bytes >> 10));
+                   assert(pages_there >= 4 && asks >= 1 && asks <= 4 && !twice); }
+        memset(asked, 0, sizeof asked); asks = twice = pages_there = pages_waited = 0; asked_bytes = 0;
+        pthread_mutex_unlock(&gate);
+        for (int64_t to = 44100 * 90; to > 44100 * 10; to -= 44100 * 3) if (!lead_ms(d.s, to) && !lead_ms(d.s, to + 44100 * 4)) { at = to; far = 1; jumps++; break; }
+        if (!far) { assert(jumps == 0); break; }
+        calm = 0;
+        if (jumps == 6) break;
+    }
+    assert(jumps >= 3);
+    xz_oc_stream_close(d.s); free(d.pcm);
+    puts("PASS after a jump the pages of the next seconds are asked for at once");
+}
+
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0); assert(argc > 1);
     if (getenv("STICK_MBS")) stick_mbs = atof(getenv("STICK_MBS"));
     if (getenv("PAGE_MS")) page_ms = atof(getenv("PAGE_MS"));
+    if (getenv("LOAD_MBS")) { load_mbs = atof(getenv("LOAD_MBS")); pthread_t t; if (load_mbs > 0) assert(!pthread_create(&t, NULL, other_use, NULL)); }
     sem_init(&cores, 0, 2);
     if (!strcmp(argv[1], "aim")) aim();
     else if (!strcmp(argv[1], "turns")) turns(argv[2]);
@@ -373,6 +432,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "first")) first(argv[2]);
     else if (!strcmp(argv[1], "cues")) cues(argv[2]);
     else if (!strcmp(argv[1], "modest")) modest(argv[2]);
+    else if (!strcmp(argv[1], "ask")) ask(argv[2]);
     else { assert(!strcmp(argv[1], "bench")); bench(argc, argv); }
     return 0;
 }
