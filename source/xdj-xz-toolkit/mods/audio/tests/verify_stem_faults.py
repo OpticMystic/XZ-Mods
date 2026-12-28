@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Four-stem sets (audio/RAW4.md) with a damaged page, a stick that reads wrong.
+
+    python3 mods/audio/tests/verify_stem_faults.py [--cc gcc] [--sanitizer address,undefined|thread|''] [--only PART] [--jobs 4]
+
+One page of a 100 MB set that the stick stored wrong used to end the stems of the whole track, in the middle of a mute.
+Linux host, FFmpeg.
+"""
+import argparse
+import concurrent.futures
+import os
+from pathlib import Path
+import shlex
+import shutil
+import sys
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parents[1] / 'tests')]
+import raw4_fixture as raw4  # noqa: E402
+from verify_raw4 import FLAGS, SOURCES, SUPPRESSED, noise, run, write  # noqa: E402
+from verify_extra_stems import write_wav  # noqa: E402
+
+RATE = 44100
+
+
+def track(root, pcm, stems=None):
+    path = root / 'Contents/a/full.wav'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_wav(path, pcm)
+    stems = stems or raw4.split(pcm)
+    raw4.bundle(root, stems)
+    write(root, pcm, stems, pcm)
+    return path
+
+
+def spoil(root, stem, page):
+    """Other bytes in one 8 KiB block of a page, as the stick stores them now and then; sizes and tables stay."""
+    file = root / f'XZ_STEMS/00112233445566aa/stem-{stem}.s16le.pgz'
+    data = bytearray(file.read_bytes())
+    entry = 24 + 48 * page
+    offset, size = int.from_bytes(data[entry:entry + 8], 'big'), int.from_bytes(data[entry + 8:entry + 12], 'big')
+    at = offset + size // 2
+    data[at:at + 8192] = bytes(b ^ 0xA5 for b in data[at:at + 8192])
+    file.write_bytes(data)
+
+
+def make(root):
+    cases = {}
+    pcm = noise(1, RATE * 14)
+    good = root / 'good'
+    source = track(good, pcm)
+    for deck in ('deck12', 'deck34'):
+        cases[f'reads that fail once: {deck}'] = 'reads', source, good / 'deck.s16', good, deck
+        cases[f'a stick that is gone: {deck}'] = 'pulled', source, good / 'deck.s16', good, deck
+    for stem, page in (('drums', 9), ('bass', 0), ('inst', len(pcm) // 2 // 32768)):
+        folder = root / f'damaged-{stem}'
+        shutil.copytree(good, folder)
+        spoil(folder, stem, page)
+        for deck in ('deck12', 'deck34'):
+            cases[f'damaged page {page} of {stem}: {deck}'] = ('damaged', folder / 'Contents/a/full.wav', folder / 'deck.s16', folder, stem,
+                                                               page, deck)
+    return cases
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--cc', default=os.environ.get('CC', 'gcc'))
+    parser.add_argument('--sanitizer', default='address,undefined', help="'' for none")
+    parser.add_argument('--jobs', type=int, default=4)
+    parser.add_argument('--only', help='a part of a case name')
+    args = parser.parse_args()
+    failed = []
+    with tempfile.TemporaryDirectory(prefix='xz-stem-faults-') as name:
+        root = Path(name)
+        sanitize = [f'-fsanitize={args.sanitizer}', '-fno-sanitize-recover=all'] if args.sanitizer else []
+        sources = [HERE / 'test_stem_faults.c' if path.name == 'test_raw4.c' else path for path in SOURCES]
+        run([*shlex.split(args.cc), *FLAGS, '-O1', *sanitize, *sources, '-Wl,--wrap=fread', '-pthread', '-lm', '-o', root / 'test'])
+        (root / 'suppressed').write_text(SUPPRESSED)
+        cases = {title: case for title, case in make(root).items() if not args.only or args.only in title}
+        environment = {**os.environ, 'TSAN_OPTIONS': f'suppressions={root}/suppressed'}
+        prefix = ['setarch', os.uname().machine, '-R'] if args.sanitizer == 'thread' else []
+
+        def play(title):
+            try:
+                return run([*prefix, root / 'test', *cases[title]], env=environment).decode()
+            except SystemExit as error:
+                failed.append(title)
+                return f'FAIL {error}'
+        with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+            for title, text in zip(cases, pool.map(play, cases)):
+                print(f'{title}\n  ' + '\n  '.join(line for line in text.strip().splitlines() if not line.startswith('  log:')), flush=True)
+    if failed or not cases:
+        raise SystemExit(f'{len(failed)} of {len(cases)} cases failed: ' + ', '.join(failed))
+    print(f'PASS {len(cases)} cases')
+
+
+if __name__ == '__main__':
+    main()

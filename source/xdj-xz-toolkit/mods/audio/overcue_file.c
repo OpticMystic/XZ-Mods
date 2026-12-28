@@ -422,7 +422,7 @@ static void decoder_give(void *memory,void *user){
     if(!p||(f->arena&&p>=f->arena&&p<f->arena+XZ_OC_DECODER_AREA))return;
     free(p);
 }
-static int page_read(struct xz_oc_file *f,uint32_t index){
+static int page_look(struct xz_oc_file *f,uint32_t index){
     if(index>=f->page_count)return -1;
     unsigned slot=0;
     for(unsigned i=0;i<XZ_OC_PAGE_SLOTS;i++){
@@ -450,25 +450,37 @@ static int page_read(struct xz_oc_file *f,uint32_t index){
     size_t n;
     if(f->codec>=3){
         if(p->compressed<42||memcmp(f->compressed,"fLaC",4)||(f->compressed[4]&127)!=0||
-           f->compressed[5]!=0||f->compressed[6]!=0||f->compressed[7]!=34)return -1;
+           f->compressed[5]!=0||f->compressed[6]!=0||f->compressed[7]!=34)return XZ_OC_DAMAGED;
         f->arena_used=0;
         drflac_allocation_callbacks room={f,decoder_take,NULL,decoder_give};
         drflac *decoder=drflac_open_memory(f->compressed,p->compressed,&room);
-        if(!decoder)return -1;
+        if(!decoder)return XZ_OC_DAMAGED;
         uint64_t frames=p->bytes/4;
         int valid=decoder->sampleRate==f->sample_rate&&decoder->channels==2&&decoder->bitsPerSample==16&&
                   decoder->totalPCMFrameCount==frames;
         uint64_t got=valid?drflac_read_pcm_frames_s16(decoder,frames,(int16_t *)raw):0;
         int16_t extra[2];
         if(got!=frames||drflac_read_pcm_frames_s16(decoder,1,extra))valid=0;
-        drflac_close(decoder);if(!valid)return -1;
+        drflac_close(decoder);if(!valid)return XZ_OC_DAMAGED;
         n=(size_t)frames*4;
 #if !((defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) || defined(_WIN32))
         for(size_t i=0;i<n/2;i++){uint16_t sample=(uint16_t)((int16_t *)raw)[i];raw[i*2]=(unsigned char)sample;raw[i*2+1]=(unsigned char)(sample>>8);}
 #endif
     }else n=tinfl_decompress_mem_to_mem(raw,XZ_OC_PAGE,f->compressed,p->compressed,TINFL_FLAG_PARSE_ZLIB_HEADER);
-    if(n!=p->bytes)return -1;hash(raw,n,sum);if(memcmp(sum,p->sha,32))return -1;
+    if(n!=p->bytes)return XZ_OC_DAMAGED;
+    hash(raw,n,sum);if(memcmp(sum,p->sha,32))return XZ_OC_DAMAGED;
     f->cached_page[slot]=index;f->age[slot]=++f->clock;return (int)slot;
+}
+/* A read that failed or came back wrong is done once more: the page was dropped from the kernel's cache, so the stick is
+   asked again. One such read used to end the stems of the track. */
+static int page_read(struct xz_oc_file *f,uint32_t index){
+    int slot=page_look(f,index);
+    if((slot!=-1&&slot!=XZ_OC_DAMAGED)||f->live||index>=f->page_count)return slot;
+    clearerr(f->file);
+#if defined(__linux__)
+    struct timespec moment={0,20000000};nanosleep(&moment,NULL);
+#endif
+    return page_look(f,index);
 }
 int xz_oc_verify(struct xz_oc_file *f){
     if(!f||!f->file)return -1;
@@ -487,7 +499,7 @@ int xz_oc_read(struct xz_oc_file *f,int64_t first,size_t count,int16_t *out){
         int64_t at=first+(int64_t)done;
         if(at<0||(uint64_t)at>=total_frames){out[done*2]=out[done*2+1]=0;done++;continue;}
         uint64_t byte=(uint64_t)at*4;uint32_t page=(uint32_t)(byte/XZ_OC_PAGE);size_t offset=(size_t)(byte%XZ_OC_PAGE);
-        int slot=page_read(f,page);if(slot<0)return slot==-2?1:-1;
+        int slot=page_read(f,page);if(slot<0)return slot==-2?1:slot;
         if(offset>=f->pages[page].bytes||f->pages[page].bytes>XZ_OC_PAGE)return -1;
         size_t n=(f->pages[page].bytes-offset)/4;if(!n)return -1;
         if(n>count-done)n=count-done;

@@ -51,6 +51,8 @@ not fit 16 bits the excess goes back into the other three, which always works be
 `overcue_file.c` looks for a raw set by the track's path, then for an OverCue set by path, then for either by the content's
 SHA-256. A raw set that is damaged or belongs to another file leaves the track its OverCue set. Identity checks are OverCue's:
 the size at the open, the page tables' hashes, each decoded page's hash, the track's SHA-256 once the stick is idle.
+A page whose hash does not match is read once more; if it is still wrong, that stem is silent for the page (0.7 s), the log
+names it, and everything else plays on. After 32 such pages the stems end for the track, as they do when the stick no longer answers.
 
 `overcue_stream.c` treats it as a stream of four singles:
 
@@ -72,6 +74,7 @@ document (`stems`).
 
 ```sh
 python3 mods/audio/tests/verify_raw4.py                       # FLAC, WAV, AIFF, MP3, AAC on decks 1/2 and 3/4; --sanitizer thread; --arm
+python3 mods/audio/tests/verify_stem_faults.py                # damaged pages, a stick that reads wrong, very short tracks
 python3 mods/tests/verify_extra_stems.py                      # decks 3/4 through the real player
 python3 mods/tests/verify_extra_stem_wave.py --out DIR        # the STEMS waveform of decks 3/4
 python3 -m unittest builder.tests.test_raw4                   # the desktop side

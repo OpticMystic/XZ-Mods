@@ -230,6 +230,8 @@ struct xz_oc_stream {
     int critical_flag; /* worker only: counted in onair_critical */
     int urgent_flag; /* worker only: counted in stems_urgent */
     uint32_t check_wait_ms; /* worker only: when a full check capture began to wait for the store (check_waits) */
+    /* Pages of stem files found damaged (single << 16 | page), under damaged_lock. */
+    uint32_t damaged[32]; unsigned damaged_count;
     struct xz_oc_flat *retired; /* worker only: a store given up for a new alignment; freed at close (readers may hold it) */
     struct mix_frame mix_cache[MIX_CACHE_FRAMES];
 };
@@ -283,6 +285,55 @@ static int stream_plan(const struct xz_oc_stream *s,const float *levels,struct x
 static int ahead(const struct window *w,int64_t at,int reverse){
     return reverse?at-HEADROOM>=w->first&&at<w->first+WINDOW:at>=w->first&&at+HEADROOM<w->first+WINDOW;
 }
+#if defined(__linux__)
+extern void xz_log(const char *) __attribute__((weak));
+#else
+static void (*xz_log)(const char *);
+#endif
+/* A damaged page: 1 when it is noted (from now on it is not read again), 0 when it is one too many. */
+static pthread_mutex_t damaged_lock=PTHREAD_MUTEX_INITIALIZER; /* worker threads of one stream; never the audio thread */
+static int damaged_known(struct xz_oc_stream *s,uint32_t key){
+    int known=0;
+    pthread_mutex_lock(&damaged_lock);
+    for(unsigned i=0;i<s->damaged_count;i++)known|=s->damaged[i]==key;
+    pthread_mutex_unlock(&damaged_lock);
+    return known;
+}
+static int damaged_note(struct xz_oc_stream *s,uint32_t key){
+    static const char *const three[]={"drums","harmonics","vocal"},*const four[]={"drums","inst","vocal","bass"};
+    const unsigned most=sizeof s->damaged/sizeof *s->damaged;
+    pthread_mutex_lock(&damaged_lock);
+    int room=s->damaged_count<most;
+    if(room)s->damaged[s->damaged_count++]=key;
+    pthread_mutex_unlock(&damaged_lock);
+    if(xz_log){
+        char line[200];
+        snprintf(line,sizeof line,"STEMS page %u of %s is damaged on the stick: %s",(unsigned)(key&0xffffu),
+                 (s->assets.roles==4?four:three)[key>>16],room?"that stem is silent there":"too many such pages, the stems end for this track");
+        xz_log(line);
+    }
+    return room;
+}
+/* Frames of one single for a store or a window. The stick sometimes stores a block wrong, and a set is a hundred megabytes:
+   the stem is silent for such a page (0.7 s) and plays on after it. Ending the stems there instead brought every muted
+   stem back, for the rest of the track. */
+static int single_read(struct xz_oc_stream *s,unsigned single,struct xz_oc_file *file,int64_t first,size_t frames,int16_t *output){
+    const int64_t page=XZ_OC_PAGE/4;
+    if(!s->live&&__atomic_load_n(&s->damaged_count,__ATOMIC_RELAXED)==0){
+        int got=xz_oc_read(file,first,frames,output);
+        if(got!=XZ_OC_DAMAGED)return got;
+    }else if(s->live)return xz_oc_read(file,first,frames,output);
+    for(size_t done=0;done<frames;){
+        int64_t at=first+(int64_t)done,left=at<0?-at:page-at%page;
+        size_t n=frames-done;if((int64_t)n>left)n=(size_t)left;
+        uint32_t key=(uint32_t)single<<16|(uint32_t)(at<0?0:at/page);
+        int known=at>=0&&damaged_known(s,key),got=known?XZ_OC_DAMAGED:xz_oc_read(file,at,n,output+done*2);
+        if(got==XZ_OC_DAMAGED&&(known||damaged_note(s,key))){memset(output+done*2,0,n*4);got=0;}
+        if(got)return got;
+        done+=n;
+    }
+    return 0;
+}
 /* A raw set's full mix: its four stems added up, which is the track it was made from, sample for sample. */
 static int raw_reference(struct xz_oc_stream *s,int64_t first,size_t frames,float *output){
     int16_t raw[2048];
@@ -291,7 +342,8 @@ static int raw_reference(struct xz_oc_stream *s,int64_t first,size_t frames,floa
         size_t n=frames-offset;if(n>1024)n=1024;
         int32_t sum[2048]={0};
         for(unsigned r=0;r<4;r++){
-            if(xz_oc_read(&s->assets.role[r],first+(int64_t)offset,n,raw))return -1;
+            int got=xz_oc_read(&s->assets.role[r],first+(int64_t)offset,n,raw);
+            if(got)return got;
             for(size_t i=0;i<n*2;i++)sum[i]+=raw[i];
         }
         for(size_t i=0;i<n*2;i++)output[offset*2+i]=(float)sum[i]/32768.0f;
@@ -303,11 +355,12 @@ static int prepared_read(struct xz_oc_stream *s,unsigned mask,int64_t first,size
     if(!mask&&raw_set(s))return raw_reference(s,first,frames,output);
     struct xz_oc_file *file=mask?xz_oc_mix_file(&s->assets,mask):&s->assets.reference;
     if(!file)return -1;
+    const unsigned single=mask==1?0:mask==2?1:mask==4?2:3;
     int16_t raw[4096];
     for(size_t offset=0;offset<frames;){
         size_t n=frames-offset;if(n>2048)n=2048;
-        int got=xz_oc_read(file,first+(int64_t)offset,n,raw);
-        if(got)return got<0?-1:1; /* 1: a live page is not published yet */
+        int got=mask?single_read(s,single,file,first+(int64_t)offset,n,raw):xz_oc_read(file,first+(int64_t)offset,n,raw);
+        if(got)return got; /* 1: a live page is not published yet */
         for(size_t i=0;i<n*2;i++)output[offset*2+i]=raw[i]/32768.0f;
         offset+=n;
     }return 0;
@@ -463,10 +516,8 @@ static int pin_poll(void *context){
     return xz_ram_track_load_busy&&xz_ram_track_load_busy()?1:0;
 }
 #if defined(__linux__)
-extern void xz_log(const char *) __attribute__((weak));
 extern uint64_t xz_ram_available_now(void) __attribute__((weak));
 #else
-static void (*xz_log)(const char *);
 static uint64_t (*xz_ram_available_now)(void);
 #endif
 static int flat_read(void *context,unsigned single,int64_t first,size_t frames,int16_t *stereo){
@@ -474,7 +525,7 @@ static int flat_read(void *context,unsigned single,int64_t first,size_t frames,i
     if(!file)return -1;
     for(size_t done=0;done<frames;){
         size_t n=frames-done;if(n>96000u)n=96000u;
-        int got=xz_oc_read(file,first+(int64_t)done,n,stereo+done*2);
+        int got=single_read(s,single,file,first+(int64_t)done,n,stereo+done*2);
         if(got)return got<0?-1:1;
         done+=n;
     }
@@ -1329,6 +1380,7 @@ static int align_estimate_within(struct xz_oc_stream *s,const struct deck_captur
     if(!raw||!reference){free(raw);free(reference);return -1;}
     int read=prepared_read(s,0,raw_first,raw_count,raw);
     __atomic_add_fetch(&s->diag_estimates,1,__ATOMIC_RELAXED);
+    if(read==XZ_OC_DAMAGED){free(raw);free(reference);*score_out=0;return 0;} /* no estimate at this place; another will do */
     if(read){free(raw);free(reference);if(read>0){*missing=1;__atomic_add_fetch(&s->diag_missing,1,__ATOMIC_RELAXED);}return read<0?-1:0;} /* a live full mix that is not there yet: try again later */
     if(stem_rate(s)==s->rate&&first==(double)raw_first){
         size_t copy=native_count<raw_count-1?native_count:raw_count-1;

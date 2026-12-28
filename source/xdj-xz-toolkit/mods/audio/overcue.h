@@ -119,8 +119,10 @@ int xz_oc_file_hash(const char *path, unsigned char sum[32], const struct xz_oc_
 void xz_oc_index_cache_invalidate(const char *prefix);
 struct xz_oc_index_cache_stats { uint64_t hits, misses, invalidations; size_t slots_used, entries, bytes; };
 void xz_oc_index_cache_stats(struct xz_oc_index_cache_stats *out);
-/* 0 the frames; -1 the file cannot be read. A live file can also answer 1: a page is not published yet, the
- * frames are not written, ask again later. */
+/* 0 the frames; -1 the file cannot be read; XZ_OC_DAMAGED a page among them was read and holds other bytes than were
+ * written (a second look said the same): the pages beside it are good. A live file can also answer 1: a page is not
+ * published yet, the frames are not written, ask again later. */
+#define XZ_OC_DAMAGED (-3)
 int xz_oc_read(struct xz_oc_file *, int64_t first, size_t frames, int16_t *stereo);
 /* A live bundle: the four files of a track as a provider describes them (live_stems.h). Role 0 drums,
  * 1 harmonics, 2 vocal, 3 full mix. codec 1 zlib pages, 3 FLAC pages at 96 kHz, 4 FLAC pages at 44.1 kHz. */
