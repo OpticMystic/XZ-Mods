@@ -5,6 +5,7 @@
      turns SOURCE DECK.s16            a deck with seconds ahead stands back for one that has just jumped
      behind SOURCE                    another deck is worse off all the time: a deck still never runs out
      chase SOURCE                     four decks jump together, and a chunk takes longer to build than the playhead stays in it
+     check SOURCE                     the playing deck's check of the alignment waits while the deck has no stems, and is cheap
      bench SECONDS EVERY_S:deck12|deck34:TRACK...   up to four decks play and jump; how long their stems are away
                                       (STICK_MBS, 10; PAGE_MS, 12) */
 #ifdef NDEBUG
@@ -209,6 +210,31 @@ static void bench(int argc, char **argv) {
     }
     for (int i = 0; i < n; i++) { xz_oc_stream_close(d[i].s); free(d[i].pcm); }
 }
+static void check(const char *source) {
+    static struct deck d; d = (struct deck){.path = source}; open_deck(&d); xz_oc_stream_position(d.s, 0);
+    for (double t = now_s(); lead_ms(d.s, 0) < 3000;) { assert(now_s() - t < 60); rest(.005); }
+    struct xz_oc_stream *s = d.s; int64_t at = 0; unsigned reads = 0;
+    __atomic_store_n(&s->running, 0, __ATOMIC_RELEASE); xz_wake_set(&s->wake); pthread_join(s->worker, NULL); /* this thread is the worker now */
+    while (__atomic_load_n(&s->verify_state, __ATOMIC_ACQUIRE) != 2) { block(&d, at); at += 512; }
+    /* A place the store does not hold, for longer than the check is ever put off for one that is merely short. */
+    uint32_t c = s->flat->chunks - 1; for (; c && s->flat->ready[c]; c--) {}
+    assert(c); __atomic_store_n(&s->desired, (int64_t)c * XZ_OC_FLAT_CHUNK, __ATOMIC_RELEASE);
+    s->check_wait_ms = worker_ms() - 9000u; assert(check_waits(s));
+    __atomic_store_n(&s->desired, 0, __ATOMIC_RELEASE); assert(!check_waits(s));
+    struct timespec from, to; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &from);
+    assert(!file_check(s) && s->aligned_from == XZ_OC_ALIGNED_FILE_CHECKED && !s->verify_wanted); reads = s->diag_estimates;
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &to);
+    const double near_ms = (double)(to.tv_sec - from.tv_sec) * 1e3 + (double)(to.tv_nsec - from.tv_nsec) / 1e6;
+    s->verify = (struct deck_capture){0}; for (at = 44100; s->verify.count < CAPTURE; at += 512) capture_add(&s->verify, d.pcm + at * 2, 512, at);
+    double offset, scale, score; int missing; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &from);
+    assert(align_estimate(s, &s->verify, &offset, &scale, &score, &missing) == 1 && fabs(offset) < .01);
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &to);
+    const double full_ms = (double)(to.tv_sec - from.tv_sec) * 1e3 + (double)(to.tv_nsec - from.tv_nsec) / 1e6;
+    printf("  the check took %.0f ms (%u estimates in all), a full search %.0f ms\n", near_ms, reads, full_ms);
+    s->running = 0; xz_oc_stream_close(s); free(d.pcm);
+    puts("PASS the check of the alignment waits for a deck without stems");
+}
+
 /* The unit, 2026-12-28: with MASTER TEMPO on four decks the stem workers had a fifth of a core between them. Every chunk was
    built for where the playhead was, and ready when it had left: decks were without stems for 10 to 25 s, over several jumps. */
 static void chase(const char *source) {
@@ -237,6 +263,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "turns")) turns(argv[2]);
     else if (!strcmp(argv[1], "behind")) behind(argv[2]);
     else if (!strcmp(argv[1], "chase")) chase(argv[2]);
+    else if (!strcmp(argv[1], "check")) check(argv[2]);
     else { assert(!strcmp(argv[1], "bench")); bench(argc, argv); }
     return 0;
 }

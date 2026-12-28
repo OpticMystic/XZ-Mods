@@ -1596,8 +1596,13 @@ static void flat_retire(struct xz_oc_stream *s){
    and the playing deck's capture takes over); 0 otherwise. */
 static int file_check(struct xz_oc_stream *s){
     if(!__atomic_load_n(&s->verify_wanted,__ATOMIC_ACQUIRE)||__atomic_load_n(&s->verify_state,__ATOMIC_ACQUIRE)!=2)return 0;
-    double offset=0,scale=1,score=0;int missing=0;
-    int got=align_estimate(s,&s->verify,&offset,&scale,&score,&missing);
+    double offset=0,scale=1,score=0;int missing=0,got=0;
+    /* Where the stems start with the track, that place is looked at first: a hundredth of the search. */
+    if(fabs(s->offset)<=FILE_REACH/2){
+        got=align_estimate_within(s,&s->verify,FILE_REACH,&offset,&scale,&score,&missing);
+        if(got>0&&fabs(offset-s->offset)>0.25)got=0;
+    }
+    if(!got&&!missing)got=align_estimate(s,&s->verify,&offset,&scale,&score,&missing);
     char line[200];int again=0;
     if(got>0){
         double diff=offset-s->offset;
@@ -1628,7 +1633,8 @@ static int file_check(struct xz_oc_stream *s){
    holds this worker for about a second, and just after PLAY the store is only a second or so ahead: the playhead
    caught up with the build in that second (unit, r205: lead 0.95 s -> 0.09 s, then 7,820-10,700 one-frame blocks
    without stems). The alignment it checks is already in use, so it waits until the store is 3 s ahead or up to
-   the track's end, at most 8 s from when its capture was full. No store: no wait. */
+   the track's end, at most 8 s from when its capture was full; and as long as it takes while less than a second is
+   built: on a busy player the check held the worker of a deck without stems for seconds. No store: no wait. */
 static int check_waits(struct xz_oc_stream *s){
     if(!__atomic_load_n(&s->verify_wanted,__ATOMIC_ACQUIRE)||__atomic_load_n(&s->verify_state,__ATOMIC_ACQUIRE)!=2){
         s->check_wait_ms=0;return 0;
@@ -1637,13 +1643,13 @@ static int check_waits(struct xz_oc_stream *s){
     if(!flat)return 0;
     uint32_t now=worker_ms();
     if(!s->check_wait_ms)s->check_wait_ms=now?now:1u;
-    if((uint32_t)(now-s->check_wait_ms)>=8000u)return 0;
+    const int long_enough=(uint32_t)(now-s->check_wait_ms)>=8000u;
     int64_t desired=__atomic_load_n(&s->desired,__ATOMIC_ACQUIRE);
     if(desired<0)return 0;
     int reverse=__atomic_load_n(&s->reverse,__ATOMIC_RELAXED);
     uint64_t lead=0,behind=0;xz_oc_flat_reach(flat,desired,reverse,&lead,&behind);
     int to_end=lead&&(reverse?(uint64_t)desired<=lead:(uint64_t)desired+lead>=flat->frames);
-    return !to_end&&lead<(uint64_t)s->rate*3u;
+    return !to_end&&lead<(uint64_t)s->rate*(long_enough?1u:3u);
 }
 /* ---- how the worker waits ----
    It used to look every millisecond while its store was not whole (a track longer than its grant, or a stick in use:
