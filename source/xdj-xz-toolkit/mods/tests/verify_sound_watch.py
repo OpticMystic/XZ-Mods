@@ -1,0 +1,49 @@
+"""The player's sound starts again when its DMA channel has stopped (sound_watch.c). Host test with ASan/UBSan on a model
+of the kernel's streams and of stock's audio thread; broken copies must fail. With --kernel VMLINUX, the ioctl numbers are
+looked up in the unit's own kernel.
+
+  python tests/verify_sound_watch.py [--kernel VMLINUX.elf]"""
+import argparse, shutil, subprocess, tempfile
+from pathlib import Path
+root = Path(__file__).resolve().parents[1]
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--kernel', type=Path)
+args = parser.parse_args()
+text = (root / 'sound_watch.c').read_text(encoding='utf-8')
+if args.kernel:
+    data = args.kernel.read_bytes()
+    assert (0xc0844123).to_bytes(4, 'little') in data, 'SNDRV_PCM_IOCTL_SYNC_PTR has another size in this kernel'
+    print("PASS the unit's kernel knows the ioctl with this structure's size")
+BROKEN = {
+    'never restarts': ('if (stopped < 0) return 0;', 'return 0;'),
+    'does not drop': ('(void)ops->drop(context, i);', ';'),
+    'prepares at once': ('ops->nap(context, 1);', ';'),
+    'prepares each stream': ('&& state == XZ_SOUND_SETUP) (void)ops->prepare', ') (void)ops->prepare'),
+    'tries once only': ('stopped = 0;\n    }', '}'),
+    'only looks at the first stream': ('stopped = (int)i;', 'if (!i) stopped = 0;'),
+    'takes a start for a stop': ('if (state != XZ_SOUND_RUNNING) {', 'if (state < XZ_SOUND_PREPARED) {'),
+    'forgets that it moved': ('            w->stream[i].moved_at = now;\n', ''),
+}
+with tempfile.TemporaryDirectory(prefix='xz-sound-watch-') as folder:
+    def run(name, source, *extra):
+        tree = Path(folder) / name
+        (tree / 'tests').mkdir(parents=True)
+        (tree / 'sound_watch.c').write_text(source, encoding='utf-8')
+        for file in ('sound_watch.h', 'runtime.h', 'xz_thread.h'):
+            shutil.copy(root / file, tree / file)
+        shutil.copy(root / 'tests/test_sound_watch.c', tree / 'tests')
+        subprocess.run(['gcc', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', *extra, '-fsanitize=address,undefined',
+                        '-fno-sanitize-recover=all', '-I' + str(root), str(tree / 'tests/test_sound_watch.c'), '-o', str(tree / 'test')], check=True)
+        return subprocess.run([str(tree / 'test')], capture_output=True, text=True, timeout=60)
+    good = run('good', text)
+    print(good.stdout.strip())
+    if good.returncode:
+        raise SystemExit(good.stderr[-3000:])
+    for index, (name, (old, new)) in enumerate(BROKEN.items()):
+        assert text.count(old) == 1, name
+        if run(f'broken-{index}', text.replace(old, new), '-w').returncode == 0:
+            raise SystemExit('the broken copy "' + name + '" passed')
+    print(f'PASS {len(BROKEN)} broken copies fail')
+assert '"sound_watch.c"' in (root / 'build.py').read_text(encoding='utf-8')
+assert 'xz_sound_watch_service();' in (root / 'network/service.c').read_text(encoding='utf-8')
+print('PASS linked and started')
