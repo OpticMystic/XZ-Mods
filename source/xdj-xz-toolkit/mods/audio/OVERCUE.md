@@ -137,7 +137,7 @@ at 3d. The anchors are, in this order, the start of the loop that plays, the cue
 A to H, the track start and the memory points on either side of the playhead. Decks 1 and 2 read them from the stock
 player's own tables ten times a second (`runtime.c` `tell_anchors`, `native_reader.h` `xz126_deck_cues_read`), so they are
 what the pads play now on every screen; decks 3 and 4 know their own (`extra_player.c` `stem_hint`). A segment is built
-from the playhead on; once six seconds lie ahead, the first three seconds at every anchor come next, of the stems the
+from the playhead on; once six seconds lie ahead, and every other playing deck has its twelve and no track loads, the first three seconds at every anchor come next, of the stems the
 deck plays now, and only then the rest: a jump to a hot cue finds its stems there. The bubble slides one segment per worker pass. A grant below
 two segments is no store, unless the track has only one segment. Where the bubble does not reach, the windows play.
 

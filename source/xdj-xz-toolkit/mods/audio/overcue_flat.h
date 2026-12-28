@@ -118,6 +118,7 @@ struct xz_oc_flat {
     xz_oc_flat_have have;       /* live sources only; set by the stream before the store is published */
     void *context;
     int32_t anchor[XZ_OC_FLAT_ANCHORS]; unsigned anchors; /* worker only: as the last pass was given them */
+    int modest;                 /* worker only: somebody else needs the stick: what lies ahead of the playhead, and no more */
     unsigned wish;              /* worker only: segments the playhead and the anchors need (xz_oc_flat_anchored) */
     uint32_t moves;             /* worker only: frames the playhead moves on while a chunk is built (xz_oc_flat_aim); 0 it stands */
 };
@@ -561,12 +562,13 @@ static inline int xz_oc_flat_build_next(struct xz_oc_flat *f, int64_t near, int 
     }
     const uint32_t before = (uint32_t)(((uint64_t)XZ_OC_FLAT_ANCHOR_LEAD_S * f->deck_rate + XZ_OC_FLAT_CHUNK - 1) / XZ_OC_FLAT_CHUNK);
     for (uint32_t n = 0; n < ahead; n++) {
-        if (n == before && f->anchors && (tried = xz_oc_flat_build_anchors(f, 0))) return tried;
+        if (n == before && f->anchors && !f->modest && (tried = xz_oc_flat_build_anchors(f, 0))) return tried;
         if (reverse ? n > pc : pc + n >= f->chunks) continue; /* the anchors still, at an end of the track */
         const uint32_t c = reverse ? pc - n : pc + n;
         int16_t *extent = f->seg[c / f->per_segment];
         if (extent && !xz_oc_flat_done(f, c) && (tried = xz_oc_flat_try(f, c, extent))) return tried;
     }
+    if (f->modest) return 0;
     if (f->anchors && (tried = xz_oc_flat_build_anchors(f, 1))) return tried;
     for (uint32_t n = 0; n < f->segments; n++) {
         uint32_t s = f->rank[n];

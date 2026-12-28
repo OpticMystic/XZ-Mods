@@ -57,8 +57,9 @@ def main():
         # The tracks need twelve extents each; a stem page is as slow as on a unit whose cores have other work.
         parts = {'aim': {}, 'turns': {'XZ_MODS_STEM_POOL_EXTENTS': '20', 'PAGE_MS': '90'}, 'behind': {'PAGE_MS': '50'},
                  'chase': {'XZ_MODS_STEM_POOL_EXTENTS': '32', 'PAGE_MS': '110'}, 'first': {'XZ_MODS_STEM_POOL_EXTENTS': '16', 'PAGE_MS': '130'},
-                 'cues': {'XZ_MODS_STEM_POOL_EXTENTS': '20', 'PAGE_MS': '80'}, 'check': {'XZ_MODS_STEM_POOL_EXTENTS': '8'}}
-        with ThreadPoolExecutor(3) as pool:
+                 'cues': {'XZ_MODS_STEM_POOL_EXTENTS': '20', 'PAGE_MS': '80'}, 'modest': {'PAGE_MS': '60'},
+                 'check': {'XZ_MODS_STEM_POOL_EXTENTS': '8'}}
+        with ThreadPoolExecutor(4) as pool:
             results = [pool.submit(run, [*prefix, root / 'test', name, source], env={**environment, **extra}) for name, extra in parts.items()]
             for result in results:
                 print(result.result().decode(), end='')

@@ -7,6 +7,7 @@
      chase SOURCE                     four decks jump together, and a chunk takes longer to build than the playhead stays in it
      check SOURCE                     the playing deck's check of the alignment waits while the deck has no stems, and is cheap
      cues SOURCE                      a jump to any hot cue finds its first seconds built, on decks 1/2 and 3/4
+     modest SOURCE                    the cues wait while another playing deck is short, or a track loads
      bench SECONDS EVERY_S:deck12|deck34:TRACK...   up to four decks play and jump; how long their stems are away
                                       (STICK_MBS, 10; PAGE_MS, 12) */
 #ifdef NDEBUG
@@ -260,15 +261,16 @@ static void first(const char *source) {
     puts("PASS the check of the alignment does not keep a deck that jumps from its stems");
 }
 
-/* A deck of each kind plays with the vocals out, from a track longer than its part of the pool, and jumps to its hot cues a
-   few seconds after PLAY. The page of a stem takes 80 ms: a whole segment around each cue would take the store 23 s. */
+/* A deck of each kind plays with the vocals out, from a track longer than its part of the pool, and jumps to its hot cues
+   14 s after PLAY: both get their own twelve seconds first. The page of a stem takes 80 ms: a whole segment around each cue
+   would take the store 23 s more. */
 static void cues(const char *source) {
     static struct deck d[2]; int64_t at[2] = {0, 0}; unsigned out[2] = {0, 0}, jumps = 0;
     const int32_t hot[6] = {44100 * 22 + 5, 44100 * 40 + 1000, 44100 * 58, 44100 * 75 + 44099, 44100 * 93, 0};
     for (int i = 0; i < 2; i++) { d[i] = (struct deck){.path = source, .owned = i}; open_deck(&d[i]); xz_oc_stream_anchors(d[i].s, hot, 6); xz_oc_stream_position(d[i].s, 0); }
     __atomic_store_n(&slow, 1, __ATOMIC_RELEASE);
     for (int i = 0; i < 2; i++) for (double t = now_s(); lead_ms(d[i].s, 0) < 3000;) { assert(now_s() - t < 30); rest(.005); }
-    const double began = now_s(), first = 9, every = 1; double next = first;
+    const double began = now_s(), first = 14, every = 1; double next = first;
     for (uint64_t n = 0; (double)n * 512 / 44100 < first + 10 * every; n++) {
         const double t = (double)n * 512 / 44100; while (now_s() - began < t) rest(.001);
         if (t >= next) { next += every; for (int i = 0; i < 2; i++) at[i] = hot[(jumps * 3 + (unsigned)i) % 5]; jumps++; }
@@ -281,6 +283,37 @@ static void cues(const char *source) {
     }
     for (int i = 0; i < 2; i++) { xz_oc_stream_close(d[i].s); free(d[i].pcm); }
     puts("PASS every hot cue has its first seconds built");
+}
+
+/* A deck that plays with 6 to 12 s ahead is short itself and goes on beside another that is. It builds its own lead, and no cue
+   until the other has its twelve seconds; the same while a track loads. */
+static int loading; /* atomic */
+int xz_ram_track_load_busy(void) { return __atomic_load_n(&loading, __ATOMIC_ACQUIRE); }
+static void modest(const char *source) {
+    static const int32_t hot[2] = {44100 * 60, 44100 * 80}; double least = 1e9, most[2] = {0, 0};
+    for (int kind = 0; kind < 2; kind++) { /* another deck is short; a track loads */
+        struct deck d = {.path = source, .owned = kind}; int64_t at = 0; uint64_t lead = 0; double t = 0, freed = -1, built_at = -1;
+        open_deck(&d); xz_oc_stream_anchors(d.s, hot, 2); xz_oc_stream_position(d.s, 0);
+        for (double w = now_s(); lead_ms(d.s, 0) < 1000;) { assert(now_s() - w < 30); __atomic_store_n(&slow, 1, __ATOMIC_RELEASE); rest(.002); }
+        int *const other = kind ? &loading : &onair_short;
+        __atomic_add_fetch(other, 1, __ATOMIC_ACQ_REL);
+        const double began = now_s(); uint32_t cue = 1;
+        for (uint64_t n = 0; built_at < 0; n++, at += 512) {
+            t = (double)n * 512 / 44100; while (now_s() - began < t) rest(.001);
+            block(&d, at); lead = lead_ms(d.s, at);
+            if (freed < 0 && (double)lead / 1000 > most[kind]) most[kind] = (double)lead / 1000;
+            cue = __atomic_load_n(&d.s->flat->ready[hot[0] / (int32_t)XZ_OC_FLAT_CHUNK], __ATOMIC_ACQUIRE);
+            if (freed < 0) assert(!cue);
+            if (freed < 0 && t > 9) { freed = t; __atomic_sub_fetch(other, 1, __ATOMIC_ACQ_REL); }
+            if (freed >= 0 && cue) built_at = t;
+            assert(t < 20);
+        }
+        if (built_at - freed < least) least = built_at - freed;
+        __atomic_store_n(&slow, 0, __ATOMIC_RELEASE); xz_oc_stream_close(d.s); free(d.pcm);
+    }
+    printf("  up to %.1f and %.1f s ahead and no cue built; the first %.2f s after the way was free\n", most[0], most[1], least);
+    assert(most[0] > 6.5 && most[1] > 6.5);
+    puts("PASS the cues wait for every other deck");
 }
 
 static void check(const char *source) {
@@ -339,6 +372,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "check")) check(argv[2]);
     else if (!strcmp(argv[1], "first")) first(argv[2]);
     else if (!strcmp(argv[1], "cues")) cues(argv[2]);
+    else if (!strcmp(argv[1], "modest")) modest(argv[2]);
     else { assert(!strcmp(argv[1], "bench")); bench(argc, argv); }
     return 0;
 }
