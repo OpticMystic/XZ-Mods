@@ -35,6 +35,12 @@
 
 #define CHUNK 65536u
 #define PATH_BYTES 512u
+/* A mounted partition is another file system than the folder above it. The tests have no mounts: a folder counts there. */
+#ifdef XZ_DEV_BRIDGE_TEST
+#define XZ_DEV_IS_MOUNT(st, above) ((st).st_ino != (above).st_ino)
+#else
+#define XZ_DEV_IS_MOUNT(st, above) ((st).st_dev != (above).st_dev)
+#endif
 #define HEADER_MS 3000u      /* a request header, from its first byte */
 #define IDLE_MS 15000u       /* between two requests of one connection */
 #define STALL_MS 10000u      /* no byte of a payload moved */
@@ -323,6 +329,23 @@ static int command_files(int client, uint32_t id) {
         }
         if (port) closedir(port);
     }
+    add(&t, "],\"sticks\":[");
+    count = 0;
+    for (int slot = 1; slot <= 2; slot++) {
+        char base[PATH_BYTES], path[PATH_BYTES + 40], mount[64];
+        struct dirent *partition;
+        struct stat port_st, st;
+        snprintf(base, sizeof base, "%s/media/usb%d", XZ_DEV_ROOT, slot);
+        DIR *port = opendir(base);
+        while (port && (partition = readdir(port))) {
+            if (!partition_name(partition->d_name)) continue;
+            snprintf(path, sizeof path, "%s/%.32s", base, partition->d_name);
+            snprintf(mount, sizeof mount, "/media/usb%d/%.32s", slot, partition->d_name);
+            if (stat(base, &port_st) || stat(path, &st) || !S_ISDIR(st.st_mode) || !XZ_DEV_IS_MOUNT(st, port_st) || !mounted(mount)) continue;
+            add(&t, "%s\"usb%d/%.32s\"", count++ ? "," : "", slot, partition->d_name);
+        }
+        if (port) closedir(port);
+    }
     add(&t, "]}");
     if (t.used >= t.size) return refuse(client, XZ_DEV_FILES, id, -EOVERFLOW, "too many recordings");
     return reply(client, XZ_DEV_FILES, id, 0, t.at, t.used);
@@ -523,9 +546,44 @@ static int library_header(const char *path) {
     return n == (ssize_t)sizeof h && !memcmp(h, "\177ELF\1\1", 6) && get16(h + 16) == 3 && get16(h + 18) == 40;
 #endif
 }
+/* The file that follows a request into part, a new file, checked against want and read back. 0, or -errno and why; 1 when the
+ * connection was lost. After an error part is gone. mount: the stick it goes to, or "". */
+static int receive(int client, const char *part, uint64_t bytes, const unsigned char want[32], const char *mount, const char **why,
+                   uint64_t *written) {
+    unsigned char sha[32], again[32];
+    struct xz_sha256_context c;
+    int rc = 0, fd = open(part, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    *written = 0;
+    if (fd < 0) { *why = "cannot create the file"; return -errno; }
+    xz_sha256_init(&c);
+    while (!rc && *written < bytes) {
+        size_t n = bytes - *written < CHUNK ? (size_t)(bytes - *written) : CHUNK, at = 0;
+        /* As in command_get: a stick someone wants back is let go. */
+        int leaving = mount[0] && !(*written & ((1u << 20) - 1)) && !mounted(mount);
+        if (leaving || move(client, bridge.buffer, n, 0, STALL_MS, 0)) { close(fd); unlink(part); return 1; }
+        xz_sha256_update(&c, bridge.buffer, n);
+        while (at < n) {
+            ssize_t w = write(fd, bridge.buffer + at, n - at);
+            if (w < 0 && errno == EINTR) continue;
+            if (w <= 0) { rc = w ? -errno : -EIO; *why = "the file could not be written"; break; }
+            at += (size_t)w;
+        }
+        *written += n;
+    }
+    if (!rc && fsync(fd)) { rc = -errno; *why = "the file could not be written"; }
+    if (close(fd) && !rc) { rc = -errno; *why = "the file could not be written"; }
+    xz_sha256_final(&c, sha);
+    if (!rc && memcmp(sha, want, sizeof sha)) { rc = -EBADMSG; *why = "the SHA-256 does not match what arrived"; }
+    uint64_t read_back = 0;
+    if (!rc && (hash_file(part, &read_back, again) || read_back != bytes || memcmp(again, sha, sizeof sha))) {
+        rc = -EIO; *why = "the file does not read back as it was sent";
+    }
+    if (rc) unlink(part);
+    return rc;
+}
 /* 1 keeps the connection, -1 closes it: after a refusal the file is still on its way. */
 static int command_put(int client, uint32_t id, uint64_t length) {
-    unsigned char head[40], sha[32], again[32];
+    unsigned char head[40];
     char part[PATH_BYTES], path[PATH_BYTES], old[PATH_BYTES];
     struct statvfs space;
     struct stat current;
@@ -549,37 +607,76 @@ static int command_put(int client, uint32_t id, uint64_t length) {
     uint64_t need = bytes + (8u << 20) + (stat(old, &current) ? 0 : (uint64_t)current.st_size);
     if (statvfs(folder, &space) || (uint64_t)space.f_bavail * space.f_frsize < need) { refuse(client, XZ_DEV_OTA_PUT, id, -ENOSPC, "not enough space"); return -1; }
     unlink(part); unlink(path);
-    int fd = open(part, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
-    if (fd < 0) { refuse(client, XZ_DEV_OTA_PUT, id, -errno, "cannot create the file"); return -1; }
-    struct xz_sha256_context c;
-    xz_sha256_init(&c);
-    rc = 0;
-    while (!rc && written < bytes) {
-        size_t n = bytes - written < CHUNK ? (size_t)(bytes - written) : CHUNK, at = 0;
-        /* As in command_get: a stick someone wants back is let go. */
-        int leaving = kind == XZ_DEV_OTA_IMAGE && !(written & ((1u << 20) - 1)) && !mounted(bridge.stick);
-        if (leaving || move(client, bridge.buffer, n, 0, STALL_MS, 0)) { close(fd); unlink(part); return -1; }
-        xz_sha256_update(&c, bridge.buffer, n);
-        while (at < n) {
-            ssize_t w = write(fd, bridge.buffer + at, n - at);
-            if (w < 0 && errno == EINTR) continue;
-            if (w <= 0) { rc = w ? -errno : -EIO; why = "the file could not be written"; break; }
-            at += (size_t)w;
-        }
-        written += n;
-    }
-    if (!rc && fsync(fd)) { rc = -errno; why = "the file could not be written"; }
-    if (close(fd) && !rc) { rc = -errno; why = "the file could not be written"; }
-    xz_sha256_final(&c, sha);
-    if (!rc && memcmp(sha, head + 8, sizeof sha)) { rc = -EBADMSG; why = "the SHA-256 does not match what arrived"; }
+    rc = receive(client, part, bytes, head + 8, kind == XZ_DEV_OTA_IMAGE ? bridge.stick : "", &why, &written);
+    if (rc > 0) return -1;
     if (!rc && kind == XZ_DEV_OTA_LIBRARY && !library_header(part)) { rc = -ENOEXEC; why = "not an ARM shared library"; }
-    if (!rc) rc = hash_file(part, &written, again);
-    if (!rc && (written != bytes || memcmp(again, sha, sizeof sha))) rc = -EIO;
-    if (rc && !why) why = "the file does not read back as it was sent";
     if (!rc && rename(part, path)) { rc = -errno; why = "the file could not be put in place"; }
     if (rc) { unlink(part); return refuse(client, XZ_DEV_OTA_PUT, id, rc, why) || written < bytes ? -1 : 1; }
-    bridge.staged[kind].valid = 1; bridge.staged[kind].bytes = bytes; memcpy(bridge.staged[kind].sha, sha, sizeof sha);
+    bridge.staged[kind].valid = 1; bridge.staged[kind].bytes = bytes; memcpy(bridge.staged[kind].sha, head + 8, 32);
     return reply(client, XZ_DEV_OTA_PUT, id, 0, NULL, 0) ? -1 : 1;
+}
+/* "usb2/sdb1/index.json" or "usb2/sdb1/0c028d37161033f9/stem-drums.s16le.pgz" -> the folder on the stick and the file in it. */
+static int stems_path(const char *name, char folder[PATH_BYTES], char path[PATH_BYTES], char mount[64]) {
+    char partition[33], set[17] = "";
+    if (strncmp(name, "usb", 3) || (name[3] != '1' && name[3] != '2') || name[4] != '/') return -EINVAL;
+    const char *slash = strchr(name + 5, '/'), *file;
+    if (!slash || slash - (name + 5) > 32) return -EINVAL;
+    memcpy(partition, name + 5, (size_t)(slash - (name + 5))); partition[slash - (name + 5)] = 0;
+    if (!partition_name(partition)) return -EINVAL;
+    file = slash + 1;
+    if (strcmp(file, "index.json")) {
+        if (strspn(file, "0123456789abcdef") != 16 || file[16] != '/') return -EINVAL;
+        memcpy(set, file, 16); set[16] = 0; file += 17;
+        size_t n = strlen(file);
+        if (!n || n > 40 || file[0] == '.') return -EINVAL;
+        for (const char *c = file; *c; c++) if (!isalnum((unsigned char)*c) && !strchr("-_.", *c)) return -EINVAL;
+    }
+    snprintf(mount, 64, "/media/usb%c/%s", name[3], partition);
+    snprintf(folder, PATH_BYTES, "%s%s/XZ_STEMS%s%s", XZ_DEV_ROOT, mount, set[0] ? "/" : "", set);
+    return snprintf(path, PATH_BYTES, "%s/%s", folder, file) < (int)PATH_BYTES - 16 ? 0 : -ENAMETOOLONG;
+}
+/* A stick is there, not only the folder it is mounted on: that one lies in the unit's RAM. */
+static int stick_mounted(const char *mount, char path[PATH_BYTES]) {
+    struct stat st, port;
+    snprintf(path, PATH_BYTES, "%s%.11s", XZ_DEV_ROOT, mount);   /* "/media/usbN" */
+    if (stat(path, &port)) return 0;
+    snprintf(path, PATH_BYTES, "%s%s", XZ_DEV_ROOT, mount);
+    return !stat(path, &st) && S_ISDIR(st.st_mode) && XZ_DEV_IS_MOUNT(st, port) && mounted(mount);
+}
+static int plain_folder(const char *path) {
+    struct stat st;
+    if (mkdir(path, 0755) && errno != EEXIST) return -errno;
+    return lstat(path, &st) || !S_ISDIR(st.st_mode) ? -ENOTDIR : 0;
+}
+static int command_stems(int client, uint32_t id, uint64_t length) {
+    unsigned char head[XZ_DEV_STEMS_NAME + 32];
+    char folder[PATH_BYTES], path[PATH_BYTES], part[PATH_BYTES + 8], up[PATH_BYTES], mount[64];
+    struct statvfs space;
+    struct stat st;
+    uint64_t written = 0;
+    const char *why = NULL;
+    if (length <= sizeof head || move(client, head, sizeof head, 0, STALL_MS, 0)) return -1;
+    uint64_t bytes = length - sizeof head;
+    int rc = head[XZ_DEV_STEMS_NAME - 1] ? -EINVAL : stems_path((char *)head, folder, path, mount), busy;
+    if (rc) why = "not a file of XZ_STEMS";
+    else if ((busy = bridge.env.busy ? bridge.env.busy(bridge.env.ctx) : -EOPNOTSUPP)) {
+        rc = -EBUSY; why = busy > 0 ? "a deck plays or MASTER REC records; its stick is needed" : "cannot tell whether a deck plays";
+    } else if (!stick_mounted(mount, up)) {
+        rc = -ENODEV; why = "no such USB stick";
+    } else if (!lstat(path, &st)) { rc = -EEXIST; why = "that file is there already; nothing was changed"; }
+    else if (statvfs(up, &space) || (uint64_t)space.f_bavail * space.f_frsize < bytes + (64u << 20)) { rc = -ENOSPC; why = "not enough space"; }
+    else {
+        snprintf(up, sizeof up, "%s%s/XZ_STEMS", XZ_DEV_ROOT, mount);
+        if ((rc = plain_folder(up)) || (rc = plain_folder(folder))) why = "cannot make the folder";
+    }
+    if (rc) { refuse(client, XZ_DEV_STEMS_PUT, id, rc, why); return -1; }
+    snprintf(part, sizeof part, "%s.part", path);
+    unlink(part);
+    rc = receive(client, part, bytes, head + XZ_DEV_STEMS_NAME, mount, &why, &written);
+    if (rc > 0) return -1;
+    if (!rc && rename(part, path)) { rc = -errno; why = "the file could not be put in place"; unlink(part); }
+    if (rc) return refuse(client, XZ_DEV_STEMS_PUT, id, rc, why) || written < bytes ? -1 : 1;
+    return reply(client, XZ_DEV_STEMS_PUT, id, 0, NULL, 0) ? -1 : 1;
 }
 static int write_script(char path[PATH_BYTES]) {
     char part[PATH_BYTES + 8];
@@ -646,6 +743,7 @@ static int payload_fits(unsigned command, uint64_t length) {
     case XZ_DEV_GET: return length && length < XZ_DEV_SMALL_MAX;
     case XZ_DEV_OTA_APPLY: return length == 40;
     case XZ_DEV_OTA_PUT: return length <= 40ull + XZ_DEV_IMAGE_MAX;
+    case XZ_DEV_STEMS_PUT: return length <= XZ_DEV_STEMS_NAME + 32ull + XZ_DEV_STEM_MAX;
     default: return 0;
     }
 }
@@ -692,6 +790,7 @@ static int serve(int client) {
             return known;
         }
         if (command == XZ_DEV_OTA_PUT) { if (command_put(client, id, length) < 0) return known; continue; }
+        if (command == XZ_DEV_STEMS_PUT) { if (command_stems(client, id, length) < 0) return known; continue; }
         if (length && move(client, payload, (size_t)length, 0, STALL_MS, 0)) return known;
         payload[length] = 0;
         int rc = -1;

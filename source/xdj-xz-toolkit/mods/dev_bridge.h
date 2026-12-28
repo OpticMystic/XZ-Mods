@@ -33,6 +33,8 @@
 #define XZ_DEV_SMALL_MAX 256u                /* payload of every command but OTA_PUT */
 #define XZ_DEV_LIBRARY_MAX (48u << 20)
 #define XZ_DEV_IMAGE_MAX (512u << 20)
+#define XZ_DEV_STEM_MAX (256u << 20)
+#define XZ_DEV_STEMS_NAME 96u
 #define XZ_DEV_HOLD_MAX_MS 3000u
 
 enum xz_dev_command {
@@ -40,10 +42,14 @@ enum xz_dev_command {
     XZ_DEV_SCREEN,          /* XZ_DEV_SCREEN_BYTES */
     XZ_DEV_OP,              /* u32 op, u32 deck, i32 args[4] (bench_keys.h, bench_adapter.h) -> i32 status, i32 args[4] */
     XZ_DEV_TAP,             /* u16 x, u16 y, u32 hold in ms */
-    XZ_DEV_FILES,           /* JSON: recordings on both USB ports */
+    XZ_DEV_FILES,           /* JSON: recordings on both USB ports, and the partitions mounted there */
     XZ_DEV_GET,             /* a name: session, mods-log, crash-log, player-log, reload-log, rec:usbN/<partition>/RECnnn.WAV or .xztel */
     XZ_DEV_OTA_PUT,         /* u32 kind, u32 0, sha256[32], then the file */
     XZ_DEV_OTA_APPLY,       /* u32 kind, u32 flags (1 even while playing or recording), sha256[32] -> JSON */
+    XZ_DEV_STEMS_PUT,       /* char name[96] (padded with zeros), sha256[32], then the file. The name is
+                               usbN/<partition>/index.json or usbN/<partition>/<set>/<file>: a new file of XZ_STEMS, the folder of
+                               raw four-stem sets, on that stick. Nothing that exists is replaced (-EEXIST), nothing else is
+                               reached, and no deck may play or record. */
 };
 enum xz_dev_ota_kind { XZ_DEV_OTA_LIBRARY = 1, XZ_DEV_OTA_IMAGE = 2 };
 #define XZ_DEV_OTA_FORCE 1u

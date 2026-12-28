@@ -48,6 +48,7 @@ network can run any code on the player.
 | `download-rec [NAME] --check` | The newest recording, or one by name; `--check` looks for faults, exit code 1 when it finds one. Newest is the highest number: the unit's clock starts again at every power-on. A `RECnnn.xztel` beside a recording comes by name only. `xz_hw_test.py` alone is enough, also as a copy in `~/.local/bin` |
 | `check-rec FILE...` | The same check on files you have |
 | `ota-reload FILE` | Uploads `libxz-mods.so` or `autoexec.bin` and restarts the player with it |
+| `stage-stems FOLDER` | Copies raw four-stem sets (a folder `XZ_STEMS`) to the stick in USB 2, or to `--stick usbN/PARTITION`. New files only: a file that is there is left alone, and so is everything outside `XZ_STEMS`. Refused while a deck plays or MASTER REC records. The player reads the index when it starts, so restart it afterwards |
 | `self-test` | Connection, wrong token refused, interface, screen, logs. Presses nothing |
 
 `--json` makes every result machine readable. Exit codes: 0 done, 1 refused or a check failed, 2 wrong use, 3 no

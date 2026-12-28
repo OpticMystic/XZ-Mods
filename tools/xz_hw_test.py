@@ -37,7 +37,7 @@ import zlib
 PORT = 46711
 VERSION = 1
 TOKEN_FIELD = 128
-STATUS, SCREEN, OP, TAP, FILES, GET, OTA_PUT, OTA_APPLY = range(1, 9)
+STATUS, SCREEN, OP, TAP, FILES, GET, OTA_PUT, OTA_APPLY, STEMS_PUT = range(1, 10)
 WIDTH, HEIGHT = 800, 480
 LIBRARY, IMAGE = 1, 2
 OP_RAW_KEY = OP_JOG = 27      # deck 4 is one key, deck 0/1 a turn of that platter (bench_keys.h)
@@ -138,7 +138,7 @@ class Bridge:
             self.close()                 # the stream is at an unknown place
             raise
         if status:
-            if command == OTA_PUT or status == -13:
+            if command in (OTA_PUT, STEMS_PUT) or status == -13:
                 self.close()
             raise Refused(status, kept.decode('utf-8', 'replace'))
         return length if sink else bytes(kept)
@@ -181,6 +181,18 @@ class Bridge:
             f.seek(0)
             self.request(OTA_PUT, struct.pack('<II', kind, 0) + sha, stream=(f, path.stat().st_size))
         return sha
+
+    def sticks(self):
+        """The partitions on the USB ports, as "usb2/sdb1"."""
+        return json.loads(self.request(FILES)).get('sticks', [])
+
+    def put_stem_file(self, name, path):
+        """A new file of XZ_STEMS: name is usbN/<partition>/index.json or usbN/<partition>/<set>/<file>."""
+        path = Path(path)
+        with path.open('rb') as f:
+            sha = hashlib.sha256(f.read()).digest()
+            f.seek(0)
+            self.request(STEMS_PUT, name.encode('ascii').ljust(96, b'\0') + sha, stream=(f, path.stat().st_size))
 
     def apply(self, kind, sha, force=False):
         return json.loads(self.request(OTA_APPLY, struct.pack('<II', kind, 1 if force else 0) + sha))
@@ -549,6 +561,40 @@ def cmd_ota_reload(bridge, args):
     return 1
 
 
+def cmd_stage_stems(bridge, args):
+    """Sets first, index.json last: until it is there the player sees none of them."""
+    root = args.folder if (args.folder / 'index.json').is_file() else args.folder / 'XZ_STEMS'
+    if not (root / 'index.json').is_file():
+        raise SystemExit(f'{args.folder} has no XZ_STEMS/index.json')
+    stick = args.stick
+    if not stick:
+        found = [s for s in bridge.sticks() if s.startswith('usb2/')]
+        if len(found) != 1:
+            raise SystemExit(f'say which stick with --stick; the unit has {", ".join(bridge.sticks()) or "none"}')
+        stick = found[0]
+    files = sorted(p for p in root.glob('[0-9a-f]*/*') if p.is_file() and not p.name.startswith('.')) + [root / 'index.json']
+    total, began = sum(p.stat().st_size for p in files), time.monotonic()
+    bridge.timeout = max(bridge.timeout, 120.0)      # the stick writes and reads back before the answer
+    bridge.close()
+    sent = there = 0
+    for path in files:
+        try:
+            bridge.put_stem_file(f'{stick}/{path.relative_to(root).as_posix()}', path)
+            sent += 1
+        except Refused as error:
+            if error.status != -17:
+                raise
+            there += 1
+            if path.name == 'index.json' and sent:
+                print(f'{stick} has an XZ_STEMS/index.json already. It was left alone, so the player does not know the sets just sent. '
+                      'Merge the two by hand.', file=sys.stderr)
+                return 1
+    show(args, {'stick': stick, 'sent': sent, 'there': there, 'bytes': total},
+         f'{sent} files sent to {stick}/XZ_STEMS, {there} were there, {total >> 20} MiB in {time.monotonic() - began:.0f} s. '
+         'The player reads the index when it starts.')
+    return 0
+
+
 def cmd_self_test(bridge, args):
     """Reads only: presses nothing, changes nothing."""
     checks = []
@@ -657,6 +703,9 @@ def parser():
     c.add_argument('--force', action='store_true', help='also while a deck plays or MASTER REC records')
     c.add_argument('--wait', type=int, default=240, metavar='S')
     c.add_argument('--any-library', action='store_true', help=argparse.SUPPRESS)
+    c = command('stage-stems', cmd_stage_stems, 'copy raw four-stem sets (a folder XZ_STEMS) to a stick in the unit; replaces nothing')
+    c.add_argument('folder', type=Path)
+    c.add_argument('--stick', help='usbN/<partition>; by default the one stick in USB 2')
     command('self-test', cmd_self_test, 'check the connection, the token, the screen and the logs; presses nothing')
     c = command('new-token', None, 'make a token on a dev stick (and turn the bridge on for units started from it)')
     c.add_argument('stick', type=Path)

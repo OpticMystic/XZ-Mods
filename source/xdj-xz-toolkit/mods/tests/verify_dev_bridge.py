@@ -625,6 +625,76 @@ class Ears(unittest.TestCase):
         self.assertEqual((r['ok'], r['rms_dbfs']), (False, None))
 
 
+class Stems(Case):
+    """Raw four-stem sets onto a stick (XZ_DEV_STEMS_PUT): new files of XZ_STEMS only."""
+    SET = '0c028d37161033f9'
+
+    def sets(self):
+        local = Path(folder) / f'sets-{self.id()}-{time.monotonic_ns()}' / 'XZ_STEMS'
+        (local / self.SET).mkdir(parents=True)
+        (local / 'index.json').write_bytes(b'{"schema":"xz-raw4-index/1"}')
+        (local / '.xz-mods.lock').write_bytes(b'0')
+        (local / self.SET / 'stem-drums.s16le.pgz').write_bytes(os.urandom(300000))
+        (local / self.SET / 'xz-raw4.json').write_bytes(b'{}')
+        return local
+
+    def put(self, b, name, data=b'data', sha=None):
+        return b.request(hw.STEMS_PUT, name.encode().ljust(96, b'\0') + (sha or hashlib.sha256(data).digest()) + data)
+
+    def test_stage(self):
+        u = self.on()
+        stick, local = u.root / STICK, self.sets()
+        with u.bridge() as b:
+            self.assertIn('usb1/sda1', b.sticks())
+        done = u.client('stage-stems', str(local), '--stick', 'usb1/sda1')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        for name in ('index.json', f'{self.SET}/stem-drums.s16le.pgz', f'{self.SET}/xz-raw4.json'):
+            self.assertEqual((stick / 'XZ_STEMS' / name).read_bytes(), (local / name).read_bytes())
+        self.assertFalse(list((stick / 'XZ_STEMS').rglob('*.part')) + list((stick / 'XZ_STEMS').rglob('.xz*')))
+        # Again: everything is there, nothing is sent, and another index is not taken for this one.
+        self.assertEqual(u.client('stage-stems', str(local), '--stick', 'usb1/sda1').returncode, 0)
+
+    def test_names(self):
+        u = self.on()
+        with u.bridge() as b:
+            for name in ('usb1/sda1/../autoexec.bin', 'usb1/sda1/x.json', 'usb1/sda1/index.json/a', 'usb3/sda1/index.json', 'usb1/../index.json',
+                         f'usb1/sda1/{self.SET}', f'usb1/sda1/{self.SET}/', f'usb1/sda1/{self.SET}/../../autoexec.bin', f'usb1/sda1/{self.SET}/.x',
+                         f'usb1/sda1/{self.SET}/a/b', 'usb1/sda1/0C028D37161033F9/a', 'usb1/sda1/CONTENTS/a', '/etc/passwd', ''):
+                self.refused(-22, self.put, b, name)
+            self.refused(-19, self.put, b, 'usb2/nostick/index.json')
+        self.assertFalse((u.root / STICK / 'XZ_STEMS').exists())
+
+    def test_never_replaces(self):
+        u = self.on()
+        stick = u.root / STICK
+        with u.bridge() as b:
+            self.put(b, 'usb1/sda1/index.json', b'first')
+            self.refused(-17, self.put, b, 'usb1/sda1/index.json', b'second')
+            self.refused(-74, self.put, b, f'usb1/sda1/{self.SET}/a.pgz', b'data', bytes(32))
+        self.assertEqual((stick / 'XZ_STEMS/index.json').read_bytes(), b'first')
+        self.assertEqual(list((stick / 'XZ_STEMS' / self.SET).iterdir()), [])
+        # A different index on the stick: the client says so instead of adding sets nothing points to.
+        done = u.client('stage-stems', str(self.sets()), '--stick', 'usb1/sda1')
+        self.assertEqual(done.returncode, 1)
+        self.assertIn(b'index.json', done.stderr)
+
+    def test_not_while_playing(self):
+        u = self.on()
+        (u.root / 'playing').touch()
+        with u.bridge() as b:
+            self.refused(-16, self.put, b, 'usb1/sda1/index.json')
+        self.assertFalse((u.root / STICK / 'XZ_STEMS').exists())
+
+    def test_links(self):
+        u = self.on()
+        elsewhere = u.root / 'elsewhere'
+        elsewhere.mkdir()
+        (u.root / STICK / 'XZ_STEMS').symlink_to(elsewhere)
+        with u.bridge() as b:
+            self.refused(-20, self.put, b, 'usb1/sda1/index.json')
+        self.assertEqual(list(elsewhere.iterdir()), [])
+
+
 class Reload(Case):
     def upload(self, u, build, fault=0, *options):
         return u.client('--json', 'ota-reload', library(build, fault), '--any-library', '--wait', 30, *options)
@@ -1116,7 +1186,11 @@ MUTANTS = {
     'hands: no release': ('dev_bridge.c', 'rc = bridge.env.touch(bridge.env.ctx, 0, 0, 0);', 'rc = 0;', 'Commands.test_tap'),
     'files: any name': ('dev_bridge.c', 'if (!partition_name(partition) || !recording_name(slash + 1)) return -EINVAL;', '', 'Commands.test_file_names'),
     'files: follows links': ('dev_bridge.c', 'int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);\n    if (fd < 0) return refuse(', 'int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);\n    if (fd < 0) return refuse(', 'Commands.test_file_names'),
-    'reload: hash not compared': ('dev_bridge.c', '!rc && memcmp(sha, head + 8, sizeof sha)', '0', 'Reload.test_nothing_restarts_on_a_bad_upload'),
+    'reload: hash not compared': ('dev_bridge.c', '!rc && memcmp(sha, want, sizeof sha)', '0', 'Reload.test_nothing_restarts_on_a_bad_upload'),
+    'stems: any name': ('dev_bridge.c', 'if (strspn(file, "0123456789abcdef") != 16 || file[16] != \'/\') return -EINVAL;', 'if (!strchr(file, \'/\')) return -EINVAL;', 'Stems.test_names'),
+    'stems: replaces files': ('dev_bridge.c', '} else if (!lstat(path, &st)) { rc = -EEXIST;', '} else if (0) { rc = -EEXIST;', 'Stems.test_never_replaces'),
+    'stems: while a deck plays': ('dev_bridge.c', 'else if ((busy = bridge.env.busy ?', 'else if (0 && (busy = bridge.env.busy ?', 'Stems.test_not_while_playing'),
+    'stems: follows a folder that is a link': ('dev_bridge.c', 'return lstat(path, &st) || !S_ISDIR(st.st_mode) ? -ENOTDIR : 0;', '(void)st; return 0;', 'Stems.test_links'),
     'reload: staged file not read again': ('dev_bridge.c', 'if (hash_file(path, &bytes, sha) || bytes != s->bytes || memcmp(sha, s->sha, sizeof sha))', 'if ((bytes = 0))', 'Reload.test_nothing_restarts_on_a_bad_upload'),
     'reload: while a deck plays': ('dev_bridge.c', 'if (busy && !(flags & XZ_DEV_OTA_FORCE))', 'if (busy > 99)', 'Reload.test_not_while_playing'),
     'reload: no health check': ('dev_bridge_reload.sh.in', '    healthy "$HEALTH_S" || return 1\n', '', 'Reload.test_library_that_never_answers'),
@@ -1250,7 +1324,7 @@ def main():
         return int(one(args.one))
     failed = []
     items = [f'unit:{kind}' for kind in SANITIZERS]
-    for case in (Off, Auth, Commands, Ears, Reload):
+    for case in (Off, Auth, Commands, Ears, Stems, Reload):
         items += [f'{case.__name__}.{name}' for name in unittest.TestLoader().getTestCaseNames(case)]
     if not args.skip_mutants:
         items += [f'mutant:{name}' for name in MUTANTS]
