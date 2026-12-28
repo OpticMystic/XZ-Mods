@@ -4909,6 +4909,9 @@ static void touch_hook_impl(void *self, const struct xz_touch_status *status, co
        that closed it, and a game keeps its own. The shell would take this press for more of that
        contact and drop it, so tell it that a new one begins. */
     if(fresh&&xz_shell_runtime_touch_begin)xz_shell_runtime_touch_begin();
+    /* The same for MODS: it never saw the release of the touch that closed it, and a track loaded since would make it
+       take its next first tap for the rest of that one. */
+    if(fresh)touch.capture=touch.opening_contact=0;
     /* A game left on the press (its on-screen exit) still owns this contact: hand it the release here, or it
        keeps the contact and swallows the next tap on the MODERN screen. */
     if(panel_contact&&!touch.visible){

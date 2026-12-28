@@ -222,6 +222,12 @@ static void touch_hand_back(void){
         contact(self,760,20,1);assert(shut());contact(self,i&1?0:760,i&1?0:20,0);assert(fake_touches==had);
         contact(self,25+46*(i&3),306,1);contact(self,0,0,0);assert(fake_touches==had+1);
     }
+    /* A track loaded while MODS is shut does not cost MODS its next first tap: CLOSE works at once, 4 times in a row. */
+    for(int i=0;i<4;i++){
+        shell_opens(-1);assert(shown());contact(self,760,20,1);assert(shut());contact(self,0,0,0);
+        fixture_generation++;pthread_mutex_lock(&ui_mutex);refresh_local();pthread_mutex_unlock(&ui_mutex);
+        shell_opens(-1);assert(shown());contact(self,760,20,1);assert(shut());contact(self,0,0,0);
+    }
     puts("PASS a touch that closes MODS keeps its contact: the shell under it never sees a tap on its MODS button");
 }
 #include "test_section_rows_runtime.h"
