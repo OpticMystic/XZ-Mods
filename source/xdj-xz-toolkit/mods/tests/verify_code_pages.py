@@ -19,7 +19,8 @@ with tempfile.TemporaryDirectory(prefix='xz-code-pages-') as folder:
                                  ('no C library', without('"/libc.", ', ''), False),
                                  ('leaves out the last page', without('last + PAGE - begin)) kept', 'last - begin)) kept'), False),
                                  ('fills every hole', without('HOLE = 16', 'HOLE = 1600'), False),
-                                 ('no heap', without('strstr(line, "[heap]")', 'strstr(line, "[none]")'), False),
+                                 ('no heap', without('UINTPTR_MAX, "[heap]"', 'UINTPTR_MAX, "[none]"'), False),
+                                 ('looks past the end of the stack', without('kept += pin_mapped(sp - 65536u, sp + 65536u, NULL)', 'kept += xz_code_pages_pin((const void *)(sp - 65536u), 131072u)'), False),
                                  ('no variables', without('part->p_memsz <= part->p_filesz', 'part->p_memsz'), False),
                                  ('pages may move', without('"1000\\n"', '"0500\\n"'), False)):
         tree = Path(folder) / name.replace(' ', '-')
@@ -30,7 +31,7 @@ with tempfile.TemporaryDirectory(prefix='xz-code-pages-') as folder:
         shutil.copy(root / 'tests/test_code_pages.c', tree / 'tests')
         subprocess.run(['gcc', '-std=gnu11', '-O2', '-g', '-Wall', '-Wextra', '-Werror', '-I' + str(root), str(tree / 'tests/test_code_pages.c'),
                         '-DXZ_CODE_PAGES_MOVES="/tmp/xz-no-such-switch"', '-pthread', '-o', str(tree / 'test')], check=True)
-        done = subprocess.run([str(tree / 'test')], capture_output=True, text=True)
+        done = subprocess.run([str(tree / 'test')], capture_output=True, text=True, cwd=tree)
         if (done.returncode == 0) != passes:
             raise SystemExit(f'{name}: {done.stdout}{done.stderr}')
         print(done.stdout.strip() or f'PASS the broken copy "{name}" fails')

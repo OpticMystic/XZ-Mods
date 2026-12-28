@@ -139,7 +139,9 @@ static int variables(struct dl_phdr_info *info, size_t size, void *context)
     }
     return 0;
 }
-static size_t pin_heap(void)
+/* Pins what lies in [from, end) of every mapping, or only of the one with this name. The kernel refuses a look at a range
+ * that is not mapped from end to end, so each mapping gets its own. */
+static size_t pin_mapped(uintptr_t from, uintptr_t end, const char *name)
 {
     char line[256];
     size_t kept = 0;
@@ -147,22 +149,27 @@ static size_t pin_heap(void)
     if (!maps) return 0;
     while (fgets(line, sizeof line, maps)) {
         char *next;
-        unsigned long from = strtoul(line, &next, 16), to = *next == '-' ? strtoul(next + 1, NULL, 16) : 0;
-        if (strstr(line, "[heap]") && to > from) kept += xz_code_pages_pin((const void *)from, to - from);
+        uintptr_t start = strtoul(line, &next, 16), stop = *next == '-' ? strtoul(next + 1, NULL, 16) : 0;
+        if (start < from) start = from;
+        if (stop > end) stop = end;
+        if (stop > start && (!name || strstr(line, name))) kept += xz_code_pages_pin((const void *)start, stop - start);
     }
     fclose(maps);
     return kept;
 }
+#ifndef XZ_CODE_PAGES_TASKS
+#define XZ_CODE_PAGES_TASKS "/proc/self/task"
+#endif
 /* The stack of stock's audio thread, where it is while the thread waits for the next 64 frames, and around it. */
 static size_t pin_audio_stack(void)
 {
     size_t kept = 0;
-    DIR *tasks = opendir("/proc/self/task");
+    DIR *tasks = opendir(XZ_CODE_PAGES_TASKS);
     if (!tasks) return 0;
     for (struct dirent *e; (e = readdir(tasks));) {
         char path[64], text[512], *at;
         FILE *f;
-        snprintf(path, sizeof path, "/proc/self/task/%.10s/stat", e->d_name);
+        snprintf(path, sizeof path, XZ_CODE_PAGES_TASKS "/%.10s/stat", e->d_name);
         if (e->d_name[0] == '.' || !(f = fopen(path, "re"))) continue;
         size_t n = fread(text, 1, sizeof text - 1, f);
         fclose(f);
@@ -170,7 +177,8 @@ static size_t pin_audio_stack(void)
         if (!strstr(text, "(JuceALSA)") || !(at = strrchr(text, ')'))) continue;
         for (unsigned field = 2; at && field < 29; field++) at = strchr(at + 1, ' '); /* 29: the stack pointer */
         unsigned long sp = at ? strtoul(at, NULL, 10) : 0;
-        if (sp > 65536u) kept += xz_code_pages_pin((const void *)(sp - 65536u), 131072u);
+        /* The thread waits close to the top of its stack: 64 KiB above it is often past the end. */
+        if (sp > 65536u) kept += pin_mapped(sp - 65536u, sp + 65536u, NULL);
     }
     closedir(tasks);
     return kept;
@@ -182,7 +190,7 @@ static void *pin(void *unused)
     for (;;) {
         size_t kept = 0;
         dl_iterate_phdr(variables, &kept);
-        size_t own = kept, heap = pin_heap(), stack = pin_audio_stack();
+        size_t own = kept, heap = pin_mapped(0, UINTPTR_MAX, "[heap]"), stack = pin_audio_stack();
         kept += heap + stack;
         if (kept > told + (4u << 20)) {
             char line[160];

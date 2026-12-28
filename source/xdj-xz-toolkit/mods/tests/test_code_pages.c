@@ -2,6 +2,7 @@
 /* code_pages.c on real page faults: once one thread has read the pages, another runs through them without a fault. */
 #undef NDEBUG
 #define _GNU_SOURCE
+#define XZ_CODE_PAGES_TASKS "tasks" /* a new kernel tells no stack pointer in the real one, the unit's 3.0 does */
 #include "../code_pages.c"
 #include <assert.h>
 #include <pthread.h>
@@ -47,6 +48,16 @@ static long locked_in_all(void)
     while (fgets(line, sizeof line, f)) if (sscanf(line, "VmLck: %ld", &kib) == 1) break;
     fclose(f);
     return kib;
+}
+static uintptr_t asleep; /* its stack pointer */
+static void *waits(void *unused) /* as stock's audio thread between two blocks: named, asleep near the top of its stack */
+{
+    char used[40000];
+    memset(used, 1, sizeof used);
+    __asm__ volatile("" : : "r"(used) : "memory");
+    __atomic_store_n(&asleep, (uintptr_t)__builtin_frame_address(0), __ATOMIC_RELEASE);
+    for (;;) pause();
+    return unused;
 }
 static char zeroes[8u << 20]; /* as the player's variables */
 int main(void)
@@ -101,6 +112,25 @@ int main(void)
     assert(xz_code_pages_pin(own, MANY * sizeof block) == (used + 1) * sizeof block && locked_kib(own, MANY * sizeof block) == 4l * (used + 1));
     assert(!munmap(own + 2000 * sizeof block, 500 * sizeof block) && xz_code_pages_pin(own, MANY * sizeof block) > 0); /* part of it is gone */
     munmap(own, MANY * sizeof block);
+    /* A stack that ends right after the thread's place, with nothing mapped above it. */
+    enum { STACK = 256 * 1024 };
+    unsigned char *room = mmap(NULL, STACK + 1048576, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    pthread_attr_t place;
+    pthread_t sleeper;
+    assert(room != MAP_FAILED && !munmap(room + STACK, 1048576) && !pthread_attr_init(&place) && !pthread_attr_setstack(&place, room, STACK));
+    assert(!pthread_create(&sleeper, &place, waits, NULL));
+    while (!__atomic_load_n(&asleep, __ATOMIC_ACQUIRE)) usleep(1000);
+    assert(!mkdir("tasks", 0700) && !mkdir("tasks/41", 0700) && !mkdir("tasks/42", 0700));
+    for (int task = 41; task <= 42; task++) {
+        char at[32];
+        snprintf(at, sizeof at, "tasks/%d/stat", task);
+        FILE *stat = fopen(at, "w");
+        assert(stat);
+        fprintf(stat, "%d (%s) S", task, task == 42 ? "JuceALSA" : "Other (1) x");
+        for (unsigned field = 4; field < 29; field++) fprintf(stat, " %u", field);
+        fprintf(stat, " %lu 0 0\n", task == 42 ? (unsigned long)asleep : (unsigned long)(uintptr_t)own);
+        fclose(stat);
+    }
     const long before = locked_in_all();
     /* The service finds the program, locks it and says so, once. */
     xz_code_pages_service();
@@ -115,8 +145,9 @@ int main(void)
     xz_code_pages_service();
     assert(strncmp(logged, "CODE PAGES", 10));
     for (unsigned i = 0; i < 200 && !strstr(logged, "MEMORY kept"); i++) usleep(10000);
-    unsigned variables_kib = 0, heap_kib = 0;
-    assert(sscanf(logged, "MEMORY kept in place for the audio thread: variables %u KiB, heap %u KiB", &variables_kib, &heap_kib) == 2);
+    unsigned variables_kib = 0, heap_kib = 0, stack_kib = 0;
+    assert(sscanf(logged, "MEMORY kept in place for the audio thread: variables %u KiB, heap %u KiB, its stack %u KiB", &variables_kib, &heap_kib, &stack_kib) == 3);
+    assert(stack_kib >= 40 && stack_kib <= 128 && locked_kib(room, STACK) >= 40);
     assert(variables_kib >= 8192 && heap_kib >= 1024 && locked_in_all() - before >= (long)(kib + variables_kib + heap_kib) - 64); /* a page at each end may count twice */
     puts("PASS code pages: read ahead by one thread and locked, no fault left for the audio thread");
     return 0;
