@@ -223,6 +223,42 @@ static void bench(int argc, char **argv) {
     }
     for (int i = 0; i < n; i++) { xz_oc_stream_close(d[i].s); free(d[i].pcm); }
 }
+/* Decks 1 and 2 play for the first time since their load and jump a moment later, again and again with a new load: the
+   playing deck's check of the alignment is then under way on the deck's own worker, or about to be. */
+static void first(const char *source) {
+    double worst = 0; static const float cut[4] = {1, 1, 1, 0}; float pcm[1024];
+    for (unsigned turn = 0; turn < 8; turn++) {
+        struct deck d[2]; int64_t at[2] = {44100 * 5, 44100 * 5}; double out[2] = {0, 0};
+        __atomic_store_n(&slow, 0, __ATOMIC_RELEASE);
+        for (int i = 0; i < 2; i++) { d[i] = (struct deck){.path = source}; open_deck(&d[i]); xz_oc_stream_position(d[i].s, (int32_t)at[i]); }
+        for (int i = 0; i < 2; i++) for (double t = now_s(); !__atomic_load_n(&d[i].s->flat, __ATOMIC_SEQ_CST) || lead_ms(d[i].s, at[i]) < 3500;) { assert(now_s() - t < 60); rest(.002); }
+        __atomic_store_n(&slow, 1, __ATOMIC_RELEASE);
+        if (getenv("NO_CHECK")) for (int i = 0; i < 2; i++) __atomic_store_n(&d[i].s->verify_wanted, 0, __ATOMIC_RELEASE);
+        const double began = now_s(), jump = .06 + .05 * turn; int jumped_yet = 0;
+        for (uint64_t n = 0; (double)n * 512 / 44100 < jump + 4; n++) {
+            const double t = (double)n * 512 / 44100; while (now_s() - began < t) rest(.001);
+            if (!jumped_yet && t >= jump) { jumped_yet = 1; at[0] = at[1] = 44100 * 85 + (int64_t)turn * 9000; }
+            for (int i = 0; i < 2; i++) {
+                memcpy(pcm, d[i].pcm + at[i] * 2, sizeof pcm); xz_oc_stream_mix4_trace(d[i].s, pcm, 512, at[i], cut, NULL); at[i] += 512;
+                if (jumped_yet && d[i].s->starved) out[i] += 512. / 44100;
+            }
+        }
+        /* Given up is not given away: once the deck plays on for a while the check is made. */
+        if (turn == 7 && !getenv("NO_CHECK")) {
+            const double calm = now_s(); __atomic_store_n(&slow, 0, __ATOMIC_RELEASE);
+            for (uint64_t n = 0; __atomic_load_n(&d[0].s->verify_wanted, __ATOMIC_ACQUIRE) || __atomic_load_n(&d[1].s->verify_wanted, __ATOMIC_ACQUIRE); n++) {
+                assert(now_s() - calm < 12); while (now_s() - calm < (double)n * 512 / 44100) rest(.001);
+                for (int i = 0; i < 2; i++) { if ((uint64_t)at[i] + 512 > d[i].frames) at[i] = 0; block(&d[i], at[i]); at[i] += 512; }
+            }
+            for (int i = 0; i < 2; i++) assert(__atomic_load_n(&d[i].s->aligned_from, __ATOMIC_ACQUIRE) == XZ_OC_ALIGNED_FILE_CHECKED);
+        }
+        for (int i = 0; i < 2; i++) { if (out[i] > worst) worst = out[i]; xz_oc_stream_close(d[i].s); free(d[i].pcm); }
+    }
+    printf("  eight loads, each with a jump 60 to 410 ms after PLAY: at most %.2f s without stems\n", worst);
+    assert(worst < .9);
+    puts("PASS the check of the alignment does not keep a deck that jumps from its stems");
+}
+
 static void check(const char *source) {
     static struct deck d; d = (struct deck){.path = source}; open_deck(&d); xz_oc_stream_position(d.s, 0);
     for (double t = now_s(); lead_ms(d.s, 0) < 3000;) { assert(now_s() - t < 60); rest(.005); }
@@ -277,6 +313,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "behind")) behind(argv[2]);
     else if (!strcmp(argv[1], "chase")) chase(argv[2]);
     else if (!strcmp(argv[1], "check")) check(argv[2]);
+    else if (!strcmp(argv[1], "first")) first(argv[2]);
     else { assert(!strcmp(argv[1], "bench")); bench(argc, argv); }
     return 0;
 }

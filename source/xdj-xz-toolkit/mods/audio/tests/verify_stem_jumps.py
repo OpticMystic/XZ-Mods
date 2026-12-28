@@ -57,6 +57,7 @@ def main():
         print(run([*prefix, root / 'test', 'turns', source], env={**environment, 'XZ_MODS_STEM_POOL_EXTENTS': '20', 'PAGE_MS': '90'}).decode(), end='')
         print(run([*prefix, root / 'test', 'behind', source], env={**environment, 'PAGE_MS': '50'}).decode(), end='')
         print(run([*prefix, root / 'test', 'chase', source], env={**environment, 'XZ_MODS_STEM_POOL_EXTENTS': '32', 'PAGE_MS': '110'}).decode(), end='')
+        print(run([*prefix, root / 'test', 'first', source], env={**environment, 'XZ_MODS_STEM_POOL_EXTENTS': '16', 'PAGE_MS': '130'}).decode(), end='')
         print(run([*prefix, root / 'test', 'check', source], env={**environment, 'XZ_MODS_STEM_POOL_EXTENTS': '8'}).decode(), end='')
 
 

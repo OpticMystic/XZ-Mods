@@ -256,6 +256,9 @@ struct xz_oc_stream {
     int turn; uint32_t turn_ms; /* worker only: holds one of onair_turns; since when it waits for one */
     int out_flag; uint32_t out_ms; /* worker only: counted in onair_out; since when the playhead's part is not built */
     int urgent_flag; /* worker only: counted in stems_urgent */
+    /* Worker only: the playing deck's check runs, and gives way when the deck has no stems (check_gives_way). When the deck last
+       jumped, for taking it up again. */
+    int checking; uint32_t jump_ms;
     uint32_t check_wait_ms; /* worker only: when a full check capture began to wait for the store (check_waits) */
     /* Pages of stem files found damaged (single << 16 | page), under damaged_lock. */
     uint32_t damaged[32]; unsigned damaged_count;
@@ -384,6 +387,8 @@ static int single_read(struct xz_oc_stream *s,unsigned single,struct xz_oc_file 
     }
     return 0;
 }
+/* Worker, inside the check of the alignment: the deck has jumped to a place without stems, so its worker is needed there. */
+static int check_gives_way(struct xz_oc_stream *s);
 /* A raw set's full mix: its four stems added up, which is the track it was made from, sample for sample. */
 static int raw_reference(struct xz_oc_stream *s,int64_t first,size_t frames,float *output){
     int16_t raw[2048];
@@ -392,6 +397,7 @@ static int raw_reference(struct xz_oc_stream *s,int64_t first,size_t frames,floa
         size_t n=frames-offset;if(n>1024)n=1024;
         int32_t sum[2048]={0};
         for(unsigned r=0;r<4;r++){
+            if(check_gives_way(s))return 1; /* asked for every 1024 frames of a stem: a page at most */
             int got=xz_oc_read(&s->assets.role[r],first+(int64_t)offset,n,raw);
             if(got)return got;
             for(size_t i=0;i<n*2;i++)sum[i]+=raw[i];
@@ -409,6 +415,7 @@ static int prepared_read(struct xz_oc_stream *s,unsigned mask,int64_t first,size
     int16_t raw[4096];
     for(size_t offset=0;offset<frames;){
         size_t n=frames-offset;if(n>2048)n=2048;
+        if(check_gives_way(s))return 1;
         int got=single<0?xz_oc_read(file,first+(int64_t)offset,n,raw):single_read(s,(unsigned)single,file,first+(int64_t)offset,n,raw,NULL);
         if(got)return got; /* 1: a live page is not published yet */
         for(size_t i=0;i<n*2;i++)output[offset*2+i]=raw[i]/32768.0f;
@@ -663,6 +670,12 @@ static void need_take(struct xz_oc_stream *s){
     if(ok!=s->minus_ok)__atomic_store_n(&s->minus_ok,ok,__ATOMIC_RELEASE);
     const uint32_t word=__atomic_load_n(&s->need_word,__ATOMIC_ACQUIRE);
     flat->need=(struct xz_oc_need){word&255u?(uint8_t)word:flat->all,ok?(uint8_t)(word>>8):0,(uint8_t)(word>>16)};
+}
+static int check_gives_way(struct xz_oc_stream *s){
+    if(!s->checking||!s->flat||s->flat_failed)return 0;
+    const int64_t at=__atomic_load_n(&s->desired,__ATOMIC_ACQUIRE);
+    need_take(s);
+    return at>=0&&(uint64_t)at<s->flat->frames&&!xz_oc_flat_covers_for(s->flat,at,1,&s->flat->need);
 }
 /* Worker, after alignment: the store asks the pool for room, slides its bubble after the playhead, builds a chunk. */
 static int flat_service(struct xz_oc_stream *s){
@@ -1465,7 +1478,10 @@ static int align_estimate_within(struct xz_oc_stream *s,const struct deck_captur
     size_t raw_count=(size_t)ceil((double)native_count*stem_rate(s)/s->rate)+3;
     float *raw=malloc(raw_count*2*sizeof(float));float *reference=malloc(native_count*2*sizeof(float));
     if(!raw||!reference){free(raw);free(reference);return -1;}
-    int read=prepared_read(s,0,raw_first,raw_count,raw);
+    /* A search near the expected place reads what it looks at, and leaves the rest silent. */
+    size_t from=0,count=raw_count;
+    if(reach<SEARCH&&stem_rate(s)==s->rate){from=(size_t)(SEARCH-reach-4);count=raw_count-2*from;memset(raw,0,raw_count*2*sizeof(float));}
+    int read=prepared_read(s,0,raw_first+(int64_t)from,count,raw+from*2);
     __atomic_add_fetch(&s->diag_estimates,1,__ATOMIC_RELAXED);
     if(read==XZ_OC_DAMAGED){free(raw);free(reference);*score_out=0;return 0;} /* no estimate at this place; another will do */
     if(read){free(raw);free(reference);if(read>0){*missing=1;__atomic_add_fetch(&s->diag_missing,1,__ATOMIC_RELAXED);}return read<0?-1:0;} /* a live full mix that is not there yet: try again later */
@@ -1662,12 +1678,15 @@ static void flat_retire(struct xz_oc_stream *s){
 static int file_check(struct xz_oc_stream *s){
     if(!__atomic_load_n(&s->verify_wanted,__ATOMIC_ACQUIRE)||__atomic_load_n(&s->verify_state,__ATOMIC_ACQUIRE)!=2)return 0;
     double offset=0,scale=1,score=0;int missing=0,got=0;
+    s->checking=1;
     /* Where the stems start with the track, that place is looked at first: a hundredth of the search. */
     if(fabs(s->offset)<=FILE_REACH/2){
         got=align_estimate_within(s,&s->verify,FILE_REACH,&offset,&scale,&score,&missing);
         if(got>0&&fabs(offset-s->offset)>0.25)got=0;
     }
     if(!got&&!missing)got=align_estimate(s,&s->verify,&offset,&scale,&score,&missing);
+    s->checking=0;
+    if(missing&&!s->live)return 0; /* given up for the deck's stems: the same capture again, when check_waits says so */
     char line[200];int again=0;
     if(got>0){
         double diff=offset-s->offset;
@@ -1704,9 +1723,11 @@ static int check_waits(struct xz_oc_stream *s){
     if(!__atomic_load_n(&s->verify_wanted,__ATOMIC_ACQUIRE)||__atomic_load_n(&s->verify_state,__ATOMIC_ACQUIRE)!=2){
         s->check_wait_ms=0;return 0;
     }
+    uint32_t now=worker_ms();
     const struct xz_oc_flat *flat=!s->flat_failed&&!s->flat_released&&!s->flat_yielding?s->flat:NULL;
     if(!flat)return 0;
-    uint32_t now=worker_ms();
+    /* Not in the seconds after a jump: the deck may well jump again. */
+    if(s->jump_ms&&(uint32_t)(now-s->jump_ms)<3000u)return 1;
     if(!s->check_wait_ms)s->check_wait_ms=now?now:1u;
     const int long_enough=(uint32_t)(now-s->check_wait_ms)>=8000u;
     int64_t desired=__atomic_load_n(&s->desired,__ATOMIC_ACQUIRE);
@@ -1874,7 +1895,10 @@ static void *stream_worker(void *context){
         int on_air_short=0,on_air_critical=0,on_air_out=0,second_ahead=0,turn_waits=0,lead_now=0,page_ahead=0;
         {
             int64_t desired=__atomic_load_n(&s->desired,__ATOMIC_ACQUIRE);uint32_t now=worker_ms();
-            if(desired!=s->moved_at){s->moved_at=desired;s->moved_ms=now?now:1u;}
+            if(desired!=s->moved_at){
+                if(s->moved_ms&&pos_jumped(s->moved_at,desired))s->jump_ms=now?now:1u;
+                s->moved_at=desired;s->moved_ms=now?now:1u;
+            }
             const struct xz_oc_flat *flat=aligned&&!s->flat_failed&&!s->flat_released?s->flat:NULL;
             if(flat&&desired>=0&&s->moved_ms&&(uint32_t)(now-s->moved_ms)<500u){
                 int reverse=__atomic_load_n(&s->reverse,__ATOMIC_RELAXED);
