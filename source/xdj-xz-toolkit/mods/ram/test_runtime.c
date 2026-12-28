@@ -492,7 +492,7 @@ int main(int argc, char **argv)
         snprintf(test_path,sizeof(test_path),"/tmp/xz-ram-again-%ld",(long)getpid());
         memset(fixture,0x5a,sizeof(fixture));assert(!xz_ram_start());fixture_write(65536);
         xz_ram_free_sampler(no_memory);uint32_t first=xz_ram_track_refusals();
-        player[0][0xe77]=1;bind_deck(0);wait_state(0,XZ_RAM_ERROR);
+        bind_deck(0);pthread_mutex_lock(&mutex);player[0][0xe77]=1;xz_wake_set(&changed);pthread_mutex_unlock(&mutex);wait_state(0,XZ_RAM_ERROR);
         for(int i=0;i<4000&&xz_ram_track_refusals()-first<2u;i++)usleep(1000);
         if(xz_ram_track_refusals()-first<2u){fprintf(stderr,"FAIL a refused copy of DECK 1 is never asked for again\n");assert(0);}
         xz_ram_free_sampler(NULL);

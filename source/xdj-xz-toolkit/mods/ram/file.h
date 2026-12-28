@@ -6,7 +6,6 @@
 #include "../audio/stem_media.h"
 struct xz_ram_file {
     int fd;
-    const unsigned char *mapping;
     uint32_t bytes;
     struct xz_media_identity identity;
     struct xz_ram_ticket ticket;

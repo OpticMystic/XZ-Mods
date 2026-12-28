@@ -2,12 +2,21 @@
 #define _GNU_SOURCE
 #define _FILE_OFFSET_BITS 64
 #include "file.h"
-#include "lowzone.h"
+#include <errno.h>
 #include <fcntl.h>
 #include <stdlib.h>
-#include <sys/mman.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
+static int keep(void *context, uint32_t offset, const void *bytes, uint32_t count) {
+    const struct xz_ram_file *f = context;
+    for (uint32_t done = 0; done < count;) {
+        ssize_t n;
+        do { n = pwrite(f->fd, (const char *)bytes + done, count - done, (off_t)offset + done); } while (n < 0 && errno == EINTR);
+        if (n <= 0) return -1;
+        done += (uint32_t)n;
+    }
+    return 0;
+}
 /* The stems hold the memory this copy did not get: they give some back when they see it (budget.h). */
 static enum xz_ram_reason no_room(enum xz_ram_reason reason) { xz_ram_track_refused(); return reason; }
 enum xz_ram_reason xz_ram_file_prepare(struct xz_ram_file *f, int source,
@@ -28,20 +37,20 @@ enum xz_ram_reason xz_ram_file_prepare(struct xz_ram_file *f, int source,
     if (f->fd < 0) return XZ_RAM_PIN_FAILED;
     unlink(name);
     if (fcntl(f->fd, F_SETFD, FD_CLOEXEC) || posix_fallocate(f->fd, 0, f->bytes)) return no_room(XZ_RAM_PIN_FAILED);
-    void *map = xz_lowzone_mmap(f->bytes, PROT_READ | PROT_WRITE, MAP_SHARED, f->fd, 0);
-    if (map == MAP_FAILED) return no_room(XZ_RAM_PIN_FAILED);
-#if defined(__arm__) && defined(__linux__)
-    if (!xz_lowzone_contains(map)) { munmap(map, f->bytes); return no_room(XZ_RAM_PIN_FAILED); }
-#endif
-    f->mapping = map;
-    if (xz_lowzone_mlock(map, f->bytes)) return no_room(XZ_RAM_PIN_FAILED);
-    if (xz_ram_copy_all(map, f->bytes, copy) || copy->cancelled(copy->context)) return XZ_RAM_INTERRUPTED;
+    /* Filled through the descriptor, as the deck reads it: no mapping. A mapping took one unbroken stretch of the
+     * address zone (lowzone.h), up to 64 MiB, and with the stems of four decks in the zone there often was none: the
+     * copy was refused until the stems had left the right neighbours. The unit has no swap, so the pages of a RAM-disk
+     * file stay in RAM without a lock. */
+    unsigned char *buffer = malloc(XZ_RAM_COPY_PIECE);
+    if (!buffer) return XZ_RAM_PIN_FAILED;
+    int failed = xz_ram_copy_keep(f->bytes, copy, buffer, keep, f);
+    free(buffer);
+    if (failed || copy->cancelled(copy->context)) return XZ_RAM_INTERRUPTED;
     if (!xz_media_identify(source, &after) || !xz_media_same(&before, &after)) return XZ_RAM_SOURCE_CHANGED;
-    if (mprotect(map, f->bytes, PROT_READ) || !xz_media_identify(f->fd, &f->identity)) return XZ_RAM_PIN_FAILED;
+    if (!xz_media_identify(f->fd, &f->identity)) return XZ_RAM_PIN_FAILED;
     return XZ_RAM_OK;
 }
 void xz_ram_file_dispose(struct xz_ram_file *f) {
-    if (f->mapping) xz_lowzone_release((void *)f->mapping, f->bytes);
     /* Emptied before it is closed, a complete copy too: on the unit a deleted /dev/shm file can outlive its last
        descriptor (ram/pin.c), and up to 64 MiB a track stayed in RAM with it. The caller's reader is closed, or back on
        the stick, by now (ram/extra.c). */

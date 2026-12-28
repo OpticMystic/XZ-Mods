@@ -19,7 +19,7 @@
 #define XZ_LOWZONE_CEILING 0x26000000u
 #define XZ_LOWZONE_STEP 0x00100000u
 /* Stem stores stay below this line. The 112 MiB above it are for what a deck needs first: the RAM copies of the
- * loaded tracks (about 12 MiB each for compressed files, 128 MiB at most together) and the stream buffers. */
+ * tracks of DECKS 1/2 (up to 64 MiB each; those of DECKS 3/4 are not mapped, ram/file.c) and the stream buffers. */
 #define XZ_LOWZONE_STORE_CEILING (XZ_LOWZONE_CEILING - 0x07000000u)
 static inline int xz_lowzone_contains(const void *address) {
     return (uintptr_t)address >= XZ_LOWZONE_FLOOR && (uintptr_t)address < XZ_LOWZONE_CEILING;

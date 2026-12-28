@@ -26,11 +26,10 @@ static uint32_t missing_from(const unsigned char *have, uint32_t pieces, uint32_
     return pieces;
 }
 
-int xz_ram_copy_all(unsigned char *destination, uint32_t bytes,
-                    const struct xz_ram_copy *copy)
+static int copy_pieces(unsigned char *destination, uint32_t bytes, const struct xz_ram_copy *copy, unsigned char *buffer,
+                       int (*keep)(void *, uint32_t, const void *, uint32_t), void *keep_context)
 {
-    if (!destination || !bytes || bytes > XZ_RAM_TRACK_LIMIT || !copy ||
-        !copy->read || !copy->cancelled) return -1;
+    if (!bytes || bytes > XZ_RAM_TRACK_LIMIT || !copy || !copy->read || !copy->cancelled) return -1;
     unsigned char have[XZ_RAM_TRACK_LIMIT / XZ_RAM_COPY_PIECE / 8u];
     memset(have, 0, sizeof(have));
     uint32_t pieces = bytes / XZ_RAM_COPY_PIECE + (bytes % XZ_RAM_COPY_PIECE != 0), next = 0, copied = 0;
@@ -55,8 +54,9 @@ int xz_ram_copy_all(unsigned char *destination, uint32_t bytes,
         if (paused && xz_ram_copy_pause) { xz_ram_copy_pause(0); paused = 0; }
         uint32_t offset = piece * XZ_RAM_COPY_PIECE, end = bytes - offset > XZ_RAM_COPY_PIECE ? offset + XZ_RAM_COPY_PIECE : bytes;
         while (offset < end) {
-            int read = copy->read(copy->context, offset, destination + offset, end - offset);
+            int read = copy->read(copy->context, offset, destination ? destination + offset : buffer, end - offset);
             if (read <= 0 || (uint32_t)read > end - offset) return -1;
+            if (!destination && keep(keep_context, offset, buffer, (uint32_t)read)) return -1;
             offset += (uint32_t)read; copied += (uint32_t)read;
             if (copy->progress) copy->progress(copy->context, copied);
             if (offset < end && copy->cancelled(copy->context)) return -2;
@@ -66,6 +66,15 @@ int xz_ram_copy_all(unsigned char *destination, uint32_t bytes,
     }
     if (paused && xz_ram_copy_pause) xz_ram_copy_pause(0);
     return copy->cancelled(copy->context) ? -2 : 0;
+}
+int xz_ram_copy_all(unsigned char *destination, uint32_t bytes, const struct xz_ram_copy *copy)
+{
+    return destination ? copy_pieces(destination, bytes, copy, NULL, NULL, NULL) : -1;
+}
+int xz_ram_copy_keep(uint32_t bytes, const struct xz_ram_copy *copy, unsigned char *buffer,
+                     int (*keep)(void *, uint32_t, const void *, uint32_t), void *keep_context)
+{
+    return buffer && keep ? copy_pieces(NULL, bytes, copy, buffer, keep, keep_context) : -1;
 }
 
 size_t xz_ram_read(const unsigned char *data, uint32_t bytes, int64_t *position,
