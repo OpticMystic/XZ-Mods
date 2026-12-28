@@ -11,7 +11,7 @@ parser.add_argument('--firmware', type=Path)
 args = parser.parse_args()
 text = (root / 'stock_thread.c').read_text(encoding='utf-8')
 words = [(int(a, 16), int(w, 16)) for a, w in re.findall(r'\{(0x[0-9a-f]{6})u, (0x[0-9a-f]{8})u\}', text)]
-assert len(words) == 7, len(words)
+assert len(words) == 8, len(words)
 if args.firmware:
     data = args.firmware.read_bytes()
     headers, count = struct.unpack_from('<I', data, 28)[0], struct.unpack_from('<H', data, 44)[0]
@@ -35,6 +35,8 @@ BROKEN = {
     'a larger stack is tried': ('smaller[i] >= had || ', ''),
     'the attributes are lost': ('attributes = *asked; ', 'pthread_attr_init(&attributes); '),
     'a failure is reported as a thread': ('return result->stack ? 0 : result->first_error;', 'return 0;'),
+    'a stack below the least': ('smaller[i] < least || ', ''),
+    'any thread may get the smallest': ('entry == JUCE_ENTRY ? MIB / 4 : MIB', 'MIB / 4'),
     'goes on after another refusal': ('if (result->last_error != EAGAIN && result->last_error != ENOMEM) break;', ''),
 }
 with tempfile.TemporaryDirectory(prefix='xz-stock-thread-') as folder:

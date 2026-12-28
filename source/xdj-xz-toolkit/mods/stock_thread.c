@@ -18,17 +18,23 @@
  *
  * The player has 2 GiB of address space, and with four loaded decks and stems there is not always a free piece of
  * 8 MiB, while RAM is left. The player's threads use little stack: its largest fixed frame outside the debug console
- * is 8 KiB (0x297ed8), and most are below 1 KiB.
+ * is 8 KiB (0x297ed8), and most are below 1 KiB. Measured on a unit after playing every format on four decks: the
+ * threads juce starts for a load (Player, PcmReader, PageBufferedInputStream) had touched less than 20 KiB of stack,
+ * some of the player's other threads up to 804 KiB.
  *
  * So the player's import of pthread_create is changed, not its code: the first attempt is the player's own. Only when it
- * is refused with EAGAIN or ENOMEM, the same thread is created with a smaller stack, and everything else as asked. */
+ * is refused with EAGAIN or ENOMEM, the same thread is created with a smaller stack, and everything else as asked:
+ * 2 MiB or 1 MiB for any thread, less only for a thread of juce. */
 #define MIB ((size_t)1u << 20)
 static const size_t smaller[] = {2 * MIB, MIB, MIB / 2, MIB / 4}; /* glibc 2.13 takes the static TLS from the same piece */
 #define SIZES (sizeof smaller / sizeof smaller[0])
 #define DEFAULT_STACK (8 * MIB) /* the unit's RLIMIT_STACK */
+#define JUCE_ENTRY 0x35acdcu      /* what juce_createThread starts every juce::Thread with */
+
+size_t xz126_stock_thread_least(uint32_t entry) { return entry == JUCE_ENTRY ? MIB / 4 : MIB; }
 
 int xz_stock_thread_create(xz_thread_make_fn make, pthread_t *thread, const pthread_attr_t *asked, void *(*entry)(void *),
-                           void *argument, struct xz_stock_thread_result *result)
+                           void *argument, size_t least, struct xz_stock_thread_result *result)
 {
     struct xz_stock_thread_result none;
     if (!result) result = &none;
@@ -40,7 +46,7 @@ int xz_stock_thread_create(xz_thread_make_fn make, pthread_t *thread, const pthr
     if (asked) { attributes = *asked; if (pthread_attr_getstacksize(asked, &had)) return result->first_error; }
     else if (pthread_attr_init(&attributes)) return result->first_error;
     for (unsigned i = 0; i < SIZES; i++) {
-        if (smaller[i] >= had || pthread_attr_setstacksize(&attributes, smaller[i])) continue;
+        if (smaller[i] >= had || smaller[i] < least || pthread_attr_setstacksize(&attributes, smaller[i])) continue;
         result->last_error = make(thread, &attributes, entry, argument);
         if (!result->last_error) { result->stack = smaller[i]; break; }
         if (result->last_error != EAGAIN && result->last_error != ENOMEM) break;
@@ -56,6 +62,7 @@ int xz126_stock_thread_check(xz126_thread_read_fn read, void *context)
         {0x00fb90u, 0xe28fc604u}, {0x00fb94u, 0xe28ccaa6u}, {0x00fb98u, 0xe5bcf0c0u}, /* add ip; add ip; ldr pc, [ip, #...]! */
         {0x35a8f4u, 0xe1a01004u}, {0x35a904u, 0xebf2d4a1u}, /* juce_createThread: no attributes; the call */
         {0x35a908u, 0xe1500004u}, {0x35a90cu, 0x11a00004u}, /* a failure becomes handle 0 */
+        {0x35a928u, 0x0035acdcu},                           /* the entry of its threads */
     };
     uint32_t word;
     for (unsigned i = 0; i < sizeof guards / sizeof guards[0]; i++)
@@ -79,7 +86,7 @@ static int runtime_read(void *context, uint32_t address, void *out, size_t n)
 static int import_create(pthread_t *thread, const pthread_attr_t *asked, void *(*entry)(void *), void *argument)
 {
     struct xz_stock_thread_result result;
-    int error = xz_stock_thread_create(pthread_create, thread, asked, entry, argument, &result);
+    int error = xz_stock_thread_create(pthread_create, thread, asked, entry, argument, xz126_stock_thread_least((uint32_t)(uintptr_t)entry), &result);
     if (!result.first_error) return 0;
     uint32_t from = (uint32_t)(uintptr_t)__builtin_return_address(0);
     __atomic_add_fetch(result.stack ? &made_smaller : &refused, 1u, __ATOMIC_RELAXED);

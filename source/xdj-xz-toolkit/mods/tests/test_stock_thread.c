@@ -17,6 +17,7 @@ static int read_flash(void *context, uint32_t address, void *out, size_t n)
 static size_t room, tried[8];
 static unsigned tries;
 static int refuse_with = EAGAIN, refuse_later, detached_seen;
+static size_t least = MIB / 4;
 static int make(pthread_t *thread, const pthread_attr_t *asked, void *(*entry)(void *), void *argument)
 {
     size_t stack = DEFAULT_STACK;
@@ -43,7 +44,7 @@ static struct xz_stock_thread_result create(size_t space, const pthread_attr_t *
     void *back = NULL;
     room = space; tries = 0;
     int before = __atomic_load_n(&ran, __ATOMIC_SEQ_CST);
-    *error = xz_stock_thread_create(make, &thread, asked, entry, &ran, &r);
+    *error = xz_stock_thread_create(make, &thread, asked, entry, &ran, least, &r);
     if (!*error && join) {
         assert(!pthread_join(thread, &back) && back == &ran && __atomic_load_n(&ran, __ATOMIC_SEQ_CST) == before + 1);
     }
@@ -61,6 +62,14 @@ int main(int argc, char **argv)
     assert(!error && r.stack == MIB / 4 && tries == 5 && tried[1] == 2 * MIB && tried[2] == MIB && tried[3] == MIB / 2 && tried[4] == MIB / 4);
     r = create(100 * 1024, NULL, &error, 0); /* nothing fits: the player gets its own error */
     assert(error == EAGAIN && r.first_error == EAGAIN && r.last_error == EAGAIN && !r.stack && tries == 5);
+    /* Only a thread of juce may get less than 1 MiB: others of the player were seen to use 804 KiB. */
+    assert(xz126_stock_thread_least(0x35acdcu) == MIB / 4 && xz126_stock_thread_least(0x35ace0u) == MIB && xz126_stock_thread_least(0) == MIB);
+    least = MIB;
+    r = create(600 * 1024, NULL, &error, 0);
+    assert(error == EAGAIN && !r.stack && tries == 3 && tried[2] == MIB);
+    r = create(MIB, NULL, &error, 1);
+    assert(!error && r.stack == MIB);
+    least = MIB / 4;
     refuse_later = EINVAL; /* a smaller stack refused for another reason: no further attempt */
     r = create(100 * 1024, NULL, &error, 0);
     assert(error == EAGAIN && r.last_error == EINVAL && !r.stack && tries == 2);
@@ -88,7 +97,7 @@ int main(int argc, char **argv)
     assert(f);
     while (words < 16 && fscanf(f, "%x %x", &flash[words].address, &flash[words].word) == 2) words++;
     fclose(f);
-    assert(words == 7 && !xz126_stock_thread_check(read_flash, NULL));
+    assert(words == 8 && !xz126_stock_thread_check(read_flash, NULL));
     for (unsigned i = 0; i < words; i++) {
         flash[i].word ^= 1;
         assert(xz126_stock_thread_check(read_flash, NULL) == -1);
