@@ -357,11 +357,11 @@ static int prepared_read(struct xz_oc_stream *s,unsigned mask,int64_t first,size
     if(!mask&&raw_set(s))return raw_reference(s,first,frames,output);
     struct xz_oc_file *file=mask?xz_oc_mix_file(&s->assets,mask):&s->assets.reference;
     if(!file)return -1;
-    const unsigned single=mask==1?0:mask==2?1:mask==4?2:3;
+    const int single=mask==1?0:mask==2?1:mask==4?2:mask==8?3:-1; /* below 0: a full mix, which is not a stem to leave silent */
     int16_t raw[4096];
     for(size_t offset=0;offset<frames;){
         size_t n=frames-offset;if(n>2048)n=2048;
-        int got=mask?single_read(s,single,file,first+(int64_t)offset,n,raw):xz_oc_read(file,first+(int64_t)offset,n,raw);
+        int got=single<0?xz_oc_read(file,first+(int64_t)offset,n,raw):single_read(s,(unsigned)single,file,first+(int64_t)offset,n,raw);
         if(got)return got; /* 1: a live page is not published yet */
         for(size_t i=0;i<n*2;i++)output[offset*2+i]=raw[i]/32768.0f;
         offset+=n;

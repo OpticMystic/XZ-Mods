@@ -6,13 +6,14 @@
      reads SOURCE DECK.s16 STEMS deck12|deck34    a read of the stick that fails once, and one that is wrong once: exact
      pulled SOURCE DECK.s16 STEMS deck12|deck34   every read fails: the stems end and the deck plays its track
      lines-up SOURCE DECK.s16 STEMS AT deck12|deck34   the deck stands at frame AT when its set opens
+     full-mix SOURCE DECK.s16 PAGE deck12    an OverCue set whose full mix has a damaged page: its stems do not mind, and the
+                                      page is not taken for a stem's
      never SOURCE DECK.s16 deck34     a set that cannot be lined up ends; it is not "loading" for ever */
 #ifdef NDEBUG
 #error these checks are assertions
 #endif
 #define _GNU_SOURCE
-#include "../overcue.h"
-#include "../stem_media.h"
+#include "../overcue_stream.c"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,7 +23,7 @@
 enum { DRUMS, INST, VOCAL, BASS };
 static const char *const stem_name[4] = {"drums", "inst", "vocal", "bass"};
 static int16_t *deck, *stem[4];
-static size_t frames, stem_frames;
+static size_t frames, stem_length;
 static int bad_stem = -1; static int64_t bad_page;
 /* The stick: page reads (over 16 KiB) from the call `fail_from` on, `fail_count` of them, come back short or changed. */
 static int page_reads, fail_from = -1, fail_count, fail_changed;
@@ -72,7 +73,7 @@ static int whole(struct xz_oc_stream *s) { /* 1 built, 0 the stems ended or did 
 }
 static float clamp(float v) { return v > 1 ? 1 : v < -1 ? -1 : v; }
 static int32_t part(unsigned r, int64_t at, unsigned c) {
-    if (at < 0 || (size_t)at >= stem_frames || ((int)r == bad_stem && at / PAGE == bad_page)) return 0;
+    if (at < 0 || (size_t)at >= stem_length || ((int)r == bad_stem && at / PAGE == bad_page)) return 0;
     return stem[r][at * 2 + c];
 }
 /* The whole track without `muted`, every sample; returns the frames checked. */
@@ -97,8 +98,8 @@ int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0); assert(argc > 4);
     const char *mode = argv[1], *source = argv[2]; const int owned = !strcmp(argv[argc - 1], "deck34");
     deck = load(argv[3], &frames);
-    if (strcmp(mode, "never")) for (unsigned r = 0; r < 4; r++) {
-        char path[4096]; snprintf(path, sizeof path, "%s/%s.s16", argv[4], stem_name[r]); stem[r] = load(path, &stem_frames);
+    if (strcmp(mode, "never") && strcmp(mode, "full-mix")) for (unsigned r = 0; r < 4; r++) {
+        char path[4096]; snprintf(path, sizeof path, "%s/%s.s16", argv[4], stem_name[r]); stem[r] = load(path, &stem_length);
     }
     struct xz_oc_stream *s;
     if (!strcmp(mode, "damaged")) {
@@ -132,6 +133,21 @@ int main(int argc, char **argv) {
         s = open_deck(source, owned, (int32_t)atol(argv[5]));
         assert(whole(s) && (double)status(s).aligned_offset == 0);
         printf("PASS lined up with the deck at frame %s of %zu, %zu frames exact\n", argv[5], frames, play(s, DRUMS));
+    } else if (!strcmp(mode, "full-mix")) {
+        const int64_t page = atoll(argv[4]); static float pcm[2048 * 2]; static int16_t raw[2048 * 2];
+        s = open_deck(source, owned, 0); assert(whole(s) && s->assets.roles != 4);
+        assert(xz_oc_read(&s->assets.reference, page * PAGE, 2048, raw) == XZ_OC_DAMAGED);
+        assert(prepared_read(s, 7, page * PAGE, 2048, pcm) == XZ_OC_DAMAGED && prepared_read(s, 0, page * PAGE, 2048, pcm) == XZ_OC_DAMAGED);
+        assert(!s->damaged_count && status(s).state != XZ_OC_ERROR && !prepared_read(s, 7, (page - 2) * PAGE, 2048, pcm));
+        /* No levels ask for a full mix: a plan names one stem at a time. */
+        const unsigned count = s->role_count;
+        for (unsigned four = 0; four < 2; four++) for (unsigned code = 0; code < 625; code++) {
+            const float at[5] = {0, .25f, .5f, 1, 2}, level[4] = {at[code % 5], at[code / 5 % 5], at[code / 25 % 5], at[code / 125]};
+            struct xz_oc_plan plan; s->role_count = four ? 4 : 3; assert(!stream_plan(s, level, &plan));
+            for (unsigned i = 0; i < 3; i++) assert(!(plan.mask[i] & (plan.mask[i] - 1u)) && plan.mask[i] < (four ? 16u : 8u));
+        }
+        s->role_count = count;
+        puts("PASS a damaged page of a full mix is no stem's, and no plan reads a full mix");
     } else {
         assert(!strcmp(mode, "never")); s = open_deck(source, owned, 0);
         int i = 0; for (; i < 2000 && status(s).state != XZ_OC_ERROR; i++) nap(5);

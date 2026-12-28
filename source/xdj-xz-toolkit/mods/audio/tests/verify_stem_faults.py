@@ -19,7 +19,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parents[1] / 'tests')]
 import raw4_fixture as raw4  # noqa: E402
 from verify_raw4 import FLAGS, SOURCES, SUPPRESSED, noise, run, write  # noqa: E402
-from verify_extra_stems import write_wav  # noqa: E402
+from verify_extra_stems import bundle as overcue_bundle, write_wav  # noqa: E402
 
 RATE = 44100
 
@@ -36,7 +36,7 @@ def track(root, pcm, stems=None):
 
 def spoil(root, stem, page):
     """Other bytes in one 8 KiB block of a page, as the stick stores them now and then; sizes and tables stay."""
-    file = root / f'XZ_STEMS/00112233445566aa/stem-{stem}.s16le.pgz'
+    file = next(root.glob(f'*S*/**/stem*-{stem}.s16le.pgz'))
     data = bytearray(file.read_bytes())
     entry = 24 + 48 * page
     offset, size = int.from_bytes(data[entry:entry + 8], 'big'), int.from_bytes(data[entry + 8:entry + 12], 'big')
@@ -61,6 +61,13 @@ def make(root):
         for deck in ('deck12', 'deck34'):
             cases[f'damaged page {page} of {stem}: {deck}'] = ('damaged', folder / 'Contents/a/full.wav', folder / 'deck.s16', folder, stem,
                                                                page, deck)
+    folder = root / 'overcue'
+    three = [noise(seed, RATE * 14, 3) for seed in (5, 6, 7)]
+    overcue_bundle(folder, three)
+    write_deck = (folder / 'Contents/a/full.wav').read_bytes()[44:]
+    (folder / 'deck.s16').write_bytes(write_deck)
+    spoil(folder, 'full-mix', 15)
+    cases['damaged page of an OverCue full mix'] = 'full-mix', folder / 'Contents/a/full.wav', folder / 'deck.s16', 15, 'deck12'
     for frames in (6000, RATE // 2, RATE + 1500):
         folder = root / f'short-{frames}'
         source = track(folder, noise(2, frames))
@@ -83,7 +90,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='xz-stem-faults-') as name:
         root = Path(name)
         sanitize = [f'-fsanitize={args.sanitizer}', '-fno-sanitize-recover=all'] if args.sanitizer else []
-        sources = [HERE / 'test_stem_faults.c' if path.name == 'test_raw4.c' else path for path in SOURCES]
+        sources = [HERE / 'test_stem_faults.c' if path.name == 'test_raw4.c' else path for path in SOURCES if path.name != 'overcue_stream.c']
         run([*shlex.split(args.cc), *FLAGS, '-O1', *sanitize, *sources, '-Wl,--wrap=fread', '-pthread', '-lm', '-o', root / 'test'])
         (root / 'suppressed').write_text(SUPPRESSED)
         cases = {title: case for title, case in make(root).items() if not args.only or args.only in title}
