@@ -7,7 +7,8 @@ from pathlib import Path
 root = Path(__file__).resolve().parents[1]
 text = (root / 'xz_log_file.h').read_text(encoding='utf-8')
 BROKEN = {
-    'never moved': ('(void)rename(path, older);', ''),
+    'never moved': ('&& !rename(path, older)) {', '&& 0) {'),
+    'the new file is left to the next caller': ('O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0666);\n                    if (begun', 'O_WRONLY | O_APPEND | O_CLOEXEC, 0666);\n                    if (begun'),
     'never looks at the size': ('>= look_every) {', '== 0xfffffffeu) {'),
     'a real-time caller moves it': ('else if (!may_move || may_move()) {', 'else {'),
 }

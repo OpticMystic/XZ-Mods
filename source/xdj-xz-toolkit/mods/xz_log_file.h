@@ -45,7 +45,12 @@ static inline void xz_log_append(const char *path, const char *older, uint32_t l
                 /* Another thread may have moved it already: then this moves the short new file over the long one. The
                    size of the path, not of this descriptor, decides. */
                 struct stat named;
-                if (!stat(path, &named) && named.st_size >= 0 && (uint64_t)named.st_size >= limit) (void)rename(path, older);
+                if (!stat(path, &named) && named.st_size >= 0 && (uint64_t)named.st_size >= limit && !rename(path, older)) {
+                    /* Begin the new file here, so that a real-time caller finds it and need not create it. A line
+                       another thread is writing just now goes to the file it has open, which is the older one now. */
+                    int begun = open(path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0666);
+                    if (begun >= 0) close(begun);
+                }
                 __atomic_store_n(written, 0u, __ATOMIC_RELAXED);
             }
         }

@@ -61,7 +61,7 @@ int main(int argc, char **argv)
     assert(size_of(path) > 2 * (long)LIMIT);
     allowed = 1;
     say("0 3400 the one that may with an end");
-    assert(size_of(path) == 0 || size_of(path) < (long)LIMIT);
+    assert(!access(path, F_OK) && size_of(path) == 0); /* moved, and the new file is there already for the next caller */
     assert(size_of(older) > 2 * (long)LIMIT);
     /* A line longer than the distance between two looks counts as one look. */
     char *huge = malloc(3 * LOOK);
