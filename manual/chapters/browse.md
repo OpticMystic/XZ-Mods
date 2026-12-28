@@ -376,7 +376,7 @@ modern:r5-browse-absent-usb2 BROWSE on a USB that has been removed: no old rows 
 
 ## INFO {modern}
 
-Press [[INFO]] on the play screen, or tap the INFO icon in the top bar, to see everything about a loaded track.
+Press [[INFO]] on the play screen, or tap the INFO icon in the top bar, to see everything about a loaded track. Decks 3 and 4 show the same fields as decks 1 and 2, as long as the USB they were loaded from is connected. Their stars can be read here, not changed.
 
 ```figure modern:info-deck1-full INFO {modern}
 INFO for deck 1's track.

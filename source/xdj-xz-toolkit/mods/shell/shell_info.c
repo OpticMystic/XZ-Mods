@@ -41,6 +41,17 @@ void xz_shell_info_player(struct xz_shell_info_track *t,const struct xz_shell_de
  }
 }
 
+void xz_shell_info_library(struct xz_shell_info_track *t,const struct xz_shell_info_track *l) {
+ if(!t->loaded)return;
+ uint64_t more=l->known&~t->known;
+#define TAKE(f,m) if((more>>XZ_SHELL_I_##f)&1u){t->m=l->m;t->known|=XZ_SHELL_KNOWN(XZ_SHELL_I_##f);}
+ TAKE(TRACK_ID,track_id)TAKE(TITLE,title)TAKE(ARTIST,artist)TAKE(ALBUM,album)TAKE(GENRE,genre)TAKE(LABEL,label)
+ TAKE(KEY,key)TAKE(BPM,bpm_x100)TAKE(DURATION,duration_ms)TAKE(BITRATE,bitrate_kbps)TAKE(RATING,rating)TAKE(COLOR,color)
+ TAKE(COMMENT,comment)TAKE(DATE_ADDED,date_added)TAKE(FILE_NAME,file_name)TAKE(SOURCE,source)
+#undef TAKE
+ t->links=l->links;t->artist_id=l->artist_id;t->album_id=l->album_id;t->genre_id=l->genre_id;t->key_id=l->key_id;
+}
+
 struct xz_shell_rect xz_shell_info_rect(enum xz_shell_info_region r, int i) {
  switch(r){
  case XZ_SHELL_INFO_R_TAB:

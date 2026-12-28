@@ -1247,12 +1247,8 @@ static void fill_browse(struct xz_shlib *lib) {
   browse.playlists=refs[browse_source].list;browse.playlist_count=refs[browse_source].n;browse.known|=BF(PLAYLISTS);
  }
 }
-static void fill_extra_info(void) {
- for(int d=XZ_SHELL_NATIVE_DECKS;d<XZ_SHELL_INFO_DECKS;d++){
-  if(model.deck_count==XZ_SHELL_DECKS)xz_shell_info_player(&info_model.deck[d],&model.deck[d]);
-  else memset(&info_model.deck[d],0,sizeof info_model.deck[d]);
- }
-}
+static void fill_extra_info(void); /* DECK 3 and 4, beside extra_refresh_locked */
+static int extra_library_slot(int i);
 static void fill_info(void) {
  memset(&info_model,0,sizeof info_model);
  for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++){
@@ -3722,12 +3718,17 @@ static void browse_action(int32_t value, int op) {
  }
  list_rebuild(ls);
 }
+/* The library an INFO link opens: the stick of the shown deck's track (its ids are that stick's), the browsed one for the
+   list's track. -1: that stick is gone. */
+static int info_library_slot(int deck) {
+ if(deck<0)return browse_source;
+ return deck<XZ_SHELL_NATIVE_DECKS?deck_library_slot(deck,&loaded[deck]):extra_library_slot(deck-XZ_SHELL_NATIVE_DECKS);
+}
 static void info_jump(const struct xz_shell_action *a) {
  static const struct { int field; enum xz_shell_browse_category category; } map[]={
   {XZ_SHELL_I_ARTIST,XZ_SHELL_CAT_ARTIST},{XZ_SHELL_I_ALBUM,XZ_SHELL_CAT_ALBUM},{XZ_SHELL_I_GENRE,XZ_SHELL_CAT_GENRE},
   {XZ_SHELL_I_KEY,XZ_SHELL_CAT_KEY},{XZ_SHELL_I_BPM,XZ_SHELL_CAT_BPM}};
- int slot=browse_source;
- if(a->deck>=0&&a->deck<XZ_SHELL_NATIVE_DECKS)slot=deck_library_slot(a->deck,&loaded[a->deck]);
+ int slot=info_library_slot(a->deck);
  if(slot<0||!usb[slot].lib){refuse();return;}
  for(size_t i=0;i<sizeof map/sizeof *map;i++)if(map[i].field==a->id){
   browse_source=slot;
@@ -4326,6 +4327,24 @@ static void live_note_locked(void) {
   model.deck[d].known|=K(LIVE_NOTE);
  }
 }
+/* The library slot DECK 3 or 4's track came from, or -1. A deck plays on from RAM after its stick left: the stick in that
+   slot now has other tracks under the same ids. */
+static int extra_library_slot(int i) {
+ int slot=extra.deck[i].source-1;
+ return extra.route_up&&extra.deck[i].loaded&&slot>=0&&slot<XZ_SHMEDIA_SLOTS&&usb[slot].lib&&extra.deck[i].track_id&&
+  extra.deck[i].timeline.media_generation==usb[slot].generation?slot:-1;
+}
+static void fill_extra_info(void) {
+ for(int d=XZ_SHELL_NATIVE_DECKS;d<XZ_SHELL_INFO_DECKS;d++){
+  struct xz_shell_info_track *t=&info_model.deck[d],row;
+  if(model.deck_count!=XZ_SHELL_DECKS){memset(t,0,sizeof *t);continue;}
+  xz_shell_info_player(t,&model.deck[d]);
+  int slot=extra_library_slot(d-XZ_SHELL_NATIVE_DECKS);
+  if(slot<0||!xz_shlib_info(usb[slot].lib,extra.deck[d-XZ_SHELL_NATIVE_DECKS].track_id,slot_physical(slot)?XZ_SHELL_SRC_USB2:XZ_SHELL_SRC_USB1,&row))continue;
+  if(!(model.capabilities&XZ_SHELL_CAP_BROWSE))row.links=0;
+  xz_shell_info_library(t,&row); /* stock's rating edit is for DECK 1 and 2: rating_writable stays 0 */
+ }
+}
 static void extra_refresh_locked(uint32_t now) {
     struct xz_extra_route_status route_status={0};
     if(xz_extra_decks_route_status)route_status=xz_extra_decks_route_status();
@@ -4360,10 +4379,8 @@ static void extra_refresh_locked(uint32_t now) {
  for(int i=0;i<XZ_EXTRA_DECKS;i++){
   struct xz_shell_deck *ed=&model.deck[XZ_SHELL_NATIVE_DECKS+i];
   ed->artwork=NULL;ed->artwork_side=0;ed->known&=~K(ARTWORK);
-  int slot=extra.deck[i].source-1;
-  /* A deck plays on from RAM after its stick left: the stick in that slot now has other tracks under the same ids. */
-  if(extra.route_up&&extra.deck[i].loaded&&slot>=0&&slot<XZ_SHMEDIA_SLOTS&&usb[slot].lib&&extra.deck[i].track_id&&usb[slot].root[0]&&
-     extra.deck[i].timeline.media_generation==usb[slot].generation){
+  int slot=extra_library_slot(i);
+  if(slot>=0&&usb[slot].root[0]){
    const struct xz_shlib_track *trk=xz_shlib_track(usb[slot].lib,extra.deck[i].track_id);
    if(trk&&trk->artwork_path){
     int side=0;

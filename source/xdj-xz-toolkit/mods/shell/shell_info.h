@@ -67,6 +67,10 @@ struct xz_shell_info_model {
 /* Read-only INFO from the confirmed player fields. No catalog identity or writable rating
    is inferred from a title; unavailable metadata retains a clear known bit. */
 void xz_shell_info_player(struct xz_shell_info_track *, const struct xz_shell_deck *);
+/* The same track's row in its stick's library, for what the player does not carry: COMMENT, album, genre, label, file,
+   rating, colour, bitrate, date and the catalog links. What the player reports stays. The caller has checked that the
+   row is this track (its id, on the media it was loaded from). A deck without a track is left alone. */
+void xz_shell_info_library(struct xz_shell_info_track *, const struct xz_shell_info_track *library);
 
 /* Actions this screen adds to enum xz_shell_action_kind (struct xz_shell_action fields):
    INFO_JUMP   deck = the shown track's deck, or -1 for the highlighted track;
