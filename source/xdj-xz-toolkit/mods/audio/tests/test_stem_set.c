@@ -21,7 +21,7 @@ static struct source { char path[1024]; int16_t *pcm, *stem[4]; size_t frames; }
 static unsigned source_count;
 static char root[160]; /* XZ_UR_POINT holds it */
 static _Atomic int stop_round, stops_asked, stops_answered;
-static _Atomic unsigned loads, jumps, blocks, exact, silent, plain, waiting, unloads;
+static _Atomic unsigned loads, jumps, blocks, exact, silent, plain, waiting, between, unloads;
 static void nap_ms(unsigned ms) { struct timespec t = {ms / 1000, (long)(ms % 1000) * 1000000L}; nanosleep(&t, NULL); }
 
 /* ---- the stick stops: both stem engines are asked, and each request is answered once ---- */
@@ -41,9 +41,11 @@ static uint32_t dice(uint32_t *x) { *x ^= *x << 13; *x ^= *x >> 17; return *x ^=
 static float clamp(float v) { return v > 1 ? 1 : v < -1 ? -1 : v; }
 
 /* What a block may be: the stems at these levels; the track itself; where the part is not decoded, the share every stem has
-   (nothing, with a stem muted); or, on decks 1/2, the mix heard last, while the part the new levels need is not decoded
-   (overcue.h: a pending selection keeps the current mix) - for ten seconds at most. Levels have been in force for a block. */
-struct heard { float level[4]; double since; };
+   (nothing, with a stem muted); or, on decks 1/2, the mix before, while the part the new levels need is not decoded
+   (overcue.h: a pending selection keeps the current mix) - for ten seconds at most. That mix is the one compared last, or
+   one asked for since: `asked` has a bit for each set of mutes. Levels have been in force for a block. */
+struct heard { unsigned asked, last; double since; };
+static unsigned set_of(const float level[4]) { return (level[0] != 0) | (level[1] != 0) << 1 | (level[2] != 0) << 2 | (level[3] != 0) << 3; }
 static int is_mix(const struct source *t, const float *pcm, int64_t at, const float level[4]) {
     for (int i = 0; i < 1024; i++) {
         int32_t sum = 0;
@@ -60,13 +62,17 @@ static void check(int deck, const struct source *t, const float *pcm, int64_t at
         is_track &= pcm[i] == track; is_silent &= pcm[i] == track * least;
     }
     blocks++;
-    if (is_mix(t, pcm, at, level)) { exact++; memcpy(heard->level, level, sizeof heard->level); heard->since = 0; return; }
+    if (is_mix(t, pcm, at, level)) { exact++; heard->last = set_of(level); heard->asked = 1u << heard->last; heard->since = 0; return; }
     if (is_track || is_silent) { if (is_track) plain++; else silent++; heard->since = 0; return; }
     if (!heard->since) heard->since = now_s();
-    if (deck < 2 && is_mix(t, pcm, at, heard->level) && now_s() - heard->since < 10) { waiting++; return; }
-    fprintf(stderr, "%s frame %lld, deck %d: neither its stems at %g %g %g %g nor the track, nor at %g %g %g %g for %.1f s\n", t->path, (long long)at, deck + 1,
+    for (unsigned set = 0; set < 16 && deck < 2 && now_s() - heard->since < 10; set++) {
+        const float before[4] = {(float)(set & 1u), (float)(set >> 1 & 1u), (float)(set >> 2 & 1u), (float)(set >> 3)};
+        if (!(heard->asked >> set & 1u) || !is_mix(t, pcm, at, before)) continue;
+        waiting++; between += set != heard->last; return;
+    }
+    fprintf(stderr, "%s frame %lld, deck %d: neither its stems at %g %g %g %g nor the track, nor a mix asked for since (%x) for %.1f s\n", t->path, (long long)at, deck + 1,
             (double)level[0], (double)level[1], (double)level[2], (double)level[3],
-            (double)heard->level[0], (double)heard->level[1], (double)heard->level[2], (double)heard->level[3], now_s() - heard->since);
+            heard->asked, now_s() - heard->since);
     abort();
 }
 /* One block as the deck plays it. */
@@ -100,7 +106,7 @@ static void *play(void *context) {
         }
         loads++;
         for (unsigned r = 0; r < 4; r++) level[r] = 1;
-        struct heard heard = {{1, 1, 1, 1}, 0};
+        struct heard heard = {1u << 15, 15, 0};
         const unsigned most = dice(&me->seed) % 4 ? 500 + dice(&me->seed) % 2000 : 1 + dice(&me->seed) % 8; /* one load in four is replaced at once */
         int64_t at = 0; int back = 0, settled = 0;
         for (unsigned n = 0; n < most && !stop_round; n++) {
@@ -109,6 +115,7 @@ static void *play(void *context) {
             if (what < 4 && t->frames > 2048) { at = (int64_t)(dice(&me->seed) % (t->frames - 1024)); back = 0; jumps++; }
             else if (what < 6) back = !back;
             else if (what < 14) level[dice(&me->seed) & 3u] = (float)(dice(&me->seed) & 1u);
+            heard.asked |= 1u << set_of(level);
             if (at < 0) { at = 0; back = 0; }
             if ((size_t)at + 512 > t->frames) at = 0;
             settled = memcmp(before, level, sizeof level) ? 0 : settled + 1;
@@ -196,8 +203,8 @@ int main(int argc, char **argv) {
         if (rounds > 1) assert(now.descriptors == first.descriptors && now.threads == first.threads && now.heap <= first.heap + (512u << 10));
     }
     xz_extra_stems_stop(); xz_audio_stop();
-    printf("PASS %u rounds in %.0f s: %u loads, %u unloads, %u jumps, %d stick stops, at most %u extents; %u blocks compared, %u their stems, %u the track, %u held, %u the mix before; no growth\n",
-           rounds, now_s() - began, loads, unloads, jumps, (int)stops_asked, most, blocks, exact, plain, silent, waiting);
+    printf("PASS %u rounds in %.0f s: %u loads, %u unloads, %u jumps, %d stick stops, at most %u extents; %u blocks compared, %u their stems, %u the track, %u held, %u the mix before (%u of them one never compared); no growth\n",
+           rounds, now_s() - began, loads, unloads, jumps, (int)stops_asked, most, blocks, exact, plain, silent, waiting, between);
     assert(exact > blocks / 4 && loads > 4 * rounds);
     for (unsigned i = 0; i < source_count; i++) { free(sources[i].pcm); for (unsigned r = 0; r < 4; r++) free(sources[i].stem[r]); }
     return 0;
