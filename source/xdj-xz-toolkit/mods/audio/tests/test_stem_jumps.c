@@ -3,6 +3,7 @@
    costs PAGE_MS on one of two worker cores, as on the unit.
      aim                              the store alone: a chunk the playhead leaves before it can be built is not built first
      turns SOURCE DECK.s16            a deck with seconds ahead stands back for one that has just jumped
+     behind SOURCE                    another deck is worse off all the time: a deck still never runs out
      bench SECONDS EVERY_S:deck12|deck34:TRACK...   up to four decks play and jump; how long their stems are away
                                       (STICK_MBS, 10; PAGE_MS, 12) */
 #ifdef NDEBUG
@@ -131,6 +132,34 @@ static void turns(const char *source) {
     puts("PASS the deck that jumped builds first");
 }
 
+/* Another deck that never gets three seconds ahead (critical), or that never gets its stems at all (out), is counted
+   the whole time. This one stands back for it only while it has three seconds itself, or one. */
+static void behind(const char *source) {
+    static const char *const what[2] = {"three seconds", "any stems"};
+    for (int kind = 0; kind < 2; kind++) {
+        struct deck d = {.path = source, .owned = 1}; int64_t at = 0; uint64_t least = UINT64_MAX, most = 0;
+        open_deck(&d); xz_oc_stream_position(d.s, 0);
+        __atomic_store_n(&slow, 1, __ATOMIC_RELEASE);
+        __atomic_add_fetch(&onair_critical, 1, __ATOMIC_RELAXED); if (kind) __atomic_add_fetch(&onair_out, 1, __ATOMIC_RELAXED);
+        /* Playing from the first block: at its cue point it would stand back for a deck in need (cue_short). */
+        double began = 0;
+        for (double t = now_s(); !__atomic_load_n(&d.s->flat, __ATOMIC_SEQ_CST) || !lead_ms(d.s, at);) { assert(now_s() - t < 30); block(&d, at); at += 64; rest(.004); }
+        began = now_s(); const uint32_t misses = __atomic_load_n(&d.s->misses, __ATOMIC_RELAXED);
+        for (uint64_t n = 0; n < 44100u * 14u / 512u; n++, at += 512) {
+            while (now_s() - began < (double)n * 512 / 44100) rest(.001);
+            block(&d, at);
+            uint64_t lead = lead_ms(d.s, at); if (n > 44100u * 4u / 512u && lead < least) least = lead;
+            if (lead > most) most = lead;
+        }
+        assert(__atomic_load_n(&d.s->misses, __ATOMIC_RELAXED) - misses < 60 && least >= (kind ? 400 : 1500) && most < 12000);
+        printf("  a deck beside one that never has %s: %.1f to %.1f s ahead, never out\n", what[kind], (double)least / 1000, (double)most / 1000);
+        __atomic_sub_fetch(&onair_critical, 1, __ATOMIC_RELAXED); if (kind) __atomic_sub_fetch(&onair_out, 1, __ATOMIC_RELAXED);
+        __atomic_store_n(&slow, 0, __ATOMIC_RELEASE);
+        xz_oc_stream_close(d.s); free(d.pcm);
+    }
+    puts("PASS nobody waits for ever for a deck that is worse off");
+}
+
 /* ---- bench ---- */
 static double length_s;
 static void *play(void *context) {
@@ -185,6 +214,7 @@ int main(int argc, char **argv) {
     sem_init(&cores, 0, 2);
     if (!strcmp(argv[1], "aim")) aim();
     else if (!strcmp(argv[1], "turns")) turns(argv[2]);
+    else if (!strcmp(argv[1], "behind")) behind(argv[2]);
     else { assert(!strcmp(argv[1], "bench")); bench(argc, argv); }
     return 0;
 }
