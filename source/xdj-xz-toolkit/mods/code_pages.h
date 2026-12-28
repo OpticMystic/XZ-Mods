@@ -4,8 +4,15 @@
 #include <stddef.h>
 #include <stdint.h>
 /* Maps the program code that stock's audio thread runs before it runs it, so that the first call of a function never
- * takes a page fault there. See code_pages.c. Call about once a second from one normal-priority thread; it works once. */
+ * takes a page fault there, and keeps it in memory. See code_pages.c. Call about once a second from one normal-priority thread; it works once. */
 void xz_code_pages_service(void);
-/* Host-testable part: reads one byte of every page of [from, from + bytes). Returns the page faults this took. */
+/* ---- Host-testable parts ---- */
+/* Reads one byte of every page of [from, from + bytes). Returns the page faults this took. */
 long xz_code_pages_ready(const void *from, size_t bytes);
+/* Keeps every page of [from, from + bytes) in memory. 0, or the last error number. */
+int xz_code_pages_lock(const void *from, size_t bytes);
+/* Is this loaded object one whose code or data stock's audio thread uses? */
+int xz_code_pages_library(const char *path);
+/* Tells the kernel, through this file, not to move pages about. 0, or -1. */
+int xz_code_pages_stay(const char *path);
 #endif

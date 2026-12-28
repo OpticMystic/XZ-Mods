@@ -1,5 +1,5 @@
 """The audio thread takes no page fault on code it runs for the first time (code_pages.c). Host test on real page faults;
-a copy that skips most pages must fail.
+copies that skip pages, lock nothing or leave out a library must fail.
 
   python tests/verify_code_pages.py"""
 import shutil, subprocess, tempfile
@@ -9,15 +9,23 @@ text = (root / 'code_pages.c').read_text(encoding='utf-8')
 step = 'i += PAGE - ('
 assert text.count(step) == 1
 with tempfile.TemporaryDirectory(prefix='xz-code-pages-') as folder:
-    for name, source, passes in (('good', text, True), ('skips', text.replace(step, 'i += 64u * PAGE - ('), False)):
-        tree = Path(folder) / name
+    def without(old, new):
+        assert text.count(old) == 1, old
+        return text.replace(old, new)
+
+    for name, source, passes in (('good', text, True), ('skips', without(step, 'i += 64u * PAGE - ('), False),
+                                 ('locks nothing', without('if (mlock((const void *)at,', 'if (0 && mlock((const void *)at,'), False),
+                                 ('the service locks nothing', without('(failed = xz_code_pages_lock(from, part->p_filesz))', '(failed = 0)'), False),
+                                 ('no C library', without('"/libc.", ', ''), False),
+                                 ('pages may move', without('"1000\\n"', '"0500\\n"'), False)):
+        tree = Path(folder) / name.replace(' ', '-')
         (tree / 'tests').mkdir(parents=True)
         (tree / 'code_pages.c').write_text(source, encoding='utf-8')
         for file in ('code_pages.h', 'runtime.h'):
             shutil.copy(root / file, tree / file)
         shutil.copy(root / 'tests/test_code_pages.c', tree / 'tests')
         subprocess.run(['gcc', '-std=gnu11', '-O2', '-g', '-Wall', '-Wextra', '-Werror', '-I' + str(root), str(tree / 'tests/test_code_pages.c'),
-                        '-pthread', '-o', str(tree / 'test')], check=True)
+                        '-DXZ_CODE_PAGES_MOVES="/tmp/xz-no-such-switch"', '-pthread', '-o', str(tree / 'test')], check=True)
         done = subprocess.run([str(tree / 'test')], capture_output=True, text=True)
         if (done.returncode == 0) != passes:
             raise SystemExit(f'{name}: {done.stdout}{done.stderr}')

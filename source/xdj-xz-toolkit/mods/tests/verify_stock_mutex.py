@@ -10,7 +10,7 @@ parser.add_argument('--firmware', type=Path)
 args = parser.parse_args()
 text = (root / 'stock_mutex.c').read_text(encoding='utf-8')
 words = [(int(a, 16), int(w, 16)) for a, w in re.findall(r'\{(0x[0-9a-f]{6})u, (0xe[0-9a-f]{7})u\}', text)]
-assert len(words) == 11, len(words)
+assert len(words) == 12, len(words)
 if args.firmware:
     data = args.firmware.read_bytes()
     headers, count = struct.unpack_from('<I', data, 28)[0], struct.unpack_from('<H', data, 44)[0]
@@ -25,6 +25,7 @@ if args.firmware:
 BROKEN = {
     'nothing lends': ('!pthread_mutexattr_setprotocol(&lending, PTHREAD_PRIO_INHERIT)', '!pthread_mutexattr_setprotocol(&lending, PTHREAD_PRIO_NONE)'),
     'every mutex lends': ('from != makers[i].call + 4u', '0'),
+    'the event does not lend': ('    {0x357b44u, 0xebf2db8eu},', '    {0x357b48u, 0xebf2db8eu},'),
     'the type is lost': ('(lending = *asked, 0)', 'pthread_mutexattr_init(&lending)'),
 }
 with tempfile.TemporaryDirectory(prefix='xz-stock-mutex-') as folder:

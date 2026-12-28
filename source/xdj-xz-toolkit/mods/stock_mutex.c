@@ -15,7 +15,13 @@
  * A mutex with priority inheritance lends the waiter's priority to the holder, so the wait is as long as the few
  * instructions under the lock. The mods' own mutexes are all of that kind (xz_mutex.h). Here the player's are created so,
  * where its audio engine creates them and in juce::CriticalSection, which later versions of JUCE create the same way.
- * All of these are locked and unlocked by the same thread. Mutexes that belong to a condition variable are left alone.
+ * All of these are locked and unlocked by the same thread.
+ *
+ * juce::WaitableEvent's mutex goes with a condition variable. The audio thread takes it to wake the recorder, 230 times a
+ * second, and the recorder's writer (RR 46) holds it for a moment around each wait. Seen on 2026-12-28, 178 s into a
+ * recording: the writer had lost its core with that mutex, and the audio thread waited 22 ms. glibc 2.13 on ARM allows
+ * both kinds with a condition variable: it wakes the waiters instead of moving them to the mutex. Other mutexes that
+ * belong to a condition variable are left alone.
  * The player's import slot for pthread_mutex_init is changed, not its code; the type of each mutex stays. */
 static const struct { uint32_t call, word; } makers[] = {
     {0x027298u, 0xebff9db9u},  /* common::BeatPosition */
@@ -24,6 +30,7 @@ static const struct { uint32_t call, word; } makers[] = {
     {0x074b54u, 0xebfe678au},  /* playengine::Tempo */
     {0x080e7cu, 0xebfe36c0u}, {0x080e88u, 0xebfe36bdu}, {0x080e94u, 0xebfe36bau}, /* playengine::BeatPosMgr */
     {0x357ad0u, 0xebf2dbabu},  /* juce::CriticalSection, recursive */
+    {0x357b44u, 0xebf2db8eu},  /* juce::WaitableEvent */
 };
 #define MAKERS (sizeof makers / sizeof makers[0])
 #define IMPORT_INIT 0x4b5654u /* what the player's calls of pthread_mutex_init go through */
