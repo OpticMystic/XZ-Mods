@@ -764,6 +764,7 @@ static void sync_trail(const struct xz_extra_decks *s,const uint32_t beats[XZ_EX
    Within one output generation of a playing deck that is audio the mixer did not get. */
 #include "late_trail.h"
 #include "core_use.h"
+#include "xz_thread.h"
 extern struct xz_late_trail xz_extra_late_trail[XZ_EXTRA_DECKS];
 extern struct xz_late_trail xz_usb_late_trail;
 extern struct xz_turn_trail xz_extra_turn_trail[XZ_EXTRA_DECKS];
@@ -1118,7 +1119,7 @@ int xz_extra_decks_start(void) {
  __atomic_store_n(&route.quit, 0, __ATOMIC_RELEASE);
  __atomic_store_n(&route.published, 0, __ATOMIC_RELEASE);
  route_events_init();
- if (pthread_create(&route.thread, NULL, connector, NULL)) {
+ if (XZ_THREAD_CREATE(&route.thread, connector, NULL)) {
   route_events_close();
   xz_cues_worker_stop();
   xz_xp_destroy(p); stems_stop(); ram_stop();

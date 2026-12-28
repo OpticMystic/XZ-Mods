@@ -15,6 +15,7 @@
 #include "../usb_probe.h"
 #include "../xz_spawn.h"
 #include "../recorder_state.h"
+#include "../xz_thread.h"
 #pragma weak xz_recorder_state
 static pthread_mutex_t mutex=XZ_MUTEX_INITIALIZER;
 static struct xz_update_model state={.status="CHECK FOR NETWORK UPDATES"};
@@ -64,7 +65,7 @@ void xz_update_request(int operation) {
         else if(operation&&xz_recorder_state&&xz_recorder_state(&recorder)==0&&recorder.recording){
             state.phase=XZ_UPDATE_ERROR;snprintf(state.status,sizeof(state.status),"STOP MASTER REC FIRST: NOTHING DOWNLOADED");}
         else {pthread_t thread;state.phase=XZ_UPDATE_WORKING;snprintf(state.status,sizeof(state.status),"%s",operation==1?"DOWNLOADING AND VERIFYING UPDATE":operation==2?"SELECTING PREVIOUS VERIFIED VERSION":"FINDING SIGNED UPDATE SERVER");
-            if(pthread_create(&thread,NULL,run,(void *)(uintptr_t)operation)==0)pthread_detach(thread);else state.phase=XZ_UPDATE_ERROR;
+            if(XZ_THREAD_CREATE(&thread,run,(void *)(uintptr_t)operation)==0)pthread_detach(thread);else state.phase=XZ_UPDATE_ERROR;
         }
     }
     pthread_mutex_unlock(&mutex);

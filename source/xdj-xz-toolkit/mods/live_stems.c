@@ -9,6 +9,7 @@ extern uint32_t xz_audio_live_stem_wave_delivered(int) __attribute__((weak)); /*
 #include "clock_compat.h"
 #include "xz_mutex.h"
 #include "ram/lowzone.h"
+#include "xz_thread.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -698,7 +699,7 @@ static int start_locked(int automatic_mode)
  memset(&known_server, 0, sizeof known_server);
  pthread_mutex_unlock(&state_mutex);
  __atomic_store_n(&running, 1, __ATOMIC_RELEASE);
- if (pthread_create(&service, NULL, service_main, NULL)) {
+ if (XZ_THREAD_CREATE(&service, service_main, NULL)) {
   __atomic_store_n(&running, 0, __ATOMIC_RELEASE);
   switch_on = 0;
   say("the service thread could not be created; live stems stay off");

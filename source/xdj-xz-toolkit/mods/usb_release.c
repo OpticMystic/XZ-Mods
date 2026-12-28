@@ -382,6 +382,7 @@ int xz_ur_eject(const struct xz_ur_env *e, int slot, const char *stick, xz_ur_no
 #include "runtime.h"
 #include "xz_mutex.h"
 #include "clock_compat.h"
+#include "xz_thread.h"
 #include <dirent.h>
 #include <fcntl.h>
 #include <linux/loop.h>
@@ -654,7 +655,7 @@ static void reap_enqueue(int slot, const char *stick, int from_stock) {
  pthread_mutex_unlock(&reap_lock);
  if (need_thread) {
   pthread_t t;
-  if (!pthread_create(&t, NULL, reap_worker, NULL)) pthread_detach(t);
+  if (!XZ_THREAD_CREATE(&t, reap_worker, NULL)) pthread_detach(t);
   else {
    pthread_mutex_lock(&reap_lock);
    reap_running = 0;

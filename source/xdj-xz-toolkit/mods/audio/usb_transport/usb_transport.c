@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include "usb_transport.h"
 #include "../../late_trail.h"
+#include "../../xz_thread.h"
 /* The transport's note of its latest unfilled packet group per deck (late_trail.h). */
 struct xz_underrun_note xz_usb_underrun_note[2];
 #include <errno.h>
@@ -586,7 +587,7 @@ static xz_usb_result open_with_io(const char *path, xz_usb_transport **out, cons
     if (!t) return XZ_USB_IO;
     xz_usb_result result = setup(t, path);
     if (result == XZ_USB_OK) {
-        int error = pthread_create(&t->worker, NULL, worker, t);
+        int error = XZ_THREAD_CREATE(&t->worker, worker, t);
         if (!error) { t->threaded = 1; *out = t; return XZ_USB_OK; }
         result = XZ_USB_IO;
     }

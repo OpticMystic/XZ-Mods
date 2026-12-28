@@ -5985,7 +5985,7 @@ int xz_xp_start(struct xz_xp_players *p) {
  for (; p->threads < XZ_EXTRA_DECKS; ++p->threads)
 {
   p->worker[p->threads] = (struct worker){p, p->threads};
-  if (pthread_create(&p->thread[p->threads], NULL, worker, &p->worker[p->threads])) { xz_xp_stop(p); return -1; }
+  if (XZ_THREAD_CREATE(&p->thread[p->threads], worker, &p->worker[p->threads])) { xz_xp_stop(p); return -1; }
  }
  return 0;
 }
