@@ -652,6 +652,7 @@ static int onair_critical;
    ahead leaves the stick and the two cores to them. Counted for XZ_OC_ONAIR_OUT_MS at most, so a deck whose part never
    comes holds nobody. */
 static int onair_out;
+int xz_oc_stems_out(void){return __atomic_load_n(&onair_out,__ATOMIC_RELAXED)>0;}
 /* As many of them build at a time as there are worker cores (atomic: the turns taken): four at once each took four times
    as long, and the first was back when the last was. A deck waits for a turn for XZ_OC_ONAIR_OUT_MS at most and then builds
    without one: whoever holds it may be stuck in a read, or have a grant that never gives it a second ahead. */

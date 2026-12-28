@@ -34,15 +34,25 @@ struct xz_rec_pace {
     uint64_t done;        /* the pieces below this offset are on the stick */
     uint64_t left;        /* whole pieces not on it yet, in bytes, as of the last look */
     uint32_t pieces, longest_ms;
+    uint32_t held_ms;     /* waited for decks without stems since the last flush */
+    uint32_t looked_ms; int holding;
     int off;              /* this file cannot be written like that: the flush alone, as before */
 };
 /* The next piece of a file of `size` bytes: 1 and its place, or 0 when none is whole yet. */
 int xz_rec_pace_next(struct xz_rec_pace *, uint64_t size, uint64_t *from, uint32_t *bytes);
 /* The rest after a piece: until the next look, or, behind the recorder, as long as the piece took. */
 uint32_t xz_rec_pace_rest(const struct xz_rec_pace *, uint32_t took_ms);
-/* A flush is due: now, or first the pieces that are still to go? It waits for them XZ_REC_FLUSH_LATE_MS at most. */
+/* A deck plays without stems and reads the same stick (`wanted`): 1 when the recording lets it go first. Between two
+ * flushes that comes to XZ_REC_HOLD_MS at most, however often the decks jump. Asked at every look; the flush gives the
+ * time back (xz_rec_held). */
+#define XZ_REC_HOLD_MS 3000u
+#define XZ_REC_HOLD_LOOK_MS 50u
+int xz_rec_hold(struct xz_rec_pace *, int wanted, uint32_t now_ms);
+void xz_rec_held(struct xz_rec_pace *);
+/* A flush is due: now, or first the deck (`hold`) and the pieces that are still to go? For both together it waits
+ * XZ_REC_FLUSH_LATE_MS at most. */
 #define XZ_REC_FLUSH_LATE_MS 3000u
-int xz_rec_flush_now(const struct xz_rec_flush *, const struct xz_rec_pace *, uint32_t now_ms);
+int xz_rec_flush_now(const struct xz_rec_flush *, const struct xz_rec_pace *, int hold, uint32_t now_ms);
 /* One look at the file: writes the next whole piece out and waits for it. 1 written, 0 nothing to write, or -errno. */
 int xz_rec_pace_file(const char *path, struct xz_rec_pace *);
 /* A lapped ring (recorder_state.h xz_recorder_lapped) is told once for every time it happens in a recording file.

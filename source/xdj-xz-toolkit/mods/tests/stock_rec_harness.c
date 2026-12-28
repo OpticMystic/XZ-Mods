@@ -12,7 +12,8 @@
  * H_FLUSH_MS=n flushes the file being recorded every n ms with rec_flush.c (40 s at the speed of audio with a new
  * file every 15 s and H_FLUSH_MS=200: about 198 flushes, no error, the three files follow each other without a gap).
  * H_SERVICE=1 starts rec_flush.c's own thread as the player does (pieces, and a flush every ten seconds); H_GONE=n takes the file's name
- * away after n seconds, as a pulled stick does. qemu-arm -strace shows its arm_sync_file_range calls.
+ * away after n seconds, as a pulled stick does. H_OUT=1: a deck
+ * is without stems all the time, so the recording waits three seconds of every interval and no longer.
  * H_WATCH=1 runs the lap count of recorder_state.c on the ring's real indices: with a write that stalls 30 s
  * (arguments 60 0 1 50 30000) one lap, and the file has two jumps; with 15 s none, and none. With H_FLUSH_MS=1000 as well the flusher stands
  * still in fsync for the 30 s (the harness holds fsync back while the write stalls) and the watch, another thread, still
@@ -81,6 +82,7 @@ static void *flush_loop(void *x){int ms=atoi((const char*)x);
 #include "../recorder_state.h"
 extern void xz_rec_flush_service(void);
 static char service_folder[200];
+int xz_oc_stems_out(void){return getenv("H_OUT")!=NULL;}
 int xz_recorder_state(struct xz_recorder_state *out){
   memset(out,0,sizeof *out);if(!service_folder[0])return -1;
   out->known=1;out->recording=W[0x94]!=0;out->generation=1u+(uint32_t)new_files;

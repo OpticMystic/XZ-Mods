@@ -233,7 +233,7 @@ While it records, the player keeps the audio in a file called `RECTMP.WAV` and g
 
 XZ Mods keeps it. When you press REC again, the cut-off recording is first saved as `RECOVERED01.WAV` (then `RECOVERED02.WAV`, and so on) in the same folder, and the screen says **RECOVERED01.WAV SAVED**. Then the new recording begins as usual.
 
-- The last seconds before the cut can be missing: what had not yet reached the stick is lost. XZ Mods has the stick store the recording every ten seconds while it records (every thirty on a stick that is slow at it); the player alone leaves up to about half a minute open.
+- The last seconds before the cut can be missing: what had not yet reached the stick is lost. XZ Mods has the stick store the recording about every ten seconds while it records (every thirty on a stick that is slow at it), up to three seconds later while a deck waits for its stems after a jump. At worst the last 15 seconds are missing, on a slow stick about 35; the player alone leaves up to about half a minute open on any stick.
 - A recovered recording has no tracklist.
 - If the stick was pulled out during a recording, put it back before you record again; the same happens.
 

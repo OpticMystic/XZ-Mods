@@ -44,7 +44,12 @@ extern void xz_shell_runtime_notice(const char *text) __attribute__((weak));
  * So the recording is written out as it grows (xz_rec_pace_file): a piece of 64 KiB, waited for before the next, so at most one
  * write stands in front of a read, and the flush finds only the end, the header and the tables. Left alone until the flush:
  * the first page, which the recorder rewrites with every write, and the piece it is still filling, because a write to a
- * page on its way to the stick waits for it. */
+ * page on its way to the stick waits for it.
+ *
+ * While a playing deck has no stems at its playhead (just after a jump) it has the stick to itself: no piece and no flush
+ * begins, for three seconds at most between two flushes. The audio waits in memory, not in the recorder's ring.
+ * What a power cut takes at worst: the ten seconds between two flushes, three that a flush may come late, and the flush
+ * that was under way: about 15 s; on a stick that is slow at it 30 instead of ten, about 35 s. */
 int xz_rec_flush_due(struct xz_rec_flush *f, int recording, uint32_t generation, uint32_t now_ms, int *ended,
                      struct xz_rec_flush_summary *summary)
 {
@@ -131,9 +136,21 @@ uint32_t xz_rec_pace_rest(const struct xz_rec_pace *p, uint32_t took_ms)
     if (p->left >= XZ_REC_PIECE_BEHIND) return 0;
     return took_ms < XZ_REC_PIECE_REST_MS ? took_ms : XZ_REC_PIECE_REST_MS; /* the readers have half of the stick */
 }
-int xz_rec_flush_now(const struct xz_rec_flush *f, const struct xz_rec_pace *p, uint32_t now_ms)
+int xz_rec_hold(struct xz_rec_pace *p, int wanted, uint32_t now_ms)
 {
-    return p->off || !p->left || now_ms - f->next_ms >= XZ_REC_FLUSH_LATE_MS;
+    if (p->holding) p->held_ms += now_ms - p->looked_ms;
+    p->looked_ms = now_ms;
+    return p->holding = wanted && p->held_ms < XZ_REC_HOLD_MS;
+}
+void xz_rec_held(struct xz_rec_pace *p)
+{
+    p->held_ms = 0;
+    p->holding = 0;
+}
+int xz_rec_flush_now(const struct xz_rec_flush *f, const struct xz_rec_pace *p, int hold, uint32_t now_ms)
+{
+    if (now_ms - f->next_ms >= XZ_REC_FLUSH_LATE_MS) return 1;
+    return !hold && (p->off || !p->left);
 }
 int xz_rec_pace_file(const char *path, struct xz_rec_pace *p)
 {
@@ -157,6 +174,7 @@ int xz_rec_pace_file(const char *path, struct xz_rec_pace *p)
 #ifndef XZ_REC_FLUSH_OFF
 #define XZ_REC_FLUSH_OFF "/dev/shm/xz-rec-flush.off"
 #endif
+extern int xz_oc_stems_out(void) __attribute__((weak)); /* audio/overcue.h */
 static uint32_t clock_ms(void)
 {
     struct timespec t = {0, 0};
@@ -207,14 +225,17 @@ static void *flusher(void *unused)
         if (recording && pieces.generation != rec.generation) pieces = (struct xz_rec_pace){.generation = rec.generation};
         /* One piece, then the recorder is asked again: at REC stop, the split or USB STOP one piece is the longest wait. */
         uint32_t rest = recording ? XZ_REC_PIECE_LOOK_MS : 500u;
-        if (recording && !off && !pieces.off && !xz_rec_flush_path(rec.file, path, sizeof path)) rest = pace(&pieces, path);
-        if (due && xz_rec_flush_now(&state, &pieces, clock_ms())) {
+        const int hold = xz_rec_hold(&pieces, recording && !off && xz_oc_stems_out && xz_oc_stems_out(), clock_ms());
+        if (hold) rest = XZ_REC_HOLD_LOOK_MS;
+        else if (recording && !off && !pieces.off && !xz_rec_flush_path(rec.file, path, sizeof path)) rest = pace(&pieces, path);
+        if (due && xz_rec_flush_now(&state, &pieces, hold, clock_ms())) {
             if (off != was_off) xz_log(off ? "MASTER REC flush: off (" XZ_REC_FLUSH_OFF ")" : "MASTER REC flush: on again");
             was_off = off;
             uint32_t began = clock_ms();
             int result = 0;
             if (!off && !xz_rec_flush_path(rec.file, path, sizeof path)) result = xz_rec_flush_file(path);
             uint32_t now = clock_ms();
+            xz_rec_held(&pieces);
             if (off) state.next_ms = now + XZ_REC_FLUSH_EVERY_MS;
             else if (xz_rec_flush_done(&state, result, now - began, now)) {
                 snprintf(line, sizeof line, "MASTER REC flush: one took %u ms; this stick is slow, from now every 30 s", (unsigned)(now - began));

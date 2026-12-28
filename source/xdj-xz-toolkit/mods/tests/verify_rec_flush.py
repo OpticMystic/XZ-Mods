@@ -24,8 +24,13 @@ BROKEN = {
     'the header goes with the first piece': ('*from = p->done ? p->done : 4096u;', '*from = p->done;'),
     'the open piece is written': ('const uint64_t whole = size / XZ_REC_PIECE * XZ_REC_PIECE;', 'const uint64_t whole = (size + XZ_REC_PIECE - 1) / XZ_REC_PIECE * XZ_REC_PIECE;'),
     'the next file is not begun again': ('    if (size < p->done) p->done = 0;', '    if (size < p->done) return 0;'),
-    'the flush does not wait for the pieces': ('return p->off || !p->left ||', 'return 1 ||'),
-    'the flush waits for ever': ('|| now_ms - f->next_ms >= XZ_REC_FLUSH_LATE_MS;', ';'),
+    'the flush does not wait for the pieces': ('return !hold && (p->off || !p->left);', 'return !hold;'),
+    'the flush waits for ever': ('    if (now_ms - f->next_ms >= XZ_REC_FLUSH_LATE_MS) return 1;\n', ''),
+    'the flush does not wait for a deck': ('return !hold && (p->off', 'return (p->off'),
+    'decks that jump for ever hold it for ever': ('return p->holding = wanted && p->held_ms < XZ_REC_HOLD_MS;', 'return p->holding = wanted;'),
+    'no deck is let first': ('return p->holding = wanted && p->held_ms < XZ_REC_HOLD_MS;', 'return p->holding = 0;'),
+    'time that was not waited counts': ('    if (p->holding) p->held_ms +=', '    p->held_ms +='),
+    'the time is not given back': ('    p->held_ms = 0;\n', ''),
     'exFAT is asked': ('else if (XZ_REC_FS(fd) == 0x65735546) result = -EOPNOTSUPP;', ''),
     'a refused piece counts': ('if (!result) { p->done', 'if (1) { p->done'),
     'the handle of a piece is kept': ('p->pieces++; result = 1; }\n    }\n    close(fd);', 'p->pieces++; result = 1; }\n    }'),
@@ -66,4 +71,7 @@ assert service.index('watch_ring();') < service.index('if (started) return;')
 watch = text.split('static void watch_ring(void)')[1].split('void xz_rec_flush_service(void)')[0]
 assert 'fsync' not in watch and 'open(' not in watch and 'xz_rec_flush_file' not in watch
 print('PASS the ring is watched on every service tick, by a thread that does not touch the stick')
+# What it asks is there, and the audio thread is not asked to do anything for it.
+assert 'int xz_oc_stems_out(void){return __atomic_load_n(&onair_out,__ATOMIC_RELAXED)>0;}' in (root / 'audio/overcue_stream.c').read_text(encoding='utf-8')
+assert flusher.index('xz_rec_hold(&pieces') < flusher.index('rest = pace(&pieces') < flusher.index('xz_rec_held(&pieces);')
 print('PASS linked and started')

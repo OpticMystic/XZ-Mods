@@ -153,6 +153,9 @@ int xz_oc_worker_schedule(void);
 void xz_oc_stems_opening(int on);
 int xz_oc_stems_opening_held(void);
 int xz_oc_stems_urgent(void);
+/* Any thread: a playing deck has no stems built at its playhead, just after a jump (3 s of it at most). The recording leaves
+ * the stick to it (rec_flush.c). */
+int xz_oc_stems_out(void);
 
 struct xz_oc_stream;
 enum xz_oc_state { XZ_OC_ALIGNING, XZ_OC_READY, XZ_OC_BUFFERING, XZ_OC_ERROR };

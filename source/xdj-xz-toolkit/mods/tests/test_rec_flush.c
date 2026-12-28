@@ -125,9 +125,19 @@ int main(int argc, char **argv)
            !xz_rec_pace_rest(&(struct xz_rec_pace){.left = 1u << 20}, 60) && xz_rec_pace_rest(&(struct xz_rec_pace){0}, 60) == 250);
     /* A due flush lets the pieces go first, three seconds at most; without pieces it does not wait. */
     struct xz_rec_flush due = {.recording = 1, .next_ms = 4294967000u};
-    assert(!xz_rec_flush_now(&due, &(struct xz_rec_pace){.left = XZ_REC_PIECE}, due.next_ms + 2999u) &&
-           xz_rec_flush_now(&due, &(struct xz_rec_pace){.left = XZ_REC_PIECE}, due.next_ms + 3000u) &&
-           xz_rec_flush_now(&due, &(struct xz_rec_pace){0}, due.next_ms) && xz_rec_flush_now(&due, &(struct xz_rec_pace){.left = XZ_REC_PIECE, .off = 1}, due.next_ms));
+    assert(!xz_rec_flush_now(&due, &(struct xz_rec_pace){.left = XZ_REC_PIECE}, 0, due.next_ms + 2999u) &&
+           xz_rec_flush_now(&due, &(struct xz_rec_pace){.left = XZ_REC_PIECE}, 0, due.next_ms + 3000u) &&
+           xz_rec_flush_now(&due, &(struct xz_rec_pace){0}, 0, due.next_ms) && xz_rec_flush_now(&due, &(struct xz_rec_pace){.left = XZ_REC_PIECE, .off = 1}, 0, due.next_ms));
+    /* A deck without stems goes first, for three seconds between two flushes and not a look longer, whatever the decks do. */
+    struct xz_rec_pace h = {0};
+    uint32_t at = 4294960000u, held = 0, runs = 0; /* the clock wraps on the way */
+    for (uint32_t k = 0; k < 200u; k++, at += 50u) { if (xz_rec_hold(&h, 1, at)) { held += 50u; runs += k && !held; } } /* jumps for ten seconds */
+    assert(held == 3000u && !runs && !xz_rec_hold(&h, 1, at + 60000u));
+    xz_rec_held(&h);
+    assert(xz_rec_hold(&h, 1, at) && xz_rec_hold(&h, 1, at + 1000u) && !xz_rec_hold(&h, 0, at + 1500u) && h.held_ms == 1500u);
+    assert(xz_rec_hold(&h, 1, at + 9000u) && h.held_ms == 1500u && xz_rec_hold(&h, 1, at + 10499u) && !xz_rec_hold(&h, 1, at + 10500u)); /* only what it waited counts */
+    assert(!xz_rec_flush_now(&due, &(struct xz_rec_pace){0}, 1, due.next_ms + 2999u) && xz_rec_flush_now(&due, &(struct xz_rec_pace){0}, 1, due.next_ms + 3000u) &&
+           !xz_rec_flush_now(&due, &(struct xz_rec_pace){.off = 1}, 1, due.next_ms));
     /* Where it cannot be done: said, nothing counted, no handle kept. */
     record(rec, XZ_REC_PIECE); refuse = 1; ranges = p.pieces;
     assert(xz_rec_pace_file(name, &p) == -38 && p.pieces == ranges);
