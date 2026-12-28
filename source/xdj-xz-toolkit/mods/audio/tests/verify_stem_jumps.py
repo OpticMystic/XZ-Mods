@@ -56,6 +56,7 @@ def main():
         # The tracks need twelve extents each; a stem page is as slow as on a unit whose cores have other work.
         print(run([*prefix, root / 'test', 'turns', source], env={**environment, 'XZ_MODS_STEM_POOL_EXTENTS': '20', 'PAGE_MS': '90'}).decode(), end='')
         print(run([*prefix, root / 'test', 'behind', source], env={**environment, 'PAGE_MS': '50'}).decode(), end='')
+        print(run([*prefix, root / 'test', 'chase', source], env={**environment, 'XZ_MODS_STEM_POOL_EXTENTS': '32', 'PAGE_MS': '110'}).decode(), end='')
 
 
 if __name__ == '__main__':

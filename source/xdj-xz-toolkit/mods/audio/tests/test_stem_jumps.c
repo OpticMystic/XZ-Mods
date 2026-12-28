@@ -4,6 +4,7 @@
      aim                              the store alone: a chunk the playhead leaves before it can be built is not built first
      turns SOURCE DECK.s16            a deck with seconds ahead stands back for one that has just jumped
      behind SOURCE                    another deck is worse off all the time: a deck still never runs out
+     chase SOURCE                     four decks jump together, and a chunk takes longer to build than the playhead stays in it
      bench SECONDS EVERY_S:deck12|deck34:TRACK...   up to four decks play and jump; how long their stems are away
                                       (STICK_MBS, 10; PAGE_MS, 12) */
 #ifdef NDEBUG
@@ -70,6 +71,8 @@ static void aim(void) {
     assert(first_built(0, near, 0, &second) == 5 && second == 6);    /* a deck that stands */
     assert(first_built(2384, near, 0, &second) == 5 && second == 6); /* built just in time */
     assert(first_built(2385, near, 0, &second) == 6 && second == 5); /* not in time: the next one, and then this one */
+    assert(first_built(40000, near, 0, &second) == 8 && second == 7); /* slow cores: as far ahead as it takes */
+    assert(first_built(1u << 30, near, 0, &second) == 5 + XZ_OC_FLAT_AIM_CHUNKS); /* and no further than 4.5 s */
     assert(first_built(30000, near, 1, &second) == 5);               /* backward: as before */
     assert(first_built(1u << 30, 39 * XZ_OC_FLAT_CHUNK + 9, 0, &second) == 39); /* no chunk after the last */
     puts("PASS the chunk the playhead will be in when it is built comes first");
@@ -206,6 +209,24 @@ static void bench(int argc, char **argv) {
     }
     for (int i = 0; i < n; i++) { xz_oc_stream_close(d[i].s); free(d[i].pcm); }
 }
+/* The unit, 2026-12-28: with MASTER TEMPO on four decks the stem workers had a fifth of a core between them. Every chunk was
+   built for where the playhead was, and ready when it had left: decks were without stems for 10 to 25 s, over several jumps. */
+static void chase(const char *source) {
+    static struct deck d[4]; pthread_t thread[4]; unsigned never = 0; double lost = 0, played = 0;
+    length_s = 24;
+    for (int i = 0; i < 4; i++) {
+        d[i] = (struct deck){.path = source, .every = 4.5, .owned = i > 1, .seed = 1234567u + (unsigned)i * 7919u};
+        open_deck(&d[i]); xz_oc_stream_position(d[i].s, (int32_t)(d[i].frames / 3));
+    }
+    for (int i = 0; i < 4; i++) for (double t = now_s(); lead_ms(d[i].s, (int64_t)(d[i].frames / 3)) < 2000;) { assert(now_s() - t < 60); rest(.01); }
+    __atomic_store_n(&slow, 1, __ATOMIC_RELEASE);
+    for (int i = 0; i < 4; i++) assert(!pthread_create(&thread[i], NULL, play, &d[i]));
+    for (int i = 0; i < 4; i++) { pthread_join(thread[i], NULL); never += d[i].never; lost += d[i].lost; played += d[i].played; }
+    printf("  20 jumps, %u times no stems before the next one; without stems %.0f %% of the time\n", never, 100 * lost / played);
+    assert(never <= 4); /* 8 before */
+    for (int i = 0; i < 4; i++) { xz_oc_stream_close(d[i].s); free(d[i].pcm); }
+    puts("PASS slow cores: the stems still come back");
+}
 
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0); assert(argc > 1);
@@ -215,6 +236,7 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "aim")) aim();
     else if (!strcmp(argv[1], "turns")) turns(argv[2]);
     else if (!strcmp(argv[1], "behind")) behind(argv[2]);
+    else if (!strcmp(argv[1], "chase")) chase(argv[2]);
     else { assert(!strcmp(argv[1], "bench")); bench(argc, argv); }
     return 0;
 }

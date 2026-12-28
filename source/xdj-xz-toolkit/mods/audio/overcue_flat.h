@@ -482,14 +482,22 @@ static inline int xz_oc_flat_build_next(struct xz_oc_flat *f, int64_t near, int 
 
 static inline void xz_oc_flat_reach(const struct xz_oc_flat *f, int64_t at, int reverse, uint64_t *lead, uint64_t *behind);
 /* Worker: the place to build from. After a jump of a playing deck the playhead's chunk is not built, and when the
- * playhead leaves it sooner than it can be built (a slow stick, the other decks' work), it is built for nothing and
- * the deck waits for the one after it too: that one is built first. */
+ * playhead leaves it sooner than it can be built (slow cores, the other decks' work), it is built for nothing. Built
+ * chunk after chunk like that, the store followed the playhead for as long as the deck played and never had what it
+ * needed. So the first chunk is the one the playhead will be in when it is ready; those before it come after it. */
+#define XZ_OC_FLAT_AIM_CHUNKS 12u /* 4.5 s at 44.1 kHz */
 static inline int64_t xz_oc_flat_aim(const struct xz_oc_flat *f, int64_t near, int reverse) {
     if (reverse || !f->moves || near < 0 || (uint64_t)near >= f->frames) return near;
-    uint32_t c = (uint32_t)((uint64_t)near / XZ_OC_FLAT_CHUNK), next = c + 1;
-    uint64_t edge = (uint64_t)next * XZ_OC_FLAT_CHUNK;
-    if (f->ready[c] || next >= f->chunks || f->ready[next] || !f->seg[next / f->per_segment] || (uint64_t)near + f->moves <= edge) return near;
-    return (int64_t)edge;
+    uint32_t c = (uint32_t)((uint64_t)near / XZ_OC_FLAT_CHUNK), to = (uint32_t)(((uint64_t)near + f->moves - 1) / XZ_OC_FLAT_CHUNK);
+    if (to > c + XZ_OC_FLAT_AIM_CHUNKS) to = c + XZ_OC_FLAT_AIM_CHUNKS;
+    if (to >= f->chunks) to = f->chunks - 1;
+    /* From the first chunk on the way that is not built: the ones before it play. */
+    for (uint32_t n = c; n <= to; n++) {
+        if (f->ready[n]) continue;
+        for (n = to; n > c && (f->ready[n] || !f->seg[n / f->per_segment]); n--) {}
+        return n == c ? near : (int64_t)((uint64_t)n * XZ_OC_FLAT_CHUNK);
+    }
+    return near;
 }
 /* Worker, each pass: rank, slide toward the pool's grant, build one chunk. As xz_oc_flat_build_next. keep_near as
  * xz_oc_flat_slide. While priming (< 4 s lead ahead of `near`), defer far-away segment allocations (`take_places`)

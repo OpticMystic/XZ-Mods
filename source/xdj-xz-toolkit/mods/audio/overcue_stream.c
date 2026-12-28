@@ -229,6 +229,7 @@ struct xz_oc_stream {
     int short_flag, yield_next; /* worker only: counted in live_short; the next pass yields to a deck that is short */
     int onair_flag; /* worker only: counted in onair_short */
     int critical_flag; /* worker only: counted in onair_critical */
+    int turn; /* worker only: holds one of onair_turns */
     int out_flag; uint32_t out_ms; /* worker only: counted in onair_out; since when the playhead's part is not built */
     int urgent_flag; /* worker only: counted in stems_urgent */
     uint32_t check_wait_ms; /* worker only: when a full check capture began to wait for the store (check_waits) */
@@ -575,6 +576,18 @@ static int onair_critical;
    ahead leaves the stick and the two cores to them. Counted for XZ_OC_ONAIR_OUT_MS at most, so a deck whose part never
    comes holds nobody. */
 static int onair_out;
+/* As many of them build at a time as there are worker cores (atomic: the turns taken): four at once each took four times
+   as long, and the first was back when the last was. */
+#define XZ_OC_ONAIR_TURNS 2
+static int onair_turns;
+static int turn_take(int *mine){
+    if(*mine)return 1;
+    int taken=__atomic_load_n(&onair_turns,__ATOMIC_RELAXED);
+    while(taken<XZ_OC_ONAIR_TURNS)
+        if(__atomic_compare_exchange_n(&onair_turns,&taken,taken+1,0,__ATOMIC_RELAXED,__ATOMIC_RELAXED))return *mine=1;
+    return 0;
+}
+static void turn_give(int *mine){if(*mine){__atomic_sub_fetch(&onair_turns,1,__ATOMIC_RELAXED);*mine=0;}}
 #define XZ_OC_ONAIR_OUT_MS 3000u
 /* Prepared streams needing urgent USB priority to prime <3 s on air or <2 s at cue (atomic).
    ram/cache.c pauses non-urgent bulk copy pieces while > 0, keeping playing consumer pieces flowing. */
@@ -1697,6 +1710,7 @@ static void *stream_worker(void *context){
             if(s->onair_flag){__atomic_sub_fetch(&onair_short,1,__ATOMIC_RELAXED);s->onair_flag=0;}
             if(s->critical_flag){__atomic_sub_fetch(&onair_critical,1,__ATOMIC_RELAXED);s->critical_flag=0;}
             if(s->out_flag){__atomic_sub_fetch(&onair_out,1,__ATOMIC_RELAXED);s->out_flag=0;}
+            turn_give(&s->turn);
             if(s->urgent_flag){__atomic_sub_fetch(&stems_urgent,1,__ATOMIC_RELAXED);s->urgent_flag=0;}
             diag_phase(s,1);worker_rest(s,&pace,s->source_gone==1?IDLE_MS:250u);continue;
         }
@@ -1806,6 +1820,7 @@ static void *stream_worker(void *context){
             else if(!s->out_ms)s->out_ms=now?now:1u;
             else if((uint32_t)(now-s->out_ms)>=XZ_OC_ONAIR_OUT_MS)on_air_out=0;
             if(on_air_out!=s->out_flag){__atomic_add_fetch(&onair_out,on_air_out?1:-1,__ATOMIC_RELAXED);s->out_flag=on_air_out;}
+            if(!on_air_critical||second_ahead)turn_give(&s->turn);
             if(on_air_critical!=s->critical_flag){__atomic_add_fetch(&onair_critical,on_air_critical?1:-1,__ATOMIC_RELAXED);s->critical_flag=on_air_critical;}
         }
         int cue_short=0;
@@ -1895,7 +1910,7 @@ static void *stream_worker(void *context){
            first: after a jump of several decks at once each built its next seconds in turn with those that had none. */
         int stand_back=!on_air_short?__atomic_load_n(cue_short?&onair_critical:&onair_short,__ATOMIC_RELAXED)>0:
             (!on_air_critical&&__atomic_load_n(&onair_critical,__ATOMIC_RELAXED)>0)||
-            (second_ahead&&__atomic_load_n(&onair_out,__ATOMIC_RELAXED)>0);
+            (second_ahead&&__atomic_load_n(&onair_out,__ATOMIC_RELAXED)>0)||(on_air_critical&&!second_ahead&&!turn_take(&s->turn));
         if(aligned&&!stand_back&&flat_service(s)<0){__atomic_store_n(&s->state,XZ_OC_ERROR,__ATOMIC_RELEASE);break;}
         const struct xz_oc_flat *flat=aligned&&!s->flat_failed&&!s->flat_yielding?s->flat:NULL;
         unsigned flat_grant=flat?xz_stem_pool_grant(flat->holder):0;
@@ -1977,6 +1992,7 @@ static void *stream_worker(void *context){
     if(s->onair_flag){__atomic_sub_fetch(&onair_short,1,__ATOMIC_RELAXED);s->onair_flag=0;}
     if(s->critical_flag){__atomic_sub_fetch(&onair_critical,1,__ATOMIC_RELAXED);s->critical_flag=0;}
     if(s->out_flag){__atomic_sub_fetch(&onair_out,1,__ATOMIC_RELAXED);s->out_flag=0;}
+    turn_give(&s->turn);
     if(s->urgent_flag){__atomic_sub_fetch(&stems_urgent,1,__ATOMIC_RELAXED);s->urgent_flag=0;}
     /* Stopped on an error: a stick that goes is still answered, by closing the files, until the stream closes. */
     for(;;){
