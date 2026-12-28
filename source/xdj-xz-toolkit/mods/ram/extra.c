@@ -63,7 +63,7 @@ struct xz_ram_extra {
  *
  * A DECK 3/4 track plays from the stick until its RAM copy is attached, and for good when no copy is made (too
  * large, RAM full). The deck's worker then reads the file itself, on a real-time thread. The stick answers one
- * request at a time, in order, at about 2.7 MB/s through its FUSE daemon, so while other decks load, a read of
+ * request at a time, and slowly while it is written to or loaded from, so while other decks load, a read of
  * the worker's waited behind theirs: 17 to 137 ms measured on r63 with all four decks loading within ten seconds,
  * and DECK 3/4 dropped out for 4 to 43 ms at a time.
  *
@@ -84,6 +84,11 @@ struct xz_ram_extra {
  *    ahead by itself. It is led there: the half megabyte before its reader, the nearest piece first.
  *  - The copy takes the pieces at the reader's place first (ram/cache.h, wanted and lead) and keeps those coming
  *    even while another deck loads, so what was led is in RAM soonest and is read from the stick once.
+ *  - For a deck that sounds it is read in the I/O class of the deck's own thread (the kernel gives real-time threads
+ *    the real-time class, the stock decks' readers and the loads too; the scheduler of stick_queue.c goes by it). A
+ *    lead of 16 KiB waited 0.5 to 1.3 s behind other requests on the unit, the deck's thread ran into the very page the
+ *    lead was waiting for, and waited with it: DECK 4 dropped out for up to a second. A lead is a megabyte at most, and
+ *    then what the deck plays.
  * The copy is asked for as soon as a track is loaded, not at the first PLAY, so a track that was cued for a few
  * seconds plays from RAM from its first sample. The reader's place is the decoder's real file offset
  * (xz_stem_media_source_offset), exact for every format. */
@@ -121,12 +126,20 @@ static void dispose_candidate(struct session *s) {
 }
 /* Leading thread only: reads the next stretch, LEAD_PASS bytes at most, for each deck whose track is not in RAM.
    Returns whether any deck needs the quick pace (it sounds, or its stretch is not complete). See "Leading". */
+static void lead_class(int sounding) {
+    static int now = -1; /* the leading thread's alone */
+    if (now == sounding) return;
+    now = sounding;
+#ifdef SYS_ioprio_set
+    (void)syscall(SYS_ioprio_set, 1, 0, sounding ? 1 << 13 | 4 : 2 << 13 | 4); /* this thread: real time, or best effort */
+#endif
+}
 static int lead(struct xz_ram_extra *p) {
     static unsigned char scratch[XZ_RAM_COPY_PIECE];
     int leading = 0;
     for (unsigned deck = 0; deck < 2; ++deck) {
         char path[sizeof(((struct session *)0)->path)];
-        uint64_t from = 0, to = 0; int wanted = 0;
+        uint64_t from = 0, to = 0; int wanted = 0, sounds = 0;
         uint32_t unit = __atomic_load_n(&p->reading[deck], __ATOMIC_RELAXED);
         int back = (unit & XZ_RAM_READING_BACK) != 0;
         unit &= ~XZ_RAM_READING_BACK;
@@ -137,6 +150,7 @@ static int lead(struct xz_ram_extra *p) {
             uint64_t at = unit ? (uint64_t)(unit - 1u) * 4096u : 0, end = at + LEAD_BYTES;
             int sounding = __atomic_load_n(&s->playing, __ATOMIC_RELAXED);
             if (end > s->original.bytes) end = s->original.bytes;
+            sounds = sounding;
             if (sounding) s->lead_idle = 0;
             else if (s->lead_known && s->lead_to >= end && ++s->lead_idle >= LEAD_AGAIN_PASSES) s->lead_known = 0;
             /* Start again at the reader after a jump, or when it has run past what was read for it. */
@@ -154,6 +168,7 @@ static int lead(struct xz_ram_extra *p) {
         }
         pthread_mutex_unlock(&p->lock);
         if (!wanted) continue;
+        lead_class(sounds);
         if (xz_ram_extra_lead_probe) xz_ram_extra_lead_probe(deck, from, to - from);
         int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
         if (fd >= 0) {

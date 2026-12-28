@@ -9,11 +9,13 @@
 #include <assert.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 #include <time.h>
 static atomic_uint route = 7, generation = 11;
@@ -76,9 +78,22 @@ static int (*real_step)(void *, unsigned, struct xz_stem_media *, int);
 static int counted_step(void *s, unsigned d, struct xz_stem_media *m, int use) {
     in_step = 1; int r = real_step(s, d, m, use); in_step = 0; return r;
 }
+/* The I/O class the leading thread asked for: 1 real time, 2 best effort. */
+static _Thread_local int io_class;
+static atomic_int lead_class_of[2];
+long __real_syscall(long,...);
+long __wrap_syscall(long n,...) {
+    va_list v;va_start(v,n);long a[6];for(int i=0;i<6;i++)a[i]=va_arg(v,long);
+    va_end(v);
+#ifdef SYS_ioprio_set
+    if(n==SYS_ioprio_set){assert((int)a[0]==1&&!(int)a[1]);io_class=(int)a[2]>>13;return 0;}
+#endif
+    return __real_syscall(n,a[0],a[1],a[2],a[3],a[4],a[5]);
+}
 static atomic_uint lead_count[2], lead_most;
 static _Atomic uint64_t lead_first[2], lead_total[2], lead_low; /* lead_low: the lowest place read, DECK 4 */
 static void lead_seen(unsigned deck, uint64_t from, uint64_t bytes) {
+    atomic_store(&lead_class_of[deck],io_class);
     assert(deck < 2);
     if (!atomic_load(&lead_count[deck])) atomic_store(&lead_first[deck], from);
     if (bytes > atomic_load(&lead_most)) atomic_store(&lead_most, (unsigned)bytes);
@@ -167,9 +182,12 @@ int main(int argc,char **argv) {
         ops.reading(s,0,(uint32_t)(far>>12)+1u);               /* a jump past what was read */
         lead_until(0,rest);for(unsigned i=0;i<300;i++)tick();
         assert(atomic_load(&lead_total[0])==rest&&atomic_load(&lead_first[0])==far);
+        if(atomic_load(&lead_class_of[0])!=1)fprintf(stderr,"a sounding deck is led in I/O class %d\n",atomic_load(&lead_class_of[0]));
+        assert(atomic_load(&lead_class_of[0])==1);             /* it sounds: before the loads' and the recorder's requests */
         lead_reset();ops.step(s,0,m[0],0);ops.reading(s,0,1u);  /* cued now, and back to the start */
         lead_until(0,lead);for(unsigned i=0;i<300;i++)tick();
         assert(atomic_load(&lead_total[0])==lead&&!atomic_load(&lead_first[0]));
+        assert(atomic_load(&lead_class_of[0])==2);             /* it is cued: that can wait */
     }
     /* A reader that has already read somewhere when it is bound (a load reads the first buffer at the cue point,
        extra_player.c) is led from there at once, not from the head of its file: nobody has to say where it is. */
