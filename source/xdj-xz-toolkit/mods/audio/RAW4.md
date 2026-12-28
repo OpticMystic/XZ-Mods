@@ -61,8 +61,9 @@ names it, and everything else plays on. After 32 such pages the stems end for th
   by definition, so both are rounded to that: the store holds the files' own samples.
 - **Store** (`overcue_flat.h`): the same 6 MiB extents of the same pool, laid out as 24 chunks x 4 singles instead of 32 x 3. An
   extent holds 8.9 s. Nothing about the pool changed: 56 extents, 336 MiB, for all decks together. Four decks with long
-  tracks each hold a window of at least eight extents (71 s) around the playhead and the hot cues, which slides as they play. The
-  segment after the playhead is always taken early (`next_first`).
+  tracks each hold a window of at least eight extents (71 s) around the playhead and the hot cues, which slides as they play,
+  and up to fourteen when their stems are in use and the hot cues lie far apart. The
+  segment after the playhead is always taken early.
 - **Mix**: every level from 0 to 100 %, 128 frames from one to the next. The deck's own audio carries the level of the quietest
   stem and at most three stems are added to it (NEON `vmla.f32`, four frames a pass): the sum of four stems at their
   levels, with one term less, and the track's own bits while all four are at 100 %. No lock, allocation or file on the audio

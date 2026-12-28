@@ -693,6 +693,7 @@ static void need_take(struct xz_oc_stream *s){
     const uint32_t word=__atomic_load_n(&s->need_word,__ATOMIC_ACQUIRE);
     flat->need=(struct xz_oc_need){word&255u?(uint8_t)word:flat->all,ok?(uint8_t)(word>>8):0,(uint8_t)(word>>16)};
 }
+_Static_assert(XZ_OC_STREAM_ANCHORS==XZ_OC_FLAT_ANCHORS-1,"the loop start is the store's last anchor");
 static int check_gives_way(struct xz_oc_stream *s){
     if(!s->checking||!s->flat||s->flat_failed)return 0;
     const int64_t at=__atomic_load_n(&s->desired,__ATOMIC_ACQUIRE);
@@ -711,9 +712,6 @@ static int flat_service(struct xz_oc_stream *s){
         flat=xz_oc_flat_create(s->rate,stem_rate(s),stem_frames(s),s->offset,stem_count(s),flat_read,s);
         if(!flat)return 0;
         if(s->live)flat->have=flat_have;
-        /* No window covers a segment edge the store reaches late: decks 3/4 have none, and while the pool grants a store
-           the worker fills none on decks 1/2 either. Four-stem sets, whose segments are shorter, take the next one early. */
-        flat->next_first=s->owned||raw_set(s);
         s->flat_began_ms=now;s->klass=XZ_STEM_IDLE;
         __atomic_store_n(&s->flat_chunks_now,flat->chunks,__ATOMIC_RELAXED);__atomic_store_n(&s->flat_built_now,0,__ATOMIC_RELAXED);
         __atomic_store_n(&s->store_need,flat->segments,__ATOMIC_RELAXED);
@@ -727,11 +725,12 @@ static int flat_service(struct xz_oc_stream *s){
     if(klass>s->klass)s->order=__atomic_add_fetch(&claims,1,__ATOMIC_RELAXED);
     s->klass=klass;xz_oc_flat_want(flat,klass,s->order);
     if(!s->flat_service_ms||(uint32_t)(now-s->flat_service_ms)>=250u){xz_stem_pool_service();s->flat_service_ms=now?now:1u;}
-    int32_t anchors[XZ_OC_FLAT_ANCHORS];unsigned count=__atomic_load_n(&s->anchor_count,__ATOMIC_ACQUIRE);
-    if(count>XZ_OC_FLAT_ANCHORS-1)count=XZ_OC_FLAT_ANCHORS-1;
-    for(unsigned i=0;i<count;i++)anchors[i]=__atomic_load_n(&s->anchor[i],__ATOMIC_RELAXED);
+    int32_t anchors[XZ_OC_FLAT_ANCHORS];unsigned count=0,told=__atomic_load_n(&s->anchor_count,__ATOMIC_ACQUIRE);
+    if(told>XZ_OC_FLAT_ANCHORS-1)told=XZ_OC_FLAT_ANCHORS-1;
+    /* The loop that plays comes first: the deck is back there every few beats, whether or not there is room for every cue. */
     int32_t loop=__atomic_load_n(&s->loop_start,__ATOMIC_ACQUIRE);
     if(loop>=0)anchors[count++]=loop;
+    for(unsigned i=0;i<told;i++)anchors[count++]=__atomic_load_n(&s->anchor[i],__ATOMIC_RELAXED);
     int64_t near=__atomic_load_n(&s->desired,__ATOMIC_ACQUIRE);int reverse=__atomic_load_n(&s->reverse,__ATOMIC_RELAXED);
     uint16_t held=__atomic_load_n(&flat->held,__ATOMIC_RELAXED);
     /* The playhead's segments go only when the windows hold the playhead: a grant too small for a store (a track
@@ -749,7 +748,7 @@ static int flat_service(struct xz_oc_stream *s){
     if(step<0){
         /* A stem file cannot be read: nothing more can be built, so the pool gets every segment back. */
         __atomic_store_n(&s->flat_failed,1,__ATOMIC_RELAXED);
-        struct xz_stem_want none={XZ_STEM_IDLE,0,0,0};xz_stem_pool_want(flat->holder,&none);
+        struct xz_stem_want none={XZ_STEM_IDLE,0,0,0,0};xz_stem_pool_want(flat->holder,&none);
         for(uint32_t g=0;g<flat->segments;g++)xz_oc_flat_drop(flat,g);
         grant=0;
     }
@@ -818,7 +817,7 @@ static void end_stems(struct xz_oc_stream *s){
     __atomic_store_n(&s->state,XZ_OC_ERROR,__ATOMIC_RELEASE);
     struct xz_oc_flat *flat=s->flat;
     if(flat){
-        struct xz_stem_want none={XZ_STEM_IDLE,0,0,0};xz_stem_pool_want(flat->holder,&none);
+        struct xz_stem_want none={XZ_STEM_IDLE,0,0,0,0};xz_stem_pool_want(flat->holder,&none);
         for(unsigned tries=0;tries<25;tries++){
             int left=0;
             for(uint32_t g=0;g<flat->segments;g++)if(!xz_oc_flat_drop(flat,g))left=1;
@@ -836,7 +835,7 @@ static void end_stems(struct xz_oc_stream *s){
    that, as a floor, with the earliest claim there is: no other deck's want can take it. */
 static void keep_store(struct xz_oc_stream *s){
     struct xz_oc_flat *flat=s->flat;
-    struct xz_stem_want fixed={XZ_STEM_ENGAGED,(uint16_t)flat->segments,(uint16_t)flat->segments,0};
+    struct xz_stem_want fixed={XZ_STEM_ENGAGED,(uint16_t)flat->segments,(uint16_t)flat->segments,0,0};
     xz_stem_pool_want(flat->holder,&fixed);
     close_files(s);s->flat_released=1;__atomic_store_n(&s->source_gone,1,__ATOMIC_RELAXED);
     __atomic_store_n(&s->store_class,XZ_STEM_ENGAGED,__ATOMIC_RELAXED);
@@ -1680,7 +1679,7 @@ static void flat_retire(struct xz_oc_stream *s){
     if(!flat)return;
     __atomic_store_n(&s->minus_ok,0,__ATOMIC_RELEASE);
     __atomic_store_n(&s->flat,NULL,__ATOMIC_SEQ_CST);
-    struct xz_stem_want none={XZ_STEM_IDLE,0,0,0};xz_stem_pool_want(flat->holder,&none);
+    struct xz_stem_want none={XZ_STEM_IDLE,0,0,0,0};xz_stem_pool_want(flat->holder,&none);
     int left=0;
     for(unsigned tries=0;tries<25;tries++){
         left=0;
@@ -1927,7 +1926,10 @@ static void *stream_worker(void *context){
                 int reverse=__atomic_load_n(&s->reverse,__ATOMIC_RELAXED);
                 uint64_t lead=0,behind=0;xz_oc_flat_reach(flat,desired,reverse,&lead,&behind);
                 int to_end=lead&&(reverse?(uint64_t)desired<=lead:(uint64_t)desired+lead>=flat->frames);
-                on_air_short=!to_end&&lead<(uint64_t)s->rate*XZ_OC_ONAIR_FLOOR_S;
+                /* What it lacks of the floor lies in a part it has no room for: it builds nothing towards it, and nobody
+                   has to stand back. */
+                const int full=lead&&!to_end&&xz_oc_flat_no_room(flat,reverse?desired-(int64_t)lead-1:desired+(int64_t)lead,xz_stem_pool_grant(flat->holder));
+                on_air_short=!to_end&&!full&&lead<(uint64_t)s->rate*XZ_OC_ONAIR_FLOOR_S;
                 on_air_critical=!to_end&&lead<(uint64_t)s->rate*XZ_OC_ONAIR_CRITICAL_S;
                 on_air_out=!lead&&(uint64_t)desired<flat->frames;
                 second_ahead=lead>=s->rate;lead_now=lead>0;

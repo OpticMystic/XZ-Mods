@@ -221,8 +221,10 @@ void xz_oc_stream_loop_start(struct xz_oc_stream *,int32_t position);
  * The stream stays engaged for XZ_OC_ENGAGED_DECAY_MS after the levels return to unity. */
 #define XZ_OC_ENGAGED_DECAY_MS 120000u
 void xz_oc_stream_engaged(struct xz_oc_stream *,int on);
-/* Engine: deck frames the store keeps ready besides the playhead (track start, cue, hot cues), at most 11. The loop
- * start passed to xz_oc_stream_loop_start is added by the stream. Atomics only. */
+/* Engine: deck frames the store keeps ready besides the playhead (cue, hot cues, track start), at most
+ * XZ_OC_STREAM_ANCHORS, the most wanted first: the first seconds at each are built before the rest of any segment. The
+ * loop start passed to xz_oc_stream_loop_start goes before them all. Atomics only. */
+#define XZ_OC_STREAM_ANCHORS 13u
 void xz_oc_stream_anchors(struct xz_oc_stream *,const int32_t *deck_frames,unsigned count);
 /* USB STOP or a pull of a stick (usb_release.h). Any thread, atomics only, never waits. When the stream's stem
  * files lie on prefix (a port "/media/usb1/" or one stick of it "/media/usb1/sdb", usb_stick.h; the text lives as

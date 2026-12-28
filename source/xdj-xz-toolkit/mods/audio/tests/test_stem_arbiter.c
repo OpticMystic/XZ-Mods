@@ -37,9 +37,9 @@ static void pinned_rows(void) {
         for (unsigned a = 0; a < XZ_STEM_HOLDERS; a++) for (unsigned b = 0; b < XZ_STEM_HOLDERS; b++) {
             if (a == b && r->count == 2) continue;
             struct xz_stem_want want[XZ_STEM_HOLDERS] = {{0}};
-            for (unsigned i = 0; i < XZ_STEM_HOLDERS; i++) want[i] = (struct xz_stem_want){XZ_STEM_IDLE, 50, 8, 1000 + i};
+            for (unsigned i = 0; i < XZ_STEM_HOLDERS; i++) want[i] = (struct xz_stem_want){XZ_STEM_IDLE, 50, 8, 1000 + i, 0};
             unsigned slot[2] = {a, b};
-            for (unsigned h = 0; h < r->count; h++) want[slot[h]] = (struct xz_stem_want){r->klass[h], r->need[h], 8, 10 + h};
+            for (unsigned h = 0; h < r->count; h++) want[slot[h]] = (struct xz_stem_want){r->klass[h], r->need[h], 8, 10 + h, 0};
             uint16_t grant[XZ_STEM_HOLDERS];
             xz_stem_arbitrate(want, r->pool, grant);
             for (unsigned h = 0; h < r->count; h++) {
@@ -56,11 +56,36 @@ static void pinned_rows(void) {
     }
 }
 
+/* A wish: room for the places the DJ jumps to. Decks in use get it before one of them is held whole, and nobody loses a floor. */
+static void wishes(void) {
+    static const struct { uint8_t klass[4]; uint16_t need[4], wish[4], expect[4]; } rows[] = {
+        {{E, E, P, P}, {32, 32, 32, 32}, {0, 0, 0, 0}, {32, 8, 8, 8}},      /* nobody asks: the first is whole */
+        {{E, E, P, P}, {32, 32, 32, 32}, {13, 13, 0, 0}, {14, 14, 14, 14}}, /* both do: neither can be whole */
+        {{E, E, P, P}, {32, 32, 32, 32}, {8, 6, 0, 0}, {32, 8, 8, 8}},      /* what the floor holds is no wish */
+        {{E, P, P, P}, {32, 32, 32, 32}, {13, 14, 14, 14}, {32, 8, 8, 8}},  /* a deck whose stems are not in use waits */
+        {{E, E, E, E}, {40, 40, 40, 40}, {14, 14, 14, 14}, {14, 14, 14, 14}},
+        {{E, E, 0, 0}, {27, 27, 0, 0}, {14, 14, 0, 0}, {27, 27, 0, 0}},
+        {{E, E, 0, 0}, {10, 40, 0, 0}, {14, 14, 0, 0}, {10, 40, 0, 0}},     /* never more than the track */
+    };
+    for (unsigned n = 0; n < sizeof rows / sizeof *rows; n++) {
+        struct xz_stem_want want[XZ_STEM_HOLDERS];
+        uint16_t grant[XZ_STEM_HOLDERS];
+        for (unsigned i = 0; i < XZ_STEM_HOLDERS; i++) want[i] = (struct xz_stem_want){rows[n].klass[i], rows[n].need[i], 8, i + 1, rows[n].wish[i]};
+        xz_stem_arbitrate(want, 56, grant);
+        for (unsigned i = 0; i < XZ_STEM_HOLDERS; i++) if (grant[i] != rows[n].expect[i]) {
+            fprintf(stderr, "wish row %u: holder %u got %u, expected %u\n", n, i, grant[i], rows[n].expect[i]);
+            assert(0);
+        }
+    }
+    puts("PASS wishes: decks in use share what is over up to their wish, before one is held whole");
+}
+
 static void random_want(struct xz_stem_want *w, int distinct) {
     for (unsigned i = 0; i < XZ_STEM_HOLDERS; i++) {
         w[i].klass = (uint8_t)(next() % 4);
         w[i].need = (uint16_t)(next() % 5 == 0 ? next() % 400 : next() % 70);
         w[i].floor = (uint16_t)(next() % 4 == 0 ? next() % 40 : 8);
+        w[i].wish = (uint16_t)(next() % 3 == 0 ? next() % 30 : 0);
         w[i].order = distinct ? i * 7 + 1 + (next() % 3) * 100 : next() % 3;
     }
     if (distinct) for (unsigned i = 0; i < XZ_STEM_HOLDERS; i++) for (unsigned j = 0; j < i; j++) if (w[i].order == w[j].order) w[i].order += 1000;
@@ -122,12 +147,12 @@ static void properties(void) {
         cases++;
     }
     /* The documented exception, pinned: a larger pool lets rule 2 hold the engaged deck whole. */
-    struct xz_stem_want two[XZ_STEM_HOLDERS] = {{E, 37, 8, 1}, {P, 37, 8, 2}, {0}, {0}};
+    struct xz_stem_want two[XZ_STEM_HOLDERS] = {{E, 37, 8, 1, 0}, {P, 37, 8, 2, 0}, {0}, {0}};
     uint16_t at40[XZ_STEM_HOLDERS], at56[XZ_STEM_HOLDERS];
     xz_stem_arbitrate(two, 40, at40); xz_stem_arbitrate(two, 56, at56);
     assert(at40[0] == 20 && at40[1] == 20 && at56[0] == 37 && at56[1] == 19);
     /* The remainder tie, pinned: pool 28, grants 9, 9, 10; the holder with 10 engages and claims last. */
-    struct xz_stem_want tie[XZ_STEM_HOLDERS] = {{P, 59, 8, 1}, {E, 32, 8, 2}, {XZ_STEM_SPARE, 44, 8, 2}, {P, 43, 8, 0}};
+    struct xz_stem_want tie[XZ_STEM_HOLDERS] = {{P, 59, 8, 1, 0}, {E, 32, 8, 2, 0}, {XZ_STEM_SPARE, 44, 8, 2, 0}, {P, 43, 8, 0, 0}};
     uint16_t before[XZ_STEM_HOLDERS], after[XZ_STEM_HOLDERS];
     xz_stem_arbitrate(tie, 28, before);
     tie[3].klass = E; xz_stem_arbitrate(tie, 28, after);
@@ -141,6 +166,7 @@ static void properties(void) {
 
 int main(void) {
     pinned_rows();
+    wishes();
     properties();
     puts("PASS stem arbiter");
     return 0;

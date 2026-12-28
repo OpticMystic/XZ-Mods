@@ -486,12 +486,12 @@ static void bubble(void){
  assert(xz_extra_stems_set_mute(0,c.generation,2,1));
  /* Played forward across every kind of segment edge with the vocals muted, the deck never leaves the muted mix. The
     last one is the track's last segment: no segment lies beyond it to push the ones behind out of the store, and
-    before the store took the playhead's next segment without a margin (overcue_flat.h next_first) the deck arrived
+    before the store took the playhead's next segment without a margin (overcue_flat.h xz_oc_flat_slide_limit) the deck arrived
     there with nothing built and held quiet until the first chunk was. */
  static const int from_ms[3]={10000,22000,45000};
  for(int e=0;e<3;e++){
   both(XZ_EXTRA_IN_SEEK,from_ms[e]);
-  /* Cued there until four seconds ahead are built (five at most: without next_first the last segment never is). */
+  /* Cued there until four seconds ahead are built (five at most: with the margin the last segment never is). */
   for(int i=0;i<250;i++){paced(20);xz_extra_stems_get_status(0,&s);if(s.store_lead_ms>=4000)break;}
   run(4);xz_xp_debug(p,0,&at);forget();
   tap(XZ_EXTRA_IN_PLAY,0);paced(3200);

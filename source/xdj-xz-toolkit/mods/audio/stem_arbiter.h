@@ -5,22 +5,24 @@
  *
  * Rules, in this order (floor is clamped to need):
  *  1. Floors: ENGAGED holders, then PRELOAD holders, by order. A floor is granted whole or not at all.
- *  2. Each ENGAGED holder that got its floor, by order, is raised to its need if what is left covers all of it:
+ *  2. ENGAGED holders that got their floor share what is left up to their wish (max-min): room for the places the DJ
+ *     jumps to, which comes before holding another deck whole.
+ *  3. Each ENGAGED holder that got its floor, by order, is raised to its need if what is left covers all of it:
  *     a deck whose stems are in use and whose track fits is held whole, and the first to engage keeps it.
- *  3. Max-min over the ENGAGED and PRELOAD holders that got their floor: what is left raises the smallest grants
+ *  4. Max-min over the ENGAGED and PRELOAD holders that got their floor: what is left raises the smallest grants
  *     first, each up to its need. A holder refused its floor stays at 0.
- *  4. SPARE holders from what is still left: floor whole or nothing, then max-min up to need.
- *  5. IDLE gets nothing.
+ *  5. SPARE holders from what is still left: floor whole or nothing, then max-min up to need.
+ *  6. IDLE gets nothing.
  * Not "engaged takes everything": a premix can never be held whole, and a nine-minute bubble is worth little more
  * than a five-minute one while the other deck would lose its whole track for it.
  *
- * Rules 1 and 2 are all-or-nothing, so one holder's grant can fall when the pool grows (pool 40: E 37, P 37 gets
+ * Rules 1 and 3 are all-or-nothing, so one holder's grant can fall when the pool grows (pool 40: E 37, P 37 gets
  * 20, 20; pool 56 gets 37, 19). The total granted never falls. */
 #include <stdint.h>
 
 enum xz_stem_class { XZ_STEM_IDLE, XZ_STEM_SPARE, XZ_STEM_PRELOAD, XZ_STEM_ENGAGED };
-/* need and floor in extents; order: lower is the earlier claim. */
-struct xz_stem_want { uint8_t klass; uint16_t need, floor; uint32_t order; };
+/* need, floor and wish in extents; order: lower is the earlier claim. A wish up to the floor asks for nothing. */
+struct xz_stem_want { uint8_t klass; uint16_t need, floor; uint32_t order; uint16_t wish; };
 #define XZ_STEM_HOLDERS 4u
 
 static inline int xz_stem_first(const struct xz_stem_want *want, unsigned a, unsigned b) {
@@ -42,7 +44,7 @@ static inline unsigned xz_stem_fill(const struct xz_stem_want *want, const unsig
     return left;
 }
 
-/* Which all-or-nothing steps each holder passed: XZ_STEM_GOT_FLOOR (rules 1 and 4), XZ_STEM_GOT_WHOLE (rule 2). */
+/* Which all-or-nothing steps each holder passed: XZ_STEM_GOT_FLOOR (rules 1 and 5), XZ_STEM_GOT_WHOLE (rule 3). */
 #define XZ_STEM_GOT_FLOOR 1u
 #define XZ_STEM_GOT_WHOLE 2u
 static inline void xz_stem_arbitrate_steps(const struct xz_stem_want want[XZ_STEM_HOLDERS], unsigned pool,
@@ -63,6 +65,13 @@ static inline void xz_stem_arbitrate_steps(const struct xz_stem_want want[XZ_STE
             if (want[i].klass != floors[k] || !need[i] || floor[i] > left) continue;
             grant[i] = (uint16_t)floor[i]; left -= floor[i]; member[i] = 1; steps[i] |= XZ_STEM_GOT_FLOOR;
         }
+    unsigned wish[XZ_STEM_HOLDERS];
+    uint8_t engaged[XZ_STEM_HOLDERS];
+    for (unsigned i = 0; i < XZ_STEM_HOLDERS; i++) {
+        wish[i] = want[i].wish < need[i] ? want[i].wish : need[i];
+        engaged[i] = member[i] && want[i].klass == XZ_STEM_ENGAGED;
+    }
+    left = xz_stem_fill(want, wish, engaged, left, grant);
     for (unsigned n = 0; n < XZ_STEM_HOLDERS; n++) {
         unsigned i = by[n];
         if (want[i].klass != XZ_STEM_ENGAGED || !member[i] || need[i] - grant[i] > left) continue;

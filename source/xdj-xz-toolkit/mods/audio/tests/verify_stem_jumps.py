@@ -9,6 +9,7 @@ of STICK_MBS (10) megabytes a second for all, and PAGE_MS (12) for a stem page o
 measurement on the unit: there, four decks that jumped together were like PAGE_MS=65. Linux host, FFmpeg.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import shlex
@@ -52,13 +53,15 @@ def main():
         (root / 'suppressed').write_text(SUPPRESSED)
         prefix = ['setarch', os.uname().machine, '-R'] if args.sanitizer == 'thread' else []
         environment = {**os.environ, 'TSAN_OPTIONS': f'suppressions={root}/suppressed'}
-        print(run([*prefix, root / 'test', 'aim'], env=environment).decode(), end='')
+        # Side by side: each has its own two cores and stick, which are waits and not work.
         # The tracks need twelve extents each; a stem page is as slow as on a unit whose cores have other work.
-        print(run([*prefix, root / 'test', 'turns', source], env={**environment, 'XZ_MODS_STEM_POOL_EXTENTS': '20', 'PAGE_MS': '90'}).decode(), end='')
-        print(run([*prefix, root / 'test', 'behind', source], env={**environment, 'PAGE_MS': '50'}).decode(), end='')
-        print(run([*prefix, root / 'test', 'chase', source], env={**environment, 'XZ_MODS_STEM_POOL_EXTENTS': '32', 'PAGE_MS': '110'}).decode(), end='')
-        print(run([*prefix, root / 'test', 'first', source], env={**environment, 'XZ_MODS_STEM_POOL_EXTENTS': '16', 'PAGE_MS': '130'}).decode(), end='')
-        print(run([*prefix, root / 'test', 'check', source], env={**environment, 'XZ_MODS_STEM_POOL_EXTENTS': '8'}).decode(), end='')
+        parts = {'aim': {}, 'turns': {'XZ_MODS_STEM_POOL_EXTENTS': '20', 'PAGE_MS': '90'}, 'behind': {'PAGE_MS': '50'},
+                 'chase': {'XZ_MODS_STEM_POOL_EXTENTS': '32', 'PAGE_MS': '110'}, 'first': {'XZ_MODS_STEM_POOL_EXTENTS': '16', 'PAGE_MS': '130'},
+                 'cues': {'XZ_MODS_STEM_POOL_EXTENTS': '20', 'PAGE_MS': '80'}, 'check': {'XZ_MODS_STEM_POOL_EXTENTS': '8'}}
+        with ThreadPoolExecutor(3) as pool:
+            results = [pool.submit(run, [*prefix, root / 'test', name, source], env={**environment, **extra}) for name, extra in parts.items()]
+            for result in results:
+                print(result.result().decode(), end='')
 
 
 if __name__ == '__main__':

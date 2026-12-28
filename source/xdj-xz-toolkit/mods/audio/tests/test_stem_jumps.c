@@ -6,6 +6,7 @@
      behind SOURCE                    another deck is worse off all the time: a deck still never runs out
      chase SOURCE                     four decks jump together, and a chunk takes longer to build than the playhead stays in it
      check SOURCE                     the playing deck's check of the alignment waits while the deck has no stems, and is cheap
+     cues SOURCE                      a jump to any hot cue finds its first seconds built, on decks 1/2 and 3/4
      bench SECONDS EVERY_S:deck12|deck34:TRACK...   up to four decks play and jump; how long their stems are away
                                       (STICK_MBS, 10; PAGE_MS, 12) */
 #ifdef NDEBUG
@@ -259,6 +260,29 @@ static void first(const char *source) {
     puts("PASS the check of the alignment does not keep a deck that jumps from its stems");
 }
 
+/* A deck of each kind plays with the vocals out, from a track longer than its part of the pool, and jumps to its hot cues a
+   few seconds after PLAY. The page of a stem takes 80 ms: a whole segment around each cue would take the store 23 s. */
+static void cues(const char *source) {
+    static struct deck d[2]; int64_t at[2] = {0, 0}; unsigned out[2] = {0, 0}, jumps = 0;
+    const int32_t hot[6] = {44100 * 22 + 5, 44100 * 40 + 1000, 44100 * 58, 44100 * 75 + 44099, 44100 * 93, 0};
+    for (int i = 0; i < 2; i++) { d[i] = (struct deck){.path = source, .owned = i}; open_deck(&d[i]); xz_oc_stream_anchors(d[i].s, hot, 6); xz_oc_stream_position(d[i].s, 0); }
+    __atomic_store_n(&slow, 1, __ATOMIC_RELEASE);
+    for (int i = 0; i < 2; i++) for (double t = now_s(); lead_ms(d[i].s, 0) < 3000;) { assert(now_s() - t < 30); rest(.005); }
+    const double began = now_s(), first = 9, every = 1; double next = first;
+    for (uint64_t n = 0; (double)n * 512 / 44100 < first + 10 * every; n++) {
+        const double t = (double)n * 512 / 44100; while (now_s() - began < t) rest(.001);
+        if (t >= next) { next += every; for (int i = 0; i < 2; i++) at[i] = hot[(jumps * 3 + (unsigned)i) % 5]; jumps++; }
+        for (int i = 0; i < 2; i++) { block(&d[i], at[i]); at[i] += 512; out[i] += jumps && d[i].s->starved; }
+    }
+    for (int i = 0; i < 2; i++) {
+        struct xz_oc_status now; xz_oc_stream_status(d[i].s, &now);
+        printf("  deck of %s, %u of %u segments: %u jumps to hot cues, %u blocks without stems\n", i ? "3/4" : "1/2", now.store_grant, now.store_need, jumps, out[i]);
+        assert(now.store_grant < now.store_need && !out[i]);
+    }
+    for (int i = 0; i < 2; i++) { xz_oc_stream_close(d[i].s); free(d[i].pcm); }
+    puts("PASS every hot cue has its first seconds built");
+}
+
 static void check(const char *source) {
     static struct deck d; d = (struct deck){.path = source}; open_deck(&d); xz_oc_stream_position(d.s, 0);
     for (double t = now_s(); lead_ms(d.s, 0) < 3000;) { assert(now_s() - t < 60); rest(.005); }
@@ -314,6 +338,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "chase")) chase(argv[2]);
     else if (!strcmp(argv[1], "check")) check(argv[2]);
     else if (!strcmp(argv[1], "first")) first(argv[2]);
+    else if (!strcmp(argv[1], "cues")) cues(argv[2]);
     else { assert(!strcmp(argv[1], "bench")); bench(argc, argv); }
     return 0;
 }

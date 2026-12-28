@@ -70,14 +70,14 @@ static void settle(void) {
     check();
 }
 static void want(int h, uint8_t klass, uint16_t need, uint32_t order) {
-    struct xz_stem_want w = {klass, need, 8, order};
+    struct xz_stem_want w = {klass, need, 8, order, 0};
     xz_stem_pool_want(h, &w);
     /* Grants after every want are the arbiter's, over the joined holders and the current cap. */
     struct xz_stem_pool_status s = status();
     struct xz_stem_want all[XZ_STEM_HOLDERS];
     uint16_t expect[XZ_STEM_HOLDERS];
     for (unsigned i = 0; i < XZ_STEM_HOLDERS; i++)
-        all[i] = s.holder[i].joined ? (struct xz_stem_want){(uint8_t)s.holder[i].klass, (uint16_t)s.holder[i].need, 8, s.holder[i].order}
+        all[i] = s.holder[i].joined ? (struct xz_stem_want){(uint8_t)s.holder[i].klass, (uint16_t)s.holder[i].need, 8, s.holder[i].order, 0}
                                     : (struct xz_stem_want){0};
     xz_stem_arbitrate(all, s.cap, expect);
     for (unsigned i = 0; i < XZ_STEM_HOLDERS; i++) assert(xz_stem_pool_grant((int)i) == expect[i] && s.holder[i].grant == expect[i]);
