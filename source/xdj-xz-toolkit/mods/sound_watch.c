@@ -8,11 +8,11 @@
 
 /* Decks 1 and 2, the mixer and MASTER REC all live on three linked ALSA streams of card 0 (master and headphones out,
  * mixer in), each with two periods of 64 frames that the i.MX6's DMA engine goes round and round. The kernel (3.0.101,
- * sdma_int_handler) gives a played period back to the engine in the interrupt that follows it. When interrupts of core
- * 0 are held up for 3 ms, the engine finds no period of its own and that channel stops, for good: nobody in the kernel
- * starts it again. Stock turned ALSA's own check for this off (stop_threshold = boundary). Its audio thread waits ten
- * seconds in snd_pcm_readi, gets an error, and calls snd_pcm_readi again, for ever: no sound until the unit is
- * switched off, while the screen and decks 3 and 4 go on.
+ * sdma_int_handler) gives a played period back to the engine in the interrupt that follows it, on core 3 (the unit sets
+ * that itself at power-on). When that interrupt is held up for 3 ms, the engine finds no period of its own and that
+ * channel stops, for good: nobody in the kernel starts it again. Stock turned ALSA's own check for this off
+ * (stop_threshold = boundary). Its audio thread waits ten seconds in snd_pcm_readi, gets an error, and calls
+ * snd_pcm_readi again, for ever: no sound until the unit is switched off, while the screen and decks 3 and 4 go on.
  *
  * Seen on a unit on 2026-12-28, 218 s into a recording of a four-deck mix, as a track was loaded.
  *
