@@ -106,6 +106,7 @@ static void hint(void *context, struct xz_xp_stem_block *b, int64_t frame, int p
  if (!b->stream) return;
  if (frame >= 0 && frame <= INT32_MAX) xz_oc_stream_position(b->stream, (int32_t)frame);
  xz_oc_stream_paused(b->stream, !playing);
+ if (!b->active && frame >= 0 && frame <= INT32_MAX) xz_oc_stream_unmixed(b->stream, (int32_t)frame);
  xz_oc_stream_loop_start(b->stream, loop_in >= 0 && loop_in <= INT32_MAX ? (int32_t)loop_in : -1);
  if (anchor) xz_oc_stream_anchors(b->stream, anchor, anchors);
 }

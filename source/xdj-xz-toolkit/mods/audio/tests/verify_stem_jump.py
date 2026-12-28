@@ -1,4 +1,4 @@
-"""Decks 1/2: a jump past the decoded stems never plays a muted stem (docs/STOCK-PARITY.md U-T4)."""
+"""A jump past the decoded stems never plays a muted stem (docs/STOCK-PARITY.md U-T4), on decks 1/2 and on decks 3/4."""
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 import argparse
@@ -8,6 +8,8 @@ import subprocess
 import tempfile
 HERE = Path(__file__).resolve().parent
 CASES = ('store', 'store-two', 'store-level', 'windows', 'pending', 'slew', 'previous', 'realign', 'unproven', 'paused-armed', 'fail-open')
+# Decks 3/4 have a store and nothing else, and know where every sample of theirs comes from.
+OWNED = ('store', 'store-two', 'store-level', 'pending', 'slew', 'paused-armed')
 
 
 def main():
@@ -27,15 +29,15 @@ def main():
             'stem_media.c', 'stem_mp3.c', 'stem_decode.c', 'vendor/miniz/miniz_tinfl.c')],
             '-pthread', '-lm', '-o', str(binary)], check=True)
         def run(case):
-            return case, subprocess.run([str(binary), case], timeout=240, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        with ThreadPoolExecutor(4) as pool: # one process per case
-            for case, done in pool.map(run, CASES):
+            return ' '.join(case), subprocess.run([str(binary), *case], timeout=240, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        with ThreadPoolExecutor(6) as pool: # one process per case
+            for case, done in pool.map(run, [(case,) for case in CASES] + [(case, '34') for case in OWNED]):
                 print(done.stdout, end='', flush=True)
                 if done.returncode:
                     failed.append(case)
     if failed:
         raise SystemExit('FAIL stem jump cases: ' + ', '.join(failed))
-    print('PASS stem jumps on decks 1/2: ' + ', '.join(CASES))
+    print('PASS stem jumps on decks 1/2: ' + ', '.join(CASES) + '; on decks 3/4: ' + ', '.join(OWNED))
 
 
 if __name__ == '__main__':

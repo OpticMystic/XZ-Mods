@@ -213,8 +213,8 @@ void xz_oc_stream_close(struct xz_oc_stream *);
  * current covered mix. A seek miss holds its native coefficient with short
  * entry/recovery fades until the part is decoded, however long that takes; a
  * selection still pending at a jump is held the same way. Native unity comes
- * back when the reader fails, and after 1500 ms without coverage on decks 3/4
- * or while a RAM copy is refused. Readiness remains buffering until the
+ * back when the reader fails, and after 1500 ms without coverage while a RAM
+ * copy is refused or, on decks 3/4, the pool has no room for a store. Readiness remains buffering until the
  * requested mix fits. */
 void xz_oc_stream_loop_start(struct xz_oc_stream *,int32_t position);
 /* Engine, on a control thread, never the audio thread (it reads the clock): a stem level of this deck is off unity.
@@ -267,6 +267,9 @@ size_t xz_oc_stream_ram_bytes(const struct xz_oc_stream *);
 size_t xz_oc_stream_window_bytes(const struct xz_oc_stream *);
 void xz_oc_stream_position(struct xz_oc_stream *,int32_t);
 void xz_oc_stream_paused(struct xz_oc_stream *,int paused);
+/* Decks 3/4, on the thread that mixes: every stem is at unity, so the deck plays (or stands) at `position` without asking
+ * for a mix. A mute pressed next is then one without a jump before it, as on decks 1/2, whose every block passes the mix. */
+void xz_oc_stream_unmixed(struct xz_oc_stream *,int32_t position);
 /* The store, for the stem waveform drawn from it (stem_wave.h). Worker threads only, never the audio thread.
  * info: 0 with the deck rate, the deck frames held and whether the stems come live; -1 no store yet.
  * copy: deck frames [first, first + frames) of single 0-2 (0-3 of a raw set) as 16-bit stereo, zeros outside the track; 1 copied,

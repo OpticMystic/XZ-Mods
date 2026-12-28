@@ -207,7 +207,6 @@ struct xz_oc_stream {
     int confirmations, attempts;
     int reverse, direction_run; /* audio-thread writer */
     int64_t last_position;
-    int deck_paused, pause_seen; /* engine writes (atomic): 1 while paused; pause_seen latches across resume */
     float score;
     uint32_t blocks, misses;
     uint32_t previous_levels[4], request_masks;
@@ -284,6 +283,7 @@ struct xz_oc_stream {
     /* Pages of stem files found damaged (single << 16 | page), under damaged_lock. */
     uint32_t damaged[32]; unsigned damaged_count;
     struct xz_oc_flat *retired; /* worker only: a store given up for a new alignment; freed at close (readers may hold it) */
+    int deck_paused, pause_seen; /* engine writes (atomic): 1 while paused; pause_seen latches across resume. Beside fast, which every block looks at */
     struct mix_fast fast;
     struct mix_frame mix_cache[MIX_CACHE_FRAMES];
 };
@@ -2378,7 +2378,8 @@ int xz_oc_stream_mix_again(struct xz_oc_stream *s,float *pcm,size_t frames,int64
     if(f->kind==MIX_FULL||position<f->low||position-f->low+(int64_t)frames>f->count||
        ((asked[0]^f->level[0])|(asked[1]^f->level[1])|(asked[2]^f->level[2])|(asked[3]^f->level[3]))||
        flat!=f->flat||
-       (__atomic_load_n(&s->verify_wanted,__ATOMIC_RELAXED)&&__atomic_load_n(&s->verify_state,__ATOMIC_RELAXED)!=2))return -1;
+       (__atomic_load_n(&s->verify_wanted,__ATOMIC_RELAXED)&&__atomic_load_n(&s->verify_state,__ATOMIC_RELAXED)!=2)||
+       (__atomic_load_n(&s->pause_seen,__ATOMIC_RELAXED)&&!__atomic_load_n(&s->deck_paused,__ATOMIC_ACQUIRE)))return -1;
     const int64_t step=position-s->last_position;
     if(f->kind==MIX_STORE){
         /* The reader protocol of overcue_flat.h: count in, then look whether the chunk is still where it was. */
@@ -2388,7 +2389,7 @@ int xz_oc_stream_mix_again(struct xz_oc_stream *s,float *pcm,size_t frames,int64
     }else{
         if(flat&&(__atomic_load_n(f->slot,__ATOMIC_ACQUIRE)&&xz_oc_flat_plays(__atomic_load_n(f->ready,__ATOMIC_ACQUIRE),&f->need))!=f->built)return -1;
         if(f->kind==MIX_HELD){
-            if((__atomic_load_n(&s->minus_ok,__ATOMIC_RELAXED)^f->minus_ok)|__atomic_load_n(&s->deck_paused,__ATOMIC_ACQUIRE)|__atomic_load_n(&s->pause_seen,__ATOMIC_RELAXED)|__atomic_load_n(&s->waiting_ram,__ATOMIC_RELAXED)||
+            if((__atomic_load_n(&s->minus_ok,__ATOMIC_RELAXED)^f->minus_ok)|__atomic_load_n(&s->deck_paused,__ATOMIC_ACQUIRE)|__atomic_load_n(&s->waiting_ram,__ATOMIC_RELAXED)||
                __atomic_load_n(&s->state,__ATOMIC_RELAXED)!=XZ_OC_BUFFERING||
                /* A window may come to hold the part at any moment: with any about, the full pass looks each time. */
                __atomic_load_n(&s->published,__ATOMIC_ACQUIRE)>=0||__atomic_load_n(&s->loop_published,__ATOMIC_ACQUIRE)>=0)return -1;
@@ -2527,7 +2528,7 @@ size_t xz_oc_stream_mix4_trace(struct xz_oc_stream *s,float *pcm,size_t frames,i
     int64_t step=prev_pos>=0?position-prev_pos:0;
     uint64_t dist=step<0?(uint64_t)(-step):(uint64_t)step;
     int playing_step=prev_pos>=0&&dist>0&&dist<(uint64_t)JUMP_FRAMES;
-    int jump=!s->live&&!s->owned&&jumped(s,position,frames);
+    int jump=!s->live&&jumped(s,position,frames);
     int news=prev_pos<0||dist>=(uint64_t)JUMP_FRAMES; /* for the worker: one wake at most, when all of it is written */
     if(s->last_position>=0){
         int backward=step<0&&step>-JUMP_FRAMES,forward=step>0&&step<JUMP_FRAMES;
@@ -2575,6 +2576,10 @@ size_t xz_oc_stream_mix4_trace(struct xz_oc_stream *s,float *pcm,size_t frames,i
     /* Not lined up yet: the deck plays as stock. Lined up before (file_check begins again) with a mute in force: the
        mute is held below, as on a part that is not decoded. */
     if(!aligned&&(plan_masks(&requested)||live_wanted)&&(s->live||s->owned||!levels_in_force(s))){if(out)out[3]=1;return 0;}
+    /* The first block after a pause takes the mark away, whatever it is made of: a mute pressed later is not one that was
+       pressed while the deck stood. */
+    const int paused_now=__atomic_load_n(&s->deck_paused,__ATOMIC_ACQUIRE);
+    const int resumed_pause=!paused_now&&__atomic_load_n(&s->pause_seen,__ATOMIC_ACQUIRE)&&__atomic_exchange_n(&s->pause_seen,0,__ATOMIC_ACQ_REL);
     float previous[4]={1,1,1,1},applied[4]={1,1,1,1};
     for(unsigned r=0;r<stem_count(s);r++){uint32_t bits=__atomic_load_n(&s->previous_levels[r],__ATOMIC_RELAXED);memcpy(previous+r,&bits,4);applied[r]=levels[r];}
     struct xz_oc_plan old; stream_plan(s,previous,&old);
@@ -2624,8 +2629,6 @@ size_t xz_oc_stream_mix4_trace(struct xz_oc_stream *s,float *pcm,size_t frames,i
     if(flat)xz_oc_flat_leave(flat);
     int error=__atomic_load_n(&s->state,__ATOMIC_ACQUIRE)==XZ_OC_ERROR;
     if(error&&w){window_release(w);w=NULL;}
-    int paused_now=__atomic_load_n(&s->deck_paused,__ATOMIC_ACQUIRE);
-    int resumed_pause=!paused_now&&__atomic_exchange_n(&s->pause_seen,0,__ATOMIC_ACQ_REL);
     if(paused_now||resumed_pause){s->last_output[0]=s->last_output[1]=0.0f;s->last_output_valid=0;}
     int paused_hold=!error&&paused_now&&!playing_step;
     int first_aligned=prev_pos<0&&aligned;
@@ -2638,7 +2641,7 @@ size_t xz_oc_stream_mix4_trace(struct xz_oc_stream *s,float *pcm,size_t frames,i
         /* A selection not heard yet waits with the mix before it. Not so after a jump to a part that does not hold
            that mix, before the first proven block of an aligned deck, across a paused level change, nor while a mute
            is held: the levels asked for are in force at once. */
-        int commit=!error&&!s->live&&!s->owned&&
+        int commit=!error&&!s->live&&
             (jump||first_aligned||paused_hold||resumed_pause||!aligned||
              __atomic_load_n(&s->starved,__ATOMIC_RELAXED)==XZ_OC_STARVE_HELD)&&
             !(w&&plan_masks(&old));
@@ -2657,7 +2660,7 @@ size_t xz_oc_stream_mix4_trace(struct xz_oc_stream *s,float *pcm,size_t frames,i
             s->starve_frames=0;
             __atomic_fetch_add(&s->starve_runs,1,__ATOMIC_RELAXED);
         }
-        if(!was_starved||(was_starved==XZ_OC_STARVE_HELD&&!s->live&&!s->owned))s->held_source=old.source;
+        if(!was_starved||(was_starved==XZ_OC_STARVE_HELD&&!s->live))s->held_source=old.source;
         uint32_t advance=(prev_pos>=0&&dist>0&&dist<frames)?(uint32_t)dist:(uint32_t)frames;
         s->starve_frames=advance>UINT32_MAX-s->starve_frames?UINT32_MAX:s->starve_frames+advance;
         int bounded=(s->owned&&!__atomic_load_n(&s->store_coming,__ATOMIC_ACQUIRE))||was_starved==XZ_OC_STARVE_UNITY||__atomic_load_n(&s->waiting_ram,__ATOMIC_RELAXED);
@@ -2787,6 +2790,11 @@ void xz_oc_stream_paused(struct xz_oc_stream *s,int paused){
     if(!s)return;
     __atomic_store_n(&s->deck_paused,paused?1:0,__ATOMIC_RELEASE);
     if(paused)__atomic_store_n(&s->pause_seen,1,__ATOMIC_RELEASE);
+}
+void xz_oc_stream_unmixed(struct xz_oc_stream *s,int32_t position){
+    if(!s||!s->owned||position<0)return;
+    s->last_position=position;s->direction_run=0;
+    if(!__atomic_load_n(&s->deck_paused,__ATOMIC_ACQUIRE))__atomic_store_n(&s->pause_seen,0,__ATOMIC_RELEASE);
 }
 size_t xz_oc_stream_mix_trace(struct xz_oc_stream *s,float *pcm,size_t frames,int64_t position,const float levels[3],uint32_t out[16]){
     if(!levels)return 0;float four[4]={levels[0],levels[1],levels[2],1};

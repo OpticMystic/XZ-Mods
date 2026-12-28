@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* Decks 1/2: a jump to a part whose stems are not decoded yet (docs/STOCK-PARITY.md U-T4).
+/* A jump to a part whose stems are not decoded yet (docs/STOCK-PARITY.md U-T4), on a deck of 1/2 and, with a second argument
+ * ("34"), on one of 3/4: the same is heard on both.
  *
  * A model of the deck's audio path: the real mixer, stream worker, store and pool, a deck reader that plays a track
  * made of three stems, and a stem decoder on a stick this test can stall. The full mix is the exact sum of its three
@@ -63,12 +64,14 @@ int xz_foreign_reference(struct xz_foreign_stems *f, int64_t p, size_t n, float 
 static void nap(void) { struct timespec t = {0, 1000000}; nanosleep(&t, NULL); }
 static const float unity[3] = {1, 1, 1}, no_vocals[3] = {1, 1, 0}, only_drums[3] = {1, 0, 0}, no_drums[3] = {0, 1, 1}, half_vocals[3] = {1, 1, .5f};
 
+static int owned; /* the deck is one of 3/4 */
 /* A deck whose stems have just lined up. store: with the RAM store, as on the unit; else windows only. */
 static void deck_open(struct xz_oc_stream *s, int store) {
     memset(s, 0, sizeof *s);
     s->rate = s->source_rate = RATE; s->role_count = 3; s->scale = 1; s->capture_state = 3; s->state = XZ_OC_READY;
     s->published = s->loop_published = -1; s->loop_start = -1; s->last_position = -1; s->flat_policy = store;
     s->assets.frames = TRACK; s->assets.sample_rate = RATE;
+    s->owned = s->store_coming = owned; /* there is room for its store */
     const float one = 1; for (unsigned r = 0; r < 4; r++) memcpy(&s->previous_levels[r], &one, 4);
     publish_alignment(s);
     assets_now = &s->assets;
@@ -115,7 +118,11 @@ static void classify(int64_t at, const float levels[3]) {
 /* One block, as stream_hook gives it: the deck's own audio (the full mix), mixed in place. */
 static int64_t play(struct xz_oc_stream *s, int64_t at, const float levels[3]) {
     for (unsigned i = 0; i < BLOCK * 2; i++) out[i] = (float)(mix_at(at + i / 2, i % 2) * SCALE);
-    xz_oc_stream_mix(s, out, BLOCK, at, levels);
+    if (owned) { /* extra_stems.c: every pass says where the deck is, and at unity nothing asks for a mix */
+        const int active = memcmp(levels, unity, sizeof unity) || !xz_oc_stream_neutral(s);
+        xz_oc_stream_position(s, (int32_t)at);
+        if (active) xz_oc_stream_mix(s, out, BLOCK, at, levels); else xz_oc_stream_unmixed(s, (int32_t)at);
+    } else xz_oc_stream_mix(s, out, BLOCK, at, levels);
     classify(at, levels);
     return at + BLOCK;
 }
@@ -261,13 +268,14 @@ static void unproven(void) {
 static void paused_armed_mute(void) {
     static struct xz_oc_stream s;
     const float muted4[4] = {1, 1, 0, 1};
+    /* Blocks that are not the track's audio are stock's: decks 3/4 have none (xz_oc_stream_unproven). */
+#define NOT_THE_TRACK(at) do { for (unsigned i = 0; i < BLOCK * 2; i++) out[i] = .75f; if (!owned) { EXPECT(xz_oc_stream_unproven(&s, out, BLOCK, (at), muted4) == BLOCK); \
+        for (unsigned i = 0; i < BLOCK * 2; i++) EXPECT(out[i] == 0.0f); } } while (0)
     /* 1. [H5] Armed mute before first proven block (last_position == -1, aligned == 1), both with and without paused=1. */
     for (int with_pause_hint = 0; with_pause_hint < 2; ++with_pause_hint) {
         deck_open(&s, 1); /* capture_state == 3 (aligned from file), last_position == -1, no store/window built */
         if (with_pause_hint) xz_oc_stream_paused(&s, 1);
-        for (unsigned i = 0; i < BLOCK * 2; i++) out[i] = .75f;
-        EXPECT(xz_oc_stream_unproven(&s, out, BLOCK, RATE * 10, muted4) == BLOCK);
-        for (unsigned i = 0; i < BLOCK * 2; i++) EXPECT(out[i] == 0.0f);
+        NOT_THE_TRACK(RATE * 10);
         EXPECT(s.last_position == -1);
         if (with_pause_hint) xz_oc_stream_paused(&s, 0);
         listen_again();
@@ -292,33 +300,41 @@ static void paused_armed_mute(void) {
     /* 3. [H6] Playing at unity (non-zero last_output), pause, mute stem, resume/jump: zero ramp pop from pre-pause audio. */
     deck_open(&s, 1);
     play_for(&s, RATE, 8, unity);
-    EXPECT(s.last_output_valid && (fabsf(s.last_output[0]) > 1e-3f || fabsf(s.last_output[1]) > 1e-3f));
+    EXPECT(owned || (s.last_output_valid && (fabsf(s.last_output[0]) > 1e-3f || fabsf(s.last_output[1]) > 1e-3f)));
     xz_oc_stream_paused(&s, 1);
-    for (unsigned i = 0; i < BLOCK * 2; i++) out[i] = .8f;
-    EXPECT(xz_oc_stream_unproven(&s, out, BLOCK, RATE + BLOCK * 8, muted4) == BLOCK);
-    for (unsigned i = 0; i < BLOCK * 2; i++) EXPECT(out[i] == 0.0f);
+    NOT_THE_TRACK(RATE + BLOCK * 8);
     xz_oc_stream_paused(&s, 0);
     listen_again();
     play_for(&s, RATE + BLOCK * 9, 16, no_vocals);
     report("mute while paused then resume without jump");
     EXPECT(heard.held == 16 && heard.full == 0 && heard.other == 0 && heard.loudest == 0.0f);
     deck_close(&s);
+
+    /* 4. A pause, PLAY at unity, and a while later a mute whose part is not decoded: it waits with the full mix like any
+       other. It is not one that was pressed while the deck stood. */
+    deck_open(&s, 1);
+    int64_t at = play_for(&s, RATE, 8, unity);
+    xz_oc_stream_paused(&s, 1); xz_oc_stream_paused(&s, 0);
+    for (int i = 0; i < 4; i++) { at = play_for(&s, at, 8, unity); xz_oc_stream_paused(&s, 0); }
+    listen_again(); play_for(&s, at, 20, no_vocals);
+    report("a mute long after a pause"); EXPECT(heard.full == 20);
+    deck_close(&s);
 }
 
-/* What still ends in the full mix: stems that are over for the track, at once; a refused RAM copy, and decks 3/4,
- * after 1.5 s. */
+/* What still ends in the full mix: stems that are over for the track, at once; a refused RAM copy, and a deck of
+ * 3/4 the pool has no room for, after 1.5 s. */
 static void fail_open(void) {
     static struct xz_oc_stream s; const float zero = 0;
     deck_open(&s, 1); memcpy(&s.previous_levels[2], &zero, 4);
     int64_t at = play_for(&s, RATE, 2, no_vocals); s.state = XZ_OC_ERROR; at = play(&s, at, no_vocals);
     listen_again(); play_for(&s, at, 5, no_vocals);
     report("stems ended"); EXPECT(heard.full == 5);
-    for (int owned = 0; owned < 2; owned++) {
+    for (owned = 0; owned < 2; owned++) {
         deck_open(&s, 1); memcpy(&s.previous_levels[2], &zero, 4);
-        if (owned) s.owned = 1; else s.waiting_ram = 1;
+        if (owned) s.store_coming = 0; else s.waiting_ram = 1;
         play(&s, RATE, no_vocals);
         listen_again(); at = play_for(&s, RATE * 30, BLOCKS_MS(1400), no_vocals);
-        report(owned ? "decks 3/4, 1.4 s" : "RAM copy refused, 1.4 s"); EXPECT(!heard.full);
+        report(owned ? "decks 3/4 without room, 1.4 s" : "RAM copy refused, 1.4 s"); EXPECT(!heard.full);
         at = play_for(&s, at, BLOCKS_MS(200), no_vocals);
         listen_again(); play_for(&s, at, 5, no_vocals); EXPECT(heard.full == 5);
     }
@@ -326,7 +342,8 @@ static void fail_open(void) {
 
 int main(int argc, char **argv) {
     const char *name = argc > 1 ? argv[1] : "";
-    printf("%s\n", name);
+    owned = argc > 2 && !strcmp(argv[2], "34");
+    printf("%s%s\n", name, owned ? ", a deck of 3/4" : "");
     if (!strcmp(name, "store")) muted_jump(1, no_vocals);
     else if (!strcmp(name, "store-two")) muted_jump(1, only_drums);
     else if (!strcmp(name, "store-level")) muted_jump(1, half_vocals);
