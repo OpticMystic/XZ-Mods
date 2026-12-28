@@ -66,6 +66,9 @@ def make(root):
         source = track(folder, noise(2, frames))
         for deck in ('deck12', 'deck34'):
             cases[f'a track of {frames} frames: {deck}'] = 'lines-up', source, folder / 'deck.s16', folder, 0, deck
+    other = root / 'other'
+    source = track(other, pcm, raw4.split(noise(3, RATE * 14)))
+    cases['stems of another track: deck34'] = 'never', source, other / 'deck.s16', 'deck34'
     return cases
 
 

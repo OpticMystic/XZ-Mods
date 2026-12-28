@@ -1896,8 +1896,9 @@ static void *stream_worker(void *context){
             continue;
         }
         if(s->owned){
-            /* No windows: without a store the deck plays its full mix. A store that can never be built ends the stems. */
-            if(s->flat_failed){__atomic_store_n(&s->state,XZ_OC_ERROR,__ATOMIC_RELEASE);break;}
+            /* No windows: without a store the deck plays its full mix. A store that can never be built ends the stems, and so
+               does a track file that gave no place to line up: nothing else will, and the deck said "loading" for ever. */
+            if(s->flat_failed||(!aligned&&s->file_align<0)){__atomic_store_n(&s->state,XZ_OC_ERROR,__ATOMIC_RELEASE);break;}
             if(aligned)__atomic_store_n(&s->state,__atomic_load_n(&s->request_masks,__ATOMIC_ACQUIRE)?XZ_OC_BUFFERING:XZ_OC_READY,__ATOMIC_RELEASE);
             diag_phase(s,aligned?7:6);
             worker_idle(s,&pace,aligned?IDLE_MS:IDLE_MS/2u);continue; /* file_align_step tries a place every 50 ms */
