@@ -24,6 +24,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #define MOST 1024
 enum { DRUMS, INST, VOCAL, BASS };
@@ -234,6 +235,7 @@ static void prefer(const char *source, const char *want, int moved) {
     assert(!rc && xz_oc_roles(&a) == (four ? 4u : 3u) && !error[0] && xz_oc_listed(source) == !moved);
     assert(!!a.reference.file == !four);
     assert(!xz_oc_bundle(source, folder, sizeof folder));
+    struct stat there; assert(!stat(folder, &there) && S_ISDIR(there.st_mode)); /* the STEMS waveform is read from it */
     xz_oc_close(&a);
     struct xz_oc_stream *s = xz_oc_stream_open(source, 44100, error, sizeof error);
     assert(s && xz_oc_stream_stem_count(s) == (four ? 4u : 3u) && !strcmp(xz_oc_stream_format(s), four ? "XZ RAW 4" : "OVERCUE 3"));

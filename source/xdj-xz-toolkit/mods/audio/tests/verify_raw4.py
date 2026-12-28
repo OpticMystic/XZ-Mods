@@ -156,6 +156,26 @@ def make(root, helper):
     (path.parents[1] / 'CDJMODS').mkdir()
     shutil.move(path, path.parents[1] / 'CDJMODS/index.json')
     case('a four-stem catalog in CDJMODS', 'prefer', source, 'none')
+    # A catalog and its files that do not belong together.
+    wrong = 'missing or invalid'
+    case('frames of a longer track', 'refuse', copy('longer', frames=44100 * 5 + 1)[0], wrong)
+    case('frames of several hours', 'refuse', copy('hours', frames=44100 * 3600 * 5)[0], wrong)
+    case('frames that are none', 'refuse', copy('none', frames=0)[0], wrong)
+    source = copy('one-gone')[0]
+    (source.parents[2] / 'XZ_STEMS/00112233445566aa/stem-inst.s16le.pgz').unlink()
+    case('one of the four stems is gone', 'refuse', source, wrong)
+    source = copy('swapped-stems')[0]
+    stem = source.parents[2] / 'XZ_STEMS/00112233445566aa'
+    shutil.copy(stem / 'stem-drums.s16le.pgz', stem / 'stem-bass.s16le.pgz')
+    case('one stem twice', 'refuse', source, wrong)
+    case('a bundle that is not on the stick', 'refuse', copy('no-bundle', bundle='ffffffffffffffff')[0], wrong)
+    source, index, path = copy('cut-catalog')
+    path.write_text(json.dumps(index)[:-40])
+    case('a catalog cut short', 'prefer', source, 'none')
+    beside = root / 'beside'  # the four-stem set's folder was deleted, its entry was not
+    shutil.copytree(both, beside)
+    shutil.rmtree(beside / 'XZ_STEMS/00112233445566aa')
+    case('a four-stem set without its folder beside an OverCue set', 'prefer', beside / 'Contents/a/full.wav', 'three')
     # Longer than the store: 100 s in a pool of 8 segments, and four decks of 150 s in the unit's 56.
     for title, seconds, mode, pool in (('rolling window', 100, 'bubble', '8'), ('four decks at once', 150, 'decks', '')):
         folder = root / mode

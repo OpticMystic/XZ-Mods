@@ -1327,11 +1327,19 @@ static int overcue_open(const char *source,struct xz_oc_assets *a,char *error,si
 done:
     oc_index_release(index);document_close(&manifest);if(rc)xz_oc_close(a);return rc;
 }
+static int folder_there(const char *folder){
+#if defined(__linux__)
+    struct stat st;return !stat(folder,&st)&&S_ISDIR(st.st_mode);
+#else
+    (void)folder;return 1;
+#endif
+}
 int xz_oc_bundle(const char *source,char *folder,size_t capacity){return xz_oc_bundle_with(source,folder,capacity,NULL);}
 int xz_oc_bundle_with(const char *source,char *folder,size_t capacity,const struct xz_oc_open_options *options){
     if(source&&folder){
         int raw=raw4_bundle(source,folder,capacity,options,0);
-        if(!raw)return 0;
+        /* A raw set whose folder is gone leaves the track its OverCue set, here as in xz_oc_open_with. */
+        if(!raw&&(folder_there(folder)||!overcue_listed(source)))return 0;
         if(raw==1&&!overcue_listed(source)&&!hash_cancelled(options)&&!raw4_bundle(source,folder,capacity,options,1))return 0;
     }
     struct oc_index *index=NULL;char path[4096],root[4096],track[4096],bundle[17]="";int rc=-1;
