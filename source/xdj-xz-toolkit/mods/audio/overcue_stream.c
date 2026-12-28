@@ -229,6 +229,7 @@ struct xz_oc_stream {
     int short_flag, yield_next; /* worker only: counted in live_short; the next pass yields to a deck that is short */
     int onair_flag; /* worker only: counted in onair_short */
     int critical_flag; /* worker only: counted in onair_critical */
+    int out_flag; uint32_t out_ms; /* worker only: counted in onair_out; since when the playhead's part is not built */
     int urgent_flag; /* worker only: counted in stems_urgent */
     uint32_t check_wait_ms; /* worker only: when a full check capture began to wait for the store (check_waits) */
     /* Pages of stem files found damaged (single << 16 | page), under damaged_lock. */
@@ -570,6 +571,11 @@ static int onair_short;
    with its first two seconds of stems; a deck that is merely below the floor keeps gaining while those are built. */
 static int onair_critical;
 #define XZ_OC_ONAIR_CRITICAL_S 3u
+/* Those of them whose playhead stands on a part that is not built (atomic): just after a jump. A deck with a second
+   ahead leaves the stick and the two cores to them. Counted for XZ_OC_ONAIR_OUT_MS at most, so a deck whose part never
+   comes holds nobody. */
+static int onair_out;
+#define XZ_OC_ONAIR_OUT_MS 3000u
 /* Prepared streams needing urgent USB priority to prime <3 s on air or <2 s at cue (atomic).
    ram/cache.c pauses non-urgent bulk copy pieces while > 0, keeping playing consumer pieces flowing. */
 static int stems_urgent, stems_opening;
@@ -1690,6 +1696,7 @@ static void *stream_worker(void *context){
         if(gone_serve(s)){
             if(s->onair_flag){__atomic_sub_fetch(&onair_short,1,__ATOMIC_RELAXED);s->onair_flag=0;}
             if(s->critical_flag){__atomic_sub_fetch(&onair_critical,1,__ATOMIC_RELAXED);s->critical_flag=0;}
+            if(s->out_flag){__atomic_sub_fetch(&onair_out,1,__ATOMIC_RELAXED);s->out_flag=0;}
             if(s->urgent_flag){__atomic_sub_fetch(&stems_urgent,1,__ATOMIC_RELAXED);s->urgent_flag=0;}
             diag_phase(s,1);worker_rest(s,&pace,s->source_gone==1?IDLE_MS:250u);continue;
         }
@@ -1777,7 +1784,7 @@ static void *stream_worker(void *context){
         int store_first=s->store_first&&!s->flat_failed&&!s->foreign;
         /* On air and short: the deck plays (its position moved in the last half second) and its store holds less
            than XZ_OC_ONAIR_FLOOR_S ahead, short of the track's end. */
-        int on_air_short=0,on_air_critical=0;
+        int on_air_short=0,on_air_critical=0,on_air_out=0,second_ahead=0;
         {
             int64_t desired=__atomic_load_n(&s->desired,__ATOMIC_ACQUIRE);uint32_t now=worker_ms();
             if(desired!=s->moved_at){s->moved_at=desired;s->moved_ms=now?now:1u;}
@@ -1788,11 +1795,17 @@ static void *stream_worker(void *context){
                 int to_end=lead&&(reverse?(uint64_t)desired<=lead:(uint64_t)desired+lead>=flat->frames);
                 on_air_short=!to_end&&lead<(uint64_t)s->rate*XZ_OC_ONAIR_FLOOR_S;
                 on_air_critical=!to_end&&lead<(uint64_t)s->rate*XZ_OC_ONAIR_CRITICAL_S;
+                on_air_out=!lead&&(uint64_t)desired<flat->frames;
+                second_ahead=lead>=s->rate;
             }else if(aligned&&store_first&&!s->flat&&desired>=0&&s->moved_ms&&(uint32_t)(now-s->moved_ms)<500u)
                 /* Playing and lined up, but without a store yet: the shortest of all. Counted as not short it stood
                    back, and so never made its store, until the other playing deck was 12 s ahead. */
                 on_air_short=on_air_critical=1;
             if(on_air_short!=s->onair_flag){__atomic_add_fetch(&onair_short,on_air_short?1:-1,__ATOMIC_RELAXED);s->onair_flag=on_air_short;}
+            if(!on_air_out)s->out_ms=0;
+            else if(!s->out_ms)s->out_ms=now?now:1u;
+            else if((uint32_t)(now-s->out_ms)>=XZ_OC_ONAIR_OUT_MS)on_air_out=0;
+            if(on_air_out!=s->out_flag){__atomic_add_fetch(&onair_out,on_air_out?1:-1,__ATOMIC_RELAXED);s->out_flag=on_air_out;}
             if(on_air_critical!=s->critical_flag){__atomic_add_fetch(&onair_critical,on_air_critical?1:-1,__ATOMIC_RELAXED);s->critical_flag=on_air_critical;}
         }
         int cue_short=0;
@@ -1878,8 +1891,11 @@ static void *stream_worker(void *context){
             if(s->ram_only&&!s->pinned){diag_phase(s,5);worker_rest(s,&pace,50u);continue;}
         }
         /* Paused, or further ahead: the store stands back while another prepared deck is on air and short (at the cue
-           point, for its first two seconds: only while that deck is nearly out). */
-        int stand_back=!on_air_short&&__atomic_load_n(cue_short?&onair_critical:&onair_short,__ATOMIC_RELAXED)>0;
+           point, for its first two seconds: only while that deck is nearly out). On air, the deck that is worse off goes
+           first: after a jump of several decks at once each built its next seconds in turn with those that had none. */
+        int stand_back=!on_air_short?__atomic_load_n(cue_short?&onair_critical:&onair_short,__ATOMIC_RELAXED)>0:
+            (!on_air_critical&&__atomic_load_n(&onair_critical,__ATOMIC_RELAXED)>0)||
+            (second_ahead&&__atomic_load_n(&onair_out,__ATOMIC_RELAXED)>0);
         if(aligned&&!stand_back&&flat_service(s)<0){__atomic_store_n(&s->state,XZ_OC_ERROR,__ATOMIC_RELEASE);break;}
         const struct xz_oc_flat *flat=aligned&&!s->flat_failed&&!s->flat_yielding?s->flat:NULL;
         unsigned flat_grant=flat?xz_stem_pool_grant(flat->holder):0;
@@ -1960,6 +1976,7 @@ static void *stream_worker(void *context){
     if(s->short_flag){__atomic_sub_fetch(&live_short,1,__ATOMIC_RELAXED);s->short_flag=0;}
     if(s->onair_flag){__atomic_sub_fetch(&onair_short,1,__ATOMIC_RELAXED);s->onair_flag=0;}
     if(s->critical_flag){__atomic_sub_fetch(&onair_critical,1,__ATOMIC_RELAXED);s->critical_flag=0;}
+    if(s->out_flag){__atomic_sub_fetch(&onair_out,1,__ATOMIC_RELAXED);s->out_flag=0;}
     if(s->urgent_flag){__atomic_sub_fetch(&stems_urgent,1,__ATOMIC_RELAXED);s->urgent_flag=0;}
     /* Stopped on an error: a stick that goes is still answered, by closing the files, until the stream closes. */
     for(;;){
