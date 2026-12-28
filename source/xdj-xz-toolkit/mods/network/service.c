@@ -33,6 +33,7 @@ extern void xz_code_pages_service(void) __attribute__((weak));
 extern void xz_sound_watch_service(void) __attribute__((weak));
 /* stick_queue.c: the first call starts its thread. */
 extern void xz_stick_queue_service(void) __attribute__((weak));
+extern void xz_slab_orders_service(void) __attribute__((weak));
 extern void xz_recorder_ring_service(void) __attribute__((weak));
 extern void xz_stock_gap_service(void) __attribute__((weak));
 
@@ -95,7 +96,7 @@ static void *worker(void *p) {
             if(xz_djlink_runtime_service){pthread_mutex_unlock(&s->mutex);xz_djlink_runtime_service();pthread_mutex_lock(&s->mutex);}
             if(xz_crash_record_service&&++s->crash_tick>=10){s->crash_tick=0;pthread_mutex_unlock(&s->mutex);xz_crash_record_service();pthread_mutex_lock(&s->mutex);}
             if(++s->stick_tick>=10){s->stick_tick=0;pthread_mutex_unlock(&s->mutex);if(xz_stick_cores_service)xz_stick_cores_service();
-                if(xz_recorder_ring_service)xz_recorder_ring_service();if(xz_rec_flush_service)xz_rec_flush_service();if(xz_code_pages_service)xz_code_pages_service();if(xz_sound_watch_service)xz_sound_watch_service();if(xz_stick_queue_service)xz_stick_queue_service();if(xz_message_pool_service)xz_message_pool_service();if(xz_stock_gap_service)xz_stock_gap_service();pthread_mutex_lock(&s->mutex);}
+                if(xz_recorder_ring_service)xz_recorder_ring_service();if(xz_rec_flush_service)xz_rec_flush_service();if(xz_code_pages_service)xz_code_pages_service();if(xz_sound_watch_service)xz_sound_watch_service();if(xz_stick_queue_service)xz_stick_queue_service();if(xz_slab_orders_service)xz_slab_orders_service();if(xz_message_pool_service)xz_message_pool_service();if(xz_stock_gap_service)xz_stock_gap_service();pthread_mutex_lock(&s->mutex);}
             if(s->disable_dhcp&&!s->queued&&!s->stopping){
                 s->disable_dhcp=0;
                 if(ticket&&v.applied_known){

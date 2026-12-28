@@ -11,7 +11,7 @@ static struct {
     struct urb *pending[128];
     unsigned read, write, calls, fail_at, opened, closed, claimed, alt_one, alt_zero, released;
     unsigned wrong_device, busy, preexisting_alt, malformed_input, disconnect, freeze, verify_pcm;
-    unsigned input_packet, bad_order, verify_generation;
+    unsigned input_packet, bad_order, verify_generation, fast_clock, longest_output;
     uint64_t time, observed[2];
 } f;
 static atomic_uint hang_reap, entered_reap, producer_done;
@@ -52,6 +52,14 @@ static int fake_request(int fd, unsigned long request, void *arg) {
         struct urb *u = arg;
         assert(f.write - f.read < 128);
         assert(u->packets == PACKETS && u->type == 0 && u->flags == 2 && !u->status);
+        /* The kernel takes a block of its own for each group: one page is always to be had, two in a row are not. */
+        const struct slot *own = u->context;
+        const struct iso *wanted = (const struct iso *)(u + 1);
+        int total = 0;
+        for (unsigned i = 0; i < PACKETS; ++i) { total += (int)wanted[i].length; assert(u->endpoint != 0x82 || wanted[i].length >= 16 * IN_BYTES); }
+        assert(total == u->buffer_length && u->buffer == own->data && (size_t)total <= sizeof own->data);
+        assert(total <= 4096);
+        if (u->endpoint == 1 && (unsigned)total > f.longest_output) f.longest_output = (unsigned)total;
         if (u->endpoint == 1 && (f.verify_pcm || f.verify_generation)) {
             const uint8_t *data = u->buffer;
             for (unsigned frame = 0; frame < (unsigned)u->buffer_length / OUT_BYTES; ++frame) {
@@ -80,7 +88,7 @@ static int fake_request(int fd, unsigned long request, void *arg) {
     if (f.bad_order && u->endpoint == 1) ((struct slot *)u->context)->sequence += 1;
     struct iso *iso = (struct iso *)(u + 1);
     if (u->endpoint == 0x82 && !u->status) for (unsigned i = 0; i < PACKETS; ++i) {
-        iso[i].actual_length = (f.input_packet++ % 40 ? 11 : 12) * IN_BYTES;
+        iso[i].actual_length = (f.fast_clock ? 14 : f.input_packet++ % 40 ? 11 : 12) * IN_BYTES;
         if (f.malformed_input) iso[i].actual_length += 1;
     }
     *(void **)arg = u;
@@ -126,6 +134,16 @@ static void test_packing_and_backpressure(void) {
     store32(&t->queue[0].producer, 1);
     assert(xz_usb_transport_flush(t, XZ_USB_DECK_3, &generation) == XZ_USB_BUSY);
     store32(&t->queue[0].producer, 0);
+    dispose(t);
+}
+/* A mixer whose packets are the longest that are followed: the answer is longer than the group that came in. */
+static void test_longest_packets(void) {
+    xz_usb_transport *t = fixture();
+    assert(setup(t, "fake") == XZ_USB_OK);
+    step(t, 200);
+    assert(f.longest_output == (PACKETS * 11 + 1) * OUT_BYTES); /* the usual 11 frames, and 12 now and then */
+    f.fast_clock = 1; step(t, 200);
+    assert(f.longest_output == PACKETS * 14 * OUT_BYTES);
     dispose(t);
 }
 static void test_flush_and_future_generation(void) {
@@ -676,6 +694,7 @@ int main(void) {
     atomic_init(&hang_reap, 0);
     test_jump_fade(); test_underrun_ramp(); atomic_init(&entered_reap, 0); atomic_init(&producer_done, 0);
     test_exact_source_coordinates();
+    test_longest_packets();
     test_packing_and_backpressure(); test_flush_and_future_generation(); test_cursor_wrap();
     test_setup_rollback(); test_clock_position_and_failure(); test_threaded_stream();
     test_concurrent_seek(); test_close_timeout_retains_worker();

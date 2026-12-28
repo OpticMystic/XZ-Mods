@@ -42,6 +42,12 @@ struct iso { unsigned length, actual_length, status; };
 #define BLOCKS 32u
 #define OUT_BYTES 36u
 #define IN_BYTES 24u
+/* Room for one packet from the mixer: 16 frames at most are taken as good (384 bytes, 288 are usual). With 8 of them a
+   group is 4096 bytes. The kernel copies each group into a block of its own; twice that would need two pages in one
+   piece, which a full memory has only after pages were moved (slab_orders.c). */
+#define IN_SLOT 512u
+#define MOST_FRAMES 16u /* of one packet, either way */
+_Static_assert(IN_SLOT >= MOST_FRAMES * IN_BYTES && MOST_FRAMES * OUT_BYTES >= IN_SLOT, "a packet group fits its slot either way");
 #if UINTPTR_MAX == 0xffffffffu
 _Static_assert(sizeof(struct urb) == 44 && sizeof(struct control) == 16, "ARM usbfs ABI mismatch");
 #endif
@@ -65,7 +71,7 @@ struct deck_queue {
 };
 struct contribution { uint32_t generation, frames, source_valid, source_frames; uint64_t source_after, source_wire_frame; };
 struct slot {
-    struct urb u; struct iso iso[PACKETS]; uint8_t data[PACKETS * 1024];
+    struct urb u; struct iso iso[PACKETS]; uint8_t data[PACKETS * MOST_FRAMES * OUT_BYTES];
     unsigned busy, clock[PACKETS], clock_generation, used_generation;
     uint64_t sequence;
     struct contribution deck[2];
@@ -349,7 +355,7 @@ static void prepare(xz_usb_transport *t, struct slot *s, int input, int consume)
     }
     unsigned offset = 0;
     for (unsigned i = 0; i < PACKETS; ++i) {
-        if (input) s->iso[i].length = 1024;
+        if (input) s->iso[i].length = IN_SLOT;
         else {
             unsigned count = t->packet_index++ % 40 == 0 ? 12 : 11;
             if (s->clock_generation && s->clock[i] + 4 >= count && s->clock[i] <= count + 3) count = s->clock[i];
@@ -459,24 +465,24 @@ static int service(xz_usb_transport *t) {
         unsigned counts[PACKETS];
         for (unsigned i = 0; i < PACKETS; ++i) {
             unsigned bytes = s->iso[i].actual_length;
-            if (s->iso[i].status || bytes % IN_BYTES || bytes / IN_BYTES < 8 || bytes / IN_BYTES > 16) {
+            if (s->iso[i].status || bytes % IN_BYTES || bytes / IN_BYTES < 8 || bytes / IN_BYTES > MOST_FRAMES) {
                 fail(t, XZ_USB_IO, EPROTO); return 0;
             }
             counts[i] = bytes / IN_BYTES; t->live.input_frames += counts[i];
         }
         uint8_t *capture = atomic_load_explicit(&t->capture, memory_order_acquire);
         if (capture) {
-            /* Each packet's data starts at its 1024-byte slot of the URB buffer. */
+            /* Each packet's data starts at its IN_SLOT of the URB buffer. */
             unsigned filled = load32(&t->capture_filled);
             int full = 0;
             for (unsigned i = 0; i < PACKETS; ++i) {
                 if (filled + counts[i] > t->capture_capacity) { full = 1; break; }
                 if (t->capture_width == IN_BYTES)
-                    memcpy(capture + (size_t)filled * IN_BYTES, s->data + i * 1024u, (size_t)counts[i] * IN_BYTES);
+                    memcpy(capture + (size_t)filled * IN_BYTES, s->data + i * IN_SLOT, (size_t)counts[i] * IN_BYTES);
                 else
                     for (unsigned f = 0; f < counts[i]; ++f)
                         memcpy(capture + ((size_t)filled + f) * t->capture_width,
-                               s->data + i * 1024u + f * IN_BYTES + t->capture_first, t->capture_width);
+                               s->data + i * IN_SLOT + f * IN_BYTES + t->capture_first, t->capture_width);
                 filled += counts[i];
             }
             store32(&t->capture_filled, filled);
