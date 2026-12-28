@@ -27,6 +27,7 @@
 #define XZ_STOCK_GAP_ROOT "/proc/asound"
 #endif
 #define RATE 44100u
+#define PERIOD 64u /* one more than usual happens in recordings without a fault */
 #define STREAMS 8u
 
 static struct { char name[24]; uint32_t buffer, usual, pointer; } stream[STREAMS]; /* usual: the least xz_stock_gap_late so far */
@@ -90,7 +91,7 @@ void xz_stock_gap_service(void)
             if (stands) continue;
         }
         if (late < stream[i].usual) stream[i].usual = late;
-        if (late <= stream[i].usual || lines >= 20u) continue;
+        if (late <= stream[i].usual + PERIOD || lines >= 20u) continue;
         lines++;
         struct xz_recorder_state rec = {0};
         int known = xz_recorder_state && !xz_recorder_state(&rec) && rec.known;

@@ -904,6 +904,17 @@ static void stall_trail(void){
   }
  }
 }
+/* What decks 3 and 4 tell the DJ, a refused LOAD above all, was on the screen for a moment and nowhere else. */
+static void notice_trail(const struct xz_extra_decks *s) {
+ static uint32_t seen,window_at,lines;
+ uint32_t now=now_ms();
+ if((uint32_t)(now-window_at)>=60000u){window_at=now;lines=0;}
+ if(s->notice_seq==seen)return;
+ seen=s->notice_seq;
+ if(!s->notice[0]||lines>=20u)return;
+ char line[112];
+ snprintf(line,sizeof line,"DECK 3/4 NOTICE: %.63s",s->notice);xz_log(line);lines++;
+}
 static void output_gap_trail(const xz_usb_position *p,const struct xz_extra_decks *s) {
  static struct { int valid,playing;uint32_t generation,steady_at;uint64_t missing; } seen[XZ_EXTRA_DECKS];
  static uint32_t window_at,lines;
@@ -1017,7 +1028,7 @@ static void *connector(void *unused) {
    xz_extra_decks_release_analysis(&snap,&hold);
    sync_trail(&snap,beats);
    CONNECTOR_PART(1);
-   output_gap_trail(&p,&snap);
+   output_gap_trail(&p,&snap);notice_trail(&snap);
    stall_trail();
    CONNECTOR_PART(2);
    if(xz_jog_display_runtime_service_assets)xz_jog_display_runtime_service_assets();
