@@ -1,0 +1,22 @@
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
+#ifndef XZ_STOCK_THREAD_H
+#define XZ_STOCK_THREAD_H
+#include <pthread.h>
+#include <stddef.h>
+#include <stdint.h>
+/* A thread the player cannot create with its 8 MiB stack is created with a smaller one. See stock_thread.c. Call from the
+ * runtime's constructor, before the player's own code has run. 0, or -1 when nothing was changed. */
+int xz_stock_thread_start(void) __attribute__((weak)); /* some host tests link runtime.c alone */
+/* Counts so far: threads that got a smaller stack, and threads that could not be created at all. */
+void xz_stock_thread_read(uint32_t *smaller, uint32_t *refused);
+
+/* ---- Host-testable parts ---- */
+typedef int (*xz126_thread_read_fn)(void *context, uint32_t address, void *out, size_t n);
+int xz126_stock_thread_check(xz126_thread_read_fn read, void *context); /* 0 firmware 1.26 */
+typedef int (*xz_thread_make_fn)(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *);
+struct xz_stock_thread_result { int first_error; size_t stack; int last_error; };
+/* pthread_create as the player calls it, through make. When the first attempt is refused for lack of memory or address
+ * space, tries again with smaller stacks, the largest first. Returns what the caller gets: 0, or the first error. */
+int xz_stock_thread_create(xz_thread_make_fn make, pthread_t *thread, const pthread_attr_t *asked, void *(*entry)(void *),
+                           void *argument, struct xz_stock_thread_result *result);
+#endif

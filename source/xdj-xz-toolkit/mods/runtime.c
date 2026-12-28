@@ -56,6 +56,7 @@ static int kart_display_ready(void) { return xz_sdk_host_foreground() && xz_mods
 #include <pthread.h>
 #include "xz_md5.h"
 #include "stock_mutex.h"
+#include "stock_thread.h"
 #include "xz_mutex.h"
 #include <sched.h>
 #include <stdint.h>
@@ -831,6 +832,8 @@ __attribute__((constructor)) static void start(void) {
         /* The player's own, those its audio thread shares: they are created after this constructor. */
         xz_log(!check && xz_stock_mutex_start && !xz_stock_mutex_start() ? "MUTEX the audio engine's mutexes will lend priority" : "MUTEX the audio engine's mutexes stay as they are");
     }
+    /* The player's threads: one that is refused its 8 MiB stack gets a smaller one (stock_thread.c). */
+    xz_log(xz_stock_thread_start && !xz_stock_thread_start() ? "STOCK THREAD a refused thread of the player is created with a smaller stack" : "STOCK THREAD the player's thread creation stays as it is");
     if (xz_kernel_guard_start()) xz_log("KERNEL_GUARD unavailable");
     /* Before main starts the stock file-service threads: serialise their request handling (network/fns_guard.c),
        and record any fatal signal or exit() the player takes (crash_record.c). */
