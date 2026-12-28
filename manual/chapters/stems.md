@@ -48,6 +48,8 @@ A command in the app's source code makes them for a playlist or for single track
 
 When you load a track with prepared stems, the player copies its stems into its memory. While the track plays, its stems no longer read the USB, so mute, solo, beat jumps and loops act at once. The track itself loads in a few seconds, as it does with stems off. With 44.1 kHz stems, the stems are ready about 15 seconds after the load with two decks playing, and about 20 seconds with four. Until then the stem buttons say so (see [Stem readiness](#stem-readiness)), and the deck plays the normal track. If you mute a stem on deck 1 or 2 and jump to a part whose stems are not in memory yet, the muted stem stays silent. With a stem fully muted, the whole deck is quiet until that part has loaded.
 
+If one stem goes silent for a moment at the same place in a track every time, the USB stored that part of the stem wrong. The other stems play on. Prepare the track again, and replace the USB if it happens with more tracks.
+
 The four decks share the memory for stems. When it cannot hold every track's stems whole, which happens sooner with four-stem sets, each deck keeps the part around its play position, its cue and its hot cues, and loads the rest as it plays. A deck whose stems you use (a stem muted or turned down) comes before one whose stems you do not, and of two such decks the one you started with first. That holds for all four decks.
 
 On deck 3 or 4 the stems line up with the track while it loads, so a stem you mute before you press [[PLAY/PAUSE]] stays silent from the first beat.
