@@ -55,6 +55,7 @@ static int kart_display_ready(void) { return xz_sdk_host_foreground() && xz_mods
 #include <fcntl.h>
 #include <pthread.h>
 #include "xz_md5.h"
+#include "stock_mutex.h"
 #include "xz_mutex.h"
 #include <sched.h>
 #include <stdint.h>
@@ -827,6 +828,8 @@ __attribute__((constructor)) static void start(void) {
         char line[72];
         snprintf(line, sizeof(line), check ? "MUTEX priority inheritance self-check FAILED: %d" : "MUTEX priority inheritance verified", check);
         xz_log(line);
+        /* The player's own, those its audio thread shares: they are created after this constructor. */
+        xz_log(!check && xz_stock_mutex_start && !xz_stock_mutex_start() ? "MUTEX the audio engine's mutexes will lend priority" : "MUTEX the audio engine's mutexes stay as they are");
     }
     if (xz_kernel_guard_start()) xz_log("KERNEL_GUARD unavailable");
     /* Before main starts the stock file-service threads: serialise their request handling (network/fns_guard.c),
