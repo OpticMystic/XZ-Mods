@@ -311,26 +311,36 @@ static void first(const char *source) {
     puts("PASS the check of the alignment does not keep a deck that jumps from its stems");
 }
 
-/* A deck of each kind plays with the vocals out, from a track longer than its part of the pool, and jumps to its hot cues
-   14 s after PLAY: both get their own twelve seconds first. The page of a stem takes 80 ms: a whole segment around each cue
-   would take the store 23 s more. */
+/* A deck of each kind plays with the vocals out, from a track longer than its part of the pool. Every hot cue has its first
+   three seconds soon after both decks have their own twelve; then they jump to them, second after second. The page of a stem
+   takes 80 ms: with a whole segment built around each cue the last one came after 64 s, now 12. */
 static void cues(const char *source) {
     static struct deck d[2]; int64_t at[2] = {0, 0}; unsigned out[2] = {0, 0}, jumps = 0;
     const int32_t hot[6] = {44100 * 22 + 5, 44100 * 40 + 1000, 44100 * 58, 44100 * 75 + 44099, 44100 * 93, 0};
     for (int i = 0; i < 2; i++) { d[i] = (struct deck){.path = source, .owned = i}; open_deck(&d[i]); xz_oc_stream_anchors(d[i].s, hot, 6); xz_oc_stream_position(d[i].s, 0); }
     __atomic_store_n(&slow, 1, __ATOMIC_RELEASE);
     for (int i = 0; i < 2; i++) for (double t = now_s(); lead_ms(d[i].s, 0) < 3000;) { assert(now_s() - t < 30); rest(.005); }
-    const double began = now_s(), first = 14, every = 1; double next = first;
-    for (uint64_t n = 0; (double)n * 512 / 44100 < first + 10 * every; n++) {
+    const double began = now_s(); double there = 0, next = 0;
+    for (uint64_t n = 0; !there || (double)n * 512 / 44100 < there + 10; n++) {
         const double t = (double)n * 512 / 44100; while (now_s() - began < t) rest(.001);
-        if (t >= next) { next += every; for (int i = 0; i < 2; i++) at[i] = hot[(jumps * 3 + (unsigned)i) % 5]; jumps++; }
-        for (int i = 0; i < 2; i++) { block(&d[i], at[i]); at[i] += 512; out[i] += jumps && d[i].s->starved; }
+        if (!there) {
+            int built = 1;
+            for (int i = 0; i < 2; i++) for (int k = 0; k < 5; k++) built &= lead_ms(d[i].s, hot[k]) >= 3000;
+            if (built) there = next = t;
+            assert(t < 60);
+        }
+        if (there && t >= next) { next += 1; for (int i = 0; i < 2; i++) at[i] = hot[(jumps * 3 + (unsigned)i) % 5]; jumps++; }
+        for (int i = 0; i < 2; i++) { if ((uint64_t)at[i] + 512 > d[i].frames) at[i] = 0; block(&d[i], at[i]); at[i] += 512; out[i] += jumps && d[i].s->starved; }
     }
     for (int i = 0; i < 2; i++) {
         struct xz_oc_status now; xz_oc_stream_status(d[i].s, &now);
         printf("  deck of %s, %u of %u segments: %u jumps to hot cues, %u blocks without stems\n", i ? "3/4" : "1/2", now.store_grant, now.store_need, jumps, out[i]);
         assert(now.store_grant < now.store_need && !out[i]);
     }
+    printf("  every cue there %.1f s after PLAY\n", there);
+#if !defined(__SANITIZE_THREAD__) /* where a page takes what the model says */
+    assert(there < 20);
+#endif
     for (int i = 0; i < 2; i++) { xz_oc_stream_close(d[i].s); free(d[i].pcm); }
     puts("PASS every hot cue has its first seconds built");
 }
