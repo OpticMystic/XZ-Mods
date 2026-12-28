@@ -138,7 +138,7 @@ void xz_oc_ask(struct xz_oc_file *, int64_t first, size_t frames);
 static inline void xz_oc_ask_over(struct xz_oc_file *f) { f->asked_from = f->asked_to = 0; }
 /* The owner's worker: keeps the file, compressed, in the kernel's cache around the page of `frame`, at most `most` pieces of
  * XZ_OC_KEEP_PIECE bytes (one command of the stick's driver): what comes next first, a third as far behind. One step a call, and
- * it waits for the stick once at most, and only with `read`; without it, pages that are read anyway stay: 0 nothing to do; 1 a piece was given back; 2 one was read; -1 it cannot be read.
+ * it waits for the stick once at most, and only with `read`; without it, pages that are read anyway stay: 0 nothing to do; 1 what was too much was given back; 2 one was read; -1 it cannot be read.
  * The kernel may drop the pages when it needs the memory; they are read again then, like any other. */
 #define XZ_OC_KEEP_PIECE 122880u
 int xz_oc_keep(struct xz_oc_file *, int64_t frame, uint32_t most, int read);

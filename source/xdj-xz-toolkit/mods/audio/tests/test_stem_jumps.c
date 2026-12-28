@@ -466,7 +466,9 @@ static void ask(const char *source) {
 
 /* The muted stem of the whole track in the kernel's cache: read when nobody needs the stick, there at a jump, within its budget, and gone
    with the track. One deck; its store holds 8 of the track's 12 segments. */
-static uint32_t kept_now(struct deck *d, unsigned r) { return __atomic_load_n(&d->s->assets.role[r].kept_count, __ATOMIC_RELAXED); }
+/* The worker's own numbers, looked at from outside: only here, so not atomic there. */
+__attribute__((no_sanitize("thread"))) static uint32_t kept_now(struct deck *d, unsigned r) { return *(volatile uint32_t *)&d->s->assets.role[r].kept_count; }
+__attribute__((no_sanitize("thread"))) static void try_again(struct deck *d) { *(volatile int *)&d->s->keep_failed = 0; }
 static void hold_still(struct deck *d, int64_t *at, double seconds) { /* the deck plays on */
     const double began = now_s();
     for (uint64_t n = 0; (double)n * 512 / 44100 < seconds; n++) {
@@ -508,17 +510,17 @@ static void keep(const char *source) {
     __atomic_store_n(&any_out_ms, 0, __ATOMIC_RELAXED); /* as if ten seconds had passed */
     /* Memory gets short: the far end goes back, down to the share. Then nearly none is left: all of it. */
     __atomic_add_fetch(&keepers, 1, __ATOMIC_RELAXED); /* a second deck wants half of it */
-    __atomic_store_n(&memory, (uint64_t)(64 + 17) << 20, __ATOMIC_RELAXED); hold_still(&d, &at, 5);
+    __atomic_store_n(&memory, (uint64_t)(64 + 17) << 20, __ATOMIC_RELAXED); hold_still(&d, &at, 3.5);
     const uint32_t fewer = kept_now(&d, mute); printf("  17 MiB for two decks: %u pieces\n", fewer); assert(fewer == (17u << 19) / XZ_OC_KEEP_PIECE);
     __atomic_sub_fetch(&keepers, 1, __ATOMIC_RELAXED);
-    __atomic_store_n(&memory, (uint64_t)70 << 20, __ATOMIC_RELAXED); hold_still(&d, &at, 6); assert(!kept_now(&d, mute));
+    __atomic_store_n(&memory, (uint64_t)70 << 20, __ATOMIC_RELAXED); hold_still(&d, &at, 3.5); assert(!kept_now(&d, mute));
     pthread_mutex_lock(&gate); const unsigned left = cached_pages(c); pthread_mutex_unlock(&gate); assert(left < 40);
     /* A piece that cannot be read: tried once, and what is there stays. */
     __atomic_store_n(&memory, (uint64_t)200 << 20, __ATOMIC_RELAXED); hold_still(&d, &at, 3);
     pthread_mutex_lock(&gate); pread_fails = 1; preads = 0; pthread_mutex_unlock(&gate); hold_still(&d, &at, .5);
     const uint32_t some = kept_now(&d, mute); hold_still(&d, &at, 3); assert(some && kept_now(&d, mute) == some);
-    pthread_mutex_lock(&gate); assert(preads == 1); pread_fails = 0; pthread_mutex_unlock(&gate); d.s->keep_failed = 0;
-    __atomic_store_n(&memory, (uint64_t)70 << 20, __ATOMIC_RELAXED); hold_still(&d, &at, 6); assert(!kept_now(&d, mute));
+    pthread_mutex_lock(&gate); assert(preads == 1); pread_fails = 0; pthread_mutex_unlock(&gate); try_again(&d);
+    __atomic_store_n(&memory, (uint64_t)70 << 20, __ATOMIC_RELAXED); hold_still(&d, &at, 3.5); assert(!kept_now(&d, mute));
     /* Turned off, and the track leaves. */
     __atomic_store_n(&any_out_ms, worker_ms() | 1u, __ATOMIC_RELAXED); /* a deck has just jumped: nothing is read ahead */
     __atomic_store_n(&memory, (uint64_t)200 << 20, __ATOMIC_RELAXED); hold_still(&d, &at, 4); assert(!kept_now(&d, mute));

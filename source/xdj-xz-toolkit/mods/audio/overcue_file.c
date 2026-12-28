@@ -462,13 +462,18 @@ int xz_oc_keep(struct xz_oc_file *f,int64_t frame,uint32_t most,int read){
     f->keep_room=f->kept_count<most;
     uint64_t page=frame<0?0:(uint64_t)frame*4u/XZ_OC_PAGE;if(page>=f->page_count)page=f->page_count-1;
     const uint32_t here=(uint32_t)(f->pages[page].offset/XZ_OC_KEEP_PIECE);
-    uint32_t want=none,far=none,want_cost=none,far_cost=0;
-    for(uint32_t i=0;i<pieces;i++){
-        const uint32_t cost=i>=here?i-here:(here-i)*3u;
-        if(kept(f,i)){if(far==none||cost>far_cost){far=i;far_cost=cost;}}
-        else if(cost<want_cost){want=i;want_cost=cost;}
+    uint32_t want,far,want_cost,far_cost;int gave=0;
+    for(;;){ /* what is too much goes at once: a pass of the worker can take a second, and giving back needs no stick */
+        want=far=want_cost=none;far_cost=0;
+        for(uint32_t i=0;i<pieces;i++){
+            const uint32_t cost=i>=here?i-here:(here-i)*3u;
+            if(kept(f,i)){if(far==none||cost>far_cost){far=i;far_cost=cost;}}
+            else if(cost<want_cost){want=i;want_cost=cost;}
+        }
+        if(f->kept_count<=most)break;
+        keep_give(f,far);gave=1;
     }
-    if(f->kept_count>most){keep_give(f,far);return 1;}
+    if(gave)return 1;
     if(want==none||!most||!read)return 0;
     if(f->kept_count==most){ /* full: only for a place that is clearly nearer, so a deck that plays on does not swap all the time */
         if(want_cost+8u>=far_cost)return 0;
