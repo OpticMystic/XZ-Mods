@@ -19,9 +19,14 @@ static int pause_deck(void *ctx,int deck) {
  if(!n->verified||deck<0||deck>1||!n->engine_if[deck]) return 0;
  return ((int (*)(void*,int,int,int,int))(uintptr_t)0x3ff20)(n->engine_if[deck],deck,1,1,0);
 }
+static int memory_at(uint32_t base,unsigned offset,void *out,size_t size);
+static uint32_t cue_player(int deck,uint32_t *reader);
+/* While a track loads, the player waits for the first seconds of it, without a limit. Its seek does not look whether a
+   load is going on: one to a place past 35 s moves what the reader fills, and the load never ends (state 7/14). */
+int xz_cue_native_loaded(int deck) { uint32_t reader; return deck>=0&&deck<2&&cue_player(deck,&reader); }
 static int seek(void *ctx,int deck,int32_t at) {
  struct xz_cue_native *n=ctx;
- if(!n->verified||deck<0||deck>1||!n->engine_if[deck]||at<0) return 0;
+ if(!n->verified||deck<0||deck>1||!n->engine_if[deck]||at<0||!xz_cue_native_loaded(deck)) return 0;
  return ((int (*)(void*,int,int32_t))(uintptr_t)0x40210)(n->engine_if[deck],deck,at);
 }
 static int memory_at(uint32_t base,unsigned offset,void *out,size_t size) {

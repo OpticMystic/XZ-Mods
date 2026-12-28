@@ -453,6 +453,7 @@ int xz_runtime_bench_transport(int deck,int operation,int32_t value){
   if(playing==(value!=0))return 0;
  }
  if(!*(volatile uint32_t *)(uintptr_t)0x10e9688u)return -7;
+ if(operation==3&&!xz_cue_native_loaded(deck))return -9; /* no track, or one still loading: the seek could hang the load */
  int accepted=operation==3?((int(*)(void*,int,int32_t))address)(NULL,deck,value):
   ((int(*)(void*,int,int,int,int))address)(NULL,deck,value?0:1,value!=2,0);
  return accepted?0:-6;
