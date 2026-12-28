@@ -139,12 +139,16 @@ static void chain_test(void)
 }
 
 static void put_file(const char *name, const char *text) { FILE *f = fopen(name, "w"); assert(f && fputs(text, f) >= 0 && !fclose(f)); }
-static void status(unsigned most)
+static unsigned written = 768;
+static void status_of(const char *stream, unsigned most, unsigned moves);
+static void status(unsigned most) { status_of("card1/pcm0p", most, 44100); }
+static void status_of(const char *stream, unsigned most, unsigned moves)
 {
-    char text[400]; /* Linux 3.0, snd_pcm_substream_proc_status_read */
+    char text[400], name[64]; /* Linux 3.0, snd_pcm_substream_proc_status_read */
     snprintf(text, sizeof text, "state: RUNNING\nowner_pid   : 3334\ntrigger_time: 12.000000000\ntstamp      : 90.000000000\n"
-             "delay       : 64\navail       : 64\navail_max   : %u\n-----\nhw_ptr      : 640\nappl_ptr    : 768\n", most);
-    put_file("asound/card1/pcm0p/sub0/status", text);
+             "delay       : 64\navail       : 64\navail_max   : %u\n-----\nhw_ptr      : 640\nappl_ptr    : %u\n", most, written += moves);
+    snprintf(name, sizeof name, "asound/%s/sub0/status", stream);
+    put_file(name, text);
 }
 static void gap_test(void)
 {
@@ -161,11 +165,32 @@ static void gap_test(void)
     status(128); xz_stock_gap_service(); assert(!logs);
     status(1451); xz_stock_gap_service();
     assert(logs == 1 && !strcmp(logged[0], "DECK 1/2 AUDIO GAP: stock's audio thread was 1323 frames (30.0 ms) late on card1/pcm0p, REC on for 3.4 s"));
-    recorder.recording = 0; xz_stock_gap_service();
+    recorder.recording = 0; status(1451); xz_stock_gap_service();
     assert(logs == 2 && strstr(logged[1], "REC off") && !strstr(logged[1], " for "));
-    recorder.known = 0; xz_stock_gap_service(); assert(logs == 3 && strstr(logged[2], "REC unknown"));
-    for (unsigned i = 0; i < 40; i++) xz_stock_gap_service();
+    recorder.known = 0; status(1451); xz_stock_gap_service(); assert(logs == 3 && strstr(logged[2], "REC unknown"));
+    for (unsigned i = 0; i < 40; i++) { status(1451); xz_stock_gap_service(); }
     assert(logs == 20); /* a line a second at most, 20 a minute */
+    /* As the unit: playback always shows one period too many, capture never moves its pointer. Neither is a dropout; the
+       one that comes is, after minutes of both. */
+    mkdir("asound/card0", 0700);
+    static const char *const unit[] = {"card0/pcm0p", "card0/pcm0c"};
+    for (unsigned i = 0; i < 2; i++) {
+        char name[64];
+        snprintf(name, sizeof name, "asound/%s", unit[i]); mkdir(name, 0700);
+        snprintf(name, sizeof name, "asound/%s/sub0", unit[i]); mkdir(name, 0700);
+        snprintf(name, sizeof name, "asound/%s/sub0/hw_params", unit[i]); put_file(name, "period_size: 64\nbuffer_size: 128\n");
+    }
+    status(128); status_of(unit[0], 192, 44100); status_of(unit[1], 5000, 0);
+    streams = 0; looks = 0; logs = 0;
+    for (unsigned i = 0; i < 200; i++) {
+        status(128); status_of(unit[0], 192, 44100);
+        unsigned was = written;
+        written = 1; status_of(unit[1], 5000 + i * 44100, 0); written = was;
+        xz_stock_gap_service();
+        assert(!logs);
+    }
+    status(128); status_of(unit[0], 128 + 375, 44100); xz_stock_gap_service();
+    assert(logs == 1 && strstr(logged[0], "375 frames (8.5 ms) late on card0/pcm0p"));
 }
 int main(int argc, char **argv)
 {

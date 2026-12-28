@@ -17,14 +17,19 @@
  * when the audio thread is late the hardware plays the same two periods again, and nothing says so. ALSA still keeps
  * the most frames that were ever free in a playback buffer, or waiting in a capture buffer, since the last look
  * (avail_max in /proc/asound/card?/pcm??/sub0/status). More than the buffer holds means that many frames were lost. The
- * file is read by a normal-priority thread; the audio thread does nothing for it. */
+ * file is read by a normal-priority thread; the audio thread does nothing for it.
+ *
+ * On the unit both playback streams show one period too many at every look, also where recordings prove that nothing was
+ * lost, and the capture stream's count only grows. Until 2026-12-28 those filled the 20 lines of every minute, and four
+ * real dropouts of 7 to 34 ms were not in the log. So a stream is measured against the least it ever showed, and one
+ * whose own pointer (appl_ptr) stands still is left out. */
 #ifndef XZ_STOCK_GAP_ROOT
 #define XZ_STOCK_GAP_ROOT "/proc/asound"
 #endif
 #define RATE 44100u
 #define STREAMS 8u
 
-static struct { char name[24]; uint32_t buffer; } stream[STREAMS];
+static struct { char name[24]; uint32_t buffer, usual, pointer; } stream[STREAMS]; /* usual: the least xz_stock_gap_late so far */
 static unsigned streams, looks;
 
 static int read_text(const char *name, const char *file, char *text, size_t size)
@@ -64,6 +69,8 @@ static void find_streams(void)
         char *name = stream[streams].name;
         snprintf(name, sizeof stream[0].name, "card%u/pcm%u%c", card, device, side ? 'c' : 'p');
         if (read_text(name, "hw_params", text, sizeof text) || number(text, "buffer_size", &buffer) || !buffer || buffer > 2048u) continue;
+        stream[streams].usual = UINT32_MAX;
+        stream[streams].pointer = 0;
         stream[streams++].buffer = buffer;
         (void)read_text(name, "status", text, sizeof text); /* forget what the start of the player left there */
     }
@@ -76,8 +83,14 @@ void xz_stock_gap_service(void)
     if (!streams) { if (looks++ % 5u == 0) find_streams(); return; }
     for (unsigned i = 0; i < streams; i++) {
         if (read_text(stream[i].name, "status", text, sizeof text)) { streams = 0; return; }
-        uint32_t late = xz_stock_gap_late(text, stream[i].buffer);
-        if (!late || lines >= 20u) continue;
+        uint32_t late = xz_stock_gap_late(text, stream[i].buffer), pointer;
+        if (!number(text, "appl_ptr", &pointer)) {
+            int stands = pointer == stream[i].pointer;
+            stream[i].pointer = pointer;
+            if (stands) continue;
+        }
+        if (late < stream[i].usual) stream[i].usual = late;
+        if (late <= stream[i].usual || lines >= 20u) continue;
         lines++;
         struct xz_recorder_state rec = {0};
         int known = xz_recorder_state && !xz_recorder_state(&rec) && rec.known;
