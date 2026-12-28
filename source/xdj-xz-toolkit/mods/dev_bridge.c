@@ -234,7 +234,7 @@ static int mounted(const char *mount) { return !bridge.env.mounted || bridge.env
 /* "rec:usb1/sda1/REC001.WAV" or a fixed name -> path; mount is the stick it lies on, "" for a RAM file. */
 static int file_path(const char *name, char path[PATH_BYTES], char mount[64]) {
     static const struct { const char *name, *path; } fixed[] = {
-        {"mods-log", "/dev/shm/xz-mods.log"}, {"crash-log", "/dev/shm/xz-crash.log"},
+        {"mods-log", "/dev/shm/xz-mods.log"}, {"mods-log-1", "/dev/shm/xz-mods.log.1"}, {"crash-log", "/dev/shm/xz-crash.log"},
         {"player-log", "/tmp/xz_rbp.log"}, {"reload-log", XZ_DEV_FOLDER "/reload.log"}};
     mount[0] = 0;
     for (unsigned i = 0; i < sizeof fixed / sizeof fixed[0]; i++)
