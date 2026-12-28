@@ -19,15 +19,18 @@ with tempfile.TemporaryDirectory(prefix='xz-code-pages-') as folder:
                                  ('no C library', without('"/libc.", ', ''), False),
                                  ('leaves out the last page', without('last + PAGE - begin)) kept', 'last - begin)) kept'), False),
                                  ('fills every hole', without('HOLE = 16', 'HOLE = 1600'), False),
-                                 ('no heap', without('UINTPTR_MAX, "[heap]"', 'UINTPTR_MAX, "[none]"'), False),
-                                 ('looks past the end of the stack', without('kept += pin_mapped(sp - 65536u, sp + 65536u, NULL)', 'kept += xz_code_pages_pin((const void *)(sp - 65536u), 131072u)'), False),
-                                 ('no variables', without('part->p_memsz <= part->p_filesz', 'part->p_memsz'), False),
+                                 ('no memory of no file', without('kept += xz_code_pages_pin((const void *)start, stop - start)', 'kept += 0'), False),
+                                 ('files as well', without(" && !strchr(line, '/')", ''), False),
+                                 ('what is only read as well', without('!strncmp(next, " rw", 3)', '!strncmp(next, " r", 2)'), False),
+                                 ('not what may be executed', without('!strncmp(next, " rw", 3)', '!strncmp(next, " rw-", 4)'), False),
                                  ('pages may move', without('"1000\\n"', '"0500\\n"'), False)):
         tree = Path(folder) / name.replace(' ', '-')
         (tree / 'tests').mkdir(parents=True)
         (tree / 'code_pages.c').write_text(source, encoding='utf-8')
         for file in ('code_pages.h', 'runtime.h', 'xz_thread.h'):
             shutil.copy(root / file, tree / file)
+        (tree / 'ram').mkdir()
+        shutil.copy(root / 'ram/lowzone.h', tree / 'ram')
         shutil.copy(root / 'tests/test_code_pages.c', tree / 'tests')
         subprocess.run(['gcc', '-std=gnu11', '-O2', '-g', '-Wall', '-Wextra', '-Werror', '-I' + str(root), str(tree / 'tests/test_code_pages.c'),
                         '-DXZ_CODE_PAGES_MOVES="/tmp/xz-no-such-switch"', '-pthread', '-o', str(tree / 'test')], check=True)

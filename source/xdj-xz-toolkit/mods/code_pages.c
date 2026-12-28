@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: MIT OR Apache-2.0 */
 #define _GNU_SOURCE
 #include "code_pages.h"
+#include "ram/lowzone.h"
 #include "runtime.h"
 #include "xz_thread.h"
-#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <link.h>
@@ -13,6 +13,7 @@
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -31,8 +32,9 @@
  * (extfrag_threshold: 1000 is "never worth it"); it then frees pages of the file cache for them, as kernels before
  * 2.6.35 did.
  *
- * It still moves some when free memory is low, also pages that belong to no file: the player's heap and variables. So
- * what is in use of those is locked too, again each minute for what came since (xz_code_pages_pin). The unit has no swap,
+ * It still moves some when free memory is low, also pages that belong to no file: the player's heap, variables and
+ * buffers (the last two repeats of a mix came from a buffer of the wave display and one of the recorder's limiter). So
+ * all of those that is in use is locked too, again every 20 s for what came since (xz_code_pages_pin). The unit has no swap,
  * such pages never leave the memory anyway, so this costs none. A page that is locked is not moved (Linux 3.0). */
 #define PAGE 4096u
 #define LOCK_AT_ONCE (64u * PAGE) /* a fault of another thread waits for one such piece at most */
@@ -63,6 +65,7 @@ int xz_code_pages_lock(const void *from, size_t bytes)
         if (mlock((const void *)at, end - at < LOCK_AT_ONCE ? end - at : LOCK_AT_ONCE)) failed = errno;
     return failed;
 }
+/* In short pieces at the lowest real-time priority, because a fault of any thread waits meanwhile: see ram/lowzone.h. */
 size_t xz_code_pages_pin(const void *from, size_t bytes)
 {
     enum { LOOK = 1024, HOLE = 16 }; /* pages */
@@ -81,7 +84,7 @@ size_t xz_code_pages_pin(const void *from, size_t bytes)
             }
             /* A run ends at a hole, at the end, and where this look ends. */
             if (begin && (i == n || page - last > HOLE * PAGE)) {
-                if (!mlock((const void *)begin, last + PAGE - begin)) kept += last + PAGE - begin;
+                if (!xz_lowzone_mlock((void *)begin, last + PAGE - begin)) kept += last + PAGE - begin;
                 begin = 0;
             }
         }
@@ -126,22 +129,10 @@ static int object(struct dl_phdr_info *info, size_t size, void *context)
     }
     return 0;
 }
-/* The variables that start as zero, of the player and of the mods; what lies in their files is locked above. */
-static int variables(struct dl_phdr_info *info, size_t size, void *context)
-{
-    size_t *kept = context;
-    (void)size;
-    if (info->dlpi_name && info->dlpi_name[0] && !strstr(info->dlpi_name, "/libxz-")) return 0;
-    for (unsigned i = 0; i < info->dlpi_phnum; i++) {
-        const ElfW(Phdr) *part = &info->dlpi_phdr[i];
-        if (part->p_type != PT_LOAD || part->p_memsz <= part->p_filesz) continue;
-        *kept += xz_code_pages_pin((const void *)(info->dlpi_addr + part->p_vaddr + part->p_filesz), part->p_memsz - part->p_filesz);
-    }
-    return 0;
-}
-/* Pins what lies in [from, end) of every mapping, or only of the one with this name. The kernel refuses a look at a range
- * that is not mapped from end to end, so each mapping gets its own. */
-static size_t pin_mapped(uintptr_t from, uintptr_t end, const char *name)
+/* Every private mapping of no file: the variables that start as zero, the heaps, the buffers, the stacks. The kernel
+ * refuses a look at a range that is not mapped from end to end, so each mapping gets its own. On the unit all of them
+ * may be executed as well ("rwxp"): the player asks for an executable stack. */
+static size_t pin_all(void)
 {
     char line[256];
     size_t kept = 0;
@@ -149,58 +140,31 @@ static size_t pin_mapped(uintptr_t from, uintptr_t end, const char *name)
     if (!maps) return 0;
     while (fgets(line, sizeof line, maps)) {
         char *next;
-        uintptr_t start = strtoul(line, &next, 16), stop = *next == '-' ? strtoul(next + 1, NULL, 16) : 0;
-        if (start < from) start = from;
-        if (stop > end) stop = end;
-        if (stop > start && (!name || strstr(line, name))) kept += xz_code_pages_pin((const void *)start, stop - start);
+        uintptr_t start = strtoul(line, &next, 16), stop = *next == '-' ? strtoul(next + 1, &next, 16) : 0;
+        if (stop > start && !strncmp(next, " rw", 3) && next[4] == 'p' && !strchr(line, '/')) kept += xz_code_pages_pin((const void *)start, stop - start);
     }
     fclose(maps);
-    return kept;
-}
-#ifndef XZ_CODE_PAGES_TASKS
-#define XZ_CODE_PAGES_TASKS "/proc/self/task"
-#endif
-/* The stack of stock's audio thread, where it is while the thread waits for the next 64 frames, and around it. */
-static size_t pin_audio_stack(void)
-{
-    size_t kept = 0;
-    DIR *tasks = opendir(XZ_CODE_PAGES_TASKS);
-    if (!tasks) return 0;
-    for (struct dirent *e; (e = readdir(tasks));) {
-        char path[64], text[512], *at;
-        FILE *f;
-        snprintf(path, sizeof path, XZ_CODE_PAGES_TASKS "/%.10s/stat", e->d_name);
-        if (e->d_name[0] == '.' || !(f = fopen(path, "re"))) continue;
-        size_t n = fread(text, 1, sizeof text - 1, f);
-        fclose(f);
-        text[n] = 0;
-        if (!strstr(text, "(JuceALSA)") || !(at = strrchr(text, ')'))) continue;
-        for (unsigned field = 2; at && field < 29; field++) at = strchr(at + 1, ' '); /* 29: the stack pointer */
-        unsigned long sp = at ? strtoul(at, NULL, 10) : 0;
-        /* The thread waits close to the top of its stack: 64 KiB above it is often past the end. */
-        if (sp > 65536u) kept += pin_mapped(sp - 65536u, sp + 65536u, NULL);
-    }
-    closedir(tasks);
     return kept;
 }
 static void *pin(void *unused)
 {
     size_t told = 0;
+    int first = 1;
     prctl(PR_SET_NAME, "xz-pin", 0, 0, 0);
     for (;;) {
-        size_t kept = 0;
-        dl_iterate_phdr(variables, &kept);
-        size_t own = kept, heap = pin_mapped(0, UINTPTR_MAX, "[heap]"), stack = pin_audio_stack();
-        kept += heap + stack;
-        if (kept > told + (4u << 20)) {
-            char line[160];
-            snprintf(line, sizeof line, "MEMORY kept in place for the audio thread: variables %u KiB, heap %u KiB, its stack %u KiB",
-                     (unsigned)(own / 1024u), (unsigned)(heap / 1024u), (unsigned)(stack / 1024u));
+        struct timespec from, till, rest = {20, 0}; /* a track just loaded brings new buffers */
+        syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &from); /* glibc 2.13 has the function in librt only */
+        size_t kept = pin_all();
+        syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &till); /* glibc 2.13 has the function in librt only */
+        if (first || kept > told + (16u << 20)) {
+            char line[120];
+            snprintf(line, sizeof line, "MEMORY kept in place for the audio thread: %u KiB, took %u ms", (unsigned)(kept / 1024u),
+                     (unsigned)((till.tv_sec - from.tv_sec) * 1000 + (till.tv_nsec - from.tv_nsec) / 1000000));
             xz_log(line);
             told = kept;
+            first = 0;
         }
-        struct timespec minute = {told ? 60 : 5, 0};
-        nanosleep(&minute, NULL);
+        nanosleep(&rest, NULL);
     }
     return unused;
 }
