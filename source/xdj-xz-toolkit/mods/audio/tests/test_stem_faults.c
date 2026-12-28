@@ -8,6 +8,8 @@
      lines-up SOURCE DECK.s16 STEMS AT deck12|deck34   the deck stands at frame AT when its set opens
      full-mix SOURCE DECK.s16 PAGE deck12    an OverCue set whose full mix has a damaged page: its stems do not mind, and the
                                       page is not taken for a stem's
+     hurry SOURCE DECK.s16            pages read without their SHA-256: thousands of damaged ones, each is found by the
+                                      checksums of its FLAC frames
      never SOURCE DECK.s16 deck34     a set that cannot be lined up ends; it is not "loading" for ever */
 #ifdef NDEBUG
 #error these checks are assertions
@@ -98,7 +100,7 @@ int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0); assert(argc > 4);
     const char *mode = argv[1], *source = argv[2]; const int owned = !strcmp(argv[argc - 1], "deck34");
     deck = load(argv[3], &frames);
-    if (strcmp(mode, "never") && strcmp(mode, "full-mix")) for (unsigned r = 0; r < 4; r++) {
+    if (strcmp(mode, "never") && strcmp(mode, "full-mix") && strcmp(mode, "hurry")) for (unsigned r = 0; r < 4; r++) {
         char path[4096]; snprintf(path, sizeof path, "%s/%s.s16", argv[4], stem_name[r]); stem[r] = load(path, &stem_length);
     }
     struct xz_oc_stream *s;
@@ -148,6 +150,35 @@ int main(int argc, char **argv) {
         }
         s->role_count = count;
         puts("PASS a damaged page of a full mix is no stem's, and no plan reads a full mix");
+    } else if (!strcmp(mode, "hurry")) {
+        /* One flipped bit, a flipped byte, a block of zeros, and what the stick does: 8 KiB of another place of this or another
+           stem file, at any byte. */
+        struct xz_oc_assets a; char error[200] = ""; assert(!xz_oc_open(source, &a, error, sizeof error)); s = NULL;
+        static unsigned char good[XZ_OC_COMPRESSED_MAX], other[8192]; static int16_t want[PAGE * 2], got[PAGE * 2]; uint32_t x = 12345; unsigned tried = 0, same = 0;
+        for (unsigned i = 0; i < 4000; i++) {
+#define DICE(n) ((x ^= x << 13, x ^= x >> 17, x ^= x << 5) % (uint32_t)(n))
+            struct xz_oc_file *f = &a.role[DICE(4)], *g = &a.role[DICE(4)]; const uint32_t page = DICE(f->page_count - 1), from = DICE(g->page_count - 1);
+            const struct xz_oc_page p = f->pages[page];
+            assert(!fseek(f->file, (long)p.offset, SEEK_SET) && __real_fread(good, 1, p.compressed, f->file) == p.compressed);
+            FILE *file = f->file; unsigned char *bad = malloc(p.offset + p.compressed); assert(bad); memcpy(bad + p.offset, good, p.compressed);
+            const uint32_t at = DICE(p.compressed), n = p.compressed - at < 8192 ? p.compressed - at : 8192;
+            switch (i % 4) {
+            case 0: bad[p.offset + at] ^= (unsigned char)(1u << DICE(8)); break;
+            case 1: bad[p.offset + at] ^= (unsigned char)(1u + DICE(255)); break;
+            case 2: memset(bad + p.offset + at, 0, n); break;
+            default: assert(!fseek(g->file, (long)(g->pages[from].offset + DICE(4096)), SEEK_SET) && __real_fread(other, 1, n, g->file) == n); memcpy(bad + p.offset + at, other, n);
+            }
+            if (!memcmp(bad + p.offset, good, p.compressed)) { free(bad); continue; }
+            f->hurry = 1; for (unsigned k = 0; k < XZ_OC_PAGE_SLOTS; k++) f->cached_page[k] = UINT32_MAX;
+            assert(!xz_oc_read(f, (int64_t)page * PAGE, PAGE, want));
+            for (unsigned k = 0; k < XZ_OC_PAGE_SLOTS; k++) f->cached_page[k] = UINT32_MAX;
+            f->file = fmemopen(bad, p.offset + p.compressed, "rb"); assert(f->file);
+            const int rc = xz_oc_read(f, (int64_t)page * PAGE, PAGE, got); fclose(f->file); f->file = file; free(bad); tried++;
+            if (!rc) { same += !memcmp(want, got, sizeof want); assert(!memcmp(want, got, sizeof want)); } /* bits that carry no sound */
+            else assert(rc == XZ_OC_DAMAGED);
+        }
+        xz_oc_close(&a);
+        printf("PASS %u damaged pages without a SHA-256: %u found, %u of them sounded the same, none was let through\n", tried, tried - same, same);
     } else {
         assert(!strcmp(mode, "never")); s = open_deck(source, owned, 0);
         int i = 0; for (; i < 2000 && status(s).state != XZ_OC_ERROR; i++) nap(5);

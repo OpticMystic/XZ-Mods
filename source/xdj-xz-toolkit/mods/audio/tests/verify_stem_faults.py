@@ -54,6 +54,7 @@ def make(root):
         cases[f'reads that fail once: {deck}'] = 'reads', source, good / 'deck.s16', good, deck
         cases[f'a stick that is gone: {deck}'] = 'pulled', source, good / 'deck.s16', good, deck
         cases[f'opened near the end: {deck}'] = 'lines-up', source, good / 'deck.s16', good, len(pcm) // 2 - 3000, deck
+    cases['damaged pages, read without their SHA-256'] = 'hurry', source, good / 'deck.s16', 'files'
     for stem, page in (('drums', 9), ('bass', 0), ('inst', len(pcm) // 2 // 32768)):
         folder = root / f'damaged-{stem}'
         shutil.copytree(good, folder)
@@ -91,7 +92,10 @@ def main():
         root = Path(name)
         sanitize = [f'-fsanitize={args.sanitizer}', '-fno-sanitize-recover=all'] if args.sanitizer else []
         sources = [HERE / 'test_stem_faults.c' if path.name == 'test_raw4.c' else path for path in SOURCES if path.name != 'overcue_stream.c']
-        run([*shlex.split(args.cc), *FLAGS, '-O1', *sanitize, *sources, '-Wl,--wrap=fread', '-pthread', '-lm', '-o', root / 'test'])
+        build = [*shlex.split(args.cc), *FLAGS, '-O1', *sanitize, *sources, '-Wl,--wrap=fread', '-pthread', '-lm', '-o']
+        run([*build, root / 'test'])
+        # dr_flac's prediction wraps on damaged data (its NEON adds; arm_neon.h writes them as int): no fault, but reported.
+        run([*build, root / 'test-damage', *(['-fno-sanitize=signed-integer-overflow'] if 'undefined' in args.sanitizer else [])])
         (root / 'suppressed').write_text(SUPPRESSED)
         cases = {title: case for title, case in make(root).items() if not args.only or args.only in title}
         environment = {**os.environ, 'TSAN_OPTIONS': f'suppressions={root}/suppressed'}
@@ -99,7 +103,7 @@ def main():
 
         def play(title):
             try:
-                return run([*prefix, root / 'test', *cases[title]], env=environment).decode()
+                return run([*prefix, root / ('test-damage' if cases[title][0] == 'hurry' else 'test'), *cases[title]], env=environment).decode()
             except SystemExit as error:
                 failed.append(title)
                 return f'FAIL {error}'

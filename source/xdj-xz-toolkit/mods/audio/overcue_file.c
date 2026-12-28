@@ -468,7 +468,10 @@ static int page_look(struct xz_oc_file *f,uint32_t index){
 #endif
     }else n=tinfl_decompress_mem_to_mem(raw,XZ_OC_PAGE,f->compressed,p->compressed,TINFL_FLAG_PARSE_ZLIB_HEADER);
     if(n!=p->bytes)return XZ_OC_DAMAGED;
-    hash(raw,n,sum);if(memcmp(sum,p->sha,32))return XZ_OC_DAMAGED;
+#if defined(DR_FLAC_NO_CRC)
+#error the frame checksums are all that a page read in a hurry is held to
+#endif
+    if(!(f->hurry&&f->codec>=3&&!f->live)){hash(raw,n,sum);if(memcmp(sum,p->sha,32))return XZ_OC_DAMAGED;}
     f->cached_page[slot]=index;f->age[slot]=++f->clock;return (int)slot;
 }
 /* A read that failed or came back wrong is done once more: the page was dropped from the kernel's cache, so the stick is

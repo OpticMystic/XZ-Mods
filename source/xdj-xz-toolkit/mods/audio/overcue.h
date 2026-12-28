@@ -50,6 +50,9 @@ struct xz_oc_file {
     unsigned codec, sample_rate, has_pcm_sha;
     unsigned char pcm_sha[32];
     unsigned char *raw, *compressed;
+    /* The owner's worker: a playing deck has little built ahead, so a FLAC page is held to the checksums of its own
+       frames (CRC-8 and CRC-16) and its length, not to its SHA-256, which costs twice what decoding it does. */
+    int hurry;
     unsigned char *arena; size_t arena_used; /* the FLAC decoder's working area, reused for every page */
     struct xz_ram_file_pin ram;
 };

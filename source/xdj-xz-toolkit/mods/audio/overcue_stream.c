@@ -643,6 +643,7 @@ static int flat_service(struct xz_oc_stream *s){
        the full mix. */
     uint32_t cost=s->step_ms[0]>s->step_ms[1]?s->step_ms[0]:s->step_ms[1];
     flat->moves=!s->live&&s->moved_ms&&(uint32_t)(now-s->moved_ms)<500u?(uint32_t)((uint64_t)(cost<2000u?cost:2000u)*s->rate/1000u):0;
+    for(unsigned r=0;r<XZ_OC_MAX_ROLES;r++)s->assets.role[r].hurry=s->onair_flag; /* playing and under 12 s ahead */
     int step=xz_oc_flat_pass_keep(flat,near,reverse,anchors,count,!s->live&&!s->owned&&held&&!windows_cover_playhead(s));
     s->flat_stepped=step>0;
     if(step>0){s->step_ms[1]=s->step_ms[0];s->step_ms[0]=worker_ms()-now;}
