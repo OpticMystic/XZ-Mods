@@ -750,7 +750,7 @@ static int payload_fits(unsigned command, uint64_t length) {
     case XZ_DEV_GET: return length && length < XZ_DEV_SMALL_MAX;
     case XZ_DEV_OTA_APPLY: return length == 40;
     case XZ_DEV_OTA_PUT: return length <= 40ull + XZ_DEV_IMAGE_MAX;
-    case XZ_DEV_STEMS_PUT: return length <= XZ_DEV_STEMS_NAME + 32ull + XZ_DEV_STEM_MAX;
+    case XZ_DEV_STEMS_PUT: return length > XZ_DEV_STEMS_NAME + 32ull && length <= XZ_DEV_STEMS_NAME + 32ull + XZ_DEV_STEM_MAX;
     default: return 0;
     }
 }

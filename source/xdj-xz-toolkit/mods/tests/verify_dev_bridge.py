@@ -297,7 +297,7 @@ class Auth(Case):
         payloads = {hw.OP: struct.pack('<II4i', 27, 4, 0x4101, 0x10, 1, 0), hw.TAP: struct.pack('<HHI', 1, 1, 10), hw.GET: b'session',
                     hw.OTA_PUT: struct.pack('<II', 1, 0) + bytes(32 + 5000), hw.OTA_APPLY: struct.pack('<II', 1, 1) + bytes(32)}
         good = TOKEN.encode()
-        for command in range(1, 9):
+        for command in range(1, 10):
             token = [b'', b'wrong-token-wrong-token', good[:-1], good + b'x', good.upper(), b'X' + good[1:], b'\xff' * 128][command % 7]
             with self.subTest(command=command, token=token):
                 answer = self.raw(u, self.request(command, token, payloads.get(command, b'')))
@@ -315,7 +315,7 @@ class Auth(Case):
         self.assertEqual(self.raw(u, self.request(1, good, magic=b'XZDX')), b'')
         self.assertEqual(self.raw(u, self.request(1, good, version=2)), b'')
         self.assertEqual(self.raw(u, self.request(1, good)[:100]), b'')
-        for bad in (self.request(1, good, flags=1), self.request(0, good), self.request(9, good), self.request(1, good, b'x'),
+        for bad in (self.request(1, good, flags=1), self.request(0, good), self.request(9, good), self.request(10, good), self.request(1, good, b'x'),
                     self.request(hw.OP, good, bytes(23)), self.request(hw.GET, good, length=256), self.request(hw.GET, good, length=1 << 63),
                     self.request(hw.OTA_PUT, good, length=(512 << 20) + 41), self.request(hw.OTA_APPLY, good, bytes(41))):
             answer = self.raw(u, bad, False)
