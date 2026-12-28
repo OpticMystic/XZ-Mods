@@ -229,7 +229,7 @@ struct xz_oc_stream {
     int short_flag, yield_next; /* worker only: counted in live_short; the next pass yields to a deck that is short */
     int onair_flag; /* worker only: counted in onair_short */
     int critical_flag; /* worker only: counted in onair_critical */
-    int turn; /* worker only: holds one of onair_turns */
+    int turn; uint32_t turn_ms; /* worker only: holds one of onair_turns; since when it waits for one */
     int out_flag; uint32_t out_ms; /* worker only: counted in onair_out; since when the playhead's part is not built */
     int urgent_flag; /* worker only: counted in stems_urgent */
     uint32_t check_wait_ms; /* worker only: when a full check capture began to wait for the store (check_waits) */
@@ -577,7 +577,8 @@ static int onair_critical;
    comes holds nobody. */
 static int onair_out;
 /* As many of them build at a time as there are worker cores (atomic: the turns taken): four at once each took four times
-   as long, and the first was back when the last was. */
+   as long, and the first was back when the last was. A deck waits for a turn for XZ_OC_ONAIR_OUT_MS at most and then builds
+   without one: whoever holds it may be stuck in a read, or have a grant that never gives it a second ahead. */
 #define XZ_OC_ONAIR_TURNS 2
 static int onair_turns;
 static int turn_take(int *mine){
@@ -1805,7 +1806,7 @@ static void *stream_worker(void *context){
         int store_first=s->store_first&&!s->flat_failed&&!s->foreign;
         /* On air and short: the deck plays (its position moved in the last half second) and its store holds less
            than XZ_OC_ONAIR_FLOOR_S ahead, short of the track's end. */
-        int on_air_short=0,on_air_critical=0,on_air_out=0,second_ahead=0;
+        int on_air_short=0,on_air_critical=0,on_air_out=0,second_ahead=0,turn_waits=0,lead_now=0;
         {
             int64_t desired=__atomic_load_n(&s->desired,__ATOMIC_ACQUIRE);uint32_t now=worker_ms();
             if(desired!=s->moved_at){s->moved_at=desired;s->moved_ms=now?now:1u;}
@@ -1817,7 +1818,7 @@ static void *stream_worker(void *context){
                 on_air_short=!to_end&&lead<(uint64_t)s->rate*XZ_OC_ONAIR_FLOOR_S;
                 on_air_critical=!to_end&&lead<(uint64_t)s->rate*XZ_OC_ONAIR_CRITICAL_S;
                 on_air_out=!lead&&(uint64_t)desired<flat->frames;
-                second_ahead=lead>=s->rate;
+                second_ahead=lead>=s->rate;lead_now=lead>0;
             }else if(aligned&&store_first&&!s->flat&&desired>=0&&s->moved_ms&&(uint32_t)(now-s->moved_ms)<500u)
                 /* Playing and lined up, but without a store yet: the shortest of all. Counted as not short it stood
                    back, and so never made its store, until the other playing deck was 12 s ahead. */
@@ -1827,7 +1828,14 @@ static void *stream_worker(void *context){
             else if(!s->out_ms)s->out_ms=now?now:1u;
             else if((uint32_t)(now-s->out_ms)>=XZ_OC_ONAIR_OUT_MS)on_air_out=0;
             if(on_air_out!=s->out_flag){__atomic_add_fetch(&onair_out,on_air_out?1:-1,__ATOMIC_RELAXED);s->out_flag=on_air_out;}
+            /* Kept until a second is built. Only a deck with nothing at its playhead waits for one: with half a second left
+               the wait would make the hole. It counts until three seconds are built, and is not begun again on the way. */
+            if(!on_air_critical)s->turn_ms=0;
             if(!on_air_critical||second_ahead)turn_give(&s->turn);
+            else if(!turn_take(&s->turn)&&!lead_now){
+                if(!s->turn_ms)s->turn_ms=now?now:1u;
+                turn_waits=(uint32_t)(now-s->turn_ms)<XZ_OC_ONAIR_OUT_MS;
+            }
             if(on_air_critical!=s->critical_flag){__atomic_add_fetch(&onair_critical,on_air_critical?1:-1,__ATOMIC_RELAXED);s->critical_flag=on_air_critical;}
         }
         int cue_short=0;
@@ -1917,7 +1925,7 @@ static void *stream_worker(void *context){
            first: after a jump of several decks at once each built its next seconds in turn with those that had none. */
         int stand_back=!on_air_short?__atomic_load_n(cue_short?&onair_critical:&onair_short,__ATOMIC_RELAXED)>0:
             (!on_air_critical&&__atomic_load_n(&onair_critical,__ATOMIC_RELAXED)>0)||
-            (second_ahead&&__atomic_load_n(&onair_out,__ATOMIC_RELAXED)>0)||(on_air_critical&&!second_ahead&&!turn_take(&s->turn));
+            (second_ahead&&__atomic_load_n(&onair_out,__ATOMIC_RELAXED)>0)||turn_waits;
         if(aligned&&!stand_back&&flat_service(s)<0){__atomic_store_n(&s->state,XZ_OC_ERROR,__ATOMIC_RELEASE);break;}
         const struct xz_oc_flat *flat=aligned&&!s->flat_failed&&!s->flat_yielding?s->flat:NULL;
         unsigned flat_grant=flat?xz_stem_pool_grant(flat->holder):0;

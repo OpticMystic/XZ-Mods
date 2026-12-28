@@ -137,17 +137,25 @@ static void turns(const char *source) {
 }
 
 /* Another deck that never gets three seconds ahead (critical), or that never gets its stems at all (out), is counted
-   the whole time. This one stands back for it only while it has three seconds itself, or one. */
+   the whole time. This one stands back for it only while it has three seconds itself, or one. The third time two decks hold
+   the turns and never give them back: this one waits three seconds for its first stems, and no longer. */
 static void behind(const char *source) {
-    static const char *const what[2] = {"three seconds", "any stems"};
-    for (int kind = 0; kind < 2; kind++) {
+    static const char *const what[3] = {"three seconds", "any stems", "its turn over"};
+    for (int kind = 0; kind < 3; kind++) {
         struct deck d = {.path = source, .owned = 1}; int64_t at = 0; uint64_t least = UINT64_MAX, most = 0;
         open_deck(&d); xz_oc_stream_position(d.s, 0);
         __atomic_store_n(&slow, 1, __ATOMIC_RELEASE);
-        __atomic_add_fetch(&onair_critical, 1, __ATOMIC_RELAXED); if (kind) __atomic_add_fetch(&onair_out, 1, __ATOMIC_RELAXED);
+        const int critical = kind < 2, out = kind == 1, turns_held = kind == 2 ? XZ_OC_ONAIR_TURNS : 0;
+        __atomic_add_fetch(&onair_critical, critical, __ATOMIC_RELAXED); __atomic_add_fetch(&onair_out, out, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&onair_turns, turns_held, __ATOMIC_RELAXED);
         /* Playing from the first block: at its cue point it would stand back for a deck in need (cue_short). */
         double began = 0;
         for (double t = now_s(); !__atomic_load_n(&d.s->flat, __ATOMIC_SEQ_CST) || !lead_ms(d.s, at);) { assert(now_s() - t < 30); block(&d, at); at += 64; rest(.004); }
+        if (kind == 2) { /* a jump to a place that is not built */
+            const double jumped_at = now_s(); at = 44100 * 70; assert(!lead_ms(d.s, at));
+            for (uint64_t n = 0; !lead_ms(d.s, at); n++, at += 512) { assert(now_s() - jumped_at < 4.5); while (now_s() - jumped_at < (double)n * 512 / 44100) rest(.001); block(&d, at); }
+            printf("  no turn to be had: stems after %.1f s all the same\n", now_s() - jumped_at);
+        }
         began = now_s(); const uint32_t misses = __atomic_load_n(&d.s->misses, __ATOMIC_RELAXED);
         for (uint64_t n = 0; n < 44100u * 14u / 512u; n++, at += 512) {
             while (now_s() - began < (double)n * 512 / 44100) rest(.001);
@@ -155,9 +163,10 @@ static void behind(const char *source) {
             uint64_t lead = lead_ms(d.s, at); if (n > 44100u * 4u / 512u && lead < least) least = lead;
             if (lead > most) most = lead;
         }
-        assert(__atomic_load_n(&d.s->misses, __ATOMIC_RELAXED) - misses < 60 && least >= (kind ? 400 : 1500) && most < 12000);
+        assert(__atomic_load_n(&d.s->misses, __ATOMIC_RELAXED) - misses < 60 && least >= (kind ? 400 : 1500) && (kind == 2 || most < 12000));
         printf("  a deck beside one that never has %s: %.1f to %.1f s ahead, never out\n", what[kind], (double)least / 1000, (double)most / 1000);
-        __atomic_sub_fetch(&onair_critical, 1, __ATOMIC_RELAXED); if (kind) __atomic_sub_fetch(&onair_out, 1, __ATOMIC_RELAXED);
+        __atomic_sub_fetch(&onair_critical, critical, __ATOMIC_RELAXED); __atomic_sub_fetch(&onair_out, out, __ATOMIC_RELAXED);
+        __atomic_sub_fetch(&onair_turns, turns_held, __ATOMIC_RELAXED);
         __atomic_store_n(&slow, 0, __ATOMIC_RELEASE);
         xz_oc_stream_close(d.s); free(d.pcm);
     }
