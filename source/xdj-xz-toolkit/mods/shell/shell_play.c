@@ -209,7 +209,8 @@ struct xz_shell_rect xz_shell_stem_panel(const struct xz_shell_model *m) {
 }
 struct xz_shell_rect xz_shell_stem_tab(const struct xz_shell_model *m, int deck) {
  if(!m||deck<0||deck>3||!is_panel(m))return (struct xz_shell_rect){0,0,0,0};
- return (struct xz_shell_rect){2+deck*(PANEL_TAB_W+PANEL_TAB_GAP),PANEL_Y,PANEL_TAB_W+PANEL_TAB_GAP,PANEL_H};
+ int place=m->wave_order==1?sh_strip_column(4,deck):deck; /* left to right as the lanes above stand top to bottom */
+ return (struct xz_shell_rect){2+place*(PANEL_TAB_W+PANEL_TAB_GAP),PANEL_Y,PANEL_TAB_W+PANEL_TAB_GAP,PANEL_H};
 }
 int xz_shell_stem_panel_deck(const struct xz_shell *u, const struct xz_shell_model *m) {
  int active=sh_play_active_deck(u,m);

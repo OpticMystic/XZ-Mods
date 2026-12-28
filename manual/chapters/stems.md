@@ -171,7 +171,7 @@ In a 4 DECKS view the four waveforms stand directly on top of each other, so you
 
 ```figure modern:play-4deck-four-stems-tab-3 PLAY · 4 DECKS stem panel {modern}
 Decks 1, 3 and 4 have four stems, deck 2 has three. The panel shows deck 3, with VOCAL and BASS muted.
-1 @ 116,307 Deck tabs | D1 to D4 choose whose stems the panel shows. A red line means a stem is muted on that deck.
+1 @ 116,307 Deck tabs | D1 to D4 choose whose stems the panel shows. They stand in the order of the waveforms: 1 2 3 4, or 3 1 2 4 in mixer order. A red line means a stem is muted on that deck.
 2 @ 253,307 Stem | Tap to mute. Slide sideways to set the level from 0 to 100 %.
 3 @ 389,307 Level | The fill and the percentage show it.
 4 @ 765,307 BYPASS | Plays the original track over the stems.

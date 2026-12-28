@@ -741,7 +741,7 @@ struct xz_shell_rect xz_shell_stem_row(const struct xz_shell_model *, int deck);
 /* 4 DECKS, while the STEMS button shows the stems and a deck has any: the four waveforms stand flush, with no row
    between them, so their beat grids run straight down through all four; each deck's column carries a dot per stem
    (V I B D); and one panel between the waveforms and the strips holds the shown deck's stems as large faders, BYPASS, and
-   a D1-D4 tab per deck. No deck has a stem row then (xz_shell_stem_row is empty). Zero size: no panel. With DECK 3 and 4
+   a D1-D4 tab per deck, in the order of the lanes (1 2 3 4, or 3 1 2 4). No deck has a stem row then (xz_shell_stem_row is empty). Zero size: no panel. With DECK 3 and 4
    not connected the card needs their lanes: half rows as before. */
 struct xz_shell_rect xz_shell_stem_panel(const struct xz_shell_model *);
 struct xz_shell_rect xz_shell_stem_tab(const struct xz_shell_model *, int deck);

@@ -242,6 +242,22 @@ static void test_tabs(void) {
  assert(dead<=4*6+2);
  puts("PASS stem panel tabs: follows the active deck, a tab shows another at once, no two controls share a pixel");
 }
+/* The tabs read from left to right as the lanes above them from top to bottom, in both orders, and a touch on a
+   place shows the deck that is written there. */
+static void test_tab_order(void) {
+ static const int want[2][4]={{0,1,2,3},{2,0,1,3}};
+ for(int order=0;order<2;order++){
+  struct xz_shell u;xz_shell_init(&u);
+  struct xz_shell_model m;faders(&m,1,4);m.wave_order=order;
+  for(int place=0;place<4;place++){
+   int d=want[order][place],left=0,above=0;
+   for(int o=0;o<4;o++){left+=xz_shell_stem_tab(&m,o).x<xz_shell_stem_tab(&m,d).x;above+=lane_of(&m,o).y<lane_of(&m,d).y;}
+   assert(left==place&&above==place);
+   show(&u,&m,d);
+  }
+ }
+ puts("PASS stem panel tabs: 1 2 3 4 or 3 1 2 4, as the waveforms above them");
+}
 static void test_dots(void) {
  struct xz_shell u;xz_shell_init(&u);
  struct xz_shell_model m;
@@ -336,7 +352,7 @@ int main(void) {
  test_two_decks_unchanged();
  test_flush();
  test_stem_waves();
- test_tabs();
+ test_tabs();test_tab_order();
  test_dots();
  test_panel_faders();
  return 0;

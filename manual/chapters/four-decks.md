@@ -317,7 +317,7 @@ modern:mixer-3-2 Mixer order 3 1 2 4, left side on deck 3
 modern:browse-3-2 BROWSE: the four-deck strip shows the marks and the title on each deck
 ```
 
-While a deck's track has prepared stems, one panel below the waveforms holds the stem buttons, and the four waveforms stand directly on top of each other so their beat lines run straight down. The tabs **D1** to **D4** choose the deck, a tap on a button mutes its stem, and a slide sideways sets the level from 0 to 100 %. Small dots in each deck's column show its stems at a glance: **V** vocals, **I** harmonics, **B** bass and **D** drums.
+While a deck's track has prepared stems, one panel below the waveforms holds the stem buttons, and the four waveforms stand directly on top of each other so their beat lines run straight down. The tabs **D1** to **D4** choose the deck and stand in the order of the waveforms, 1 2 3 4 or 3 1 2 4. A tap on a button mutes its stem, and a slide sideways sets the level from 0 to 100 %. Small dots in each deck's column show its stems at a glance: **V** vocals, **I** harmonics, **B** bass and **D** drums.
 
 **STEMS** in the top bar shows or hides the panel: one tap hides it, the next shows it. The screen says **STEM BUTTONS HIDDEN** or **STEM BUTTONS SHOWN**, and **STEMS** is lit while they show. Your 2 DECKS stem layout does not apply here and does not change. See [Stems](stems).
 
