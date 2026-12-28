@@ -748,6 +748,11 @@
    "why": "the Windows notification for a report from the XZ"
   },
   {
+   "path": "source/xdj-xz-toolkit/mods/rec_rescue.c",
+   "chapter": "extras",
+   "why": "a recording cut off by a power cut or a restart is saved as RECOVEREDnn.WAV when REC is pressed again, with a notice"
+  },
+  {
    "path": "source/xdj-xz-toolkit/mods/shell_library.c",
    "chapter": "browse",
    "why": "Device Library Plus: both rekordbox libraries listed once per track, and which decks load a track only in Device Library Plus"

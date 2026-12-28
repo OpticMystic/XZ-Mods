@@ -58,6 +58,7 @@ static int kart_display_ready(void) { return xz_sdk_host_foreground() && xz_mods
 #include "stock_mutex.h"
 #include "stock_thread.h"
 #include "xz_log_file.h"
+#include "rec_rescue.h"
 #include "xz_mutex.h"
 #include <sched.h>
 #include <stdint.h>
@@ -282,6 +283,9 @@ int xz_hook_arm(uint32_t address, const unsigned char expected[8],
                                  address == 0x2bde78 ? mixer_midi_cc_guard : NULL;
     static const unsigned char menu_back_guard[8]={0xf0,0x4f,0x2d,0xe9,0x01,0x40,0xa0,0xe1};
     if(address==0x2eae50)guard=menu_back_guard;
+    /* mixerengine::WavWriter::createFile, the part that opens RECTMP.WAV (rec_rescue.c): push {r3-r7,lr}; add r5,r0,#0x90. */
+    static const unsigned char rec_create_guard[8]={0xf8,0x40,0x2d,0xe9,0x90,0x50,0x80,0xe2};
+    if(address==0x7e118)guard=rec_create_guard;
     static const unsigned char master_tempo_guard[8]={0x38,0x40,0x2d,0xe9,0x00,0x40,0xa0,0xe1};
     if(address==0x28bac4)guard=master_tempo_guard;
     if(address==0xe15b0)guard=encoder_guard;
@@ -825,6 +829,8 @@ __attribute__((constructor)) static void start(void) {
     }
     /* The player's threads: one that is refused its 8 MiB stack gets a smaller one (stock_thread.c). */
     xz_log(xz_stock_thread_start && !xz_stock_thread_start() ? "STOCK THREAD a refused thread of the player is created with a smaller stack" : "STOCK THREAD the player's thread creation stays as it is");
+    /* MASTER REC: a recording left unfinished by a power cut or a restart is kept before the next one begins (rec_rescue.c). */
+    xz_log(xz_rec_rescue_start && !xz_rec_rescue_start() ? "MASTER REC an unfinished recording is saved before the next one begins" : "MASTER REC an unfinished recording is not looked for");
     if (xz_kernel_guard_start()) xz_log("KERNEL_GUARD unavailable");
     /* Before main starts the stock file-service threads: serialise their request handling (network/fns_guard.c),
        and record any fatal signal or exit() the player takes (crash_record.c). */
