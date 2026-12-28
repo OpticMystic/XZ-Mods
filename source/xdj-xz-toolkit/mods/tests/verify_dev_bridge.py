@@ -368,6 +368,9 @@ class Commands(Case):
             s = b.status()
         self.assertEqual((s['bridge'], s['pid'], s['stick'], s['interface_answers'], s['busy'], s['reload'], s['reload_running'], s['runtime']),
                          (1, u.process.pid, '/' + STICK, True, False, None, False, {'build': 'base'}))
+        # The RAM filesystems a long set fills: free and whole size, in KiB.
+        self.assertEqual(sorted(s['ram_kib']), ['shm', 'shm_free', 'tmp', 'tmp_free'])
+        self.assertTrue(0 < s['ram_kib']['shm_free'] <= s['ram_kib']['shm'] and 0 < s['ram_kib']['tmp_free'] <= s['ram_kib']['tmp'], s['ram_kib'])
 
     def test_screen(self):
         u = self.on()
@@ -483,6 +486,22 @@ class Commands(Case):
         self.assertEqual([h['ms'] for h in report['holes']], [6.8])
         self.assertEqual((u.root / 'got/REC002.WAV').read_bytes(), bad.read_bytes())
         self.assertFalse(list((u.root / 'got').glob('*.part')))
+
+    def test_recovered(self):
+        """An unfinished recording the mods kept (rec_rescue.c) is listed and can be fetched; nothing else of that kind."""
+        u = self.on()
+        kept = u.stick / 'PIONEER REC/RECOVERED01.WAV'
+        recording(kept)
+        for name in ('RECOVERED1.WAV', 'RECOVEREDxx.WAV', 'RECOVERED01.WAV.bak', 'RECOVERED.WAV'):
+            (u.stick / 'PIONEER REC' / name).write_bytes(b'x')
+        with u.bridge() as b:
+            self.assertEqual([f['name'] for f in b.files()], ['rec:usb1/sda1/RECOVERED01.WAV'])
+            sink = io.BytesIO()
+            b.get('rec:usb1/sda1/RECOVERED01.WAV', sink)
+            self.assertEqual(sink.getvalue(), kept.read_bytes())
+            for name in ('rec:usb1/sda1/RECOVERED1.WAV', 'rec:usb1/sda1/RECOVEREDxx.WAV', 'rec:usb1/sda1/RECOVERED.WAV'):
+                with self.assertRaises(hw.Refused):
+                    b.get(name, io.BytesIO())
 
     def test_sidecar(self):
         """RECnnn.xztel is listed and served by name; the newest recording, --all and --check stay about sound."""
@@ -710,6 +729,7 @@ class Reload(Case):
     def test_library(self):
         u = self.on(deaf=True)
         old = u.process.pid
+        (u.root / 'tmp/xz_rbp.log').write_text('what an earlier player printed\n')
         done = self.upload(u, 'second')
         self.assertEqual(done.returncode, 0, done.stderr + done.stdout + u.text('dev/shm/xz-dev-bridge/reload.log').encode())
         self.assertEqual(json.loads(done.stdout)['state'], 'ok')
@@ -729,9 +749,13 @@ class Reload(Case):
         self.assertEqual(u.text('edb.log'), 'start\n')
         self.assertIn('DEV_RELOAD: ok', u.text(STICK + '/XZ_RUNTIME/session.txt'))
         self.assertFalse((u.own / 'pending').exists() or (u.own / 'previous.so').exists() or (u.own / 'next.so').exists())
+        # What the player prints is not kept (it would fill /tmp over a long set), and an older file is gone.
+        self.assertFalse((u.root / 'tmp/xz_rbp.log').exists())
+        (u.root / STICK / 'XZ_RUNTIME/keep-player-log').touch()   # unless the stick asks for it
         done = self.upload(u, 'third')                # and once more, from the reloaded player
         self.assertEqual(done.returncode, 0, done.stderr)
         self.running(u, 'third')
+        self.assertTrue((u.root / 'tmp/xz_rbp.log').exists())
 
     def rolls_back(self, fault):
         u = self.on(health=4)
@@ -1193,6 +1217,10 @@ MUTANTS = {
     'stems: follows a folder that is a link': ('dev_bridge.c', 'return lstat(path, &st) || !S_ISDIR(st.st_mode) ? -ENOTDIR : 0;', '(void)st; return 0;', 'Stems.test_links'),
     'reload: staged file not read again': ('dev_bridge.c', 'if (hash_file(path, &bytes, sha) || bytes != s->bytes || memcmp(sha, s->sha, sizeof sha))', 'if ((bytes = 0))', 'Reload.test_nothing_restarts_on_a_bad_upload'),
     'reload: while a deck plays': ('dev_bridge.c', 'if (busy && !(flags & XZ_DEV_OTA_FORCE))', 'if (busy > 99)', 'Reload.test_not_while_playing'),
+    'reload: the player\'s output is kept': ('dev_bridge_reload.sh.in', '    st_out=/dev/null\n', '    st_out="$RBP_OUT"\n', 'Reload.test_library'),
+    'reload: an older player log stays': ('dev_bridge_reload.sh.in', '    rm -f "$RBP_OUT"\n', '', 'Reload.test_library'),
+    'status: no RAM space': ('dev_bridge.c', 'ram_space("/tmp", tmp); ram_space("/dev/shm", shm);', 'ram_space("/none", tmp); ram_space("/none", shm);', 'Commands.test_status'),
+    'files: a kept recording is not listed': ('dev_bridge.c', 'if (!strncasecmp(name, "RECOVERED", 9)) return isdigit', 'if (!strncasecmp(name, "RECOVERED", 9)) return 0 && isdigit', 'Commands.test_recovered'),
     'reload: no health check': ('dev_bridge_reload.sh.in', '    healthy "$HEALTH_S" || return 1\n', '', 'Reload.test_library_that_never_answers'),
     'reload: does not wait after the first answer': ('dev_bridge_reload.sh.in', 'sleep "$SETTLE_S"', 'return 0', 'Reload.test_library_that_dies_after_its_first_answer'),
     'reload: image not restored': ('dev_bridge_reload.sh.in', 'cp "$IMAGE.xzdev-prev" "$IMAGE.xzdev-new"', 'true', 'Reload.test_image_whose_player_dies'),

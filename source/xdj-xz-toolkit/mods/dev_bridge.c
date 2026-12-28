@@ -215,9 +215,11 @@ static int hash_file(const char *path, uint64_t *bytes, unsigned char sha[32]) {
     xz_sha256_final(&c, sha);
     return 0;
 }
-/* RECnnn.WAV, or the RECnnn.xztel a runtime may write beside it. */
+/* RECnnn.WAV, or the RECnnn.xztel a runtime may write beside it; and RECOVEREDnn.WAV, an unfinished recording that was kept
+   (rec_rescue.c). */
 static int recording_name(const char *name) {
     size_t digits = 0;
+    if (!strncasecmp(name, "RECOVERED", 9)) return isdigit((unsigned char)name[9]) && isdigit((unsigned char)name[10]) && !strcasecmp(name + 11, ".WAV");
     if (strncasecmp(name, "REC", 3)) return 0;
     while (isdigit((unsigned char)name[3 + digits])) digits++;
     return digits && digits <= 9 && (!strcasecmp(name + 3 + digits, ".WAV") || !strcasecmp(name + 3 + digits, ".xztel"));
@@ -463,15 +465,29 @@ static int interface_answers(void) {
     struct xz_bench_result r;
     return !run_op(9, 4, none, &r); /* read only: which interface owns the screen */
 }
+/* Free and whole size of a RAM filesystem in KiB, -1 when it cannot be read. /tmp shares one small filesystem with /etc
+   and /var on the unit; /dev/shm holds the log, the tracks in RAM and the stems. */
+static void ram_space(const char *where, long kib[2]) {
+    char path[PATH_BYTES];
+    struct statvfs space;
+    snprintf(path, sizeof path, "%s%s", XZ_DEV_ROOT, where);
+    kib[0] = kib[1] = -1;
+    if (statvfs(path, &space)) return;
+    kib[0] = (long)((uint64_t)space.f_bavail * space.f_frsize >> 10);
+    kib[1] = (long)((uint64_t)space.f_blocks * space.f_frsize >> 10);
+}
 static int command_status(int client, uint32_t id) {
     char reload[768], *json = (char *)bridge.buffer + CHUNK / 2;
     struct text t = {(char *)bridge.buffer, 0, CHUNK / 2};
     int busy = bridge.env.busy ? bridge.env.busy(bridge.env.ctx) : -EOPNOTSUPP;
     size_t runtime = bridge.env.runtime_json ? bridge.env.runtime_json(bridge.env.ctx, json, CHUNK / 2) : 0;
     size_t last = small_file("result.json", reload, sizeof reload);
+    long tmp[2], shm[2];
+    ram_space("/tmp", tmp); ram_space("/dev/shm", shm);
     add(&t, "{\"bridge\":%u,\"pid\":%ld,\"uptime_ms\":%u,\"stick\":\"%s\",\"interface_answers\":%s,\"busy\":%s,"
+        "\"ram_kib\":{\"tmp_free\":%ld,\"tmp\":%ld,\"shm_free\":%ld,\"shm\":%ld},"
         "\"reload_running\":%s,\"reload\":%s,\"runtime\":%s}", XZ_DEV_VERSION, (long)getpid(), now_ms(), bridge.stick,
-        interface_answers() ? "true" : "false", busy > 0 ? "true" : busy ? "null" : "false",
+        interface_answers() ? "true" : "false", busy > 0 ? "true" : busy ? "null" : "false", tmp[0], tmp[1], shm[0], shm[1],
         reload_running() ? "true" : "false", last ? reload : "null", runtime ? json : "null");
     if (t.used >= t.size) return refuse(client, XZ_DEV_STATUS, id, -EOVERFLOW, "status too long");
     return reply(client, XZ_DEV_STATUS, id, 0, t.at, t.used);

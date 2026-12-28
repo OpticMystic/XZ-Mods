@@ -108,12 +108,18 @@ stop_player() {
 start_player() { # <preload> [arguments of rbp ...]
     st_preload="$1"
     shift
+    # What the player prints. A player started at power-on prints to the console, which nothing keeps. In a file
+    # it grows with every load, and /tmp is one small RAM filesystem together with /etc and /var: only kept when
+    # the stick asks for it (XZ_RUNTIME/keep-player-log), and an older one always goes.
+    rm -f "$RBP_OUT"
+    st_out=/dev/null
+    [ ! -e "$STICK/XZ_RUNTIME/keep-player-log" ] || st_out="$RBP_OUT"
     (
         cd "$PDJ" || exit 127
         unset XZ_DEV_PRELOAD
         if [ -n "$st_preload" ]; then export LD_PRELOAD="$st_preload"; else unset LD_PRELOAD XZ_MODS_ENABLE; fi
         exec ./rbp "$@"
-    ) < /dev/null > "$RBP_OUT" 2>&1 &
+    ) < /dev/null > "$st_out" 2>&1 &
     NEW_PID=$!
     log "started rbp PID $NEW_PID"
 }
