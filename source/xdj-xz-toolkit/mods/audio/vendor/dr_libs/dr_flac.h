@@ -5258,7 +5258,7 @@ static drflac_bool32 drflac__read_next_flac_frame_header(drflac_bs* bs, drflac_u
             }
             crc8 = drflac_crc8(crc8, header->blockSizeInPCMFrames, 16);
             if (header->blockSizeInPCMFrames == 0xFFFF) {
-                return DRFLAC_FALSE;    /* Frame is too big. This is the size of the frame minus 1. The STREAMINFO block defines the max block size which is 16-bits. Adding one will make it 17 bits and therefore too big. */
+                continue;    /* XZ local patch: not a frame, look on (was: return DRFLAC_FALSE). Frame is too big. This is the size of the frame minus 1. The STREAMINFO block defines the max block size which is 16-bits. Adding one will make it 17 bits and therefore too big. */
             }
             header->blockSizeInPCMFrames += 1;
         } else {
@@ -5298,11 +5298,6 @@ static drflac_bool32 drflac__read_next_flac_frame_header(drflac_bs* bs, drflac_u
             header->bitsPerSample = streaminfoBitsPerSample;
         }
 
-        if (header->bitsPerSample != streaminfoBitsPerSample) {
-            /* If this subframe has a different bitsPerSample then streaminfo or the first frame, reject it */
-            return DRFLAC_FALSE;
-        }
-
         if (!drflac__read_uint8(bs, 8, &header->crc8)) {
             return DRFLAC_FALSE;
         }
@@ -5312,6 +5307,16 @@ static drflac_bool32 drflac__read_next_flac_frame_header(drflac_bs* bs, drflac_u
             continue;    /* CRC mismatch. Loop back to the top and find the next sync code. */
         }
 #endif
+
+        /*
+        XZ local patch: after the CRC, not before it. A seek's probe starts inside a frame, where bytes that only look like a sync code often
+        give another bitsPerSample. That was reported like the end of the stream: the binary search gave up and the seek decoded the
+        track from its start, or failed.
+        */
+        if (header->bitsPerSample != streaminfoBitsPerSample) {
+            /* If this subframe has a different bitsPerSample then streaminfo or the first frame, reject it */
+            return DRFLAC_FALSE;
+        }
         return DRFLAC_TRUE;
     }
 }
