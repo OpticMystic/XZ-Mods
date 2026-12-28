@@ -917,6 +917,14 @@ static void notice_trail(const struct xz_extra_decks *s) {
  snprintf(line,sizeof line,"DECK 3/4 NOTICE: %.63s",s->notice);xz_log(line);lines++;
 }
 static void output_gap_trail(const xz_usb_position *p,const struct xz_extra_decks *s) {
+ /* Silence of both decks at once that no queue shows (usb_transport.c wire_idle_us). */
+ static uint64_t idle_seen;static uint32_t idle_route;
+ uint32_t idle_epoch=__atomic_load_n(&link_epoch,__ATOMIC_ACQUIRE);
+ if(idle_epoch!=idle_route){idle_route=idle_epoch;idle_seen=0;}
+ if(p->wire_idle_us>idle_seen){
+  char line[96];unsigned us=(unsigned)(p->wire_idle_us-idle_seen);idle_seen=p->wire_idle_us;
+  if(s->deck[0].playing||s->deck[1].playing){snprintf(line,sizeof line,"DECK 3/4 WIRE GAP %u.%u ms: the USB transport was kept off its core",us/1000u,us%1000u/100u);xz_log(line);}
+ }
  static struct { int valid,playing;uint32_t generation,steady_at;uint64_t missing; } seen[XZ_EXTRA_DECKS];
  static uint32_t window_at,lines;
  uint32_t now=now_ms();
@@ -1001,7 +1009,13 @@ static void *connector(void *unused) {
   if (lost) {
    int was_up = __atomic_load_n(&link_epoch, __ATOMIC_ACQUIRE) != 0;
    set_link(0);
-   if (was_up) say("DECK 3/4 ROUTE LOST");
+   if (was_up) {
+    char line[112];
+    snprintf(line,sizeof line,"DECK 3/4 route ended: state %d, result %d, error %d, longest pause between completions %u us",
+             (int)p.state,(int)p.fault,p.system_errno,(unsigned)p.maximum_completion_gap_us);
+    xz_log(line);
+    say("DECK 3/4 ROUTE LOST");
+   }
    if(p.state==XZ_USB_FAULTED&&route_faults<3u)route_faults++;
    close_route();
    route_check_status(0,XZ_USB_OK,attempted);

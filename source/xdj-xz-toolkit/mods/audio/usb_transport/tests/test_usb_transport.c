@@ -217,6 +217,14 @@ static void test_clock_position_and_failure(void) {
     t = fixture(); assert(setup(t, "fake") == XZ_USB_OK); f.freeze = 1;
     for (unsigned i = 0; i < 21; ++i) assert(service(t));
     assert(!service(t) && load32(&t->fault) == XZ_USB_TIMEOUT); dispose(t);
+    /* The thread was away for 150 ms and the device was not: its packets are waiting, the route lives on, and the time
+       beyond the 16 ms that were queued is told. */
+    t = fixture(); assert(setup(t, "fake") == XZ_USB_OK); step(t, 40);
+    assert(load32(&t->state) == XZ_USB_RUNNING && !t->live.wire_idle_us);
+    f.time += 16000; assert(service(t) && t->live.wire_idle_us <= 100); f.time += 150000;
+    uint64_t before = t->live.wire_idle_us;
+    step(t, 200); assert(load32(&t->state) == XZ_USB_RUNNING);
+    assert(t->live.wire_idle_us - before >= 133000 && t->live.wire_idle_us - before <= 135000); dispose(t);
     t = fixture(); assert(setup(t, "fake") == XZ_USB_OK); f.bad_order = 1;
     assert(service(t)); assert(!service(t)); dispose(t);
 }

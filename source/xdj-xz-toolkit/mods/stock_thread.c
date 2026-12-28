@@ -55,6 +55,31 @@ int xz_stock_thread_create(xz_thread_make_fn make, pthread_t *thread, const pthr
     return result->stack ? 0 : result->first_error;
 }
 
+/* The thread that reads a track's file for DECK 1 or 2, PageBufferedInputStream::run (0x339d8), is started by its constructor
+ * (0x3315c) with juce's priority 7, which juce_setThreadPriority (0x35aa28) turns into 81, and puts itself on core 2. It
+ * reads page after page without a pause until its window is full. What waits for it, PcmReader, has juce's 5: 58.
+ *
+ * Core 2 is where DECK 3/4 and their USB transport run, at 59 and 60. Seen on a unit on 2026-12-29: a FLAC loaded on
+ * DECK 1 while its file was in memory kept this thread copying for 25 ms at a time, and nothing of DECK 3/4 ran meanwhile.
+ * The USB transport has 16 ms queued: the rest was silence. Stock has no rival of it on that core, so it gives nothing up
+ * with PcmReader's own priority, above everything it was above but PcmReader, which waits for it anyway. No other thread
+ * of the player has 81: this is the only start with 7. */
+enum { READER_ASKED = 81, READER_GIVEN = 58 };
+#define IMPORT_PRIORITY 0x4b579cu /* what the player's calls of pthread_setschedparam go through */
+int xz126_stock_thread_rank(int asked) { return asked == READER_ASKED ? READER_GIVEN : asked; }
+int xz126_stock_reader_check(xz126_thread_read_fn read, void *context)
+{
+    static const struct { uint32_t address, word; } guards[] = {
+        {0x00ed5cu, 0xe28fc604u}, {0x00ed60u, 0xe28ccaa6u}, {0x00ed64u, 0xe5bcfa38u}, /* pthread_setschedparam's stub */
+        {0x03315cu, 0xe3a01007u}, {0x033160u, 0xeb0c6a95u}, /* the reader: startThread(7) */
+        {0x35aa64u, 0xe0655305u}, {0x35aab4u, 0xebf2d0a8u}, /* juce_setThreadPriority: the scale; the call */
+    };
+    uint32_t word;
+    for (unsigned i = 0; i < sizeof guards / sizeof guards[0]; i++)
+        if (read(context, guards[i].address, &word, sizeof word) || word != guards[i].word) return -1;
+    return 0;
+}
+
 #define IMPORT_CREATE 0x4b5c58u /* what the player's calls of pthread_create go through */
 int xz126_stock_thread_check(xz126_thread_read_fn read, void *context)
 {
@@ -110,6 +135,19 @@ static int import_create(pthread_t *thread, const pthread_attr_t *asked, void *(
                  (unsigned)(uintptr_t)entry, result.last_error);
     xz_log(line);
     return error;
+}
+static int import_priority(pthread_t thread, int policy, const struct sched_param *asked)
+{
+    if (!asked) return pthread_setschedparam(thread, policy, asked);
+    struct sched_param given = *asked;
+    given.sched_priority = xz126_stock_thread_rank(asked->sched_priority);
+    return pthread_setschedparam(thread, policy, &given);
+}
+int xz_stock_reader_start(void)
+{
+    if (xz126_stock_reader_check(runtime_read, NULL)) return -1;
+    __atomic_store_n((uint32_t *)IMPORT_PRIORITY, (uint32_t)(uintptr_t)import_priority, __ATOMIC_SEQ_CST); /* writable data */
+    return 0;
 }
 int xz_stock_thread_start(void)
 {

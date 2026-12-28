@@ -42,6 +42,9 @@ typedef struct {
      * Cached reads retain this stamp. Zero means unavailable, never current read time.
      * This is a userspace completion observation, not a kernel/DAC timestamp. */
     uint64_t wire_observed_at_us;
+    /* How long the wire had nothing to send, because the transport's thread was kept off its processor for longer than
+     * the queued packets last. A lower bound; no deck's underrun_frames has it. */
+    uint64_t wire_idle_us;
 } xz_usb_position;
 
 /* Control worker only. Validates an existing tmpfs character node and device,

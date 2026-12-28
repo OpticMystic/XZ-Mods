@@ -829,6 +829,7 @@ __attribute__((constructor)) static void start(void) {
     }
     /* The player's threads: one that is refused its 8 MiB stack gets a smaller one (stock_thread.c). */
     xz_log(xz_stock_thread_start && !xz_stock_thread_start() ? "STOCK THREAD a refused thread of the player is created with a smaller stack" : "STOCK THREAD the player's thread creation stays as it is");
+    xz_log(xz_stock_reader_start && !xz_stock_reader_start() ? "STOCK THREAD the file reader of DECK 1/2 runs after DECK 3/4 on their core" : "STOCK THREAD the file reader of DECK 1/2 keeps its priority");
     /* MASTER REC: a recording left unfinished by a power cut or a restart is kept before the next one begins (rec_rescue.c). */
     xz_log(xz_rec_rescue_start && !xz_rec_rescue_start() ? "MASTER REC an unfinished recording is saved before the next one begins" : "MASTER REC an unfinished recording is not looked for");
     if (xz_kernel_guard_start()) xz_log("KERNEL_GUARD unavailable");

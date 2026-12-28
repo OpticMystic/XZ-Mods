@@ -94,7 +94,7 @@ struct xz_usb_transport {
     unsigned packet_index;
     unsigned fade_limit;                 /* frames of jump and underrun fade (FADE_FRAMES; 0 in tests of queue identity) */
     uint64_t out_sequence, completed_sequence, last_input, last_output, last_completion, last_publish;
-    uint64_t tick, pause_window_at; uint32_t pause_window_us, pause_before_us; /* diagnostic: late_trail.h */
+    uint64_t tick, serviced_at, pause_window_at; uint32_t pause_window_us, pause_before_us; /* diagnostic: late_trail.h */
 };
 static unsigned load32(const atomic_uint *p) { return atomic_load_explicit(p, memory_order_acquire); }
 static void store32(atomic_uint *p, unsigned n) { atomic_store_explicit(p, n, memory_order_release); }
@@ -431,12 +431,18 @@ static void restore(xz_usb_transport *t) {
 static int service(xz_usb_transport *t) {
     uint64_t tick = t->io->now();
     t->tick = tick;
-    if (tick - t->last_input > 100000 || tick - t->last_output > 100000) {
-        fail(t, XZ_USB_TIMEOUT, ETIMEDOUT); return 0;
-    }
+    /* This thread was away for longer than everything queued lasts: the wire had nothing for the rest. Not an underrun of
+       a deck's queue, which is counted packet by packet, and would otherwise leave no trace. */
+    if (t->serviced_at && tick - t->serviced_at > DEPTH * 1000u) t->live.wire_idle_us += tick - t->serviced_at - DEPTH * 1000u;
+    t->serviced_at = tick;
     void *completed = NULL;
     if (t->io->request(t->fd, REAP, &completed)) {
         if (errno != EAGAIN && errno != EINTR) { fail(t, XZ_USB_IO, errno); return 0; }
+        /* Only when nothing has completed is the device silent. After a long absence of this thread its packets are
+           there, and the clock alone would end a route that works. */
+        if (errno == EAGAIN && (tick - t->last_input > 100000 || tick - t->last_output > 100000)) {
+            fail(t, XZ_USB_TIMEOUT, ETIMEDOUT); return 0;
+        }
         if (t->io->wait(t->fd, 5) < 0 && errno != EINTR) { fail(t, XZ_USB_IO, errno); return 0; }
         return 1;
     }

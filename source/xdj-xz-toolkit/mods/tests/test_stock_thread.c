@@ -97,12 +97,19 @@ int main(int argc, char **argv)
     assert(f);
     while (words < 16 && fscanf(f, "%x %x", &flash[words].address, &flash[words].word) == 2) words++;
     fclose(f);
-    assert(words == 8 && !xz126_stock_thread_check(read_flash, NULL));
+    assert(words == 15 && !xz126_stock_thread_check(read_flash, NULL) && !xz126_stock_reader_check(read_flash, NULL));
+    unsigned creation = 0, reader = 0; /* each word belongs to one of the two checks */
     for (unsigned i = 0; i < words; i++) {
         flash[i].word ^= 1;
-        assert(xz126_stock_thread_check(read_flash, NULL) == -1);
+        int a = xz126_stock_thread_check(read_flash, NULL), b = xz126_stock_reader_check(read_flash, NULL);
+        assert(a + b == -1);
+        creation += a == -1; reader += b == -1;
         flash[i].word ^= 1;
     }
+    assert(creation == 8 && reader == 7);
+    /* The file reader goes below DECK 3/4 (59) and their transport (60); juce's other levels stay: 5, 6, 8, 9. */
+    assert(xz126_stock_thread_rank(81) == 58);
+    for (int rank = 0; rank < 100; rank++) assert(rank == 81 || xz126_stock_thread_rank(rank) == rank);
     puts("PASS stock threads: a refused one is created with the largest smaller stack that fits, with the caller's attributes; no other firmware");
     return 0;
 }

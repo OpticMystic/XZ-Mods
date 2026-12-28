@@ -11,7 +11,7 @@ parser.add_argument('--firmware', type=Path)
 args = parser.parse_args()
 text = (root / 'stock_thread.c').read_text(encoding='utf-8')
 words = [(int(a, 16), int(w, 16)) for a, w in re.findall(r'\{(0x[0-9a-f]{6})u, (0x[0-9a-f]{8})u\}', text)]
-assert len(words) == 8, len(words)
+assert len(words) == 15, len(words)
 if args.firmware:
     data = args.firmware.read_bytes()
     headers, count = struct.unpack_from('<I', data, 28)[0], struct.unpack_from('<H', data, 44)[0]
@@ -22,14 +22,26 @@ if args.firmware:
         return struct.unpack_from('<I', data, offset + address - start)[0]
     for address, word in words:
         assert word_at(address) == word, hex(address)
-        if word >> 24 == 0xeb:                      # the call: of the import that is changed?
+        if word >> 24 == 0xeb:                      # the calls: of the imports that are changed, and of startThread(int)?
             target = address + 8 + ((word & 0xffffff ^ 0x800000) - 0x800000) * 4
-            assert target == 0xfb90, hex(target)
+            assert target == {0x35a904: 0xfb90, 0x35aab4: 0xed5c, 0x33160: 0x34dbbc}[address], hex(target)
     # The import's slot, from its three instructions (add ip, pc; add ip, ip; ldr pc, [ip, #n]!).
     rotate = lambda w: ((w & 0xff) >> 2 * (w >> 8 & 15) | (w & 0xff) << 32 - 2 * (w >> 8 & 15)) & 0xffffffff
-    slot = 0xfb90 + 8 + rotate(word_at(0xfb90)) + rotate(word_at(0xfb94)) + (word_at(0xfb98) & 0xfff)
-    assert slot == int(re.search(r'#define IMPORT_CREATE (0x[0-9a-f]+)u', text).group(1), 16), hex(slot)
-    print("PASS the listed instructions are the player's, the call is of pthread_create, and the slot is its import's")
+    for stub, name in ((0xfb90, 'IMPORT_CREATE'), (0xed5c, 'IMPORT_PRIORITY')):
+        slot = stub + 8 + rotate(word_at(stub)) + rotate(word_at(stub + 4)) + (word_at(stub + 8) & 0xfff)
+        assert slot == int(re.search(r'#define ' + name + r' (0x[0-9a-f]+)u', text).group(1), 16), hex(slot)
+    # juce's scale: priority 7 becomes 81, and no other of 0 to 10 does.
+    assert [p for p in range(11) if 126 * p // 11 + 1 == 81] == [7]
+    # The reader is the only start with a constant 7 (startThread(int) and setPriority(int); two starts take a variable).
+    calls = []
+    for kind, offset, start, _, size in loads:
+        if kind != 1 or start != min(l[2] for l in loads if l[0] == 1): continue
+        code = struct.unpack_from('<%dI' % (min(size, 0x3a0000) // 4), data, offset)
+        for i, word in enumerate(code):
+            if word >> 24 == 0xeb and start + i * 4 + 8 + ((word & 0xffffff ^ 0x800000) - 0x800000) * 4 in (0x34dbbc, 0x34db74):
+                if 0xe3a01007 in code[max(0, i - 3):i]: calls.append(start + i * 4)
+    assert calls == [0x33160], [hex(c) for c in calls]
+    print("PASS the listed instructions are the player's, the calls are of the changed imports, and the slots are theirs")
 BROKEN = {
     'no second attempt': ('if (result->first_error != EAGAIN && result->first_error != ENOMEM) return result->first_error;', 'return result->first_error;'),
     'a larger stack is tried': ('smaller[i] >= had || ', ''),
@@ -37,6 +49,9 @@ BROKEN = {
     'a failure is reported as a thread': ('return result->stack ? 0 : result->first_error;', 'return 0;'),
     'a stack below the least': ('smaller[i] < least || ', ''),
     'any thread may get the smallest': ('entry == JUCE_ENTRY ? MIB / 4 : MIB', 'MIB / 4'),
+    'the reader keeps its priority': ('asked == READER_ASKED ? READER_GIVEN : asked', 'asked'),
+    'every thread gets the reader\'s': ('asked == READER_ASKED ? READER_GIVEN : asked', 'READER_GIVEN'),
+    'level with the decks': ('READER_GIVEN = 58', 'READER_GIVEN = 59'),
     'goes on after another refusal': ('if (result->last_error != EAGAIN && result->last_error != ENOMEM) break;', ''),
 }
 with tempfile.TemporaryDirectory(prefix='xz-stock-thread-') as folder:
@@ -66,4 +81,5 @@ with tempfile.TemporaryDirectory(prefix='xz-stock-thread-') as folder:
     print(f'PASS {len(BROKEN)} broken copies fail')
 assert '"stock_thread.c"' in (root / 'build.py').read_text(encoding='utf-8')
 assert 'xz_stock_thread_start()' in (root / 'runtime.c').read_text(encoding='utf-8')
+assert 'xz_stock_reader_start()' in (root / 'runtime.c').read_text(encoding='utf-8')
 print('PASS linked and started')
