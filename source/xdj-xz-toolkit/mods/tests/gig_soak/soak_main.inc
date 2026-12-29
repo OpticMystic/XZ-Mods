@@ -33,8 +33,9 @@ static void sound_check(void) {
  UNTIL(30000, xz_extra_decks_route().route_up, "the CH3/CH4 route did not come back");
  UNTIL(60000, (gig_shell_view(&v), v.ready >= 3 && !v.loading), "the libraries did not come back: %d ready, %d loading", v.ready, v.loading);
  for (int d = 0; d < 2; d++) {
-  uint32_t id; int source = pick_track(&id), done = 0;
-  for (int i = 0; i < 3 && !done; i++) done = source && load_track(d, source, id);
+  /* The last USB STOP of the plan may be a moment old: the shell can still list a stick that takes no load any more. */
+  uint32_t id; int done = 0;
+  for (uint32_t since = gig_ms(); !done && gig_ms() - since < 10000; gig_nap(done ? 0 : 100)) { int source = pick_track(&id); done = source && load_track(d, source, id); }
   if (!done) FAIL("DECK %d takes no load in a quiet room", d + 3);
   xz_extra_decks_snapshot(&s);
   if (s.deck[d].reverse) tap(d, XZ_EXTRA_IN_REVERSE, 0, 0, 10);
