@@ -120,6 +120,12 @@ static void *pool_extent_alloc(int *fd, int *why) {
                heap live in (ram/lowzone.h; the player exits with std::bad_alloc when that runs out). */
             if (map != MAP_FAILED && !xz_lowzone_contains(map)) { munmap(map, XZ_STEM_EXTENT_BYTES); map = MAP_FAILED; }
             if (map == MAP_FAILED) { if (ftruncate(file, 0)) {} close(file); }
+            /* The audio threads read this memory, and a page that is not locked does not stay: the kernel moves it to make
+             * large free blocks, or marks it unused to see whether anybody still needs it, and each is a page fault for the
+             * reader. Seen on 2026-12-29 in a four-deck mix: stock's audio thread waited in one, in the loop that adds the
+             * stems, and 88 ms were heard twice. In short pieces, and nothing reads the extent yet. If it is refused the
+             * extent still works, as before. */
+            else (void)xz_lowzone_mlock(map, XZ_STEM_EXTENT_BYTES);
         }
     }
     if (map == MAP_FAILED) { if (POOL_LEDGER) xz_ram_assets_cancel(XZ_STEM_EXTENT_BYTES); return NULL; }
