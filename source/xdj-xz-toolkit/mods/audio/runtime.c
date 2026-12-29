@@ -1083,7 +1083,7 @@ static void prepare_deck(int index, struct xz126_deck_source source, uint32_t ge
         pthread_mutex_unlock(&control_mutex);
         free(p);
         char declared_stems[4096];
-        const struct xz_oc_open_options lookup={cancelled,&context,0};
+        const struct xz_oc_open_options lookup={cancelled,&context,0,0};
         if(!xz_oc_bundle_with(source.path,declared_stems,sizeof(declared_stems),&lookup)){
             set_state(deck,gen,XZ_AUDIO_PREPARED_ERROR,0);return;
         }

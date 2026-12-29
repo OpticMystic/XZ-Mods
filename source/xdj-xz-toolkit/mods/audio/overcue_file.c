@@ -186,7 +186,7 @@ static int file_hash(const char *path,unsigned char sum[32],const struct xz_oc_o
         hash_cache_lookup(path, &st, sum))
         return 1;
 #endif
-    if(hash_cancelled(o))return 0;
+    if(hash_cancelled(o)||(o&&o->cached_hash_only))return 0;
     FILE *f=fopen(path,XZ_FOPEN_READ_CLOEXEC);
     if(!f){
 #if defined(__linux__)
@@ -382,7 +382,7 @@ static double number(const struct document *d,int t){
     return end==d->text+d->token[t].end&&isfinite(n)?n:-1;
 }
 static int path_join(char out[4096],const char *a,const char *b){return snprintf(out,4096,"%s/%s",a,b)>=4096?-1:0;}
-static int open_pgz_digest(const char *path,const unsigned char expected_sha[32],uint64_t frames,struct xz_oc_file *f){
+static int open_pgz_digest_mode(const char *path,const unsigned char expected_sha[32],uint64_t frames,struct xz_oc_file *f,int metadata){
     unsigned char header[24],sum[32];for(unsigned i=0;i<XZ_OC_PAGE_SLOTS;i++)f->cached_page[i]=UINT32_MAX;
     f->file=fopen(path,XZ_FOPEN_READ_CLOEXEC);if(!f->file)return -1;
     if(fread(header,1,24,f->file)!=24||be32(header+8)!=XZ_OC_PAGE)return -1;
@@ -398,18 +398,23 @@ static int open_pgz_digest(const char *path,const unsigned char expected_sha[32]
     SHA256_CTX ctx;sha256_init(&ctx);sha256_update(&ctx,header,24);sha256_update(&ctx,table,table_bytes);sha256_final(&ctx,sum);
     if(memcmp(sum,expected_sha,32)){free(table);return -1;}
     if(fseek(f->file,0,SEEK_END)){free(table);return -1;}long file_bytes=ftell(f->file);if(file_bytes<0){free(table);return -1;}
-    f->pages=calloc(f->page_count,sizeof(*f->pages));f->raw=malloc(XZ_OC_PAGE*XZ_OC_PAGE_SLOTS);f->compressed=malloc(XZ_OC_COMPRESSED_MAX);
-    f->arena=f->codec>=3?malloc(XZ_OC_DECODER_AREA):NULL;
-    if(!f->pages||!f->raw||!f->compressed||(f->codec>=3&&!f->arena)){free(table);return -1;}
+    if(!metadata){
+        f->pages=calloc(f->page_count,sizeof(*f->pages));f->raw=malloc(XZ_OC_PAGE*XZ_OC_PAGE_SLOTS);f->compressed=malloc(XZ_OC_COMPRESSED_MAX);
+        f->arena=f->codec>=3?malloc(XZ_OC_DECODER_AREA):NULL;
+        if(!f->pages||!f->raw||!f->compressed||(f->codec>=3&&!f->arena)){free(table);return -1;}
+    }
     uint64_t previous=24+table_bytes,total=0;
     for(uint32_t i=0;i<f->page_count;i++){
-        const unsigned char *p=table+(size_t)i*48;struct xz_oc_page *page=f->pages+i;
+        const unsigned char *p=table+(size_t)i*48;struct xz_oc_page local,*page=metadata?&local:f->pages+i;
         page->offset=be64(p);page->compressed=be32(p+8);page->bytes=be32(p+12);memcpy(page->sha,p+16,32);
         uint32_t limit=f->codec>=3?page->bytes+65536u:XZ_OC_COMPRESSED_MAX;
         if(page->offset!=previous||!page->compressed||page->compressed>limit||!page->bytes||page->bytes>XZ_OC_PAGE||page->bytes%4||
            (i+1<f->page_count&&page->bytes!=XZ_OC_PAGE)||page->offset+page->compressed>(uint64_t)file_bytes){free(table);return -1;}
         total+=page->bytes;previous=page->offset+page->compressed;
     }free(table);return total==f->bytes&&previous==(uint64_t)file_bytes?0:-1;
+}
+static int open_pgz_digest(const char *path,const unsigned char expected_sha[32],uint64_t frames,struct xz_oc_file *f){
+    return open_pgz_digest_mode(path,expected_sha,frames,f,0);
 }
 static int open_pgz(const char *path,const char *table_sha,uint64_t frames,struct xz_oc_file *f){
     unsigned char expected[32];
@@ -1271,7 +1276,7 @@ static int raw4_entry(const struct oc_index *index,const char *track,const char 
 }
 /* 0 opened; 1 no raw set names the track; 2 the stick has no raw catalog; -1 a set names it and cannot be used (error
    says why). */
-static int raw4_open(const char *source,struct xz_oc_assets *a,char *error,size_t capacity,const struct xz_oc_open_options *options,int by_hash){
+static int raw4_open(const char *source,struct xz_oc_assets *a,char *error,size_t capacity,const struct xz_oc_open_options *options,int by_hash,int metadata,char resolved[4096]){
     char root[4096],track[4096],bundle[17]="",folder[4096],path[4096];int rc=-1;
     if(split_source(source,root,track))return 1;
     struct oc_index *index=raw4_catalog(root);
@@ -1298,12 +1303,13 @@ static int raw4_open(const char *source,struct xz_oc_assets *a,char *error,size_
         if(!e->role_table_ok[i]||!e->role_pcm_ok[i])goto done;
         memcpy(file->pcm_sha,e->role_pcm_sha[i],32);file->has_pcm_sha=1;a->gain[i]=1;
         if(snprintf(path,sizeof path,"%s/stem-%s.s16le.pgz",folder,raw4_files[i])>=(int)sizeof path||
-           open_pgz_digest(path,e->role_table_sha[i],a->frames,file)||file->codec<3||file->sample_rate!=e->sample_rate)goto done;
+           open_pgz_digest_mode(path,e->role_table_sha[i],a->frames,file,metadata)||file->codec<3||file->sample_rate!=e->sample_rate)goto done;
     }
     a->sample_rate=a->role[0].sample_rate;
     const char *const waves[3]={"drums","harmonics","vocal"}; /* the three layers screens draw: harmonics is inst with bass */
-    for(unsigned i=0;i<3;i++)
+    if(!metadata)for(unsigned i=0;i<3;i++)
         if(snprintf(path,sizeof path,"%s/stems-%s-waveform.EXT",folder,waves[i])<(int)sizeof path)load_wave(path,&a->wave[i],&a->wave_count[i]);
+    if(resolved)strcpy(resolved,folder);
     error[0]=0;rc=0;
 done:
     oc_index_release(index);if(rc)xz_oc_close(a);return rc;
@@ -1326,20 +1332,20 @@ static int overcue_listed(const char *source){
     int listed=index&&index->schema_ok&&index->stems==3&&oc_index_find_entry(index,track,NULL,bundle)!=-1;
     oc_index_release(index);return listed;
 }
-static int overcue_open(const char *source,struct xz_oc_assets *a,char *error,size_t capacity,const struct xz_oc_open_options *options);
+static int overcue_open(const char *source,struct xz_oc_assets *a,char *error,size_t capacity,const struct xz_oc_open_options *options,int metadata,char resolved[4096]);
 int xz_oc_open(const char *source,struct xz_oc_assets *a,char *error,size_t capacity){return xz_oc_open_with(source,a,error,capacity,NULL);}
-int xz_oc_open_with(const char *source,struct xz_oc_assets *a,char *error,size_t capacity,const struct xz_oc_open_options *options){
+static int oc_open_mode(const char *source,struct xz_oc_assets *a,char *error,size_t capacity,const struct xz_oc_open_options *options,int metadata,char resolved[4096]){
     memset(a,0,sizeof(*a));
     char why[160]="";
-    int raw=raw4_open(source,a,why,sizeof why,options,0);
+    int raw=raw4_open(source,a,why,sizeof why,options,0,metadata,resolved);
     if(!raw){error[0]=0;return 0;}
     /* No raw set by its path. One found by content comes after an OverCue set that names the path: that one needs no hash. */
-    if(raw==1&&!overcue_listed(source)&&!hash_cancelled(options)&&!(raw=raw4_open(source,a,why,sizeof why,options,1))){error[0]=0;return 0;}
-    int rc=overcue_open(source,a,error,capacity,options);
+    if(raw==1&&!overcue_listed(source)&&!hash_cancelled(options)&&!(raw=raw4_open(source,a,why,sizeof why,options,1,metadata,resolved))){error[0]=0;return 0;}
+    int rc=overcue_open(source,a,error,capacity,options,metadata,resolved);
     if(rc&&raw<0&&why[0])snprintf(error,capacity,"%s",why);
     return rc;
 }
-static int overcue_open(const char *source,struct xz_oc_assets *a,char *error,size_t capacity,const struct xz_oc_open_options *options){
+static int overcue_open(const char *source,struct xz_oc_assets *a,char *error,size_t capacity,const struct xz_oc_open_options *options,int metadata,char resolved[4096]){
     struct oc_index *index=NULL;struct document manifest={0};char path[4096],root[4096],bundle[32]="",value[4096],expected[65];int rc=-1;
     memset(a,0,sizeof(*a));snprintf(error,capacity,"Overcue cache is missing or invalid");
     if(strlen(source)>=sizeof(root))goto done;strcpy(root,source);for(char *p=root;*p;p++)if(*p=='\\')*p='/';
@@ -1406,20 +1412,42 @@ static int overcue_open(const char *source,struct xz_oc_assets *a,char *error,si
                !parse_hex32(expected,table_sha_bin))goto done;
         }
         if(snprintf(path,sizeof(path),"%s/stems-sidecar-%s.s16le.pgz",folder,names[i])>=(int)sizeof(path)||
-           open_pgz_digest(path,table_sha_bin,a->frames,file))goto done;
+           open_pgz_digest_mode(path,table_sha_bin,a->frames,file,metadata))goto done;
         if(!a->sample_rate)a->sample_rate=file->sample_rate;
         if(file->sample_rate!=a->sample_rate){snprintf(error,capacity,"Stem mixes use different sample rates");goto done;}
         if(i<3){a->gain[i]=(float)gain;
-            if(snprintf(path,sizeof(path),"%s/stems-%s-waveform.EXT",folder,names[i])<(int)sizeof(path))load_wave(path,&a->wave[i],&a->wave_count[i]);}
+            if(!metadata&&snprintf(path,sizeof(path),"%s/stems-%s-waveform.EXT",folder,names[i])<(int)sizeof(path))load_wave(path,&a->wave[i],&a->wave_count[i]);}
     }
     /* An indexed entry without sample_rate is the 96 kHz profile: OVPGZ004 never stands in for it. */
     if((ie->has_sample_rate&&ie->sample_rate!=a->sample_rate)||(indexed&&!ie->has_sample_rate&&a->sample_rate!=XZ_OC_RATE)||
        (runtime>=0&&field(&manifest,runtime,"sample_rate")>=0&&number(&manifest,field(&manifest,runtime,"sample_rate"))!=a->sample_rate)){
         snprintf(error,capacity,"Stem sample rate does not match its index");goto done;
     }
+    if(resolved)strcpy(resolved,folder);
     error[0]=0;rc=0;
 done:
     oc_index_release(index);document_close(&manifest);if(rc)xz_oc_close(a);return rc;
+}
+int xz_oc_open_with(const char *source,struct xz_oc_assets *a,char *error,size_t capacity,const struct xz_oc_open_options *options){
+    return oc_open_mode(source,a,error,capacity,options,0,NULL);
+}
+/* Same identity, table and format decisions as audio; no decoder buffers or stem payload reads. */
+int xz_oc_wave_folder(const char *source,int after,char folder[4096],const struct xz_oc_open_options *options){
+    if(!source||!folder)return 0;
+    folder[0]=0;
+    struct xz_oc_assets a={0};char error[160];int rc;
+    struct xz_oc_open_options o=options?*options:(struct xz_oc_open_options){0};o.defer_source_hash=1;
+    if(hash_cancelled(&o))return 0;
+    if(!after)rc=oc_open_mode(source,&a,error,sizeof error,&o,1,folder);
+    else{
+        o.cached_hash_only=1; /* a spare picture is not worth reading the whole track from the stick */
+        rc=after==4?overcue_open(source,&a,error,sizeof error,&o,1,folder):raw4_open(source,&a,error,sizeof error,&o,0,1,folder);
+        if(after!=4&&rc==1)rc=raw4_open(source,&a,error,sizeof error,&o,1,1,folder);
+    }
+    int stems=rc?0:xz_oc_roles(&a)==4?4:3;
+    xz_oc_close(&a);
+    if(!stems||hash_cancelled(&o)){folder[0]=0;return 0;}
+    return stems;
 }
 static int folder_there(const char *folder){
 #if defined(__linux__)

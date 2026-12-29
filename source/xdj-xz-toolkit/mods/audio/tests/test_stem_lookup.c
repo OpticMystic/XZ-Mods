@@ -39,7 +39,7 @@ static const char *at(unsigned slot, const char *root, const char *name) {
 }
 /* A lookup that ends at the 4th question has read three or four blocks of the track, never all of it. */
 #define ENDS_EARLY(call) do { \
-    struct load l = {0, 4}; const struct xz_oc_open_options o = {superseded, &l, 0}; (void)o; \
+    struct load l = {0, 4}; const struct xz_oc_open_options o = {superseded, &l, 0, 0}; (void)o; \
     taken(); call; unsigned long long n = taken(); \
     if (l.asked < 4 || l.asked > 8 || n < BLOCK || n > 8u * BLOCK) { \
         fprintf(stderr, "FAIL %s: asked %u times, read %llu bytes\n", #call, l.asked, n); exit(1); } } while (0)
@@ -119,7 +119,7 @@ int main(int argc, char **argv) {
     const char *track = at(0, foreign, "Artist/Track.wav"); unsigned char sum[32];
     assert(xz_oc_file_hash(track, sum, NULL));
     for (unsigned limit = 1;; limit++) {
-        struct load l = {0, limit}; const struct xz_oc_open_options o = {superseded, &l, 0};
+        struct load l = {0, limit}; const struct xz_oc_open_options o = {superseded, &l, 0, 0};
         struct xz_foreign_stems *set = xz_foreign_open_with(track, error, sizeof error, &o);
         if (set) { assert(l.asked < limit && limit > 20 && xz_foreign_stem_count(set) == 4); xz_foreign_close(set); break; }
         assert(l.asked == limit && limit < 10000);

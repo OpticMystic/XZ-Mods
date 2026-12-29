@@ -93,7 +93,8 @@ int xz_oc_open(const char *source, struct xz_oc_assets *, char *error, size_t ca
  * source_hash_pending is set and the owner calls xz_oc_source_check when the stick is idle. Until then the stems are
  * held to what the stream asks of every set: the full mix must match the track's audio (correlation above 0.995 at
  * two places) before a stem is heard. A set found by content instead of path is always hashed first. */
-struct xz_oc_open_options { int (*cancelled)(void *); void *context; int defer_source_hash; };
+/* cached_hash_only: a set that only the content can name is found when the track was hashed before; the track is not read for it. */
+struct xz_oc_open_options { int (*cancelled)(void *); void *context; int defer_source_hash, cached_hash_only; };
 int xz_oc_open_with(const char *source, struct xz_oc_assets *, char *error, size_t capacity, const struct xz_oc_open_options *);
 /* Owning worker: reads and hashes one more piece (128 KiB) of the source. 0 more to do; 1 done or nothing to do;
  * -1 the file is not the one the stems were made from; -2 it could not be read to the end (no verdict). */
@@ -118,6 +119,11 @@ int xz_oc_bundle(const char *source, char *folder, size_t capacity);
 /* xz_oc_bundle for a load that may be superseded: options->cancelled (options may be NULL) is asked while the source is
  * hashed, and ends the lookup with -1. defer_source_hash is not read. */
 int xz_oc_bundle_with(const char *source, char *folder, size_t capacity, const struct xz_oc_open_options *);
+/* Waveform worker: the folder of a prepared set that audio can use. after 0: the very set the audio loader selects; 4 or 3
+ * (what that call returned): the track's other set, for when the first has no readable waveform. Returns the set's stems,
+ * 4 or 3, or 0 for none. Same source, format and table checks as audio, with deferred whole-source hashing; no decoder
+ * buffers and no stem payload. The other set is looked up without reading the track (cached_hash_only). */
+int xz_oc_wave_folder(const char *source, int after, char folder[4096], const struct xz_oc_open_options *);
 /* Worker only: the SHA-256 of a whole file, from the cache every lookup shares when it was hashed before. 1, or 0 when it
  * cannot be read or options->cancelled ended it. */
 int xz_oc_file_hash(const char *path, unsigned char sum[32], const struct xz_oc_open_options *);

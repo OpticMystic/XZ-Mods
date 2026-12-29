@@ -250,7 +250,7 @@ static void open_track(unsigned deck) {
  int slot = stick_of(path);
  uint32_t stops = slot ? __atomic_load_n(&stick_stops[slot - 1], __ATOMIC_ACQUIRE) : 0;
  struct open_watch watch = {d, token};
- const struct xz_oc_open_options lookup = {open_outdated, &watch, 0};
+ const struct xz_oc_open_options lookup = {open_outdated, &watch, 0, 0};
  struct xz_oc_stream *s = xz_oc_stream_open_owned(path, rate, frames, media, error, sizeof error, open_outdated, &watch);
  if (listed) xz_oc_stems_opening(0);
  /* No set for this track is the ordinary case; a set that is there and cannot be used is an error worth showing. */

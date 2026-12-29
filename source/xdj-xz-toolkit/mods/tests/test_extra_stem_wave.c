@@ -25,6 +25,16 @@ static struct xz_shlib_track row[4];static const char *const file[4]={"","/Conte
 void xz_log(const char *s){(void)s;}
 /* The stem loader for a root the shell does not index; this stick is indexed. */
 int xz_oc_bundle_with(const char *source,char *folder,size_t cap,const struct xz_oc_open_options *o){(void)source;(void)folder;(void)cap;(void)o;return -1;}
+static unsigned selected_lookups;
+int xz_oc_wave_folder(const char *source,int after,char folder[4096],const struct xz_oc_open_options *o){
+ folder[0]=0;assert(o&&o->cached_hash_only); /* this worker never reads a whole track */
+ if(o->cancelled&&o->cancelled(o->context))return 0;
+ selected_lookups++;
+ const char *p=strstr(source,"/Contents/");if(!p||strstr(p,"none.wav"))return 0;
+ size_t root=(size_t)(p-source);int four=strstr(p,"four.wav")!=NULL&&!after;
+ if(after&&!strstr(p,"four.wav"))return 0;
+ snprintf(folder,4096,four?"%.*s/XZ_STEMS/00112233445566aa":"%.*s/CDJMODS/stems/0123456789abcdef",(int)root,source);return four?4:3;
+}
 void xz_native_skin_request_repaint(void){}
 int xz_native_skin_on_owner_thread(void){return 0;}
 int xz_native_four_mixer_order(void){return 0;}
@@ -127,5 +137,6 @@ int main(int argc,char **argv){
  puts("PASS a pulled stick keeps the picture of what plays on; another stick, an unload and the cable leave none");
  for(int i=0;i<XZ_EXTRA_DECKS;i++)free(extra_stem_job[i].ready);
  xz_shana_free(analysis[0].index);xz_shana_stems_free(analysis[0].stems);
+ assert(selected_lookups>0);
  return 0;
 }

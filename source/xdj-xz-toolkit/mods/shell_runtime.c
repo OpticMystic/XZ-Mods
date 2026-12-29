@@ -1871,6 +1871,10 @@ static int resolve_three_band(const char *source, struct xz_wave_load *w, uint32
    split_ms: [0] bundle lookup, [1..3] drums, harmonics, vocal reads. */
 static int resolve_stems(const char *source, struct xz_wave_load *w, uint32_t split_ms[4], int (*cancelled)(void *), void *context) {
  char root[1024],folder[1024];const char *track;memset(split_ms,0,4*sizeof *split_ms);
+ uint64_t chosen_at=mono_us();
+ int chosen=xz_shana_stems_source(source,w,split_ms+1,cancelled,context);
+ split_ms[0]=(uint32_t)((mono_us()-chosen_at)/1000u);
+ if(chosen!=-2)return chosen; /* real audio selection; never the presence map's unvalidated preference */
  if(split_source(source,root,sizeof root,&track))return -1;
  int slot=analysis_slot(root);
  if(slot<0){uint64_t t=mono_us();int rc=xz_wave_load_stems_with(source,w,cancelled,context);split_ms[0]=(uint32_t)((mono_us()-t)/1000u);return rc;}
