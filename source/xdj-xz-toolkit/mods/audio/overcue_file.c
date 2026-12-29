@@ -455,6 +455,16 @@ uint32_t xz_oc_hold_have(const struct xz_oc_file *f){
     return n;
 }
 int xz_oc_hold_whole(const struct xz_oc_file *f){return f&&f->kept&&f->page_count&&f->kept_count==keep_pieces(f);}
+int xz_oc_hold_has(const struct xz_oc_file *f,int64_t first,size_t frames){
+    if(!f||!f->kept||!f->page_count||!frames)return 0;
+    if(first<0)first=0;
+    const uint64_t page=XZ_OC_PAGE/4u,low=(uint64_t)first/page;uint64_t high=((uint64_t)first+frames-1u)/page;
+    if(low>=f->page_count)return 1; /* past the end: silence, and no read */
+    if(high>=f->page_count)high=f->page_count-1u;
+    const uint64_t from=f->pages[low].offset,to=f->pages[high].offset+f->pages[high].compressed;
+    for(uint64_t i=from/XZ_OC_KEEP_PIECE;to>from&&i<=(to-1u)/XZ_OC_KEEP_PIECE;i++)if(!kept(f,(uint32_t)i))return 0;
+    return 1;
+}
 /* The pages with a byte in [from, to) are no longer proven: what is read there next is other memory. */
 static void hold_unproven(struct xz_oc_file *f,uint64_t from,uint64_t to){
     for(uint32_t i=0;i<f->page_count;i++)

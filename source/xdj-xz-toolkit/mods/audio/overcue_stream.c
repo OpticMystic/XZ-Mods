@@ -275,6 +275,9 @@ struct xz_oc_stream {
        rules for a part the store does not hold. Set before the worker starts. */
     int owned, owned_media;
     uint32_t step_ms[2]; /* worker only: how long the last two chunks took. Two chunks share a page, so the longer one is a chunk's cost */
+    /* Worker only: the same for chunks built while the deck had nothing at its playhead: [1] those whose pages were in memory,
+       [0] those read from the stick; and how many of each there were (out_cost). */
+    uint32_t out_step_ms[2][2], out_steps[2];
     int64_t moved_at; uint32_t moved_ms; /* worker only: the deck's position last seen, and when it last changed */
     int short_flag, yield_next; /* worker only: counted in live_short; the next pass yields to a deck that is short */
     int onair_flag; /* worker only: counted in onair_short */
@@ -816,6 +819,32 @@ static void wait_end(struct xz_oc_stream *s,uint32_t now){
     }
     w->on=0;w->runs_idle=runs;
 }
+/* ---- what the first chunk after a jump costs ----
+   xz_oc_flat_aim builds first the chunk the playhead will be in when it is done, and went by the last two chunks of any kind.
+   Those are mostly chunks built at leisure: every stem, with SHA-256, last in line on cores 0 and 2, behind whatever the stick
+   does, 50 ms to 3 s. The chunk after a jump is the needed stems only, in a hurry on core 3: 11 ms with its pages in memory.
+   Aimed by the slow figure it was begun up to 2 s ahead of the playhead, and the deck was silent until it got there, with the
+   stems for the place it stood on a few milliseconds away. So chunks built for a deck without stems are timed by themselves,
+   those from memory apart from those from the stick, and the aim goes by the kind that is about to be built. Before the first
+   of a kind: from memory nothing is assumed (the playhead's own chunk; if that is too late once, the figure is there), from
+   the stick the old figure. */
+static int out_in_memory(struct xz_oc_stream *s,const struct xz_oc_flat *flat,int64_t near){
+    if(near<0||(uint64_t)near>=flat->frames)return 0;
+    const uint32_t c=(uint32_t)((uint64_t)near/XZ_OC_FLAT_CHUNK);const unsigned which=xz_oc_flat_wanted(flat,c);
+    int64_t low;size_t count;xz_oc_flat_chunk_span(flat,c,&low,&count);
+    for(unsigned r=0;r<flat->singles;r++)
+        if((which>>r&1u)&&!(flat->ready[c]>>r&1u)&&!xz_oc_hold_has(xz_oc_mix_file(&s->assets,1u<<r),low,count))return 0;
+    return 1;
+}
+static uint32_t out_cost(struct xz_oc_stream *s,const struct xz_oc_flat *flat,int64_t near,uint32_t usual){
+    const int memory=out_in_memory(s,flat,near);
+    if(!s->out_steps[memory])return memory?0u:usual;
+    return s->out_step_ms[memory][0]>s->out_step_ms[memory][1]?s->out_step_ms[memory][0]:s->out_step_ms[memory][1];
+}
+static void out_step(struct xz_oc_stream *s,int memory,uint32_t ms){
+    s->out_step_ms[memory][1]=s->out_steps[memory]?s->out_step_ms[memory][0]:ms;s->out_step_ms[memory][0]=ms;
+    if(s->out_steps[memory]<UINT32_MAX)s->out_steps[memory]++;
+}
 /* Worker, after alignment: the store asks the pool for room, slides its bubble after the playhead, builds a chunk. */
 static int flat_service(struct xz_oc_stream *s){
     if(!s->flat_policy||s->foreign||s->flat_failed)return 0;
@@ -857,6 +886,9 @@ static int flat_service(struct xz_oc_stream *s){
     /* A live stream has no windows to fall back to: a grant taken away is given back at once and the deck plays
        the full mix. */
     uint32_t cost=s->step_ms[0]>s->step_ms[1]?s->step_ms[0]:s->step_ms[1];
+    const int out=!s->live&&s->out_ms!=0; /* nothing at the playhead of a playing deck: this pass builds for that */
+    if(out)cost=out_cost(s,flat,near,cost);
+    uint32_t stick_ms=0,stick_bytes=0;if(out)wait_stick(s,&stick_ms,&stick_bytes);
     flat->moves=!s->live&&s->moved_ms&&(uint32_t)(now-s->moved_ms)<500u?(uint32_t)((uint64_t)(cost<2000u?cost:2000u)*s->rate/1000u):0;
     for(unsigned r=0;r<XZ_OC_MAX_ROLES;r++)s->assets.role[r].hurry=s->onair_flag; /* playing and under 12 s ahead */
     /* A playing deck that is short itself builds beside others that are. Its own lead, then: the cues and the rest wait until
@@ -868,7 +900,11 @@ static int flat_service(struct xz_oc_stream *s){
     if(step>0)wait_step(s);
     s->flat_stepped=step>0;
     const int left=jumped_away(s);s->covered=0; /* a chunk that was left says nothing about what one costs */
-    if(step>0&&!left){s->step_ms[1]=s->step_ms[0];s->step_ms[0]=worker_ms()-now;}
+    if(step>0&&!left){
+        const uint32_t took=worker_ms()-now;
+        if(out){uint32_t ms,bytes;wait_stick(s,&ms,&bytes);out_step(s,bytes==stick_bytes,took);}
+        else{s->step_ms[1]=s->step_ms[0];s->step_ms[0]=took;}
+    }
     unsigned grant=xz_oc_flat_grant(flat);
     if(step<0){
         /* A stem file cannot be read: nothing more can be built, so the pool gets every segment back. */

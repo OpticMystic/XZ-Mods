@@ -166,6 +166,7 @@ void xz_oc_hold_over(struct xz_oc_file *); /* gives all of it back; closing the 
 uint32_t xz_oc_hold_need(const struct xz_oc_file *); /* blocks the whole file takes */
 uint32_t xz_oc_hold_have(const struct xz_oc_file *); /* blocks it has */
 int xz_oc_hold_whole(const struct xz_oc_file *);     /* every piece of it is in memory */
+int xz_oc_hold_has(const struct xz_oc_file *, int64_t first, size_t frames); /* the pages of these frames are all in memory: no stick */
 /* A live bundle: the four files of a track as a provider describes them (live_stems.h). Role 0 drums,
  * 1 harmonics, 2 vocal, 3 full mix. codec 1 zlib pages, 3 FLAC pages at 96 kHz, 4 FLAC pages at 44.1 kHz. */
 struct xz_oc_live {
