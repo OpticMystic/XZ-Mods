@@ -11,6 +11,16 @@ static int fixture_clock(clockid_t id,struct timespec *t){
 #include "extra_decks.c"
 #include "shell_runtime.h"
 #include <stdio.h>
+#include <assert.h>
+void xz_log(const char *message){(void)message;}
+xz_usb_result xz_usb_transport_submit(xz_usb_transport *p,xz_usb_deck d,uint32_t g,const float *s,uint32_t n,uint64_t a){
+ (void)p;(void)d;(void)g;(void)s;(void)n;(void)a;abort();
+}
+xz_usb_result xz_usb_transport_flush_and_submit(xz_usb_transport *p,xz_usb_deck d,uint32_t g,const float *s,uint32_t n,uint64_t a,uint32_t *next){
+ (void)p;(void)d;(void)g;(void)s;(void)n;(void)a;(void)next;abort();
+}
+xz_usb_result xz_usb_transport_flush(xz_usb_transport *p,xz_usb_deck d,uint32_t *g){(void)p;(void)d;(void)g;abort();}
+xz_usb_result xz_usb_transport_position(xz_usb_transport *p,xz_usb_position *out){(void)p;(void)out;abort();}
 
 static struct xz_extra_decks supplied,published;
 static struct xz_master_observation actual;
