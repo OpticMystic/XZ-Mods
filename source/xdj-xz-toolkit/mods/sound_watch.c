@@ -17,7 +17,7 @@
  * Seen on a unit on 2026-12-28, 218 s into a recording of a four-deck mix, as a track was loaded.
  *
  * So this thread looks at each stream's hardware pointer (an ioctl that only reads). One that is RUNNING and has not
- * moved for 40 ms has stopped. All are then dropped, which sends the audio thread out of its wait, and prepared: the
+ * moved for 8 ms has stopped (until 2026-12-29 it waited 40 ms, all of them silence). All are then dropped, which sends the audio thread out of its wait, and prepared: the
  * state in which stock's own start (ALSAThread::open) leaves them. The audio thread's next snd_pcm_readi starts them. */
 int xz_sound_watch_look(struct xz_sound_watch *w, const struct xz_sound_ops *ops, void *context, uint32_t now, uint32_t *still_ms)
 {
@@ -44,7 +44,7 @@ int xz_sound_watch_look(struct xz_sound_watch *w, const struct xz_sound_ops *ops
     }
     if (running && stopped < 0 && !prepared) w->starting = 0;
     /* Prepared by this watch, and the audio thread did not start them: it did not see the drop. Once more. */
-    if (stopped < 0 && w->starting && prepared && now - w->started_at >= 5u * XZ_SOUND_STILL_MS) {
+    if (stopped < 0 && w->starting && prepared && now - w->started_at >= XZ_SOUND_START_MS) {
         *still_ms = now - w->started_at;
         stopped = 0;
     }

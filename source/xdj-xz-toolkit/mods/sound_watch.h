@@ -8,8 +8,9 @@ void xz_sound_watch_service(void);
 
 /* ---- Host-testable parts ---- */
 #define XZ_SOUND_STREAMS 4u
-#define XZ_SOUND_STILL_MS 40u /* the hardware moves on every 1.5 ms */
-#define XZ_SOUND_LOOK_MS 20u
+#define XZ_SOUND_STILL_MS 8u  /* the hardware moves on every 1.5 ms, and after 3 it cannot any more */
+#define XZ_SOUND_LOOK_MS 4u
+#define XZ_SOUND_START_MS 100u /* for the audio thread to start what was prepared */
 enum { XZ_SOUND_SETUP = 1, XZ_SOUND_PREPARED = 2, XZ_SOUND_RUNNING = 3 }; /* ALSA's numbers */
 struct xz_sound_ops {
     int (*look)(void *context, unsigned stream, int *state, uint32_t *pointer); /* 0, or -1: not one of the streams now */

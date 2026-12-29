@@ -89,9 +89,10 @@ int main(void)
         nap(&m, at);
         m.dead[channel] = 1;
         uint32_t died = m.now, moved = m.pointer[0];
-        assert(run(100, &first, &still) == 1 && first == 1 + (int)channel && still >= XZ_SOUND_STILL_MS && still < 80);
+        assert(run(20, &first, &still) == 1 && m.now - died < 26 && m.pointer[0] && !m.dead[channel]); /* silent for 20 ms at most */
+        assert(first == 1 + (int)channel && still >= XZ_SOUND_STILL_MS && still < 16);
         for (unsigned i = 0; i < 3; i++) assert(m.state[i] == XZ_SOUND_RUNNING && !m.dead[i]);
-        assert(m.now - died < 130 && m.pointer[0] != moved);
+        assert(m.now - died < 120 && m.pointer[0] != moved);
         assert(run(5000, &first, &still) == 0);                          /* one restart, then well */
         m.dead[channel] = 1;
         assert(run(300, &first, &still) == 1 && w.restarts == 2);        /* and again if it happens again */
@@ -114,6 +115,6 @@ int main(void)
     /* A stream was closed. */
     m.gone = 1;
     assert(xz_sound_watch_look(&w, &ops, &m, m.now, &still) == -1 && !m.drops);
-    puts("PASS sound watch: a stopped channel runs again within 130 ms, sound that plays is never touched");
+    puts("PASS sound watch: a stopped channel runs again within 20 ms, sound that plays is never touched");
     return 0;
 }
