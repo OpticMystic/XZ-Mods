@@ -133,6 +133,26 @@ int main(void)
         for (unsigned i = 0; i < 3; i++) assert(m.state[i] == XZ_SOUND_RUNNING && !m.dead[i]);
         assert(run(5000, &first, &still) == 0);
     }
+    /* A ring of eight periods (block_order.c): its interrupt may be 10 ms late and the engine still goes round. Not touched then,
+     * and the stream beside it that has stock's two is still judged by its own. */
+    assert(xz_sound_watch_still_ms(2, 64, 44100) == XZ_SOUND_STILL_MS && xz_sound_watch_still_ms(8, 64, 44100) == 15 && xz_sound_watch_still_ms(16, 64, 44100) == 27 &&
+           xz_sound_watch_still_ms(8, 64, 0) == XZ_SOUND_STILL_MS);
+    for (unsigned at = 0; at < XZ_SOUND_LOOK_MS; at++) {
+        begin(XZ_SOUND_RUNNING);
+        w.stream[0].still_ms = w.stream[1].still_ms = xz_sound_watch_still_ms(8, 64, 44100);
+        run(200, &first, &still);
+        nap(&m, at);
+        m.dead[0] = m.dead[1] = 1;                                       /* held up, not stopped */
+        assert(run(11 - at, &first, &still) == 0 && !m.drops);
+        m.dead[0] = m.dead[1] = 0;
+        assert(run(500, &first, &still) == 0 && !m.drops);
+        m.dead[1] = 1;                                                   /* stopped */
+        uint32_t died = m.now;
+        assert(run(40, &first, &still) == 1 && first == 2 && still >= 15 && still < 15 + 2 * XZ_SOUND_LOOK_MS && m.now - died < 44 && !m.dead[1]);
+        run(500, &first, &still);
+        m.dead[2] = 1;                                                   /* the one with two periods */
+        assert(run(40, &first, &still) == 1 && first == 3 && still >= XZ_SOUND_STILL_MS && still < 15);
+    }
     /* The player's own start, or streams it holds closed, are its own business. */
     begin(XZ_SOUND_OPEN);
     assert(run(5000, &first, &still) == 0 && !m.drops);
