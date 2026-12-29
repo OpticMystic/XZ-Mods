@@ -11,6 +11,7 @@
 #include <stdint.h>
 #include "audio/render_load.h"
 #include "sync_master.h"
+#include "phrase.h"
 #include "key/control.h"
 
 #define XZ_EXTRA_DECKS 2           /* index 0 = DECK 3, 1 = DECK 4 */
@@ -171,6 +172,7 @@ struct xz_extra_deck {
  uint32_t jog_content_epoch;          /* accepted LOAD/instance identity, captured under publication lock; 0 invalid */
  uint32_t track_id;                   /* rekordbox id of the loaded track in its stick's export, set with source; 0 empty */
  int cue_play;                        /* CUE held at the cue point: plays until CUE is released (Cue Sampler) */
+ const struct xz_phrase *phrases; uint32_t phrase_count; /* rekordbox phrases; the pointer as grid's: held snapshots only */
 };
 /* 1 while the deck is in its Emergency Loop (EXTRA_DECKS.md): the track's last four beats again and again from memory,
    playing or paused, until a LOAD replaces them. */

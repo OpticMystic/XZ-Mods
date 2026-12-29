@@ -1526,7 +1526,7 @@ static void fill_slots_locked(void) { fill_slots_impl_locked(1); }
 #define GRID_RETRY_MS 250u
 #define LIVE_STEM_WAVE_RETRY_MS 500u /* live stems on their way: poll for newly analysed blocks */
 #define GRID_GIVE_UP_MS 6000u
-enum { PART_WAVE=1u, PART_GRID=2u, PART_STEMS=4u, PART_CUES=8u, PART_HOT_NAMES=32u };
+enum { PART_WAVE=1u, PART_GRID=2u, PART_STEMS=4u, PART_CUES=8u, PART_PHRASES=16u, PART_HOT_NAMES=32u };
 struct wave_request {
  uint32_t track_id;
  uint8_t device_kind;
@@ -1544,11 +1544,15 @@ static struct {
  struct xz_shell_column *scroll, *overview, *stems; uint8_t *stems_valid; uint32_t scroll_n, overview_n, span, stems_n, stems_span;
  struct xz_shell_beat *grid; uint32_t grid_n;
  struct xz_shell_cue cues[XZ_SHELL_MEMORY_CUES]; int cues_n;
+ struct xz_phrase phrases[XZ_PHRASE_CAP]; uint32_t phrases_n;
  struct xz_shell_hot_name hot_names[XZ_SHELL_HOT_CUES];
 } wave_ready[XZ_SHELL_NATIVE_DECKS];
 /* The deck's memory cues as published to the model (model thread); -1 = not read. */
 static struct xz_shell_cue memory_cache[XZ_SHELL_NATIVE_DECKS][XZ_SHELL_MEMORY_CUES];
 static int memory_count_cache[XZ_SHELL_NATIVE_DECKS]={-1,-1};
+/* The deck's phrases as published to the model, which borrows the array (model thread); 0 = none. */
+static struct xz_phrase phrase_cache[XZ_SHELL_NATIVE_DECKS][XZ_PHRASE_CAP];
+static uint32_t phrase_count_cache[XZ_SHELL_NATIVE_DECKS];
 /* The loaded track's beat grid, the worker's own array moved in; the model borrows it (xz_shell_model_set_grid).
    A grid a deck lets go of goes on grid_retired (under mutex, linked through its own first bytes) and the worker
    frees it: a long set's grid is large enough that free() gives its pages back to the kernel, which the frame
@@ -1588,6 +1592,7 @@ static void apply_waves_locked(void) {
    if(p&PART_GRID){grid_set_locked(d,grid,wave_ready[d].grid_n);grid=NULL;}
    if(p&PART_STEMS)xz_shell_model_set_stems_partial(storage,d,wave_ready[d].stems,wave_ready[d].stems_valid,wave_ready[d].stems_n,wave_ready[d].stems_span);
    if(p&PART_CUES){memcpy(memory_cache[d],wave_ready[d].cues,sizeof memory_cache[d]);memory_count_cache[d]=wave_ready[d].cues_n;}
+   if(p&PART_PHRASES){memcpy(phrase_cache[d],wave_ready[d].phrases,sizeof phrase_cache[d]);phrase_count_cache[d]=wave_ready[d].phrases_n;}
    if(p&PART_HOT_NAMES)xz_shell_model_set_hot_names(storage,d,wave_ready[d].hot_names);
   }
   grid_retire_locked(grid); /* of a track no longer wanted */
@@ -1601,6 +1606,17 @@ static int post_cues(int d, uint32_t gen, const struct xz_shell_cue *cues, int c
   if(wave_ready[d].gen!=gen)free_wave(d);
   wave_ready[d].gen=gen;memcpy(wave_ready[d].cues,cues,sizeof wave_ready[d].cues);wave_ready[d].cues_n=count;
   wave_ready[d].parts|=PART_CUES;dirty_flag=1;
+ }
+ pthread_mutex_unlock(&mutex);
+ return current;
+}
+static int post_phrases(int d, uint32_t gen, const struct xz_phrase *phrases, uint32_t count) {
+ pthread_mutex_lock(&mutex);
+ int current=gen==wave_job[d].wanted;
+ if(current){
+  if(wave_ready[d].gen!=gen)free_wave(d);
+  wave_ready[d].gen=gen;memcpy(wave_ready[d].phrases,phrases,count*sizeof *phrases);wave_ready[d].phrases_n=count;
+  wave_ready[d].parts|=PART_PHRASES;dirty_flag=1;
  }
  pthread_mutex_unlock(&mutex);
  return current;
@@ -2071,26 +2087,29 @@ static int wave_step(int d, uint32_t gen, uint64_t requested_us, const struct wa
   }
  }
  if(!wave_job[d].cues_done){
-  /* Memory cues from the same analysis folder the 3-band wave came from. */
-  char root[1024],dir[1024];const char *track;int slot,count=-1;struct xz_shell_cue cues[XZ_SHELL_MEMORY_CUES];
+  /* Memory cues and phrases from the same analysis folder the 3-band wave came from. */
+  static struct xz_phrase phrases[XZ_PHRASE_CAP]; /* worker only */
+  char root[1024],dir[1024];const char *track;int slot,count=-1,phrase_n=0;struct xz_shell_cue cues[XZ_SHELL_MEMORY_CUES];
   memset(cues,0,sizeof cues);
   if(!split_source(s.path,root,sizeof root,&track)&&(slot=analysis_slot(root))>=0&&analysis[slot].index&&
      !xz_shana_find(analysis[slot].index,track,dir,sizeof dir)){
    uint64_t signature=xz_shana_cue_signature(dir);
    count=xz_shana_memory_cues(dir,cues);
+   phrase_n=xz_shana_phrases(dir,phrases,XZ_PHRASE_CAP);
    cue_watch[d].gen=gen;cue_watch[d].checked=now_ms();cue_watch[d].signature=signature;
    snprintf(cue_watch[d].dir,sizeof cue_watch[d].dir,"%s",dir);
   }
   wave_job[d].cues_done=1;
-  if(count>=0){
+  if(count>=0||phrase_n>0){
    if(!wave_source_matches(d,request,expected,&after)||!media_still_current(expected_slot,&request->media))return 0;
-   if(!post_cues(d,gen,cues,count))return 1;
+   if(count>=0&&!post_cues(d,gen,cues,count))return 1;
+   if(phrase_n>0&&!post_phrases(d,gen,phrases,(uint32_t)phrase_n))return 1;
   }
   if(cue_watch[d].gen==gen){ /* the folder was found */
    if(!wave_source_matches(d,request,expected,&after)||!media_still_current(expected_slot,&request->media))return 0;
    if(!post_hot_names(d,gen,dir))return 1;
   }
-  if(debug){char line[120];snprintf(line,sizeof line,"SHELL_CUES: deck=%d memory_cues=%d",d+1,count);xz_log(line);}
+  if(debug){char line[120];snprintf(line,sizeof line,"SHELL_CUES: deck=%d memory_cues=%d phrases=%d",d+1,count,phrase_n);xz_log(line);}
  }
  if(!wave_job[d].stems_done){
   uint64_t t0=mono_us();uint32_t n=0,span=0,split[4]={0,0,0,0},done_blocks=0,total_blocks=0;int prefetched=0,complete=0;
@@ -4179,10 +4198,12 @@ static struct xz_extra_decks extra;
 static struct {
  uint64_t media; uint32_t content,route,load,count,span,normalization,grid_count;
  int source,wave_valid,grid_valid;
+ uint32_t phrase_count;
 } extra_seen[XZ_EXTRA_DECKS];
 static struct xz_shell_column extra_scroll[XZ_EXTRA_DECKS][WAVE_SCROLL_CAP], extra_overview[XZ_EXTRA_DECKS][WAVE_OVERVIEW];
 static struct xz_shell_column extra_stem_wave[XZ_EXTRA_DECKS][WAVE_SCROLL_CAP];
 static struct xz_shell_beat extra_grid[XZ_EXTRA_DECKS][XZ_SHELL_GRID_CAP];
+static struct xz_phrase extra_phrases[XZ_EXTRA_DECKS][XZ_PHRASE_CAP];
 static struct xz_shrt_extra_parts extra_parts[XZ_EXTRA_DECKS];
 static uint32_t extra_notice_seen;
 static struct xz_shrt_pair_seen pair_seen;
@@ -4212,6 +4233,11 @@ static void extra_parts_of(int i, const struct xz_extra_deck *d) {
   for(uint32_t k=0;k<d->grid_count;k++)extra_grid[i][k]=(struct xz_shell_beat){d->grid[k].ms,d->grid[k].beat_in_bar};
   p->grid=extra_grid[i];p->grid_n=d->grid_count;
   extra_seen[i].grid_valid=1;extra_seen[i].grid_count=d->grid_count;
+ }
+ if(!d->phrases||!d->phrase_count||d->phrase_count>XZ_PHRASE_CAP){p->phrases=NULL;p->phrase_n=0;extra_seen[i].phrase_count=0;}
+ else if(changed||d->phrase_count!=extra_seen[i].phrase_count){
+  memcpy(extra_phrases[i],d->phrases,d->phrase_count*sizeof *d->phrases);
+  p->phrases=extra_phrases[i];p->phrase_n=extra_seen[i].phrase_count=d->phrase_count;
  }
  extra_seen[i].content=d->jog_content_epoch;extra_seen[i].media=d->timeline.media_generation;
  extra_seen[i].route=d->timeline.route_epoch;extra_seen[i].load=d->timeline.load_revision;extra_seen[i].source=d->source;
@@ -4908,6 +4934,7 @@ static void refresh_locked(uint32_t now, const struct xz_shell_runtime_frame_inp
    sec.clock_reads++;
   }
   if(memory_count_cache[d]>=0){memcpy(input.memory_cue,memory_cache[d],sizeof input.memory_cue);input.memory_count=memory_count_cache[d];input.known|=K(MEMORY_CUES);}
+  if(phrase_count_cache[d]){input.phrases=phrase_cache[d];input.phrase_count=phrase_count_cache[d];}
   /* The loaded track's artist and artwork from the export of the stick it came from (the stat frame has none). */
   {int slot=deck_library_slot(d,&loaded[d]);uint32_t raw_id=loaded[d].id;
    if(slot>=0){
@@ -4972,7 +4999,7 @@ static void refresh_locked(uint32_t now, const struct xz_shell_runtime_frame_inp
   uint32_t id=loaded[d].known?loaded[d].id:0;uint8_t kind=loaded[d].known?loaded[d].device_kind:0;
   int slot=deck_slot(d,&loaded[d]);uint32_t generation=slot>=0?usb[slot].generation:0;
   if(!(changed>>d&1u)&&wave_job[d].request.track_id==id&&wave_job[d].request.device_kind==kind&&wave_job[d].request.media.generation==generation)continue;
-  memory_count_cache[d]=-1;
+  memory_count_cache[d]=-1;phrase_count_cache[d]=0;
   /* A changed source incarnation invalidates waves even if title, duration and
    * track number happen to match the removed USB. No file lookup on this thread. */
   memset(&wave_job[d].request,0,sizeof wave_job[d].request);wave_job[d].request.track_id=id;wave_job[d].request.device_kind=kind;
@@ -4982,6 +5009,7 @@ static void refresh_locked(uint32_t now, const struct xz_shell_runtime_frame_inp
   model.deck[d].known&=~(K(WAVE)|K(OVERVIEW)|K(STEM_WAVE)|K(GRID)|K(MEMORY_CUES));
   memset(&model.deck[d].wave,0,sizeof model.deck[d].wave);memset(&model.deck[d].overview,0,sizeof model.deck[d].overview);memset(&model.deck[d].stems,0,sizeof model.deck[d].stems);
   model.deck[d].grid=NULL;model.deck[d].grid_count=0;
+  model.deck[d].phrases=NULL;model.deck[d].phrase_count=0;
   model.deck[d].memory_count=0;memset(model.deck[d].memory_cue,0,sizeof model.deck[d].memory_cue);
   wave_job[d].wanted++;wave_job[d].retry_at=0;wave_job[d].requested_us=mono_us();grid_set_locked(d,NULL,0);xz_wake_set(&wake);
   xp_reset_position((unsigned)d);memset(&motion[d],0,sizeof motion[d]);

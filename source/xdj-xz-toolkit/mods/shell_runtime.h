@@ -486,6 +486,7 @@ struct xz_shrt_extra_parts {
  const struct xz_shell_column *stems; uint32_t stems_n, stems_span_ms; /* the STEMS waveform, when the track has one */
  const struct xz_shell_column *scroll, *overview; uint32_t scroll_n, overview_n, span_ms;
  const struct xz_shell_beat *grid; uint32_t grid_n;
+ const struct xz_phrase *phrases; uint32_t phrase_n;
 };
 /* After the native refresh: deck_count, decks 2 and 3 and sides_extra from one snapshot. Route down leaves
    exactly the two-deck model. Title, artist and key point into s, so s must outlive the frame. model_now is
