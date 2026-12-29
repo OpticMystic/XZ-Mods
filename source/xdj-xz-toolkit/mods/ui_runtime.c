@@ -196,6 +196,7 @@ static uint32_t ram_debug_sample_ms;
    it leave these unset, so the XZ simply forgets settings between boots there. */
 extern int xz_settings_internal_load(struct xz_settings *, unsigned *) __attribute__((weak));
 extern int xz_settings_internal_save(const struct xz_settings *) __attribute__((weak));
+#include <errno.h>
 #include <sys/time.h>
 #include <sys/sysinfo.h>
 #include "doom/native_bridge.h"
@@ -5112,6 +5113,26 @@ static void touch_hook(void *self,const struct xz_touch_status *status,const voi
  uint32_t elapsed=xz_game_milliseconds()-start,maximum=__atomic_load_n(&d->max_ms,__ATOMIC_RELAXED);
  while(elapsed>maximum&&!__atomic_compare_exchange_n(&d->max_ms,&maximum,elapsed,0,__ATOMIC_RELAXED,__ATOMIC_RELAXED)){}
  __atomic_store_n(&d->last_ms,elapsed,__ATOMIC_RELAXED);__atomic_add_fetch(&d->completed,1,__ATOMIC_RELEASE);
+}
+
+/* One contact of the developer bridge (dev_bridge.h), on its own thread: the touch hook as TouchPanel::commRxDataProc
+   (0x25ef34) calls it, for the stock TouchPanel (UiObjectManager +0x74, set at 0x293a38): handler +0x354, mode +0x40.
+   A release carries 0,0, as stock's. Refused while a finger is down and in the calibration modes. */
+int xz_ui_runtime_dev_touch(int down,unsigned x,unsigned y){
+ static uint32_t held;                                  /* the bridge's thread only */
+ uint32_t manager,vptr,mode;unsigned char contact;
+ if(!__atomic_load_n(&started,__ATOMIC_ACQUIRE)||!stock_touch)return -EAGAIN;
+ if(!down){
+  if(!held)return 0;
+  uint32_t panel=held;held=0;struct xz_touch_status up;memset(&up,0,sizeof up);
+  touch_hook((void *)(uintptr_t)(panel+0x354u),&up,(void *)(uintptr_t)(panel+0x40u));return 0;
+ }
+ uint32_t panel;
+ if(held||xz_read_memory(0x1c8a308u,&manager,4)||manager<0x10000u||xz_read_memory(manager+0x74u,&panel,4)||panel<0x10000u||(panel&3u)||
+    xz_read_memory(panel,&vptr,4)||vptr!=0x474ea8u||xz_read_memory(panel+0x40u,&mode,4)||xz_read_memory(panel+0x358u,&contact,1))return -EAGAIN;
+ if(mode>1u||contact)return -EBUSY;
+ held=panel;struct xz_touch_status press;memset(&press,0,sizeof press);press.down=1;press.x=x;press.y=y;
+ touch_hook((void *)(uintptr_t)(panel+0x354u),&press,(void *)(uintptr_t)(panel+0x40u));return 0;
 }
 
 int xz_ui_runtime_native_wave_visible(void){

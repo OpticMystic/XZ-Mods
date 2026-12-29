@@ -28,6 +28,13 @@ void xz_bench_control_stop(void);
 /* Nonblocking trylock, clock read, bounded callback; no I/O, allocation or wait.
    Returns 1 iff callback began, otherwise 0. Call only from one owner/UI thread. */
 int xz_bench_control_tick(xz_bench_callback callback, void *opaque);
+/* The same queue without the socket, for the developer bridge (dev_bridge.h). One submitter, from its own
+   normal-priority thread; the owner's tick stays as it is and never waits for it. open: 0, or -EBUSY while the
+   bench socket owns the queue. submit: 0 the callback ran (its result copied), -EINVAL an op or deck outside the
+   mask, -ETIMEDOUT nothing ran, -ESHUTDOWN not open. close: only after the submitter has returned. */
+int xz_bench_control_open_local(uint64_t op_mask);
+int xz_bench_control_submit(const struct xz_bench_request *request, struct xz_bench_result *result, unsigned timeout_ms);
+void xz_bench_control_close_local(void);
 /* Fixed-size little-endian words, no pointers/addresses/paths/strings on wire. */
 static inline void xz_bench_encode(void *wire, const void *object, size_t words) {
  unsigned char *b=wire;uint32_t v[10];memcpy(v,object,words*4);
