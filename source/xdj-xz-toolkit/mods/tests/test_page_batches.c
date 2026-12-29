@@ -40,7 +40,7 @@ static int set(int fd)
     assert(seen && __atomic_load_n(&seen->held, __ATOMIC_ACQUIRE) == 3 && !__atomic_load_n(&seen->left, __ATOMIC_ACQUIRE) &&
            !__atomic_load_n(&seen->over, __ATOMIC_ACQUIRE));
     if (refuse_set) return 0;
-    file("zones", "Node 0, zone Normal\n              batch: 6\n              batch: 6\n");
+    file("zones", "Node 0, zone Normal\n              batch: 1\n              batch: 1\n");
     return change(fd);
 }
 /* The threads are made here, so that a core can be late, as when stock's sound thread has it. */
@@ -77,24 +77,28 @@ int main(void)
     fresh(); file("off", "");
     assert(!xz_page_batches_set() && !places && value() == 0); assert(!unlink("off"));
     /* On a machine that is busy itself a holder can be late: more tries are part of the design. */
-    assert(xz_page_batches_set() == 1 && sets == 1 && value() == 8192 && lines == 1 && strstr(last, "6 at a time, not 31"));
+    assert(xz_page_batches_set() == 1 && sets == 1 && value() == 32768 && lines == 1 && strstr(last, "1 at a time, not 31"));
     assert(!xz_page_batches_set() && sets == 1 && lines == 1);            /* the next player finds it done */
     fresh(); file("fraction", "20\n");
     assert(!xz_page_batches_set() && !places && value() == 20 && !lines); /* somebody else's choice */
+    fresh(); file("fraction", "8192\n"); limit = 200000 / 8192; size = 6; /* a player of an earlier build, not a new power-on */
+    assert(xz_page_batches_set() == 1 && sets == 1 && value() == 32768 && size == 1);
+    fresh(); file("fraction", "2048\n"); limit = 97; size = 24;           /* one that was refused on the way */
+    assert(xz_page_batches_set() == 1 && sets == 1 && value() == 32768 && size == 1);
     fresh(); refuse_core = 2;                                             /* no real-time priority: never without the hold */
     assert(xz_page_batches_set() == -1 && !sets && value() == 0 && places == CORES && strstr(last, "31 at a time: refused"));
     refuse_core = 99;
     fresh(); thread_limit = 3;
     assert(xz_page_batches_set() == -1 && !sets && value() == 0 && places == 3); thread_limit = 1000;
     fresh(); late_core = 3; late_times = 3;                               /* a core that cannot be had three times */
-    assert(xz_page_batches_set() == 1 && sets == 1 && value() == 8192 && !late_times && places >= 4 * CORES);
+    assert(xz_page_batches_set() == 1 && sets == 1 && value() == 32768 && !late_times && places >= 4 * CORES);
     fresh(); late_times = 1000;
     assert(xz_page_batches_set() == -1 && !sets && value() == 0 && lines == 1 && places == TRIES * CORES && strstr(last, "busy"));
     late_times = 0;
     fresh(); refuse_set = 1;
     assert(xz_page_batches_set() == -1 && sets == 1 && value() == 0 && strstr(last, "refused"));
     refuse_set = 0;
-    for (unsigned at = 0; at < 2; at++) { fresh(); fail_write = at; assert(xz_page_batches_set() == -1 && strstr(last, "refused")); fail_write = 99; }
+    for (unsigned at = 0; at < 3; at++) { fresh(); fail_write = at; assert(xz_page_batches_set() == -1 && strstr(last, "refused")); fail_write = 99; }
     puts("PASS the kernel's setting changes once, and only while every other core is held");
     return 0;
 }

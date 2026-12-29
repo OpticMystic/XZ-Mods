@@ -1,4 +1,4 @@
-"""The kernel hands free pages to a core a few at a time (page_batches.c). Host test with ASan/UBSan and TSan on ordinary
+"""The kernel hands free pages to a core one at a time (page_batches.c). Host test with ASan/UBSan and TSan on ordinary
 files; broken copies must fail.
 
   python tests/verify_page_batches.py"""
@@ -7,11 +7,12 @@ from pathlib import Path
 root = Path(__file__).resolve().parents[1]
 text = (root / 'page_batches.c').read_text(encoding='utf-8')
 BROKEN = {
-    'in one step': ('return XZ_PAGE_BATCHES_WRITE(file, HALFWAY "\\n", sizeof HALFWAY, 0) == (ssize_t)sizeof HALFWAY &&', 'return'),
+    'in one step': ('for (int step = 0; step < STEPS; step++)', 'for (int step = STEPS - 1; step < STEPS; step++)'),
+    'leaves an earlier build\'s value': ('known |= !strcmp(text, steps[step]);', ';'),
     'does not wait for the cores': ('if (held == CORES - 1 && !__atomic', 'if (!__atomic'),
     'takes any core for held': ('a.placed, __ATOMIC_ACQUIRE) == CORES;', 'a.placed, __ATOMIC_ACQUIRE) > 0;'),
     'tries once': ('!done && tries < TRIES', '!done && tries < 1'),
-    'changes it again': (' || strtol(text, NULL, 10)', ''),
+    'changes it again': ('if (!known || lseek', 'if (lseek'),
     'no switch': ('if (!access(XZ_PAGE_BATCHES_OFF, F_OK)) return 0;', ''),
     'lets go early': ('turn < LONGEST_HOLD', 'turn < 1u'),
 }

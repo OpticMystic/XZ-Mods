@@ -16,7 +16,7 @@
 #include <time.h>
 #include <unistd.h>
 
-/* The kernel hands free pages to a core a few at a time, not 31.
+/* The kernel hands free pages to a core one at a time, not 31.
  *
  * Each core keeps a small stock of free pages. When it is empty the kernel (Linux 3.0, rmqueue_bulk) fetches the next
  * 31 in one go, with interrupts off and the lock of the whole memory zone held. In a long mix the free memory is in
@@ -28,14 +28,15 @@
  * the sound of DECK 1/2 its next 2.9 ms. When that comes too late the DMA channel stops for good (sound_watch.c starts
  * it again, after some 9 ms of silence). Both stops of a mix of 40 minutes fell on such a moment.
  *
- * The kernel has a setting for it: a core's stock may be 1/8192 of the zone (some 25 pages), and a quarter of that is
- * fetched at once. The longest wait gets five times shorter, for a few more calls.
+ * The kernel has a setting for it: a core's stock may be 1/32768 of the zone (some 6 pages), and a quarter of that is
+ * fetched at once: one. With six at a time (1/8192) a mix of 40 minutes still had 25 such moments of 1.5 to 3.2 ms, one
+ * page being good for up to 0.19 ms and two or three cores queueing for the lock, and one stop.
  *
  * One thing to mind: a core that is giving pages back at that very moment reads the size twice, and a change between
  * the two would make it count wrong and search an empty list for ever. So for the 20 us of the change a thread of the
  * highest priority holds each other core outside the kernel. When that does not work out nothing is changed. An
  * interrupt can still give a page back between the kernel's two writes, of the stock's limit and then of the size: the
- * limit may never be below the size before, so it goes there in two steps (186 and 31, some 100 and 25, 25 and 6).
+ * limit may never be below the size before, so it goes there in steps (186 and 31, some 100 and 25, 25 and 6, 6 and 1).
  * It lasts until the power goes off. Off: the file /dev/shm/xz-page-batches.off. */
 #ifndef XZ_PAGE_BATCHES_FILE
 #define XZ_PAGE_BATCHES_FILE "/proc/sys/vm/percpu_pagelist_fraction"
@@ -46,8 +47,8 @@
 #ifndef XZ_PAGE_BATCHES_OFF
 #define XZ_PAGE_BATCHES_OFF "/dev/shm/xz-page-batches.off"
 #endif
-#define FRACTION "8192"
-#define HALFWAY "2048"
+static const char *const steps[] = {"2048\n", "8192\n", "32768\n"};
+#define STEPS (int)(sizeof steps / sizeof steps[0])
 #define CORES 4
 #define TRIES 40
 #define PATIENCE_US 1000u     /* for all cores to be held; stock's sound thread has core 3 for a part of each 1.45 ms */
@@ -75,8 +76,9 @@ static int own_core(int core)
 #endif
 static int change(int file)
 {
-    return XZ_PAGE_BATCHES_WRITE(file, HALFWAY "\n", sizeof HALFWAY, 0) == (ssize_t)sizeof HALFWAY &&
-           XZ_PAGE_BATCHES_WRITE(file, FRACTION "\n", sizeof FRACTION, 0) == (ssize_t)sizeof FRACTION;
+    for (int step = 0; step < STEPS; step++)
+        if (XZ_PAGE_BATCHES_WRITE(file, steps[step], strlen(steps[step]), 0) != (ssize_t)strlen(steps[step])) return 0;
+    return 1;
 }
 #ifndef XZ_PAGE_BATCHES_CHANGE
 #define XZ_PAGE_BATCHES_CHANGE change
@@ -149,8 +151,10 @@ int xz_page_batches_set(void)
     if (!access(XZ_PAGE_BATCHES_OFF, F_OK)) return 0;
     int file = open(XZ_PAGE_BATCHES_FILE, O_RDWR | O_CLOEXEC);
     if (file < 0) return -1;
-    if (read(file, text, sizeof text - 1) < 1 || text[0] < '0' || text[0] > '9' || strtol(text, NULL, 10) ||
-        lseek(file, 0, SEEK_SET)) { close(file); return 0; } /* already set, by the player before this one */
+    /* From the kernel's own value or a step of an earlier build's player; any other value is done or somebody's choice. */
+    int known = read(file, text, sizeof text - 1) > 0 && !strcmp(text, "0\n");
+    for (int step = 0; step < STEPS - 1; step++) known |= !strcmp(text, steps[step]);
+    if (!known || lseek(file, 0, SEEK_SET)) { close(file); return 0; }
     int before = batch(), done = 0, tries = 0;
     while (!done && tries < TRIES) {
         struct timespec pause = {0, 50000000};
