@@ -84,14 +84,18 @@ static inline void xz_lowzone_prompt_begin(struct xz_lowzone_prompt *p) {
     p->raised = p->moved = 0;
     p->policy = sched_getscheduler(0);
     if (p->policy < 0 || p->policy == SCHED_FIFO || p->policy == SCHED_RR || sched_getparam(0, &p->parameter)) return;
-    p->moved = syscall(SYS_sched_getaffinity, 0, sizeof p->cores, &p->cores) > 0 && !syscall(SYS_sched_setaffinity, 0, sizeof display, &display);
-    /* Not on another core at that priority: core 3 has the audio, core 2 DECK 3/4. */
-    struct sched_param prompt = {.sched_priority = p->moved ? XZ_LOWZONE_PRIORITY : 1};
+    /* Urgent before it goes to the display's core, and until it has left: with its own priority there the worker gets no
+     * turn for 100 to 250 ms (xz_thread.c), and so cannot make the next call. */
+    struct sched_param prompt = {.sched_priority = XZ_LOWZONE_PRIORITY}, lowest = {.sched_priority = 1};
+    const int known = syscall(SYS_sched_getaffinity, 0, sizeof p->cores, &p->cores) > 0;
     p->raised = !sched_setscheduler(0, SCHED_FIFO, &prompt);
+    p->moved = p->raised && known && !syscall(SYS_sched_setaffinity, 0, sizeof display, &display);
+    /* No work on another core at that priority: core 3 has the audio, core 2 DECK 3/4. */
+    if (p->raised && !p->moved) sched_setscheduler(0, SCHED_FIFO, &lowest);
 }
 static inline void xz_lowzone_prompt_end(const struct xz_lowzone_prompt *p) {
-    if (p->raised) sched_setscheduler(0, p->policy, &p->parameter);
     if (p->moved) syscall(SYS_sched_setaffinity, 0, sizeof p->cores, &p->cores);
+    if (p->raised) sched_setscheduler(0, p->policy, &p->parameter);
 }
 static inline void xz_lowzone_rest(void) { struct timespec nap = {0, 500000}; nanosleep(&nap, NULL); }
 static inline int xz_lowzone_mlock(void *address, size_t bytes) {
