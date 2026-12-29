@@ -21,7 +21,7 @@ const struct xz_shrt_key_map *xz_shrt_key_lookup(uint16_t code, unsigned channel
     return code==0x20b?&fake_menu_map:code==0x209?&fake_browse_map:code==0x4208?&fake_back_map:NULL;
 }
 static int fake_shell_keys;   /* presses of other keys the shell took while eligible */
-int xz_shell_runtime_follow_interface(int modern) { fake_shell_running=modern;return 0; }
+int xz_shell_runtime_follow_interface(int modern) { fake_shell_running=modern;if(!modern)fake_owns=0;return 0; }
 int xz_shell_runtime_owns(void) { return fake_shell_running&&fake_owns; }
 void xz_shell_runtime_rekordbox_action(int action) { fake_action=action; }
 int xz_shell_runtime_key(int eligible, int theme, uint16_t code, unsigned channel, unsigned op) {
