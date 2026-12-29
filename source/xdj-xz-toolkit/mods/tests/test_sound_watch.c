@@ -8,6 +8,8 @@ void xz_log(const char *line) { (void)line; }
 
 static struct model {
     int state[3], gone;
+    unsigned open, found;     /* the player has opened so many streams; the watch has been told of so many */
+    unsigned late;            /* the player opens and starts the rest right after the next search */
     uint32_t pointer[3], now;
     int dead[3];              /* this DMA channel has stopped */
     enum { WAITS, WOKEN, LEFT } audio; /* in snd_pcm_readi; woken there but not run yet; out of it, calling again */
@@ -31,10 +33,17 @@ static void millisecond(void)
 }
 static int look(void *c, unsigned i, int *state, uint32_t *pointer)
 {
-    assert(c == &m && i < 3);
+    assert(c == &m && i < 3 && i < m.found);
     if (m.gone) return -1;
     *state = m.state[i]; *pointer = m.pointer[i];
     return 0;
+}
+static unsigned find(void *c)
+{
+    (void)c;
+    m.found = m.open;
+    if (m.late) { m.late = 0; m.open = 3; for (unsigned i = 0; i < 3; i++) m.state[i] = XZ_SOUND_RUNNING; }
+    return m.found;
 }
 static int drop(void *c, unsigned i)
 {
@@ -69,12 +78,12 @@ static int prepare(void *c, unsigned i)
     return 0;
 }
 static void nap(void *c, unsigned ms) { (void)c; while (ms--) millisecond(); }
-static const struct xz_sound_ops ops = {look, drop, renew, prepare, nap};
+static const struct xz_sound_ops ops = {find, look, drop, renew, prepare, nap};
 static struct xz_sound_watch w;
 static void begin(int state)
 {
     memset(&m, 0, sizeof m); memset(&w, 0, sizeof w);
-    w.streams = 3; m.now = 0xfffffff0u; m.audio = WAITS; /* the clock runs over on the way */
+    w.streams = m.open = m.found = 3; m.now = 0xfffffff0u; m.audio = WAITS; /* the clock runs over on the way */
     for (unsigned i = 0; i < 3; i++) m.state[i] = state;
 }
 /* Looks for so many ms; returns the restarts, *first the result of the first one and *silence its still time. */
@@ -131,6 +140,21 @@ int main(void)
     assert(run(5000, &first, &still) == 0 && !m.drops);
     begin(XZ_SOUND_SETUP);
     assert(run(5000, &first, &still) == 0 && !m.drops);
+    /* The player starts: none of its streams counts before all are open and run. */
+    begin(XZ_SOUND_OPEN);
+    for (m.open = 0; m.open < 3; m.open++) {
+        assert(!xz_sound_watch_find(&w, &ops, &m) && !w.streams);
+        m.state[m.open] = XZ_SOUND_SETUP;
+    }
+    assert(!xz_sound_watch_find(&w, &ops, &m));
+    for (unsigned i = 0; i < 3; i++) m.state[i] = XZ_SOUND_PREPARED;
+    assert(!xz_sound_watch_find(&w, &ops, &m));
+    for (unsigned i = 0; i < 3; i++) m.state[i] = XZ_SOUND_RUNNING;
+    assert(xz_sound_watch_find(&w, &ops, &m) == 3 && w.streams == 3);
+    m.open = 2; m.late = 1; /* the last is opened, and all are started, between the search and the look */
+    assert(xz_sound_watch_find(&w, &ops, &m) == 3);
+    m.gone = 1;
+    assert(!xz_sound_watch_find(&w, &ops, &m));
     /* A look that comes late sees a pointer that moved: no fault. */
     begin(XZ_SOUND_RUNNING);
     run(100, &first, &still);

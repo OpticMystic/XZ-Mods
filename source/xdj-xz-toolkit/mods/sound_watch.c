@@ -26,6 +26,22 @@
  * the block where they had been stopped while ALSA counted from the start: the outputs' blocks then ended anywhere from
  * 0 to 1.4 ms after the input's, and DECK 1/2 lost up to every second block for as long as the unit was on (unit: 214
  * holes in 14 s; block_order.c is why). */
+unsigned xz_sound_watch_find(struct xz_sound_watch *w, const struct xz_sound_ops *ops, void *context)
+{
+    /* The player opens its streams one after the other, sets each up, and starts them together at the end. Whoever looks
+     * in between sees some of them, or one that has no parameters yet, and what is found is kept for as long as the player
+     * runs: a stream that is missing could stop for good, one without parameters would crackle after a restart. So they
+     * count once all of them run, and are then looked up again, for the start may have come after the first look. */
+    for (unsigned pass = 0; pass < 2; pass++) {
+        w->streams = ops->find(context);
+        for (unsigned i = 0; i < w->streams; i++) {
+            int state;
+            uint32_t pointer;
+            if (ops->look(context, i, &state, &pointer) || state != XZ_SOUND_RUNNING) return w->streams = 0;
+        }
+    }
+    return w->streams;
+}
 int xz_sound_watch_look(struct xz_sound_watch *w, const struct xz_sound_ops *ops, void *context, uint32_t now, uint32_t *still_ms)
 {
     int stopped = -1, prepared = 0, running = 0;
@@ -216,8 +232,9 @@ static int set_up_of(const char *stream, struct software *s)
 }
 
 /* The player's own open streams of card 0. */
-static unsigned find_streams(void)
+static unsigned find_streams(void *context)
 {
+    (void)context;
     unsigned n = 0;
     DIR *files = opendir("/proc/self/fd");
     if (!files) return 0;
@@ -239,7 +256,7 @@ static unsigned find_streams(void)
 }
 static void *watch(void *unused)
 {
-    static const struct xz_sound_ops ops = {look, drop, renew, prepare, nap};
+    static const struct xz_sound_ops ops = {find_streams, look, drop, renew, prepare, nap};
     struct sched_param priority = {.sched_priority = 62}; /* below what moves the sound, above what loads the stick */
     unsigned long cores = 5ul; /* 0 and 2; see xz_thread.c */
     struct xz_sound_watch w;
@@ -253,8 +270,7 @@ static void *watch(void *unused)
         uint32_t still, now;
         int result;
         if (!w.streams) {
-            w.streams = find_streams();
-            if (w.streams && !told) {
+            if (xz_sound_watch_find(&w, &ops, NULL) && !told) {
                 told = 1;
                 unsigned known = 0;
                 for (unsigned i = 0; i < w.streams; i++) known += open_stream[i].known != 0;

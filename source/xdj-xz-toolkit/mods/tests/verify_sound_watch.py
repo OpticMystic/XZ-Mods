@@ -16,6 +16,8 @@ if args.kernel:
         assert number.to_bytes(4, 'little') in data, f'SNDRV_PCM_IOCTL_{name} has another size in this kernel'
     print("PASS the unit's kernel knows the ioctls with these structures' sizes")
 BROKEN = {
+    'takes the streams that are open so far': (' || state != XZ_SOUND_RUNNING) return w->streams = 0;', ') return w->streams = 0;'),
+    'does not look them up again': ('pass < 2;', 'pass < 1;'),
     'never restarts': ('if (stopped < 0) return 0;', 'return 0;'),
     'does not drop': ('(void)ops->drop(context, i);', ';'),
     'goes on in the middle of a block': ('(void)ops->renew(context, i);', ';'),
