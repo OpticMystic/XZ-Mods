@@ -115,7 +115,7 @@ with tempfile.TemporaryDirectory(prefix='xz-extra-player-') as folder:
         subprocess.run([*wsl, linux(connector)], check=True)
         print('PASS route connector under AddressSanitizer')
         transport = folder / 'test-usb-transport'
-        subprocess.run(gcc + [linux(ROOT / 'audio/usb_transport/tests/test_usb_transport.c'), '-o', linux(transport)],
+        subprocess.run(gcc + [linux(ROOT / 'audio/usb_transport/tests/test_usb_transport.c'), '-lm', '-o', linux(transport)],
                        check=True)
         subprocess.run([*wsl, linux(transport)], check=True)
         print('PASS copied USB transport test under AddressSanitizer')
