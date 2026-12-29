@@ -290,7 +290,7 @@ struct xz_oc_stream {
     struct stem_wait wait; /* worker only: where the time of that goes (STEM_WAIT) */
     int urgent_flag; /* worker only: counted in stems_urgent */
     /* Worker only: the stems this mix needs, and those of mixes before it, that are held in memory packed (keep_ahead). */
-    unsigned keep_roles, keep_old; int keep_said, keep_rest, keep_failed, keep_is_off, keep_holder; uint32_t keep_ms, keep_new_ms;
+    unsigned keep_roles, keep_old; int keep_said, keep_rest, keep_failed, keep_is_off, keep_holder; uint32_t keep_ms, keep_new_ms, near_most;
     int covered; /* worker only: the deck had stems at its playhead when this pass began to build (jumped_away) */
     int hurried; /* worker only: it runs on core 3 (xz_oc_worker_hurry) */
     int store_coming; /* the worker's: lined up and the store has its room, so a part that is missing will be built */
@@ -994,6 +994,20 @@ static uint32_t keep_after; /* atomic, ms: no piece before; 0 none yet */
 #ifndef KEEP_SETTLE_MS
 #define KEEP_SETTLE_MS 5000u
 #endif
+/* A file of the mix that the grant has no room for (with four decks and tracks in memory a deck is often granted little more
+   than its floor: 9 extents on the unit, 2026-12-30) stays in the kernel's file cache instead, as all of them did before there
+   was room in the pool: read ahead by the same rules, a share of what the RAM ledger counts as free beyond its reserve, and
+   the kernel takes it back when it needs the memory. Without this such a deck read every jump from the stick again. */
+#define KEEP_RESERVE (64u<<20)  /* XZ_RAM_RESERVE: never counted as room */
+#define KEEP_LOW (16u<<20)      /* less than this over it: all goes back */
+#define KEEP_GROW (32u<<20)     /* less than this over it: no more is read */
+/* Pieces a deck may leave in the cache when `free` bytes are there for `decks`, and it has `have`. */
+static uint32_t keep_share(uint64_t free,int decks,uint32_t have){
+    if(free<(uint64_t)KEEP_RESERVE+KEEP_LOW)return 0;
+    const uint64_t over=free-KEEP_RESERVE;
+    const uint32_t share=(uint32_t)(over/(unsigned)(decks>0?decks:1)/XZ_OC_KEEP_PIECE);
+    return over<KEEP_GROW&&share>have?have:share;
+}
 /* Segments a deck has before a packed stem gets an extent. A test may lower it to see both with a short track. */
 static unsigned keep_least=XZ_OC_FLAT_FLOOR;
 /* Extents of this grant that packed stems may have, for a store that wishes for `wish` segments of `segments` (pure). */
@@ -1018,8 +1032,8 @@ static void keep_give(void *context,void *memory){
     xz_stem_pool_give(s->keep_holder,memory);
 }
 static void keep_end(struct xz_oc_stream *s){
-    for(unsigned r=0;r<XZ_OC_MAX_ROLES;r++)xz_oc_hold_over(&s->assets.role[r]);
-    s->keep_roles=s->keep_old=0;s->keep_ms=0;
+    for(unsigned r=0;r<XZ_OC_MAX_ROLES;r++){xz_oc_hold_over(&s->assets.role[r]);xz_oc_near_over(&s->assets.role[r]);}
+    s->keep_roles=s->keep_old=0;s->keep_ms=0;s->near_most=0;
     if(s->flat)s->flat->lend=0;
 }
 /* Worker, each pass of the store and when it stands back: what the grant no longer has room for goes back now, the files of
@@ -1061,9 +1075,13 @@ static void keep_ahead(struct xz_oc_stream *s){
     /* A mix that has only just come may be gone again (mutes played in time with the music): for KEEP_SETTLE_MS nothing is read
        for it and nothing of the mixes before is given up. */
     const int settled=!s->keep_new_ms||(uint32_t)(now-s->keep_new_ms)>=KEEP_SETTLE_MS;
-    if(!s->keep_ms||(uint32_t)(now-s->keep_ms)>=KEEP_LOOK_MS){s->keep_ms=now?now:1u;s->keep_is_off=keep_off();}
+    if(!s->keep_ms||(uint32_t)(now-s->keep_ms)>=KEEP_LOOK_MS){
+        s->keep_ms=now?now:1u;s->keep_is_off=keep_off();
+        uint32_t have=0;for(unsigned r=0;r<XZ_OC_MAX_ROLES;r++)have+=s->assets.role[r].near_count;
+        s->near_most=xz_ram_available_now?keep_share(xz_ram_available_now(),(int)XZ_STEM_HOLDERS,have):0u;
+    }
     if(s->keep_is_off){
-        for(unsigned r=0;r<XZ_OC_MAX_ROLES;r++)xz_oc_hold_over(&s->assets.role[r]);
+        for(unsigned r=0;r<XZ_OC_MAX_ROLES;r++){xz_oc_hold_over(&s->assets.role[r]);xz_oc_near_over(&s->assets.role[r]);}
         flat->lend=0;return;
     }
     const struct xz_oc_room room={keep_take,keep_give,s};
@@ -1095,6 +1113,13 @@ static void keep_ahead(struct xz_oc_stream *s){
         (xz_ram_track_load_window&&xz_ram_track_load_window())||(xz_rec_behind&&xz_rec_behind());
     /* The segments make room for one extent more only when a piece is about to go into it. */
     flat->lend=lend+(!busy&&!whole&&lend<most?1u:0u);
+    /* What memory has no room for: the kernel's cache. Files of other mixes leave it; what is too much goes without a read. */
+    uint32_t cached=0;
+    for(unsigned r=0;r<XZ_OC_MAX_ROLES;r++){
+        struct xz_oc_file *f=&s->assets.role[r];
+        if(!(s->keep_roles>>r&1u)||xz_oc_hold_whole(f))xz_oc_near_over(f);
+        else{(void)xz_oc_near(f,at,s->near_most/roles,0);cached+=f->near_count;}
+    }
     if(busy||whole)goto said;
     const uint32_t after=__atomic_load_n(&keep_after,__ATOMIC_RELAXED);
     if((after&&(int32_t)(now-after)<0)||__atomic_exchange_n(&keep_reads,1,__ATOMIC_ACQUIRE))return;
@@ -1106,6 +1131,10 @@ static void keep_ahead(struct xz_oc_stream *s){
         if(did==3)did=0; /* no extent yet: the store gives one up on its next pass */
         if(did<0)break;
     }
+    for(unsigned r=0;r<XZ_OC_MAX_ROLES&&!did;r++){
+        struct xz_oc_file *f=&s->assets.role[r];
+        if((s->keep_roles>>r&1u)&&!xz_oc_hold_whole(f))did=xz_oc_near(f,at,s->near_most/roles,1);
+    }
     if(did==2){
         const uint32_t end=worker_ms(),took=end-now;
         __atomic_store_n(&keep_after,end+(took<1u?1u:took<2000u?took:2000u),__ATOMIC_RELAXED);
@@ -1115,10 +1144,11 @@ static void keep_ahead(struct xz_oc_stream *s){
     if(did<0)s->keep_failed=1; /* what is there stays, and no more is tried: the store's own read says what is wrong with the stick */
     if(did)return;
 said:
-    if(!s->keep_said&&count&&!busy){
+    if(!s->keep_said&&(count||cached)&&!busy){
         s->keep_said=1;
-        char line[200];snprintf(line,sizeof line,"STEMS ahead: %u KiB of the stems this mix needs are in memory, packed, %s; %u of the deck's %u extents hold them",
-                                (unsigned)(count*(XZ_OC_KEEP_PIECE>>10)),whole?"the whole track":"as much as there is room for",keep_blocks(s),xz_stem_pool_grant(flat->holder));
+        char line[240];snprintf(line,sizeof line,"STEMS ahead: %u KiB of the stems this mix needs are in memory, packed, %s; %u of the deck's %u extents hold them; %u KiB more are in the file cache",
+                                (unsigned)(count*(XZ_OC_KEEP_PIECE>>10)),whole?"the whole track":"as much as there is room for",keep_blocks(s),xz_stem_pool_grant(flat->holder),
+                                (unsigned)(cached*(XZ_OC_KEEP_PIECE>>10)));
         if(xz_log)xz_log(line);
     }
 }

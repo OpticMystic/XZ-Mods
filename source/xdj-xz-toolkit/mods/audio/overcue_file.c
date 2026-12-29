@@ -437,13 +437,72 @@ static void decoder_give(void *memory,void *user){
 static int kept(const struct xz_oc_file *f,uint32_t piece){return f->kept&&f->kept[piece>>3]>>(piece&7u)&1u;}
 /* The page is decoded: its bytes leave the kernel's cache, unless the file is on its way into memory (xz_oc_hold): the piece
    is then copied from there, and that copy takes them out. */
+static int near(const struct xz_oc_file *f,uint32_t piece){return f->near_kept&&f->near_kept[piece>>3]>>(piece&7u)&1u;}
 static void page_release(struct xz_oc_file *f,const struct xz_oc_page *p){
-    if(f->kept&&f->keep_room)return;
-    cache_release(f->file,p->offset,p->compressed);
+    uint64_t at=p->offset,end=at+p->compressed;
+    if((f->kept&&f->keep_room)||(f->near_kept&&f->near_room))return;
+    while(at<end){ /* but for the pieces that are left in the cache on purpose (xz_oc_near) */
+        const uint32_t piece=(uint32_t)(at/XZ_OC_KEEP_PIECE);uint64_t to=(uint64_t)(piece+1u)*XZ_OC_KEEP_PIECE;
+        if(to>end)to=end;
+        if(!near(f,piece))cache_release(f->file,at,to-at);
+        at=to;
+    }
 }
 static uint32_t keep_pieces(const struct xz_oc_file *f){
     const struct xz_oc_page *last=f->pages+f->page_count-1;
     return (uint32_t)((last->offset+last->compressed+XZ_OC_KEEP_PIECE-1)/XZ_OC_KEEP_PIECE);
+}
+/* ---- a stem file left in the kernel's cache, where memory has no room for it (xz_oc_near) ---- */
+#if defined(__linux__)
+static int cache_wait(FILE *file,uint64_t offset){char byte;return pread(fileno(file),&byte,1,(off_t)offset)==1;}
+#else
+static int cache_wait(FILE *file,uint64_t offset){(void)file;(void)offset;return 0;}
+#endif
+static void near_give(struct xz_oc_file *f,uint32_t piece){
+    f->near_kept[piece>>3]&=(unsigned char)~(1u<<(piece&7u));f->near_count--;
+    cache_release(f->file,(uint64_t)piece*XZ_OC_KEEP_PIECE,XZ_OC_KEEP_PIECE);
+}
+void xz_oc_near_over(struct xz_oc_file *f){
+    if(!f||!f->near_kept)return;
+    if(f->file&&!f->ram.mapping)cache_release(f->file,0,(uint64_t)keep_pieces(f)*XZ_OC_KEEP_PIECE);
+    free(f->near_kept);f->near_kept=NULL;f->near_count=0;f->near_room=0;
+}
+int xz_oc_near(struct xz_oc_file *f,int64_t frame,uint32_t most,int read){
+    if(!f||!f->file||f->live||f->ram.mapping||!f->page_count)return 0;
+    const uint32_t pieces=keep_pieces(f),none=UINT32_MAX;
+    if(!f->near_kept){
+        if(!most)return 0;
+        f->near_kept=calloc(pieces/8u+1u,1);if(!f->near_kept)return 0;
+        f->near_count=0;
+    }
+    uint64_t page=frame<0?0:(uint64_t)frame*4u/XZ_OC_PAGE;if(page>=f->page_count)page=f->page_count-1;
+    const uint32_t here=(uint32_t)(f->pages[page].offset/XZ_OC_KEEP_PIECE);
+    uint32_t want,far,want_cost,far_cost;int gave=0;
+    for(;;){ /* what is too much goes at once: a pass of the worker can take a second, and giving back needs no stick */
+        want=far=want_cost=none;far_cost=0;
+        for(uint32_t i=0;i<pieces;i++){
+            const uint32_t cost=i>=here?i-here:(here-i)*3u;
+            if(near(f,i)){if(kept(f,i)){near_give(f,i);continue;}if(far==none||cost>far_cost){far=i;far_cost=cost;}} /* in memory by now: no second copy */
+            else if(!kept(f,i)&&cost<want_cost){want=i;want_cost=cost;}
+        }
+        if(f->near_count<=most)break;
+        near_give(f,far);gave=1;
+    }
+    f->near_room=f->near_count<most&&want!=none;
+    if(gave)return 1;
+    if(want==none||!most||!read)return 0;
+    if(f->near_count==most){ /* full: only for a place that is clearly nearer, so a deck that plays on does not swap all the time */
+        if(want_cost+8u>=far_cost)return 0;
+        near_give(f,far);
+    }
+    const struct xz_oc_page *last=f->pages+f->page_count-1;
+    const uint64_t at=(uint64_t)want*XZ_OC_KEEP_PIECE,length=last->offset+last->compressed;
+    const uint64_t bytes=length-at<XZ_OC_KEEP_PIECE?length-at:XZ_OC_KEEP_PIECE;
+    /* Asked for in one command; then its last byte is read, which waits for it: never a second one in the stick's queue. */
+    cache_ask(f->file,at,bytes);
+    if(!cache_wait(f->file,at+bytes-1))return -1;
+    f->near_kept[want>>3]|=(unsigned char)(1u<<(want&7u));f->near_count++;
+    return 2;
 }
 /* ---- a stem file held in memory, packed (xz_oc_hold) ---- */
 #define HOLD_PER XZ_OC_HOLD_PIECES
@@ -697,7 +756,7 @@ int xz_oc_read(struct xz_oc_file *f,int64_t first,size_t count,int16_t *out){
 /* A RAM copy is unmapped, emptied and only then closed, so its pages return whatever still names the file. */
 static void close_file(struct xz_oc_file *f){
     int copied=f->ram.mapping!=NULL;
-    xz_oc_hold_over(f);
+    xz_oc_hold_over(f);xz_oc_near_over(f);
     if(copied&&xz_ram_file_unpin)xz_ram_file_unpin(&f->ram);
     if(f->file){
 #if defined(__linux__)

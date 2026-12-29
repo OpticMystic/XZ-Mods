@@ -66,6 +66,9 @@ struct xz_oc_file {
        looked at came from that memory. */
     unsigned char *kept; uint32_t kept_count; int keep_room;
     void **held_at; unsigned char *proven; struct xz_oc_room room; int from_hold;
+    /* The owner's worker (xz_oc_near): a bit per piece that was read into the kernel's cache and is left there, for a file that
+       has no room in memory; near_room: more of it is wanted. */
+    unsigned char *near_kept; uint32_t near_count; int near_room;
     unsigned char *arena; size_t arena_used; /* the FLAC decoder's working area, reused for every page */
     struct xz_ram_file_pin ram;
 };
@@ -166,6 +169,12 @@ void xz_oc_hold_over(struct xz_oc_file *); /* gives all of it back; closing the 
 uint32_t xz_oc_hold_need(const struct xz_oc_file *); /* blocks the whole file takes */
 uint32_t xz_oc_hold_have(const struct xz_oc_file *); /* blocks it has */
 int xz_oc_hold_whole(const struct xz_oc_file *);     /* every piece of it is in memory */
+/* The owner's worker: where xz_oc_hold has no room, the file stays in the kernel's cache instead, around the page of `frame`, at
+ * most `most` pieces: what comes next first, a third as far behind. Pieces that are in memory are left out. One step a call,
+ * and it waits for the stick once at most, and only with `read`: 0 nothing to do; 1 what was too much was given back; 2 one was
+ * read; -1 it cannot be read. The kernel may drop the pages when it needs the memory; they are read again then, like any other. */
+int xz_oc_near(struct xz_oc_file *, int64_t frame, uint32_t most, int read);
+void xz_oc_near_over(struct xz_oc_file *);
 int xz_oc_hold_has(const struct xz_oc_file *, int64_t first, size_t frames); /* the pages of these frames are all in memory: no stick */
 /* A live bundle: the four files of a track as a provider describes them (live_stems.h). Role 0 drums,
  * 1 harmonics, 2 vocal, 3 full mix. codec 1 zlib pages, 3 FLAC pages at 96 kHz, 4 FLAC pages at 44.1 kHz. */
