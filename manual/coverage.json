@@ -761,6 +761,11 @@
    "path": "source/xdj-xz-toolkit/mods/shell_library.c",
    "chapter": "browse",
    "why": "Device Library Plus: both rekordbox libraries listed once per track, and which decks load a track only in Device Library Plus"
+  },
+  {
+   "path": "source/xdj-xz-toolkit/builder/raw4.py",
+   "chapter": "stems",
+   "why": "the command that prepares four-stem sets: its options, its defaults on a Mac and what it needs installed"
   }
  ]
 }
