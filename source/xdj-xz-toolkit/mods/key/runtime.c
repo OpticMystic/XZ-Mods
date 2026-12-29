@@ -54,10 +54,13 @@ static uint32_t active_engine(const void *manager)
                            XZ_TSM_ACTIVE_OFFSET), __ATOMIC_RELAXED);
 }
 
+/* message_pool.c: this is stock's audio thread. */
+extern void xz_message_pool_thread(void) __attribute__((weak));
 static int32_t operate_hook(void *manager, int32_t foreground_position,
                             float *output, int32_t frames,
                             int32_t background_position)
 {
+    if(xz_message_pool_thread)xz_message_pool_thread();
     uint32_t active_before = 0, rate = 0, generation = 0;
     int deck = -1, desired, eligible;
     struct xz_key_deck *state = NULL;
