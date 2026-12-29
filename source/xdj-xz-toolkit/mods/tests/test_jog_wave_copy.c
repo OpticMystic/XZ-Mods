@@ -46,7 +46,7 @@ static void *replace_and_collect(void *unused){
  pthread_mutex_lock(&fixture->publish_lock);
  fixture->view[0]=(struct xz_extra_deck){0}; /* LOAD unpublishes before retirement. */
  pthread_mutex_unlock(&fixture->publish_lock);
- retire(&fixture->deck[0],0);collect(&fixture->deck[0],XZ_XP_RETIRE_MS);
+ retire(&fixture->deck[0],0);collect(fixture,&fixture->deck[0],XZ_XP_RETIRE_MS);
  atomic_store(&writer_done,1);return NULL;
 }
 int main(int argc,char **argv){
