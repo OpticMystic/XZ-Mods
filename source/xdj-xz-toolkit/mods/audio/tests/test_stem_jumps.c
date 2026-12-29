@@ -12,6 +12,7 @@
      keep SOURCE                      the stems a mix needs are held in memory, packed, in the deck's own extents, and given back
      room                             what two and four decks are granted, and how much of it packed stems may have
      leave SOURCE                     a jump is noticed in the middle of a chunk
+     near SOURCE                      a stem the grant has no room for is left in the kernel's cache instead
      quick SOURCE                     with the stems in memory, the first chunk after a jump is the one under the playhead
      wait SOURCE                      each time a deck is heard without stems the log says where the time went
      bench SECONDS EVERY_S:deck12|deck34:TRACK...   up to four decks play and jump; how long their stems are away
@@ -682,6 +683,43 @@ static void wait_line(const char *source) {
 #undef PLAY
     puts("PASS a wait after a jump is one line that says where it went, and a jump that is not heard is none");
 }
+/* ---- near ---- */
+/* A deck whose grant has no extent to spare for packed stems (as on the unit: 9 granted, 8 the floor; here keep_least is
+   beyond any grant): the muted stem is read ahead into the kernel's cache instead, within the ledger's share, and a jump to a
+   part that is not built waits for no stick. Nothing of it is in pool memory. */
+static void near_cache(const char *source) {
+    keep_least = 99;
+    assert(!keep_share(((uint64_t)80 << 20) - 1, 1, 50) && keep_share((uint64_t)164 << 20, 1, 0) == 853 && keep_share((uint64_t)164 << 20, 4, 0) == 213);
+    assert(keep_share((uint64_t)90 << 20, 1, 50) == 50 && keep_share((uint64_t)90 << 20, 4, 300) == 55); /* short: no more, or less */
+    static struct deck d; d = (struct deck){.path = source, .owned = 1}; open_deck(&d); int64_t at = 44100 * 2; xz_oc_stream_position(d.s, (int32_t)at);
+    const unsigned mute = 2;
+    __atomic_store_n(&slow, 1, __ATOMIC_RELEASE); __atomic_store_n(&memory, (uint64_t)400 << 20, __ATOMIC_RELAXED);
+    const struct xz_oc_file *file = &d.s->assets.role[mute]; const struct xz_oc_page *last = file->pages + file->page_count - 1;
+    const uint32_t pieces = (uint32_t)((last->offset + last->compressed + XZ_OC_KEEP_PIECE - 1) / XZ_OC_KEEP_PIECE); const double began = now_s();
+    while (*(volatile uint32_t *)&file->near_count < pieces) { hold_still(&d, &at, .25); __atomic_store_n(&any_out_ms, 0, __ATOMIC_RELAXED); assert(now_s() - began < 40); }
+    pthread_mutex_lock(&gate); struct cached *c = cache_of(fileno(d.s->assets.role[mute].file)); const unsigned whole = cached_pages(c), pages = c->pages; pthread_mutex_unlock(&gate);
+    printf("  no extent to spare: %u pieces, %u of %u pages of the muted stem in the kernel's cache after %.1f s; %u in pool memory\n", pieces, whole, pages, now_s() - began, kept_now(&d, mute));
+    assert(whole + 2 >= pages && !kept_now(&d, mute) && !have_now(&d, mute) && !lend_now(&d));
+    unsigned jumps = 0;
+    for (unsigned turn = 0; turn < 3; turn++) {
+        int64_t to = 44100 * 88; while (to > 0 && (lead_ms(d.s, to) || lead_ms(d.s, to - 44100) || lead_ms(d.s, to + 44100 * 2))) to -= 44100;
+        if (to <= 0) break;
+        pthread_mutex_lock(&gate); c->there = c->waited = 0; pthread_mutex_unlock(&gate);
+        at = to; jumps++; int back = 0;
+        for (unsigned n = 0; n < 200 && !back; n++) { hold_still(&d, &at, 512. / 44100); back = lead_ms(d.s, at) > 0; }
+        pthread_mutex_lock(&gate); printf("  jump %u: %u of its pages there, %u waited for\n", jumps, c->there, c->waited);
+        assert(back && c->there >= 1 && !c->waited); pthread_mutex_unlock(&gate);
+        hold_still(&d, &at, 2);
+    }
+    printf("  after %u jumps %u of %u pieces are still there\n", jumps, *(volatile uint32_t *)&file->near_count, pieces);
+    assert(jumps && *(volatile uint32_t *)&file->near_count == pieces);
+    /* Memory gets short: all of it goes back. */
+    __atomic_store_n(&any_out_ms, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&memory, (uint64_t)70 << 20, __ATOMIC_RELAXED); hold_still(&d, &at, 3.5); assert(!*(volatile uint32_t *)&file->near_count);
+    pthread_mutex_lock(&gate); const unsigned left = cached_pages(c); pthread_mutex_unlock(&gate); assert(left < 40);
+    xz_oc_stream_close(d.s); free(d.pcm);
+    puts("PASS a stem the grant has no room for stays in the kernel's cache, and a jump still waits for no stick");
+}
 /* ---- quick ---- */
 /* The stems of the mix are in memory, and the chunks the deck builds at leisure are slow (every stem, a page 110 ms, two
    cores): a jump to a part that is not built begins with the chunk the playhead stands in, not with one further on, and the
@@ -740,6 +778,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "leave")) leave(argv[2]);
     else if (!strcmp(argv[1], "keep")) keep(argv[2]);
     else if (!strcmp(argv[1], "room")) room();
+    else if (!strcmp(argv[1], "near")) near_cache(argv[2]);
     else if (!strcmp(argv[1], "quick")) quick(argv[2]);
     else if (!strcmp(argv[1], "wait")) wait_line(argv[2]);
     else { assert(!strcmp(argv[1], "bench")); bench(argc, argv); }
