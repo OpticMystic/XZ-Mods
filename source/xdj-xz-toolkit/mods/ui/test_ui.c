@@ -782,6 +782,12 @@ static void stops(struct xz_ui u,struct xz_ui_model *m,struct xz_ui_widget out[4
 /* MODERN keeps a known stock counter error in the dock's title row while MODS is open (stock errors are never
    covered). Nothing outside the strip changes, the encoder stops where it did, every control answers a touch as
    before and a touch on the strip closes MODS. CLASSIC (the stock deck area shows there) draws and acts as before. */
+static int same_widgets(const struct xz_ui_widget *a,const struct xz_ui_widget *b,size_t n){
+ for(size_t i=0;i<n;i++)if(a[i].x!=b[i].x||a[i].y!=b[i].y||a[i].w!=b[i].w||a[i].h!=b[i].h||
+  a[i].kind!=b[i].kind||a[i].index!=b[i].index||a[i].requires!=b[i].requires||a[i].deck!=b[i].deck||
+  !!a[i].label!=!!b[i].label||(a[i].label&&strcmp(a[i].label,b[i].label)))return 0;
+ return 1;
+}
 static void counter_strip(void){
  static uint16_t plain[800*480];
  static const enum xz_ui_page pages[]={XZ_UI_HOME,XZ_UI_PLAY,XZ_UI_BEAT_JUMP,XZ_UI_STEM_SECTION,XZ_UI_SCREEN,XZ_UI_SCREEN_LOOK,XZ_UI_FOUR_DECKS,XZ_UI_CONNECT,XZ_UI_EXTRAS};
@@ -801,12 +807,12 @@ static void counter_strip(void){
   assert(xz_ui_render(&u,&m,frame,800*480,800));memcpy(plain,frame,sizeof plain);
   assert(xz_ui_render(&u,&err,frame,800*480,800));
   stops(u,&m,stop_plain);stops(u,&err,stop_err);
-  assert(!memcmp(stop_plain,stop_err,sizeof stop_plain));
-  if(!iface){assert(!xz_ui_counter_errors(&err)&&na==nb&&!memcmp(before,after,nb*sizeof *before)&&!memcmp(plain,frame,sizeof plain));continue;}
+  assert(same_widgets(stop_plain,stop_err,40));
+  if(!iface){assert(!xz_ui_counter_errors(&err)&&na==nb&&same_widgets(before,after,nb)&&!memcmp(plain,frame,sizeof plain));continue;}
   assert(xz_ui_counter_errors(&err)==(unsigned)which);
   /* Two more widgets, last: REPORT THIS, then the strip on the dock's title row, both touch only. Every other widget
      stays where it was. */
-  assert(na==nb+2&&!memcmp(before,after,nb*sizeof *before));
+  assert(na==nb+2&&same_widgets(before,after,nb));
   struct xz_ui_widget r=after[nb],s=after[nb+1];
   assert(r.kind==XZ_UI_SUPPORT_ALERT&&!xz_ui_focusable(&r)&&r.y==XZ_UI_COUNTER_Y&&r.h==XZ_UI_COUNTER_H&&r.x>s.w/2&&r.x+r.w<s.w-60);
   assert(s.kind==XZ_UI_CLOSE&&s.index==XZ_UI_CLOSE_COUNTER&&!xz_ui_focusable(&s));
@@ -869,7 +875,7 @@ static void window_strip(void){
   struct xz_ui_model win=m;win.stock_window=texts[k];
   struct xz_ui_widget before[XZ_UI_WIDGETS],after[XZ_UI_WIDGETS];
   size_t nb=xz_ui_layout(&u,&m,before),na=xz_ui_layout(&u,&win,after);
-  assert(!xz_ui_stock_window_notice(&m)&&xz_ui_stock_window_notice(&win)&&na==nb+1&&!memcmp(before,after,nb*sizeof *before));
+  assert(!xz_ui_stock_window_notice(&m)&&xz_ui_stock_window_notice(&win)&&na==nb+1&&same_widgets(before,after,nb));
   assert(after[nb].kind==XZ_UI_SUPPORT_ALERT&&!xz_ui_focusable(&after[nb])&&after[nb].x+after[nb].w<=XZ_UI_COUNTER_W);
   assert(xz_ui_render(&u,&m,frame,800*480,800));memcpy(plain,frame,sizeof plain);
   assert(xz_ui_render(&u,&win,frame,800*480,800));
