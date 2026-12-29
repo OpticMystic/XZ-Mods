@@ -45,7 +45,7 @@ static int test_fstatfs(int fd, struct statfs *buf) {
 #include "../settings_internal.c"
 #undef fstatfs
 #undef ROOT
-#define XZ_SDK_HOST_TEST_EXEC 1
+/* Mount scanning uses no executable fixture; keep the normal package validator. */
 #include "../sdk/xz_sdk_package.c"
 #undef setmntent
 
