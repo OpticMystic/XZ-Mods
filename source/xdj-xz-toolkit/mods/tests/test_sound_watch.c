@@ -14,6 +14,7 @@ static struct model {
     int deaf;                 /* the audio thread misses the next drop */
     uint32_t back_at;         /* when a woken audio thread runs */
     unsigned drops, prepares;
+    int inside[3];            /* its DMA channel stands in the middle of a block: it goes on from there when it is started */
 } m;
 static void millisecond(void)
 {
@@ -22,7 +23,7 @@ static void millisecond(void)
     if (m.audio == WOKEN && (int32_t)(m.now - m.back_at) >= 0) m.audio = m.state[0] == XZ_SOUND_SETUP ? LEFT : WAITS; /* prepared before it ran: waits on */
     if (m.audio == LEFT) {
         if (m.state[0] == XZ_SOUND_PREPARED) { /* readi starts all linked streams, and with them their channels */
-            for (unsigned i = 0; i < 3; i++) { assert(m.state[i] == XZ_SOUND_PREPARED); m.state[i] = XZ_SOUND_RUNNING; m.dead[i] = 0; }
+            for (unsigned i = 0; i < 3; i++) { assert(m.state[i] == XZ_SOUND_PREPARED && !m.inside[i]); m.state[i] = XZ_SOUND_RUNNING; m.dead[i] = 0; }
             m.audio = WAITS;
         }
     }
@@ -38,9 +39,16 @@ static int drop(void *c, unsigned i)
 {
     (void)c;
     m.drops++;
-    for (unsigned k = 0; k < 3; k++) { m.state[k] = XZ_SOUND_SETUP; m.pointer[k] = 0; } /* linked: one drops all */
+    for (unsigned k = 0; k < 3; k++) { if (m.state[k] == XZ_SOUND_RUNNING) m.inside[k] = 1; m.state[k] = XZ_SOUND_SETUP; m.pointer[k] = 0; } /* linked: one drops all */
     if (m.audio == WAITS && !m.deaf) { m.audio = WOKEN; m.back_at = m.now + 1; }
     return (void)i, 0;
+}
+static int renew(void *c, unsigned i)
+{
+    (void)c;
+    assert(m.state[i] == XZ_SOUND_SETUP); /* EBADFD */
+    m.inside[i] = 0;
+    return 0;
 }
 static int prepare(void *c, unsigned i)
 {
@@ -56,7 +64,7 @@ static int prepare(void *c, unsigned i)
     return 0;
 }
 static void nap(void *c, unsigned ms) { (void)c; while (ms--) millisecond(); }
-static const struct xz_sound_ops ops = {look, drop, prepare, nap};
+static const struct xz_sound_ops ops = {look, drop, renew, prepare, nap};
 static struct xz_sound_watch w;
 static void begin(int state)
 {

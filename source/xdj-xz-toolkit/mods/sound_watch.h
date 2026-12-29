@@ -15,6 +15,7 @@ enum { XZ_SOUND_SETUP = 1, XZ_SOUND_PREPARED = 2, XZ_SOUND_RUNNING = 3 }; /* ALS
 struct xz_sound_ops {
     int (*look)(void *context, unsigned stream, int *state, uint32_t *pointer); /* 0, or -1: not one of the streams now */
     int (*drop)(void *context, unsigned stream);
+    int (*renew)(void *context, unsigned stream);   /* a dropped stream is given its DMA channel anew; 0 or -1 */
     int (*prepare)(void *context, unsigned stream);
     void (*nap)(void *context, unsigned ms);
 };

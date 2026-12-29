@@ -17,8 +17,15 @@
  * Seen on a unit on 2026-12-28, 218 s into a recording of a four-deck mix, as a track was loaded.
  *
  * So this thread looks at each stream's hardware pointer (an ioctl that only reads). One that is RUNNING and has not
- * moved for 8 ms has stopped (until 2026-12-29 it waited 40 ms, all of them silence). All are then dropped, which sends the audio thread out of its wait, and prepared: the
- * state in which stock's own start (ALSAThread::open) leaves them. The audio thread's next snd_pcm_readi starts them. */
+ * moved for 8 ms has stopped (until 2026-12-29 it waited 40 ms, all of them silence). All are then dropped, which sends
+ * the audio thread out of its wait, set up with the parameters they had, and prepared: the state in which stock's own start
+ * (ALSAThread::open) leaves them. The audio thread's next snd_pcm_readi starts them.
+ *
+ * Set up, not only prepared: this kernel's snd_imx_pcm_prepare does nothing, and only snd_imx_pcm_hw_params puts a DMA
+ * channel back to the start of its ring (sdma_prep_dma_cyclic). Until 2026-12-29 the channels went on in the middle of
+ * the block where they had been stopped while ALSA counted from the start: the outputs' blocks then ended anywhere from
+ * 0 to 1.4 ms after the input's, and DECK 1/2 lost up to every second block for as long as the unit was on (unit: 214
+ * holes in 14 s; block_order.c is why). */
 int xz_sound_watch_look(struct xz_sound_watch *w, const struct xz_sound_ops *ops, void *context, uint32_t now, uint32_t *still_ms)
 {
     int stopped = -1, prepared = 0, running = 0;
@@ -62,6 +69,11 @@ int xz_sound_watch_look(struct xz_sound_watch *w, const struct xz_sound_ops *ops
     for (unsigned i = 0; i < w->streams; i++) {
         int state;
         uint32_t pointer;
+        if (!ops->look(context, i, &state, &pointer) && state == XZ_SOUND_SETUP) (void)ops->renew(context, i);
+    }
+    for (unsigned i = 0; i < w->streams; i++) {
+        int state;
+        uint32_t pointer;
         if (!ops->look(context, i, &state, &pointer) && state == XZ_SOUND_SETUP) (void)ops->prepare(context, i);
     }
     w->started_at = now;
@@ -72,6 +84,7 @@ int xz_sound_watch_look(struct xz_sound_watch *w, const struct xz_sound_ops *ops
 #ifndef XZ_SOUND_WATCH_NO_RUNTIME
 #include "clock_compat.h"
 #include <dirent.h>
+#include <fcntl.h>
 #include <sched.h>
 #include <stdlib.h>
 #include <sys/ioctl.h>
@@ -91,8 +104,25 @@ _Static_assert(sizeof(struct pointers) == 132, "snd_pcm_sync_ptr");
 #define PCM_PREPARE _IO('A', 0x40)
 #define PCM_DROP _IO('A', 0x43)
 #define PCM_POINTERS _IOWR('A', 0x23, struct pointers)
+struct hardware { /* snd_pcm_hw_params */
+    uint32_t flags, mask[3][8], more_masks[5][8];
+    struct { uint32_t least, most, kind; } range[12], more_ranges[9];
+    uint32_t asked, changed, info, bits, rate_over, rate_under, fifo;
+    uint8_t room[64];
+};
+struct software { /* snd_pcm_sw_params */
+    int32_t stamps;
+    uint32_t step, sleep, avail_min, align, start, stop, silence_from, silence, boundary;
+    uint8_t room[64];
+};
+_Static_assert(sizeof(struct hardware) == 604 && sizeof(struct software) == 104, "snd_pcm_hw_params and snd_pcm_sw_params");
+#define PCM_HARDWARE _IOWR('A', 0x11, struct hardware)
+#define PCM_HARDWARE_FREE _IO('A', 0x12)
+#define PCM_SOFTWARE _IOWR('A', 0x13, struct software)
+enum { ACCESS, FORMAT, SUBFORMAT }; /* masks */
+enum { CHANNELS = 2, RATE = 3, PERIOD = 5, PERIODS = 7, RANGES = 12 }; /* ranges, from SNDRV_PCM_HW_PARAM_SAMPLE_BITS on */
 
-static struct { int file; char name[16]; } open_stream[XZ_SOUND_STREAMS];
+static struct { int file, known; char name[16]; struct software software; } open_stream[XZ_SOUND_STREAMS]; /* known: how it was set up */
 
 static uint32_t clock_ms(void)
 {
@@ -119,6 +149,69 @@ static int look(void *context, unsigned i, int *state, uint32_t *pointer)
 }
 static int drop(void *context, unsigned i) { (void)context; return ioctl(open_stream[i].file, PCM_DROP); }
 static int prepare(void *context, unsigned i) { (void)context; return ioctl(open_stream[i].file, PCM_PREPARE); }
+/* As ALSADevice::setParameters does: the same parameters again. */
+static int renew(void *context, unsigned i)
+{
+    const int file = open_stream[i].file;
+    if (!open_stream[i].known) return -1; /* prepared as it is */
+    if (ioctl(file, PCM_HARDWARE_FREE)) return -1;
+    for (unsigned attempt = 0; attempt < 20; attempt++) { /* without them there is no sound at all */
+        static const struct { unsigned range, value; } set[] = {{CHANNELS, 2}, {RATE, 44100}, {PERIOD, 64}, {PERIODS, 2}};
+        struct hardware h;
+        struct software s = open_stream[i].software;
+        memset(&h, 0, sizeof h);
+        memset(h.mask, 0xff, sizeof h.mask);
+        memset(h.mask[ACCESS], 0, sizeof h.mask[ACCESS]);
+        memset(h.mask[FORMAT], 0, sizeof h.mask[FORMAT]);
+        h.mask[ACCESS][0] = 1u << 3; /* RW_INTERLEAVED */
+        h.mask[FORMAT][0] = 1u << 6; /* S24_LE */
+        for (unsigned k = 0; k < RANGES; k++) h.range[k].most = UINT32_MAX;
+        for (unsigned k = 0; k < sizeof set / sizeof set[0]; k++) {
+            h.range[set[k].range].least = h.range[set[k].range].most = set[k].value;
+            h.range[set[k].range].kind = 4u; /* a whole number */
+        }
+        h.asked = UINT32_MAX;
+        if (!ioctl(file, PCM_HARDWARE, &h) && !ioctl(file, PCM_SOFTWARE, &s)) return 0;
+        if (attempt == 19) xz_log("SOUND WATCH could not set a stream up again");
+        nap(context, 5);
+    }
+    return -1;
+}
+static int text_of(const char *stream, const char *file, char *text, size_t size)
+{
+    char path[64];
+    /* pcmC0D1p -> card0/pcm1p */
+    snprintf(path, sizeof path, "/proc/asound/card%c/pcm%c%c/sub0/%s", stream[4], stream[6], stream[7], file);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    ssize_t n = read(fd, text, size - 1);
+    close(fd);
+    text[n > 0 ? n : 0] = 0;
+    return n > 0 ? 0 : -1;
+}
+static int number_of(const char *text, const char *key, uint32_t *value)
+{
+    const char *at = strstr(text, key);
+    if (!at) return -1;
+    *value = (uint32_t)strtoul(at + strlen(key), NULL, 10);
+    return 0;
+}
+/* 1 the stream is set up as stock does it, and its software parameters are kept. */
+static int set_up_of(const char *stream, struct software *s)
+{
+    char text[512];
+    if (strlen(stream) != 8 || text_of(stream, "hw_params", text, sizeof text) || !strstr(text, "access: RW_INTERLEAVED\n") ||
+        !strstr(text, "format: S24_LE\n") || !strstr(text, "channels: 2\n") || !strstr(text, "rate: 44100 ") ||
+        !strstr(text, "period_size: 64\n") || !strstr(text, "buffer_size: 128\n")) return 0;
+    memset(s, 0, sizeof *s);
+    if (text_of(stream, "sw_params", text, sizeof text) || number_of(text, "period_step: ", &s->step) ||
+        number_of(text, "avail_min: ", &s->avail_min) || number_of(text, "start_threshold: ", &s->start) ||
+        number_of(text, "stop_threshold: ", &s->stop) || number_of(text, "silence_threshold: ", &s->silence_from) ||
+        number_of(text, "silence_size: ", &s->silence) || number_of(text, "boundary: ", &s->boundary)) return 0;
+    s->stamps = !strstr(text, "tstamp_mode: NONE");
+    s->align = 1;
+    return s->step && s->avail_min && s->boundary;
+}
 
 /* The player's own open streams of card 0. */
 static unsigned find_streams(void)
@@ -136,6 +229,7 @@ static unsigned find_streams(void)
         if (strncmp(to, "/dev/snd/pcmC0D", 15)) continue;
         open_stream[n].file = atoi(e->d_name);
         snprintf(open_stream[n].name, sizeof open_stream[n].name, "%.15s", to + 9);
+        open_stream[n].known = set_up_of(open_stream[n].name, &open_stream[n].software);
         n++;
     }
     closedir(files);
@@ -143,7 +237,7 @@ static unsigned find_streams(void)
 }
 static void *watch(void *unused)
 {
-    static const struct xz_sound_ops ops = {look, drop, prepare, nap};
+    static const struct xz_sound_ops ops = {look, drop, renew, prepare, nap};
     struct sched_param priority = {.sched_priority = 62}; /* below what moves the sound, above what loads the stick */
     unsigned long cores = 5ul; /* 0 and 2; see xz_thread.c */
     struct xz_sound_watch w;
@@ -160,7 +254,9 @@ static void *watch(void *unused)
             w.streams = find_streams();
             if (w.streams && !told) {
                 told = 1;
-                snprintf(line, sizeof line, "SOUND WATCH on %u streams, first %s", w.streams, open_stream[0].name);
+                unsigned known = 0;
+                for (unsigned i = 0; i < w.streams; i++) known += open_stream[i].known != 0;
+                snprintf(line, sizeof line, "SOUND WATCH on %u streams, first %s; %u set up as expected", w.streams, open_stream[0].name, known);
                 xz_log(line);
             }
             if (!w.streams) { nap(NULL, 900); continue; }

@@ -12,11 +12,13 @@ args = parser.parse_args()
 text = (root / 'sound_watch.c').read_text(encoding='utf-8')
 if args.kernel:
     data = args.kernel.read_bytes()
-    assert (0xc0844123).to_bytes(4, 'little') in data, 'SNDRV_PCM_IOCTL_SYNC_PTR has another size in this kernel'
-    print("PASS the unit's kernel knows the ioctl with this structure's size")
+    for number, name in ((0xc0844123, 'SYNC_PTR'), (0xc25c4110, 'HW_REFINE'), (0xc0684113, 'SW_PARAMS')):
+        assert number.to_bytes(4, 'little') in data, f'SNDRV_PCM_IOCTL_{name} has another size in this kernel'
+    print("PASS the unit's kernel knows the ioctls with these structures' sizes")
 BROKEN = {
     'never restarts': ('if (stopped < 0) return 0;', 'return 0;'),
     'does not drop': ('(void)ops->drop(context, i);', ';'),
+    'goes on in the middle of a block': ('(void)ops->renew(context, i);', ';'),
     'prepares at once': ('ops->nap(context, 1);', ';'),
     'prepares each stream': ('&& state == XZ_SOUND_SETUP) (void)ops->prepare', ') (void)ops->prepare'),
     'tries once only': ('stopped = 0;\n    }', '}'),
