@@ -44,6 +44,8 @@ static int m_debounce_wait(int);
 static void mock_loopback(unsigned,int,int);
 static void lifecycle_bound(const char *);
 static unsigned hub_waits, unload_refused;
+static const char *one_bad_read;
+static unsigned single_waits;
 static unsigned fixture_music_port=2;
 static struct mock_file *find(const char *path) {
     for (unsigned i=0;i<file_count;i++) if (!strcmp(files[i].path,path)) return files+i;
@@ -61,6 +63,7 @@ static int m_open(const char *path,int flags,...) {
         (lifecycle&&!strncmp(path,"/dev/shm/xz-four-deck/",22)) || !strcmp(path,"/dev/shm/xz-four-deck/bridge.log") ||
         (!strcmp(path,"/sys/bus/usb/drivers/hub/bind") && flags==(O_WRONLY|O_CLOEXEC|O_NOFOLLOW)));
     struct mock_file *f=find(path);
+    if(one_bad_read&&!strcmp(path,one_bad_read)){one_bad_read=NULL;errno=ENOMEM;return -1;}
     if(f&&(flags&O_CREAT)&&(flags&O_EXCL)){errno=EEXIST;return -1;}
     if(!f&&(flags&O_CREAT))f=put(path,"",0,S_IFREG|0600,20,1,0);
     if (!f) { errno=ENOENT; return -1; }
@@ -271,6 +274,7 @@ static void fixture(unsigned unit) {
     put("/dev/sdc1",sector,512,S_IFBLK|0600,400+unit,2,makedev(8,33));
     txt("/proc/42/stat","42 (rbp) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 777 0");
     txt("/proc/42/comm","rbp");txt("/proc/43/comm","rbp");
+    txt("/proc/43/stat","43 (rbp) S 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 779 0");
     txt("/proc/42/exe","synthetic application");txt("/dev/shm/receiver","synthetic receiver");txt("/dev/shm/runtime","synthetic runtime");
     const char env[]="XZ_MODS_SETTINGS_READONLY=1\0LD_PRELOAD=/dev/shm/receiver:/dev/shm/runtime\0";
     put("/proc/42/environ",env,sizeof(env),S_IFREG|0600,11,1,0);
@@ -853,7 +857,7 @@ static void lifecycle_bound(const char *interface) {
         mock_cable(top==1?"2-1.2.3":"2-1.1.3",760,0,0);shared_module_fixture(9,top==1?11:0,top==2?11:0);
     } else if(!strcmp(interface,"2-1.2.3:1.0"))mock_cable("2-1.2.3",760,1,1);
     else if(!strcmp(interface,"2-1.1.3:1.0"))mock_cable("2-1.1.3",760,1,1);
-    else { CHECK(lifecycle_port!=SHARED_HUB);mock_loopback(3-fixture_music_port,1,1); }
+    else { CHECK(lifecycle_port!=SHARED_HUB);mock_loopback(3-fixture_music_port,1,1);if(lifecycle==31)fault=5;if(lifecycle==33)txt("/proc/42/comm","main"); }
 }
 static void m_event_wait(int fd,int ms) {
     CHECK(lifecycle&&fds[fd].used&&++event_waits<40);
@@ -878,6 +882,11 @@ static void m_event_wait(int fd,int ms) {
         /* Scenario 19: nothing happens until RETRY writes its marker; then the bind runs again. */
         CHECK(lifecycle==19&&!find(NODE));
         if(++retry_waits==2){fault=0;txt(RUN "/retry","");}
+        return;
+    }
+    if(equals(RUN "/status","WAIT_SINGLE_PLAYER")) {
+        CHECK(lifecycle==31&&fault==5&&ms==300&&!find(NODE)&&!node_creates&&!*status_terminal);
+        if(++single_waits==3)fault=0;
         return;
     }
     if(equals(RUN "/status","WAIT_NATIVE_DECKS")) {
@@ -915,9 +924,15 @@ static void m_event_wait(int fd,int ms) {
         if(lifecycle==4)fixture_engine+=0x1000;
         else if(lifecycle==5){fixture_begin+=0x100;fixture_end+=0x100;}
         else if(lifecycle==6)txt("/proc/42/stat","42 (rbp) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 778 0");
-        else if(lifecycle==7)fault=5;
+        else if(lifecycle==7)fault=5; /* A second player: the route of the first one stays. */
+        else if(lifecycle==27){fault=5;txt("/proc/43/stat","43 (rbp) D 42 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 779 0");}
+        else if(lifecycle==28)one_bad_read="/proc/42/stat";
+        else if(lifecycle==29)one_bad_read="/sys/class/net/eth0/address";
+        else if(lifecycle==30)one_bad_read=USB "2-1.2/devnum";
         else txt(RUN "/stop","");
-    } else CHECK(0);
+    } else if(ready_waits==3&&(lifecycle==7||(lifecycle>=27&&lifecycle<=30)))CHECK(!one_bad_read);
+    else if(ready_waits==4)txt(RUN "/stop","");
+    else CHECK(0);
 }
 static void native_empty_vector_tests(void) {
     for(unsigned shape=0;shape<4;shape++) {
@@ -1026,11 +1041,12 @@ static void native_slot_tests(void) {
     puts("PASS wrong runtime signature/field still REFUSED_NATIVE_RUNTIME before deck admission");
 }
 static void native_lifecycle_tests(void) {
-    for(unsigned scenario=1;scenario<=25;scenario++) {
+    for(unsigned scenario=1;scenario<=33;scenario++) {
+        if(scenario==26||scenario==32)continue; /* cases of a helper that takes over a loaded module */
         fixture_port(2);txt("/proc/self/mountinfo",no_music_mounts);mock_loopback(1,0,0);
         lifecycle=scenario;fixture_players[0]=fixture_players[1]=0;
-        lifecycle_port=1;settle_waits=retry_waits=hub_waits=unload_refused=0;
-        if(scenario==20||scenario>=24) {
+        lifecycle_port=1;settle_waits=retry_waits=hub_waits=unload_refused=single_waits=0;
+        if(scenario==20||scenario==24||scenario==25) {
             /* The target setup at boot: main stick directly in USB 2, one hub with cable and guest stick in USB 1. */
             hide_prefix(USB "2-1.2");setup_music_hub(1,0);lifecycle_port=SHARED_HUB;
             txt("/proc/self/mountinfo","50 20 0:42 / /media/usb2/sdc1 rw - fuseblk /dev/sdc1 rw\n");
@@ -1049,10 +1065,16 @@ static void native_lifecycle_tests(void) {
         if(scenario==16)fixture_flags[1]|=0x100;
         char *args[]={"xz-auto-bridge","--run","42",NULL};
         int result=bridge_unused_main(3,args);
-        if(result!=(scenario==7))fprintf(stderr,"scenario=%u result=%d terminal=%s\n",scenario,result,status_terminal);
-        CHECK(result==(scenario==7));
-        unsigned republished=scenario==17||scenario==18||(scenario>=21&&scenario<=23),shared=scenario>=20?1u+(scenario>=21&&scenario<=23):0;
-        CHECK(ready_waits==2&&node_creates==1+republished&&node_removes==1+republished);
+        if(result)fprintf(stderr,"scenario=%u result=%d terminal=%s ready %u single %u\n",scenario,result,status_terminal,ready_waits,single_waits);
+        CHECK(!result);
+        unsigned republished=scenario==17||scenario==18||(scenario>=21&&scenario<=23),
+            shared=scenario>=20&&scenario<=26?1u+(scenario>=21&&scenario<=23):0;
+        /* 7: a second player beside the living one; 27: a program the player is still starting; 28 to 30: one read
+         * that fails; 33: the player's main thread changes its name. None of them may cost decks 3 and 4 their sound. */
+        unsigned kept=scenario==7||(scenario>=27&&scenario<=30);
+        CHECK(single_waits==(scenario==31?3u:0u)&&!one_bad_read);
+        CHECK(log_count("SECOND_PLAYER_SEEN; route kept")==(scenario==7)&&log_count("ROUTE_DISCONNECTED")==republished);
+        CHECK(ready_waits==(kept?4u:2u)&&node_creates==1+republished&&node_removes==1+republished);
         CHECK(bind_writes==1u+(unsigned)(scenario==17||scenario==19)+shared);
         if(shared)CHECK(!strcmp(last_bind,scenario==22||scenario==23?"2-1.1.3:1.0":"2-1.2.3:1.0"));
         CHECK(hub_waits==(scenario==22?1u:scenario==23?2u:0u)&&unload_refused==(scenario==23));
@@ -1061,14 +1083,14 @@ static void native_lifecycle_tests(void) {
         CHECK(native_pause_waits==(scenario==3||scenario==8||scenario==15||scenario==16||scenario==17||(scenario>=21&&scenario<=23)));
         CHECK(!find(NODE)&&!find(RUN "/bridge.pid")&&!find(MODULE));
         const char *reason=scenario>=4&&scenario<=6?"TERMINATED_NATIVE_END_OR_IDENTITY_CHANGE":
-            scenario==7?"TERMINATED_PROCESS_SET_CHANGE":"TERMINATED_STOP_MARKER";
+            "TERMINATED_STOP_MARKER";
         CHECK(!strcmp(status_terminal,reason));
         if(scenario==25)CHECK(log_count("SKIPPED_GUEST_PARTITION sdd2 UNSUPPORTED_MUSIC_MOUNT")==1&&log_count("READY_CH3_CH4")==1);
         CHECK(strstr((char *)find(RUN "/status.json")->bytes,reason)!=NULL);
         for(unsigned i=3;i<128;i++)CHECK(!fds[i].used);
     }
     fault=0;lifecycle_port=1;
-    puts("PASS real main/run_bridge: boot cable + empty decks publishes; delayed decks retry; playing/invalid wait; loading keeps route; process/engine/range restart terminates; cable moved to the other port, settling replug and RETRY after a failed bind recover; cable and guest stick on one hub publish from boot, after a direct cable and from behind the music hub");
+    puts("PASS real main/run_bridge: boot cable + empty decks publishes; delayed decks retry; playing/invalid wait; loading keeps route; player/engine/range restart terminates; a second player, a program being started or one failed read does not; cable moved to the other port, settling replug and RETRY after a failed bind recover; cable and guest stick on one hub publish from boot, after a direct cable and from behind the music hub");
 }
 
 int main(void) {

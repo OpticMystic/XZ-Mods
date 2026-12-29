@@ -119,7 +119,8 @@ static int ram_path(const char *path)
         !strncmp(path, "/dev/shm/", 9) && statfs(path, &fs) == 0 && fs.f_type == 0x01021994;
 }
 
-static unsigned long long start_time(pid_t pid)
+/* One numeric field of /proc/PID/stat, counted as in proc(5); 0 when the process has gone. */
+static unsigned long long stat_field(pid_t pid, int wanted)
 {
     char path[64], data[2048];
     snprintf(path, sizeof(path), "/proc/%d/stat", pid);
@@ -127,7 +128,7 @@ static unsigned long long start_time(pid_t pid)
     char *p = strrchr(data, ')');
     if (!p || p[1] != ' ') return 0;
     p += 2;
-    for (int field = 3; field < 22; field++) {
+    for (int field = 3; field < wanted; field++) {
         p = strchr(p, ' ');
         if (!p) return 0;
         p++;
@@ -135,12 +136,16 @@ static unsigned long long start_time(pid_t pid)
     return strtoull(p, NULL, 10);
 }
 
+static unsigned long long start_time(pid_t pid)
+{
+    return stat_field(pid, 22);
+}
+
 static int process_set(pid_t pid)
 {
     DIR *dir = opendir("/proc");
     if (!dir) return 0;
     struct dirent *entry;
-    unsigned found = 0;
     int ok = 1;
     while ((entry = readdir(dir))) {
         unsigned long other;
@@ -149,11 +154,29 @@ static int process_set(pid_t pid)
         snprintf(path, sizeof(path), "/proc/%lu/comm", other);
         if (text_file(path, comm, sizeof(comm)) < 0) continue;
         if (!strcmp(comm, "app")) ok = 0;
-        if (!strcmp(comm, "rbp")) { found++; if (other != (unsigned long)pid) ok = 0; }
+        if (strcmp(comm, "rbp") || other == (unsigned long)pid) continue;
+        /* The player starts programs, and each carries its name until it runs one: with a full memory and a busy
+         * drive for longer than any wait here. A child of the player is never a second player. */
+        unsigned long long parent = stat_field((pid_t)other, 4);
+        if (parent && parent != (unsigned long long)pid) ok = 0;
     }
     closedir(dir);
-    return ok && found == 1;
+    return ok; /* whether the player itself runs is native_alive's question: its main thread may change its name */
 }
+
+/* A set that is wrong for one read is read again; only one that stays wrong for over half a second counts. */
+static int debounce_wait(int milliseconds);
+static int process_set_settled(pid_t pid)
+{
+    for (unsigned i = 0; i < 3; i++) {
+        if (process_set(pid)) return 1;
+        if (i < 2 && !debounce_wait(300)) return 0;
+    }
+    return 0;
+}
+
+/* A check that ends the route for good must not hang on one read that went wrong. */
+#define SETTLED(check) ((check) || (debounce_wait(300) && ((check) || (debounce_wait(300) && (check)))))
 
 /* Process-local, immutable boot/media ownership; never persisted or caller supplied. */
 enum binding_state { BINDING_NEW, BINDING_ACTIVE, BINDING_RETIRED };
@@ -628,7 +651,7 @@ static enum admission_result binding_admit(struct binding *binding, struct nativ
     struct observation second;
     enum admission_result result = ADMIT_FATAL;
     const char *reason = "FATAL_PROCESS_SET_CHANGE";
-    if (native && !process_set(native->pid)) goto done;
+    if (native && !process_set_settled(native->pid)) goto done;
     reason = "WAIT_NATIVE_PAUSED"; result = ADMIT_WAIT;
     if (native && !native_stopped(native)) goto done;
     result = observe_music(&candidate.identity, &candidate.volume_fd, &candidate.block_fd, &reason, candidate.media_index, candidate.scope);
@@ -638,7 +661,7 @@ static enum admission_result binding_admit(struct binding *binding, struct nativ
     reason = "RACE_MUSIC_CAPTURE"; result = ADMIT_RACE;
     if (memcmp(&candidate.identity, &second, sizeof(second))) goto done;
     reason = "FATAL_PROCESS_SET_CHANGE"; result = ADMIT_FATAL;
-    if (native && !process_set(native->pid)) goto done;
+    if (native && !process_set_settled(native->pid)) goto done;
     reason = "WAIT_NATIVE_PAUSED"; result = ADMIT_WAIT;
     if (native && !native_stopped(native)) goto done;
     candidate.state = BINDING_ACTIVE;
@@ -683,7 +706,7 @@ static int qualify_native(struct native *native, pid_t pid)
     native->memory = -1;
     native->engine = native->begin = native->count = 0;
     native->start = start_time(pid);
-    if (!native->start || !process_set(pid)) return 0;
+    if (!native->start || !process_set_settled(pid)) return 0;
     snprintf(path, sizeof(path), "/proc/%d/exe", pid);
     if (!hash_file(path, RBP_SHA, 0, NULL)) return 0;
     snprintf(path, sizeof(path), "/proc/%d/environ", pid);
@@ -999,25 +1022,17 @@ static int route_binding_check(struct route_binding *binding)
 
 /* The unit (boot and network identity) is fixed for the helper's lifetime; the cable's port is not. Once the route
  * is applied, a replug, a slow enumeration or a move to the other top port is handled by the active loop. */
-static int route_unit_check(struct route_binding *binding)
+static int same_unit(const struct route_binding *binding)
 {
     struct observation unit;
     memset(&unit, 0, sizeof(unit));
-    if (binding->state == BINDING_ACTIVE && unit_identity(&unit) &&
-        !memcmp(&unit, &binding->unit, sizeof(unit))) return 1;
-    binding->state = BINDING_RETIRED;
-    return 0;
+    return unit_identity(&unit) && !memcmp(&unit, &binding->unit, sizeof(unit));
 }
 
-/* The firmware's own short-lived children carry its name until they exec, so one extra "rbp" is not a new
- * application. Only a set that stays wrong for over half a second ends the helper. */
-static int debounce_wait(int milliseconds);
-static int process_set_settled(pid_t pid)
+static int route_unit_check(struct route_binding *binding)
 {
-    for (unsigned i = 0; i < 3; i++) {
-        if (process_set(pid)) return 1;
-        if (i < 2 && !debounce_wait(300)) return 0;
-    }
+    if (binding->state == BINDING_ACTIVE && SETTLED(same_unit(binding))) return 1;
+    binding->state = BINDING_RETIRED;
     return 0;
 }
 
@@ -1039,8 +1054,8 @@ static int retry_requested(void)
 static enum admission_result route_binding_admit(struct route_binding *binding, struct native *native)
 {
     if (binding->state != BINDING_NEW) { binding->reason = "FATAL_BINDING_NOT_NEW"; return ADMIT_FATAL; }
-    binding->reason = "FATAL_PROCESS_SET_CHANGE";
-    if (!process_set(native->pid)) return ADMIT_FATAL;
+    binding->reason = "WAIT_SINGLE_PLAYER";
+    if (!process_set_settled(native->pid)) return ADMIT_WAIT;
     binding->reason = "WAIT_NATIVE_PAUSED";
     if (!native_stopped(native)) return ADMIT_WAIT;
     struct route_binding candidate = {0};
@@ -1061,8 +1076,8 @@ static enum admission_result route_binding_admit(struct route_binding *binding, 
     if (!music_inventory(route_music_port(candidate.loopback_port), &candidate.reason)) {
         binding->reason = candidate.reason; return ADMIT_UNSUPPORTED;
     }
-    binding->reason = "FATAL_PROCESS_SET_CHANGE";
-    if (!process_set(native->pid)) return ADMIT_FATAL;
+    binding->reason = "WAIT_SINGLE_PLAYER";
+    if (!process_set_settled(native->pid)) return ADMIT_WAIT;
     binding->reason = "WAIT_NATIVE_PAUSED";
     if (!native_stopped(native)) return ADMIT_WAIT;
     candidate.state = BINDING_ACTIVE;
@@ -1136,9 +1151,8 @@ static int service_port_hub(struct native *native, struct route_binding *binding
     if (!scan_music_hub(&fresh, top) || memcmp(&music, &fresh, sizeof(music))) {
         *reason = "WAIT_MUSIC_HUB"; return 1;
     }
-    if (!native_alive(native) || !process_set_settled(native->pid) || !route_unit_check(binding)) {
-        *reason = "TERMINATED_ROUTE_IDENTITY"; return 0;
-    }
+    if (!native_alive(native) || !route_unit_check(binding)) { *reason = "TERMINATED_ROUTE_IDENTITY"; return 0; }
+    if (!process_set_settled(native->pid)) { *reason = "WAIT_SINGLE_PLAYER"; return 1; }
     struct device loopback;
     if (scan_device(&loopback, loopback_port)) { *reason = "WAIT_MUSIC_HUB"; return 1; }
     if (!native_stopped(native)) { *reason = "WAIT_MUSIC_HUB_PAUSED"; return 1; }
@@ -1356,7 +1370,7 @@ static int run_bridge(struct native *native, const char *module, struct route_bi
     const char *refusal = access(MODULE, F_OK) == 0 ? "TERMINATED_FOREIGN_MODULE" :
         access(NODE, F_OK) == 0 ? "TERMINATED_FOREIGN_NODE" :
         access(RUN "/stop", F_OK) == 0 ? "TERMINATED_STOP_MARKER" :
-        !process_set(native->pid) ? "TERMINATED_PROCESS_SET_CHANGE" : NULL;
+        !process_set_settled(native->pid) ? "TERMINATED_PROCESS_SET_CHANGE" : NULL;
     if (refusal) {
         state_log(refusal);
         state_log("STOPPED_WITH_ERROR");
@@ -1387,13 +1401,13 @@ static int run_bridge(struct native *native, const char *module, struct route_bi
     struct route route = {0};
     struct music_hub music_attempt[2];
     memset(music_attempt, 0, sizeof(music_attempt));
-    int rearm = 0;
+    int rearm = 0, second_player = 0;
 admission:
     for (;;) {
         if (stopping) { reason = "TERMINATED_SIGNAL"; goto done; }
         if (access(RUN "/stop", F_OK) == 0) { reason = "TERMINATED_STOP_MARKER"; goto done; }
-        if (!native_alive(native)) { reason = "TERMINATED_NATIVE_END_OR_IDENTITY_CHANGE"; goto done; }
-        if (!process_set_settled(native->pid)) { reason = "TERMINATED_PROCESS_SET_CHANGE"; failed = 1; goto done; }
+        if (!SETTLED(native_alive(native))) { reason = "TERMINATED_NATIVE_END_OR_IDENTITY_CHANGE"; goto done; }
+        if (!process_set_settled(native->pid)) { state_log("WAIT_SINGLE_PLAYER"); event_wait(events, 300); continue; }
         (void)retry_requested(); /* every pass of this loop is already a fresh check */
         if (!native_decks_ready(native)) { state_log("WAIT_NATIVE_DECKS"); event_wait(events, 500); continue; }
         if (binding->state == BINDING_NEW) {
@@ -1439,8 +1453,14 @@ admission:
     if (!command("/sbin/insmod", module, "apply=1", "adopt_existing=1", port_option, "music_hubs=1")) { reason = "TERMINATED_APPLY_LOAD_FAILURE"; failed = 1; goto done; }
     loaded = 1;
     state_log("WAIT_LOOPBACK");
-    while (!stopping && native_alive(native) && access(RUN "/stop", F_OK) != 0) {
-        if (!process_set_settled(native->pid)) { reason = "TERMINATED_PROCESS_SET_CHANGE"; failed = 1; break; }
+    while (!stopping && access(RUN "/stop", F_OK) != 0 && SETTLED(native_alive(native))) {
+        /* The player this route was made for still runs. Another one is no reason to silence decks 3 and 4 in the
+         * middle of a mix; it only holds back a route that is not up yet. */
+        if (!process_set_settled(native->pid)) {
+            if (!route.published.number) { state_log("WAIT_SINGLE_PLAYER"); event_wait(events, 300); continue; }
+            if (!second_player) log_line("SECOND_PLAYER_SEEN; route kept");
+            second_player = 1;
+        } else second_player = 0;
         if (!route_unit_check(binding)) { reason = "TERMINATED_ROUTE_IDENTITY"; failed = 1; break; }
         if (retry_requested()) {
             /* RETRY: try a failed bind again without a replug. Every bind guard below still runs. */
@@ -1456,7 +1476,7 @@ admission:
         if (loopback_present()) rearm = 0;
         else if (cable_needs_hub(loopback_port)) rearm = 1;
         struct device device;
-        if (scan_device(&device, loopback_port)) {
+        if (route.published.number ? !SETTLED(!scan_device(&device, loopback_port)) : scan_device(&device, loopback_port)) {
             /* A replug still enumerating, or the cable moved to the other top port. Neither ends the helper. */
             if (route.published.number) {
                 if (!remove_node(&route)) { reason = "TERMINATED_NODE_REMOVE_FAILURE"; failed = 1; break; }
@@ -1491,7 +1511,7 @@ admission:
             struct device fresh;
             if (scan_device(&fresh, loopback_port) || !same_hub(&fresh, &device)) continue;
             if (!native_alive(native)) { reason = "TERMINATED_NATIVE_END_OR_IDENTITY_CHANGE"; failed = 1; break; }
-            if (!process_set_settled(native->pid)) { reason = "TERMINATED_PROCESS_SET_CHANGE"; failed = 1; break; }
+            if (!process_set_settled(native->pid)) { state_log("WAIT_SINGLE_PLAYER"); event_wait(events, 300); continue; }
             if (!native_stopped(native)) { state_log("WAIT_NATIVE_PAUSED"); event_wait(events, 300); continue; }
             if (!route_unit_check(binding)) { reason = "TERMINATED_ROUTE_IDENTITY"; failed = 1; break; }
             if (!music_inventory(route_music_port(loopback_port), &binding->reason)) {
