@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import tempfile
 
 from . import cache, overcue_writer as writer
@@ -64,6 +65,47 @@ def find(usb_root, file_path):
     """The index entry of a track's set, or None."""
     index = read_index(cache._safe_path(Path(usb_root) / FOLDER))[0]
     return next((entry for entry in entries(index) if entry.get('file_path') == file_path), None)
+
+
+def files_current(root, entry):
+    """Bounded metadata-only reuse check. Payload corruption is checked by the player when a page is decoded."""
+    frames, bundle = entry.get('frames'), entry.get('bundle')
+    if (type(frames) is not int or not 0 < frames <= writer.MAX_FRAMES or entry.get('sample_rate') != RATE
+            or entry.get('page_bytes') != writer.PAGE_BYTES or not isinstance(bundle, str)
+            or not writer.BUNDLE.fullmatch(bundle)):
+        return False
+    try:
+        folder = cache._safe_path(Path(root) / FOLDER / bundle)
+        for stem in STEMS:
+            expected = entry.get(INDEX_KEYS[stem] + '_page_table_sha256')
+            pcm = entry.get(INDEX_KEYS[stem] + '_sha256')
+            if (not isinstance(expected, str) or not SHA256.fullmatch(expected)
+                    or not isinstance(pcm, str) or not SHA256.fullmatch(pcm)):
+                return False
+            with cache._regular(folder / stem_file(stem)).open('rb') as source:
+                size = source.seek(0, 2); source.seek(0)
+                header = source.read(24)
+                if len(header) != 24 or header[:8] != b'OVPGZ004':
+                    return False
+                page_bytes, count, total = struct.unpack('>IIQ', header[8:])
+                if (page_bytes != writer.PAGE_BYTES or total != frames * 4 or not 0 < count <= writer.MAX_PAGES
+                        or count != -(-total // page_bytes)):
+                    return False
+                table = source.read(48 * count)
+                if len(table) != 48 * count or hashlib.sha256(header + table).hexdigest() != expected:
+                    return False
+                end = 24 + len(table)
+                for page in range(count):
+                    offset, stored, expanded = struct.unpack_from('>QII', table, page * 48)
+                    if (offset != end or expanded != min(page_bytes, total - page * page_bytes)
+                            or not 0 < stored <= expanded + 65536 or stored > size - end):
+                        return False
+                    end += stored
+                if end != size:
+                    return False
+        return True
+    except (OSError, ValueError):
+        return False
 
 
 def _rendered(folder):
