@@ -138,6 +138,8 @@ Ready to write, with the games list open and games ticked. Under the list, a lin
 
 Games are off unless you add them. A fresh USB gets no games, and the checklist lists none, until you press **Add free games** and tick the ones you want. Doom shareware, Chex Quest and Freedoom Phase 2 are free downloads that the app checks and copies to `VJTOOLS\Games` on the USB. Beat Arcade, Wave Rider, Rhythm Lab and Static Surfer are built into the loader. They start once a free game is on the USB. An update keeps the games the USB already has and adds none on its own. Under the checklist, **Eject the USB when writing finishes** ejects it for you so you can take it straight to the XZ.
 
+**Restart a running XZ on plug-in** is off unless you tick it, and you choose it again for every write. Off, an XZ that is already on keeps playing when you plug this USB in, and XZ Mods starts the next time you switch the player on. On, the XZ restarts its player software as soon as it has read the USB, and the music stops. Leave it off for a USB you plug in during a set.
+
 Press **Write to USB** in the bar under the checklist. If a newer build needs a setting changed on the USB, the app first asks in **Adjust USB settings for this version**. It saves a copy of the settings file first and puts it back if the loader write fails.
 
 ```figure app:install-done XZ Mods app · Install XZ Mods

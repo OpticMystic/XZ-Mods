@@ -32,11 +32,27 @@ OverCue's default is 96 kHz. These stems still play, but the XZ has to convert t
 
 The 44.1 kHz FLAC option is in OverCue Desktop 2.2.10 and later on Mac and 2.2.11 and later on Windows. Since 2.2.34, OverCue labels these options by player model, so look for the one that makes 44.1 kHz FLAC stems.
 
+### Stems you already have
+
+Stems you prepared earlier keep playing, and you do not have to prepare them again for the XZ. A three-stem set is seven files a track when the XZ Mods app or an older OverCue Desktop made it: the three stems, three pairs of them and the full mix. OverCue Desktop 2.2.26 and later makes four files, without the pairs. The XZ plays both the same way on all four decks, with the same buttons and pads. The seven files only take more space.
+
+One USB can hold both kinds, and [four-stem sets](#four-stem-sets) beside them.
+
 ### Four-stem sets
 
 A four-stem set splits a track into **VOCALS**, **HARMONICS**, **BASS** and **DRUMS**. The four parts add up to your track exactly, so nothing is lost while they all play at 100 %, and each has its own level from 0 to 100 %. On the USB a set takes about half the space of the three-stem sets the app makes.
 
-A command in the app's source code makes them for a playlist or for single tracks. The app's own Stems page makes three-stem sets. The sets work with every format the app reads: WAV, AIFF, FLAC, MP3 and AAC (M4A).
+The app's own Stems page makes three-stem sets. For now four-stem sets come from a command in the app's source code. On an Apple silicon Mac:
+
+1. Set up the stem engine on the app's [Stems page](desktop-app#set-up-the-stem-engine). The command uses the same engine.
+2. Get the [source code](https://github.com/OpticMystic/XZ-Mods), open Terminal in its folder `source/xdj-xz-toolkit` and run `python3 -m pip install cryptography pycdlib` once.
+3. Plug in the USB with your exported music. `python3 -m builder.raw4 --usb "/Volumes/MY USB" --playlists` lists its playlists. Put your USB's name in place of `MY USB`.
+4. Run `python3 -m builder.raw4 --usb "/Volumes/MY USB" --playlist "Friday"` to prepare every track of a playlist. For one track, give its file in the USB's `Contents` folder instead: `python3 -m builder.raw4 "/Volumes/MY USB/Contents/Artist/Track.flac"`.
+5. Eject the USB, plug it into the XZ and load the track as usual.
+
+On Windows the command also needs `--resources` and `--data`, the folders of the installed app and of its data. `python -m builder.raw4 --help` lists every option.
+
+Every format the app reads works: WAV, AIFF, FLAC, MP3 and AAC (M4A). A track that already has its four-stem set is left as it is.
 
 - A four-stem set lies beside a track's three-stem set and does not change it. The XZ plays the four-stem set of a track that has both.
 - Players running OverCue do not read four-stem sets. Keep the three-stem set for a USB you also play there.
@@ -46,7 +62,7 @@ A command in the app's source code makes them for a playlist or for single track
 
 ### Stems are held in memory
 
-When you load a track with prepared stems, the player copies its stems into its memory. While the track plays, its stems no longer read the USB, so mute, solo, beat jumps and loops act at once. The track itself loads in a few seconds, as it does with stems off. With 44.1 kHz stems, the stems are ready about 15 seconds after the load with two decks playing, and about 20 seconds with four. Until then the stem buttons say so (see [Stem readiness](#stem-readiness)), and the deck plays the normal track. If you mute a stem and jump to a part whose stems are not in memory yet, the muted stem stays silent, on all four decks. With a stem fully muted, the whole deck is quiet until that part has loaded.
+When you load a track with prepared stems, the player copies its stems into its memory. While the track plays, its stems no longer read the USB, so mute, solo, beat jumps and loops act at once. The track itself loads in a few seconds, as it does with stems off. With 44.1 kHz stems, the stems are ready about 15 seconds after the load with two decks playing, and about 20 seconds with four. Until then the stem buttons say so (see [Stem readiness](#stem-readiness)), and the deck plays the normal track.
 
 If one stem goes silent for a moment at the same place in a track every time, the USB stored that part of the stem wrong. The other stems play on. Prepare the track again, and replace the USB if it happens with more tracks.
 
@@ -55,6 +71,20 @@ The four decks share the memory for stems. When it cannot hold every track's ste
 On deck 3 or 4 the stems line up with the track while it loads, so a stem you mute before you press [[PLAY/PAUSE]] stays silent from the first beat.
 
 If you press **USB STOP** for the stick a deck plays from, stems whose whole track is already in memory keep working. Otherwise that deck's stems end and it plays the normal track.
+
+### Right after a big jump
+
+A hot cue, a long beat jump or a search can land in a part of the track whose stems are not in memory yet. What you hear until they are there depends on the levels you set:
+
+| Your stems | Until the new part is ready |
+|---|---|
+| All playing at 100 % | The normal track. You hear no difference |
+| One turned down | The whole deck, as quiet as the stem you turned down most |
+| One muted | The whole deck is silent, so the muted stem stays silent too |
+
+The player loads the part you jumped to before anything else, so this is usually a fraction of a second. It can take longer just after a load, or while the USB is busy with other decks. The first seconds at every hot cue are loaded early, so jumps to your hot cues are the safest. If you would rather hear the whole track than silence, tap **BYPASS** before the jump and tap it again after it.
+
+This is the same on all four decks. [Live stems](#live-stems-from-a-computer) play the normal track there instead.
 
 ## Live stems from a computer
 
@@ -84,7 +114,7 @@ The STEMS page with USB stems on. The first layout, BY THE CUES, needs MODERN. B
 4 @ 400,245 Stem buttons on screen | Where the stem buttons sit on the play screen. The outlined tile is the current layout.
 5 @ 328,316 STEM COLOURS | The colour of each stem. See [Stem colours](#stem-colours).
 6 @ 725,425 WORKS ON | The decks the highlighted setting applies to.
-7 @ 300,382 LIVE STEMS | Experimental, on by default. Stems that a computer on the Link prepares while the track is loaded. See [Live stems from a computer](#live-stems-from-a-computer).
+7 @ 300,382 LIVE STEMS | Experimental, on by default; switched off in this picture. Stems that a computer on the Link prepares while the track is loaded. See [Live stems from a computer](#live-stems-from-a-computer).
 ```
 
 ## Stem buttons on the play screen
@@ -101,7 +131,7 @@ Each deck gets three stem buttons and **BYPASS**, and a fourth button, **BASS**,
 
 ```figure modern:stems-bypass-below-full PLAY · STEMS {modern}
 BELOW / FULL rows. Deck 1 plays its stems with INST muted. Deck 2 is bypassed and plays the whole track.
-1 @ 708,40 STEMS | Lit blue while stems are on. Tap to step to the next layout. The marks under the label show which one is current. In 4 DECKS it shows or hides the stem buttons.
+1 @ 708,40 STEMS | Lit blue while stems are on. Tap to step to the next layout. The marks under the label show which one is current. In 4 DECKS it steps through one panel, a row on each waveform, and hidden.
 2 @ 240,90 DRUMS | Tap to mute. Slide sideways to set the level. The fill and the percentage show it.
 3 @ 395,90 VOCAL | The vocals stem.
 4 @ 595,90 INST | Muted. It goes dark and keeps its level in the label.
@@ -151,9 +181,9 @@ modern:stems-four-below-half The same on half rows
 ```
 
 ```gallery {modern}
-modern:stems-fader-mid-drag Sliding deck 1's DRUMS down to 35 %
+modern:stems-fader-mid-drag Sliding deck 1's DRUMS down to 36 %
 modern:stems-muted-vs-playing Deck 2 with DRUMS and VOCAL muted beside deck 1 playing all three
-modern:play-stems-on Stems on with the stem buttons beside the hot cues
+modern:play-stems-on STEMS is lit because stems are on. No deck has reported its stems yet, so no buttons show
 modern:play-stems-muted STEMS waveform with stems muted on both decks
 modern:r5-play-stems-slip-traffic VOCAL muted on deck 2
 modern:r5-play-stems-muted-green-key Two stems muted on deck 2, with stem colours of the DJ's own choice
@@ -171,11 +201,11 @@ In a 4 DECKS view the four waveforms stand directly on top of each other, so you
 
 ```figure modern:play-4deck-four-stems-tab-3 PLAY · 4 DECKS stem panel {modern}
 Decks 1, 3 and 4 have four stems, deck 2 has three. The panel shows deck 3, with VOCAL and BASS muted.
-1 @ 116,307 Deck tabs | D1 to D4 choose whose stems the panel shows. They stand in the order of the waveforms: 1 2 3 4, or 3 1 2 4 in mixer order. A red line means a stem is muted on that deck.
-2 @ 253,307 Stem | Tap to mute. Slide sideways to set the level from 0 to 100 %.
-3 @ 389,307 Level | The fill and the percentage show it.
-4 @ 765,307 BYPASS | Plays the original track over the stems.
-5 @ 30,206 Dots | Every deck's stems at a glance: V, I, B and D. A dot is filled as far as the level, and grey while the stem is muted.
+1 @ 116,281 Deck tabs | D1 to D4 choose whose stems the panel shows. They stand in the order of the waveforms: 1 2 3 4, or 3 1 2 4 in mixer order. A red line means a stem is muted on that deck.
+2 @ 253,281 Stem | Tap to mute. Slide sideways to set the level from 0 to 100 %.
+3 @ 432,281 Level | The fill and the percentage show it.
+4 @ 765,281 BYP | BYPASS. Plays the original track over the stems.
+5 @ 72,83 Dots | Every deck's stems at a glance: V, I, B and D. A dot is filled as far as the level, and grey while the stem is muted.
 ```
 
 The panel follows the deck you have active. A tab shows another deck and changes nothing else. When you make another deck active, the panel follows again.
