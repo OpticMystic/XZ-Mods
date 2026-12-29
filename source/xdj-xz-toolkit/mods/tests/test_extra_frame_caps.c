@@ -62,6 +62,7 @@ uint32_t xz_extra_decks_control_revision(void){return sample.control_revision;}
 void xz_shell_model_set_input(struct xz_shell_model_storage *s,int d,const struct xz_shell_deck *i,unsigned kind){(void)s;(void)d;(void)i;(void)kind;}
 void xz_shell_model_set_wave(struct xz_shell_model_storage *s,int d,const struct xz_shell_column *a,size_t n,uint32_t span,const struct xz_shell_column *b,size_t bn,uint32_t bs){(void)s;(void)d;(void)a;(void)n;(void)span;(void)b;(void)bn;(void)bs;}
 void xz_shell_model_set_stems(struct xz_shell_model_storage *s,int d,const struct xz_shell_column *a,size_t n,uint32_t span){(void)s;(void)d;(void)a;(void)n;(void)span;}
+void xz_shell_model_set_grid(struct xz_shell_model_storage *s,int d,const struct xz_shell_beat *g,uint32_t n){(void)s;(void)d;(void)g;(void)n;}
 void xz_shell_model_set_stems_partial(struct xz_shell_model_storage *s,int d,const struct xz_shell_column *a,const uint8_t *v,size_t n,uint32_t span){(void)s;(void)d;(void)a;(void)v;(void)n;(void)span;}
 unsigned xz_shell_model_refresh(struct xz_shell_model *m,struct xz_shell_model_storage *s,xz_shell_read_fn r,uint32_t at){
  (void)s;(void)r;memset(m,0,sizeof *m);m->clock_ms=at;

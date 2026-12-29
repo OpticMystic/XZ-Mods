@@ -40,6 +40,7 @@
 #pragma weak xz_ram_extra_status
 #pragma weak xz_ram_extra_command
 #pragma weak xz_xp_set_ram_service
+#pragma weak xz_xp_set_start_remain
 #pragma weak xz_xp_set_stem_service
 #pragma weak xz_extra_stems_service
 #pragma weak xz_extra_stems_start
@@ -1109,7 +1110,7 @@ int xz_extra_decks_start(void) {
                          1, 1}; /* VINYL mode and QUANTIZE on at start, as the stock decks */
  struct xz_xp_players *p = xz_xp_create(&env);
  if (!p) return -1;
- xz_xp_set_start_remain(p, 1); /* TIME MODE = REMAIN on at start, matching stock decks 1/2 */
+ if(xz_xp_set_start_remain)xz_xp_set_start_remain(p, 1); /* TIME MODE = REMAIN on at start, matching stock decks 1/2 */
  if(xz_ram_extra_create&&xz_ram_extra_player_service&&xz_xp_set_ram_service){
   struct xz_ram_extra *service=xz_ram_extra_create(NULL,ram_route,ram_generation);
   if(service){
