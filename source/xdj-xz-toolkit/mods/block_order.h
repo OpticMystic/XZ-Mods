@@ -47,6 +47,9 @@ int xz_block_ring_turn(struct xz_block_ring *, uint32_t block, uint32_t played, 
 int xz_block_ring_known(int file, unsigned periods);
 /* The place of a known stream among at most 8, or -1. */
 int xz_block_ring_place(int file);
+/* The address of a function in a library the player has loaded, as that library itself has it; NULL when it is not loaded, has no
+ * such function, or the address lies in the player (its own stub for it, which leads back to whoever changed the import). */
+void *xz_block_ring_library(const char *library, const char *name, uintptr_t player, uintptr_t player_end);
 /* Before the player opens its streams: 0 they will be opened with the long ring, 1 switched off, -1 not this firmware or library. */
 int xz_block_ring_start(void);
 /* 0 when the player's call for the number of periods is the known one. */
