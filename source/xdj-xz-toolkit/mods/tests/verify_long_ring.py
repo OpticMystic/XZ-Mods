@@ -74,6 +74,6 @@ with tempfile.TemporaryDirectory(prefix='xz-long-ring-bind-') as folder:
 runtime = (root / 'runtime.c').read_text(encoding='utf-8')
 assert runtime.index('xz_block_ring_start()') < runtime.index('xz_kernel_guard_start()'), 'the constructor starts it'
 for part in ('if (!access(XZ_BLOCK_LONG_OFF, F_OK)) return 1;', 'library_forward(pcm, XZ_BLOCK_LEAD * frames)', 'library_forward(pcm, frames) != (long)frames',
-             '(periods || !long_ring)', 'xz_block_ring_library(LIBRARY, "snd_pcm_writei", PLAYER, PLAYER_END)', '*periods = xz_block_ring_periods(asked, 0);'):
+             '(periods || !long_ring)', 'xz_block_ring_library(LIBRARY, "snd_pcm_writei", PLAYER, PLAYER_END)', '*periods = xz_block_ring_periods(*periods, 0);'):
     assert texts['block_order.c'].count(part) == 1, part
 print('PASS started before the streams are opened')
