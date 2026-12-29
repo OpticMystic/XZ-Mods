@@ -35,6 +35,7 @@ void xz_oc_hold_over(struct xz_oc_file *f) { (void)f; }
 uint32_t xz_oc_hold_need(const struct xz_oc_file *f) { (void)f; return 0; }
 uint32_t xz_oc_hold_have(const struct xz_oc_file *f) { (void)f; return 0; }
 int xz_oc_hold_whole(const struct xz_oc_file *f) { (void)f; return 0; }
+int xz_oc_hold_has(const struct xz_oc_file *f, int64_t first, size_t frames) { (void)f; (void)first; (void)frames; return 0; }
 struct xz_oc_file *xz_oc_mix_file(struct xz_oc_assets *a, unsigned m) { return m == 1 ? &a->role[0] : m == 2 ? &a->role[1] : m == 4 ? &a->role[2] : NULL; }
 void xz_oc_ask(struct xz_oc_file *f,int64_t first,size_t n){(void)f;(void)first;(void)n;}
 int xz_oc_read(struct xz_oc_file *f, int64_t first, size_t n, int16_t *out) {

@@ -12,6 +12,7 @@
      keep SOURCE                      the stems a mix needs are held in memory, packed, in the deck's own extents, and given back
      room                             what two and four decks are granted, and how much of it packed stems may have
      leave SOURCE                     a jump is noticed in the middle of a chunk
+     quick SOURCE                     with the stems in memory, the first chunk after a jump is the one under the playhead
      wait SOURCE                      each time a deck is heard without stems the log says where the time went
      bench SECONDS EVERY_S:deck12|deck34:TRACK...   up to four decks play and jump; how long their stems are away
                                       (STICK_MBS, 10; PAGE_MS, 12; LOAD_MBS, other use of the stick; NO_ASK=1; MEMORY_MIB, for `keep`; SKIP_S; CALM_S) */
@@ -681,6 +682,43 @@ static void wait_line(const char *source) {
 #undef PLAY
     puts("PASS a wait after a jump is one line that says where it went, and a jump that is not heard is none");
 }
+/* ---- quick ---- */
+/* The stems of the mix are in memory, and the chunks the deck builds at leisure are slow (every stem, a page 110 ms, two
+   cores): a jump to a part that is not built begins with the chunk the playhead stands in, not with one further on, and the
+   stems are back in about the time of one page. Aimed by the slow chunks they came when the playhead reached the next chunk
+   but one. Each jump lands 2000 frames into a chunk, 0.33 s before its end. */
+static void quick(const char *source) {
+    keep_least = 2;
+    static struct deck d; d = (struct deck){.path = source, .owned = 1}; open_deck(&d); int64_t at = 44100 * 2; xz_oc_stream_position(d.s, (int32_t)at);
+    const unsigned mute = 2;
+    const struct xz_oc_file *file = &d.s->assets.role[mute]; const struct xz_oc_page *last = file->pages + file->page_count - 1;
+    const uint32_t pieces = (uint32_t)((last->offset + last->compressed + XZ_OC_KEEP_PIECE - 1) / XZ_OC_KEEP_PIECE);
+    const double began = now_s();
+    while (kept_now(&d, mute) < pieces) { hold_still(&d, &at, .25); __atomic_store_n(&any_out_ms, 0, __ATOMIC_RELAXED); assert(now_s() - began < 40); }
+    __atomic_store_n(&slow, 1, __ATOMIC_RELEASE);
+    hold_still(&d, &at, 4); /* chunks at leisure, on the slow cores: that is the figure the aim went by */
+    unsigned jumps = 0; long worst = 0;
+    for (unsigned turn = 0; turn < 6; turn++) {
+        int64_t to = 0;
+        for (int64_t c = (int64_t)(d.frames / XZ_OC_FLAT_CHUNK) - 12; c > 4 && !to; c--) {
+            const int64_t frame = c * XZ_OC_FLAT_CHUNK + 2000;
+            if (!lead_ms(d.s, frame) && !lead_ms(d.s, frame + XZ_OC_FLAT_CHUNK) && !lead_ms(d.s, frame + 2 * XZ_OC_FLAT_CHUNK)) to = frame;
+        }
+        if (!to) break;
+        pthread_mutex_lock(&said_lock); const unsigned before = saids; pthread_mutex_unlock(&said_lock);
+        at = to; jumps++; int back = 0; unsigned blocks = 0;
+        for (; blocks < 400 && !back; blocks++) { hold_still(&d, &at, 512. / 44100); back = lead_ms(d.s, at) > 0; }
+        hold_still(&d, &at, 1.5);
+        pthread_mutex_lock(&said_lock); char line[240]; snprintf(line, sizeof line, "%s", saids > before ? said[before & 7u] : ""); pthread_mutex_unlock(&said_lock);
+        const long away = (long)blocks * 512 * 1000 / 44100;
+        printf("  jump %u: stems after %ld ms: %s\n", jumps, away, line);
+        assert(back && line[0] && field(line, "aimed_ms", 10) == 0 && field(line, "stick_kib", 10) == 0);
+        if (away > worst) worst = away;
+    }
+    assert(jumps >= 3 && worst < 300);
+    xz_oc_stream_close(d.s); free(d.pcm);
+    puts("PASS after a jump the chunk under the playhead is built first when it can be there in time");
+}
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0); assert(argc > 1);
     if (getenv("STICK_MBS")) stick_mbs = atof(getenv("STICK_MBS"));
@@ -702,6 +740,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "leave")) leave(argv[2]);
     else if (!strcmp(argv[1], "keep")) keep(argv[2]);
     else if (!strcmp(argv[1], "room")) room();
+    else if (!strcmp(argv[1], "quick")) quick(argv[2]);
     else if (!strcmp(argv[1], "wait")) wait_line(argv[2]);
     else { assert(!strcmp(argv[1], "bench")); bench(argc, argv); }
     return 0;
