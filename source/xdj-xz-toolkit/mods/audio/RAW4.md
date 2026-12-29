@@ -55,6 +55,13 @@ While a playing deck has under 12 s built ahead, a FLAC page is held to the chec
 A page whose hash does not match is read once more; if it is still wrong, that stem is silent for the page (0.7 s), the log
 names it, and everything else plays on. After 32 such pages the stems end for the track, as they do when the stick no longer answers.
 
+When a deck reads the track at a rate different from its 44.1 kHz stems, alignment compares both signals in a
+common 8 kHz band. This is a symmetric worker-side FIR, with the edges of each captured run excluded; it never
+filters across gaps in MASTER TEMPO captures. The 0.995 correlation threshold and competing-peak check stay in
+force. This comparison's interpolation loss is not a mixing gain: raw sets keep unity gain. Equal-rate captures
+keep the existing unfiltered comparison. `tests/verify_rate_align.py` checks fractional placement, wrong tracks,
+ambiguity, and optional Cortex-A9 instruction counts.
+
 `overcue_stream.c` treats it as a stream of four singles:
 
 - **Lining up** needs the full mix, which is the sum of the four stems. The offset is then a whole frame and the level one

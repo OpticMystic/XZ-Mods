@@ -52,7 +52,7 @@ The app's own Stems page makes three-stem sets. For now four-stem sets come from
 
 On Windows the command also needs `--resources` and `--data`, the folders of the installed app and of its data. `python -m builder.raw4 --help` lists every option.
 
-Every format the app reads works: WAV, AIFF, FLAC, MP3 and AAC (M4A). A track that already has its four-stem set is left as it is.
+Every format the app reads works: WAV, AIFF, FLAC, MP3 and AAC (M4A). The track can be at 44.1, 48, 88.2 or 96 kHz; the player lines its 44.1 kHz stems up with it on every deck. A track that already has its four-stem set is left as it is.
 
 - A four-stem set lies beside a track's three-stem set and does not change it. The XZ plays the four-stem set of a track that has both.
 - Players running OverCue do not read four-stem sets. Keep the three-stem set for a USB you also play there.
