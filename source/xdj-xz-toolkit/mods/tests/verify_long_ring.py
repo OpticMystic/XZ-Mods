@@ -73,7 +73,7 @@ with tempfile.TemporaryDirectory(prefix='xz-long-ring-bind-') as folder:
 # The unit's half, which no host runs: both imports are changed before the player opens its streams, and the pointer is moved by the library.
 runtime = (root / 'runtime.c').read_text(encoding='utf-8')
 assert runtime.index('xz_block_ring_start()') < runtime.index('xz_kernel_guard_start()'), 'the constructor starts it'
-for part in ('if (!access(XZ_BLOCK_LONG_OFF, F_OK)) return 1;', 'library_forward(pcm, XZ_BLOCK_LEAD * frames)', '(moved = library_forward(pcm, frames)) != (long)frames',
+for part in ('if (!access(XZ_BLOCK_LONG_OFF, F_OK)) return 1;', 'library_forward(pcm, XZ_BLOCK_LEAD * frames)', 'library_forward(pcm, frames) != (long)frames',
              '(periods || !long_ring)', 'xz_block_ring_library(LIBRARY, "snd_pcm_writei", PLAYER, PLAYER_END)', '*periods = xz_block_ring_periods(asked, 0);'):
     assert texts['block_order.c'].count(part) == 1, part
 print('PASS started before the streams are opened')
