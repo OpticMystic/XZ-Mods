@@ -78,13 +78,14 @@ def _rendered(folder):
     return result, {stem: cache._regular(folder / stem_file(stem)) for stem in STEMS}
 
 
-def _verified(folder, pcm, tables, frames, source_sha256):
+def _verified(folder, pcm, tables, frames):
     """A set on the USB that every page of decodes to this audio."""
     with ThreadPoolExecutor(max_workers=len(STEMS)) as pool:
         found = dict(zip(STEMS, pool.map(lambda stem: writer.verify_role(folder / stem_file(stem), pcm[stem], frames, RATE), STEMS)))
     manifest = writer._parse_json(writer._read_bytes(folder / MANIFEST, 'manifest'), 'manifest')
-    return (found == tables and manifest.get('schema') == MANIFEST_SCHEMA and isinstance(manifest.get('source'), dict)
-            and manifest['source'].get('sha256') == source_sha256)
+    # The bundle names the stem audio, not the source wrapper or tags. Several source files can share it;
+    # their own hashes belong to their index entries. The manifest keeps the first source's provenance.
+    return found == tables and manifest.get('schema') == MANIFEST_SCHEMA and isinstance(manifest.get('source'), dict)
 
 
 def _sweep(folder):
@@ -148,7 +149,7 @@ def publish(usb_root, file_path, track_id, source_sha256, source_codec, rendered
         if folder.exists():
             job.progress('verify', 'Checking the four stems already on this USB')
             try:
-                rebuilt = not _verified(folder, pcm, tables, frames, source_sha256)
+                rebuilt = not _verified(folder, pcm, tables, frames)
             except (OSError, ValueError, KeyError):
                 rebuilt = True
             if rebuilt:
