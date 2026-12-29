@@ -3,6 +3,9 @@
 #ifdef NDEBUG
 #error Route status acceptance requires active assertions
 #endif
+#define XZ_EXTRA_SHM_DIR "shm"
+#define XZ_EXTRA_PROC_DIR "proc"
+#define XZ_EXTRA_AUTO_UID ((int)geteuid())
 #include "../extra_decks.c"
 #define main existing_connector_main
 #include "../test_extra_decks.c"
@@ -149,7 +152,57 @@ static void publication_checks(void) {
  }while(!__atomic_load_n(&publish_done,__ATOMIC_ACQUIRE));
  assert(!pthread_join(thread,NULL));printf("PASS %u consistent concurrent copies; readers perform no IO or mutex calls\n",reads);
 }
+static void boot_recovery_checks(void) {
+ route_ever_up=route_last_up=0;route_faults=0;route_boot_reset();
+ control_update(CONTROL_AVAILABLE,CONTROL_AVAILABLE);
+ assert(!mkdir("shm",0700));assert(!mkdir("shm/xz-four-deck",0700));
+ /* Without staged orchestrator helper scripts, missing bridge.pid reports NOT_DETECTED as before. */
+ route_check_status(0,XZ_USB_OK,0);
+ assert(read_status().state==XZ_EXTRA_ROUTE_NOT_DETECTED);
+ /* Stage orchestrator detach + run.sh scripts in XZ_EXTRA_AUTO_DIR. */
+ assert(!mkdir(XZ_EXTRA_AUTO_DIR,0700));
+ const char detach_sh[]="#!/bin/sh\nexec \"$1\"\n";
+ const char run_sh[]="#!/bin/sh\necho spawned >> shm/spawns\n";
+ put(XZ_EXTRA_AUTO_DIR "/detach",detach_sh,sizeof detach_sh-1);
+ put(XZ_EXTRA_AUTO_DIR "/run.sh",run_sh,sizeof run_sh-1);
+ assert(!chmod(XZ_EXTRA_AUTO_DIR "/detach",0700));
+ assert(!chmod(XZ_EXTRA_AUTO_DIR "/run.sh",0700));
+ /* 1. Live xz-auto-bridge in /proc before bridge.pid is written (qualify_native hashing):
+  *    must report STARTING ("Starting decks 3 and 4.") and must NOT spawn a duplicate helper. */
+ const char command[]="/dev/shm/xz-auto-4bb9db00a2ab/xz-auto-bridge\0--run\0" "123\0";
+ put("proc/42/cmdline",command,sizeof command-1);
+ (void)unlink("proc/42/exe");assert(!symlink(command,"proc/42/exe"));
+ process_stat('S',(unsigned long long)sysconf(_SC_CLK_TCK)*100u);
+ route_check_status(0,XZ_USB_OK,0);
+ assert(read_status().state==XZ_EXTRA_ROUTE_STARTING);
+ assert(!strcmp(read_status().reason,"Starting decks 3 and 4."));
+ assert(access("shm/spawns",F_OK)!=0&&route_boot_retries==0&&route_boot_pending==1);
+ /* 2. Helper exited early during boot before route_ever_up (zombie/absent in /proc, no bridge.pid):
+  *    connector automatically re-invokes detach + run.sh and keeps status in STARTING. */
+ process_stat('Z',100);
+ route_check_status(0,XZ_USB_OK,0);
+ assert(read_status().state==XZ_EXTRA_ROUTE_STARTING);
+ assert(route_boot_retries==1&&route_boot_pending==1);
+ char spawns[128]={0};struct stat st;
+ assert(route_read_file("shm/spawns",spawns,sizeof spawns,&st)&&!strcmp(spawns,"spawned\n"));
+ /* Rate limit: immediate follow-up check within 2000 ms does not re-spawn; after 2000 ms it retries again. */
+ struct route_bridge b={0};
+ uint32_t t0=route_boot_retry_at;
+ route_boot_recover(&b,0,0,t0+500u,1);
+ assert(route_boot_retries==1);
+ b=(struct route_bridge){0};
+ route_boot_recover(&b,0,0,t0+ROUTE_BOOT_RETRY_INTERVAL_MS,1);
+ assert(route_boot_retries==2);
+ assert(route_read_file("shm/spawns",spawns,sizeof spawns,&st)&&!strcmp(spawns,"spawned\nspawned\n"));
+ /* 3. Permanent terminal refusal in status.json (after bridge.pid unlink) surfaces FAILED without retrying. */
+ const char foreign_json[]="{\"schema\":\"xz-bridge-status/1\",\"state\":\"stopped\",\"reason\":\"STOPPED_WITH_ERROR\",\"terminal_reason\":\"TERMINATED_FOREIGN_MODULE\",\"retryable\":false,\"attempt\":0,\"route_ready\":false}\n";
+ put("shm/xz-four-deck/status.json",foreign_json,sizeof foreign_json-1);
+ route_check_status(0,XZ_USB_OK,0);
+ assert(read_status().state==XZ_EXTRA_ROUTE_FAILED);
+ assert(route_boot_retries==2&&route_boot_pending==0);
+ puts("PASS boot helper qualification grace, automatic helper recovery and permanent refusal surfacing");
+}
 int main(void) {
- mapping_checks();stale_checks();rescan_checks();publication_checks();
+ mapping_checks();stale_checks();rescan_checks();publication_checks();boot_recovery_checks();
  puts("PASS route status");return 0;
 }

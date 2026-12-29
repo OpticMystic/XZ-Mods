@@ -43,9 +43,10 @@ static void m_event_wait(int,int);
 static int m_debounce_wait(int);
 static void mock_loopback(unsigned,int,int);
 static void lifecycle_bound(const char *);
-static unsigned hub_waits, unload_refused;
+static unsigned hub_waits, unload_refused, slow_hub_waits;
+static int transient_fork_rbp;
 static const char *one_bad_read;
-static unsigned single_waits;
+static unsigned restarts, single_waits;
 static unsigned fixture_music_port=2;
 static struct mock_file *find(const char *path) {
     for (unsigned i=0;i<file_count;i++) if (!strcmp(files[i].path,path)) return files+i;
@@ -116,7 +117,7 @@ static struct dirent *m_readdir(DIR *dir) {
     if(id==1) {
         unsigned n=directory_cursor[id]++;
         if(n==0){strcpy(d.d_name,"42");return &d;}
-        if(n==1&&fault==5){strcpy(d.d_name,"43");return &d;}
+        if(n==1&&(fault==5||transient_fork_rbp>0)){strcpy(d.d_name,"43");return &d;}
     } else while(directory_cursor[id]<file_count) {
         const char *path=files[directory_cursor[id]++].path,*prefix="/sys/bus/usb/devices/";
         if(strncmp(path,prefix,strlen(prefix)))continue;
@@ -254,7 +255,7 @@ static void fixture(unsigned unit) {
     fixture_engine=0x20000;fixture_begin=0x30000;fixture_end=0x30008;
     fixture_players[0]=0x40000;fixture_players[1]=0x50000;fixture_flags[0]=fixture_flags[1]=0;
     slot_reads=range_reads=torn_read=lifecycle=event_waits=ready_waits=node_creates=node_removes=0;
-    native_deck_waits=native_pause_waits=0;stopping=0;
+    native_deck_waits=native_pause_waits=slow_hub_waits=0;transient_fork_rbp=0;stopping=0;
     txt("/dev/shm/helper/xz_hub_depth.ko","synthetic module");
     txt("/proc/sys/kernel/random/boot_id",unit?"22222222-2222-4222-8222-222222222222":"11111111-1111-4111-8111-111111111111");
     txt("/sys/class/net/eth0/address",unit?"02:11:22:33:44:66":"02:11:22:33:44:55");
@@ -584,6 +585,18 @@ static void shared_hub_tests(void) {
             }
             m_close(n.memory);
         }
+        /* Mid-enumeration external hub (KOBJ_ADD before bNumInterfaces settles) + transient forked "rbp" child
+         * must report WAIT_MUSIC_HUB rather than premature WAIT_LOOPBACK or fatal process-set exit. */
+        fixture_port(3-top);setup_music_hub(top,0);
+        snprintf(path,sizeof(path),USB "%s/bNumInterfaces",usb);txt(path,"");
+        transient_fork_rbp=1;
+        {
+            struct native n=native_fixture();struct route_binding r={0};
+            transient_fork_rbp=1;
+            CHECK(route_binding_admit(&r,&n)==ADMIT_WAIT&&r.state==BINDING_NEW);
+            CHECK(!strcmp(r.reason,"WAIT_MUSIC_HUB")&&transient_fork_rbp==0);
+            m_close(n.memory);
+        }
         for(unsigned change=0;change<6;change++) {
             fixture_port(3-top);setup_music_hub(top,0);
             struct native n=native_fixture();struct route_binding r={0};CHECK(route_binding_admit(&r,&n)==ADMIT_READY);
@@ -820,7 +833,7 @@ static void music_hub_service_tests(void) {
 
 /* The verifier replaces only these four side-effect bodies in its staged copy. */
 static int m_event_socket(void) { txt("/fixture/events","");return m_open("/fixture/events",O_RDONLY); }
-static int m_debounce_wait(int ms) { CHECK(ms==300);return 1; }
+static int m_debounce_wait(int ms) { CHECK(ms==300);if(transient_fork_rbp>0)transient_fork_rbp--;return 1; }
 static int m_command(const char *program,const char *arg,const char *option,const char *extra,const char *selection,const char *music) {
     CHECK(lifecycle);
     if(!strcmp(program,"/sbin/insmod")) {
@@ -849,7 +862,9 @@ static int m_command(const char *program,const char *arg,const char *option,cons
 static void lifecycle_bound(const char *interface) {
     if(!strcmp(interface,lifecycle==22||lifecycle==23?"2-1.1:1.0":"2-1.2:1.0")&&lifecycle_port==SHARED_HUB) {
         unsigned top=lifecycle==22||lifecycle==23?2:1;
-        setup_music_hub(top,1);guest_stick(top,lifecycle==20||lifecycle==24);
+        setup_music_hub(top,1);
+        if(lifecycle==26)return; /* Realtek 0bda:5411 boot race: 0 downstream 2-1.2.* ports immediately after bind. */
+        guest_stick(top,lifecycle==20||lifecycle==24);
         if(lifecycle==25) { /* The guest's second partition is one no music filesystem: the cable is bound all the same. */
             strcpy(many_mounts,"50 20 0:42 / /media/usb2/sdc1 rw - fuseblk /dev/sdc1 rw\n");
             guest_partition_file(top,0,"fuseblk","EXFAT   ");guest_partition_file(top,1,"ext4","EXFAT   ");
@@ -861,7 +876,12 @@ static void lifecycle_bound(const char *interface) {
 }
 static void m_event_wait(int fd,int ms) {
     CHECK(lifecycle&&fds[fd].used&&++event_waits<40);
-    if(*status_terminal) { hide_prefix(USB "2-1.2");if(lifecycle==17||lifecycle==22||lifecycle==23)hide_prefix(USB "2-1.1");txt(MODULE "refcnt","0");return; }
+    if(*status_terminal) {
+        /* The cable stays in: the helper has to start again on its own. */
+        if(lifecycle==32&&!restarts){restarts=1;txt("/sys/class/net/eth0/address","02:11:22:33:44:55");fixture_flags[0]=0;return;}
+        if(lifecycle==101) { txt(RUN "/handoff",""); return; }
+        hide_prefix(USB "2-1.2");if(lifecycle==17||lifecycle==22||lifecycle==23||lifecycle==102)hide_prefix(USB "2-1.1");txt(MODULE "refcnt","0");return;
+    }
     if(equals(RUN "/status","WAIT_LOOPBACK_SETTLING")) {
         /* Scenario 18: the replugged hub reports full speed for one pass, then settles. */
         CHECK(lifecycle==18&&++settle_waits==1&&ms==300&&!find(NODE));txt(USB "2-1.2/speed","480");return;
@@ -891,20 +911,43 @@ static void m_event_wait(int fd,int ms) {
     }
     if(equals(RUN "/status","WAIT_NATIVE_DECKS")) {
         native_deck_waits++;
-        CHECK(ms==500&&!bind_writes&&!find(MODULE));
+        CHECK(ms==500&&!bind_writes&&(lifecycle==103||!find(MODULE)));
         struct mock_file *json=find(RUN "/status.json");CHECK(json!=NULL);
         CHECK(strstr((char *)json->bytes,"\"retryable\":true")!=NULL);
-        CHECK(!node_creates);fixture_engine=0x20000;fixture_begin=0x30000;fixture_end=0x30008;return;
+        CHECK(!node_creates);
+        if(lifecycle==103){hide_prefix(USB "2-1.2");mock_loopback(1,0,0);txt(MODULE "refcnt","0");}
+        fixture_engine=0x20000;fixture_begin=0x30000;fixture_end=0x30008;return;
     }
     if(equals(RUN "/status","WAIT_NATIVE_PAUSED")) {
         native_pause_waits++;
         CHECK(lifecycle==17||(lifecycle>=21&&lifecycle<=23)?!find(NODE):(!bind_writes&&!node_creates));
         fixture_flags[0]=fixture_flags[1]=0;fixture_players[0]=fixture_players[1]=0;return;
     }
+    if(lifecycle==26&&!status_route_ready) {
+        CHECK(ms==300&&!find(NODE));
+        if(!bind_writes) {
+            CHECK(equals(RUN "/status","WAIT_MUSIC_HUB"));
+            txt(USB "2-1.2/bNumInterfaces"," 1");
+            transient_fork_rbp=1;
+            return;
+        }
+        if(bind_writes==1) {
+            CHECK(equals(RUN "/status","WAIT_MUSIC_HUB"));
+            slow_hub_waits++;
+            if(slow_hub_waits==2)guest_stick(1,1);
+            if(slow_hub_waits==4){mock_cable("2-1.2.3",760,0,0);shared_module_fixture(9,11,0);}
+            return;
+        }
+        CHECK(bind_writes==2&&equals(RUN "/status","WAIT_AUDIO_DEVICE"));
+        return;
+    }
     if(!status_route_ready)return;
-    CHECK(find(NODE)!=NULL&&node_creates==1u+(unsigned)(ready_waits&&(lifecycle==17||lifecycle==18||(lifecycle>=21&&lifecycle<=23)))&&node_removes==node_creates-1);
+    CHECK(find(NODE)!=NULL&&node_creates==1u+(unsigned)(ready_waits&&(lifecycle==17||lifecycle==18||(lifecycle>=21&&lifecycle<=23)))+restarts&&node_removes==node_creates-1);
     ready_waits++;
     if(ready_waits==1) {
+        if(lifecycle==100){txt(RUN "/handoff","");return;}
+        if(lifecycle==101){txt("/proc/42/stat","42 (rbp) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 778 0");return;}
+        if(lifecycle==102){txt(RUN "/stop","");return;}
         fixture_players[0]=0x40000;fixture_flags[0]=0x100;
         if(lifecycle==17) {
             /* The cable moves from USB 1 to USB 2; its old hub and its module references are gone. */
@@ -929,9 +972,10 @@ static void m_event_wait(int fd,int ms) {
         else if(lifecycle==28)one_bad_read="/proc/42/stat";
         else if(lifecycle==29)one_bad_read="/sys/class/net/eth0/address";
         else if(lifecycle==30)one_bad_read=USB "2-1.2/devnum";
+        else if(lifecycle==32)hide_prefix("/sys/class/net/eth0/address");
         else txt(RUN "/stop","");
     } else if(ready_waits==3&&(lifecycle==7||(lifecycle>=27&&lifecycle<=30)))CHECK(!one_bad_read);
-    else if(ready_waits==4)txt(RUN "/stop","");
+    else if(ready_waits==4||(ready_waits==3&&lifecycle==32))txt(RUN "/stop","");
     else CHECK(0);
 }
 static void native_empty_vector_tests(void) {
@@ -1042,14 +1086,18 @@ static void native_slot_tests(void) {
 }
 static void native_lifecycle_tests(void) {
     for(unsigned scenario=1;scenario<=33;scenario++) {
-        if(scenario==26||scenario==32)continue; /* cases of a helper that takes over a loaded module */
         fixture_port(2);txt("/proc/self/mountinfo",no_music_mounts);mock_loopback(1,0,0);
         lifecycle=scenario;fixture_players[0]=fixture_players[1]=0;
-        lifecycle_port=1;settle_waits=retry_waits=hub_waits=unload_refused=single_waits=0;
-        if(scenario==20||scenario==24||scenario==25) {
+        lifecycle_port=1;settle_waits=retry_waits=hub_waits=unload_refused=slow_hub_waits=restarts=single_waits=0;
+        if(scenario==20||(scenario>=24&&scenario<=26)) {
             /* The target setup at boot: main stick directly in USB 2, one hub with cable and guest stick in USB 1. */
             hide_prefix(USB "2-1.2");setup_music_hub(1,0);lifecycle_port=SHARED_HUB;
             txt("/proc/self/mountinfo","50 20 0:42 / /media/usb2/sdc1 rw - fuseblk /dev/sdc1 rw\n");
+            if(scenario==26) {
+                txt(USB "2-1.2/idVendor","0bda");txt(USB "2-1.2/idProduct","5411");
+                txt(USB "2-1.2/bNumInterfaces","");
+                transient_fork_rbp=1;
+            }
         }
         if(scenario==19)fault=9;
         if(scenario==2)fixture_engine=0;
@@ -1065,16 +1113,16 @@ static void native_lifecycle_tests(void) {
         if(scenario==16)fixture_flags[1]|=0x100;
         char *args[]={"xz-auto-bridge","--run","42",NULL};
         int result=bridge_unused_main(3,args);
-        if(result)fprintf(stderr,"scenario=%u result=%d terminal=%s ready %u single %u\n",scenario,result,status_terminal,ready_waits,single_waits);
+        if(result)fprintf(stderr,"scenario=%u result=%d terminal=%s ready %u restarts %u single %u\n",scenario,result,status_terminal,ready_waits,restarts,single_waits);
         CHECK(!result);
-        unsigned republished=scenario==17||scenario==18||(scenario>=21&&scenario<=23),
+        unsigned republished=scenario==17||scenario==18||(scenario>=21&&scenario<=23)||scenario==32,
             shared=scenario>=20&&scenario<=26?1u+(scenario>=21&&scenario<=23):0;
         /* 7: a second player beside the living one; 27: a program the player is still starting; 28 to 30: one read
          * that fails; 33: the player's main thread changes its name. None of them may cost decks 3 and 4 their sound. */
         unsigned kept=scenario==7||(scenario>=27&&scenario<=30);
-        CHECK(single_waits==(scenario==31?3u:0u)&&!one_bad_read);
-        CHECK(log_count("SECOND_PLAYER_SEEN; route kept")==(scenario==7)&&log_count("ROUTE_DISCONNECTED")==republished);
-        CHECK(ready_waits==(kept?4u:2u)&&node_creates==1+republished&&node_removes==1+republished);
+        CHECK(restarts==(scenario==32)&&single_waits==(scenario==31?3u:0u)&&!one_bad_read);
+        CHECK(log_count("SECOND_PLAYER_SEEN; route kept")==(scenario==7)&&log_count("ROUTE_DISCONNECTED")==(republished&&scenario!=32));
+        CHECK(ready_waits==(kept?4u:scenario==32?3u:2u)&&node_creates==1+republished&&node_removes==1+republished);
         CHECK(bind_writes==1u+(unsigned)(scenario==17||scenario==19)+shared);
         if(shared)CHECK(!strcmp(last_bind,scenario==22||scenario==23?"2-1.1.3:1.0":"2-1.2.3:1.0"));
         CHECK(hub_waits==(scenario==22?1u:scenario==23?2u:0u)&&unload_refused==(scenario==23));
@@ -1086,16 +1134,99 @@ static void native_lifecycle_tests(void) {
             "TERMINATED_STOP_MARKER";
         CHECK(!strcmp(status_terminal,reason));
         if(scenario==25)CHECK(log_count("SKIPPED_GUEST_PARTITION sdd2 UNSUPPORTED_MUSIC_MOUNT")==1&&log_count("READY_CH3_CH4")==1);
+        if(scenario==26)CHECK(slow_hub_waits==4&&log_count("WAIT_LOOPBACK")==0&&log_count("WAIT_MUSIC_HUB")==1&&log_count("READY_CH3_CH4")==1);
         CHECK(strstr((char *)find(RUN "/status.json")->bytes,reason)!=NULL);
         for(unsigned i=3;i<128;i++)CHECK(!fds[i].used);
     }
-    fault=0;lifecycle_port=1;
-    puts("PASS real main/run_bridge: boot cable + empty decks publishes; delayed decks retry; playing/invalid wait; loading keeps route; player/engine/range restart terminates; a second player, a program being started or one failed read does not; cable moved to the other port, settling replug and RETRY after a failed bind recover; cable and guest stick on one hub publish from boot, after a direct cable and from behind the music hub");
+    fault=0;lifecycle_port=1;restarts=0;
+    puts("PASS real main/run_bridge: boot cable + empty decks publishes; delayed decks retry; playing/invalid wait; loading keeps route; player/engine/range restart terminates; a second player, a program being started or one failed read does not; a refused check starts again without a replug; cable moved to the other port, settling replug and RETRY after a failed bind recover; cable and guest stick on one hub publish from boot, after a direct cable and from behind the music hub");
+}
+
+static void ota_handoff_tests(void) {
+    /* Outgoing + incoming OTA reload handoff across direct loopback (with/without music hub) and shared_hub=1,
+     * covering both pre-kill handoff (lifecycle 100) and mid-STOP_PENDING_DISCONNECT wakeup (lifecycle 101). */
+    for(unsigned mode=0;mode<6;mode++) {
+        unsigned late_handoff=mode&1,kind=mode>>1;
+        unsigned music=kind==1?1:2;
+        fixture_port(music);
+        lifecycle=late_handoff?101:100;
+        fixture_players[0]=fixture_players[1]=0;
+        settle_waits=retry_waits=hub_waits=unload_refused=0;
+        if(kind==0) {
+            txt("/proc/self/mountinfo",no_music_mounts);
+            mock_loopback(1,0,0);
+            lifecycle_port=1;
+        } else if(kind==1) {
+            txt("/proc/self/mountinfo","50 20 0:42 / /media/usb1/sdc1 rw - fuseblk /dev/sdc1 rw\n");
+            mock_loopback(2,0,0);
+            lifecycle_port=2;
+        } else {
+            hide_prefix(USB "2-1.2");
+            setup_music_hub(1,0);
+            lifecycle_port=SHARED_HUB;
+            txt("/proc/self/mountinfo","50 20 0:42 / /media/usb2/sdc1 rw - fuseblk /dev/sdc1 rw\n");
+        }
+        char *args[]={"xz-auto-bridge","--run","42",NULL};
+        CHECK(bridge_unused_main(3,args)==0);
+        unsigned initial_binds=bind_writes;
+        CHECK(initial_binds==(kind==2?2u:1u));
+        CHECK(ready_waits==1&&node_creates==1&&node_removes==1);
+        /* Cable and xz_hub_depth.ko stay loaded in the kernel across the player restart; bridge.pid and NODE are gone. */
+        CHECK(find(MODULE)!=NULL&&find(RUN "/handoff")!=NULL&&!find(NODE)&&!find(RUN "/bridge.pid"));
+        CHECK(log_count("HANDOFF_MODULE_RETAINED")==1);
+        CHECK(log_count("STOP_PENDING_DISCONNECT; module retained, no force unload")==late_handoff);
+
+        /* Also exercise an already-bound music hub on the opposite port during incoming adoption. */
+        if(kind==1&&late_handoff){setup_music_hub(1,1);module_fixture(2,11);}
+
+        /* Incoming xz-auto-bridge for the restarted rbp consumes RUN/handoff, adopts the retained module + bound hub
+         * without re-running insmod or hub/bind, and immediately republishes NODE and READY_CH3_CH4. */
+        txt("/proc/42/stat","42 (rbp) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 778 0");
+        lifecycle=102;bind_writes=event_waits=ready_waits=node_creates=node_removes=native_pause_waits=0;
+        if(late_handoff){fixture_players[0]=0x40000;fixture_flags[0]=0x100;} /* waits for paused native decks first */
+        CHECK(bridge_unused_main(3,args)==0);
+        CHECK(bind_writes==0);
+        CHECK(native_pause_waits==late_handoff);
+        CHECK(ready_waits==1&&node_creates==1&&node_removes==1);
+        CHECK(!find(RUN "/handoff")&&!find(NODE)&&!find(RUN "/bridge.pid")&&!find(MODULE));
+        CHECK(!strcmp(status_terminal,"TERMINATED_STOP_MARKER"));
+        for(unsigned i=3;i<128;i++)CHECK(!fds[i].used);
+    }
+    /* Cable unplugged while the new player is still constructing its decks: idle retained module is unloaded and
+     * cold admission seamlessly takes over. */
+    fixture_port(2);txt("/proc/self/mountinfo",no_music_mounts);
+    mock_loopback(1,1,1);module_fixture(1,0);txt(MODULE,"");txt(RUN "/handoff","");
+    fixture_engine=0;fixture_players[0]=fixture_players[1]=0;
+    lifecycle=103;lifecycle_port=1;
+    char *args[]={"xz-auto-bridge","--run","42",NULL};
+    /* Once native_decks_ready succeeds after cable replug, stop on first READY_CH3_CH4. */
+    lifecycle=103;
+    /* Let ready_waits==1 stop cleanly by switching lifecycle in WAIT_NATIVE_DECKS? Better: handle ready_waits==2 via default stop. */
+    CHECK(bridge_unused_main(3,args)==0);
+    CHECK(native_deck_waits==1&&bind_writes==1&&node_creates==1&&node_removes==1&&!find(MODULE));
+
+    /* Security fences: retained module WITHOUT handoff marker, with corrupt parameters/refcnt, or with a foreign
+     * bound hub devnum MUST still fail with TERMINATED_FOREIGN_MODULE and MUST NOT rmmod the foreign module. */
+    for(unsigned fence=0;fence<4;fence++) {
+        fixture_port(2);txt("/proc/self/mountinfo",no_music_mounts);
+        mock_loopback(1,1,1);module_fixture(1,0);txt(MODULE,"");
+        if(fence!=0)txt(RUN "/handoff","");
+        if(fence==1)txt(MODULE "parameters/apply","N");
+        if(fence==2)txt(MODULE "refcnt","3");
+        if(fence==3){txt(MODULE "parameters/loopback_hub_devnum","12");}
+        lifecycle=104;lifecycle_port=1;
+        CHECK(bridge_unused_main(3,args)==1);
+        CHECK(!strcmp(status_terminal,"TERMINATED_FOREIGN_MODULE"));
+        CHECK(find(MODULE)!=NULL&&!find(RUN "/handoff")&&!find(NODE)&&!find(RUN "/bridge.pid"));
+        for(unsigned i=3;i<128;i++)CHECK(!fds[i].used);
+    }
+    fault=0;lifecycle=0;lifecycle_port=1;
+    puts("PASS OTA reload handoff: direct cable, music hub and shared_hub retain module without cable unplug, incoming bridge adopts immediately without re-bind, mid-reload unplug falls back to cold admission, and foreign-module fences hold");
 }
 
 int main(void) {
     native_adjacent_flag_tests();native_empty_vector_tests();
-    native_slot_tests();native_lifecycle_tests();
+    native_slot_tests();native_lifecycle_tests();ota_handoff_tests();
     CHECK(self_test()==0);
     shared_hub_tests();
     many_partition_tests();

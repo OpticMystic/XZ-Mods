@@ -178,6 +178,13 @@ static int process_set_settled(pid_t pid)
 /* A check that ends the route for good must not hang on one read that went wrong. */
 #define SETTLED(check) ((check) || (debounce_wait(300) && ((check) || (debounce_wait(300) && (check)))))
 
+static int64_t monotonic_ms(void)
+{
+    struct timespec now;
+    if (syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &now)) return 0;
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
 /* Process-local, immutable boot/media ownership; never persisted or caller supplied. */
 enum binding_state { BINDING_NEW, BINDING_ACTIVE, BINDING_RETIRED };
 enum admission_result { ADMIT_WAIT, ADMIT_READY, ADMIT_UNSUPPORTED, ADMIT_RACE, ADMIT_FATAL };
@@ -1007,6 +1014,38 @@ static int shared_hub_waiting(void)
     return 0;
 }
 
+/* KOBJ_ADD for an external high-speed hub can precede its configuration sysfs attributes during boot. */
+static int shared_hub_settling(void)
+{
+    if (loopback_present() || !attribute("2-1", "idVendor", "0451") || !attribute("2-1", "idProduct", "8027"))
+        return 0;
+    for (unsigned top = 1; top <= 2; top++) {
+        const struct xz_quad_port *port = xz_quad_port(top);
+        if (!port || !attribute(port->usb, "bDeviceClass", "09")) continue;
+        if (attribute(port->usb, "idVendor", "2b73") && attribute(port->usb, "idProduct", "002e")) continue;
+        char path[256], text[16];
+        snprintf(path, sizeof(path), USB "%s/speed", port->usb);
+        int n = text_file(path, text, sizeof(text));
+        if (n > 0 && strcmp(text, "480")) continue;
+        struct stat driver;
+        snprintf(path, sizeof(path), USB "%s/%s:1.0/driver", port->usb, port->usb);
+        if (lstat(path, &driver) == 0 || errno != ENOENT) continue;
+        DIR *dir = opendir(USB);
+        if (!dir) continue;
+        struct dirent *entry;
+        int children = 0;
+        errno = 0;
+        while ((entry = readdir(dir))) {
+            size_t length = strlen(port->usb);
+            if (!strncmp(entry->d_name, port->usb, length) && entry->d_name[length] == '.') children = 1;
+        }
+        int error = errno;
+        if (closedir(dir) || error || children) continue;
+        return 1;
+    }
+    return 0;
+}
+
 static int route_binding_check(struct route_binding *binding)
 {
     struct observation unit;
@@ -1070,7 +1109,11 @@ static enum admission_result route_binding_admit(struct route_binding *binding, 
         candidate.loopback_port = top;
     }
     if (!candidate.loopback_port && shared_hub_waiting()) candidate.loopback_port = SHARED_HUB;
-    if (!candidate.loopback_port) { binding->reason = candidate.reason; return ADMIT_WAIT; }
+    if (!candidate.loopback_port) {
+        if (shared_hub_settling()) candidate.reason = "WAIT_MUSIC_HUB";
+        binding->reason = candidate.reason;
+        return ADMIT_WAIT;
+    }
     candidate.reason = "UNSUPPORTED_UNIT_OR_USB2_TOPOLOGY";
     if (!unit_identity(&candidate.unit)) { binding->reason = candidate.reason; return ADMIT_UNSUPPORTED; }
     if (!music_inventory(route_music_port(candidate.loopback_port), &candidate.reason)) {
@@ -1109,6 +1152,22 @@ static int module_owns_hub(const char *parameter, unsigned long number, unsigned
         loopback <= 127 && music <= 127 && shared <= 127 &&
         references == (unsigned long)(!!loopback + !!music + !!shared) &&
         number_file(parameter, &selected) && selected == number && number != 0;
+}
+
+static unsigned adopted_module_port(void)
+{
+    unsigned long selected, references, loopback, music, shared;
+    if (!equals(MODULE "parameters/apply", "Y") || !equals(MODULE "parameters/music_hubs", "Y") ||
+        !number_file(MODULE "parameters/loopback_port", &selected) ||
+        !number_file(MODULE "parameters/loopback_hub_devnum", &loopback) ||
+        !number_file(MODULE "parameters/music_hub_devnum", &music) ||
+        !number_file(MODULE "parameters/shared_hub_devnum", &shared) ||
+        !number_file(MODULE "refcnt", &references) || references < 1 ||
+        loopback > 127 || music > 127 || shared > 127 ||
+        references != (unsigned long)(!!loopback + !!music + !!shared)) return 0;
+    if (equals(MODULE "parameters/shared_hub", "Y")) return selected == 0 ? SHARED_HUB : 0;
+    if (equals(MODULE "parameters/shared_hub", "N")) return xz_quad_port((unsigned)selected) ? (unsigned)selected : 0;
+    return 0;
 }
 
 static int module_idle(void)
@@ -1256,7 +1315,7 @@ static int debounce_wait(int milliseconds)
     if (syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &now)) return 0;
     int64_t deadline = (int64_t)now.tv_sec * 1000000000 + now.tv_nsec + (int64_t)milliseconds * 1000000;
     for (;;) {
-        if (stopping || access(RUN "/stop", F_OK) == 0) return 0;
+        if (stopping || access(RUN "/stop", F_OK) == 0 || access(RUN "/handoff", F_OK) == 0) return 0;
         if (syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &now)) return 0;
         int64_t remaining = deadline - ((int64_t)now.tv_sec * 1000000000 + now.tv_nsec);
         if (remaining <= 0) return 1;
@@ -1357,6 +1416,13 @@ static void state_log(const char *message)
     write_text(RUN "/status", message, O_CREAT | O_TRUNC);
 }
 
+/* Ends that came from a check of this unit or a step of the start, not from the player, the user or a foreign module. */
+static int worth_another_start(const char *reason)
+{
+    return !strcmp(reason, "TERMINATED_ROUTE_IDENTITY") || !strcmp(reason, "TERMINATED_MODULE_ADMISSION_FAILURE") ||
+        !strcmp(reason, "TERMINATED_NODE_WRITE_FAILURE") || !strcmp(reason, "TERMINATED_BIND_DEBOUNCE_FAILURE");
+}
+
 static int run_bridge(struct native *native, const char *module, struct route_binding *binding)
 {
     if (mkdir(RUN, 0700) && errno != EEXIST) return 1;
@@ -1366,17 +1432,22 @@ static int run_bridge(struct native *native, const char *module, struct route_bi
     int lock = open(RUN "/owner.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (lock < 0) return 1;
     if (flock(lock, LOCK_EX | LOCK_NB)) { puts("ALREADY_OWNED; no changes"); close(lock); return 2; }
+    stopping = 0;
     status_attempt = 0; status_route_ready = 0; status_terminal[0] = 0;
-    const char *refusal = access(MODULE, F_OK) == 0 ? "TERMINATED_FOREIGN_MODULE" :
+    int handoff_requested = access(RUN "/handoff", F_OK) == 0;
+    unsigned retained_port = handoff_requested && access(MODULE, F_OK) == 0 ? adopted_module_port() : 0;
+    const char *refusal = access(MODULE, F_OK) == 0 && !retained_port ? "TERMINATED_FOREIGN_MODULE" :
         access(NODE, F_OK) == 0 ? "TERMINATED_FOREIGN_NODE" :
         access(RUN "/stop", F_OK) == 0 ? "TERMINATED_STOP_MARKER" :
         !process_set_settled(native->pid) ? "TERMINATED_PROCESS_SET_CHANGE" : NULL;
     if (refusal) {
+        if (handoff_requested && !strcmp(refusal, "TERMINATED_FOREIGN_MODULE")) (void)unlink(RUN "/handoff");
         state_log(refusal);
         state_log("STOPPED_WITH_ERROR");
         close(lock);
         return 1;
     }
+    if (handoff_requested) (void)unlink(RUN "/handoff");
     int events = event_socket();
     if (events < 0) {
         state_log("TERMINATED_EVENT_SOCKET_FAILURE");
@@ -1400,13 +1471,85 @@ static int run_bridge(struct native *native, const char *module, struct route_bi
     const char *reason = NULL;
     struct route route = {0};
     struct music_hub music_attempt[2];
+    struct { int64_t bound_ms; unsigned polls; } hub_settle[2];
     memset(music_attempt, 0, sizeof(music_attempt));
+    memset(hub_settle, 0, sizeof(hub_settle));
     int rearm = 0, second_player = 0;
+retained:
+    if (retained_port) {
+        loaded = 1;
+        loopback_port = retained_port;
+        for (;;) {
+            if (stopping) { reason = "TERMINATED_SIGNAL"; goto done; }
+            if (access(RUN "/stop", F_OK) == 0) { reason = "TERMINATED_STOP_MARKER"; goto done; }
+            if (access(RUN "/handoff", F_OK) == 0 || !SETTLED(native_alive(native))) {
+                reason = "TERMINATED_NATIVE_END_OR_IDENTITY_CHANGE"; goto done;
+            }
+            if (!process_set_settled(native->pid)) { state_log("WAIT_SINGLE_PLAYER"); event_wait(events, 300); continue; }
+            (void)retry_requested();
+            if (module_idle()) {
+                if (!command("/sbin/rmmod", "xz_hub_depth", NULL, NULL, NULL, NULL)) {
+                    unsigned long references;
+                    if (number_file(MODULE "refcnt", &references) && references) { event_wait(events, 300); continue; }
+                    reason = "TERMINATED_REARM_UNLOAD_FAILURE"; failed = 1; goto done;
+                }
+                loaded = 0; retained_port = 0;
+                memset(binding, 0, sizeof(*binding));
+                goto admission;
+            }
+            if (adopted_module_port() != retained_port || access(NODE, F_OK) == 0) {
+                loaded = 0;
+                reason = access(NODE, F_OK) == 0 ? "TERMINATED_FOREIGN_NODE" : "TERMINATED_FOREIGN_MODULE";
+                failed = 1; goto done;
+            }
+            if (!native_decks_ready(native)) { state_log("WAIT_NATIVE_DECKS"); event_wait(events, 500); continue; }
+            if (!native_stopped(native)) { state_log("WAIT_NATIVE_PAUSED"); event_wait(events, 1000); continue; }
+            if (status_attempt < UINT_MAX) status_attempt++;
+            struct route_binding candidate = {0};
+            if (!unit_identity(&candidate.unit)) {
+                state_log("UNSUPPORTED_UNIT_OR_USB2_TOPOLOGY"); event_wait(events, 1000); continue;
+            }
+            if (!music_inventory(route_music_port(retained_port), &candidate.reason)) {
+                state_log(candidate.reason); event_wait(events, 1000); continue;
+            }
+            candidate.loopback_port = retained_port;
+            candidate.state = BINDING_ACTIVE;
+            if (!route_unit_check(&candidate)) {
+                state_log("RACE_MUSIC_INVENTORY"); event_wait(events, 300); continue;
+            }
+            for (unsigned top = 1; top <= 2; top++) {
+                if (retained_port != SHARED_HUB && top == retained_port) continue;
+                if (loopback_id(xz_quad_port(top)->usb)) continue;
+                struct music_hub hub;
+                const char *owned = retained_port == SHARED_HUB && top == 1 ?
+                    MODULE "parameters/shared_hub_devnum" : MODULE "parameters/music_hub_devnum";
+                if (scan_music_hub(&hub, top) && *hub.name && hub.bound &&
+                    !module_owns_hub(owned, hub.number, retained_port)) {
+                    loaded = 0;
+                    reason = "TERMINATED_FOREIGN_MODULE"; failed = 1; goto done;
+                }
+            }
+            struct device device;
+            if (scan_device(&device, retained_port) == 0 && *device.hub && device.bound) {
+                if (!module_owns_hub(MODULE "parameters/loopback_hub_devnum", device.hub_number, retained_port)) {
+                    loaded = 0;
+                    reason = "TERMINATED_FOREIGN_MODULE"; failed = 1; goto done;
+                }
+                route.bound = device;
+                route.bind_attempted = 1;
+            }
+            *binding = candidate;
+            retained_port = 0;
+            goto active;
+        }
+    }
 admission:
     for (;;) {
         if (stopping) { reason = "TERMINATED_SIGNAL"; goto done; }
         if (access(RUN "/stop", F_OK) == 0) { reason = "TERMINATED_STOP_MARKER"; goto done; }
-        if (!SETTLED(native_alive(native))) { reason = "TERMINATED_NATIVE_END_OR_IDENTITY_CHANGE"; goto done; }
+        if (access(RUN "/handoff", F_OK) == 0 || !SETTLED(native_alive(native))) {
+            reason = "TERMINATED_NATIVE_END_OR_IDENTITY_CHANGE"; goto done;
+        }
         if (!process_set_settled(native->pid)) { state_log("WAIT_SINGLE_PLAYER"); event_wait(events, 300); continue; }
         (void)retry_requested(); /* every pass of this loop is already a fresh check */
         if (!native_decks_ready(native)) { state_log("WAIT_NATIVE_DECKS"); event_wait(events, 500); continue; }
@@ -1417,7 +1560,7 @@ admission:
             if (admission != ADMIT_READY) {
                 if (admission == ADMIT_FATAL) { reason = "TERMINATED_STOPPED_MEDIA_ADMISSION"; failed = 1; goto done; }
                 state_log(binding->reason);
-                event_wait(events, 1000);
+                event_wait(events, !strcmp(binding->reason, "WAIT_MUSIC_HUB") ? 300 : 1000);
                 continue;
             }
         }
@@ -1444,16 +1587,23 @@ admission:
     loaded = 1;
     if (!command("/sbin/rmmod", "xz_hub_depth", NULL, NULL, NULL, NULL)) { reason = "TERMINATED_PROBE_UNLOAD_FAILURE"; failed = 1; goto done; }
     loaded = 0;
-    if (!debounce_wait(300)) { reason = stopping ? "TERMINATED_SIGNAL" : access(RUN "/stop", F_OK) == 0 ? "TERMINATED_STOP_MARKER" : "TERMINATED_ADMISSION_DEBOUNCE_FAILURE"; goto done; }
+    if (!debounce_wait(300)) {
+        reason = stopping ? "TERMINATED_SIGNAL" :
+            access(RUN "/stop", F_OK) == 0 ? "TERMINATED_STOP_MARKER" :
+            access(RUN "/handoff", F_OK) == 0 ? "TERMINATED_NATIVE_END_OR_IDENTITY_CHANGE" :
+            "TERMINATED_ADMISSION_DEBOUNCE_FAILURE";
+        goto done;
+    }
     /* Repeat all admission guards before metadata-only existing-hub adoption. */
-    if (stopping || access(RUN "/stop", F_OK) == 0 || !native_alive(native) ||
+    if (stopping || access(RUN "/stop", F_OK) == 0 || access(RUN "/handoff", F_OK) == 0 || !native_alive(native) ||
         !native_stopped(native) || !admission_loopback_safe(loopback_port) || !process_set_settled(native->pid) ||
         !route_binding_check(binding) || !music_inventory(route_music_port(loopback_port), &binding->reason) ||
         access(MODULE, F_OK) == 0 || access(NODE, F_OK) == 0) goto admission;
     if (!command("/sbin/insmod", module, "apply=1", "adopt_existing=1", port_option, "music_hubs=1")) { reason = "TERMINATED_APPLY_LOAD_FAILURE"; failed = 1; goto done; }
     loaded = 1;
-    state_log("WAIT_LOOPBACK");
-    while (!stopping && access(RUN "/stop", F_OK) != 0 && SETTLED(native_alive(native))) {
+    state_log(loopback_port == SHARED_HUB ? "WAIT_MUSIC_HUB" : "WAIT_LOOPBACK");
+active:
+    while (!stopping && access(RUN "/stop", F_OK) != 0 && access(RUN "/handoff", F_OK) != 0 && SETTLED(native_alive(native))) {
         /* The player this route was made for still runs. Another one is no reason to silence decks 3 and 4 in the
          * middle of a mix; it only holds back a route that is not up yet. */
         if (!process_set_settled(native->pid)) {
@@ -1466,10 +1616,20 @@ admission:
             /* RETRY: try a failed bind again without a replug. Every bind guard below still runs. */
             route.bind_attempted = 0;
             memset(music_attempt, 0, sizeof(music_attempt));
+            memset(hub_settle, 0, sizeof(hub_settle));
         }
+        struct music_hub prev_attempt[2];
+        memcpy(prev_attempt, music_attempt, sizeof(prev_attempt));
         const char *music_reason;
         if (!service_music_hub(native, binding, music_attempt, &music_reason)) {
             reason = music_reason; failed = 1; break;
+        }
+        for (unsigned t = 0; t < 2; t++) {
+            if (!*music_attempt[t].name) memset(&hub_settle[t], 0, sizeof(hub_settle[t]));
+            else if (memcmp(&prev_attempt[t], &music_attempt[t], sizeof(music_attempt[t]))) {
+                hub_settle[t].bound_ms = monotonic_ms();
+                hub_settle[t].polls = 0;
+            }
         }
         if (music_reason && !status_route_ready) state_log(music_reason);
         /* Once seen, wait for the module to let go of its hubs even while everything is unplugged. */
@@ -1507,7 +1667,13 @@ admission:
         }
         if (action == BIND) {
             if (!native_stopped(native)) { state_log("WAIT_NATIVE_PAUSED"); event_wait(events, 300); continue; }
-            if (!debounce_wait(300)) { reason = stopping ? "TERMINATED_SIGNAL" : access(RUN "/stop", F_OK) == 0 ? "TERMINATED_STOP_MARKER" : "TERMINATED_BIND_DEBOUNCE_FAILURE"; break; }
+            if (!debounce_wait(300)) {
+                reason = stopping ? "TERMINATED_SIGNAL" :
+                    access(RUN "/stop", F_OK) == 0 ? "TERMINATED_STOP_MARKER" :
+                    access(RUN "/handoff", F_OK) == 0 ? "TERMINATED_NATIVE_END_OR_IDENTITY_CHANGE" :
+                    "TERMINATED_BIND_DEBOUNCE_FAILURE";
+                break;
+            }
             struct device fresh;
             if (scan_device(&fresh, loopback_port) || !same_hub(&fresh, &device)) continue;
             if (!native_alive(native)) { reason = "TERMINATED_NATIVE_END_OR_IDENTITY_CHANGE"; failed = 1; break; }
@@ -1521,7 +1687,7 @@ admission:
             if (!module_owns_hub(MODULE "parameters/loopback_hub_devnum", fresh.hub_number, loopback_port)) {
                 state_log("WAIT_LOOPBACK"); event_wait(events, 300); continue;
             }
-            if (stopping || access(RUN "/stop", F_OK) == 0) break;
+            if (stopping || access(RUN "/stop", F_OK) == 0 || access(RUN "/handoff", F_OK) == 0) break;
             char interface[32];
             snprintf(interface, sizeof(interface), "%s:1.0", fresh.hub);
             route.bind_attempted = 1;
@@ -1536,8 +1702,23 @@ admission:
             route.published = device;
             status_route_ready = 1;
             state_log("READY_CH3_CH4");
-        } else if (!*device.hub && !(loopback_port == SHARED_HUB && music_reason)) state_log("WAIT_LOOPBACK");
-        event_wait(events, 2000);
+        } else if (!*device.hub && !status_route_ready) {
+            int hub_settling = 0;
+            if (loopback_port == SHARED_HUB) {
+                int64_t now_ms = monotonic_ms();
+                for (unsigned t = 0; t < 2; t++) {
+                    if (!*music_attempt[t].name) continue;
+                    if (hub_settle[t].polls < 50u &&
+                        (!now_ms || !hub_settle[t].bound_ms || now_ms - hub_settle[t].bound_ms < 15000)) {
+                        hub_settle[t].polls++;
+                        hub_settling = 1;
+                    }
+                }
+            }
+            if (!(loopback_port == SHARED_HUB && music_reason))
+                state_log(hub_settling ? "WAIT_MUSIC_HUB" : "WAIT_LOOPBACK");
+        }
+        event_wait(events, !status_route_ready ? 300 : 2000);
         continue;
 readmit:
         /* The module holds no hub any more: unload it and admit the cable where it is now from scratch, as a fresh
@@ -1548,9 +1729,10 @@ readmit:
             if (number_file(MODULE "refcnt", &references) && references) { event_wait(events, 300); continue; }
             reason = "TERMINATED_REARM_UNLOAD_FAILURE"; failed = 1; break;
         }
-        loaded = 0; rearm = 0;
+        loaded = 0; rearm = 0; retained_port = 0;
         memset(&route, 0, sizeof(route));
         memset(music_attempt, 0, sizeof(music_attempt));
+        memset(hub_settle, 0, sizeof(hub_settle));
         memset(binding, 0, sizeof(*binding));
         goto admission;
     }
@@ -1559,17 +1741,45 @@ done:
     binding->state = BINDING_RETIRED;
     if (!reason) reason = stopping ? "TERMINATED_SIGNAL" :
         access(RUN "/stop", F_OK) == 0 ? "TERMINATED_STOP_MARKER" :
-        !native_alive(native) ? "TERMINATED_NATIVE_END_OR_IDENTITY_CHANGE" : "TERMINATED_UNSPECIFIED";
+        access(RUN "/handoff", F_OK) == 0 || !native_alive(native) ? "TERMINATED_NATIVE_END_OR_IDENTITY_CHANGE" :
+        "TERMINATED_UNSPECIFIED";
     state_log(reason);
     if (!remove_node(&route)) { state_log("CLEANUP_NODE_REMOVE_FAILURE"); failed = 1; }
+    int retained_handoff = 0;
     if (loaded) {
         unsigned long references;
         if (loopback_present() || !number_file(MODULE "refcnt", &references) || references) {
-            state_log("STOP_PENDING_DISCONNECT; module retained, no force unload");
-            while (loopback_present() || !number_file(MODULE "refcnt", &references) || references) event_wait(events, 2000);
+            if (access(RUN "/handoff", F_OK) != 0) {
+                state_log("STOP_PENDING_DISCONNECT; module retained, no force unload");
+                while ((loopback_present() || !number_file(MODULE "refcnt", &references) || references) &&
+                       access(RUN "/handoff", F_OK) != 0) {
+                    event_wait(events, 2000);
+                    /* The player and its cable are still here: take the module up again, as after a reload, instead
+                     * of waiting for somebody to pull the cable. */
+                    if (stopping || access(RUN "/stop", F_OK) == 0 || access(RUN "/handoff", F_OK) == 0 ||
+                        !worth_another_start(reason) || !native_alive(native) || !(retained_port = adopted_module_port())) continue;
+                    failed = 0; reason = NULL; status_terminal[0] = 0; rearm = 0;
+                    memset(&route, 0, sizeof(route));
+                    memset(music_attempt, 0, sizeof(music_attempt));
+                    memset(hub_settle, 0, sizeof(hub_settle));
+                    memset(binding, 0, sizeof(*binding));
+                    state_log("START_AGAIN");
+                    goto retained;
+                }
+            }
+            if ((loopback_present() || !number_file(MODULE "refcnt", &references) || references) &&
+                access(RUN "/handoff", F_OK) == 0) {
+                log_line("HANDOFF_MODULE_RETAINED");
+                retained_handoff = 1;
+            }
         }
-        if (!command("/sbin/rmmod", "xz_hub_depth", NULL, NULL, NULL, NULL)) { state_log("CLEANUP_MODULE_UNLOAD_FAILURE"); failed = 1; }
+        if (!retained_handoff &&
+            !command("/sbin/rmmod", "xz_hub_depth", NULL, NULL, NULL, NULL)) {
+            state_log("CLEANUP_MODULE_UNLOAD_FAILURE");
+            failed = 1;
+        }
     }
+    if (!retained_handoff) (void)unlink(RUN "/handoff");
     state_log(failed ? "STOPPED_WITH_ERROR" : "STOPPED");
     unlink(RUN "/bridge.pid");
     close(events);

@@ -334,7 +334,8 @@ stage_auto_bridge() {
     [ ! -L "$auto_root" ] || return 1
     mkdir -p "$auto_root" || return 1
     [ "$(cd -P "$auto_root" && pwd -P)" = "$auto_root" ] || return 1
-    if [ ! -f "$auto_root/xz-auto-bridge" ]; then
+    [ ! -L "$auto_root/xz-auto-bridge" ] || return 1
+    if [ ! -f "$auto_root/xz-auto-bridge" ] || [ "$(file_md5 "$auto_root/xz-auto-bridge")" != ff09ae2a229793f4b552e57d3e9a87ae ]; then
         rm -f "$auto_root/xz-auto-bridge.next"
         cp "$PAYLOAD_ROOT/tools/auto-bridge/xz-auto-bridge" "$auto_root/xz-auto-bridge.next" || { rm -f "$auto_root/xz-auto-bridge.next"; return 1; }
         if [ "$(file_md5 "$auto_root/xz-auto-bridge.next")" != ff09ae2a229793f4b552e57d3e9a87ae ]; then
@@ -343,10 +344,9 @@ stage_auto_bridge() {
         fi
         chmod 700 "$auto_root/xz-auto-bridge.next" || { rm -f "$auto_root/xz-auto-bridge.next"; return 1; }
         mv -f "$auto_root/xz-auto-bridge.next" "$auto_root/xz-auto-bridge" || { rm -f "$auto_root/xz-auto-bridge.next"; return 1; }
-    else
-        [ ! -L "$auto_root/xz-auto-bridge" ] && [ "$(file_md5 "$auto_root/xz-auto-bridge")" = ff09ae2a229793f4b552e57d3e9a87ae ] || return 1
     fi
-    if [ ! -f "$auto_root/xz_hub_depth.ko" ]; then
+    [ ! -L "$auto_root/xz_hub_depth.ko" ] || return 1
+    if [ ! -f "$auto_root/xz_hub_depth.ko" ] || [ "$(file_md5 "$auto_root/xz_hub_depth.ko")" != 5758787588f11479dbcca905f294ea69 ]; then
         rm -f "$auto_root/xz_hub_depth.ko.next"
         cp "$PAYLOAD_ROOT/tools/auto-bridge/xz_hub_depth.ko" "$auto_root/xz_hub_depth.ko.next" || { rm -f "$auto_root/xz_hub_depth.ko.next"; return 1; }
         if [ "$(file_md5 "$auto_root/xz_hub_depth.ko.next")" != 5758787588f11479dbcca905f294ea69 ]; then
@@ -354,10 +354,9 @@ stage_auto_bridge() {
             return 1
         fi
         mv -f "$auto_root/xz_hub_depth.ko.next" "$auto_root/xz_hub_depth.ko" || { rm -f "$auto_root/xz_hub_depth.ko.next"; return 1; }
-    else
-        [ ! -L "$auto_root/xz_hub_depth.ko" ] && [ "$(file_md5 "$auto_root/xz_hub_depth.ko")" = 5758787588f11479dbcca905f294ea69 ] || return 1
     fi
-    if [ ! -f "$auto_root/detach" ]; then
+    [ ! -L "$auto_root/detach" ] || return 1
+    if [ ! -f "$auto_root/detach" ] || [ "$(file_md5 "$auto_root/detach")" != ba080b47a9a12ec4dc11eb37807b0533 ]; then
         rm -f "$auto_root/detach.next"
         cp "$PAYLOAD_ROOT/tools/auto-bridge/detach" "$auto_root/detach.next" || { rm -f "$auto_root/detach.next"; return 1; }
         if [ "$(file_md5 "$auto_root/detach.next")" != ba080b47a9a12ec4dc11eb37807b0533 ]; then
@@ -366,8 +365,6 @@ stage_auto_bridge() {
         fi
         chmod 700 "$auto_root/detach.next" || { rm -f "$auto_root/detach.next"; return 1; }
         mv -f "$auto_root/detach.next" "$auto_root/detach" || { rm -f "$auto_root/detach.next"; return 1; }
-    else
-        [ ! -L "$auto_root/detach" ] && [ "$(file_md5 "$auto_root/detach")" = ba080b47a9a12ec4dc11eb37807b0533 ] || return 1
     fi
     chmod 700 "$auto_root/xz-auto-bridge" "$auto_root/detach" || return 1
 }
@@ -379,18 +376,50 @@ start_auto_bridge() {
     if [ -f /dev/shm/xz-four-deck/bridge.pid ]; then
         auto_owner=$(cat /dev/shm/xz-four-deck/bridge.pid)
         case "$auto_owner" in ''|*[!0-9]*) return 1;; esac
-        if kill -0 "$auto_owner" 2>/dev/null; then
-            auto_command=$(tr '\000' ' ' < "/proc/$auto_owner/cmdline")
+        if ! rbp_pid_gone "$auto_owner" /proc && kill -0 "$auto_owner" 2>/dev/null; then
+            auto_command=$(tr '\000' ' ' < "/proc/$auto_owner/cmdline" 2>/dev/null)
             if [ "$auto_command" = "$auto_root/xz-auto-bridge --run $auto_pid " ]; then
                 log "AUTO_BRIDGE: existing owner $auto_owner retained; see RAM status."
                 return 0
             fi
-            log "AUTO_BRIDGE: another owner exists; startup refused."
-            return 1
+            auto_prev_pid=""
+            case "$auto_command" in
+                "$auto_root/xz-auto-bridge --run "[0-9]*" ")
+                    auto_prev_pid=${auto_command#"$auto_root/xz-auto-bridge --run "}
+                    auto_prev_pid=${auto_prev_pid%" "}
+                    ;;
+            esac
+            if [ -n "$auto_prev_pid" ] && [ "$auto_prev_pid" != "$auto_pid" ] && rbp_pid_gone "$auto_prev_pid" /proc; then
+                : > /dev/shm/xz-four-deck/handoff 2>/dev/null
+                kill -TERM "$auto_owner" 2>/dev/null
+                auto_wait=0
+                while ! rbp_pid_gone "$auto_owner" /proc && [ "$auto_wait" -lt 15 ]; do
+                    nap_200ms
+                    auto_wait=$((auto_wait + 1))
+                done
+                if ! rbp_pid_gone "$auto_owner" /proc; then
+                    case "$(cat /dev/shm/xz-four-deck/status 2>/dev/null)" in
+                        STOP_PENDING_DISCONNECT*)
+                            kill -9 "$auto_owner" 2>/dev/null
+                            auto_wait=0
+                            while ! rbp_pid_gone "$auto_owner" /proc && [ "$auto_wait" -lt 10 ]; do
+                                nap_200ms
+                                auto_wait=$((auto_wait + 1))
+                            done
+                            rm -f /dev/shm/xz-four-deck/bridge.pid /dev/shm/xz-four-deck/usb-audio
+                            : > /dev/shm/xz-four-deck/handoff 2>/dev/null
+                            ;;
+                    esac
+                fi
+            fi
+            if ! rbp_pid_gone "$auto_owner" /proc && kill -0 "$auto_owner" 2>/dev/null; then
+                log "AUTO_BRIDGE: another owner exists; startup refused."
+                return 1
+            fi
         fi
     fi
     stage_auto_bridge || return 1
-    printf '%s\n' '#!/bin/sh' "exec nice -n 19 $auto_root/xz-auto-bridge --run $auto_pid > $auto_root/launch.log 2>&1" > "$auto_root/run.sh" || return 1
+    printf '%s\n' '#!/bin/sh' "exec nice -n 5 $auto_root/xz-auto-bridge --run $auto_pid > $auto_root/launch.log 2>&1" > "$auto_root/run.sh" || return 1
     "$auto_root/detach" "$auto_root/run.sh" || return 1
     log "AUTO_BRIDGE: requested for native PID=$auto_pid; RAM status is /dev/shm/xz-four-deck/status."
 }

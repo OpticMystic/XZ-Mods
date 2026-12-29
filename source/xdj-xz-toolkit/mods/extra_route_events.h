@@ -134,7 +134,7 @@ static void route_events_unwatch(void) {
 }
 static void route_events_wait(void) {
  if(route_events.fd<0){rest(POLL_DOWN_MS);return;}
- unsigned ms=ROUTE_EVENT_SAFETY_MS;
+ unsigned ms=route_boot_pending&&POLL_DOWN_MS<ROUTE_EVENT_SAFETY_MS?POLL_DOWN_MS:ROUTE_EVENT_SAFETY_MS;
  pthread_mutex_lock(&route_wake_lock);
  unsigned scan=__atomic_load_n(&route_scan,__ATOMIC_ACQUIRE);
  if(scan==2) {
