@@ -110,7 +110,7 @@ modern:browse-touched-load-off-notice SELECT A TRACK, THEN PRESS LOAD
 
 To go further, hold [[TRACK SEARCH]] in either direction and turn the jog. Each eighth of a turn moves one track, and a notice counts along, such as **TRACK 5 OF 48**. Stop turning for a moment, or let go of the button, and the deck loads the track you stopped on. The tracks you passed are not loaded.
 
-A playing deck 1 or 2 plays the new track as soon as it is loaded, and a paused one waits at its cue. Decks 3 and 4 follow [AUTO CUE](four-decks#what-decks-3-and-4-can-do). With **LOAD LOCK** on, pause deck 1 or 2 first.
+A playing deck 1 or 2 plays the new track as soon as it is loaded, and a paused one waits at its cue. Decks 3 and 4 follow [AUTO CUE](four-decks#what-decks-3-and-4-can-do). [[TRACK SEARCH]] works while a deck plays even when **LOAD LOCK** is on, as on the player.
 
 ### INFO panel {modern}
 

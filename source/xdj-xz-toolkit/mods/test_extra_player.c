@@ -1928,6 +1928,30 @@ static void test_super_fast_track_search(void){
  next.pressed=0;assert(input(next));step();assert(!strcmp(view.deck[0].title,"Track B"));
  advance(XZ_XP_TRACK_SEARCH_SETTLE_MS+20);assert(!strcmp(view.deck[0].title,"Track B"));
  xz_xp_destroy(p);p=NULL;assert(!xz_extra_order_live());
+ /* VINYL mode (the hardware default) + playing + LOAD LOCK + top-platter spin: platter touch during TRACK SEARCH
+    never enters XZ_XP_SCRATCHING (stock Player::touchJog 0x6bef0), and TRACK SEARCH ignores LOAD LOCK (stock 0x4b1). */
+ struct xz_xp_env vinyl_env=env;vinyl_env.start_in_vinyl=1;
+ p=xz_xp_create(&vinyl_env);assert(p);fake_route(522);step();xz_xp_set_load_lock(p,1);
+ order=xz_extra_order_create(1,42,ids,kinds,5,1);assert(order);
+ e.load.route_epoch=522;e.load.order=order;e.load.order_index=0;e.load.track_id=1;
+ assert(input(e));xz_extra_order_release(order);step();
+ press(0,XZ_EXTRA_IN_AUTO_CUE); /* AUTO CUE off: a playing deck continues playing the new track */
+ press(0,XZ_EXTRA_IN_PLAY);assert(debug(0).state==XZ_XP_PLAYING);
+ struct xz_extra_deck_event prev=event(0,XZ_EXTRA_IN_TRACK_PREV,1);
+ assert(input(prev));step();
+ struct xz_extra_deck_event touch=event(0,XZ_EXTRA_IN_JOG_TOUCH,1);
+ assert(input(touch));step();assert(debug(0).state==XZ_XP_PLAYING); /* platter touch during TRACK SEARCH does not scratch */
+ jog(0,2*(int32_t)XZ_XP_TRACK_SEARCH_STEP_TICKS);step();
+ assert(!strcmp(view.notice,"TRACK 3 OF 5"));
+ touch.pressed=0;assert(input(touch));prev.pressed=0;assert(input(prev));step();
+ assert(!strcmp(view.deck[0].title,"AIFF")&&debug(0).state==XZ_XP_PLAYING);
+ /* Platter touched BEFORE TRACK SEARCH is pressed: pressing TRACK SEARCH releases scratch and jog steps tracks. */
+ touch.pressed=1;assert(input(touch));step();assert(debug(0).state==XZ_XP_SCRATCHING);
+ prev.pressed=1;assert(input(prev));step();assert(debug(0).state==XZ_XP_PLAYING);
+ jog(0,-(int32_t)XZ_XP_TRACK_SEARCH_STEP_TICKS);step();assert(!strcmp(view.notice,"TRACK 2 OF 5"));
+ prev.pressed=0;assert(input(prev));touch.pressed=0;assert(input(touch));step();
+ assert(!strcmp(view.deck[0].title,"Track B")&&debug(0).state==XZ_XP_PLAYING);
+ xz_xp_destroy(p);p=NULL;assert(!xz_extra_order_live());
  /* No saved order: held + jog says so and moves nothing. */
  p=xz_xp_create(&env);assert(p);fake_route(521);step();load(0,1);
  next.pressed=1;assert(input(next));step();

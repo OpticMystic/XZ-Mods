@@ -97,6 +97,8 @@ static void test_bug1_retire_overflow_and_usb_stop(void) {
  };
  struct xz_xp_players *p = xz_xp_create(&env);
  assert(p);
+ xz_xp_step(p, 0);
+ xz_xp_step(p, 1);
  xz_xp_set_release_answer(p, on_release, NULL);
 
  struct xz_extra_analysis_hold holds[11];
@@ -173,6 +175,8 @@ static void test_bug6_load_lock_decks34(void) {
  };
  struct xz_xp_players *p = xz_xp_create(&env);
  assert(p);
+ xz_xp_step(p, 0);
+ xz_xp_step(p, 1);
 
  uint32_t ids[4] = {101, 102, 103, 104};
  uint8_t kinds[4] = {1, 1, 1, 1};
@@ -216,33 +220,38 @@ static void test_bug6_load_lock_decks34(void) {
  xz_xp_read(p, &snap);
  assert(!strcmp(snap.notice, "LOAD LOCK: DECK 3 IS PLAYING") && snap.deck[0].track_id == 102);
 
- /* 3. TRACK SEARCH NEXT refused synchronously. */
+ /* 3. Stock parity (firmware 1.26 0x4b1 vs 0x711/0x40e): TRACK SEARCH NEXT, double-press PREV, and Super Fast
+  *    Track Search (including top-platter touch in VINYL mode) ignore LOAD LOCK on a playing deck, while LOAD and
+  *    Instant Doubles stay locked. Turn AUTO CUE off so playback continues across track search steps. */
+ struct xz_extra_deck_event ac_off = {.deck = 0, .kind = XZ_EXTRA_IN_AUTO_CUE, .pressed = 1, .shift = 1};
+ assert(xz_xp_input(p, &ac_off));
+ ac_off.pressed = 0;
+ assert(xz_xp_input(p, &ac_off));
+ xz_xp_step(p, 0);
  struct xz_extra_deck_event next_ev = {.deck = 0, .kind = XZ_EXTRA_IN_TRACK_NEXT, .pressed = 1};
- assert(!xz_xp_input(p, &next_ev));
+ assert(xz_xp_input(p, &next_ev));
+ next_ev.pressed = 0;
+ assert(xz_xp_input(p, &next_ev));
+ xz_xp_step(p, 0);
  xz_xp_read(p, &snap);
- assert(!strcmp(snap.notice, "LOAD LOCK: DECK 3 IS PLAYING") && snap.deck[0].track_id == 102);
+ assert(snap.deck[0].track_id == 103 && snap.deck[0].playing);
 
- /* 4. TRACK SEARCH PREV: single press jumps to start of current track; double press refuses previous track load;
-  *    held + jog turn (Super Fast Track Search) refuses track step under LOAD LOCK! */
+ /* 4. TRACK SEARCH PREV held + top-platter touch + jog turn steps back to track 102 while playing under LOAD LOCK. */
  struct xz_extra_deck_event prev_down = {.deck = 0, .kind = XZ_EXTRA_IN_TRACK_PREV, .pressed = 1};
  assert(xz_xp_input(p, &prev_down));
- xz_xp_step(p, 0);
- fake_clock_ms += 50;
- assert(xz_xp_input(p, &prev_down)); /* second press within XZ_XP_TRACK_PREV_MS */
- xz_xp_step(p, 0);
- xz_xp_read(p, &snap);
- assert(snap.deck[0].track_id == 102 && !strcmp(snap.notice, "LOAD LOCK: DECK 3 IS PLAYING"));
-
- p->notice[0] = 0;
+ struct xz_extra_deck_event sfs_touch = {.deck = 0, .kind = XZ_EXTRA_IN_JOG_TOUCH, .pressed = 1};
+ assert(xz_xp_input(p, &sfs_touch));
  struct xz_extra_deck_event jog = {.deck = 0, .kind = XZ_EXTRA_IN_JOG_TURN};
- jog.jog.delta = XZ_XP_TRACK_SEARCH_STEP_TICKS * 2;
+ jog.jog.delta = -(int32_t)XZ_XP_TRACK_SEARCH_STEP_TICKS;
  assert(xz_xp_input(p, &jog));
  xz_xp_step(p, 0);
- xz_xp_read(p, &snap);
- assert(snap.deck[0].track_id == 102 && !strcmp(snap.notice, "LOAD LOCK: DECK 3 IS PLAYING"));
  struct xz_extra_deck_event prev_up = {.deck = 0, .kind = XZ_EXTRA_IN_TRACK_PREV, .pressed = 0};
  assert(xz_xp_input(p, &prev_up));
+ sfs_touch.pressed = 0;
+ assert(xz_xp_input(p, &sfs_touch));
  xz_xp_step(p, 0);
+ xz_xp_read(p, &snap);
+ assert(snap.deck[0].track_id == 102 && snap.deck[0].playing);
 
  /* 5. Held platter in VINYL mode during playback: playing == 0 (for NEEDLE LOCK), held_playing == 1!
   *    Both player admission AND Modern shell model/action routing must still enforce LOAD LOCK,
@@ -309,6 +318,8 @@ static void test_fable2_usb_stop_nonblocking_on_playing_deck(void) {
  };
  struct xz_xp_players *p = xz_xp_create(&env);
  assert(p);
+ xz_xp_step(p, 0);
+ xz_xp_step(p, 1);
  xz_xp_set_release_answer(p, on_release, NULL);
 
  /* Load track on Deck 3 from USB 2 (so USB 1 stop keeps Deck 3 playing) and start background loader_worker. */

@@ -1663,6 +1663,9 @@ static void slip_return(struct deck *d, uint32_t now);
 static void scratch_touch(struct xz_xp_players *p,struct deck *d,int pressed,uint32_t now){
  if(!pressed)d->scratch.contact=0;
  if(!d->vinyl)return;
+ /* Stock playengine::Player::touchJog (0x6bef0): while m_isTrackSearching is set, touching the platter top does not
+    enter scratch or brake playback, so spinning the top platter with TRACK SEARCH held steps tracks cleanly. */
+ if(pressed&&d->track_search.held)return;
  if(!pressed){
   if(d->state!=XZ_XP_SCRATCHING||d->scratch.releasing)return;
   /* p.59 Slip Scratch Play: releasing the top, playback starts from the position reached in the background, at once
@@ -2744,7 +2747,7 @@ static void commit_async_load(struct xz_xp_players *p, struct deck *d, uint32_t 
  int was_master = current_master(p, d);
  int playing = d->state == XZ_XP_PLAYING || d->state == XZ_XP_SAMPLING ||
                (d->state == XZ_XP_SCRATCHING && streaming(d->scratch.resume));
- if (!res->auto_play && playing && atomic_load_explicit(&p->load_lock, memory_order_acquire)) {
+ if (!res->auto_play && !res->next && playing && atomic_load_explicit(&p->load_lock, memory_order_acquire)) {
   xz_xp_notice(p, load_lock_notice(d->index));
   loader_recycle_res(p, res);
   return;
@@ -3234,7 +3237,6 @@ static int deck_load_locked(const struct xz_xp_players *p,const struct deck *d){
         (d->state==XZ_XP_PLAYING||d->state==XZ_XP_SAMPLING||(d->state==XZ_XP_SCRATCHING&&streaming(d->scratch.resume)));
 }
 static void track_search_turn(struct xz_xp_players *p,struct deck *d,int32_t delta,uint32_t arrived){
- if(deck_load_locked(p,d)){d->track_search.pending=0;d->track_search.ticks=0;xz_xp_notice(p,load_lock_notice(d->index));return;}
  const char *refused=order_refusal(p,d);
  if(refused){xz_xp_notice(p,refused);return;}
  d->track_search.ticks+=delta;
@@ -3252,7 +3254,6 @@ static void track_search_turn(struct xz_xp_players *p,struct deck *d,int32_t del
 static void track_search_step(struct xz_xp_players *p,struct deck *d,uint32_t now){
  if(!d->track_search.pending||(int32_t)(now-d->track_search.at)<(int32_t)XZ_XP_TRACK_SEARCH_SETTLE_MS)return;
  d->track_search.pending=0;d->track_search.ticks=0;
- if(deck_load_locked(p,d)){xz_xp_notice(p,load_lock_notice(d->index));return;}
  if(order_refusal(p,d)||d->track_search.target>=d->order->count||!d->order->id[d->track_search.target])return;
  load_order_row(p,d,d->track_search.target,now);
 }
@@ -3320,7 +3321,7 @@ static void fast_search_step(struct deck *d,uint32_t now){
 static void jog(struct xz_xp_players *p,struct deck *d,int32_t delta,float platter_speed,
                 int speed_known,uint32_t now,uint32_t arrived) {
  int qualified_speed=speed_known&&isfinite(platter_speed);
- if(d->track_search.held&&delta&&d->state!=XZ_XP_SCRATCHING){track_search_turn(p,d,delta,arrived);return;}
+ if(d->track_search.held&&delta){track_search_turn(p,d,delta,arrived);return;}
  if (d->loop.edit && d->loop.active) {
   if(!delta)return;
   loop_adjust_move(d, (int64_t)delta * d->r->rate / 150, now);
@@ -4751,7 +4752,7 @@ static void command(struct xz_xp_players *p, struct deck *d, const struct xz_ext
   }
  }
  if(e->kind==XZ_EXTRA_IN_HOT_CUE&&d->pad_mode==XZ_EXTRA_PAD_NONE)return;
- if((e->kind==XZ_EXTRA_IN_LOAD||(e->kind==XZ_EXTRA_IN_TRACK_NEXT&&e->pressed))&&deck_load_locked(p,d)){
+ if(e->kind==XZ_EXTRA_IN_LOAD&&deck_load_locked(p,d)){
   xz_xp_notice(p,load_lock_notice(d->index));return;
  }
  int superseded_release=d->scratch.releasing||
@@ -4761,7 +4762,7 @@ static void command(struct xz_xp_players *p, struct deck *d, const struct xz_ext
  int later_transport=e->kind==XZ_EXTRA_IN_LOAD||(e->kind==XZ_EXTRA_IN_SEEK&&!d->scratch.contact)||
     (e->kind==XZ_EXTRA_IN_CUE&&(e->pressed||d->scratch.resume==XZ_XP_SAMPLING))||
     (e->pressed&&(e->kind==XZ_EXTRA_IN_HOT_CUE||e->kind==XZ_EXTRA_IN_VINYL||
-     e->kind==XZ_EXTRA_IN_MASTER_TEMPO||e->kind==XZ_EXTRA_IN_TRACK_NEXT||
+     e->kind==XZ_EXTRA_IN_MASTER_TEMPO||e->kind==XZ_EXTRA_IN_TRACK_NEXT||e->kind==XZ_EXTRA_IN_TRACK_PREV||
      e->kind==XZ_EXTRA_IN_LOOP_IN||e->kind==XZ_EXTRA_IN_LOOP_OUT||
      e->kind==XZ_EXTRA_IN_RELOOP||e->kind==XZ_EXTRA_IN_LOOP_HALF||e->kind==XZ_EXTRA_IN_LOOP_DOUBLE));
  int unheld_play=e->kind==XZ_EXTRA_IN_PLAY&&e->pressed&&!d->scratch.contact;
@@ -4771,7 +4772,7 @@ static void command(struct xz_xp_players *p, struct deck *d, const struct xz_ext
     (e->kind==XZ_EXTRA_IN_CUE&&(e->pressed||d->scratch.resume==XZ_XP_SAMPLING))||
     (e->pressed&&(e->kind==XZ_EXTRA_IN_PLAY||e->kind==XZ_EXTRA_IN_JOG_TOUCH||
      e->kind==XZ_EXTRA_IN_HOT_CUE||e->kind==XZ_EXTRA_IN_VINYL||
-     e->kind==XZ_EXTRA_IN_MASTER_TEMPO||e->kind==XZ_EXTRA_IN_TRACK_NEXT||
+     e->kind==XZ_EXTRA_IN_MASTER_TEMPO||e->kind==XZ_EXTRA_IN_TRACK_NEXT||e->kind==XZ_EXTRA_IN_TRACK_PREV||
      e->kind==XZ_EXTRA_IN_LOOP_IN||e->kind==XZ_EXTRA_IN_LOOP_OUT||
       e->kind==XZ_EXTRA_IN_RELOOP||e->kind==XZ_EXTRA_IN_LOOP_HALF||e->kind==XZ_EXTRA_IN_LOOP_DOUBLE))))||
     (d->state==XZ_XP_SCRATCHING&&(later_transport||unheld_play)))
@@ -4826,7 +4827,6 @@ static void command(struct xz_xp_players *p, struct deck *d, const struct xz_ext
   int playing=d->state==XZ_XP_PLAYING||d->state==XZ_XP_SAMPLING||(d->state==XZ_XP_SCRATCHING&&streaming(d->scratch.resume));
   if(twice&&d->order&&d->order_epoch&&d->order_epoch==p->env.sink.link(p->env.sink.ctx)&&
      d->retired_count<XZ_XP_RETIRE_SLOTS&&d->order_index>0){
-   if(deck_load_locked(p,d)){d->track_prev_known=0;xz_xp_notice(p,load_lock_notice(d->index));return;}
    /* p.40: pressed twice quickly, the beginning of the previous track. */
    uint32_t row=d->order_index;
    while(row>0&&!d->order->id[row-1])row--;
@@ -5697,7 +5697,7 @@ int xz_xp_input(struct xz_xp_players *p, const struct xz_extra_deck_event *e) {
  if(e->kind==XZ_EXTRA_IN_QUANTIZE||e->kind==XZ_EXTRA_IN_TIME_MODE||e->kind==XZ_EXTRA_IN_AUTO_CUE||e->kind==XZ_EXTRA_IN_MODE_SET)
   return mode_input(p,e,epoch);
  if (e->kind == XZ_EXTRA_IN_LOAD && !p->env.resolve) { SP_ONLY(sp_input(&p->deck[e->deck],e,p->env.now_ms(),epoch,atomic_load(&p->deck[e->deck].published_state),0,XP_SP_NO_RESOLVER,XP_SP_UNKNOWN,XP_SP_UNKNOWN,0));xz_xp_notice(p, "TRACK NOT FOUND"); return 0; }
- if ((e->kind == XZ_EXTRA_IN_LOAD || ((e->kind == XZ_EXTRA_IN_INSTANT_DOUBLES || e->kind == XZ_EXTRA_IN_TRACK_NEXT) && e->pressed)) &&
+ if ((e->kind == XZ_EXTRA_IN_LOAD || (e->kind == XZ_EXTRA_IN_INSTANT_DOUBLES && e->pressed)) &&
      xz_xp_deck_load_locked(p, e->deck)) {
   SP_ONLY(sp_input(&p->deck[e->deck],e,p->env.now_ms(),epoch,atomic_load(&p->deck[e->deck].published_state),0,XP_SP_STATE_REFUSED,XP_SP_UNKNOWN,XP_SP_UNKNOWN,0));
   xz_xp_notice(p, load_lock_notice(e->deck));

@@ -63,8 +63,9 @@ int xz_shell_runtime_follow_interface(int modern);
 /* Instant Doubles asked for on DECK 1/2 (deck 0/1): 1 when a DECK 3/4 is the sync master and its track is on its way to
    that deck, so stock must not see the key; 0 when the copy is stock's own (its master is DECK 1/2, or none). */
 int xz_shell_runtime_double(int deck);
-/* ui_runtime.c's key hook: TRACK SEARCH 0x4212/0x4213 and the jog 0x4305 of a side driving DECK 1/2. 0 = stock's, 1 = taken,
-   XZ_SHELL_TS_TAKEN_RELEASE = taken, and stock must now get the release of the TRACK SEARCH back (0x4213) it saw pressed. */
+/* ui_runtime.c's key hook: TRACK SEARCH 0x4212/0x4213, jog 0x4305 and platter touch 0x4306 of a side driving DECK 1/2.
+   0 = stock's, 1 = taken, XZ_SHELL_TS_TAKEN_RELEASE = taken, and stock must now get the release of the TRACK SEARCH back
+   (0x4213) it saw pressed. */
 #define XZ_SHELL_TS_TAKEN_RELEASE 2
 int xz_shell_runtime_track_search(uint16_t code, unsigned channel, unsigned op, int32_t delta);
 /* Lock-free: the shell owns the screen now. */
@@ -346,6 +347,7 @@ enum xz_shrt_command_kind { XZ_SHRT_CMD_NONE, XZ_SHRT_CMD_TIME_MODE, XZ_SHRT_CMD
     CUE_SEEK value = ms: the memory point a track menu CUE/LOOP LIST load moves to once the track is in. */
  XZ_SHRT_CMD_RATING, XZ_SHRT_CMD_GRID, XZ_SHRT_CMD_CUE_SEEK };
 enum xz_shrt_grid_op { XZ_SHRT_GRID_ADJUST, XZ_SHRT_GRID_RESET, XZ_SHRT_GRID_SNAP_CUE, XZ_SHRT_GRID_SHIFT };
+#define XZ_SHRT_LOAD_TS 0x40000000 /* LOAD value flag: posted for TRACK SEARCH (ignores LOAD LOCK, as stock's 0x4b1 does) */
 struct xz_shrt_command {
  enum xz_shrt_command_kind kind;
  int deck;            /* 0/1, or -1 for both decks (TIME_MODE) */

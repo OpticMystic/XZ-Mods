@@ -316,6 +316,12 @@ int xz_hook_arm(uint32_t address, const unsigned char expected[8],
     /* Total_MainLoadMessageProc (classic LOAD into DECK 3/4): movw r3,#0x712; cmp r0,r3. No PC-relative operand. */
     static const unsigned char total_load_guard[8]={0x12,0x37,0x00,0xe3,0x03,0x00,0x50,0xe1};
     if(address==0xbe400)guard=total_load_guard;
+    /* Total_Main_CheckLoadLock (MODERN TRACK SEARCH 0x40e on a playing deck): push {r4,r5,r6,lr}; mov r5,r0. */
+    static const unsigned char check_load_lock_guard[8]={0x70,0x40,0x2d,0xe9,0x00,0x50,0xa0,0xe1};
+    if(address==0xbddd4)guard=check_load_lock_guard;
+    /* ui::Player::isTrackLoadable (MODERN TRACK SEARCH 0x40e -> 0x13a4 on a playing deck): push {r4,lr}; mov r4,r0. */
+    static const unsigned char track_loadable_guard[8]={0x10,0x40,0x2d,0xe9,0x00,0x40,0xa0,0xe1};
+    if(address==0x27e220)guard=track_loadable_guard;
     /* Native browser popup/DB reply ownership. All guards have relocatable ARM prologues. */
     static const struct {uint32_t address;unsigned char guard[8];} classic_popup_guards[]={
         {0x20594c,{0xf0,0x4f,0x2d,0xe9,0xfe,0x4b,0x80,0xe2}},
