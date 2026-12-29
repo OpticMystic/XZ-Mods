@@ -488,7 +488,7 @@
  },
  "watch": {
   "source/xdj-xz-toolkit/builder/managed_usb.py": "6c44b51385787c8f651b2385bfbf187d4e5d5238346bc593de896991c62b63fb",
-  "source/xdj-xz-toolkit/builder/raw4.py": "6950928ba320124b97f9f2eeb41b3477b65715d7ac822b3864e2fb548646a29d",
+  "source/xdj-xz-toolkit/builder/raw4.py": "63ae27e98995b117d3412293498cbb5dbc28961a868e2fd645885b18e3bf1c29",
   "source/xdj-xz-toolkit/mods/deck_select.c": "2c29bbf12b9188e7e12328676a78a187c4b80da371e2fc9c2c2186af406b3dab",
   "source/xdj-xz-toolkit/mods/diary/diary.h": "82f4c2a8ac73400f19282e5eee365ce510f5ca89e17dbd5ee80c2006f9e29326",
   "source/xdj-xz-toolkit/mods/diary/format.c": "489ee7bd475c8cb764f9ffac5f2c66de374707631488a2236b5550da725885d9",
@@ -496,7 +496,7 @@
   "source/xdj-xz-toolkit/mods/diary/store.c": "3e67c942c2fc84acbf74e89f9f10030f806693771d944c1b7fc440202036c6ac",
   "source/xdj-xz-toolkit/mods/extra_player.c": "b8875434935b7efcf81824bdedc2364c6c96d98dfa57fac3be5de9601b1b3397",
   "source/xdj-xz-toolkit/mods/extra_route_status.h": "cae0ad3cb78c6df232e9af4ac2ce761fd2048099f243690a0f388b13d46e7d9a",
-  "source/xdj-xz-toolkit/mods/extra_stems.c": "481c5c9436cf8963d72da7cc6ed931d31e1ad94ece273bdec1e6c305fc2998a1",
+  "source/xdj-xz-toolkit/mods/extra_stems.c": "d8258706bd76d1f5f2c2f8963791b12d134f9c963ee65d0298bf82b406bdaaae",
   "source/xdj-xz-toolkit/mods/jog_display.c": "b7faf447d5835e532aa76afbdb3148d1f72a15fe058407db1c04f49fcd676581",
   "source/xdj-xz-toolkit/mods/key/control.c": "e9b6239df26f2368ca4dc9503e5227048a336288dc2bcbf9fa72002e00635145",
   "source/xdj-xz-toolkit/mods/ram/extra.c": "58620679694bdbe82d4c3eacc4106fcbb6ed64a7415901c705872602e6b9c40c",
