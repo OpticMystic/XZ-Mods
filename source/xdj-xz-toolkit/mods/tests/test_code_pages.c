@@ -130,11 +130,26 @@ int main(void)
     xz_code_pages_service();
     assert(strncmp(logged, "CODE PAGES", 10));
     for (unsigned i = 0; i < 200 && !strstr(logged, "MEMORY kept"); i++) usleep(10000);
-    unsigned kept_kib = 0;
-    assert(sscanf(logged, "MEMORY kept in place for the audio thread: %u KiB, took %u ms", &kept_kib, &kib) == 2);
+    unsigned kept_kib = 0, fresh_kib = 0;
+    assert(sscanf(logged, "MEMORY kept in place for the audio thread: %u KiB, took %u ms, %u KiB of it new", &kept_kib, &kib, &fresh_kib) == 3 && fresh_kib == kept_kib);
     assert(kept_kib >= 8192 + 4000 + 1024 && locked_in_all() - before >= (long)kept_kib - 4096);
     assert(locked_kib(runs, BUFFER * sizeof block) == 1024 && locked_kib(buffer, BUFFER * sizeof block) == 1024 && !locked_kib(still, BUFFER * sizeof block) && !locked_kib(copy, BUFFER * sizeof block));
-    unlink(copied);
+    /* What was locked before is known by one look at one page, and is left alone; the rest is locked as ever. */
+    int pages = open(XZ_CODE_PAGES_MAP, O_RDWR | O_CREAT | O_TRUNC, 0600), marks = open(XZ_CODE_PAGES_FLAGS, O_RDWR | O_CREAT | O_TRUNC, 0600);
+    assert(pages >= 0 && marks >= 0);
+    const uint64_t there = (UINT64_C(1) << 63) | 7u, unevictable = 1u << 18, loose = 1u << 5;
+    const off_t entry = (off_t)((uintptr_t)buffer / sizeof block * sizeof there);
+    assert(!xz_code_pages_locked(pages, marks, buffer, BUFFER * sizeof block)); /* nothing known */
+    assert(pwrite(pages, &there, sizeof there, entry + 255 * 8) == 8 && !xz_code_pages_locked(pages, marks, buffer, BUFFER * sizeof block));
+    assert(pwrite(marks, &loose, sizeof loose, 7 * 8) == 8 && !xz_code_pages_locked(pages, marks, buffer, BUFFER * sizeof block));
+    assert(pwrite(marks, &unevictable, sizeof loose, 7 * 8) == 8 && xz_code_pages_locked(pages, marks, buffer, BUFFER * sizeof block));
+    assert(!xz_code_pages_locked(pages, marks, buffer, 255 * sizeof block)); /* that page belongs to the next one */
+    assert(!xz_code_pages_locked(-1, marks, buffer, BUFFER * sizeof block) && !xz_code_pages_locked(pages, -1, buffer, BUFFER * sizeof block));
+    assert(!munlock(buffer, BUFFER * sizeof block) && !munlock(runs, BUFFER * sizeof block));
+    size_t fresh = 0, all = pin_all(&fresh);
+    assert(!locked_kib(buffer, BUFFER * sizeof block) && locked_kib(runs, BUFFER * sizeof block) == 1024);
+    assert(fresh >= 1024u << 10 && all >= fresh + (1024u << 10));
+    unlink(copied); unlink(XZ_CODE_PAGES_MAP); unlink(XZ_CODE_PAGES_FLAGS);
     puts("PASS code pages: read ahead by one thread and locked, no fault left for the audio thread");
     return 0;
 }
