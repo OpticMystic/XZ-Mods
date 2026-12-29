@@ -18,6 +18,7 @@ static const struct route_reason route_reasons[] = {
  RR("WAIT_NATIVE_DECKS",STARTING,NONE,"Starting decks 3 and 4."),
  RR("WAIT_NATIVE_PAUSED",WAITING_NATIVE_STOP,SELECTOR,"Stop or pause decks 1 and 2 so decks 3 and 4 can start."),
  RR("WAIT_SINGLE_PLAYER",STARTING,NONE,"Waiting for another copy of the player to end."),
+ RR("START_AGAIN",STARTING,NONE,"Starting decks 3 and 4 again."),
  RR("WAIT_SAFE_LOOPBACK_DISCONNECT",STARTING,CABLE,"Disconnect the loopback cable briefly so the audio route can start safely."),
  RR("WAIT_AUDIO_DEVICE",STARTING,SOCKET,"The cable was found and the audio input is starting."),
  RR("WAIT_MUSIC_HUB_PAUSED",WAITING_NATIVE_STOP,SELECTOR,"Stop or pause decks 1 and 2 so the music hub can connect."),
