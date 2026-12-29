@@ -14,6 +14,7 @@ static struct model {
     int deaf;                 /* the audio thread misses the next drop */
     uint32_t back_at;         /* when a woken audio thread runs */
     unsigned drops, prepares;
+    unsigned refusals;        /* the kernel refuses the next so many streams their parameters: they are left OPEN */
     int inside[3];            /* its DMA channel stands in the middle of a block: it goes on from there when it is started */
 } m;
 static void millisecond(void)
@@ -38,6 +39,7 @@ static int look(void *c, unsigned i, int *state, uint32_t *pointer)
 static int drop(void *c, unsigned i)
 {
     (void)c;
+    for (unsigned k = 0; k < 3; k++) if (m.state[k] == XZ_SOUND_OPEN) return (void)i, -1; /* EBADFD, as for prepare */
     m.drops++;
     for (unsigned k = 0; k < 3; k++) { if (m.state[k] == XZ_SOUND_RUNNING) m.inside[k] = 1; m.state[k] = XZ_SOUND_SETUP; m.pointer[k] = 0; } /* linked: one drops all */
     if (m.audio == WAITS && !m.deaf) { m.audio = WOKEN; m.back_at = m.now + 1; }
@@ -46,8 +48,10 @@ static int drop(void *c, unsigned i)
 static int renew(void *c, unsigned i)
 {
     (void)c;
-    assert(m.state[i] == XZ_SOUND_SETUP); /* EBADFD */
+    assert(m.state[i] == XZ_SOUND_SETUP || m.state[i] == XZ_SOUND_OPEN); /* EBADFD */
     m.inside[i] = 0;
+    if (m.refusals) { m.refusals--; m.state[i] = XZ_SOUND_OPEN; return -1; }
+    m.state[i] = XZ_SOUND_SETUP;
     return 0;
 }
 static int prepare(void *c, unsigned i)
@@ -55,6 +59,7 @@ static int prepare(void *c, unsigned i)
     (void)c;
     m.prepares++;
     if (m.state[i] == XZ_SOUND_RUNNING) return -1; /* EBUSY */
+    for (unsigned k = 0; k < 3; k++) if (m.state[k] == XZ_SOUND_OPEN) return -1; /* snd_pcm_pre_prepare: EBADFD for all linked */
     if (m.state[i] == XZ_SOUND_PREPARED) {
         millisecond(); /* it takes time, without the streams' lock: the audio thread starts them meanwhile */
         for (unsigned k = 0; k < 3; k++) m.pointer[k] = 0;
@@ -110,7 +115,18 @@ int main(void)
     run(200, &first, &still);
     m.dead[1] = m.deaf = 1;
     assert(run(1000, &first, &still) == 2 && m.state[0] == XZ_SOUND_RUNNING && m.state[2] == XZ_SOUND_RUNNING);
+    /* The kernel refuses one or more streams their parameters: asked again until the sound runs. */
+    for (unsigned refusals = 1; refusals <= 7; refusals++) {
+        begin(XZ_SOUND_RUNNING);
+        run(200, &first, &still);
+        m.dead[0] = 1; m.refusals = refusals;
+        assert(run(2000, &first, &still) >= 2 && !m.refusals);
+        for (unsigned i = 0; i < 3; i++) assert(m.state[i] == XZ_SOUND_RUNNING && !m.dead[i]);
+        assert(run(5000, &first, &still) == 0);
+    }
     /* The player's own start, or streams it holds closed, are its own business. */
+    begin(XZ_SOUND_OPEN);
+    assert(run(5000, &first, &still) == 0 && !m.drops);
     begin(XZ_SOUND_PREPARED);
     assert(run(5000, &first, &still) == 0 && !m.drops);
     begin(XZ_SOUND_SETUP);

@@ -19,6 +19,8 @@ BROKEN = {
     'never restarts': ('if (stopped < 0) return 0;', 'return 0;'),
     'does not drop': ('(void)ops->drop(context, i);', ';'),
     'goes on in the middle of a block': ('(void)ops->renew(context, i);', ';'),
+    'leaves a refused stream alone': ('(state == XZ_SOUND_SETUP || state == XZ_SOUND_OPEN)) (void)ops->renew', 'state == XZ_SOUND_SETUP) (void)ops->renew'),
+    'does not try again after a refusal': (' || state == XZ_SOUND_OPEN;', ';'),
     'prepares at once': ('ops->nap(context, 1);', ';'),
     'prepares each stream': ('&& state == XZ_SOUND_SETUP) (void)ops->prepare', ') (void)ops->prepare'),
     'tries once only': ('stopped = 0;\n    }', '}'),
