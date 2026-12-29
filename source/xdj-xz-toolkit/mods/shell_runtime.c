@@ -826,7 +826,7 @@ static const struct xz_shell_item_help help_items[]={
  HELP(LOOK_HARMONICS,"The colour for this stem on the pads, the stem rows and the STEMS waveform.",9,help_stem_color),
  HELP(LOOK_VOCALS,"The colour for this stem on the pads, the stem rows and the STEMS waveform.",9,help_stem_color),
  HELP(LOOK_BYPASS,"The BYPASS button after each deck's stem buttons: lit, the original track plays over the stems.",2,help_bypass),
- HELP(LOOK_STEM_LAYOUT,"Where the stem buttons sit on the 2 DECKS play screen. The STEMS button steps through these in this order. In 4 DECKS it shows or hides them.",XZ_SHELL_STEM_LAYOUTS,help_stem_layout),
+ HELP(LOOK_STEM_LAYOUT,"Where the stem buttons sit on the 2 DECKS play screen. The STEMS button steps through these in this order. In 4 DECKS it steps through one panel, a row on each waveform, and hidden.",XZ_SHELL_STEM_LAYOUTS,help_stem_layout),
 };
 #undef HELP
 static const struct xz_shell_help_model help_model={sizeof help_items/sizeof *help_items,help_items};

@@ -7,7 +7,7 @@
  "provenance": {
   "kind": "provisional",
   "from": "navigation captures",
-  "captures": "nav5",
+  "captures": "nav6",
   "flows": 167,
   "generator": "tools/build_menu_tree.py"
  },
@@ -76,7 +76,7 @@
   "source/xdj-xz-toolkit/mods/ui/key_strip.c": "56483272abeea8af89877b6540f5212b0d1a9b32552c98262e346dbc4e9db2e3",
   "source/xdj-xz-toolkit/mods/ui/key_strip.h": "fa95afc333f6bec075ef3201900ecadf0a61f342a35b3694fddb2ca6694b31ca",
   "source/xdj-xz-toolkit/mods/ui/l10n.h": "ff011dd8102a21191caf45795755673f8ffc1cc8ebe31f525d6171895cdbbfaf",
-  "source/xdj-xz-toolkit/mods/ui/l10n_data.h": "2417658f9dbf6ccdb5afb076f8f476042fac187391fc3a8e64881dcab218b238",
+  "source/xdj-xz-toolkit/mods/ui/l10n_data.h": "1219aa10c33fa36a3444aff576162f91bf1b406371e182f5572319493077be3c",
   "source/xdj-xz-toolkit/mods/ui/layered_wave.c": "915473093256b52ef030df583e71365517219ba081ffc7c1fda1cde6c47d22da",
   "source/xdj-xz-toolkit/mods/ui/layered_wave.h": "0c42c37a271c00f472091bd8365af0a0759a852bd8a009d4c1f8559227254b78",
   "source/xdj-xz-toolkit/mods/ui/layered_wave_runtime.h": "10feb01db320d55a4eadb538162841f76af5ab087f0ce9d4a884768b214092da",
@@ -157,7 +157,7 @@
   "source/xdj-xz-toolkit/mods/ui/ui_about.h": "990ad3fba51f43075849962307f73224986c46935fcef9434066d838a8f3a823",
   "source/xdj-xz-toolkit/mods/ui/ui_chrome.c": "9a09bb9dae83c20dd75ff7e7ab3a3f51ac2a832d4d76a9b5416feb85b16028a4",
   "source/xdj-xz-toolkit/mods/ui/ui_draw.c": "fe290eafec23c09192981aa3031d69511779d3d8ff047952437fdbdfc341aef1",
-  "source/xdj-xz-toolkit/mods/ui/ui_focus.c": "44e6f0c793e948abc423990e73d667f88264b8802d86eee7282f4c949d04762f",
+  "source/xdj-xz-toolkit/mods/ui/ui_focus.c": "1eacbe589bb6c2ee7aba039eb838865e4521ade3b4a2b0e5ee40b364970f842e",
   "source/xdj-xz-toolkit/mods/ui/ui_layout.c": "fb8fe32a0ff5f18b8d6a1d28926b45cc643eb1072ad6ab7b028b425b809174ee",
   "source/xdj-xz-toolkit/mods/ui/ui_network.c": "e6b4dc0fd937e8464f4adec8467a95bc61ca9e48d7d6fa61d9fe79a9105736b2",
   "source/xdj-xz-toolkit/mods/ui/ui_network.h": "cf3d86d57b996250893004db7ccffa4a6a743d1ebe6086a3770bc9cda89bfc83",
@@ -13111,19 +13111,19 @@
    ]
   },
   {
-   "id": "m-12582eda4bb7",
+   "id": "m-0cb65640b37b",
    "interface": "modern",
    "title": "STEMS",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/m-12582eda4bb7.webp",
+   "image": "nodes/m-0cb65640b37b.webp",
    "size": [
     800,
     480
    ],
    "focusables": [
     {
-     "label": "BELOW / FULL",
+     "label": "HIDDEN",
      "rect": null
     }
    ],
@@ -13147,6 +13147,29 @@
    "focusables": [
     {
      "label": "LIVE STEMS",
+     "rect": null
+    }
+   ],
+   "chapter": "mods-menu#stems",
+   "path": [
+    "MODS",
+    "STEMS"
+   ]
+  },
+  {
+   "id": "m-29ddc4b21070",
+   "interface": "modern",
+   "title": "STEMS",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-29ddc4b21070.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "BYPASS BUTTON",
      "rect": null
     }
    ],
@@ -13193,12 +13216,12 @@
    ]
   },
   {
-   "id": "m-55c5ff117bc7",
+   "id": "m-5cc409ea371c",
    "interface": "modern",
    "title": "STEMS",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/m-55c5ff117bc7.webp",
+   "image": "nodes/m-5cc409ea371c.webp",
    "size": [
     800,
     480
@@ -13209,93 +13232,6 @@
      "rect": null
     }
    ],
-   "chapter": "mods-menu#stems",
-   "path": [
-    "MODS",
-    "STEMS"
-   ]
-  },
-  {
-   "id": "m-57f688517f4a",
-   "interface": "modern",
-   "title": "STEMS",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-57f688517f4a.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "OUTER / FULL",
-     "rect": null
-    }
-   ],
-   "chapter": "mods-menu#stems",
-   "path": [
-    "MODS",
-    "STEMS"
-   ]
-  },
-  {
-   "id": "m-5f6885b566d6",
-   "interface": "modern",
-   "title": "STEMS",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-5f6885b566d6.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "BYPASS BUTTON",
-     "rect": null
-    }
-   ],
-   "chapter": "mods-menu#stems",
-   "path": [
-    "MODS",
-    "STEMS"
-   ]
-  },
-  {
-   "id": "m-62c268a61459",
-   "interface": "modern",
-   "title": "STEMS",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-62c268a61459.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [
-    {
-     "label": "HIDDEN",
-     "rect": null
-    }
-   ],
-   "chapter": "mods-menu#stems",
-   "path": [
-    "MODS",
-    "STEMS"
-   ]
-  },
-  {
-   "id": "m-805a253045d9",
-   "interface": "modern",
-   "title": "STEMS",
-   "panel": 1,
-   "kind": "page",
-   "image": "nodes/m-805a253045d9.webp",
-   "size": [
-    800,
-    480
-   ],
-   "focusables": [],
    "chapter": "mods-menu#stems",
    "path": [
     "MODS",
@@ -13356,12 +13292,12 @@
    ]
   },
   {
-   "id": "m-c06ad6553da7",
+   "id": "m-ab7d0641998f",
    "interface": "modern",
    "title": "STEMS",
    "panel": 1,
    "kind": "page",
-   "image": "nodes/m-c06ad6553da7.webp",
+   "image": "nodes/m-ab7d0641998f.webp",
    "size": [
     800,
     480
@@ -13392,6 +13328,29 @@
    "focusables": [
     {
      "label": "SET UP USB STEMS",
+     "rect": null
+    }
+   ],
+   "chapter": "mods-menu#stems",
+   "path": [
+    "MODS",
+    "STEMS"
+   ]
+  },
+  {
+   "id": "m-cd228bd274c7",
+   "interface": "modern",
+   "title": "STEMS",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-cd228bd274c7.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "OUTER / FULL",
      "rect": null
     }
    ],
@@ -13456,6 +13415,24 @@
    ]
   },
   {
+   "id": "m-e79a12a690c4",
+   "interface": "modern",
+   "title": "STEMS",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-e79a12a690c4.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [],
+   "chapter": "mods-menu#stems",
+   "path": [
+    "MODS",
+    "STEMS"
+   ]
+  },
+  {
    "id": "m-f4a070f4954d",
    "interface": "modern",
    "title": "STEMS",
@@ -13477,6 +13454,29 @@
     }
    ],
    "chapter": "stems#turn-stems-on",
+   "path": [
+    "MODS",
+    "STEMS"
+   ]
+  },
+  {
+   "id": "m-fdb7a9f173c3",
+   "interface": "modern",
+   "title": "STEMS",
+   "panel": 1,
+   "kind": "page",
+   "image": "nodes/m-fdb7a9f173c3.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "BELOW / FULL",
+     "rect": null
+    }
+   ],
+   "chapter": "mods-menu#stems",
    "path": [
     "MODS",
     "STEMS"
@@ -18861,6 +18861,14 @@
    ]
   },
   {
+   "from": "m-0cb65640b37b",
+   "to": "m-29ddc4b21070",
+   "control": "touch",
+   "action": "tap",
+   "target": "HIDDEN",
+   "rect": null
+  },
+  {
    "from": "m-0cc53335ad6f",
    "to": "m-c9be3cc06541",
    "control": "LOAD",
@@ -18954,14 +18962,6 @@
    "control": "touch",
    "action": "tap",
    "target": "2",
-   "rect": null
-  },
-  {
-   "from": "m-12582eda4bb7",
-   "to": "m-c06ad6553da7",
-   "control": "touch",
-   "action": "tap",
-   "target": "BELOW / FULL",
    "rect": null
   },
   {
@@ -19593,6 +19593,14 @@
    "control": "ROTARY SELECTOR",
    "action": "turn+",
    "target": null,
+   "rect": null
+  },
+  {
+   "from": "m-29ddc4b21070",
+   "to": "m-252a3813e174",
+   "control": "touch",
+   "action": "tap",
+   "target": "BYPASS BUTTON",
    "rect": null
   },
   {
@@ -20894,27 +20902,11 @@
    "rect": null
   },
   {
-   "from": "m-55c5ff117bc7",
-   "to": "m-62c268a61459",
-   "control": "touch",
-   "action": "tap",
-   "target": "OUTER / HALF",
-   "rect": null
-  },
-  {
    "from": "m-55fda1e5cf91",
    "to": "m-d299da6a631c",
    "control": "ROTARY SELECTOR",
    "action": "turn+",
    "target": null,
-   "rect": null
-  },
-  {
-   "from": "m-57f688517f4a",
-   "to": "m-55c5ff117bc7",
-   "control": "touch",
-   "action": "tap",
-   "target": "OUTER / FULL",
    "rect": null
   },
   {
@@ -21000,6 +20992,14 @@
    "rect": null
   },
   {
+   "from": "m-5cc409ea371c",
+   "to": "m-0cb65640b37b",
+   "control": "touch",
+   "action": "tap",
+   "target": "OUTER / HALF",
+   "rect": null
+  },
+  {
    "from": "m-5de97bbba9bd",
    "to": "m-85edf692ad06",
    "control": "ROTARY SELECTOR",
@@ -21050,14 +21050,6 @@
    "control": "touch",
    "action": "tap",
    "target": "BLUE",
-   "rect": null
-  },
-  {
-   "from": "m-5f6885b566d6",
-   "to": "m-252a3813e174",
-   "control": "touch",
-   "action": "tap",
-   "target": "BYPASS BUTTON",
    "rect": null
   },
   {
@@ -21135,14 +21127,6 @@
    "control": "SYNC",
    "action": "press",
    "target": null,
-   "rect": null
-  },
-  {
-   "from": "m-62c268a61459",
-   "to": "m-5f6885b566d6",
-   "control": "touch",
-   "action": "tap",
-   "target": "HIDDEN",
    "rect": null
   },
   {
@@ -22028,14 +22012,6 @@
    "rect": null
   },
   {
-   "from": "m-805a253045d9",
-   "to": "m-b0cfa4f5994d",
-   "control": "BACK",
-   "action": "press",
-   "target": null,
-   "rect": null
-  },
-  {
    "from": "m-8077a4f6bcd9",
    "to": "m-f2e12e05ec8f",
    "control": "touch",
@@ -22351,7 +22327,7 @@
   },
   {
    "from": "m-8a4a8fe9921d",
-   "to": "m-805a253045d9",
+   "to": "m-e79a12a690c4",
    "control": "ROTARY SELECTOR",
    "action": "turn+",
    "target": null,
@@ -23511,6 +23487,14 @@
    "rect": null
   },
   {
+   "from": "m-ab7d0641998f",
+   "to": "m-cd228bd274c7",
+   "control": "touch",
+   "action": "tap",
+   "target": "BELOW / HALF",
+   "rect": null
+  },
+  {
    "from": "m-abb0faef752f",
    "to": "m-48b1dd21377b",
    "control": "BROWSE",
@@ -24044,14 +24028,6 @@
    "rect": null
   },
   {
-   "from": "m-c06ad6553da7",
-   "to": "m-57f688517f4a",
-   "control": "touch",
-   "action": "tap",
-   "target": "BELOW / HALF",
-   "rect": null
-  },
-  {
    "from": "m-c0c4050cffd8",
    "to": "m-76aa6b2dfdf4",
    "control": "touch",
@@ -24422,6 +24398,14 @@
    "control": "ROTARY SELECTOR",
    "action": "turn+",
    "target": null,
+   "rect": null
+  },
+  {
+   "from": "m-cd228bd274c7",
+   "to": "m-5cc409ea371c",
+   "control": "touch",
+   "action": "tap",
+   "target": "OUTER / FULL",
    "rect": null
   },
   {
@@ -25072,6 +25056,14 @@
    "rect": null
   },
   {
+   "from": "m-e79a12a690c4",
+   "to": "m-b0cfa4f5994d",
+   "control": "BACK",
+   "action": "press",
+   "target": null,
+   "rect": null
+  },
+  {
    "from": "m-e7d0fa1725d6",
    "to": "m-15beba902201",
    "control": "ROTARY SELECTOR",
@@ -25530,18 +25522,18 @@
   },
   {
    "from": "m-f4a070f4954d",
-   "to": "m-12582eda4bb7",
-   "control": "touch",
-   "action": "tap",
-   "target": "BY THE CUES",
-   "rect": null
-  },
-  {
-   "from": "m-f4a070f4954d",
    "to": "m-484e3edf3461",
    "control": "touch",
    "action": "tap",
    "target": "USB STEMS",
+   "rect": null
+  },
+  {
+   "from": "m-f4a070f4954d",
+   "to": "m-fdb7a9f173c3",
+   "control": "touch",
+   "action": "tap",
+   "target": "BY THE CUES",
    "rect": null
   },
   {
@@ -25678,6 +25670,14 @@
    "control": "BACK",
    "action": "press",
    "target": null,
+   "rect": null
+  },
+  {
+   "from": "m-fdb7a9f173c3",
+   "to": "m-ab7d0641998f",
+   "control": "touch",
+   "action": "tap",
+   "target": "BELOW / FULL",
    "rect": null
   },
   {

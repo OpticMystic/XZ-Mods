@@ -1,0 +1,28 @@
+{
+ "schema": 1,
+ "note": "Translations drawn into the player's table (source/xdj-xz-toolkit/mods/ui/l10n_data.h) by tools/xz_player_l10n.py. The table holds pixels, not text, so a translation can only be read and changed here. english is the exact string the C code passes to xz_l10n_authored; replaces is the older English string whose place it takes.",
+ "messages": [
+  {
+   "english": "Where the stem buttons sit on the 2 DECKS play screen. Tap a button to mute that stem; drag along it to set its level. The STEMS button steps through these; in MODERN's 4 DECKS through one panel, a row on each waveform, and hidden.",
+   "replaces": "Where the stem buttons sit on the 2 DECKS play screen. Tap a button to mute that stem; drag along it to set its level. The STEMS button steps through these; in 4 DECKS it shows or hides them.",
+   "review": "assistant-written, not checked by native speakers",
+   "box": {"width": 532, "pitch": 14, "lines": 3},
+   "translations": {
+    "es": "Dónde están los botones de stems en la pantalla de reproducción de 2 DECKS. Toque un botón para silenciar ese stem; deslice el dedo sobre él para ajustar su nivel. El botón STEMS recorre estas posiciones; en 4 DECKS de MODERN: un panel, una fila en cada forma de onda y ocultos.",
+    "fr": "Position des boutons de stems sur l'écran de lecture 2 DECKS. Touchez un bouton pour couper ce stem, faites glisser le doigt dessus pour régler son niveau. Le bouton STEMS fait défiler ces positions. En 4 DECKS de MODERN\u202f: un panneau, une rangée sur chaque forme d'onde, puis masqués.",
+    "de": "Wo die Stem-Tasten auf dem Wiedergabebildschirm mit 2 DECKS liegen. Tippen schaltet den Stem stumm, Ziehen auf der Taste stellt seinen Pegel ein. Die Taste STEMS wechselt der Reihe nach zwischen diesen Positionen; bei 4 DECKS in MODERN: ein Feld, eine Reihe auf jeder Wellenform, ausgeblendet.",
+    "pt": "Onde ficam os botões de stems na tela de reprodução de 2 DECKS. Toque em um botão para silenciar esse stem; deslize sobre ele para ajustar o nível. O botão STEMS percorre estas posições; em 4 DECKS do MODERN: um painel, uma linha em cada forma de onda e ocultos.",
+    "it": "Dove si trovano i pulsanti degli stem nella schermata di riproduzione 2 DECKS. Tocca un pulsante per silenziare quello stem; trascina su di esso per regolarne il livello. Il pulsante STEMS scorre queste posizioni; in 4 DECKS di MODERN: un pannello, una riga su ogni forma d'onda, nascosti.",
+    "ja": "2 DECKSのプレイ画面でのステムボタンの位置です。ボタンをタップするとそのステムをミュートし、ボタンの上をドラッグするとレベルを調整します。STEMSボタンでこれらの位置を順に切り替えます。MODERNの4 DECKSでは、1つのパネル、各波形上のボタン列、非表示の順です。",
+    "ko": "2 DECKS 재생 화면에서 스템 버튼의 위치입니다. 버튼을 탭하면 해당 스템이 음소거되고, 버튼 위에서 드래그하면 레벨이 조절됩니다. STEMS 버튼으로 이 위치를 차례로 전환합니다. MODERN의 4 DECKS에서는 하나의 패널, 각 파형 위의 버튼 줄, 숨김 순서입니다.",
+    "zh-Hans": "分轨按钮在 2 DECKS 播放屏幕上的位置。点按按钮可将该分轨静音；沿按钮拖动可调节其电平。STEMS 按钮依次切换这些位置；在 MODERN 的 4 DECKS 中依次为：一个面板、每个波形上一行、隐藏。",
+    "zh-Hant": "分軌按鈕在 2 DECKS 播放畫面上的位置。點按按鈕可將該分軌靜音；沿按鈕拖曳可調整其電平。STEMS 按鈕依序切換這些位置；在 MODERN 的 4 DECKS 中依序為：一個面板、每個波形上一列、隱藏。",
+    "nl": "Waar de stem-knoppen op het afspeelscherm met 2 DECKS staan. Tik op een knop om die stem te dempen; sleep erover om het niveau in te stellen. De STEMS-knop loopt deze posities af; bij 4 DECKS in MODERN: één paneel, een rij op elke golfvorm, verborgen.",
+    "pl": "Położenie przycisków stemów na ekranie odtwarzania 2 DECKS. Dotknij przycisku, aby wyciszyć dany stem; przeciągnij po nim, aby ustawić poziom. Przycisk STEMS przełącza kolejno te położenia; w 4 DECKS w MODERN: jeden panel, rząd na każdym przebiegu fali, ukryte.",
+    "tr": "2 DECKS çalma ekranında stem düğmelerinin yeri. Bir stem'i susturmak için düğmesine dokunun; seviyesini ayarlamak için düğmenin üzerinde sürükleyin. STEMS düğmesi bu konumlar arasında sırayla geçer; MODERN'in 4 DECKS görünümünde: tek panel, her dalga formunda bir sıra, gizli.",
+    "uk": "Де розташовані кнопки стемів на екрані відтворення 2 DECKS. Торкніться кнопки, щоб заглушити цей стем; проведіть по ній, щоб змінити рівень. Кнопка STEMS по черзі змінює ці розташування; у 4 DECKS в MODERN: одна панель, ряд на кожній хвилі, приховано.",
+    "ar": "مكان أزرار المقاطع المنفصلة على شاشة التشغيل بوضع 2 DECKS. اضغط على زر لكتم ذلك المقطع، واسحب عليه لضبط مستواه. ينتقل زر STEMS بين هذه الأماكن بالترتيب؛ وفي 4 DECKS ضمن MODERN: لوحة واحدة، ثم صف على كل شكل موجي، ثم إخفاء."
+   }
+  }
+ ]
+}
