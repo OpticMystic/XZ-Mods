@@ -21,6 +21,17 @@ uint32_t stp_fixture_tag_count(const struct xz_shlib *lib){(void)lib;return 0;}
 #include "../encoder_push.h"
 #include <assert.h>
 
+static struct xz_shlib *fixture_lib;
+static void fixture_lists_clear(void){
+ for(int k=0;k<L_COUNT;k++){xz_shlib_list_free(lists[k].result);memset(&lists[k],0,sizeof lists[k]);}
+ drain_retired();
+}
+static void fixture_list_publish(void){
+ fixture_lists_clear();
+ for(int k=0;k<L_COUNT;k++){lists[k].req.screen=list_screen[k];lists[k].req.category=XZ_SHELL_CAT_TRACK;lists[k].source=0;lists[k].requested=1;lists[k].wanted=lists[k].built=1;}
+ assert(!xz_shlib_build(fixture_lib,&lists[L_BROWSE].req,&lists[L_BROWSE].result));
+ filter_slot=0;load_enabled=1;guards=1u<<G_LOAD;
+}
 static struct bx_library library;
 static struct fx_track fixture_track;
 static struct xz_shell_browse_model browse;
@@ -54,11 +65,12 @@ static void start(enum stick kind){
  __atomic_store_n(&enabled,1,__ATOMIC_RELEASE);__atomic_store_n(&interface_modern,1,__ATOMIC_RELEASE);
  refreshed=1;memset(&handoff,0,sizeof handoff);memset(&contacts,0,sizeof contacts);memset(&push_state,0,sizeof push_state);
  memset(&touch_state,0,sizeof touch_state);
+ fixture_list_publish();
  quick_return=menu_passed=0;stock_key_pending=-1;notice_text[0]=0;
  fx_model_four(&model,&fixture_track);
  bx_tracks(&browse,&library,XZ_SHELL_BROWSE);browse.media_generation=7;browse.source_name="USB1";
  memset(usb,0,sizeof usb);memset(usb_plain,0,sizeof usb_plain);
- usb[0].status=USB_READY;usb[0].lib=(struct xz_shlib *)&library;usb[0].tracks=BX_TRACKS;usb[0].generation=5;
+ usb[0].status=USB_READY;usb[0].lib=fixture_lib;usb[0].tracks=BX_TRACKS;usb[0].generation=5;
  media_published[0]=5;browse_source=0;
  if(kind==FOLDERS){usb[1].status=USB_NONE;usb_plain[1]=1;}else usb[1].status=USB_ERROR;
  model.browse=&browse;model.clock_ms=1000;
@@ -103,7 +115,8 @@ static void expect_opened(const char *way,enum stick kind,int ran_usb2){
  if(!ok){failures++;fprintf(stderr,"WRONG %s (%s): stock USB 2 key %s, %s\n",way,kind_name(kind),
   ran_usb2?"ran":"did not run",handoff.handed?"MODERN stepped aside (the XZ's play screen, then MODERN again)":"MODERN on screen");}
 }
-int main(void){
+int main(int argc,char **argv){
+ assert(argc==2&&!xz_shlib_open(argv[1],1024*1024,&fixture_lib));
  (void)&bx_folders;bx_build(&library);fx_track_build(&fixture_track,1);
  for(int k=FOLDERS;k<=UNREADABLE;k++){
   enum stick kind=(enum stick)k;
@@ -196,5 +209,6 @@ int main(void){
  }
  printf("%s source tile push through the runtime: %d checks (USB 2 without an export and CAN'T READ: key again, encoder push, "
         "two touches, no handler; USB 1 with a library; MATCHING jump): %d wrong\n",failures?"FAIL":"PASS",checks,failures);
+ fixture_lists_clear();xz_shlib_free(fixture_lib);
  return failures!=0;
 }

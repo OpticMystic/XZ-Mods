@@ -31,8 +31,12 @@ def run(command):
 
 sys.path.insert(0, str(root / 'shell'))
 from shell_sources import SHELL_SOURCES  # noqa: E402
+sys.path.insert(0,str(root/'pdb'))
+from make_fixture import make
+fixture=args.out/'library.pdb'
+fixture.write_bytes(make())
 sources = [root / 'tests/test_load_menu_route.c', *(root / name for name in (
-    'shell_runtime_core.c', 'shell_library.c', 'usb_folders.c', 'usb_file_info.c', 'shell_playlists.c', 'shell_mysettings.c', 'my_settings.c',
+    'shell_runtime_core.c', 'shell_model.c', 'shell_library.c', 'usb_folders.c', 'usb_file_info.c', 'shell_playlists.c', 'shell_mysettings.c', 'my_settings.c',
     'shell_analysis.c', 'shell_utility.c', 'pdb/pdb.c', 'onelib/onelib.c', 'onelib/onelib_crypto.c', 'ui/layered_wave_source.c', 'ui/layered_wave.c')),
            *(root / 'shell' / path for path in SHELL_SOURCES)]
 for name, compiler, objcopy, runner, extra in [
@@ -46,4 +50,4 @@ for name, compiler, objcopy, runner, extra in [
     run([*common, '-c', linux(sources[0]), '-o', obj])
     run([objcopy, '--remove-section=.init_array', '--remove-section=.fini_array', obj])
     run([*common, '-Wl,--gc-sections', obj, *map(linux, sources[1:]), '-pthread', '-ldl', '-lm', '-o', binary])
-    print(name + ': ' + run([*runner, binary]).stdout.strip(), flush=True)
+    print(name + ': ' + run([*runner, binary, linux(fixture)]).stdout.strip(), flush=True)
