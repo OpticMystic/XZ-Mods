@@ -364,6 +364,9 @@ int main(void){
         assert(xz_ui_runtime_pad_color(deck,bank*4+1,&rgb,&lit)&&!lit);
         xz_ui_runtime_pad_native_page(deck,(page+1)%4);assert(!xz_ui_runtime_pad_color(deck,bank*4,&rgb,&lit));
     }
+/* The historical frame reference predates pad-lock instrumentation. The
+       current-runtime suite always checks it below. */
+#ifndef XZ_STOCK_DIALOG_REFERENCE
     /* ui_mutex busy (a UI refresh holds it): the LED hook gets the pad's last answer for the same page, not stock's
        colour (owner 2026-11-28: a stem pad flickered); a page changed since gets stock; the LED thread's page report
        never waits for the lock (the test holds it on this thread: a wait would deadlock). */
@@ -382,6 +385,7 @@ int main(void){
         assert((xz_mods_ui_lock_proof_v1.pad_ring[(xz_mods_ui_lock_proof_v1.pad_ring_head-1u)%XZ_UI_LOCK_RING]&1u)==1u);
         xz_ui_runtime_pad_native_page(0,1);model.deck[0].muted=0;
     }
+#endif
     /* Drive the actual size chips and runtime apply path for every assignment. */
     ui.page=XZ_UI_BEAT_JUMP;model.jump=xz_jump_defaults();settings_readonly=1;
     for(int theme=0;theme<XZ_THEME_COUNT;theme++)for(int page=0;page<2;page++)for(int pair=0;pair<4;pair++){
