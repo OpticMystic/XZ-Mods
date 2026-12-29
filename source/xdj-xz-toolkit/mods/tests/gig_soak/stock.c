@@ -148,6 +148,10 @@ int gig_stock_load(int d, const unsigned char id[8], int kind) {
  return take;
 }
 static int selected_stick(int port);
+static int stop_asked[2], stopping[2]; /* atomics */
+/* No load and no recording begins on a USB that stops: until 2026-12-29 they did here, and now and then one of them kept the
+   stick busy to the end of the stop, which looked like a file of the mods. */
+static int usable_stick(int port) { return __atomic_load_n(&stopping[port], __ATOMIC_SEQ_CST) ? -1 : selected_stick(port); }
 static const struct gig_track *track_of(int stick, uint32_t id) {
  const struct gig_stick *s = &gig_stick[stick];
  for (unsigned i = id && id <= s->tracks ? id - 1 : 0; i < s->tracks; i++) if (s->track[i].id == id) return &s->track[i];
@@ -164,7 +168,7 @@ static void *loader_main(void *arg) {
   pthread_mutex_lock(&reader_lock[d]);
   silence(d); hook_unload((void *)(uintptr_t)reader_at(d));
   gig_nap(60 + gig_below(200));
-  int port = kind - 2, stick = selected_stick(port);
+  int port = kind - 2, stick = usable_stick(port);
   const struct gig_track *t = stick >= 0 ? track_of(stick, id) : NULL;
   char path[1100]; int ok = 0;
   if (t && snprintf(path, sizeof path, "%s%s", gig_stick[stick].mount, t->path) < 1024) {
@@ -250,10 +254,11 @@ static void *rec_main(void *unused) {
   int want = __atomic_load_n(&rec_want, __ATOMIC_ACQUIRE) && __atomic_load_n(&running, __ATOMIC_ACQUIRE);
   uint64_t now = gig_us(); double seconds = (double)(now - at) / 1e6 * gig_speed; at = now;
   if (want && !f) {
-   int stick = selected_stick(0); if (stick < 0) stick = selected_stick(1);
+   int port = usable_stick(0) >= 0 ? 0 : 1, stick = usable_stick(port);
    if (stick >= 0) {
     snprintf(tmp, sizeof tmp, "%s/PIONEER REC/RECTMP.WAV", gig_stick[stick].mount);
     f = fopen(tmp, "wb");
+    if (f && usable_stick(port) != stick) { fclose(f); f = NULL; }
     if (f) {
      rec_name(path, sizeof path, gig_stick[stick].mount, number = number % 990 + 1); frames = 0; COUNT(recordings);
      pthread_mutex_lock(&lock); snprintf(rec_path, sizeof rec_path, "%s", path); pthread_mutex_unlock(&lock);
@@ -297,7 +302,6 @@ static void rec_stop_for(int port) {
 
 /* ---- which stick stock works from (usb_stock.h) ---- */
 static struct xz_usb_stock_port port_state[2]; static int port_stick[2] = {-1, -1}; /* under lock */
-static int stop_asked[2], stopping[2]; /* atomics */
 static int selected_stick(int port) { pthread_mutex_lock(&lock); int s = port_stick[port]; pthread_mutex_unlock(&lock); return s; }
 int gig_stock_selected(int port) { return selected_stick(port); }
 int xz_usb_stock_port(xz_usb_stock_read read, void *ctx, int port, struct xz_usb_stock_port *out) { /* usb_stock.c's own reads stock's objects */
@@ -348,6 +352,7 @@ static void usb_stop(int port) {
  COUNT(stops);
  rec_stop_for(port);
  xz_usb_release_begin(port + 1);
+ for (int d = 0; d < 2; d++) { pthread_mutex_lock(&reader_lock[d]); pthread_mutex_unlock(&reader_lock[d]); } /* a load that had begun */
  unload_port(port);
  for (int i = 0; i < GIG_STICKS; i++) if (gig_stick[i].port == port && gig_mounted(i)) {
   int rc = umount(gig_stick[i].mount);
@@ -362,7 +367,7 @@ static void *mount_main(void *unused) {
   char text[256]; struct pollfd p = {fd, POLLIN, 0};
   if (poll(&p, 1, 20) > 0) { ssize_t n = recv(fd, text, sizeof text - 1, MSG_DONTWAIT); if (n > 0) { text[n] = 0; notice_taken(text); } }
   for (int port = 0; port < 2; port++) if (__atomic_load_n(&stop_asked[port], __ATOMIC_ACQUIRE)) {
-   __atomic_store_n(&stopping[port], 1, __ATOMIC_RELEASE); usb_stop(port);
+   __atomic_store_n(&stopping[port], 1, __ATOMIC_SEQ_CST); usb_stop(port);
    __atomic_store_n(&stop_asked[port], 0, __ATOMIC_RELEASE); __atomic_store_n(&stopping[port], 0, __ATOMIC_RELEASE);
   }
  }
