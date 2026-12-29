@@ -280,7 +280,7 @@ All four decks loaded. Deck 3 is paused, the others play.
 8 @ 106,357 Pad mode | What the deck's pads do now, in a short form: CUE, LOOP, S.LOOP, JUMP or CALL.
 ```
 
-Tap a lane of deck 3 or 4 to open its detail panel. It shows the full pad bank, the deck's modes, what SYNC is doing and a whole-track overview you can touch to search. Tap the lane again, or **CLOSE**, to close it.
+Tap a lane or a deck's column to make that deck the active one: [[INFO]] opens at its track and the stem panel shows its stems. Touch the overview in the bottom channel to search the track.
 
 ```gallery {modern}
 modern:play-4deck-active-3 Deck 3 is the deck the encoder and screen act on
@@ -382,9 +382,42 @@ modern:browse-4deck-load-pair-2-4 After LOAD on the right side. The track went t
 
 Decks 3 and 4 cannot load a track at a memory point from the CUE/LOOP LIST. The screen says **DECK 3 AND 4 CANNOT LOAD AT A MEMORY POINT**.
 
+### Unload deck 3 or 4 {modern}
+
+A track on deck 3 or 4 keeps its place in the player's memory, also while it is paused. All four decks share that memory for their stems, so a track you are done with leaves less for the others: they hold a shorter part of their stems, and a jump far away waits longer. **UNLOAD** gives the memory back. The other decks use it at once, without a new load.
+
+1. Pause the deck.
+2. Press [[INFO]] and tap the **DECK 3** or **DECK 4** tab.
+3. Tap **UNLOAD**, then **UNLOAD NOW?**.
+
+```figure modern:info-4deck-unload-now INFO · UNLOAD {modern}
+Deck 3 is paused, and **UNLOAD** was tapped once.
+1 @ 286,46 Deck tab | The page shows the track that goes. Only decks 3 and 4 have the button.
+2 @ 108,358 UNLOAD NOW? | The second tap empties the deck. After five seconds, or when you press anything else, the button reads **UNLOAD** again and nothing has happened.
+```
+
+The deck is then as empty as after the player starts: no waveform, cues, loop or SYNC. Its RAM copy goes too. If it was the master, the next deck that plays becomes the master. Load a track onto it whenever you like. Hot cues and memory points you saved stay on the stick.
+
+The button is dim while the deck cannot be unloaded, and a tap on it says why:
+
+| Message | What to do |
+|---|---|
+| UNLOAD: PAUSE DECK 3 FIRST | The deck plays, also in an EMERGENCY LOOP or while you hold [[CUE]]. Pause it |
+| UNLOAD: LET GO OF DECK 3'S JOG FIRST | Your hand is on the platter |
+| UNLOAD: TURN SLIP OFF ON DECK 3 FIRST | The track runs on silently under the pause. Press [[SLIP]] |
+| UNLOAD: TURN REV OFF ON DECK 3 FIRST | Press [[DIRECTION REV]], so that the next track does not start backwards |
+| UNLOAD: WAIT, DECK 3 IS LOADING | A track is on its way to the deck |
+
+LOAD LOCK makes no difference here: it keeps a new track off a playing deck, and a playing deck cannot be unloaded anyway. Decks 1 and 2 have no UNLOAD, as on the player without XZ Mods.
+
+```gallery {modern}
+modern:info-4deck-unload UNLOAD on the DECK 3 tab. Deck 3 is paused
+modern:info-4deck-unload-playing Deck 4 plays: the button is dim and a tap says what to do first
+```
+
 ## INFO, SOURCE and UTILITY with four decks {modern}
 
-INFO has a tab for each deck. SOURCE shows which decks use each stick. BROWSE, INFO, UTILITY and the other full screens keep a compact strip of all four decks at the bottom, in mixer order 3 1 2 4. Each deck's quarter shows the title of its track, the time and a small overview, so you can see what is on every deck while you pick the next track. A long title is cut short with "...". A deck with no track reads **Not Loaded.**
+INFO has a tab for each deck, and **UNLOAD** on the tabs of decks 3 and 4; see [Unload deck 3 or 4](#unload-deck-3-or-4). SOURCE shows which decks use each stick. BROWSE, INFO, UTILITY and the other full screens keep a compact strip of all four decks at the bottom, in mixer order 3 1 2 4. Each deck's quarter shows the title of its track, the time and a small overview, so you can see what is on every deck while you pick the next track. A long title is cut short with "...". A deck with no track reads **Not Loaded.**
 
 ```nav nav-a-four-fullscreens INFO, SOURCE and UTILITY with four decks {modern}
 ```

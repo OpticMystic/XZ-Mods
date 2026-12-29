@@ -11,6 +11,7 @@
 #include "../ui/stem_pads.h"
 #include "../ui/beat_jump.h"
 #include "../deck_select.h"
+#include "../extra_decks.h"
 #include "../ui/key_strip.h"
 #include "../ui/deck_view.h"
 #include <stdio.h>
@@ -145,6 +146,10 @@ static void shell_event(struct xz_shell_event e){
  case XZ_SHELL_ACT_PLAYLIST:sm.notice="FIXTURE: PLAYLIST EDIT RECEIVED";break;
  case XZ_SHELL_ACT_TAG_LIST:if(a[i].value>=1000&&a[i].value<1000+BX_TRACKS)library.tracks[a[i].value-1000].tagged=a[i].id==XZ_SHELL_TAG_ADD;sm.notice="FIXTURE: TAG LIST UPDATED";break;
  case XZ_SHELL_ACT_SET_RATING:if(a[i].deck>=0)info.deck[a[i].deck].rating=a[i].value;if(a[i].id>=1000&&a[i].id<1000+BX_TRACKS)library.tracks[a[i].id-1000].rating=a[i].value;break;
+ case XZ_SHELL_ACT_UNLOAD:{int d=a[i].deck;
+  if(!a[i].value){sm.notice=xz_extra_unload_text(d-2,(enum xz_extra_unload)sm.deck[d].unload);sm.notice_at_ms=sm.clock_ms;break;}
+  memset(&sm.deck[d],0,sizeof sm.deck[d]);sm.deck[d].known=XZ_SHELL_KNOWN(XZ_SHELL_F_LOADED);
+  xz_shell_info_player(&info.deck[d],&sm.deck[d]);sm.notice=xz_extra_unload_text(d-2,XZ_EXTRA_UNLOAD_READY);sm.notice_at_ms=sm.clock_ms;break;}
  case XZ_SHELL_ACT_LOAD_CUE:sm.notice="FIXTURE: MEMORY POINT LOAD REQUESTED";break;
  case XZ_SHELL_ACT_LOAD:if(a[i].id>=1000&&a[i].id<1000+BX_TRACKS){const struct xz_shell_browse_row *r=&library.tracks[a[i].id-1000];struct xz_shell_deck *d=&sm.deck[a[i].deck];d->title=r->title;d->artist=r->artist;d->key=d->key_original=r->key;d->bpm_x100=d->track_bpm_x100=r->bpm_x100;d->total_ms=r->duration_ms;d->track_no=a[i].id-999;d->key_shift=d->key_cents=d->key_synced=0;d->elapsed_ms=0;d->playing=0;d->cue_standby=1;}break;
  default:break;
@@ -195,6 +200,7 @@ int main(int argc,char **argv){
  sm.mods=&mods_model;
  sm.source=&source;sm.info=&info;sm.layout_preference=1;sm.stem_layout=XZ_SHELL_STEMS_BELOW_FULL;sm.stems_known=sm.stems_on=1;
  for(int d=0;d<4;d++)xz_shell_info_player(&info.deck[d],&sm.deck[d]);
+ sm.deck[3].unload=XZ_EXTRA_UNLOAD_PLAYING;
  for(int d=0;d<4;d++){info.deck[d].known|=((uint64_t)1<<XZ_SHELL_I_RATING)|((uint64_t)1<<XZ_SHELL_I_TRACK_ID);info.deck[d].track_id=1000;info.deck[d].rating_writable=1;}
  for(int d=0;d<2;d++){source.device[d]=(struct xz_shell_device){.known=(1u<<XZ_SHELL_DEVICE_FIELD_COUNT)-1,.status=XZ_SHELL_DEVICE_READY,.name=d?"FIXTURE USB 2":"FIXTURE USB 1",.tracks=148,.free_bytes=32000000000ULL,.total_bytes=64000000000ULL};}source.current_known=1;source.current=XZ_SHELL_SRC_USB1;
  dj.current=-1;dj.pending=-1;dj.detail=-1;dj.usb_present=3;um.dj=&dj;

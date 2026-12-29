@@ -89,6 +89,9 @@ modern:play-notice-long The longest notice takes two lines in the top bar
 | LOAD FROM THIS LIST IS OFF | Loading from this list is switched off. See [Browsing and loading](browse) |
 | THIS ROW CANNOT BE LOADED, THAT DECK CANNOT LOAD THIS TRACK | Choose another track or another deck |
 | LOAD LOCK: DECK 1 IS PLAYING (or DECK 2, 3, 4) | LOAD LOCK is on in UTILITY and that deck plays. Pause the deck, or turn LOAD LOCK off |
+| UNLOAD: PAUSE DECK 3 FIRST (or another reason) | A deck is unloaded only while it stands still. See [Unload deck 3 or 4](four-decks#unload-deck-3-or-4) |
+| DECK 3 HAS ANOTHER TRACK NOW: NOT UNLOADED | A new track arrived between your two taps. It stays |
+| DECK 3 CANNOT UNLOAD NOW | The deck was busy for a moment. Tap again |
 | USB STARTING / DECK 1 LOADS WHEN READY (or DECK 2) | The stick went in less than a minute ago and the player is not ready to load from it. Wait: the track loads by itself |
 | TAG LIST IS FULL: 100 TRACKS | Remove a track from the tag list first |
 | MATCHING NEEDS A MASTER DECK | Set a master deck, then use MATCHING |

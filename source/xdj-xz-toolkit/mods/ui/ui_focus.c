@@ -261,7 +261,7 @@ static const char *section_body(const struct xz_ui *u,const struct xz_ui_model *
   if(k==XZ_UI_INFO_STEM_CUES)return xz_l10n_authored("Choose MODERN to place the stem buttons by the cues.");
   if(k>=XZ_UI_INFO_GRID)return grid_body(m,xz_ui_grid_features[(k-XZ_UI_INFO_GRID)%XZ_UI_GRID_ROWS]);
   return k==XZ_UI_INFO_COLUMNS?xz_l10n_authored("Tap a column title in the track list, or press MENU there, to choose its columns and sort."):
-   xz_l10n_authored("Press SHIFT twice on a side to switch it between decks 1 and 3 (left) or 2 and 4 (right). LOAD loads into the deck that side controls.");
+   xz_l10n_authored("Press SHIFT twice on a side to switch it between decks 1 and 3 (left) or 2 and 4 (right). LOAD loads into the deck that side controls. In MODERN, UNLOAD on the INFO page empties deck 3 or 4 while it is paused.");
  case XZ_UI_HOME_SETUP:return k==XZ_UI_STEM_SECTION?xz_l10n_authored("Opens USB STEMS setup: it checks the stem engine, turns stems on and checks a loaded track."):
   xz_l10n_authored("Opens 4 DECKS: the cable's state and RESCAN, which checks the loopback cable and audio route now.");
  case XZ_UI_ROUTE_RESCAN:return xz_l10n_authored("Checks the loopback cable and audio route again now. The XZ also keeps checking on its own.");

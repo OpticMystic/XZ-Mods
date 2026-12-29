@@ -7,8 +7,8 @@
  "provenance": {
   "kind": "provisional",
   "from": "navigation captures",
-  "captures": "nav6",
-  "flows": 167,
+  "captures": "capA-merged",
+  "flows": 168,
   "generator": "tools/build_menu_tree.py"
  },
  "sources": {
@@ -24,21 +24,21 @@
   "source/xdj-xz-toolkit/mods/shell/nav_adapter_perf.h": "9310fd108acbde91582c083d2b0c9bb89b28e2356510545c1d3cc46d7629f772",
   "source/xdj-xz-toolkit/mods/shell/nav_adapter_player.c": "fb3e7d0d34d2b8eb7da317108dd6b3f65d0df4ee441ae0983b9b10f9b27f386c",
   "source/xdj-xz-toolkit/mods/shell/nav_browse.c": "5d2f188c3f4ccbc9d114af0d877184275fae3cb254262f1c32b4d81428a45fd9",
-  "source/xdj-xz-toolkit/mods/shell/nav_capture.c": "947e0379a713a5e0fa3acd6ed2ed2de6a08129ddf1feb3995b096f516a87ed9e",
+  "source/xdj-xz-toolkit/mods/shell/nav_capture.c": "8b60aa8d91164a8951eada20bda901af4b821d565f94d9fc842d6b4f58e09690",
   "source/xdj-xz-toolkit/mods/shell/nav_clock.c": "59ed5f3cf3bbb5cf990f7c10b92674b35b094ce99aa775a9fcbb7d597f310beb",
   "source/xdj-xz-toolkit/mods/shell/nav_runtime.c": "57084df5dc73ee2f1e7ba301b04fbd47e934ed7572d2397746b1aadacfc91ca8",
   "source/xdj-xz-toolkit/mods/shell/nav_wave_source.c": "00543f2599c81c369f1395af4b8126e1ec4b84d1555758c71159cee8e3afd79a",
   "source/xdj-xz-toolkit/mods/shell/settings_fixtures.h": "cd560f782d13d64c85737c98c5698aa00e16fc12a8ec1fb58c6d3604fe1e9c33",
-  "source/xdj-xz-toolkit/mods/shell/shell.c": "a4a11bcab8eca4ff1e91b7526b2cc6961bc3dc38da9d1f1a72c66f1b69024a73",
-  "source/xdj-xz-toolkit/mods/shell/shell.h": "e8cfec58af7341112eb3bc0a3bda96dee0d1f404055f93625c75591e2cc0119a",
+  "source/xdj-xz-toolkit/mods/shell/shell.c": "5d9a1af0ade3173466222f89e221ece777c0dc44c880fd5ed260c9a698fb18df",
+  "source/xdj-xz-toolkit/mods/shell/shell.h": "45fd74c59c13606fda87dc20213a859ec5abae5c543457d12d6d88cef922760d",
   "source/xdj-xz-toolkit/mods/shell/shell_axis.h": "8ce9bed81e53362dca84ec6c328065997902ed20b1aa76d8bc94194e6b058df3",
   "source/xdj-xz-toolkit/mods/shell/shell_browse.h": "2ec83ae58d78e36dd9a7666a4269ef8df8a515c97f3bd36dbfe77fcfc44869f0",
   "source/xdj-xz-toolkit/mods/shell/shell_deck_extras.h": "e54b2c9e2087f59633651c5f97357822d9318fde58436a95086142caafe1124e",
   "source/xdj-xz-toolkit/mods/shell/shell_draw.c": "638553163df0704ecc7e4ef945ebc750894095e5c85208f0dbfe0a5afac76f11",
   "source/xdj-xz-toolkit/mods/shell/shell_font.h": "9f951ef38fcc385603c5faaf28313aa2c99b56d6e78b0b2deb5159d3996d4e24",
   "source/xdj-xz-toolkit/mods/shell/shell_help.h": "ce89d826bfc403c499f5d16fcf348d8ae0449451ac746c6b9bd11d2c1ed9c2d8",
-  "source/xdj-xz-toolkit/mods/shell/shell_info.c": "d04dd459accd7d45d54b990552e7cc8c693baf4a84507cf6d08c502c293b2807",
-  "source/xdj-xz-toolkit/mods/shell/shell_info.h": "9e8b66b676ec650e7876ad46971f01247fdd7112ba7a16ab9d3daed03e3cd8ca",
+  "source/xdj-xz-toolkit/mods/shell/shell_info.c": "f4c6e7c1831bc5a77253be910fa237d0cdbe4b1a397aa21f2780891f8fc213a9",
+  "source/xdj-xz-toolkit/mods/shell/shell_info.h": "519cb2d4688bacec185faa60f62c3344348c7b4e4e9105a03a3d33e2cb84ee86",
   "source/xdj-xz-toolkit/mods/shell/shell_info_chrome.h": "659b8d07414bd6319b1ff683eae5471f717239defc2a470775c9820de474272b",
   "source/xdj-xz-toolkit/mods/shell/shell_info_fixtures.h": "92d76b11f884ba93561edd0311991556ec4929ccc3ee37fc4cadacea081a11f5",
   "source/xdj-xz-toolkit/mods/shell/shell_internal.h": "90f9b15a5dca94aeaffdf9413f7aa539c5e218dd087a5dfb5fa680e03f7c6a71",
@@ -76,11 +76,11 @@
   "source/xdj-xz-toolkit/mods/ui/key_strip.c": "56483272abeea8af89877b6540f5212b0d1a9b32552c98262e346dbc4e9db2e3",
   "source/xdj-xz-toolkit/mods/ui/key_strip.h": "fa95afc333f6bec075ef3201900ecadf0a61f342a35b3694fddb2ca6694b31ca",
   "source/xdj-xz-toolkit/mods/ui/l10n.h": "ff011dd8102a21191caf45795755673f8ffc1cc8ebe31f525d6171895cdbbfaf",
-  "source/xdj-xz-toolkit/mods/ui/l10n_data.h": "1219aa10c33fa36a3444aff576162f91bf1b406371e182f5572319493077be3c",
+  "source/xdj-xz-toolkit/mods/ui/l10n_data.h": "8c8a5220fa99e524028ef53a48f90e0870dcabaa67fcdaf148de2a0e64ce3cab",
   "source/xdj-xz-toolkit/mods/ui/layered_wave.c": "915473093256b52ef030df583e71365517219ba081ffc7c1fda1cde6c47d22da",
   "source/xdj-xz-toolkit/mods/ui/layered_wave.h": "0c42c37a271c00f472091bd8365af0a0759a852bd8a009d4c1f8559227254b78",
   "source/xdj-xz-toolkit/mods/ui/layered_wave_runtime.h": "10feb01db320d55a4eadb538162841f76af5ab087f0ce9d4a884768b214092da",
-  "source/xdj-xz-toolkit/mods/ui/layered_wave_source.c": "da099019aac615e63c04dc1deefac79e84b657647e1c2eca94229dd2d1d5cb1d",
+  "source/xdj-xz-toolkit/mods/ui/layered_wave_source.c": "4075d55ae3d63cf02b677a735cf216864ab132507e268198f7030cb823f40704",
   "source/xdj-xz-toolkit/mods/ui/layered_wave_source.h": "05a7b75c2b09ffb8ca1d41daceb65cd1d579cef1fb55dd798bc46030b2d648fc",
   "source/xdj-xz-toolkit/mods/ui/layout_cycle.c": "e0bbb8e2d5de8c88886fcf83f77120d4673deaffa69e193daf19a19fc8d9caeb",
   "source/xdj-xz-toolkit/mods/ui/layout_cycle.h": "93c7451ddda0bd99f1fcd96e87173c13914407d12edb8207163afc2972cee2eb",
@@ -157,7 +157,7 @@
   "source/xdj-xz-toolkit/mods/ui/ui_about.h": "990ad3fba51f43075849962307f73224986c46935fcef9434066d838a8f3a823",
   "source/xdj-xz-toolkit/mods/ui/ui_chrome.c": "9a09bb9dae83c20dd75ff7e7ab3a3f51ac2a832d4d76a9b5416feb85b16028a4",
   "source/xdj-xz-toolkit/mods/ui/ui_draw.c": "fe290eafec23c09192981aa3031d69511779d3d8ff047952437fdbdfc341aef1",
-  "source/xdj-xz-toolkit/mods/ui/ui_focus.c": "1eacbe589bb6c2ee7aba039eb838865e4521ade3b4a2b0e5ee40b364970f842e",
+  "source/xdj-xz-toolkit/mods/ui/ui_focus.c": "d53f09a9b079dabe44e12d5e05ecf462cfbeac52753e90d8811c4d62538c505b",
   "source/xdj-xz-toolkit/mods/ui/ui_layout.c": "fb8fe32a0ff5f18b8d6a1d28926b45cc643eb1072ad6ab7b028b425b809174ee",
   "source/xdj-xz-toolkit/mods/ui/ui_network.c": "e6b4dc0fd937e8464f4adec8467a95bc61ca9e48d7d6fa61d9fe79a9105736b2",
   "source/xdj-xz-toolkit/mods/ui/ui_network.h": "cf3d86d57b996250893004db7ccffa4a6a743d1ebe6086a3770bc9cda89bfc83",
@@ -2838,6 +2838,23 @@
    ]
   },
   {
+   "id": "m-554a28d366cd",
+   "interface": "modern",
+   "title": "INFO",
+   "panel": 0,
+   "kind": "page",
+   "image": "nodes/m-554a28d366cd.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [],
+   "chapter": "four-decks#unload-deck-3-or-4",
+   "path": [
+    "INFO"
+   ]
+  },
+  {
    "id": "m-76aa6b2dfdf4",
    "interface": "modern",
    "title": "INFO",
@@ -2860,6 +2877,60 @@
     }
    ],
    "chapter": "browse#info",
+   "path": [
+    "INFO"
+   ]
+  },
+  {
+   "id": "m-7c454e09ab5b",
+   "interface": "modern",
+   "title": "INFO",
+   "panel": 0,
+   "kind": "page",
+   "image": "nodes/m-7c454e09ab5b.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "Tap here",
+     "rect": [
+      152,
+      346,
+      40,
+      40
+     ]
+    }
+   ],
+   "chapter": "four-decks#unload-deck-3-or-4",
+   "path": [
+    "INFO"
+   ]
+  },
+  {
+   "id": "m-8704f1d48da2",
+   "interface": "modern",
+   "title": "INFO",
+   "panel": 0,
+   "kind": "page",
+   "image": "nodes/m-8704f1d48da2.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "Tap here",
+     "rect": [
+      152,
+      346,
+      40,
+      40
+     ]
+    }
+   ],
+   "chapter": "four-decks#unload-deck-3-or-4",
    "path": [
     "INFO"
    ]
@@ -2892,12 +2963,12 @@
    ]
   },
   {
-   "id": "m-9a7b6aecd654",
+   "id": "m-a1a55fcd7564",
    "interface": "modern",
    "title": "INFO",
    "panel": 0,
    "kind": "page",
-   "image": "nodes/m-9a7b6aecd654.webp",
+   "image": "nodes/m-a1a55fcd7564.webp",
    "size": [
     800,
     480
@@ -2963,6 +3034,33 @@
    ]
   },
   {
+   "id": "m-e75e3e8ab192",
+   "interface": "modern",
+   "title": "INFO",
+   "panel": 0,
+   "kind": "page",
+   "image": "nodes/m-e75e3e8ab192.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [
+    {
+     "label": "Tap here",
+     "rect": [
+      273,
+      0,
+      40,
+      40
+     ]
+    }
+   ],
+   "chapter": "four-decks#unload-deck-3-or-4",
+   "path": [
+    "INFO"
+   ]
+  },
+  {
    "id": "m-e7d0fa1725d6",
    "interface": "modern",
    "title": "INFO",
@@ -2986,6 +3084,15 @@
     {
      "label": "Tap here",
      "rect": [
+      349,
+      0,
+      40,
+      40
+     ]
+    },
+    {
+     "label": "Tap here",
+     "rect": [
       273,
       0,
       40,
@@ -2999,18 +3106,28 @@
    ]
   },
   {
-   "id": "m-f223faa389c5",
+   "id": "m-f25bb2b2fe8a",
    "interface": "modern",
    "title": "INFO",
    "panel": 0,
    "kind": "page",
-   "image": "nodes/m-f223faa389c5.webp",
+   "image": "nodes/m-f25bb2b2fe8a.webp",
    "size": [
     800,
     480
    ],
-   "focusables": [],
-   "chapter": "browse#info",
+   "focusables": [
+    {
+     "label": "Tap here",
+     "rect": [
+      152,
+      346,
+      40,
+      40
+     ]
+    }
+   ],
+   "chapter": "four-decks#unload-deck-3-or-4",
    "path": [
     "INFO"
    ]
@@ -16683,6 +16800,23 @@
    ]
   },
   {
+   "id": "m-a901182c7c79",
+   "interface": "modern",
+   "title": "PLAY",
+   "panel": 0,
+   "kind": "page",
+   "image": "nodes/m-a901182c7c79.webp",
+   "size": [
+    800,
+    480
+   ],
+   "focusables": [],
+   "chapter": "play-screen",
+   "path": [
+    "PLAY SCREEN"
+   ]
+  },
+  {
    "id": "m-ab774a3cff22",
    "interface": "modern",
    "title": "PLAY",
@@ -20894,6 +21028,14 @@
    "rect": null
   },
   {
+   "from": "m-554a28d366cd",
+   "to": "m-a901182c7c79",
+   "control": "BACK",
+   "action": "press",
+   "target": null,
+   "rect": null
+  },
+  {
    "from": "m-556b76544e0b",
    "to": "m-2e753e470fcc",
    "control": "ROTARY SELECTOR",
@@ -21922,6 +22064,19 @@
    "rect": null
   },
   {
+   "from": "m-7c454e09ab5b",
+   "to": "m-554a28d366cd",
+   "control": "touch",
+   "action": "tap",
+   "target": null,
+   "rect": [
+    152,
+    346,
+    40,
+    40
+   ]
+  },
+  {
    "from": "m-7c587eaeb5d2",
    "to": "m-89f9b526b0d9",
    "control": "touch",
@@ -22183,6 +22338,19 @@
    "action": "press",
    "target": null,
    "rect": null
+  },
+  {
+   "from": "m-8704f1d48da2",
+   "to": "m-7c454e09ab5b",
+   "control": "touch",
+   "action": "tap",
+   "target": null,
+   "rect": [
+    152,
+    346,
+    40,
+    40
+   ]
   },
   {
    "from": "m-8792194d723b",
@@ -22923,19 +23091,6 @@
    "rect": null
   },
   {
-   "from": "m-9a7b6aecd654",
-   "to": "m-f223faa389c5",
-   "control": "touch",
-   "action": "tap",
-   "target": null,
-   "rect": [
-    349,
-    0,
-    40,
-    40
-   ]
-  },
-  {
    "from": "m-9aa907386ca4",
    "to": "m-0ca49fbd7836",
    "control": "touch",
@@ -23208,6 +23363,19 @@
    "action": "turn+",
    "target": null,
    "rect": null
+  },
+  {
+   "from": "m-a1a55fcd7564",
+   "to": "m-f25bb2b2fe8a",
+   "control": "touch",
+   "action": "tap",
+   "target": null,
+   "rect": [
+    349,
+    0,
+    40,
+    40
+   ]
   },
   {
    "from": "m-a1abb5be1d7f",
@@ -25056,6 +25224,19 @@
    "rect": null
   },
   {
+   "from": "m-e75e3e8ab192",
+   "to": "m-8704f1d48da2",
+   "control": "touch",
+   "action": "tap",
+   "target": null,
+   "rect": [
+    273,
+    0,
+    40,
+    40
+   ]
+  },
+  {
    "from": "m-e79a12a690c4",
    "to": "m-b0cfa4f5994d",
    "control": "BACK",
@@ -25094,12 +25275,25 @@
   },
   {
    "from": "m-e7d0fa1725d6",
-   "to": "m-9a7b6aecd654",
+   "to": "m-a1a55fcd7564",
    "control": "touch",
    "action": "tap",
    "target": null,
    "rect": [
     273,
+    0,
+    40,
+    40
+   ]
+  },
+  {
+   "from": "m-e7d0fa1725d6",
+   "to": "m-f25bb2b2fe8a",
+   "control": "touch",
+   "action": "tap",
+   "target": null,
+   "rect": [
+    349,
     0,
     40,
     40
@@ -25377,7 +25571,15 @@
    "rect": null
   },
   {
-   "from": "m-f223faa389c5",
+   "from": "m-f227973fc97a",
+   "to": "m-bbf89660d197",
+   "control": "touch",
+   "action": "tap",
+   "target": "STEMS HEADER",
+   "rect": null
+  },
+  {
+   "from": "m-f25bb2b2fe8a",
    "to": "m-6fd6a679fa42",
    "control": "BACK",
    "action": "press",
@@ -25385,12 +25587,17 @@
    "rect": null
   },
   {
-   "from": "m-f227973fc97a",
-   "to": "m-bbf89660d197",
+   "from": "m-f25bb2b2fe8a",
+   "to": "m-e75e3e8ab192",
    "control": "touch",
    "action": "tap",
-   "target": "STEMS HEADER",
-   "rect": null
+   "target": null,
+   "rect": [
+    152,
+    346,
+    40,
+    40
+   ]
   },
   {
    "from": "m-f2987898025c",

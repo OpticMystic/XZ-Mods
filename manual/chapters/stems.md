@@ -67,7 +67,7 @@ When you load a track with prepared stems, the player copies its stems into its 
 
 If one stem goes silent for a moment at the same place in a track every time, the USB stored that part of the stem wrong. The other stems play on. Prepare the track again, and replace the USB if it happens with more tracks.
 
-The four decks share the memory for stems. When it cannot hold every track's stems whole, which happens sooner with four-stem sets, each deck keeps the part around its play position, its cue and its hot cues, and loads the rest as it plays. A deck whose stems you use (a stem muted or turned down) comes before one whose stems you do not. Such decks first get room for their hot cues; what is left goes to the one you started with first. That holds for all four decks.
+The four decks share the memory for stems. A paused deck keeps its share too: when you are done with a track on deck 3 or 4, [unload it](four-decks#unload-deck-3-or-4) and the other decks take the room. When it cannot hold every track's stems whole, which happens sooner with four-stem sets, each deck keeps the part around its play position, its cue and its hot cues, and loads the rest as it plays. A deck whose stems you use (a stem muted or turned down) comes before one whose stems you do not. Such decks first get room for their hot cues; what is left goes to the one you started with first. That holds for all four decks.
 
 On deck 3 or 4 the stems line up with the track while it loads, so a stem you mute before you press [[PLAY/PAUSE]] stays silent from the first beat.
 

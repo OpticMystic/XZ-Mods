@@ -322,7 +322,7 @@ When a copy does not fit, the page says why and offers the next step:
 - RAM TRACKS copies the original audio. On decks 1 and 2, the line under the action button says what else is held; see the table below.
 - On decks 3 and 4 the waveform, beat grid and cues already loaded stay with the copy when the USB goes out. Cues you change then are kept for the session and not written to a USB.
 - If the loopback cable goes out, decks 3 and 4 keep their copies and pause, as they do without RAM. They do not start again on their own when the cable returns.
-- Loading another track on the deck drops its RAM copy.
+- Loading another track on the deck drops its RAM copy, and so does [UNLOAD on deck 3 or 4](four-decks#unload-deck-3-or-4).
 
 ### When the music USB goes out {experimental}
 
