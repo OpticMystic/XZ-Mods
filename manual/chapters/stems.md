@@ -43,7 +43,7 @@ A command in the app's source code makes them for a playlist or for single track
 - Running the preparation command again repairs missing or incomplete stem files before skipping a track. If a stem still sounds damaged, use `--again` to rebuild it.
 - To remove all four-stem sets from a USB, delete its `XZ_STEMS` folder on your computer. The app's uninstall leaves that folder in place.
 - On the pads, pad D is **BASS** instead of BYPASS while the deck's track has four stems. BYPASS stays on the screen.
-- The STEMS waveform draws bass and harmonics as one layer. It goes grey when both are muted.
+- The STEMS waveform draws bass and harmonics as one layer. It goes grey when both are muted. It follows the prepared set the player uses. If that set has no readable stem waveform, the player uses the other prepared set's waveform when one is available; otherwise it draws the normal 3BAND waveform.
 
 ### Stems are held in memory
 

@@ -11,6 +11,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #pragma weak xz_track_analysis
+#pragma weak xz_oc_wave_folder
 
 #define MAX_ANALYSIS (8u*1024u*1024u)
 #define MAX_SAMPLES 1000000u
@@ -239,11 +240,8 @@ int xz_wave_load_three_band(const char *source,struct xz_wave_load *out){
 }
 
 int xz_wave_load_stems(const char *source,struct xz_wave_load *out){return xz_wave_load_stems_with(source,out,NULL,NULL);}
-int xz_wave_load_stems_with(const char *source,struct xz_wave_load *out,int (*cancelled)(void *),void *context){
- memset(out,0,sizeof(*out));
- char folder[PATH_CAP],path[PATH_CAP];
- const struct xz_oc_open_options options={cancelled,context,0};
- if(!source||xz_oc_bundle_with(source,folder,sizeof(folder),&options))return -1;
+static int load_stem_folder(const char *folder,struct xz_wave_load *out){
+ memset(out,0,sizeof(*out));char path[PATH_CAP];
  /* Same order as the stem runtime and pad colours: drums, harmonics, vocals. */
  static const char *names[3]={"drums","harmonics","vocal"};
  uint8_t *parts[3]={0};uint32_t counts[3]={0};int rc=-1;
@@ -268,4 +266,16 @@ done:
  for(unsigned s=0;s<3;s++)free(parts[s]);
  if(rc)xz_wave_load_free(out);
  return rc;
+}
+
+int xz_wave_load_stems_with(const char *source,struct xz_wave_load *out,int (*cancelled)(void *),void *context){
+ memset(out,0,sizeof(*out));if(!source)return -1;
+ char folder[4096];
+ const struct xz_oc_open_options options={cancelled,context,1,0};
+ if(!xz_oc_wave_folder) /* hosts without the audio resolver */
+  return xz_oc_bundle_with(source,folder,sizeof folder,&options)?-1:load_stem_folder(folder,out);
+ int stems=xz_oc_wave_folder(source,0,folder,&options);
+ if(!stems)return -1;
+ if(!load_stem_folder(folder,out))return 0;
+ return xz_oc_wave_folder(source,stems,folder,&options)?load_stem_folder(folder,out):-1;
 }

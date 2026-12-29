@@ -2362,7 +2362,7 @@ static struct xz_oc_stream *stream_open_kind(const char *path,uint32_t rate,int 
     if(rate<32000||rate>96000){snprintf(error,capacity,"Unsupported XZ reader rate");return NULL;}
     struct xz_oc_stream *s=calloc(1,sizeof(*s));if(!s){int saved=errno;if(saved==ENOMEM)*failure=OPEN_RESOURCE;snprintf(error,capacity,"STEM STREAM ALLOCATION FAILED: bytes=%zu errno=%d",sizeof(*s),saved);return NULL;}prefault_stream(s);s->rate=rate;s->published=-1;s->loop_published=-1;s->loop_start=-1;s->last_position=-1;s->state=XZ_OC_ALIGNING;
     snprintf(s->source,sizeof s->source,"%s",path);
-    const struct xz_oc_open_options options={cancelled,context,1};
+    const struct xz_oc_open_options options={cancelled,context,1,0};
     if(xz_oc_open_with(path,&s->assets,error,capacity,&options)){
         char declared[4096];
         if(cancelled&&cancelled(context)){free(s);return NULL;}

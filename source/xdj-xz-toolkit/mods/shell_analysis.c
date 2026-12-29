@@ -2,6 +2,8 @@
 #define _POSIX_C_SOURCE 200809L
 #include "shell_analysis.h"
 #include "ui/layered_wave.h"
+#include "audio/overcue.h"
+#pragma weak xz_oc_wave_folder
 #include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -363,6 +365,19 @@ done:
  for(int s=0;s<3;s++)free(parts[s]);
  if(rc)xz_wave_load_free(out);
  return rc;
+}
+
+/* Authoritative selection shared with the audio loader, including malformed/missing stem files.
+ * The presence map above remains cheap catalog metadata; it must not decide which waveform plays. */
+int xz_shana_stems_source(const char *source,struct xz_wave_load *out,uint32_t read_ms[3],int (*cancelled)(void *),void *context){
+ if(!xz_oc_wave_folder)return -2; /* a host fixture without the audio resolver */
+ memset(out,0,sizeof *out);char folder[4096];
+ /* This worker also draws the decks: it never reads a whole track from the stick for its hash. */
+ const struct xz_oc_open_options options={cancelled,context,1,1};
+ int stems=xz_oc_wave_folder(source,0,folder,&options);
+ if(!stems)return -1;
+ if(!xz_shana_stems_load(folder,out,read_ms))return 0;
+ return xz_oc_wave_folder(source,stems,folder,&options)&&!xz_shana_stems_load(folder,out,read_ms)?0:-1;
 }
 
 /* ---- memory cues ---- */

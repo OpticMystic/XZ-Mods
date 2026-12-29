@@ -62,6 +62,14 @@ force. This comparison's interpolation loss is not a mixing gain: raw sets keep 
 keep the existing unfiltered comparison. `tests/verify_rate_align.py` checks fractional placement, wrong tracks,
 ambiguity, and optional Cortex-A9 instruction counts.
 
+The waveform workers use `xz_oc_wave_folder`: the same source, schema, table and file-geometry selection
+as the audio open, in metadata-only mode. This mode reads no stem payload and allocates no decoder/page-cache
+buffers. The selected set's complete waveform is tried first, then the alternate usable set's waveform. A
+catalog-presence map alone cannot choose it: its preferred raw entry may name missing or truncated audio.
+Both the indexed shell reader and the generic waveform reader use this order. The alternate set is looked up only when it
+is needed, and the shell's reader never reads a whole track to find a set by its content: it takes the hash the audio
+loader has already made (`cached_hash_only`).
+
 `overcue_stream.c` treats it as a stream of four singles:
 
 - **Lining up** needs the full mix, which is the sum of the four stems. The offset is then a whole frame and the level one

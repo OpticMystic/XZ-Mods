@@ -41,10 +41,9 @@ int xz_shana_split(const char *source, char *root, size_t capacity, const char *
    rebuild (a history write to export.pdb, or a lookup miss, is not). 0 when the stick has neither. */
 uint64_t xz_shana_signature(const char *root);
 
-/* Stems: track -> OverCue bundle folder, from root/CDJMODS/index.json parsed once per stick (the same
-   index ui/layered_wave_source.c parses with xz_oc_bundle on every load). A track listed twice with
-   two different bundles is left out, as xz_oc_bundle refuses it. A four-stem set of XZ_STEMS/index.json comes before
-   the track's OverCue set, as in the player. */
+/* Stem presence: catalogs parsed once per stick. This map advertises indexed bundles; it does not
+   establish that their audio files can be used. Waveforms use xz_shana_stems_source below, which shares
+   the audio loader's validation and selection, including fallback to a different format. */
 struct xz_shana_stems;
 int xz_shana_stems_build(const char *root, struct xz_shana_stems **out);
 void xz_shana_stems_free(struct xz_shana_stems *);
@@ -53,6 +52,10 @@ int xz_shana_stems_find(const struct xz_shana_stems *, const char *track, char *
 /* The three stem waveforms (drums, harmonics, vocal: each stem's three bands summed and capped, as
    xz_wave_load_stems does). Reads only each file's PWV7 section. read_ms: per stem file, or NULL. */
 int xz_shana_stems_load(const char *folder, struct xz_wave_load *out, uint32_t read_ms[3]);
+/* The actual selected audio set's layer, then the alternate usable set's if that layer is missing/broken.
+   Worker only. 0 loaded, -1 none/cancelled, -2 audio resolver not linked (standalone host fixtures). */
+int xz_shana_stems_source(const char *source,struct xz_wave_load *out,uint32_t read_ms[3],int (*cancelled)(void *),void *context);
+
 
 /* The 3-band preview (PWV6, 1200 entries of LOW, MID, HIGH) from dir/ANLZ0000.2EX, read with seeks: only
    the section headers and that payload. *bands is malloc'd (count * 3 bytes). 0 = found. */

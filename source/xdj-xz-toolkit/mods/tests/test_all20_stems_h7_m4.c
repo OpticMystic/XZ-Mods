@@ -54,7 +54,7 @@ static void *h7_two_thread_opener(void *arg) {
  /* 1. defer_source_hash=1 on >= 256 KiB uncached file must defer in 0 hash I/O (source_hash_pending == 1). */
  struct xz_oc_assets assets;
  char err[160] = "";
- const struct xz_oc_open_options defer_opts = {NULL, NULL, 1};
+ const struct xz_oc_open_options defer_opts = {NULL, NULL, 1, 0};
  assert(xz_oc_open_with(a->track_path, &assets, err, sizeof err, &defer_opts) == 0);
  assert(assets.source_hash_pending == 1 && assets.source_hash_verified == 0);
  xz_oc_close(&assets);
@@ -67,7 +67,7 @@ static void *h7_two_thread_opener(void *arg) {
 
  /* 3. defer_source_hash=0 full open while holding xz_oc_stems_opening(1) after cache eviction MUST NOT deadlock! */
  xz_oc_index_cache_invalidate(NULL);
- const struct xz_oc_open_options sync_opts = {NULL, NULL, 0};
+ const struct xz_oc_open_options sync_opts = {NULL, NULL, 0, 0};
  assert(xz_oc_open_with(a->track_path, &assets, err, sizeof err, &sync_opts) == 0);
  assert(assets.source_hash_verified == 1 && assets.source_hash_pending == 0);
  xz_oc_close(&assets);
