@@ -23,7 +23,7 @@ with tempfile.TemporaryDirectory(prefix='xz-slab-orders-') as folder:
         tree = Path(folder) / name
         (tree / 'tests').mkdir(parents=True)
         (tree / 'slab_orders.c').write_text(source, encoding='utf-8')
-        for file in ('slab_orders.h', 'runtime.h', 'xz_thread.h'):
+        for file in ('slab_orders.h', 'page_batches.h', 'runtime.h', 'xz_thread.h'):
             shutil.copy(root / file, tree / file)
         shutil.copy(root / 'tests/test_slab_orders.c', tree / 'tests')
         subprocess.run(['gcc', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', *extra, '-fsanitize=address,undefined',

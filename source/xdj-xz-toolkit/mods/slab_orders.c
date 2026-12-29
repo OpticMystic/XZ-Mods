@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT OR Apache-2.0 */
 #define _GNU_SOURCE
 #include "slab_orders.h"
+#include "page_batches.h"
 #include "runtime.h"
 #include "xz_thread.h"
 #include <dirent.h>
@@ -107,6 +108,7 @@ int xz_slab_orders_look(void)
 static void *watch(void *unused)
 {
     prctl(PR_SET_NAME, "xz-slaborders", 0, 0, 0);
+    (void)xz_page_batches_set(); /* first: it wants a quiet moment, and nothing plays yet */
     for (;;) {
         struct timespec pause = {LOOK_EVERY, 0};
         (void)xz_slab_orders_look();
