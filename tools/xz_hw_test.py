@@ -472,7 +472,7 @@ def report_text(r):
 
 
 def is_sound(name):
-    """Not a RECnnn.xztel, which lies beside its recording and is only fetched by name."""
+    """A recording; the bridge lists nothing else today."""
     return name.upper().endswith('.WAV')
 
 
@@ -693,7 +693,7 @@ def parser():
     c.add_argument('name', nargs='?', default='session', choices=('session', 'mods-log', 'crash-log', 'player-log', 'reload-log'))
     c.add_argument('-o', '--output', type=Path)
     c = command('download-rec', cmd_download_rec, 'download recordings: the newest one (the highest number), or by name')
-    c.add_argument('name', nargs='?', help='REC001.WAV, its REC001.xztel, or the full name --list shows')
+    c.add_argument('name', nargs='?', help='REC001.WAV, or the full name --list shows')
     c.add_argument('-o', '--output', type=Path, default=Path('.'), help='folder')
     c.add_argument('--list', action='store_true')
     c.add_argument('--all', action='store_true')

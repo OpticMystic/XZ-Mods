@@ -43,7 +43,7 @@ enum xz_dev_command {
     XZ_DEV_OP,              /* u32 op, u32 deck, i32 args[4] (bench_keys.h, bench_adapter.h) -> i32 status, i32 args[4] */
     XZ_DEV_TAP,             /* u16 x, u16 y, u32 hold in ms */
     XZ_DEV_FILES,           /* JSON: recordings on both USB ports, and the partitions mounted there */
-    XZ_DEV_GET,             /* a name: session, mods-log, mods-log-1 (the log before the current one, xz_log_file.h), crash-log, player-log, reload-log, rec:usbN/<partition>/RECnnn.WAV or .xztel */
+    XZ_DEV_GET,             /* a name: session, mods-log, mods-log-1 (the log before the current one, xz_log_file.h), crash-log, player-log, reload-log, rec:usbN/<partition>/RECnnn.WAV */
     XZ_DEV_OTA_PUT,         /* u32 kind, u32 0, sha256[32], then the file */
     XZ_DEV_OTA_APPLY,       /* u32 kind, u32 flags (1 even while playing or recording), sha256[32] -> JSON */
     XZ_DEV_STEMS_PUT,       /* char name[96] (padded with zeros), sha256[32], then the file. The name is

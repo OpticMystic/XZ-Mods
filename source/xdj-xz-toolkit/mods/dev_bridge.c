@@ -215,14 +215,14 @@ static int hash_file(const char *path, uint64_t *bytes, unsigned char sha[32]) {
     xz_sha256_final(&c, sha);
     return 0;
 }
-/* RECnnn.WAV, or the RECnnn.xztel a runtime may write beside it; and RECOVEREDnn.WAV, an unfinished recording that was kept
+/* RECnnn.WAV, and RECOVEREDnn.WAV, an unfinished recording that was kept
    (rec_rescue.c). */
 static int recording_name(const char *name) {
     size_t digits = 0;
     if (!strncasecmp(name, "RECOVERED", 9)) return isdigit((unsigned char)name[9]) && isdigit((unsigned char)name[10]) && !strcasecmp(name + 11, ".WAV");
     if (strncasecmp(name, "REC", 3)) return 0;
     while (isdigit((unsigned char)name[3 + digits])) digits++;
-    return digits && digits <= 9 && (!strcasecmp(name + 3 + digits, ".WAV") || !strcasecmp(name + 3 + digits, ".xztel"));
+    return digits && digits <= 9 && !strcasecmp(name + 3 + digits, ".WAV");
 }
 static const char *const recording_folders[] = {"PIONEER REC", "PIONEER/REC"};
 static int partition_name(const char *name) {

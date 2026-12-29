@@ -457,12 +457,12 @@ class Commands(Case):
         with u.bridge() as b:
             for name in ('/etc/passwd', '../session', 'session/', 'dev-bridge.token', 'rec:usb1/sda1/secret.txt', 'rec:usb1/sda1/../VJTOOLS/dev-bridge.token',
                          'rec:usb1/../sda1/REC001.WAV', 'rec:usb3/sda1/REC001.WAV', 'rec:usb1/sda1/RECTMP.WAV', 'rec:usb1/sda1/', 'rec:usb1/' + 'a' * 60 + '/REC001.WAV',
-                         'rec:usb1/sda1/secret.xztel', 'rec:usb1/sda1/REC001.xztel.txt', 'rec:usb1/sda1/REC001.WAV.xztel', 'rec:usb1/sda1/REC.xztel',
-                         'rec:usb1/sda1/../REC001.xztel', 'session\0', 'rec:usb1//REC001.WAV'):
+                         'rec:usb1/sda1/secret.WAV', 'rec:usb1/sda1/REC001.WAV.txt', 'rec:usb1/sda1/REC001.txt', 'rec:usb1/sda1/REC.WAV',
+                         'rec:usb1/sda1/../REC002.WAV', 'session\0', 'rec:usb1//REC001.WAV'):
                 with self.subTest(name=name):
                     self.refused(-22, b.get, name, io.BytesIO())
-            (u.stick / 'PIONEER REC/REC001.xztel').symlink_to(u.stick / 'VJTOOLS/dev-bridge.token')
-            for name in ('REC001.WAV', 'REC001.xztel'):
+            (u.stick / 'PIONEER REC/REC002.WAV').symlink_to(u.stick / 'VJTOOLS/dev-bridge.token')
+            for name in ('REC001.WAV', 'REC002.WAV'):
                 self.refused(-40, b.get, 'rec:usb1/sda1/' + name, io.BytesIO())
             self.assertEqual(b.files(), [])
 
@@ -502,22 +502,6 @@ class Commands(Case):
             for name in ('rec:usb1/sda1/RECOVERED1.WAV', 'rec:usb1/sda1/RECOVEREDxx.WAV', 'rec:usb1/sda1/RECOVERED.WAV'):
                 with self.assertRaises(hw.Refused):
                     b.get(name, io.BytesIO())
-
-    def test_sidecar(self):
-        """RECnnn.xztel is listed and served by name; the newest recording, --all and --check stay about sound."""
-        u = self.on()
-        sound, beside = u.stick / 'PIONEER REC/REC014.WAV', u.stick / 'PIONEER REC/REC014.xztel'
-        recording(sound)
-        beside.write_bytes(bytes(range(256)) * 700)
-        (u.stick / 'PIONEER REC/REC015.xztel').write_bytes(b'alone')
-        listed = json.loads(u.client('--json', 'download-rec', '--list').stdout)
-        self.assertEqual([f['name'].rsplit('/', 1)[1] for f in listed], ['REC014.WAV', 'REC014.xztel', 'REC015.xztel'])
-        for options in ((), ('--all',)):
-            done = u.client('--json', 'download-rec', '--check', '-o', 'got', *options)
-            self.assertEqual((done.returncode, [r['file'] for r in json.loads(done.stdout)]), (0, ['got/REC014.WAV']), done.stderr)
-        done = u.client('download-rec', 'rec014.xztel', '--check', '-o', 'got')
-        self.assertEqual((done.returncode, done.stdout.strip()), (0, b'got/REC014.xztel'), done.stderr)
-        self.assertEqual((u.root / 'got/REC014.xztel').read_bytes(), beside.read_bytes())
 
     def test_newest_recording(self):
         """By number. The unit's clock starts at the same time at every power-on, so REC006 of a long evening can look
@@ -1240,7 +1224,7 @@ MUTANTS = {
     'reload: hands its ignored signals on': ('dev_bridge_runtime.c', 'POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF | ', 'POSIX_SPAWN_SETSIGMASK | ', 'Reload.test_library'),
     'reload: hands its open files on': ('dev_bridge_runtime.c', 'rc = posix_spawn_file_actions_addclose(&actions, (int)number);', 'rc = 0;', 'Reload.test_library'),
     'reload: hands its priority on': ('dev_bridge_runtime.c', '(void)setpriority(PRIO_PROCESS, thread, 0);', '', 'Reload.test_library'),
-    'reload: uninitialised signal 65 in sigset_t': ('xz_spawn.h', 'memset(set, 0, sizeof *set);', '(void)set;', 'Reload.test_library'),
+    'reload: uninitialised signal 65 in sigset_t': ('xz_spawn.h', 'memset(set, 0, sizeof *set);', '(void)set;', 'unit'),
     'reload: four-deck bridge left waiting for cable unplug': (
         'dev_bridge_reload.sh.in',
         (': > "$FOUR_DECK/handoff" 2>/dev/null\n    sb_owner',

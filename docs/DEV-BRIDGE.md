@@ -5,9 +5,8 @@ restart it with a new build, without carrying a USB stick back and forth. For de
 
 **It is off on every unit.** It exists only while the player runs from a stick that holds a token file you made.
 
-On 2026-12-27 it ran on a real unit for the first time: screen, buttons, logs, recordings and the upload work.
-`ota-reload` did not: see [Reload](#reload). The fix is checked against the unit's own C library and BusyBox on a
-computer, not on a unit yet.
+All of it runs on a real unit: screen, buttons, logs, recordings, upload and `ota-reload` with an image, which has
+replaced the running build dozens of times.
 
 ## Turn it on
 
@@ -45,7 +44,7 @@ network can run any code on the player.
 | `tap X Y` | Touches the screen. `--hold MS` |
 | `op NUMBER ARGS --deck 0..4` | Any operation of `mods/bench_keys.h` and `mods/bench_adapter.h`: load a track, read a deck's state |
 | `logs [NAME]` | `session`, `mods-log`, `crash-log`, `player-log`, `reload-log` |
-| `download-rec [NAME] --check` | The newest recording, or one by name; `--check` looks for faults, exit code 1 when it finds one. Newest is the highest number: the unit's clock starts again at every power-on. A `RECnnn.xztel` beside a recording comes by name only. `xz_hw_test.py` alone is enough, also as a copy in `~/.local/bin` |
+| `download-rec [NAME] --check` | The newest recording, or one by name; `--check` looks for faults, exit code 1 when it finds one. Newest is the highest number: the unit's clock starts again at every power-on. `xz_hw_test.py` alone is enough, also as a copy in `~/.local/bin` |
 | `check-rec FILE...` | The same check on files you have |
 | `ota-reload FILE` | Uploads `libxz-mods.so` or `autoexec.bin` and restarts the player with it |
 | `stage-stems FOLDER` | Copies raw four-stem sets (a folder `XZ_STEMS`) to the stick in USB 2, or to `--stick usbN/PARTITION`. New files only: a file that is there is left alone, and so is everything outside `XZ_STEMS`. Refused while a deck plays or MASTER REC records. The player reads the index when it starts, so restart it afterwards |
@@ -153,7 +152,7 @@ Reply, 24 bytes, then the payload and, when there is one, its 32-byte SHA-256:
 | 2 screen | none | 768000 bytes RGB565 |
 | 3 operation | u32 op, u32 deck, i32 args[4] | i32 status, i32 args[4] |
 | 4 tap | u16 x, u16 y, u32 hold in ms (1 to 3000) | none |
-| 5 files | none | JSON: `rec:usbN/<partition>/RECnnn.WAV` or `.xztel`, size, time |
+| 5 files | none | JSON: `rec:usbN/<partition>/RECnnn.WAV`, size, time |
 | 6 get | a name: a log's, or one from `files`; up to 255 bytes | the file, as long as it was when asked |
 | 7 upload | u32 kind (1 library, 2 image), u32 0, SHA-256, the file | none |
 | 8 apply | u32 kind, u32 flags (1 force), SHA-256 | JSON: reload number |

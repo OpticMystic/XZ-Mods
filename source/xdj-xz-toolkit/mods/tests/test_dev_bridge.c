@@ -4,6 +4,7 @@
  * and the bench queue without its socket. */
 #include "../dev_bridge.h"
 #include "../runtime.h"
+#include "../xz_spawn.h"
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -139,10 +140,21 @@ static void test_queue(void) {
     assert(xz_bench_control_submit(&q, &r, 50) == -ESHUTDOWN);
     puts("PASS queue: no socket, one owner, a request that timed out never runs");
 }
+/* The unit's glibc walks the signals 1 to 65, and sigemptyset clears only the first 64 of the 1024 bits: the others must
+   not be what lay on the stack. */
+static void test_default_signals(void) {
+    sigset_t set;
+    memset(&set, 0xff, sizeof set);
+    xz_spawn_default_signals(&set);
+    const unsigned char *bytes = (const unsigned char *)&set;
+    for (size_t i = 8; i < sizeof set; i++) assert(!bytes[i]);
+    assert(sigismember(&set, SIGTERM) == 1 && sigismember(&set, SIGPIPE) == 1 && sigismember(&set, SIGKILL) == 0);
+}
+
 int main(void) {
     char clean[64];
     assert(mkdtemp(root));
-    test_token_file(); test_stick(); test_equal(); test_screen(); test_queue();
+    test_token_file(); test_stick(); test_equal(); test_screen(); test_queue(); test_default_signals();
     snprintf(clean, sizeof clean, "rm -rf %s", root);
     return system(clean) != 0;
 }
