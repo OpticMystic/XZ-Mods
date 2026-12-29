@@ -61,6 +61,7 @@ static void (*xz_ram_file_unpin)(struct xz_ram_file_pin *);
 #define JSMN_PARENT_LINKS
 #define JSMN_STATIC
 #include "vendor/jsmn/jsmn.h"
+#include "../clock_compat.h"
 #include "vendor/sha256/sha256.h"
 #include "vendor/miniz/miniz_tinfl.h"
 #define DR_FLAC_NO_OGG
@@ -493,6 +494,8 @@ int xz_oc_keep(struct xz_oc_file *f,int64_t frame,uint32_t most,int read){
     f->kept[want>>3]|=(unsigned char)(1u<<(want&7u));f->kept_count++;
     return 2;
 }
+/* For the line that says where a wait after a jump went (overcue_stream.c, STEM_WAIT): the worker's own clock. */
+static uint32_t read_clock_ms(void){struct timespec t;if(xz_clock_gettime_compat(CLOCK_MONOTONIC,&t))return 0;return (uint32_t)((uint64_t)t.tv_sec*1000u+(uint64_t)t.tv_nsec/1000000u);}
 static int page_look(struct xz_oc_file *f,uint32_t index){
     if(index>=f->page_count)return -1;
     unsigned slot=0;
@@ -515,7 +518,9 @@ static int page_look(struct xz_oc_file *f,uint32_t index){
         if(!entry.compressed||entry.compressed>limit||entry.compressed>XZ_OC_COMPRESSED_MAX||entry.bytes!=whole||entry.bytes%4)return -1;
         *p=entry;
     }else{
+    const uint32_t before=read_clock_ms();
     if(p->offset>LONG_MAX||fseek(f->file,(long)p->offset,SEEK_SET)||fread(f->compressed,1,p->compressed,f->file)!=p->compressed)return -1;
+    f->stick_ms+=read_clock_ms()-before;f->stick_bytes+=p->compressed;
     if(!f->ram.mapping)page_release(f,p); /* a RAM copy has no second copy */
     }
     size_t n;
