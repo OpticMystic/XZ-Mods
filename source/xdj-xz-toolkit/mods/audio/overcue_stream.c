@@ -545,7 +545,9 @@ static void publish_alignment(struct xz_oc_stream *s){
         /* The stems are the track's own samples in parts, never level-changed: the factor is one, and where the deck
            reads the track at their rate the place is a whole frame. Without the measurement's last digits a store is
            the files' samples bit for bit, and a muted stem leaves exactly the other three. */
-        if(fabs(s->scale-1)<0.01)s->scale=1;
+        /* The common-band comparison measures interpolation's pass-band loss too. A raw set's
+           level is defined by its PCM sum; that comparison must never turn up the mixed stems. */
+        if(stem_rate(s)!=s->rate||fabs(s->scale-1)<0.01)s->scale=1;
         if(stem_rate(s)==s->rate&&fabs(s->offset-floor(s->offset+0.5))<=0.25)s->offset=floor(s->offset+0.5);
     }
     uint64_t ob,sb;memcpy(&ob,&s->offset,8);memcpy(&sb,&s->scale,8);
@@ -1633,6 +1635,66 @@ static int align_correlate(const struct deck_capture *capture,const float *refer
                            double *offset_out,double *scale_out,double *score_out){
     return align_correlate_within(capture,reference,native_count,SEARCH,offset_out,scale_out,score_out);
 }
+/* Different rates: compare only their common band. Linear interpolation of a 44.1 kHz reference has
+   images and a different top octave from the native track. This symmetric, zero-phase FIR is applied to
+   BOTH sides, on the worker. Each capture run loses its edges: a gap between runs is never filtered as
+   audio. Equal-rate estimates never enter here. */
+#define ALIGN_BAND_MAX_RADIUS 64u
+static void align_band_filter(const float *in,float *out,size_t frames,unsigned radius,const float *kernel){
+    memset(out,0,frames*2*sizeof(*out));
+    size_t i=radius;
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+    for(;i+1+radius<frames;i+=2){
+        float32x4_t sum=vmulq_n_f32(vld1q_f32(in+i*2),kernel[0]);
+        for(unsigned k=1;k<=radius;k++)
+            sum=vmlaq_n_f32(sum,vaddq_f32(vld1q_f32(in+(i-k)*2),vld1q_f32(in+(i+k)*2)),kernel[k]);
+        vst1q_f32(out+i*2,sum);
+    }
+#endif
+    for(;i+radius<frames;i++)for(unsigned c=0;c<2;c++){
+        float sum=in[i*2+c]*kernel[0];
+        for(unsigned k=1;k<=radius;k++)sum+=(in[(i-k)*2+c]+in[(i+k)*2+c])*kernel[k];
+        out[i*2+c]=sum;
+    }
+}
+static __attribute__((noinline)) int align_common_band(const struct deck_capture *capture,const float *reference,size_t frames,
+                              uint32_t rate,int reach,double *offset,double *scale,double *score){
+    const unsigned radius=(rate+1499u)/1500u;
+    if(!radius||radius>ALIGN_BAND_MAX_RADIUS)return -1;
+    float kernel[ALIGN_BAND_MAX_RADIUS+1];double norm=0,cut=8000.0/rate;
+    for(unsigned k=0;k<=radius;k++){
+        const double x=2.0*3.14159265358979323846*cut*k;
+        kernel[k]=(float)((k?sin(x)/x:1.0)*(0.42+0.5*cos(3.14159265358979323846*k/radius)+
+                      0.08*cos(2.0*3.14159265358979323846*k/radius)));
+        norm+=(k?2:1)*kernel[k];
+    }
+    for(unsigned k=0;k<=radius;k++)kernel[k]=(float)(kernel[k]/norm);
+    struct deck_capture filtered=*capture;
+    for(unsigned r=0;r<capture->runs;r++){
+        const struct capture_run *run=&capture->run[r];
+        if(run->at>CAPTURE||run->count>CAPTURE-run->at||run->position<capture->low||
+           run->position+(int64_t)run->count>capture->high){*score=0;return 0;}
+        if(run->count<=2u*radius){filtered.run[r].count=0;continue;}
+        align_band_filter(capture->pcm+run->at*2,filtered.pcm+run->at*2,run->count,radius,kernel);
+        filtered.run[r].at+=radius;filtered.run[r].position+=radius;filtered.run[r].count-=2u*radius;
+    }
+    float *band=malloc(frames*2*sizeof(*band));if(!band)return -1;
+    align_band_filter(reference,band,frames,radius,kernel);
+    int got=align_correlate_within(&filtered,band,frames,reach,offset,scale,score);
+    free(band);return got;
+}
+static __attribute__((noinline)) int align_common_estimate(struct xz_oc_stream *s,const struct deck_capture *capture,
+                        float *raw,float *reference,size_t frames,int reach,double *offset_out,double *scale_out,double *score_out){
+    free(raw);
+    double offset=0,scale=1,score=-1;
+    int got=align_common_band(capture,reference,frames,s->rate,reach,&offset,&scale,&score);
+    free(reference);
+    if(got<0)return -1;
+    s->attempts++;
+    {float best=(float)score;__atomic_store(&s->diag_best,&best,__ATOMIC_RELAXED);}
+    if(!got){__atomic_add_fetch(&s->diag_weak,1,__ATOMIC_RELAXED);return 0;}
+    *offset_out=offset;*scale_out=scale;*score_out=score;return 1;
+}
 /* One estimate of the offset from the deck frames captured (runs within [low, high)): 1 with *offset_out, *scale_out
    and *score_out; 0 not usable (no single clear peak), or with *missing set: the full mix there is not in yet (a live
    stream); -1 out of memory or unreadable. */
@@ -1641,26 +1703,27 @@ static int align_estimate_within(struct xz_oc_stream *s,const struct deck_captur
     *missing=0;
     if(!s||!s->rate||!capture||!capture->runs||capture->runs>CAPTURE_RUNS||capture->high<=capture->low||
        capture->high-capture->low>(int64_t)CAPTURE_SPAN*4)return -1;
+    const uint32_t source_rate=stem_rate(s); /* immutable for the life of this stream */
     int64_t position=capture->low;
     size_t native_count=(size_t)(capture->high-capture->low)+SEARCH*2+2;
-    double first=(double)(position-SEARCH)*stem_rate(s)/s->rate;
+    double first=(double)(position-SEARCH)*source_rate/s->rate;
     int64_t raw_first=(int64_t)floor(first);
-    size_t raw_count=(size_t)ceil((double)native_count*stem_rate(s)/s->rate)+3;
+    size_t raw_count=(size_t)ceil((double)native_count*source_rate/s->rate)+3;
     float *raw=malloc(raw_count*2*sizeof(float));float *reference=malloc(native_count*2*sizeof(float));
     if(!raw||!reference){free(raw);free(reference);return -1;}
     /* A search near the expected place reads what it looks at, and leaves the rest silent. */
     size_t from=0,count=raw_count;
-    if(reach<SEARCH&&stem_rate(s)==s->rate){from=(size_t)(SEARCH-reach-4);count=raw_count-2*from;memset(raw,0,raw_count*2*sizeof(float));}
+    if(reach<SEARCH&&source_rate==s->rate){from=(size_t)(SEARCH-reach-4);count=raw_count-2*from;memset(raw,0,raw_count*2*sizeof(float));}
     int read=prepared_read(s,0,raw_first+(int64_t)from,count,raw+from*2);
     __atomic_add_fetch(&s->diag_estimates,1,__ATOMIC_RELAXED);
     if(read==XZ_OC_DAMAGED){free(raw);free(reference);*score_out=0;return 0;} /* no estimate at this place; another will do */
     if(read){free(raw);free(reference);if(read>0){*missing=1;__atomic_add_fetch(&s->diag_missing,1,__ATOMIC_RELAXED);}return read<0?-1:0;} /* a live full mix that is not there yet: try again later */
-    if(stem_rate(s)==s->rate&&first==(double)raw_first){
+    if(source_rate==s->rate&&first==(double)raw_first){
         size_t copy=native_count<raw_count-1?native_count:raw_count-1;
         memcpy(reference,raw,copy*2*sizeof(float));
         if(copy<native_count)memset(reference+copy*2,0,(native_count-copy)*2*sizeof(float));
     }else{
-        double ratio=(double)stem_rate(s)/s->rate;
+        double ratio=(double)source_rate/s->rate;
         for(size_t i=0;i<native_count;i++){
             double at=first+(double)i*ratio-(double)raw_first;
             if(at<0||at>=(double)(raw_count-1)){reference[i*2]=0;reference[i*2+1]=0;}
@@ -1670,6 +1733,7 @@ static int align_estimate_within(struct xz_oc_stream *s,const struct deck_captur
                 reference[i*2+1]=(float)(inv*raw[idx*2+1]+fraction*raw[(idx+1)*2+1]);
             }
         }
+        return align_common_estimate(s,capture,raw,reference,native_count,reach,offset_out,scale_out,score_out);
     }
     free(raw);
     double offset=0,scale=1,best_score=-1;
