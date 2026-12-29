@@ -4879,6 +4879,10 @@ static void command(struct xz_xp_players *p, struct deck *d, const struct xz_ext
    if (d->tempo_reset) { d->tempo_reset = 0; xz_xp_notice(p,"TEMPO RESET OFF"); return; }
    sync_request(p,d,0,now);
   }
+  /* A tempo held from SYNC (or from a copied deck) is no place of the slider and may lie far beyond its range. TEMPO RESET ends
+     it, and what counts from then on is where the slider stands (stock Tempo::setReset, 0x74ffc, and setRange, 0x74d44).
+     Before, +16 % held at +-6 became +265 % when RANGE was pressed after TEMPO RESET on and off. */
+  if (d->sync_rate_active) { d->tempo_position = d->slider_position; d->tempo_fader = d->slider_fader; d->tempo_fader_known = d->slider_fader_known; }
   d->tempo_reset = !d->tempo_reset; set_tempo(d);
   xz_xp_notice(p,d->tempo_reset?"TEMPO RESET ON":"TEMPO RESET OFF");
   return;

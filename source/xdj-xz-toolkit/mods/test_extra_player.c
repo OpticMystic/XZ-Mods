@@ -2333,8 +2333,21 @@ static void test_decks34(void){
  assert(!view.deck[0].sync.requested&&view.deck[0].tempo_reset&&view.deck[0].tempo_x100==0&&fabs(debug(0).speed-1)<1e-9);
  press(0,XZ_EXTRA_IN_TEMPO_RESET);assert(!view.deck[0].tempo_reset);
  master=0;press(0,XZ_EXTRA_IN_PLAY);
+ /* D6: synced far beyond the slider's range (120 BPM to 139.2: +16 % at +-10), SYNC off, TEMPO RESET on and off: the slider
+    stands at +2 % of +-10, and that is the tempo at every range (stock). It was +16 %, and +160 % at WIDE. */
+ load(0,1);press(0,XZ_EXTRA_IN_PLAY);while(view.deck[0].tempo_range!=10)press(0,XZ_EXTRA_IN_TEMPO_RANGE);
+ {struct xz_extra_deck_event slider=event(0,XZ_EXTRA_IN_TEMPO,1);slider.tempo_position=XZ_EXTRA_TEMPO_SPAN/5;assert(input(slider));step();}
+ advance(20);assert(view.deck[0].tempo_x100==200);
+ master=13920;press(0,XZ_EXTRA_IN_SYNC);advance(30);assert(view.deck[0].sync.requested&&view.deck[0].tempo_x100==1600);
+ press(0,XZ_EXTRA_IN_SYNC);advance(20);assert(!view.deck[0].sync.requested&&view.deck[0].tempo_x100==1600);
+ press(0,XZ_EXTRA_IN_TEMPO_RESET);advance(20);assert(view.deck[0].tempo_x100==0);
+ press(0,XZ_EXTRA_IN_TEMPO_RESET);advance(20);assert(view.deck[0].tempo_x100==200);
+ press(0,XZ_EXTRA_IN_TEMPO_RANGE);advance(20);assert(view.deck[0].tempo_range==16&&view.deck[0].tempo_x100==320);
+ press(0,XZ_EXTRA_IN_TEMPO_RANGE);advance(20);assert(view.deck[0].tempo_range==100&&view.deck[0].tempo_x100==2000&&fabs(debug(0).speed-1.2)<1e-9);
+ while(view.deck[0].tempo_range!=10)press(0,XZ_EXTRA_IN_TEMPO_RANGE);
+ master=0;press(0,XZ_EXTRA_IN_PLAY);
  xz_xp_destroy(p);p=NULL;
- puts("PASS decks34: RELOOP with SLIP; REV on the beat with QUANTIZE; 4/8BEAT in a paused loop; slip scratch; needle under a held platter; reload after SYNC off; loop hot cue on the beat; TEMPO RESET under SYNC");
+ puts("PASS decks34: RELOOP with SLIP; REV on the beat with QUANTIZE; 4/8BEAT in a paused loop; slip scratch; needle under a held platter; reload after SYNC off; loop hot cue on the beat; TEMPO RESET under SYNC, and after a tempo beyond the slider");
 }
 
 int main(int argc, char **argv) {
