@@ -298,7 +298,7 @@ Deck 1 on a USB loader without the RAM engine.
 3. Press LOAD TRACK INTO RAM. Keep the USB connected while it copies.
 4. Wait for ORIGINAL AUDIO IN RAM.
 
-A track that plays on deck 1 or 2 is also copied on its own when there is room. On decks 3 and 4 the copy starts as soon as the track is loaded, beginning where the deck plays, so a track you cue and then start plays from memory from its first beat. CANCEL COPY or RELEASE RAM COPY stops that for the loaded track.
+A track that plays on deck 1 or 2 is also copied on its own when there is room. On decks 3 and 4 the copy starts as soon as the track is loaded, beginning where the deck plays, so a track you cue and then start plays from memory from its first beat. CANCEL COPY or RELEASE RAM COPY stops that for the loaded track. If there was no room for a copy that started on its own, the XZ asks again by itself every few seconds, later less often, until it fits or you load another track.
 
 | State | Button | What it means |
 |---|---|---|

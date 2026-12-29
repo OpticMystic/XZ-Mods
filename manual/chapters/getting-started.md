@@ -70,6 +70,8 @@ Every step of the app is in [The XZ Mods app](desktop-app#usb). To add stems to 
 3. Wait for XZ Mods to start. Load a track as usual and check it plays.
 4. Press [[MENU]] on the play screen, or touch **MODS** at the top right, to open the MODS menu. HOME is the first page.
 
+Plug the USB in before you switch the player on. An XZ that is already on keeps playing when you plug it in, and loads XZ Mods the next time you switch it on. In the app, **Restart a running XZ on plug-in** changes that for the USB you write: see [Install or update XZ Mods](desktop-app#install-or-update-xz-mods).
+
 If you use a separate loader stick, keep it in until XZ Mods has started. Keep the USB with your music and stems in while you play.
 
 ### MODERN on first start {modern}
@@ -79,7 +81,7 @@ MODERN draws the whole play screen. The player's controls work as before, and th
 ```figure modern:play-full MODERN · Play screen
 The MODERN play screen with a track on each deck.
 1 @ 772,32 MODS | Opens the MODS menu, like a short press of MENU.
-2 @ 708,32 STEMS | Shows or hides the stem rows.
+2 @ 708,32 STEMS | Steps the stem buttons through their places, and hides them.
 3 @ 603,32 DECKS | Chooses two or four decks.
 4 @ 62,105 Deck lanes | One waveform lane per deck, with its source and key.
 5 @ 200,288 Deck panel | The track, time, tempo and BPM of each deck.

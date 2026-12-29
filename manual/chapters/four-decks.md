@@ -156,7 +156,7 @@ You can drive the card with the encoder. While the card shows, push the encoder 
 |---|---|---|
 | NO CABLE FOUND | The XZ does not see the loopback cable. | Connect the cable directly to either top port, or to a powered USB hub in one. Music is optional for startup. Press **RESCAN** to check at once. |
 | LOOKING FOR THE CABLE... | A check runs now. The button reads **SCANNING**. | Wait a moment. |
-| STARTING DECKS 3 AND 4 | The cable is found and the audio input is starting. | Wait a few seconds. The card's sentence says which step is running. |
+| STARTING DECKS 3 AND 4 | The cable is found and the audio input is starting. With **Starting decks 3 and 4 again.** the four-deck helper had ended and starts again by itself. | Wait a few seconds. The card's sentence says which step is running. |
 | STOP DECKS 1 AND 2 | Decks 3 and 4 or a newly connected music hub wait for decks 1 and 2 to stop. | Stop or pause decks 1 and 2. The card changes by itself. |
 | COULD NOT START DECKS 3 AND 4 | The start failed. The picture marks the type of connection that needs attention: top USB, cable, rear socket or CH3/CH4 switches. The drawn port is an example. | Read the sentence, fix that part, then press **TRY AGAIN**. It tries the start again, and restarts the four-deck helper if it had stopped. |
 | DECKS 3 AND 4 DISCONNECTED | The cable was unplugged or lost power while decks 3 and 4 ran. | Plug the cable back into either top port. Press **RESCAN** to check at once. |
@@ -182,7 +182,7 @@ When the route comes up in a four-deck view, the card in the lanes of decks 3 an
 
 When you unplug the loopback cable in MODERN, decks 3 and 4 go silent. After about a second and a half the play screen goes back to **2 DECKS**, and a side that plays deck 3 or deck 4 goes back to deck 1 or deck 2. A drop shorter than that changes nothing. When you plug the cable in again, the play screen switches to four decks again. In CLASSIC the view stays as it is. Decks 3 and 4 work as described here.
 
-When you connect a music hub with the loopback cable in, stop or pause decks 1 and 2 and let the hub finish connecting. A second hub behind the first, or a hub that does not support high-speed USB 2.0, does not work. Some hubs with seven or more sockets are two hubs in one case, and devices in some of their sockets are not found; use a smaller hub. To put the cable itself on a hub, see [The cable and a guest stick on one hub](#the-cable-and-a-guest-stick-on-one-hub).
+When you connect a music hub with the loopback cable in, stop or pause decks 1 and 2 and let the hub finish connecting. A second hub behind the first, or a hub that does not support high-speed USB 2.0, does not work. Some hubs with seven or more sockets are two hubs in one case, and devices in some of their sockets are not found; use a smaller hub. To put the cable itself on a hub, see [The cable and guest sticks on one hub](#the-cable-and-guest-sticks-on-one-hub).
 
 ## DECK VIEW
 
@@ -269,13 +269,15 @@ modern:play-4deck-players-left-3 The play screen with the left side on deck 3. I
 ```
 
 ```figure modern:play-4deck-full MODERN · four decks, number order
-All four decks loaded and playing.
+All four decks loaded. Deck 3 is paused, the others play.
 1 @ 560,13 DECKS button | Shows 1 2 3 4 or 3 1 2 4. Tap it to change the view.
-2 @ 80,302 Lane tag | The deck's badge, source stick and the key it plays in now, in the key match colours.
+2 @ 72,313 Lane tag | The deck's badge, source stick and the key it plays in now, in the key match colours.
 3 @ 68,246 VINYL | Whether VINYL is on for deck 3 or 4.
 4 @ 198,436 Bottom channels | The four decks in mixer order 3 1 2 4: time, tempo, range, BPM, hot cues and the whole-track overview.
 5 @ 362,350 MASTER | The tempo master. A software master reads 3/4 MASTER.
 6 @ 782,426 SYNC | What SYNC is doing. SYNC 3 means synced to deck 3, BPM 3 deck 3's tempo only, LIMIT a tempo out of reach. See [SYNC on decks 3 and 4](#sync-on-decks-3-and-4).
+7 @ 590,29 Phase meter | How the deck's beats stand against the master's. See [Phase meter, cue names and deck status](play-screen#phase-meter-cue-names-and-deck-status).
+8 @ 106,357 Pad mode | What the deck's pads do now, in a short form: CUE, LOOP, S.LOOP, JUMP or CALL.
 ```
 
 Tap a lane of deck 3 or 4 to open its detail panel. It shows the full pad bank, the deck's modes, what SYNC is doing and a whole-track overview you can touch to search. Tap the lane again, or **CLOSE**, to close it.
@@ -290,7 +292,7 @@ modern:play-4deck-mixer-waves Mixer order 3 1 2 4
 modern:play-4deck-on-air-needle-lock-left ON AIR marks and NEEDLE LOCK, with the playhead on the left
 modern:play-4deck-long-titles Long titles are cut short to fit
 modern:play-4deck-alert-deck3 A read error on deck 3. CANNOT READ THE TRACK, with CHOOSE TRACK
-modern:play-4deck-grid-deck4 GRID ADJUST on deck 4
+modern:play-4deck-grid-deck4 GRID ADJUST on deck 4. The stem panel says that deck 4's track has no stems
 modern:play-4deck-grid-deck4-stems GRID ADJUST on deck 4 with the stem panel open below
 ```
 
@@ -323,14 +325,14 @@ While a deck's track has prepared stems, one panel below the waveforms holds the
 
 ```gallery {modern}
 modern:play-4deck-four-stems Four-stem sets on decks 1, 3 and 4. The panel shows deck 1
-modern:play-4deck-four-stems-mixer The same in mixer order 3 1 2 4
+modern:play-4deck-four-stems-mixer The same tracks in mixer order 3 1 2 4: the tabs stand in that order too. Deck 2 is on BYPASS
 modern:play-4deck-four-stems-lanes STEMS tapped once: a row of buttons on each waveform
 modern:play-4deck-four-stems-bypass The D2 tab, deck 2 on BYPASS
 modern:play-4deck-four-stems-alert An EMERGENCY LOOP on deck 4. The panel stays in reach
-modern:play-4deck-stems-all Three stems on all four decks, drums muted on deck 3
+modern:play-4deck-stems-all Three stems on all four decks, with VOCAL muted on deck 2 and DRUMS on deck 3
 modern:play-4deck-stems-shown Tracks with stems on decks 1 and 2 only. STEMS is lit
-modern:play-4deck-stems-hidden One tap of STEMS: the panel is hidden and every waveform is taller
-modern:play-4deck-stems-deck2-none Deck 2's track has no prepared stems: no dots in its column
+modern:play-4deck-stems-hidden STEMS tapped twice: the stem buttons are hidden and every waveform is taller
+modern:play-4deck-stems-deck2-none Only deck 1's track has prepared stems: the other decks show no dots, and their tabs are dim
 modern:play-4deck-stems-bypass Deck 2 on BYPASS: its dots are grey
 ```
 

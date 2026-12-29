@@ -296,11 +296,11 @@ When a [USB hub](four-decks#add-music-and-a-usb-hub) holds two or more sticks wi
 
 ```figure modern:source-13-hub-drives USB 1 HUB: CHOOSE A DRIVE {modern}
 Three sticks on a hub in USB 1. The second one is highlighted; the third is still loading.
-1 @ 130,114 Letter, colour and name | The stick, with the name and colour of its active DJ profile when it has one.
-2 @ 534,161 Decks | The decks that hold a track from this stick.
-3 @ 566,114 State | BROWSING, LOADING or the number of tracks.
-4 @ 645,114 DECKS 1/2 | Decks 1 and 2 play from this stick only. Load tracks of the other sticks on deck 3 or 4.
-5 @ 645,161 EJECT | Ejects this stick alone. Touch it, then touch **EJECT NOW?**.
+1 @ 312,114 Letter, colour and name | The stick, with the name and colour of its active DJ profile when it has one.
+2 @ 500,114 Decks | The decks that hold a track from this stick.
+3 @ 535,209 State | BROWSING, LOADING or the number of tracks.
+4 @ 684,114 DECKS 1/2 | Decks 1 and 2 play from this stick only. Load tracks of the other sticks on deck 3 or 4.
+5 @ 612,161 EJECT | Ejects this stick alone. Touch it, then touch **EJECT NOW?**.
 ```
 
 Turn the encoder to pick a stick and push to browse it, or touch it once to highlight it and again to open it. Pressing the same USB key again steps through the list. [[BACK]] closes it.

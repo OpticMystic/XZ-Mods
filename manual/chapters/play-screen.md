@@ -25,7 +25,7 @@ Deck 1 is the master, deck 2 plays in a 4-beat loop with KEY SYNC holding its ke
 4 @ 380,40 BEAT FX | The effect, its beat and time, the FX BPM and the channel it is on. It fills red while the effect is on.
 5 @ 603,40 DECKS | Shows which decks the sides drive and opens DECK VIEW. See [Four decks](four-decks).
 6 @ 650,40 INFO | Opens INFO for the active deck's track.
-7 @ 708,40 STEMS | Steps the stem buttons through their layouts. Lit blue while stems are on. In 4 DECKS it shows or hides them. See [Stems](stems).
+7 @ 708,40 STEMS | Steps the stem buttons through their layouts. Lit blue while stems are on. In 4 DECKS it steps through one panel, a row on each waveform, and hidden. See [Stems](stems).
 8 @ 772,40 MODS | Opens MODS.
 ```
 
@@ -74,12 +74,13 @@ Each deck gets an info column and a scrolling waveform. The playhead is the red 
 4 @ 75,199 KEY SYNC | Replaces the KEY caption while KEY SYNC holds this deck's key.
 5 @ 108,222 Tuning | How many cents the playing key sits off the nearest semitone.
 6 @ 88,248 ORIGINAL | The track's analysed key, shown once the playing key has moved away from it.
-7 @ 482,44 Beat countdown | Bars and beats to the next cue ahead of the playhead, as bars.beats.
+7 @ 494,44 Beat countdown | Bars and beats to the next cue ahead of the playhead, as bars.beats. The small triangle has that cue's colour.
 8 @ 282,134 Bar number | Counts bars every four bars, so you can count phrases.
 9 @ 178,162 Loop | A running loop shades the waveform and names its length.
 10 @ 436,100 Playhead | The current position. The waveform scrolls past it.
 11 @ 700,253 ZOOM | How far the waveforms are zoomed. Turn the rotary encoder to zoom in or out.
 12 @ 245,277 Hot-cue lamps | Pads A to H in their cue colours. A dark lamp is an empty pad.
+13 @ 308,38 Phase meter | How this deck's beats stand against the master's. See [Phase meter, cue names and deck status](#phase-meter-cue-names-and-deck-status).
 ```
 
 ### Phase meter, cue names and deck status {modern}
@@ -115,7 +116,7 @@ Deck 1 plays while a finger on its overview looks ahead.
 1 @ 515,60 AHEAD | How far on the place is, in bars and beats, and its time in the track. BACK stands there for a place already played.
 2 @ 430,100 White line | The place under your finger. It is not the playhead, which is always red.
 3 @ 180,440 Finger's place | The same place on the overview. The red line is still the playhead.
-4 @ 340,425 NEEDLE LOCK | Lights to say the touch did not search.
+4 @ 340,434 NEEDLE LOCK | Lights to say the touch did not search.
 ```
 
 ```gallery {modern}
@@ -151,6 +152,7 @@ The two deck strips. Deck 1 is the tempo master, deck 2 is synced to it.
 11 @ 190,395 Cue marks | Hot cues as lettered chips and memory cues as red marks above the overview.
 12 @ 200,425 Overview | The whole track. The lighter part is what has played.
 13 @ 112,470 Minute scale | Minutes to the end in REMAIN, from the start in TIME.
+14 @ 72,377 Pad mode | What the deck's pads do now. SLIP, REV, GATE and SMART stand beside it while they are on. See [Phase meter, cue names and deck status](#phase-meter-cue-names-and-deck-status).
 ```
 
 In the last 30 seconds of a track the overview's playing address flashes slowly, and in the last 15 seconds it flashes fast, in either time mode.

@@ -72,7 +72,7 @@ Both slots at their defaults. A press switches the interface, and SHIFT + press 
 | ITS OWN JOB | Its normal job: the screen for playing a computer's or phone's library. In MODERN the CLASSIC browser for it takes over until you are back on the play screen. |
 | INTERFACE | Switches between MODERN and CLASSIC, with the same notice as MODS > SCREEN. |
 | VJ.TOOLS SCREEN | Switches the VJ.Tools screen on and off. Without an enabled, connected VJ.Tools link it says so instead. |
-| STEMS | Does what the STEMS button on the screen does: steps the stem buttons through their places in 2 DECKS, and shows or hides them in MODERN's 4 DECKS. |
+| STEMS | Does what the STEMS button on the screen does: steps the stem buttons through their places. In MODERN's 4 DECKS the places are one panel, a row on each waveform, and hidden. |
 | DECK VIEW | Steps DECK VIEW: 2 DECKS, 4 DECKS in number order 1 2 3 4, 4 DECKS in mixer order 3 1 2 4, then 2 DECKS again. It saves the choice, and the play screen shows the new view at once. |
 | MODS OFF | Temporarily hides XZ Mods overlays and custom controls for this session without stopping audio, clearing decks 3 and 4, Link or the recording tracklist, or writing MODS OFF to the USB. Press the button again to turn XZ Mods back on. |
 | NOTHING | The button does nothing. |
