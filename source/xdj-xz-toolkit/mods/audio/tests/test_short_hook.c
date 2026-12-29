@@ -2,7 +2,8 @@
 /* The hook under the stock player's reads on decks 1 and 2 (runtime.c), a frame at a time (verify_short_blocks.py).
      run SEED CALLS     deck 1 through stream_hook with its short path, deck 2 through stream_any alone, both through the same
                         play: the ring moves, is reset or misses before and during a read, levels, pauses, loops, other tracks
-     cost CALLS         counted under qemu-arm */
+     cost CALLS         counted under qemu-arm
+     loaded CALLS       the same for a deck just loaded that stands: every stem at 100 %, no store yet, its line-up not checked */
 #ifdef NDEBUG
 #error these checks are assertions
 #endif
@@ -14,6 +15,8 @@
 struct xz_oc_stream *short_stream(int all);
 float short_native(int64_t frame, unsigned c);
 void short_part(struct xz_oc_stream *s, uint32_t what, int64_t at);
+void short_fresh(struct xz_oc_stream *s);
+void short_check(struct xz_oc_stream *s);
 int xz_read_memory(uint32_t at, void *out, size_t n) { memcpy(out, (const void *)(uintptr_t)at, n); return 0; }
 int xz_hook_arm(uint32_t at, const unsigned char guard[8], void *replacement, void **original) { (void)at; (void)guard; (void)replacement; (void)original; return 0; }
 void xz_log(const char *text) { (void)text; }
@@ -69,6 +72,7 @@ static size_t play(struct side *s, float *pcm, uint32_t *result) {
     else if (what < 72) short_part(s->p.prepared, what - 60, (int64_t)s->place);
     else if (what < 90) { static const uint32_t sizes[] = {1, 1, 1, 1, 1, 2, 7, 64, 127, 128, 200}; s->size = sizes[dice(&s->x) % 11]; }
     else if (what < 110) { *byte(s->reader + 0x69) = 1; ring_at(s->reader, (uint32_t)s->place); s->p.generation = deck->generation; request_source_work(deck); }
+    else if (what < 116) short_check(s->p.prepared);
     s->during = dice(&s->x) % 60 ? 0 : dice(&s->x);
     s->place += (s->back ? -s->step : s->step) * s->size;
     if (s->place < -300 || s->place > LENGTH + 500.) s->place = 0;
@@ -82,6 +86,11 @@ int main(int argc, char **argv) {
         const float level[4] = {1, 1, 1, 0}; lay_out(0); store_levels(&decks[0], level);
         for (int i = 0, n = atoi(argv[2]); i < n; i++) stream_hook((void *)(uintptr_t)side[0].self, 300000 + i, pcm[0], 1);
         _exit(decks[0].mixed ? 0 : 3);
+    }
+    if (!strcmp(argv[1], "loaded")) {
+        const float level[4] = {1, 1, 1, 1}; lay_out(0); short_fresh(side[0].p.prepared); store_levels(&decks[0], level); xz_audio_hint_paused(0, 1); request_source_work(&decks[0]);
+        for (int i = 0, n = atoi(argv[2]); i < n; i++) stream_hook((void *)(uintptr_t)side[0].self, 300000, pcm[0], 1);
+        _exit(decks[0].source_work & 1u && !decks[0].skipped ? 0 : 3);
     }
     lay_out(1);
     for (int d = 0; d < 2; d++) { side[d].x = (uint32_t)atoi(argv[2]) * 2 + 1; side[d].step = 1; side[d].size = 1; side[d].place = 300000; }

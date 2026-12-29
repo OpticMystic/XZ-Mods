@@ -2510,7 +2510,7 @@ static void mix_keep(struct xz_oc_stream *s,const struct xz_oc_flat *flat,int64_
                      const struct xz_oc_need *need,unsigned sum){
     struct mix_fast *f=&s->fast;
     f->kind=MIX_FULL;f->need=*need;f->sum=(uint8_t)sum;f->minus_ok=__atomic_load_n(&s->minus_ok,__ATOMIC_RELAXED);
-    if(s->live||s->foreign||last<0||last>INT32_MAX||(flat&&(uint64_t)last>=flat->frames))return;
+    if((kind!=MIX_TRACK&&(s->live||s->foreign))||last<0||last>INT32_MAX||(flat&&(uint64_t)last>=flat->frames))return;
     const uint32_t c=(uint32_t)last/XZ_OC_FLAT_CHUNK;
     f->low=c*XZ_OC_FLAT_CHUNK;f->count=XZ_OC_FLAT_CHUNK;
     if(flat&&flat->frames-f->low<f->count)f->count=(uint32_t)(flat->frames-f->low);
@@ -2522,6 +2522,27 @@ static void mix_keep(struct xz_oc_stream *s,const struct xz_oc_flat *flat,int64_
     }
     f->kind=kind;
 }
+/* The deck's own audio, for lining the stems up with it: kept until there is enough of it. 1: there is, the worker looks. */
+static __attribute__((noinline)) int deck_heard(struct xz_oc_stream *s,const float *pcm,size_t frames,int64_t position){
+    int expected=0,full=0;
+    if(!s->owned&&!__atomic_load_n(&s->capture_state,__ATOMIC_RELAXED)&&
+       __atomic_compare_exchange_n(&s->capture_state,&expected,1,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)){
+        capture_add(&s->capture,pcm,frames,position);
+        const int enough=__atomic_load_n(&s->capture.count,__ATOMIC_RELAXED)>=1024;full|=enough;
+        __atomic_store_n(&s->capture_state,enough?2:0,__ATOMIC_RELEASE);
+    }
+    /* Stems lined up from the track file: the deck's own audio, once it plays, checks them (file_check). The same
+       copy as the capture above, into its own buffer, only until the check is done. */
+    if(__atomic_load_n(&s->verify_wanted,__ATOMIC_ACQUIRE)&&!__atomic_load_n(&s->verify_state,__ATOMIC_RELAXED)){
+        int idle=0;
+        if(__atomic_compare_exchange_n(&s->verify_state,&idle,1,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)){
+            capture_add(&s->verify,pcm,frames,position);
+            const int enough=__atomic_load_n(&s->verify.count,__ATOMIC_RELAXED)>=CAPTURE;full|=enough;
+            __atomic_store_n(&s->verify_state,enough?2:0,__ATOMIC_RELEASE);
+        }
+    }
+    return full;
+}
 /* What a full pass does with a block of the same kind, and nothing else. -1: the full pass is needed; also for the first
  * block after a pause, which takes its mark away. */
 int xz_oc_stream_mix_again(struct xz_oc_stream *s,float *pcm,size_t frames,int64_t position,const float levels[4]){
@@ -2531,8 +2552,7 @@ int xz_oc_stream_mix_again(struct xz_oc_stream *s,float *pcm,size_t frames,int64
     struct xz_oc_flat *flat=__atomic_load_n(&s->flat,__ATOMIC_SEQ_CST); /* once: the worker may take it away at any moment */
     if(f->kind==MIX_FULL||position<f->low||position-f->low+(int64_t)frames>f->count||
        ((other|(uint32_t)__atomic_load_n(&s->pause_seen,__ATOMIC_RELAXED))&&(other||!__atomic_load_n(&s->deck_paused,__ATOMIC_ACQUIRE)))||
-       flat!=f->flat||
-       (__atomic_load_n(&s->verify_wanted,__ATOMIC_RELAXED)&&__atomic_load_n(&s->verify_state,__ATOMIC_RELAXED)!=2))return -1;
+       flat!=f->flat)return -1;
     const int64_t step=position-s->last_position;
     if(f->kind==MIX_STORE){
         /* The reader protocol of overcue_flat.h: count in, then look whether the chunk is still where it was. */
@@ -2554,6 +2574,8 @@ int xz_oc_stream_mix_again(struct xz_oc_stream *s,float *pcm,size_t frames,int64
             if(held>s->starve_max_frames)__atomic_store_n(&s->starve_max_frames,held,__ATOMIC_RELAXED);
         }
     }
+    if((((uint32_t)__atomic_load_n(&s->capture_state,__ATOMIC_RELAXED)^3u)|(uint32_t)__atomic_load_n(&s->verify_wanted,__ATOMIC_RELAXED))&&
+       deck_heard(s,pcm,frames,position))xz_wake_set(&s->wake);
     int run=s->direction_run;
     run=step<0?(run<0?run-1:-1):step>0?(run>0?run+1:1):0;
     s->direction_run=run;s->last_position=position;
@@ -2709,23 +2731,7 @@ size_t xz_oc_stream_mix4_trace(struct xz_oc_stream *s,float *pcm,size_t frames,i
      __atomic_store_n(&s->seen_position[k],position,__ATOMIC_RELAXED);
      __atomic_store_n(&s->seen_frames[k],(uint32_t)frames,__ATOMIC_RELAXED);
      __atomic_store_n(&s->seen_count,sc+1u,__ATOMIC_RELEASE);}
-    int expected=0;
-    if(!s->owned&&__atomic_compare_exchange_n(&s->capture_state,&expected,1,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)){
-        capture_add(&s->capture,pcm,frames,position);
-        int full=__atomic_load_n(&s->capture.count,__ATOMIC_RELAXED)>=1024;news|=full;
-        __atomic_store_n(&s->capture_state,full?2:0,__ATOMIC_RELEASE);
-    }
-    /* Stems lined up from the track file: the deck's own audio, once it plays, checks them (file_check). The same
-       copy as the capture above, into its own buffer, only until the check is done. */
-    if(__atomic_load_n(&s->verify_wanted,__ATOMIC_ACQUIRE)){
-        int idle=0;
-        if(__atomic_compare_exchange_n(&s->verify_state,&idle,1,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)){
-            capture_add(&s->verify,pcm,frames,position);
-            int full=__atomic_load_n(&s->verify.count,__ATOMIC_RELAXED)>=CAPTURE;news|=full;
-            __atomic_store_n(&s->verify_state,full?2:0,__ATOMIC_RELEASE);
-        }
-    }
-    if(news)xz_wake_set(&s->wake);
+    if(deck_heard(s,pcm,frames,position)|news)xz_wake_set(&s->wake);
     int aligned=__atomic_load_n(&s->capture_state,__ATOMIC_ACQUIRE)==3;
     /* Not lined up yet: the deck plays as stock. Lined up before (file_check begins again) with a mute in force: the
        mute is held below, as on a part that is not decoded. */
@@ -2844,6 +2850,13 @@ size_t xz_oc_stream_mix4_trace(struct xz_oc_stream *s,float *pcm,size_t frames,i
     for(unsigned r=0;r<stem_count(s);r++){changed|=previous[r]!=applied[r];uint32_t bits;memcpy(&bits,applied+r,4);__atomic_store_n(&s->previous_levels[r],bits,__ATOMIC_RELAXED);}
     if(requested.source==1&&!plan_masks(&requested)&&!changed){
         memcpy(s->last_output,pcm+(frames-1)*2,sizeof(s->last_output));s->last_output_valid=1;
+        /* Every stem at 100 % and no store for it yet: a deck just loaded, which may stand like this for minutes. Its blocks
+           are the track's, so the next ones need no more than the ones out of the store do. */
+        if(!starved&&!fallback){
+            const struct flat_render track={.source=1};const int64_t last=position+(int64_t)frames-1;
+            mix_keep(s,flat,last,MIX_TRACK,applied,&track,held&&(uint64_t)last<flat->frames?
+                     bases[(uint64_t)last/XZ_OC_FLAT_CHUNK-(uint64_t)position/XZ_OC_FLAT_CHUNK]:NULL,&either,0);
+        }
         if(w)window_release(w);return 0;
     }
     double first=w?at-w->first:0;

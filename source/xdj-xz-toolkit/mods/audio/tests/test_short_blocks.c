@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 /* The mix for a deck that asks for it a frame at a time, as the stock player does with MASTER TEMPO off
    (verify_short_blocks.py). No worker and no files: the store is filled here.
-     cost STATE CALLS          one-frame calls in one state (steady, held, muted, unity, windows, waits); counted under qemu-arm
+     cost STATE CALLS          one-frame calls in one state (steady, held, muted, unity, windows, waits, and a deck just loaded that
+                               stands: fresh, no store yet; check, its line-up not checked yet; lining, not lined up yet); counted under qemu-arm
      run SEED CALLS            random blocks, levels, jumps, reverse, pauses, parts that come and go, on two streams: one may
                                use what its last pass found (xz_oc_stream_mix_again), one never; every sample and counter is the same
      race SECONDS              the same beside a worker that takes parts away and builds them again */
@@ -43,16 +44,19 @@ static struct xz_oc_stream *make(int store, int owned) {
 static void lose(struct xz_oc_flat *f, uint32_t c) { if (f->ready[c]) { __atomic_store_n(&f->ready[c], 0, __ATOMIC_RELEASE); __atomic_sub_fetch(&f->built, 1, __ATOMIC_RELAXED); } }
 static void cost(const char *state, int calls) {
     quick = 1;
-    struct xz_oc_stream *s = make(strcmp(state, "windows") && strcmp(state, "waits"), 0);
+    const int fresh = !strcmp(state, "fresh"), lining = !strcmp(state, "lining"), stands = fresh || lining || !strcmp(state, "check");
+    struct xz_oc_stream *s = make(strcmp(state, "windows") && strcmp(state, "waits") && !fresh && !lining, 0);
     float level[4] = {1, 1, 1, 0}, pcm[2]; int64_t at = 300000;
-    if (!strcmp(state, "unity")) level[3] = 1;
+    if (!strcmp(state, "unity") || stands) level[3] = 1;
+    if (stands) { s->verify_wanted = 1; xz_oc_stream_paused(s, 1); }
+    if (lining) s->capture_state = 0;
     if (!strcmp(state, "held") || !strcmp(state, "muted")) for (uint32_t c = 0; c < CHUNKS; c++) lose(s->flat, c);
     if (!strcmp(state, "muted")) level[0] = level[1] = level[2] = .5f;
     if (!strcmp(state, "windows")) {
         assert(!ensure_windows(s)); s->window[0].first = at - 9600; s->window[0].masks = 1u | 2u << 4 | 4u << 8; s->window[0].valid = 1; s->published = 0;
         for (unsigned r = 0; r < 3; r++) for (size_t i = 0; i < WINDOW * 2; i++) s->window[0].pcm[r][i] = (float)part(r, s->window[0].first + (int64_t)(i / 2), i & 1) / 32768.f;
     }
-    for (int i = 0; i < calls; i++, at++) {
+    for (int i = 0; i < calls; i++, at += !stands) {
         pcm[0] = pcm[1] = .25f;
         xz_oc_stream_mix4_trace(s, pcm, 1, at, level, NULL);
     }
@@ -72,6 +76,10 @@ static size_t next(struct hand *h, struct xz_oc_stream *s, float *pcm) {
     else if (what < 44) xz_oc_stream_paused(s, (int)(dice(&h->x) & 1));
     else if (what < 48) xz_oc_stream_loop_start(s, dice(&h->x) & 1 ? (int32_t)(dice(&h->x) % FRAMES) : -1);
     else if (what < 50) __atomic_store_n(&s->state, dice(&h->x) & 7 ? XZ_OC_READY : XZ_OC_ERROR, __ATOMIC_RELEASE);
+    else if (what < 54) { s->verify.count = 0; s->verify_state = 0; s->verify_wanted = 1; }             /* the deck's own audio is to check the line-up */
+    else if (what < 56) { s->capture.count = 0; s->capture_state = 0; h->level[0] = h->level[1] = h->level[2] = h->level[3] = 1; } /* or to find it */
+    else if (what < 62) s->capture_state = 3;
+    else if (what < 63) s->verify_wanted = 0;
     const size_t n = h->size;
     h->place += (h->back ? -1 : 1) * h->step * (double)n;
     if (h->place < 0) h->place = 0;
@@ -82,13 +90,15 @@ static size_t next(struct hand *h, struct xz_oc_stream *s, float *pcm) {
 }
 static void run(uint32_t seed, unsigned calls) {
     static float pcm[2][1024];
-    for (int owned = 0; owned < 2; owned++) {
-        struct xz_oc_stream *s[2] = {make(1, owned), make(1, owned)}; unsigned again = 0;
+    for (int kind = 0; kind < 3; kind++) {
+        const int owned = kind == 1; /* 2: the store comes and goes */
+        struct xz_oc_stream *s[2] = {make(1, owned), make(1, owned)}; unsigned again = 0, heard = 0, found = 0, bare = 0; struct xz_oc_flat *store[2] = {s[0]->flat, s[1]->flat};
         struct hand h[2] = {{.x = seed * 2 + 1, .size = 1, .step = 1, .level = {1, 1, 1, 0}, .place = 200000}}; h[1] = h[0];
         for (unsigned i = 0; i < calls; i++) {
             size_t n[2], mixed[2]; uint32_t count[2][9];
             for (int k = 0; k < 2; k++) {
-                struct xz_oc_flat *f = s[k]->flat;
+                struct xz_oc_flat *f = store[k];
+                if (kind == 2 && dice(&h[k].x) % 3000 == 0) s[k]->flat = s[k]->flat ? NULL : f;
                 const uint32_t worker = dice(&h[k].x) % 3000, c = dice(&h[k].x) & 1 ? dice(&h[k].x) % CHUNKS : (uint32_t)(h[k].at / XZ_OC_FLAT_CHUNK) % CHUNKS;
                 if (worker < 3) lose(f, c);
                 else if (worker < 12) (void)xz_oc_flat_pass(f, h[k].at < (int64_t)FRAMES ? h[k].at : 0, 0, NULL, 0);
@@ -102,11 +112,19 @@ static void run(uint32_t seed, unsigned calls) {
             }
             assert(n[0] == n[1] && h[0].at == h[1].at && mixed[0] == mixed[1] && !memcmp(pcm[0], pcm[1], n[0] * 8) && !memcmp(count[0], count[1], sizeof count[0]));
             assert(!memcmp(s[0]->last_output, s[1]->last_output, sizeof s[0]->last_output) && s[0]->direction_run == s[1]->direction_run && s[0]->last_position == s[1]->last_position);
+            for (int c = 0; c < 2; c++) {
+                const struct deck_capture *a = c ? &s[0]->capture : &s[0]->verify, *b = c ? &s[1]->capture : &s[1]->verify; int *full = c ? &s[0]->capture_state : &s[0]->verify_state;
+                assert(a->count == b->count && a->runs == b->runs && a->stray == b->stray && *full == (c ? s[1]->capture_state : s[1]->verify_state));
+                if (*full != 2) continue;
+                assert(!memcmp(a->pcm, b->pcm, a->count * 8) && !memcmp(a->run, b->run, a->runs * sizeof *a->run)); /* what the worker would look at */
+                if (c) { found++; for (int k = 0; k < 2; k++) s[k]->capture_state = 3; } else { heard++; for (int k = 0; k < 2; k++) { s[k]->verify.count = 0; s[k]->verify_state = 0; } }
+            }
+            assert(s[0]->wake.count == s[1]->wake.count || again); bare += !s[0]->flat;
             assert(llabs(s[0]->desired - s[1]->desired) < (long long)MIX_NEWS_FRAMES + 512); /* the worker may hear of the way a moment later */
         }
-        printf("PASS %s, seed %u: %u calls the same, %u without stems, %.0f %% of them short\n", owned ? "decks 3/4" : "decks 1/2", seed, calls, s[0]->misses, 100. * again / calls);
-        assert(again > calls / 2 && s[0]->misses > calls / 100);
-        for (int k = 0; k < 2; k++) xz_oc_stream_close(s[k]);
+        printf("PASS %s, seed %u: %u calls the same, %u without stems, %.0f %% of them short; %u checks and %u line-ups heard\n", owned ? "decks 3/4" : kind ? "decks 1/2, a store that comes and goes" : "decks 1/2", seed, calls, s[0]->misses, 100. * again / calls, heard, found);
+        assert(again > calls / (kind == 2 ? 4 : 2) && s[0]->misses > calls / 100 && heard && (owned ? !found : found) && (kind < 2) == !bare);
+        for (int k = 0; k < 2; k++) { s[k]->flat = store[k]; xz_oc_stream_close(s[k]); }
     }
 }
 static int over; /* atomic */
@@ -141,6 +159,8 @@ static void race(double seconds) {
 #ifdef SHORT_HOOK /* for test_short_hook.c, which includes runtime.c */
 struct xz_oc_stream *short_stream(int all) { quick = !all; return make(1, 0); }
 float short_native(int64_t frame, unsigned c) { return quick ? .25f : native(frame, c); }
+void short_fresh(struct xz_oc_stream *s) { s->verify_wanted = 1; s->flat = NULL; }
+void short_check(struct xz_oc_stream *s) { s->verify.count = 0; s->verify_state = 0; s->verify_wanted = !s->verify_wanted; }
 void short_part(struct xz_oc_stream *s, uint32_t what, int64_t at) {
     if (what < 3) lose(s->flat, (uint32_t)(at / XZ_OC_FLAT_CHUNK) % CHUNKS);
     else (void)xz_oc_flat_pass(s->flat, at < (int64_t)FRAMES ? at : 0, 0, NULL, 0);

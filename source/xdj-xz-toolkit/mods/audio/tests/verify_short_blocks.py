@@ -23,8 +23,9 @@ from verify_raw4 import FLAGS, SOURCES, SUPPRESSED, run  # noqa: E402
 AUDIO, RAM = HERE.parent, HERE.parents[1] / 'ram'
 HOOK = [AUDIO / name for name in ('native_reader.c', 'stem_cache.c', 'stem_mix.c', 'stem_wave.c', 'trace.c')] + \
        [RAM / name for name in ('cache.c', 'runtime.c', 'removal.c', 'presentation.c', 'pin.c', 'budget.c')]
-HOOK_MOST = 760  # the mix and all that decks 1 and 2 do around it; 3,212 before
-MOST = {'steady': 420, 'held': 340, 'muted': 340, 'unity': 240, 'waits': 340}  # ARM instructions a call of one frame
+HOOK_MOST = 780  # the mix and all that decks 1 and 2 do around it; 3,212 before
+LOADED_MOST = 780  # the same for a deck just loaded that stands, asked for 64 times a block like one that plays; 2,736 before
+MOST = {'steady': 420, 'held': 340, 'muted': 340, 'unity': 240, 'waits': 340, 'fresh': 340, 'check': 340, 'lining': 440}  # ARM instructions a call of one frame
 
 
 def main():
@@ -62,10 +63,10 @@ def main():
             return
 
         def count(state, calls):
-            program = f'{root}/arm-hook cost {calls}' if state == 'hook' else f'{root}/arm cost {state} {calls}'
+            program = f'{root}/arm-hook {state} {calls}' if state in ('cost', 'loaded') else f'{root}/arm cost {state} {calls}'
             trace = f'qemu-arm -cpu cortex-a9 -singlestep -d exec,nochain -D /dev/stdout {program} | grep -c ^Trace'
             return int(subprocess.run(trace, shell=True, capture_output=True, check=True).stdout)
-        most = {**MOST, 'hook': HOOK_MOST}
+        most = {**MOST, 'cost': HOOK_MOST, 'loaded': LOADED_MOST}
         costs = {state: (pool.submit(count, state, 1500), pool.submit(count, state, 500)) for state in most}
         costs = {state: (more.result() - less.result()) // 1000 for state, (more, less) in costs.items()}
         print('  ARM instructions a call of one frame:', ', '.join(f'{state} {cost}' for state, cost in costs.items()))

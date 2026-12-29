@@ -717,8 +717,8 @@ static __attribute__((noinline)) void stream_settle(const struct stream_read *r)
         }
     }
 }
-/* The common block, short and by itself: with MASTER TEMPO off the stock asks for every frame alone. A deck that plays with
- * the levels it has, from a ring that covers the block and stays as it is during the read. Everything is asked that
+/* The common block, short and by itself: with MASTER TEMPO off the stock asks for every frame alone, of a deck that stands
+ * too. A deck with the levels it has, from a ring that covers the block and stays as it is during the read. Everything is asked that
  * stream_any asks, in its order; what is not so is left to it (0: nothing was read yet), or after the read to
  * stream_settle. */
 #define SHORT_FRAMES 128u
@@ -748,7 +748,7 @@ static int stream_short(void *self, int32_t position, void *buffer, uint32_t fra
     for (unsigned r = 0; r < 4; ++r) level[r] = __atomic_load_n(&deck->levels[r], __ATOMIC_RELAXED);
     memcpy(slew, deck->slew_levels, sizeof slew);
     if (!((level[0] ^ slew[0]) | (level[1] ^ slew[1]) | (level[2] ^ slew[2]) | (level[3] ^ slew[3])) && deck->slew_gen == gen &&
-        !(__atomic_load_n(&deck->paused, __ATOMIC_ACQUIRE) | __atomic_load_n(&deck->was_paused, __ATOMIC_RELAXED)) &&
+        (!__atomic_load_n(&deck->was_paused, __ATOMIC_RELAXED) || __atomic_load_n(&deck->paused, __ATOMIC_ACQUIRE)) &&
         ring_unmoved(reader, &before) && __atomic_load_n(&running, __ATOMIC_ACQUIRE) && __atomic_load_n(&enabled, __ATOMIC_ACQUIRE) &&
         gen == __atomic_load_n(&deck->generation, __ATOMIC_SEQ_CST)) {
         const uint32_t object = (uint32_t)(uintptr_t)self;
