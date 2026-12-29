@@ -49,9 +49,18 @@ static void test_wake_wait(struct xz_wake *w,uint32_t ticket,unsigned ms){
   if(xz_wake_ticket(w)==ticket)__atomic_store_n(&watched_ran_out_us,test_now_us(),__ATOMIC_RELEASE);
  }
 }
+#include "tracklist_file.h"
+static void test_writer_init(struct xz_tl_writer *w){
+ xz_tl_writer_init(w);
+ /* This suite's folder is a mounted stick in the firmware model. Root-device
+    refusal itself is exercised in test_tracklist_file.c. */
+ w->forbid_dev^=1;
+}
+#define xz_tl_writer_init test_writer_init
 #define xz_wake_wait test_wake_wait
 #include "tracklist_runtime.c"
 #undef xz_wake_wait
+#undef xz_tl_writer_init
 #undef setpriority
 #undef xz_tl_stick_stopped
 #undef fopen
