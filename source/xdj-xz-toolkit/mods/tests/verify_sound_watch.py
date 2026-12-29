@@ -28,6 +28,9 @@ BROKEN = {
     'tries once only': ('stopped = 0;\n    }', '}'),
     'only looks at the first stream': ('stopped = (int)i;', 'if (!i) stopped = 0;'),
     'takes a start for a stop': ('if (state != XZ_SOUND_RUNNING) {', 'if (state < XZ_SOUND_PREPARED) {'),
+    'takes a late interrupt of a long ring for a stop': ('(w->stream[i].still_ms ? w->stream[i].still_ms : XZ_SOUND_STILL_MS)', 'XZ_SOUND_STILL_MS'),
+    'gives every stream the long wait': ('(w->stream[i].still_ms ? w->stream[i].still_ms : XZ_SOUND_STILL_MS)', '15u'),
+    'forgets the ring in the wait': ('return ring + 3u > XZ_SOUND_STILL_MS ? ring + 3u : XZ_SOUND_STILL_MS;', 'return XZ_SOUND_STILL_MS;'),
     'forgets that it moved': ('            w->stream[i].moved_at = now;\n', ''),
 }
 with tempfile.TemporaryDirectory(prefix='xz-sound-watch-') as folder:
@@ -52,4 +55,8 @@ with tempfile.TemporaryDirectory(prefix='xz-sound-watch-') as folder:
     print(f'PASS {len(BROKEN)} broken copies fail')
 assert '"sound_watch.c"' in (root / 'build.py').read_text(encoding='utf-8')
 assert 'xz_sound_watch_service();' in (root / 'network/service.c').read_text(encoding='utf-8')
+# The unit's half, which no host runs: a stream is set up again with the periods it had, whatever its ring, and block_order.c is told.
+for part in ('{PERIODS, open_stream[i].known}', 'ring % 64u || ring < 128u || ring > 255u * 64u) return 0;', 'xz_block_ring_known(open_stream[i].file, open_stream[i].known)',
+             'xz_sound_watch_still_ms(open_stream[i].known, 64u, 44100u)'):
+    assert text.count(part) == 1, part
 print('PASS linked and started')

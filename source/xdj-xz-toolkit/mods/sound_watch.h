@@ -8,7 +8,7 @@ void xz_sound_watch_service(void);
 
 /* ---- Host-testable parts ---- */
 #define XZ_SOUND_STREAMS 4u
-#define XZ_SOUND_STILL_MS 8u  /* the hardware moves on every 1.5 ms, and after 3 it cannot any more */
+#define XZ_SOUND_STILL_MS 8u  /* the least: the hardware moves on every 1.5 ms, and a ring of two cannot after 3 */
 #define XZ_SOUND_LOOK_MS 4u
 #define XZ_SOUND_START_MS 100u /* for the audio thread to start what was prepared */
 enum { XZ_SOUND_OPEN = 0, XZ_SOUND_SETUP = 1, XZ_SOUND_PREPARED = 2, XZ_SOUND_RUNNING = 3 }; /* ALSA's numbers */
@@ -22,7 +22,7 @@ struct xz_sound_ops {
 };
 struct xz_sound_watch {
     unsigned streams;
-    struct { uint32_t pointer, moved_at; int seen; } stream[XZ_SOUND_STREAMS];
+    struct { uint32_t pointer, moved_at, still_ms; int seen; } stream[XZ_SOUND_STREAMS]; /* still_ms: stopped when it stood so long; 0 the least */
     uint32_t started_at;  /* when this watch prepared the streams last */
     int starting;         /* they have not run since */
     unsigned restarts;
@@ -32,4 +32,6 @@ unsigned xz_sound_watch_find(struct xz_sound_watch *, const struct xz_sound_ops 
 /* One look at all streams. 0 all well, or: 1 + the stream that had stopped, and all of them were prepared again (the
  * audio thread then starts them); *still_ms is for how long it had not moved. -1 a stream is gone: find them again. */
 int xz_sound_watch_look(struct xz_sound_watch *, const struct xz_sound_ops *, void *context, uint32_t now, uint32_t *still_ms);
+/* For how long a running stream's pointer may stand: its ring (an interrupt can be that late and the engine still goes), and 3 ms. */
+uint32_t xz_sound_watch_still_ms(unsigned periods, unsigned block, unsigned rate);
 #endif

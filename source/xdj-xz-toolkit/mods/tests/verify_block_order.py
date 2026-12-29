@@ -14,7 +14,7 @@ BROKEN = {
     'waits for ever': (' && naps < XZ_BLOCK_NAPS)', ' && naps < 4000000u)'),
     'waits for nothing written ahead': ('written - played <= XZ_BLOCK_RING', 'written - played - 1u < XZ_BLOCK_RING'),
     'waits when late too': ('written - played <= XZ_BLOCK_RING', 'played - written <= XZ_BLOCK_RING'),
-    'takes any player': ('word != guards[i].word', 'word == 1u'),
+    'takes any player': ('word != guards[i].word) return -1;\n    if (read(context, IMPORT,', 'word == 1u) return -1;\n    if (read(context, IMPORT,'),
     'takes an unbound import': ('*original >= PLAYER_END', '1'),
 }
 with tempfile.TemporaryDirectory(prefix='xz-block-order-') as folder:

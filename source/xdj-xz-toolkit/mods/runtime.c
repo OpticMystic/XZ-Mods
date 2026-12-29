@@ -56,6 +56,7 @@ static int kart_display_ready(void) { return xz_sdk_host_foreground() && xz_mods
 #include <pthread.h>
 #include "xz_md5.h"
 #include "stock_mutex.h"
+extern int xz_block_ring_start(void) __attribute__((weak)); /* block_order.c */
 #include "stock_thread.h"
 #include "xz_log_file.h"
 #include "rec_rescue.h"
@@ -826,6 +827,11 @@ __attribute__((constructor)) static void start(void) {
         xz_log(line);
         /* The player's own, those its audio thread shares: they are created after this constructor. */
         xz_log(!check && xz_stock_mutex_start && !xz_stock_mutex_start() ? "MUTEX the audio engine's mutexes will lend priority" : "MUTEX the audio engine's mutexes stay as they are");
+    }
+    /* The sound of DECK 1/2: the player opens its streams after this constructor, with a ring that a late interrupt does not stop (block_order.c). */
+    {
+        const int ring = xz_block_ring_start ? xz_block_ring_start() : -1;
+        xz_log(!ring ? "LONG RING the streams of DECK 1/2 will be opened with 8 periods" : ring > 0 ? "LONG RING switched off: the streams of DECK 1/2 keep stock's 2 periods" : "LONG RING not used: the streams of DECK 1/2 keep stock's 2 periods");
     }
     /* The player's threads: one that is refused its 8 MiB stack gets a smaller one (stock_thread.c). */
     xz_log(xz_stock_thread_start && !xz_stock_thread_start() ? "STOCK THREAD a refused thread of the player is created with a smaller stack" : "STOCK THREAD the player's thread creation stays as it is");

@@ -25,7 +25,16 @@
  * channel back to the start of its ring (sdma_prep_dma_cyclic). Until 2026-12-29 the channels went on in the middle of
  * the block where they had been stopped while ALSA counted from the start: the outputs' blocks then ended anywhere from
  * 0 to 1.4 ms after the input's, and DECK 1/2 lost up to every second block for as long as the unit was on (unit: 214
- * holes in 14 s; block_order.c is why). */
+ * holes in 14 s; block_order.c is why).
+ *
+ * Since block_order.c opens the streams with eight periods a pointer that stands for 10 ms can be an interrupt that is late,
+ * with the engine still going round: so each stream is given the length of its own ring and 3 ms before it counts as stopped,
+ * and is set up again with the periods it had. */
+uint32_t xz_sound_watch_still_ms(unsigned periods, unsigned block, unsigned rate)
+{
+    const uint32_t ring = rate ? (uint32_t)(((uint64_t)periods * block * 1000u + rate - 1u) / rate) : 0u;
+    return ring + 3u > XZ_SOUND_STILL_MS ? ring + 3u : XZ_SOUND_STILL_MS;
+}
 unsigned xz_sound_watch_find(struct xz_sound_watch *w, const struct xz_sound_ops *ops, void *context)
 {
     /* The player opens its streams one after the other, sets each up, and starts them together at the end. Whoever looks
@@ -60,7 +69,7 @@ int xz_sound_watch_look(struct xz_sound_watch *w, const struct xz_sound_ops *ops
             w->stream[i].seen = 1;
             w->stream[i].pointer = pointer;
             w->stream[i].moved_at = now;
-        } else if (now - w->stream[i].moved_at >= XZ_SOUND_STILL_MS && now - w->stream[i].moved_at > *still_ms) {
+        } else if (now - w->stream[i].moved_at >= (w->stream[i].still_ms ? w->stream[i].still_ms : XZ_SOUND_STILL_MS) && now - w->stream[i].moved_at > *still_ms) {
             *still_ms = now - w->stream[i].moved_at;
             stopped = (int)i;
         }
@@ -99,6 +108,7 @@ int xz_sound_watch_look(struct xz_sound_watch *w, const struct xz_sound_ops *ops
     return 1 + stopped;
 }
 #ifndef XZ_SOUND_WATCH_NO_RUNTIME
+#include "block_order.h"
 #include "clock_compat.h"
 #include <dirent.h>
 #include <errno.h>
@@ -140,7 +150,7 @@ _Static_assert(sizeof(struct hardware) == 604 && sizeof(struct software) == 104,
 enum { ACCESS, FORMAT, SUBFORMAT }; /* masks */
 enum { CHANNELS = 2, RATE = 3, PERIOD = 5, PERIODS = 7, RANGES = 12 }; /* ranges, from SNDRV_PCM_HW_PARAM_SAMPLE_BITS on */
 
-static struct { int file, known; char name[16]; struct software software; } open_stream[XZ_SOUND_STREAMS]; /* known: how it was set up */
+static struct { int file; unsigned known; char name[16]; struct software software; } open_stream[XZ_SOUND_STREAMS]; /* known: the periods it was set up with, 0 not as expected */
 
 static uint32_t clock_ms(void)
 {
@@ -174,7 +184,7 @@ static int renew(void *context, unsigned i)
     if (!open_stream[i].known) return -1; /* prepared as it is */
     if (ioctl(file, PCM_HARDWARE_FREE) && errno != EBADFD) return -1; /* EBADFD: it has none, a renewal before this one failed */
     for (unsigned attempt = 0; attempt < 20; attempt++) { /* without them there is no sound at all */
-        static const struct { unsigned range, value; } set[] = {{CHANNELS, 2}, {RATE, 44100}, {PERIOD, 64}, {PERIODS, 2}};
+        const struct { unsigned range, value; } set[] = {{CHANNELS, 2}, {RATE, 44100}, {PERIOD, 64}, {PERIODS, open_stream[i].known}};
         struct hardware h;
         struct software s = open_stream[i].software;
         memset(&h, 0, sizeof h);
@@ -214,13 +224,14 @@ static int number_of(const char *text, const char *key, uint32_t *value)
     *value = (uint32_t)strtoul(at + strlen(key), NULL, 10);
     return 0;
 }
-/* 1 the stream is set up as stock does it, and its software parameters are kept. */
-static int set_up_of(const char *stream, struct software *s)
+/* The periods of a stream that is set up as stock does it, in a ring of 2 to 255 of them, and its software parameters are kept; else 0. */
+static unsigned set_up_of(const char *stream, struct software *s)
 {
     char text[512];
+    uint32_t ring = 0;
     if (strlen(stream) != 8 || text_of(stream, "hw_params", text, sizeof text) || !strstr(text, "access: RW_INTERLEAVED\n") ||
         !strstr(text, "format: S24_LE\n") || !strstr(text, "channels: 2\n") || !strstr(text, "rate: 44100 ") ||
-        !strstr(text, "period_size: 64\n") || !strstr(text, "buffer_size: 128\n")) return 0;
+        !strstr(text, "period_size: 64\n") || number_of(text, "buffer_size: ", &ring) || ring % 64u || ring < 128u || ring > 255u * 64u) return 0;
     memset(s, 0, sizeof *s);
     if (text_of(stream, "sw_params", text, sizeof text) || number_of(text, "period_step: ", &s->step) ||
         number_of(text, "avail_min: ", &s->avail_min) || number_of(text, "start_threshold: ", &s->start) ||
@@ -228,7 +239,7 @@ static int set_up_of(const char *stream, struct software *s)
         number_of(text, "silence_size: ", &s->silence) || number_of(text, "boundary: ", &s->boundary)) return 0;
     s->stamps = !strstr(text, "tstamp_mode: NONE");
     s->align = 1;
-    return s->step && s->avail_min && s->boundary;
+    return s->step && s->avail_min && s->boundary ? ring / 64u : 0u;
 }
 
 /* The player's own open streams of card 0. */
@@ -262,6 +273,7 @@ static void *watch(void *unused)
     struct xz_sound_watch w;
     char line[200];
     int told = 0;
+    unsigned most = 0;
     memset(&w, 0, sizeof w);
     prctl(PR_SET_NAME, "xz-soundwatch", 0, 0, 0);
     (void)syscall(SYS_sched_setaffinity, 0, sizeof cores, &cores);
@@ -274,10 +286,16 @@ static void *watch(void *unused)
                 told = 1;
                 unsigned known = 0;
                 for (unsigned i = 0; i < w.streams; i++) known += open_stream[i].known != 0;
-                snprintf(line, sizeof line, "SOUND WATCH on %u streams, first %s; %u set up as expected", w.streams, open_stream[0].name, known);
+                if (w.streams) most = 0;
+                for (unsigned i = 0; i < w.streams; i++) if (open_stream[i].known > most) most = open_stream[i].known;
+                snprintf(line, sizeof line, "SOUND WATCH on %u streams, first %s; %u set up as expected, in rings of up to %u periods", w.streams, open_stream[0].name, known, most);
                 xz_log(line);
             }
             if (!w.streams) { nap(NULL, 900); continue; }
+            for (unsigned i = 0; i < w.streams; i++) { /* found anew: also after the player opened them again */
+                w.stream[i].still_ms = open_stream[i].known ? xz_sound_watch_still_ms(open_stream[i].known, 64u, 44100u) : 0u;
+                if (open_stream[i].known) (void)xz_block_ring_known(open_stream[i].file, open_stream[i].known);
+            }
         }
         now = clock_ms();
         result = xz_sound_watch_look(&w, &ops, NULL, now, &still);
