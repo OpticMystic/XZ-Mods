@@ -56,6 +56,7 @@ Every format the app reads works: WAV, AIFF, FLAC, MP3 and AAC (M4A). The track 
 
 - A four-stem set lies beside a track's three-stem set and does not change it. The XZ plays the four-stem set of a track that has both.
 - Players running OverCue do not read four-stem sets. Keep the three-stem set for a USB you also play there.
+- Running the preparation command again repairs missing or incomplete stem files before skipping a track. If a stem still sounds damaged, use `--again` to rebuild it.
 - To remove all four-stem sets from a USB, delete its `XZ_STEMS` folder on your computer. The app's uninstall leaves that folder in place.
 - On the pads, pad D is **BASS** instead of BYPASS while the deck's track has four stems. BYPASS stays on the screen.
 - The STEMS waveform draws bass and harmonics as one layer. It goes grey when both are muted.

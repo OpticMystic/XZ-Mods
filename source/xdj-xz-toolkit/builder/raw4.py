@@ -110,7 +110,8 @@ def is_current(root, file_path, source):
     """The track has a set made from this very file, by path, size and SHA-256."""
     entry = raw4_writer.find(root, file_path)
     return bool(entry and entry.get('source_size') == source.stat().st_size and entry.get('source_sha256') == usb.sha(source)
-                and (root / raw4_writer.FOLDER / str(entry.get('bundle')) / raw4_writer.MANIFEST).is_file())
+                and (root / raw4_writer.FOLDER / str(entry.get('bundle')) / raw4_writer.MANIFEST).is_file()
+                and raw4_writer.files_current(root, entry))
 
 
 def _one(track, preset, engine, stems, job, python):
