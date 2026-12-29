@@ -183,6 +183,7 @@ int main(int argc, char **argv) {
  int left = entries("/proc/self/fd", &now); if (left + 1 != fds) { for (int i = 0; i <= left && i < 96; i++) fprintf(stderr, "    %s\n", now.names[i]); FAIL("%d files open after everything stopped, %d before", left + 1, fds); }
  printf("  decks 3/4: %u loads (%u ended by a pull or the cable, %u by a later load, %u not taken), %u control events, %u doubles/track search, %u stem moves, %u pictures checked\n",
         did.loads, did.loads_gone, did.loads_replaced, did.loads_refused, did.presses, did.doubles, did.stems, did.checks);
+ printf("  UNLOAD: %u of a deck at rest, %u on the screen, %u pressed blindly\n", did.unloads, did.unload_taps, did.unloads_blind);
  printf("  decks 1/2: %u loads, %llu audio blocks; USB audio of decks 3/4: %llu s; route opened %u times\n", s.loads, (unsigned long long)s.audio_blocks, (unsigned long long)(s.usb_frames / 44100), s.transports);
  printf("  screen: %u frames, %u interface flips, %u CLASSIC pictures; %u keys and turns, %u touches, %u list runs, %u searches\n", did.frames, did.flips, did.classic, did.keys, did.touches, did.lists, did.searches);
  printf("  sticks: %u in, %u pulled, %u ejects asked, %u USB STOPs; %u clean unmounts, %u busy answers, %u by force; %u takeovers; %u reads and writes of a dead stick\n",

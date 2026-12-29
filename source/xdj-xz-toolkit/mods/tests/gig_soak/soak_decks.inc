@@ -54,10 +54,43 @@ static void stems(int d) {
  }
  if (xz_extra_stems_controls(d, &c)) for (unsigned k = 0; k < 3; k++) if (!(c.level[k] >= 0 && c.level[k] <= 2)) FAIL("DECK %d: stem %u at %f", d + 3, k, (double)c.level[k]);
 }
+/* UNLOAD: pressed blindly in whatever the deck does, or as a DJ does it, the deck brought to rest first. Then the track,
+   its RAM copy and its stems are gone at once, unless the cable or another LOAD came in between. */
+static void unload(int d) {
+ struct xz_extra_decks s; struct xz_extra_deck_event e; memset(&e, 0, sizeof e); e.deck = d; e.kind = XZ_EXTRA_IN_UNLOAD; e.pressed = 1;
+ if (!gig_below(3)) { xz_extra_deck_input(&e); DID(unloads_blind); return; }
+ pthread_mutex_lock(&claim[d]);
+ int still = 0;
+ for (int i = 0; i < 60 && !still; i++) {
+  picture(&s);
+  if (!s.deck[d].loaded) break;
+  switch (s.deck[d].unload) {
+  case XZ_EXTRA_UNLOAD_READY: still = 1; continue;
+  case XZ_EXTRA_UNLOAD_PLAYING: if (i % 8 == 0) tap(d, XZ_EXTRA_IN_PLAY, 0, 0, 10); break; /* a VINYL brake takes its time */
+  case XZ_EXTRA_UNLOAD_SLIP: tap(d, XZ_EXTRA_IN_SLIP, 0, 0, 10); break;
+  case XZ_EXTRA_UNLOAD_REV: tap(d, XZ_EXTRA_IN_REVERSE, 0, 0, 10); break;
+  default: break;
+  }
+  gig_nap(60);
+ }
+ if (still) {
+  uint32_t epoch = xz_extra_decks_epoch(), revision = e.unload_revision = s.deck[d].timeline.load_revision, from = gig_ms();
+  if (xz_extra_deck_input(&e)) for (;; gig_nap(5)) {
+   picture(&s);
+   if (xz_extra_decks_epoch() != epoch || (s.deck[d].loaded && s.deck[d].timeline.load_revision != revision)) break;
+   struct xz_extra_stem_controls c; struct xz_ram_status r; xz_extra_decks_ram_status((unsigned)d, &r);
+   if (!s.deck[d].loaded && xz_extra_stems_controls(d, &c) && !c.on_track && !r.key.track_id && !r.retained_assets) { DID(unloads); break; }
+   if (s.deck[d].unload == XZ_EXTRA_UNLOAD_LOADING) break; /* a touch on the list */
+   if (gig_ms() - from > 5000) FAIL("DECK %d: UNLOAD %u ms ago, loaded %d (load %u of %u, unload %d), stems %d, RAM copy of track %u; notice \"%s\"", d + 3, gig_ms() - from, s.deck[d].loaded,
+        s.deck[d].timeline.load_revision, revision, s.deck[d].unload, c.on_track, r.key.track_id, s.notice);
+  }
+ }
+ pthread_mutex_unlock(&claim[d]);
+}
 static void press_something(int d) {
  static const int8_t beats[] = {1, 2, 4, 8, 16, -1, -2, -4, -8, -16};
  unsigned hold = 5 + gig_below(60);
- switch (gig_below(34)) {
+ switch (gig_below(36)) {
  case 0: case 1: case 2: tap(d, XZ_EXTRA_IN_PLAY, 0, 0, hold); break;
  case 3: tap(d, XZ_EXTRA_IN_CUE, 0, 0, hold * 3); break;
  case 4: case 5: case 6: tap(d, XZ_EXTRA_IN_HOT_CUE, 0, (int)gig_below(8), hold); break;
@@ -85,6 +118,7 @@ static void press_something(int d) {
  case 30: tap(d, gig_random() & 1 ? XZ_EXTRA_IN_QUANTIZE : XZ_EXTRA_IN_TIME_MODE, (int)gig_below(2), 0, hold); break;
  case 31: if (gig_random() & 1) hold_key(d, XZ_EXTRA_IN_AUTO_CUE); else tap(d, XZ_EXTRA_IN_SEARCH, 0, (int)gig_below(2), hold * 5); break;
  case 32: tap(d, gig_random() & 3 ? XZ_EXTRA_IN_MEMORY : XZ_EXTRA_IN_MEMORY_DELETE, 0, 0, hold); break;
+ case 33: case 34: unload(d); break;
  default: stems(d); stems(d);
  }
 }

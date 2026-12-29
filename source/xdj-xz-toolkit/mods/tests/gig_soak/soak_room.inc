@@ -79,12 +79,28 @@ static void touch(void) {
  }
  DID(touches);
 }
+static void touch_at(struct xz_shell_rect r) {
+ for (int down = 1; down >= 0; down--) { pthread_mutex_lock(&ui_lock); xz_shell_runtime_touch(1, theme(), r.x + r.w / 2, r.y + r.h / 2, down, 0); pthread_mutex_unlock(&ui_lock); gig_nap(20); }
+ DID(touches);
+}
+static void unload_on_screen(void) { /* INFO, the tab of deck 3 or 4, UNLOAD, UNLOAD NOW? */
+ int d = (int)gig_below(2); struct xz_extra_decks s;
+ for (int i = 0; i < 8 && gig_shell_screen() != XZ_SHELL_PLAY; i++) key(GIG_BACK, 0, 0);
+ key(GIG_INFO, 0, 0);
+ if (gig_shell_screen() != XZ_SHELL_INFO || pthread_mutex_trylock(&claim[d])) return;
+ touch_at(xz_shell_info_rect(XZ_SHELL_INFO_R_TAB, 2 + d)); gig_nap(80);
+ xz_extra_decks_snapshot(&s); int had = s.deck[d].loaded;
+ touch_at(xz_shell_info_rect(XZ_SHELL_INFO_R_UNLOAD, 0)); gig_nap(40); touch_at(xz_shell_info_rect(XZ_SHELL_INFO_R_UNLOAD, 0)); gig_nap(150);
+ xz_extra_decks_snapshot(&s); if (had && !s.deck[d].loaded) DID(unload_taps);
+ pthread_mutex_unlock(&claim[d]);
+}
 static void *browse_main(void *unused) {
  (void)unused; gig_thread_seed(6);
  static const char *const words[] = {"n", "ne", "neo", "neon", "track", "deep river", "artist", "00", "zzzz", "gold mirror", "e", ""};
  static const enum gig_key plain[] = {GIG_BROWSE, GIG_TAG_LIST, GIG_INFO, GIG_MENU, GIG_SHORTCUT, GIG_USB1, GIG_USB2, GIG_BACK, GIG_BACK, GIG_TAG, GIG_FILTER};
  while (go_on()) {
-  switch (gig_below(16)) {
+  switch (gig_below(18)) {
+  case 16: case 17: unload_on_screen(); break;
   case 0: case 1: { int step = gig_random() & 1 ? 1 : -1; for (unsigned i = 10 + gig_below(60); i--;) { turn(step * (int)(1 + gig_below(12))); gig_nap(3); } } break;
   case 2: case 3: push(); break;
   case 4: case 5: key(plain[gig_below(sizeof plain / sizeof *plain)], 0, gig_below(5) == 0); break;
