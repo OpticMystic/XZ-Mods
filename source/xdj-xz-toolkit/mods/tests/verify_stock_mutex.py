@@ -9,8 +9,8 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--firmware', type=Path)
 args = parser.parse_args()
 text = (root / 'stock_mutex.c').read_text(encoding='utf-8')
-words = [(int(a, 16), int(w, 16)) for a, w in re.findall(r'\{(0x[0-9a-f]{6})u, (0xe[0-9a-f]{7})u\}', text)]
-assert len(words) == 25, len(words)
+words = [(int(a, 16), int(w, 16)) for a, w in re.findall(r'\{(0x[0-9a-f]{6})u, (0x(?:e[0-9a-f]{7}|004c4170))u\}', text)]
+assert len(words) == 29, len(words)
 if args.firmware:
     data = args.firmware.read_bytes()
     headers, count = struct.unpack_from('<I', data, 28)[0], struct.unpack_from('<H', data, 44)[0]
@@ -20,7 +20,11 @@ if args.firmware:
         assert struct.unpack_from('<I', data, offset + address - start)[0] == word, hex(address)
         if word >> 24 == 0xeb:                      # a call: of the import that is changed?
             target = address + 8 + ((word & 0xffffff ^ 0x800000) - 0x800000) * 4
-            assert target == {0x357cd4: 0xf0c8, 0x357c80: 0xf77c, 0x35b17c: 0xf77c, 0x357c40: 0xeda4}.get(address, 0xe984), hex(target)
+            assert target == {0x357cd4: 0xf0c8, 0x357c80: 0xf77c, 0x35b17c: 0xf77c, 0x357c40: 0xeda4, 0x13fcbc: 0xe954, 0x13fda4: 0xfe90}.get(address, 0xe984), hex(target)
+    offset, start = next((o, v) for kind, o, v, _, size in loads if kind == 1 and v <= 0x4c4170 < v + size)
+    assert struct.unpack_from('<6I', data, offset + 0x4c4170 - start) == (0, 0, 0, 2, 0, 0), 'dsp_mtx_errorcheck_pre'
+    seen = sum(data[o:o + size].count(struct.pack('<I', 0x4c4170)) for kind, o, _, _, size in loads if kind == 1)
+    assert seen == 2, 'only dis_dsp_pre and ena_dsp_pre use dsp_mtx_errorcheck_pre'
     print("PASS the listed instructions are the player's, and each calls the import that is changed")
 BROKEN = {
     'nothing lends': ('!pthread_mutexattr_setprotocol(&lending, PTHREAD_PRIO_INHERIT)', '!pthread_mutexattr_setprotocol(&lending, PTHREAD_PRIO_NONE)'),
@@ -30,6 +34,9 @@ BROKEN = {
     'a signal wakes one': ('FUTEX_WAKE | FUTEX_PRIVATE_FLAG, INT_MAX', 'FUTEX_WAKE | FUTEX_PRIVATE_FLAG, 1'),
     'the time is never up': ('until ? &end : NULL, NULL,', 'NULL, NULL,'),
     'a signal takes the lock of glibc': ('    __atomic_add_fetch(signals_of(event), 1u, __ATOMIC_SEQ_CST);', '    pthread_cond_broadcast(event); __atomic_add_fetch(signals_of(event), 1u, __ATOMIC_SEQ_CST);'),
+    'the one that is always there does not lend': ('pthread_mutexattr_setprotocol(&lending, PTHREAD_PRIO_INHERIT)) return -1;', 'pthread_mutexattr_setprotocol(&lending, PTHREAD_PRIO_NONE)) return -1;'),
+    'the one that is always there loses its type': ('PTHREAD_MUTEX_ERRORCHECK_NP) || pthread', 'PTHREAD_MUTEX_NORMAL) || pthread'),
+    'one in use is made anew': ('memcmp(mutex, &untouched, sizeof untouched)', '!sizeof untouched'),
     'the type is lost': ('(lending = *asked, 0)', 'pthread_mutexattr_init(&lending)'),
 }
 with tempfile.TemporaryDirectory(prefix='xz-stock-mutex-') as folder:

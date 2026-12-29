@@ -6,6 +6,7 @@
 #include <limits.h>
 #include <linux/futex.h>
 #include <stddef.h>
+#include <string.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -30,7 +31,14 @@
  * so the player's three imports for them get the versions below: a number that each signal changes and a futex to sleep
  * on, no lock. They use words of the condition variable that pthread_cond_init sets to 0 and pthread_cond_destroy does
  * not look at, and both numbers are only read and changed by a caller that holds the event's mutex.
- * The player's import slot for pthread_mutex_init is changed, not its code; the type of each mutex stays. */
+ * The player's import slot for pthread_mutex_init is changed, not its code; the type of each mutex stays.
+ *
+ * One mutex of the chain is never created, it is there when the player is loaded: dsp_mtx_errorcheck_pre, "no other task runs"
+ * (dis_dsp_pre), which every task of the player takes. Seen on 2026-12-29 with rekordbox on the network: the network's
+ * UDP_server had the lock that the audio thread needs to send its beats, and waited in receiveSyncStatus for this mutex, which
+ * a task of the user interface held without a core; ena_dsp_pre even gives a task its low priority back before it unlocks.
+ * Nine repeats of 4 to 13 ms in a 40-minute mix; none without another player on the network. A lock lends on through a
+ * chain only if each mutex in it lends. */
 static const struct { uint32_t call, word; } makers[] = {
     {0x027298u, 0xebff9db9u},  /* common::BeatPosition */
     {0x052a28u, 0xebfeefd5u},  /* playengine::LinkPlayerInfoUnit */
@@ -45,6 +53,11 @@ static const struct { uint32_t call, word; } makers[] = {
 #define IMPORT_BROADCAST 0x4b58c0u
 #define IMPORT_WAIT 0x4b5afcu
 #define IMPORT_TIMEDWAIT 0x4b57b4u
+#define NO_DISPATCH 0x4c4170u /* dsp_mtx_errorcheck_pre */
+static const struct { uint32_t address, word; } no_dispatch[] = {
+    {0x13fcbcu, 0xebfb3b24u}, {0x13fcf4u, 0x004c4170u}, /* dis_dsp_pre locks it */
+    {0x13fda4u, 0xebfb4039u}, {0x13fdd8u, 0x004c4170u}, /* ena_dsp_pre unlocks it: the only two uses */
+};
 /* Every use of a condition variable in the player: signal, wait without and with a time, and MessageManager's own wait. */
 static const struct { uint32_t call, word; } waits[] = {
     {0x357cd4u, 0xebf2dcfbu}, {0x357c80u, 0xebf2debdu}, {0x357c40u, 0xebf2dc57u}, {0x35b17cu, 0xebf2d17eu},
@@ -65,7 +78,17 @@ int xz126_stock_mutex_check(xz126_mutex_read_fn read, void *context)
         if (read(context, makers[i].call, &word, sizeof word) || word != makers[i].word) return -1;
     for (unsigned i = 0; i < sizeof waits / sizeof waits[0]; i++)
         if (read(context, waits[i].call, &word, sizeof word) || word != waits[i].word) return -1;
+    for (unsigned i = 0; i < sizeof no_dispatch / sizeof no_dispatch[0]; i++)
+        if (read(context, no_dispatch[i].address, &word, sizeof word) || word != no_dispatch[i].word) return -1;
     return 0;
+}
+int xz_stock_mutex_lend(pthread_mutex_t *mutex)
+{
+    static const pthread_mutex_t untouched = PTHREAD_ERRORCHECK_MUTEX_INITIALIZER_NP;
+    pthread_mutexattr_t lending;
+    if (memcmp(mutex, &untouched, sizeof untouched) || pthread_mutexattr_init(&lending) ||
+        pthread_mutexattr_settype(&lending, PTHREAD_MUTEX_ERRORCHECK_NP) || pthread_mutexattr_setprotocol(&lending, PTHREAD_PRIO_INHERIT)) return -1;
+    return pthread_mutex_init(mutex, &lending) ? -1 : 0;
 }
 int xz_stock_mutex_init(pthread_mutex_t *mutex, const pthread_mutexattr_t *asked, uint32_t from)
 {
@@ -116,7 +139,7 @@ static int import_wait(pthread_cond_t *event, pthread_mutex_t *mutex) { return x
 static void change(uint32_t import, uintptr_t to) { __atomic_store_n((uint32_t *)(uintptr_t)import, (uint32_t)to, __ATOMIC_SEQ_CST); } /* writable data */
 int xz_stock_mutex_start(void)
 {
-    if (xz126_stock_mutex_check(runtime_read, NULL)) return -1;
+    if (xz126_stock_mutex_check(runtime_read, NULL) || xz_stock_mutex_lend((pthread_mutex_t *)(uintptr_t)NO_DISPATCH)) return -1;
     change(IMPORT_INIT, (uintptr_t)import_init);
     change(IMPORT_WAIT, (uintptr_t)import_wait);
     change(IMPORT_TIMEDWAIT, (uintptr_t)xz_stock_event_wait);
