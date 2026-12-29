@@ -61,6 +61,9 @@ static void (*xz_ram_file_unpin)(struct xz_ram_file_pin *);
 #define JSMN_PARENT_LINKS
 #define JSMN_STATIC
 #include "vendor/jsmn/jsmn.h"
+#if defined(__linux__)
+long syscall(long number, ...); /* not declared under _POSIX_C_SOURCE; as in xz_wake.h */
+#endif
 #include "../clock_compat.h"
 #include "vendor/sha256/sha256.h"
 #include "vendor/miniz/miniz_tinfl.h"
