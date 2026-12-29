@@ -13,6 +13,7 @@
      room                             what two and four decks are granted, and how much of it packed stems may have
      leave SOURCE                     a jump is noticed in the middle of a chunk
      near SOURCE                      a stem the grant has no room for is left in the kernel's cache instead
+     gone SOURCE                      a store that fails on a read error gives back its packed stems' extents as well
      quick SOURCE                     with the stems in memory, the first chunk after a jump is the one under the playhead
      wait SOURCE                      each time a deck is heard without stems the log says where the time went
      bench SECONDS EVERY_S:deck12|deck34:TRACK...   up to four decks play and jump; how long their stems are away
@@ -94,8 +95,10 @@ int __wrap_posix_fadvise64(int fd, off_t at, off_t n, int what) {
     return __real_posix_fadvise64(fd, at, n, what);
 }
 size_t __real_fread(void *, size_t, size_t, FILE *);
+static int fread_fails; /* atomic: so many reads of a stem page from the stick fail yet */
 size_t __wrap_fread(void *out, size_t size, size_t n, FILE *f) {
     if (size * n > 16384 && size * n < 131072 + 65536) { /* a stem page */
+        if (__atomic_load_n(&fread_fails, __ATOMIC_ACQUIRE) > 0 && __atomic_fetch_sub(&fread_fails, 1, __ATOMIC_ACQ_REL) > 0) return 0;
         const int64_t at = ftell(f); double done = 0; int there = 1;
         pthread_mutex_lock(&gate); struct cached *c = cache_of(fileno(f));
         for (int64_t p = at / 4096; p <= (at + (int64_t)(size * n) - 1) / 4096 && p < (int64_t)c->pages; p++) { if (!c->done[p]) there = 0; else if (c->done[p] > done) done = c->done[p]; }
@@ -683,6 +686,28 @@ static void wait_line(const char *source) {
 #undef PLAY
     puts("PASS a wait after a jump is one line that says where it went, and a jump that is not heard is none");
 }
+/* ---- gone ---- */
+/* A deck of 1/2 has the muted stem in memory, in extents of its grant. Then one stem page cannot be read from the stick, twice
+   running: the store fails and gives its segments back, the deck plays on (its windows read the stick, which answers again),
+   and the extents with the packed stem go back with the segments, not at the unload. */
+static void gone(const char *source) {
+    keep_least = 2;
+    static struct deck d; d = (struct deck){.path = source, .owned = 0}; open_deck(&d); int64_t at = 44100 * 2; xz_oc_stream_position(d.s, (int32_t)at);
+    const unsigned mute = 2; const double began = now_s();
+    while (!d.s->flat || have_now(&d, mute) < 2) { hold_still(&d, &at, .25); __atomic_store_n(&any_out_ms, 0, __ATOMIC_RELAXED); assert(now_s() - began < 40); }
+    const int holder = d.s->flat->holder; assert(pool_held(&d) > have_now(&d, mute));
+    __atomic_store_n(&fread_fails, 2, __ATOMIC_RELEASE);
+    at = 44100 * 80; /* a part that is not built: a page of the other stems has to come from the stick */
+    for (double t = now_s(); !__atomic_load_n(&d.s->flat_failed, __ATOMIC_RELAXED);) { hold_still(&d, &at, .05); assert(now_s() - t < 20); }
+    hold_still(&d, &at, 1.5);
+    assert(__atomic_load_n(&d.s->state, __ATOMIC_ACQUIRE) != XZ_OC_ERROR); /* it plays on */
+    struct xz_stem_pool_status pool; xz_stem_pool_status(&pool);
+    printf("  the store failed: %u extents still hold packed stems, the deck holds %u of the pool\n", have_now(&d, mute), pool.holder[holder].held);
+    assert(!have_now(&d, mute) && !pool.holder[holder].held);
+    __atomic_store_n(&fread_fails, 0, __ATOMIC_RELEASE);
+    xz_oc_stream_close(d.s); free(d.pcm);
+    puts("PASS a store that fails gives back the extents of its packed stems too");
+}
 /* ---- near ---- */
 /* A deck whose grant has no extent to spare for packed stems (as on the unit: 9 granted, 8 the floor; here keep_least is
    beyond any grant): the muted stem is read ahead into the kernel's cache instead, within the ledger's share, and a jump to a
@@ -779,6 +804,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "keep")) keep(argv[2]);
     else if (!strcmp(argv[1], "room")) room();
     else if (!strcmp(argv[1], "near")) near_cache(argv[2]);
+    else if (!strcmp(argv[1], "gone")) gone(argv[2]);
     else if (!strcmp(argv[1], "quick")) quick(argv[2]);
     else if (!strcmp(argv[1], "wait")) wait_line(argv[2]);
     else { assert(!strcmp(argv[1], "bench")); bench(argc, argv); }
