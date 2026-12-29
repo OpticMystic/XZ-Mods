@@ -46,10 +46,34 @@ with tempfile.TemporaryDirectory(prefix='xz-long-ring-') as folder:
         if run(f'broken-{index}', {**texts, file: texts[file].replace(old, new)}, '-w').returncode == 0:
             raise SystemExit('the broken copy "' + name + '" passed')
     print(f'PASS {len(BROKEN)} broken copies fail')
+# The real loader: a player that lists its import with its own stub's address, and this code preloaded into it.
+with tempfile.TemporaryDirectory(prefix='xz-long-ring-bind-') as folder:
+    def build(source, name, *extra):
+        tree = Path(folder) / name
+        (tree / 'tests').mkdir(parents=True)
+        (tree / 'block_order.c').write_text(source, encoding='utf-8')
+        shutil.copy(root / 'block_order.h', tree)
+        for file in ('test_long_ring_bind.c', 'long_ring_bind_player.c', 'long_ring_bind_library.c'):
+            shutil.copy(root / 'tests' / file, tree / 'tests')
+        flags = ['gcc', '-std=gnu11', '-O2', '-Wall', '-Wextra', '-Werror', *extra]
+        subprocess.run([*flags, '-shared', '-fPIC', str(tree / 'tests/long_ring_bind_library.c'), '-o', str(tree / 'libxzlongringbind.so')], check=True)
+        subprocess.run([*flags, '-shared', '-fPIC', str(tree / 'tests/test_long_ring_bind.c'), '-o', str(tree / 'hook.so'), '-ldl'], check=True)
+        subprocess.run([*flags, '-fno-pic', '-fno-pie', '-no-pie', str(tree / 'tests/long_ring_bind_player.c'), '-o', str(tree / 'player'),
+                        '-L' + str(tree), '-lxzlongringbind', '-Wl,-z,lazy', '-Wl,-z,norelro'], check=True)
+        def play(how):
+            return subprocess.run([str(tree / 'player')], env={'LD_LIBRARY_PATH': str(tree), 'LD_PRELOAD': str(tree / 'hook.so'), 'XZ_BIND': how}, timeout=20).returncode
+        return play
+    play = build(texts['block_order.c'], 'good')
+    assert play('address') == 42, 'the address of the function, taken in this code, is the library\'s: the test shows nothing'
+    assert play('library') == 0 and play('player') == 7, (play('library'), play('player'))
+    old = 'return address && ((uintptr_t)address < player || (uintptr_t)address >= player_end) ? address : NULL;'
+    assert texts['block_order.c'].count(old) == 1
+    assert build(texts['block_order.c'].replace(old, 'return address;'), 'broken', '-w')('player') == 0, 'the broken copy "takes an address in the player" passed'
+    print('PASS the import is called through to the library; by its address taken here it comes back for ever, as on the unit')
 # The unit's half, which no host runs: both imports are changed before the player opens its streams, and the pointer is moved by the library.
 runtime = (root / 'runtime.c').read_text(encoding='utf-8')
 assert runtime.index('xz_block_ring_start()') < runtime.index('xz_kernel_guard_start()'), 'the constructor starts it'
-for part in ('if (!access(XZ_BLOCK_LONG_OFF, F_OK)) return 1;', 'snd_pcm_forward(pcm, XZ_BLOCK_LEAD * frames)', 'if (snd_pcm_forward(pcm, frames) == (long)frames) return (long)frames;',
-             '(periods || !long_ring)', '*periods = xz_block_ring_periods(*periods, 0);'):
+for part in ('if (!access(XZ_BLOCK_LONG_OFF, F_OK)) return 1;', 'library_forward(pcm, XZ_BLOCK_LEAD * frames)', '(moved = library_forward(pcm, frames)) != (long)frames',
+             '(periods || !long_ring)', 'xz_block_ring_library(LIBRARY, "snd_pcm_writei", PLAYER, PLAYER_END)', '*periods = xz_block_ring_periods(asked, 0);'):
     assert texts['block_order.c'].count(part) == 1, part
 print('PASS started before the streams are opened')
