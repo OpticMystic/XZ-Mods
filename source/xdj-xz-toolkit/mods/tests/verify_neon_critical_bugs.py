@@ -12,6 +12,7 @@ Offline host suite; auto-discovered by run_all_host.py.
 """
 import argparse
 import os
+import platform
 from pathlib import Path
 import subprocess
 import sys
@@ -115,7 +116,7 @@ def run_suite(out_dir: Path) -> None:
     build_and_run(
         'concurrency-tsan',
         ['gcc', *common, *tsan, '-Wl,--gc-sections', *map(str, conc_units), '-pthread', '-lm', '-o', str(conc_tsan_bin)],
-        ['setarch', 'x86_64', '-R', str(conc_tsan_bin), str(scratch_tsan), str(pdb_small), str(pdb_large)],
+        ['setarch', platform.machine().lower().replace('amd64','x86_64').replace('arm64','aarch64'), '-R', str(conc_tsan_bin), str(scratch_tsan), str(pdb_small), str(pdb_large)],
     )
 
     for src in ('settings.c', 'settings_internal.c', 'sdk/xz_sdk_package.c'):
