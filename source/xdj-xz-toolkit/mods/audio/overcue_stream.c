@@ -81,6 +81,7 @@ struct stem_wait {
     uint32_t seen_frames;         /* frames already played without stems when the worker saw it */
     uint32_t first_ms, stick_ms, stick_bytes, steps; /* until the first chunk was built; of that in reads; chunks built in all */
     uint32_t stick_ms_0, stick_bytes_0;
+    uint32_t store_ms;            /* how long the deck's store had been there when the worker saw it: less than seen_ms, and it waited for the store */
     int32_t aimed_frames;         /* how far ahead of the playhead the first chunk was begun (xz_oc_flat_aim) */
     uint8_t sum, minus;
 };
@@ -787,6 +788,7 @@ static void wait_begin(struct xz_oc_stream *s,uint32_t now){
     w->jump=s->jump_ms&&(uint32_t)(now-s->jump_ms)<1000u;
     if(__atomic_load_n(&s->starve_runs,__ATOMIC_RELAXED)!=idle)w->seen_frames=__atomic_load_n(&s->starve_last_frames,__ATOMIC_RELAXED);
     wait_stick(s,&w->stick_ms_0,&w->stick_bytes_0);
+    w->store_ms=now-s->flat_began_ms;
 }
 /* Before a pass of the store. */
 static void wait_aim(struct xz_oc_stream *s,const struct xz_oc_flat *flat,int64_t near,int reverse){
@@ -809,13 +811,13 @@ static void wait_step(struct xz_oc_stream *s){
 static void wait_end(struct xz_oc_stream *s,uint32_t now){
     struct stem_wait *w=&s->wait;const uint32_t runs=__atomic_load_n(&s->starve_runs,__ATOMIC_RELAXED);
     if(w->on&&runs!=w->runs_idle&&xz_log&&s->rate){
-        char line[240];
-        snprintf(line,sizeof line,"STEM_WAIT: deck=%s cause=%s silent_ms=%u runs=%u seen_ms=%u first_ms=%u stick_ms=%u stick_kib=%u segment=%s aimed_ms=%d steps=%u total_ms=%u minus=%x sum=%x",
+        char line[272];
+        snprintf(line,sizeof line,"STEM_WAIT: deck=%s cause=%s silent_ms=%u runs=%u seen_ms=%u first_ms=%u stick_ms=%u stick_kib=%u segment=%s aimed_ms=%d steps=%u total_ms=%u minus=%x sum=%x store_ms=%u",
                  s->owned?"3/4":"1/2",w->jump?"jump":"ran_dry",
                  (unsigned)((uint64_t)__atomic_load_n(&s->starve_last_frames,__ATOMIC_RELAXED)*1000u/s->rate),(unsigned)(runs-w->runs_idle),
                  (unsigned)((uint64_t)w->seen_frames*1000u/s->rate),(unsigned)w->first_ms,(unsigned)w->stick_ms,(unsigned)((w->stick_bytes+512u)>>10),
                  w->taken?"new":"held",(int)((int64_t)w->aimed_frames*1000/(int64_t)s->rate),(unsigned)w->steps,(unsigned)(now-w->began_ms),
-                 (unsigned)w->minus,(unsigned)w->sum);
+                 (unsigned)w->minus,(unsigned)w->sum,(unsigned)w->store_ms);
         xz_log(line);
     }
     w->on=0;w->runs_idle=runs;
@@ -846,12 +848,17 @@ static void out_step(struct xz_oc_stream *s,int memory,uint32_t ms){
     s->out_step_ms[memory][1]=s->out_steps[memory]?s->out_step_ms[memory][0]:ms;s->out_step_ms[memory][0]=ms;
     if(s->out_steps[memory]<UINT32_MAX)s->out_steps[memory]++;
 }
+#define FLAT_RETRY_MS 200u
 /* Worker, after alignment: the store asks the pool for room, slides its bubble after the playhead, builds a chunk. */
 static int flat_service(struct xz_oc_stream *s){
     if(!s->flat_policy||s->foreign||s->flat_failed)return 0;
     struct xz_oc_flat *flat=s->flat;uint32_t now=worker_ms();
     if(!flat){
-        if(s->flat_retry_ms&&(uint32_t)(now-s->flat_retry_ms)<5000u)return 0;
+        /* Asked for again five times a second. It was every five seconds: a track loaded while all four places of the pool were
+           still taken (the track before it not closed yet, or the second track of a deck of 3/4) then had no store for up to five
+           seconds after a place was free, and a deck that played with a stem muted waited that long for it. Asking costs a few
+           small allocations. */
+        if(s->flat_retry_ms&&(uint32_t)(now-s->flat_retry_ms)<FLAT_RETRY_MS)return 0;
         s->flat_retry_ms=now?now:1u;
         if(!xz_oc_flat_need(s->rate,stem_rate(s),stem_frames(s),s->offset)){__atomic_store_n(&s->flat_failed,1,__ATOMIC_RELAXED);return 0;}
         /* No pool holder free, or no memory for the tables: the windows play and the store is asked for again. */
