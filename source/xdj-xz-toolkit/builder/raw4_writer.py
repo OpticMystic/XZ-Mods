@@ -152,8 +152,6 @@ def publish(usb_root, file_path, track_id, source_sha256, source_codec, rendered
                 rebuilt = not _verified(folder, pcm, tables, frames)
             except (OSError, ValueError, KeyError):
                 rebuilt = True
-            if rebuilt:
-                shutil.rmtree(folder)
         if rebuilt:
             needed = sum(path.stat().st_size for path in files.values()) + 16 * 1024 * 1024
             if shutil.disk_usage(root).free < needed:
@@ -184,6 +182,10 @@ def publish(usb_root, file_path, track_id, source_sha256, source_codec, rendered
                                      'sha256': pcm[stem], 'page_table_sha256': tables[stem]} for stem in STEMS},
                     **({'waveforms': waveforms} if waveforms else {})})
                 job.check()
+                # A missing manifest does not stop the player using the existing audio. Keep that audio
+                # until the complete replacement is verified, even if space runs out or the job is cancelled.
+                if folder.exists():
+                    shutil.rmtree(folder)
                 cache._publish_new(staging, folder)
             finally:
                 if staging.exists():
