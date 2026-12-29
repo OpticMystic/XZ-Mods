@@ -767,6 +767,7 @@ static void page_poll(void *context){
 }
 /* Worker, in a pass without flat_service: the store builds nothing, and keeps nothing that another deck is waiting for. */
 static void keep_trim(struct xz_oc_stream *s);
+static void keep_end(struct xz_oc_stream *s);
 static void shed(struct xz_oc_stream *s,int aligned){
     keep_trim(s);
     if(aligned&&s->flat&&!s->flat_failed&&!s->live)
@@ -907,8 +908,10 @@ static int flat_service(struct xz_oc_stream *s){
     }
     unsigned grant=xz_oc_flat_grant(flat);
     if(step<0){
-        /* A stem file cannot be read: nothing more can be built, so the pool gets every segment back. */
+        /* A stem file cannot be read: nothing more can be built, so the pool gets every segment back, and the extents that
+           hold packed stems with them: no later pass of a failed store would give those back before the unload. */
         __atomic_store_n(&s->flat_failed,1,__ATOMIC_RELAXED);
+        keep_end(s);
         struct xz_stem_want none={XZ_STEM_IDLE,0,0,0,0};xz_stem_pool_want(flat->holder,&none);
         for(uint32_t g=0;g<flat->segments;g++)xz_oc_flat_drop(flat,g);
         grant=0;
