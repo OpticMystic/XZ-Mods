@@ -27,7 +27,7 @@ SANITIZERS = {'address': ['-fsanitize=address,undefined'], 'thread': ['-fsanitiz
 # than it expects (WSL2 6.6: vm.mmap_rnd_bits 32). Its runs go without address randomisation where setarch exists.
 RUN_PREFIX = {'thread': ['setarch', platform.machine(), '-R'] if shutil.which('setarch') else []}
 # The whole-track store this work replaces: the integration merge the stems-pool branch started from.
-REFERENCE = '6178e43'
+REFERENCE = '6178e43'  # not in the public history, which begins with the segmented store: without it two parts cannot run
 # The one line of the reader protocol whose removal test_stem_protocol.c must notice.
 WAIT = '        if (!__atomic_load_n(&f->busy, __ATOMIC_SEQ_CST)) return 1;\n'
 
@@ -38,6 +38,11 @@ def git_show(revision, path):
     relative = (MODS / path).resolve().relative_to(Path(top).resolve()).as_posix()
     return subprocess.run(['git', '-c', 'safe.directory=*', '-C', top, 'show', f'{revision}:{relative}'], check=True,
                           capture_output=True).stdout
+
+
+def has(revision):
+    return subprocess.run(['git', '-c', 'safe.directory=*', '-C', str(MODS), 'cat-file', '-e', revision + '^{commit}'],
+                          capture_output=True).returncode == 0
 
 
 def git_tree(revision, destination):
@@ -103,7 +108,10 @@ def main():
                         help='upper bound per run: a run ends once every extent was taken 300 times (TSan needs minutes)')
     args = parser.parse_args()
     compiler = shlex.split(args.cc)
-    wanted = lambda name: not args.only or name in args.only
+    skipped = [] if has(args.reference) else ['store', 'identity']
+    if skipped:
+        print(f'NOT RUN: {" and ".join(skipped)}: commit {args.reference} is not in this checkout (--reference names another)', flush=True)
+    wanted = lambda name: (not args.only or name in args.only) and name not in skipped
     with tempfile.TemporaryDirectory(prefix='xz-stem-pool-') as folder:
         work = Path(folder)
         if wanted('arbiter'):
@@ -156,7 +164,7 @@ def main():
                 if result.returncode == 0:
                     raise SystemExit('FAIL: the protocol test passed without the reader wait')
                 print(f'   failed as it must (exit {result.returncode})')
-    print('PASS verify_stem_pool')
+    print('PASS verify_stem_pool' + (f' ({" and ".join(skipped)} not run)' if skipped else ''))
 
 
 if __name__ == '__main__':
