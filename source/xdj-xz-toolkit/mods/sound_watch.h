@@ -13,6 +13,7 @@ void xz_sound_watch_service(void);
 #define XZ_SOUND_START_MS 100u /* for the audio thread to start what was prepared */
 enum { XZ_SOUND_OPEN = 0, XZ_SOUND_SETUP = 1, XZ_SOUND_PREPARED = 2, XZ_SOUND_RUNNING = 3 }; /* ALSA's numbers */
 struct xz_sound_ops {
+    unsigned (*find)(void *context); /* the player's streams that are open now: their number; the others take 0 to number - 1 */
     int (*look)(void *context, unsigned stream, int *state, uint32_t *pointer); /* 0, or -1: not one of the streams now */
     int (*drop)(void *context, unsigned stream);
     int (*renew)(void *context, unsigned stream);   /* a dropped stream is given its DMA channel anew; 0, or -1 and it may be left OPEN */
@@ -26,6 +27,8 @@ struct xz_sound_watch {
     int starting;         /* they have not run since */
     unsigned restarts;
 };
+/* Finds the streams to watch: their number, 0 while there are none or one of them does not run yet. */
+unsigned xz_sound_watch_find(struct xz_sound_watch *, const struct xz_sound_ops *, void *context);
 /* One look at all streams. 0 all well, or: 1 + the stream that had stopped, and all of them were prepared again (the
  * audio thread then starts them); *still_ms is for how long it had not moved. -1 a stream is gone: find them again. */
 int xz_sound_watch_look(struct xz_sound_watch *, const struct xz_sound_ops *, void *context, uint32_t now, uint32_t *still_ms);
