@@ -1,6 +1,7 @@
 /* Layered waveform: loaders on a synthetic rekordbox/OverCue USB, and layer drawing. */
 #include "layered_wave.h"
 #include "layered_wave_source.h"
+#include "../audio/vendor/sha256/sha256.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,6 +36,15 @@ static size_t two_ex(uint8_t *o,const uint8_t *bands,uint32_t count){
  memcpy(o+n,bands,count*3);n+=count*3;
  be(o+8,(uint32_t)n);return n;
 }
+/* A one-page stem file as the audio loader asks for before it takes a set: header, page table, and as many bytes as the table
+   says. The waveform reads no sound, so the page itself is not one. hex: the SHA-256 of header and table. */
+enum{FRAMES=1024};
+static void stem_file(const char *path,char hex[65]){
+ uint8_t o[24+48+64];memset(o,7,sizeof o);memcpy(o,"OVPGZ001",8);be(o+8,131072);be(o+12,1);be(o+16,0);be(o+20,FRAMES*4);
+ be(o+24,0);be(o+28,24+48);be(o+32,64);be(o+36,FRAMES*4);put(path,o,sizeof o);
+ SHA256_CTX c;unsigned char sum[32];sha256_init(&c);sha256_update(&c,o,24+48);sha256_final(&c,sum);
+ for(unsigned i=0;i<32;i++)snprintf(hex+i*2,3,"%02x",sum[i]);
+}
 int main(void){
  const char *root="layered-wave-fixture/usb";
  const char *track="/Contents/Artist/Song.flac";
@@ -61,7 +71,14 @@ int main(void){
  assert(xz_wave_load_three_band(source,&w)<0&&!w.bands);
  /* Stems: index.json -> bundle -> three per-stem PWV7 files. */
  dirs("layered-wave-fixture/usb/CDJMODS/stems/00112233445566aa");
- const char *index="{\"schema\":\"overcue-index/1\",\"tracks\":{\"1\":{\"bundle\":\"00112233445566aa\",\"file_path\":\"/Contents/Artist/Song.flac\"}}}";
+ static const char *stems[4][2]={{"vocal","vocal"},{"drums","drums"},{"harmonics","harmonics"},{"full-mix","full_mix"}};
+ char index[2048],hex[65];size_t used=(size_t)snprintf(index,sizeof index,"{\"schema\":\"overcue-index/1\",\"tracks\":{\"1\":{\"bundle\":\"00112233445566aa\","
+  "\"file_path\":\"/Contents/Artist/Song.flac\",\"frames\":%d,\"page_bytes\":131072",FRAMES);
+ for(unsigned i=0;i<4;i++){
+  snprintf(path,sizeof(path),"%s/CDJMODS/stems/00112233445566aa/stems-sidecar-%s.s16le.pgz",root,stems[i][0]);stem_file(path,hex);
+  used+=(size_t)snprintf(index+used,sizeof index-used,",\"%s_sha256\":\"%s\",\"%s_page_table_sha256\":\"%s\"",stems[i][1],hex,stems[i][1],hex);
+ }
+ used+=(size_t)snprintf(index+used,sizeof index-used,"}}}");assert(used<sizeof index);
  snprintf(path,sizeof(path),"%s/CDJMODS/index.json",root);put(path,(const uint8_t*)index,strlen(index));
  static const char *names[3]={"drums","harmonics","vocal"};
  for(unsigned s=0;s<3;s++){
@@ -82,6 +99,9 @@ int main(void){
  /* Each stem is exact at its inner boundary and dims gently toward its outer edge. */
  assert(xz_layered_pixel(&data,&col,34)==0xf800&&xz_layered_pixel(&data,&col,51)==(26<<11)&&xz_layered_pixel(&data,&col,52)<0);
  xz_wave_load_free(&w);
+ /* A set the audio cannot use draws nothing either. */
+ snprintf(path,sizeof(path),"%s/CDJMODS/stems/00112233445566aa/stems-sidecar-drums.s16le.pgz",root);assert(!remove(path));
+ assert(xz_wave_load_stems(source,&w)<0&&!w.bands);
  /* 3-band stacks at equal weight: white highs at the core, amber mids, blue lows outside. */
  uint8_t one[3]={60,20,30};struct xz_layered_data tb={one,1,240,XZ_LAYERED_THREE_BAND,{0,0,0}};
  assert(xz_layered_column(px,536,536,268,0,201,52,&tb,0,1,0,0,&col));
