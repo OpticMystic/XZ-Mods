@@ -10,6 +10,7 @@
 #include "extra_player.h"
 #include "extra_stems.h"
 #include "audio/overcue.h"
+#include "audio/stem_pool.h"
 #include <assert.h>
 #include <math.h>
 #include <pthread.h>
@@ -519,6 +520,55 @@ static void bubble(void){
  for(unsigned r=0;r<3;r++)free(lpart[r]);
  printf("PASS a store smaller than the track: no gap at any segment edge, forward or in reverse; recovers after a jump\n");
 }
+/* UNLOAD gives the stem memory of its deck back at once, also while the store is still being built, and the other deck,
+   which nobody touches, takes it: it is held whole where it had a part. Decks 1 and 2 are holders of the same pool. */
+static unsigned segments(unsigned *joined){
+ struct xz_stem_pool_status s;xz_stem_pool_status(&s);unsigned held=0;*joined=0;
+ for(unsigned i=0;i<XZ_STEM_HOLDERS;i++)if(s.holder[i].joined){(*joined)++;held+=s.holder[i].held;}
+ assert(!s.lost);return held;
+}
+static void unload(int d){
+ struct xz_extra_decks v;xz_xp_read(p,&v);
+ if(v.deck[d].unload!=XZ_EXTRA_UNLOAD_READY){fprintf(stderr,"DECK %d cannot be unloaded: %d, %s\n",d+3,v.deck[d].unload,v.notice);assert(0);}
+ key(d,XZ_EXTRA_IN_UNLOAD,1,0);xz_xp_step(p,d);xz_xp_read(p,&v);
+ if(v.deck[d].loaded){fprintf(stderr,"DECK %d stays: %s\n",d+3,v.notice);assert(0);}
+}
+static void unloads(void){
+ struct xz_audio_status s;unsigned joined,held=0;
+ for(int d=0;d<2;d++)unload(d);
+ for(int i=0;i<4000&&segments(&joined)|joined;i++)nap(2);
+ assert(!segments(&joined)&&!joined);
+ setenv("XZ_MODS_STEM_POOL_EXTENTS","6",1); /* one long track whole, or two in part */
+ for(int round=0;round<4;round++){
+  load(0,6);load(1,6);
+  for(int i=0;i<6000;i++){
+   xz_xp_step(p,0);xz_xp_step(p,1);xz_extra_stems_get_status(0,&s);
+   if(s.store_need==5&&s.store_grant<5&&segments(&joined)==6)break;
+   nap(2);
+  }
+  assert(s.store_need==5&&s.store_grant>0&&s.store_grant<5&&joined==2);
+  unsigned part=s.store_grant;
+  if(round&1){xz_extra_stems_get_status(1,&s);printf("  unloaded with %u of %u chunks built\n",s.flat_built,s.flat_chunks);}
+  else for(int i=0;i<300;i++){xz_xp_step(p,0);xz_xp_step(p,1);nap(2);}
+  unload(1);
+  /* From here on DECK 3's worker passes are all that runs, as on a paused deck. */
+  for(int i=0;i<6000;i++){xz_xp_step(p,0);xz_extra_stems_get_status(0,&s);held=segments(&joined);if(joined==1&&s.store_held==5&&s.flat_built==s.flat_chunks)break;nap(2);}
+  printf("  DECK 3 held %u of 5 segments beside DECK 4, %u after DECK 4 was unloaded\n",part,s.store_held);
+  assert(s.store_held==5&&held==5&&joined==1&&stems(0).on_track);
+  unload(0);
+  for(int i=0;i<4000&&segments(&joined)|joined;i++)nap(2);
+  assert(!segments(&joined)&&!joined&&!stems(0).on_track&&!stems(1).on_track);
+ }
+ /* Right behind the load: its set is not even found yet. The decks' clock stood above, and a deck keeps up to eight old
+    analyses for two seconds of it; a LOAD waits for a free place. */
+ run(2500);
+ for(int i=0;i<20;i++){load(i&1,i%3?6:1);nap((unsigned)i);unload(i&1);run(600);}
+ for(int i=0;i<4000&&segments(&joined)|joined;i++)nap(2);
+ assert(!segments(&joined)&&!joined);
+ unsetenv("XZ_MODS_STEM_POOL_EXTENTS");
+ load(0,1);load(1,2);ready(0);
+ printf("PASS UNLOAD: the stem memory of the deck is back at once, and the other deck takes it without a load\n");
+}
 /* The runtime's shape: both deck workers, the loader, the stem worker, and a DJ pressing everything. */
 static void threaded(void){
  threads=1;for(int d=0;d<2;d++)k[d].keep=0;
@@ -529,6 +579,7 @@ static void threaded(void){
   if(i%30==14||i%30==15){struct xz_extra_deck_event e={.deck=d,.kind=XZ_EXTRA_IN_PLAY,.pressed=1};xz_xp_input(p,&e);}
   if(i%11==5){struct xz_extra_deck_event e={.deck=d,.kind=XZ_EXTRA_IN_SEEK,.pressed=1,.seek_ms=(i*137)%10000};xz_xp_input(p,&e);}
   struct xz_extra_stem_controls c=stems(d);
+  if(i%30==25){struct xz_extra_deck_event e={.deck=d,.kind=XZ_EXTRA_IN_PLAY,.pressed=1};xz_xp_input(p,&e);e.kind=XZ_EXTRA_IN_UNLOAD;xz_xp_input(p,&e);}
   if(c.on_track){xz_extra_stems_set_mute(d,c.generation,(unsigned)i%3u,i%4<2);if(i%7==0)xz_extra_stems_set_bypass(d,c.generation,i%2);}
   if(i==80)xz_extra_stems_set_enabled(0);
   if(i==90)xz_extra_stems_set_enabled(1);
@@ -564,7 +615,7 @@ int main(int argc,char **argv){
   locked_everywhere(1,2);printf("PASS DECK 3 with vocals muted equals the file without vocals, sample for sample\n");
   click_free();master_tempo_mute();loads_and_fallback();mp3();
   key(0,XZ_EXTRA_IN_REVERSE,0,0); /* click_free left DECK 3's REV key down */
-  aac();four_stems();bubble();
+  aac();four_stems();bubble();unloads();
  }
  threaded();
  assert(atomic_load(&stem_calls)>1000);

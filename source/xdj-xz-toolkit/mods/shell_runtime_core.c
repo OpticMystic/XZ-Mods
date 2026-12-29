@@ -643,6 +643,7 @@ static void map_deck(struct xz_shell_deck *d, const struct xz_extra_deck *s, con
  if(EK(TOTAL)){d->total_ms=s->total_ms;d->known|=SK(TOTAL);}
  if(EK(PLAYING)){d->playing=!!s->playing;d->known|=SK(PLAYING);}
  d->held_playing=!!s->held_playing;
+ d->unload=s->loaded?s->unload:XZ_EXTRA_UNLOAD_EMPTY;d->load_revision=s->timeline.load_revision;
  d->needle_locked=s->held_playing&&!s->platter_contact;
  if(EK(MEMORY_CUES)){
   _Static_assert(XZ_EXTRA_MEMORY_CUES==XZ_SHELL_MEMORY_CUES,"cue model capacity");
@@ -792,7 +793,7 @@ enum xz_shrt_extra_route xz_shrt_extra_action(const struct xz_shell_model *m, co
  switch(a->kind){
  case XZ_SHELL_ACT_SEEK:case XZ_SHELL_ACT_GRID_ADJUST:case XZ_SHELL_ACT_SET_SETTING:case XZ_SHELL_ACT_LOAD:
  case XZ_SHELL_ACT_TAG_TRACK:case XZ_SHELL_ACT_STEM_MUTE:case XZ_SHELL_ACT_STEM_GAIN:case XZ_SHELL_ACT_LOAD_CUE:
- case XZ_SHELL_ACT_GRID_EDIT:case XZ_SHELL_ACT_STEM_BYPASS:break;
+ case XZ_SHELL_ACT_GRID_EDIT:case XZ_SHELL_ACT_STEM_BYPASS:case XZ_SHELL_ACT_UNLOAD:break;
  default:return XZ_SHRT_EXTRA_NONE;
  }
  int i=a->deck-XZ_EXTRA_FIRST_DECK;
@@ -807,6 +808,9 @@ enum xz_shrt_extra_route xz_shrt_extra_action(const struct xz_shell_model *m, co
   if(xz_shell_deck_load_locked(m,a->deck))return XZ_SHRT_EXTRA_REFUSE;
   e->kind=XZ_EXTRA_IN_LOAD;e->load.source=browse_slot+1;e->load.track_id=(uint32_t)a->id;
   return XZ_SHRT_EXTRA_INPUT;
+ }
+ if(a->kind==XZ_SHELL_ACT_UNLOAD&&a->value==1&&!m->deck[a->deck].unload){
+  e->kind=XZ_EXTRA_IN_UNLOAD;e->unload_revision=(uint32_t)a->id;return XZ_SHRT_EXTRA_INPUT;
  }
  /* NEEDLE LOCK (manual p.63, read from UTILITY; LOCK, the stock default, while unread): with LOCK, touching the
     waveform moves a software deck only while it is paused or held on the platter in VINYL mode (the player

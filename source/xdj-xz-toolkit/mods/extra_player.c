@@ -423,6 +423,7 @@ struct deck {
  struct analysis *retired_overflow;
  unsigned retired_count;
  uint32_t load_seq;
+ uint32_t load_waits;               /* the load_seq of a load given to the loader and not taken over yet, or 0 (load_under_way) */
  int stick; /* a load on this deck's own thread has the stick (stick_claim) */
  struct xz_preread preread;
 };
@@ -521,6 +522,7 @@ struct xz_xp_players {
  int loader_running;
  atomic_uint loader_ready[XZ_EXTRA_DECKS];
  atomic_uint loader_cancel[XZ_EXTRA_DECKS];
+ atomic_uint loader_dropped[XZ_EXTRA_DECKS]; /* the seq of the last load that ended without a result for the deck */
  struct load_request loader_req[XZ_EXTRA_DECKS];
  int loader_has_req[XZ_EXTRA_DECKS];
  int loader_busy[XZ_EXTRA_DECKS];
@@ -1912,6 +1914,20 @@ static int segment_at_wire(const struct sync_clock *c,uint64_t wire,double *phas
  return 0;
 }
 static uint64_t slip_frame(const struct deck *d, uint32_t now);
+/* From the LOAD's turn on the deck until its track is on it. The deck still shows, and may play, the old track. */
+static int load_under_way(const struct xz_xp_players *p,const struct deck *d){
+ return d->state==XZ_XP_LOADING||d->track_search.pending||(d->load_waits&&d->load_waits==d->load_seq&&
+  atomic_load_explicit(&p->loader_dropped[d->index],memory_order_acquire)!=d->load_waits);
+}
+/* Why UNLOAD does nothing now (extra_decks.h): only a deck that stands still, paused, cued or at its end, is emptied. */
+static enum xz_extra_unload unload_refusal(const struct xz_xp_players *p,const struct deck *d){
+ if(load_under_way(p,d))return XZ_EXTRA_UNLOAD_LOADING;
+ if(!loaded(d->state))return XZ_EXTRA_UNLOAD_EMPTY;
+ if(d->state==XZ_XP_SCRATCHING)return streaming(d->scratch.resume)?XZ_EXTRA_UNLOAD_PLAYING:XZ_EXTRA_UNLOAD_HELD;
+ if(streaming(d->state))return XZ_EXTRA_UNLOAD_PLAYING;
+ if(d->slip_bg.active||d->slip_reverse)return XZ_EXTRA_UNLOAD_SLIP;
+ return d->reverse?XZ_EXTRA_UNLOAD_REV:XZ_EXTRA_UNLOAD_READY;
+}
 static void publish(struct xz_xp_players *p, struct deck *d, uint32_t now) {
  struct xz_master_observation actual={.deck=XZ_MASTER_UNKNOWN};
  if(p->master_observer)copy_master(p,&actual);
@@ -1972,6 +1988,7 @@ static void publish(struct xz_xp_players *p, struct deck *d, uint32_t now) {
    v.known |= XZ_EXTRA_KNOWN(XZ_EXTRA_F_BPM);
   }
  }
+ v.unload = unload_refusal(p, d);
  v.reverse = d->reverse; v.slip = d->slip; v.pad_mode = d->pad_mode; v.active_pad = d->active_pad;
  if (loaded(s)) {
   v.playing = streaming(s) && s != XZ_XP_SCRATCHING;
@@ -2575,6 +2592,7 @@ static void submit_async_load(struct xz_xp_players *p, struct deck *d, const str
  d->load_seq++;
  if (!d->load_seq) d->load_seq = 1;
  uint32_t seq = d->load_seq;
+ d->load_waits = seq;
  atomic_store_explicit(&p->loader_cancel[d->index], seq, memory_order_release);
  struct load_request req = {
   .seq = seq, .event = *e, .next = next, .auto_play = auto_play,
@@ -2737,6 +2755,7 @@ static void commit_async_load(struct xz_xp_players *p, struct deck *d, uint32_t 
   sp_service(&d->sp, XP_SP_RESOLVER, res->sp_resolver_rc[i], res->sp_resolver_begin[i], res->sp_resolver_end[i]);
 #endif
  if (res->seq != d->load_seq) { loader_recycle_res(p, res); return; }
+ d->load_waits = 0;
  if (res->event.load.route_epoch && res->event.load.route_epoch != d->epoch) {
   if (res->ok) xz_xp_notice(p, res->next ? "ROUTE CHANGED / NEXT REFUSED" : "ROUTE CHANGED / LOAD REFUSED");
   loader_recycle_res(p, res);
@@ -3072,6 +3091,7 @@ static void *loader_worker(void *arg) {
      drop = res;
     }
    }
+   if (!res || drop == res) atomic_store_explicit(&p->loader_dropped[req_deck], req.seq, memory_order_release);
    pthread_mutex_unlock(&p->loader_lock);
    if (drop) free_prepared_load(drop);
    pthread_mutex_lock(&p->loader_lock);
@@ -4595,7 +4615,9 @@ static void key_command(struct xz_xp_players *p,struct deck *d,const struct xz_k
  if(!cents&&!streaming(d->state))key_history_reset(d);
  xz_xp_notice(p,cents?"KEY REQUEST QUEUED / PLAY TO VERIFY":"KEY RESET QUEUED");
 }
+static void unload_button(struct xz_xp_players *p,struct deck *d,const struct xz_extra_deck_event *e,uint32_t now);
 static void command(struct xz_xp_players *p, struct deck *d, const struct xz_extra_deck_event *e, uint32_t now, uint32_t arrived,uint32_t master_choice,uint32_t operator_epoch) {
+ if(e->kind==XZ_EXTRA_IN_UNLOAD){unload_button(p,d,e,now);return;} /* also in an Emergency Loop that is paused */
  if(e->kind==XZ_EXTRA_IN_PLAY&&e->pressed&&!e->held&&d->gate.held&&!d->gate.latched){
   d->gate.latched=1;return; /* Native Gate Cue consumes PLAY to latch the recall. */
  }
@@ -5480,6 +5502,7 @@ static void unload_track(struct xz_xp_players *p,struct deck *d,uint32_t now){
  d->pad_hold=PAD_HOLD_NONE;
  d->active_pad=d->slip_pad=d->loop_pad=-1;d->slip_bg.active=d->slip_reverse=0;d->ramp.active=0;
  d->track_prev_known=0;d->slip=0;d->slip_pause=0;d->search=0;
+ d->fast_search.active=0;d->track_search.pending=0;d->rev_rsv.active=d->hot_rsv.active=0;
  xz_extra_order_release(d->order);d->order=NULL;
  d->load_revision++;
  if(was_master)d->master_load_handoff=1; /* master passes on as at a stop */
@@ -5488,6 +5511,36 @@ static void unload_track(struct xz_xp_players *p,struct deck *d,uint32_t now){
  retire_reader(p,d);
  retire(d,now);
  memset(&d->track,0,sizeof d->track);d->media_generation=0;
+}
+/* MASTER pressed on a deck that stands still waits for it to play. When the deck is emptied that wish goes with the track:
+   it is not for the next one, and the other deck, which it held back, takes over from a native master that stopped
+   meanwhile. A master that was one passes on as at a stop (unload_track, master_handoff). */
+static void master_unwish(struct xz_xp_players *p,const struct deck *d,uint32_t now){
+ if(!p->master_observer)return;
+ pthread_mutex_lock(&p->publish_lock);
+ struct xz_master_intent intent=master_intent_locked(p);
+ int waits=intent.deck==d->index+2&&p->acknowledged_intent!=intent.epoch;
+ pthread_mutex_unlock(&p->publish_lock);
+ if(!waits)return;
+ struct xz_sync_native_snapshot stopped={0};int absent,other=1-d->index;
+ int native=native_master_playing(p,now,&absent,&stopped);
+ (void)select_sync_master(p,!native&&absent&&state_playing(atomic_load(&p->deck[other].published_state))?other:-1);
+}
+/* UNLOAD, on the deck's worker and in queue order: a LOAD pressed before it is under way by now and wins, one pressed
+   after it finds the deck empty. The track goes as at a USB STOP, and SYNC with it: the deck is as after start-up. */
+static void unload_button(struct xz_xp_players *p,struct deck *d,const struct xz_extra_deck_event *e,uint32_t now){
+ if(!e->pressed||e->held)return;
+ enum xz_extra_unload why=unload_refusal(p,d);
+ if(!why&&e->unload_revision&&e->unload_revision!=d->load_revision)why=XZ_EXTRA_UNLOAD_CHANGED;
+ if(!why){
+  int scheduling[2]={0,0};
+  if(xz_extra_thread_load_priority)xz_extra_thread_load_priority(1,scheduling); /* not audio: source_gone */
+  if(d->sync.requested)sync_request(p,d,0,now);
+  master_unwish(p,d,now);
+  unload_track(p,d,now);
+  if(xz_extra_thread_load_priority)xz_extra_thread_load_priority(0,scheduling);
+ }
+ xz_xp_notice(p,xz_extra_unload_text(d->index,why));
 }
 /* On the deck's worker, in queue order. Answers once per port or stick of the entry. Like a load, this is not audio
    (an unload, a file handed over, a log line): it runs at normal priority. */
@@ -5881,6 +5934,7 @@ struct xz_xp_players *xz_xp_create(const struct xz_xp_env *env) {
  for (int i = 0; i < XZ_EXTRA_DECKS; ++i) {
   atomic_init(&p->loader_ready[i], 0);
   atomic_init(&p->loader_cancel[i], 0);
+  atomic_init(&p->loader_dropped[i], 0);
  }
  for (; mutexes < XZ_EXTRA_DECKS; ++mutexes) {
   struct deck *d = &p->deck[mutexes];

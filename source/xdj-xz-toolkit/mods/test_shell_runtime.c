@@ -1319,6 +1319,17 @@ static void extra_decks(void) {
  assert(xz_shrt_extra_action(&m,&a,-1,&e)==XZ_SHRT_EXTRA_REFUSE);
  a.id=0;assert(xz_shrt_extra_action(&m,&a,0,&e)==XZ_SHRT_EXTRA_REFUSE);a.id=77;
  a.deck=1;assert(xz_shrt_extra_action(&m,&a,0,&e)==XZ_SHRT_EXTRA_NONE);
+ /* UNLOAD: the second tap goes to the player with the track it was meant for; a dim button and decks 1/2 do not. */
+ a=(struct xz_shell_action){XZ_SHELL_ACT_UNLOAD,2,1,77};
+ assert(xz_shrt_extra_action(&m,&a,-1,&e)==XZ_SHRT_EXTRA_INPUT&&e.deck==0&&e.kind==XZ_EXTRA_IN_UNLOAD&&e.pressed&&!e.held&&e.unload_revision==77);
+ a.value=0;assert(xz_shrt_extra_action(&m,&a,-1,&e)==XZ_SHRT_EXTRA_REFUSE);a.value=1;
+ m.deck[2].unload=XZ_EXTRA_UNLOAD_PLAYING;assert(xz_shrt_extra_action(&m,&a,-1,&e)==XZ_SHRT_EXTRA_REFUSE);m.deck[2].unload=0;
+ a.deck=1;assert(xz_shrt_extra_action(&m,&a,-1,&e)==XZ_SHRT_EXTRA_NONE);a.deck=2;
+ m.deck_count=2;assert(xz_shrt_extra_action(&m,&a,-1,&e)==XZ_SHRT_EXTRA_REFUSE);m.deck_count=4;
+ {struct xz_extra_decks u=s;struct xz_shell_model v=m;
+  u.deck[0].unload=XZ_EXTRA_UNLOAD_REV;u.deck[0].timeline.load_revision=9;u.deck[1].loaded=0;u.deck[1].unload=0;
+  xz_shrt_extra_map(&v,&u,parts,500000,10000);
+  assert(v.deck[2].unload==XZ_EXTRA_UNLOAD_REV&&v.deck[2].load_revision==9&&v.deck[3].unload==XZ_EXTRA_UNLOAD_EMPTY);}
  a=(struct xz_shell_action){XZ_SHELL_ACT_SEEK,3,123456,0};
  /* NEEDLE LOCK (stock default LOCK): waveform seek only while the software deck is not playing. */
  int was_playing=m.deck[3].playing;

@@ -253,12 +253,12 @@ enum act {
  /* The native deck of a side, whichever deck that side controls (the DJ switches over to it): */
  ACT_NATIVE_PLAY,ACT_NATIVE_TOUCH,ACT_NATIVE_NUDGE,ACT_NATIVE_MASTER,
  /* Scripted only (never drawn): */
- ACT_AUTO_CUE,ACT_COUNT
+ ACT_AUTO_CUE,ACT_UNLOAD,ACT_COUNT
 };
 static const char *act_name[]={"sync","master","play","select","load","load-missing","native-load","native-unload",
  "tempo","native-tempo","route-down","route-up","stall-consumer","stall-publishers","stall-workers","packet",
  "led-stop","led-start","native-play-other","touch","nudge","range","vinyl","seek",
- "native-play","native-touch","native-nudge","native-master","auto-cue"};
+ "native-play","native-touch","native-nudge","native-master","auto-cue","unload"};
 _Static_assert(sizeof act_name/sizeof act_name[0]==ACT_COUNT,"one name per action");
 /* value: an exact scripted quantity (V(x)); zero keeps the drawn arg's meaning. */
 struct action { uint32_t at_ms; uint8_t kind,side; int16_t arg; int32_t value; };
@@ -1216,7 +1216,7 @@ static void draw_actions(void){
   else if(r<63)a.kind=ACT_NATIVE_LOAD;else if(r<65)a.kind=ACT_NATIVE_UNLOAD;else if(r<70)a.kind=ACT_TEMPO;
   else if(r<73)a.kind=ACT_NATIVE_TEMPO;else if(r<74)a.kind=ACT_ROUTE_DOWN;else if(r<76)a.kind=ACT_STALL_CONSUMER;
   else if(r<78)a.kind=ACT_STALL_PUBLISHERS;else if(r<80)a.kind=ACT_STALL_WORKERS;else if(r<83)a.kind=ACT_PACKET;
-  else if(r<84)a.kind=ACT_LED_STOP;else if(r<90)a.kind=ACT_STOCK_PLAY_OTHER;else a.kind=ACT_PLAY;
+  else if(r<84)a.kind=ACT_LED_STOP;else if(r<90)a.kind=ACT_STOCK_PLAY_OTHER;else if(r<98)a.kind=ACT_PLAY;else a.kind=ACT_UNLOAD;
   a.arg=(int16_t)rnd_below(1000);
   actions[action_count++]=a;
   if(a.kind==ACT_ROUTE_DOWN&&action_count<MAX_ACTIONS)
@@ -1300,7 +1300,7 @@ static void apply(const struct action *a){
  /* The lock stories' native beat jump is marked where it acts, below. */
  case ACT_SEEK:if(!(lock_mode&&HAS_VALUE(a)==0&&a->side<2&&lock_pair<4))disturb(extra?s+2:s,now);break;
  case ACT_NUDGE:break;
- case ACT_LOAD:case ACT_LOAD_MISSING:disturb(s+2,now);break;
+ case ACT_LOAD:case ACT_LOAD_MISSING:case ACT_UNLOAD:disturb(s+2,now);break;
  case ACT_NATIVE_TEMPO:disturb_keep(s,now);break;
  case ACT_NATIVE_LOAD:case ACT_NATIVE_UNLOAD:case ACT_STOCK_PLAY_OTHER:
  case ACT_NATIVE_PLAY:disturb(s,now);break;
@@ -1402,6 +1402,10 @@ static void apply(const struct action *a){
   e.load.source=1;e.load.track_id=a->kind==ACT_LOAD_MISSING?3:HAS_VALUE(a)?(uint32_t)VALUE(a):1+(uint32_t)(a->arg&1);
   (void)xz_extra_deck_input(&e);master_press_playing[s]=0;sync_base_valid[s]=0;
   if(master_tracked==s+2)last_operator_ms=now32();
+  break;}
+ case ACT_UNLOAD:{ /* INFO's UNLOAD: refused while the deck plays */
+  struct xz_extra_deck_event e={.deck=s,.kind=XZ_EXTRA_IN_UNLOAD,.pressed=1};
+  if(xz_extra_deck_input(&e)&&v.deck[s].unload==XZ_EXTRA_UNLOAD_READY){master_press_playing[s]=0;sync_base_valid[s]=0;}
   break;}
  case ACT_NATIVE_LOAD:{native_transport_at=now32();
   struct native *n=&nat[s];int was_master=engine_master()==s;
@@ -1609,6 +1613,16 @@ static const struct scenario scenarios[]={
    {1100,ACT_MASTER,0,0},{1300,ACT_PLAY,1,0},{1800,ACT_SYNC,1,0},{6000,ACT_NUDGE,0,1,V(30)}},0,{1},3},
  {"s8-native-master-nudge-cdj","S8 rule 1 in CDJ mode: DECK 4 follows native DECK 2 (CDJ); a side nudge on DECK 2: DECK 4 keeps the offset, no chase, no re-snap",
   12000,0,{N2(12000,12800),SW(1,4),{720,ACT_VINYL,1,0},{1000,ACT_PLAY,1,0},{1500,ACT_SYNC,1,0},{6000,ACT_NATIVE_NUDGE,1,0,V(30)}},0,{0}},
+ {"unload-lone-master","UNLOAD: natives stopped; DECK 3 master pauses with nothing else playing and is unloaded; DECK 4 plays: DECK 4 is master",
+  9000,0,{N1(12000,12000),{400,ACT_STOCK_PLAY_OTHER,0,0},SW(5,4),{1000,ACT_PLAY,0,0},{1100,ACT_MASTER,0,0},{3500,ACT_PLAY,0,0},{5000,ACT_UNLOAD,0,0},
+   {6000,ACT_PLAY,1,0}},0,{1},4},
+ {"unload-master-new-track","UNLOAD: as unload-lone-master, but DECK 3 gets a new track before DECK 4 plays: the emptied deck does not hold master, DECK 4 has it",
+  10000,0,{N1(12000,12000),{400,ACT_STOCK_PLAY_OTHER,0,0},SW(5,4),{1000,ACT_PLAY,0,0},{1100,ACT_MASTER,0,0},{3500,ACT_PLAY,0,0},{5000,ACT_UNLOAD,0,0},
+   {5500,ACT_LOAD,0,0,V(7)},{7000,ACT_PLAY,1,0}},0,{1},4},
+ {"unload-master-wish-held-back","UNLOAD: MASTER pressed on paused DECK 3 while native DECK 1 is master and DECK 4 plays; DECK 1 stops, DECK 3 is unloaded: DECK 4, held back by that press, is master",
+  9000,0,{N1(12000,12000),SW(5,4),{1500,ACT_PLAY,1,0},{2000,ACT_MASTER,0,0},{3000,ACT_STOCK_PLAY_OTHER,0,0},{5000,ACT_UNLOAD,0,0}},0,{1},4},
+ {"unload-master-wish","UNLOAD: native DECK 1 master plays; MASTER pressed on paused DECK 3, then DECK 3 is unloaded and gets a new track that plays: DECK 1 stays master",
+  9000,0,{N1(12000,12000),SW(5,4),{2000,ACT_MASTER,0,0},{3000,ACT_UNLOAD,0,0},{4000,ACT_LOAD,0,0,V(7)},{5500,ACT_PLAY,0,0}},0,{1},1},
  {"sync-long-press","SYNC press and long press: DECK 4 follows native DECK 2; SYNC held 600 ms toggles once with no Instant Doubles; held 1.3 s it toggles once and Instant Doubles runs once",
   9000,0,{N2(12000,12800),SW(1,4),{1000,ACT_PLAY,1,0},{1500,ACT_SYNC,1,0},{3000,ACT_SYNC,1,0,V(600)},{5000,ACT_SYNC,1,0,V(1300)}},0,{1}},
 };

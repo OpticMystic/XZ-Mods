@@ -5,12 +5,14 @@
    BROWSE at them. */
 #include "shell_info.h"
 #include "shell_info_chrome.h"
+#include "../ui/l10n.h"
+#include "../extra_decks.h"
 
 enum {
  TAB_X=104, TAB_W=68, TAB_GAP=6,
  LEFT_X=20, ART_Y=54, ART_SIDE=188, LEFT_W=200,
  RATING_Y=248, COLOR_Y=300, SOURCE_Y=344, DATE_Y=388, LEFT_ROW_H=44,
- STAR_W=40, STAR_R=13,
+ STAR_W=40, STAR_R=13, UNLOAD_W=104,
  RIGHT_X=244, RIGHT_W=XZ_SHELL_WIDTH-8-RIGHT_X,
  TITLE_Y=48, TITLE_H=54, ROW_H=46, ARTIST_Y=TITLE_Y+TITLE_H, ALBUM_Y=ARTIST_Y+ROW_H,
  STAT_Y=ALBUM_Y+ROW_H+6, STAT_H=62, STAT_GAP=8, STAT_W=(RIGHT_W-3*STAT_GAP)/4,
@@ -63,6 +65,7 @@ struct xz_shell_rect xz_shell_info_rect(enum xz_shell_info_region r, int i) {
  case XZ_SHELL_INFO_R_STAR:
   if(i<0||i>=XZ_SHELL_RATING_MAX)break;
   return (struct xz_shell_rect){LEFT_X-4+i*STAR_W,RATING_Y+8,STAR_W,LEFT_ROW_H};
+ case XZ_SHELL_INFO_R_UNLOAD:return (struct xz_shell_rect){LEFT_X-4+LEFT_W+8-UNLOAD_W,SOURCE_Y,UNLOAD_W,LEFT_ROW_H};
  case XZ_SHELL_INFO_R_STRIP:
   if(i<0||i>=XZ_SHELL_INFO_DECKS)break;
   return si_strip_rect(NULL,i);
@@ -138,15 +141,43 @@ static int is_link(const struct xz_shell_model *m, const struct xz_shell_info_tr
 static int rating_editable(const struct xz_shell_info_track *t) {
  return t->rating_writable&&has(t,XZ_SHELL_I_RATING)&&has(t,XZ_SHELL_I_TRACK_ID);
 }
-/* Focus order follows reading order down the page. */
+/* ---- UNLOAD: decks 3 and 4 only, stock has none for its own ----
+   Beside SOURCE, on the page that names the track: INFO has to be opened and the deck's tab be up, so no control of a
+   mix is next to it. Two taps as SOURCE's EJECT. */
+static int unload_shown(const struct xz_shell_model *m, int tab) {
+ int d=tab_deck(tab);
+ return d>=XZ_EXTRA_FIRST_DECK&&d<sh_deck_count(m)&&sh_has(&m->deck[d],XZ_SHELL_F_LOADED)&&m->deck[d].loaded;
+}
+static int unload_armed(const struct xz_shell *u, const struct xz_shell_model *m, int deck) {
+ return u->unload.deck==deck+1&&!m->deck[deck].unload&&u->unload.revision==m->deck[deck].load_revision&&
+  m->clock_ms-u->unload.at_ms<(uint32_t)XZ_SHELL_UNLOAD_ARMED_MS;
+}
+static void render_unload(const struct xz_shell *u, const struct xz_shell_model *m, struct xz_canvas c, int deck, int focus) {
+ struct xz_shell_rect r=xz_shell_info_rect(XZ_SHELL_INFO_R_UNLOAD,0);
+ int armed=unload_armed(u,m,deck),ready=!m->deck[deck].unload,y=r.y+(r.h-SH_CAP_SMALL)/2;
+ if(ready)xz_rect(c,r.x,r.y+5,r.w,r.h-10,armed?SH_KEY_AMBER:SH_RAIL);
+ else xz_border(c,r.x,r.y+5,r.w,r.h-10,SH_RAIL);
+ if(focus){xz_border(c,r.x-3,r.y+2,r.w+6,r.h-4,SH_BLUE);xz_border(c,r.x-2,r.y+3,r.w+4,r.h-6,SH_BLUE);}
+ sh_text_center(c,r.x+r.w/2,y,armed?xz_l10n_authored("UNLOAD NOW?"):xz_l10n_authored("UNLOAD"),SH_SMALL,armed?SH_CHROME:ready?SH_WHITE:0x6e6e6e);
+}
+static size_t unload_press(struct xz_shell *u, const struct xz_shell_model *m, int deck, struct xz_shell_action out[XZ_SHELL_ACTIONS]) {
+ int armed=unload_armed(u,m,deck),ready=!m->deck[deck].unload;
+ u->unload.deck=0;
+ if(ready&&!armed){
+  u->unload.deck=deck+1;u->unload.revision=m->deck[deck].load_revision;u->unload.at_ms=m->clock_ms;
+  return 0;
+ }
+ return si_emit(out,0,(struct xz_shell_action){(enum xz_shell_action_kind)XZ_SHELL_ACT_UNLOAD,deck,armed,(int)m->deck[deck].load_revision});
+}
+/* Focus order follows reading order down the page; UNLOAD, where it shows, is the last stop. */
 static const enum xz_shell_info_field focus_order[]={
  XZ_SHELL_I_ARTIST,XZ_SHELL_I_ALBUM,XZ_SHELL_I_KEY,XZ_SHELL_I_BPM,XZ_SHELL_I_GENRE,XZ_SHELL_I_RATING
 };
-enum { FOCUS_MAX=sizeof focus_order/sizeof *focus_order };
+enum { FOCUS_FIELDS=sizeof focus_order/sizeof *focus_order, FOCUS_MAX=FOCUS_FIELDS+1, FOCUS_UNLOAD=XZ_SHELL_INFO_FIELD_COUNT };
 static int focusable(const struct xz_shell_model *m, const struct xz_shell_info_track *t, int state, enum xz_shell_info_field out[FOCUS_MAX]) {
  int n=0;
  if(state==0)return 0;
- for(int i=0;i<FOCUS_MAX;i++){
+ for(int i=0;i<FOCUS_FIELDS;i++){
   enum xz_shell_info_field f=focus_order[i];
   if(f==XZ_SHELL_I_RATING?rating_editable(t):is_link(m,t,f))out[n++]=f;
  }
@@ -382,6 +413,7 @@ static void info_render(const struct xz_shell *u, const struct xz_shell_model *m
  int count=info_focusable(m,t,state,list,tab),focus=focused(u,list,count);
  artwork(c,t,xz_shell_info_rect(XZ_SHELL_INFO_R_ARTWORK,0));
  render_left(c,t,focus);
+ if(unload_shown(m,tab))render_unload(u,m,c,tab_deck(tab),focus==FOCUS_UNLOAD);
  /* title, up to two lines */
  struct xz_shell_rect r=xz_shell_info_rect(XZ_SHELL_INFO_R_TITLE,0);
  const char *title=text_of(t,XZ_SHELL_I_TITLE,t->title);
@@ -430,6 +462,8 @@ static size_t info_input(struct xz_shell *u, const struct xz_shell_model *m, con
  if(v->cursor<0||v->cursor>count)v->cursor=0;
  switch(e->kind){
  case XZ_SHELL_TOUCH_DOWN:{
+  if(unload_shown(m,tab)&&sh_inside(xz_shell_info_rect(XZ_SHELL_INFO_R_UNLOAD,0),e->x,e->y))return unload_press(u,m,tab_deck(tab),out);
+  u->unload.deck=0;
   int order[TABS_MAX],tabs=tab_order(m,im,order);
   for(int i=0;i<tabs;i++)if(sh_inside(xz_shell_info_rect(XZ_SHELL_INFO_R_TAB,i),e->x,e->y)){v->focus=order[i];v->cursor=0;return 0;}
   for(int d=0;d<sh_deck_count(m);d++)if(sh_inside(si_strip_rect(m,d),e->x,e->y)){v->focus=d+1;v->cursor=0;return 0;}
@@ -446,6 +480,7 @@ static size_t info_input(struct xz_shell *u, const struct xz_shell_model *m, con
   return 0;
  }
  case XZ_SHELL_ENCODER_TURN:{
+  u->unload.deck=0;
   if(!count)return 0;
   int cursor=v->cursor+e->delta;
   v->cursor=cursor<1?1:cursor>count?count:cursor;
@@ -453,11 +488,14 @@ static size_t info_input(struct xz_shell *u, const struct xz_shell_model *m, con
  }
  case XZ_SHELL_ENCODER_PUSH:
   if(v->cursor<1)return 0;
+  if((int)list[v->cursor-1]==FOCUS_UNLOAD)return unload_press(u,m,tab_deck(tab),out);
   return confirm(u,m,t,tab_deck(tab),list[v->cursor-1],-1,out);
  default:return 0;
  }
 }
 static int info_focusable(const struct xz_shell_model *m, const struct xz_shell_info_track *t, int state, enum xz_shell_info_field *list, int tab) {
- return tab>=TAB_LINKED?0:focusable(m,t,state,list);
+ int n=tab>=TAB_LINKED?0:focusable(m,t,state,list);
+ if(state!=0&&unload_shown(m,tab))list[n++]=(enum xz_shell_info_field)FOCUS_UNLOAD;
+ return n;
 }
 const struct sh_screen xz_shell_info_screen={info_render,info_input};

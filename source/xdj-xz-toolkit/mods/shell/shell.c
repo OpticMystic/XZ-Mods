@@ -452,6 +452,8 @@ size_t sh_back(struct xz_shell *u, const struct xz_shell_model *m, struct xz_she
 }
 size_t xz_shell_input(struct xz_shell *u, const struct xz_shell_model *m, const struct xz_shell_event *e, struct xz_shell_action out[XZ_SHELL_ACTIONS]) {
  if(!u||!m||!e||!out)return 0;
+ /* A key, or a touch in the header, between the two taps of INFO's UNLOAD: the first one is forgotten. */
+ if(e->kind==XZ_SHELL_KEY||(e->kind==XZ_SHELL_TOUCH_DOWN&&e->y<XZ_SHELL_HEADER_HIT_H))u->unload.deck=0;
  /* A pending browse LOAD consumes its own physical/encoder/touch choice before
   * global navigation. State is per shell so press-time copy probes are inert. */
  if(sh_browse_load_pending(u)){

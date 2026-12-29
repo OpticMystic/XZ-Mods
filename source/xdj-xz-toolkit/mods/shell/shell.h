@@ -319,6 +319,9 @@ struct xz_shell_deck {
  /* The track's rekordbox phrases (phrase.h): PLAY draws them as a bar along the foot of the overview, placed with
     grid. NULL or 0: no bar, and the overview keeps its full height. */
  const struct xz_phrase *phrases; uint32_t phrase_count;
+ /* DECK 3/4, INFO's UNLOAD button: enum xz_extra_unload (extra_decks.h), 0 = it can go now, else why not. load_revision
+    names the track: the button's second tap unloads that one and no other. */
+ int unload; uint32_t load_revision;
 };
 
 /* Actions the runtime can execute. A missing bit hides or disables the control. */
@@ -550,6 +553,8 @@ enum xz_shell_action_kind {
  XZ_SHELL_ACT_ROUTE_RESCAN, /* connector wake only */
  XZ_SHELL_ACT_EJECT,       /* id = a hub drive's slot + 1 (shell_source.h): the runtime ejects that stick alone */
  XZ_SHELL_ACT_BROWSE_PREVIEW, /* value 0 hidden/collapsed, 1 shown; queued settings edit */
+ XZ_SHELL_ACT_UNLOAD,      /* deck 2 or 3 (INFO's UNLOAD): value 1 empties it, if id is still its load_revision; 0: the
+                              button is dim, the runtime says why */
  XZ_SHELL_ACT_ABLETON_LINK  /* PLAY's ABLETON LINK control: value 1 enabled, 0 disabled. The runtime runs MODS >
                                CONNECT > NETWORK's own ABLETON LINK action (setting, runtime and save alike) */
 };
@@ -565,6 +570,7 @@ enum xz_shell_grid_op { XZ_SHELL_GRID_RESET, XZ_SHELL_GRID_SNAP_TO_CUE, XZ_SHELL
 #define XZ_SHELL_HAND_OFF_MENU (-1)
 struct xz_shell_action { enum xz_shell_action_kind kind; int deck; int32_t value; int id; };
 
+#define XZ_SHELL_UNLOAD_ARMED_MS 5000
 struct xz_shell_view { enum xz_shell_screen screen; int cursor, scroll, focus; };
 enum xz_shell_popup_kind { XZ_SHELL_POPUP_NONE, XZ_SHELL_POPUP_RECENT };
 struct xz_shell_popup { enum xz_shell_popup_kind kind; int value; };
@@ -683,6 +689,9 @@ struct xz_shell {
  /* 4 DECKS' stem panel (xz_shell_stem_panel): the deck picked with a D1-D4 tab, plus one (0: none), and the active
     deck then. The panel shows the active deck; a picked one instead, until another deck becomes the active one. */
  struct { int deck, active; } stem_tab;
+ /* INFO's UNLOAD after its first tap: the deck plus one (0: none), the track it was tapped for and when. It asks again
+    after XZ_SHELL_UNLOAD_ARMED_MS, for another track, or once anything else was pressed (shell_info.c). */
+ struct { int deck; uint32_t revision, at_ms; } unload;
  /* Looking ahead (shell_deck_extras.h): an overview touch that may not search (XZ_SHELL_TOUCH_OVERVIEW, down_deck)
     shows the lane at ms until it is released. Drawing only: no action is sent. on: 1 while it lasts. */
  struct { int on; int32_t ms, total_ms; uint32_t at; } look;

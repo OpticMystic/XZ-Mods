@@ -3902,6 +3902,11 @@ static void execute_locked(const struct xz_shell_action *out, size_t n, uint32_t
     notice_locked(now,text);
    }else if(a->kind==XZ_SHELL_ACT_SEEK&&route==XZ_SHRT_EXTRA_INPUT){
     snprintf(text,sizeof text,"DECK %d CANNOT SEARCH NOW",a->deck+1);notice_locked(now,text);
+   }else if(a->kind==XZ_SHELL_ACT_UNLOAD){
+    /* What the player says when it does it, or refuses it on its own turn, comes back as its notice. */
+    if(model.deck[a->deck].unload)snprintf(text,sizeof text,"%s",xz_extra_unload_text(a->deck-XZ_EXTRA_FIRST_DECK,(enum xz_extra_unload)model.deck[a->deck].unload));
+    else snprintf(text,sizeof text,"DECK %d CANNOT UNLOAD NOW",a->deck+1);
+    notice_locked(now,text);
    }
    continue;
   }

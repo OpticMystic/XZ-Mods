@@ -313,6 +313,18 @@ int main(int argc, char **argv) {
  publish_notice_locked();
  assert(model.notice && !strcmp(model.notice, "LOAD LOCK: DECK 3 IS PLAYING"));
 
+ /* A tap on INFO's dim UNLOAD says why; the player is not asked. */
+ model.deck[2].held_playing = 0;
+ for (int why = XZ_EXTRA_UNLOAD_EMPTY; why <= XZ_EXTRA_UNLOAD_REV; why++) for (int d = 2; d < 4; d++) {
+  struct xz_shell_action unload = {.kind = XZ_SHELL_ACT_UNLOAD, .deck = d, .value = 0, .id = 5};
+  model.deck[d].unload = why; notice_text[0] = 0; notice_pending = 0;
+  execute_locked(&unload, 1, 1300); publish_notice_locked();
+  assert(model.notice && !strcmp(model.notice, xz_extra_unload_text(d - 2, (enum xz_extra_unload)why)));
+  unload.value = 1; notice_text[0] = 0; notice_pending = 0;
+  execute_locked(&unload, 1, 1400); publish_notice_locked();
+  assert(model.notice && !strcmp(model.notice, xz_extra_unload_text(d - 2, (enum xz_extra_unload)why)));
+ }
+
  usb[0].lib = NULL;
  usb[2].lib = NULL;
  xz_shlib_free(real_lib);

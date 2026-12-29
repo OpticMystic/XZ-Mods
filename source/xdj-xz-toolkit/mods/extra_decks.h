@@ -173,7 +173,27 @@ struct xz_extra_deck {
  uint32_t track_id;                   /* rekordbox id of the loaded track in its stick's export, set with source; 0 empty */
  int cue_play;                        /* CUE held at the cue point: plays until CUE is released (Cue Sampler) */
  const struct xz_phrase *phrases; uint32_t phrase_count; /* rekordbox phrases; the pointer as grid's: held snapshots only */
+ int unload;                          /* enum xz_extra_unload: what XZ_EXTRA_IN_UNLOAD would answer now */
 };
+/* UNLOAD (XZ_EXTRA_IN_UNLOAD) empties a deck that stands still. One rule, the deck worker's (extra_player.c
+   unload_refusal): the button draws it, and the press is checked against it again when its turn comes. LOAD LOCK has no
+   part in it: it keeps a new track off a playing deck, and a playing deck is not unloaded in any case. */
+enum xz_extra_unload {
+ XZ_EXTRA_UNLOAD_READY, XZ_EXTRA_UNLOAD_EMPTY, XZ_EXTRA_UNLOAD_LOADING, XZ_EXTRA_UNLOAD_PLAYING, XZ_EXTRA_UNLOAD_HELD,
+ XZ_EXTRA_UNLOAD_SLIP, XZ_EXTRA_UNLOAD_REV, XZ_EXTRA_UNLOAD_CHANGED /* another track than the one it was pressed for */
+};
+/* The notice for a refused press; deck 0 = DECK 3. READY: what a done one says. */
+static inline const char *xz_extra_unload_text(int deck,enum xz_extra_unload why){
+ static const char *const text[8][XZ_EXTRA_DECKS]={
+  {"DECK 3 UNLOADED","DECK 4 UNLOADED"},{"NO TRACK ON DECK 3","NO TRACK ON DECK 4"},
+  {"UNLOAD: WAIT, DECK 3 IS LOADING","UNLOAD: WAIT, DECK 4 IS LOADING"},
+  {"UNLOAD: PAUSE DECK 3 FIRST","UNLOAD: PAUSE DECK 4 FIRST"},
+  {"UNLOAD: LET GO OF DECK 3'S JOG FIRST","UNLOAD: LET GO OF DECK 4'S JOG FIRST"},
+  {"UNLOAD: TURN SLIP OFF ON DECK 3 FIRST","UNLOAD: TURN SLIP OFF ON DECK 4 FIRST"},
+  {"UNLOAD: TURN REV OFF ON DECK 3 FIRST","UNLOAD: TURN REV OFF ON DECK 4 FIRST"},
+  {"DECK 3 HAS ANOTHER TRACK NOW: NOT UNLOADED","DECK 4 HAS ANOTHER TRACK NOW: NOT UNLOADED"}};
+ return text[(unsigned)why<8u?why:XZ_EXTRA_UNLOAD_EMPTY][deck&1];
+}
 /* 1 while the deck is in its Emergency Loop (EXTRA_DECKS.md): the track's last four beats again and again from memory,
    playing or paused, until a LOAD replaces them. */
 static inline int xz_extra_emergency(const struct xz_extra_deck *d){
@@ -323,6 +343,7 @@ enum xz_extra_input {
     size, 0..7 = 1/4..32 beats) and what a BEAT JUMP pad does once its size is resolved (beats, signed),
     without changing the deck's pad mode. Presses only; no release is owed. */
  XZ_EXTRA_IN_BEAT_LOOP, XZ_EXTRA_IN_BEAT_JUMP,
+ XZ_EXTRA_IN_UNLOAD,                /* empty the deck, as at start-up; unload_revision names the track. A press only */
  XZ_EXTRA_INPUT_COUNT
 };
 #define XZ_EXTRA_TEMPO_SPAN 10000  /* tempo position at either end of the fader */
@@ -349,6 +370,7 @@ struct xz_extra_deck_event {
            struct xz_extra_order *order; uint32_t order_index; } load;
   int32_t seek_ms;
   int32_t beats;                    /* BEAT_JUMP: signed beats */
+  uint32_t unload_revision;         /* UNLOAD: timeline.load_revision of the track to unload; 0 whatever is loaded */
   struct xz_key_command key;
  };
 };

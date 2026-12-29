@@ -1,5 +1,6 @@
 /* Renders the four-deck view to PPM files in argv[1]. Host only. */
 #include "four_deck_fixtures.h"
+#include "../extra_decks.h"
 #include "browse_fixtures.h"
 #include "settings_fixtures.h"
 #include "utility_sections.h"
@@ -164,6 +165,22 @@ int main(int argc, char **argv) {
  fxi_artwork(art);fxi_info_full(&im,art);fxi_source_full(&sm);
  m.info=&im;m.source=&sm;m.capabilities|=XZ_SHELL_CAP_SOURCE;
  open_screen(&u,&m,XZ_SHELL_KEY_INFO);shot(&u,&m,"info-4deck");
+ /* UNLOAD on the tabs of decks 3 and 4: deck 3 is cued, deck 4 plays. */
+ {
+  struct xz_shell_info_track row={0};
+  row.known=XZ_SHELL_KNOWN(XZ_SHELL_I_ALBUM)|XZ_SHELL_KNOWN(XZ_SHELL_I_GENRE)|XZ_SHELL_KNOWN(XZ_SHELL_I_BITRATE)|XZ_SHELL_KNOWN(XZ_SHELL_I_RATING)|
+   XZ_SHELL_KNOWN(XZ_SHELL_I_DATE_ADDED)|XZ_SHELL_KNOWN(XZ_SHELL_I_COMMENT);
+  row.album="Coastline";row.genre="Melodic Techno";row.bitrate_kbps=320;row.rating=3;row.date_added="2026-09-14";row.comment="Long outro";
+  for(int d=2;d<4;d++){xz_shell_info_player(&im.deck[d],&m.deck[d]);xz_shell_info_library(&im.deck[d],&row);im.deck[d].artwork=art;im.deck[d].artwork_side=FXI_ART_SIDE;im.deck[d].known|=XZ_SHELL_KNOWN(XZ_SHELL_I_ARTWORK);}
+  m.deck[3].unload=XZ_EXTRA_UNLOAD_PLAYING;
+  open_screen(&u,&m,XZ_SHELL_KEY_INFO);u.stack[1].focus=3;shot(&u,&m,"info-4deck-unload");
+  struct xz_shell_rect b3=xz_shell_info_rect(XZ_SHELL_INFO_R_UNLOAD,0);
+  xz_shell_input(&u,&m,&(struct xz_shell_event){XZ_SHELL_TOUCH_DOWN,b3.x+b3.w/2,b3.y+b3.h/2,0,0,-1},out);
+  xz_shell_input(&u,&m,&(struct xz_shell_event){XZ_SHELL_TOUCH_UP,b3.x+b3.w/2,b3.y+b3.h/2,0,0,-1},out);
+  shot(&u,&m,"info-4deck-unload-now");
+  open_screen(&u,&m,XZ_SHELL_KEY_INFO);u.stack[1].focus=4;
+  m.notice=xz_extra_unload_text(1,XZ_EXTRA_UNLOAD_PLAYING);m.notice_at_ms=m.clock_ms;shot(&u,&m,"info-4deck-unload-playing");m.notice=NULL;m.notice_at_ms=0;
+ }
  open_screen(&u,&m,XZ_SHELL_KEY_SOURCE);shot(&u,&m,"source-4deck");
  fx_deck_unloaded(&m.deck[3],XZ_SHELL_SRC_NONE);
  open_screen(&u,&m,XZ_SHELL_KEY_BROWSE);shot(&u,&m,"browse-4deck-deck4-unloaded");
