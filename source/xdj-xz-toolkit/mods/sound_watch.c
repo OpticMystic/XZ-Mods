@@ -36,7 +36,7 @@ int xz_sound_watch_look(struct xz_sound_watch *w, const struct xz_sound_ops *ops
         if (ops->look(context, i, &state, &pointer)) return -1;
         if (state != XZ_SOUND_RUNNING) {
             w->stream[i].seen = 0;
-            prepared += state == XZ_SOUND_PREPARED || state == XZ_SOUND_SETUP;
+            prepared += state == XZ_SOUND_PREPARED || state == XZ_SOUND_SETUP || state == XZ_SOUND_OPEN;
             continue;
         }
         running++;
@@ -69,7 +69,8 @@ int xz_sound_watch_look(struct xz_sound_watch *w, const struct xz_sound_ops *ops
     for (unsigned i = 0; i < w->streams; i++) {
         int state;
         uint32_t pointer;
-        if (!ops->look(context, i, &state, &pointer) && state == XZ_SOUND_SETUP) (void)ops->renew(context, i);
+        /* OPEN: the kernel refused its parameters the last time. No linked stream can be prepared before it has them. */
+        if (!ops->look(context, i, &state, &pointer) && (state == XZ_SOUND_SETUP || state == XZ_SOUND_OPEN)) (void)ops->renew(context, i);
     }
     for (unsigned i = 0; i < w->streams; i++) {
         int state;
@@ -84,6 +85,7 @@ int xz_sound_watch_look(struct xz_sound_watch *w, const struct xz_sound_ops *ops
 #ifndef XZ_SOUND_WATCH_NO_RUNTIME
 #include "clock_compat.h"
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <sched.h>
 #include <stdlib.h>
@@ -154,7 +156,7 @@ static int renew(void *context, unsigned i)
 {
     const int file = open_stream[i].file;
     if (!open_stream[i].known) return -1; /* prepared as it is */
-    if (ioctl(file, PCM_HARDWARE_FREE)) return -1;
+    if (ioctl(file, PCM_HARDWARE_FREE) && errno != EBADFD) return -1; /* EBADFD: it has none, a renewal before this one failed */
     for (unsigned attempt = 0; attempt < 20; attempt++) { /* without them there is no sound at all */
         static const struct { unsigned range, value; } set[] = {{CHANNELS, 2}, {RATE, 44100}, {PERIOD, 64}, {PERIODS, 2}};
         struct hardware h;
