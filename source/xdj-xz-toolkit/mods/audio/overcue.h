@@ -41,6 +41,9 @@ struct xz_oc_page_source {
      * covered 30 s ahead and another live deck is short). */
     int (*hold)(void *context, uint32_t lead_ms, int building);
 };
+/* Memory for packed pieces of a stem file (xz_oc_hold): blocks of XZ_OC_HOLD_BYTES, taken and given back on the owner's worker.
+   take answers NULL when there is none now. */
+struct xz_oc_room { void *(*take)(void *context); void (*give)(void *context, void *memory); void *context; };
 struct xz_oc_file {
     FILE *file;
     const struct xz_oc_page_source *live; void *live_context; unsigned live_role; /* a live file: file is NULL */
@@ -57,7 +60,12 @@ struct xz_oc_file {
     void (*poll)(void *context); void *poll_context;
     uint32_t asked_from, asked_to; /* the owner's worker: pages the stick was asked for ahead (xz_oc_ask) */
     uint32_t stick_ms, stick_bytes; /* the owner's worker: time in the reads of pages from the file so far, and their bytes (STEM_WAIT) */
-    unsigned char *kept; uint32_t kept_count; int keep_room; /* the owner's worker: a bit per piece of the file that is kept (xz_oc_keep) */
+    /* The owner's worker (xz_oc_hold): a bit per piece of the file that is in memory, packed as on the stick; the memory, one block
+       of XZ_OC_HOLD_BYTES for every XZ_OC_HOLD_PIECES pieces, or NULL; a bit per page that was decoded from it and had the right
+       SHA-256; keep_room: more of it is wanted, so pages read meanwhile stay in the kernel's cache; from_hold: the page just
+       looked at came from that memory. */
+    unsigned char *kept; uint32_t kept_count; int keep_room;
+    void **held_at; unsigned char *proven; struct xz_oc_room room; int from_hold;
     unsigned char *arena; size_t arena_used; /* the FLAC decoder's working area, reused for every page */
     struct xz_ram_file_pin ram;
 };
@@ -143,13 +151,21 @@ int xz_oc_read(struct xz_oc_file *, int64_t first, size_t frames, int16_t *stere
 #define XZ_OC_ASK_PAGES 8u
 void xz_oc_ask(struct xz_oc_file *, int64_t first, size_t frames);
 static inline void xz_oc_ask_over(struct xz_oc_file *f) { f->asked_from = f->asked_to = 0; }
-/* The owner's worker: keeps the file, compressed, in the kernel's cache around the page of `frame`, at most `most` pieces of
- * XZ_OC_KEEP_PIECE bytes (one command of the stick's driver): what comes next first, a third as far behind. One step a call, and
- * it waits for the stick once at most, and only with `read`; without it, pages that are read anyway stay: 0 nothing to do; 1 what was too much was given back; 2 one was read; -1 it cannot be read.
- * The kernel may drop the pages when it needs the memory; they are read again then, like any other. */
+/* The owner's worker: holds the file in memory, packed as it is on the stick, around the page of `frame`: at most `most` blocks
+ * of XZ_OC_HOLD_BYTES from `room`, the block of that page first, then what comes next, a third as far behind. A page whose
+ * bytes are all held is read from there and never from the stick; the first time, its SHA-256 is checked whatever the hurry
+ * (once: a page that is wrong there is given back and read from the stick). The file is read in pieces of XZ_OC_KEEP_PIECE
+ * bytes (one command of the stick's driver). One step a call, and it waits for the stick once at most, and only with `read`:
+ * 0 nothing to do; 1 blocks that are not wanted any more were given back; 2 a piece was read; 3 the room has no block now;
+ * -1 the piece cannot be read. Nobody takes this memory away: the owner gives it back, with `most`, or all of it. */
 #define XZ_OC_KEEP_PIECE 122880u
-int xz_oc_keep(struct xz_oc_file *, int64_t frame, uint32_t most, int read);
-void xz_oc_keep_over(struct xz_oc_file *); /* gives all of it back; closing the file does */
+#define XZ_OC_HOLD_BYTES (6u * 1024u * 1024u)
+#define XZ_OC_HOLD_PIECES (XZ_OC_HOLD_BYTES / XZ_OC_KEEP_PIECE)
+int xz_oc_hold(struct xz_oc_file *, const struct xz_oc_room *, int64_t frame, uint32_t most, int read);
+void xz_oc_hold_over(struct xz_oc_file *); /* gives all of it back; closing the file does */
+uint32_t xz_oc_hold_need(const struct xz_oc_file *); /* blocks the whole file takes */
+uint32_t xz_oc_hold_have(const struct xz_oc_file *); /* blocks it has */
+int xz_oc_hold_whole(const struct xz_oc_file *);     /* every piece of it is in memory */
 /* A live bundle: the four files of a track as a provider describes them (live_stems.h). Role 0 drums,
  * 1 harmonics, 2 vocal, 3 full mix. codec 1 zlib pages, 3 FLAC pages at 96 kHz, 4 FLAC pages at 44.1 kHz. */
 struct xz_oc_live {

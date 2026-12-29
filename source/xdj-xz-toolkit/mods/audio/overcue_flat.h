@@ -123,6 +123,7 @@ struct xz_oc_flat {
     int modest;                 /* worker only: somebody else needs the stick: what lies ahead of the playhead, and no more */
     unsigned wish;              /* worker only: segments the playhead and the anchors need (xz_oc_flat_anchored) */
     uint32_t moves;             /* worker only: frames the playhead moves on while a chunk is built (xz_oc_flat_aim); 0 it stands */
+    unsigned lend;              /* worker only: extents of the grant that hold packed stems instead of segments (the stream's keep_ahead) */
 };
 
 static inline double xz_oc_flat_bessel(double x) {
@@ -292,6 +293,11 @@ static inline int xz_oc_flat_plays(unsigned ready, const struct xz_oc_need *need
     return (need->sum && (ready & need->sum) == need->sum) || (need->minus && (ready & need->minus) == need->minus && !(ready >> 4 & need->below));
 }
 static inline int xz_oc_flat_done(const struct xz_oc_flat *f, uint32_t c) { return (f->ready[c] & f->all) == f->all; }
+/* Worker: the extents its segments may hold: the pool's grant less what the stream uses of it for packed stems. */
+static inline unsigned xz_oc_flat_grant(const struct xz_oc_flat *f) {
+    const unsigned grant = xz_stem_pool_grant(f->holder);
+    return grant > f->lend ? grant - f->lend : 0u;
+}
 /* Worker: a single of the chunk is written. */
 static inline void xz_oc_flat_mark(struct xz_oc_flat *f, uint32_t chunk, unsigned single) {
     const uint8_t now = (uint8_t)(f->ready[chunk] | 1u << single | (f->marred ? 16u << single : 0u));
@@ -509,7 +515,7 @@ static inline void xz_oc_flat_slide_limit(struct xz_oc_flat *f, unsigned grant, 
  * stands back for may be waiting for just that. The playhead's segment and the next stay (a grant is 2 at least); a smaller one is
  * the pass's own matter (keep_near above). Returns the segments given back. */
 static inline unsigned xz_oc_flat_shed(struct xz_oc_flat *f, int64_t near, int reverse) {
-    const unsigned grant = xz_stem_pool_grant(f->holder);
+    const unsigned grant = xz_oc_flat_grant(f);
     unsigned given = 0;
     if ((grant < XZ_OC_FLAT_MIN_GRANT && grant < f->segments) || __atomic_load_n(&f->held, __ATOMIC_RELAXED) <= grant) return 0;
     xz_oc_flat_rank(f, near, reverse, f->anchor, f->anchors, f->rank, f->place);
@@ -655,7 +661,7 @@ static inline int xz_oc_flat_pass_keep(struct xz_oc_flat *f, int64_t near, int r
             take_places = seg_rem < want ? 2u : 1u;
         }
     }
-    xz_oc_flat_slide_limit(f, xz_stem_pool_grant(f->holder), keep_near, take_places);
+    xz_oc_flat_slide_limit(f, xz_oc_flat_grant(f), keep_near, take_places);
     return xz_oc_flat_build_next(f, xz_oc_flat_aim(f, near, reverse), reverse);
 }
 static inline int xz_oc_flat_pass(struct xz_oc_flat *f, int64_t near, int reverse, const int32_t *anchors, unsigned count) {
