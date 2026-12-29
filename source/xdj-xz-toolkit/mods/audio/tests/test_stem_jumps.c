@@ -11,6 +11,7 @@
      ask SOURCE                       after a jump the pages of the next seconds are asked for at once, and none twice
      keep SOURCE                      the muted stem of the whole track is read ahead, and given back
      leave SOURCE                     a jump is noticed in the middle of a chunk
+     wait SOURCE                      each time a deck is heard without stems the log says where the time went
      bench SECONDS EVERY_S:deck12|deck34:TRACK...   up to four decks play and jump; how long their stems are away
                                       (STICK_MBS, 10; PAGE_MS, 12; LOAD_MBS, other use of the stick; NO_ASK=1; MEMORY_MIB, for `keep`; SKIP_S; CALM_S) */
 #ifdef NDEBUG
@@ -27,6 +28,13 @@ static char keep_off_file[300] = "/nonexistent";
 #include <sys/stat.h>
 #include <stdio.h>
 #include <unistd.h>
+/* The log: the lines that say where a wait went. */
+static pthread_mutex_t said_lock = PTHREAD_MUTEX_INITIALIZER;
+static char said[8][240]; static unsigned saids;
+void xz_log(const char *text) {
+    if (strncmp(text, "STEM_WAIT:", 10)) return;
+    pthread_mutex_lock(&said_lock); if (saids < 8) snprintf(said[saids], sizeof said[0], "%s", text); saids++; pthread_mutex_unlock(&said_lock);
+}
 static double now_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec + (double)t.tv_nsec / 1e9; }
 static void rest(double s) { if (s <= 0) return; struct timespec d = {(time_t)s, (long)((s - floor(s)) * 1e9)}; nanosleep(&d, NULL); }
 
@@ -556,6 +564,51 @@ static void leave(const char *source) {
     puts("PASS a worker that builds elsewhere notices a jump at the next stem");
 }
 
+/* ---- wait ---- */
+static long field(const char *line, const char *name, int base) {
+    char key[40]; snprintf(key, sizeof key, " %s=", name); const char *at = strstr(line, key);
+    if (!at) { fprintf(stderr, "no %s in: %s\n", name, line); abort(); }
+    return strtol(at + strlen(key), NULL, base);
+}
+/* A deck of 1/2, then one of 3/4, plays with VOCAL muted and jumps to a part that is not built, over a slow stick: one line, and
+   its parts add up to what was heard. Then the same jump with every stem at 100 %: nothing was heard, and nothing is said. */
+static void wait_line(const char *source) {
+    static const float all[4] = {1, 1, 1, 1}; float pcm[1024];
+    for (int owned = 0; owned < 2; owned++) for (int muted = 1; muted >= 0; muted--) {
+        struct deck d = {.path = source, .owned = owned}; int64_t at = 44100 * 2; open_deck(&d); xz_oc_stream_position(d.s, (int32_t)at);
+        __atomic_store_n(&slow, 1, __ATOMIC_RELEASE);
+        double began = now_s(); uint64_t n = 0;
+#define PLAY(until) for (; !(until); n++, at += 512) { \
+            assert(now_s() - began < 120); while (now_s() - began < (double)n * 512 / 44100) rest(.001); \
+            if (muted) block(&d, at); else { memcpy(pcm, d.pcm + at * 2, sizeof pcm); xz_oc_stream_mix4_trace(d.s, pcm, 512, at, all, NULL); } }
+        PLAY(lead_ms(d.s, at) >= 3000 && n > 200);
+        pthread_mutex_lock(&said_lock); const unsigned before = saids; pthread_mutex_unlock(&said_lock);
+        struct xz_oc_status was; xz_oc_stream_status(d.s, &was);
+        at = 44100 * (70 - 10 * (owned * 2 + !muted)); assert(!lead_ms(d.s, at)); /* each to a part no deck before it has read */
+        const uint64_t jumped = n; uint64_t back = 0;
+        PLAY(lead_ms(d.s, at) && (back = back ? back : n) && n > back + 40); /* and half a second more: the worker has seen that it is over */
+        struct xz_oc_status now; xz_oc_stream_status(d.s, &now);
+        pthread_mutex_lock(&said_lock); const unsigned lines = saids - before; char line[240]; snprintf(line, sizeof line, "%s", lines ? said[before & 7u] : ""); pthread_mutex_unlock(&said_lock);
+        if (!muted) { assert(now.starve_runs == was.starve_runs && !lines); }
+        else {
+            const long heard = (long)((back - jumped) * 512 * 1000 / 44100);
+            printf("  deck %s, away %ld ms: %s\n", owned ? "3/4" : "1/2", heard, line);
+            assert(now.starve_runs > was.starve_runs && lines == 1);
+            assert(strstr(line, owned ? " deck=3/4 " : " deck=1/2 ") && strstr(line, " cause=jump "));
+            const long silent = field(line, "silent_ms", 10), seen = field(line, "seen_ms", 10), first = field(line, "first_ms", 10), stick_ms = field(line, "stick_ms", 10);
+            assert(silent > 0 && labs(silent - heard) <= 40);           /* what the audio thread counted is what the deck was away */
+            assert(seen >= 0 && seen <= silent && first > 0 && seen + first <= silent + 40);
+            assert(stick_ms > 0 && stick_ms <= first && field(line, "stick_kib", 10) > 16); /* the page came from the stick, which is slow here */
+            assert(field(line, "steps", 10) >= 1 && field(line, "total_ms", 10) >= first && field(line, "aimed_ms", 10) >= 0);
+            assert(field(line, "minus", 16) == 4 && field(line, "sum", 16) == 0xb); /* the track less VOCAL */
+            assert(strstr(line, " segment=new ") || strstr(line, " segment=held "));
+        }
+        __atomic_store_n(&slow, 0, __ATOMIC_RELEASE);
+        xz_oc_stream_close(d.s); free(d.pcm);
+    }
+#undef PLAY
+    puts("PASS a wait after a jump is one line that says where it went, and a jump that is not heard is none");
+}
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0); assert(argc > 1);
     if (getenv("STICK_MBS")) stick_mbs = atof(getenv("STICK_MBS"));
@@ -576,6 +629,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "ask")) ask(argv[2]);
     else if (!strcmp(argv[1], "leave")) leave(argv[2]);
     else if (!strcmp(argv[1], "keep")) keep(argv[2]);
+    else if (!strcmp(argv[1], "wait")) wait_line(argv[2]);
     else { assert(!strcmp(argv[1], "bench")); bench(argc, argv); }
     return 0;
 }

@@ -73,6 +73,17 @@ static void xz_oc_worker_hurry(int on){
 #endif
 }
 struct window { int64_t first; float *pcm[3]; unsigned masks; int access, valid; };
+/* Worker only: one time without stems at the playhead of a playing deck, from when the worker sees it to when it is over.
+   What the audio thread counted of it is in frames it played without the stems (starve_last_frames): no clock is read there. */
+struct stem_wait {
+    int on, jump, taken;          /* it runs; it began within a second of a jump; the playhead's segment had no memory yet */
+    uint32_t began_ms, runs_idle; /* runs_idle: starve_runs when the deck last had its stems */
+    uint32_t seen_frames;         /* frames already played without stems when the worker saw it */
+    uint32_t first_ms, stick_ms, stick_bytes, steps; /* until the first chunk was built; of that in reads; chunks built in all */
+    uint32_t stick_ms_0, stick_bytes_0;
+    int32_t aimed_frames;         /* how far ahead of the playhead the first chunk was begun (xz_oc_flat_aim) */
+    uint8_t sum, minus;
+};
 /* The deck's own audio, as the audio thread sees it, for lining the stems up: blocks of the track at their source
    positions. Without key lock the blocks follow each other. With MASTER TEMPO on, the stock time-stretcher reads the
    track in its own pattern, and a capture that began again at every block that did not continue the last one never
@@ -273,6 +284,7 @@ struct xz_oc_stream {
     uint32_t need_word; int minus_ok, lossless;
     int turn; uint32_t turn_ms; /* worker only: holds one of onair_turns; since when it waits for one */
     int out_flag; uint32_t out_ms; /* worker only: counted in onair_out; since when the playhead's part is not built */
+    struct stem_wait wait; /* worker only: where the time of that goes (STEM_WAIT) */
     int urgent_flag; /* worker only: counted in stems_urgent */
     /* Worker only: the stem that is kept in the kernel's cache (keep_ahead). */
     unsigned keep_roles; int keep_flag, keep_said, keep_rest, keep_failed; uint32_t keep_most, keep_ms;
@@ -754,6 +766,53 @@ static void shed(struct xz_oc_stream *s,int aligned){
     if(aligned&&s->flat&&!s->flat_failed&&!s->live)
         (void)xz_oc_flat_shed(s->flat,__atomic_load_n(&s->desired,__ATOMIC_ACQUIRE),__atomic_load_n(&s->reverse,__ATOMIC_RELAXED));
 }
+/* ---- where a wait goes (STEM_WAIT) ----
+   One line for each time a playing deck was heard without its stems: how long, how late the worker saw it, how long the first
+   chunk then took and how much of that was the read, whether the segment had to get memory first, how far ahead of the playhead
+   the first chunk was aimed, and which stems the mix needed. Nothing is changed by it. */
+static void wait_stick(const struct xz_oc_stream *s,uint32_t *ms,uint32_t *bytes){
+    *ms=*bytes=0;
+    for(unsigned r=0;r<XZ_OC_MAX_ROLES;r++){*ms+=s->assets.role[r].stick_ms;*bytes+=s->assets.role[r].stick_bytes;}
+}
+static void wait_begin(struct xz_oc_stream *s,uint32_t now){
+    struct stem_wait *w=&s->wait;const uint32_t idle=w->runs_idle;
+    *w=(struct stem_wait){.on=1,.began_ms=now,.runs_idle=idle};
+    w->jump=s->jump_ms&&(uint32_t)(now-s->jump_ms)<1000u;
+    if(__atomic_load_n(&s->starve_runs,__ATOMIC_RELAXED)!=idle)w->seen_frames=__atomic_load_n(&s->starve_last_frames,__ATOMIC_RELAXED);
+    wait_stick(s,&w->stick_ms_0,&w->stick_bytes_0);
+}
+/* Before a pass of the store. */
+static void wait_aim(struct xz_oc_stream *s,const struct xz_oc_flat *flat,int64_t near,int reverse){
+    struct stem_wait *w=&s->wait;
+    if(!w->on||w->steps||near<0||(uint64_t)near>=flat->frames)return;
+    w->aimed_frames=(int32_t)(xz_oc_flat_aim(flat,near,reverse)-near);
+    w->taken=!flat->seg[xz_oc_flat_segment_of(flat,near)];
+    w->sum=flat->need.sum;w->minus=flat->need.minus;
+}
+/* After a pass that built a chunk. */
+static void wait_step(struct xz_oc_stream *s){
+    struct stem_wait *w=&s->wait;
+    if(!w->on)return;
+    if(!w->steps++){
+        uint32_t ms,bytes;wait_stick(s,&ms,&bytes);
+        w->first_ms=worker_ms()-w->began_ms;w->stick_ms=ms-w->stick_ms_0;w->stick_bytes=bytes-w->stick_bytes_0;
+    }
+}
+/* The deck has its stems again, or stands, or the wait is given up. Said only when it was heard. */
+static void wait_end(struct xz_oc_stream *s,uint32_t now){
+    struct stem_wait *w=&s->wait;const uint32_t runs=__atomic_load_n(&s->starve_runs,__ATOMIC_RELAXED);
+    if(w->on&&runs!=w->runs_idle&&xz_log&&s->rate){
+        char line[240];
+        snprintf(line,sizeof line,"STEM_WAIT: deck=%s cause=%s silent_ms=%u runs=%u seen_ms=%u first_ms=%u stick_ms=%u stick_kib=%u segment=%s aimed_ms=%d steps=%u total_ms=%u minus=%x sum=%x",
+                 s->owned?"3/4":"1/2",w->jump?"jump":"ran_dry",
+                 (unsigned)((uint64_t)__atomic_load_n(&s->starve_last_frames,__ATOMIC_RELAXED)*1000u/s->rate),(unsigned)(runs-w->runs_idle),
+                 (unsigned)((uint64_t)w->seen_frames*1000u/s->rate),(unsigned)w->first_ms,(unsigned)w->stick_ms,(unsigned)((w->stick_bytes+512u)>>10),
+                 w->taken?"new":"held",(int)((int64_t)w->aimed_frames*1000/(int64_t)s->rate),(unsigned)w->steps,(unsigned)(now-w->began_ms),
+                 (unsigned)w->minus,(unsigned)w->sum);
+        xz_log(line);
+    }
+    w->on=0;w->runs_idle=runs;
+}
 /* Worker, after alignment: the store asks the pool for room, slides its bubble after the playhead, builds a chunk. */
 static int flat_service(struct xz_oc_stream *s){
     if(!s->flat_policy||s->foreign||s->flat_failed)return 0;
@@ -800,7 +859,9 @@ static int flat_service(struct xz_oc_stream *s){
        every other deck has its twelve seconds and no track loads. */
     flat->modest=!s->live&&(__atomic_load_n(&onair_short,__ATOMIC_RELAXED)>s->onair_flag||(xz_ram_track_load_busy&&xz_ram_track_load_busy()));
     s->covered=!s->live&&near>=0&&(uint64_t)near<flat->frames&&xz_oc_flat_covers_for(flat,near,1,&flat->need);
+    wait_aim(s,flat,near,reverse);
     int step=xz_oc_flat_pass_keep(flat,near,reverse,anchors,count,!s->live&&!s->owned&&held&&!windows_cover_playhead(s));
+    if(step>0)wait_step(s);
     s->flat_stepped=step>0;
     const int left=jumped_away(s);s->covered=0; /* a chunk that was left says nothing about what one costs */
     if(step>0&&!left){s->step_ms[1]=s->step_ms[0];s->step_ms[0]=worker_ms()-now;}
@@ -2154,8 +2215,8 @@ static void *stream_worker(void *context){
                    back, and so never made its store, until the other playing deck was 12 s ahead. */
                 on_air_short=on_air_critical=1;
             if(on_air_short!=s->onair_flag){__atomic_add_fetch(&onair_short,on_air_short?1:-1,__ATOMIC_RELAXED);s->onair_flag=on_air_short;}
-            if(!on_air_out)s->out_ms=0;
-            else if(!s->out_ms){s->out_ms=now?now:1u;__atomic_store_n(&any_out_ms,s->out_ms,__ATOMIC_RELAXED);}
+            if(!on_air_out){s->out_ms=0;wait_end(s,now);}
+            else if(!s->out_ms){s->out_ms=now?now:1u;__atomic_store_n(&any_out_ms,s->out_ms,__ATOMIC_RELAXED);wait_begin(s,s->out_ms);}
             else if((uint32_t)(now-s->out_ms)>=XZ_OC_ONAIR_OUT_MS)on_air_out=0;
             if(on_air_out!=s->out_flag){__atomic_add_fetch(&onair_out,on_air_out?1:-1,__ATOMIC_RELAXED);s->out_flag=on_air_out;}
             /* Kept until a second is built. Only a deck with nothing at its playhead waits for one: with half a second left

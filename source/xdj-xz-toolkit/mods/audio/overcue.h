@@ -56,6 +56,7 @@ struct xz_oc_file {
     /* The owner's worker, or NULL: called while a page is read and decoded, every few milliseconds of work. It may set hurry. */
     void (*poll)(void *context); void *poll_context;
     uint32_t asked_from, asked_to; /* the owner's worker: pages the stick was asked for ahead (xz_oc_ask) */
+    uint32_t stick_ms, stick_bytes; /* the owner's worker: time in the reads of pages from the file so far, and their bytes (STEM_WAIT) */
     unsigned char *kept; uint32_t kept_count; int keep_room; /* the owner's worker: a bit per piece of the file that is kept (xz_oc_keep) */
     unsigned char *arena; size_t arena_used; /* the FLAC decoder's working area, reused for every page */
     struct xz_ram_file_pin ram;
