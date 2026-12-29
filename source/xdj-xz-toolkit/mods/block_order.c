@@ -142,12 +142,7 @@ int xz_block_ring_place(int file)
     return -1;
 }
 #ifndef XZ_BLOCK_ORDER_NO_RUNTIME
-#include "clock_compat.h"
 #include "runtime.h"
-#include "xz_thread.h"
-#include <fcntl.h>
-#include <pthread.h>
-#include <sys/prctl.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
 #include <time.h>
@@ -173,23 +168,6 @@ static int (*library_files)(void *pcm, struct pollfd *files, unsigned room);    
 static int state, long_ring; /* state: 1 the write below is in place, -1 it cannot be; long_ring: the streams are opened with eight periods */
 static struct xz_block_ring rings[STREAMS]; /* the audio thread's; late and silent are read by the service */
 static uint32_t unmoved;                    /* the write pointer could not be moved; atomic */
-/* The first calls of a start, for the log: what the player asked and what came of it. Written by the thread that makes the
- * call, each line once; read by trace_thread later. */
-#define TRACED 20u
-struct traced { uint32_t at_ms; int32_t file, state, turn, result; uint32_t played, written, frames; };
-static struct { struct traced line[TRACED]; uint32_t lines; } traces[STREAMS + 1u]; /* the last: the calls for the periods */
-static uint32_t trace_ms(void)
-{
-    struct timespec t = {0, 0};
-    xz_clock_gettime_compat(CLOCK_MONOTONIC, &t);
-    return (uint32_t)((uint64_t)t.tv_sec * 1000u + (uint64_t)t.tv_nsec / 1000000u);
-}
-static struct traced *trace(unsigned which)
-{
-    const uint32_t n = __atomic_load_n(&traces[which].lines, __ATOMIC_RELAXED);
-    return n < TRACED ? &traces[which].line[n] : NULL;
-}
-static void traced(unsigned which) { __atomic_store_n(&traces[which].lines, traces[which].lines + 1u, __ATOMIC_RELEASE); }
 static long (*player_write)(void *pcm, const void *sound, unsigned long frames);
 static uint32_t waited, longest; /* the audio thread's; atomics */
 
@@ -203,14 +181,12 @@ static int look(void *context, uint32_t *played, uint32_t *written)
     *written = p.c.control.application;
     return 0;
 }
-static int look_at_all(int file, int *state, uint32_t *played, uint32_t *written)
+static int look_at_all(int file, uint32_t *played, uint32_t *written)
 {
     struct pointers p;
     memset(&p, 0, sizeof p);
     p.flags = POINTERS_READ_ONLY;
-    *state = -1;
     if (ioctl(file, PCM_POINTERS, &p)) return -1;
-    *state = p.s.status.state;
     if (p.s.status.state != PCM_RUNNING && p.s.status.state != PCM_PREPARED) return -1;
     *played = p.s.status.hardware;
     *written = p.c.control.application;
@@ -232,28 +208,19 @@ static long write_in_turn(void *pcm, const void *sound, unsigned long frames)
     const unsigned periods = place >= 0 ? __atomic_load_n(&known[place].periods, __ATOMIC_ACQUIRE) : 0u;
     if (periods > XZ_BLOCK_STOCK_PERIODS) {
         struct xz_block_ring *r = &rings[place];
-        struct traced *line = trace((unsigned)place);
         uint32_t played = 0, written = 0;
-        int state, turn = -1;
-        long moved = 0;
+        int turn = XZ_BLOCK_WRITE;
         if (r->periods != periods) { r->periods = periods; r->seen = r->led = 0; }
-        if (line) line->at_ms = trace_ms();
-        if (!look_at_all(file.fd, &state, &played, &written)) switch (turn = xz_block_ring_turn(r, (uint32_t)frames, played, written)) {
+        if (!look_at_all(file.fd, &played, &written)) switch (turn = xz_block_ring_turn(r, (uint32_t)frames, played, written)) {
         case XZ_BLOCK_AHEAD:
-            if ((moved = library_forward(pcm, XZ_BLOCK_LEAD * frames)) != (long)(XZ_BLOCK_LEAD * frames)) __atomic_store_n(&unmoved, unmoved + 1u, __ATOMIC_RELAXED);
+            if (library_forward(pcm, XZ_BLOCK_LEAD * frames) != (long)(XZ_BLOCK_LEAD * frames)) __atomic_store_n(&unmoved, unmoved + 1u, __ATOMIC_RELAXED);
             break;
         case XZ_BLOCK_PAST:
-            if ((moved = library_forward(pcm, frames)) != (long)frames) { __atomic_store_n(&unmoved, unmoved + 1u, __ATOMIC_RELAXED); turn = XZ_BLOCK_WRITE; }
+            if (library_forward(pcm, frames) != (long)frames) { __atomic_store_n(&unmoved, unmoved + 1u, __ATOMIC_RELAXED); turn = XZ_BLOCK_WRITE; }
             break;
         default: break;
         }
-        const long result = turn == XZ_BLOCK_PAST ? (long)frames : player_write(pcm, sound, frames);
-        if (line) {
-            line->file = file.fd; line->state = state; line->turn = turn; line->played = played; line->written = written; line->frames = (uint32_t)frames;
-            line->result = (int32_t)(turn == XZ_BLOCK_AHEAD ? moved : result);
-            traced((unsigned)place);
-        }
-        return result;
+        return turn == XZ_BLOCK_PAST ? (long)frames : player_write(pcm, sound, frames);
     }
     /* A ring of two, or one not known yet: stock's, unless the streams are being opened long and the watch has not told yet. */
     if (found && frames == XZ_BLOCK_FRAMES && (periods || !long_ring)) {
@@ -274,59 +241,16 @@ static int runtime_read(void *context, uint32_t address, void *out, size_t n)
 static int periods_of_ring(void *pcm, void *parameters, unsigned *periods, int *direction)
 {
     struct pollfd file = {-1, 0, 0};
-    struct traced *line = trace(STREAMS);
-    const unsigned asked = *periods;
-    *periods = xz_block_ring_periods(asked, 0);
+    *periods = xz_block_ring_periods(*periods, 0);
     const int result = library_periods(pcm, parameters, periods, direction);
     /* Told before the stream runs. A refused number forgets it: then it is written as stock does until the watch has looked. */
     if (library_files(pcm, &file, 1) == 1 && file.fd >= 0) (void)xz_block_ring_known(file.fd, result < 0 ? 0u : *periods);
-    if (line) {
-        line->at_ms = trace_ms(); line->file = file.fd; line->state = (int32_t)asked; line->played = *periods; line->result = result;
-        traced(STREAMS);
-    }
     return result;
-}
-/* 5 and 20 s after the player's start, whatever else has come up by then: the first calls and how the kernel has the streams. */
-static void *trace_thread(void *unused)
-{
-    static const char *const stream[] = {"pcm0p", "pcm1p", "pcm0c", "pcm1c"}, *const file[] = {"hw_params", "sw_params", "status"};
-    char line[700], text[520];
-    prctl(PR_SET_NAME, "xz-longring", 0, 0, 0);
-    for (unsigned pass = 0; pass < 2; pass++) {
-        struct timespec wait = {pass ? 15 : 5, 0};
-        while (nanosleep(&wait, &wait)) {}
-        for (unsigned i = 0, n; i < TRACED && i < (n = __atomic_load_n(&traces[STREAMS].lines, __ATOMIC_ACQUIRE)); i++) {
-            const struct traced *c = &traces[STREAMS].line[i];
-            snprintf(line, sizeof line, "LONG RING TRACE %us periods call %u: t %u ms file %d asked %d set %u result %d", pass ? 20u : 5u, i, (unsigned)c->at_ms, (int)c->file, (int)c->state, (unsigned)c->played, (int)c->result);
-            xz_log(line);
-        }
-        for (unsigned s = 0; s < STREAMS; s++) for (unsigned i = 0, n; i < TRACED && i < (n = __atomic_load_n(&traces[s].lines, __ATOMIC_ACQUIRE)); i++) {
-            const struct traced *c = &traces[s].line[i];
-            snprintf(line, sizeof line, "LONG RING TRACE %us write %u of file %d: t %u ms state %d played %u written %u frames %u turn %d result %d", pass ? 20u : 5u, i, (int)c->file, (unsigned)c->at_ms,
-                     (int)c->state, (unsigned)c->played, (unsigned)c->written, (unsigned)c->frames, (int)c->turn, (int)c->result);
-            xz_log(line);
-        }
-        for (unsigned s = 0; s < 4; s++) for (unsigned f = 0; f < 3; f++) {
-            char path[64];
-            snprintf(path, sizeof path, "/proc/asound/card0/%s/sub0/%s", stream[s], file[f]);
-            const int from = open(path, O_RDONLY | O_CLOEXEC);
-            const ssize_t n = from < 0 ? -1 : read(from, text, sizeof text - 1);
-            if (from >= 0) close(from);
-            text[n > 0 ? n : 0] = 0;
-            for (char *c = text; *c; c++) if (*c == '\n') *c = ';';
-            snprintf(line, sizeof line, "LONG RING TRACE %us %s %s: %s", pass ? 20u : 5u, stream[s], file[f], n > 0 ? text : "(not there)");
-            xz_log(line);
-        }
-        snprintf(line, sizeof line, "LONG RING TRACE %us pointer not moved %u times; now t %u ms", pass ? 20u : 5u, (unsigned)__atomic_load_n(&unmoved, __ATOMIC_RELAXED), (unsigned)trace_ms());
-        xz_log(line);
-    }
-    return unused;
 }
 int xz_block_ring_start(void)
 {
     uint32_t original;
     if (!access(XZ_BLOCK_LONG_OFF, F_OK)) return 1;
-    pthread_t thread;
     if (state || xz126_block_ring_check(runtime_read, NULL) || xz126_block_order_check(runtime_read, NULL, &original) < 0) return -1;
     /* The write first, and by the library's own address: the player has not called it yet, and the first block is the one that counts. */
     long (*const write)(void *, const void *, unsigned long) = (long (*)(void *, const void *, unsigned long))xz_block_ring_library(LIBRARY, "snd_pcm_writei", PLAYER, PLAYER_END);
@@ -336,7 +260,6 @@ int xz_block_ring_start(void)
     if (!write || !library_periods || !library_forward || !library_files) { library_files = NULL; return -1; }
     player_write = write;
     long_ring = 1;
-    if (!XZ_THREAD_CREATE(&thread, trace_thread, NULL)) pthread_detach(thread);
     __atomic_store_n((uint32_t *)(uintptr_t)IMPORT, (uint32_t)(uintptr_t)write_in_turn, __ATOMIC_SEQ_CST);
     __atomic_store_n((uint32_t *)(uintptr_t)IMPORT_PERIODS, (uint32_t)(uintptr_t)periods_of_ring, __ATOMIC_SEQ_CST);
     state = 1;
