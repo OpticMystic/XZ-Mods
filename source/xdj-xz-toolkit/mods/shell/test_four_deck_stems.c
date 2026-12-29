@@ -250,6 +250,7 @@ static void test_stem_waves(void) {
   uint32_t off=m.deck[d].caps_off;if(d)m.deck[d]=m.deck[0];
   m.deck[d].caps_off=off;m.deck[d].stems=(struct xz_shell_wave){columns,6000,(uint32_t)m.deck[d].total_ms};m.deck[d].known|=XZ_SHELL_KNOWN(XZ_SHELL_F_STEM_WAVE);
   m.deck[d].stem_muted=(uint8_t)(d&1?4:0);
+  m.deck[d].known&=~XZ_SHELL_KNOWN(XZ_SHELL_F_MASTER); /* no phase meter: the master has one row of it, the others two */
  }
  render(&u,&m,pixels);
  struct xz_shell_rect first=lane_of(&m,0);
@@ -391,11 +392,59 @@ static void test_panel_faders(void) {
  puts("PASS stem panel faders: 3 and 4 stems on all four decks slide 0-100 % and back, taps mute, the fill follows the level");
 }
 
+static void test_sw_decks_no_stems_label_beside_on_air(void) {
+ struct xz_shell u,u3;
+ struct xz_shell_model m;
+ for(int stem_count=3;stem_count<=4;stem_count++)for(int view_mode=0;view_mode<3;view_mode++)for(int hidden=0;hidden<2;hidden++){
+  xz_shell_init(&u);
+  u.display.wave_color=XZ_SHELL_WAVE_STEMS;u.display.wave_color_override=1;
+  u3=u;u3.display.wave_color=XZ_SHELL_WAVE_3BAND;
+  faders(&m,0,stem_count);
+  m.four_stems_hidden=hidden;
+  if(view_mode==1)m.wave_order=1;
+  if(view_mode==2){m.layout_preference=1+XZ_LAYOUT_TWO;m.sides_extra=3;}
+  for(int d=2;d<4;d++){
+   m.deck[d].known&=~XZ_SHELL_KNOWN(XZ_SHELL_F_STEM_WAVE);
+   m.deck[d].known|=XZ_SHELL_KNOWN(XZ_SHELL_F_ON_AIR)|XZ_SHELL_KNOWN(XZ_SHELL_F_STEM_STATE);
+   m.deck[d].on_air=1;
+   m.deck[d].stem_state=XZ_SHELL_STEMS_NONE;
+  }
+  struct xz_shell_model proj;xz_shell_play_projection(&u,&m,&proj);
+  /* Prepared & active stems on SW Decks 3/4 (F_STEM_MUTE set, no F_STEM_WAVE): must NOT draw grey "NO STEMS" beside ON AIR. */
+  render(&u,&m,pixels);render(&u3,&m,other);
+  for(int d=2;d<4;d++){
+   struct xz_shell_rect lane=xz_shell_play_rect(&proj,XZ_SHELL_R_LANE,d);
+   struct xz_shell_rect row=xz_shell_stem_row(&proj,d);
+   struct xz_shell_rect wave_band={lane.x,lane.y,lane.w,lane.h-row.h};
+   assert(same(pixels,other,wave_band));
+  }
+  /* While stems are still loading on SW Deck 3/4, "LOADING STEMS..." is still shown beside ON AIR. */
+  for(int d=2;d<4;d++)m.deck[d].stem_state=XZ_SHELL_STEMS_LOADING;
+  render(&u,&m,pixels);
+  for(int d=2;d<4;d++){
+   struct xz_shell_rect lane=xz_shell_play_rect(&proj,XZ_SHELL_R_LANE,d);
+   struct xz_shell_rect row=xz_shell_stem_row(&proj,d);
+   struct xz_shell_rect wave_band={lane.x,lane.y,lane.w,lane.h-row.h};
+   assert(!same(pixels,other,wave_band)&&count(pixels,wave_band,SH_DIM)>count(other,wave_band,SH_DIM)+20);
+  }
+  /* When SW Deck 3/4 has a track with no stems (F_STEM_MUTE cleared), "NO STEMS" is shown beside ON AIR. */
+  for(int d=2;d<4;d++){stems(&m,d,0);m.deck[d].stem_state=XZ_SHELL_STEMS_NONE;}
+  xz_shell_play_projection(&u,&m,&proj);
+  render(&u,&m,pixels);render(&u3,&m,other);
+  for(int d=2;d<4;d++){
+   struct xz_shell_rect lane=xz_shell_play_rect(&proj,XZ_SHELL_R_LANE,d);
+   assert(!same(pixels,other,lane)&&count(pixels,lane,SH_DIM)>count(other,lane,SH_DIM)+15);
+  }
+ }
+ puts("PASS SW decks 3/4 STEMS waveform: no grey NO STEMS beside ON AIR when stems are active; LOADING STEMS... and true NO STEMS preserved");
+}
+
 int main(void) {
  fx_track_build(&track,7);
  test_one_press_each();
  test_no_stems();
  test_two_decks_unchanged();
+ test_sw_decks_no_stems_label_beside_on_air();
  test_flush();
  test_stem_waves();
  test_tabs();test_tab_order();test_lane_rows();
