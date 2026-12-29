@@ -95,6 +95,9 @@ int main(void){
    assert(s->wave_lut);
    assert(s->wave_lut[0]==xz_native_wave_style_paper_at(t,268,67,536,134));
    assert(s->wave_lut[65535]==xz_native_wave_style_pixel(t,65535));
+  }else if(t==XZ_THEME_FLAGSHIP){
+   uint16_t expected[65536];xz_flagship_wave_band_maps(expected,requested_band_rgb);
+   assert(s->wave_lut&&!memcmp(s->wave_lut,expected,sizeof expected));
   }else if(t!=XZ_THEME_LCARS)assert(!s->wave_lut);
   free_snapshot(s);
  }
