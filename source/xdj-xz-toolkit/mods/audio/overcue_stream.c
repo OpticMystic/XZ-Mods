@@ -286,8 +286,8 @@ struct xz_oc_stream {
     int out_flag; uint32_t out_ms; /* worker only: counted in onair_out; since when the playhead's part is not built */
     struct stem_wait wait; /* worker only: where the time of that goes (STEM_WAIT) */
     int urgent_flag; /* worker only: counted in stems_urgent */
-    /* Worker only: the stem that is kept in the kernel's cache (keep_ahead). */
-    unsigned keep_roles; int keep_flag, keep_said, keep_rest, keep_failed; uint32_t keep_most, keep_ms;
+    /* Worker only: the stems this mix needs, and those of mixes before it, that are held in memory packed (keep_ahead). */
+    unsigned keep_roles, keep_old; int keep_said, keep_rest, keep_failed, keep_is_off, keep_holder; uint32_t keep_ms, keep_new_ms;
     int covered; /* worker only: the deck had stems at its playhead when this pass began to build (jumped_away) */
     int hurried; /* worker only: it runs on core 3 (xz_oc_worker_hurry) */
     int store_coming; /* the worker's: lined up and the store has its room, so a part that is missing will be built */
@@ -592,7 +592,8 @@ static float planned_sample(const struct window *w,const struct render_plan *p,d
 static uint32_t worker_ms(void){struct timespec t;if(xz_clock_gettime_compat(CLOCK_MONOTONIC,&t))return 0;return (uint32_t)((uint64_t)t.tv_sec*1000u+(uint64_t)t.tv_nsec/1000000u);}
 static void ram_bytes_publish(struct xz_oc_stream *s){
     const struct xz_oc_flat *flat=s->flat;size_t copy=xz_oc_assets_ram_bytes(&s->assets);
-    __atomic_store_n(&s->ram_bytes,copy+(flat?(size_t)__atomic_load_n(&flat->held,__ATOMIC_RELAXED)*XZ_STEM_EXTENT_BYTES:0),__ATOMIC_RELEASE);
+    size_t packed=0;for(unsigned r=0;r<XZ_OC_MAX_ROLES;r++)packed+=xz_oc_hold_have(&s->assets.role[r]);
+    __atomic_store_n(&s->ram_bytes,copy+((flat?(size_t)__atomic_load_n(&flat->held,__ATOMIC_RELAXED):0)+packed)*XZ_STEM_EXTENT_BYTES,__ATOMIC_RELEASE);
     __atomic_store_n(&s->stems_whole,s->flat_released||copy>0,__ATOMIC_RELAXED);
 }
 #if defined(__linux__)
@@ -762,7 +763,9 @@ static void page_poll(void *context){
     for(unsigned r=0;r<XZ_OC_MAX_ROLES;r++)s->assets.role[r].hurry=1;
 }
 /* Worker, in a pass without flat_service: the store builds nothing, and keeps nothing that another deck is waiting for. */
+static void keep_trim(struct xz_oc_stream *s);
 static void shed(struct xz_oc_stream *s,int aligned){
+    keep_trim(s);
     if(aligned&&s->flat&&!s->flat_failed&&!s->live)
         (void)xz_oc_flat_shed(s->flat,__atomic_load_n(&s->desired,__ATOMIC_ACQUIRE),__atomic_load_n(&s->reverse,__ATOMIC_RELAXED));
 }
@@ -833,6 +836,7 @@ static int flat_service(struct xz_oc_stream *s){
     }
     /* Engaged while a stem level is off unity and for two minutes after: a deck whose stems are in use is held whole
        first when its track fits. */
+    keep_trim(s);
     uint32_t released=__atomic_load_n(&s->released_ms,__ATOMIC_ACQUIRE);
     uint8_t klass=__atomic_load_n(&s->engaged,__ATOMIC_ACQUIRE)||(released&&(uint32_t)(now-released)<XZ_OC_ENGAGED_DECAY_MS)?
         XZ_STEM_ENGAGED:XZ_STEM_PRELOAD;
@@ -865,7 +869,7 @@ static int flat_service(struct xz_oc_stream *s){
     s->flat_stepped=step>0;
     const int left=jumped_away(s);s->covered=0; /* a chunk that was left says nothing about what one costs */
     if(step>0&&!left){s->step_ms[1]=s->step_ms[0];s->step_ms[0]=worker_ms()-now;}
-    unsigned grant=xz_stem_pool_grant(flat->holder);
+    unsigned grant=xz_oc_flat_grant(flat);
     if(step<0){
         /* A stem file cannot be read: nothing more can be built, so the pool gets every segment back. */
         __atomic_store_n(&s->flat_failed,1,__ATOMIC_RELAXED);
@@ -915,21 +919,26 @@ static int flat_service(struct xz_oc_stream *s){
     ram_bytes_publish(s);
     return 0;
 }
-/* ---- the whole track's muted stem in memory ----
-   What a jump to a part that is not built waits for is the stick: most of the time without stems was reads that stood behind
-   other readers and the recording. A set with one stem muted plays from that one stem (struct xz_oc_need `minus`), 4.3 MiB a
-   minute as FLAC. So the deck's worker reads that file ahead, from the playhead outward, into the kernel's own cache: a jump then
-   costs the decoding, 6 to 7 ms a page. It is nobody's memory: the player has no swap, so the kernel takes file pages back
-   when it wants room, those that were read once first, and the RAM ledger counts them as free (ram/budget.c).
+/* ---- the stems a mix needs, of the whole track, in memory ----
+   What a jump to a part that is not built waits for is the stick: the first chunk is 6 ms of decoding, and its read was 0 ms from
+   memory, 181 ms at nine in ten and 2.5 s at worst from a stick that also records (unit, 2026-12-28). The same read makes a
+   deck that only plays run dry while another deck loads. So the stem files the deck's mix is made from are held in memory,
+   packed as they are on the stick (2.5 to 6 MiB a minute each; decoded, a stem is 10): with one stem muted that one file
+   (struct xz_oc_need `minus`), with two muted or one alone the files that are heard.
+   The memory is the deck's own share of the stem pool: extents it is granted, used for packed pieces instead of segments
+   (xz_oc_flat `lend`). No other memory, address space or RAM disk is asked for, and a track that is refused its copy takes it
+   back like any extent. A deck keeps for its segments what it kept before there was any of this: XZ_OC_FLAT_FLOOR extents, or
+   what its playhead and anchors wish for when that is more; only what its grant has beyond that can be lent, and nothing
+   when the grant holds the whole track decoded. What does not fit is the part furthest from the playhead, read from the stick
+   as before.
+   A mute that changes takes nothing away: the files of the mixes before stay until this mix, or the segments, need their
+   extents (the DJ brings a mute back more often than not).
    One piece of 120 KiB at a time for all decks, then a rest as long as it took, in turn with the store's own next chunk, and
-   only while no playing deck is under 3 s, no track loads, the recording is not behind and no deck was without stems for ten seconds:
-   read on between jumps, on a slow stick, it made the very jumps slower that it is for (model: longest silence 2.0 s instead of
-   0.75). In that time the pages the store reads of that stem stay in the cache, which costs nothing.
-   Given back: at the unload, when the stick goes, for another stem, and from the far end when memory gets short. /dev/shm/xz-stem-ahead.off turns it off, within two seconds. */
+   only while no playing deck is under 3 s, no track loads, the recording is not behind and no deck was without stems for ten
+   seconds: read on between jumps, on a slow stick, it made the very jumps slower that it is for (model: longest silence 2.0 s
+   instead of 0.75). Given back: at the unload, when the stick goes, when the whole track is decoded, and at once when the
+   grant falls. /dev/shm/xz-stem-ahead.off turns it off, within two seconds. */
 #define KEEP_LOOK_MS 2000u
-#define KEEP_RESERVE (64u<<20)  /* XZ_RAM_RESERVE: never counted as room */
-#define KEEP_LOW (16u<<20)      /* less than this over it: all goes back */
-#define KEEP_GROW (32u<<20)     /* less than this over it: no more is read */
 #ifndef KEEP_OFF
 #define KEEP_OFF "/dev/shm/xz-stem-ahead.off"
 #endif
@@ -940,68 +949,140 @@ static int keep_off(void){return !access(KEEP_OFF,F_OK);}
 static int (*xz_rec_behind)(void);
 static int keep_off(void){return 1;}
 #endif
-static int keepers; /* atomic: decks that keep a stem, or want to */
+_Static_assert(XZ_OC_HOLD_BYTES==XZ_STEM_EXTENT_BYTES,"a block of packed pieces is an extent of the pool");
 /* Atomic: a deck reads a piece. One for all decks: four of them in the stick's queue were half a megabyte in front of the first page
    of a deck that jumped, and the read-ahead made worse what it is for. */
 static int keep_reads;
 static uint32_t keep_after; /* atomic, ms: no piece before; 0 none yet */
 #define KEEP_CALM_MS 10000u
-static void keep_count(struct xz_oc_stream *s,int on){
-    if(on!=s->keep_flag){__atomic_add_fetch(&keepers,on?1:-1,__ATOMIC_RELAXED);s->keep_flag=on;}
+#ifndef KEEP_SETTLE_MS
+#define KEEP_SETTLE_MS 5000u
+#endif
+/* Segments a deck has before a packed stem gets an extent. A test may lower it to see both with a short track. */
+static unsigned keep_least=XZ_OC_FLAT_FLOOR;
+/* Extents of this grant that packed stems may have, for a store that wishes for `wish` segments of `segments` (pure). */
+static unsigned keep_room_of(unsigned grant,unsigned wish,unsigned segments){
+    const unsigned least=wish>keep_least?wish:keep_least;
+    return grant>=segments||grant<=least?0u:grant-least;
 }
-/* Pieces a deck may keep when `free` bytes are there for all, and it has `have`. */
-static uint32_t keep_share(uint64_t free,int decks,uint32_t have){
-    if(free<(uint64_t)KEEP_RESERVE+KEEP_LOW)return 0;
-    const uint64_t over=free-KEEP_RESERVE;
-    const uint32_t share=(uint32_t)(over/(unsigned)(decks>0?decks:1)/XZ_OC_KEEP_PIECE);
-    return over<KEEP_GROW&&share>have?have:share;
+static unsigned keep_most(const struct xz_oc_flat *flat){return keep_room_of(xz_stem_pool_grant(flat->holder),flat->wish,flat->segments);}
+static unsigned keep_blocks(const struct xz_oc_stream *s){
+    unsigned n=0;
+    for(unsigned r=0;r<XZ_OC_MAX_ROLES;r++)n+=xz_oc_hold_have(&s->assets.role[r]);
+    return n;
+}
+static void *keep_take(void *context){
+    struct xz_oc_stream *s=context;const struct xz_oc_flat *flat=s->flat;
+    if(!flat||flat->holder<0||keep_blocks(s)>=flat->lend)return NULL; /* the segments have made room for as many as that */
+    s->keep_holder=flat->holder;
+    return xz_stem_pool_take(flat->holder);
+}
+static void keep_give(void *context,void *memory){
+    struct xz_oc_stream *s=context;
+    xz_stem_pool_give(s->keep_holder,memory);
 }
 static void keep_end(struct xz_oc_stream *s){
-    for(unsigned r=0;r<XZ_OC_MAX_ROLES;r++)xz_oc_keep_over(&s->assets.role[r]);
-    keep_count(s,0);s->keep_roles=0;s->keep_most=0;s->keep_ms=0;
+    for(unsigned r=0;r<XZ_OC_MAX_ROLES;r++)xz_oc_hold_over(&s->assets.role[r]);
+    s->keep_roles=s->keep_old=0;s->keep_ms=0;
+    if(s->flat)s->flat->lend=0;
+}
+/* Worker, each pass of the store and when it stands back: what the grant no longer has room for goes back now, the files of
+   earlier mixes first and of each its far end. No stick. */
+static void keep_trim(struct xz_oc_stream *s){
+    struct xz_oc_flat *flat=s->flat;
+    if(!flat||s->live)return;
+    const unsigned most=keep_most(flat);unsigned have=keep_blocks(s);
+    if(have>most){
+        const struct xz_oc_room room={keep_take,keep_give,s};
+        const int64_t at=__atomic_load_n(&s->desired,__ATOMIC_ACQUIRE)+flat->direct_shift;
+        for(unsigned mine=0;mine<2&&have>most;mine++)for(unsigned r=0;r<XZ_OC_MAX_ROLES&&have>most;r++){
+            struct xz_oc_file *f=&s->assets.role[r];const unsigned held=xz_oc_hold_have(f);
+            if((s->keep_roles>>r&1u)!=mine||!held)continue;
+            const unsigned cut=held<have-most?held:have-most;
+            (void)xz_oc_hold(f,&room,at,held-cut,0);have-=cut;
+        }
+    }
+    if(flat->lend>most)flat->lend=most;
+}
+/* The stems a mix is made from after a jump, as bits of singles: 0 when every stem is at 100 %. */
+static unsigned keep_wanted(const struct xz_oc_flat *flat){
+    return flat->need.minus?flat->need.minus:flat->need.sum!=flat->all?flat->need.sum:0u;
 }
 /* One step. Sets keep_rest when a piece was read. */
 static void keep_ahead(struct xz_oc_stream *s){
     s->keep_rest=0;
-    const struct xz_oc_flat *flat=s->flat;
-    if(!raw_set(s)||s->live||s->files_closed||!flat||!xz_ram_available_now)return;
-    /* Every stem at 100 %, or a mix that needs the sum: what is kept stays, the DJ may bring the mute back. */
-    if(flat->need.minus&&flat->need.minus!=s->keep_roles){
-        for(unsigned r=0;r<XZ_OC_MAX_ROLES;r++)if(!(flat->need.minus>>r&1u))xz_oc_keep_over(&s->assets.role[r]);
-        s->keep_roles=flat->need.minus;s->keep_said=s->keep_failed=0;s->keep_ms=0;
+    struct xz_oc_flat *flat=s->flat;
+    if(!raw_set(s)||s->live||s->files_closed||!flat)return;
+    /* Every stem at 100 %: what is held stays, the DJ may bring the mute back. */
+    const unsigned wanted=keep_wanted(flat);
+    if(wanted&&wanted!=s->keep_roles){
+        s->keep_old=(s->keep_old|s->keep_roles)&~wanted;s->keep_roles=wanted;s->keep_said=s->keep_failed=0;s->keep_ms=0;
+        const uint32_t since=worker_ms();s->keep_new_ms=since?since:1u;
     }
     if(!s->keep_roles)return;
     if(xz_oc_flat_complete(flat)){keep_end(s);return;} /* all of it is decoded already */
-    uint32_t count=0,now=worker_ms();unsigned roles=0;
-    for(unsigned r=0;r<XZ_OC_MAX_ROLES;r++){count+=s->assets.role[r].kept_count;roles+=s->keep_roles>>r&1u;}
-    if(!s->keep_ms||(uint32_t)(now-s->keep_ms)>=KEEP_LOOK_MS){
-        s->keep_ms=now?now:1u;
-        if(keep_off()){for(unsigned r=0;r<XZ_OC_MAX_ROLES;r++)xz_oc_keep_over(&s->assets.role[r]);keep_count(s,0);s->keep_most=0;return;}
-        keep_count(s,1);
-        s->keep_most=keep_share(xz_ram_available_now(),__atomic_load_n(&keepers,__ATOMIC_RELAXED),count);
+    const uint32_t now=worker_ms();
+    /* A mix that has only just come may be gone again (mutes played in time with the music): for KEEP_SETTLE_MS nothing is read
+       for it and nothing of the mixes before is given up. */
+    const int settled=!s->keep_new_ms||(uint32_t)(now-s->keep_new_ms)>=KEEP_SETTLE_MS;
+    if(!s->keep_ms||(uint32_t)(now-s->keep_ms)>=KEEP_LOOK_MS){s->keep_ms=now?now:1u;s->keep_is_off=keep_off();}
+    if(s->keep_is_off){
+        for(unsigned r=0;r<XZ_OC_MAX_ROLES;r++)xz_oc_hold_over(&s->assets.role[r]);
+        flat->lend=0;return;
+    }
+    const struct xz_oc_room room={keep_take,keep_give,s};
+    const int64_t at=__atomic_load_n(&s->desired,__ATOMIC_ACQUIRE)+flat->direct_shift;
+    const unsigned most=keep_most(flat);unsigned need=0,roles=0,share[XZ_OC_MAX_ROLES]={0};
+    for(unsigned r=0;r<XZ_OC_MAX_ROLES;r++)if(s->keep_roles>>r&1u){need+=xz_oc_hold_need(&s->assets.role[r]);roles++;}
+    /* The files of earlier mixes keep what this one does not need. */
+    unsigned old=settled?most>need?most-need:0:most,lend=0;
+    for(unsigned r=0;r<XZ_OC_MAX_ROLES;r++){
+        struct xz_oc_file *f=&s->assets.role[r];const unsigned held=xz_oc_hold_have(f);
+        if(s->keep_roles>>r&1u||!held)continue;
+        const unsigned stay=held<old?held:old;
+        if(stay<held)(void)xz_oc_hold(f,&room,at,stay,0);
+        old-=stay;lend+=stay;
+    }
+    /* This mix's files share the rest evenly: a jump needs all of them at the same place. */
+    unsigned left=most-lend<need?most-lend:need,whole=1,count=0;
+    for(unsigned r=0,k=roles;r<XZ_OC_MAX_ROLES;r++){
+        struct xz_oc_file *f=&s->assets.role[r];
+        if(!(s->keep_roles>>r&1u))continue;
+        const unsigned all=xz_oc_hold_need(f),part=(left+k-1u)/k;
+        share[r]=all<part?all:part;left-=share[r];k--;
+        (void)xz_oc_hold(f,&room,at,share[r],0); /* what is too much goes at once, and that needs no stick */
+        whole&=xz_oc_hold_whole(f);count+=f->kept_count;
+        lend+=xz_oc_hold_have(f);
     }
     const uint32_t out=__atomic_load_n(&any_out_ms,__ATOMIC_RELAXED);
-    const int busy=s->keep_failed||!flat->need.minus||(out&&(uint32_t)(now-out)<KEEP_CALM_MS)||__atomic_load_n(&onair_critical,__ATOMIC_RELAXED)>0||xz_oc_stems_urgent()||
+    const int busy=s->keep_failed||!wanted||!settled||(out&&(uint32_t)(now-out)<KEEP_CALM_MS)||__atomic_load_n(&onair_critical,__ATOMIC_RELAXED)>0||xz_oc_stems_urgent()||
         (xz_ram_track_load_window&&xz_ram_track_load_window())||(xz_rec_behind&&xz_rec_behind());
+    /* The segments make room for one extent more only when a piece is about to go into it. */
+    flat->lend=lend+(!busy&&!whole&&lend<most?1u:0u);
+    if(busy||whole)goto said;
     const uint32_t after=__atomic_load_n(&keep_after,__ATOMIC_RELAXED);
-    if(!busy&&((after&&(int32_t)(now-after)<0)||__atomic_exchange_n(&keep_reads,1,__ATOMIC_ACQUIRE)))return;
-    const int64_t at=__atomic_load_n(&s->desired,__ATOMIC_ACQUIRE);int did=0;
-    for(unsigned r=0;r<XZ_OC_MAX_ROLES&&!did;r++){
-        if(!(s->keep_roles>>r&1u))continue;
-        did=xz_oc_keep(&s->assets.role[r],at+flat->direct_shift,s->keep_most/roles,!busy);
+    if((after&&(int32_t)(now-after)<0)||__atomic_exchange_n(&keep_reads,1,__ATOMIC_ACQUIRE))return;
+    int did=0;
+    for(unsigned r=0;r<XZ_OC_MAX_ROLES&&did<=0;r++){
+        struct xz_oc_file *f=&s->assets.role[r];
+        if(!(s->keep_roles>>r&1u)||xz_oc_hold_whole(f))continue;
+        did=xz_oc_hold(f,&room,at,share[r],1);
+        if(did==3)did=0; /* no extent yet: the store gives one up on its next pass */
+        if(did<0)break;
     }
     if(did==2){
         const uint32_t end=worker_ms(),took=end-now;
         __atomic_store_n(&keep_after,end+(took<1u?1u:took<2000u?took:2000u),__ATOMIC_RELAXED);
         s->keep_rest=1; /* and look again soon */
     }
-    if(!busy)__atomic_store_n(&keep_reads,0,__ATOMIC_RELEASE);
+    __atomic_store_n(&keep_reads,0,__ATOMIC_RELEASE);
     if(did<0)s->keep_failed=1; /* what is there stays, and no more is tried: the store's own read says what is wrong with the stick */
     if(did)return;
-    if(!s->keep_said&&count&&s->keep_most&&!busy){
+said:
+    if(!s->keep_said&&count&&!busy){
         s->keep_said=1;
-        char line[140];snprintf(line,sizeof line,"STEMS ahead: %u KiB of the muted stem are in memory, compressed; room for %u KiB",
-                                (unsigned)(count*(XZ_OC_KEEP_PIECE>>10)),(unsigned)(s->keep_most*(XZ_OC_KEEP_PIECE>>10)));
+        char line[200];snprintf(line,sizeof line,"STEMS ahead: %u KiB of the stems this mix needs are in memory, packed, %s; %u of the deck's %u extents hold them",
+                                (unsigned)(count*(XZ_OC_KEEP_PIECE>>10)),whole?"the whole track":"as much as there is room for",keep_blocks(s),xz_stem_pool_grant(flat->holder));
         if(xz_log)xz_log(line);
     }
 }
@@ -1951,6 +2032,7 @@ static int file_align_step(struct xz_oc_stream *s){
 static void flat_retire(struct xz_oc_stream *s){
     struct xz_oc_flat *flat=s->flat;
     if(!flat)return;
+    keep_end(s); /* its extents go back before the store leaves the pool */
     __atomic_store_n(&s->minus_ok,0,__ATOMIC_RELEASE);
     __atomic_store_n(&s->flat,NULL,__ATOMIC_SEQ_CST);
     struct xz_stem_want none={XZ_STEM_IDLE,0,0,0,0};xz_stem_pool_want(flat->holder,&none);
@@ -2202,7 +2284,7 @@ static void *stream_worker(void *context){
                 int to_end=lead&&(reverse?(uint64_t)desired<=lead:(uint64_t)desired+lead>=flat->frames);
                 /* What it lacks of the floor lies in a part it has no room for: it builds nothing towards it, and nobody
                    has to stand back. */
-                const int full=lead&&!to_end&&xz_oc_flat_no_room(flat,reverse?desired-(int64_t)lead-1:desired+(int64_t)lead,xz_stem_pool_grant(flat->holder));
+                const int full=lead&&!to_end&&xz_oc_flat_no_room(flat,reverse?desired-(int64_t)lead-1:desired+(int64_t)lead,xz_oc_flat_grant(flat));
                 on_air_short=!to_end&&!full&&lead<(uint64_t)s->rate*XZ_OC_ONAIR_FLOOR_S;
                 on_air_critical=!to_end&&lead<(uint64_t)s->rate*XZ_OC_ONAIR_CRITICAL_S;
                 on_air_out=!lead&&(uint64_t)desired<flat->frames;
@@ -2254,7 +2336,7 @@ static void *stream_worker(void *context){
         if(store_first&&!s->pinned&&!s->flat_failed&&!s->flat_released&&!s->flat_yielding&&
            !(xz_ram_track_load_window&&xz_ram_track_load_window())){
             const struct xz_oc_flat *uf=s->flat;
-            unsigned ugrant=uf?xz_stem_pool_grant(uf->holder):0;
+            unsigned ugrant=uf?xz_oc_flat_grant(uf):0;
             int ugranted=!uf||ugrant>=XZ_OC_FLAT_MIN_GRANT||ugrant>=uf->segments;
             if(ugranted){
                 if(cue_short)urgent=1;
@@ -2324,7 +2406,7 @@ static void *stream_worker(void *context){
         if(stand_back)shed(s,aligned);
         if(aligned&&!stand_back&&flat_service(s)<0){__atomic_store_n(&s->state,XZ_OC_ERROR,__ATOMIC_RELEASE);break;}
         const struct xz_oc_flat *flat=aligned&&!s->flat_failed&&!s->flat_yielding?s->flat:NULL;
-        unsigned flat_grant=flat?xz_stem_pool_grant(flat->holder):0;
+        unsigned flat_grant=flat?xz_oc_flat_grant(flat):0;
         int flat_granted=flat&&(s->flat_released||flat_grant>=XZ_OC_FLAT_MIN_GRANT||flat_grant>=flat->segments);
         if(s->store_coming!=flat_granted)__atomic_store_n(&s->store_coming,flat_granted,__ATOMIC_RELEASE);
         int64_t flat_desired=__atomic_load_n(&s->desired,__ATOMIC_ACQUIRE);
@@ -2546,6 +2628,7 @@ void xz_oc_stream_close(struct xz_oc_stream *s){
     for(unsigned i=0;i<4;i++)for(unsigned r=0;r<stem_count(s)-1;r++)xz_lowzone_free(s->window[i].pcm[r],WINDOW*2*sizeof(float));
 #endif
     }
+    keep_end(s);
     xz_oc_flat_destroy(s->flat);xz_oc_flat_destroy(s->retired);file_close(s);
     xz_oc_close(&s->assets);xz_foreign_close(s->foreign);
     if(s->live&&s->live_source->release)s->live_source->release(s->live_context);

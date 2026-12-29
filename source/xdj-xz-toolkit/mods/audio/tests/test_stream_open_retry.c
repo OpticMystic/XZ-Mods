@@ -27,8 +27,11 @@ static int16_t reference_sample(int64_t n,unsigned c){uint32_t x=(uint32_t)n*265
 float xz_oc_mix_gain(const struct xz_oc_assets *a,unsigned m){(void)a;(void)m;return 1;}
 static uint64_t single_frames_read;
 static int test_hold_loop,test_loop_parked;
-int xz_oc_keep(struct xz_oc_file *f, int64_t frame, uint32_t most, int read) { (void)f; (void)frame; (void)most; (void)read; return 0; }
-void xz_oc_keep_over(struct xz_oc_file *f) { (void)f; }
+int xz_oc_hold(struct xz_oc_file *f, const struct xz_oc_room *room, int64_t frame, uint32_t most, int read) { (void)f; (void)room; (void)frame; (void)most; (void)read; return 0; }
+void xz_oc_hold_over(struct xz_oc_file *f) { (void)f; }
+uint32_t xz_oc_hold_need(const struct xz_oc_file *f) { (void)f; return 0; }
+uint32_t xz_oc_hold_have(const struct xz_oc_file *f) { (void)f; return 0; }
+int xz_oc_hold_whole(const struct xz_oc_file *f) { (void)f; return 0; }
 struct xz_oc_file *xz_oc_mix_file(struct xz_oc_assets *a,unsigned m){assert(m==1||m==2);return &a->role[m==1?0:1];}
 /* Drums and harmonics each carry half of the selected mix. */
 void xz_oc_ask(struct xz_oc_file *f,int64_t first,size_t n){(void)f;(void)first;(void)n;}

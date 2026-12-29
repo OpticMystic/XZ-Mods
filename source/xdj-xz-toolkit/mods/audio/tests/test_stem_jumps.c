@@ -9,7 +9,8 @@
      cues SOURCE                      a jump to any hot cue finds its first seconds built, on decks 1/2 and 3/4
      modest SOURCE                    the cues wait while another playing deck is short, or a track loads
      ask SOURCE                       after a jump the pages of the next seconds are asked for at once, and none twice
-     keep SOURCE                      the muted stem of the whole track is read ahead, and given back
+     keep SOURCE                      the stems a mix needs are held in memory, packed, in the deck's own extents, and given back
+     room                             what two and four decks are granted, and how much of it packed stems may have
      leave SOURCE                     a jump is noticed in the middle of a chunk
      wait SOURCE                      each time a deck is heard without stems the log says where the time went
      bench SECONDS EVERY_S:deck12|deck34:TRACK...   up to four decks play and jump; how long their stems are away
@@ -183,9 +184,10 @@ static void open_deck(struct deck *d) {
     if (!d->owned) xz_oc_stream_track_frames(d->s, d->frames);
     const int32_t start = 0; xz_oc_stream_anchors(d->s, &start, 1); xz_oc_stream_engaged(d->s, 1);
 }
+static const float *levels_now; /* NULL: VOCAL muted */
 static void block(struct deck *d, int64_t at) {
     static const float cut[4] = {1, 1, 0, 1}; float pcm[1024];
-    memcpy(pcm, d->pcm + at * 2, sizeof pcm); xz_oc_stream_mix4_trace(d->s, pcm, 512, at, cut, NULL);
+    memcpy(pcm, d->pcm + at * 2, sizeof pcm); xz_oc_stream_mix4_trace(d->s, pcm, 512, at, levels_now ? levels_now : cut, NULL);
 }
 /* Two decks. The first has seconds ahead and goes on building. When the second jumps, the first finishes the chunk it is
    at, and at most another until the second one's worker has finished its own and seen the jump: 8 or 9 chunks in five
@@ -486,58 +488,128 @@ static void hold_still(struct deck *d, int64_t *at, double seconds) { /* the dec
     }
     rest(began + seconds - now_s());
 }
+/* What the pool's arbiter gives two and four decks, and how much of it packed stems may have: never an extent that the segments
+   had before (the floor, or the playhead's and the anchors' wish when that is more), and none when the track fits decoded. */
+static void room(void) {
+    static const struct { const char *what; unsigned decks, minutes, anchors; unsigned grant, packed; /* of the last deck */ } row[] = {
+        {"four decks, 6 minutes, the start as only cue", 4, 6, 1, 14, 6}, {"four decks, 6 minutes, 5 hot cues", 4, 6, 6, 14, 4},
+        {"four decks, 6 minutes, 10 cues", 4, 6, 10, 14, 0},              {"four decks, 8 minutes", 4, 8, 1, 14, 6},
+        {"four decks, 4 minutes: the first fits decoded", 4, 4, 1, 9, 1}, {"two decks, 6 minutes: the first fits decoded", 2, 6, 1, 15, 7},
+        {"two decks, 8 minutes, 5 hot cues", 2, 8, 6, 28, 18},            {"two decks, 3 minutes: the tracks fit decoded", 2, 3, 1, 21, 0},
+        {"one deck, 8 minutes: fits decoded", 1, 8, 1, 54, 0}};
+    for (unsigned i = 0; i < sizeof row / sizeof *row; i++) {
+        const unsigned segments = (row[i].minutes * 60u * 44100u + 24u * XZ_OC_FLAT_CHUNK - 1u) / (24u * XZ_OC_FLAT_CHUNK), wish = 4 + row[i].anchors;
+        struct xz_stem_want want[XZ_STEM_HOLDERS] = {{0}}; uint16_t grant[XZ_STEM_HOLDERS];
+        for (unsigned k = 0; k < row[i].decks; k++) want[k] = (struct xz_stem_want){XZ_STEM_ENGAGED, (uint16_t)segments, XZ_OC_FLAT_FLOOR, k + 1, (uint16_t)(wish < XZ_OC_FLAT_WISH_MOST ? wish : XZ_OC_FLAT_WISH_MOST)};
+        xz_stem_arbitrate(want, XZ_STEM_POOL_EXTENTS, grant);
+        unsigned total = 0; printf("  %-46s", row[i].what);
+        for (unsigned k = 0; k < row[i].decks; k++) {
+            const unsigned packed = keep_room_of(grant[k], want[k].wish, segments), decoded = grant[k] - packed; total += grant[k];
+            printf("  %u+%u", decoded, packed);
+            assert(decoded >= XZ_OC_FLAT_FLOOR && decoded >= (want[k].wish < grant[k] ? want[k].wish : grant[k]) && (grant[k] < segments || !packed));
+            if (k == row[i].decks - 1) { printf("  of %u (decoded + packed; the last deck: %u s decoded, %u MiB packed)\n", segments, decoded * 24u * XZ_OC_FLAT_CHUNK / 44100u, packed * 6u); assert(grant[k] == row[i].grant && packed == row[i].packed); }
+        }
+        assert(total <= XZ_STEM_POOL_EXTENTS);
+    }
+    /* A grant that falls: a track that was refused its copy lowers the pool by eight extents. */
+    assert(keep_room_of(14, 5, 41) == 6 && keep_room_of(12, 5, 41) == 4 && keep_room_of(8, 5, 41) == 0 && keep_room_of(6, 5, 41) == 0 && keep_room_of(0, 0, 41) == 0);
+    puts("PASS packed stems take only what a deck is granted beyond its floor and its cues");
+}
+static void hold_with(struct deck *d, int64_t *at, double seconds, const float *levels) { levels_now = levels; hold_still(d, at, seconds); levels_now = NULL; }
+__attribute__((no_sanitize("thread"))) static uint32_t have_now(struct deck *d, unsigned r) { const struct xz_oc_file *f = &d->s->assets.role[r]; uint32_t n = 0; void **at = *(void **volatile *)&f->held_at; if (at) for (uint32_t e = 0; e < xz_oc_hold_need(f); e++) n += at[e] != NULL; return n; }
+__attribute__((no_sanitize("thread"))) static unsigned lend_now(struct deck *d) { return *(volatile unsigned *)&d->s->flat->lend; }
+__attribute__((no_sanitize("thread"))) static unsigned held_now(struct deck *d) { return *(volatile uint16_t *)&d->s->flat->held; }
+__attribute__((no_sanitize("thread"))) static unsigned proven_now(struct deck *d, unsigned r) { const struct xz_oc_file *f = &d->s->assets.role[r]; unsigned n = 0; const unsigned char *bits = *(unsigned char *volatile *)&f->proven; if (bits) for (uint32_t i = 0; i < f->page_count; i++) n += bits[i >> 3] >> (i & 7u) & 1u; return n; }
+static unsigned pool_held(struct deck *d) { struct xz_stem_pool_status now; xz_stem_pool_status(&now); return now.holder[d->s->flat->holder].held; }
+/* One deck with a track longer than its grant (10 of 12 extents), VOCAL muted. keep_least is 2 here: the deck's start cue
+   wishes for 5 segments, so 5 extents may hold packed stems, and a stem file is 3. */
 static void keep(const char *source) {
-    assert(!keep_share(((uint64_t)80 << 20) - 1, 1, 50) && keep_share((uint64_t)164 << 20, 1, 0) == 853 && keep_share((uint64_t)164 << 20, 4, 0) == 213);
-    assert(keep_share((uint64_t)90 << 20, 1, 50) == 50 && keep_share((uint64_t)90 << 20, 4, 300) == 55 && keep_share(UINT64_MAX, 0, 0)); /* short: no more, or less */
+    static const float no_drums[4] = {0, 1, 1, 1}, all[4] = {1, 1, 1, 1};
+    keep_least = 2;
     static struct deck d; d = (struct deck){.path = source, .owned = 1}; open_deck(&d); int64_t at = 44100 * 2; xz_oc_stream_position(d.s, (int32_t)at);
-    const unsigned mute = 2; /* block() */
+    const unsigned mute = 2, drums = 0; /* block() */
     __atomic_store_n(&slow, 1, __ATOMIC_RELEASE);
-    __atomic_store_n(&recording, 1, __ATOMIC_RELAXED); __atomic_store_n(&memory, (uint64_t)200 << 20, __ATOMIC_RELAXED);
-    hold_still(&d, &at, 5); assert(!kept_now(&d, mute));      /* the recording is behind: the stick is its own */
+    __atomic_store_n(&recording, 1, __ATOMIC_RELAXED);
+    hold_still(&d, &at, 7); assert(!kept_now(&d, mute) && !lend_now(&d));      /* the recording is behind: the stick is its own */
     __atomic_store_n(&recording, 0, __ATOMIC_RELAXED);
     const struct xz_oc_file *file = &d.s->assets.role[mute]; const struct xz_oc_page *last = file->pages + file->page_count - 1;
-    const uint32_t all = (uint32_t)((last->offset + last->compressed + XZ_OC_KEEP_PIECE - 1) / XZ_OC_KEEP_PIECE); const double began = now_s();
-    while (kept_now(&d, mute) < all) { hold_still(&d, &at, .25); assert(now_s() - began < 25); }
+    const uint32_t pieces = (uint32_t)((last->offset + last->compressed + XZ_OC_KEEP_PIECE - 1) / XZ_OC_KEEP_PIECE), blocks = xz_oc_hold_need(file); const double began = now_s();
+    assert(blocks == 3);
+    while (kept_now(&d, mute) < pieces) { hold_still(&d, &at, .25); assert(now_s() - began < 40); }
     for (unsigned r = 0; r < 4; r++) assert(r == mute || !kept_now(&d, r));
-    pthread_mutex_lock(&gate); struct cached *c = cache_of(fileno(d.s->assets.role[mute].file)); const unsigned whole = cached_pages(c), pages = c->pages; pthread_mutex_unlock(&gate);
-    printf("  %u pieces, %u of %u pages of the muted stem in the cache after %.1f s\n", all, whole, pages, now_s() - began);
-    assert(whole + 2 >= pages);
-    /* A jump to a part the store does not hold: no page of that stem waits for the stick. */
-    unsigned jumps = 0;
+    pthread_mutex_lock(&gate); struct cached *c = cache_of(fileno(d.s->assets.role[mute].file)); const unsigned in_cache = cached_pages(c), pages = c->pages; pthread_mutex_unlock(&gate);
+    hold_still(&d, &at, .5);
+    printf("  %u pieces of the muted stem in memory after %.1f s, in %u extents; %u segments decoded; %u of %u pages left in the kernel's cache\n", pieces, now_s() - began, have_now(&d, mute), held_now(&d), in_cache, pages);
+    assert(have_now(&d, mute) == blocks && lend_now(&d) == blocks && held_now(&d) == 10 - blocks && pool_held(&d) == 10 && in_cache < 40);
+    /* A jump to a part the store does not hold: no page of that stem is read from the file, and each is held to its hash once. */
+    unsigned jumps = 0; const unsigned proven_before = proven_now(&d, mute);
     for (unsigned turn = 0; turn < 3; turn++) {
         int64_t to = 44100 * 88; while (to > 0 && (lead_ms(d.s, to) || lead_ms(d.s, to - 44100) || lead_ms(d.s, to + 44100 * 2))) to -= 44100;
         if (to <= 0) break;
         pthread_mutex_lock(&gate); c->there = c->waited = 0; pthread_mutex_unlock(&gate);
         at = to; jumps++; double away = now_s(); int back = 0;
         for (unsigned n = 0; n < 200 && !back; n++) { hold_still(&d, &at, 512. / 44100); back = lead_ms(d.s, at) > 0; }
-        pthread_mutex_lock(&gate); printf("  jump %u: stems after %.0f ms, %u of its pages there, %u waited for\n", jumps, (now_s() - away) * 1000, c->there, c->waited);
-        assert(back && c->there >= 1 && !c->waited); pthread_mutex_unlock(&gate);
+        pthread_mutex_lock(&gate); printf("  jump %u: stems after %.0f ms, %u pages of the stem read from the file\n", jumps, (now_s() - away) * 1000, c->there + c->waited);
+        assert(back && !c->there && !c->waited); pthread_mutex_unlock(&gate);
         hold_still(&d, &at, 2);
     }
-    assert(jumps && kept_now(&d, mute) == all); /* played and decoded: still there */
-    __atomic_store_n(&any_out_ms, 0, __ATOMIC_RELAXED); /* as if ten seconds had passed */
-    /* Memory gets short: the far end goes back, down to the share. Then nearly none is left: all of it. */
-    __atomic_add_fetch(&keepers, 1, __ATOMIC_RELAXED); /* a second deck wants half of it */
-    __atomic_store_n(&memory, (uint64_t)(64 + 17) << 20, __ATOMIC_RELAXED); hold_still(&d, &at, 3.5);
-    const uint32_t fewer = kept_now(&d, mute); printf("  17 MiB for two decks: %u pieces\n", fewer); assert(fewer == (17u << 19) / XZ_OC_KEEP_PIECE);
-    __atomic_sub_fetch(&keepers, 1, __ATOMIC_RELAXED);
-    __atomic_store_n(&memory, (uint64_t)70 << 20, __ATOMIC_RELAXED); hold_still(&d, &at, 3.5); assert(!kept_now(&d, mute));
-    pthread_mutex_lock(&gate); const unsigned left = cached_pages(c); pthread_mutex_unlock(&gate); assert(left < 40);
+    assert(jumps && kept_now(&d, mute) == pieces && proven_now(&d, mute) > proven_before);
+    /* A byte goes wrong in memory, in a page that has not been decoded from there: the page is found out, read from the stick
+       instead, and what is heard is right (the deck has its stems; block() would starve for a damaged page of the muted stem). */
+    {
+        const struct xz_oc_file *f = &d.s->assets.role[mute]; uint32_t page = UINT32_MAX;
+        for (uint32_t i = f->page_count - 2; i > 0 && page == UINT32_MAX; i--) {
+            const int64_t frame = (int64_t)i * (XZ_OC_PAGE / 4);
+            if (!(f->proven[i >> 3] >> (i & 7u) & 1u) && !lead_ms(d.s, frame + 100) && frame + 44100 * 3 < (int64_t)d.frames) page = i;
+        }
+        assert(page != UINT32_MAX);
+        const uint64_t byte = f->pages[page].offset + f->pages[page].compressed / 2; const uint32_t piece = (uint32_t)(byte / XZ_OC_KEEP_PIECE);
+        ((unsigned char *)f->held_at[piece / XZ_OC_HOLD_PIECES])[(size_t)(piece % XZ_OC_HOLD_PIECES) * XZ_OC_KEEP_PIECE + (size_t)(byte % XZ_OC_KEEP_PIECE)] ^= 0x40;
+        pthread_mutex_lock(&gate); c->there = c->waited = 0; pthread_mutex_unlock(&gate);
+        at = (int64_t)page * (XZ_OC_PAGE / 4) + 100; int back = 0; const uint32_t before = __atomic_load_n(&d.s->damaged_count, __ATOMIC_RELAXED);
+        for (unsigned n = 0; n < 300 && !back; n++) { hold_still(&d, &at, 512. / 44100); back = lead_ms(d.s, at) > 0; }
+        pthread_mutex_lock(&gate); const unsigned read = c->there + c->waited; pthread_mutex_unlock(&gate);
+        printf("  a wrong byte in memory: the page was read from the stick (%u), %u pieces left of %u\n", read, kept_now(&d, mute), pieces);
+        assert(back && read >= 1 && kept_now(&d, mute) < pieces && __atomic_load_n(&d.s->damaged_count, __ATOMIC_RELAXED) == before);
+        __atomic_store_n(&any_out_ms, 0, __ATOMIC_RELAXED); /* as if ten seconds had passed */
+        const double again = now_s(); while (kept_now(&d, mute) < pieces) { hold_still(&d, &at, .25); assert(now_s() - again < 20); } /* and comes back */
+    }
+    /* Mutes in time with the music, VOCAL and DRUMS in turn and all stems in between: nothing is read and nothing given up. */
+    __atomic_store_n(&any_out_ms, 0, __ATOMIC_RELAXED);
+    for (unsigned turn = 0; turn < 12; turn++) hold_with(&d, &at, .3, turn % 3 == 0 ? no_drums : turn % 3 == 1 ? all : NULL);
+    assert(kept_now(&d, mute) == pieces && !kept_now(&d, drums) && have_now(&d, mute) == blocks);
+    /* DRUMS stay muted: their file comes, and VOCAL keeps what is left of the five extents, its part nearest the playhead. */
+    __atomic_store_n(&any_out_ms, 0, __ATOMIC_RELAXED);
+    const double changed = now_s();
+    while (!(have_now(&d, drums) == xz_oc_hold_need(&d.s->assets.role[drums]) && d.s->assets.role[drums].kept_count && xz_oc_hold_whole(&d.s->assets.role[drums]))) {
+        hold_with(&d, &at, .25, no_drums); __atomic_store_n(&any_out_ms, 0, __ATOMIC_RELAXED); assert(now_s() - changed < 60);
+    }
+    printf("  DRUMS muted instead: %u extents for DRUMS, %u still for VOCAL, %u segments decoded, after %.1f s\n", have_now(&d, drums), have_now(&d, mute), held_now(&d), now_s() - changed);
+    assert(have_now(&d, drums) == 3 && have_now(&d, mute) == 2 && lend_now(&d) == 5 && pool_held(&d) == 10 && held_now(&d) == 5);
+    /* Another deck takes two extents of the pool: this one's grant falls to 8, three for packed stems. The earlier mix's go. */
+    const int other = xz_stem_pool_join(); assert(other >= 0);
+    struct xz_stem_want some = {XZ_STEM_PRELOAD, 2, 0, 1u << 30, 0}; xz_stem_pool_want(other, &some);
+    hold_with(&d, &at, 1.5, no_drums);
+    printf("  the grant falls to %u: %u extents for DRUMS, %u for VOCAL, %u segments decoded\n", xz_stem_pool_grant(d.s->flat->holder), have_now(&d, drums), have_now(&d, mute), held_now(&d));
+    assert(xz_stem_pool_grant(d.s->flat->holder) == 8 && have_now(&d, drums) == 3 && !have_now(&d, mute) && held_now(&d) == 5 && pool_held(&d) == 8);
+    struct xz_stem_want none = {XZ_STEM_IDLE, 0, 0, 0, 0}; xz_stem_pool_want(other, &none); xz_stem_pool_leave(other);
     /* A piece that cannot be read: tried once, and what is there stays. */
-    __atomic_store_n(&memory, (uint64_t)200 << 20, __ATOMIC_RELAXED); hold_still(&d, &at, 3);
-    pthread_mutex_lock(&gate); pread_fails = 1; preads = 0; pthread_mutex_unlock(&gate); hold_still(&d, &at, .5);
-    const uint32_t some = kept_now(&d, mute); hold_still(&d, &at, 3); assert(some && kept_now(&d, mute) == some);
+    snprintf(keep_off_file, sizeof keep_off_file, "/"); hold_with(&d, &at, 2.5, no_drums); assert(!kept_now(&d, drums) && !lend_now(&d) && pool_held(&d) == held_now(&d));
+    snprintf(keep_off_file, sizeof keep_off_file, "/nonexistent"); __atomic_store_n(&any_out_ms, 0, __ATOMIC_RELAXED);
+    { const double on = now_s(); while (kept_now(&d, drums) < 5) { hold_with(&d, &at, .25, no_drums); assert(now_s() - on < 20); } }
+    pthread_mutex_lock(&gate); pread_fails = 1; preads = 0; pthread_mutex_unlock(&gate); hold_with(&d, &at, .5, no_drums);
+    const uint32_t some_kept = kept_now(&d, drums); hold_with(&d, &at, 3, no_drums); assert(some_kept && kept_now(&d, drums) == some_kept);
     pthread_mutex_lock(&gate); assert(preads == 1); pread_fails = 0; pthread_mutex_unlock(&gate); try_again(&d);
-    __atomic_store_n(&memory, (uint64_t)70 << 20, __ATOMIC_RELAXED); hold_still(&d, &at, 3.5); assert(!kept_now(&d, mute));
-    /* Turned off, and the track leaves. */
-    __atomic_store_n(&any_out_ms, worker_ms() | 1u, __ATOMIC_RELAXED); /* a deck has just jumped: nothing is read ahead */
-    __atomic_store_n(&memory, (uint64_t)200 << 20, __ATOMIC_RELAXED); hold_still(&d, &at, 4); assert(!kept_now(&d, mute));
-    __atomic_store_n(&any_out_ms, 0, __ATOMIC_RELAXED); hold_still(&d, &at, 3); assert(kept_now(&d, mute));
-    snprintf(keep_off_file, sizeof keep_off_file, "/"); hold_still(&d, &at, 2.5); assert(!kept_now(&d, mute) && !__atomic_load_n(&keepers, __ATOMIC_RELAXED));
-    snprintf(keep_off_file, sizeof keep_off_file, "/nonexistent"); hold_still(&d, &at, 3); assert(kept_now(&d, mute) && __atomic_load_n(&keepers, __ATOMIC_RELAXED) == 1);
+    /* A deck has just jumped: nothing is read. Then calm again. */
+    __atomic_store_n(&any_out_ms, worker_ms() | 1u, __ATOMIC_RELAXED);
+    const uint32_t stood = kept_now(&d, drums); hold_with(&d, &at, 3, no_drums); assert(kept_now(&d, drums) == stood);
+    __atomic_store_n(&any_out_ms, 0, __ATOMIC_RELAXED); hold_with(&d, &at, 3, no_drums); assert(kept_now(&d, drums) > stood);
+    /* The track leaves: every extent is the pool's again. */
     xz_oc_stream_close(d.s); free(d.pcm);
-    assert(!__atomic_load_n(&keepers, __ATOMIC_RELAXED) && cached_pages(c) < 40);
-    puts("PASS the muted stem is in memory for a jump, within its budget, and gone with the track");
+    struct xz_stem_pool_status pool; xz_stem_pool_status(&pool);
+    unsigned still = 0; for (unsigned h = 0; h < XZ_STEM_HOLDERS; h++) still += pool.holder[h].held + pool.holder[h].joined;
+    assert(!pool.lost && !still);
+    puts("PASS the stems a mix needs are in memory for a jump, within the deck's grant, checked once, and gone with the track");
 }
 
 /* A deck with seconds ahead jumps while its worker builds chunks of all four stems far from there: the worker leaves the chunk after
@@ -629,6 +701,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "ask")) ask(argv[2]);
     else if (!strcmp(argv[1], "leave")) leave(argv[2]);
     else if (!strcmp(argv[1], "keep")) keep(argv[2]);
+    else if (!strcmp(argv[1], "room")) room();
     else if (!strcmp(argv[1], "wait")) wait_line(argv[2]);
     else { assert(!strcmp(argv[1], "bench")); bench(argc, argv); }
     return 0;

@@ -90,10 +90,17 @@ loader has already made (`cached_hash_only`).
   44.1 kHz). Not for a deck at another rate, nor where the muted stem's page is damaged; on decks 1/2 a lossy track waits for
   the playing deck's check of the stems' place. In between, the muted stem's place is held as before.
 
-- **The muted stem of the whole track** stays in the kernel's file cache, compressed (`keep_ahead`, 4.3 MiB a minute): a jump
-  to a part that is not built then waits for no stick, only for the decoding. It is read ahead while the decks play on calmly,
-  never within ten seconds of a deck without stems, and shares what the RAM ledger counts as free beyond its reserve
-  (`keep_share`) between the decks; the kernel takes it back when it needs the memory. Off with `/dev/shm/xz-stem-ahead.off`.
+- **The stems a mix needs, of the whole track,** are held in memory, packed as on the stick (`keep_ahead`; a stem is 2.5 to
+  6 MiB a minute packed, 10 decoded): with one stem muted that stem's file, with two muted or one alone the files that are
+  heard. A jump to a part that is not built then waits for no stick, only for the decoding; nor does a deck that plays on
+  while another loads. The memory is the deck's own share of the pool: extents it is granted beyond its floor of eight and
+  beyond what its playhead and cues wish for, and none while its grant holds the whole track decoded
+  (`verify_stem_jumps.py --only room` prints what two and four decks get). What does not fit is the far end of the file,
+  read from the stick as before. Each page is held to its SHA-256 the first time it is decoded from memory; one that is
+  wrong there is read from the stick. Files of the mixes before stay until the room is needed, and a mix has to last five
+  seconds before anything is read or given up for it. It is read while the decks play on calmly, never within ten seconds
+  of a deck without stems, and given back at the unload and at once when the grant falls. Off with
+  `/dev/shm/xz-stem-ahead.off`.
 - **After a jump** the stick is asked for the pages of the next three seconds at once (`xz_oc_ask`), one page only while a
   playing deck has nothing at its playhead. A page read through the file's buffer alone is two or three reads, each of which
   waits behind whatever else the stick does.
