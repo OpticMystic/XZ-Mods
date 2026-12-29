@@ -60,6 +60,15 @@ static int event_wait(struct event *e, int ms)
 }
 static void event_drop(struct event *e) { assert(!pthread_cond_destroy(&e->changed) && !pthread_mutex_destroy(&e->mutex)); }
 
+/* The mutex of dis_dsp_pre lends, keeps its type and answers as before; one that is in use, or of another kind, is left alone. */
+static void lent(void)
+{
+    pthread_mutex_t m = PTHREAD_ERRORCHECK_MUTEX_INITIALIZER_NP, used = PTHREAD_ERRORCHECK_MUTEX_INITIALIZER_NP, other = PTHREAD_MUTEX_INITIALIZER;
+    assert(!xz_stock_mutex_lend(&m) && m.__data.__kind == (LENDS | PTHREAD_MUTEX_ERRORCHECK_NP));
+    assert(!pthread_mutex_lock(&m) && pthread_mutex_lock(&m) == EDEADLK && !pthread_mutex_unlock(&m) && pthread_mutex_unlock(&m) == EPERM); /* what dis_dsp_pre asks of it */
+    assert(xz_stock_mutex_lend(&m) == -1 && xz_stock_mutex_lend(&other) == -1 && !other.__data.__kind);
+    assert(!pthread_mutex_lock(&used) && xz_stock_mutex_lend(&used) == -1 && used.__data.__kind == PTHREAD_MUTEX_ERRORCHECK_NP && !pthread_mutex_unlock(&used));
+}
 static struct event there, back;
 static unsigned turns;
 static void *echo(void *unused)
@@ -109,6 +118,7 @@ int main(int argc, char **argv)
         assert(kind(makers[i].call, NULL) == 0);
     }
     assert(kind(0x357b3cu, &recursive) == PTHREAD_MUTEX_RECURSIVE_NP && kind(0, NULL) == 0); /* all others: as asked */
+    lent();
     events();
     int protocol = -1;
     assert(!pthread_mutexattr_getprotocol(&recursive, &protocol) && protocol == PTHREAD_PRIO_NONE); /* the caller's own is not touched */
@@ -116,7 +126,7 @@ int main(int argc, char **argv)
     assert(f);
     while (words < 40 && fscanf(f, "%x %x", &flash[words].address, &flash[words].word) == 2) words++;
     fclose(f);
-    assert(words == MAKERS + 16 && !xz126_stock_mutex_check(read_flash, NULL));
+    assert(words == MAKERS + 20 && !xz126_stock_mutex_check(read_flash, NULL));
     for (unsigned i = 0; i < words; i++) {
         flash[i].word ^= 1;
         assert(xz126_stock_mutex_check(read_flash, NULL) == -1);
