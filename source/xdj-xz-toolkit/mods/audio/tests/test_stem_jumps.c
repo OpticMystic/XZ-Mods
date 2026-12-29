@@ -14,6 +14,7 @@
      leave SOURCE                     a jump is noticed in the middle of a chunk
      near SOURCE                      a stem the grant has no room for is left in the kernel's cache instead
      gone SOURCE                      a store that fails on a read error gives back its packed stems' extents as well
+     late SOURCE                      a deck that found no place in the pool has its store soon after one is free
      quick SOURCE                     with the stems in memory, the first chunk after a jump is the one under the playhead
      wait SOURCE                      each time a deck is heard without stems the log says where the time went
      bench SECONDS EVERY_S:deck12|deck34:TRACK...   up to four decks play and jump; how long their stems are away
@@ -34,7 +35,7 @@ static char keep_off_file[300] = "/nonexistent";
 #include <unistd.h>
 /* The log: the lines that say where a wait went. */
 static pthread_mutex_t said_lock = PTHREAD_MUTEX_INITIALIZER;
-static char said[8][240]; static unsigned saids;
+static char said[8][272]; static unsigned saids;
 void xz_log(const char *text) {
     if (strncmp(text, "STEM_WAIT:", 10)) return;
     pthread_mutex_lock(&said_lock); if (saids < 8) snprintf(said[saids], sizeof said[0], "%s", text); saids++; pthread_mutex_unlock(&said_lock);
@@ -679,6 +680,7 @@ static void wait_line(const char *source) {
             assert(field(line, "steps", 10) >= 1 && field(line, "total_ms", 10) >= first && field(line, "aimed_ms", 10) >= 0);
             assert(field(line, "minus", 16) == 4 && field(line, "sum", 16) == 0xb); /* the track less VOCAL */
             assert(strstr(line, " segment=new ") || strstr(line, " segment=held "));
+            assert(field(line, "store_ms", 10) > 1000); /* the store was there long before: the deck played three seconds from it */
         }
         __atomic_store_n(&slow, 0, __ATOMIC_RELEASE);
         xz_oc_stream_close(d.s); free(d.pcm);
@@ -707,6 +709,33 @@ static void gone(const char *source) {
     __atomic_store_n(&fread_fails, 0, __ATOMIC_RELEASE);
     xz_oc_stream_close(d.s); free(d.pcm);
     puts("PASS a store that fails gives back the extents of its packed stems too");
+}
+/* ---- late ---- */
+/* A track is loaded while every place in the stem pool is still taken (the track before it on this deck, or the second track of a
+   deck of 3/4, is not closed yet). The place comes free a moment later. The deck plays with VOCAL muted from the start: its
+   store has to be there soon after the place is, not at the next look five seconds on. */
+static void late(const char *source) {
+    int other[XZ_STEM_HOLDERS]; for (unsigned i = 0; i < XZ_STEM_HOLDERS; i++) { other[i] = xz_stem_pool_join(); assert(other[i] >= 0); }
+    static struct deck d; d = (struct deck){.path = source, .owned = 0}; open_deck(&d); int64_t at = 44100 * 5; xz_oc_stream_position(d.s, (int32_t)at);
+    for (double t = now_s(); __atomic_load_n(&d.s->capture_state, __ATOMIC_ACQUIRE) != 3;) { assert(now_s() - t < 20); rest(.01); } /* lined up from the file */
+    rest(.3); assert(!__atomic_load_n(&d.s->flat, __ATOMIC_SEQ_CST)); /* it has asked, and there was no place */
+    __atomic_store_n(&slow, 1, __ATOMIC_RELEASE);
+    pthread_mutex_lock(&said_lock); const unsigned before = saids; pthread_mutex_unlock(&said_lock);
+    const double began = now_s(); double freed = 0, back = 0; unsigned without = 0;
+    for (uint64_t n = 0; now_s() - began < 8 && !back; n++, at += 512) {
+        while (now_s() - began < (double)n * 512 / 44100) rest(.001);
+        if (!freed && now_s() - began >= .3) { xz_stem_pool_leave(other[0]); freed = now_s(); }
+        block(&d, at);
+        struct xz_oc_status now; xz_oc_stream_status(d.s, &now);
+        if (now.starvation) without++; else if (freed && __atomic_load_n(&d.s->flat, __ATOMIC_SEQ_CST) && lead_ms(d.s, at)) back = now_s();
+    }
+    hold_still(&d, &at, .5);
+    pthread_mutex_lock(&said_lock); char line[240]; snprintf(line, sizeof line, "%s", saids > before ? said[before & 7u] : "(no line)"); pthread_mutex_unlock(&said_lock);
+    printf("  a place in the pool came free after 0.3 s: the store had the playhead %.0f ms later; %u ms of that without stems; %s\n", back ? (back - freed) * 1000 : -1., without * 512u * 1000u / 44100u, line);
+    assert(back && back - freed < .6);
+    for (unsigned i = 1; i < XZ_STEM_HOLDERS; i++) xz_stem_pool_leave(other[i]);
+    xz_oc_stream_close(d.s); free(d.pcm);
+    puts("PASS a deck that found the pool full has its store soon after a place is free");
 }
 /* ---- near ---- */
 /* A deck whose grant has no extent to spare for packed stems (as on the unit: 9 granted, 8 the floor; here keep_least is
@@ -804,6 +833,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "keep")) keep(argv[2]);
     else if (!strcmp(argv[1], "room")) room();
     else if (!strcmp(argv[1], "near")) near_cache(argv[2]);
+    else if (!strcmp(argv[1], "late")) late(argv[2]);
     else if (!strcmp(argv[1], "gone")) gone(argv[2]);
     else if (!strcmp(argv[1], "quick")) quick(argv[2]);
     else if (!strcmp(argv[1], "wait")) wait_line(argv[2]);
