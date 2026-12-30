@@ -147,7 +147,7 @@ def main():
             # The same test against a store whose giving-up step does not wait for readers: it must fail.
             copy = work / 'mutant'
             for name in ('audio/overcue_flat.h', 'audio/stem_pool.h', 'audio/stem_arbiter.h', 'audio/stem_pool.c',
-                         'audio/tests/test_stem_protocol.c', 'ram/lowzone.h', 'xz_mutex.h', 'clock_compat.h'):
+                         'audio/tests/test_stem_protocol.c', 'ram/lowzone.h', 'xz_mutex.h', 'clock_compat.h', 'xz_wake.h', 'xz_thread.h'):
                 (copy / name).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(MODS / name, copy / name)
             header = (copy / 'audio/overcue_flat.h').read_text()
