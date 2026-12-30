@@ -48,8 +48,13 @@ int main(void)
         const int holder = xz_stem_pool_join();
         assert(holder >= 0);
         xz_stem_pool_want(holder, &one);
-        unsigned char *map = xz_stem_pool_take(holder);
-        assert(map && !xz_stem_pool_refusal());
+        /* The pool's helper thread asks the system: the first answer is "not yet", and no refusal. */
+        unsigned char *map = NULL;
+        for (unsigned tries = 0; !map && tries < 2000; tries++) {
+            map = xz_stem_pool_take(holder); assert(!xz_stem_pool_refusal());
+            if (!map) { struct timespec nap = {0, 5000000}; nanosleep(&nap, NULL); }
+        }
+        assert(map);
         /* A lock that the system refuses costs no stems. */
         assert(locked(map) == (refuse ? 0u : XZ_STEM_EXTENT_BYTES));
         assert(longest <= 0x80000u); /* any other thread's fault waits for one piece at most */
@@ -57,8 +62,11 @@ int main(void)
         xz_stem_pool_want(holder, &(struct xz_stem_want){0});
         xz_stem_pool_give(holder, map);
         xz_stem_pool_leave(holder);
-        struct xz_stem_pool_status s;
-        xz_stem_pool_status(&s);
+        struct xz_stem_pool_status s; /* and the helper gives it back: at once, where nothing says there is room to keep it */
+        for (unsigned tries = 0; tries < 2000; tries++) {
+            xz_stem_pool_status(&s); if (!s.mapped && !__atomic_load_n(&pieces, __ATOMIC_ACQUIRE)) break; /* unlocked after it left the table */
+            struct timespec nap = {0, 5000000}; nanosleep(&nap, NULL);
+        }
         assert(!s.mapped && !pieces);
     }
     puts("PASS stem memory is locked, in short pieces, before a deck uses it");

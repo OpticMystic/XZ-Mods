@@ -49,7 +49,7 @@ def main():
         for number, (title, (text, instead)) in enumerate(BROKEN.items()):
             copy = root / f'broken-{number}' / 'mods'
             for path in ('audio/overcue_flat.h', 'audio/stem_pool.h', 'audio/stem_arbiter.h', 'audio/stem_pool.c',
-                         'audio/tests/test_stem_dry_pool.c', 'ram/lowzone.h', 'xz_mutex.h', 'clock_compat.h'):
+                         'audio/tests/test_stem_dry_pool.c', 'ram/lowzone.h', 'xz_mutex.h', 'clock_compat.h', 'xz_wake.h', 'xz_thread.h'):
                 (copy / path).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(AUDIO.parent / path, copy / path)
             header = (copy / 'audio/overcue_flat.h').read_text()

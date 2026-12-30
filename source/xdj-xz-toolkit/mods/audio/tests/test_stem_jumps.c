@@ -17,6 +17,7 @@
      late SOURCE                      a deck that found no place in the pool has its store soon after one is free
      stuck SOURCE                     no read for later is begun while another deck loads: a jump finds the worker free
      deaf SOURCE                      a stick that reads nothing ahead when asked is found out, and read as before
+     extent SOURCE                    the pool's helper thread asks the system for extents: a jump never waits for that
      quick SOURCE                     with the stems in memory, the first chunk after a jump is the one under the playhead
      wait SOURCE                      each time a deck is heard without stems the log says where the time went
      bench SECONDS EVERY_S:deck12|deck34:TRACK...   up to four decks play and jump; how long their stems are away
@@ -39,7 +40,10 @@ static char keep_off_file[300] = "/nonexistent";
 static pthread_mutex_t said_lock = PTHREAD_MUTEX_INITIALIZER;
 static char said[8][400]; static unsigned saids;
 static unsigned said_deaf; /* atomic: the line that says a stick reads nothing ahead */
+static unsigned said_refused, said_admitted; /* atomic */
 void xz_log(const char *text) {
+    if (strstr(text, "STEMS store refused")) __atomic_add_fetch(&said_refused, 1, __ATOMIC_RELAXED);
+    if (strstr(text, "STEMS store admitted")) __atomic_add_fetch(&said_admitted, 1, __ATOMIC_RELAXED);
     if (strstr(text, "does not read ahead when asked")) __atomic_add_fetch(&said_deaf, 1, __ATOMIC_RELAXED);
     if (strncmp(text, "STEM_WAIT:", 10)) return;
     pthread_mutex_lock(&said_lock); if (saids < 8) snprintf(said[saids], sizeof said[0], "%s", text); saids++; pthread_mutex_unlock(&said_lock);
@@ -812,6 +816,68 @@ static void deaf(const char *source) {
     xz_oc_stream_close(d.s); free(d.pcm);
     puts("PASS a stick that reads nothing ahead when asked is found out after two pages, and read as before from then on");
 }
+/* ---- extent ---- */
+/* The system is slow to give an extent: 1.5 s each (on the unit 0.4 to 2.5 s when memory is at its floor after a track load).
+   A deck that plays with VOCAL muted and whose grant has just grown jumps to a segment it does not hold. Its worker must not be
+   the one that waits for the system: it is told "not yet", takes the place of its own furthest segment, and the stems are
+   there in the time of a page. NO_HELPER=1 is the pool as it was (the worker allocates): the jump waits out the allocation. */
+static int helper_wanted, alloc_slow; /* atomic */
+int xz_stem_pool_host_helper(void) { return __atomic_load_n(&helper_wanted, __ATOMIC_ACQUIRE); }
+void xz_stem_pool_host_alloc(void) { if (__atomic_load_n(&alloc_slow, __ATOMIC_ACQUIRE)) rest(1.5); }
+static int system_refuses; /* atomic: the reason, as xz_stem_pool_refusal gives it */
+int xz_stem_pool_host_refuse(void) { return __atomic_load_n(&system_refuses, __ATOMIC_ACQUIRE); }
+static void extent(const char *source) {
+    __atomic_store_n(&helper_wanted, !getenv("NO_HELPER"), __ATOMIC_RELEASE);
+    static struct deck d; d = (struct deck){.path = source, .owned = 1}; open_deck(&d); int64_t at = 44100 * 2; xz_oc_stream_position(d.s, (int32_t)at);
+    __atomic_store_n(&slow, 1, __ATOMIC_RELEASE);
+    for (double t = now_s(); !__atomic_load_n(&d.s->flat, __ATOMIC_SEQ_CST) || held_now(&d) < 3 || lead_ms(d.s, at) < 3000;) { hold_still(&d, &at, .1); assert(now_s() - t < 30); } /* three segments, quickly */
+    __atomic_store_n(&alloc_slow, 1, __ATOMIC_RELEASE);
+    unsigned jumps = 0; long worst = 0;
+    for (unsigned turn = 0; turn < 4; turn++) {
+        /* the pool is asked for more (the grant is ten), and the system takes its time; half a second into that, the jump */
+        hold_still(&d, &at, 2.0);
+        int64_t to = 0;
+        for (int64_t c = (int64_t)(d.frames / XZ_OC_FLAT_CHUNK) - 12; c > 4 && !to; c--) {
+            const int64_t frame = c * XZ_OC_FLAT_CHUNK + 2000;
+            if (!d.s->flat->seg[xz_oc_flat_segment_of(d.s->flat, frame)] && !d.s->flat->seg[xz_oc_flat_segment_of(d.s->flat, frame + 3 * XZ_OC_FLAT_CHUNK)]) to = frame;
+        }
+        if (!to) break;
+        pthread_mutex_lock(&said_lock); const unsigned before = saids; pthread_mutex_unlock(&said_lock);
+        at = to; jumps++; int back = 0; unsigned blocks = 0;
+        for (; blocks < 400 && !back; blocks++) { hold_still(&d, &at, 512. / 44100); back = lead_ms(d.s, at) > 0; }
+        hold_still(&d, &at, .5);
+        pthread_mutex_lock(&said_lock); char line[400]; snprintf(line, sizeof line, "%s", saids > before ? said[before & 7u] : "(no line)"); pthread_mutex_unlock(&said_lock);
+        const long away = (long)blocks * 512 * 1000 / 44100;
+        printf("  the system takes 1.5 s for an extent; jump %u: stems after %ld ms, %u segments held: %s\n", jumps, away, held_now(&d), line);
+        if (away > worst) worst = away;
+    }
+    assert(jumps >= 2 && worst < 150);
+    __atomic_store_n(&alloc_slow, 0, __ATOMIC_RELEASE);
+    /* and the grant is filled all the same, by the helper */
+    for (double t = now_s(); held_now(&d) + lend_now(&d) < 10;) { hold_still(&d, &at, .1); assert(now_s() - t < 20); }
+    xz_oc_stream_close(d.s); free(d.pcm);
+    /* The track has left: its extents wait some seconds for the stream that follows (there is room here), then go back. */
+    struct xz_stem_pool_status pool; xz_stem_pool_status(&pool); assert(!pool.lost);
+    if (!getenv("NO_HELPER")) {
+        printf("  after the unload %u extents are kept as spares\n", pool.spare); assert(pool.spare >= 8 && pool.mapped == pool.spare);
+        const double left = now_s();
+        do { rest(.25); xz_stem_pool_status(&pool); assert(now_s() - left < 12); } while (pool.mapped);
+        printf("  and are given back %.1f s later\n", now_s() - left); assert(now_s() - left >= 7);
+        /* The RAM disk is full when the next track comes: the helper is refused, the stream says so once, nothing is mapped and
+           the deck plays on; when there is room again the store comes without anybody asking the system but the helper. */
+        __atomic_store_n(&system_refuses, 2, __ATOMIC_RELEASE);
+        d = (struct deck){.path = source, .owned = 1}; open_deck(&d); at = 44100 * 2; xz_oc_stream_position(d.s, (int32_t)at);
+        hold_still(&d, &at, 3);
+        xz_stem_pool_status(&pool);
+        printf("  the RAM disk is full: said %u times, %u extents mapped\n", __atomic_load_n(&said_refused, __ATOMIC_RELAXED), pool.mapped);
+        assert(__atomic_load_n(&said_refused, __ATOMIC_RELAXED) == 1 && !pool.mapped && __atomic_load_n(&d.s->state, __ATOMIC_ACQUIRE) != XZ_OC_ERROR);
+        __atomic_store_n(&system_refuses, 0, __ATOMIC_RELEASE);
+        for (double t = now_s(); !__atomic_load_n(&said_admitted, __ATOMIC_RELAXED) || lead_ms(d.s, at) < 1000;) { hold_still(&d, &at, .1); assert(now_s() - t < 12); }
+        assert(__atomic_load_n(&said_refused, __ATOMIC_RELAXED) == 1);
+        xz_oc_stream_close(d.s); free(d.pcm);
+    }
+    puts("PASS no deck's worker waits for the system to give an extent");
+}
 /* ---- near ---- */
 /* A deck whose grant has no extent to spare for packed stems (as on the unit: 9 granted, 8 the floor; here keep_least is
    beyond any grant): the muted stem is read ahead into the kernel's cache instead, within the ledger's share, and a jump to a
@@ -908,6 +974,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "keep")) keep(argv[2]);
     else if (!strcmp(argv[1], "room")) room();
     else if (!strcmp(argv[1], "near")) near_cache(argv[2]);
+    else if (!strcmp(argv[1], "extent")) extent(argv[2]);
     else if (!strcmp(argv[1], "deaf")) deaf(argv[2]);
     else if (!strcmp(argv[1], "stuck")) stuck(argv[2]);
     else if (!strcmp(argv[1], "late")) late(argv[2]);

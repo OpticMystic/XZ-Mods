@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory(prefix='xz-stem-locked-') as folder:
         (tree / 'audio/tests').mkdir(parents=True)
         (tree / 'ram').mkdir()
         (tree / 'audio/stem_pool.c').write_text(source, encoding='utf-8')
-        for file in ('audio/stem_pool.h', 'audio/stem_arbiter.h', 'ram/lowzone.h', 'xz_mutex.h', 'clock_compat.h'):
+        for file in ('audio/stem_pool.h', 'audio/stem_arbiter.h', 'ram/lowzone.h', 'xz_mutex.h', 'clock_compat.h', 'xz_wake.h', 'xz_thread.h'):
             shutil.copy(root / file, tree / file)
         shutil.copy(root / 'audio/tests/test_stem_pool_locked.c', tree / 'audio/tests')
         subprocess.run(['arm-linux-gnueabi-gcc', '-std=gnu11', '-O1', '-Wall', '-Wextra', '-Werror', '-static', '-pthread',
