@@ -101,6 +101,13 @@ loader has already made (`cached_hash_only`).
   seconds before anything is read or given up for it. It is read while the decks play on calmly, never within ten seconds
   of a deck without stems, and given back at the unload and at once when the grant falls. Off with
   `/dev/shm/xz-stem-ahead.off`.
+- **Reads for later are not waited for.** While a deck has three seconds ahead, a page its store wants next, and a piece
+  that is read ahead, is asked of the stick and read only once it is in the kernel's cache (`xz_oc_cache_has`: `mincore`
+  through one fixed 256 KiB window of address space a stream). The deck's worker comes back every few milliseconds and is
+  free to see a jump: before, it sat in such a read for as long as the stick took, 0.4 to 1.7 s behind another deck's track
+  load. A deck under three seconds, and a page just found damaged, read and wait as before; so does everything after two
+  seconds, and where no window could be had. `STEM_WAIT` names what the worker was at when its deck ran out (`doing=`,
+  with wall and CPU time).
 - **After a jump** the stick is asked for the pages of the next three seconds at once (`xz_oc_ask`), one page only while a
   playing deck has nothing at its playhead. A page read through the file's buffer alone is two or three reads, each of which
   waits behind whatever else the stick does.

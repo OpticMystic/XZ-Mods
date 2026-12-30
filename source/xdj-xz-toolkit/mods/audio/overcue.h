@@ -58,6 +58,16 @@ struct xz_oc_file {
     int hurry;
     /* The owner's worker, or NULL: called while a page is read and decoded, every few milliseconds of work. It may set hurry. */
     void (*poll)(void *context); void *poll_context;
+    /* The owner's worker, or NULL: told what a page is waiting for or costing now: 1 its read from the stick, 2 decoding,
+       3 its SHA-256, 0 done (STEM_WAIT doing=). noted: a call above 0 was made for the page at hand. */
+    void (*note)(void *context, int what); void *note_context; int noted;
+    /* The owner's worker: the pages read now are for later (the deck has seconds ahead). One that is not in the kernel's cache
+       is asked of the stick and not waited for: xz_oc_read answers 1, as for a live page that has not come, and the worker
+       stays free to see its deck jump. Before, it sat in such a read for as long as the stick took: 0.4 to 1.1 s behind another
+       deck's track load (unit, 2026-12-30). */
+    void *probe; /* the owner's window for xz_oc_cache_has, or NULL: every read is waited for, as before */
+    uint32_t damaged_now; /* the page last found damaged, plus one: read again at once, never for later */
+    int patient; uint32_t later_page, later_piece, later_ms, later_again_ms; /* the page and the piece asked for in this way, plus one; since when; when last */
     uint32_t asked_from, asked_to; /* the owner's worker: pages the stick was asked for ahead (xz_oc_ask) */
     uint32_t stick_ms, stick_bytes; /* the owner's worker: time in the reads of pages from the file so far, and their bytes (STEM_WAIT) */
     /* The owner's worker (xz_oc_hold): a bit per piece of the file that is in memory, packed as on the stick; the memory, one block
@@ -162,6 +172,8 @@ static inline void xz_oc_ask_over(struct xz_oc_file *f) { f->asked_from = f->ask
  * 0 nothing to do; 1 blocks that are not wanted any more were given back; 2 a piece was read; 3 the room has no block now;
  * -1 the piece cannot be read. Nobody takes this memory away: the owner gives it back, with `most`, or all of it. */
 #define XZ_OC_KEEP_PIECE 122880u
+#define XZ_OC_LATER_MS 2000u /* a page or piece asked of the stick for later is waited for after this long */
+#define XZ_OC_LATER_AGAIN_MS 100u /* and asked for again after this long: another deck with the same track may have dropped it from the cache */
 #define XZ_OC_HOLD_BYTES (6u * 1024u * 1024u)
 #define XZ_OC_HOLD_PIECES (XZ_OC_HOLD_BYTES / XZ_OC_KEEP_PIECE)
 int xz_oc_hold(struct xz_oc_file *, const struct xz_oc_room *, int64_t frame, uint32_t most, int read);
@@ -173,6 +185,13 @@ int xz_oc_hold_whole(const struct xz_oc_file *);     /* every piece of it is in 
  * most `most` pieces: what comes next first, a third as far behind. Pieces that are in memory are left out. One step a call,
  * and it waits for the stick once at most, and only with `read`: 0 nothing to do; 1 what was too much was given back; 2 one was
  * read; -1 it cannot be read. The kernel may drop the pages when it needs the memory; they are read again then, like any other. */
+/* Both, with `read`, may also answer 4: the piece is asked of the stick and has not come; nothing is waited for. */
+/* Are these bytes of the file in the kernel's cache, so that reading them waits for no stick? 1 also when that cannot be told.
+ * `window` is XZ_OC_PROBE_BYTES of address space that the caller owns and nothing else uses: the range is mapped there, asked
+ * about (mincore) and covered again; nothing is read through it. A fixed window, because the player is short of address space
+ * and a mapping placed by the kernel, however short-lived, lands among its thread stacks. */
+#define XZ_OC_PROBE_BYTES (256u * 1024u)
+int xz_oc_cache_has(void *window, int fd, uint64_t offset, uint64_t bytes);
 int xz_oc_near(struct xz_oc_file *, int64_t frame, uint32_t most, int read);
 void xz_oc_near_over(struct xz_oc_file *);
 int xz_oc_hold_has(const struct xz_oc_file *, int64_t first, size_t frames); /* the pages of these frames are all in memory: no stick */

@@ -15,6 +15,7 @@
      near SOURCE                      a stem the grant has no room for is left in the kernel's cache instead
      gone SOURCE                      a store that fails on a read error gives back its packed stems' extents as well
      late SOURCE                      a deck that found no place in the pool has its store soon after one is free
+     stuck SOURCE                     no read for later is begun while another deck loads: a jump finds the worker free
      quick SOURCE                     with the stems in memory, the first chunk after a jump is the one under the playhead
      wait SOURCE                      each time a deck is heard without stems the log says where the time went
      bench SECONDS EVERY_S:deck12|deck34:TRACK...   up to four decks play and jump; how long their stems are away
@@ -35,7 +36,7 @@ static char keep_off_file[300] = "/nonexistent";
 #include <unistd.h>
 /* The log: the lines that say where a wait went. */
 static pthread_mutex_t said_lock = PTHREAD_MUTEX_INITIALIZER;
-static char said[8][272]; static unsigned saids;
+static char said[8][400]; static unsigned saids;
 void xz_log(const char *text) {
     if (strncmp(text, "STEM_WAIT:", 10)) return;
     pthread_mutex_lock(&said_lock); if (saids < 8) snprintf(said[saids], sizeof said[0], "%s", text); saids++; pthread_mutex_unlock(&said_lock);
@@ -51,9 +52,11 @@ static double load_mbs;      /* LOAD_MBS: other readers and writers of the stick
 static double stick_mbs = 10, page_ms = 12;
 static int slow; /* atomic */
 static sem_t cores;
+static double stands_until; /* under gate: the stick answers nothing before */
 static double stick(size_t n) { /* into the queue; when it is done */
     pthread_mutex_lock(&gate); const double now = now_s();
     if (free_at < now) free_at = now;
+    if (free_at < stands_until) free_at = stands_until;
     const double done = free_at += (double)n / (stick_mbs * 1e6); pthread_mutex_unlock(&gate);
     __atomic_add_fetch(&bytes_read, n, __ATOMIC_RELAXED);
     return done;
@@ -64,7 +67,7 @@ static void *other_use(void *unused) {
 }
 /* The kernel's cache of the stem files: when each of its pages is there (0: it is not), and whether it was asked for before. */
 static struct cached { dev_t dev; ino_t file; unsigned pages; double *done; unsigned char *ever; unsigned there, waited; } cache[16];
-static unsigned asks, twice, pages_waited, pages_there; /* under gate */
+static unsigned asks, twice, pages_waited, pages_there, asks_later; /* under gate; asks_later: of one page or piece, for later */
 static uint64_t asked_bytes;
 static struct cached *cache_of(int fd) { /* under gate */
     struct stat is; assert(!fstat(fd, &is));
@@ -82,9 +85,10 @@ int __real_posix_fadvise64(int, off_t, off_t, int);
 int __wrap_posix_fadvise64(int fd, off_t at, off_t n, int what) {
     if (what == POSIX_FADV_WILLNEED && !getenv("NO_ASK")) {
         const double queued = __atomic_load_n(&slow, __ATOMIC_ACQUIRE) ? stick((size_t)n) : now_s();
-        pthread_mutex_lock(&gate); struct cached *c = cache_of(fd); asks++; asked_bytes += (uint64_t)n;
+        pthread_mutex_lock(&gate); struct cached *c = cache_of(fd); const int later = n <= 200000; /* one page or piece; after a jump it is three seconds of pages */
+        if (later) asks_later++; else { asks++; asked_bytes += (uint64_t)n; }
         for (off_t p = at / 4096; p <= (at + n - 1) / 4096; p++) {
-            if (p > at / 4096 && p < (at + n - 1) / 4096) twice += c->ever[p]; /* the ends belong to the pages beside it, too */
+            if (!later && p > at / 4096 && p < (at + n - 1) / 4096) twice += c->ever[p]; /* the ends belong to the pages beside it, too */
             c->ever[p] = 1; if (!c->done[p]) c->done[p] = queued;
         }
         pthread_mutex_unlock(&gate);
@@ -120,6 +124,12 @@ ssize_t __wrap_pread64(int fd, void *out, size_t n, off_t at) { /* waits for wha
     pthread_mutex_lock(&gate); const double done = cache_of(fd)->done[at / 4096]; preads++; const int fails = pread_fails; pthread_mutex_unlock(&gate);
     if (fails) return -1;
     rest(done - now_s()); return __real_pread64(fd, out, n, at);
+}
+int xz_oc_cache_has(void *window, int fd, uint64_t offset, uint64_t bytes) { /* the model's cache, not the host's */
+    (void)window;
+    pthread_mutex_lock(&gate); const struct cached *c = cache_of(fd); const double now = now_s(); int all = 1;
+    for (uint64_t p = offset / 4096; all && p <= (offset + bytes - 1) / 4096 && p < c->pages; p++) all = c->done[p] > 0 && c->done[p] <= now;
+    pthread_mutex_unlock(&gate); return all;
 }
 static uint64_t memory; /* atomic: what the RAM ledger counts as free; 0: nothing is kept ahead */
 uint64_t xz_ram_available_now(void) { return __atomic_load_n(&memory, __ATOMIC_RELAXED); }
@@ -680,6 +690,7 @@ static void wait_line(const char *source) {
             assert(field(line, "steps", 10) >= 1 && field(line, "total_ms", 10) >= first && field(line, "aimed_ms", 10) >= 0);
             assert(field(line, "minus", 16) == 4 && field(line, "sum", 16) == 0xb); /* the track less VOCAL */
             assert(strstr(line, " segment=new ") || strstr(line, " segment=held "));
+            assert(strstr(line, " doing=") && field(line, "doing_ms", 10) >= field(line, "doing_cpu_ms", 10) && field(line, "first_cpu_ms", 10) <= field(line, "first_ms", 10) + 2);
             assert(field(line, "store_ms", 10) > 1000); /* the store was there long before: the deck played three seconds from it */
         }
         __atomic_store_n(&slow, 0, __ATOMIC_RELEASE);
@@ -736,6 +747,44 @@ static void late(const char *source) {
     for (unsigned i = 1; i < XZ_STEM_HOLDERS; i++) xz_stem_pool_leave(other[i]);
     xz_oc_stream_close(d.s); free(d.pcm);
     puts("PASS a deck that found the pool full has its store soon after a place is free");
+}
+/* ---- stuck ---- */
+/* A deck plays with VOCAL muted and its stem is on its way into memory, piece by piece. Another deck begins a track load, and
+   the stick answers nothing for 0.8 s (the load has it). 0.1 s into that the deck jumps to a part that is not built but whose
+   stem is in memory already: the worker must be free to build it. A worker that had begun one more piece for later sat in
+   that read until the stick answered. */
+static void stuck(const char *source) {
+    keep_least = 2;
+    static struct deck d; d = (struct deck){.path = source, .owned = 1}; open_deck(&d); int64_t at = 44100 * 2; xz_oc_stream_position(d.s, (int32_t)at);
+    const unsigned mute = 2; const struct xz_oc_file *file = &d.s->assets.role[mute];
+    __atomic_store_n(&slow, 1, __ATOMIC_RELEASE);
+    unsigned turns = 0; long worst = 0;
+    for (const double began = now_s(); turns < 3;) {
+        assert(now_s() - began < 60);
+        hold_still(&d, &at, .1); __atomic_store_n(&any_out_ms, 0, __ATOMIC_RELAXED);
+        /* a place that is in memory, not built, and has three seconds after it that are neither */
+        int64_t to = -1;
+        for (int64_t c = (int64_t)(d.frames / XZ_OC_FLAT_CHUNK) - 12; c > 4 && to < 0; c--) {
+            const int64_t frame = c * XZ_OC_FLAT_CHUNK + 2000;
+            if (!lead_ms(d.s, frame) && !lead_ms(d.s, frame + XZ_OC_FLAT_CHUNK) && xz_oc_hold_has(file, frame, 44100 * 2)) to = frame;
+        }
+        if (to < 0 || xz_oc_hold_whole(file)) { assert(!xz_oc_hold_whole(file) || turns); if (xz_oc_hold_whole(file)) break; continue; }
+        __atomic_store_n(&loading, 1, __ATOMIC_RELEASE);
+        pthread_mutex_lock(&gate); stands_until = now_s() + .8; pthread_mutex_unlock(&gate);
+        hold_still(&d, &at, .1);
+        pthread_mutex_lock(&said_lock); const unsigned before = saids; pthread_mutex_unlock(&said_lock);
+        at = to; int back = 0; unsigned blocks = 0;
+        for (; blocks < 200 && !back; blocks++) { hold_still(&d, &at, 512. / 44100); back = lead_ms(d.s, at) > 0; }
+        hold_still(&d, &at, .9); __atomic_store_n(&loading, 0, __ATOMIC_RELEASE);
+        pthread_mutex_lock(&said_lock); char line[400]; snprintf(line, sizeof line, "%s", saids > before ? said[before & 7u] : "(no line)"); pthread_mutex_unlock(&said_lock);
+        const long away = (long)blocks * 512 * 1000 / 44100; turns++;
+        printf("  the stick stands for 0.8 s, jump 0.1 s into it: stems after %ld ms: %s\n", away, line);
+        if (away > worst) worst = away;
+        hold_still(&d, &at, 1);
+    }
+    assert(turns && worst < 150);
+    xz_oc_stream_close(d.s); free(d.pcm);
+    puts("PASS a deck's worker begins no read for later while another deck loads, and is free for a jump");
 }
 /* ---- near ---- */
 /* A deck whose grant has no extent to spare for packed stems (as on the unit: 9 granted, 8 the floor; here keep_least is
@@ -833,6 +882,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "keep")) keep(argv[2]);
     else if (!strcmp(argv[1], "room")) room();
     else if (!strcmp(argv[1], "near")) near_cache(argv[2]);
+    else if (!strcmp(argv[1], "stuck")) stuck(argv[2]);
     else if (!strcmp(argv[1], "late")) late(argv[2]);
     else if (!strcmp(argv[1], "gone")) gone(argv[2]);
     else if (!strcmp(argv[1], "quick")) quick(argv[2]);

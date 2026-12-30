@@ -84,7 +84,14 @@ struct stem_wait {
     uint32_t store_ms;            /* how long the deck's store had been there when the worker saw it: less than seen_ms, and it waited for the store */
     int32_t aimed_frames;         /* how far ahead of the playhead the first chunk was begun (xz_oc_flat_aim) */
     uint8_t sum, minus;
+    uint8_t did; uint32_t did_ms, did_cpu_ms; /* the longest single thing the worker did before it saw the wait: what, how long, its own CPU time in it */
+    uint32_t cpu_0, first_cpu_ms;            /* the worker's own CPU time in first_ms */
 };
+/* Worker only: the things that can keep a worker from looking at its deck. One at a time; a page's read, decoding and hash
+   are told by the file (xz_oc_file note) and end with the thing they are part of. */
+enum { DO_LOOK, DO_SLEEP, DO_ALIGN, DO_CHECK, DO_STORE, DO_EXTENT, DO_READERS, DO_PAGE_READ, DO_PAGE_DECODE, DO_PAGE_HASH, DO_AHEAD, DO_TRACK_HASH, DO_WINDOW, DO_KINDS };
+static const char *const doing_name[DO_KINDS]={"look","sleep","align","check","store","extent","readers","page_read","page_decode","page_hash","read_ahead","track_hash","window"};
+struct stem_doing { uint8_t now, outer, worst; uint32_t at_ms, at_cpu_ms, worst_ms, worst_cpu_ms; };
 /* The deck's own audio, as the audio thread sees it, for lining the stems up: blocks of the track at their source
    positions. Without key lock the blocks follow each other. With MASTER TEMPO on, the stock time-stretcher reads the
    track in its own pattern, and a capture that began again at every block that did not continue the last one never
@@ -289,6 +296,10 @@ struct xz_oc_stream {
     int turn; uint32_t turn_ms; /* worker only: holds one of onair_turns; since when it waits for one */
     int out_flag; uint32_t out_ms; /* worker only: counted in onair_out; since when the playhead's part is not built */
     struct stem_wait wait; /* worker only: where the time of that goes (STEM_WAIT) */
+    void *probe; /* the window of address space its files ask the kernel's cache through (xz_oc_cache_has) */
+    int patient, read_later; /* worker only: this pass of the store builds for later; a page of it is on its way from the stick */
+    uint32_t keep_asked_ms;  /* worker only: when the piece that is on its way was asked for */
+    struct stem_doing doing; /* worker only: what it is at, and the longest thing since the deck last had its stems */
     int urgent_flag; /* worker only: counted in stems_urgent */
     /* Worker only: the stems this mix needs, and those of mixes before it, that are held in memory packed (keep_ahead). */
     unsigned keep_roles, keep_old; int keep_said, keep_rest, keep_failed, keep_is_off, keep_holder; uint32_t keep_ms, keep_new_ms, near_most;
@@ -624,13 +635,19 @@ static uint64_t (*xz_ram_available_now)(void);
 static int flat_read(void *context,unsigned single,int64_t first,size_t frames,int16_t *stereo){
     struct xz_oc_stream *s=context;struct xz_oc_file *file=xz_oc_mix_file(&s->assets,1u<<single);
     if(!file)return -1;
+    if(s->read_later)return 1; /* one page at a time is asked of the stick for later */
+    file->patient=s->patient;
     for(size_t done=0;done<frames;){
         size_t n=frames-done;if(n>96000u)n=96000u;
         int marred=0,got=single_read(s,single,file,first+(int64_t)done,n,stereo+done*2,&marred);
+        file->patient=0;
         if(marred&&s->flat)s->flat->marred=1;
+        if(got>0&&!s->live)s->read_later=1;
         if(got)return got<0?-1:1;
+        file->patient=s->patient;
         done+=n;
     }
+    file->patient=0;
     return 0;
 }
 /* Live streams: are the pages behind stem frames [first, first + frames) of all three singles published? */
@@ -774,6 +791,27 @@ static void shed(struct xz_oc_stream *s,int aligned){
     if(aligned&&s->flat&&!s->flat_failed&&!s->live)
         (void)xz_oc_flat_shed(s->flat,__atomic_load_n(&s->desired,__ATOMIC_ACQUIRE),__atomic_load_n(&s->reverse,__ATOMIC_RELAXED));
 }
+/* ---- what the worker is at ----
+   A worker that is inside one read from the stick, one new extent, or asleep cannot see that its deck has jumped. STEM_WAIT
+   says how late it saw the wait (seen_ms) but not why. So each thing that can take long says when it begins; the longest one
+   since the deck last had its stems is kept, with the worker's own CPU time in it: long with little CPU is a wait (the stick,
+   the kernel, or no core to run on), long with as much CPU is work. Two clock calls a thing. */
+static uint32_t worker_cpu_ms(void){struct timespec t;if(xz_clock_gettime_compat(CLOCK_THREAD_CPUTIME_ID,&t))return 0;return (uint32_t)((uint64_t)t.tv_sec*1000u+(uint64_t)t.tv_nsec/1000000u);}
+static void doing(struct xz_oc_stream *s,int what){
+    struct stem_doing *d=&s->doing;const uint32_t now=worker_ms(),cpu=worker_cpu_ms(),took=now-d->at_ms;
+    if(d->at_ms&&took>=d->worst_ms){d->worst=d->now;d->worst_ms=took;d->worst_cpu_ms=cpu-d->at_cpu_ms;}
+    d->now=(uint8_t)what;d->at_ms=now?now:1u;d->at_cpu_ms=cpu;
+}
+/* A thing of the worker's loop; the parts of a page inside it return to it. */
+static void doing_outer(struct xz_oc_stream *s,int what){s->doing.outer=(uint8_t)what;doing(s,what);}
+static void doing_page(void *context,int what){
+    struct xz_oc_stream *s=context;
+    doing(s,what==1?DO_PAGE_READ:what==2?DO_PAGE_DECODE:what==3?DO_PAGE_HASH:s->doing.outer);
+}
+static void doing_room(void *context,int what){
+    struct xz_oc_stream *s=context;
+    doing(s,what==1?DO_EXTENT:what==2?DO_READERS:s->doing.outer);
+}
 /* ---- where a wait goes (STEM_WAIT) ----
    One line for each time a playing deck was heard without its stems: how long, how late the worker saw it, how long the first
    chunk then took and how much of that was the read, whether the segment had to get memory first, how far ahead of the playhead
@@ -789,6 +827,7 @@ static void wait_begin(struct xz_oc_stream *s,uint32_t now){
     if(__atomic_load_n(&s->starve_runs,__ATOMIC_RELAXED)!=idle)w->seen_frames=__atomic_load_n(&s->starve_last_frames,__ATOMIC_RELAXED);
     wait_stick(s,&w->stick_ms_0,&w->stick_bytes_0);
     w->store_ms=now-s->flat_began_ms;
+    w->did=s->doing.worst;w->did_ms=s->doing.worst_ms;w->did_cpu_ms=s->doing.worst_cpu_ms;w->cpu_0=worker_cpu_ms();
 }
 /* Before a pass of the store. */
 static void wait_aim(struct xz_oc_stream *s,const struct xz_oc_flat *flat,int64_t near,int reverse){
@@ -805,19 +844,21 @@ static void wait_step(struct xz_oc_stream *s){
     if(!w->steps++){
         uint32_t ms,bytes;wait_stick(s,&ms,&bytes);
         w->first_ms=worker_ms()-w->began_ms;w->stick_ms=ms-w->stick_ms_0;w->stick_bytes=bytes-w->stick_bytes_0;
+        w->first_cpu_ms=worker_cpu_ms()-w->cpu_0;
     }
 }
 /* The deck has its stems again, or stands, or the wait is given up. Said only when it was heard. */
 static void wait_end(struct xz_oc_stream *s,uint32_t now){
     struct stem_wait *w=&s->wait;const uint32_t runs=__atomic_load_n(&s->starve_runs,__ATOMIC_RELAXED);
     if(w->on&&runs!=w->runs_idle&&xz_log&&s->rate){
-        char line[272];
-        snprintf(line,sizeof line,"STEM_WAIT: deck=%s cause=%s silent_ms=%u runs=%u seen_ms=%u first_ms=%u stick_ms=%u stick_kib=%u segment=%s aimed_ms=%d steps=%u total_ms=%u minus=%x sum=%x store_ms=%u",
+        char line[400];
+        snprintf(line,sizeof line,"STEM_WAIT: deck=%s cause=%s silent_ms=%u runs=%u seen_ms=%u first_ms=%u stick_ms=%u stick_kib=%u segment=%s aimed_ms=%d steps=%u total_ms=%u minus=%x sum=%x store_ms=%u doing=%s doing_ms=%u doing_cpu_ms=%u first_cpu_ms=%u",
                  s->owned?"3/4":"1/2",w->jump?"jump":"ran_dry",
                  (unsigned)((uint64_t)__atomic_load_n(&s->starve_last_frames,__ATOMIC_RELAXED)*1000u/s->rate),(unsigned)(runs-w->runs_idle),
                  (unsigned)((uint64_t)w->seen_frames*1000u/s->rate),(unsigned)w->first_ms,(unsigned)w->stick_ms,(unsigned)((w->stick_bytes+512u)>>10),
                  w->taken?"new":"held",(int)((int64_t)w->aimed_frames*1000/(int64_t)s->rate),(unsigned)w->steps,(unsigned)(now-w->began_ms),
-                 (unsigned)w->minus,(unsigned)w->sum,(unsigned)w->store_ms);
+                 (unsigned)w->minus,(unsigned)w->sum,(unsigned)w->store_ms,
+                 doing_name[w->did<DO_KINDS?w->did:0],(unsigned)w->did_ms,(unsigned)w->did_cpu_ms,(unsigned)w->first_cpu_ms);
         xz_log(line);
     }
     w->on=0;w->runs_idle=runs;
@@ -850,7 +891,12 @@ static void out_step(struct xz_oc_stream *s,int memory,uint32_t ms){
 }
 #define FLAT_RETRY_MS 200u
 /* Worker, after alignment: the store asks the pool for room, slides its bubble after the playhead, builds a chunk. */
+static int flat_service_now(struct xz_oc_stream *s);
 static int flat_service(struct xz_oc_stream *s){
+    doing_outer(s,DO_STORE);const int result=flat_service_now(s);doing_outer(s,DO_LOOK);
+    return result;
+}
+static int flat_service_now(struct xz_oc_stream *s){
     if(!s->flat_policy||s->foreign||s->flat_failed)return 0;
     struct xz_oc_flat *flat=s->flat;uint32_t now=worker_ms();
     if(!flat){
@@ -866,6 +912,7 @@ static int flat_service(struct xz_oc_stream *s){
         if(!flat)return 0;
         if(s->live)flat->have=flat_have;
         else flat->leave=jumped_away;
+        flat->note=doing_room;
         s->flat_began_ms=now;s->klass=XZ_STEM_IDLE;
         __atomic_store_n(&s->flat_chunks_now,flat->chunks,__ATOMIC_RELAXED);__atomic_store_n(&s->flat_built_now,0,__ATOMIC_RELAXED);
         __atomic_store_n(&s->store_need,flat->segments,__ATOMIC_RELAXED);
@@ -904,6 +951,8 @@ static int flat_service(struct xz_oc_stream *s){
     flat->modest=!s->live&&(__atomic_load_n(&onair_short,__ATOMIC_RELAXED)>s->onair_flag||(xz_ram_track_load_busy&&xz_ram_track_load_busy()));
     s->covered=!s->live&&near>=0&&(uint64_t)near<flat->frames&&xz_oc_flat_covers_for(flat,near,1,&flat->need);
     wait_aim(s,flat,near,reverse);
+    /* With three seconds ahead, what is built now is for later: no read of it is waited for (xz_oc_file patient). */
+    s->patient=!s->live&&!out&&!s->critical_flag&&!s->urgent_flag;s->read_later=0;
     int step=xz_oc_flat_pass_keep(flat,near,reverse,anchors,count,!s->live&&!s->owned&&held&&!windows_cover_playhead(s));
     if(step>0)wait_step(s);
     s->flat_stepped=step>0;
@@ -1133,20 +1182,26 @@ static void keep_ahead(struct xz_oc_stream *s){
     if(busy||whole)goto said;
     const uint32_t after=__atomic_load_n(&keep_after,__ATOMIC_RELAXED);
     if((after&&(int32_t)(now-after)<0)||__atomic_exchange_n(&keep_reads,1,__ATOMIC_ACQUIRE))return;
-    int did=0;
+    int did=0;doing_outer(s,DO_AHEAD);
     for(unsigned r=0;r<XZ_OC_MAX_ROLES&&did<=0;r++){
         struct xz_oc_file *f=&s->assets.role[r];
         if(!(s->keep_roles>>r&1u)||xz_oc_hold_whole(f))continue;
         did=xz_oc_hold(f,&room,at,share[r],1);
         if(did==3)did=0; /* no extent yet: the store gives one up on its next pass */
+        if(did==4)break;
         if(did<0)break;
     }
     for(unsigned r=0;r<XZ_OC_MAX_ROLES&&!did;r++){
         struct xz_oc_file *f=&s->assets.role[r];
         if((s->keep_roles>>r&1u)&&!xz_oc_hold_whole(f))did=xz_oc_near(f,at,s->near_most/roles,1);
     }
+    doing_outer(s,DO_LOOK);
+    if(did==4){ /* asked of the stick: the worker looks again in a moment, and nothing else is asked meanwhile */
+        if(!s->keep_asked_ms)s->keep_asked_ms=now?now:1u;
+        __atomic_store_n(&keep_reads,0,__ATOMIC_RELEASE);return;
+    }
     if(did==2){
-        const uint32_t end=worker_ms(),took=end-now;
+        const uint32_t end=worker_ms(),took=end-(s->keep_asked_ms?s->keep_asked_ms:now);s->keep_asked_ms=0;
         __atomic_store_n(&keep_after,end+(took<1u?1u:took<2000u?took:2000u),__ATOMIC_RELAXED);
         s->keep_rest=1; /* and look again soon */
     }
@@ -1255,7 +1310,7 @@ static int let_go(struct xz_oc_stream *s,const char *prefix){
 static void source_check(struct xz_oc_stream *s){
     if(!s->assets.source_hash_pending||xz_oc_stems_urgent()||__atomic_load_n(&onair_short,__ATOMIC_RELAXED)>0||
        (xz_ram_track_load_busy&&xz_ram_track_load_busy()))return;
-    int result=xz_oc_source_check(&s->assets,s->source);
+    doing_outer(s,DO_TRACK_HASH);int result=xz_oc_source_check(&s->assets,s->source);doing_outer(s,DO_LOOK);
     if(!result)return;
     if(xz_log)xz_log(result>0?"STEMS prepared: the track file is the one the stems were made from (SHA-256)":
         result==-1?"STEMS prepared: the track file is not the one the stems were made from (SHA-256); the stems end":
@@ -2128,8 +2183,13 @@ static void flat_retire(struct xz_oc_stream *s){
 }
 /* Worker: the playing deck checks a file's alignment. 1 the stems must be lined up again (the store was given up
    and the playing deck's capture takes over); 0 otherwise. */
+static int file_check_now(struct xz_oc_stream *s);
 static int file_check(struct xz_oc_stream *s){
     if(!__atomic_load_n(&s->verify_wanted,__ATOMIC_ACQUIRE)||__atomic_load_n(&s->verify_state,__ATOMIC_ACQUIRE)!=2)return 0;
+    doing_outer(s,DO_CHECK);const int again=file_check_now(s);doing_outer(s,DO_LOOK);
+    return again;
+}
+static int file_check_now(struct xz_oc_stream *s){
     double offset=0,scale=1,score=0;int missing=0,got=0;
     s->checking=1;
     /* Where the stems start with the track, that place is looked at first: a hundredth of the search. */
@@ -2202,12 +2262,16 @@ struct worker_pace { uint32_t ticket; unsigned idle_ms; };
 /* The pass did something, or waits for a known time: at most ms, and the next idle rest starts short again. */
 static void worker_rest(struct xz_oc_stream *s,struct worker_pace *pace,unsigned ms){
     pace->idle_ms=0;
+    doing_outer(s,DO_SLEEP);
     xz_wake_wait(&s->wake,pace->ticket,ms);
+    doing_outer(s,DO_LOOK);
 }
 /* The pass found nothing to do. */
 static void worker_idle(struct xz_oc_stream *s,struct worker_pace *pace,unsigned most){
     pace->idle_ms=!pace->idle_ms?1u:pace->idle_ms*2u<most?pace->idle_ms*2u:most;
+    doing_outer(s,DO_SLEEP);
     xz_wake_wait(&s->wake,pace->ticket,pace->idle_ms);
+    doing_outer(s,DO_LOOK);
     if(xz_wake_ticket(&s->wake)!=pace->ticket)pace->idle_ms=0;
 }
 /* A place this far from the last one is a jump: what the worker built may not be there. */
@@ -2267,7 +2331,7 @@ static void *stream_worker(void *context){
             /* Store only. Alignment waits for the full-mix pages around the captured audio; then the store is fed
                page by page. Nothing here touches a window or a stick. */
             if(!aligned&&__atomic_load_n(&s->capture_state,__ATOMIC_ACQUIRE)==2){
-                int result=align(s);
+                doing_outer(s,DO_ALIGN);int result=align(s);doing_outer(s,DO_LOOK);
                 if(result<0){__atomic_store_n(&s->state,XZ_OC_ERROR,__ATOMIC_RELEASE);break;}
                 if(result>0){
                     aligned=1;__atomic_store_n(&s->capture_state,3,__ATOMIC_RELEASE);
@@ -2278,7 +2342,7 @@ static void *stream_worker(void *context){
             }
             /* Not playing (or not yet lined up while it plays): the track file lines it up. */
             if(!aligned){
-                int result=file_align_step(s);
+                doing_outer(s,DO_ALIGN);int result=file_align_step(s);doing_outer(s,DO_LOOK);
                 if(result<0){__atomic_store_n(&s->state,XZ_OC_ERROR,__ATOMIC_RELEASE);break;}
                 if(result>0)aligned=1;
             }else if(file_check(s))aligned=0;
@@ -2373,7 +2437,7 @@ static void *stream_worker(void *context){
                    back, and so never made its store, until the other playing deck was 12 s ahead. */
                 on_air_short=on_air_critical=1;
             if(on_air_short!=s->onair_flag){__atomic_add_fetch(&onair_short,on_air_short?1:-1,__ATOMIC_RELAXED);s->onair_flag=on_air_short;}
-            if(!on_air_out){s->out_ms=0;wait_end(s,now);}
+            if(!on_air_out){s->out_ms=0;wait_end(s,now);s->doing.worst=DO_LOOK;s->doing.worst_ms=s->doing.worst_cpu_ms=0;}
             else if(!s->out_ms){s->out_ms=now?now:1u;__atomic_store_n(&any_out_ms,s->out_ms,__ATOMIC_RELAXED);wait_begin(s,s->out_ms);}
             else if((uint32_t)(now-s->out_ms)>=XZ_OC_ONAIR_OUT_MS)on_air_out=0;
             if(on_air_out!=s->out_flag){__atomic_add_fetch(&onair_out,on_air_out?1:-1,__ATOMIC_RELAXED);s->out_flag=on_air_out;}
@@ -2438,7 +2502,7 @@ static void *stream_worker(void *context){
         /* Alignment reads the prepared full mix: with stems from a RAM copy, not before the copy is in RAM. */
         if(!aligned&&!(s->ram_only&&!s->pinned&&!store_first)&&__atomic_load_n(&s->capture_state,__ATOMIC_ACQUIRE)==2){
             diag_phase(s,4);
-            int result=align(s);
+            doing_outer(s,DO_ALIGN);int result=align(s);doing_outer(s,DO_LOOK);
             if(result<0){__atomic_store_n(&s->state,XZ_OC_ERROR,__ATOMIC_RELEASE);break;}
             if(result>0){
                 aligned=1;__atomic_store_n(&s->capture_state,3,__ATOMIC_RELEASE);
@@ -2452,7 +2516,7 @@ static void *stream_worker(void *context){
            Before 2026-12-04 a cued prepared deck played its full mix until ~0.4-5 s of its audio had lined it up. */
         if(!aligned&&!s->foreign&&!(s->ram_only&&!s->pinned&&!store_first)&&__atomic_load_n(&s->file_ready,__ATOMIC_ACQUIRE)){
             if(s->file_align==0||s->file_align==1)diag_phase(s,4);
-            int result=file_align_step(s);
+            doing_outer(s,DO_ALIGN);int result=file_align_step(s);doing_outer(s,DO_LOOK);
             if(result<0){__atomic_store_n(&s->state,XZ_OC_ERROR,__ATOMIC_RELEASE);break;}
             if(result>0)aligned=1;
         }else if(aligned&&!check_waits(s)&&file_check(s))aligned=0;
@@ -2606,7 +2670,18 @@ static struct xz_oc_stream *stream_open_kind(const char *path,uint32_t rate,int 
     for(unsigned r=0;r<4;r++){float one=1;memcpy(&s->previous_levels[r],&one,4);}
     /* Window buffers (11.7 MiB per 3-stem deck) are lazily allocated on the worker thread in ensure_windows()
        only when a window refill is actually needed (foreign stems, flat store disabled/failed/yielding). */
-    for(unsigned r=0;r<XZ_OC_MAX_ROLES;r++){s->assets.role[r].poll=page_poll;s->assets.role[r].poll_context=s;}
+    for(unsigned r=0;r<XZ_OC_MAX_ROLES;r++){s->assets.role[r].poll=page_poll;s->assets.role[r].poll_context=s;s->assets.role[r].note=doing_page;s->assets.role[r].note_context=s;}
+    s->assets.reference.note=doing_page;s->assets.reference.note_context=s;
+#if defined(__linux__)
+    /* One window for all its files, in the mods' own zone: only this stream's worker asks through it. */
+    s->probe=xz_lowzone_mmap(XZ_OC_PROBE_BYTES,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE,-1,0);
+    if(s->probe==MAP_FAILED)s->probe=NULL;
+#if defined(__arm__)
+    if(s->probe&&!xz_lowzone_contains(s->probe)){munmap(s->probe,XZ_OC_PROBE_BYTES);s->probe=NULL;} /* not among the player's own mappings */
+#endif
+    for(unsigned r=0;r<XZ_OC_MAX_ROLES;r++)s->assets.role[r].probe=s->probe;
+    s->assets.reference.probe=s->probe;
+#endif
     s->running=1;
     int thread_error=stem_worker_create(&s->worker,stream_worker,s);
     if(thread_error){if(thread_error==EAGAIN||thread_error==ENOMEM)*failure=OPEN_RESOURCE;snprintf(error,capacity,"STEM WORKER CREATE FAILED: rc=%d",thread_error);s->running=0;xz_oc_stream_close(s);return NULL;}
@@ -2707,6 +2782,9 @@ void xz_oc_stream_close(struct xz_oc_stream *s){
     keep_end(s);
     xz_oc_flat_destroy(s->flat);xz_oc_flat_destroy(s->retired);file_close(s);
     xz_oc_close(&s->assets);xz_foreign_close(s->foreign);
+#if defined(__linux__)
+    if(s->probe)munmap(s->probe,XZ_OC_PROBE_BYTES);
+#endif
     if(s->live&&s->live_source->release)s->live_source->release(s->live_context);
     free(s);
 }

@@ -117,6 +117,7 @@ struct xz_oc_flat {
     xz_oc_flat_reader read;
     xz_oc_flat_have have;       /* live sources only; set by the stream before the store is published */
     void *context;
+    void (*note)(void *context, int what); /* worker, or NULL: 1 an extent is asked of the pool, 2 readers are waited for at a clear, 0 done */
     int (*leave)(void *context); /* worker, between two singles of a chunk, or NULL: the deck needs another place now. The rest
                                     of the chunk is built on a later pass */
     int32_t anchor[XZ_OC_FLAT_ANCHORS]; unsigned anchors; /* worker only: as the last pass was given them */
@@ -158,7 +159,10 @@ static inline int xz_oc_flat_quiet(struct xz_oc_flat *f) {
 static inline int16_t *xz_oc_flat_clear(struct xz_oc_flat *f, uint32_t s) {
     int16_t *extent = f->seg[s];
     __atomic_store_n(&f->seg[s], NULL, __ATOMIC_SEQ_CST);
-    if (!xz_oc_flat_quiet(f)) { __atomic_store_n(&f->seg[s], extent, __ATOMIC_SEQ_CST); return NULL; }
+    if (f->note) f->note(f->context, 2);
+    const int quiet = xz_oc_flat_quiet(f);
+    if (f->note) f->note(f->context, 0);
+    if (!quiet) { __atomic_store_n(&f->seg[s], extent, __ATOMIC_SEQ_CST); return NULL; }
     uint32_t first = s * f->per_segment, end = first + f->per_segment < f->chunks ? first + f->per_segment : f->chunks, cleared = 0;
     for (uint32_t c = first; c < end; c++)
         if (f->ready[c]) { cleared += (f->ready[c] & f->all) == f->all; __atomic_store_n(&f->ready[c], 0, __ATOMIC_RELAXED); }
@@ -499,7 +503,9 @@ static inline void xz_oc_flat_slide_limit(struct xz_oc_flat *f, unsigned grant, 
         if (xz_oc_flat_drop(f, worst)) held--;
     }
     if (can_take && held < grant && best_missing != UINT32_MAX) {
+        if (f->note) f->note(f->context, 1);
         int16_t *extent = xz_stem_pool_take(f->holder);
+        if (f->note) f->note(f->context, 0);
         /* The pool has none left, although the grant allows one more: other decks have not given theirs back yet, or the system
            refused. The playhead does not wait for them (it did, 3 to 7 s in full mixes with every deck's stems on): its
            segment, and the next, take the place of the one this deck wants least. */
