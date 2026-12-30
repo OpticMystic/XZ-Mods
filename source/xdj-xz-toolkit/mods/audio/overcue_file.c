@@ -452,12 +452,29 @@ static uint32_t keep_pieces(const struct xz_oc_file *f){
     const struct xz_oc_page *last=f->pages+f->page_count-1;
     return (uint32_t)((last->offset+last->compressed+XZ_OC_KEEP_PIECE-1)/XZ_OC_KEEP_PIECE);
 }
-/* ---- a stem file left in the kernel's cache, where memory has no room for it (xz_oc_near) ---- */
+/* For the line that says where a wait after a jump went (overcue_stream.c, STEM_WAIT): the worker's own clock. */
+static uint32_t read_clock_ms(void){struct timespec t;if(xz_clock_gettime_compat(CLOCK_MONOTONIC,&t))return 0;return (uint32_t)((uint64_t)t.tv_sec*1000u+(uint64_t)t.tv_nsec/1000000u);}
+/* A short mapping of the range tells which of its pages are in memory (mincore); nothing is read through it. */
 #if defined(__linux__)
-static int cache_wait(FILE *file,uint64_t offset){char byte;return pread(fileno(file),&byte,1,(off_t)offset)==1;}
-#else
-static int cache_wait(FILE *file,uint64_t offset){(void)file;(void)offset;return 0;}
+#include <sys/mman.h>
+int mincore(void *start,size_t length,unsigned char *vec); /* not declared under _POSIX_C_SOURCE */
+#ifndef MAP_ANONYMOUS
+#define MAP_ANONYMOUS 0x20
 #endif
+__attribute__((weak)) int xz_oc_cache_has(void *window,int fd,uint64_t offset,uint64_t bytes){
+    const uint64_t page=4096,from=offset&~(page-1u),to=(offset+bytes+page-1u)&~(page-1u);
+    unsigned char there[XZ_OC_PROBE_BYTES/4096u];const size_t span=(size_t)(to-from),pages=span/4096u;
+    if(!window||!bytes||span>XZ_OC_PROBE_BYTES)return 1;
+    if(mmap(window,span,PROT_READ,MAP_SHARED|MAP_FIXED,fd,(off_t)from)!=window)return 1; /* on a failure the window is as it was */
+    int all=!mincore(window,span,there);
+    for(size_t i=0;all&&i<pages;i++)all=there[i]&1;
+    (void)mmap(window,span,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED,-1,0); /* the file is let go of; the window stays the owner's */
+    return all;
+}
+#else
+int xz_oc_cache_has(void *window,int fd,uint64_t offset,uint64_t bytes){(void)window;(void)fd;(void)offset;(void)bytes;return 1;}
+#endif
+/* ---- a stem file left in the kernel's cache, where memory has no room for it (xz_oc_near) ---- */
 static void near_give(struct xz_oc_file *f,uint32_t piece){
     f->near_kept[piece>>3]&=(unsigned char)~(1u<<(piece&7u));f->near_count--;
     cache_release(f->file,(uint64_t)piece*XZ_OC_KEEP_PIECE,XZ_OC_KEEP_PIECE);
@@ -498,9 +515,23 @@ int xz_oc_near(struct xz_oc_file *f,int64_t frame,uint32_t most,int read){
     const struct xz_oc_page *last=f->pages+f->page_count-1;
     const uint64_t at=(uint64_t)want*XZ_OC_KEEP_PIECE,length=last->offset+last->compressed;
     const uint64_t bytes=length-at<XZ_OC_KEEP_PIECE?length-at:XZ_OC_KEEP_PIECE;
-    /* Asked for in one command; then its last byte is read, which waits for it: never a second one in the stick's queue. */
-    cache_ask(f->file,at,bytes);
-    if(!cache_wait(f->file,at+bytes-1))return -1;
+    /* Asked for in one command, and not waited for: the caller comes back, and the piece counts when it is there. Never a
+       second one in the stick's queue. */
+    if(!f->probe){ /* no way to tell: asked for in one command, and its last byte waited for, as it was */
+        cache_ask(f->file,at,bytes);
+#if defined(__linux__)
+        char byte;if(pread(fileno(f->file),&byte,1,(off_t)(at+bytes-1))!=1)return -1;
+#endif
+    }else if(!xz_oc_cache_has(f->probe,fileno(f->file),at,bytes)){
+        const uint32_t now=read_clock_ms();
+        if(f->later_piece!=want+1u){f->later_piece=want+1u;f->later_ms=f->later_again_ms=now;cache_ask(f->file,at,bytes);}
+        else if((uint32_t)(now-f->later_again_ms)>=XZ_OC_LATER_AGAIN_MS){f->later_again_ms=now;cache_ask(f->file,at,bytes);}
+        if((uint32_t)(now-f->later_ms)<XZ_OC_LATER_MS)return 4;
+#if defined(__linux__)
+        char byte;if(pread(fileno(f->file),&byte,1,(off_t)(at+bytes-1))!=1)return -1; /* asking brought nothing: waited for, as it was */
+#endif
+    }
+    f->later_piece=0;
     f->near_kept[want>>3]|=(unsigned char)(1u<<(want&7u));f->near_count++;
     return 2;
 }
@@ -572,7 +603,14 @@ static int hold_copy(const struct xz_oc_file *f,const struct xz_oc_page *p){
 }
 #if defined(__linux__)
 static int hold_read(struct xz_oc_file *f,uint64_t at,unsigned char *out,size_t bytes){
-    cache_ask(f->file,at,bytes); /* in one command; the read below waits for it */
+    if(!f->probe)cache_ask(f->file,at,bytes); /* no way to tell: in one command, and the read below waits for it */
+    else if(!xz_oc_cache_has(f->probe,fileno(f->file),at,bytes)){ /* in one command; not waited for, unless asking brings nothing */
+        const uint32_t piece=(uint32_t)(at/XZ_OC_KEEP_PIECE),now=read_clock_ms();
+        if(f->later_piece!=piece+1u){f->later_piece=piece+1u;f->later_ms=f->later_again_ms=now;cache_ask(f->file,at,bytes);}
+        else if((uint32_t)(now-f->later_again_ms)>=XZ_OC_LATER_AGAIN_MS){f->later_again_ms=now;cache_ask(f->file,at,bytes);}
+        if((uint32_t)(now-f->later_ms)<XZ_OC_LATER_MS)return 4;
+    }
+    f->later_piece=0;
     for(size_t done=0;done<bytes;){
         ssize_t got;do got=pread(fileno(f->file),out+done,bytes-done,(off_t)(at+done));while(got<0&&errno==EINTR);
         if(got<=0)return -1;
@@ -622,15 +660,15 @@ int xz_oc_hold(struct xz_oc_file *f,const struct xz_oc_room *room,int64_t frame,
     const struct xz_oc_page *last=f->pages+f->page_count-1;
     const uint64_t at=(uint64_t)want*XZ_OC_KEEP_PIECE,length=last->offset+last->compressed;
     const size_t bytes=length-at<XZ_OC_KEEP_PIECE?(size_t)(length-at):XZ_OC_KEEP_PIECE;
-    if(hold_read(f,at,(unsigned char *)f->held_at[e]+(size_t)(want%HOLD_PER)*XZ_OC_KEEP_PIECE,bytes)){
+    const int got=hold_read(f,at,(unsigned char *)f->held_at[e]+(size_t)(want%HOLD_PER)*XZ_OC_KEEP_PIECE,bytes);
+    if(got==4)return 4; /* on its way from the stick: its extent waits for it */
+    if(got){
         if(hold_block_empty(f,e)){room->give(room->context,f->held_at[e]);f->held_at[e]=NULL;}
         return -1;
     }
     f->kept[want>>3]|=(unsigned char)(1u<<(want&7u));f->kept_count++;
     return 2;
 }
-/* For the line that says where a wait after a jump went (overcue_stream.c, STEM_WAIT): the worker's own clock. */
-static uint32_t read_clock_ms(void){struct timespec t;if(xz_clock_gettime_compat(CLOCK_MONOTONIC,&t))return 0;return (uint32_t)((uint64_t)t.tv_sec*1000u+(uint64_t)t.tv_nsec/1000000u);}
 static int page_look(struct xz_oc_file *f,uint32_t index){
     if(index>=f->page_count)return -1;
     unsigned slot=0;
@@ -652,13 +690,27 @@ static int page_look(struct xz_oc_file *f,uint32_t index){
         uint32_t limit=f->codec>=3?entry.bytes+65536u:XZ_OC_COMPRESSED_MAX;
         if(!entry.compressed||entry.compressed>limit||entry.compressed>XZ_OC_COMPRESSED_MAX||entry.bytes!=whole||entry.bytes%4)return -1;
         *p=entry;
-    }else if(!(f->from_hold=hold_copy(f,p))){
+    }else if((f->from_hold=hold_copy(f,p))){
+    if(f->later_page==index+1u){f->later_page=0;cache_release(f->file,p->offset,p->compressed);} /* asked for later, and memory has it now */
+    }else{
+    /* Not for ever: where asking brings nothing (a file system that reads nothing ahead), the page is read as before. */
+    if(f->patient&&f->probe&&f->damaged_now!=index+1u&&!xz_oc_cache_has(f->probe,fileno(f->file),p->offset,p->compressed)){
+        const uint32_t now=read_clock_ms();
+        if(f->later_page!=index+1u){
+            f->later_page=index+1u;f->later_ms=f->later_again_ms=now;
+            if(!(f->asked_to&&index>=f->asked_from&&index<f->asked_to))cache_ask(f->file,p->offset,p->compressed); /* xz_oc_ask has not */
+        }else if((uint32_t)(now-f->later_again_ms)>=XZ_OC_LATER_AGAIN_MS){f->later_again_ms=now;cache_ask(f->file,p->offset,p->compressed);}
+        if((uint32_t)(now-f->later_ms)<XZ_OC_LATER_MS)return -2;
+    }
+    f->later_page=0;
+    if(f->note){f->noted=1;f->note(f->note_context,1);}
     const uint32_t before=read_clock_ms();
     if(p->offset>LONG_MAX||fseek(f->file,(long)p->offset,SEEK_SET)||fread(f->compressed,1,p->compressed,f->file)!=p->compressed)return -1;
     f->stick_ms+=read_clock_ms()-before;f->stick_bytes+=p->compressed;
     if(!f->ram.mapping)page_release(f,p); /* a RAM copy has no second copy */
     }
     size_t n;
+    if(f->note){f->noted=1;f->note(f->note_context,2);}
     if(f->codec>=3){
         if(p->compressed<42||memcmp(f->compressed,"fLaC",4)||(f->compressed[4]&127)!=0||
            f->compressed[5]!=0||f->compressed[6]!=0||f->compressed[7]!=34)return XZ_OC_DAMAGED;
@@ -690,6 +742,7 @@ static int page_look(struct xz_oc_file *f,uint32_t index){
     /* Bytes out of memory (xz_oc_hold) are held to the page's SHA-256 the first time they are decoded, in a hurry or not, and
        not again: they do not change there. */
     if(f->from_hold?!(f->proven[index>>3]>>(index&7u)&1u):!(f->hurry&&f->codec>=3&&!f->live)){
+        if(f->note){f->noted=1;f->note(f->note_context,3);}
         SHA256_CTX c;sha256_init(&c);
         for(size_t at=0;at<n;at+=16384u){if(f->poll)f->poll(f->poll_context);sha256_update(&c,raw+at,n-at<16384u?n-at:16384u);}
         sha256_final(&c,sum);if(memcmp(sum,p->sha,32))return XZ_OC_DAMAGED;
@@ -699,7 +752,13 @@ static int page_look(struct xz_oc_file *f,uint32_t index){
 }
 /* A read that failed or came back wrong is done once more: the page was dropped from the kernel's cache, so the stick is
    asked again. One such read used to end the stems of the track. */
+static int page_read_once_more(struct xz_oc_file *f,uint32_t index);
 static int page_read(struct xz_oc_file *f,uint32_t index){
+    const int slot=page_read_once_more(f,index);
+    if(f->noted){f->noted=0;f->note(f->note_context,0);}
+    return slot;
+}
+static int page_read_once_more(struct xz_oc_file *f,uint32_t index){
     int slot=page_look(f,index);
     if(slot==XZ_OC_DAMAGED&&f->from_hold){hold_drop_page(f,index);slot=page_look(f,index);} /* wrong in memory: from the stick */
     if((slot!=-1&&slot!=XZ_OC_DAMAGED)||f->live||index>=f->page_count)return slot;
@@ -707,7 +766,11 @@ static int page_read(struct xz_oc_file *f,uint32_t index){
 #if defined(__linux__)
     struct timespec moment={0,20000000};nanosleep(&moment,NULL);
 #endif
-    return page_look(f,index);
+    const int patient=f->patient;f->patient=0; /* the second read says whether the page is damaged: it is waited for */
+    slot=page_look(f,index);f->patient=patient;
+    /* Damaged: whoever asks for this page next (the reader that silences it) gets the same answer at once. */
+    f->damaged_now=slot==XZ_OC_DAMAGED?index+1u:0u;
+    return slot;
 }
 static void ask_pages(struct xz_oc_file *f,uint32_t from,uint32_t to){
     cache_ask(f->file,f->pages[from].offset,f->pages[to-1].offset+f->pages[to-1].compressed-f->pages[from].offset);
