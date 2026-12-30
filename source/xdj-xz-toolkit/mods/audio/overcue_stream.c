@@ -297,6 +297,7 @@ struct xz_oc_stream {
     int out_flag; uint32_t out_ms; /* worker only: counted in onair_out; since when the playhead's part is not built */
     struct stem_wait wait; /* worker only: where the time of that goes (STEM_WAIT) */
     void *probe; /* the window of address space its files ask the kernel's cache through (xz_oc_cache_has) */
+    struct xz_oc_later later; int later_said; /* worker only: what its stick does when asked for later; said once */
     int patient, read_later; /* worker only: this pass of the store builds for later; a page of it is on its way from the stick */
     uint32_t keep_asked_ms;  /* worker only: when the piece that is on its way was asked for */
     struct stem_doing doing; /* worker only: what it is at, and the longest thing since the deck last had its stems */
@@ -894,6 +895,10 @@ static void out_step(struct xz_oc_stream *s,int memory,uint32_t ms){
 static int flat_service_now(struct xz_oc_stream *s);
 static int flat_service(struct xz_oc_stream *s){
     doing_outer(s,DO_STORE);const int result=flat_service_now(s);doing_outer(s,DO_LOOK);
+    if(s->later.off&&!s->later_said){
+        s->later_said=1;
+        if(xz_log)xz_log("STEMS ahead: this USB does not read ahead when asked; its stems are read and waited for, as before");
+    }
     return result;
 }
 static int flat_service_now(struct xz_oc_stream *s){
@@ -2679,8 +2684,8 @@ static struct xz_oc_stream *stream_open_kind(const char *path,uint32_t rate,int 
 #if defined(__arm__)
     if(s->probe&&!xz_lowzone_contains(s->probe)){munmap(s->probe,XZ_OC_PROBE_BYTES);s->probe=NULL;} /* not among the player's own mappings */
 #endif
-    for(unsigned r=0;r<XZ_OC_MAX_ROLES;r++)s->assets.role[r].probe=s->probe;
-    s->assets.reference.probe=s->probe;
+    for(unsigned r=0;r<XZ_OC_MAX_ROLES;r++){s->assets.role[r].probe=s->probe;s->assets.role[r].later=&s->later;}
+    s->assets.reference.probe=s->probe;s->assets.reference.later=&s->later;
 #endif
     s->running=1;
     int thread_error=stem_worker_create(&s->worker,stream_worker,s);
