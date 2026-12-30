@@ -16,6 +16,7 @@
      gone SOURCE                      a store that fails on a read error gives back its packed stems' extents as well
      late SOURCE                      a deck that found no place in the pool has its store soon after one is free
      stuck SOURCE                     no read for later is begun while another deck loads: a jump finds the worker free
+     deaf SOURCE                      a stick that reads nothing ahead when asked is found out, and read as before
      quick SOURCE                     with the stems in memory, the first chunk after a jump is the one under the playhead
      wait SOURCE                      each time a deck is heard without stems the log says where the time went
      bench SECONDS EVERY_S:deck12|deck34:TRACK...   up to four decks play and jump; how long their stems are away
@@ -37,7 +38,9 @@ static char keep_off_file[300] = "/nonexistent";
 /* The log: the lines that say where a wait went. */
 static pthread_mutex_t said_lock = PTHREAD_MUTEX_INITIALIZER;
 static char said[8][400]; static unsigned saids;
+static unsigned said_deaf; /* atomic: the line that says a stick reads nothing ahead */
 void xz_log(const char *text) {
+    if (strstr(text, "does not read ahead when asked")) __atomic_add_fetch(&said_deaf, 1, __ATOMIC_RELAXED);
     if (strncmp(text, "STEM_WAIT:", 10)) return;
     pthread_mutex_lock(&said_lock); if (saids < 8) snprintf(said[saids], sizeof said[0], "%s", text); saids++; pthread_mutex_unlock(&said_lock);
 }
@@ -81,9 +84,11 @@ static struct cached *cache_of(int fd) { /* under gate */
     abort();
 }
 static unsigned cached_pages(const struct cached *c) { unsigned n = 0; for (unsigned p = 0; p < c->pages; p++) n += c->done[p] > 0; return n; }
+static int ask_brings_nothing; /* atomic: a stick whose file system reads nothing ahead when asked */
 int __real_posix_fadvise64(int, off_t, off_t, int);
 int __wrap_posix_fadvise64(int fd, off_t at, off_t n, int what) {
-    if (what == POSIX_FADV_WILLNEED && !getenv("NO_ASK")) {
+    if (what == POSIX_FADV_WILLNEED && __atomic_load_n(&ask_brings_nothing, __ATOMIC_ACQUIRE)) { pthread_mutex_lock(&gate); if (n <= 200000) asks_later++; pthread_mutex_unlock(&gate); }
+    else if (what == POSIX_FADV_WILLNEED && !getenv("NO_ASK")) {
         const double queued = __atomic_load_n(&slow, __ATOMIC_ACQUIRE) ? stick((size_t)n) : now_s();
         pthread_mutex_lock(&gate); struct cached *c = cache_of(fd); const int later = n <= 200000; /* one page or piece; after a jump it is three seconds of pages */
         if (later) asks_later++; else { asks++; asked_bytes += (uint64_t)n; }
@@ -783,8 +788,29 @@ static void stuck(const char *source) {
         hold_still(&d, &at, 1);
     }
     assert(turns && worst < 150);
+    assert(!__atomic_load_n(&said_deaf, __ATOMIC_RELAXED)); /* a stick that stands for a while is not one that reads nothing ahead */
     xz_oc_stream_close(d.s); free(d.pcm);
     puts("PASS a deck's worker begins no read for later while another deck loads, and is free for a jump");
+}
+/* ---- deaf ---- */
+/* A stick that reads nothing ahead when asked (a file system that takes the asking and does nothing). Two pages in a row that
+   were asked for later are still not there when the deck needs them, or after two seconds; then the stream has learnt it,
+   says so once, asks no more and reads and waits as it did before there was any asking: its store is built at the old pace. */
+static void deaf(const char *source) {
+    __atomic_store_n(&ask_brings_nothing, 1, __ATOMIC_RELEASE);
+    static struct deck d; d = (struct deck){.path = source, .owned = 1}; open_deck(&d); int64_t at = 44100 * 2; xz_oc_stream_position(d.s, (int32_t)at);
+    __atomic_store_n(&slow, 1, __ATOMIC_RELEASE);
+    const double began = now_s(); double learnt = 0;
+    while (!learnt) { hold_still(&d, &at, .1); assert(now_s() - began < 9); if (__atomic_load_n(&said_deaf, __ATOMIC_RELAXED)) learnt = now_s() - began; }
+    pthread_mutex_lock(&gate); const unsigned asked = asks_later; pthread_mutex_unlock(&gate);
+    const uint32_t before = built(d.s);
+    hold_still(&d, &at, 3);
+    pthread_mutex_lock(&gate); const unsigned after = asks_later; pthread_mutex_unlock(&gate);
+    printf("  learnt after %.1f s and %u asks for later; in the 3 s after it %u more asks, %u chunks built, %llu ms ahead\n", learnt, asked, after - asked, built(d.s) - before, (unsigned long long)lead_ms(d.s, at));
+    assert(learnt < 6 && __atomic_load_n(&said_deaf, __ATOMIC_RELAXED) == 1 && after == asked && built(d.s) - before >= 8 && lead_ms(d.s, at) >= 3000);
+    __atomic_store_n(&ask_brings_nothing, 0, __ATOMIC_RELEASE);
+    xz_oc_stream_close(d.s); free(d.pcm);
+    puts("PASS a stick that reads nothing ahead when asked is found out after two pages, and read as before from then on");
 }
 /* ---- near ---- */
 /* A deck whose grant has no extent to spare for packed stems (as on the unit: 9 granted, 8 the floor; here keep_least is
@@ -882,6 +908,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "keep")) keep(argv[2]);
     else if (!strcmp(argv[1], "room")) room();
     else if (!strcmp(argv[1], "near")) near_cache(argv[2]);
+    else if (!strcmp(argv[1], "deaf")) deaf(argv[2]);
     else if (!strcmp(argv[1], "stuck")) stuck(argv[2]);
     else if (!strcmp(argv[1], "late")) late(argv[2]);
     else if (!strcmp(argv[1], "gone")) gone(argv[2]);

@@ -4,7 +4,7 @@
     python3 mods/audio/tests/verify_stem_jumps.py [--cc gcc] [--sanitizer address,undefined|thread|'']
     python3 mods/audio/tests/verify_stem_jumps.py --bench 40 4.5:deck12:/usb/Contents/A.flac 4.5:deck34:/usb/Contents/B.wav
 
---only runs some of them (aim, turns, behind, chase, first, cues, modest, check, ask, leave, keep, room, near, gone, late, stuck, quick, wait).
+--only runs some of them (aim, turns, behind, chase, first, cues, modest, check, ask, leave, keep, room, near, gone, late, stuck, deaf, quick, wait).
 --bench plays up to four tracks that have a set, each jumping every so many seconds, over a model of the unit: a stick
 of STICK_MBS (10) megabytes a second for all, and PAGE_MS (12) for a stem page on one of two cores. A model, not a
 measurement on the unit: there, four decks that jumped together were like PAGE_MS=65. Linux host, FFmpeg.
@@ -61,7 +61,7 @@ def main():
                  'chase': {'XZ_MODS_STEM_POOL_EXTENTS': '32', 'PAGE_MS': '110'}, 'first': {'XZ_MODS_STEM_POOL_EXTENTS': '16', 'PAGE_MS': '130'},
                  'cues': {'XZ_MODS_STEM_POOL_EXTENTS': '20', 'PAGE_MS': '80'}, 'modest': {'PAGE_MS': '60'},
                  'check': {'XZ_MODS_STEM_POOL_EXTENTS': '8'}, 'ask': {'XZ_MODS_STEM_POOL_EXTENTS': '8', 'PAGE_MS': '30'},
-                 'leave': {'XZ_MODS_STEM_POOL_EXTENTS': '8', 'PAGE_MS': '60'}, 'keep': {'XZ_MODS_STEM_POOL_EXTENTS': '10', 'PAGE_MS': '20'}, 'room': {}, 'stuck': {'XZ_MODS_STEM_POOL_EXTENTS': '10', 'PAGE_MS': '20', 'STICK_MBS': '2'}, 'late': {'XZ_MODS_STEM_POOL_EXTENTS': '10', 'PAGE_MS': '20'}, 'gone': {'XZ_MODS_STEM_POOL_EXTENTS': '10', 'PAGE_MS': '20'}, 'near': {'XZ_MODS_STEM_POOL_EXTENTS': '8', 'PAGE_MS': '20'}, 'quick': {'XZ_MODS_STEM_POOL_EXTENTS': '10', 'PAGE_MS': '110'},
+                 'leave': {'XZ_MODS_STEM_POOL_EXTENTS': '8', 'PAGE_MS': '60'}, 'keep': {'XZ_MODS_STEM_POOL_EXTENTS': '10', 'PAGE_MS': '20'}, 'room': {}, 'deaf': {'XZ_MODS_STEM_POOL_EXTENTS': '10', 'PAGE_MS': '20'}, 'stuck': {'XZ_MODS_STEM_POOL_EXTENTS': '10', 'PAGE_MS': '20', 'STICK_MBS': '2'}, 'late': {'XZ_MODS_STEM_POOL_EXTENTS': '10', 'PAGE_MS': '20'}, 'gone': {'XZ_MODS_STEM_POOL_EXTENTS': '10', 'PAGE_MS': '20'}, 'near': {'XZ_MODS_STEM_POOL_EXTENTS': '8', 'PAGE_MS': '20'}, 'quick': {'XZ_MODS_STEM_POOL_EXTENTS': '10', 'PAGE_MS': '110'},
                  'wait': {'XZ_MODS_STEM_POOL_EXTENTS': '8', 'PAGE_MS': '20', 'STICK_MBS': '2'}}
         parts = {name: extra for name, extra in parts.items() if not args.only or name in args.only}
         with ThreadPoolExecutor(4) as pool:

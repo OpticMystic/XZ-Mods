@@ -455,6 +455,10 @@ static uint32_t keep_pieces(const struct xz_oc_file *f){
 /* For the line that says where a wait after a jump went (overcue_stream.c, STEM_WAIT): the worker's own clock. */
 static uint32_t read_clock_ms(void){struct timespec t;if(xz_clock_gettime_compat(CLOCK_MONOTONIC,&t))return 0;return (uint32_t)((uint64_t)t.tv_sec*1000u+(uint64_t)t.tv_nsec/1000000u);}
 /* A short mapping of the range tells which of its pages are in memory (mincore); nothing is read through it. */
+/* Asking for later is in use for this file: it has a window, and its stick has not been found to read nothing ahead. */
+static int later_on(const struct xz_oc_file *f){return f->probe&&!(f->later&&f->later->off);}
+static void later_came(struct xz_oc_file *f){if(f->later)f->later->missed=0;}
+static void later_missed(struct xz_oc_file *f){if(f->later&&++f->later->missed>=XZ_OC_LATER_MISSES)f->later->off=1;}
 #if defined(__linux__)
 #include <sys/mman.h>
 int mincore(void *start,size_t length,unsigned char *vec); /* not declared under _POSIX_C_SOURCE */
@@ -517,7 +521,7 @@ int xz_oc_near(struct xz_oc_file *f,int64_t frame,uint32_t most,int read){
     const uint64_t bytes=length-at<XZ_OC_KEEP_PIECE?length-at:XZ_OC_KEEP_PIECE;
     /* Asked for in one command, and not waited for: the caller comes back, and the piece counts when it is there. Never a
        second one in the stick's queue. */
-    if(!f->probe){ /* no way to tell: asked for in one command, and its last byte waited for, as it was */
+    if(!later_on(f)){ /* no way to tell: asked for in one command, and its last byte waited for, as it was */
         cache_ask(f->file,at,bytes);
 #if defined(__linux__)
         char byte;if(pread(fileno(f->file),&byte,1,(off_t)(at+bytes-1))!=1)return -1;
@@ -527,10 +531,11 @@ int xz_oc_near(struct xz_oc_file *f,int64_t frame,uint32_t most,int read){
         if(f->later_piece!=want+1u){f->later_piece=want+1u;f->later_ms=f->later_again_ms=now;cache_ask(f->file,at,bytes);}
         else if((uint32_t)(now-f->later_again_ms)>=XZ_OC_LATER_AGAIN_MS){f->later_again_ms=now;cache_ask(f->file,at,bytes);}
         if((uint32_t)(now-f->later_ms)<XZ_OC_LATER_MS)return 4;
+        later_missed(f);
 #if defined(__linux__)
         char byte;if(pread(fileno(f->file),&byte,1,(off_t)(at+bytes-1))!=1)return -1; /* asking brought nothing: waited for, as it was */
 #endif
-    }
+    }else if(f->later_piece==want+1u)later_came(f);
     f->later_piece=0;
     f->near_kept[want>>3]|=(unsigned char)(1u<<(want&7u));f->near_count++;
     return 2;
@@ -603,13 +608,14 @@ static int hold_copy(const struct xz_oc_file *f,const struct xz_oc_page *p){
 }
 #if defined(__linux__)
 static int hold_read(struct xz_oc_file *f,uint64_t at,unsigned char *out,size_t bytes){
-    if(!f->probe)cache_ask(f->file,at,bytes); /* no way to tell: in one command, and the read below waits for it */
+    if(!later_on(f))cache_ask(f->file,at,bytes); /* no way to tell: in one command, and the read below waits for it */
     else if(!xz_oc_cache_has(f->probe,fileno(f->file),at,bytes)){ /* in one command; not waited for, unless asking brings nothing */
         const uint32_t piece=(uint32_t)(at/XZ_OC_KEEP_PIECE),now=read_clock_ms();
         if(f->later_piece!=piece+1u){f->later_piece=piece+1u;f->later_ms=f->later_again_ms=now;cache_ask(f->file,at,bytes);}
         else if((uint32_t)(now-f->later_again_ms)>=XZ_OC_LATER_AGAIN_MS){f->later_again_ms=now;cache_ask(f->file,at,bytes);}
         if((uint32_t)(now-f->later_ms)<XZ_OC_LATER_MS)return 4;
-    }
+        later_missed(f);
+    }else if(f->later_piece==(uint32_t)(at/XZ_OC_KEEP_PIECE)+1u)later_came(f);
     f->later_piece=0;
     for(size_t done=0;done<bytes;){
         ssize_t got;do got=pread(fileno(f->file),out+done,bytes-done,(off_t)(at+done));while(got<0&&errno==EINTR);
@@ -694,13 +700,18 @@ static int page_look(struct xz_oc_file *f,uint32_t index){
     if(f->later_page==index+1u){f->later_page=0;cache_release(f->file,p->offset,p->compressed);} /* asked for later, and memory has it now */
     }else{
     /* Not for ever: where asking brings nothing (a file system that reads nothing ahead), the page is read as before. */
-    if(f->patient&&f->probe&&f->damaged_now!=index+1u&&!xz_oc_cache_has(f->probe,fileno(f->file),p->offset,p->compressed)){
+    if(f->patient&&later_on(f)&&f->damaged_now!=index+1u&&!xz_oc_cache_has(f->probe,fileno(f->file),p->offset,p->compressed)){
         const uint32_t now=read_clock_ms();
         if(f->later_page!=index+1u){
             f->later_page=index+1u;f->later_ms=f->later_again_ms=now;
             if(!(f->asked_to&&index>=f->asked_from&&index<f->asked_to))cache_ask(f->file,p->offset,p->compressed); /* xz_oc_ask has not */
         }else if((uint32_t)(now-f->later_again_ms)>=XZ_OC_LATER_AGAIN_MS){f->later_again_ms=now;cache_ask(f->file,p->offset,p->compressed);}
         if((uint32_t)(now-f->later_ms)<XZ_OC_LATER_MS)return -2;
+        later_missed(f);
+    }else if(f->later_page==index+1u&&later_on(f)){
+        /* Asked for later and read now: has the asking brought it? */
+        if(xz_oc_cache_has(f->probe,fileno(f->file),p->offset,p->compressed))later_came(f);
+        else if((uint32_t)(read_clock_ms()-f->later_ms)>=XZ_OC_LATER_SLOW_MS)later_missed(f);
     }
     f->later_page=0;
     if(f->note){f->noted=1;f->note(f->note_context,1);}

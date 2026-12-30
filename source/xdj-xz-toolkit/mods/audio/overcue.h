@@ -44,6 +44,15 @@ struct xz_oc_page_source {
 /* Memory for packed pieces of a stem file (xz_oc_hold): blocks of XZ_OC_HOLD_BYTES, taken and given back on the owner's worker.
    take answers NULL when there is none now. */
 struct xz_oc_room { void *(*take)(void *context); void (*give)(void *context, void *memory); void *context; };
+/* What a stream has learnt about asking its stick for later, shared by its files (the owner's worker only). missed: pages and
+   pieces in a row that were still not in the cache XZ_OC_LATER_MS after they were asked for. Two of them, and `off` is set:
+   this stick reads nothing ahead when asked (exFAT through its helper may be such), so nothing is asked any more and every
+   read is waited for, as before there was any asking. The worst case there is twice the wait, once. */
+struct xz_oc_later { uint32_t missed; int off; };
+#define XZ_OC_LATER_MISSES 2u
+/* Also a miss: a page that the deck had to read after all (it came under three seconds) this long after it was asked for, and it was
+   still not there. A stick that reads nothing ahead keeps a deck at three seconds like that, and no page ever waits the full time. */
+#define XZ_OC_LATER_SLOW_MS 300u
 struct xz_oc_file {
     FILE *file;
     const struct xz_oc_page_source *live; void *live_context; unsigned live_role; /* a live file: file is NULL */
@@ -66,6 +75,7 @@ struct xz_oc_file {
        stays free to see its deck jump. Before, it sat in such a read for as long as the stick took: 0.4 to 1.1 s behind another
        deck's track load (unit, 2026-12-30). */
     void *probe; /* the owner's window for xz_oc_cache_has, or NULL: every read is waited for, as before */
+    struct xz_oc_later *later; /* the owner's, or NULL */
     uint32_t damaged_now; /* the page last found damaged, plus one: read again at once, never for later */
     int patient; uint32_t later_page, later_piece, later_ms, later_again_ms; /* the page and the piece asked for in this way, plus one; since when; when last */
     uint32_t asked_from, asked_to; /* the owner's worker: pages the stick was asked for ahead (xz_oc_ask) */
