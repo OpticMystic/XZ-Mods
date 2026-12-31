@@ -10,6 +10,9 @@
 #include <unistd.h>
 #include <math.h>
 #include <stdio.h>
+#ifdef __GLIBC__
+#include <stdio_ext.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 #include "aiff_reader.h"
@@ -36,6 +39,7 @@
 #define MP3_CACHE_TILES 16u
 #endif
 _Static_assert(MP3_CACHE_TILES * MP3_CACHE_FRAMES <= 65536u, "PCM tile cache must stay at or below 512 KiB");
+#define FLAC_MARKS 48u
 struct xz_stem_media {
     enum { MEDIA_WAV, MEDIA_FLAC, MEDIA_MP3, MEDIA_VORBIS, MEDIA_AIFF, MEDIA_AAC } kind;
     union { drwav wav; drflac *flac; drmp3 mp3; stb_vorbis *vorbis; struct xz_aiff aiff; struct xz_aac *aac; } decoder;
@@ -44,6 +48,9 @@ struct xz_stem_media {
     uint64_t frames, position;
     struct xz_media_identity source; /* the file at open; zero when unknown */
     uint64_t source_at; /* file offset after the decoder's last read, plus one; 0 before the first */
+    /* FLAC: places of the file this reader has decoded (flac_jump), the newest over the oldest. */
+    struct flac_mark { uint64_t frame, byte; } flac_mark[FLAC_MARKS];
+    unsigned flac_marks, flac_plain;
     /* Approximately 100 ms between seek points, at most 192 KiB per decoder. */
     drmp3_seek_point *seek_points; /* index's */
     struct xz_media_index *index;  /* MP3: what the scan of the file learned, shared with every reader of the same file */
@@ -438,6 +445,97 @@ uint64_t xz_stem_media_source_offset(const struct xz_stem_media *m) { return m ?
    distance in samples say between which bytes the place is. Where that does not hold (a damaged file) the whole file is
    searched as before. */
 #define FLAC_NEAR_FRAMES (1u << 18)
+/* A jump to another part of a FLAC, on a drive that has nothing of that part in memory.
+   dr_flac's own search went to the seek table's point before the place and read a header there, then to a guess at 60 % of the
+   plain size from it, then halved or guessed again: three or four places some hundred KiB apart. Each was a read of the stream's
+   buffer (a FAT32 cluster) that the kernel had not read ahead, and mostly another when the frame crossed the buffer's end: 4 to 6
+   waits for the drive one after another, on the deck's real-time thread with its output queue flushed (33 to 66 ms on the unit,
+   2027-01-01, of which 14 were work).
+   Here the place is guessed between the two nearest known ones: the seek table's points, the file's ends, and what this reader
+   decoded before. Between a seek table's points, 10 s apart, the guess was 12 KiB early to 23 KiB late for nine of ten places in two
+   tracks, and never over 120 KiB off. The kernel is asked once for the stretch from 32 KiB before the guess (POSIX_FADV_WILLNEED:
+   it asks the drive and does not wait, mm/fadvise.c and mm/readahead.c of 3.0.101; one or two of the drive's 64 KiB requests), and
+   one frame is decoded where the stretch begins. It says exactly where that is. Mostly the place follows within the stretch; else the
+   frame is the next guess's nearest known place, and a file without a seek table is learned that way.
+   0: not found this way (a seek table that is wrong, a damaged file): the search above goes on as before, for this reader always. */
+#define FLAC_JUMP_STAGES 6u
+#define FLAC_READ_AHEAD 4104u /* dr_flac has read up to this much more of the file than it has decoded */
+static void flac_learn(struct xz_stem_media *m, uint64_t end) {
+    const drflac *flac = m->decoder.flac;
+    /* The frame that is decoded ends at most FLAC_READ_AHEAD before the stream's place: there the next one starts. */
+    struct flac_mark mark = {flac->currentPCMFrame + flac->currentFLACFrame.pcmFramesRemaining, end - FLAC_READ_AHEAD / 2u};
+    if (end < flac->firstFLACFramePosInBytes + FLAC_READ_AHEAD) return;
+    if (m->flac_marks) {
+        const struct flac_mark *last = &m->flac_mark[(m->flac_marks - 1u) % FLAC_MARKS];
+        uint64_t away = last->frame < mark.frame ? mark.frame - last->frame : last->frame - mark.frame;
+        if (away < 1u << 17) return; /* playing on: one every three seconds */
+    }
+    m->flac_mark[m->flac_marks++ % FLAC_MARKS] = mark;
+}
+static void flac_between(const struct flac_mark *known, uint64_t target, struct flac_mark *lo, struct flac_mark *hi) {
+    if (known->frame <= target) { if (known->frame >= lo->frame) *lo = *known; }
+    else if (known->frame < hi->frame) *hi = *known;
+}
+/* Asks the kernel for the file from *asked to end, in whole buffers of the stream, and moves *asked there. */
+static void flac_ask(struct xz_stem_media *m, uint64_t *asked, uint64_t end, size_t buffer) {
+    end = (end + buffer - 1u) / buffer * buffer;
+    if (end > m->source.bytes) end = m->source.bytes;
+    if (end <= *asked) return;
+#if defined(POSIX_FADV_WILLNEED) && !defined(_WIN32)
+    (void)posix_fadvise(fileno(m->file), (off_t)*asked, (off_t)(end - *asked), POSIX_FADV_WILLNEED);
+#endif
+    *asked = end;
+}
+static int flac_jump(struct xz_stem_media *m, uint64_t target) {
+    drflac *flac = m->decoder.flac;
+    uint64_t first = flac->firstFLACFramePosInBytes, block = flac->maxBlockSizeInPCMFrames;
+    /* No frame is larger than its samples stored plainly, and few come near it. */
+    uint64_t plain = block * flac->channels * ((flac->bitsPerSample + 7u) / 8u) + 64u;
+    if (m->flac_plain || !first || !block || m->source.bytes <= first || target >= m->frames) return 0;
+    struct flac_mark lo = {0, first}, hi = {m->frames, m->source.bytes};
+    for (uint32_t i = 0; i < flac->seekpointCount; i++) {
+        const drflac_seekpoint *p = &flac->pSeekpoints[i];
+        struct flac_mark known = {p->firstPCMFrame, first + p->flacFrameOffset};
+        if (p->firstPCMFrame < m->frames && p->pcmFrameCount && p->flacFrameOffset < m->source.bytes - first)
+            flac_between(&known, target, &lo, &hi);
+    }
+    for (unsigned i = 0; i < m->flac_marks && i < FLAC_MARKS; i++) flac_between(&m->flac_mark[i], target, &lo, &hi);
+    size_t buffer = 4096u;
+#ifdef __GLIBC__
+    buffer = __fbufsize(m->file); /* the stream reads whole buffers from a multiple of its size */
+    if (!buffer || buffer & (buffer - 1u)) buffer = 4096u;
+#endif
+    for (unsigned stage = 0; stage < FLAC_JUMP_STAGES; stage++) {
+        if (hi.frame <= lo.frame || hi.byte <= lo.byte || hi.byte > m->source.bytes || lo.byte < first) break;
+        uint64_t frame = block * (hi.byte - lo.byte) / (hi.frame - lo.frame) + 1u; /* a frame's bytes in this part, on average */
+        uint64_t guess = lo.byte + (uint64_t)((double)(target - lo.frame) / (double)(hi.frame - lo.frame) * (double)(hi.byte - lo.byte));
+        /* The guess is the further off the further the known places are: three frames of this part and a sixteenth of the way to
+           the nearer one are gone back, 32 KiB at most for 16-bit samples. Not to before the known place below: a learned one is
+           up to half FLAC_READ_AHEAD off, either way. */
+        uint64_t nearer = guess - lo.byte < hi.byte - guess ? guess - lo.byte : hi.byte - guess;
+        uint64_t back = 3u * frame + nearer / 16u, least = lo.byte > first + FLAC_READ_AHEAD ? lo.byte - FLAC_READ_AHEAD : first;
+        if (back > 2u * plain) back = 2u * plain;
+        uint64_t at = guess > least + back ? guess - back : least;
+        drflac_uint64 found = 0;
+        /* A guess between places far apart only finds the next nearer place: one frame of it is asked for, not the stretch. */
+        uint64_t asked = at / buffer * buffer;
+        flac_ask(m, &asked, at + (nearer / 8u > 4u * plain ? 2u : 6u) * plain, buffer);
+        if (!drflac_seek_to_frame_at_byte(flac, at, &found)) return 0;
+        off_t end = ftello(m->file);
+        if (end < 0 || found + block < lo.frame || found > hi.frame) break; /* the known places are not this file's */
+        flac_learn(m, (uint64_t)end);
+        if (found <= target && target - found <= 8u * block) {
+            uint64_t skip = target - found;
+            /* What the deck reads now, where the stretch does not hold it: the frames up to the place and three more. */
+            flac_ask(m, &asked, (uint64_t)end + (skip / block + 3u) * (frame + frame / 2u), buffer);
+            return !skip || drflac_read_pcm_frames_f32(flac, skip, NULL) == skip;
+        }
+        struct flac_mark here = {found + flac->currentFLACFrame.pcmFramesRemaining, (uint64_t)end - FLAC_READ_AHEAD / 2u};
+        if (found <= target) lo = here; else hi = here;
+    }
+    m->flac_plain = 1;
+    return 0;
+}
 static int flac_place(struct xz_stem_media *m, uint64_t target) {
     drflac *flac = m->decoder.flac;
     uint64_t at = m->position, blocks = 3u * (uint64_t)flac->maxBlockSizeInPCMFrames;
@@ -451,7 +549,7 @@ static int flac_place(struct xz_stem_media *m, uint64_t target) {
         for (unsigned again = 0; again < 2; again++, before += blocks * frame / 2u + 977u)
             if (drflac_seek_to_pcm_frame_between(flac, target, end > before ? end - before : 0, end + after)) return 1;
     }
-    return drflac_seek_to_pcm_frame(flac, target);
+    return flac_jump(m, target) || drflac_seek_to_pcm_frame(flac, target);
 }
 static int media_read_uncached(struct xz_stem_media *m, int64_t first, size_t frames, float *out) {
     if (!m || !out || frames > 262144) return -1;
@@ -509,6 +607,7 @@ static int media_read_uncached(struct xz_stem_media *m, int64_t first, size_t fr
     /* The stream's own position: no system call once the stream has read (the C library keeps the offset). */
     { off_t at = m->file ? ftello(m->file) : (off_t)-1; m->source_at = at < 0 ? 0 : (uint64_t)at + 1u; }
     if (got != frames) { m->position = UINT64_MAX; return -1; }
+    if (m->kind == MEDIA_FLAC && m->source_at) flac_learn(m, m->source_at - 1u);
     for (size_t i = 0; i < frames * 2; ++i) if (!isfinite(out[i])) {
         m->position = UINT64_MAX; return -1;
     }
