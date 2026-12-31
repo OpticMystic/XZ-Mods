@@ -62,6 +62,7 @@ static int kart_display_ready(void) { return xz_sdk_host_foreground() && xz_mods
 extern int xz_block_ring_start(void) __attribute__((weak)); /* block_order.c */
 #include "stock_thread.h"
 #include "anlz_stat.h"
+#include "off_guard.h"
 #include "xz_log_file.h"
 #include "rec_rescue.h"
 #include "xz_mutex.h"
@@ -848,6 +849,8 @@ __attribute__((constructor)) static void start(void) {
     xz_log(xz_stock_reader_start && !xz_stock_reader_start() ? "STOCK THREAD the file reader of DECK 1/2 runs after DECK 3/4 on their core" : "STOCK THREAD the file reader of DECK 1/2 keeps its priority");
     /* A load's look for its analysis folder no longer reads the folders beside it from the stick (anlz_stat.c). */
     xz_log(xz_anlz_stat_start && !xz_anlz_stat_start() ? "ANLZ STAT the player's look for an analysis folder asks the stick for that folder only" : "ANLZ STAT the player's look for an analysis folder stays as it is");
+    /* The unit goes off after its power switch even when the player does not reach the end of its switch-off (off_guard.c). */
+    xz_log(xz_off_guard_start && !xz_off_guard_start() ? "OFF GUARD watches the power switch: a switch-off that does not end is ended and written down" : "OFF GUARD does not run: the power switch is the player's alone");
     /* MASTER REC: a recording left unfinished by a power cut or a restart is kept before the next one begins (rec_rescue.c). */
     xz_log(xz_rec_rescue_start && !xz_rec_rescue_start() ? "MASTER REC an unfinished recording is saved before the next one begins" : "MASTER REC an unfinished recording is not looked for");
     if (xz_kernel_guard_start()) xz_log("KERNEL_GUARD unavailable");

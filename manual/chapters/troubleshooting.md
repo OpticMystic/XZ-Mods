@@ -219,6 +219,16 @@ While the player records, the diary writes nothing to the stick in USB 2, where 
 
 The diary stays on the sticks. Nothing is sent until you choose to include it in a report.
 
+## If the unit stays on after its power switch
+
+The power switch asks the player to finish first: it closes a recording, unloads the decks and stops the USB sticks, and only then is the power cut. That normally takes a few seconds and can take up to about a minute and a half with a slow stick. The screen is dark meanwhile, some lights stay on and a USB light may flash.
+
+XZ Mods watches this. If the player has not finished 110 seconds after the switch, or sooner when it has stopped working altogether (after 10 to 40 seconds), XZ Mods saves everything, lets go of the sticks and has the power cut itself. So wait two minutes before you pull the plug: a stick that was being written to can lose its latest changes when the plug is pulled.
+
+When XZ Mods had to end a switch-off, it writes what the player was waiting for to `xz-off-guard.txt` on the XZ Mods USB. After the next start the file is kept as `xz-off-guard.seen.txt`. Include it when you report the problem. A switch-off that took longer than 20 seconds but ended by itself leaves the same file.
+
+To switch this off, put an empty file named `xz-off-guard.off` beside `autoexec.bin` on the XZ Mods USB.
+
 ## Report a problem
 
 When something goes wrong, send a report. It helps fix the problem for everyone.

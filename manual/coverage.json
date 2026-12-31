@@ -766,6 +766,11 @@
    "path": "source/xdj-xz-toolkit/builder/raw4.py",
    "chapter": "stems",
    "why": "the command that prepares four-stem sets: its options, its defaults on a Mac and what it needs installed"
+  },
+  {
+   "path": "source/xdj-xz-toolkit/mods/off_guard.c",
+   "chapter": "troubleshooting",
+   "why": "the unit goes off after its power switch when the player does not finish: the times, the report file on the USB and the file that switches it off"
   }
  ]
 }
