@@ -227,6 +227,10 @@ The player starts a new file by itself after three hours of recording, without a
 
 The player holds 22 seconds of audio for the stick. When one write to the stick takes longer than that, audio is lost at that place in the recording, and the player alone says nothing. XZ Mods shows **RECORDING: USB STICK TOO SLOW** when it happens. The recording goes on; that place in it is damaged. Use a faster stick for the next one.
 
+### A drive that is read-only
+
+The player records to the USB in USB 2. When it has stopped writing to that drive, REC does not start, and the player's own window says only **REC ERROR** or **USB FULL**. XZ Mods says **USB2 IS READ-ONLY: CANNOT RECORD, CHECK IT ON A COMPUTER** when the drive turns read-only and each time you press REC. See [A USB that became read-only](troubleshooting#a-usb-that-became-read-only).
+
 ### A recording that was cut off
 
 While it records, the player keeps the audio in a file called `RECTMP.WAV` and gives it its name (`REC003.WAV`) only when the recording stops. When the power goes or the player restarts during a recording, `RECTMP.WAV` stays on the stick with the set so far, and the player alone would erase it the next time REC is pressed.

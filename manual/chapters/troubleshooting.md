@@ -102,6 +102,8 @@ modern:play-notice-long The longest notice takes two lines in the top bar
 | KEY SHIFT REFUSED: AUDIO LOAD TOO HIGH | The measured audio workload leaves too little headroom for a new shift. Current shifts keep running. Check SYSTEM READOUT and retry when the load falls. See [Keys and KEY SYNC](performance#keys-and-key-sync) |
 | THIS DECK IS MASTER | KEY SYNC matches a deck to the master. Make another deck the master first |
 | A player warning such as E-8307: USB ACCESS ERROR | The player raised its own warning window. MODERN says it once in the player's words and keeps working. See [The player's own warnings](#the-player-s-own-warnings) |
+| USB2 IS READ-ONLY: CANNOT RECORD, CHECK IT ON A COMPUTER | The player stopped writing to the drive in USB 2. Tracks still play from it. See [A USB that became read-only](#a-usb-that-became-read-only) |
+| USB1 IS READ-ONLY: NOTHING IS SAVED, CHECK IT ON A COMPUTER | The same for the drive in USB 1: tracks play, nothing is saved to it |
 | THIS DJ PROFILE CANNOT BE READ | Make the profile again in the XZ Mods app. See [Connect and DJ profiles](connect#when-a-profile-will-not-save-or-show) |
 
 ## Errors on a deck
@@ -148,6 +150,18 @@ A player warning in the dock while MODS is open.
 ### LOOPBACK CABLE CONNECTED
 
 With the loopback cable in, the play screen stays as it is in MODERN, MODS and CLASSIC, and decks 3 and 4 work as described in [Four decks](four-decks#with-the-loopback-cable-in). If CLASSIC shows a **LOOPBACK CABLE CONNECTED** card, the cable is in and nothing is wrong.
+
+### A USB that became read-only
+
+The player stops writing to a USB when it finds a fault in the drive's file system, for example after a write was lost while a hub or another device was pulled out. Tracks on the drive still load and play. Nothing new is stored on it: no recording, no history, no cues, no settings.
+
+XZ Mods says so when it happens: **USB2 IS READ-ONLY: CANNOT RECORD, CHECK IT ON A COMPUTER**, or **USB1 IS READ-ONLY: NOTHING IS SAVED, CHECK IT ON A COMPUTER**.
+
+The player's own window for a recording it cannot make says only **REC ERROR** or **USB FULL**. When you press REC while the drive in USB 2 is read-only, XZ Mods shows the notice above instead of those words, in MODERN and in the MODS dock. CLASSIC with MODS closed shows the player's window, with the player's words.
+
+- You can finish the set from the drive. Do not count on a recording.
+- After the set, switch the XZ off, then check the drive on a computer (First Aid in Disk Utility on a Mac, error checking in Windows). The drive is writable again the next time you switch the XZ on.
+- Plug music drives into the XZ itself, not into a hub, and do not pull a hub out while the XZ is on.
 
 ## When settings cannot be saved
 

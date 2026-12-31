@@ -2,6 +2,7 @@
 #include "stock_dialog.h"
 #include "runtime.h"
 #include "kernel_lines.h"
+#include "drive_watch.h"
 #include "ui/native_skin_runtime.h"
 #include <pthread.h>
 #include "xz_mutex.h"
@@ -10,6 +11,7 @@
 #pragma weak xz_native_skin_request_repaint
 #pragma weak xz_log
 #pragma weak xz_kernel_lines_ask
+#pragma weak xz_drive_watch_read_only
 
 static int stable(xz_stock_dialog_read read,uint32_t at,void *out,size_t n){
  unsigned char again[16];
@@ -153,15 +155,21 @@ static void publish_window(const struct xz_stock_dialog_state *s){
   if(!s->text_at||xz_read_memory(s->text_at,a,sizeof a)||xz_read_memory(s->text_at,b,sizeof b)||memcmp(a,b,sizeof a)||!ascii_text(a,32,t))
    snprintf(t,sizeof t,"%s",XZ_STOCK_WINDOW_UNREAD);
  }
+ /* REC ERROR and USB FULL are the player's words for a recording it cannot make. While the recorder's drive is
+    read-only that is the reason, and it is what is shown (drive_watch.h). One atomic load. */
+ int refused=xz_stock_window_refuses_rec(t);
+ char stock[XZ_STOCK_WINDOW_TEXT];memcpy(stock,t,sizeof stock);
+ {const char *truth=xz_drive_window_truth(t,refused,xz_drive_watch_read_only?xz_drive_watch_read_only():0u);
+  if(truth!=t)snprintf(t,sizeof t,"%s",truth);}
  if(pthread_mutex_trylock(&window_mutex))return;
  int changed=strcmp(window_text,t)!=0;
  if(changed)memcpy(window_text,t,sizeof t);
  pthread_mutex_unlock(&window_mutex);
  void (*log)(const char*)=xz_log;
- if(changed&&log){char line[120];snprintf(line,sizeof line,"STOCK_DIALOG: window %s; shown by mods",t[0]?t:"cleared");log(line);}
+ if(changed&&log){char line[200];snprintf(line,sizeof line,"STOCK_DIALOG: window %s; shown by mods%s%s",t[0]?t:"cleared",strcmp(stock,t)?"; the player's words: ":"",strcmp(stock,t)?stock:"");log(line);}
  /* A recording the player refuses: what the kernel said of the drive goes into the log now (kernel_lines.c). One
     atomic OR; the lines are another thread's. */
- if(changed&&xz_stock_window_refuses_rec(t)&&xz_kernel_lines_ask)xz_kernel_lines_ask(XZ_KERNEL_LINES_REC);
+ if(changed&&refused&&xz_kernel_lines_ask)xz_kernel_lines_ask(XZ_KERNEL_LINES_REC);
 }
 size_t xz_stock_window_text(char out[XZ_STOCK_WINDOW_TEXT]){
  pthread_mutex_lock(&window_mutex);
