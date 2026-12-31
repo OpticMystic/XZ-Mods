@@ -1004,6 +1004,13 @@ after byteHi. When it returns false the bounds were wrong or the stream is damag
 */
 DRFLAC_API drflac_bool32 drflac_seek_to_pcm_frame_between(drflac* pFlac, drflac_uint64 pcmFrameIndex, drflac_uint64 byteLo, drflac_uint64 byteHi);
 
+/*
+XZ local patch: for a caller that keeps its own index of the file. Decodes the first frame that starts at or after byteAt, with its
+checksum looked at, and stands at that frame's first sample, which is *pFirstPCMFrame. Reads nothing before byteAt. False: no frame from
+there to the end of the stream, and the decoder is at the stream's first frame.
+*/
+DRFLAC_API drflac_bool32 drflac_seek_to_frame_at_byte(drflac* pFlac, drflac_uint64 byteAt, drflac_uint64* pFirstPCMFrame);
+
 
 
 #ifndef DR_FLAC_NO_STDIO
@@ -11820,6 +11827,37 @@ DRFLAC_API drflac_bool32 drflac_seek_to_pcm_frame_between(drflac* pFlac, drflac_
     drflac__seek_to_first_frame(pFlac);
 #else
     (void)pFlac; (void)pcmFrameIndex; (void)byteLo; (void)byteHi;
+#endif
+    return DRFLAC_FALSE;
+}
+
+/* XZ local patch: see the declaration. */
+DRFLAC_API drflac_bool32 drflac_seek_to_frame_at_byte(drflac* pFlac, drflac_uint64 byteAt, drflac_uint64* pFirstPCMFrame)
+{
+#if !defined(DR_FLAC_NO_CRC)
+    if (pFlac == NULL || pFirstPCMFrame == NULL || pFlac->firstFLACFramePosInBytes == 0) {
+        return DRFLAC_FALSE;
+    }
+#ifndef DR_FLAC_NO_OGG
+    if (pFlac->container == drflac_container_ogg) {
+        return DRFLAC_FALSE;
+    }
+#endif
+    if (byteAt < pFlac->firstFLACFramePosInBytes) {
+        byteAt = pFlac->firstFLACFramePosInBytes;
+    }
+
+    if (drflac__seek_to_byte(&pFlac->bs, byteAt)) {
+        DRFLAC_ZERO_MEMORY(&pFlac->currentFLACFrame, sizeof(pFlac->currentFLACFrame));
+        if (drflac__read_and_decode_next_flac_frame(pFlac)) {
+            drflac__get_pcm_frame_range_of_current_flac_frame(pFlac, &pFlac->currentPCMFrame, NULL);
+            *pFirstPCMFrame = pFlac->currentPCMFrame;
+            return DRFLAC_TRUE;
+        }
+    }
+    drflac__seek_to_first_frame(pFlac);
+#else
+    (void)pFlac; (void)byteAt; (void)pFirstPCMFrame;
 #endif
     return DRFLAC_FALSE;
 }
