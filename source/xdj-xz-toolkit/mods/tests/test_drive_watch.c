@@ -15,6 +15,10 @@ static long kernel_read(char *out, size_t room);
 #include "stock_dialog.h"
 static unsigned lines;
 static char all[200000];
+static unsigned told;
+static char shell_notice[64], ui_notice[64];
+void xz_shell_runtime_notice(const char *text) { told++; snprintf(shell_notice, sizeof shell_notice, "%s", text); }
+void xz_ui_runtime_notice(const char *text) { snprintf(ui_notice, sizeof ui_notice, "%s", text); }
 void xz_log(const char *text) { lines++; assert(strlen(all) + strlen(text) + 2 < sizeof all); strcat(all, text); strcat(all, "\n"); }
 /* The kernel keeps the last 16 KiB and gives the end of it. */
 static long kernel_read(char *out, size_t room)
@@ -115,12 +119,22 @@ int main(void)
     mounts(ROOT "/dev/sda1 /media/usb2/sda1 vfat rw" VFAT "/dev/sdb1 /media/usb1/sdb1 vfat rw" VFAT "/dev/loop0 /mnt/iso iso9660 ro,relatime 0 0\n");
     why = 0;
     assert(!xz_drive_watch_look(100, &why) && !lines && !why);                             /* writable drives at the start: the ordinary case */
+    assert(!xz_drive_watch_read_only() && !told);
+    xz_drive_watch_rec_refused();                                                          /* REC refused for another reason: not our notice */
+    assert(!told && !lines);
     assert(!xz_drive_watch_look(101, &why) && !lines && !why);
     /* The same device at the same place turns read-only: the kernel's own doing. One line, with both times. */
     mounts(ROOT "/dev/sda1 /media/usb2/sda1 vfat ro" VFAT "/dev/sdb1 /media/usb1/sdb1 vfat rw" VFAT);
-    assert(xz_drive_watch_look(102, &why) == 1 && lines == 1 && why == XZ_KERNEL_LINES_READ_ONLY);
+    assert(xz_drive_watch_look(102, &why) == 1 && lines == 2 && why == XZ_KERNEL_LINES_READ_ONLY);
+    /* The DJ is told in that moment, in MODERN and in CLASSIC, and the log has what was said. */
+    assert(told == 1 && !strcmp(shell_notice, "USB2 IS READ-ONLY: CANNOT RECORD, CHECK IT ON A COMPUTER") && !strcmp(ui_notice, shell_notice));
+    assert(strstr(all, "DRIVE notice: USB2 IS READ-ONLY: CANNOT RECORD, CHECK IT ON A COMPUTER\n") && xz_drive_watch_read_only() == XZ_DRIVE_USB2);
     assert(strstr(all, "DRIVE /media/usb2/sda1 (sda1, vfat) went from writable to read-only between 101 and 102 s after the system's start (20") && strstr(all, " UTC by the unit's clock)"));
-    assert(!xz_drive_watch_look(103, &why) && lines == 1);                                 /* said once */
+    assert(!xz_drive_watch_look(103, &why) && lines == 2 && told == 1);                    /* said once */
+    /* REC is pressed and refused: said again, each time. */
+    xz_drive_watch_rec_refused();
+    xz_drive_watch_rec_refused();
+    assert(told == 3 && lines == 4 && count("DRIVE notice: USB2 IS READ-ONLY") == 3);
     fresh(); why = 0;
     /* A stick is pulled. */
     mounts(ROOT "/dev/sda1 /media/usb2/sda1 vfat ro" VFAT);
@@ -128,20 +142,38 @@ int main(void)
     fresh(); why = 0;
     /* It comes back under another name, writable: no line of its own, but the kernel's lines are asked for. */
     mounts(ROOT "/dev/sda1 /media/usb2/sda1 vfat ro" VFAT "/dev/sdc1 /media/usb1/sdc1 vfat rw" VFAT);
-    assert(xz_drive_watch_look(105, &why) == 1 && !lines && why == XZ_KERNEL_LINES_DRIVE);
+    assert(xz_drive_watch_look(105, &why) == 1 && !lines && why == XZ_KERNEL_LINES_DRIVE && told == 3);
     why = 0;
     /* A drive that comes back read-only from its start is another case than one that turned: another device, said so. */
     mounts(ROOT "/dev/sdd1 /media/usb2/sdd1 vfat ro" VFAT "/dev/sdc1 /media/usb1/sdc1 vfat rw" VFAT);
-    assert(xz_drive_watch_look(106, &why) == 2 && lines == 2 && why == (XZ_KERNEL_LINES_DRIVE | XZ_KERNEL_LINES_READ_ONLY));
+    assert(xz_drive_watch_look(106, &why) == 2 && lines == 3 && why == (XZ_KERNEL_LINES_DRIVE | XZ_KERNEL_LINES_READ_ONLY) && told == 4);
     assert(strstr(all, "DRIVE /media/usb2/sdd1 (sdd1, vfat) was mounted read-only when it came, at 106 s") && strstr(all, "DRIVE /media/usb2/sda1 (sda1, vfat) (read-only) is no longer mounted"));
     fresh(); why = 0;
     /* Writable again (a remount). */
     mounts(ROOT "/dev/sdd1 /media/usb2/sdd1 vfat rw" VFAT "/dev/sdc1 /media/usb1/sdc1 vfat rw" VFAT);
-    assert(xz_drive_watch_look(107, &why) == 1 && strstr(all, "went from read-only to writable between 106 and 107 s"));
+    assert(xz_drive_watch_look(107, &why) == 1 && strstr(all, "went from read-only to writable between 106 and 107 s") && told == 4 && !xz_drive_watch_read_only());
+    xz_drive_watch_rec_refused();
+    assert(told == 4);
+    /* The stick in USB 1 turns read-only: its own words, for nothing records there. Both at once: the recorder's drive is said. */
+    mounts(ROOT "/dev/sdd1 /media/usb2/sdd1 vfat rw" VFAT "/dev/sdc1 /media/usb1/sdc1 vfat ro" VFAT);
+    assert(xz_drive_watch_look(107, &why) == 1 && told == 5 && !strcmp(shell_notice, "USB1 IS READ-ONLY: NOTHING IS SAVED, CHECK IT ON A COMPUTER") && xz_drive_watch_read_only() == XZ_DRIVE_USB1);
+    xz_drive_watch_rec_refused();                                                          /* REC goes to USB 2, which is writable */
+    assert(told == 5);
+    mounts(ROOT "/dev/sdd1 /media/usb2/sdd1 vfat rw" VFAT "/dev/sdc1 /media/usb1/sdc1 vfat rw" VFAT);
+    (void)xz_drive_watch_look(107, &why);
+    mounts(ROOT "/dev/sdd1 /media/usb2/sdd1 vfat ro" VFAT "/dev/sdc1 /media/usb1/sdc1 vfat ro" VFAT);
+    assert(xz_drive_watch_look(107, &why) == 2 && told == 6 && !strcmp(shell_notice, XZ_DRIVE_READ_ONLY_REC) && xz_drive_watch_read_only() == (XZ_DRIVE_USB1 | XZ_DRIVE_USB2));
+    mounts(ROOT "/dev/sdd1 /media/usb2/sdd1 vfat rw" VFAT "/dev/sdc1 /media/usb1/sdc1 vfat rw" VFAT);
+    (void)xz_drive_watch_look(107, &why);
+    /* A drive elsewhere under /media is no port of the player: a line, no notice. */
+    mounts(ROOT "/dev/sdd1 /media/usb2/sdd1 vfat rw" VFAT "/dev/sdc1 /media/usb1/sdc1 vfat rw" VFAT "/dev/sdf1 /media/other/sdf1 vfat ro" VFAT);
+    assert(xz_drive_watch_look(107, &why) == 1 && told == 6 && !xz_drive_watch_read_only());
+    mounts(ROOT "/dev/sdd1 /media/usb2/sdd1 vfat rw" VFAT "/dev/sdc1 /media/usb1/sdc1 vfat rw" VFAT);
+    (void)xz_drive_watch_look(107, &why);
     fresh();
     /* Another device at a place that was taken is another drive, not the old one turning read-only. */
     mounts(ROOT "/dev/sde1 /media/usb2/sdd1 vfat ro" VFAT "/dev/sdc1 /media/usb1/sdc1 vfat rw" VFAT);
-    assert(xz_drive_watch_look(108, &why) == 2 && strstr(all, "(sde1, vfat) was mounted read-only when it came") && !strstr(all, "went from writable"));
+    assert(xz_drive_watch_look(108, &why) == 2 && strstr(all, "(sde1, vfat) was mounted read-only when it came") && !strstr(all, "went from writable") && told == 7);
     mounts(ROOT "/dev/sdd1 /media/usb2/sdd1 vfat rw" VFAT "/dev/sdc1 /media/usb1/sdc1 vfat rw" VFAT);
     (void)xz_drive_watch_look(108, &why);
     fresh();
@@ -154,10 +186,19 @@ int main(void)
         (void)xz_drive_watch_look(700 + i, &why);
     }
     assert(count("DRIVE /media/usb2/sdd1") == 39 && count("no more such lines for ten minutes") == 1); /* and one line for sdc1 */
+    assert(count("DRIVE notice") == 20 && told == 7 + 20);                                 /* the DJ is told no more often than the log */
     fresh();
     mounts(ROOT "/dev/sdd1 /media/usb2/sdd1 vfat ro" VFAT);
-    assert(xz_drive_watch_look(1400, &why) == 1 && lines == 1);
+    assert(xz_drive_watch_look(1400, &why) == 1 && lines == 2 && told == 7 + 20 + 1);
 
+    /* ---- what is shown for the player's window ---- */
+    assert(!strcmp(xz_drive_window_truth("REC ERROR", xz_stock_window_refuses_rec("REC ERROR"), XZ_DRIVE_USB2), XZ_DRIVE_READ_ONLY_REC));
+    assert(!strcmp(xz_drive_window_truth("USB FULL", xz_stock_window_refuses_rec("USB FULL"), XZ_DRIVE_USB1 | XZ_DRIVE_USB2), XZ_DRIVE_READ_ONLY_REC));
+    assert(!strcmp(xz_drive_window_truth("USB FULL", xz_stock_window_refuses_rec("USB FULL"), 0), "USB FULL"));          /* it may be full */
+    assert(!strcmp(xz_drive_window_truth("REC ERROR", xz_stock_window_refuses_rec("REC ERROR"), XZ_DRIVE_USB1), "REC ERROR")); /* nothing records to USB 1 */
+    assert(!strcmp(xz_drive_window_truth("E-8304: USB ACCESS ERROR", xz_stock_window_refuses_rec("E-8304: USB ACCESS ERROR"), XZ_DRIVE_USB2), "E-8304: USB ACCESS ERROR"));
+    assert(xz_drive_port("/media/usb1/sdb1") == XZ_DRIVE_USB1 && xz_drive_port("/media/usb2/sda") == XZ_DRIVE_USB2 && !xz_drive_port("/media/usb3/sda") && !xz_drive_port("/media/usb2") && !xz_drive_port("/mnt/usb1/x"));
+    assert(strlen(XZ_DRIVE_READ_ONLY_REC) < 64 && strlen(XZ_DRIVE_READ_ONLY_SAVE) < 64);
     /* ---- the two windows of a refused recording ---- */
     assert(xz_stock_window_refuses_rec("REC ERROR") && xz_stock_window_refuses_rec("USB FULL") && xz_stock_window_refuses_rec("E-1234: USB FULL"));
     assert(!xz_stock_window_refuses_rec("") && !xz_stock_window_refuses_rec(NULL) && !xz_stock_window_refuses_rec("E-8304: USB ACCESS ERROR") && !xz_stock_window_refuses_rec("REC ERR"));

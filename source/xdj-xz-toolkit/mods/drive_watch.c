@@ -27,7 +27,28 @@
  * line with the time: since the system's start, which the other lines of this log count in, and by the unit's clock.
  * With it the kernel's last lines are asked for (kernel_lines.c), which this thread writes too: every two seconds what
  * is new, and within half a second what somebody asked for.
+ *
+ * The DJ is told as well (drive_watch.h has the words): in the moment a drive in USB 1 or USB 2 turns read-only, or
+ * comes read-only while the player runs, and each time MASTER REC is refused while the drive in USB 2 is read-only.
+ * The player's own windows for that are REC ERROR and USB FULL, which name neither the drive nor the reason; where
+ * XZ Mods show the player's window text (MODERN, the MODS dock), they show ours instead (stock_dialog.c).
  * Nothing is written to any drive and no drive is opened. */
+/* shell_runtime.c and ui_runtime.c: each takes its own lock, so only this thread calls them from here. */
+extern void xz_shell_runtime_notice(const char *text) __attribute__((weak));
+extern void xz_ui_runtime_notice(const char *text) __attribute__((weak));
+_Static_assert(sizeof XZ_DRIVE_READ_ONLY_REC <= 64 && sizeof XZ_DRIVE_READ_ONLY_SAVE <= 64, "a notice is 64 bytes with its end");
+static unsigned read_only_ports;
+unsigned xz_drive_watch_read_only(void) { return __atomic_load_n(&read_only_ports, __ATOMIC_ACQUIRE); }
+static void tell(const char *text)
+{
+    char line[160];
+    if (!text) return;
+    snprintf(line, sizeof line, "DRIVE notice: %s", text);
+    xz_log(line);
+    if (xz_shell_runtime_notice) xz_shell_runtime_notice(text);
+    if (xz_ui_runtime_notice) xz_ui_runtime_notice(text);
+}
+void xz_drive_watch_rec_refused(void) { if (xz_drive_watch_read_only() & XZ_DRIVE_USB2) tell(XZ_DRIVE_READ_ONLY_REC); }
 #ifndef XZ_DRIVE_WATCH_MOUNTS
 #define XZ_DRIVE_WATCH_MOUNTS "/proc/mounts"
 #endif
@@ -37,19 +58,21 @@
 #define DRIVES 16u
 #define SAID_MOST 40u /* lines in ten minutes: a stick with a loose plug comes and goes without end */
 
-static void say(unsigned long seconds, const char *what, const char *mount, const char *device, const char *type, const char *how)
+/* 1 when the line was written: the DJ is told no more often than the log. */
+static int say(unsigned long seconds, const char *what, const char *mount, const char *device, const char *type, const char *how)
 {
     static unsigned long window_from;
     static unsigned said;
     char line[400], clock[40] = "";
     if (seconds - window_from >= 600ul) { window_from = seconds; said = 0; }
-    if (said++ >= SAID_MOST) return;
+    if (said++ >= SAID_MOST) return 0;
     const time_t now = time(NULL);
     struct tm utc;
     if (gmtime_r(&now, &utc)) strftime(clock, sizeof clock, "%Y-%m-%d %H:%M:%S", &utc);
     snprintf(line, sizeof line, "DRIVE %s (%s, %s) %s %s%lu s after the system's start (%s UTC by the unit's clock)%s", mount, device, type, what, how,
              seconds, clock, said == SAID_MOST ? "; no more such lines for ten minutes" : "");
     xz_log(line);
+    return 1;
 }
 int xz_drive_watch_look(unsigned long seconds, unsigned *why)
 {
@@ -58,6 +81,7 @@ int xz_drive_watch_look(unsigned long seconds, unsigned *why)
     static int looked;
     char line[512], how[96];
     int changed = 0;
+    unsigned ports = 0, turned = 0;
     FILE *table = fopen(XZ_DRIVE_WATCH_MOUNTS, "re");
     if (!table) return 0;
     for (unsigned i = 0; i < DRIVES; i++) known[i].seen = 0;
@@ -86,8 +110,9 @@ int xz_drive_watch_look(unsigned long seconds, unsigned *why)
             known[at].read_only = read_only;
             /* Writable drives that are there when the player starts, or come later, are the ordinary case: no line. */
             if (read_only) {
-                say(seconds, looked ? "was mounted read-only" : "is read-only", mount, name, type, looked ? "when it came, at " : "at this player's start, at ");
+                const int written = say(seconds, looked ? "was mounted read-only" : "is read-only", mount, name, type, looked ? "when it came, at " : "at this player's start, at ");
                 if (why) *why |= XZ_KERNEL_LINES_READ_ONLY;
+                if (looked && written) turned |= xz_drive_port(mount);
                 changed++;
             } else if (looked) {
                 if (why) *why |= XZ_KERNEL_LINES_DRIVE;
@@ -95,24 +120,29 @@ int xz_drive_watch_look(unsigned long seconds, unsigned *why)
             }
         } else if (known[at].read_only != read_only) {
             snprintf(how, sizeof how, "between %lu and ", looked_at);
-            say(seconds, read_only ? "went from writable to read-only" : "went from read-only to writable", mount, name, type, how);
+            const int written = say(seconds, read_only ? "went from writable to read-only" : "went from read-only to writable", mount, name, type, how);
             known[at].read_only = read_only;
             if (why) *why |= XZ_KERNEL_LINES_READ_ONLY;
+            if (read_only && written) turned |= xz_drive_port(mount);
             changed++;
         }
         known[at].seen = 1;
+        if (read_only) ports |= xz_drive_port(mount);
     }
     fclose(table);
     for (unsigned i = 0; i < DRIVES; i++) {
         if (known[i].seen || !known[i].mount[0]) continue;
         snprintf(how, sizeof how, "it went between %lu and ", looked_at);
-        say(seconds, known[i].read_only ? "(read-only) is no longer mounted:" : "is no longer mounted:", known[i].mount, known[i].device, known[i].type, how);
+        (void)say(seconds, known[i].read_only ? "(read-only) is no longer mounted:" : "is no longer mounted:", known[i].mount, known[i].device, known[i].type, how);
         known[i].mount[0] = 0;
         if (why) *why |= XZ_KERNEL_LINES_DRIVE;
         changed++;
     }
     looked = 1;
     looked_at = seconds;
+    __atomic_store_n(&read_only_ports, ports, __ATOMIC_RELEASE);
+    /* One notice a look: the recorder's drive first, and a port once. */
+    tell(xz_drive_read_only_notice(turned));
     return changed;
 }
 #ifndef XZ_DRIVE_WATCH_NO_RUNTIME
@@ -123,6 +153,7 @@ static void *watch(void *unused)
         struct timespec half = {0, 500000000L}, now = {0, 0};
         (void)xz_clock_gettime_compat(CLOCK_MONOTONIC, &now);
         unsigned why = xz_kernel_lines_asked();
+        if (why & XZ_KERNEL_LINES_REC) xz_drive_watch_rec_refused(); /* CLASSIC shows the player's own window: the reason beside it */
         if (!(turn & 1u)) (void)xz_drive_watch_look((unsigned long)now.tv_sec, &why);
         if (why || !(turn & 3u)) (void)xz_kernel_lines_look(why, (unsigned long)now.tv_sec);
         nanosleep(&half, NULL);
