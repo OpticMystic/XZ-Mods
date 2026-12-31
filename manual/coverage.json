@@ -761,6 +761,11 @@
    "path": "source/xdj-xz-toolkit/mods/shell_library.c",
    "chapter": "browse",
    "why": "Device Library Plus: both rekordbox libraries listed once per track, and which decks load a track only in Device Library Plus"
+  },
+  {
+   "path": "source/xdj-xz-toolkit/mods/off_guard.c",
+   "chapter": "troubleshooting",
+   "why": "the unit goes off after its power switch when the player does not finish: the times, the report file on the USB and the file that switches it off"
   }
  ]
 }

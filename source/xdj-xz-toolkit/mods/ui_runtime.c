@@ -2549,6 +2549,9 @@ static int rekordbox_over_window(const void *input){
     return taken;
 }
 static void menu_back_key_hook(void *self,const void *input){
+    /* The power switch is a key (off_guard.c): told before anything here can keep it or wait. */
+    extern void xz_off_guard_key(unsigned code,unsigned operation) __attribute__((weak));
+    if(input&&xz_off_guard_key){uint16_t power_key;memcpy(&power_key,(const unsigned char *)input+8,2);if(power_key==0x8001u)xz_off_guard_key(power_key,((const unsigned char *)input)[11]&15u);}
     if(stock_dialog_up()){
         if(input&&__atomic_load_n(&started,__ATOMIC_ACQUIRE)){
             uint16_t k=0;memcpy(&k,(const unsigned char *)input+8,2);

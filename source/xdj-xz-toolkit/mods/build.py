@@ -365,6 +365,8 @@ def main() -> None:
                              "12.25 samples per pulse (firmware 1.26; default: 6480)")
     parser.add_argument("--dbtap", action="store_true",
                         help="test builds only: record the local database pipe traffic (dbtap.c) to /dev/shm/xzn-dbtap.bin")
+    parser.add_argument("--off-guard-test", action="store_true",
+                        help="test builds only: a file xz-off-guard.hold holds the next switch-off back so that the guard has to end it (off_guard.c)")
     parser.add_argument("--plustrace", action="store_true",
                         help="test builds only: trace stock's keyed database selects (plustrace.c) to /dev/shm/xzn-plustrace.txt")
     parser.add_argument("--host-checks-only", action="store_true",
@@ -479,7 +481,7 @@ def main() -> None:
                "-O2", "-s", "-std=c11", "-Wall", "-Wextra", "-Werror", "-fPIC", "-shared",
                "-fvisibility=hidden", "-Wl,--no-undefined", "-Wl,-z,nodelete",
                "-Wl,-T," + str(ROOT / "xz-relocations.ld"),
-               str(ROOT / "runtime.c"), str(ROOT / "crash_record.c"), str(ROOT / "kernel_guard.c"), str(ROOT / "core_use.c"), str(ROOT / "games_gate.c"), str(ROOT / "xz_thread.c"), str(ROOT / "xz_md5.c"), str(ROOT / "stick_cores.c"), str(ROOT / "recorder_ring.c"), str(ROOT / "message_pool.c"), str(ROOT / "code_pages.c"), str(ROOT / "stock_mutex.c"), str(ROOT / "stock_thread.c"), str(ROOT / "rec_rescue.c"), str(ROOT / "rec_flush.c"), str(ROOT / "stock_gap.c"), str(ROOT / "sound_watch.c"), str(ROOT / "block_order.c"), str(ROOT / "stick_queue.c"), str(ROOT / "stick_first.c"), str(ROOT / "anlz_stat.c"), str(ROOT / "slab_orders.c"), str(ROOT / "page_batches.c"), str(ROOT / "usb_probe.c"), str(ROOT / "usb_release.c"), str(ROOT / "usb_stock.c"), str(ROOT / "cue/cue.c"), str(ROOT / "cue/native.c"),
+               str(ROOT / "runtime.c"), str(ROOT / "crash_record.c"), str(ROOT / "kernel_guard.c"), str(ROOT / "core_use.c"), str(ROOT / "games_gate.c"), str(ROOT / "xz_thread.c"), str(ROOT / "xz_md5.c"), str(ROOT / "stick_cores.c"), str(ROOT / "recorder_ring.c"), str(ROOT / "message_pool.c"), str(ROOT / "code_pages.c"), str(ROOT / "stock_mutex.c"), str(ROOT / "stock_thread.c"), str(ROOT / "rec_rescue.c"), str(ROOT / "rec_flush.c"), str(ROOT / "stock_gap.c"), str(ROOT / "sound_watch.c"), str(ROOT / "block_order.c"), str(ROOT / "stick_queue.c"), str(ROOT / "stick_first.c"), str(ROOT / "off_guard.c"), str(ROOT / "anlz_stat.c"), str(ROOT / "slab_orders.c"), str(ROOT / "page_batches.c"), str(ROOT / "usb_probe.c"), str(ROOT / "usb_release.c"), str(ROOT / "usb_stock.c"), str(ROOT / "cue/cue.c"), str(ROOT / "cue/native.c"),
                str(ROOT / "deck_select.c"), str(ROOT / "extra_decks.c"), str(stems34_object), str(ROOT / "extra_cue_store.c"), str(ROOT / "tracklist.c"), str(ROOT / "tracklist_file.c"), str(ROOT / "tracklist_runtime.c"), str(ROOT / "classic_load.c"), str(ROOT / "classic_popup.c"), str(ROOT / "stock_dialog.c"),
                str(player_object), str(ROOT / "anlz_extra.c"), str(transport_object),
                str(ROOT / "doom/native_bridge.c"),
@@ -538,6 +540,8 @@ def main() -> None:
         command.insert(2, "-DXZ_SYNC_OBSERVATION=1")
     if args.dbtap:
         command.insert(command.index("-o"), str(ROOT / "dbtap.c"))
+    if args.off_guard_test:
+        command.insert(command.index("-o"), "-DXZ_OFF_GUARD_TEST")
     if args.plustrace:
         command.insert(command.index("-o"), str(ROOT / "plustrace.c"))
     command[2:2] = player_defines(args)
