@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "stock_dialog.h"
 #include "runtime.h"
+#include "kernel_lines.h"
 #include "ui/native_skin_runtime.h"
 #include <pthread.h>
 #include "xz_mutex.h"
@@ -8,6 +9,7 @@
 #include <string.h>
 #pragma weak xz_native_skin_request_repaint
 #pragma weak xz_log
+#pragma weak xz_kernel_lines_ask
 
 static int stable(xz_stock_dialog_read read,uint32_t at,void *out,size_t n){
  unsigned char again[16];
@@ -157,6 +159,9 @@ static void publish_window(const struct xz_stock_dialog_state *s){
  pthread_mutex_unlock(&window_mutex);
  void (*log)(const char*)=xz_log;
  if(changed&&log){char line[120];snprintf(line,sizeof line,"STOCK_DIALOG: window %s; shown by mods",t[0]?t:"cleared");log(line);}
+ /* A recording the player refuses: what the kernel said of the drive goes into the log now (kernel_lines.c). One
+    atomic OR; the lines are another thread's. */
+ if(changed&&xz_stock_window_refuses_rec(t)&&xz_kernel_lines_ask)xz_kernel_lines_ask(XZ_KERNEL_LINES_REC);
 }
 size_t xz_stock_window_text(char out[XZ_STOCK_WINDOW_TEXT]){
  pthread_mutex_lock(&window_mutex);

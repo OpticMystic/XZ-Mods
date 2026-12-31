@@ -12,6 +12,7 @@
 #include "runtime.h"
 #include "recorder_state.h"
 #include "usb_release.h"
+#include "kernel_lines.h"
 #include "extra_thread_placement.h"
 #include "clock_compat.h"
 #include <dirent.h>
@@ -32,6 +33,7 @@
 #endif
 
 #pragma weak xz_extra_source_generation
+#pragma weak xz_kernel_lines_ask
 #pragma weak xz_core_use_report
 #pragma weak xz_recorder_state
 #pragma weak xz_ram_extra_create
@@ -1079,6 +1081,7 @@ static void *connector(void *unused) {
     snprintf(line,sizeof line,"DECK 3/4 route ended: state %d, result %d, error %d, longest pause between completions %u us",
              (int)p.state,(int)p.fault,p.system_errno,(unsigned)p.maximum_completion_gap_us);
     xz_log(line);
+    if(xz_kernel_lines_ask)xz_kernel_lines_ask(XZ_KERNEL_LINES_LOOPBACK); /* what the kernel said of the cable: kernel_lines.c */
     say("DECK 3/4 ROUTE LOST");
    }
    if(p.state==XZ_USB_FAULTED&&route_faults<3u)route_faults++;
