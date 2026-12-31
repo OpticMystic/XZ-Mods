@@ -197,6 +197,7 @@ int xz_first_fat_read(int fd, struct xz_first_fat *out)
     if (((uint64_t)reserved + fat_sectors) * sector >= (UINT64_C(1) << 31)) return -1;
     out->sector = sector; out->reserved = reserved; out->fat_sectors = fat_sectors; out->max_cluster = clusters + 2u;
     out->cluster_bytes = sector * per_cluster;
+    out->data = (uint32_t)data;
     out->free_count = out->hint = 0xffffffffu;
     if (info && info < reserved && !read_at(fd, (uint64_t)info * sector, b, sizeof b) && le32(b) == 0x41615252u && le32(b + 484) == 0x61417272u) {
         out->has_info = 1; out->free_count = le32(b + 488); out->hint = le32(b + 492);

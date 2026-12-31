@@ -42,6 +42,14 @@ class Image(unittest.TestCase):
         self.assertEqual([(f['singles'][0] - 1001) // 128, (f['singles'][1] - f['singles'][0] - 1) // 128, (f['singles'][2] - f['singles'][1] - 1) // 128], [1827, 3966, 23260])
         self.assertLess(len(prefix), 20 << 20)
 
+    def test_room_at_the_hint(self):
+        prefix, size, f = t.build([30000], hint=1000, room_first=623)   # the second fault: two minutes of room, then a long stretch
+        entry = lambda c: struct.unpack_from('<I', prefix, 32 * 512 + c * 4)[0] & 0x0FFFFFFF
+        self.assertEqual([entry(c) for c in (1000, 1001, 1623, 1624)], [0x0FFFFFFF, 0, 0, 0x0FFFFFFF])
+        self.assertEqual(f['singles'], [1001 + 623 + 30000 * 128])
+        self.assertEqual(struct.unpack_from('<I', prefix, 512 + 488)[0], f['free'])
+        self.assertEqual(f['free'], 623 + 1 + f['clusters'] + 2 - f['room'])
+
 
 if __name__ == '__main__':
     unittest.main()

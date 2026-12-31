@@ -36,6 +36,7 @@ extern void xz_block_order_service(void) __attribute__((weak));
 /* stick_queue.c: the first call starts its thread. */
 extern void xz_stick_queue_service(void) __attribute__((weak));
 extern void xz_stick_first_service(void) __attribute__((weak));
+extern void xz_rec_ahead_service(void) __attribute__((weak));
 /* drive_watch.c: a drive that turns read-only, and the kernel's lines. */
 extern void xz_drive_watch_service(void) __attribute__((weak));
 extern void xz_anlz_stat_service(void) __attribute__((weak));
@@ -102,7 +103,7 @@ static void *worker(void *p) {
             if(xz_djlink_runtime_service){pthread_mutex_unlock(&s->mutex);xz_djlink_runtime_service();pthread_mutex_lock(&s->mutex);}
             if(xz_crash_record_service&&++s->crash_tick>=10){s->crash_tick=0;pthread_mutex_unlock(&s->mutex);xz_crash_record_service();pthread_mutex_lock(&s->mutex);}
             if(++s->stick_tick>=10){s->stick_tick=0;pthread_mutex_unlock(&s->mutex);if(xz_stick_cores_service)xz_stick_cores_service();
-                if(xz_recorder_ring_service)xz_recorder_ring_service();if(xz_rec_flush_service)xz_rec_flush_service();if(xz_code_pages_service)xz_code_pages_service();if(xz_sound_watch_service)xz_sound_watch_service();if(xz_block_order_service)xz_block_order_service();if(xz_stick_queue_service)xz_stick_queue_service();if(xz_stick_first_service)xz_stick_first_service();if(xz_drive_watch_service)xz_drive_watch_service();if(xz_anlz_stat_service)xz_anlz_stat_service();if(xz_slab_orders_service)xz_slab_orders_service();if(xz_message_pool_service)xz_message_pool_service();if(xz_stock_gap_service)xz_stock_gap_service();pthread_mutex_lock(&s->mutex);}
+                if(xz_recorder_ring_service)xz_recorder_ring_service();if(xz_rec_flush_service)xz_rec_flush_service();if(xz_code_pages_service)xz_code_pages_service();if(xz_sound_watch_service)xz_sound_watch_service();if(xz_block_order_service)xz_block_order_service();if(xz_stick_queue_service)xz_stick_queue_service();if(xz_stick_first_service)xz_stick_first_service();if(xz_rec_ahead_service)xz_rec_ahead_service();if(xz_drive_watch_service)xz_drive_watch_service();if(xz_anlz_stat_service)xz_anlz_stat_service();if(xz_slab_orders_service)xz_slab_orders_service();if(xz_message_pool_service)xz_message_pool_service();if(xz_stock_gap_service)xz_stock_gap_service();pthread_mutex_lock(&s->mutex);}
             if(s->disable_dhcp&&!s->queued&&!s->stopping){
                 s->disable_dhcp=0;
                 if(ticket&&v.applied_known){
