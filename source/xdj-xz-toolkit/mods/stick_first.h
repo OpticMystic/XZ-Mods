@@ -11,6 +11,7 @@ int xz_stick_first_look(void);
 /* ---- Host-testable parts ---- */
 struct xz_first_fat {
     uint32_t sector, reserved, fat_sectors, max_cluster, cluster_bytes; /* bytes; sectors before the table; of one table; clusters + 2 */
+    uint32_t data;                                                        /* the sector cluster 2 begins at */
     int has_info;                                                         /* FSINFO has its signatures */
     uint32_t free_count, hint;                                            /* FSINFO's, as written there */
 };
