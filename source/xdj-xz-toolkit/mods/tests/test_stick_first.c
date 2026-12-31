@@ -17,12 +17,30 @@
 #define XZ_STICK_FIRST_OFF "off"
 #define XZ_STICK_FIRST_MEDIA "media/usb"
 #define XZ_STICK_FIRST_AGAIN_MS 0u
+#define XZ_STICK_FIRST_DRY "dry"
+#define XZ_STICK_FIRST_PLAYS_MS 0u
+#define XZ_STICK_FIRST_DROP_BYTES 65536u
+static int plays_now(void);
+#define XZ_STICK_FIRST_PLAYS() plays_now()
 static uint64_t folder_bytes = 32768;
 #define XZ_STICK_FIRST_FOLDER_BYTES(s) ((void)(s), folder_bytes)
 static int io_class, idle_reads, other_reads, creates, creates_idle, deletes, device_opens, busy, busy_after_reads, busy_after_bytes;
 static long stick_reads, reads_a_cluster; /* what the stick has read; what the kernel reads of it for a cluster it takes */
 static uint64_t bytes_written;
 static size_t largest_read;
+static int plays, plays_after_reads, records_after_bytes, drops; /* plays: 1 a deck plays, -1 it cannot be told */
+static uint64_t largest_drop, dropped_bytes;
+static int plays_now(void)
+{
+    if (plays) return plays;
+    if (plays_after_reads && idle_reads + other_reads >= plays_after_reads) return 1;  /* PLAY pressed while the table is read */
+    return records_after_bytes && bytes_written >= (uint64_t)records_after_bytes;      /* REC pressed while clusters are taken */
+}
+static int counted_fadvise(int fd, off_t at, off_t bytes, int advice)
+{
+    if (advice == POSIX_FADV_DONTNEED) { drops++; dropped_bytes += (uint64_t)bytes; if ((uint64_t)bytes > largest_drop) largest_drop = (uint64_t)bytes; }
+    return posix_fadvise(fd, at, bytes, advice);
+}
 #define XZ_STICK_FIRST_IO_CLASS(value) (io_class = (value) >> 13)
 #define XZ_STICK_FIRST_READS(name) ((void)(name), stick_reads)
 static ssize_t counted_pread(int fd, void *out, size_t n, off_t at)
@@ -48,7 +66,9 @@ static ssize_t counted_write(int fd, const void *data, size_t n)
 #define open counted_open
 #define unlink counted_unlink
 #define write counted_write
+#define posix_fadvise counted_fadvise
 #include "../stick_first.c"
+#undef posix_fadvise
 #undef pread
 #undef open
 #undef unlink
@@ -86,7 +106,7 @@ static void image(const char *path, const uint32_t *runs, uint32_t hint, uint32_
 }
 static void file(const char *path, const char *text) { FILE *f = fopen(path, "w"); assert(f && fputs(text, f) >= 0 && !fclose(f)); }
 static int there(const char *path) { struct stat s; return !stat(path, &s); }
-static void again(void) { lines = 0; last[0] = 0; idle_reads = other_reads = creates = creates_idle = deletes = device_opens = 0; largest_read = 0; bytes_written = 0; }
+static void again(void) { lines = 0; last[0] = 0; idle_reads = other_reads = creates = creates_idle = deletes = device_opens = drops = 0; largest_read = 0; bytes_written = largest_drop = dropped_bytes = 0; }
 static void table(const char *text) { file("mounts", "\n"); assert(!xz_stick_first_look()); file("mounts", text); again(); } /* every stick pulled, then these */
 static int never(void *c) { (void)c; return 0; }
 static int at_once(void *c) { (void)c; return 1; }
@@ -108,6 +128,8 @@ int main(void)
     for (;; fed++) { at += 400; if (xz_first_plan_run(&plan, at - begins, at, 2000)) break; at += 2000; } /* runs of 450 to 3,800 with small gaps */
     assert(plan.have && plan.enough && !plan.over && plan.cluster == 36362469 && plan.walk == 36362469 - begins && plan.room == need);
     assert(plan.cost == 2 && plan.places == 2 && plan.first_walk == 32877429 - begins); /* two single clusters before it; the room's own first is the third */
+    assert(plan.free_walks == 512 && plan.free_walk[0] == 32877429 - begins && plan.free_walk[1] == 33385115 - begins && plan.free_walk[2] == 36362469 - begins &&
+           plan.free_walk[3] == 36362471 - begins && plan.free_walk[4] == 36362472 - begins); /* the clusters that are taken, in the kernel's order */
     assert((32877429 - begins) / 128 + 1 == 1827 && (36362469 - begins) / 128 + 1 == 29053);
     /* The same with stretches of 4 sectors allowed only: the room is in smaller pieces, and none is three hours. */
     xz_first_plan_begin(&plan, need, 4 * 128, 100000);
@@ -144,6 +166,13 @@ int main(void)
     fat.has_info = 0; fat.hint = 500; assert(xz_first_begins(&fat) == 3); /* no FSINFO: the kernel's own start, not the field */
     fat.has_info = 1; fat.hint = 100;
     assert(xz_first_sectors(&fat, 0) == 1 && xz_first_sectors(&fat, 70000 - 101) == 70000 / 128 - 101 / 128 + 1);
+    /* Where entries of the search lie on the partition: straight on, round the table's end, nothing. */
+    uint64_t pieces[2][2];
+    assert(xz_first_bytes(&fat, 0, 1000, pieces) == 1 && pieces[0][0] == RESERVED * 512u + 101u * 4u && pieces[0][1] == 4000);
+    assert(xz_first_bytes(&fat, CLUSTERS + 2 - 101 - 10, CLUSTERS + 2 - 101 + 5, pieces) == 2 && pieces[0][0] == RESERVED * 512u + (CLUSTERS + 2u - 10u) * 4u &&
+           pieces[0][1] == 40 && pieces[1][0] == RESERVED * 512u + 8u && pieces[1][1] == 20);
+    assert(xz_first_bytes(&fat, CLUSTERS + 2 - 101 + 5, CLUSTERS + 2 - 101 + 9, pieces) == 1 && pieces[0][0] == RESERVED * 512u + 7u * 4u && pieces[0][1] == 16);
+    assert(!xz_first_bytes(&fat, 50, 50, pieces) && !xz_first_bytes(&fat, CLUSTERS, CLUSTERS + 50, pieces));
     /* The table into the plan: read on from where the kernel begins, in large reads, and no further than the room. */
     again(); xz_first_plan_begin(&plan, need, gap, 511);
     assert(xz_first_scan(fd, &fat, &plan, never, NULL, &entries) == XZ_FIRST_PLANNED && plan.have && plan.enough && plan.cluster == 70000 && plan.cost == 2 && plan.places == 2);
@@ -195,6 +224,8 @@ int main(void)
     assert(strstr(last, "; 3 of 3 clusters taken and given back in ") && strstr(last, "(the first, 157 table sectors on, in ") && strstr(last, ": a recording begins there"));
     assert(creates == 1 && !creates_idle && deletes == 1 && bytes_written == 3 * 32768 && !there(M "/PIONEER REC/XZFIRST.TMP") && !there(M "/XZFIRST.TMP"));
     assert(idle_reads >= 1 && idle_reads <= 5 && other_reads == 2 && io_class == 0 && device_opens == 1); /* the two sectors before the table are not it */
+    /* What was read of the table is given back a stretch at a time and never in one call: here every entry that was read. */
+    assert(idle_reads == 4 && drops == 2 + 2 + 2 + 4 && largest_drop == 65536 && dropped_bytes == 4 * 131072); /* three stretches and what was read of the room, a piece a call */
     again(); assert(!xz_stick_first_look() && !lines && !device_opens);            /* once a mount */
     table("nohint.img " M " vfat rw 0 0\n");
     assert(xz_stick_first_look() == 1 && strstr(last, "begins (3, FSINFO is not valid)") && bytes_written == 3 * 32768);
@@ -233,23 +264,47 @@ int main(void)
     table("full.img " M " vfat rw 0 0\n"); assert(xz_stick_first_look() == 1 && strstr(last, "no free cluster") && !creates);
     table("fat16.img " M " vfat rw 0 0\n"); assert(xz_stick_first_look() == 1 && !lines && !creates);
     table("none.img " M " vfat rw 0 0\n"); assert(xz_stick_first_look() == 1 && !lines && !creates);
-    /* A load under way: not begun. One that begins while the table is read: ended, nothing written, and again later, five times. */
-    table("far.img " M " vfat rw 0 0\n"); busy = 1;
+    /* A deck plays, MASTER REC records, or it cannot be told, when the stick comes: not begun, nothing said, the partition not opened. */
+    for (int state = -1; state <= 1; state += 2) {
+        table("far.img " M " vfat rw 0 0\n"); plays = state;
+        for (int i = 0; i < 8; i++) assert(!xz_stick_first_look());
+        assert(!lines && !device_opens && !creates && !(idle_reads + other_reads));
+        plays = 0; /* quiet: now, however long it was */
+        assert(xz_stick_first_look() == 1 && strstr(last, "3 of 3 clusters taken") && strstr(last, "a recording begins there"));
+    }
+    table("far.img " M " vfat rw 0 0\n"); busy = 1;   /* a load, a RAM copy, an urgent stem: the same */
     assert(!xz_stick_first_look() && !lines && !device_opens);
-    busy = 0; busy_after_reads = 2; /* the boot sector and FSINFO are read, the table is not */
-    assert(!xz_stick_first_look() && lines == 1 && strstr(last, "was ended after") && strstr(last, "; again later") && !creates && !idle_reads);
-    for (int i = 0; i < 3; i++) { again(); assert(!xz_stick_first_look() && strstr(last, "; again later")); }
-    again(); assert(xz_stick_first_look() == 1 && strstr(last, "; left to the first recording") && !creates);
-    again(); assert(!xz_stick_first_look() && !lines);
-    /* ... or when the table has just been read (two sectors and four reads of it): nothing is taken while it loads. */
-    table("far.img " M " vfat rw 0 0\n"); busy_after_reads = 6;
-    assert(!xz_stick_first_look() && strstr(last, "; a load came before the kernel was told; again later") && !creates && idle_reads == 4);
-    busy_after_reads = 0;
-    /* ... or while clusters are taken: the file is deleted after the cluster under way, and it goes on later. */
-    table("far.img " M " vfat rw 0 0\n"); busy_after_bytes = 32768;
-    assert(!xz_stick_first_look() && strstr(last, "1 of 3 clusters taken") && strstr(last, "; a load came; again later") && creates == 1 && deletes == 1 && bytes_written == 32768);
-    busy_after_bytes = 0; again();
+    busy = 0;
+    /* PLAY is pressed while the table is read (the boot sector, FSINFO and one piece of it are): ended before the next piece,
+       nothing written, what was read given back, said once, and tried again for as long as it takes, not five times. */
+    table("far.img " M " vfat rw 0 0\n"); plays_after_reads = 3;
+    assert(!xz_stick_first_look() && lines == 1 && strstr(last, "was ended after") && strstr(last, "; again when all is quiet") && !creates && idle_reads == 1 && dropped_bytes == 131072);
+    again(); assert(!xz_stick_first_look() && !lines && idle_reads == 1 && !creates); /* begun again, interrupted again: not said again */
+    plays = 1; plays_after_reads = 0;
+    for (int i = 0; i < 12; i++) { again(); assert(!xz_stick_first_look() && !lines && !creates && !device_opens); } /* it plays on: not even opened */
+    plays = 0; again();
+    assert(xz_stick_first_look() == 1 && lines == 1 && strstr(last, "3 of 3 clusters taken") && strstr(last, "a recording begins there"));
+    /* ... or when the table has just been read (two sectors and four reads of it): nothing is taken. */
+    table("far.img " M " vfat rw 0 0\n"); plays_after_reads = 6;
+    assert(!xz_stick_first_look() && strstr(last, "before the kernel was told; again when all is quiet") && !creates && idle_reads == 4 && dropped_bytes == 4 * 131072);
+    plays_after_reads = 0;
+    /* REC is pressed while clusters are taken: the file is deleted after the cluster under way, the stretches so far and the
+       rest of what was read are given back, and it goes on later from where the kernel then is. */
+    table("far.img " M " vfat rw 0 0\n"); records_after_bytes = 32768;
+    assert(!xz_stick_first_look() && strstr(last, "1 of 3 clusters taken") && strstr(last, "; something began to play, record or load; again when all is quiet") &&
+           creates == 1 && deletes == 1 && bytes_written == 32768 && !there(M "/PIONEER REC/XZFIRST.TMP") && dropped_bytes == 4 * 131072);
+    plays = 1; records_after_bytes = 0; again(); assert(!xz_stick_first_look() && !creates && !device_opens); /* it records on */
+    plays = 0; again();
     assert(xz_stick_first_look() == 1 && strstr(last, "a recording begins there") && creates == 1);
+    /* The same for a load that comes in the middle. */
+    table("far.img " M " vfat rw 0 0\n"); busy_after_bytes = 32768;
+    assert(!xz_stick_first_look() && strstr(last, "1 of 3 clusters taken") && creates == 1 && deletes == 1 && bytes_written == 32768);
+    busy_after_bytes = 0; busy_after_reads = 0;
+    /* A search that the stick never has time for is ended after its minute like one that something interrupts (search_over). */
+    /* All but the clusters, for telling the read from the taking: the file /dev/shm/xz-first-write.dry. */
+    file("dry", ""); table("far.img " M " vfat rw 0 0\n");
+    assert(xz_stick_first_look() == 1 && strstr(last, "no cluster is taken while dry is there") && !creates && idle_reads == 4 && dropped_bytes == 4 * 131072);
+    assert(!unlink("dry"));
     /* The switch: a stick mounted while it is there is left alone, also after it is taken away. */
     file("off", ""); table("far.img " M " vfat rw 0 0\n");
     assert(!xz_stick_first_look() && !lines && !device_opens);

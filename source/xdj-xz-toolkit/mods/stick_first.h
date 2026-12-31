@@ -28,6 +28,7 @@ struct xz_first_plan {
     int have, enough, over;                      /* a place was chosen; it has `need`; places beyond `most` were left */
     uint32_t walk, cluster, room, cost, places;  /* the chosen place: where, its free clusters (counted to need), what lies before */
     uint32_t first_walk;                         /* the first free cluster of all: the kernel's first stretch */
+    uint32_t free_walk[512], free_walks;         /* the first free clusters in the kernel's order: the ones that can be taken */
     /* the place being followed */
     int open;
     uint32_t seg_walk, seg_cluster, seg_room, seg_cost, seg_places, last_end, free_seen, places_seen;
@@ -40,6 +41,9 @@ enum { XZ_FIRST_PLANNED, XZ_FIRST_STOPPED, XZ_FIRST_ERROR };
 /* The table at fd from where the kernel begins, once round at most, in reads of 128 KiB, into the plan; which leaves
  * what the kernel will walk in its cache. stop is asked before every read; not 0 ends it. *entries: how far it went. */
 int xz_first_scan(int fd, const struct xz_first_fat *fat, struct xz_first_plan *plan, int (*stop)(void *), void *context, uint32_t *entries);
+/* The table's bytes on the partition that hold the entries `from` to `to` after the kernel's start (to not included), as one
+ * or two pieces (round the table's end): {first byte, bytes}. Returns how many pieces. */
+int xz_first_bytes(const struct xz_first_fat *fat, uint32_t from, uint32_t to, uint64_t pieces[2][2]);
 /* Table sectors from the kernel's start to the entry `walk` after it. */
 uint32_t xz_first_sectors(const struct xz_first_fat *fat, uint32_t walk);
 /* 1 when the folder has room for one more short name for certain, 0 when not or not known. */

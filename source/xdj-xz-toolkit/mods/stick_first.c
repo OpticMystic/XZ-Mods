@@ -4,6 +4,7 @@
 #include "runtime.h"
 #include "xz_thread.h"
 #include "clock_compat.h"
+#include "plays.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -46,8 +47,7 @@
  *     file; 58,140 at 32 KiB) and no used stretch of more than 64 table sectors between them. 64 sectors are at most
  *     0.2 s for the recorder at what that drive needs for one, less than a flush of its file takes it now and then
  *     (0.5 s in the logs of good recordings). The read holds no lock and takes no turn at the stick from anybody: it
- *     is in the idle class, which the stick serves only when nobody else asks; a track load, a RAM copy or an urgent
- *     stem ends it, and it is begun again later (five times at most, ten seconds apart, a minute each at most).
+ *     is in the idle class, which the stick serves only when nobody else asks.
  *     Where the room begins within 16 table sectors of the kernel's start, nothing more is done: no write.
  *  2. Otherwise the kernel's place is moved there in the only way there is without writing to the partition itself:
  *     the free clusters before the room, and the room's first, are taken by one temporary file (XZFIRST.TMP in the
@@ -77,10 +77,23 @@
  * worst the entry XZFIRST.TMP with its clusters (deleted at the next mount here), or clusters marked taken that no
  * file has, 16 MiB at most, which a disk check gives back. No entry of another file and no other chain is written.
  *
- * It does not know that a deck plays when nothing loads. Step 1 then yields at the stick anyway; step 2 writes 16 MiB
- * at most at nice 10 in an ordinary thread's class.
- * One line a stick says what was found, what was done and what it cost. Off, for sticks mounted from then on: the file
- * /dev/shm/xz-first-write.off.
+ * Never while anything is heard or recorded. On a unit on 2026-12-31 stock's audio thread was 77 ms late twice while
+ * this ran at a start (140 MB of table read, 19 clusters taken), and 45 ms once more right at its end; in starts where
+ * there was nothing to do, never. At a power-on nobody hears that; with a drive plugged in during a set they would. So
+ * before every read of the table, before every cluster and before it begins at all it asks whether a deck plays (any
+ * of the four) or MASTER REC records (plays.h), a track loads, a RAM copy runs or a stem is urgent. Yes, or an answer
+ * that cannot be had, ends it there: the file is deleted, what was read is given back, and it is begun again ten
+ * seconds later and every ten seconds after that, for as long as the stick is there, once all is quiet. What was taken
+ * until then has moved the kernel's place on, so nothing is done twice. A search that is not through after a minute
+ * (a stick that is never idle) is ended the same way.
+ * What made the audio thread wait is not known; it has no file of its own in this and takes none of these locks. The
+ * one at the end fits the single call that gave 140 MB of table back: 35,000 pages and 280,000 buffer heads freed in
+ * one go, and every core made to empty its page lists for it. That is no longer done: each stretch goes when its
+ * cluster is taken, 4 MiB a call with a pause. For the two during the run the line now says when the read began, in
+ * milliseconds since the system's start, to be held against the time of the audio thread's line; and with the file
+ * /dev/shm/xz-first-write.dry everything is done but the clusters, which says whether the read or the taking it was.
+ * One line a stick says what was found, what was done and what it cost; that it waits for quiet is said once. Off, for
+ * sticks mounted from then on: the file /dev/shm/xz-first-write.off.
  *
  * To try it without a computer: tools/fat_test_image.py makes a small FAT32 image with that drive's three stretches
  * and an empty autoexec.bin; on a loop device mounted as stock mounts a stick, under /media/usb9, it is a stick to this
@@ -102,7 +115,6 @@
 #define RECORDING_BYTES UINT64_C(1905120000) /* three hours of 44.1 kHz, 16 bits, two channels */
 #define TAKE_BYTES (16u << 20)
 #define STICKS 16u
-#define TRIES 5
 #ifndef XZ_STICK_FIRST_AGAIN_MS
 #define XZ_STICK_FIRST_AGAIN_MS 10000u
 #endif
@@ -115,6 +127,20 @@
 #else
 #define XZ_STICK_FIRST_IO_CLASS(value) (void)(value)
 #endif
+#endif
+#ifndef XZ_STICK_FIRST_PLAYS
+extern int xz_plays_now(void) __attribute__((weak));
+#define XZ_STICK_FIRST_PLAYS() (xz_plays_now ? xz_plays_now() : -1)
+#endif
+#ifndef XZ_STICK_FIRST_DRY
+#define XZ_STICK_FIRST_DRY "/dev/shm/xz-first-write.dry"
+#endif
+#ifndef XZ_STICK_FIRST_DROP_BYTES
+#define XZ_STICK_FIRST_DROP_BYTES (4u << 20)
+#endif
+#define DROP_BYTES XZ_STICK_FIRST_DROP_BYTES
+#ifndef XZ_STICK_FIRST_PLAYS_MS
+#define XZ_STICK_FIRST_PLAYS_MS 50u
 #endif
 #ifndef XZ_STICK_FIRST_MS
 #define XZ_STICK_FIRST_MS 60000u /* one search: on a stick that is never idle the idle class gets nowhere */
@@ -191,6 +217,23 @@ uint32_t xz_first_sectors(const struct xz_first_fat *fat, uint32_t walk)
     return (fat->max_cluster - 1u) / per_sector - begins / per_sector + 1u + round / per_sector + 1u;
 }
 
+int xz_first_bytes(const struct xz_first_fat *fat, uint32_t from, uint32_t to, uint64_t pieces[2][2])
+{
+    const uint32_t begins = xz_first_begins(fat), all = fat->max_cluster - 2u, straight = fat->max_cluster - begins;
+    const uint64_t table = (uint64_t)fat->reserved * fat->sector;
+    int n = 0;
+    if (to > all) to = all;
+    if (from >= to) return 0;
+    if (from < straight) {
+        const uint32_t end = to < straight ? to : straight;
+        pieces[n][0] = table + ((uint64_t)begins + from) * 4u; pieces[n][1] = (uint64_t)(end - from) * 4u; n++;
+    }
+    if (to > straight) {
+        const uint32_t first = from > straight ? from - straight : 0u;
+        pieces[n][0] = table + (2u + (uint64_t)first) * 4u; pieces[n][1] = (uint64_t)(to - straight - first) * 4u; n++;
+    }
+    return n;
+}
 void xz_first_plan_begin(struct xz_first_plan *plan, uint32_t need, uint32_t gap, uint32_t most)
 {
     memset(plan, 0, sizeof *plan);
@@ -209,6 +252,7 @@ int xz_first_plan_run(struct xz_first_plan *plan, uint32_t walk, uint32_t cluste
 {
     if (!length) return 0;
     if (!plan->places_seen) plan->first_walk = walk;
+    for (uint32_t i = 0; i < length && plan->free_walks < sizeof plan->free_walk / sizeof plan->free_walk[0]; i++) plan->free_walk[plan->free_walks++] = walk + i;
     if (plan->open && walk - plan->last_end > plan->gap) plan_close(plan);
     if (!plan->open) {
         /* What lies before a place only grows: beyond `most`, this one and every later one are left. */
@@ -314,10 +358,31 @@ static uint32_t now_ms(void)
     (void)xz_clock_gettime_compat(CLOCK_MONOTONIC, &t);
     return (uint32_t)((uint64_t)t.tv_sec * 1000u + (uint64_t)t.tv_nsec / 1000000u);
 }
+/* Anything that is heard or recorded, or that we cannot tell is not; a load, a RAM copy, an urgent stem. The first is forty
+   reads of the player's memory: asked again when the last answer is 50 ms old. */
 static int wanted_elsewhere(void *unused)
 {
+    static const uint32_t every_ms = XZ_STICK_FIRST_PLAYS_MS;
+    static uint32_t asked_ms;
+    static int plays = 1;
     (void)unused;
-    return (xz_ram_track_load_busy && xz_ram_track_load_busy()) || (xz_oc_stems_urgent && xz_oc_stems_urgent());
+    if ((xz_ram_track_load_busy && xz_ram_track_load_busy()) || (xz_oc_stems_urgent && xz_oc_stems_urgent())) return 1;
+    const uint32_t now = now_ms();
+    if (plays || !asked_ms || (uint32_t)(now - asked_ms) >= every_ms) { plays = XZ_STICK_FIRST_PLAYS() != 0; asked_ms = now ? now : 1u; }
+    return plays;
+}
+/* The table's pages for these entries leave the kernel's cache, 4 MiB a call, with a pause: one call for 140 MB frees 35,000
+   pages and 280,000 buffer heads at once and has every core empty its page lists for it. */
+static void drop(int fd, const struct xz_first_fat *fat, uint32_t from, uint32_t to)
+{
+    uint64_t pieces[2][2];
+    const int n = xz_first_bytes(fat, from, to, pieces);
+    for (int i = 0; i < n; i++)
+        for (uint64_t done = 0; done < pieces[i][1]; done += DROP_BYTES) {
+            const uint64_t bytes = pieces[i][1] - done < DROP_BYTES ? pieces[i][1] - done : DROP_BYTES;
+            (void)posix_fadvise(fd, (off_t)(pieces[i][0] + done), (off_t)bytes, POSIX_FADV_DONTNEED);
+            if (bytes == DROP_BYTES) { struct timespec pause = {0, 2000000}; nanosleep(&pause, NULL); }
+        }
 }
 static int search_over(void *began) { return wanted_elsewhere(NULL) || (uint32_t)(now_ms() - *(const uint32_t *)began) >= XZ_STICK_FIRST_MS; }
 /* This thread's reads: 1 only when nobody else asks at the stick, 0 as an ordinary thread's. It holds no lock in the first. */
@@ -325,10 +390,15 @@ static void read_idle(int on) { XZ_STICK_FIRST_IO_CLASS(on ? 3 << 13 : 0); }
 static int is_folder(const char *path) { struct stat s; return !stat(path, &s) && S_ISDIR(s.st_mode); }
 static int is_file(const char *path) { struct stat s; return !stat(path, &s) && S_ISREG(s.st_mode); }
 /* What the kernel did for the clusters that were taken. */
-struct taking { const char *name; long reads_at; uint32_t began, first_sectors, first_ms, first_reads; int from_stick, gave_way; };
+struct taking {
+    const char *name; long reads_at; uint32_t began, first_sectors, first_ms, first_reads; int from_stick, gave_way;
+    int fd; const struct xz_first_fat *fat; const struct xz_first_plan *plan; uint32_t dropped; /* the table's pages so far given back */
+};
 static int taken(void *context, uint32_t written)
 {
     struct taking *t = context;
+    /* The stretch before this cluster has been walked: its pages go now, not all at the end. */
+    if (written <= t->plan->free_walks) { drop(t->fd, t->fat, t->dropped, t->plan->free_walk[written - 1u]); t->dropped = t->plan->free_walk[written - 1u]; }
     if (written == 1u) {
         const long now = XZ_STICK_FIRST_READS(t->name);
         t->first_ms = now_ms() - t->began;
@@ -340,7 +410,7 @@ static int taken(void *context, uint32_t written)
     return 0;
 }
 /* 1 done with this stick, 0 to be tried again. */
-static int stick(const char *device, const char *mount, int last)
+static int stick(const char *device, const char *mount, int *said)
 {
     char line[1024], folder[200], path[200];
     const char *name = strrchr(device, '/');
@@ -372,11 +442,12 @@ static int stick(const char *device, const char *mount, int last)
     const int result = xz_first_scan(fd, &fat, &plan, search_over, &began, &entries);
     read_idle(0);
     const uint32_t read_ms = now_ms() - began, begins = xz_first_begins(&fat);
-    const uint64_t table = (uint64_t)fat.reserved * fat.sector, bytes = (uint64_t)fat.fat_sectors * fat.sector;
+    const int dry = !access(XZ_STICK_FIRST_DRY, F_OK); /* for telling what delays whom: all but the clusters */
+    uint32_t dropped = 0;
     const uint32_t to_place = plan.have ? xz_first_sectors(&fat, plan.walk) : 0u, take = plan.cost + 1u;
     const int free_known = fat.has_info && fat.free_count < fat.max_cluster;
-    int done = 1;
-    char what[360];
+    int done = 1, waits = 0;
+    char what[400];
     if (plan.have)
         snprintf(what, sizeof what, "%s (%u clusters with no used stretch over %u table sectors) begins at %u, %u table sectors from where the search "
                  "begins (%u, FSINFO %s), past %u free clusters in %u places", plan.enough ? "room for a recording" : plan.over ?
@@ -384,9 +455,9 @@ static int stick(const char *device, const char *mount, int last)
                  (unsigned)plan.cluster, (unsigned)to_place, (unsigned)begins, fat.has_info ? "has a hint" : "is not valid",
                  (unsigned)plan.cost, (unsigned)plan.places);
     if (result == XZ_FIRST_STOPPED) {
-        done = last;
-        snprintf(line, sizeof line, "STICK %.31s first write: the look for room was ended after %u ms and %u entries (a load, or the stick was never idle)%s",
-                 name, (unsigned)read_ms, (unsigned)entries, last ? "; left to the first recording" : "; again later");
+        done = 0; waits = 1;
+        snprintf(line, sizeof line, "STICK %.31s first write: the look for room was ended after %u ms and %u entries (something plays, records or loads, "
+                 "or it cannot be told, or the stick was never idle); again when all is quiet", name, (unsigned)read_ms, (unsigned)entries);
     } else if (result == XZ_FIRST_ERROR)
         snprintf(line, sizeof line, "STICK %.31s first write: its table could not be read; left as it is", name);
     else if (!plan.have)
@@ -395,42 +466,47 @@ static int stick(const char *device, const char *mount, int last)
         snprintf(line, sizeof line, "STICK %.31s first write: %s: nothing to do (table read in %u ms)", name, what, (unsigned)read_ms);
     else if (free_known ? fat.free_count / 8u < take : plan.room / 8u < take)
         snprintf(line, sizeof line, "STICK %.31s first write: %s; the stick is too full to take %u clusters for a moment: left as it is", name, what, (unsigned)take);
+    else if (dry)
+        snprintf(line, sizeof line, "STICK %.31s first write: %s; table read in %u ms, begun %u ms after the system's start; no cluster is taken while "
+                 XZ_STICK_FIRST_DRY " is there", name, what, (unsigned)read_ms, (unsigned)began);
     else if (wanted_elsewhere(NULL)) {
-        done = last;
-        snprintf(line, sizeof line, "STICK %.31s first write: %s; a load came before the kernel was told%s", name, what,
-                 last ? "; left to the first recording" : "; again later");
+        done = 0; waits = 1;
+        snprintf(line, sizeof line, "STICK %.31s first write: %s; something began to play, record or load before the kernel was told; again when all is quiet", name, what);
     } else if (!xz_first_room(folder))
         snprintf(line, sizeof line, "STICK %.31s first write: %s; the folder may have no room for a name, so nothing is written and the first recording will search",
                  name, what);
     else {
-        struct taking t = {name, XZ_STICK_FIRST_READS(name), now_ms(), xz_first_sectors(&fat, plan.first_walk), 0, 0, 0, 0};
+        struct taking t = {name, XZ_STICK_FIRST_READS(name), now_ms(), xz_first_sectors(&fat, plan.first_walk), 0, 0, 0, 0, fd, &fat, &plan, 0};
         const int got = xz_first_take(folder, take, fat.cluster_bytes, taken, &t);
         const int failed = got < 0 ? errno : 0;
         const long reads_now = XZ_STICK_FIRST_READS(name);
         const unsigned all_ms = (unsigned)(now_ms() - t.began), reads = t.reads_at >= 0 && reads_now >= t.reads_at ? (unsigned)(reads_now - t.reads_at) : 0u;
-        char how[300];
-        snprintf(how, sizeof how, "table read in %u ms; %d of %u clusters taken and given back in %u ms with %u reads of the stick (the first, %u table "
-                 "sectors on, in %u ms with %u)", (unsigned)read_ms, got < 0 ? 0 : got, (unsigned)take, all_ms, reads, (unsigned)t.first_sectors,
+        char how[360];
+        dropped = t.dropped;
+        snprintf(how, sizeof how, "table read in %u ms, begun %u ms after the system's start; %d of %u clusters taken and given back in %u ms with %u reads of the stick (the first, %u table "
+                 "sectors on, in %u ms with %u)", (unsigned)read_ms, (unsigned)began, got < 0 ? 0 : got, (unsigned)take, all_ms, reads, (unsigned)t.first_sectors,
                  (unsigned)t.first_ms, (unsigned)t.first_reads);
         if (failed)
             snprintf(line, sizeof line, "STICK %.31s first write: %s; %s; the write failed (error %d)", name, what, how, failed);
         else if (t.from_stick)
             snprintf(line, sizeof line, "STICK %.31s first write: %s; %s; the kernel read the table from the stick again, so it was not gone on with", name, what, how);
         else if ((uint32_t)got < take) {
-            done = last; /* what was taken has moved the search on: the next look begins there */
-            snprintf(line, sizeof line, "STICK %.31s first write: %s; %s; a load came%s", name, what, how, last ? "; the rest is left to the first recording" : "; again later");
+            done = 0; /* what was taken has moved the search on: the next look begins there. Said each time: it is progress */
+            snprintf(line, sizeof line, "STICK %.31s first write: %s; %s; something began to play, record or load; again when all is quiet", name, what, how);
         } else
             snprintf(line, sizeof line, "STICK %.31s first write: %s; %s: a recording begins there", name, what, how);
     }
-    /* What was read of the table is not kept (the kernel keeps what it changed). */
-    if (done) (void)posix_fadvise(fd, (off_t)table, (off_t)bytes, POSIX_FADV_DONTNEED);
+    /* What was read of the table is not kept (the kernel keeps what it changed), whether it is done or not: the rest of it. */
+    drop(fd, &fat, dropped, entries);
     close(fd);
-    xz_log(line);
+    /* That it waits is said once a stick, not every ten seconds of a set. */
+    if (!waits || !*said) xz_log(line);
+    if (waits) *said = 1;
     return done;
 }
 int xz_stick_first_look(void)
 {
-    static struct { char mount[128]; int seen, tries, done; uint32_t tried_ms; } known[STICKS]; /* the thread's alone */
+    static struct { char mount[128]; int seen, tries, done, said; uint32_t tried_ms; } known[STICKS]; /* the thread's alone */
     static const uint32_t again_ms = XZ_STICK_FIRST_AGAIN_MS;
     char line[512];
     int finished = 0;
@@ -455,15 +531,15 @@ int xz_stick_first_look(void)
             if (room == STICKS) continue;
             at = room;
             snprintf(known[at].mount, sizeof known[at].mount, "%s", mount);
-            known[at].tries = 0;
+            known[at].tries = known[at].said = 0;
             known[at].done = off; /* mounted while it was off: not looked at later either */
         }
         known[at].seen = 1;
         if (known[at].done) continue;
         const uint32_t now = now_ms();
         if (wanted_elsewhere(NULL) || (known[at].tries && (uint32_t)(now - known[at].tried_ms) < again_ms)) continue;
-        known[at].tries++;
-        known[at].done = stick(device, mount, known[at].tries >= TRIES);
+        known[at].tries = 1;
+        known[at].done = stick(device, mount, &known[at].said);
         known[at].tried_ms = now_ms();
         finished += known[at].done;
     }
