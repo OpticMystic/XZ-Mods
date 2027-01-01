@@ -216,7 +216,8 @@ struct xz_shell_deck {
  enum xz_shell_source source;
  int track_no;
  int32_t bpm_x100, track_bpm_x100;
- int32_t tempo_x100;                 /* 0.01 % */
+ int32_t tempo_x100;                 /* 0.01 %, as stock shows it: on DECK 1/2 where the slider stands, also while SYNC plays another speed */
+ int32_t pitch_rate_ppm;             /* DECK 1/2: the speed the sound has (slider or SYNC, no jog bend); 0 unknown, then tempo_x100 */
  int tempo_range;                    /* percent; 100 = WIDE */
  int master_tempo, master, sync, playing, cue_standby;
  int needle_locked;

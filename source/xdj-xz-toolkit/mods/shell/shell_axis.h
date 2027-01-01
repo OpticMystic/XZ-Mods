@@ -3,12 +3,16 @@
 #include "shell_internal.h"
 #include <limits.h>
 /* Real-time track pixels: one wall-clock second spans pps pixels at the deck's
-   nominal tempo rate (10000 + tempo_x100), independent of original BPM, master
-   deck or SYNC state. */
+   own speed: that of the sound where it is known (DECK 1/2, whose tempo_x100 is
+   only the slider's while SYNC plays another speed), else 10000 + tempo_x100. */
 struct sh_wave_axis { int pps; uint32_t rate; };
 static inline int64_t sh_axis_floor(int64_t a,int64_t b){int64_t q=a/b;return q-((a%b)!=0&&a<0);}
+static inline int64_t sh_pitch_rate(const struct xz_shell_deck *d){
+ if(!d)return 10000;
+ return d->pitch_rate_ppm>0?(d->pitch_rate_ppm+50ll)/100:sh_has(d,XZ_SHELL_F_TEMPO)?10000ll+d->tempo_x100:10000;
+}
 static inline struct sh_wave_axis sh_axis(int pps,const struct xz_shell_deck *d){
- int64_t rate=d&&sh_has(d,XZ_SHELL_F_TEMPO)?10000ll+d->tempo_x100:10000;
+ int64_t rate=sh_pitch_rate(d);
  return (struct sh_wave_axis){.pps=pps,.rate=rate>0?(uint32_t)rate:10000u};
 }
 /* Lower-bound search over sorted beat-grid timestamps. */

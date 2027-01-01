@@ -41,6 +41,7 @@ static int originals[4]={12000,15000,10000,16000};
 static int effective=12000,read_cost[2]={4,4},model_cost=4,snapshot_cost;
 static int native_ok=1,native_moving=1,extra_moving=1,route_up=1,unloaded;
 static int snapshot_fresh=1,coarse_native;
+static int slider_only; /* 1: the stock frame tells where the slider stands (+8.35 %), not the speed SYNC plays */
 static unsigned checks,failures,frames,exact_frames;
 static int max_source_error,max_lane_offset,max_delta_error;
 static const char *output;
@@ -114,6 +115,7 @@ unsigned xz_shell_model_refresh(struct xz_shell_model *m,struct xz_shell_model_s
  (void)s;(void)r;fake_us+=(unsigned)model_cost*1000u;memset(m,0,sizeof *m);m->clock_ms=at;
  for(int d=0;d<2;d++){
   m->deck[d]=(struct xz_shell_deck){.known=K(LOADED)|K(ELAPSED)|K(PLAYING),.loaded=!unloaded,.playing=native_moving&&!hand_manual,.elapsed_ms=source_at(d,at),.elapsed_at_ms=at};attach(&m->deck[d],d);
+  if(slider_only)m->deck[d].tempo_x100=835;
  }
  return 0;
 }
@@ -351,6 +353,32 @@ static void coarse_attribution(void){
  check(!good_follow&&bad_follow>0,"coarse updates with true anchors pass; re-stamped held native values remain attribution gap");
  printf("ATTRIBUTION coarse66ms true_anchor_follow=%u poll_stamp_follow=%u native_producer_anchor_unavailable=1\n",good_follow,bad_follow);
 }
+/* SYNC far from the slider, as on a unit on 2027-01-01 (123 BPM track under a 174 BPM master, slider at +8.35 %): DECK
+   1/2 are drawn as with a frame that tells the played speed, also in a frame whose clock read failed, and a paused
+   deck too. Only where the clock was never read does the frame's tempo decide. */
+static void sync_far_from_slider(void){
+ static uint16_t good[STRIDE*480];
+ effective=17410;
+ for(int paused=0;paused<2;paused++){
+  for(int far=0;far<2;far++){
+   reset();slider_only=far;native_moving=!paused;
+   for(int i=0;i<4;i++){fake_us=1000000+(uint64_t)i*20000;paint();}
+   struct xz_shell_model view;xz_shell_play_projection(&shell,&model,&view);
+   if(!far){memcpy(good,frame,sizeof good);continue;}
+   for(int d=0;d<2;d++){
+    struct xz_shell_rect l=xz_shell_play_rect(&view,XZ_SHELL_R_LANE,d);int bad=0;
+    for(int y=l.y;y<l.y+l.h;y++)for(int x=l.x;x<l.x+l.w;x++)bad+=frame[y*STRIDE+x]!=good[y*STRIDE+x];
+    check(!bad,"a DECK 1/2 that SYNC holds far from its slider has the lane of its played speed");
+    check(sh_axis(96,&model.deck[d]).rate==(uint32_t)((rate_at(d)+50)/100),"the lane scale is the played speed");
+   }
+   native_ok=0;fake_us+=20000;paint();
+   for(int d=0;d<2;d++)check(sh_axis(96,&model.deck[d]).rate==(uint32_t)((rate_at(d)+50)/100),"a missed clock read does not change the lane scale");
+   unloaded=1;fake_us+=20000;last_refresh_ms=0;paint();unloaded=0;fake_us+=20000;last_refresh_ms=0;paint();
+   for(int d=0;d<2;d++)check(sh_axis(96,&model.deck[d]).rate==10835u,"the next track does not take over the speed of the last");
+  }
+ }
+ slider_only=0;
+}
 int main(int argc,char **argv){
  if(argc>2&&!strcmp(argv[2],"retention")){
   struct xz_shell_runtime_frame_input in={0};
@@ -370,7 +398,7 @@ int main(int argc,char **argv){
   printf("%s waveform retention checks=%u failures=%u\n",failures?"RED":"PASS",checks,failures);return !!failures;
  }
 
- if(argc>1)output=argv[1];temporal_frames();panel_cadence();jog_motion();boundaries();coarse_attribution();
+ if(argc>1)output=argv[1];temporal_frames();panel_cadence();jog_motion();boundaries();coarse_attribution();sync_far_from_slider();
  printf("%s cadence checks=%u failures=%u frames=%u exact_lane_frames=%u max_source_error_ms=%d max_impulse_offset_px=%d max_motion_delta_error_ms=%d\n",failures?"RED":"PASS",checks,failures,frames,exact_frames,max_source_error,max_lane_offset,max_delta_error);
  return !!failures;
 }

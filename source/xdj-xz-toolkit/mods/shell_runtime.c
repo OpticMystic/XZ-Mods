@@ -201,6 +201,7 @@ static void xp_cancel_pending(void);
 static void xp_update_allowed_locked(void);
 static int xp_touch_allowed_locked(void);
 static void xp_reset_observed(unsigned d){xp_invalidate_locked();xp_source_fence[d]++;xz_shrt_position_reset(position+d);}
+static int32_t pitch_rate[XZ_SHELL_NATIVE_DECKS]; /* ppm; the speed the sound last had, 0 unknown */
 static void xp_reset_position(unsigned d){xp_reset_observed(d);memset(jog_view+d,0,sizeof *jog_view);} /* another source: no movement carries over */
 static struct xz_shrt_motion motion[XZ_SHELL_NATIVE_DECKS];
 static struct xz_shrt_caution caution_state;
@@ -3510,7 +3511,7 @@ static void step_jitter_locked(void) {
   int32_t e=xz_shell_elapsed_now(&model,d);
   int live=e>=0&&(k->known&XZ_SHELL_KNOWN(XZ_SHELL_F_PLAYING))&&k->playing&&!((follow_bits>>d)&1u);
   if(live&&step.valid&&step.last[d]>=0&&clock!=step.last_clock){
-   int64_t rate=10000+(k->known&K(TEMPO)?k->tempo_x100:0);
+   int64_t rate=pitch_rate[d]>0?pitch_rate[d]/100:10000+(k->known&K(TEMPO)?k->tempo_x100:0);
    int64_t ideal_us=(int64_t)(int32_t)(clock-step.last_clock)*rate/10;
    int64_t off=(int64_t)(e-step.last[d])*1000-ideal_us;if(off<0)off=-off;
    if(off<1000000){if((uint32_t)off>sec.jitter_us_max)sec.jitter_us_max=(uint32_t)off;counted=1;}
@@ -5032,20 +5033,25 @@ static void refresh_locked(uint32_t now, const struct xz_shell_runtime_frame_inp
  unsigned moving=0,following=0,input_follow=native_input_mask();
  for(int d=0;d<XZ_SHELL_NATIVE_DECKS;d++){
   struct xz_shell_deck *k=&model.deck[d];
-  if(!(k->known&K(ELAPSED))||!(k->known&K(LOADED))||!k->loaded){xp_reset_position((unsigned)d);memset(&motion[d],0,sizeof motion[d]);continue;}
+  if(!(k->known&K(ELAPSED))||!(k->known&K(LOADED))||!k->loaded){xp_reset_position((unsigned)d);memset(&motion[d],0,sizeof motion[d]);pitch_rate[d]=k->pitch_rate_ppm=0;continue;}
   int moved=xz_shrt_motion_step(&motion[d],k->elapsed_ms,k->elapsed_at_ms);
   if(!(k->known&K(PLAYING))){k->playing=moved;k->known|=K(PLAYING);}
   if(xz_shrt_reverse_plays(k,(int)engine[d].transport))k->playing=1;
   int32_t ui_ms=k->elapsed_ms;uint32_t ui_at=k->elapsed_at_ms;
   int32_t source_ms=ui_ms;uint32_t source_at=ui_at;
-  int32_t rate=xz_shrt_rate_from_tempo(k->known&K(TEMPO)?k->tempo_x100:0),engine_rate=0;int from_engine=0;int32_t diff=0;
+  /* The frame's tempo is the slider's: with SYNC on the deck can play far from it (a 123 BPM track under a 174 BPM
+     master: +8.35 % shown, +41.5 % played), and the lane then had another scale than the others. The player's own
+     number is kept over a missed reading, so the scale does not jump; it goes with the track. */
+  int32_t rate=pitch_rate[d]>0?pitch_rate[d]:xz_shrt_rate_from_tempo(k->known&K(TEMPO)?k->tempo_x100:0),engine_rate=0;int from_engine=0;int32_t diff=0;
   if(engine[d].ok&&engine[d].observed_mono_us&&engine[d].position_ms<=(uint32_t)INT32_MAX&&isfinite(engine[d].speed)&&engine[d].speed>=0.f&&(double)engine[d].speed*1e6+.5<=INT32_MAX){
    engine_rate=(int32_t)((double)engine[d].speed*1e6+.5);
+   pitch_rate[d]=engine_rate;if(engine_rate>0)rate=engine_rate;
    /* The stat frame may be an older (held) reading: compare at the same instant. */
    int64_t ui_now=(int64_t)ui_ms+(k->playing?(int64_t)(int32_t)(engine[d].at_ms-ui_at)*rate/1000000:0);
    diff=(int32_t)((int64_t)engine[d].position_ms-ui_now);
    if(diff<ENGINE_AGREE_MS&&diff> -ENGINE_AGREE_MS){source_ms=(int32_t)engine[d].position_ms;source_at=engine[d].at_ms?engine[d].at_ms:1;rate=engine_rate;from_engine=1;}
   }
+  k->pitch_rate_ppm=pitch_rate[d];
   if(from_engine){
    xz_shrt_jog_carry(&jog_view[d],&position[d],engine[d].observed_mono_us);
    /* The player says when the platter stops the deck and when it lets go: the speed of that instant is known (none,
