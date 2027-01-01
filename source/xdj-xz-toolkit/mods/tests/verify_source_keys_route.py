@@ -33,6 +33,10 @@ def run(command, check=True):
 
 sys.path.insert(0, str(root / 'shell'))
 from shell_sources import SHELL_SOURCES  # noqa: E402
+sys.path.insert(0,str(root/'pdb'))
+from make_fixture import make
+fixture=args.out/'library.pdb'
+fixture.write_bytes(make())
 tests = [root / 'tests/test_source_keys_route.c', root / 'tests/test_source_tile_push.c']
 sources = [None, *(root / name for name in (
     'shell_runtime_core.c', 'shell_model.c', 'shell_library.c', 'usb_folders.c', 'usb_file_info.c', 'shell_playlists.c', 'shell_mysettings.c', 'my_settings.c',
@@ -57,7 +61,7 @@ for test in tests:
         run([*common, '-c', linux(sources[0]), '-o', obj])
         run([objcopy, '--remove-section=.init_array', '--remove-section=.fini_array', obj])
         run([*common, '-Wl,--gc-sections', obj, *map(linux, sources[1:]), '-pthread', '-ldl', '-lm', '-o', binary])
-        result = run([*runner, binary], check=False)
+        result = run([*runner, binary, *([linux(fixture)] if test.stem=='test_source_tile_push' else [])], check=False)
         print(name + ': ' + (result.stdout + result.stderr).strip(), flush=True)
         failed |= result.returncode != 0
 sys.exit(1 if failed else 0)

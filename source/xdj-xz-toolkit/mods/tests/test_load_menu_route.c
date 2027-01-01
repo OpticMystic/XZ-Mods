@@ -5,8 +5,7 @@
 #ifdef NDEBUG
 #error LOAD menu route tests require assertions
 #endif
-/* usb[0].lib below is the browse fixture's library cast to struct xz_shlib: only its address is used. Since
-   fix/060-controls 02793046 the runtime reads the browse stick's MY TAGs from it; the fixture has none. */
+/* The synthetic library has no MY TAGs. */
 #define xz_shlib_tag_count lmr_fixture_tag_count
 #include "../shell_runtime.c"
 #undef xz_shlib_tag_count
@@ -15,6 +14,17 @@ uint32_t lmr_fixture_tag_count(const struct xz_shlib *lib){(void)lib;return 0;}
 #include "../shell/browse_fixtures.h"
 #include <assert.h>
 
+static struct xz_shlib *fixture_lib;
+static void fixture_lists_clear(void){
+ for(int k=0;k<L_COUNT;k++){xz_shlib_list_free(lists[k].result);memset(&lists[k],0,sizeof lists[k]);}
+ drain_retired();
+}
+static void fixture_list_publish(void){
+ fixture_lists_clear();
+ for(int k=0;k<L_COUNT;k++){lists[k].req.screen=list_screen[k];lists[k].req.category=XZ_SHELL_CAT_TRACK;lists[k].source=0;lists[k].requested=1;lists[k].wanted=lists[k].built=1;}
+ assert(!xz_shlib_build(fixture_lib,&lists[L_BROWSE].req,&lists[L_BROWSE].result));
+ filter_slot=0;load_enabled=1;guards=1u<<G_LOAD;
+}
 static struct bx_library library;
 static struct fx_track fixture_track;
 static struct xz_shell_browse_model browse;
@@ -51,6 +61,7 @@ static void start(int mixer,int focus,int decks){
  __atomic_store_n(&enabled,1,__ATOMIC_RELEASE);__atomic_store_n(&interface_modern,1,__ATOMIC_RELEASE);
  refreshed=1;memset(&handoff,0,sizeof handoff);memset(&contacts,0,sizeof contacts);memset(&touch_state,0,sizeof touch_state);
  memset(&push_state,0,sizeof push_state);
+ fixture_list_publish();
  /* LOAD twice within 500 ms on DECK 1/2 outside the LOAD menu is stock's Instant Doubles (fix/060-controls
     a0687bf7); every case starts from a first press, though the cases run within 500 ms of each other. */
  memset(&load_taps,0,sizeof load_taps);
@@ -59,7 +70,7 @@ static void start(int mixer,int focus,int decks){
  model.browse=&browse;model.deck_count=decks;model.wave_order=mixer;model.clock_ms=1000;
  model.capabilities|=XZ_SHELL_CAP_BROWSE|XZ_SHELL_CAP_LOAD;
  for(int d=0;d<4;d++){model.deck[d].caps_off=0;model.deck[d].playing=1;}
- browse_source=0;usb[0].generation=5;media_published[0]=5;usb[0].lib=(struct xz_shlib *)&library;
+ browse_source=0;usb[0].status=USB_READY;usb[0].generation=5;media_published[0]=5;usb[0].lib=fixture_lib;
  xz_shell_init(&shell);xz_shell_browse_reset();
  deliver_key_locked(XZ_SHELL_KEY_BROWSE,-1,1000);
  assert(xz_shell_screen(&shell)==XZ_SHELL_BROWSE);
@@ -97,14 +108,15 @@ static void note_load(struct loads l,int deck,uint32_t track,const char *how,int
  }
  bad_load++;
 }
-int main(void){
+int main(int argc,char **argv){
+ assert(argc==2&&!xz_shlib_open(argv[1],1024*1024,&fixture_lib));
  (void)&bx_folders;bx_build(&library);fx_track_build(&fixture_track,1);
  for(int decks=2;decks<=4;decks+=2)for(int mixer=0;mixer<=1;mixer++)for(int focus=0;focus<decks;focus++){
   for(int row=0;row<decks;row++){
-   uint32_t id=library.tracks[0].id;
+   uint32_t id;
    /* Encoder: push opens the menu with the cursor on the deck in focus, turn to the row, push loads the deck
       that row names. The rows follow the lanes (named()). */
-   start(mixer,focus,decks);
+   start(mixer,focus,decks);id=model.browse->rows[0].id;
    assert(push()==1&&sh_browse_load_pending(&shell));
    if(sh_browse_load_choice_deck(&shell,shell.load_choice.cursor)!=focus)bad_order++;
    if(sh_browse_load_choice_deck(&shell,row)!=named(mixer,decks,row))bad_order++;
@@ -144,7 +156,7 @@ int main(void){
  int locked_refused=0,locked_loaded=0,unlocked_loaded=0,lock_cases=0;
  for(int mixer=0;mixer<=1;mixer++)for(int deck=0;deck<4;deck++)for(int input=0;input<4;input++)for(int playing=0;playing<=1;playing++){
   start(mixer,deck,4);model.settings.load_lock=1;for(int d=0;d<4;d++)model.deck[d].playing=d==deck?playing:1;
-  uint32_t id=library.tracks[0].id;int row=-1;lock_cases++;
+  uint32_t id=model.browse->rows[0].id;int row=-1;lock_cases++;
   if(input<3){
    if(push()!=1)stock_saw++;
    for(int r=0;r<4;r++)if(sh_browse_load_choice_deck(&shell,r)==deck)row=r;
@@ -167,5 +179,6 @@ int main(void){
  printf("%s LOAD menu through the runtime: %d selections (encoder, touch, every LOAD key; 2 and 4 decks; number and mixer "
         "order; every focus and row): %d loaded other than the highlighted row names, %d rows out of lane order, %d presses seen by stock\n",
         bad_load||bad_order||stock_saw?"FAIL":"PASS",checks,bad_load,bad_order,stock_saw);
+ fixture_lists_clear();xz_shlib_free(fixture_lib);
  return bad_load||bad_order||stock_saw;
 }

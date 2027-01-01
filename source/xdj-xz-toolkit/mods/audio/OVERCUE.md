@@ -3,6 +3,9 @@
 The adapter reads the user's `CDJMODS/index.json` and prepared four-file and legacy seven-file bundles.
 It does not use private Overcue source or CDJ-3000 firmware.
 
+The XZ Mods four-stem sets (`XZ_STEMS/`) share the page reader, the store and the mixer described here; what differs is
+in [RAW4.md](RAW4.md).
+
 OverCue Desktop 2.2.26 and later write four files per track: vocal, drums,
 harmonics and full mix. Older bundles add three pair files (instrumental,
 vocals-drums, vocals-harmonics). The adapter opens, verifies and pins only the
@@ -14,6 +17,10 @@ stay optional here. The four required hashes, frame count and page size gate
 playback. `index.json` may be up to 16 MiB on the XZ, both for playback and for the
 browser's stem map, because OverCue Desktop 2.2.40 can grow it past the 4 MiB that
 older OverCue firmware reads. Desktop keeps `index.json` the complete inventory.
+The desktop builder writes up to the same 16 MiB: an entry takes about 1.8 KB, so that is
+about 9,000 stem sets. Past 4 MiB (about 2,250 sets) a CDJ-3000 needs OverCue firmware
+0.14.0 and `index-v2`. The layout is `overcue-index/1` at any size, and every older index
+is read as before.
 The XZ looks tracks up there by exported path, which the format allows, and does not
 read the bounded binary `index-v2` that OverCue firmware 0.14.0 uses: that index is
 keyed by Rekordbox ID and only speeds up lookup. An index entry without
@@ -37,6 +44,22 @@ The optional `overcue-manifest.json` remains compatible with older exports and
 normalization gains. The desktop checker also verifies complete role hashes.
 PWV3 analysis data supplies separate stem waveform amplitudes.
 
+An entry's optional `source_size` is the length in bytes of the file `source_sha256` was
+taken from. It only rules a file out. A track that no entry names by path is hashed
+whole (5 to 30 s from a stick) only when an entry with a `source_sha256` has the same
+size or no size; the SHA-256 alone decides a match. So one entry without a size makes
+every track without stems be read whole once per session. The desktop builder
+writes the size, and when it next publishes a set it adds the size to its own older
+entries where that is certain without reading the track: the bundle's manifest names
+the same SHA-256, and the file was not modified after the manifest. It leaves OverCue's
+entries alone (Desktop writes `source_size` itself). An entry whose track is no longer
+on the stick stays without one.
+
+The hash can be ended. Every lookup takes `cancelled` (`xz_oc_open_options`), asked for each
+32 KiB: a deck that moves on, on decks 1 to 4 and in their waveforms, frees the stick
+within one read. A finished hash is shared by all lookups of that file (`xz_oc_file_hash`),
+the RX3 one included, and an ended one is not kept.
+
 Repacked OverCue Desktop 2.2 exports work without converting or rewriting the USB.
 The published format defines both codecs and the unchanged `overcue-index/1` layout. Unknown container
 versions, invalid FLAC STREAMINFO, corrupt audio and conflicting indexed identities
@@ -49,7 +72,13 @@ read files, lock a mutex, or wait. Unchanged full-mix playback retains the nativ
 samples. A pending new selection keeps a covered previous mix or native
 audio until its cache is ready. Once a mute is applied, a cache miss cannot
 restore that stem. If all matching cache coverage is lost, the remaining
-native-source contribution is retained and prepared contributions wait for data.
+native-source contribution is retained and prepared contributions wait for data,
+however long the stick takes: with a stem fully muted the deck is quiet until its
+part is decoded, and it never plays the full mix instead. A jump of 16,384 frames
+or more to a part that is not decoded puts a still pending selection in force the
+same way (a loop's wrap does not count). The full mix comes back by itself only when
+the stems end for the track, or after 1.5 s while a RAM copy of the stem files is
+refused. `tests/verify_stem_jump.py` holds these rules.
 Any selection reads at most two singles, because the quietest stem is carried by
 the native source. Windows follow the playing direction. Four consecutive backward
 blocks place new windows behind the playhead, so reverse playback refills about as
@@ -63,6 +92,32 @@ and never wait for disk or the worker. This allows immediate loop returns while
 the forward windows refill. A loop changed or recalled without preparation time
 can still require buffering; the hardware acceptance must check for audible gaps.
 
+## How the stem worker waits
+
+Each stream has one worker. What it acts on wakes it (`struct xz_wake` in the stream): a jump, other levels, a loop, the
+anchors, a full capture, a stick that goes, the close. What moves on by itself, the playhead towards the edge of the
+store or the pool's grant, it looks at in steps that double from 1 to 20 ms. It used to look every millisecond while the
+store did not hold the whole track, 750 to 820 times a second for each deck. `tests/verify_mp3_stems.py` counts.
+
+## What a load waits for
+
+A deck's stems open as soon as its track is loaded: the stock player's load record says so (`ram/budget.h`
+`xz_ram_native_loads_settled`), or six seconds have passed when nobody read it. A load on decks 3 and 4 says itself when
+it has the stick and when it is done with it (`xz_ram_track_load_begin` and `_end`), on the loader's thread too. A set the catalog names by the track's
+own path then needs only its four page tables, and the RAM copies of the decks' own files stand back until the store
+is two seconds ahead (`xz_oc_stems_opening`, `xz_oc_stems_urgent`). Each deck has its own preparation worker, and the
+decks share one read of the catalog. A second deck does not wait until the first has its twelve seconds of store: at
+its cue point it waits only while a playing deck has less than three, and a playing deck without a store counts as
+short itself.
+
+The whole-file SHA-256 of such a track is not waited for. A size in the catalog that differs refuses the set at once;
+otherwise the stream hashes the file in pieces once it has nothing left to build and nobody waits for the stick
+(`xz_oc_source_check`), and ends the stems if the file is not the one they were made from. Until then nothing is
+weaker than the alignment: no stem is heard before the full mix has matched the track's own audio at two places. A
+track found by content, not by path, is still hashed first, behind the RAM copies.
+
+`audio/tests/verify_stem_load.py` holds these rules, and `--bench` times a load against a model of the unit's stick.
+
 ## Stem store and the shared pool
 
 Next to the windows, each stream builds a store (`overcue_flat.h`): the three singles as 16-bit PCM at the deck's
@@ -74,11 +129,16 @@ the address zone, each a RAM-disk file written before it is mapped. `XZ_MODS_STE
 The pool's arbiter (`stem_arbiter.h`, a pure function) shares the extents. A stream is PRELOAD once aligned, and
 ENGAGED while any stem level of its deck is off unity and for 120 s after the levels return to unity. Each asks for
 a floor of 8 extents (95 s); an engaged deck whose track fits is held whole, the one that engaged first keeps it;
-what is left raises the smallest grants first. Two five-and-a-half-minute tracks are 28 extents each; a premix gets
+an engaged deck may first ask for more, up to 14, for the places the DJ jumps to (`wish`: its anchors' segments and four
+around the playhead), before another is held whole; what is left raises the smallest grants first. Two five-and-a-half-minute tracks are 28 extents each; a premix gets
 what the other deck's track leaves. A store granted less than its track holds a bubble: the playhead's segment
-and the next one in the playing direction, the anchors (the track start and the loop start; cue point and hot cues
-come through `xz_audio_set_anchors` once their reading is confirmed), then segments ahead at cost d and behind at
-3d, so about three quarters of a bubble lie ahead. The bubble slides one segment per worker pass. A grant below
+and the next one in the playing direction, the segment behind it, the anchors, then segments ahead at cost d and behind
+at 3d. The anchors are, in this order, the start of the loop that plays, the cue point, the track's active loop, hot cues
+A to H, the track start and the memory points on either side of the playhead. Decks 1 and 2 read them from the stock
+player's own tables ten times a second (`runtime.c` `tell_anchors`, `native_reader.h` `xz126_deck_cues_read`), so they are
+what the pads play now on every screen; decks 3 and 4 know their own (`extra_player.c` `stem_hint`). A segment is built
+from the playhead on; once six seconds lie ahead, and every other playing deck has its twelve and no track loads, the first three seconds at every anchor come next, of the stems the
+deck plays now, and only then the rest: a jump to a hot cue finds its stems there. The bubble slides one segment per worker pass. A grant below
 two segments is no store, unless the track has only one segment. Where the bubble does not reach, the windows play.
 
 The store's reader protocol: the audio callback counts itself in the store's busy count for the whole block and
@@ -115,6 +175,18 @@ milliseconds, well inside the measured search of 8,192 native frames each way.
 Old, regenerated and realigned bundles therefore all align without reading the
 policy field. The stream test checks a 2,257-frame offset at 44.1 kHz.
 
+AAC (M4A) tracks have an encoder delay in front (1,024 frames in FFmpeg's files, 2,112 in Apple's). All four decks play
+it: the stock player and `aac_reader.h` ignore the MP4 edit list. The desktop app decodes with that same reader and
+trims nothing, so its sets start at offset 0 and are as long as the track. Such a set is looked for at offset 0 first,
+as for a lossless track; a track that repeats within the search has no other way to be placed. A set made from a
+trimmed decode is shorter, and the full search finds it 1,024 or 2,112 frames early. HE-AAC, Apple Lossless and raw ADTS
+files are not read: such a track on decks 1 and 2 can still use a set from another tool, lined up from the playing deck.
+`tests/verify_aac_stems.py` covers decks 1 and 2, `../tests/verify_extra_stems.py` decks 3 and 4.
+
+The desktop app writes `source_size` in each catalog entry. The player refuses a set whose size differs before it
+opens a stem, and does not hash a track that no entry can match by size. Sets prepared by earlier versions have no
+size; preparing such a track again adds it.
+
 The native playback strip uses the qualified 536x268 waveform window. Both
 scrolling waveforms retain their cue bands; a 64-row strip adds deck selection,
 bypass, three toggles, levels, and prepared waveform overviews. Native waveform
@@ -133,6 +205,35 @@ The native draw hook has an observation mode, `XZ_MODS_INLINE=observe`. Verify
 its exact caller, scene, dimensions, pitch, and lifecycle on hardware before
 claiming the inline screen works. `xz_inline_proof_v1` and
 `xz_prepared_proof_v1` expose bounded read-only diagnostic counters.
+
+## Decks 3 and 4
+
+The software decks (`extra_player.c`) decode their own track, so the frame every output sample comes from is known.
+Their stems (`extra_stems.c`) use the same stream and store as above through `xz_oc_stream_open_owned`:
+
+- The stream lines up from the track file, opened with the deck's own reader mode, when the track loads. No played audio
+  is needed and none checks it later. A lossless track is tried at offset 0 first, and so is an M4A whose
+  set is as long as the track; an MP3 gets the full search.
+  An MP3 is not read through again for this: the stream uses the length and the seek table of the deck's own reader
+  (`stem_media.c` `index_find`).
+- Store only: no windows and no RAM copy of the files, so a loaded deck costs its pool share and no 12 MiB of windows.
+  Its claim is ENGAGED while a level is off unity and for two minutes after, as on decks 1 and 2, and the first deck to
+  engage keeps its store. (Until 2026-12-27 it stayed PRELOAD, and a deck 1 or 2 that began to use its stems took
+  segments from a deck 3 or 4 in the middle of a mix.)
+- With no windows, a block the store does not hold is played with the levels
+  held (quiet, with a stem fully muted) until its part is built, as on decks 1 and 2. Only on a track that is not lined up
+  yet, or when the pool has no room for its store, does the whole track follow after 1.5 s. So the store takes the segment after the
+  playhead without the slide margin (`overcue_flat.h` `xz_oc_flat_slide_limit`), on every deck: with the margin a deck reached the last segment of
+  a track longer than its grant before the store had taken it. `tests/verify_extra_stems.py` plays a muted deck across
+  every segment edge of such a track, forward and in reverse.
+- The mix happens at the deck's source frames, below tempo, scratch, reverse, loops and Master Tempo, in runs of at
+  most 128 frames inside one render block. A level change moves over 128 frames as they play, in either direction; with
+  Master Tempo the stretcher mixes its cached source again and crossfades into it, without reading the file again.
+- Deck workers only call `commit`, `begin`, `hint`, `mix` and `end`: atomics, one futex wake at a load, a jump or a
+  level change, no lock, allocation, file or wait. `tests/verify_extra_stems.py` counts any such call, and compares a deck with its vocals
+  muted sample for sample with a file that has none through seeks, loops, cues, tempo, scratch and reverse.
+- Prepared OverCue sets and four-stem sets ([RAW4.md](RAW4.md)) only: no live stems, no RX3 or AZ sets. The STEMS waveform of a set
+  is read by the shell's wave worker (`shell_runtime.c` `extra_stem_step`), as decks 1 and 2 have it.
 
 ## Live stems (off by default, not in a release)
 
@@ -168,6 +269,7 @@ python3 mods/audio/tests/verify_overcue.py --cc gcc --sanitizer address
 python3 mods/audio/tests/verify_overcue.py --cc 'gcc -fno-pie -no-pie' --sanitizer thread
 python3 mods/audio/tests/verify_runtime.py
 python3 mods/audio/tests/verify_stem_pool.py --cc gcc
+python3 mods/audio/tests/verify_aac_stems.py --cc gcc --arm
 python3 mods/ui/verify_runtime_controls.py
 ```
 

@@ -331,28 +331,32 @@ including changes made in UTILITY, MODS > SCREEN and the waveform zoom control:
 | 53 | `key_display` | 0 AS THE DECK SHOWS IT, 1 CLASSIC, 2 ALPHANUMERIC | 0 |
 | 54 | `wave_zoom` | 0 to 6 | 3 |
 | 55 | `usb_colors` | 0 TILE AND WAVEFORM, 1 TILE ONLY, 2 OFF | 0 |
-| 56 | `hidden_parts` | 0 to 63, bitmask below | 0 |
+| 56 | `hidden_parts` | 0 to 127, bitmask below | 0 |
 
-`hidden_parts` has six independent bits: 1 HIDE MODE LAMPS, 2 HIDE QUANTIZE
+`hidden_parts` has seven bits: 1 HIDE MODE LAMPS, 2 HIDE QUANTIZE
 LAMP, 4 HIDE BYPASS BUTTON, 8 HIDE WAVEFORM TITLES, 16 HIDE 4 DECKS STEM
-BUTTONS and 32 HIDE ALBUM ARTWORK. Add the chosen bits; 0 shows all six parts and 63 hides them all.
+BUTTONS, 32 HIDE ALBUM ARTWORK and 64 4 DECKS STEM BUTTONS ON EACH WAVEFORM. Add the chosen bits; 0 shows
+every part and 63 hides them all.
 The desktop schema has no bitmask/checkbox-group control, so this is one
 advanced numeric field.
 
-Bit 16 is the STEMS button's choice in MODERN's 4 DECKS view. There the button
-shows or hides the stem buttons with one press each, and the 2 DECKS layout
+Bits 16 and 64 are the STEMS button's choice in MODERN's 4 DECKS view. There the
+button steps three places with one press each: one panel below the waveforms
+(neither bit), a row on each deck's waveform (64), hidden (16). The 2 DECKS layout
 (`modern_stems`, field 43) stays as it is; in 2 DECKS the button steps that
 layout. The two are kept apart because four lanes have no room for the
 layouts: hiding the buttons to give four waveforms their height does not take
 them off the 2 DECKS screen. CLASSIC draws no stem rows in four lanes, so its
 STEMS button there changes nothing and says STEM BUTTONS SHOW IN 2 DECKS VIEW.
-A runtime older than this bit rejects a record that sets it.
+A runtime older than one of these bits rejects a record that sets it.
 
 The audit also found MODERN's browse column mask in RAM. Optional field 57,
 `modern_browse_columns`, now saves it. 0 keeps the automatic columns. Values
-1 to 2047 select bits in this order: NUMBER, TITLE, ARTIST, BPM, KEY, RATING,
-COLOR, TIME, ALBUM, GENRE, DATE ADDED. TITLE is always included when a custom
-mask is applied. This is an advanced numeric field in the desktop schema.
+1 to 4095 select bits in this order: NUMBER, TITLE, ARTIST, BPM, KEY, RATING,
+COLOR, TIME, ALBUM, GENRE, DATE ADDED, COMMENT. TITLE is always included when a
+custom mask is applied. This is an advanced numeric field in the desktop schema.
+A runtime older than the COMMENT bit (2048) rejects a record that sets it, so
+switch that column off before going back to an older build.
 The on-deck browse column picker remains the normal way to choose columns.
 
 Records may stop at 47, 50, 56, 57, 58, 59, 60, 61 or 62 fields. A partial colour or display block

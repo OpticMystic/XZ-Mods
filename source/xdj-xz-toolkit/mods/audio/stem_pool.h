@@ -7,8 +7,11 @@
  * 64 KiB). It owns them (on the unit a RAM-disk file and a low-zone mapping each, as the whole-track store had),
  * their RAM-ledger charge, and the table of holders. stem_arbiter.h decides how many extents each holder may hold.
  *
- * Worker and control threads only, never a real-time thread: take, give, leave and service may allocate, unmap
- * and wait. want and grant are cheap and make no system call. */
+ * Worker and control threads only, never a real-time thread: take, give, leave and service take the pool's lock.
+ * On the unit none of them asks the system for memory or gives it back: one helper thread of the pool does (stem_pool.c),
+ * and take answers NULL, "not yet", until a spare is there; the caller goes on and asks again. Without the helper (host
+ * tests, or a thread that could not be made) they allocate, unmap and wait themselves, as they always did.
+ * want and grant are cheap and make no system call. */
 #include <stddef.h>
 #include <stdint.h>
 #include "stem_arbiter.h"
@@ -35,7 +38,8 @@ int xz_stem_pool_join(void);                                    /* holder 0..3, 
 void xz_stem_pool_leave(int holder);                            /* the holder has given everything back */
 void xz_stem_pool_want(int holder, const struct xz_stem_want *); /* re-arbitrates */
 unsigned xz_stem_pool_grant(int holder);                        /* atomic read */
-/* One extent, or NULL: the holder is at its grant, nothing is free yet, or the system refused (see refusal). */
+/* One extent, or NULL: the holder is at its grant, nothing is free yet (the helper has been told), or the system refused
+ * (see refusal). */
 void *xz_stem_pool_take(int holder);
 void xz_stem_pool_give(int holder, void *extent);
 /* Why the calling thread's last take allocated nothing: 0 none, 1 RAM ledger, 2 RAM-disk space, 3 RAM-disk file,

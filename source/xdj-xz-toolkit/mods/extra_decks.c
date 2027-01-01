@@ -8,7 +8,11 @@
 #include "sync_observation.h"
 #include "extra_decks.h"
 #include "extra_player.h"
+#include "extra_stems.h"
 #include "runtime.h"
+#include "recorder_state.h"
+#include "usb_release.h"
+#include "kernel_lines.h"
 #include "extra_thread_placement.h"
 #include "clock_compat.h"
 #include <dirent.h>
@@ -29,26 +33,42 @@
 #endif
 
 #pragma weak xz_extra_source_generation
+#pragma weak xz_kernel_lines_ask
 #pragma weak xz_core_use_report
+#pragma weak xz_recorder_state
 #pragma weak xz_ram_extra_create
 #pragma weak xz_ram_extra_destroy
 #pragma weak xz_ram_extra_player_service
 #pragma weak xz_ram_extra_status
 #pragma weak xz_ram_extra_command
 #pragma weak xz_xp_set_ram_service
+#pragma weak xz_xp_set_start_remain
+#pragma weak xz_xp_set_stem_service
+#pragma weak xz_extra_stems_service
+#pragma weak xz_extra_stems_start
+#pragma weak xz_extra_stems_stop
 #pragma weak xz_xp_set_source_generation
 #pragma weak xz_xp_set_release_answer
 #pragma weak xz_xp_release_source
+#pragma weak xz_xp_release_stick
+#pragma weak xz_xp_stick_pulled
 #pragma weak xz_ram_extra_source_gone
+#pragma weak xz_ram_extra_stick_gone
 extern int xz_usb_release_holder(const char *,unsigned (*)(void *,int,uint32_t),void *) __attribute__((weak));
 extern void xz_usb_release_answer(int,int,uint32_t) __attribute__((weak));
+extern enum xz_ur_part xz_usb_release_part(int,char [XZ_UR_POINT]) __attribute__((weak));
+extern int xz_usb_release_pulled(void) __attribute__((weak));
 #pragma weak xz_extra_resolve_track_checked
 #pragma weak xz_extra_resolve_track
 #pragma weak xz_extra_native_master_bpm
 #pragma weak xz_extra_native_sync_clock
+#pragma weak xz_extra_native_sync_source
+#pragma weak xz_xp_set_native_source
 extern void xz_xp_native_master_selected(struct xz_xp_players *,unsigned) __attribute__((weak));
 extern void xz_xp_set_quantize_grid(struct xz_xp_players *,unsigned,int) __attribute__((weak));
 extern void xz_xp_set_auto_play(struct xz_xp_players *,int) __attribute__((weak));
+extern void xz_xp_set_load_lock(struct xz_xp_players *,int) __attribute__((weak));
+extern int xz_xp_deck_load_locked(const struct xz_xp_players *,int) __attribute__((weak));
 extern void xz_xp_set_hot_cue_auto_load(struct xz_xp_players *,int) __attribute__((weak));
 extern void xz_xp_set_auto_cue_level(struct xz_xp_players *,int) __attribute__((weak));
 extern void xz_xp_set_vinyl_speed_mode(struct xz_xp_players *,int) __attribute__((weak));
@@ -165,11 +185,13 @@ static void syo_software(const struct xz_extra_decks *s){
 #else
 #define SYO_SOFTWARE(s) ((void)0)
 #endif
-static void project_master(struct xz_extra_decks *out,uint32_t now){
+static void project_master(struct xz_extra_decks *out){
  struct xz_master_observation a={.deck=XZ_MASTER_UNKNOWN};
+ /* The clock is read after the copy. Read before it, stock's sync pass could publish in between and the unsigned
+    age of that newer stamp wrapped past the limit: a healthy master read as lost for this snapshot. */
  int valid=xz_sync_link_runtime_master_observe(&a)&&a.revision&&a.operator_epoch&&
   a.deck>=XZ_MASTER_NONE&&a.deck<=XZ_MASTER_DECK4&&
-  (uint32_t)(now-a.observed_ms)<=XZ_MASTER_MAX_AGE_MS;
+  (uint32_t)(now_ms()-a.observed_ms)<=XZ_MASTER_MAX_AGE_MS;
  if(valid&&a.deck>=XZ_MASTER_DECK3){
   const struct xz_extra_deck *d=&out->deck[a.deck-XZ_EXTRA_FIRST_DECK];
   valid=out->route_up&&d->loaded&&a.request_epoch&&a.lease_generation&&
@@ -219,7 +241,7 @@ int xz_extra_decks_snapshot_held(struct xz_extra_decks *out,struct xz_extra_anal
  out->route_up=!!(c&CONTROL_ROUTE);out->left_on_3=out->route_up&&!!(c&CONTROL_LEFT);
  out->right_on_4=out->route_up&&!!(c&CONTROL_RIGHT);
  if(xz_sync_link_runtime_poll)xz_sync_link_runtime_poll(out);
- if(xz_sync_link_runtime_master_observe&&out->master_intent.epoch)project_master(out,now_ms());
+ if(xz_sync_link_runtime_master_observe&&out->master_intent.epoch)project_master(out);
  else if(xz_sync_link_runtime_master_committed){
   for(int i=0;i<XZ_EXTRA_DECKS;i++){
    if(out->deck[i].master&&xz_sync_link_runtime_master_committed(i)){
@@ -327,6 +349,14 @@ void xz_extra_decks_set_hot_cue_auto_load(int mode){
  struct xz_xp_players *p=__atomic_load_n(&players,__ATOMIC_ACQUIRE);
  if(p&&xz_xp_set_hot_cue_auto_load)xz_xp_set_hot_cue_auto_load(p,mode);
 }
+void xz_extra_decks_set_load_lock(int on){
+ struct xz_xp_players *p=__atomic_load_n(&players,__ATOMIC_ACQUIRE);
+ if(p&&xz_xp_set_load_lock)xz_xp_set_load_lock(p,on);
+}
+int xz_extra_decks_load_locked(int deck){
+ struct xz_xp_players *p=__atomic_load_n(&players,__ATOMIC_ACQUIRE);
+ return p&&xz_xp_deck_load_locked?xz_xp_deck_load_locked(p,deck):0;
+}
 void xz_extra_decks_set_vinyl_speed_mode(int mode){
  struct xz_xp_players *p=__atomic_load_n(&players,__ATOMIC_ACQUIRE);
  if(p&&xz_xp_set_vinyl_speed_mode)xz_xp_set_vinyl_speed_mode(p,mode);
@@ -388,6 +418,40 @@ static void stock_vinyl_poll(void){
   if(raw_val<=255u&&xz_xp_seed_vinyl_level){
    int32_t level=(int32_t)(((int64_t)raw_val*2*XZ_EXTRA_TEMPO_SPAN+127)/255-XZ_EXTRA_TEMPO_SPAN);
    xz_xp_seed_vinyl_level(p,(int)ch,level);
+  }
+ }
+#endif
+}
+/* Lock-free guarded reader for stock UTILITY LOAD LOCK (id 0x60) so CLASSIC UI and Pro DJ Link remote loads
+   observe LOAD LOCK changes within 250 ms even when MODERN's utility poll is inactive. */
+static void stock_load_lock_poll(void){
+#if defined(__linux__) && defined(__arm__) && !defined(XZ_PLACEMENT_CONNECTOR_TEST)
+ struct xz_xp_players *p=__atomic_load_n(&players,__ATOMIC_ACQUIRE);
+ if(!p||!xz_read_memory||!xz_xp_set_load_lock)return;
+ static int checked,ok;
+ static uint32_t cached_slot;
+ if(!checked){
+  checked=1;
+  static const unsigned char g_load_lock[32]={
+   0x18,0x30,0x9f,0xe5,0x00,0x00,0x93,0xe5,0x00,0x00,0x50,0xe3,0x1e,0xff,0x2f,0x01,
+   0x38,0x00,0x90,0xe5,0x00,0x00,0x50,0xe3,0x1e,0xff,0x2f,0x01,0x61,0x06,0x06,0xea};
+  unsigned char buf[32];
+  if(!xz_read_memory(0xc9248u,buf,32)&&!memcmp(buf,g_load_lock,32))ok=1;
+ }
+ if(!ok)return;
+ uint32_t settings=0,list=0,count=0,id=0,val=0;
+ if(xz_read_memory(0x1c8a404u,&settings,4)||settings<0x10000u||
+    xz_read_memory(settings+0x164u,&list,4)||xz_read_memory(settings+0x16cu,&count,4)||
+    !list||list<0x10000u||!count||count>512u)return;
+ if(cached_slot<count&&!xz_read_memory(list+cached_slot*0x8cu,&id,4)&&id==0x60u){
+  if(!xz_read_memory(list+cached_slot*0x8cu+0x88u,&val,4)&&(val==0u||val==1u))xz_xp_set_load_lock(p,(int)val);
+  return;
+ }
+ for(uint32_t i=0;i<count;i++){
+  if(!xz_read_memory(list+i*0x8cu,&id,4)&&id==0x60u){
+   cached_slot=i;
+   if(!xz_read_memory(list+i*0x8cu+0x88u,&val,4)&&(val==0u||val==1u))xz_xp_set_load_lock(p,(int)val);
+   return;
   }
  }
 #endif
@@ -555,23 +619,22 @@ static void route_scan_finish(uint32_t now,unsigned attempted) {
   __atomic_store_n(&route_scan,(uint32_t)(now-route_scan_at)>=600u?0:2,__ATOMIC_RELEASE);
  pthread_mutex_unlock(&route_wake_lock);
 }
-static void route_check_status(int node,xz_usb_result refused,unsigned attempted) {
- int up=!!__atomic_load_n(&link_epoch,__ATOMIC_ACQUIRE);
- struct route_bridge b={0};
- if(!up)b=route_bridge_read(XZ_EXTRA_SHM_DIR "/xz-four-deck",XZ_EXTRA_PROC_DIR);
- uint32_t now=now_ms();
- route_status_publish(route_observed(&b,node,up,route_ever_up,route_faults,refused),now,up);
- route_scan_finish(now,attempted);
-}
 /* RETRY. A running four-deck helper takes the marker as "check and bind again now"; a helper that has stopped is
    started again with the loader's own launch script (detach + run.sh, staged by the orchestrator for this rbp).
    Connector thread only. The new helper repeats every check of a first start, and a second one refuses itself. */
 #ifndef XZ_EXTRA_AUTO_DIR
 #define XZ_EXTRA_AUTO_DIR XZ_EXTRA_SHM_DIR "/xz-auto-4bb9db00a2ab"
 #endif
+#ifndef XZ_EXTRA_AUTO_UID
+#define XZ_EXTRA_AUTO_UID 0
+#endif
 static int route_root_file(const char *path) {
  struct stat st;
- return !lstat(path,&st)&&S_ISREG(st.st_mode)&&!st.st_uid&&!(st.st_mode&022);
+ return !lstat(path,&st)&&S_ISREG(st.st_mode)&&st.st_uid==(uid_t)XZ_EXTRA_AUTO_UID&&!(st.st_mode&022);
+}
+static __attribute__((noinline)) int route_max_fd(void) {
+ long open_max=sysconf(_SC_OPEN_MAX);
+ return open_max>3&&open_max<65536?(int)open_max:1024;
 }
 static void route_bridge_retry(void) {
  int fd=open(XZ_EXTRA_SHM_DIR "/xz-four-deck/retry",O_WRONLY|O_CREAT|O_NOFOLLOW|O_CLOEXEC,0600);
@@ -583,14 +646,91 @@ static void route_bridge_retry(void) {
  char *const argv[]={(char *)detach,(char *)script,NULL};
  char *const envp[]={(char *)"PATH=/sbin:/usr/sbin:/bin:/usr/bin",NULL};
  /* detach does not close descriptors and the helper lives for the whole power-on: give it none of the
-    player's (a track or export.pdb on a stick would stay open and USB STOP could not unmount it). */
- long open_max=sysconf(_SC_OPEN_MAX);int last=open_max>3&&open_max<65536?(int)open_max:1024;
+    player's (a track or export.pdb on a stick would stay open and USB STOP could not unmount it). Also drop
+    connector's SCHED_RR 60 / Core 2 RT placement so xz-auto-bridge never starves RR 59 deck workers. */
+ const int last=route_max_fd();
+ struct sched_param normal_sched={0};
+ cpu_set_t worker_cpus;CPU_ZERO(&worker_cpus);CPU_SET(0,&worker_cpus);CPU_SET(2,&worker_cpus);
  pid_t child=vfork();
- if(!child){for(int fd=3;fd<last;fd++)close(fd);execve(detach,argv,envp);_exit(127);}
+ if(!child){
+  (void)syscall(SYS_sched_setscheduler,0,SCHED_OTHER,&normal_sched);
+  (void)syscall(SYS_sched_setaffinity,0,sizeof worker_cpus,&worker_cpus);
+  for(int fd=3;fd<last;fd++)close(fd);
+  execve(detach,argv,envp);_exit(127);
+ }
  int status=0;
  if(child>0)while(waitpid(child,&status,0)<0&&errno==EINTR){}
  xz_log(child>0&&WIFEXITED(status)&&!WEXITSTATUS(status)?"DECK 3/4 route: RETRY started the four-deck helper again":
         "DECK 3/4 route: RETRY could not start the four-deck helper");
+}
+enum { ROUTE_BOOT_RETRY_MAX=5u, ROUTE_BOOT_RETRY_INTERVAL_MS=2000u };
+static unsigned route_boot_retries;
+static int route_boot_retry_armed,route_boot_pending;
+static uint32_t route_boot_retry_at;
+static void route_boot_reset(void) {
+ route_boot_retries=0;route_boot_retry_armed=0;route_boot_pending=0;route_boot_retry_at=0;
+}
+static int route_auto_helper_staged(void) {
+ return access(XZ_EXTRA_SHM_DIR "/xz-four-deck/stop",F_OK)!=0&&
+  route_root_file(XZ_EXTRA_AUTO_DIR "/detach")&&route_root_file(XZ_EXTRA_AUTO_DIR "/run.sh");
+}
+static int route_bridge_running(const char *proc) {
+ DIR *dir=opendir(proc);if(!dir)return 0;
+ int alive=0;unsigned long long start=0;
+ for(struct dirent64 *e;!alive&&(e=readdir64(dir));) {
+  char *end;errno=0;long pid=strtol(e->d_name,&end,10);
+  if(!errno&&!*end&&pid>0&&route_bridge_process(proc,pid,&start))alive=1;
+ }
+ closedir(dir);return alive;
+}
+static int route_terminal_permanent(const char *terminal) {
+ return !strncmp(terminal,"TERMINATED_FOREIGN_",19)||
+  !strcmp(terminal,"TERMINATED_STOP_MARKER")||
+  !strcmp(terminal,"TERMINATED_SIGNAL")||
+  !strcmp(terminal,"TERMINATED_PROBE_LOAD_FAILURE")||
+  !strcmp(terminal,"TERMINATED_PROBE_UNLOAD_FAILURE")||
+  !strcmp(terminal,"TERMINATED_APPLY_LOAD_FAILURE")||
+  !strcmp(terminal,"TERMINATED_NATIVE_END_OR_IDENTITY_CHANGE");
+}
+static int route_bridge_dead_terminal(const char *dir,struct route_bridge *dead) {
+ char path[PATH_MAX],buf[2048];struct stat st;
+ memset(dead,0,sizeof *dead);
+ snprintf(path,sizeof path,"%s/status.json",dir);
+ if(!route_read_file(path,buf,sizeof buf,&st)||st.st_uid!=(uid_t)XZ_EXTRA_AUTO_UID)return 0;
+ return route_bridge_parse(buf,dead)&&dead->terminal[0]!=0;
+}
+/* While the orchestrator-staged helper is qualifying rbp before writing bridge.pid, or recovering from an early
+   boot race without a permanent refusal, keep status in STARTING and automatically re-launch if it exited. */
+static void route_boot_recover(struct route_bridge *b,int node,int up,uint32_t now,int allow_spawn) {
+ route_boot_pending=0;
+ if(up||route_ever_up||node||b->valid||!route_auto_helper_staged())return;
+ struct route_bridge dead={0};
+ int has_dead=route_bridge_dead_terminal(XZ_EXTRA_SHM_DIR "/xz-four-deck",&dead);
+ if(has_dead&&route_terminal_permanent(dead.terminal)){*b=dead;return;}
+ if(route_bridge_running(XZ_EXTRA_PROC_DIR)) {
+  b->valid=1;strcpy(b->reason,"WAIT_NATIVE_DECKS");b->terminal[0]=0;
+  route_boot_pending=1;return;
+ }
+ if(route_boot_retries<ROUTE_BOOT_RETRY_MAX) {
+  if(allow_spawn&&(!route_boot_retry_armed||(uint32_t)(now-route_boot_retry_at)>=ROUTE_BOOT_RETRY_INTERVAL_MS)) {
+   route_boot_retry_armed=1;route_boot_retry_at=now;route_boot_retries++;
+   route_bridge_retry();
+   *b=route_bridge_read(XZ_EXTRA_SHM_DIR "/xz-four-deck",XZ_EXTRA_PROC_DIR);
+   if(b->valid)return;
+  }
+  b->valid=1;strcpy(b->reason,"WAIT_NATIVE_DECKS");b->terminal[0]=0;
+  route_boot_pending=1;return;
+ }
+ if(has_dead)*b=dead;
+}
+static void route_check_status(int node,xz_usb_result refused,unsigned attempted) {
+ int up=!!__atomic_load_n(&link_epoch,__ATOMIC_ACQUIRE);
+ struct route_bridge b={0};
+ if(!up)b=route_bridge_read(XZ_EXTRA_SHM_DIR "/xz-four-deck",XZ_EXTRA_PROC_DIR);
+ uint32_t now=now_ms();
+ route_boot_recover(&b,node,up,now,attempted!=1);
+ route_status_publish(route_observed(&b,node,up,route_ever_up,route_faults,refused),now,up);
+ route_scan_finish(now,attempted);
 }
 static void rest(unsigned ms) {
  pthread_mutex_lock(&route_wake_lock);
@@ -642,11 +782,9 @@ int xz_extra_decks_usb_capture(int action,uint32_t ms,uint32_t out[3]) {
  pthread_rwlock_unlock(&route.lock);
  return result;
 }
-/* The players call this around a track load (extra_player.c load()). */
-extern void xz_ram_track_load_begin(void) __attribute__((weak));
+/* The players call this around a track load, and around an unload when a stick goes, on their own thread
+   (extra_player.c). The stick is claimed for a load there (stick_claim), not here. */
 void xz_extra_thread_load_priority(int begin,int saved[2]) {
- /* A DECK 3/4 track is loading: background stem copies leave the USB alone for a moment (ram/budget.h). */
- if(begin&&xz_ram_track_load_begin)xz_ram_track_load_begin();
 #if defined(__linux__) && defined(__arm__) && !defined(XZ_PLACEMENT_CONNECTOR_TEST)
  if(begin){
   struct sched_param now={0};
@@ -693,6 +831,7 @@ static void sync_trail(const struct xz_extra_decks *s,const uint32_t beats[XZ_EX
    Within one output generation of a playing deck that is audio the mixer did not get. */
 #include "late_trail.h"
 #include "core_use.h"
+#include "xz_thread.h"
 extern struct xz_late_trail xz_extra_late_trail[XZ_EXTRA_DECKS];
 extern struct xz_late_trail xz_usb_late_trail;
 extern struct xz_turn_trail xz_extra_turn_trail[XZ_EXTRA_DECKS];
@@ -833,7 +972,26 @@ static void stall_trail(void){
   }
  }
 }
+/* What decks 3 and 4 tell the DJ, a refused LOAD above all, was on the screen for a moment and nowhere else. */
+static void notice_trail(const struct xz_extra_decks *s) {
+ static uint32_t seen,window_at,lines;
+ uint32_t now=now_ms();
+ if((uint32_t)(now-window_at)>=60000u){window_at=now;lines=0;}
+ if(s->notice_seq==seen)return;
+ seen=s->notice_seq;
+ if(!s->notice[0]||lines>=20u)return;
+ char line[112];
+ snprintf(line,sizeof line,"DECK 3/4 NOTICE: %.63s",s->notice);xz_log(line);lines++;
+}
 static void output_gap_trail(const xz_usb_position *p,const struct xz_extra_decks *s) {
+ /* Silence of both decks at once that no queue shows (usb_transport.c wire_idle_us). */
+ static uint64_t idle_seen;static uint32_t idle_route;
+ uint32_t idle_epoch=__atomic_load_n(&link_epoch,__ATOMIC_ACQUIRE);
+ if(idle_epoch!=idle_route){idle_route=idle_epoch;idle_seen=0;}
+ if(p->wire_idle_us>idle_seen){
+  char line[96];unsigned us=(unsigned)(p->wire_idle_us-idle_seen);idle_seen=p->wire_idle_us;
+  if(s->deck[0].playing||s->deck[1].playing){snprintf(line,sizeof line,"DECK 3/4 WIRE GAP %u.%u ms: the USB transport was kept off its core",us/1000u,us%1000u/100u);xz_log(line);}
+ }
  static struct { int valid,playing;uint32_t generation,steady_at;uint64_t missing; } seen[XZ_EXTRA_DECKS];
  static uint32_t window_at,lines;
  uint32_t now=now_ms();
@@ -847,11 +1005,19 @@ static void output_gap_trail(const xz_usb_position *p,const struct xz_extra_deck
   int steady=(uint32_t)(now-seen[i].steady_at)>=500u;
   if(seen[i].valid&&seen[i].generation==q->applied_generation&&q->underrun_frames>seen[i].missing&&playing&&lines<30u){
    unsigned frames=(unsigned)(q->underrun_frames-seen[i].missing);
-   char line[96];
+   char line[160];
    int ended=steady&&deck_at_end(i);
    snprintf(line,sizeof line,ended?"DECK %d END OF TRACK: queue ran out, %u ms (%u frames)":
             steady?"DECK %d OUTPUT GAP %u ms (%u frames) while playing":"DECK %d START GAP %u ms (%u frames)",
             i+XZ_EXTRA_FIRST_DECK+1,(unsigned)((uint64_t)frames*1000u/XZ_USB_RATE),frames);
+   if(steady&&!ended){
+    /* What the deck was reading and whether MASTER REC ran: a gap that comes with REC is a read of the stick that
+       waited (USB) or this core (RAM), see stick_cores.c. Asked only when there is a gap to log. */
+    struct xz_ram_status copy;struct xz_recorder_state rec={0};
+    xz_extra_decks_ram_status((unsigned)i,&copy);
+    int known=xz_recorder_state&&!xz_recorder_state(&rec)&&rec.known;size_t at=strlen(line);
+    snprintf(line+at,sizeof line-at,", track in %s, REC %s",copy.retained_assets&XZ_RAM_AUDIO?"RAM":"USB",!known?"unknown":rec.recording?"on":"off");
+   }
    xz_log(line);lines++;
    if(steady&&!ended){
     gap_cause(i+XZ_EXTRA_FIRST_DECK+1,"deck worker",xz_extra_late_trail?&xz_extra_late_trail[i]:NULL);
@@ -869,7 +1035,7 @@ static void *connector(void *unused) {
     this worker enter only after the public pointer and availability agree. */
  while(!__atomic_load_n(&route.published,__ATOMIC_ACQUIRE)&&!__atomic_load_n(&route.quit,__ATOMIC_ACQUIRE))rest(1);
  if(__atomic_load_n(&route.quit,__ATOMIC_ACQUIRE))return NULL;
- route_ever_up=route_last_up=0;route_faults=0;
+ route_ever_up=route_last_up=0;route_faults=0;route_boot_reset();
  uint32_t epoch = 0;
  xz_usb_result refused = XZ_USB_OK;
  unsigned rank_tick=0;int rank=XZ_CONNECTOR_RANK;
@@ -910,7 +1076,14 @@ static void *connector(void *unused) {
   if (lost) {
    int was_up = __atomic_load_n(&link_epoch, __ATOMIC_ACQUIRE) != 0;
    set_link(0);
-   if (was_up) say("DECK 3/4 ROUTE LOST");
+   if (was_up) {
+    char line[112];
+    snprintf(line,sizeof line,"DECK 3/4 route ended: state %d, result %d, error %d, longest pause between completions %u us",
+             (int)p.state,(int)p.fault,p.system_errno,(unsigned)p.maximum_completion_gap_us);
+    xz_log(line);
+    if(xz_kernel_lines_ask)xz_kernel_lines_ask(XZ_KERNEL_LINES_LOOPBACK); /* what the kernel said of the cable: kernel_lines.c */
+    say("DECK 3/4 ROUTE LOST");
+   }
    if(p.state==XZ_USB_FAULTED&&route_faults<3u)route_faults++;
    close_route();
    route_check_status(0,XZ_USB_OK,attempted);
@@ -927,7 +1100,7 @@ static void *connector(void *unused) {
   route_check_status(1,XZ_USB_OK,attempted);
   if (p.state == XZ_USB_RUNNING) {
    if(rank_tick%20u==0u)rank=connector_rank_read();
-   if(rank_tick%5u==0u)stock_vinyl_poll();
+   if(rank_tick%5u==0u){stock_vinyl_poll();stock_load_lock_poll();}
    rank_tick++;
    connector_priority(rank);
    CONNECTOR_PART(0);
@@ -938,7 +1111,7 @@ static void *connector(void *unused) {
    xz_extra_decks_release_analysis(&snap,&hold);
    sync_trail(&snap,beats);
    CONNECTOR_PART(1);
-   output_gap_trail(&p,&snap);
+   output_gap_trail(&p,&snap);notice_trail(&snap);
    stall_trail();
    CONNECTOR_PART(2);
    if(xz_jog_display_runtime_service_assets)xz_jog_display_runtime_service_assets();
@@ -960,25 +1133,42 @@ static unsigned decks_let_go(void *unused,int slot,uint32_t stop){
  (void)unused;
  struct xz_xp_players *p=__atomic_load_n(&players,__ATOMIC_ACQUIRE);
  if(!p||!route.started||!xz_xp_release_source)return 0;
- /* First the copies: one being handed back to the stick right now must stay in RAM. */
+ /* One stick of a hub, or the whole port. First the copies: one being handed back to the stick right now must stay
+    in RAM. */
+ char stick[XZ_UR_POINT];
+ int pulled=xz_xp_stick_pulled&&xz_usb_release_pulled&&xz_usb_release_pulled(); /* nobody chose to end the track: it loops */
+ if(xz_usb_release_part&&xz_xp_release_stick&&xz_usb_release_part(slot,stick)!=XZ_UR_PART_PORT){
+  pthread_mutex_lock(&ram_lock);if(ram&&xz_ram_extra_stick_gone)xz_ram_extra_stick_gone(ram,stick);pthread_mutex_unlock(&ram_lock);
+  return pulled?xz_xp_stick_pulled(p,slot,stick,stop):xz_xp_release_stick(p,slot,stick,stop);
+ }
  pthread_mutex_lock(&ram_lock);if(ram&&xz_ram_extra_source_gone)xz_ram_extra_source_gone(ram,(unsigned)slot);pthread_mutex_unlock(&ram_lock);
- return xz_xp_release_source(p,slot,stop);
+ return pulled?xz_xp_stick_pulled(p,slot,NULL,stop):xz_xp_release_source(p,slot,stop);
 }
 static void deck_let_go(void *unused,int deck,int slot,uint32_t stop,enum xz_xp_release what){
  (void)unused;
  char line[200];
  snprintf(line,sizeof line,"USB_RELEASE: DECK %d, USB %d: %s",deck+3,slot,
           what==XZ_XP_RELEASE_KEPT?"its track plays on from its RAM copy; every file it had on the stick is closed":
+          what==XZ_XP_RELEASE_LOOPED?"its track was on the stick and not in RAM: its last four beats loop from memory, its files are let go":
           what==XZ_XP_RELEASE_UNLOADED?"its track was on the stick and not in RAM: unloaded, its file closed":
           "nothing loaded from this stick; kept as it is");
  xz_log(line);
  if(xz_usb_release_answer)xz_usb_release_answer(release_holder,slot,stop);
 }
-static void deck_worker_enter(int deck) { xz_extra_thread_place(deck ? "deck4" : "deck3"); }
+static void deck_worker_enter(int deck) {
+#if defined(__arm__) && defined(__ARM_FP)
+ unsigned fpscr;
+ __asm__ volatile("vmrs %0, fpscr" : "=r"(fpscr));
+ fpscr |= 1u << 24;
+ __asm__ volatile("vmsr fpscr, %0" : : "r"(fpscr));
+#endif
+ xz_extra_thread_place(deck ? "deck4" : "deck3");
+}
 static void cue_store_notice(const char *message){
  struct xz_xp_players *p=__atomic_load_n(&players,__ATOMIC_ACQUIRE);if(p)xz_xp_notice(p,message);
 }
 
+static void stems_stop(void){if(xz_extra_stems_stop)xz_extra_stems_stop();}
 int xz_extra_decks_start(void) {
  const char *enabled = getenv("XZ_MODS_FOUR_DECK");
  if (route.started || (enabled && !strcmp(enabled, "0"))) return 0;
@@ -987,6 +1177,7 @@ int xz_extra_decks_start(void) {
                          1, 1}; /* VINYL mode and QUANTIZE on at start, as the stock decks */
  struct xz_xp_players *p = xz_xp_create(&env);
  if (!p) return -1;
+ if(xz_xp_set_start_remain)xz_xp_set_start_remain(p, 1); /* TIME MODE = REMAIN on at start, matching stock decks 1/2 */
  if(xz_ram_extra_create&&xz_ram_extra_player_service&&xz_xp_set_ram_service){
   struct xz_ram_extra *service=xz_ram_extra_create(NULL,ram_route,ram_generation);
   if(service){
@@ -995,22 +1186,25 @@ int xz_extra_decks_start(void) {
    pthread_mutex_lock(&ram_lock);ram=service;pthread_mutex_unlock(&ram_lock);
   }
  }
+ if(xz_xp_set_stem_service&&xz_extra_stems_service&&xz_extra_stems_start&&!xz_extra_stems_start())
+  xz_xp_set_stem_service(p,xz_extra_stems_service());
  if(xz_xp_set_source_generation&&xz_extra_source_generation)xz_xp_set_source_generation(p,cue_generation);
  (void)xz_cues_worker_start(xz_extra_resolve_track_checked,cue_store_notice,"/media/usb1","/media/usb2");
  xz_xp_set_cue_store(p,xz_cues_restore,xz_cues_enqueue);
  if(xz_extra_native_sync_clock)xz_xp_set_native_sync_clock(p,xz_extra_native_sync_clock);
+ if(xz_xp_set_native_source&&xz_extra_native_sync_source)xz_xp_set_native_source(p,xz_extra_native_sync_source);
  if(xz_xp_set_key_owner_reader)xz_xp_set_key_owner_reader(p,xz_key_owner_current);
  if(xz_xp_set_master_observer&&xz_sync_link_runtime_master_observe)
   xz_xp_set_master_observer(p,xz_sync_link_runtime_master_observe);
  if(xz_xp_set_release_answer)xz_xp_set_release_answer(p,deck_let_go,NULL);
- if (xz_xp_start(p)) { xz_cues_worker_stop();xz_xp_destroy(p); ram_stop(); return -1; }
+ if (xz_xp_start(p)) { xz_cues_worker_stop();xz_xp_destroy(p); stems_stop(); ram_stop(); return -1; }
  __atomic_store_n(&route.quit, 0, __ATOMIC_RELEASE);
  __atomic_store_n(&route.published, 0, __ATOMIC_RELEASE);
  route_events_init();
- if (pthread_create(&route.thread, NULL, connector, NULL)) {
+ if (XZ_THREAD_CREATE(&route.thread, connector, NULL)) {
   route_events_close();
   xz_cues_worker_stop();
-  xz_xp_destroy(p); ram_stop();
+  xz_xp_destroy(p); stems_stop(); ram_stop();
   return -1;
  }
  __atomic_store_n(&players, p, __ATOMIC_RELEASE);
@@ -1030,6 +1224,7 @@ void xz_extra_decks_stop(void) {
  pthread_join(route.thread, NULL);
  pthread_mutex_lock(&route_wake_lock);route_events_close();pthread_mutex_unlock(&route_wake_lock);
  xz_xp_stop(players);
+ stems_stop();
  ram_stop();
  xz_cues_worker_stop();
  route.started = 0;

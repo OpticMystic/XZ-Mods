@@ -5,6 +5,7 @@ the host with stand-ins for stock's select and row accessors (tests/test_plus_se
     python mods/tests/verify_plus_seam.py --out DIR"""
 import argparse
 import os
+import platform
 from pathlib import Path
 import shutil
 import subprocess
@@ -28,7 +29,7 @@ prefix = ['wsl', '-d', 'Ubuntu', '--exec'] if os.name == 'nt' else []
 units = [root / 'tests' / 'test_plus_seam.c', root / 'plus_rows.c']
 flags = ['-std=gnu11', '-O1', '-g', '-UNDEBUG', '-Wall', '-Wextra', '-Werror', '-pthread']
 for label, extra, env in (('asan', ['-fsanitize=address,undefined', '-fno-sanitize-recover=all'], []),
-                          ('tsan', ['-fsanitize=thread'], ['setarch', 'x86_64', '-R'])):
+                          ('tsan', ['-fsanitize=thread'], ['setarch', platform.machine().lower().replace('amd64','x86_64').replace('arm64','aarch64'), '-R'])):
     binary = out / ('test-plus-seam-' + label)
     r = subprocess.run(prefix + ['gcc', *flags, *extra, *[linux(u) for u in units], '-o', linux(binary)], capture_output=True, timeout=600)
     if r.returncode:

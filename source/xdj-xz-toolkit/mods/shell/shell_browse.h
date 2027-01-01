@@ -56,7 +56,7 @@ enum xz_shell_browse_category {
 enum xz_shell_browse_column {
  XZ_SHELL_COL_NUMBER, XZ_SHELL_COL_TITLE, XZ_SHELL_COL_ARTIST, XZ_SHELL_COL_BPM, XZ_SHELL_COL_KEY,
  XZ_SHELL_COL_RATING, XZ_SHELL_COL_COLOR, XZ_SHELL_COL_TIME, XZ_SHELL_COL_ALBUM, XZ_SHELL_COL_GENRE,
- XZ_SHELL_COL_DATE_ADDED, XZ_SHELL_COL_COUNT
+ XZ_SHELL_COL_DATE_ADDED, XZ_SHELL_COL_COMMENT, XZ_SHELL_COL_COUNT
 };
 /* Colour tags in their stock order, for xz_shell_filter.colors bits and the colour rows. */
 enum xz_shell_tag_color {
@@ -74,6 +74,7 @@ enum xz_shell_browse_row_field {
  XZ_SHELL_RF_TAGGED,                    /* tagged: the track is on this device's TAG LIST */
  XZ_SHELL_RF_STEMS,                     /* the USB catalog maps this track to a stem bundle */
  XZ_SHELL_RF_ARTWORK,                   /* RGB565 square thumbnail (artwork, artwork_side) */
+ XZ_SHELL_RF_COMMENT,                   /* the DJ's note on the track; clear when it has none */
  XZ_SHELL_RF_COUNT
 };
 struct xz_shell_browse_row {
@@ -96,6 +97,7 @@ struct xz_shell_browse_row {
  int stems_available;
  const uint16_t *artwork;               /* RGB565 square thumbnail, or NULL */
  int artwork_side;
+ const char *comment;                   /* RF_COMMENT */
 };
 /* One memory point of the highlighted track for the CUE/LOOP LIST (XZ manual pp.81-82). */
 struct xz_shell_cue_entry {
@@ -108,6 +110,12 @@ struct xz_shell_cue_entry {
 struct xz_shell_playlist_ref { uint32_t id; const char *name; int32_t tracks; };
 /* 1 when any TRACK FILTER condition is set (on or switched off with TRACK FILTER). */
 int xz_shell_filter_conditions(const struct xz_shell_filter *f);
+/* xz_shell_filter.key_no as a key name xz_shell_key_match reads ("8A"); "" for 0 or an unknown number. */
+static inline const char *xz_shell_filter_key_name(int key_no) {
+ static const char names[24][4]={"1A","1B","2A","2B","3A","3B","4A","4B","5A","5B","6A","6B",
+  "7A","7B","8A","8B","9A","9B","10A","10B","11A","11B","12A","12B"};
+ return key_no>=1&&key_no<=24?names[key_no-1]:"";
+}
 /* A MY TAG the FILTER panel offers. */
 struct xz_shell_my_tag { uint32_t id; const char *name; };
 /* What the shown list lets the shell edit (BF_EDIT). */
@@ -186,12 +194,16 @@ enum xz_shell_browse_region {
  XZ_SHELL_BR_KEY,       /* index = keyboard key */
  XZ_SHELL_BR_STRIP,     /* index = deck: its half of the status strip, or its quarter in the four-deck view */
  XZ_SHELL_BR_FILTER,    /* the FILTER header tile */
- XZ_SHELL_BR_FILTER_CHIP, /* the active-filter chip; a touch clears the filter */
+ XZ_SHELL_BR_FILTER_CHIP, /* index = chip, left to right, one per condition that applies (BPM, KEY, RATING, COLOR,
+                             MY TAG); a touch drops that condition. Conditions without room share a last "+N" chip,
+                             which opens the FILTER panel */
  XZ_SHELL_BR_PANEL,     /* the open slide-over panel */
  XZ_SHELL_BR_PANEL_ROW  /* index = visible panel row */
 };
 struct xz_shell_rect xz_shell_browse_rect(const struct xz_shell *, const struct xz_shell_model *, enum xz_shell_browse_region, int index);
 int xz_shell_browse_rows_visible(const struct xz_shell *);
+/* The list row the top screen draws first, with this model's list: its own place, or the remembered one it reopens at. */
+int xz_shell_browse_first_row(const struct xz_shell *, const struct xz_shell_browse_model *);
 /* Keyboard: XZ_SHELL_BROWSE_KEYS keys; the label of key i. */
 #define XZ_SHELL_BROWSE_KEYS 40
 const char *xz_shell_browse_key_label(int index);

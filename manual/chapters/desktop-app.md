@@ -138,6 +138,8 @@ Ready to write, with the games list open and games ticked. Under the list, a lin
 
 Games are off unless you add them. A fresh USB gets no games, and the checklist lists none, until you press **Add free games** and tick the ones you want. Doom shareware, Chex Quest and Freedoom Phase 2 are free downloads that the app checks and copies to `VJTOOLS\Games` on the USB. Beat Arcade, Wave Rider, Rhythm Lab and Static Surfer are built into the loader. They start once a free game is on the USB. An update keeps the games the USB already has and adds none on its own. Under the checklist, **Eject the USB when writing finishes** ejects it for you so you can take it straight to the XZ.
 
+**Restart a running XZ on plug-in** is off unless you tick it, and you choose it again for every write. Off, an XZ that is already on keeps playing when you plug this USB in, and XZ Mods starts the next time you switch the player on. On, the XZ restarts its player software as soon as it has read the USB, and the music stops. Leave it off for a USB you plug in during a set.
+
 Press **Write to USB** in the bar under the checklist. If a newer build needs a setting changed on the USB, the app first asks in **Adjust USB settings for this version**. It saves a copy of the settings file first and puts it back if the loader write fails.
 
 ```figure app:install-done XZ Mods app · Install XZ Mods
@@ -216,12 +218,14 @@ Twelve tracks selected and the stem engine set up.
 |---|---|---|
 | Ready | Stems are on the USB | Nothing. Open the details to Verify them |
 | Missing | No stems yet | Select it and prepare |
-| Not yet | XZ Mods cannot prepare or import stems for this format yet, such as AAC (M4A) | Export the track as WAV, AIFF, FLAC or MP3 |
+| Not yet | XZ Mods cannot prepare or import stems for this format yet, such as OGG | Export the track as WAV, AIFF, FLAC or MP3 |
 | No audio file | The track's file is not on the USB | Export the track to the USB again from your DJ software |
 | Failed | Preparing stopped, with the reason under it | Fix the reason, then **Retry** |
 | Damaged | Verify found a broken stem page | Select it and prepare it again |
 | Prepare again | Made by an older version | Open the details and choose **Prepare again** |
 | Ready, XDJ-XZ only | Stems play on the XZ, but this USB is set for players running OverCue too | Select it and prepare it again for both |
+
+WAV, AIFF, FLAC, MP3 and AAC (M4A) tracks all prepare the same way. An M4A must hold normal AAC, called AAC-LC, as music stores and DJ software write it. One that holds something else stops as Failed and says why: Apple Lossless, HE-AAC (low-bitrate AAC), or a copy-protected or surround file. Export such a track as WAV, AIFF or FLAC and prepare that.
 
 A batch holds up to 100 tracks. The estimate turns orange when space gets tight and red when the selection does not fit. The button then reads **Prepare N that fit** and prepares the tracks in order until the next one would not fit.
 
@@ -286,7 +290,7 @@ app:stems-engine-driver The driver is too old. Use the processor, or update the 
 
 ### Import stems you already have
 
-Choose **Import stems** in the toolbar, or **Import stems made elsewhere** in a track's details. Drop stem files or a ZIP into the window, or choose files. WAV, FLAC, MP3 and AIFF sets work, at 16 or 24 bits or in floating point, and at 44.1 kHz, 48 kHz or higher. The track on your USB must be WAV, AIFF, FLAC or MP3.
+Choose **Import stems** in the toolbar, or **Import stems made elsewhere** in a track's details. Drop stem files or a ZIP into the window, or choose files. WAV, FLAC, MP3 and AIFF sets work, at 16 or 24 bits or in floating point, and at 44.1 kHz, 48 kHz or higher. The track on your USB can be WAV, AIFF, FLAC, MP3 or AAC (M4A).
 
 1. **Add files.** From the toolbar, also pick which track the stems are for.
 2. **Check.** The app places each file on VOCALS, DRUMS or HARMONICS by its name and lines the stems up with the track on your USB. Change any **Goes to** choice you disagree with. **Leave out** skips a file.

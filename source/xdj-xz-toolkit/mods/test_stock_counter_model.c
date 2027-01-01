@@ -37,7 +37,9 @@ int main(int argc,char **argv){
  counter_ids[0]=7777;counter_ids[1]=125;xz_shell_model_refresh(&m,s.storage,counter_read,1002);
  assert(!(m.deck[0].known&K(ALERT))&&!(m.deck[1].known&K(ALERT)));
  counter_ids[0]=103;counter_failed=1;xz_shell_model_refresh(&m,s.storage,counter_read,1003);assert(!(m.deck[0].known&K(ALERT)));counter_failed=0;
- counter_guard_bad=1;xz_shell_model_refresh(&m,s.storage,counter_read,1004);assert(!(m.deck[0].known&K(ALERT)));counter_guard_bad=0;
+ /* Firmware code guards are cached for this storage lifetime. A different
+    firmware image is a new model instance, not a code mutation in place. */
+ release(&s);s=allocate();counter_guard_bad=1;xz_shell_model_refresh(&m,s.storage,counter_read,1004);assert(!(m.deck[0].known&K(ALERT)));counter_guard_bad=0;
  counter_torn=1;xz_shell_model_refresh(&m,s.storage,counter_read,1005);assert(!(m.deck[0].known&K(ALERT)));counter_torn=0;
  counter_ids[0]=0;xz_shell_model_refresh(&m,s.storage,counter_read,1006);assert(!(m.deck[0].known&K(ALERT)));
  release(&s);puts("PASS actual model both decks exact errors, clear/failure/unknown, real alert renderer and CHOOSE TRACK");return 0;

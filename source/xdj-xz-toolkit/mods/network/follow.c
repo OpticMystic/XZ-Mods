@@ -4,6 +4,11 @@
 
 int xz_net_follow_is_link_local(struct xz_net_address a) { return a.ip.octet[0] == 169 && a.ip.octet[1] == 254; }
 
+unsigned xz_net_follow_retry_ms(unsigned misses) {
+    unsigned wait = XZ_NET_FOLLOW_RETRY_MS;
+    while (misses-- > 2 && wait < XZ_NET_FOLLOW_RETRY_MAX_MS) wait *= 2;
+    return wait < XZ_NET_FOLLOW_RETRY_MAX_MS ? wait : XZ_NET_FOLLOW_RETRY_MAX_MS;
+}
 static int same(struct xz_net_address a, struct xz_net_address b) {
     return a.prefix == b.prefix && !memcmp(a.ip.octet, b.ip.octet, 4);
 }

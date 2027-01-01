@@ -37,8 +37,14 @@ static void deck_tag(struct xz_canvas c, int k, int id, const struct xz_classic_
  uint32_t fill=driven?DRIVEN:live?TAB:OFF_TAB;
  tab(c,ty,fill,live?TAB_EDGE:OFF_EDGE);
  xz_deck_box(c,4,ty+2,20,18,id,live,fill,2,0);
- xz_text(c,28,ty+4,xz_l10n_authored("DECK"),2,99,driven?DRIVEN_INK:live?INK:OFF_INK);
- if(driven)xz_text(c,74,ty+8,(id&1)?xz_l10n_authored("RIGHT"):xz_l10n_authored("LEFT"),1,99,DRIVEN_INK);
+ const char *deck_word=xz_l10n_authored("DECK");
+ if(driven){
+  const char *side_word=(id&1)?xz_l10n_authored("RIGHT"):xz_l10n_authored("LEFT");
+  int sw=xz_text_width(c,side_word,1,99),sx=118-sw;
+  if(sx<66)sx=66;
+  xz_ui_chrome_fit(c,28,ty+4,sx-32,deck_word,2,DRIVEN_INK);
+  xz_ui_chrome_fit(c,sx,ty+8,120-sx,side_word,1,DRIVEN_INK);
+ }else xz_ui_chrome_fit(c,28,ty+4,88,deck_word,2,live?INK:OFF_INK);
  if(!live){
   xz_text(c,6,ty+28,xz_l10n_authored("NOT CONNECTED"),1,99,AMBER);
   xz_text(c,6,ty+43,xz_l10n_authored("SEE THE CARD"),1,99,OFF_NOTE);
@@ -93,8 +99,9 @@ int xz_classic_column_half_draw(uint16_t *pixels, size_t stride, size_t count, i
  dotted(c,ty+99);
  /* The key slot (play_key_classic.h): opens this deck's key controls, as the stock key strip does. */
  int ky=ty+101,x=6;
- xz_text(c,x,ky+3,xz_l10n_authored("KEY"),1,99,STOCK_LABEL);x+=xz_text_width(c,"KEY",1,99)+6;
- xz_ui_chrome_fit(c,x,ky+3,60,d->key[0]?d->key:"---",1,INK);
+ const char *key_word=xz_l10n_authored("KEY");
+ xz_text(c,x,ky+3,key_word,1,99,STOCK_LABEL);x+=xz_text_width(c,key_word,1,99)+6;
+ xz_ui_chrome_fit(c,x,ky+3,96-x,d->key[0]?d->key:"---",1,INK);
  xz_text(c,100,ky+3,">",1,99,STOCK_ACCENT);
  if(d->cents_known&&d->cents){char cents[16];snprintf(cents,sizeof cents,"%+dc",d->cents);xz_text(c,6,ky+19,cents,1,99,d->key_color?d->key_color:STOCK_DIM);}
  else xz_text(c,6,ky+19,d->cents_known?xz_l10n_authored("SOFTWARE DECK"):xz_l10n_authored("TRACK KEY"),1,99,STOCK_DIM);

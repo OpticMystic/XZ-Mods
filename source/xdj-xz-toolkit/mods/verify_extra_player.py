@@ -6,6 +6,8 @@ UndefinedBehaviorSanitizer, and ThreadSanitizer, over the same test, the route c
 (test_extra_decks.c) and the copied USB transport test. A mutated back-cue
 rule must make the test fail. Pure host code with a fake transport; nothing touches a device.
 """
+import os
+import platform
 import argparse
 from pathlib import Path
 import shutil
@@ -26,11 +28,12 @@ parser.add_argument('--tsan-no-aslr', action='store_true', help='Use setarch -R 
 args = parser.parse_args()
 common = [str(Path(args.zig).resolve()), 'cc', '-O1', '-DXZ_XP_TEST_RENDER_HOOK', '-std=c11', '-Wall', '-Wextra', '-Werror', '-I' + str(ROOT)]
 tsan_unavailable = None
+wsl = ['wsl', '-d', 'Ubuntu', '--'] if os.name == 'nt' else []
 
 
 def linux(path):
     p = Path(path).resolve().as_posix()
-    return '/mnt/' + p[0].lower() + p[2:]
+    return '/mnt/' + p[0].lower() + p[2:] if os.name == 'nt' else p
 
 
 with tempfile.TemporaryDirectory(prefix='xz-extra-player-') as folder:
@@ -77,23 +80,23 @@ with tempfile.TemporaryDirectory(prefix='xz-extra-player-') as folder:
         raise RuntimeError('Missing assertion rejection')
     print('PASS assertion rejection')
 
-    if args.no_wsl or not shutil.which('wsl'):
+    if args.no_wsl or (os.name == 'nt' and not shutil.which('wsl')):
         print('NOT RUN WSL sanitizers and transport test (--no-wsl or no WSL)')
     else:
-        gcc = ['wsl', '-d', 'Ubuntu', '--', 'gcc', '-O1', '-DXZ_XP_TEST_RENDER_HOOK', '-g', '-std=c11', '-Wall', '-Wextra', '-Werror',
+        gcc = [*wsl, 'gcc', '-O1', '-DXZ_XP_TEST_RENDER_HOOK', '-g', '-std=c11', '-Wall', '-Wextra', '-Werror',
                '-Wno-misleading-indentation', '-pthread', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
                '-I' + linux(ROOT)]
         asan = folder / 'test-extra-player-asan'
         subprocess.run(gcc + [*(linux(ROOT / s) for s in SOURCES), linux(ROOT / 'test_extra_player.c'), '-lm',
                               '-o', linux(asan)], check=True)
-        subprocess.run(['wsl', '-d', 'Ubuntu', '--', linux(asan), linux(folder)], check=True)
+        subprocess.run([*wsl, linux(asan), linux(folder)], check=True)
         print('PASS WSL gcc AddressSanitizer + UndefinedBehaviorSanitizer')
         tsan = folder / 'test-extra-player-tsan'
         subprocess.run(gcc[:gcc.index('-fsanitize=address,undefined')] + ['-fsanitize=thread', '-fno-pie', '-no-pie',
                        '-I' + linux(ROOT), *(linux(ROOT / s) for s in SOURCES), linux(ROOT / 'test_extra_player.c'),
                        '-lm', '-o', linux(tsan)], check=True)
         for attempt in range(3):
-            checked = subprocess.run(['wsl', '-d', 'Ubuntu', '--', *(['setarch','x86_64','-R'] if args.tsan_no_aslr else []), linux(tsan), linux(folder)],
+            checked = subprocess.run([*wsl, *(['setarch',platform.machine().lower().replace('amd64','x86_64').replace('arm64','aarch64'),'-R'] if args.tsan_no_aslr else []), linux(tsan), linux(folder)],
                                      capture_output=True, text=True)
             if checked.returncode == 0:
                 print(checked.stdout.strip())
@@ -109,12 +112,12 @@ with tempfile.TemporaryDirectory(prefix='xz-extra-player-') as folder:
         subprocess.run(gcc + ['-DXZ_PLACEMENT_CONNECTOR_TEST', '-DUSB_MAJOR=1', '-DPOLL_DOWN_MS=50', '-DROUTE_EVENT_SAFETY_MS=50', '-DPOLL_UP_MS=5', linux(ROOT / 'extra_decks.c'), linux(ROOT / 'extra_cue_store.c'),
                               *(linux(ROOT / s) for s in SOURCES), linux(ROOT / 'test_extra_decks.c'), '-lm',
                               '-o', linux(connector)], check=True)
-        subprocess.run(['wsl', '-d', 'Ubuntu', '--', linux(connector)], check=True)
+        subprocess.run([*wsl, linux(connector)], check=True)
         print('PASS route connector under AddressSanitizer')
         transport = folder / 'test-usb-transport'
-        subprocess.run(gcc + [linux(ROOT / 'audio/usb_transport/tests/test_usb_transport.c'), '-o', linux(transport)],
+        subprocess.run(gcc + [linux(ROOT / 'audio/usb_transport/tests/test_usb_transport.c'), '-lm', '-o', linux(transport)],
                        check=True)
-        subprocess.run(['wsl', '-d', 'Ubuntu', '--', linux(transport)], check=True)
+        subprocess.run([*wsl, linux(transport)], check=True)
         print('PASS copied USB transport test under AddressSanitizer')
 if tsan_unavailable:
     raise RuntimeError('Other player/connector/transport checks passed, but ThreadSanitizer could not start: ' + tsan_unavailable)

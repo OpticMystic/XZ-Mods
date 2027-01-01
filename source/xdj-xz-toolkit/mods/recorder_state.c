@@ -216,7 +216,7 @@ int xz126_recorder_poll(xz126_recorder_read_fn read, void *ctx,
     int new_file = recording && (!t->seen || !t->was_recording || file_no != t->file_no);
     /* Generation: a rising recording edge, or a new file number while recording (TRACK MARK, 3-hour split,
      * or a stop and new start between two polls). The first sample taken while already recording counts too. */
-    if (new_file) { t->generation++; t->backlog_max = 0; }
+    if (new_file) { t->generation++; t->backlog_max = 0; t->lap_seen = 0; t->lapped = 0; t->lapped_at_ms = 0; }
     t->seen = 1;
     t->was_recording = recording;
     t->file_no = file_no;
@@ -236,8 +236,21 @@ int xz126_recorder_poll(xz126_recorder_read_fn read, void *ctx,
     int64_t backlog = -1;
     if (plausible(comp, 0x60) && !read(ctx, comp + COMP_READ, ring, sizeof ring)) {
         int32_t r = ring[0], w = ring[1];
-        if (w >= 0 && w < XZ126_REC_RING_FRAMES && r >= -176 && r < XZ126_REC_RING_FRAMES)
+        if (w >= 0 && w < XZ126_REC_RING_FRAMES && r >= -176 && r < XZ126_REC_RING_FRAMES) {
             backlog = (((int64_t)w - r) % XZ126_REC_RING_FRAMES + XZ126_REC_RING_FRAMES) % XZ126_REC_RING_FRAMES;
+            if (!t->lap_seen) { t->lap_seen = 1; t->lap_ahead = backlog; }
+            else {
+                int64_t put = (((int64_t)w - t->lap_write) % XZ126_REC_RING_FRAMES + XZ126_REC_RING_FRAMES) % XZ126_REC_RING_FRAMES;
+                int64_t taken = (((int64_t)r - t->lap_read) % XZ126_REC_RING_FRAMES + XZ126_REC_RING_FRAMES) % XZ126_REC_RING_FRAMES;
+                t->lap_ahead += put - taken;
+                if (t->lap_ahead >= XZ126_REC_RING_FRAMES) {
+                    /* What the writer takes next is the newest ring of audio, not what should follow in the file. */
+                    if (!t->lapped++) t->lapped_at_ms = (uint32_t)((uint64_t)(written > 0 ? written : 0) * 1000u / XZ126_REC_SAMPLE_RATE);
+                    t->lap_ahead = backlog;
+                } else if (t->lap_ahead < 0) t->lap_ahead = backlog;
+            }
+            t->lap_read = r; t->lap_write = w;
+        }
     }
     uint64_t frames;
     if (backlog >= 0) {
@@ -307,6 +320,15 @@ int xz_recorder_state(struct xz_recorder_state *out)
     xz126_recorder_poll(runtime_read, NULL, &recorder_tracker, out);
     pthread_mutex_unlock(&recorder_mutex);
     return out->known ? 0 : -1;
+}
+
+uint32_t xz_recorder_lapped(uint32_t generation, uint32_t *at_ms)
+{
+    pthread_mutex_lock(&recorder_mutex);
+    uint32_t times = recorder_tracker.generation == generation ? recorder_tracker.lapped : 0;
+    if (at_ms) *at_ms = times ? recorder_tracker.lapped_at_ms : 0;
+    pthread_mutex_unlock(&recorder_mutex);
+    return times;
 }
 
 int xz_recorder_backlog(uint32_t *now_frames, uint32_t *max_frames)

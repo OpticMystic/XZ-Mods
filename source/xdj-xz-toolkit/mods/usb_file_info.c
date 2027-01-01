@@ -3,6 +3,7 @@
 #define _POSIX_C_SOURCE 200809L /* fileno, fstat with -std=c11 */
 #endif
 #include "usb_file_info.h"
+#include "xz_cloexec.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -132,7 +133,7 @@ int xz_usbfi_parse(const unsigned char *head, uint32_t n, uint64_t size, unsigne
 int xz_usbfi_read(const char *path, unsigned type, struct xz_usbfi *out) {
  if(!out)return -1;
  memset(out,0,sizeof *out);
- FILE *f=path?fopen(path,"rb"):NULL;
+ FILE *f=path?fopen(path,XZ_FOPEN_READ_CLOEXEC):NULL;
  if(!f)return -1;
  struct stat st;
  if(fstat(fileno(f),&st)||st.st_size<0){fclose(f);return -1;}

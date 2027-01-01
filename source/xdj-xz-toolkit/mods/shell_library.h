@@ -17,6 +17,7 @@
 #include "shell_playlists.h"
 
 #define XZ_SHLIB_PATH_DEPTH 8
+#define XZ_SHLIB_COMMENT 160 /* bytes of a comment kept: more than INFO's line shows, and a bound on a large library's pool */
 struct xz_shlib;
 struct xz_shlib_track {
  uint32_t id, artist_id, album_id, genre_id, key_id, bpm_x100, duration_ms, bitrate;
@@ -28,6 +29,7 @@ struct xz_shlib_track {
  uint32_t artwork_path;  /* database path of the album cover file (/PIONEER/Artwork/...); 0 if none */
  uint32_t file_path;   /* the full path below the USB root, e.g. /Contents/Artist/Album/track.mp3 */
  uint32_t color;       /* the colour's name from the export (COLOR list group names) */
+ uint32_t comment;     /* the DJ's note, at most XZ_SHLIB_COMMENT bytes */
  uint32_t file_size;   /* a Plus-only row: the file's size in bytes from Device Library Plus; 0 unknown */
 };
 /* The track filter, applied on the worker over the whole list (tracks only; folders stay). Zero = none. */
@@ -38,8 +40,10 @@ struct xz_shlib_filter {
  int my_tag_count, my_tags_any;          /* my_tags_any 0: a track carries every tag (AND), 1: any of them (OR) */
  int32_t bpm_min_x100, bpm_max_x100;    /* both 0: no BPM limit */
  int rating_min;                        /* 0: any */
+ int rating_exact;                      /* rating_min stars and no others */
  uint32_t colors;                       /* bit (colour id - 1), shell_browse.h XZ_SHELL_TAG_COLOR_*; 0: any */
- char master_key[32];                   /* non-empty: only keys xz_shell_key_match marks GREEN or AMBER */
+ char master_key[32];                   /* the master's or a chosen key: only keys xz_shell_key_match marks GREEN or
+                                           AMBER against it; empty: any */
 };
 /* arena_size: the reader arena for list builds (see shell_runtime.c for the deck size). */
 int xz_shlib_open(const char *path, size_t arena_size, struct xz_shlib **out);
@@ -118,6 +122,8 @@ int xz_shlib_playlist_is_folder(const struct xz_shlib *, uint32_t id);
 /* Worker only: the playlists (not folders) merged with edits, for ADD TO PLAYLIST. Names are copied. */
 struct xz_shlib_playlist_ref { uint32_t id; char name[XZ_SHELL_NAME_MAX]; int32_t tracks; };
 int xz_shlib_playlist_refs(struct xz_shlib *, const struct xz_shpl_set *, struct xz_shlib_playlist_ref *out, int capacity);
+/* The most rows xz_shlib_playlist_refs can write: the capacity that never cuts the list short. */
+int xz_shlib_playlist_refs_most(const struct xz_shlib *, const struct xz_shpl_set *);
 
 /* ---- Device Library Plus (PIONEER/rekordbox/exportLibrary.db, read by mods/onelib) ----
    A stick can carry both rekordbox libraries, listing different tracks. One row per file: a track both list keeps its

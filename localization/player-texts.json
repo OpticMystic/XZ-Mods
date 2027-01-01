@@ -1,0 +1,50 @@
+{
+ "schema": 1,
+ "note": "Translations drawn into the player's table (source/xdj-xz-toolkit/mods/ui/l10n_data.h) by tools/xz_player_l10n.py. The table holds pixels, not text, so a translation can only be read and changed here. english is the exact string the C code passes to xz_l10n_authored; replaces is the older English string whose place it takes.",
+ "messages": [
+  {
+   "english": "Where the stem buttons sit on the 2 DECKS play screen. Tap a button to mute that stem; drag along it to set its level. The STEMS button steps through these; in MODERN's 4 DECKS through one panel, a row on each waveform, and hidden.",
+   "replaces": "Where the stem buttons sit on the 2 DECKS play screen. Tap a button to mute that stem; drag along it to set its level. The STEMS button steps through these; in 4 DECKS it shows or hides them.",
+   "review": "assistant-written, not checked by native speakers",
+   "box": {"width": 532, "pitch": 14, "lines": 3},
+   "translations": {
+    "es": "Dónde están los botones de stems en la pantalla de reproducción de 2 DECKS. Toque un botón para silenciar ese stem; deslice el dedo sobre él para ajustar su nivel. El botón STEMS recorre estas posiciones; en 4 DECKS de MODERN: un panel, una fila en cada forma de onda y ocultos.",
+    "fr": "Position des boutons de stems sur l'écran de lecture 2 DECKS. Touchez un bouton pour couper ce stem, faites glisser le doigt dessus pour régler son niveau. Le bouton STEMS fait défiler ces positions. En 4 DECKS de MODERN\u202f: un panneau, une rangée sur chaque forme d'onde, puis masqués.",
+    "de": "Wo die Stem-Tasten auf dem Wiedergabebildschirm mit 2 DECKS liegen. Tippen schaltet den Stem stumm, Ziehen auf der Taste stellt seinen Pegel ein. Die Taste STEMS wechselt der Reihe nach zwischen diesen Positionen; bei 4 DECKS in MODERN: ein Feld, eine Reihe auf jeder Wellenform, ausgeblendet.",
+    "pt": "Onde ficam os botões de stems na tela de reprodução de 2 DECKS. Toque em um botão para silenciar esse stem; deslize sobre ele para ajustar o nível. O botão STEMS percorre estas posições; em 4 DECKS do MODERN: um painel, uma linha em cada forma de onda e ocultos.",
+    "it": "Dove si trovano i pulsanti degli stem nella schermata di riproduzione 2 DECKS. Tocca un pulsante per silenziare quello stem; trascina su di esso per regolarne il livello. Il pulsante STEMS scorre queste posizioni; in 4 DECKS di MODERN: un pannello, una riga su ogni forma d'onda, nascosti.",
+    "ja": "2 DECKSのプレイ画面でのステムボタンの位置です。ボタンをタップするとそのステムをミュートし、ボタンの上をドラッグするとレベルを調整します。STEMSボタンでこれらの位置を順に切り替えます。MODERNの4 DECKSでは、1つのパネル、各波形上のボタン列、非表示の順です。",
+    "ko": "2 DECKS 재생 화면에서 스템 버튼의 위치입니다. 버튼을 탭하면 해당 스템이 음소거되고, 버튼 위에서 드래그하면 레벨이 조절됩니다. STEMS 버튼으로 이 위치를 차례로 전환합니다. MODERN의 4 DECKS에서는 하나의 패널, 각 파형 위의 버튼 줄, 숨김 순서입니다.",
+    "zh-Hans": "分轨按钮在 2 DECKS 播放屏幕上的位置。点按按钮可将该分轨静音；沿按钮拖动可调节其电平。STEMS 按钮依次切换这些位置；在 MODERN 的 4 DECKS 中依次为：一个面板、每个波形上一行、隐藏。",
+    "zh-Hant": "分軌按鈕在 2 DECKS 播放畫面上的位置。點按按鈕可將該分軌靜音；沿按鈕拖曳可調整其電平。STEMS 按鈕依序切換這些位置；在 MODERN 的 4 DECKS 中依序為：一個面板、每個波形上一列、隱藏。",
+    "nl": "Waar de stem-knoppen op het afspeelscherm met 2 DECKS staan. Tik op een knop om die stem te dempen; sleep erover om het niveau in te stellen. De STEMS-knop loopt deze posities af; bij 4 DECKS in MODERN: één paneel, een rij op elke golfvorm, verborgen.",
+    "pl": "Położenie przycisków stemów na ekranie odtwarzania 2 DECKS. Dotknij przycisku, aby wyciszyć dany stem; przeciągnij po nim, aby ustawić poziom. Przycisk STEMS przełącza kolejno te położenia; w 4 DECKS w MODERN: jeden panel, rząd na każdym przebiegu fali, ukryte.",
+    "tr": "2 DECKS çalma ekranında stem düğmelerinin yeri. Bir stem'i susturmak için düğmesine dokunun; seviyesini ayarlamak için düğmenin üzerinde sürükleyin. STEMS düğmesi bu konumlar arasında sırayla geçer; MODERN'in 4 DECKS görünümünde: tek panel, her dalga formunda bir sıra, gizli.",
+    "uk": "Де розташовані кнопки стемів на екрані відтворення 2 DECKS. Торкніться кнопки, щоб заглушити цей стем; проведіть по ній, щоб змінити рівень. Кнопка STEMS по черзі змінює ці розташування; у 4 DECKS в MODERN: одна панель, ряд на кожній хвилі, приховано.",
+    "ar": "مكان أزرار المقاطع المنفصلة على شاشة التشغيل بوضع 2 DECKS. اضغط على زر لكتم ذلك المقطع، واسحب عليه لضبط مستواه. ينتقل زر STEMS بين هذه الأماكن بالترتيب؛ وفي 4 DECKS ضمن MODERN: لوحة واحدة، ثم صف على كل شكل موجي، ثم إخفاء."
+   }
+  },
+  {
+   "english": "Press SHIFT twice on a side to switch it between decks 1 and 3 (left) or 2 and 4 (right). LOAD loads into the deck that side controls. In MODERN, UNLOAD on the INFO page empties deck 3 or 4 while it is paused.",
+   "replaces": "Press SHIFT twice on a side to switch it between decks 1 and 3 (left) or 2 and 4 (right). LOAD loads into the deck that side controls.",
+   "review": "assistant-written, not checked by native speakers",
+   "box": {"width": 532, "pitch": 14, "lines": 3},
+   "translations": {
+    "es": "Pulse SHIFT dos veces en un lado para cambiarlo entre los decks 1 y 3 (izquierda) o 2 y 4 (derecha). LOAD carga en el deck que controla ese lado. En MODERN, UNLOAD en la página INFO vacía el deck 3 o 4 mientras está en pausa.",
+    "fr": "Appuyez deux fois sur SHIFT d'un côté pour le basculer entre les platines 1 et 3 (gauche) ou 2 et 4 (droite). LOAD charge sur la platine que ce côté contrôle. En MODERN, UNLOAD sur la page INFO vide la platine 3 ou 4 lorsqu'elle est en pause.",
+    "de": "SHIFT auf einer Seite zweimal drücken wechselt sie zwischen Deck 1 und 3 (links) oder 2 und 4 (rechts). LOAD lädt in das Deck, das diese Seite steuert. In MODERN leert UNLOAD auf der Seite INFO das Deck 3 oder 4, solange es pausiert.",
+    "pt": "Pressione SHIFT duas vezes em um lado para alterná-lo entre os decks 1 e 3 (esquerda) ou 2 e 4 (direita). LOAD carrega no deck que esse lado controla. No MODERN, UNLOAD na página INFO esvazia o deck 3 ou 4 enquanto está em pausa.",
+    "it": "Premi SHIFT due volte su un lato per passarlo tra i deck 1 e 3 (sinistra) o 2 e 4 (destra). LOAD carica nel deck controllato da quel lato. In MODERN, UNLOAD nella pagina INFO svuota il deck 3 o 4 quando è in pausa.",
+    "ja": "片側のSHIFTを2回押すと、デッキ1と3（左）または2と4（右）が切り替わります。LOADはその側が操作しているデッキに読み込みます。MODERNでは、INFO画面のUNLOADで一時停止中のデッキ3または4を空にします。",
+    "ko": "한쪽의 SHIFT를 두 번 누르면 데크 1과 3(왼쪽) 또는 2와 4(오른쪽) 사이를 전환합니다. LOAD는 그쪽이 제어하는 데크에 로드합니다. MODERN에서는 INFO 페이지의 UNLOAD가 일시 정지된 데크 3 또는 4를 비웁니다.",
+    "zh-Hans": "在一侧按两次 SHIFT，可在碟机 1 和 3（左）或 2 和 4（右）之间切换。LOAD 将曲目加载到该侧控制的碟机。在 MODERN 中，INFO 页面上的 UNLOAD 可清空处于暂停状态的碟机 3 或 4。",
+    "zh-Hant": "在一側按兩次 SHIFT，可在碟機 1 和 3（左）或 2 和 4（右）之間切換。LOAD 將曲目載入到該側控制的碟機。在 MODERN 中，INFO 頁面上的 UNLOAD 可清空處於暫停狀態的碟機 3 或 4。",
+    "nl": "Druk aan één kant twee keer op SHIFT om te wisselen tussen deck 1 en 3 (links) of 2 en 4 (rechts). LOAD laadt in het deck dat die kant bedient. In MODERN maakt UNLOAD op de INFO-pagina deck 3 of 4 leeg terwijl het gepauzeerd is.",
+    "pl": "Naciśnij dwukrotnie SHIFT po jednej stronie, aby przełączyć ją między deckami 1 i 3 (lewa) lub 2 i 4 (prawa). LOAD ładuje do decka, którym steruje ta strona. W MODERN przycisk UNLOAD na stronie INFO opróżnia deck 3 lub 4, gdy jest wstrzymany.",
+    "tr": "Bir tarafı deck 1 ile 3 (sol) veya 2 ile 4 (sağ) arasında değiştirmek için o taraftaki SHIFT'e iki kez basın. LOAD, o tarafın kontrol ettiği deck'e yükler. MODERN'de INFO sayfasındaki UNLOAD, duraklatılmış deck 3 veya 4'ü boşaltır.",
+    "uk": "Двічі натисніть SHIFT з одного боку, щоб перемкнути його між деками 1 і 3 (лівий) або 2 і 4 (правий). LOAD завантажує на деку, якою керує цей бік. У MODERN кнопка UNLOAD на сторінці INFO звільняє деку 3 або 4, коли вона на паузі.",
+    "ar": "اضغط على SHIFT مرتين في أحد الجانبين للتبديل بين المشغلين 1 و3 (يسار) أو 2 و4 (يمين). يحمّل LOAD المقطع في المشغل الذي يتحكم به ذلك الجانب. في MODERN، يفرغ UNLOAD في صفحة INFO المشغل 3 أو 4 أثناء إيقافه مؤقتًا."
+   }
+  }
+ ]
+}

@@ -12,9 +12,9 @@ static void fx_deck_three(struct xz_shell_deck *d, const struct fx_track *t) {
  d->key="Am";d->key_original="Am";d->key_matches_master=0;
  d->quantize_on=1;d->quantize_num=1;d->quantize_den=4;
  memset(d->hot_cue,0,sizeof d->hot_cue);
- d->hot_cue[0]=(struct xz_shell_cue){1,fx_beat_ms(32),0x20c8ff,0};
- d->hot_cue[1]=(struct xz_shell_cue){1,fx_beat_ms(160),0xffe020,0};
- d->memory_count=1;d->memory_cue[0]=(struct xz_shell_cue){1,fx_beat_ms(288),0,0};
+ d->hot_cue[0]=(struct xz_shell_cue){1,fx_beat_ms(32),0x20c8ff,0,""};
+ d->hot_cue[1]=(struct xz_shell_cue){1,fx_beat_ms(160),0xffe020,0,""};
+ d->memory_count=1;d->memory_cue[0]=(struct xz_shell_cue){1,fx_beat_ms(288),0,0,""};
  d->cue_ms=fx_beat_ms(32);
  d->bar_phase=1;
 }
@@ -27,12 +27,12 @@ static void fx_deck_four(struct xz_shell_deck *d, const struct fx_track *t) {
  d->quantize_on=1;d->quantize_num=1;d->quantize_den=2;
  d->loop=(struct xz_shell_loop){1,8,1,fx_beat_ms(256),fx_beat_ms(264)};
  memset(d->hot_cue,0,sizeof d->hot_cue);
- d->hot_cue[0]=(struct xz_shell_cue){1,fx_beat_ms(64),0xff50c8,0};
- d->hot_cue[2]=(struct xz_shell_cue){1,fx_beat_ms(256),0xff8c1a,1};
- d->hot_cue[5]=(struct xz_shell_cue){1,fx_beat_ms(448),0x9b3cff,0};
+ d->hot_cue[0]=(struct xz_shell_cue){1,fx_beat_ms(64),0xff50c8,0,""};
+ d->hot_cue[2]=(struct xz_shell_cue){1,fx_beat_ms(256),0xff8c1a,1,""};
+ d->hot_cue[5]=(struct xz_shell_cue){1,fx_beat_ms(448),0x9b3cff,0,""};
  d->memory_count=2;
- d->memory_cue[0]=(struct xz_shell_cue){1,fx_beat_ms(128),0,0};
- d->memory_cue[1]=(struct xz_shell_cue){1,fx_beat_ms(384),0,0};
+ d->memory_cue[0]=(struct xz_shell_cue){1,fx_beat_ms(128),0,0,""};
+ d->memory_cue[1]=(struct xz_shell_cue){1,fx_beat_ms(384),0,0,""};
  d->cue_ms=fx_beat_ms(64);
  d->bar_phase=(int)((d->elapsed_ms*100/FX_BEAT_MS)%4)+1;
 }
@@ -41,9 +41,8 @@ static inline void fx_model_four(struct xz_shell_model *m, const struct fx_track
  m->deck_count=4;
  fx_deck_three(&m->deck[2],t);fx_deck_four(&m->deck[3],t);
 }
-/* DECK 3 and 4 without stems, as the runtime publishes them: map_deck (shell_runtime_core.c) never sets a
-   stem layer or stem mute, level or bypass state for them, and xz_shrt_extra_caps turns their stem
-   controls off. So a four-deck view shows stem buttons on decks 1 and 2 only. */
+/* DECK 3 and 4 with tracks that have no prepared stems: no stem layer and no mute, level or bypass state, so a
+   four-deck view shows stem buttons on decks 1 and 2 only. */
 static inline void fx_extra_decks_no_stems(struct xz_shell_model *m) {
  for(int d=2;d<4;d++){
   struct xz_shell_deck *k=&m->deck[d];

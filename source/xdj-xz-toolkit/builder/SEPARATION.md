@@ -19,6 +19,17 @@ it yields. Weights and vendored model code are pinned by SHA-256 and verified
 before deserialisation. One venv serves every preset; only the torch flavour
 (`cu128`, `cu126`, `cpu`, or the default macOS wheels) differs per machine.
 
+## Four stems
+
+`models_four_stem.json` adds bass to each preset: `balanced` runs the bass model of the same `htdemucs_ft` bag, `fast` and
+`umxhq` take it from the pass they already run. It is a file of its own because an installed engine is recognised by the
+bytes of `models.json`. The extra weights (84 MB, `balanced` only) are fetched the first time four stems are asked for.
+The worker takes `"parts": ["vocals", "drums", "bass"]`; `raw4.py` turns those into a set (`mods/audio/RAW4.md`):
+
+```sh
+python -m builder.raw4 --usb /Volumes/STICK --playlist "Friday"
+```
+
 ## Service methods
 
 - `plan_engine_setup {preset}` -> `{device, device_name, vram_bytes, torch_flavour,
@@ -31,6 +42,8 @@ before deserialisation. One venv serves every preset; only the torch flavour
   `total`), `models`.
 - `separate {source, preset}` and `generate_library_stem_batch` run tracks
   through one worker per batch so models load once.
+- `prepare_raw4_stems {volume, expected_identity, playlist | track_ids, preset, again}` -> `{total, prepared, reused, failed,
+  items}`: four-stem sets for tracks of a USB; a track that fails does not stop the rest.
 - `estimate_separation {preset, frames}` -> `{seconds, device}` from the
   per-machine store `<data>/separation-timings.json` (median of the last 10
   runs per preset and device, seconds per source second plus model-load

@@ -25,8 +25,13 @@ void xz_extra_thread_place(const char *role) {
 #endif
 void xz_xp_test_render_hook(void) {}
 extern const struct xz_xp_sink *xz_extra_decks_test_sink(void);
-void xz_log(const char *message) { (void)message; }
-int xz_oc_bundle(const char *source, char *folder, size_t capacity) { (void)source; (void)folder; (void)capacity; return -1; }
+static unsigned ended_lines, wire_lines; static char ended[112];
+void xz_log(const char *message) { /* the connector's thread only writes the two counted here */
+ if (!strncmp(message, "DECK 3/4 route ended", 20)) { snprintf(ended, sizeof ended, "%s", message); __atomic_add_fetch(&ended_lines, 1, __ATOMIC_RELEASE); }
+ if (!strncmp(message, "DECK 3/4 WIRE GAP", 17)) __atomic_add_fetch(&wire_lines, 1, __ATOMIC_RELEASE);
+}
+struct xz_oc_open_options;
+int xz_oc_bundle_with(const char *source, char *folder, size_t capacity, const struct xz_oc_open_options *options) { (void)options; (void)source; (void)folder; (void)capacity; return -1; }
 
 struct xz_usb_transport { int unused; };
 static struct xz_usb_transport handle;
@@ -79,7 +84,8 @@ xz_usb_result xz_usb_transport_position(xz_usb_transport *u, xz_usb_position *ou
  assert(u == &handle);
  pthread_mutex_lock(&lock);
  memset(out, 0, sizeof *out);
- out->state = t.state;
+ out->state = t.state; out->fault = t.state == XZ_USB_FAULTED ? XZ_USB_TIMEOUT : XZ_USB_OK; out->system_errno = t.state == XZ_USB_FAULTED ? 110 : 0;
+ out->maximum_completion_gap_us = 1234; out->wire_idle_us = 9000;
  out->deck[0].applied_generation = t.generation[0]; out->deck[1].applied_generation = t.generation[1];
  pthread_mutex_unlock(&lock);
  return XZ_USB_OK;
@@ -92,6 +98,11 @@ xz_usb_result xz_usb_transport_close(xz_usb_transport **u) {
  pthread_mutex_unlock(&lock);
  return r;
 }
+
+/* The capture of what the mixer sends: this fake has none. */
+xz_usb_result xz_usb_transport_capture(xz_usb_transport *u, uint8_t *b, uint32_t n) { (void)u; (void)b; (void)n; return XZ_USB_STOPPED; }
+xz_usb_result xz_usb_transport_capture_channels(xz_usb_transport *u, uint8_t *b, uint32_t n, unsigned first, unsigned channels) { (void)u; (void)b; (void)n; (void)first; (void)channels; return XZ_USB_STOPPED; }
+uint32_t xz_usb_transport_capture_filled(xz_usb_transport *u, int *done) { (void)u; if (done) *done = 1; return 0; }
 
 static void set(xz_usb_result open_result, xz_usb_state state) {
  pthread_mutex_lock(&lock); t.open_result = open_result; t.state = t.open_state = state; pthread_mutex_unlock(&lock);
@@ -152,6 +163,9 @@ int main(void) {
  wait_ms(20);
  expect_notice("DECK 3/4 ROUTE LOST", 2);
  assert(!view.left_on_3 && !tempo() && read_int(&t.closes) == 1);
+ /* The log says why the route ended, once; time off the wire while neither deck plays is no gap. */
+ assert(__atomic_load_n(&ended_lines, __ATOMIC_ACQUIRE) == 1 && !__atomic_load_n(&wire_lines, __ATOMIC_ACQUIRE));
+ assert(!strcmp(ended, "DECK 3/4 route ended: state 4, result 8, error 110, longest pause between completions 1234 us"));
  set(XZ_USB_OK, XZ_USB_RUNNING);
  assert(until_route(1) && read_int(&t.opens) >= 5 && tempo());
 

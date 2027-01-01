@@ -11,6 +11,9 @@
 #include "extra_decks.h"
 
 #define XZ_CLASSIC_LOAD_MS 1000u
+#define XZ_CLASSIC_TS_LOAD_MS 2000u
+#define XZ_CLASSIC_TS_COMMIT_MS 10000u
+#define XZ_CL_MSG_DND_LOAD 0x40eu     /* UI -> Total: drag-and-drop LOAD by music_id (0x135728) */
 #define XZ_CL_MSG_LOAD_ROW 0x711u     /* UI -> Total: LOAD row of the native list */
 #define XZ_CL_MSG_ROW_TRACK 0x13a1u   /* DB client -> Total: that row's music_id */
 
@@ -34,6 +37,29 @@ enum xz_cl_verdict xz_classic_load_message(struct xz_classic_load *, const struc
                                            uint32_t now_ms, struct xz_extra_deck_event *load);
 /* Device kind 2 (USB1) -> source 1, 3 (USB2) -> source 2, a remote node or anything else -> 0. */
 int xz_classic_load_source(uint32_t id_hi);
+
+/* MODERN TRACK SEARCH posts 0x40e (kind 2), which checks LOAD LOCK twice in firmware 1.26 while stock's own
+   TRACK SEARCH (0x4b1) never checks LOAD LOCK:
+   1. Total_MainLoadMessageProc(0x40e) at 0xbf0e4 -> Total_Main_CheckLoadLock (0xbddd4), before setting state 7/14,
+      calling TotalMainIf_XdjLoadMusic(deck, {0,0}) at 0xbf19c -> ui::Player::isTrackLoadable (0x27e220), and
+      posting 0x3fe to DbClientTASK.
+   2. Total_MainLoadMessageProc(0x13a4) at 0xbff30 -> TotalMainIf_XdjLoadMusic(deck, &DBIF_MusicInfo) ->
+      ui::Player::loadTrack (0x283fdc) -> ui::Player::isTrackLoadable (0x27e220), which otherwise returns false on a
+      playing deck without emitting 0x7d2 and wedges stTotalWk[deck] in state 7 / substate 14.
+   A two-stage one-shot ticket per native deck (ARMED -> COMMITTED -> IDLE) lets only that exact TRACK SEARCH 0x40e
+   load pass both checks; every ordinary browse/load keeps full stock LOAD LOCK protection. */
+enum { XZ_CL_TS_IDLE = 0, XZ_CL_TS_ARMED = 1, XZ_CL_TS_COMMITTED = 2 };
+struct xz_cl_ts_ticket { uint8_t armed, device_kind; uint32_t track_id, until_ms; };
+void xz_classic_load_ts_arm(struct xz_cl_ts_ticket side[2], int deck, uint8_t device_kind, uint32_t track_id, uint32_t now_ms);
+void xz_classic_load_ts_cancel(struct xz_cl_ts_ticket side[2], int deck);
+int xz_classic_load_ts_take(struct xz_cl_ts_ticket side[2], int deck, uint32_t kind, uint32_t id_hi, uint32_t id_lo, uint32_t now_ms);
+int xz_classic_load_ts_loadable(struct xz_cl_ts_ticket side[2], int deck, int in_dnd_proc,
+                                uint32_t id_hi, uint32_t id_lo, uint32_t now_ms);
+void xz_classic_load_track_search(int deck, uint8_t device_kind, uint32_t track_id, int allow, uint32_t now_ms);
+/* Firmware 1.26 Total_MainLoadMessageProc (0xbf108) has no overlap guard for kind-2 0x40e: re-entering 0xbf11c while
+   stTotalWk[deck].state is 7/9/2 overwrites the rollback backup (+0x16d0) with state 7 and posts an empty
+   XdjLoadMusic({0,0}) that clears ui::Player's track info mid-PlayEngine load, wedging state 7 forever. */
+int xz_classic_load_dnd_busy(int deck, uint32_t kind, uint32_t id_hi, uint32_t deck_state);
 
 /* Installs the Total-task hook after checking its guard bytes. 0 on success. */
 int xz_classic_load_start(void);

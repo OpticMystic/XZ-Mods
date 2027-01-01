@@ -24,6 +24,10 @@ struct xz_ram_copy {
 #define XZ_RAM_COPY_PIECE 32768u
 int xz_ram_copy_all(unsigned char *destination, uint32_t bytes,
                     const struct xz_ram_copy *);
+/* The same into something that is not mapped: each read goes to `buffer` (XZ_RAM_COPY_PIECE bytes) and from there to
+ * keep(), which returns 0 when it has taken all of them. */
+int xz_ram_copy_keep(uint32_t bytes, const struct xz_ram_copy *, unsigned char *buffer,
+                     int (*keep)(void *, uint32_t offset, const void *, uint32_t count), void *keep_context);
 int xz_ram_budget(uint64_t bytes, uint64_t allocated, uint64_t free_ram);
 /* A complete immutable compressed file, addressed by the stock stream cursor. */
 size_t xz_ram_read(const unsigned char *, uint32_t bytes, int64_t *position,

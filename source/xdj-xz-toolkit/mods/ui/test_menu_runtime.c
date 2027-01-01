@@ -50,13 +50,18 @@ int xz_shell_runtime_look_set(int item,int choice){
     else return 0;
     fake_look_sets++;return 1;
 }
-/* The shell's touch owner: a contact it is offered while not eligible goes to stock; while eligible it takes it. */
+/* The shell's touch owner: the real router (shell_touch_route.h), so a contact
+   it is never told the end of shows here as it does on a unit. fake_touches counts the presses it delivers. */
+#include "../shell_touch_route.h"
+static struct xz_shrt_touch fake_touch;
 int xz_shell_runtime_touch(int eligible,int theme,int x,int y,int down,int stock_down){
-    (void)theme;(void)x;(void)y;(void)stock_down;
-    if(!fake_menu_on||!fake_shell_running||!eligible)return XZ_SHELL_TOUCH_TO_STOCK;
-    if(down)fake_touches++;
-    return XZ_SHELL_TOUCH_TAKEN;
+    (void)theme;
+    if(!fake_menu_on||!fake_shell_running)return XZ_SHELL_TOUCH_TO_STOCK;
+    struct xz_shrt_touch_step s=xz_shrt_touch_route(&fake_touch,eligible,x,y,down,stock_down);
+    if(s.event==XZ_SHELL_TOUCH_DOWN)fake_touches++;
+    return s.to_stock?XZ_SHELL_TOUCH_TO_STOCK:s.release_stock?XZ_SHELL_TOUCH_TAKEN_RELEASE_STOCK:XZ_SHELL_TOUCH_TAKEN;
 }
+void xz_shell_runtime_touch_begin(void){if(fake_menu_on)xz_shrt_touch_begin(&fake_touch);}
 
 static void modern(void){
     rekordbox_reset(XZ_UI_INTERFACE_MODERN,XZ_REKORDBOX_MODS,XZ_REKORDBOX_STOCK);
@@ -211,6 +216,18 @@ static void touch_hand_back(void){
     assert(shut()&&fake_utility==1&&fake_touches==1&&!ui.down&&ui.capture==-1);
     shell_opens(XZ_UI_PLAY);assert(shown()&&ui.page==XZ_UI_PLAY);
     contact(self,760,20,1);contact(self,760,20,0);assert(shut()&&fake_touches==1);
+    /* Every first tap after CLOSE is the shell's, whether the release repeats the point or clears it (as stock's does). */
+    for(int i=0;i<8;i++){
+        int had=fake_touches;shell_opens(-1);
+        contact(self,760,20,1);assert(shut());contact(self,i&1?0:760,i&1?0:20,0);assert(fake_touches==had);
+        contact(self,25+46*(i&3),306,1);contact(self,0,0,0);assert(fake_touches==had+1);
+    }
+    /* A track loaded while MODS is shut does not cost MODS its next first tap: CLOSE works at once, 4 times in a row. */
+    for(int i=0;i<4;i++){
+        shell_opens(-1);assert(shown());contact(self,760,20,1);assert(shut());contact(self,0,0,0);
+        fixture_generation++;pthread_mutex_lock(&ui_mutex);refresh_local();pthread_mutex_unlock(&ui_mutex);
+        shell_opens(-1);assert(shown());contact(self,760,20,1);assert(shut());contact(self,0,0,0);
+    }
     puts("PASS a touch that closes MODS keeps its contact: the shell under it never sees a tap on its MODS button");
 }
 #include "test_section_rows_runtime.h"

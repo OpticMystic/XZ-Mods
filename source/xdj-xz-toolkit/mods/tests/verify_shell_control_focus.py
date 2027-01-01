@@ -29,6 +29,7 @@ def run(command):
 sys.path.insert(0,str(root / 'shell'))
 from shell_sources import SHELL_SOURCES
 sources = [root / 'tests/test_shell_control_focus.c', root / 'shell_runtime_core.c',
+           *(root / name for name in ('shell_library.c','usb_folders.c','usb_file_info.c','shell_playlists.c','pdb/pdb.c','onelib/onelib.c','onelib/onelib_crypto.c')),
            *(root / 'shell' / path for path in SHELL_SOURCES)]
 inputs = [*sources, root / 'shell_runtime.c', root / 'shell/shell.h', root / 'shell/shell_info.h']
 before = {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs}

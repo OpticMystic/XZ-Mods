@@ -36,11 +36,14 @@ def named(kind, ident, text, far=False):
 
 TRACKS = [
     dict(id=101, title="Alpha Night", artist=1, album=10, genre=20, key=30, color=1,
-         path="/Contents/Alpha Night.mp3", bpm=12800, duration=240, rating=5, number=1, artwork=40, autoload="ON"),
+         path="/Contents/Alpha Night.mp3", bpm=12800, duration=240, rating=5, number=1, artwork=40, autoload="ON",
+         comment="Warm up, no vocals"),
     dict(id=202, title="Été 東京 🎵", artist=2, album=11, genre=21, key=31, color=2,
-         path="/Contents/Été 東京 🎵.flac", bpm=12345, duration=301, rating=3, number=2, artwork=41),
+         path="/Contents/Été 東京 🎵.flac", bpm=12345, duration=301, rating=3, number=2, artwork=41,
+         comment="mix → 夏 / énergie 7"),
     dict(id=303, title="beta " + "extended mix " * 12, artist=1, album=10, genre=20, key=30, color=1,
-         path="/Contents/beta.wav", bpm=9000, duration=99, rating=0, number=3, artwork=0),
+         path="/Contents/beta.wav", bpm=9000, duration=99, rating=0, number=3, artwork=0,
+         comment="long note " * 40),
     dict(id=404, title="Straße", artist=999, album=0, genre=0, key=0, color=0,
          path="/Contents/Deep/Cuts/strasse.mp3", bpm=12800, duration=180, rating=4, number=4, artwork=0),
 ]
@@ -56,7 +59,7 @@ def track(t):
         put(row, at, fmt, value)
     for i in range(21):
         value = {7: t.get("autoload", ""), 10: "2026-10-18", 14: "/PIONEER/USBANLZ/P001/00000001/ANLZ0000.DAT",
-                 17: t["title"], 20: t["path"]}.get(i, "")
+                 16: t.get("comment", ""), 17: t["title"], 20: t["path"]}.get(i, "")
         put(row, 0x5e + i * 2, "H", len(row))
         row += string(value, "long" if i == 20 and t["id"] == 101 else None)
     return row
@@ -216,8 +219,9 @@ def make_ext(categories=EXT_CATEGORIES, tags=EXT_TAGS, links=EXT_LINKS):
         struct.pack_into("<IIII", pages[0], 28 + i * 16, kind, 0, first, last)
     return b"".join(pages)
 
-def make_many(count, artists=500, albums=900, genres=40):
-    """A large library: count tracks with made-up names, 8 track rows a page, for arena and time limits."""
+def make_many(count, artists=500, albums=900, genres=40, artwork=False):
+    """A large library: count tracks with made-up names, 8 track rows a page, for arena and time limits.
+    artwork: track n has the cover /PIONEER/Artwork/<n - 1, five digits>.jpg."""
     global PAGE
     PAGE = 4096
     pages = [bytearray(PAGE)]
@@ -232,11 +236,13 @@ def make_many(count, artists=500, albums=900, genres=40):
     chain(0, [track(dict(id=i + 1, title=f"Large library track {i:06d}", artist=1 + i % artists,
                          album=1 + i % albums, genre=1 + i % genres, key=1 + i % 24, color=i % 9,
                          path=f"/Contents/Artist {i % artists}/Album {i % albums}/{i:06d}.mp3", bpm=9000 + i % 9000,
-                         duration=200 + i % 200, rating=i % 6, number=i % 20, artwork=0)) for i in range(count)], 8)
+                         duration=200 + i % 200, rating=i % 6, number=i % 20, artwork=i + 1 if artwork else 0)) for i in range(count)], 8)
     chain(1, [named(1, g + 1, f"Genre {g}") for g in range(genres)], 60)
     chain(2, [named(2, a + 1, f"Artist name {a}") for a in range(artists)], 60)
     chain(3, [named(3, a + 1, f"Album name {a}") for a in range(albums)], 50)
     chain(5, [named(5, k + 1, f"{k % 12 + 1}{'AB'[k // 12]}") for k in range(24)], 60)
+    if artwork:
+        chain(13, [named(13, i + 1, f"/PIONEER/Artwork/{i:05d}.jpg") for i in range(count)], 60)
     struct.pack_into("<III", pages[0], 4, PAGE, len(tables), len(pages))
     for i, (kind, first, last) in enumerate(tables):
         struct.pack_into("<IIII", pages[0], 28 + i * 16, kind, 0, first, last)

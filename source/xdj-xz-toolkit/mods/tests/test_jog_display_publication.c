@@ -88,7 +88,8 @@ static void assert_info(unsigned side,int available){
  CHECK(p[0]==(side+1)<<4&&p[1]==0x21);CHECK(p[0x13]==(available?0xbbu:0u));
  CHECK(jd_state[side].unavailable==!available);
 }
-static void settle(unsigned side){ticks(side,6);assert_info(side,1);}
+/* Five clears, then INFO with the three kinds of cue marks in between. */
+static void settle(unsigned side){ticks(side,12);assert_info(side,1);}
 static void hold_pub(unsigned side){CHECK(!atomic_flag_test_and_set_explicit(&jd_pub[side].busy,memory_order_acquire));}
 static void release_pub(unsigned side){atomic_flag_clear_explicit(&jd_pub[side].busy,memory_order_release);}
 static void still_held(unsigned side){CHECK(atomic_flag_test_and_set_explicit(&jd_pub[side].busy,memory_order_acquire));}

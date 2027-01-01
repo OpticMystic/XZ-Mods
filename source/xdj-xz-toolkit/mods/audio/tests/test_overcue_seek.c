@@ -8,15 +8,26 @@ float xz_oc_mix_gain(const struct xz_oc_assets *a,unsigned m){(void)a;(void)m;re
 static uint64_t single_frames_read;
 uint32_t xz_oc_usb_waiting;
 static int test_hold_loop,test_loop_parked;
+int xz_oc_hold(struct xz_oc_file *f, const struct xz_oc_room *room, int64_t frame, uint32_t most, int read) { (void)f; (void)room; (void)frame; (void)most; (void)read; return 0; }
+void xz_oc_hold_over(struct xz_oc_file *f) { (void)f; }
+uint32_t xz_oc_hold_need(const struct xz_oc_file *f) { (void)f; return 0; }
+uint32_t xz_oc_hold_have(const struct xz_oc_file *f) { (void)f; return 0; }
+int xz_oc_hold_whole(const struct xz_oc_file *f) { (void)f; return 0; }
+int xz_oc_near(struct xz_oc_file *f, int64_t frame, uint32_t most, int read) { (void)f; (void)frame; (void)most; (void)read; return 0; }
+void xz_oc_near_over(struct xz_oc_file *f) { (void)f; }
+int xz_oc_hold_has(const struct xz_oc_file *f, int64_t first, size_t frames) { (void)f; (void)first; (void)frames; return 0; }
 struct xz_oc_file *xz_oc_mix_file(struct xz_oc_assets *a,unsigned m){assert(m==1||m==2);return &a->role[m==1?0:1];}
 /* Drums and harmonics each carry half of the selected mix. */
+void xz_oc_ask(struct xz_oc_file *f,int64_t first,size_t n){(void)f;(void)first;(void)n;}
 int xz_oc_read(struct xz_oc_file *f,int64_t first,size_t n,int16_t *out){if(f!=&mock_assets->reference&&first>=290400&&first<300000&&__atomic_load_n(&test_hold_loop,__ATOMIC_ACQUIRE)){__atomic_store_n(&test_loop_parked,1,__ATOMIC_RELEASE);while(__atomic_load_n(&test_hold_loop,__ATOMIC_ACQUIRE)){struct timespec t={0,1000000};nanosleep(&t,NULL);}}if(f!=&mock_assets->reference)__atomic_fetch_add(&single_frames_read,n,__ATOMIC_RELAXED);for(size_t i=0;i<n;i++)for(unsigned c=0;c<2;c++)out[i*2+c]=f==&mock_assets->reference?reference_sample(first+(int64_t)i,c):(first+(int64_t)i<500000?2048:6144);return 0;}
-int xz_oc_open(const char *p,struct xz_oc_assets *a,char *e,size_t n){(void)p;(void)a;(void)e;(void)n;abort();}
-int xz_oc_bundle(const char *p,char *e,size_t n){(void)p;(void)e;(void)n;abort();}
+int xz_oc_source_check(struct xz_oc_assets *a,const char *p){(void)a;(void)p;return 1;}
+void xz_oc_source_check_stop(struct xz_oc_assets *a){(void)a;}
+int xz_oc_open_with(const char *p,struct xz_oc_assets *a,char *e,size_t n,const struct xz_oc_open_options *o){(void)o;(void)p;(void)a;(void)e;(void)n;abort();}
+int xz_oc_bundle_with(const char *p,char *e,size_t n, const struct xz_oc_open_options *options) { (void)options;(void)p;(void)e;(void)n;abort();}
 int xz_oc_assets_pin(struct xz_oc_assets *a){(void)a;abort();} void xz_oc_assets_release_audio(struct xz_oc_assets *a){(void)a;abort();} int xz_oc_assets_pin_supported(void){return 0;} int xz_oc_assets_pin_polled(struct xz_oc_assets *a,int (*poll)(void *),void *context){(void)a;(void)poll;(void)context;abort();}
 void xz_oc_close(struct xz_oc_assets *a){(void)a;}
 size_t xz_oc_assets_ram_bytes(const struct xz_oc_assets *a){(void)a;return 0;}
-struct xz_foreign_stems *xz_foreign_open(const char *p,char *e,size_t n){(void)p;(void)e;(void)n;abort();}
+struct xz_foreign_stems *xz_foreign_open_with(const char *p,char *e,size_t n,const struct xz_oc_open_options *o){(void)o;(void)p;(void)e;(void)n;abort();}
 void xz_foreign_close(struct xz_foreign_stems *f){(void)f;}
 void xz_foreign_release_audio(struct xz_foreign_stems *f){(void)f;}
 unsigned xz_foreign_stem_count(const struct xz_foreign_stems *f){(void)f;abort();}
@@ -98,6 +109,10 @@ static int starvation_policy(void){
  for(unsigned ri=0;ri<sizeof(rates)/sizeof(*rates);ri++){unsigned rate=rates[ri];
   struct xz_oc_stream s;init(&s);s.rate=s.source_rate=rate;float pcm[BLOCK*2];uint32_t t[16];
   window(&s,0,20000,.125f);s.published=0;block(&s,20000,pcm,t);
+  /* While the part can still be decoded the mute is held past the limit. */
+  for(unsigned n=0;n<4*rate/BLOCK;n++){block(&s,1000000,pcm,t);assert(s.starved==XZ_OC_STARVE_HELD);assert(!uniform(pcm,.75f));}
+  window(&s,0,20000,.125f);block(&s,20000,pcm,t);block(&s,20000,pcm,t);assert(uniform(pcm,.125f));
+  s.starve_runs=s.starve_max_frames=0;s.waiting_ram=1; /* a refused RAM copy: bounded */
   for(unsigned n=0;n<(rate*STARVE_UNITY_AFTER_MS/1000+BLOCK-1)/BLOCK;n++){
    block(&s,1000000,pcm,t);
    if((n+1)*BLOCK<rate*STARVE_UNITY_AFTER_MS/1000){assert(s.starved==XZ_OC_STARVE_HELD);assert(!uniform(pcm,.75f));}

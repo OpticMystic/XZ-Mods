@@ -4,6 +4,8 @@
 #include "shell_info_fixtures.h"
 #include "shell_info_chrome.h"
 #include "shell_browse.h"
+#include "four_deck_fixtures.h"
+#include "../extra_decks.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -440,6 +442,66 @@ static void test_strip_and_targets(void) {
  assert(!memcmp(buffer_a,buffer_b,sizeof buffer_a)&&!memcmp(&copy,&im,sizeof im));
  puts("PASS deck strip on both screens, touch targets, determinism");
 }
+/* UNLOAD on the DECK 3 and DECK 4 tabs: two taps for one track, dim with a reason while the deck cannot go. */
+static struct xz_shell_rect unload_rect(void) { return xz_shell_info_rect(XZ_SHELL_INFO_R_UNLOAD,0); }
+static void model_four(struct xz_shell_model *m, struct xz_shell_info_model *im, struct xz_shell_source_model *sm) {
+ model(m,im,sm);
+ fx_deck_three(&m->deck[2],&track);fx_deck_four(&m->deck[3],&track);m->deck_count=4;
+ for(int d=2;d<4;d++){xz_shell_info_player(&im->deck[d],&m->deck[d]);m->deck[d].load_revision=(uint32_t)(40+d);}
+ m->deck[3].unload=XZ_EXTRA_UNLOAD_PLAYING;
+}
+static int asks(const struct xz_shell *u, const struct xz_shell_model *m) { render_checked(u,m,buffer_a);return count_color(frame(buffer_a),unload_rect(),SH_KEY_AMBER)>500; }
+static int dim(const struct xz_shell *u, const struct xz_shell_model *m) {
+ render_checked(u,m,buffer_a);return !count_color(frame(buffer_a),unload_rect(),SH_WHITE)&&!count_color(frame(buffer_a),unload_rect(),SH_KEY_AMBER);
+}
+static void test_info_unload(void) {
+ struct xz_shell u;struct xz_shell_model m;struct xz_shell_info_model im;struct xz_shell_source_model sm;
+ struct xz_shell_action out[XZ_SHELL_ACTIONS];
+ struct xz_shell_rect r=unload_rect(),above=xz_shell_info_rect(XZ_SHELL_INFO_R_VALUE,XZ_SHELL_I_RATING);
+ assert(r.h>=44&&r.w>=88&&r.x>=0&&r.y>=above.y+above.h&&r.y+r.h<=SI_STRIP_Y&&r.x+r.w<=value_rect(XZ_SHELL_I_ARTIST).x);
+ model_four(&m,&im,&sm);
+ /* Decks 1 and 2 have none: their page and what a touch there does stay as they were. */
+ open_screen(&u,&m,XZ_SHELL_KEY_INFO,XZ_SHELL_INFO);
+ assert(dim(&u,&m)&&!tap(&u,&m,r,out)&&!tap(&u,&m,r,out)&&!u.unload.deck);
+ for(int d=2;d<4;d++){
+  u.stack[1].focus=d+1;m.deck[d].unload=0;
+  assert(!asks(&u,&m)&&!dim(&u,&m));
+  assert(!tap(&u,&m,r,out)&&asks(&u,&m));                          /* the first tap only asks */
+  assert(tap(&u,&m,r,out)==1&&out[0].kind==XZ_SHELL_ACT_UNLOAD&&out[0].deck==d&&out[0].value==1&&out[0].id==40+d);
+  assert(!asks(&u,&m)&&!tap(&u,&m,r,out)&&asks(&u,&m));            /* and it asks again */
+  /* Anything else between the two taps takes the first one back. */
+  assert(!tap(&u,&m,value_rect(XZ_SHELL_I_COMMENT),out)&&!asks(&u,&m));
+  assert(!tap(&u,&m,r,out)&&asks(&u,&m));turn(&u,&m,-1,out);assert(!asks(&u,&m));
+  assert(!tap(&u,&m,r,out)&&!tap(&u,&m,xz_shell_info_rect(XZ_SHELL_INFO_R_TAB,3-(d-2)),out)&&!tap(&u,&m,xz_shell_info_rect(XZ_SHELL_INFO_R_TAB,d),out)&&!asks(&u,&m));
+  assert(!tap(&u,&m,r,out));press(&u,&m,XZ_SHELL_KEY_BACK,out);press(&u,&m,XZ_SHELL_KEY_INFO,out);u.stack[1].focus=d+1;assert(!asks(&u,&m));
+  /* So does time, another track on the deck, and the deck starting to play, also when it stops again later. */
+  uint32_t clock=m.clock_ms;assert(!tap(&u,&m,r,out)&&asks(&u,&m));
+  m.clock_ms=clock+XZ_SHELL_UNLOAD_ARMED_MS-1;assert(asks(&u,&m));
+  m.clock_ms=clock+XZ_SHELL_UNLOAD_ARMED_MS;assert(!asks(&u,&m)&&!tap(&u,&m,r,out)&&asks(&u,&m));
+  m.deck[d].load_revision++;assert(!asks(&u,&m)&&!tap(&u,&m,r,out)&&asks(&u,&m));
+  m.deck[d].unload=XZ_EXTRA_UNLOAD_PLAYING;assert(dim(&u,&m));
+  assert(tap(&u,&m,r,out)==1&&out[0].kind==XZ_SHELL_ACT_UNLOAD&&out[0].deck==d&&out[0].value==0);
+  m.deck[d].unload=0;assert(!asks(&u,&m));m.deck[d].load_revision=(uint32_t)(40+d);
+ }
+ /* Every reason is dim and asks the runtime to say it, by touch and by the encoder; the encoder reaches it last. */
+ u.stack[1].focus=3;
+ for(int why=XZ_EXTRA_UNLOAD_LOADING;why<=XZ_EXTRA_UNLOAD_REV;why++){
+  m.deck[2].unload=why;assert(dim(&u,&m));
+  for(int i=0;i<3;i++)assert(tap(&u,&m,r,out)==1&&out[0].value==0&&!u.unload.deck);
+  assert(xz_extra_unload_text(0,(enum xz_extra_unload)why)[0]&&strcmp(xz_extra_unload_text(0,(enum xz_extra_unload)why),xz_extra_unload_text(1,(enum xz_extra_unload)why)));
+  for(int d=0;d<2;d++){int lines=0;struct xz_shell_rect box=sh_notice_rect(xz_extra_unload_text(d,(enum xz_extra_unload)why),&lines);assert(lines<=2&&box.x>=0&&box.w<=XZ_SHELL_WIDTH);}
+ }
+ m.deck[2].unload=0;turn(&u,&m,20,out);
+ assert(!push(&u,&m,out)&&asks(&u,&m)&&push(&u,&m,out)==1&&out[0].kind==XZ_SHELL_ACT_UNLOAD&&out[0].deck==2&&out[0].value==1);
+ assert(!push(&u,&m,out)&&asks(&u,&m));turn(&u,&m,1,out);assert(!asks(&u,&m)); /* also when the highlight cannot move on */
+ /* Emptied: the page of a deck with no track, without the button. */
+ m.deck[2].loaded=0;im.deck[2].loaded=0;m.deck[2].unload=XZ_EXTRA_UNLOAD_EMPTY;u.stack[1].cursor=0;
+ assert(dim(&u,&m)&&!tap(&u,&m,r,out)&&!push(&u,&m,out));
+ /* Decks 3 and 4 gone from the unit: no button for a tab that is no longer there. */
+ model_four(&m,&im,&sm);open_screen(&u,&m,XZ_SHELL_KEY_INFO,XZ_SHELL_INFO);u.stack[1].focus=3;m.deck_count=2;
+ assert(dim(&u,&m)&&!tap(&u,&m,r,out));
+ puts("PASS INFO UNLOAD: decks 3 and 4 only, two taps for one track, taken back by anything else, dim with a reason");
+}
 int main(void) {
  fx_track_build(&track,7);
  fxi_artwork(art);
@@ -452,6 +514,7 @@ int main(void) {
  test_source_stock();
  test_source_unknown_and_bounds();
  test_strip_and_targets();
+ test_info_unload();
  puts("PASS info and source");
  return 0;
 }

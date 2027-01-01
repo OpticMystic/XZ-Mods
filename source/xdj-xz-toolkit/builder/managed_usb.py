@@ -11,6 +11,7 @@ import re
 import shutil
 import sys
 import tempfile
+import time
 import uuid
 import ctypes
 from . import dj_profile,games,usb,usb_settings
@@ -322,17 +323,56 @@ _GAME_EXTRAS={
 }
 
 
-def _removal_revision(path):
+_DIGEST_CACHE:dict[tuple,str]={}
+_CACHE_AGE_NS=3_000_000_000  # Beyond FAT32 2 s mtime resolution.
+
+
+def _stat_sig(st):
+    return (st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
+
+
+def _byte_revision(path,data,before):
+    after=_regular(path).stat()
+    if ((before.st_dev,before.st_ino,before.st_size,before.st_mtime_ns)!=(after.st_dev,after.st_ino,after.st_size,after.st_mtime_ns)
+            or len(data)!=after.st_size):
+        raise ValueError('File changed during inspection. Inspect the USB again.')
+    return {'exists':True,'sha256':hashlib.sha256(data).hexdigest(),'bytes':after.st_size},_stat_sig(after)
+
+
+def _removal_revision_with_stat(path,*,use_cache=True):
     # A maximum-size role has a page table in addition to its 512 MiB of PCM.
     from . import overcue_writer as oc
-    limit=oc.MAX_PAGES*(oc.MAX_COMPRESSED+48)+24 if path.name.endswith('.s16le.pgz') else 512*1024*1024
-    return revision(path,max_bytes=limit)
+    limit=oc.MAX_PAGES*(oc.MAX_COMPRESSED+48)+24 if Path(path).name.endswith('.s16le.pgz') else 512*1024*1024
+    path=_safe_path(path)
+    if not path.exists():return {'exists':False},None
+    reg=_regular(path)
+    before=reg.stat()
+    if before.st_size>limit:raise ValueError('Selected XZ Mods file is unexpectedly large')
+    sig=_stat_sig(before)
+    key=(str(reg),*sig)
+    now_ns=time.time_ns()
+    stable=(now_ns-before.st_mtime_ns>_CACHE_AGE_NS) and (now_ns-before.st_ctime_ns>_CACHE_AGE_NS)
+    if use_cache and stable and key in _DIGEST_CACHE:
+        return {'exists':True,'sha256':_DIGEST_CACHE[key],'bytes':before.st_size},sig
+    value=digest(reg)
+    after=reg.stat()
+    if (before.st_dev,before.st_ino,before.st_size,before.st_mtime_ns)!=(after.st_dev,after.st_ino,after.st_size,after.st_mtime_ns):
+        raise ValueError('File changed during inspection. Inspect the USB again.')
+    after_sig=_stat_sig(after)
+    if stable:
+        if len(_DIGEST_CACHE)>=4096:_DIGEST_CACHE.pop(next(iter(_DIGEST_CACHE)))
+        _DIGEST_CACHE[(str(reg),*after_sig)]=value
+    return {'exists':True,'sha256':value,'bytes':after.st_size},after_sig
+
+
+def _removal_revision(path):
+    return _removal_revision_with_stat(path,use_cache=False)[0]
 
 
 def _uninstall_core(volume,add,include_settings):
     """Recognise a loader by its exact local installation digest or a committed replacement."""
     from . import mod_versions
-    loader=revision(volume/'autoexec.bin')
+    loader,loader_sig=_removal_revision_with_stat(volume/'autoexec.bin')
     try:
         known=bool(mod_versions.lookup_loader(loader))
     except (OSError,ValueError,RuntimeError):
@@ -351,31 +391,49 @@ def _uninstall_core(volume,add,include_settings):
             if not settings and loader.get('exists') and record['after']==loader:known=True
             if settings and not include_settings:continue
             backup=folder/'previous.bin'
-            previous=revision(backup)
+            previous,previous_sig=_removal_revision_with_stat(backup)
             if previous['exists'] and previous!=record['before']:continue
             category='settings' if settings else 'loader'
-            if previous['exists']:add(backup,category,previous)
-            add(folder/'receipt.json',category)
-    if known:add(volume/'autoexec.bin','loader',loader)
+            if previous['exists']:add(backup,category,previous,previous_sig)
+            receipt_path=_regular(folder/'receipt.json')
+            receipt_st=receipt_path.stat()
+            receipt_rev,receipt_sig=_byte_revision(receipt_path,receipt_path.read_bytes(),receipt_st)
+            add(receipt_path,category,receipt_rev,receipt_sig)
+    if known:add(volume/'autoexec.bin','loader',loader,loader_sig)
     if include_settings:
         cfg=_safe_path(volume/SETTINGS)
-        if cfg.exists() and _regular(cfg).stat().st_size<=usb_settings.MAX_RECORD_BYTES:
-            with cfg.open('rb') as stream:
-                if stream.readline()==b'XZ_MODS_SETTINGS 1\n':add(cfg,'settings')
+        if cfg.exists():
+            reg_cfg=_regular(cfg)
+            st_cfg=reg_cfg.stat()
+            if st_cfg.st_size<=usb_settings.MAX_RECORD_BYTES:
+                raw_cfg=reg_cfg.read_bytes()
+                if raw_cfg.startswith(b'XZ_MODS_SETTINGS 1\n'):
+                    cfg_rev,cfg_sig=_byte_revision(reg_cfg,raw_cfg,st_cfg)
+                    add(reg_cfg,'settings',cfg_rev,cfg_sig)
     # Profile branding can include a DJ's only copy of a logo. It belongs to the DJ.
     return bool(loader.get('exists') and not known)
 
 
 def _uninstall_games(volume,add):
     marker=_safe_path(volume/'VJTOOLS/games-enabled')
-    if marker.exists() and _regular(marker).stat().st_size<=8 and marker.read_bytes().strip() in (b'',b'1'):
-        add(marker,'games')
+    if marker.exists():
+        reg_marker=_regular(marker)
+        st_marker=reg_marker.stat()
+        if st_marker.st_size<=8:
+            raw_marker=reg_marker.read_bytes()
+            if raw_marker.strip() in (b'',b'1'):
+                m_rev,m_sig=_byte_revision(reg_marker,raw_marker,st_marker)
+                add(reg_marker,'games',m_rev,m_sig)
     for game,record in games.CATALOG.items():
         folder=_safe_path(volume/'VJTOOLS/Games'/record['directory'])
         card=_safe_path(folder/'game.json')
-        if not card.exists() or _regular(card).stat().st_size>16384:continue
+        if not card.exists():continue
+        reg_card=_regular(card)
+        st_card=reg_card.stat()
+        if st_card.st_size>16384:continue
+        raw_card=reg_card.read_bytes()
         try:
-            info=json.loads(card.read_bytes())
+            info=json.loads(raw_card)
         except ValueError:
             continue
         if not isinstance(info,dict) or info.get('format')!='xz-game/1' or info.get('game')!=game:continue
@@ -387,43 +445,61 @@ def _uninstall_games(volume,add):
             expected=files.get(name)
             if not isinstance(expected,str) or not re.fullmatch('[a-f0-9]{64}',expected):continue
             path=folder/name
-            rev=revision(path)
-            if rev.get('sha256')==expected:add(path,'games',rev)
-        add(card,'games')
+            rev,sig=_removal_revision_with_stat(path)
+            if rev.get('sha256')==expected:add(path,'games',rev,sig)
+        c_rev,c_sig=_byte_revision(reg_card,raw_card,st_card)
+        add(reg_card,'games',c_rev,c_sig)
 
 
 def _owned_stem_files(folder):
     """Only the writer's canonical bundle and named sidecars can be removed."""
     from . import overcue_writer as oc
     if not oc.owned_by_xz_mods(folder.parent,folder.name):return []
-    card=folder/'overcue-manifest.json'
-    doc=oc._parse_json(oc._read_bytes(card,'manifest'),'manifest')
+    card=_safe_path(folder/'overcue-manifest.json')
+    reg_card=_regular(card)
+    st_card=reg_card.stat()
+    raw_card=oc._read_bytes(reg_card,'manifest')
+    doc=oc._parse_json(raw_card,'manifest')
     runtime=doc.get('runtime')
     roles=doc.get('roles')
     if not isinstance(runtime,dict) or not isinstance(roles,dict):return []
     frames=runtime.get('frames')
     rate=runtime.get('sample_rate',oc.UNLABELLED_RATE)
     if type(frames) is not int or not 0<frames<=oc.MAX_FRAMES or type(rate) is not int or rate not in oc.PROFILES:return []
-    if doc.get('schema')!=oc.PROFILES[rate]['manifest_schema']:return []
+    profile=oc.PROFILES[rate]
+    if doc.get('schema')!=profile['manifest_schema']:return []
+    allowed_magics=(profile['magic'],b'OVPGZ001') if rate==oc.UNLABELLED_RATE else (profile['magic'],)
     pcm={}
+    tables={}
     files=[]
+    seen_magic=None
     for role in oc.ROLES:
         meta=roles.get(role)
         name=oc.role_file(role)
         if not isinstance(meta,dict) or meta.get('file')!=name or meta.get('bytes')!=frames*4:return []
-        digest=meta.get('sha256')
-        if not isinstance(digest,str) or not re.fullmatch('[0-9a-f]{64}',digest):return []
-        pcm[role]=digest
+        digest_hex=meta.get('sha256')
+        table_digest=meta.get('page_table_sha256')
+        if (not isinstance(digest_hex,str) or not re.fullmatch('[0-9a-f]{64}',digest_hex)
+                or not isinstance(table_digest,str) or not re.fullmatch('[0-9a-f]{64}',table_digest)):
+            return []
+        pcm[role]=digest_hex
+        tables[role]=table_digest
         path=_safe_path(folder/name)
         if not path.exists():continue  # Allow a retry after a partially completed removal.
         with _regular(path).open('rb') as stream:
             pages=-(-(frames*4)//oc.PAGE_BYTES)
             table=stream.read(24+pages*48)
-        if (table[:8] not in (oc.PROFILES[rate]['magic'],b'OVPGZ001')
-                or len(table)!=24+pages*48 or hashlib.sha256(table).hexdigest()!=meta.get('page_table_sha256')):
+        magic=table[:8]
+        if (magic not in allowed_magics or (seen_magic is not None and magic!=seen_magic)
+                or len(table)!=24+pages*48 or hashlib.sha256(table).hexdigest()!=table_digest):
             return []
-        files.append(path)
-    if oc.bundle_name(pcm)!=folder.name:return []
+        seen_magic=magic
+        files.append((path,None,None))
+    valid_names={oc.flac_bundle_name(profile['page_codec'],pcm,tables)}
+    if rate==oc.UNLABELLED_RATE:valid_names.add(oc.bundle_name(pcm))
+    if seen_magic==b'OVPGZ001':valid_names={oc.bundle_name(pcm)}
+    elif seen_magic is not None:valid_names={oc.flac_bundle_name(profile['page_codec'],pcm,tables)}
+    if folder.name not in valid_names:return []
     for name in oc.WAVEFORM_FILES:
         path=_safe_path(folder/name)
         if not path.exists():continue
@@ -431,8 +507,9 @@ def _owned_stem_files(folder):
             oc.check_waveform(path,frames,rate)
         except ValueError:
             continue
-        files.append(path)
-    return [*files,card]
+        files.append((path,None,None))
+    card_rev,card_sig=_byte_revision(reg_card,raw_card,st_card)
+    return [*files,(reg_card,card_rev,card_sig)]
 
 
 def _stem_index_change(volume,bundles):
@@ -482,7 +559,9 @@ def _uninstall_stems(volume,add,job):
         files=_owned_stem_files(folder)
         if files:
             bundles.add(folder.name)
-            for path in files:add(path,'stems')
+            for item in files:
+                if isinstance(item,tuple):add(item[0],'stems',item[1],item[2])
+                else:add(item,'stems')
     if not bundles:return None
     change,new=_stem_index_change(volume,bundles)
     if change and new is None:
@@ -531,24 +610,30 @@ def _rewrite_stem_index(volume,plan):
         if pending.exists():_regular(pending).unlink()
 
 
-def preview_uninstall_usb(volume,*,include_settings=False,include_games=False,include_stems=False,job=None):
-    """Plan only known XZ Mods files. Discovery never trusts USB-provided paths."""
+def _plan_uninstall_usb(volume,*,include_settings=False,include_games=False,include_stems=False,job=None):
     if any(type(flag) is not bool for flag in (include_settings,include_games,include_stems)):
         raise ValueError('Uninstall options must be booleans')
     volume=_safe_path(volume)
     observed=identity(volume)
     files=[]
     dirs=set()
-    def add(path,category,rev=None):
+    stats={}
+    def add(path,category,rev=None,sig=None):
         if job:
             job.check()
             if len(files)%16==0:job.progress('verify',f'Checking XZ Mods files ({len(files)})')
         path=_regular(path)
         rel=path.relative_to(volume)
-        if path.stat().st_nlink>1:raise ValueError('Linked files cannot be removed: '+str(rel))
-        rev=rev or _removal_revision(path)
+        st=path.stat()
+        if st.st_nlink>1:raise ValueError('Linked files cannot be removed: '+str(rel))
+        if rev is None:
+            rev,sig=_removal_revision_with_stat(path)
+        elif sig is None:
+            sig=_stat_sig(st)
         if not rev['exists']:raise ValueError('A USB file changed. Preview removal again.')
-        files.append({'path':rel.as_posix(),'bytes':rev['bytes'],'sha256':rev['sha256'],'category':category})
+        rel_posix=rel.as_posix()
+        files.append({'path':rel_posix,'bytes':rev['bytes'],'sha256':rev['sha256'],'category':category})
+        stats[rel_posix]=sig
         dirs.update(p.as_posix() for p in rel.parents if p.parts)
     unknown=_uninstall_core(volume,add,include_settings)
     if include_games:_uninstall_games(volume,add)
@@ -559,8 +644,16 @@ def preview_uninstall_usb(volume,*,include_settings=False,include_games=False,in
                'include_stems':include_stems,'files':files,'dirs':sorted(dirs,key=lambda s:(-len(Path(s).parts),s)),
                'index_update':change,'loader_preserved':unknown,'identity':observed}
     plan_sha256=hashlib.sha256(json.dumps(canonical,sort_keys=True,separators=(',',':')).encode()).hexdigest()
-    return {**canonical,'format':_UNINSTALL_FORMAT,'volume':str(volume),
-            'total_bytes':sum(item['bytes'] for item in files),'plan_sha256':plan_sha256,'music_preserved':True}
+    plan={**canonical,'format':_UNINSTALL_FORMAT,'volume':str(volume),
+          'total_bytes':sum(item['bytes'] for item in files),'plan_sha256':plan_sha256,'music_preserved':True}
+    return plan,stats
+
+
+def preview_uninstall_usb(volume,*,include_settings=False,include_games=False,include_stems=False,job=None):
+    """Plan only known XZ Mods files. Discovery never trusts USB-provided paths."""
+    return _plan_uninstall_usb(
+        volume,include_settings=include_settings,include_games=include_games,include_stems=include_stems,job=job
+    )[0]
 
 
 @contextmanager
@@ -587,7 +680,7 @@ def uninstall_usb(volume,expected_identity,expected_plan,job,*,include_settings=
     if any(expected_plan.get(k) is not v for k,v in flags.items()):
         raise ValueError('Uninstall options changed since preview. Reload the removal plan.')
     with _uninstall_lease(volume,expected_identity,include_stems):
-        current=preview_uninstall_usb(volume,**flags,job=job)
+        current,observed_stats=_plan_uninstall_usb(volume,**flags,job=job)
         if (current['plan_sha256']!=expected_plan.get('plan_sha256')
                 or 'files' in expected_plan and current['files']!=expected_plan['files']):
             raise ValueError('USB files changed since preview. Preview removal again before deleting.')
@@ -607,9 +700,13 @@ def uninstall_usb(volume,expected_identity,expected_plan,job,*,include_settings=
             check_target(volume,expected_identity)
             rel=item['path']
             target=_safe_path(volume/rel)
-            expected={'exists':True,'sha256':item['sha256'],'bytes':item['bytes']}
-            if _removal_revision(target)!=expected:raise ValueError('USB file changed. Preview removal again.')
-            _regular(target).unlink()
+            if not target.exists():raise ValueError('USB file changed. Preview removal again.')
+            reg=_regular(target)
+            st=reg.stat()
+            if st.st_nlink>1 or st.st_size!=item['bytes'] or _stat_sig(st)!=observed_stats.get(rel):
+                raise ValueError('USB file changed. Preview removal again.')
+            _DIGEST_CACHE.pop((str(reg),*observed_stats[rel]),None)
+            reg.unlink()
             removed.append(rel)
             freed+=item['bytes']
         for rel_dir in current['dirs']:

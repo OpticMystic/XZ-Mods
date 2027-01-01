@@ -25,6 +25,10 @@ struct xz_stock_dialog_state { unsigned window, usb_hub; uint32_t text_at, count
 int xz_stock_dialog_snapshot(xz_stock_dialog_read read,struct xz_stock_dialog_state *out);
 int xz_stock_dialog_observe(xz_stock_dialog_read read);
 int xz_stock_dialog_active(void);
+/* Monotonic microseconds (runtime.c). xz_stock_dialog_active and xz_stock_counter_ids reuse a thread's last
+   observation while it is younger than XZ_STOCK_DIALOG_HOLD_US (stock_dialog.c); a build without this clock
+   observes on every call. */
+uint64_t xz_stock_dialog_clock_us(void);
 /* Known error bits; out receives current IDs. Failure/unknown IDs return no bits. */
 unsigned xz_stock_counter_ids(uint32_t out[2]);
 /* The firmware's E-8307 hub text a live hub window starts with, as of the last poll, or NULL. No memory reads:
@@ -36,6 +40,16 @@ const char *xz_stock_usb_hub_text(void);
 #define XZ_STOCK_WINDOW_TEXT 64
 #define XZ_STOCK_WINDOW_UNREAD "THE PLAYER SHOWS A WARNING"
 size_t xz_stock_window_text(char out[XZ_STOCK_WINDOW_TEXT]);
+/* 1 for the two windows the player answers a press of MASTER REC with when it cannot record: "REC ERROR" (the file
+   could not be made or written) and "USB FULL" (seen on a unit for a drive that was read-only, 2027-01-01). */
+static inline int xz_stock_window_refuses_rec(const char *text){
+ static const char *const words[]={"REC ERROR","USB FULL"};
+ for(unsigned w=0;text&&w<2;w++)for(const char *at=text;*at;at++){
+  unsigned i=0;while(words[w][i]&&at[i]==words[w][i])i++;
+  if(!words[w][i])return 1;
+ }
+ return 0;
+}
 /* The caution text buffers (NATIVE_STOCK_DIALOG.md): browse sCautionBrowseString, status sCautionStatusString. */
 #define XZ_STOCK_BROWSE_TEXT 0x1ada958u
 #define XZ_STOCK_STATUS_TEXT 0x1ada718u

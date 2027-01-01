@@ -85,8 +85,9 @@ int main(int argc, char **argv) {
  tap(&u,&m,xz_shell_browse_rect(&u,&m,XZ_SHELL_BR_PREVIEW,0));
  bx_tracks(&b,&lib,XZ_SHELL_BROWSE);
 
- /* Deep cursor: near the end, window moved by the runtime. */
+ /* Deep cursor: near the end, window moved by the runtime. BROWSE opens on the rail: a push goes into the list. */
  open_screen(&u,&m,XZ_SHELL_KEY_BROWSE);
+ event(&u,&m,XZ_SHELL_ENCODER_PUSH,0,0,0);
  event(&u,&m,XZ_SHELL_ENCODER_TURN,0,0,140);
  bx_window(&b,&lib,BX_TRACKS-XZ_SHELL_BROWSE_WINDOW);
  shot(&u,&m,"deep");
@@ -97,12 +98,14 @@ int main(int argc, char **argv) {
 
  /* Letter jump while the encoder is held, then a page jump without an index. */
  open_screen(&u,&m,XZ_SHELL_KEY_BROWSE);
+ event(&u,&m,XZ_SHELL_ENCODER_PUSH,0,0,0);
  event(&u,&m,XZ_SHELL_ENCODER_HOLD,0,0,0);
  event(&u,&m,XZ_SHELL_ENCODER_TURN,0,0,12);
  bx_window(&b,&lib,u.stack[1].scroll-11);
  shot(&u,&m,"jump-letter");
  bx_tracks(&b,&lib,XZ_SHELL_BROWSE);b.letters=NULL;b.letter_count=0;
  open_screen(&u,&m,XZ_SHELL_KEY_BROWSE);
+ event(&u,&m,XZ_SHELL_ENCODER_PUSH,0,0,0);
  event(&u,&m,XZ_SHELL_ENCODER_HOLD,0,0,0);
  event(&u,&m,XZ_SHELL_ENCODER_TURN,0,0,3);
  bx_window(&b,&lib,u.stack[1].scroll-11);

@@ -76,7 +76,7 @@ The MODERN play screen with two decks, 3-BAND waveforms and the playing key show
 2 @ 178,315 QUANTIZE lamp | Red while QUANTIZE is on, with its beat value. Hide it in LAMPS AND TITLES.
 3 @ 70,105 Playing key | The key the track plays in now. ORIGINAL below it is the key it was analysed in.
 4 @ 690,60 Scrolling waveform | Coloured by WAVEFORM COLOURS.
-5 @ 713,34 STEMS and MODS | STEMS steps the stem buttons through their places, or shows and hides them in 4 DECKS. MODS opens the MODS menu.
+5 @ 713,34 STEMS and MODS | STEMS steps the stem buttons through their places. MODS opens the MODS menu.
 ```
 
 ## Classic themes {classic}
@@ -244,7 +244,7 @@ The key readout and Key Sync are explained in [The play screen](play-screen) and
 
 ### Key match colours and key before title
 
-**KEY MATCH COLOURS** colours keys green or amber by how well they mix with the master deck, in the track list and on the play screen. Green means the key mixes with the master's key and sits within 25 cents of it. Amber means it would mix, but it is detuned by more than 25 cents. **KEY BEFORE TITLE** puts the key in front of each title in the track list. See [Browsing and loading](browse).
+**KEY MATCH COLOURS** colours keys green or amber by how well they mix with the master deck, in the track list and on the play screen. Green means the key mixes with the master's key and sits within 25 cents of it. Amber means it would mix, but it is detuned by more than 25 cents. In MODERN the whole row of a green track is lit: see [Tracks that mix with the master deck](browse#tracks-that-mix-with-the-master-deck). **KEY BEFORE TITLE** puts the key in front of each title in the track list. See [Browsing and loading](browse).
 
 ## Deck colours
 

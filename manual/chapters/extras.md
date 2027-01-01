@@ -221,6 +221,26 @@ An active foreground USB app (`XZ_SDK_APPLICATION`) can also drive the player's 
 
 The player's own recorder (MASTER REC) works with XZ Mods. While it records, a red dot and the recording time show at the top of the screen; see [The REC mark](play-screen#the-rec-mark).
 
+The player starts a new file by itself after three hours of recording, without a gap: a long set is in `REC001.WAV`, `REC002.WAV` and so on.
+
+### A stick that is too slow
+
+The player holds 22 seconds of audio for the stick. When one write to the stick takes longer than that, audio is lost at that place in the recording, and the player alone says nothing. XZ Mods shows **RECORDING: USB STICK TOO SLOW** when it happens. The recording goes on; that place in it is damaged. Use a faster stick for the next one.
+
+### A drive that is read-only
+
+The player records to the USB in USB 2. When it has stopped writing to that drive, REC does not start, and the player's own window says only **REC ERROR** or **USB FULL**. XZ Mods says **USB2 IS READ-ONLY: CANNOT RECORD, CHECK IT ON A COMPUTER** when the drive turns read-only and each time you press REC. See [A USB that became read-only](troubleshooting#a-usb-that-became-read-only).
+
+### A recording that was cut off
+
+While it records, the player keeps the audio in a file called `RECTMP.WAV` and gives it its name (`REC003.WAV`) only when the recording stops. When the power goes or the player restarts during a recording, `RECTMP.WAV` stays on the stick with the set so far, and the player alone would erase it the next time REC is pressed.
+
+XZ Mods keeps it. When you press REC again, the cut-off recording is first saved as `RECOVERED01.WAV` (then `RECOVERED02.WAV`, and so on) in the same folder, and the screen says **RECOVERED01.WAV SAVED**. Then the new recording begins as usual.
+
+- The last seconds before the cut can be missing: what had not yet reached the stick is lost. XZ Mods has the stick store the recording about every ten seconds while it records (every thirty on a stick that is slow at it), up to three seconds later while a deck waits for its stems after a jump. At worst the last 15 seconds are missing, on a slow stick about 35; the player alone leaves up to about half a minute open on any stick.
+- A recovered recording has no tracklist.
+- If the stick was pulled out during a recording, put it back before you record again; the same happens.
+
 ### Recording tracklist {experimental}
 
 With **RECORDING TRACKLIST** on (MODS > **PLAY**, off by default), XZ Mods writes a list of the tracks you played beside each recording. When a recording ends, a text file with the same name as the recording appears next to it, for example `REC003.TXT` beside `REC003.WAV`. It lists each track that was on air, with its title, artist and the time in the recording where it came in. A cue sheet (`REC003.CUE`) comes with it, so a player or editor can jump from track to track.

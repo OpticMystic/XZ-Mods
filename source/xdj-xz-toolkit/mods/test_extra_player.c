@@ -47,7 +47,8 @@ static struct {
  int capture[2]; uint32_t captured_frames[2]; float captured[2][XZ_USB_BLOCK_FRAMES*2];
 } f;
 /* ui/layered_wave_source.c links the stem loader; the players read no stems. */
-int xz_oc_bundle(const char *source, char *folder, size_t capacity) { (void)source; (void)folder; (void)capacity; return -1; }
+struct xz_oc_open_options;
+int xz_oc_bundle_with(const char *source, char *folder, size_t capacity, const struct xz_oc_open_options *options) { (void)options; (void)source; (void)folder; (void)capacity; return -1; }
 static uint32_t now_ms(void);
 static uint32_t clock_ms = 1000;
 static int threaded_clock;
@@ -217,6 +218,11 @@ static int resolve(int source, uint32_t id, struct xz_extra_track *out) {
   snprintf(out->title, sizeof out->title, "AIFF");
   out->track_bpm_x100 = 12000;
   return 0;
+ case 5: case 6: case 7: case 8: {
+  static const char *const names[] = {"aac", "alac", "he-aac", "protected"};
+  snprintf(out->path, sizeof out->path, "%s/%s.m4a", fixtures, names[id - 5]);
+  snprintf(out->title, sizeof out->title, "M4A");
+  return 0; }
  default: return -1;
  }
 }
@@ -254,6 +260,15 @@ static void pcp2(struct buf *b, uint32_t hot, uint8_t type, uint32_t ms, uint32_
  u32(b, 4); u16(b, 'A'); u16(b, 0);
  u8(b, rgb ? 1 : 0); u8(b, (uint8_t)(rgb >> 16)); u8(b, (uint8_t)(rgb >> 8)); u8(b, (uint8_t)rgb);
  pad_to(b, b->n + 4);
+ close_section(b, e);
+}
+/* The same with a name of its own, text in ASCII. */
+static void pcp2_named(struct buf *b, uint32_t hot, uint8_t type, uint32_t ms, uint32_t clen, const char *text) {
+ uint32_t e = open_section(b, "PCP2", 16);
+ u32(b, hot); u8(b, type); u8(b, 0); u16(b, 0); u32(b, ms); u32(b, 0xffffffffu);
+ u8(b, 0); pad_to(b, e + 40);
+ u32(b, clen); for (const char *c = text; *c; c++) u16(b, (uint16_t)(uint8_t)*c);
+ u16(b, 0); pad_to(b, b->n + 4);
  close_section(b, e);
 }
 static void write_file(const char *name, const struct buf *b) {
@@ -307,6 +322,34 @@ static void test_parsers(void) {
  close_section(&plain, list); file_end(&plain);
  assert(xz_anlz_hot_cues(plain.b, plain.n, hot) == 2);
  assert(hot[2].rgb == XZ_ANLZ_CUE_RGB && hot[3].rgb == XZ_ANLZ_LOOP_RGB);
+ /* Names (shell_analysis.h): by pad, from the hot cue list only; the DAT and a file without the list have none. */
+ struct xz_shell_hot_name names[XZ_SHELL_HOT_CUES];
+ assert(xz_shana_hot_names_buf(ext.b, ext.n, names) == 2 && names[0].ms == 300 && !strcmp(names[0].text, "A") &&
+        names[7].ms == 1500 && !strcmp(names[7].text, "A") && !names[1].text[0]);
+ assert(xz_shana_hot_names_buf(dat.b, dat.n, names) == -1 && !names[0].text[0] && xz_shana_hot_names_buf(two.b, two.n, names) == -1);
+ static struct buf named; file_start(&named);
+ uint32_t mem = open_section(&named, "PCO2", 20);
+ u32(&named, 0); u16(&named, 1); u16(&named, 0);
+ pcp2_named(&named, 0, 1, 900, 12, "Mem 1"); close_section(&named, mem);
+ mem = open_section(&named, "PCO2", 20);
+ u32(&named, 1); u16(&named, 5); u16(&named, 0);
+ pcp2_named(&named, 2, 1, 700, 14, "VOCAL "); pcp2_named(&named, 3, 2, 800, 14, "DROP 2");
+ pcp2_named(&named, 2, 1, 750, 14, "SECOND");      /* a pad's first entry counts, as its cue does */
+ pcp2_named(&named, 9, 1, 760, 14, "NO PAD"); pcp2_named(&named, 4, 7, 770, 14, "NOTYPE");
+ pcp2_named(&named, 5, 1, 780, 0, ""); pcp2_named(&named, 6, 1, 790, 60000, "LENGTH");
+ close_section(&named, mem); file_end(&named);
+ assert(xz_shana_hot_names_buf(named.b, named.n, names) == 2);
+ assert(names[1].ms == 700 && !strcmp(names[1].text, "VOCAL ") && !strcmp(names[2].text, "DROP 2") && !names[3].text[0] &&
+        names[4].ms == 780 && !names[4].text[0] && !names[5].text[0]);
+ for (uint32_t cut = 0; cut <= named.n; ++cut) {   /* every cut of the file, in a block of its own for ASan */
+  uint8_t *part = malloc(cut ? cut : 1); assert(part); memcpy(part, named.b, cut);
+  int got = xz_shana_hot_names_buf(part, cut, names); assert(got >= -1 && got <= 2); free(part);
+ }
+ for (uint32_t at = 0; at + 4 <= named.n; at += 2) {   /* and every size and count broken */
+  struct buf wild = named; set32(&wild, at, 0xffffffffu); (void)xz_shana_hot_names_buf(wild.b, wild.n, names);
+  set32(&wild, at, 0); (void)xz_shana_hot_names_buf(wild.b, wild.n, names);
+ }
+ assert(xz_shana_hot_names_buf(NULL, 100, names) == -1 && xz_shana_hot_names_buf(named.b, named.n, NULL) == -1);
  struct xz_extra_beat *grid; uint32_t count; int32_t bpm;
  assert(!xz_anlz_beat_grid(dat.b, dat.n, &grid, &count, &bpm));
  assert(count == 4 && bpm == 12000 && grid[0].ms == 100 && grid[0].beat_in_bar == 1 && grid[3].ms == 1600 && grid[3].beat_in_bar == 4);
@@ -392,6 +435,7 @@ static void test_players(void) {
  assert(a->track_bpm_x100 == 12000 && a->bpm_x100 == 12000 && a->tempo_x100 == 0 && a->master == 0 && !a->loop.active);
  assert(a->hot_cue[0].set && a->hot_cue[0].ms == 300 && a->hot_cue[0].rgb == 0x305aff && a->hot_cue[7].set && a->hot_cue[7].ms == 1500);
  assert(!a->hot_cue[1].set);
+ assert(!strcmp(a->hot_comment[0], "A") && !strcmp(a->hot_comment[7], "A") && !a->hot_comment[1][0]);
  {
   struct xz_extra_decks held={0};struct xz_extra_analysis_hold hold={0};assert(xz_xp_read_held(p,&held,&hold));
   const struct xz_extra_deck *h=&held.deck[0];
@@ -461,6 +505,7 @@ static void test_players(void) {
  before = flushes(0);
  assert(input(pad)); step();
  assert(view.deck[0].hot_cue[1].set && view.deck[0].hot_cue[1].ms == (int32_t)(heard * 1000 / 44100));
+ assert(!view.deck[0].hot_comment[1][0]);   /* a cue the DJ just set has no name */
  assert(flushes(0) == before && debug(0).state == XZ_XP_PLAYING);
  press(0, XZ_EXTRA_IN_PLAY);
  pad.hot_cue = 0; before = flushes(0);
@@ -802,6 +847,11 @@ static void test_controls(void) {
  assert(debug(0).loop_active && debug(0).loop_out - in == ms_frames(0, 500) && view.deck[0].slip_active);
  advance(800);
  assert(debug(0).position >= in && debug(0).position < debug(0).loop_out);
+ {/* the background, for the jog display: 800 ms on, past the loop's end */
+  int32_t from=(int32_t)(in*1000/ms_frames(0,1000));
+  assert(view.deck[0].slip_ms > from + 700 && view.deck[0].slip_ms < from + 1000 && view.deck[0].slip_ms > view.deck[0].loop.out_ms);
+  /* Stamped when it was true, so a frame drawn later moves the ghost on by the time between. */
+  assert(view.deck[0].slip_at_ms && clock_ms - view.deck[0].slip_at_ms <= 50u);}
  pad_key(0, 4, 0);
  assert(!debug(0).loop_active && !view.deck[0].slip_active && view.deck[0].active_pad == -1);
  assert(debug(0).position > in + ms_frames(0, 700) && debug(0).position < in + ms_frames(0, 1000));
@@ -1692,7 +1742,8 @@ static void test_stock_parity_b(void){
  search.hot_cue=0;search.pressed=1;assert(input(search));step();
  uint64_t from=completed_tag(0);advance(200);
  assert(completed_tag(0)>from+ms_frames(0,500));                 /* ~4x for 200 ms */
- search.pressed=0;assert(input(search));step();
+ assert(view.deck[0].scan_x10==40);                              /* for the jog display's needle */
+ search.pressed=0;assert(input(search));step();assert(!view.deck[0].scan_x10);
  from=completed_tag(0);advance(200);
  assert(completed_tag(0)<from+ms_frames(0,300)&&completed_tag(0)>from+ms_frames(0,100)); /* back to 1x */
  search.hot_cue=1;search.pressed=1;assert(input(search));step();
@@ -1876,6 +1927,30 @@ static void test_super_fast_track_search(void){
  /* Back on the loaded row: nothing to load. */
  next.pressed=0;assert(input(next));step();assert(!strcmp(view.deck[0].title,"Track B"));
  advance(XZ_XP_TRACK_SEARCH_SETTLE_MS+20);assert(!strcmp(view.deck[0].title,"Track B"));
+ xz_xp_destroy(p);p=NULL;assert(!xz_extra_order_live());
+ /* VINYL mode (the hardware default) + playing + LOAD LOCK + top-platter spin: platter touch during TRACK SEARCH
+    never enters XZ_XP_SCRATCHING (stock Player::touchJog 0x6bef0), and TRACK SEARCH ignores LOAD LOCK (stock 0x4b1). */
+ struct xz_xp_env vinyl_env=env;vinyl_env.start_in_vinyl=1;
+ p=xz_xp_create(&vinyl_env);assert(p);fake_route(522);step();xz_xp_set_load_lock(p,1);
+ order=xz_extra_order_create(1,42,ids,kinds,5,1);assert(order);
+ e.load.route_epoch=522;e.load.order=order;e.load.order_index=0;e.load.track_id=1;
+ assert(input(e));xz_extra_order_release(order);step();
+ press(0,XZ_EXTRA_IN_AUTO_CUE); /* AUTO CUE off: a playing deck continues playing the new track */
+ press(0,XZ_EXTRA_IN_PLAY);assert(debug(0).state==XZ_XP_PLAYING);
+ struct xz_extra_deck_event prev=event(0,XZ_EXTRA_IN_TRACK_PREV,1);
+ assert(input(prev));step();
+ struct xz_extra_deck_event touch=event(0,XZ_EXTRA_IN_JOG_TOUCH,1);
+ assert(input(touch));step();assert(debug(0).state==XZ_XP_PLAYING); /* platter touch during TRACK SEARCH does not scratch */
+ jog(0,2*(int32_t)XZ_XP_TRACK_SEARCH_STEP_TICKS);step();
+ assert(!strcmp(view.notice,"TRACK 3 OF 5"));
+ touch.pressed=0;assert(input(touch));prev.pressed=0;assert(input(prev));step();
+ assert(!strcmp(view.deck[0].title,"AIFF")&&debug(0).state==XZ_XP_PLAYING);
+ /* Platter touched BEFORE TRACK SEARCH is pressed: pressing TRACK SEARCH releases scratch and jog steps tracks. */
+ touch.pressed=1;assert(input(touch));step();assert(debug(0).state==XZ_XP_SCRATCHING);
+ prev.pressed=1;assert(input(prev));step();assert(debug(0).state==XZ_XP_PLAYING);
+ jog(0,-(int32_t)XZ_XP_TRACK_SEARCH_STEP_TICKS);step();assert(!strcmp(view.notice,"TRACK 2 OF 5"));
+ prev.pressed=0;assert(input(prev));touch.pressed=0;assert(input(touch));step();
+ assert(!strcmp(view.deck[0].title,"Track B")&&debug(0).state==XZ_XP_PLAYING);
  xz_xp_destroy(p);p=NULL;assert(!xz_extra_order_live());
  /* No saved order: held + jog says so and moves nothing. */
  p=xz_xp_create(&env);assert(p);fake_route(521);step();load(0,1);
@@ -2220,6 +2295,25 @@ static void test_auto_cue_level(void){
  assert(none==-1&&"AUTO_CUE_LEVEL_NONE");
  printf("PASS AUTO CUE LEVEL: -78/-60 dB at %lld, -48/-36 dB at %lld frames, -6 dB none\n",(long long)at60,(long long)at48);
 }
+/* An AAC-LC M4A loads, plays, seeks and starts again on both decks at once; the M4A types the reader does not play are
+   refused by name, on LOAD and on the next track, and the deck takes the track after them. */
+static void test_m4a(void){
+ wire_horizon=0;position_interval=position_noise=position_blocked=pump_turn_frames=0;threaded_clock=0;
+ struct xz_xp_env env={{NULL,fake_link,fake_submit,fake_flush,fake_position,fake_transition},now_ms,resolve,master_bpm,NULL,NULL,0,0};
+ p=xz_xp_create(&env);assert(p);fake_route(1);step();master=0;
+ for(int d=0;d<2;d++){load(d,5);assert(debug(d).state==XZ_XP_CUED&&debug(d).source_rate==44100&&view.deck[d].loaded);
+  assert(view.deck[d].total_ms==55296*1000/44100);press(d,XZ_EXTRA_IN_PLAY);}
+ advance(500);assert(debug(0).state==XZ_XP_PLAYING&&debug(1).state==XZ_XP_PLAYING);
+ seek(0,100);advance(200);seek(1,700);advance(100);seek(0,0);advance(100);
+ assert(debug(0).state==XZ_XP_PLAYING&&debug(1).state==XZ_XP_PLAYING);
+ press(0,XZ_EXTRA_IN_PLAY);press(1,XZ_EXTRA_IN_PLAY);advance(30);
+ static const char *const said[]={"ALAC NOT SUPPORTED ON DECK 3/4","HE-AAC NOT SUPPORTED ON DECK 3/4","AAC TYPE NOT SUPPORTED ON DECK 3/4"};
+ for(uint32_t i=0;i<3;i++){uint32_t seq=view.notice_seq;load(0,6+i);expect_notice(said[i],&seq);
+  assert(debug(0).state==XZ_XP_ERROR&&!view.deck[0].loaded);}
+ load(0,5);assert(debug(0).state==XZ_XP_CUED);
+ xz_xp_destroy(p);p=NULL;
+ puts("PASS M4A: AAC-LC loads, plays and seeks on both decks; ALAC, HE-AAC and protected files are refused by name");
+}
 /* decks34 stream (fb1125/decks34): stock-parity fixes of decks 3/4 that show on the 2 s fixture. Track 1: beats at
    100/600/1100/1600 ms. The measurements with numbers are fb1125/decks34/host/probe34.c. */
 static int32_t heard34(void){xz_xp_read(p,&view);return view.deck[0].elapsed_ms;}
@@ -2304,8 +2398,21 @@ static void test_decks34(void){
  assert(!view.deck[0].sync.requested&&view.deck[0].tempo_reset&&view.deck[0].tempo_x100==0&&fabs(debug(0).speed-1)<1e-9);
  press(0,XZ_EXTRA_IN_TEMPO_RESET);assert(!view.deck[0].tempo_reset);
  master=0;press(0,XZ_EXTRA_IN_PLAY);
+ /* D6: synced far beyond the slider's range (120 BPM to 139.2: +16 % at +-10), SYNC off, TEMPO RESET on and off: the slider
+    stands at +2 % of +-10, and that is the tempo at every range (stock). It was +16 %, and +160 % at WIDE. */
+ load(0,1);press(0,XZ_EXTRA_IN_PLAY);while(view.deck[0].tempo_range!=10)press(0,XZ_EXTRA_IN_TEMPO_RANGE);
+ {struct xz_extra_deck_event slider=event(0,XZ_EXTRA_IN_TEMPO,1);slider.tempo_position=XZ_EXTRA_TEMPO_SPAN/5;assert(input(slider));step();}
+ advance(20);assert(view.deck[0].tempo_x100==200);
+ master=13920;press(0,XZ_EXTRA_IN_SYNC);advance(30);assert(view.deck[0].sync.requested&&view.deck[0].tempo_x100==1600);
+ press(0,XZ_EXTRA_IN_SYNC);advance(20);assert(!view.deck[0].sync.requested&&view.deck[0].tempo_x100==1600);
+ press(0,XZ_EXTRA_IN_TEMPO_RESET);advance(20);assert(view.deck[0].tempo_x100==0);
+ press(0,XZ_EXTRA_IN_TEMPO_RESET);advance(20);assert(view.deck[0].tempo_x100==200);
+ press(0,XZ_EXTRA_IN_TEMPO_RANGE);advance(20);assert(view.deck[0].tempo_range==16&&view.deck[0].tempo_x100==320);
+ press(0,XZ_EXTRA_IN_TEMPO_RANGE);advance(20);assert(view.deck[0].tempo_range==100&&view.deck[0].tempo_x100==2000&&fabs(debug(0).speed-1.2)<1e-9);
+ while(view.deck[0].tempo_range!=10)press(0,XZ_EXTRA_IN_TEMPO_RANGE);
+ master=0;press(0,XZ_EXTRA_IN_PLAY);
  xz_xp_destroy(p);p=NULL;
- puts("PASS decks34: RELOOP with SLIP; REV on the beat with QUANTIZE; 4/8BEAT in a paused loop; slip scratch; needle under a held platter; reload after SYNC off; loop hot cue on the beat; TEMPO RESET under SYNC");
+ puts("PASS decks34: RELOOP with SLIP; REV on the beat with QUANTIZE; 4/8BEAT in a paused loop; slip scratch; needle under a held platter; reload after SYNC off; loop hot cue on the beat; TEMPO RESET under SYNC, and after a tempo beyond the slider");
 }
 
 int main(int argc, char **argv) {
@@ -2352,6 +2459,7 @@ int main(int argc, char **argv) {
  test_auto_play();
  test_hot_cue_auto_load();
  test_auto_cue_level();
+ test_m4a();
  test_completed_rate();
  test_mods_cue();
  test_decks34();

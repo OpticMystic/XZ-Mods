@@ -19,7 +19,7 @@
 #define XZ_LOWZONE_CEILING 0x26000000u
 #define XZ_LOWZONE_STEP 0x00100000u
 /* Stem stores stay below this line. The 112 MiB above it are for what a deck needs first: the RAM copies of the
- * loaded tracks (about 12 MiB each for compressed files, 128 MiB at most together) and the stream buffers. */
+ * tracks of DECKS 1/2 (up to 64 MiB each; those of DECKS 3/4 are not mapped, ram/file.c) and the stream buffers. */
 #define XZ_LOWZONE_STORE_CEILING (XZ_LOWZONE_CEILING - 0x07000000u)
 static inline int xz_lowzone_contains(const void *address) {
     return (uintptr_t)address >= XZ_LOWZONE_FLOOR && (uintptr_t)address < XZ_LOWZONE_CEILING;
@@ -66,22 +66,35 @@ static inline void *xz_lowzone_mmap_low(size_t bytes, int protection, int flags,
  * track, 22000 for a stem set. MODS workers run at idle or normal priority, so the scheduler can take the
  * processor away while one holds that lock. Every thread that then faults a page or maps memory waits behind
  * it: the display thread and both DECK 3/4 players stalled together for about 300 ms (a display hitch and a
- * quarter-second dropout). These helpers work in 2 MiB pieces and run each piece at the lowest real-time
- * priority, so a piece takes a few milliseconds and the worker is not parked by normal-priority work while it
- * holds the lock. It sleeps between pieces and returns to its own priority at the end. */
+ * quarter-second dropout). These helpers work in pieces of 512 KiB, a millisecond or less each, sleep between
+ * them, and nothing takes the processor away during one: until 2026-12-29 they ran at the lowest real-time priority,
+ * on core 0 behind the threads of the mixer, the jogs and the user interface, and stock's audio thread, at the
+ * first use of new memory, waited 38 ms for one. So a piece runs above all of those (FIFO 98; only the audio
+ * thread has 99) on core 1, which has the display and no audio. The worker returns to its own place at the end. */
 #if defined(__arm__) && defined(__linux__)
 #include <sched.h>
+#include <sys/syscall.h>
 #include <time.h>
-#define XZ_LOWZONE_PIECE 0x00200000u
-struct xz_lowzone_prompt { int policy, raised; struct sched_param parameter; };
+#include <unistd.h>
+#define XZ_LOWZONE_PIECE 0x00080000u
+#define XZ_LOWZONE_PRIORITY 98
+struct xz_lowzone_prompt { int policy, raised, moved; unsigned long cores; struct sched_param parameter; };
 static inline void xz_lowzone_prompt_begin(struct xz_lowzone_prompt *p) {
-    p->raised = 0;
+    const unsigned long display = 1ul << 1;
+    p->raised = p->moved = 0;
     p->policy = sched_getscheduler(0);
     if (p->policy < 0 || p->policy == SCHED_FIFO || p->policy == SCHED_RR || sched_getparam(0, &p->parameter)) return;
-    struct sched_param lowest = {.sched_priority = 1};
-    p->raised = !sched_setscheduler(0, SCHED_FIFO, &lowest);
+    /* Urgent before it goes to the display's core, and until it has left: with its own priority there the worker gets no
+     * turn for 100 to 250 ms (xz_thread.c), and so cannot make the next call. */
+    struct sched_param prompt = {.sched_priority = XZ_LOWZONE_PRIORITY}, lowest = {.sched_priority = 1};
+    const int known = syscall(SYS_sched_getaffinity, 0, sizeof p->cores, &p->cores) > 0;
+    p->raised = !sched_setscheduler(0, SCHED_FIFO, &prompt);
+    p->moved = p->raised && known && !syscall(SYS_sched_setaffinity, 0, sizeof display, &display);
+    /* No work on another core at that priority: core 3 has the audio, core 2 DECK 3/4. */
+    if (p->raised && !p->moved) sched_setscheduler(0, SCHED_FIFO, &lowest);
 }
 static inline void xz_lowzone_prompt_end(const struct xz_lowzone_prompt *p) {
+    if (p->moved) syscall(SYS_sched_setaffinity, 0, sizeof p->cores, &p->cores);
     if (p->raised) sched_setscheduler(0, p->policy, &p->parameter);
 }
 static inline void xz_lowzone_rest(void) { struct timespec nap = {0, 500000}; nanosleep(&nap, NULL); }
@@ -116,7 +129,9 @@ static inline void xz_lowzone_release(void *address, size_t bytes) { if (address
 #if defined(__arm__) && defined(__linux__)
 static inline void *xz_lowzone_alloc(size_t bytes) {
     void *map = xz_lowzone_mmap(bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    return map == MAP_FAILED ? NULL : map;
+    if (map == MAP_FAILED) return NULL;
+    if (!xz_lowzone_contains(map)) { munmap(map, bytes); return NULL; }
+    return map;
 }
 static inline void xz_lowzone_free(void *map, size_t bytes) {
     if (map) munmap(map, bytes);

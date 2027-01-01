@@ -249,6 +249,31 @@ def library_tracks(root: str | os.PathLike) -> list[dict]:
              "sample_rate": row["samplingRate"] or 0} for row in rows if row["path"]]
 
 
+def playlists(root: str | os.PathLike) -> list[dict]:
+    """Every playlist with its folder path and its content ids in playlist order (rekordbox_pdb.playlists)."""
+    with open_library(root) as connection:
+        try:
+            nodes = {row["playlist_id"]: row for row in connection.execute(
+                "SELECT playlist_id, name, playlist_id_parent, attribute FROM playlist")}
+            entries = {}
+            for playlist_id, content_id in connection.execute(
+                    "SELECT playlist_id, content_id FROM playlist_content ORDER BY playlist_id, sequenceNo"):
+                entries.setdefault(playlist_id, []).append(content_id)
+        except sqlite3.Error as exc:
+            raise OneLibraryError(DAMAGED.format(exc)) from None
+    result = []
+    for node, row in nodes.items():
+        if row["attribute"] == 1:
+            continue
+        path, seen, parent = [row["name"] or ""], {node}, row["playlist_id_parent"]
+        while parent in nodes and parent not in seen:
+            seen.add(parent)
+            path.insert(0, nodes[parent]["name"] or "")
+            parent = nodes[parent]["playlist_id_parent"]
+        result.append({"id": node, "name": row["name"] or "", "path": "/".join(path), "track_ids": entries.get(node, [])})
+    return sorted(result, key=lambda playlist: playlist["path"].casefold())
+
+
 def track_path(database: bytes, wal: bytes, content_id: int) -> str | None:
     """The file path of one content row, from the file's bytes (as fetched from a unit over the network)."""
     connection = sqlite3.connect(":memory:")

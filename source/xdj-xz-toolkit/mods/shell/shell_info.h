@@ -67,6 +67,10 @@ struct xz_shell_info_model {
 /* Read-only INFO from the confirmed player fields. No catalog identity or writable rating
    is inferred from a title; unavailable metadata retains a clear known bit. */
 void xz_shell_info_player(struct xz_shell_info_track *, const struct xz_shell_deck *);
+/* The same track's row in its stick's library, for what the player does not carry: COMMENT, album, genre, label, file,
+   rating, colour, bitrate, date and the catalog links. What the player reports stays. The caller has checked that the
+   row is this track (its id, on the media it was loaded from). A deck without a track is left alone. */
+void xz_shell_info_library(struct xz_shell_info_track *, const struct xz_shell_info_track *library);
 
 /* Actions this screen adds to enum xz_shell_action_kind (struct xz_shell_action fields):
    INFO_JUMP   deck = the shown track's deck, or -1 for the highlighted track;
@@ -75,6 +79,8 @@ void xz_shell_info_player(struct xz_shell_info_track *, const struct xz_shell_de
                The runtime opens BROWSE at that category filtered to that value.
                The shell follows it with the BROWSE navigation (OPEN, or HAND_OFF
                when BROWSE is unavailable). Needs XZ_SHELL_CAP_BROWSE and the link bit.
+   UNLOAD      deck = 2 or 3; value 1: the second tap on UNLOAD NOW?, id = the deck's load_revision then;
+               value 0: a tap on the dim button. The runtime does it, or says why not.
    SET_RATING  deck as above; id = track_id; value = 0..XZ_SHELL_RATING_MAX.
                Needs rating_writable and a known track id. */
 
@@ -86,6 +92,7 @@ enum xz_shell_info_region {
  XZ_SHELL_INFO_R_TITLE,
  XZ_SHELL_INFO_R_VALUE,     /* index = enum xz_shell_info_field */
  XZ_SHELL_INFO_R_STAR,      /* index 0..XZ_SHELL_RATING_MAX-1 */
+ XZ_SHELL_INFO_R_UNLOAD,    /* the UNLOAD button of decks 3 and 4, at the right end of SOURCE's row */
  XZ_SHELL_INFO_R_STRIP      /* index = deck 0..XZ_SHELL_INFO_DECKS-1, in the two-deck view; a touch shows its tab */
 };
 /* An empty rect for a field the screen does not draw as its own cell. */

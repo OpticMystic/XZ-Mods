@@ -5,12 +5,14 @@
    BROWSE at them. */
 #include "shell_info.h"
 #include "shell_info_chrome.h"
+#include "../ui/l10n.h"
+#include "../extra_decks.h"
 
 enum {
  TAB_X=104, TAB_W=68, TAB_GAP=6,
  LEFT_X=20, ART_Y=54, ART_SIDE=188, LEFT_W=200,
  RATING_Y=248, COLOR_Y=300, SOURCE_Y=344, DATE_Y=388, LEFT_ROW_H=44,
- STAR_W=40, STAR_R=13,
+ STAR_W=40, STAR_R=13, UNLOAD_W=104,
  RIGHT_X=244, RIGHT_W=XZ_SHELL_WIDTH-8-RIGHT_X,
  TITLE_Y=48, TITLE_H=54, ROW_H=46, ARTIST_Y=TITLE_Y+TITLE_H, ALBUM_Y=ARTIST_Y+ROW_H,
  STAT_Y=ALBUM_Y+ROW_H+6, STAT_H=62, STAT_GAP=8, STAT_W=(RIGHT_W-3*STAT_GAP)/4,
@@ -41,6 +43,17 @@ void xz_shell_info_player(struct xz_shell_info_track *t,const struct xz_shell_de
  }
 }
 
+void xz_shell_info_library(struct xz_shell_info_track *t,const struct xz_shell_info_track *l) {
+ if(!t->loaded)return;
+ uint64_t more=l->known&~t->known;
+#define TAKE(f,m) if((more>>XZ_SHELL_I_##f)&1u){t->m=l->m;t->known|=XZ_SHELL_KNOWN(XZ_SHELL_I_##f);}
+ TAKE(TRACK_ID,track_id)TAKE(TITLE,title)TAKE(ARTIST,artist)TAKE(ALBUM,album)TAKE(GENRE,genre)TAKE(LABEL,label)
+ TAKE(KEY,key)TAKE(BPM,bpm_x100)TAKE(DURATION,duration_ms)TAKE(BITRATE,bitrate_kbps)TAKE(RATING,rating)TAKE(COLOR,color)
+ TAKE(COMMENT,comment)TAKE(DATE_ADDED,date_added)TAKE(FILE_NAME,file_name)TAKE(SOURCE,source)
+#undef TAKE
+ t->links=l->links;t->artist_id=l->artist_id;t->album_id=l->album_id;t->genre_id=l->genre_id;t->key_id=l->key_id;
+}
+
 struct xz_shell_rect xz_shell_info_rect(enum xz_shell_info_region r, int i) {
  switch(r){
  case XZ_SHELL_INFO_R_TAB:
@@ -52,6 +65,7 @@ struct xz_shell_rect xz_shell_info_rect(enum xz_shell_info_region r, int i) {
  case XZ_SHELL_INFO_R_STAR:
   if(i<0||i>=XZ_SHELL_RATING_MAX)break;
   return (struct xz_shell_rect){LEFT_X-4+i*STAR_W,RATING_Y+8,STAR_W,LEFT_ROW_H};
+ case XZ_SHELL_INFO_R_UNLOAD:return (struct xz_shell_rect){LEFT_X-4+LEFT_W+8-UNLOAD_W,SOURCE_Y,UNLOAD_W,LEFT_ROW_H};
  case XZ_SHELL_INFO_R_STRIP:
   if(i<0||i>=XZ_SHELL_INFO_DECKS)break;
   return si_strip_rect(NULL,i);
@@ -127,15 +141,43 @@ static int is_link(const struct xz_shell_model *m, const struct xz_shell_info_tr
 static int rating_editable(const struct xz_shell_info_track *t) {
  return t->rating_writable&&has(t,XZ_SHELL_I_RATING)&&has(t,XZ_SHELL_I_TRACK_ID);
 }
-/* Focus order follows reading order down the page. */
+/* ---- UNLOAD: decks 3 and 4 only, stock has none for its own ----
+   Beside SOURCE, on the page that names the track: INFO has to be opened and the deck's tab be up, so no control of a
+   mix is next to it. Two taps as SOURCE's EJECT. */
+static int unload_shown(const struct xz_shell_model *m, int tab) {
+ int d=tab_deck(tab);
+ return d>=XZ_EXTRA_FIRST_DECK&&d<sh_deck_count(m)&&sh_has(&m->deck[d],XZ_SHELL_F_LOADED)&&m->deck[d].loaded;
+}
+static int unload_armed(const struct xz_shell *u, const struct xz_shell_model *m, int deck) {
+ return u->unload.deck==deck+1&&!m->deck[deck].unload&&u->unload.revision==m->deck[deck].load_revision&&
+  m->clock_ms-u->unload.at_ms<(uint32_t)XZ_SHELL_UNLOAD_ARMED_MS;
+}
+static void render_unload(const struct xz_shell *u, const struct xz_shell_model *m, struct xz_canvas c, int deck, int focus) {
+ struct xz_shell_rect r=xz_shell_info_rect(XZ_SHELL_INFO_R_UNLOAD,0);
+ int armed=unload_armed(u,m,deck),ready=!m->deck[deck].unload,y=r.y+(r.h-SH_CAP_SMALL)/2;
+ if(ready)xz_rect(c,r.x,r.y+5,r.w,r.h-10,armed?SH_KEY_AMBER:SH_RAIL);
+ else xz_border(c,r.x,r.y+5,r.w,r.h-10,SH_RAIL);
+ if(focus){xz_border(c,r.x-3,r.y+2,r.w+6,r.h-4,SH_BLUE);xz_border(c,r.x-2,r.y+3,r.w+4,r.h-6,SH_BLUE);}
+ sh_text_center(c,r.x+r.w/2,y,armed?xz_l10n_authored("UNLOAD NOW?"):xz_l10n_authored("UNLOAD"),SH_SMALL,armed?SH_CHROME:ready?SH_WHITE:0x6e6e6e);
+}
+static size_t unload_press(struct xz_shell *u, const struct xz_shell_model *m, int deck, struct xz_shell_action out[XZ_SHELL_ACTIONS]) {
+ int armed=unload_armed(u,m,deck),ready=!m->deck[deck].unload;
+ u->unload.deck=0;
+ if(ready&&!armed){
+  u->unload.deck=deck+1;u->unload.revision=m->deck[deck].load_revision;u->unload.at_ms=m->clock_ms;
+  return 0;
+ }
+ return si_emit(out,0,(struct xz_shell_action){(enum xz_shell_action_kind)XZ_SHELL_ACT_UNLOAD,deck,armed,(int)m->deck[deck].load_revision});
+}
+/* Focus order follows reading order down the page; UNLOAD, where it shows, is the last stop. */
 static const enum xz_shell_info_field focus_order[]={
  XZ_SHELL_I_ARTIST,XZ_SHELL_I_ALBUM,XZ_SHELL_I_KEY,XZ_SHELL_I_BPM,XZ_SHELL_I_GENRE,XZ_SHELL_I_RATING
 };
-enum { FOCUS_MAX=sizeof focus_order/sizeof *focus_order };
+enum { FOCUS_FIELDS=sizeof focus_order/sizeof *focus_order, FOCUS_MAX=FOCUS_FIELDS+1, FOCUS_UNLOAD=XZ_SHELL_INFO_FIELD_COUNT };
 static int focusable(const struct xz_shell_model *m, const struct xz_shell_info_track *t, int state, enum xz_shell_info_field out[FOCUS_MAX]) {
  int n=0;
  if(state==0)return 0;
- for(int i=0;i<FOCUS_MAX;i++){
+ for(int i=0;i<FOCUS_FIELDS;i++){
   enum xz_shell_info_field f=focus_order[i];
   if(f==XZ_SHELL_I_RATING?rating_editable(t):is_link(m,t,f))out[n++]=f;
  }
@@ -148,29 +190,73 @@ static int focused(const struct xz_shell *u, const enum xz_shell_info_field list
 }
 
 /* ---- drawing ---- */
-/* Five-point star with 4x4 supersampled edges. */
-static int in_star(float px, float py, const float vx[10], const float vy[10]) {
- int inside=0;
- for(int i=0,j=9;i<10;j=i++)
-  if((vy[i]>py)!=(vy[j]>py)&&px<(vx[j]-vx[i])*(py-vy[i])/(vy[j]-vy[i])+vx[i])inside=!inside;
- return inside;
+/* Five-point stars with 4x4 supersampled edges, drawn ahead of time: rasterising them on every frame was
+   nearly all of the page's cost (107 to 159 ms of soft float under qemu). '.' is empty, 'A'..'P' is 1..16
+   of 16 samples covered. A mask is centred on its middle column and starts its radius above the centre
+   row. tests/test_smooth_rendering.c rebuilds both from the geometry (inner radius 0.45) and prints the
+   rows to paste here if they differ. */
+static const char star_mask[24][26]={
+ "............B............",
+ "............L............",
+ "...........FPF...........",
+ "...........LPL...........",
+ "..........BPPPB..........",
+ "..........JPPPJ..........",
+ ".........AOPPPOA.........",
+ ".........FPPPPPF.........",
+ ".......ADNPPPPPNDA.......",
+ "EJLLMPPPPPPPPPPPPPPPMLLJE",
+ ".JPPPPPPPPPPPPPPPPPPPPPJ.",
+ "..HPPPPPPPPPPPPPPPPPPPH..",
+ "...FPPPPPPPPPPPPPPPPPF...",
+ "....COPPPPPPPPPPPPPOC....",
+ ".....CMPPPPPPPPPPPMC.....",
+ "......CPPPPPPPPPPPC......",
+ "......FPPPPPPPPPPPF......",
+ "......IPPPPPPPPPPPI......",
+ "......MPPPPPPPPPPPM......",
+ ".....APPPPPOHOPPPPPA.....",
+ ".....EPPPPIA.AIPPPPE.....",
+ ".....IPPLC.....CLPPI.....",
+ ".....LOG.........GOL.....",
+ ".....JA...........AJ....."
+};
+/* The hole of a hollow star, two pixels smaller. */
+static const char star_hole_mask[21][22]={
+ "..........B..........",
+ "..........L..........",
+ ".........FPF.........",
+ ".........LPL.........",
+ "........BPPPB........",
+ "........JPPPJ........",
+ ".......AOPPPOA.......",
+ "...DDDHJPPPPPJHDDD...",
+ "HPPPPPPPPPPPPPPPPPPPH",
+ ".FPPPPPPPPPPPPPPPPPF.",
+ "..COPPPPPPPPPPPPPOC..",
+ "...CMPPPPPPPPPPPMC...",
+ "....AMPPPPPPPPPMA....",
+ ".....EPPPPPPPPPE.....",
+ ".....IPPPPPPPPPI.....",
+ ".....MPPPPPPPPPM.....",
+ "....APPPPOJOPPPPA....",
+ "....DPPPKB.BKPPPD....",
+ "....HPND.....DNPH....",
+ "....LH.........HL....",
+ "....B...........B...."
+};
+_Static_assert(STAR_R==13,"star_mask and star_hole_mask are drawn for a 13 pixel star");
+static void star_plot(struct xz_canvas c, int cx, int top, const char *mask, int rows, int stride, uint32_t color) {
+ int left=cx-(stride-1)/2;
+ for(int y=0;y<rows;y++,mask+=stride)for(int x=0;x<stride-1;x++)
+  if(mask[x]!='.')xz_plot(c,left+x,top+y,color,(mask[x]-'A'+1)*255/16);
 }
-static void star(struct xz_canvas c, int cx, int cy, int r, uint32_t color) {
- float vx[10],vy[10];
- for(int i=0;i<10;i++){
-  float radius=(float)r*(i&1?0.45f:1.0f);
-  vx[i]=(float)cx+0.5f+radius*(float)xz_cos1024(i*36-90)/1024.0f;
-  vy[i]=(float)cy+0.5f+radius*(float)xz_sin1024(i*36-90)/1024.0f;
- }
- for(int y=cy-r-1;y<=cy+r+1;y++)for(int x=cx-r-1;x<=cx+r+1;x++){
-  int hits=0;
-  for(int sy=0;sy<4;sy++)for(int sx=0;sx<4;sx++)hits+=in_star((float)x+(sx+0.5f)/4.0f,(float)y+(sy+0.5f)/4.0f,vx,vy);
-  if(hits)xz_plot(c,x,y,color,hits*255/16);
- }
+static void star(struct xz_canvas c, int cx, int cy, uint32_t color) {
+ star_plot(c,cx,cy-STAR_R,star_mask[0],sizeof star_mask/sizeof *star_mask,sizeof *star_mask,color);
 }
-static void hollow_star(struct xz_canvas c, int cx, int cy, int r, uint32_t color, uint32_t bg) {
- star(c,cx,cy,r,color);
- star(c,cx,cy,r-2,bg);
+static void hollow_star(struct xz_canvas c, int cx, int cy, uint32_t color, uint32_t bg) {
+ star(c,cx,cy,color);
+ star_plot(c,cx,cy-STAR_R+2,star_hole_mask[0],sizeof star_hole_mask/sizeof *star_hole_mask,sizeof *star_hole_mask,bg);
 }
 static void chevron(struct xz_canvas c, int x, int cy, uint32_t color) {
  for(int i=0;i<5;i++)xz_rect(c,x+i,cy-4+i,1,9-2*i,color);
@@ -185,10 +271,7 @@ static void artwork_placeholder(struct xz_canvas c, struct xz_shell_rect r) {
 }
 static void artwork(struct xz_canvas c, const struct xz_shell_info_track *t, struct xz_shell_rect r) {
  if(!has(t,XZ_SHELL_I_ARTWORK)||!t->artwork||t->artwork_side<=0){artwork_placeholder(c,r);return;}
- for(int y=0;y<r.h;y++)for(int x=0;x<r.w;x++){
-  uint16_t p=t->artwork[(size_t)(y*t->artwork_side/r.h)*(size_t)t->artwork_side+(size_t)(x*t->artwork_side/r.w)];
-  xz_rect(c,r.x+x,r.y+y,1,1,xz_theme_rgb888(p));
- }
+ sh_blit_rgb565_scaled(c,t->artwork,t->artwork_side,r.x,r.y,r.w,r.h);
 }
 /* A captioned row: caption top-left, value under it. Links carry a blue rule and a chevron. */
 static void value_row(struct xz_canvas c, struct xz_shell_rect r, const char *caption, const char *value, int known, int link, int focus) {
@@ -263,9 +346,9 @@ static void render_left(struct xz_canvas c, const struct xz_shell_info_track *t,
  for(int i=0;i<XZ_SHELL_RATING_MAX;i++){
   struct xz_shell_rect s=xz_shell_info_rect(XZ_SHELL_INFO_R_STAR,i);
   int cx=s.x+s.w/2,cy=s.y+s.h/2-2;
-  if(!rated)hollow_star(c,cx,cy,STAR_R,SH_RAIL,bg);
-  else if(i<stars)star(c,cx,cy,STAR_R,SH_WHITE);
-  else hollow_star(c,cx,cy,STAR_R,editable||on?SH_DIM:0x6e6e6e,bg);
+  if(!rated)hollow_star(c,cx,cy,SH_RAIL,bg);
+  else if(i<stars)star(c,cx,cy,SH_WHITE);
+  else hollow_star(c,cx,cy,editable||on?SH_DIM:0x6e6e6e,bg);
  }
  /* colour */
  r=xz_shell_info_rect(XZ_SHELL_INFO_R_VALUE,XZ_SHELL_I_COLOR);
@@ -330,6 +413,7 @@ static void info_render(const struct xz_shell *u, const struct xz_shell_model *m
  int count=info_focusable(m,t,state,list,tab),focus=focused(u,list,count);
  artwork(c,t,xz_shell_info_rect(XZ_SHELL_INFO_R_ARTWORK,0));
  render_left(c,t,focus);
+ if(unload_shown(m,tab))render_unload(u,m,c,tab_deck(tab),focus==FOCUS_UNLOAD);
  /* title, up to two lines */
  struct xz_shell_rect r=xz_shell_info_rect(XZ_SHELL_INFO_R_TITLE,0);
  const char *title=text_of(t,XZ_SHELL_I_TITLE,t->title);
@@ -378,6 +462,8 @@ static size_t info_input(struct xz_shell *u, const struct xz_shell_model *m, con
  if(v->cursor<0||v->cursor>count)v->cursor=0;
  switch(e->kind){
  case XZ_SHELL_TOUCH_DOWN:{
+  if(unload_shown(m,tab)&&sh_inside(xz_shell_info_rect(XZ_SHELL_INFO_R_UNLOAD,0),e->x,e->y))return unload_press(u,m,tab_deck(tab),out);
+  u->unload.deck=0;
   int order[TABS_MAX],tabs=tab_order(m,im,order);
   for(int i=0;i<tabs;i++)if(sh_inside(xz_shell_info_rect(XZ_SHELL_INFO_R_TAB,i),e->x,e->y)){v->focus=order[i];v->cursor=0;return 0;}
   for(int d=0;d<sh_deck_count(m);d++)if(sh_inside(si_strip_rect(m,d),e->x,e->y)){v->focus=d+1;v->cursor=0;return 0;}
@@ -394,6 +480,7 @@ static size_t info_input(struct xz_shell *u, const struct xz_shell_model *m, con
   return 0;
  }
  case XZ_SHELL_ENCODER_TURN:{
+  u->unload.deck=0;
   if(!count)return 0;
   int cursor=v->cursor+e->delta;
   v->cursor=cursor<1?1:cursor>count?count:cursor;
@@ -401,11 +488,14 @@ static size_t info_input(struct xz_shell *u, const struct xz_shell_model *m, con
  }
  case XZ_SHELL_ENCODER_PUSH:
   if(v->cursor<1)return 0;
+  if((int)list[v->cursor-1]==FOCUS_UNLOAD)return unload_press(u,m,tab_deck(tab),out);
   return confirm(u,m,t,tab_deck(tab),list[v->cursor-1],-1,out);
  default:return 0;
  }
 }
 static int info_focusable(const struct xz_shell_model *m, const struct xz_shell_info_track *t, int state, enum xz_shell_info_field *list, int tab) {
- return tab>=TAB_LINKED?0:focusable(m,t,state,list);
+ int n=tab>=TAB_LINKED?0:focusable(m,t,state,list);
+ if(state!=0&&unload_shown(m,tab))list[n++]=(enum xz_shell_info_field)FOCUS_UNLOAD;
+ return n;
 }
 const struct sh_screen xz_shell_info_screen={info_render,info_input};

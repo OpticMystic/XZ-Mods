@@ -23,7 +23,7 @@ static struct {
  struct xz_bench_request request,last_request;
  struct xz_bench_reply reply,last_reply;
  struct xz_bench_result completed;
- int cached;dev_t dev;ino_t ino;
+ int cached,local;dev_t dev;ino_t ino;
 } control={.lock=XZ_MUTEX_INITIALIZER,.listener=-1};
 static uint64_t now_ms(void){struct timespec t;if(xz_clock_gettime_compat(CLOCK_MONOTONIC,&t))return 0;return (uint64_t)t.tv_sec*1000u+(unsigned long)t.tv_nsec/1000000u;}
 static int stopping(void){return __atomic_load_n(&control.stop,__ATOMIC_ACQUIRE)!=0;}
@@ -118,7 +118,7 @@ static void cleanup_path(void){
 }
 int xz_bench_control_start(int enabled,uint64_t op_mask){
  if(!enabled)return 0;
- if(control.started){errno=EALREADY;return -1;}
+ if(control.started||control.local){errno=EALREADY;return -1;}
  struct stat st;if(!lstat(XZ_BENCH_SOCKET_PATH,&st)){errno=EEXIST;return -1;}if(errno!=ENOENT)return -1;
  struct sockaddr_un addr;memset(&addr,0,sizeof addr);addr.sun_family=AF_UNIX;
  if(strlen(XZ_BENCH_SOCKET_PATH)>=sizeof addr.sun_path){errno=ENAMETOOLONG;return -1;}
@@ -139,6 +139,39 @@ void xz_bench_control_stop(void){
  __atomic_store_n(&control.stop,1,__ATOMIC_RELEASE);
  /* Lifecycle is serialized and no tick is active here. Never join with queue locked. */
  pthread_join(control.thread,NULL);close(control.listener);control.listener=-1;cleanup_path();control.started=0;
+}
+int xz_bench_control_open_local(uint64_t op_mask){
+ if(control.started||control.local)return -EBUSY;
+ pthread_mutex_lock(&control.lock);
+ control.mask=op_mask;control.phase=EMPTY;control.local=1;
+ __atomic_store_n(&control.stop,0,__ATOMIC_RELEASE);__atomic_store_n(&control.completion,0,__ATOMIC_RELEASE);
+ pthread_mutex_unlock(&control.lock);
+ return 0;
+}
+void xz_bench_control_close_local(void){
+ if(!control.local)return;
+ pthread_mutex_lock(&control.lock);
+ __atomic_store_n(&control.stop,1,__ATOMIC_RELEASE);control.phase=EMPTY;control.local=0;
+ pthread_mutex_unlock(&control.lock);
+}
+int xz_bench_control_submit(const struct xz_bench_request *request,struct xz_bench_result *result,unsigned timeout_ms){
+ if(!control.local||stopping())return -ESHUTDOWN;
+ if(!request||!result||request->op<1||request->op>63||!(control.mask&(1ull<<request->op))||request->deck>4)return -EINVAL;
+ pthread_mutex_lock(&control.lock);
+ control.request=*request;control.deadline=now_ms()+timeout_ms;control.phase=READY;
+ __atomic_store_n(&control.completion,0,__ATOMIC_RELEASE);
+ pthread_mutex_unlock(&control.lock);
+ for(;;){
+  struct timespec pause={0,2000000};nanosleep(&pause,NULL);
+  int rc=1;uint64_t now=now_ms();
+  pthread_mutex_lock(&control.lock);
+  /* As serve(): what has not started is taken back; what runs is bounded and always finishes. */
+  if(control.phase==RUNNING&&__atomic_load_n(&control.completion,__ATOMIC_ACQUIRE)){*result=control.completed;rc=0;}
+  else if(control.phase==FINISHED||(control.phase==READY&&(!now||now>=control.deadline)))rc=-ETIMEDOUT;
+  if(rc<=0)control.phase=EMPTY;
+  pthread_mutex_unlock(&control.lock);
+  if(rc<=0)return rc;
+ }
 }
 int xz_bench_control_tick(xz_bench_callback callback,void *opaque){
  if(!callback||stopping()||pthread_mutex_trylock(&control.lock))return 0;

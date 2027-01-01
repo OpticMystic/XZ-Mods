@@ -1,3 +1,6 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE /* syscall */
+#endif
 #include "../diary/diary.h"
 #pragma weak xz_diary_busy_begin
 #pragma weak xz_diary_busy_end
@@ -8,6 +11,8 @@
 #include <fcntl.h>
 #include <stdlib.h>
 #include <sys/sysinfo.h>
+#include <sys/syscall.h>
+#include <time.h>
 #include <unistd.h>
 #include <string.h>
 static pthread_mutex_t lock = XZ_MUTEX_INITIALIZER;
@@ -73,7 +78,11 @@ static uint64_t droppable_cache(void) {
  * USB is read through it) holds every spare page and MemFree rests near 10 MB for good. Counting only free
  * pages then refused every later RAM track and stem set, and their audio was read from the USB during
  * play. The inactive file list is the clean, cold part of that cache; the reserve below still applies. */
-static uint32_t track_load_at, track_loading_at;
+static uint32_t track_load_at, native_load_at, track_loading_at;
+static uint32_t track_loads; /* DECK 3/4 loads that have the stick now */
+/* The stock decks' loads: counted, so that "no deck is loading any more" ends the window of a load that was seen
+ * loading, and never that of one which has only just begun. */
+static uint32_t native_loads, native_seen, native_done;
 /* Whole seconds since boot are fine for a six-second window, and need no clock call this file lacks. */
 static uint32_t quiet_clock_ms(void) {
     struct sysinfo s;
@@ -82,9 +91,29 @@ static uint32_t quiet_clock_ms(void) {
 void xz_ram_track_load_begin(void) {
     uint32_t now = quiet_clock_ms();
     __atomic_store_n(&track_load_at, now ? now : 1u, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&track_loads, 1, __ATOMIC_RELEASE);
+}
+void xz_ram_track_load_end(void) {
+    uint32_t loads = __atomic_load_n(&track_loads, __ATOMIC_ACQUIRE);
+    while (loads && !__atomic_compare_exchange_n(&track_loads, &loads, loads - 1u, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {}
+}
+void xz_ram_native_load_begin(void) {
+    uint32_t now = quiet_clock_ms();
+    __atomic_store_n(&native_load_at, now ? now : 1u, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&native_loads, 1, __ATOMIC_RELEASE);
+}
+void xz_ram_native_load_opened(void) {
+    uint32_t now = quiet_clock_ms();
+    __atomic_store_n(&native_load_at, now ? now : 1u, __ATOMIC_RELEASE);
+}
+void xz_ram_native_loads_settled(void) {
+    uint32_t load = __atomic_load_n(&native_loads, __ATOMIC_ACQUIRE);
+    if (load && __atomic_load_n(&native_seen, __ATOMIC_ACQUIRE) == load) __atomic_store_n(&native_done, load, __ATOMIC_RELEASE);
 }
 void xz_ram_track_loading_seen(void) {
     uint32_t now = quiet_clock_ms();
+    __atomic_store_n(&native_done, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&native_seen, __atomic_load_n(&native_loads, __ATOMIC_ACQUIRE), __ATOMIC_RELEASE);
     __atomic_store_n(&track_loading_at, now ? now : 1u, __ATOMIC_RELEASE);
 }
 /* Round 6 (2026-11-27): a stems server reading a deck's track from this unit's Link file service holds the USB like a
@@ -116,13 +145,21 @@ static int remote_fetch_window(void) {
     return (uint32_t)(now - seen) < XZ_RAM_REMOTE_FETCH_HOLD_MS && (uint32_t)(now - since) < XZ_RAM_REMOTE_FETCH_LIMIT_MS;
 }
 int xz_ram_remote_fetch_hold(void) { return remote_fetch_window(); }
-int xz_ram_track_load_window(void) {
-    uint32_t at = __atomic_load_n(&track_load_at, __ATOMIC_ACQUIRE);
+static int load_window(uint32_t at) {
     if (!at) return 0;
     uint32_t now = quiet_clock_ms(), age = now - at;
     if (age < XZ_RAM_TRACK_LOAD_QUIET_MS) return 1;
     uint32_t seen = __atomic_load_n(&track_loading_at, __ATOMIC_ACQUIRE);
     return age < XZ_RAM_TRACK_LOADING_LIMIT_MS && seen && (uint32_t)(now - seen) < XZ_RAM_TRACK_LOADING_HOLD_MS;
+}
+int xz_ram_track_load_window(void) {
+    uint32_t load = __atomic_load_n(&native_loads, __ATOMIC_ACQUIRE);
+    if (load && __atomic_load_n(&native_done, __ATOMIC_ACQUIRE) != load &&
+        load_window(__atomic_load_n(&native_load_at, __ATOMIC_ACQUIRE))) return 1;
+    /* A DECK 3/4 load: the stock decks' state says nothing about it, and nothing is guessed. It says itself when it
+     * is over; the limit is for a load whose read never comes back. */
+    if (!__atomic_load_n(&track_loads, __ATOMIC_ACQUIRE)) return 0;
+    return (uint32_t)(quiet_clock_ms() - __atomic_load_n(&track_load_at, __ATOMIC_ACQUIRE)) < XZ_RAM_TRACK_LOADING_LIMIT_MS;
 }
 int xz_ram_track_load_busy(void) {
     return xz_ram_track_load_window() ||
@@ -144,6 +181,28 @@ uint64_t xz_ram_round(uint64_t n) {
 }
 static uint32_t track_refusals;
 uint32_t xz_ram_track_refusals(void) { return __atomic_load_n(&track_refusals, __ATOMIC_ACQUIRE); }
+void xz_ram_track_refused(void) { __atomic_add_fetch(&track_refusals, 1, __ATOMIC_RELEASE); }
+static uint32_t again_clock_ms(void) {
+    struct timespec t = {0, 0};
+    (void)syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &t); /* glibc 2.13 has the function in librt only */
+    return (uint32_t)t.tv_sec * 1000u + (uint32_t)(t.tv_nsec / 1000000);
+}
+void xz_ram_again_refused(struct xz_ram_again *a, int limit, uint64_t bytes) {
+    a->wait = !a->wait || limit ? XZ_RAM_AGAIN_MS : a->wait < (XZ_RAM_AGAIN_MS << 8) ? a->wait * 2u : a->wait;
+    a->at = again_clock_ms(); a->limit = limit; a->bytes = bytes;
+}
+int xz_ram_again_due(struct xz_ram_again *a) {
+    if (!a->wait) return 0;
+    uint32_t now = again_clock_ms();
+    if (now - a->at < a->wait) return 0;
+    if (!a->limit) return 1;
+    a->at = now;
+    pthread_mutex_lock(&lock);
+    uint64_t originals = usage.original_pending + usage.original_held;
+    int room = originals <= XZ_RAM_TOTAL_LIMIT && xz_ram_round(a->bytes) <= XZ_RAM_TOTAL_LIMIT - originals;
+    pthread_mutex_unlock(&lock);
+    return room;
+}
 static enum xz_ram_admission reserve_locked(unsigned assets, uint64_t n, int yielding) {
     if (assets && (n > UINT64_MAX - usage.assets_held ||
         usage.assets_pending > UINT64_MAX - usage.assets_held - n)) return XZ_RAM_BAD_SIZE;
@@ -155,7 +214,7 @@ static enum xz_ram_admission reserve_locked(unsigned assets, uint64_t n, int yie
     const uint64_t charges[] = {headroom, usage.original_pending, usage.assets_pending, n};
     for (unsigned i = 0; i < 4; ++i) {
         if (charges[i] > free) {
-            if (!assets) __atomic_add_fetch(&track_refusals, 1, __ATOMIC_RELEASE);
+            if (!assets) xz_ram_track_refused();
             return XZ_RAM_LOW_MEMORY;
         }
         free -= charges[i];

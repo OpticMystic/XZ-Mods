@@ -1,4 +1,7 @@
 /* SPDX-License-Identifier: MIT */
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE
+#endif
 #define _POSIX_C_SOURCE 200809L
 #include "settings.h"
 #include "ui/themes.h"
@@ -27,7 +30,7 @@ static int valid(const struct xz_settings *s) {
         for (int j=0;j<i;j++) if(s->browse_columns[i]==s->browse_columns[j]) return 0;
     }
     return (unsigned)s->recording_tracklist<=1 && (unsigned)s->live_stems<=XZ_LIVE_STEMS_OFF && (unsigned)s->readouts_opt_in<=1 && (unsigned)s->ableton_link<XZ_ABLETON_LINK_MODES && (unsigned)s->pro_dj_link_decks<=1 && (unsigned)s->network_dhcp<=1 && (unsigned)s->controller_locale<=14 && (unsigned)s->modern_wave_color<=3 && (unsigned)s->wave_position<=1 && (unsigned)s->key_display<=2 &&
-        (unsigned)s->wave_zoom<=6 && (unsigned)s->usb_colors<=2 && (unsigned)s->hidden_parts<=XZ_HIDDEN_PARTS_MAX && (unsigned)s->modern_browse_columns<=2047 &&
+        (unsigned)s->wave_zoom<=6 && (unsigned)s->usb_colors<=2 && (unsigned)s->hidden_parts<=XZ_HIDDEN_PARTS_MAX && (unsigned)s->modern_browse_columns<=4095 &&
         (unsigned)s->ui_interface<=XZ_INTERFACE_MODERN && (unsigned)s->classic_theme<XZ_CLASSIC_THEME_COUNT && (unsigned)s->modern_theme<XZ_MODERN_THEME_COUNT &&
         (unsigned)s->stem_order<XZ_STEM_ORDER_COUNT && (unsigned)s->metrics_enabled<=1 && (unsigned)s->rekordbox_menu<=1 && (unsigned)s->rekordbox_press<XZ_REKORDBOX_ACTIONS && (unsigned)s->rekordbox_shift<XZ_REKORDBOX_ACTIONS && (unsigned)s->ram_debug<=1 && (unsigned)s->key_feedback<=1 && (unsigned)s->browse_key_prefix<=1 && (unsigned)s->browse_traffic<=1 && (unsigned)s->key_format<=XZ_KEY_FORMAT_CAMELOT && (unsigned)s->stems_overlay<XZ_STEM_LAYOUT_COUNT && (unsigned)s->modern_stems<XZ_MODERN_STEMS_COUNT && (unsigned)s->deck_view<XZ_DECK_VIEW_COUNT && (unsigned)s->deck_view_button<=1 && (unsigned)s->browse_preview<=1 && (unsigned)s->wave_mode<=2 && (unsigned)s->jump.enabled<=1 && (unsigned)s->jump.shift_page<=1 && (unsigned)s->stems <= 1 && (unsigned)s->gate <= 1 &&
         (unsigned)s->smart <= 1 && (unsigned)s->theme < XZ_THEME_COUNT &&
@@ -52,6 +55,7 @@ static int valid(const struct xz_settings *s) {
 #define FIELDS 64
 #define READOUTS_OPT_IN_FIELD 63
 #define MODERN_COLUMNS_FIELD 56
+#define HIDDEN_PARTS_FIELD 55 /* seven bits: up to three digits */
 #define BAND_COLORS_BLOCK 47
 #define MODERN_DISPLAY_BLOCK 50
 #define BROWSE_PREVIEW_BLOCK 46
@@ -109,7 +113,7 @@ int xz_settings_parse_present(const char *text, struct xz_settings *out, unsigne
             if (!value) return -1;
             value = value*10 + *text++ - '0';
         }
-        if(i==MODERN_COLUMNS_FIELD)for(int digit=2;digit<4&&*text>='0'&&*text<='9';digit++)value=value*10+*text++-'0';
+        if(i==MODERN_COLUMNS_FIELD||i==HIDDEN_PARTS_FIELD)for(int digit=2;digit<(i==HIDDEN_PARTS_FIELD?3:4)&&*text>='0'&&*text<='9';digit++)value=value*10+*text++-'0';
         if (*text++ != '\n') return -1;
         *values[i] = value;
     }
@@ -224,13 +228,15 @@ int xz_settings_save(const char *usb,const struct xz_settings *s) {
     unsigned long mount_id=usb&&!strncmp(usb,"/media/",7)?xz_settings_mount_id(usb):0;
     return xz_settings_save_mount(usb,mount_id,s);
 }
+extern int xz_usb_release_hidden(const char *point, unsigned long id, unsigned long long dev) __attribute__((weak));
 int xz_settings_find_usb(unsigned slot, char out[1024]) {
     if(slot>1||!out)return -1;
     char prefix[32];snprintf(prefix,sizeof(prefix),"/media/usb%u/",slot+1);
     FILE *mounts=setmntent("/proc/mounts","r");if(!mounts)return -1;
-    struct mntent *entry;int best=0;out[0]=0;
-    while((entry=getmntent(mounts))) {
+    struct mntent storage,*entry;char mnt_buf[4096];int best=0;out[0]=0;
+    while((entry=getmntent_r(mounts,&storage,mnt_buf,sizeof(mnt_buf)))!=NULL) {
         if(strncmp(entry->mnt_dir,prefix,strlen(prefix))||strlen(entry->mnt_dir)>=1024)continue;
+        if(xz_usb_release_hidden&&xz_usb_release_hidden(entry->mnt_dir,0,0))continue;
         struct stat st;char path[1060];int score=1;
         snprintf(path,sizeof(path),"%s/PIONEER/rekordbox/export.pdb",entry->mnt_dir);
         if(!lstat(path,&st)&&S_ISREG(st.st_mode))score=2;

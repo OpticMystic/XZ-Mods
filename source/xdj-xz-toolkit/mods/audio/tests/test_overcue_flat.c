@@ -152,7 +152,121 @@ static void kernel(void) {
         assert(xz_oc_flat_build_next(f, near_end, 0) == 1 && f->ready[29]);
         xz_oc_flat_destroy(f);
     }
-    puts("PASS stem store: resampling accuracy, alias rejection, exact copy, playhead-first ahead-across-segments order, any length");
+    /* At every edge of a track longer than its grant the next segment in the playing direction is held before the playhead
+       arrives. With a margin (decks 1 and 2 with an OverCue set, until 2026-12-28) the last segment in the playing direction
+       was taken only once the playhead was inside it: nothing lies beyond it to push the segments behind down the ranking. */
+    {
+        static const unsigned sizes[][2] = {{5, 3}, {9, 8}, {12, 8}, {31, 14}, {31, 28}}; /* segments, granted */
+        for (unsigned k = 0; k < sizeof sizes / sizeof *sizes; k++) for (int reverse = 0; reverse < 2; reverse++) {
+                unsigned segments = sizes[k][0], grant = sizes[k][1], late = 0;
+                struct tone long_t = {440, 9000, 44100, (uint64_t)XZ_OC_FLAT_SEGMENT_FRAMES * segments};
+                f = xz_oc_flat_create(44100, 44100, long_t.frames, 0, 3, tone_read, &long_t);
+                assert(f && f->segments == segments);
+                xz_oc_flat_want(f, XZ_STEM_ENGAGED, 1);
+                const int32_t anchors[2] = {0, (int32_t)(XZ_OC_FLAT_SEGMENT_FRAMES * (segments / 2) + 7)};
+                for (unsigned step = 0; step < segments; step++) {
+                    unsigned at = reverse ? segments - 1 - step : step;
+                    int64_t near = (int64_t)at * XZ_OC_FLAT_SEGMENT_FRAMES + 100;
+                    if (step && !f->seg[at]) late++;
+                    /* The passes of a worker while the deck plays through this segment. */
+                    for (unsigned pass = 0; pass < (step ? 6u : grant); pass++) {
+                        xz_oc_flat_rank(f, near, reverse, anchors, 2, f->rank, f->place);
+                        xz_oc_flat_slide(f, grant, 0);
+                    }
+                    assert(f->held == grant && f->seg[at]);
+                }
+                assert(late == 0 && f->drops <= segments);
+                /* Rocking across an edge swaps nothing after the first crossings, with or without the margin, in a
+                   grant a stream is given (XZ_OC_FLAT_FLOOR and up; three segments cannot hold both sides of an edge,
+                   the segments after them and an anchor). */
+                uint32_t drops = 0;
+                for (unsigned turn = 0; turn < 12; turn++) {
+                    unsigned at = segments / 2 + (turn & 1u);
+                    int64_t near = (int64_t)at * XZ_OC_FLAT_SEGMENT_FRAMES + 100;
+                    for (unsigned pass = 0; pass < 6; pass++) {
+                        xz_oc_flat_rank(f, near, 0, anchors, 2, f->rank, f->place);
+                        xz_oc_flat_slide(f, grant, 0);
+                    }
+                    if (turn == 5) drops = f->drops;
+                }
+                assert(f->drops == drops || grant < XZ_OC_FLAT_FLOOR);
+                xz_oc_flat_destroy(f);
+            }
+        /* Minimum grant (grant == 2): the next segment at place 1 still preloads
+           before crossing every segment boundary. */
+        for (int reverse = 0; reverse < 2; reverse++) {
+            unsigned segments = 6, grant = XZ_OC_FLAT_MIN_GRANT, late = 0;
+            struct tone long_t = {440, 9000, 44100, (uint64_t)XZ_OC_FLAT_SEGMENT_FRAMES * segments};
+            f = xz_oc_flat_create(44100, 44100, long_t.frames, 0, 3, tone_read, &long_t);
+            assert(f && f->segments == segments);
+            xz_oc_flat_want(f, XZ_STEM_ENGAGED, 1);
+            const int32_t anchors[1] = {0};
+            for (unsigned step = 0; step < segments; step++) {
+                unsigned at = reverse ? segments - 1 - step : step;
+                int64_t near = (int64_t)at * XZ_OC_FLAT_SEGMENT_FRAMES + 100;
+                if (step && !f->seg[at]) late++;
+                for (unsigned pass = 0; pass < (step ? 6u : grant); pass++) {
+                    xz_oc_flat_rank(f, near, reverse, anchors, 1, f->rank, f->place);
+                    xz_oc_flat_slide(f, grant, 0);
+                }
+                assert(f->held == grant && f->seg[at]);
+            }
+            assert(late == 0 && f->drops <= segments);
+            xz_oc_flat_destroy(f);
+        }
+    }
+    /* Hot cues all over a track longer than the grant, in both layouts. The playhead's first seconds come first, then the
+       first three seconds at every cue, of what the deck plays, and only then the rest; a cue set later is there too. */
+    for (unsigned singles = 3; singles < 5; singles++) for (int muted = 0; muted < 2; muted++) {
+        enum { SEGMENTS = 40, CUES = 8 };
+        const int64_t segment = (int64_t)(XZ_OC_FLAT_EXTENT_LANES / singles) * XZ_OC_FLAT_CHUNK, near = 20 * segment + 3 * XZ_OC_FLAT_CHUNK;
+        struct tone long_t = {440, 9000, 44100, (uint64_t)segment * SEGMENTS};
+        f = xz_oc_flat_create(44100, 44100, long_t.frames, 0, singles, tone_read, &long_t);
+        assert(f && f->segments == SEGMENTS);
+        if (muted) f->need = (struct xz_oc_need){(uint8_t)(f->all & ~4u), 4, 4}; /* the track less a stem */
+        int32_t cue[CUES + 1];
+        for (int i = 0; i < CUES; i++) cue[i] = (int32_t)(segment * (4 * i + 2) + segment / 2 + i); /* the middle of a segment each */
+        cue[CUES] = 0;
+        /* The pool: the deck is alone and asks for what it needs, in a pool of so many. */
+        const unsigned grant = 14;
+        f->wish = 0; xz_oc_flat_take_anchors(f, cue, CUES + 1);
+        assert(f->wish == 4 + CUES + 1);
+        xz_oc_flat_want(f, XZ_STEM_ENGAGED, 1);
+        unsigned built = 0, playhead_at = 0, cues_at = 0;
+        for (;; built++) {
+            xz_oc_flat_rank(f, near, 0, cue, CUES + 1, f->rank, f->place);
+            for (unsigned i = 0; i < grant; i++) xz_oc_flat_slide(f, grant, 0);
+            uint64_t lead, behind;
+            xz_oc_flat_reach(f, near, 0, &lead, &behind);
+            if (!playhead_at && lead >= 44100u * 3u) playhead_at = built;
+            unsigned there = 0;
+            for (int i = 0; i <= CUES; i++) there += (unsigned)xz_oc_flat_covers_for(f, cue[i], 44100 * 3, &f->need);
+            if (there && !playhead_at) assert(!"a cue before the playhead");
+            if (there == CUES + 1) { cues_at = built; break; }
+            assert(xz_oc_flat_build_next(f, near, 0) == 1);
+        }
+        const unsigned chunks = 3 * 44100 / XZ_OC_FLAT_CHUNK + 3; /* three seconds and an edge at either end */
+        printf("  %u stems%s: the playhead after %u steps, %u cues after %u, a whole segment each would be %u\n", singles,
+               muted ? ", one muted" : "", playhead_at, CUES + 1, cues_at, (CUES + 1) * f->per_segment);
+        assert(playhead_at && cues_at <= 2 * (6 * 44100 / XZ_OC_FLAT_CHUNK + 2) + (CUES + 1) * chunks);
+        /* Everything it has room for is built and nothing is left to move. Then hot cue D is set somewhere else. */
+        for (int made = 1; made;) { made = xz_oc_flat_build_next(f, near, 0); assert(made >= 0); }
+        cue[3] = (int32_t)(36 * segment + 9);
+        assert(!f->seg[36]);
+        uint32_t drops = f->drops;
+        unsigned steps = 0;
+        do {
+            xz_oc_flat_take_anchors(f, cue, CUES + 1);
+            xz_oc_flat_rank(f, near, 0, cue, CUES + 1, f->rank, f->place);
+            xz_oc_flat_slide(f, grant, 0);
+            assert(xz_oc_flat_build_next(f, near, 0) >= 0 && ++steps < 30);
+        } while (!xz_oc_flat_covers_for(f, cue[3], 44100 * 3, &f->need));
+        assert(f->drops == drops + 1);
+        for (int i = 0; i <= CUES; i++) assert(xz_oc_flat_covers_for(f, cue[i], 44100 * 3, &f->need));
+        xz_oc_flat_destroy(f);
+    }
+    puts("PASS stem store: every hot cue has its first seconds, after the playhead's and before the rest");
+    puts("PASS stem store: resampling accuracy, alias rejection, exact copy, playhead-first ahead-across-segments order, any length, next segment first");
 }
 static double lag = 29.4;
 /* Stands in for the RAM ledger's count of refused track loads (ram/budget.h): the pool watches it (tracks first). */
@@ -383,6 +497,17 @@ static void until_mixed(struct xz_oc_assets *a, struct xz_oc_stream *s, int64_t 
             status.flat_chunks, status.store_held, status.store_grant, status.store_need);
     assert(0);
 }
+static uint32_t multi_tokens[4];
+static int multi_outcomes[4];
+static unsigned multi_answered;
+static void multi_gone_done(uint32_t token, int outcome, const char *why) {
+    (void)why;
+    unsigned idx = __atomic_load_n(&multi_answered, __ATOMIC_RELAXED);
+    assert(idx < 4);
+    multi_tokens[idx] = token;
+    multi_outcomes[idx] = outcome;
+    __atomic_store_n(&multi_answered, idx + 1, __ATOMIC_RELEASE);
+}
 /* A store with the whole track built: it plays on with no file open; a later lack of pool memory ends it cleanly. */
 static void gone_whole(const char *source) {
     unsetenv("XZ_MODS_STEMS_FLAT");
@@ -393,7 +518,16 @@ static void gone_whole(const char *source) {
     const int64_t at = 250000;
     until_mixed(&assets, s, at, UINT32_MAX);
     struct xz_oc_status status; xz_oc_stream_status(s, &status);
-    const uint32_t misses = status.misses;
+    const uint32_t misses = status.misses, starved = status.starve_runs;
+    assert(stick_fds() == base + 4);
+    /* Back-to-back multi-stick/hub release requests must all be answered in FIFO order without clobbering. */
+    __atomic_store_n(&multi_answered, 0, __ATOMIC_RELEASE);
+    xz_oc_stream_source_gone(s, "/media/usb9/sda", multi_gone_done, 201);
+    xz_oc_stream_source_gone(s, "/media/usb9/sdb", multi_gone_done, 202);
+    xz_oc_stream_source_gone(s, "/media/usb9/sdc", multi_gone_done, 203);
+    for (unsigned waited = 0; waited < 200 && __atomic_load_n(&multi_answered, __ATOMIC_ACQUIRE) < 3; waited++) nap();
+    assert(__atomic_load_n(&multi_answered, __ATOMIC_ACQUIRE) == 3);
+    for (unsigned i = 0; i < 3; i++) assert(multi_tokens[i] == 201 + i && multi_outcomes[i] == XZ_OC_GONE_NOTHING);
     assert(stick_fds() == base + 4);
     assert(stick_goes(&assets, s, "/media/usb9/", 5, at) == XZ_OC_GONE_NOTHING && stick_fds() == base + 4);
     assert(stick_goes(&assets, s, stick, 9, at) == XZ_OC_GONE_KEPT && stick_fds() == base);
@@ -409,7 +543,7 @@ static void gone_whole(const char *source) {
         nap();
     }
     xz_oc_stream_status(s, &status);
-    assert(status.state == XZ_OC_READY && status.misses == misses && !status.starve_runs && stick_fds() == base);
+    assert(status.state == XZ_OC_READY && status.misses == misses && status.starve_runs == starved && stick_fds() == base);
     assert(status.store_held == status.store_need && status.store_grant >= status.store_held && status.stems_whole);
     printf("  kept: %u of %u chunks in %u segments, granted %u; jumps and selections mixed with no miss\n", status.flat_built,
            status.flat_chunks, status.store_held, status.store_grant);

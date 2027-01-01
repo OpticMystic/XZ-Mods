@@ -71,6 +71,25 @@ E:/Claude/xz-beta-rc-scratch/xz-translation-runtime. It has no dependency on the
 original installation afterward. Checkpoints are at
 E:/Claude/xz-beta-rc-scratch/xz-translation-progress.
 
+## The player's own texts
+
+The files above hold the desktop app and the manual. The texts on the player's screen are a table of their own,
+`source/xdj-xz-toolkit/mods/ui/l10n_data.h`: ready pixels for 14 languages under the English string the C code passes to
+`xz_l10n_authored`. The table does not hold the translated text, and the script that first made it is not in this
+repository. When you change such an English string, the player shows English in every language until the table has it.
+
+`tools/xz_player_l10n.py` changes single messages. Write the English string, the string it replaces and the 14
+translations into `localization/player-texts.json`, then:
+
+```
+python tools/xz_player_l10n.py fonts --fonts <dir>    # the pinned Noto fonts
+python tools/xz_player_l10n.py apply --fonts <dir>    # needs Pillow with raqm; a Linux Pillow has it
+python tools/xz_player_l10n.py check --fonts <dir>    # pixels, and the lines each language needs in its box
+```
+
+`apply` first draws the languages' own names and stops unless they match the table exactly, and it proves that every
+other message keeps its pixels. Texts drawn before that file existed can be read on the screen only.
+
 ## Coverage and remaining work
 
 Extraction includes static HTML, JavaScript literal/template candidates, the

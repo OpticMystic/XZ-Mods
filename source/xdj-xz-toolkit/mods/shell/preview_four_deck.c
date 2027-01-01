@@ -1,5 +1,6 @@
 /* Renders the four-deck view to PPM files in argv[1]. Host only. */
 #include "four_deck_fixtures.h"
+#include "../extra_decks.h"
 #include "browse_fixtures.h"
 #include "settings_fixtures.h"
 #include "utility_sections.h"
@@ -37,7 +38,7 @@ static void open_screen(struct xz_shell *u, const struct xz_shell_model *m, enum
 static void stems_on(struct xz_shell_model *m, int deck, uint8_t muted) {
  m->deck[deck].known|=XZ_SHELL_KNOWN(XZ_SHELL_F_STEM_MUTE)|XZ_SHELL_KNOWN(XZ_SHELL_F_STEM_GAIN);
  m->deck[deck].stem_muted=muted;
- m->deck[deck].stem_gain[0]=100;m->deck[deck].stem_gain[1]=70;m->deck[deck].stem_gain[2]=85;
+ m->deck[deck].stem_gain[0]=100;m->deck[deck].stem_gain[1]=70;m->deck[deck].stem_gain[2]=85;m->deck[deck].stem_gain[3]=60;
 }
 
 int main(int argc, char **argv) {
@@ -77,15 +78,33 @@ int main(int argc, char **argv) {
  shot(&u,&m,"play-4deck-long-titles");
  fx_model_four(&m,&track);
 
- /* Stems on decks 1 and 2 (deck 2's vocals muted): a half row under each. The 2 DECKS layout does not apply to
-    four lanes; STEMS shows or hides the buttons, one press each. */
+ /* Stems on decks 1 and 2 (deck 2's vocals muted): the four waveforms stand flush, dots in the columns, and the panel
+    below holds deck 1's faders. The 2 DECKS layout does not apply to four lanes; STEMS shows or hides the panel. */
  m.capabilities|=XZ_SHELL_CAP_STEM_MUTE|XZ_SHELL_CAP_STEM_GAIN;
  m.stems_known=1;m.stems_on=1;m.stem_layout_known=1;m.stem_layout=XZ_SHELL_STEMS_BELOW_FULL;
  stems_on(&m,0,0);stems_on(&m,1,4);
  for(int d=2;d<4;d++)m.deck[d].known&=~XZ_SHELL_KNOWN(XZ_SHELL_F_STEM_MUTE);
  shot(&u,&m,"play-4deck-stems-shown");
  m.four_stems_hidden=1;shot(&u,&m,"play-4deck-stems-hidden");m.four_stems_hidden=0;
- /* Deck 2's track has no prepared stems: no row, its waveform keeps the whole lane. */
+ /* Tracks with stems on decks 3 and 4 too (extra_stems.h), deck 3's drums muted. */
+ {struct xz_shell_model all=m;for(int d=2;d<4;d++)all.deck[d].caps_off&=~(uint32_t)(XZ_SHELL_CAP_STEM_MUTE|XZ_SHELL_CAP_STEM_GAIN);
+  stems_on(&all,2,1);stems_on(&all,3,0);shot(&u,&all,"play-4deck-stems-all");
+  /* Four-stem sets (audio/RAW4.md) on decks 1, 3 and 4, with BYPASS; the D3 tab, bass and vocal muted there; then the
+     deck without one of the four, on BYPASS. */
+  all.capabilities|=XZ_SHELL_CAP_STEM_BYPASS;
+  for(int d=0;d<4;d++){all.deck[d].known|=XZ_SHELL_KNOWN(XZ_SHELL_F_STEM_BYPASS)|XZ_SHELL_KNOWN(XZ_SHELL_F_VINYL);all.deck[d].caps_off&=~(uint32_t)XZ_SHELL_CAP_STEM_BYPASS;all.deck[d].stem_count=d==1?3:4;}
+  all.deck[2].stem_muted=12;all.deck[2].vinyl=1;all.deck[3].stem_gain[3]=0;
+  all.mods_settings_known=1;all.stem_order=0;all.key_feedback=1;
+  shot(&u,&all,"play-4deck-four-stems");
+  struct xz_shell_rect t=xz_shell_stem_tab(&all,2);
+  xz_shell_input(&u,&all,&(struct xz_shell_event){XZ_SHELL_TOUCH_DOWN,t.x+t.w/2,t.y+t.h/2,0,0,-1},out);
+  xz_shell_input(&u,&all,&(struct xz_shell_event){XZ_SHELL_TOUCH_UP,t.x+t.w/2,t.y+t.h/2,0,0,-1},out);
+  shot(&u,&all,"play-4deck-four-stems-tab-3");
+  u.stem_tab.deck=2;all.deck[1].stem_bypass=1;shot(&u,&all,"play-4deck-four-stems-bypass");u.stem_tab.deck=0;
+  all.wave_order=1;shot(&u,&all,"play-4deck-four-stems-mixer");all.four_stems_lanes=1;shot(&u,&all,"play-4deck-four-stems-lanes");all.four_stems_lanes=0;all.wave_order=0;
+  all.deck[3].known|=XZ_SHELL_KNOWN(XZ_SHELL_F_ALERT);all.deck[3].alert=(struct xz_shell_alert){XZ_SHELL_ALERT_EMERGENCY_LOOP,NULL,NULL};
+  shot(&u,&all,"play-4deck-four-stems-alert");}
+ /* Deck 2's track has no prepared stems: no dots; the panel says so when deck 2 is shown. */
  m.deck[1].known&=~(XZ_SHELL_KNOWN(XZ_SHELL_F_STEM_MUTE)|XZ_SHELL_KNOWN(XZ_SHELL_F_STEM_GAIN));
  shot(&u,&m,"play-4deck-stems-deck2-none");
  stems_on(&m,1,4);
@@ -94,7 +113,7 @@ int main(int argc, char **argv) {
  m.deck[1].stem_bypass=1;shot(&u,&m,"play-4deck-stems-bypass");
  m.stem_layout_known=1;m.stem_layout=XZ_SHELL_STEMS_BELOW_HALF;
 
- /* GRID on deck 4: its buttons take deck 4's stem row while they show. */
+ /* GRID on deck 4: its buttons stand on its waveform; the stems stay in reach below. */
  m.capabilities|=XZ_SHELL_CAP_GRID_EDIT;
  u.deck=3;u.grid_mode=1;shot(&u,&m,"play-4deck-grid-deck4");
  stems_on(&m,3,2);shot(&u,&m,"play-4deck-grid-deck4-stems");
@@ -146,6 +165,22 @@ int main(int argc, char **argv) {
  fxi_artwork(art);fxi_info_full(&im,art);fxi_source_full(&sm);
  m.info=&im;m.source=&sm;m.capabilities|=XZ_SHELL_CAP_SOURCE;
  open_screen(&u,&m,XZ_SHELL_KEY_INFO);shot(&u,&m,"info-4deck");
+ /* UNLOAD on the tabs of decks 3 and 4: deck 3 is cued, deck 4 plays. */
+ {
+  struct xz_shell_info_track row={0};
+  row.known=XZ_SHELL_KNOWN(XZ_SHELL_I_ALBUM)|XZ_SHELL_KNOWN(XZ_SHELL_I_GENRE)|XZ_SHELL_KNOWN(XZ_SHELL_I_BITRATE)|XZ_SHELL_KNOWN(XZ_SHELL_I_RATING)|
+   XZ_SHELL_KNOWN(XZ_SHELL_I_DATE_ADDED)|XZ_SHELL_KNOWN(XZ_SHELL_I_COMMENT);
+  row.album="Coastline";row.genre="Melodic Techno";row.bitrate_kbps=320;row.rating=3;row.date_added="2026-09-14";row.comment="Long outro";
+  for(int d=2;d<4;d++){xz_shell_info_player(&im.deck[d],&m.deck[d]);xz_shell_info_library(&im.deck[d],&row);im.deck[d].artwork=art;im.deck[d].artwork_side=FXI_ART_SIDE;im.deck[d].known|=XZ_SHELL_KNOWN(XZ_SHELL_I_ARTWORK);}
+  m.deck[3].unload=XZ_EXTRA_UNLOAD_PLAYING;
+  open_screen(&u,&m,XZ_SHELL_KEY_INFO);u.stack[1].focus=3;shot(&u,&m,"info-4deck-unload");
+  struct xz_shell_rect b3=xz_shell_info_rect(XZ_SHELL_INFO_R_UNLOAD,0);
+  xz_shell_input(&u,&m,&(struct xz_shell_event){XZ_SHELL_TOUCH_DOWN,b3.x+b3.w/2,b3.y+b3.h/2,0,0,-1},out);
+  xz_shell_input(&u,&m,&(struct xz_shell_event){XZ_SHELL_TOUCH_UP,b3.x+b3.w/2,b3.y+b3.h/2,0,0,-1},out);
+  shot(&u,&m,"info-4deck-unload-now");
+  open_screen(&u,&m,XZ_SHELL_KEY_INFO);u.stack[1].focus=4;
+  m.notice=xz_extra_unload_text(1,XZ_EXTRA_UNLOAD_PLAYING);m.notice_at_ms=m.clock_ms;shot(&u,&m,"info-4deck-unload-playing");m.notice=NULL;m.notice_at_ms=0;
+ }
  open_screen(&u,&m,XZ_SHELL_KEY_SOURCE);shot(&u,&m,"source-4deck");
  fx_deck_unloaded(&m.deck[3],XZ_SHELL_SRC_NONE);
  open_screen(&u,&m,XZ_SHELL_KEY_BROWSE);shot(&u,&m,"browse-4deck-deck4-unloaded");

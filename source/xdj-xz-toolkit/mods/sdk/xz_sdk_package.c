@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 #define _FILE_OFFSET_BITS 64
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE
+#endif
 #define _POSIX_C_SOURCE 200809L
 
 #include "xz_sdk_host_internal.h"
@@ -1451,7 +1454,9 @@ static void expand_roots(const struct xz_sdk_scan_spec *spec,
         const char *root = spec->roots[index];
         const char *mount_path = "/proc/mounts";
         FILE *mounts;
+        struct mntent storage;
         struct mntent *mount;
+        char mnt_buf[4096];
         size_t length;
         unsigned visited = 0;
         int has_partition = 0;
@@ -1464,7 +1469,7 @@ static void expand_roots(const struct xz_sdk_scan_spec *spec,
         mounts = setmntent(mount_path, "r");
         if (mounts) {
             while (!cancelled(spec) && visited++ < XZ_MOUNT_ENTRIES &&
-                   (mount = getmntent(mounts)) != NULL) {
+                   (mount = getmntent_r(mounts, &storage, mnt_buf, sizeof(mnt_buf))) != NULL) {
                 const char *path = mount->mnt_dir;
                 const char *child;
                 struct stat status;

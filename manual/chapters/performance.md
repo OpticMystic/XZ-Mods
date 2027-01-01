@@ -188,7 +188,7 @@ If KEY SYNC cannot work, a notice or the deck's key display shows why for a few 
 | MASTER CHANGED / RETRY KEY SYNC, TRACK CHANGED / RETRY KEY CONTROL | The master or the track changed before the key moved. Press again. |
 | KEY SHIFT REFUSED: AUDIO LOAD TOO HIGH | Measured audio work leaves too little headroom for a new shift. Existing shifts keep running. Check SYSTEM READOUT and retry when the load falls. |
 | SHIFT OUT OF RANGE, KEY RANGE IS -12 TO +12 SEMITONES | The key that fits is further away than the deck can shift. |
-| EMERGENCY LOOP / LOAD NEXT TRACK | The deck lost its track and loops. Load another track first. |
+| EMERGENCY LOOP / LOAD NEXT TRACK | The deck lost its track, for example because its stick was pulled, and repeats its last four beats. Load another track. |
 
 ### The KEYS page
 
@@ -298,7 +298,7 @@ Deck 1 on a USB loader without the RAM engine.
 3. Press LOAD TRACK INTO RAM. Keep the USB connected while it copies.
 4. Wait for ORIGINAL AUDIO IN RAM.
 
-A track that plays on deck 1 or 2 is also copied on its own when there is room. On decks 3 and 4 the copy starts as soon as the track is loaded, beginning where the deck plays, so a track you cue and then start plays from memory from its first beat. CANCEL COPY or RELEASE RAM COPY stops that for the loaded track.
+A track that plays on deck 1 or 2 is also copied on its own when there is room. On decks 3 and 4 the copy starts as soon as the track is loaded, beginning where the deck plays, so a track you cue and then start plays from memory from its first beat. CANCEL COPY or RELEASE RAM COPY stops that for the loaded track. If there was no room for a copy that started on its own, the XZ asks again by itself every few seconds, later less often, until it fits or you load another track.
 
 | State | Button | What it means |
 |---|---|---|
@@ -322,7 +322,7 @@ When a copy does not fit, the page says why and offers the next step:
 - RAM TRACKS copies the original audio. On decks 1 and 2, the line under the action button says what else is held; see the table below.
 - On decks 3 and 4 the waveform, beat grid and cues already loaded stay with the copy when the USB goes out. Cues you change then are kept for the session and not written to a USB.
 - If the loopback cable goes out, decks 3 and 4 keep their copies and pause, as they do without RAM. They do not start again on their own when the cable returns.
-- Loading another track on the deck drops its RAM copy.
+- Loading another track on the deck drops its RAM copy, and so does [UNLOAD on deck 3 or 4](four-decks#unload-deck-3-or-4).
 
 ### When the music USB goes out {experimental}
 

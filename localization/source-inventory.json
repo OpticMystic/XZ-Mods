@@ -355,7 +355,7 @@
     },
     {
       "path": "source/xdj-xz-toolkit/mods/shell/test_info_source.c",
-      "sha256": "dd38d607e81a95cd7a7902437d73bd38f4c555d6a25dd04e0f7b5e9c7f251197"
+      "sha256": "00dced2b6a9d45549babb2a9e5df19790d9609974739c9545f206d37e6b37bbe"
     },
     {
       "path": "source/xdj-xz-toolkit/mods/shell/test_live_behind.c",
@@ -587,7 +587,7 @@
     },
     {
       "path": "source/xdj-xz-toolkit/mods/ui/l10n_data.h",
-      "sha256": "2417658f9dbf6ccdb5afb076f8f476042fac187391fc3a8e64881dcab218b238"
+      "sha256": "8c8a5220fa99e524028ef53a48f90e0870dcabaa67fcdaf148de2a0e64ce3cab"
     },
     {
       "path": "source/xdj-xz-toolkit/mods/ui/layered_wave.c",

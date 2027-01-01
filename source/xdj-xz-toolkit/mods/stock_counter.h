@@ -15,7 +15,8 @@ static inline int xz_stock_counter_alert(uint32_t id,struct xz_shell_alert *out)
  case 105:a=(struct xz_shell_alert){XZ_SHELL_ALERT_READ_ERROR,"E-8306","NO FILE"};break;
  default:if(out)*out=a;return 0;
  }
- if(out)*out=a;return 1;
+ if(out)*out=a;
+ return 1;
 }
 /* CLASSIC stock deck info/counter area. Covers the actual 304x60 caution
    windows at (10,409)/(410,409) without covering the other deck or wave. */

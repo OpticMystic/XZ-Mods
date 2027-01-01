@@ -1,14 +1,20 @@
 /* SPDX-License-Identifier: MIT */
+#define _GNU_SOURCE
 #define main existing_ui_tests
 #include "test_runtime_controls.c"
 #undef main
+#include <sys/mman.h>
 static uint32_t test_window=2;
+static uint32_t panel_at;   /* the developer bridge's TouchPanel, in 32-bit memory; 0 none */
 void xz_layered_wave_configure(int mode,const uint32_t rgb[3]){(void)mode;(void)rgb;}
 int xz_read_memory(uint32_t address,void *out,size_t n){
  uint32_t value;
  if(n==4&&address==0x3c6fc7c)value=test_window;
  else if(n==4&&address==0x1c888d0)value=0x10000;
  else if(n==1&&address>=0x222e36c&&address<0x222e36c+6*0xbc){*(uint8_t*)out=1;return 0;}
+ else if(panel_at&&n==4&&address==0x1c8a308)value=0x20000;
+ else if(panel_at&&n==4&&address==0x20074)value=panel_at;
+ else if(panel_at&&address>=panel_at&&address-panel_at<=0x360-n){memcpy(out,(void *)(uintptr_t)address,n);return 0;}
  else return -1;
  memcpy(out,&value,4);return 0;
 }
@@ -22,6 +28,27 @@ static void reset_input(void){
  xz_ui_init(&ui);xz_ui_init(&inline_ui);xz_native_touch_init(&touch,&ui,&model,apply,NULL);
  stock_touch=stock;stock_calls=0;inline_contact=inline_wave_contact=inline_cancelled=0;
  shortcut_contact=-1;head_contact=-1;head_shown=0;test_window=2;refresh();
+}
+/* A tap of the developer bridge (dev_bridge.h) reaches stock as one of the panel's own: the press where it was asked,
+   the release at 0,0. Never while a finger is down, in a calibration mode, or when the object is not a TouchPanel. */
+static void bridge_tap(void){
+ unsigned char *panel=mmap((void *)0x50000000,4096,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE,-1,0);
+ assert(panel==(void *)0x50000000);
+ const uint32_t type=0x474ea8;uint32_t mode;
+ reset_input();assert(xz_ui_runtime_dev_touch(1,400,300)==-EAGAIN&&!stock_calls);
+ panel_at=0x50000000;assert(xz_ui_runtime_dev_touch(1,400,300)==-EAGAIN&&!stock_calls);
+ memcpy(panel,&type,4);
+ assert(!xz_ui_runtime_dev_touch(0,0,0)&&!stock_calls);                       /* no press, no release */
+ mode=2;memcpy(panel+0x40,&mode,4);assert(xz_ui_runtime_dev_touch(1,400,300)==-EBUSY&&!stock_calls);
+ mode=1;memcpy(panel+0x40,&mode,4);panel[0x358]=1;assert(xz_ui_runtime_dev_touch(1,400,300)==-EBUSY&&!stock_calls);
+ panel[0x358]=0;test_window=6;native_active=native_play=0;
+ assert(!xz_ui_runtime_dev_touch(1,400,300)&&stock_calls==1&&last_stock.down==1&&last_stock.x==400&&last_stock.y==300);
+ assert(xz_ui_runtime_dev_touch(1,1,1)==-EAGAIN&&stock_calls==1);            /* one contact at a time */
+ assert(!xz_ui_runtime_dev_touch(0,7,7)&&stock_calls==2&&!last_stock.down&&!last_stock.x&&!last_stock.y);
+ assert(!xz_ui_runtime_dev_touch(0,0,0)&&stock_calls==2);
+ stock_touch=NULL;assert(xz_ui_runtime_dev_touch(1,400,300)==-EAGAIN);
+ panel_at=0;munmap(panel,4096);
+ puts("PASS developer bridge tap: stock's TouchPanel only, never over a finger or a calibration, one press and one release");
 }
 static void scene_release(void){
  for(int layout=1;layout<XZ_STEM_LAYOUT_COUNT;layout++){
@@ -213,6 +240,7 @@ int main(int argc,char **argv){
  else if(!strcmp(argv[1],"redraw"))paint_only_redraw();
  else if(!strcmp(argv[1],"ram"))ram_debug_box();
  else if(!strcmp(argv[1],"back"))menu_back_navigation();
+ else if(!strcmp(argv[1],"bridge"))bridge_tap();
  else assert(0);
  return 0;
 }

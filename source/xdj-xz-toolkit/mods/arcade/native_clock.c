@@ -40,11 +40,23 @@ static int transport_getter(xz_arcade_memory_read read,void *ctx,uint32_t addres
         0xe7930101,0xe3500000,0x15d00000|offset,0xe12fff1e,0xe3a00000,0xe12fff1e},got[11];
     return !read(ctx,address,got,sizeof got)&&!memcmp(got,expected,sizeof got);
 }
+/* Player +0xec4 is stock's jog state. isJogScratching (state 1) and isJogSpinning2 (states 2 and 3) are what
+   onKey_NeedleSearch 0x28cce0 asks before it lets NEEDLE LOCK refuse a playing deck. */
+static int platter_getters(xz_arcade_memory_read read,void *ctx){
+    static const uint32_t deck_lookup[7]={0xe590300c,0xe5902010,0xe0632002,0xe1510142,0,0xe7930101,0xe3500000};
+    static const uint32_t scratching[8]={0x012fff1e,0xe5900ec4,0xe2403001,0xe2730000,0xe0a00003,0xe12fff1e,0xe3a00000,0xe12fff1e};
+    static const uint32_t spinning[7]={0x012fff1e,0xe5900ec4,0xe2400002,0xe3500001,0x83a00000,0x93a00001,0xe12fff1e};
+    uint32_t a[15],b[14];
+    if(read(ctx,0x4a064,a,sizeof a)||read(ctx,0x4a0e0,b,sizeof b)||a[4]!=0x2a000007||b[4]!=0x2a000008)return 0;
+    a[4]=b[4]=0;
+    return !memcmp(a,deck_lookup,sizeof deck_lookup)&&!memcmp(b,deck_lookup,sizeof deck_lookup)&&
+           !memcmp(a+7,scratching,sizeof scratching)&&!memcmp(b+7,spinning,sizeof spinning);
+}
 static void transport_read(xz_arcade_memory_read read,void *ctx,unsigned deck,uint32_t engine,
                            const uint32_t range[2],uint32_t player,const unsigned char *state,
                            struct xz_arcade_track_clock *out){
     static const uint32_t ramp_guard[6]={0xe5903ed0,0xe5930018,0xe3500000,0xd3a00000,0xc3a00001,0xe12fff1e};
-    uint32_t got[6],ramp=0,work=0,check,range_again[2];unsigned evidence=0;
+    uint32_t got[6],ramp=0,work=0,jog=0,check,range_again[2];unsigned evidence=0;
     unsigned char touch=0,touch_again,play_again[2];
     if(transport_getter(read,ctx,0x494c0,0xe76)&&transport_getter(read,ctx,0x494ec,0xe77)&&
        transport_getter(read,ctx,0x49fa0,0xeb6)&&!block(read,ctx,player,0xeb6,&touch,1)&&
@@ -53,11 +65,13 @@ static void transport_read(xz_arcade_memory_read read,void *ctx,unsigned deck,ui
     if(!read(ctx,0x62b58,got,sizeof got)&&!memcmp(got,ramp_guard,sizeof got)&&
        !word(read,ctx,player,0xed0,&ramp)&&!word(read,ctx,ramp,0x18,&work)&&
        !word(read,ctx,player,0xed0,&check)&&check==ramp)evidence|=XZ_ARCADE_CLOCK_RAMP;
+    if(platter_getters(read,ctx)&&!word(read,ctx,player,0xec4,&jog))evidence|=XZ_ARCADE_CLOCK_PLATTER;
     if(!evidence||read(ctx,0x010e9688,&check,4)||check!=engine||
        block(read,ctx,engine,12,range_again,sizeof range_again)||memcmp(range,range_again,sizeof range_again)||
        word(read,ctx,range[0],deck*4,&check)||check!=player)return;
     if(evidence&XZ_ARCADE_CLOCK_TRANSPORT){out->requested_playing=!!state[0x12];out->effective_playing=!!state[0x13];out->jog_touching=!!touch;}
     if(evidence&XZ_ARCADE_CLOCK_RAMP)out->ramp_active=(int32_t)work>0;
+    if(evidence&XZ_ARCADE_CLOCK_PLATTER)out->platter_held=jog>=1&&jog<=3;
     out->observed|=evidence;
 }
 
@@ -76,7 +90,10 @@ static int track_clock_read(xz_arcade_memory_read read,void *ctx,unsigned deck,s
     if(stamp)state_end=stamp(clock_ctx);
     out->playing=!!state[0x13]&&!state[0x40];out->manual=!!state[0x40];
     out->observed=XZ_ARCADE_CLOCK_STATE;
-    transport_read(read,ctx,deck,engine,range,player,state,out);
+    /* The transport evidence is 13 more reads (four code guards among them) that only the timed position reader
+       uses (shell_runtime.c refresh_locked). The sync clock (sync_native.c, up to four of these reads every 33 ms on
+       the stock interface thread) never looked at it and paid 52 of its reads for it until 2026-12-26. */
+    if(music!=MUSIC_CLOCK)transport_read(read,ctx,deck,engine,range,player,state,out);
     if(!state[2])return 0;
     if(word(read,ctx,player,0xc8,&reader)||word(read,ctx,reader,4,&impl)||
        word(read,ctx,impl,0x6a0,&info))return 0;
@@ -143,7 +160,7 @@ static int track_clock_read(xz_arcade_memory_read read,void *ctx,unsigned deck,s
                                       .position_observed_begin_us=observed_begin,
                                       .position_observed_end_us=observed_end,
                                       .requested_playing=out->requested_playing,.effective_playing=out->effective_playing,
-                                      .jog_touching=out->jog_touching,.ramp_active=out->ramp_active,
+                                      .jog_touching=out->jog_touching,.ramp_active=out->ramp_active,.platter_held=out->platter_held,
                                       .observed=out->observed|XZ_ARCADE_CLOCK_TRACK|XZ_ARCADE_CLOCK_STATE|XZ_ARCADE_CLOCK_MANUAL};
     return 1;
 }

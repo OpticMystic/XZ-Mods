@@ -3,7 +3,16 @@
 #define main existing_shell_model_checks
 #include "../test_shell_model.c"
 #undef main
+#include "classic_mixer.h"
+/* What each picture's clocks say: the positions handed to the drawing, whatever they were made from. */
+static int32_t shown_ms[2];static unsigned pictures;
+static int recorded_draw(uint16_t *pixels,size_t stride,size_t count,const struct xz_classic_mixer_view *view){
+ for(int d=0;d<2;d++)shown_ms[d]=view->native[d].elapsed_ms;
+ pictures++;return xz_classic_mixer_draw(pixels,stride,count,view);
+}
+#define xz_classic_mixer_draw recorded_draw
 #include "classic_mixer_runtime.c"
+#undef xz_classic_mixer_draw
 static struct xz_extra_decks fixture_extra;
 static unsigned repaints,acquires,releases,active_holds;
 static int fixture_layout=XZ_LAYOUT_MIXER;
@@ -42,6 +51,12 @@ static unsigned pair_changed(const uint16_t *p,unsigned sides){
  return n;
 }
 static uint16_t pixels[800*480],footer_pixels[300*34];
+static int band_worker_run;
+static void *band_worker(void *unused){
+ (void)unused;
+ while(__atomic_load_n(&band_worker_run,__ATOMIC_ACQUIRE))if(!xz_classic_mixer_runtime_draw()){struct timespec rest={0,50000};nanosleep(&rest,NULL);}
+ return NULL;
+}
 int main(void){
  fixture();fixture_window_up=0;fixture_extra.route_up=1;
  for(unsigned i=0;i<188;i++)wave_columns[i]=(struct xz_extra_column){150,80,40};
@@ -109,12 +124,176 @@ int main(void){
  snprintf(fixture_extra.deck[0].title,sizeof fixture_extra.deck[0].title,"Fixture");strcpy(fixture_extra.deck[0].key,"8A");
  fixture_extra.deck[1]=fixture_extra.deck[0];
  for(unsigned i=0;i<800*480;i++)pair_base[i]=(uint16_t)(i*2654435761u>>9);
+ /* Four decks: only the band y 309..479 and the side column, the bounds ui_runtime.c overlay_mark_mixer() gives the
+    receiver for its partial flips. */
+ fixture_layout=XZ_LAYOUT_FOUR;pair_fill(pixels);
+ assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,1900,keys));
+ for(int y=0;y<XZ_CLASSIC_HALF_PANEL_Y;y++)for(int x=0;x<800;x++)
+  if(!(x<XZ_CLASSIC_COLUMN_X+XZ_CLASSIC_COLUMN_W&&y>=XZ_CLASSIC_COLUMN_Y&&y<XZ_CLASSIC_COLUMN_Y+XZ_CLASSIC_COLUMN_H))
+   assert(pixels[y*800+x]==pair_base[y*800+x]);
+ /* Inside those bounds every pixel is the mods' own, whatever stock had drawn there: the same frame over another
+    stock picture is the same band and column, live and with decks 3 and 4 NOT CONNECTED. That is what lets the
+    receiver drop stock's flips under them (xz_mods_overlay_owned_v1, xz_classic_flip.h). */
+ {
+  static uint16_t other[800*480];
+  for(int down=0;down<2;down++){
+   fixture_extra.route_up=!down;
+   pair_fill(pixels);assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,1900,keys));
+   for(unsigned i=0;i<800*480;i++)other[i]=(uint16_t)~pair_base[i];
+   assert(xz_classic_mixer_runtime_frame(other,800,800*480,1,0,1900,keys));
+   for(int y=0;y<480;y++)for(int x=0;x<800;x++){
+    int owned=y>=XZ_CLASSIC_HALF_PANEL_Y||(x<XZ_CLASSIC_COLUMN_X+XZ_CLASSIC_COLUMN_W&&y>=XZ_CLASSIC_COLUMN_Y&&y<XZ_CLASSIC_COLUMN_Y+XZ_CLASSIC_COLUMN_H);
+    if(owned&&other[y*800+x]!=pixels[y*800+x]){fprintf(stderr,"FAIL four decks (route %s): stock shows through the band or column at %d,%d\n",down?"down":"up",x,y);assert(0);}
+   }
+  }
+  fixture_extra.route_up=1;
+ }
+ /* ---- the native model comes from the worker, the overviews are made once ---- */
+ {
+  static uint16_t direct[800*480];
+  uint32_t t=100000;fixture_layout=XZ_LAYOUT_FOUR;fixture_extra.route_up=1;
+  /* Nobody has asked for a while: the worker leaves the player's memory alone. */
+  unsigned was=read_calls;assert(!xz_classic_mixer_runtime_refresh(t)&&read_calls==was);
+  pair_fill(pixels);assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,t,keys)&&read_calls>was); /* no worker yet: its own */
+  /* Ten seconds of paints 33 ms apart with the worker by every 50 ms: not one read on the painting thread. */
+  unsigned painting=0,working=0,gathers=0,paints=0;uint32_t next_paint=t+33,next_work=t+50;
+  for(t+=1;t<110000;t++){
+   if(t==next_work){was=read_calls;gathers+=(unsigned)xz_classic_mixer_runtime_refresh(t);working+=read_calls-was;next_work+=50;}
+   if(t==next_paint){was=read_calls;assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,t,keys));painting+=read_calls-was;paints++;next_paint+=33;}
+  }
+  printf("four decks, ten seconds: %u paints with %u guarded reads of their own, %u gathers by the worker with %u\n",paints,painting,gathers,working);
+  if(painting>150){fprintf(stderr,"FAIL the band's paint still reads the native decks' model on the stock interface thread\n");assert(0);}
+  assert(gathers>=90&&gathers<=110&&native.deck[0].auto_cue&&!strcmp(native.deck[0].key,"4A")&&!strcmp(native.deck[1].key,"9B"));
+  /* The worker's model is what the paint's own would be: the same pixels. */
+  assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,t,keys));memcpy(direct,pixels,sizeof direct);
+  native_worker_ms=0;refreshed=0;was=read_calls;
+  assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,t,keys)&&read_calls>was&&!memcmp(direct,pixels,sizeof direct));
+  /* The worker is at it, or late: the paint keeps the last model; later than FRESH it gathers for itself again. */
+  t+=1000;gathering=1;was=read_calls;assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,t,keys)&&read_calls==was);
+  assert(!xz_classic_mixer_runtime_refresh(t));gathering=0;
+  assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,t,keys)&&read_calls>was);
+  /* A track loaded between two gathers no paint saw: the old overview is dropped with the next paint all the same. */
+  t+=100;xz_classic_mixer_native_overview(0,footer_pixels,300*34,7,423);
+  assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,t,keys)&&overview_sequence[0]);
+  put16(title_record(0)+0x22,'Z');put32(total(0)+0xc,1001);
+  assert(xz_classic_mixer_runtime_refresh(t+80)&&xz_classic_mixer_runtime_refresh(t+160));
+  assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,t+170,keys)&&!overview_sequence[0]);
+  /* The key names are the paint's own, never a pointer the worker keeps. */
+  const struct xz_classic_mixer_key none[2]={{0}};
+  assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,t+171,none)&&!native.deck[0].key&&!(native.deck[0].known&K(KEY)));
+  /* Overviews made once and copied: the same pixels as made on every draw, and remade when their source changes. */
+  t+=1000;for(unsigned i=0;i<300*34;i++)footer_pixels[i]=(uint16_t)(i*40503u);
+  for(int d=0;d<2;d++)xz_classic_mixer_native_overview(d,footer_pixels,300*34,7+400*d,423);
+  static struct xz_extra_column long_wave[2][5000];
+  for(unsigned i=0;i<5000;i++){long_wave[0][i]=(struct xz_extra_column){(uint8_t)(i*7),(uint8_t)(i*13),(uint8_t)(i*29)};long_wave[1][i]=(struct xz_extra_column){(uint8_t)(i*3),(uint8_t)(i*5),(uint8_t)(i*11)};}
+  struct xz_extra_deck kept[2]={fixture_extra.deck[0],fixture_extra.deck[1]};
+  for(int side=0;side<2;side++){
+   struct xz_extra_deck *x=&fixture_extra.deck[side];x->loaded=1;x->known|=XZ_EXTRA_KNOWN(XZ_EXTRA_F_WAVE);
+   x->wave=(struct xz_extra_wave){long_wave[side],5000,300000,381};x->jog_content_epoch=5u+(unsigned)side;
+  }
+  for(int step=0;step<6;step++){
+   if(step==1)fixture_extra.deck[0].jog_content_epoch++;
+   if(step==2){const uint32_t colors[3]={0xff0000,0x00ff00,0x0000ff};xz_layered_band_configure(colors);}
+   if(step==3)fixture_extra.deck[1].wave=(struct xz_extra_wave){long_wave[0],4000,240000,500};
+   if(step==4){for(unsigned i=0;i<300*34;i++)footer_pixels[i]=(uint16_t)(i*2221u);xz_classic_mixer_native_overview(1,footer_pixels,300*34,407,423);}
+   if(step==5)xz_layered_band_configure(NULL);
+   assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,t,keys));
+   for(int side=0;side<2;side++)assert(extra_fit_key[side].columns==fixture_extra.deck[side].wave.columns&&native_fit_sequence[side]==overview_sequence[side]&&overview_sequence[side]);
+   struct xz_classic_mixer_view v={.native=native.deck,.extra=&fixture_extra,.now_ms=t,.layout=XZ_LAYOUT_FOUR,.native_overview={overview[0],overview[1]}};
+   memcpy(direct,pixels,sizeof direct);assert(xz_classic_mixer_draw(direct,800,800*480,&v));
+   assert(!memcmp(direct+311*800,pixels+311*800,169*800*sizeof *pixels));
+  }
+  /* Made once: with nothing changed the sources are not read again. */
+  memset(long_wave,0,sizeof long_wave);memcpy(direct,pixels,sizeof direct);
+  assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,t,keys));
+  if(memcmp(direct,pixels,sizeof direct)){fprintf(stderr,"FAIL the band resamples the DECK 3/4 overviews on every paint\n");assert(0);}
+  fixture_extra.deck[0]=kept[0];fixture_extra.deck[1]=kept[1];
+ }
+ /* ---- the band and the side column are drawn by the worker, a paint copies them ---- */
+ {
+  static uint16_t want[800*480],before[800*480];
+  uint32_t t=200000;fixture_layout=XZ_LAYOUT_FOUR;fixture_extra.route_up=1;
+  struct xz_extra_deck kept=fixture_extra.deck[0];
+  fixture_extra.deck[0].loaded=1;fixture_extra.deck[0].playing=1;fixture_extra.deck[0].total_ms=600000;
+  fixture_extra.deck[0].known|=XZ_EXTRA_KNOWN(XZ_EXTRA_F_ELAPSED)|XZ_EXTRA_KNOWN(XZ_EXTRA_F_TOTAL)|XZ_EXTRA_KNOWN(XZ_EXTRA_F_PLAYING)|XZ_EXTRA_KNOWN(XZ_EXTRA_F_TIME_MODE);
+  /* No worker: every paint draws for itself, as before. */
+  uint32_t own=xz_classic_band_cost_v1[2];unsigned was=acquires;
+  for(int i=0;i<4;i++){t+=33;assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,t,keys));}
+  assert(xz_classic_band_cost_v1[2]==own+4&&acquires==was+4&&!xz_classic_band_cost_v1[1]);
+  /* Its first visit makes the buffers; the next paint still draws for itself and has a picture from then on. */
+  assert(xz_classic_mixer_runtime_asked()&&xz_classic_mixer_runtime_draw()&&!xz_classic_mixer_runtime_asked()&&!xz_classic_mixer_runtime_draw());
+  t+=33;assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,t,keys)&&xz_classic_band_cost_v1[2]==own+5);
+  /* From then on a paint takes no DECK 3/4 snapshot, reads nothing and draws nothing: it shows what the worker drew
+     for the paint before it, every pixel, and nothing outside the band and the column. */
+  unsigned moved=0;own=xz_classic_band_cost_v1[2];
+  for(int i=0;i<200;i++){
+   fixture_extra.deck[0].elapsed_ms=i*33;
+   pthread_mutex_lock(&state_mutex);assert(band_draw(want,800,800*480,0,XZ_LAYOUT_FOUR,t,keys,0)>0);pthread_mutex_unlock(&state_mutex);
+   assert(xz_classic_mixer_runtime_asked()&&xz_classic_mixer_runtime_draw());
+   moved+=memcmp(want,before,sizeof want)!=0;memcpy(before,want,sizeof want);
+   t+=33;was=acquires;unsigned reads_was=read_calls;pair_fill(pixels);
+   assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,t,keys));
+   if(acquires!=was||read_calls!=reads_was||xz_classic_band_cost_v1[2]!=own){fprintf(stderr,"FAIL a four-deck paint draws the band on the stock interface thread while the worker keeps a picture\n");assert(0);}
+   for(int y=0;y<480;y++)for(int x=0;x<800;x++){
+    int in=y>=XZ_CLASSIC_HALF_PANEL_Y||(x<XZ_CLASSIC_COLUMN_X+XZ_CLASSIC_COLUMN_W&&y>=XZ_CLASSIC_COLUMN_Y&&y<XZ_CLASSIC_COLUMN_Y+XZ_CLASSIC_COLUMN_H);
+    assert(pixels[y*800+x]==(in?want:pair_base)[y*800+x]);
+   }
+  }
+  if(moved<=30||xz_classic_band_cost_v1[1]!=200){fprintf(stderr,"FAIL moved %u copied %u\n",moved,xz_classic_band_cost_v1[1]);assert(0);}
+  /* The worker is kept off its cores: the last picture until FRESH, then the paint draws for itself again. */
+  own=xz_classic_band_cost_v1[2];
+  t+=100;assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,t,keys)&&xz_classic_band_cost_v1[2]==own);
+  t+=100;was=acquires;assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,t,keys)&&xz_classic_band_cost_v1[2]==own+1&&acquires==was+1);
+  /* It lost the processor in the middle of a picture, lock and all: the band stays up with the picture there is, the
+     paint waits for nobody and stock's panels never come through. */
+  pthread_mutex_lock(&state_mutex);picture_state=PICTURE_DRAWING;
+  for(int i=0;i<20;i++){
+   t+=100;pair_fill(pixels);
+   if(!xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,t,keys)||pixels[400*800+400]==pair_base[400*800+400]){fprintf(stderr,"FAIL the band drops out while the worker draws\n");assert(0);}
+  }
+  picture_state=PICTURE_ASKED;pthread_mutex_unlock(&state_mutex);
+  /* A new view or theme shows with the paint that sees it, never in the old one's picture. */
+  assert(xz_classic_mixer_runtime_draw());
+  fixture_layout=XZ_LAYOUT_MIXER;t+=10;own=xz_classic_band_cost_v1[2];
+  assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,t,keys)&&xz_classic_mixer_runtime_layout()==XZ_LAYOUT_MIXER&&xz_classic_band_cost_v1[2]==own+1);
+  pthread_mutex_lock(&state_mutex);assert(band_draw(want,800,800*480,0,XZ_LAYOUT_MIXER,t,keys,0)>0);pthread_mutex_unlock(&state_mutex);
+  assert(!memcmp(want+309*800,pixels+309*800,171*800*sizeof *want));
+  assert(xz_classic_mixer_runtime_draw());t+=10;own=xz_classic_band_cost_v1[2];
+  assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,7,t,keys)&&xz_classic_band_cost_v1[2]==own+1);
+  /* A stock window, or nothing eligible: hidden at once whatever picture there is. */
+  assert(xz_classic_mixer_runtime_draw());fixture_window_up=1;t+=10;
+  assert(!xz_classic_mixer_runtime_frame(pixels,800,800*480,1,7,t,keys)&&!xz_classic_mixer_runtime_visible());fixture_window_up=0;
+  assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,7,t,keys)&&xz_classic_mixer_runtime_visible());
+  assert(!xz_classic_mixer_runtime_frame(pixels,800,800*480,0,7,t,keys)&&!xz_classic_mixer_runtime_visible());
+  /* A real worker beside the painter, a thousand paints: the band in every one. */
+  fixture_layout=XZ_LAYOUT_FOUR;band_worker_run=1;pthread_t worker;assert(!pthread_create(&worker,NULL,band_worker,NULL));
+  uint32_t copied=xz_classic_band_cost_v1[1];
+  for(int i=0;i<1000;i++){
+   t+=3;assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,t,keys));
+   struct timespec rest={0,200000};nanosleep(&rest,NULL);
+  }
+  __atomic_store_n(&band_worker_run,0,__ATOMIC_RELEASE);pthread_join(worker,NULL);
+  assert(xz_classic_band_cost_v1[1]>copied+500&&!active_holds&&acquires==releases);
+  /* Stopped and started again: no picture of the earlier run. */
+  xz_classic_mixer_runtime_stop();assert(!xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,t,keys));
+  assert(!xz_classic_mixer_runtime_start()&&!picture[0].valid&&!picture[1].valid);
+  own=xz_classic_band_cost_v1[2];assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,t,keys)&&xz_classic_band_cost_v1[2]==own+1);
+  fixture_extra.deck[0]=kept;
+  puts("PASS the four-deck band comes from the worker: 200 paints with no snapshot, no read and no drawing of their own, same pixels; own drawing without a worker, kept through a preempted one");
+ }
+ fixture_layout=XZ_LAYOUT_TWO;
  /* Left on DECK 3: exactly its column half and its panel. */
  pair_fill(pixels);
  assert(xz_classic_mixer_runtime_pair_frame(pixels,800,800*480,1,0,2000,keys,1u));
  assert(xz_classic_mixer_runtime_pair()==1u&&xz_classic_mixer_runtime_visible()&&!active_holds&&acquires==releases);
  assert(pair_changed(pixels,1u)>50000);
  memcpy(pair_plain,pixels,sizeof pair_plain);
+ /* A half is the mods' alone as well: the same half over another stock picture. */
+ {
+  static uint16_t other[800*480];for(unsigned i=0;i<800*480;i++)other[i]=(uint16_t)~pair_base[i];
+  assert(xz_classic_mixer_runtime_pair_frame(other,800,800*480,1,0,2000,keys,1u));
+  for(int y=0;y<480;y++)for(int x=0;x<800;x++)if(in_half(0,x,y))assert(other[y*800+x]==pair_plain[y*800+x]);
+ }
  /* The wave painted both sides, the snapshot says only the left: only the left is drawn. */
  pair_fill(pixels);assert(xz_classic_mixer_runtime_pair_frame(pixels,800,800*480,1,0,2010,keys,3u));
  assert(xz_classic_mixer_runtime_pair()==1u&&pair_changed(pixels,1u)>50000);
@@ -160,10 +339,77 @@ int main(void){
   else if(pixels[y*800+x]==(uint16_t)(pair_plain[y*800+x]^0x0841))themed++;
  }
  assert(themed>50000);
+ {  /* and under a theme */
+  static uint16_t other[800*480];for(unsigned i=0;i<800*480;i++)other[i]=(uint16_t)~pair_base[i];
+  assert(xz_classic_mixer_runtime_pair_frame(other,800,800*480,1,0,2110,keys,1u));
+  for(int y=0;y<480;y++)for(int x=0;x<800;x++)if(in_half(0,x,y))assert(other[y*800+x]==pixels[y*800+x]);
+ }
  fixture_theme=0;
  assert(!active_holds&&acquires==releases);
  puts("PASS 2 DECKS pair frame: only halves both the wave and the snapshot put on DECK 3/4, repaint when a half goes back, route loss / not eligible / caution / four-deck hide, theme map with boxes kept, holds balanced");
  fixture_layout=XZ_LAYOUT_FOUR;
+ /* DECK 1/2's clocks: every picture the worker draws says where the deck is at that moment, whatever it does. Stock's
+    stat frame moves in steps of 10 ms. The deck plays and is paused at every phase of the gathers and paints; the
+    number must stop there, never having run past it (it ran on for up to 88 ms and jumped back). */
+ {
+  uint32_t f0=frame(0),t=300000;put16(f0+0x22,0); /* tempo 0.00 % */
+  int32_t past=0,back=0,behind=0;unsigned seen=0,moved=0,jumps=0;
+  static const unsigned paint_every[2]={33,49},worker_late[3]={0,7,24};
+  for(unsigned rate=0;rate<2;rate++)for(unsigned late=0;late<3;late++)for(uint32_t pause=600;pause<700;pause+=3){
+   xz_classic_mixer_runtime_stop();assert(!xz_classic_mixer_runtime_start());
+   uint32_t asked_at=0,next_gather=0;int32_t last=-1,run_back=0;t+=2000;
+   for(uint32_t ms=0;ms<pause+400;ms++){
+    int32_t deck=50000+(int32_t)((ms<pause?ms:pause)/10*10);put32(f0+0xc,(uint32_t)deck);
+    if(ms%paint_every[rate]==0){assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,t+ms,keys));asked_at=ms;}
+    if(ms>=next_gather){xz_classic_mixer_runtime_refresh(t+ms);next_gather=ms+50;}
+    unsigned was=pictures;
+    if(ms<asked_at+worker_late[late]||!xz_classic_mixer_runtime_draw()||pictures==was)continue;
+    if(ms<200)continue; /* the first gathers */
+    seen++;moved+=shown_ms[0]!=last;
+    if(shown_ms[0]-deck>past)past=shown_ms[0]-deck;
+    if(deck-shown_ms[0]>behind)behind=deck-shown_ms[0];
+    if(last>=0&&last-shown_ms[0]>run_back)run_back=last-shown_ms[0];
+    last=shown_ms[0];
+   }
+   assert(last==50000+(int32_t)(pause/10*10));
+   if(run_back>back)back=run_back;
+   jumps+=run_back>0;
+  }
+  fprintf(stderr,"  DECK 1 clock over %u pictures, pauses that jumped back %u: past the deck %d ms, back %d ms, behind %d ms\n",seen,jumps,(int)past,(int)back,(int)behind);
+  assert(seen>3000&&moved>1500);
+  if(past||back||behind){fprintf(stderr,"FAIL a CLASSIC picture's DECK 1 clock is not where the deck is\n");assert(0);}
+
+  /* A loop's jump back, a jog backwards, the last hundredths of the track and its end: the number read, as it is. */
+  static const int32_t places[]={4390,4400,2210,2240,2180,1900,-40,239960,239990,240000,240000,12340};
+  for(unsigned i=0;i<sizeof places/sizeof *places;i++){
+   t+=5000+33;put32(f0+0xc,(uint32_t)places[i]);put32(frame(1)+0xc,(uint32_t)(places[i]/2));
+   assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,t,keys));
+   put32(f0+0xc,(uint32_t)places[i]-10);put32(frame(1)+0xc,(uint32_t)(places[i]/2)+10); /* moved on before the worker is there */
+   assert(xz_classic_mixer_runtime_draw()&&shown_ms[0]==places[i]-10&&shown_ms[1]==places[i]/2+10);
+  }
+
+  /* No gather is due: the positions cost five short reads a deck. */
+  t+=80;assert(xz_classic_mixer_runtime_refresh(t));assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,t,keys));
+  assert(xz_classic_mixer_runtime_draw());
+  t+=33;assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,t,keys));
+  unsigned was=read_calls;put32(f0+0xc,60000);
+  assert(xz_classic_mixer_runtime_draw()&&shown_ms[0]==60000&&read_calls-was==10);
+  /* A torn or failed read, another track in the frame, or an impossible position: the last one read stays. */
+  put32(f0+0xc,60100);
+  for(int fault=0;fault<4;fault++){
+   t+=10;assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,t,keys));
+   if(fault==0)torn_address=f0+0xc;
+   if(fault==1)fail_address=f0+0xc;
+   if(fault==2)put32(f0+8,199000);
+   if(fault==3)put32(f0+0xc,0x80000000u);
+   assert(xz_classic_mixer_runtime_draw()&&shown_ms[0]==60000);
+   torn_address=fail_address=0;put32(f0+8,240000);put32(f0+0xc,60100);
+  }
+  t+=10;assert(xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,t,keys));
+  assert(xz_classic_mixer_runtime_draw()&&shown_ms[0]==60100);
+  put16(f0+0x22,(unsigned)-125);put32(f0+0xc,32000);put32(frame(1)+0xc,33000);
+  puts("PASS DECK 1/2 clocks: every worker picture shows the deck's own position; a pause at any phase neither overshoots nor jumps back; loops, reverse, end of track, unreadable frame");
+ }
  xz_classic_mixer_runtime_stop();
  assert(!xz_classic_mixer_runtime_frame(pixels,800,800*480,1,0,1500,keys));
  assert(!active_holds&&acquires==releases);

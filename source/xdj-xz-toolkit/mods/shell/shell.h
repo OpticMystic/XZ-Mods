@@ -26,6 +26,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "../ui/rec_reading.h"
+#include "../phrase.h"
 
 #define XZ_SHELL_PREROLL_LIMIT_MS 3600000 /* signed native display sanity bound; does not seek or alter audio */
 #define XZ_SHELL_WIDTH 800
@@ -84,12 +85,17 @@ enum xz_shell_field {
  XZ_SHELL_F_KEY_PROOF,
  XZ_SHELL_F_RAM_ONLY,
  XZ_SHELL_F_LIVE_NOTE,
+ XZ_SHELL_F_STEM_STATE,
+ XZ_SHELL_F_REVERSE, XZ_SHELL_F_PAD_MODE,
  XZ_SHELL_FIELD_COUNT
 };
 /* The deck carries the 3-stem waveform layer (struct xz_shell_deck stems, XZ_SHELL_F_STEM_WAVE). */
 #define XZ_SHELL_HAS_STEM_WAVE 1
 #define XZ_SHELL_KNOWN(field) ((uint64_t)1<<(field))
 
+/* Why a deck shows no stem buttons (XZ_SHELL_F_STEM_STATE): its stems are still being looked up or loaded, the look
+   finished and there are none, or it found a set that cannot be used. */
+enum xz_shell_stem_state { XZ_SHELL_STEMS_NONE, XZ_SHELL_STEMS_LOADING, XZ_SHELL_STEMS_FAILED };
 enum xz_shell_source { XZ_SHELL_SRC_NONE, XZ_SHELL_SRC_USB1, XZ_SHELL_SRC_USB2, XZ_SHELL_SRC_LINK, XZ_SHELL_SRC_COMPUTER };
 /* A deck condition that stays on screen until the runtime clears it (XZ manual p.50 emergency loop,
    p.131 E-8302 / E-8304 / E-8305): the deck shows a banner with the code, one line, and one button into
@@ -102,7 +108,7 @@ enum xz_shell_hot_cue_auto_load { XZ_SHELL_HCAL_OFF, XZ_SHELL_HCAL_ON, XZ_SHELL_
 /* The stem buttons on PLAY, the MODERN interface's own setting (modern_stems; CLASSIC keeps stems_overlay):
    HIDDEN, rows
    below each deck's waveform (full 48 px, half 24 px), or rows at the outside edges (above deck 1,
-   below deck 2). Full rows are faders: slide a stem button sideways to set its level. */
+   below deck 2). The rows are faders: slide a stem button sideways to set its level. */
 enum xz_shell_stem_layout { XZ_SHELL_STEMS_HIDDEN, XZ_SHELL_STEMS_BELOW_FULL, XZ_SHELL_STEMS_BELOW_HALF,
  XZ_SHELL_STEMS_OUTSIDE_FULL, XZ_SHELL_STEMS_OUTSIDE_HALF, XZ_SHELL_STEMS_PADS, XZ_SHELL_STEM_LAYOUTS };
 /* PADS: small stem buttons in each deck's pad row beside its hot-cue lamps, no rows. The STEMS button steps
@@ -117,7 +123,56 @@ enum xz_shell_play_mode { XZ_SHELL_PLAY_SINGLE, XZ_SHELL_PLAY_CONTINUE };
 /* AS_DECK shows the key text as read; the others convert it (Fm <-> 4A). */
 enum xz_shell_key_display { XZ_SHELL_KEY_AS_DECK, XZ_SHELL_KEY_CLASSIC, XZ_SHELL_KEY_ALPHANUMERIC };
 
-struct xz_shell_cue { int set; int32_t ms; uint32_t rgb; int is_loop; };
+#define XZ_SHELL_CUE_COMMENT 64
+struct xz_shell_cue { int set; int32_t ms; uint32_t rgb; int is_loop; char comment[XZ_SHELL_CUE_COMMENT]; };
+/* Strict RFC 3629 UTF-8 scalar step for s[0..left-1]: returns 1..4 for a non-NUL valid codepoint
+   (rejecting overlongs, UTF-16 surrogates U+D800..U+DFFF, and > U+10FFFF), or 0 otherwise. */
+static inline size_t xz_shell_cue_utf8_step(const unsigned char *s, size_t left) {
+ if(!s||!left||!s[0])return 0;
+ unsigned char b0=s[0];
+ if(b0<0x80u)return 1;
+ if(b0>=0xc2u&&b0<=0xdfu)return left>=2&&(s[1]&0xc0u)==0x80u?2:0;
+ if(b0>=0xe0u&&b0<=0xefu){
+  if(left<3||(s[1]&0xc0u)!=0x80u||(s[2]&0xc0u)!=0x80u)return 0;
+  if((b0==0xe0u&&s[1]<0xa0u)||(b0==0xedu&&s[1]>0x9fu))return 0;
+  return 3;
+ }
+ if(b0>=0xf0u&&b0<=0xf4u){
+  if(left<4||(s[1]&0xc0u)!=0x80u||(s[2]&0xc0u)!=0x80u||(s[3]&0xc0u)!=0x80u)return 0;
+  if((b0==0xf0u&&s[1]<0x90u)||(b0==0xf4u&&s[1]>0x8fu))return 0;
+  return 4;
+ }
+ return 0;
+}
+/* Bounded UTF-8 copy for cue comments: never reads past cap-1 of src (even if un-terminated), supports
+   dst==src in-place sanitization, never splits multi-byte sequences, and zero-fills trailing dst bytes. */
+static inline void xz_shell_cue_copy_comment(char *dst, size_t cap, const char *src) {
+ if(!dst||!cap)return;
+ size_t at=0;
+ if(src&&cap>1){
+  const unsigned char *s=(const unsigned char *)src;
+  while(at+1<cap){
+   size_t n=xz_shell_cue_utf8_step(s,cap-1-at);
+   if(!n)break;
+   if(dst!=(const void *)src)for(size_t k=0;k<n;k++)dst[at+k]=(char)s[k];
+   at+=n;s+=n;
+  }
+ }
+ for(size_t i=at;i<cap;i++)dst[i]=0;
+}
+/* What rekordbox called a track's hot cue (shell_analysis.h xz_shana_hot_names), kept apart from the deck's live cues:
+   a pad has its name only while its cue still is the one that was named. */
+struct xz_shell_hot_name { int32_t ms; char text[XZ_SHELL_CUE_COMMENT]; };
+#define XZ_SHELL_HOT_NAME_MS 30 /* cue times come back from the players' sample positions; a cue this close is the same */
+static inline const char *xz_shell_hot_name(const struct xz_shell_hot_name names[XZ_SHELL_HOT_CUES], int pad, int set, int32_t ms) {
+ if(!names||!set||pad<0||pad>=XZ_SHELL_HOT_CUES||!names[pad].text[0])return "";
+ int64_t off=(int64_t)ms-names[pad].ms;
+ return off>=-XZ_SHELL_HOT_NAME_MS&&off<=XZ_SHELL_HOT_NAME_MS?names[pad].text:"";
+}
+/* What a deck's pads do (XZ_SHELL_F_PAD_MODE): the four pad mode buttons, HOT CUE CALL, and OFF (SHIFT + HOT CUE on
+   decks 3 and 4). */
+enum xz_shell_pad_mode { XZ_SHELL_PAD_HOT_CUE, XZ_SHELL_PAD_BEAT_LOOP, XZ_SHELL_PAD_SLIP_LOOP, XZ_SHELL_PAD_BEAT_JUMP,
+ XZ_SHELL_PAD_CALL, XZ_SHELL_PAD_OFF, XZ_SHELL_PAD_MODES };
 struct xz_shell_beat { int32_t ms; uint8_t beat_in_bar; }; /* 1..4 */
 struct xz_shell_column { uint8_t low, mid, high; };
 /* count columns cover span_ms of audio from the track start, evenly. */
@@ -147,6 +202,13 @@ static inline const char *xz_shell_sync_label(int status,int master_deck){
  }
 }
 
+/* The master deck as the track lists compare against it. key is a copy: it outlives the deck it came from. */
+struct xz_shell_key_master {
+ int deck;                           /* 0..3, -1 no master */
+ int proven;                         /* key is the playing key, not only the track's */
+ int cents;                          /* the playing key's tuning offset, 0 while not proven */
+ char key[8];                        /* "" = nothing to compare against */
+};
 struct xz_shell_deck {
  uint64_t known;
  int loaded;
@@ -154,10 +216,13 @@ struct xz_shell_deck {
  enum xz_shell_source source;
  int track_no;
  int32_t bpm_x100, track_bpm_x100;
- int32_t tempo_x100;                 /* 0.01 % */
+ int32_t tempo_x100;                 /* 0.01 %, as stock shows it: on DECK 1/2 where the slider stands, also while SYNC plays another speed */
+ int32_t pitch_rate_ppm;             /* DECK 1/2: the speed the sound has (slider or SYNC, no jog bend); 0 unknown, then tempo_x100 */
  int tempo_range;                    /* percent; 100 = WIDE */
  int master_tempo, master, sync, playing, cue_standby;
  int needle_locked;
+ int platter_held;                   /* DECK 1/2: held or turned in VINYL mode; stays playing, but NEEDLE LOCK lets go */
+ int held_playing;                   /* DECK 3/4: held or scratching during playback; playing=0 for NEEDLE LOCK, still LOAD LOCKed */
  enum xz_shell_sync_status sync_status;
  int sync_master_deck;
  uint32_t master_scope;             /* bits for decks governed by this master; 12 means software3/4 only */
@@ -195,16 +260,21 @@ struct xz_shell_deck {
     NULL means every column of stems is valid (complete waveform). While non-NULL (a live stem waveform
     building progressively from the playhead outward), unanalysed columns fall back to wave / overview. */
  const uint8_t *stems_valid;
- uint8_t stem_muted;                 /* XZ_SHELL_F_STEM_MUTE: bit 0 drums, 1 harmonics (INST), 2 vocal. Known
-                                        only while the deck plays 3 local stems: then the PLAY screen shows
+ uint8_t stem_count;                 /* read with XZ_SHELL_F_STEM_MUTE: 4 for a four-stem set, whose buttons end with BASS;
+                                        anything else is three stems */
+ uint8_t stem_muted;                 /* XZ_SHELL_F_STEM_MUTE: bit 0 drums, 1 harmonics (INST), 2 vocal, 3 bass (four stems).
+                                        Known only while the deck plays local stems: then the PLAY screen shows
                                         its DRUMS / VOCAL / INST mute buttons */
  uint8_t stem_bypass;                /* XZ_SHELL_F_STEM_BYPASS: 1 while the deck plays the original track over
                                         its stems (the BYPASS button lit; the mutes are kept for its release) */
+ uint8_t stem_state;                 /* XZ_SHELL_F_STEM_STATE: enum xz_shell_stem_state; read while there are no buttons */
  int slip;                           /* XZ_SHELL_F_SLIP: SLIP is on */
  int32_t slip_ms;                    /* XZ_SHELL_F_SLIP_POSITION: where the track would be without the slip
                                         move (the ghost playhead), read at slip_at_ms like elapsed_ms */
  uint32_t slip_at_ms;
  int vinyl;                          /* XZ_SHELL_F_VINYL: the jog is in VINYL mode */
+ int reverse;                        /* XZ_SHELL_F_REVERSE: DIRECTION is on REV */
+ int pad_mode;                       /* XZ_SHELL_F_PAD_MODE: enum xz_shell_pad_mode */
  /* XZ_SHELL_F_SOURCE_LOOK: the MY SETTINGS colours of the stick the loaded track came from. While
     display.usb_colors allows, the deck's tile takes background_rgb and its waveforms take wave_color. */
  struct xz_shell_source_look {
@@ -221,8 +291,8 @@ struct xz_shell_deck {
                                         whose bit is clear waits for CALL (XZ manual pp.54-55) */
  struct xz_shell_alert { enum xz_shell_alert_kind kind; const char *code; const char *text; } alert; /* F_ALERT:
                                         code e.g. "E-8302"; text one caps line; NULLs draw the kind's words */
- uint8_t stem_gain[3];               /* XZ_SHELL_F_STEM_GAIN: each stem's level, 0..XZ_SHELL_STEM_GAIN_MAX
-                                        (drums, harmonics, vocal); a muted stem keeps its level here */
+ uint8_t stem_gain[4];               /* XZ_SHELL_F_STEM_GAIN: each stem's level, 0..XZ_SHELL_STEM_GAIN_MAX
+                                        (drums, harmonics, vocal, bass); a muted stem keeps its level here */
  const uint16_t *artwork;            /* RGB565 square, or NULL */
  int artwork_side;
  /* Actions of enum xz_shell_cap this deck cannot take although the model offers them, so its controls stay
@@ -247,6 +317,12 @@ struct xz_shell_deck {
     and act on release of the wait, drawn as not acting with "WAIT D<turn>" (another deck has the stems server
     first) or "BUILDING" (turn 0). live_progress.h. */
  struct xz_shell_live { uint8_t stage, moving; uint16_t fill, whole; int32_t eta_s; uint8_t behind, turn; } live;
+ /* The track's rekordbox phrases (phrase.h): PLAY draws them as a bar along the foot of the overview, placed with
+    grid. NULL or 0: no bar, and the overview keeps its full height. */
+ const struct xz_phrase *phrases; uint32_t phrase_count;
+ /* DECK 3/4, INFO's UNLOAD button: enum xz_extra_unload (extra_decks.h), 0 = it can go now, else why not. load_revision
+    names the track: the button's second tap unloads that one and no other. */
+ int unload; uint32_t load_revision;
 };
 
 /* Actions the runtime can execute. A missing bit hides or disables the control. */
@@ -337,18 +413,26 @@ struct xz_shell_model {
     drawn), 1 searching (a grey ring), 2 a stems server connected (a solid dot), 3 the server gone (a red dot). */
  int live_server;
  int mods_settings_known,stem_order,key_format,key_feedback,browse_traffic; /* shared MODS policy, zero = legacy caller */
+ /* The master key the track lists light compatible rows against (shell_runtime.h xz_shrt_key_master). Known 0: the
+    renderer reads it from the decks itself, with nothing held over a missed observation. */
+ int key_master_known;
+ struct xz_shell_key_master key_master;
  int stem_rgb_known;
  uint32_t wave_band_rgb[3];           /* custom 3-BAND low/mid/high RGB888; zero keeps STANDARD */
- uint32_t stem_rgb[3];               /* stem pad colours: drums, harmonics, vocal (0xRRGGBB) */
+ uint32_t stem_rgb[4];               /* stem pad colours: drums, harmonics, vocal, bass (0xRRGGBB) */
  uint8_t stem_rgb_custom;            /* bit per stem: stem_rgb holds a colour the DJ picked; clear bits draw the
                                         shell's default stem colours (sh_stem_bright) */
  int stem_layout_known;
  enum xz_shell_stem_layout stem_layout; /* modern_stems, the 2 DECKS view's: there the header STEMS button asks
                                         the runtime to step it (XZ_SHELL_ACT_TOGGLE_STEMS, in xz_shell_stem_cycle
                                         order, as the classic STEMS button does) */
+ int cue_modes_known, gate_cue, smart_cue; /* MODS' GATE CUE and SMART CUE, one setting for every deck */
+ int pad_stems_mode;                 /* 1 + the enum xz_shell_pad_mode whose pads A-D switch the stems of a deck that
+                                        has stem buttons; 0 none */
  int four_stems_hidden;              /* a 4 DECKS view hides its stem buttons (settings hidden_parts
                                         XZ_HIDE_FOUR_STEMS): there the header STEMS button asks the runtime to show
                                         or hide them, one press each, and stem_layout does not apply */
+ int four_stems_lanes;               /* there they stand on each deck's waveform, not in the panel (XZ_FOUR_STEMS_LANES) */
  const char *notice;                 /* one short caps sentence, e.g. "DECK 1 DID NOT LOAD THE TRACK"; NULL = none */
  uint32_t notice_at_ms;              /* clock_ms when it was raised; shown while clock_ms - notice_at_ms < XZ_SHELL_NOTICE_MS */
  uint32_t clock_ms;                  /* animation and playhead extrapolation */
@@ -390,6 +474,14 @@ struct xz_shell_model {
  struct xz_shell_ableton ableton;
 };
 
+static inline int xz_shell_deck_load_locked(const struct xz_shell_model *m, int deck) {
+ return m&&m->settings.load_lock&&(unsigned)deck<4u&&(m->deck[deck].playing||m->deck[deck].held_playing);
+}
+static inline const char *xz_shell_load_lock_notice(int deck) {
+ static const char *const text[4]={"LOAD LOCK: DECK 1 IS PLAYING","LOAD LOCK: DECK 2 IS PLAYING","LOAD LOCK: DECK 3 IS PLAYING","LOAD LOCK: DECK 4 IS PLAYING"};
+ return text[deck&3];
+}
+
 enum xz_shell_event_kind {
  XZ_SHELL_TOUCH_DOWN, XZ_SHELL_TOUCH_MOVE, XZ_SHELL_TOUCH_UP,
  XZ_SHELL_ENCODER_TURN, XZ_SHELL_ENCODER_PUSH, XZ_SHELL_ENCODER_HOLD, XZ_SHELL_KEY
@@ -400,7 +492,8 @@ enum xz_shell_key {
  XZ_SHELL_KEY_SOURCE, XZ_SHELL_KEY_TAG_TRACK, XZ_SHELL_KEY_TIME_MODE, XZ_SHELL_KEY_QUANTIZE, XZ_SHELL_KEY_LOAD,
  XZ_SHELL_KEY_SOURCE_USB1, XZ_SHELL_KEY_SOURCE_USB2, /* the two USB buttons: browse that stick, or the picker */
  XZ_SHELL_KEY_TRACK_FILTER,          /* pressed: the filter on or off with its conditions (XZ manual p.79); the
-                                        FILTER panel when no condition is set (over BROWSE when another screen is up) */
+                                        FILTER panel when no condition is set (over BROWSE when another screen is up).
+                                        Over the open FILTER panel it closes the panel, as stock's conditions screen */
  XZ_SHELL_KEY_SOURCE_LINK, XZ_SHELL_KEY_SOURCE_COMPUTER, /* the LINK and computer source buttons: the picker at that slot */
  XZ_SHELL_KEY_BROWSE_HOLD,           /* always open SEARCH, even when it is already visible */
  XZ_SHELL_KEY_TAG_TRACK_HOLD,        /* held TAG TRACK/REMOVE: on TAG LIST, removes the highlighted track */
@@ -433,7 +526,7 @@ enum xz_shell_action_kind {
  XZ_SHELL_ACT_SET_SOURCE,  /* id = enum xz_shell_source; the runtime makes it the browse source */
  XZ_SHELL_ACT_OPEN_MODS,   /* the runtime opens the MODS panel (header button) */
  XZ_SHELL_ACT_TOGGLE_STEMS,/* the runtime toggles the STEMS overlay (header button) */
- XZ_SHELL_ACT_STEM_MUTE,   /* deck, id = stem (0 drums, 1 harmonics/INST, 2 vocal), value = 1 mute, 0 play */
+ XZ_SHELL_ACT_STEM_MUTE,   /* deck, id = stem (0 drums, 1 harmonics/INST, 2 vocal, 3 bass), value = 1 mute, 0 play */
  XZ_SHELL_ACT_SET_MOD,     /* a MODS-tab item: deck = tab index in xz_shell_mods_model, id = the item's id, value =
                               choice index (shell_settings.h). Native UTILITY items keep XZ_SHELL_ACT_SET_SETTING */
  XZ_SHELL_ACT_PLAYLIST,    /* id = enum xz_shell_playlist_op; the rest is in xz_shell.edit (below) */
@@ -449,8 +542,8 @@ enum xz_shell_action_kind {
  XZ_SHELL_ACT_LOAD_CUE,    /* deck, id = track id, value = index into the browse model's cues: load the track
                               to deck at that memory point (CUE/LOOP LIST). Needs XZ_SHELL_CAP_CUE_LIST */
  XZ_SHELL_ACT_GRID_EDIT,   /* deck, id = enum xz_shell_grid_op. Needs XZ_SHELL_CAP_GRID_EDIT */
- XZ_SHELL_ACT_STEM_GAIN,   /* deck, id = stem (0 drums, 1 harmonics, 2 vocal), value = 0..XZ_SHELL_STEM_GAIN_MAX.
-                              Sent while a full-row stem button is slid; needs XZ_SHELL_CAP_STEM_GAIN */
+ XZ_SHELL_ACT_STEM_GAIN,   /* deck, id = stem (as STEM_MUTE), value = 0..XZ_SHELL_STEM_GAIN_MAX.
+                              Sent while a stem row button is slid; needs XZ_SHELL_CAP_STEM_GAIN */
  XZ_SHELL_ACT_DECK_SELECT,  /* deck = the side (0: DECK 1 / 3, 1: DECK 2 / 4): that side's deck controls switch to
                               its other deck, as SHIFT pressed twice does (SHORTCUT DECK SELECT). Needs
                               XZ_SHELL_CAP_DECK_SELECT */
@@ -459,7 +552,10 @@ enum xz_shell_action_kind {
  XZ_SHELL_ACT_WAVE_ORDER, /* value 0 numeric or 1 mixer, saved DECK VIEW preference */
  XZ_SHELL_ACT_DECK_LAYOUT, /* DECK VIEW: value enum xz_deck_layout; display only, no deck assignment */
  XZ_SHELL_ACT_ROUTE_RESCAN, /* connector wake only */
+ XZ_SHELL_ACT_EJECT,       /* id = a hub drive's slot + 1 (shell_source.h): the runtime ejects that stick alone */
  XZ_SHELL_ACT_BROWSE_PREVIEW, /* value 0 hidden/collapsed, 1 shown; queued settings edit */
+ XZ_SHELL_ACT_UNLOAD,      /* deck 2 or 3 (INFO's UNLOAD): value 1 empties it, if id is still its load_revision; 0: the
+                              button is dim, the runtime says why */
  XZ_SHELL_ACT_ABLETON_LINK  /* PLAY's ABLETON LINK control: value 1 enabled, 0 disabled. The runtime runs MODS >
                                CONNECT > NETWORK's own ABLETON LINK action (setting, runtime and save alike) */
 };
@@ -475,6 +571,7 @@ enum xz_shell_grid_op { XZ_SHELL_GRID_RESET, XZ_SHELL_GRID_SNAP_TO_CUE, XZ_SHELL
 #define XZ_SHELL_HAND_OFF_MENU (-1)
 struct xz_shell_action { enum xz_shell_action_kind kind; int deck; int32_t value; int id; };
 
+#define XZ_SHELL_UNLOAD_ARMED_MS 5000
 struct xz_shell_view { enum xz_shell_screen screen; int cursor, scroll, focus; };
 enum xz_shell_popup_kind { XZ_SHELL_POPUP_NONE, XZ_SHELL_POPUP_RECENT };
 struct xz_shell_popup { enum xz_shell_popup_kind kind; int value; };
@@ -532,7 +629,10 @@ struct xz_shell_filter {
  int bpm_spread;                     /* BPM_MASTER: within this many BPM of the master deck's BPM */
  int32_t bpm_min_x100, bpm_max_x100; /* BPM_RANGE, inclusive */
  int key_compatible;                 /* keys the traffic light marks green or amber against the master key */
+ int key_no;                         /* a chosen key and the keys that mix with it: stock's key numbers, 1A=1, 1B=2 ..
+                                        12B=24; 0 = none. key_compatible and key_no are never both set */
  int rating_min;                     /* 0 = any, else at least this many stars */
+ int rating_exact;                   /* rating_min stars and no others, as stock's RATING condition */
  uint32_t colors;                    /* bit i = colour tag i (shell_browse.h XZ_SHELL_TAG_COLOR_*); 0 = any */
  uint32_t my_tags;                   /* bit i = browse model my_tags[i]; 0 = any */
  int my_tags_any;                    /* 0: a track carries every chosen MY TAG (AND), 1: any of them (OR) */
@@ -587,6 +687,15 @@ struct xz_shell {
  /* A stem button under the finger (XZ_SHELL_TOUCH_STEM, down_deck): which stem, where the touch began,
     the level then, and whether it has slid (a slide sets the level, a tap toggles the mute on release). */
  struct { int stem, x0, gain0, slid; } stem_touch;
+ /* 4 DECKS' stem panel (xz_shell_stem_panel): the deck picked with a D1-D4 tab, plus one (0: none), and the active
+    deck then. The panel shows the active deck; a picked one instead, until another deck becomes the active one. */
+ struct { int deck, active; } stem_tab;
+ /* INFO's UNLOAD after its first tap: the deck plus one (0: none), the track it was tapped for and when. It asks again
+    after XZ_SHELL_UNLOAD_ARMED_MS, for another track, or once anything else was pressed (shell_info.c). */
+ struct { int deck; uint32_t revision, at_ms; } unload;
+ /* Looking ahead (shell_deck_extras.h): an overview touch that may not search (XZ_SHELL_TOUCH_OVERVIEW, down_deck)
+    shows the lane at ms until it is released. Drawing only: no action is sent. on: 1 while it lasts. */
+ struct { int on; int32_t ms, total_ms; uint32_t at; } look;
  /* One line the shell raises itself when a key or control cannot act here (static text), shown like
     model.notice; the runtime may also read it as the reason for a hand-off. */
  const char *notice;
@@ -666,10 +775,20 @@ struct xz_shell_rect xz_shell_play_rect(const struct xz_shell_model *, enum xz_s
    buttons show (its track has stems) and only while four_stems_hidden is clear; a deck without one keeps
    its whole lane, and GRID edit takes the active deck's row while it shows. */
 struct xz_shell_rect xz_shell_stem_row(const struct xz_shell_model *, int deck);
+/* 4 DECKS, while the STEMS button has the stems in the panel (not four_stems_lanes) and a deck has any: the four waveforms stand flush, with no row
+   between them, so their beat grids run straight down through all four; each deck's column carries a dot per stem
+   (V I B D); and one panel between the waveforms and the strips holds the shown deck's stems as large faders, BYPASS, and
+   a D1-D4 tab per deck, in the order of the lanes (1 2 3 4, or 3 1 2 4). No deck has a stem row then (xz_shell_stem_row is empty). Zero size: no panel. With DECK 3 and 4
+   not connected the card needs their lanes: half rows as before. */
+struct xz_shell_rect xz_shell_stem_panel(const struct xz_shell_model *);
+struct xz_shell_rect xz_shell_stem_tab(const struct xz_shell_model *, int deck);
+/* The deck whose stems the panel shows. */
+int xz_shell_stem_panel_deck(const struct xz_shell *, const struct xz_shell_model *);
 /* A deck's BYPASS button's touch target (44 px tall), at the right end of its stem buttons; zero size
    while the deck shows no stem buttons, the runtime cannot bypass, or APPEARANCE hides it. */
 struct xz_shell_rect xz_shell_bypass_button(const struct xz_shell *, const struct xz_shell_model *, int deck);
-/* A stem mute button's touch target (44 px tall), stem 0 drums, 1 harmonics (INST), 2 vocal. Drawn
+/* A stem mute button's touch target (44 px tall), stem 0 drums, 1 harmonics (INST), 2 vocal, 3 bass (zero size on a
+   three-stem deck). Drawn
    DRUMS, VOCAL, INST from the left as on the stock deck. Zero size while the deck shows none. */
 struct xz_shell_rect xz_shell_stem_button(const struct xz_shell *, const struct xz_shell_model *, int deck, int stem);
 /* PLAY's ABLETON LINK control as drawn: in the top bar between A. CUE and the BEAT FX strip, XZ_SHELL_ABLETON_GAP
@@ -687,11 +806,17 @@ int32_t xz_shell_overview_ms(const struct xz_shell_model *, int32_t total_ms, in
    describes and clamped to 0..total_ms when the total is known. -1 when elapsed is not known. */
 double xz_shell_elapsed_precise(const struct xz_shell_model *,int deck);
 int32_t xz_shell_elapsed_now(const struct xz_shell_model *, int deck);
-/* Key traffic light against the master deck's key: GREEN same key or its relative, AMBER one step on
-   the key wheel either way, NONE anything else, UNKNOWN when either key is unread or unparsed. The
-   master is the deck with XZ_SHELL_F_MASTER and master set; its key is deck.key with XZ_SHELL_F_KEY. */
+/* Key traffic light against the master deck's key: GREEN the same key, its relative or one step on the key wheel
+   either way, NONE anything else, UNKNOWN when either key is unread or unparsed. AMBER is the callers' (shell_wave.c):
+   a GREEN key more than 25 cents off the master's tuning. The master is the deck with XZ_SHELL_F_MASTER and master
+   set; its key is deck.key with XZ_SHELL_F_KEY. */
 enum xz_shell_key_match { XZ_SHELL_KEY_MATCH_UNKNOWN, XZ_SHELL_KEY_MATCH_NONE, XZ_SHELL_KEY_MATCH_AMBER, XZ_SHELL_KEY_MATCH_GREEN };
 enum xz_shell_key_match xz_shell_key_match(const char *key, const char *master_key);
 /* The master deck's key text, or NULL. */
 const char *xz_shell_master_key(const struct xz_shell_model *);
+/* The key a track list lights against, in *out. As xz_shell_master_key, but a software deck whose playing key is not
+   proven yet (key_proof -1) answers with its track's key. Returns 0 when the decks do not say which one is master (no
+   deck has XZ_SHELL_F_MASTER), else 1: out->deck is the master, -1 with no master, and out->key is empty when the
+   master has no key to compare. */
+int xz_shell_key_master_read(const struct xz_shell_model *, struct xz_shell_key_master *out);
 #endif

@@ -1,0 +1,42 @@
+{
+  "section": "four-decks#unload-deck-3-or-4",
+  "interface": "MODERN",
+  "steps": [
+    {
+      "key": "INFO"
+    },
+    {
+      "touch": [
+        369,
+        12
+      ]
+    },
+    {
+      "touch": [
+        172,
+        366
+      ]
+    },
+    {
+      "touch": [
+        293,
+        12
+      ]
+    },
+    {
+      "touch": [
+        172,
+        366
+      ]
+    },
+    {
+      "touch": [
+        172,
+        366
+      ]
+    },
+    {
+      "back": true
+    }
+  ]
+}

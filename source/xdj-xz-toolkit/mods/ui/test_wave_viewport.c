@@ -11,19 +11,20 @@ static uint16_t pixels[540*268+8];
 static void stems_button(void) {
  int classic=XZ_STEM_LAYOUT_BELOW,modern=XZ_MODERN_STEMS_PADS,hidden=0;
  for(int i=1;i<=2*XZ_MODERN_STEMS_COUNT;i++){
-  assert(xz_stems_press(1,0,hidden)==XZ_STEMS_PRESS_STEP&&!xz_stems_press_notice(XZ_STEMS_PRESS_STEP));
+  assert(xz_stems_press(1,0,hidden,0)==XZ_STEMS_PRESS_STEP&&!xz_stems_press_notice(XZ_STEMS_PRESS_STEP));
   modern=xz_modern_stems_next(modern);assert(modern==xz_modern_stems_order[i%XZ_MODERN_STEMS_COUNT]);
-  assert(xz_stems_press(0,0,hidden)==XZ_STEMS_PRESS_STEP);
+  assert(xz_stems_press(0,0,hidden,0)==XZ_STEMS_PRESS_STEP);
   classic=xz_wave_layout_next(classic);assert(classic==(XZ_STEM_LAYOUT_BELOW+i)%XZ_STEM_LAYOUT_COUNT);
  }
+ int lanes=0;
+ static const enum xz_stems_press want[3]={XZ_STEMS_PRESS_LANES,XZ_STEMS_PRESS_HIDE,XZ_STEMS_PRESS_PANEL};
+ static const char *const says[3]={"STEM BUTTONS ON EACH WAVEFORM","STEM BUTTONS HIDDEN","STEM BUTTONS IN ONE PANEL"};
  for(int i=0;i<6;i++){
-  enum xz_stems_press p=xz_stems_press(1,1,hidden);
-  assert(p==(hidden?XZ_STEMS_PRESS_SHOW:XZ_STEMS_PRESS_HIDE));
-  assert(!strcmp(xz_stems_press_notice(p),hidden?"STEM BUTTONS SHOWN":"STEM BUTTONS HIDDEN"));
-  hidden=p==XZ_STEMS_PRESS_HIDE;
-  assert(hidden==!(i&1));
+  enum xz_stems_press p=xz_stems_press(1,1,hidden,lanes);
+  assert(p==want[i%3]&&!strcmp(xz_stems_press_notice(p),says[i%3]));
+  hidden=p==XZ_STEMS_PRESS_HIDE;lanes=p==XZ_STEMS_PRESS_LANES;
   /* CLASSIC four lanes: no change, the same sentence every press, and a dark STEMS lamp. */
-  assert(xz_stems_press(0,1,hidden)==XZ_STEMS_PRESS_TWO_ONLY);
+  assert(xz_stems_press(0,1,hidden,lanes)==XZ_STEMS_PRESS_TWO_ONLY);
   assert(!strcmp(xz_stems_press_notice(XZ_STEMS_PRESS_TWO_ONLY),"STEM BUTTONS SHOW IN 2 DECKS VIEW"));
  }
  for(int layout=0;layout<XZ_STEM_LAYOUT_COUNT;layout++){

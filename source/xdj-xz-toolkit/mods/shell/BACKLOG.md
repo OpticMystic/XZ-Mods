@@ -35,7 +35,7 @@ Owner requests and audit findings not built yet. Newest first. Remove an entry w
 ## Audit 2026-10-19 (runtime does not feed or enable what the shell draws)
 
 In the owner's priority order:
-1. Needle search on the overview (CAP_SEEK never set; no SEEK handler).
+1. Needle search on the overview: done (decks 1/2 through stock's 0x4128 handler, `xz_stock_needle_search`).
 2. Encoder push opens the track menu (LOAD TO DECK 1/2, CUE/LOOP LIST) instead of loading onto the active
    deck; LOAD pressed twice = instant double.
 3. Feed PLAY MODE, A. HOT CUE (red ON / white library setting), A. CUE per deck, ON AIR, the alert

@@ -10,6 +10,7 @@ Linux: the same. Everything it builds and writes stays under --out.
 import argparse
 import json
 import os
+import platform
 from pathlib import Path
 import subprocess
 import sys
@@ -32,7 +33,7 @@ def linux(path):
 
 def run(label, command):
     if args.sanitizer == 'thread' and command[0].startswith(linux(out) + '/'):
-        command = ['setarch', 'x86_64', '-R', *command]
+        command = ['setarch', platform.machine().lower().replace('amd64','x86_64').replace('arm64','aarch64'), '-R', *command]
     if os.name == 'nt':
         command = ['wsl', '-d', 'Ubuntu', '--cd', linux(ROOT), '--exec', 'env', 'TMPDIR=' + linux(out / 'tmp'), *command]
     result = subprocess.run(command, cwd=ROOT, capture_output=True, timeout=900)

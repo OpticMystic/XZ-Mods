@@ -73,6 +73,7 @@ def check(lines, pdb_ids, plus_ids, label):
             assert rid == 0x40000000 + number + make_pair.PLUS_ID_OFFSET, (label, rid)
         assert t[2] == src["path"] and int(t[5]) == src["bpm"] and int(t[6]) == src["rating"], (label, t)
         assert int(t[7]) == src["color"] and t[8] == src["date"], (label, t)
+        assert t[9] == src["comment"], (label, t)
         names = make_pair.names(s, 1)
         assert t[3] == (names["artist"][src["artist"] - 1] if src["artist"] else ""), (label, t)
         assert t[4] == names["key"][src["key"] - 1], (label, t)

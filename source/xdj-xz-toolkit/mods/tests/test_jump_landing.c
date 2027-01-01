@@ -56,7 +56,10 @@ static void synced_jump(int d,unsigned horizon,int beats){
   " flushes %u then %u more | relocked after %d ms | trim %d..%d ppm | after 4 s %+.2f ms\n",
   d+3,horizon,horizon/44.1,action_name(beats),locked*1000,was_locked,landed*1000,flushes_jump,f.flushes[d]-flushes-flushes_jump,
   first_lock_ms,min_ppm,max_ppm,actual_native_sync_error(d)*1000);
- if(fabs(landed)>.0001||f.flushes[d]-flushes!=1)sync_failed=1;
+ /* 0835365a deliberately keeps an ordinary loop exit continuous: if no queued
+    audio went round, no replacement generation is needed. SLIP still jumps. */
+ unsigned expected_flushes=(beats==3||beats==4)?0:1;
+ if(fabs(landed)>.0001||f.flushes[d]-flushes!=expected_flushes)sync_failed=1;
  engine_end();
 }
 int main(int argc,char **argv){

@@ -2,6 +2,7 @@
 from pathlib import Path
 import argparse
 import os
+import platform
 import subprocess
 import sys
 import tempfile
@@ -27,7 +28,7 @@ def verify(zig,output):
                     linux(ROOT/'shell_runtime_core.c'),'-Wl,--gc-sections','-pthread','-lm','-o',linux(binary)],check=True)
     subprocess.run([*prefix,linux(binary)],check=True)
     binary=output/'native-band-preferences'
-    subprocess.run([str(zig.resolve()),'cc','-target','x86_64-linux-gnu.2.28',*common,'-ffunction-sections','-fdata-sections',
+    subprocess.run([str(zig.resolve()),'cc','-target',('x86_64' if os.name=='nt' else platform.machine().lower().replace('arm64','aarch64'))+'-linux-gnu.2.28',*common,'-ffunction-sections','-fdata-sections',
                     str(ROOT/'tests/test_native_band_preferences.c'),'-Wl,--gc-sections','-pthread','-lm','-o',str(binary)],check=True)
     subprocess.run([*prefix,linux(binary)],check=True)
 

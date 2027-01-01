@@ -1847,7 +1847,8 @@ def _remove_path(action, path):
         return True
     except OSError:
         try:
-            os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+            mode = stat.S_IWRITE | stat.S_IREAD | (stat.S_IEXEC if os.path.isdir(path) else 0)
+            os.chmod(path, mode)
             action(path)
             return True
         except OSError:

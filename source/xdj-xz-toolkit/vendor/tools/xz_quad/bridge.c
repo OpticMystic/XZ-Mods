@@ -40,6 +40,7 @@ extern int legacy_sscanf(const char *, const char *, ...) __asm__("sscanf");
 #define USB "/sys/bus/usb/devices/"
 #define MODULE "/sys/module/xz_hub_depth/"
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
+#define MUSIC_PARTITIONS 16 /* a stick has up to two or three; several share the hub ports */
 
 static volatile sig_atomic_t stopping;
 static void stop_signal(int sig) { (void)sig; stopping = 1; }
@@ -118,7 +119,8 @@ static int ram_path(const char *path)
         !strncmp(path, "/dev/shm/", 9) && statfs(path, &fs) == 0 && fs.f_type == 0x01021994;
 }
 
-static unsigned long long start_time(pid_t pid)
+/* One numeric field of /proc/PID/stat, counted as in proc(5); 0 when the process has gone. */
+static unsigned long long stat_field(pid_t pid, int wanted)
 {
     char path[64], data[2048];
     snprintf(path, sizeof(path), "/proc/%d/stat", pid);
@@ -126,7 +128,7 @@ static unsigned long long start_time(pid_t pid)
     char *p = strrchr(data, ')');
     if (!p || p[1] != ' ') return 0;
     p += 2;
-    for (int field = 3; field < 22; field++) {
+    for (int field = 3; field < wanted; field++) {
         p = strchr(p, ' ');
         if (!p) return 0;
         p++;
@@ -134,12 +136,16 @@ static unsigned long long start_time(pid_t pid)
     return strtoull(p, NULL, 10);
 }
 
+static unsigned long long start_time(pid_t pid)
+{
+    return stat_field(pid, 22);
+}
+
 static int process_set(pid_t pid)
 {
     DIR *dir = opendir("/proc");
     if (!dir) return 0;
     struct dirent *entry;
-    unsigned found = 0;
     int ok = 1;
     while ((entry = readdir(dir))) {
         unsigned long other;
@@ -148,10 +154,35 @@ static int process_set(pid_t pid)
         snprintf(path, sizeof(path), "/proc/%lu/comm", other);
         if (text_file(path, comm, sizeof(comm)) < 0) continue;
         if (!strcmp(comm, "app")) ok = 0;
-        if (!strcmp(comm, "rbp")) { found++; if (other != (unsigned long)pid) ok = 0; }
+        if (strcmp(comm, "rbp") || other == (unsigned long)pid) continue;
+        /* The player starts programs, and each carries its name until it runs one: with a full memory and a busy
+         * drive for longer than any wait here. A child of the player is never a second player. */
+        unsigned long long parent = stat_field((pid_t)other, 4);
+        if (parent && parent != (unsigned long long)pid) ok = 0;
     }
     closedir(dir);
-    return ok && found == 1;
+    return ok; /* whether the player itself runs is native_alive's question: its main thread may change its name */
+}
+
+/* A set that is wrong for one read is read again; only one that stays wrong for over half a second counts. */
+static int debounce_wait(int milliseconds);
+static int process_set_settled(pid_t pid)
+{
+    for (unsigned i = 0; i < 3; i++) {
+        if (process_set(pid)) return 1;
+        if (i < 2 && !debounce_wait(300)) return 0;
+    }
+    return 0;
+}
+
+/* A check that ends the route for good must not hang on one read that went wrong. */
+#define SETTLED(check) ((check) || (debounce_wait(300) && ((check) || (debounce_wait(300) && (check)))))
+
+static int64_t monotonic_ms(void)
+{
+    struct timespec now;
+    if (syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &now)) return 0;
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
 }
 
 /* Process-local, immutable boot/media ownership; never persisted or caller supplied. */
@@ -167,12 +198,15 @@ struct observation {
     struct file_identity usb, partition, block, volume;
     unsigned char sector_sha[32];
 };
+/* Which mounted partitions a scan takes: the only one there may be, every one, or every one but the unsupported
+ * partitions of a guest stick (behind a hub, shared_hub mode): those are left alone and logged once. */
+enum music_scope { MUSIC_ONE, MUSIC_ALL, MUSIC_ALL_GUESTS };
 struct binding {
     enum binding_state state;
     struct observation identity;
     int volume_fd, block_fd;
     unsigned media_index;
-    int allow_multiple;
+    enum music_scope scope;
     const char *reason;
 };
 
@@ -230,8 +264,68 @@ static int device_numbers(const char *text, unsigned *a, unsigned *b)
     return 1;
 }
 
+static int music_endpoint(const char *ancestry, const struct xz_quad_port *port, char endpoint[32]);
+static void log_line(const char *message);
+
+/* A partition of a stick one level behind a hub in this top port. Anything deeper or elsewhere is no guest. */
+static int guest_partition(const char *block, const struct xz_quad_port *port)
+{
+    char path[128], ancestry[PATH_MAX], endpoint[32];
+    if (strncmp(block, "/dev/sd", 7) || strlen(block) > 40) return 0;
+    for (const char *p = block + 7; *p; p++) if (!isalnum((unsigned char)*p)) return 0;
+    snprintf(path, sizeof(path), "/sys/class/block/%s", block + 5);
+    return realpath(path, ancestry) && music_endpoint(ancestry, port, endpoint) && strcmp(endpoint, port->usb);
+}
+
+/* One log line per partition and reason; the name was checked by guest_partition. */
+static void guest_skipped(const char *block, const char *reason)
+{
+    static char said[MUSIC_PARTITIONS][128];
+    static unsigned next;
+    char line[128];
+    snprintf(line, sizeof(line), "SKIPPED_GUEST_PARTITION %.40s %.40s", block + 5, reason);
+    for (unsigned i = 0; i < COUNT(said); i++) if (!strcmp(said[i], line)) return;
+    strcpy(said[next], line);
+    next = (next + 1) % COUNT(said);
+    log_line(line);
+}
+
+static int sd_block_name(const char *block)
+{
+    if (strncmp(block, "/dev/sd", 7) || !islower((unsigned char)block[7]) || strlen(block) > 40) return 0;
+    for (const char *p = block + 7; *p; p++) if (!isalnum((unsigned char)*p)) return 0;
+    return 1;
+}
+
+static int block_attached(const char *block)
+{
+    char path[128];
+    struct stat st;
+    if (!sd_block_name(block)) return 0;
+    snprintf(path, sizeof(path), "/sys/class/block/%s", block + 5);
+    if (stat(path, &st) == 0) return 1;
+    return errno != ENOENT;
+}
+
+/* fields[dash] is "-". Ordinary sd partitions, including later partitions, mounted where the stock udev rule puts
+ * them; sysfs corroborates below. */
+static int music_line(char *const *fields, unsigned n, unsigned dash, const struct xz_quad_port *port)
+{
+    if (dash + 4 != n || strcmp(fields[3], "/")) return 0;
+    const char *kind = fields[dash + 1], *block = fields[dash + 2];
+    size_t mount_length = strlen(port->mount);
+    if (strcmp(kind, "vfat") && strcmp(kind, "fuseblk") && strcmp(kind, "exfat") && strcmp(kind, "hfsplus")) return 0;
+    if (strncmp(block, "/dev/sd", 7) || strlen(block) >= sizeof(((struct observation *)0)->source)) return 0;
+    const char *p = block + 7;
+    while (*p >= 'a' && *p <= 'z') p++;
+    unsigned long partition;
+    return p != block + 7 && *p != '0' && decimal(p, &partition) && partition && partition <= 1048575 &&
+        fields[4][mount_length] == '/' && !strcmp(fields[4] + mount_length + 1, block + 5) &&
+        strlen(fields[4]) < sizeof(((struct observation *)0)->mount);
+}
+
 static enum admission_result music_mount(struct observation *o, unsigned *mount_major,
-    unsigned *mount_minor, const char **reason, unsigned selected, int multiple)
+    unsigned *mount_minor, const char **reason, unsigned selected, enum music_scope scope)
 {
     *reason = "WAIT_MUSIC_MOUNT";
     FILE *file = fopen("/proc/self/mountinfo", "r");
@@ -260,21 +354,31 @@ static enum admission_result music_mount(struct observation *o, unsigned *mount_
                 (!fields[4][length] || fields[4][length] == '/')) port = candidate;
         }
         if (!port) continue;
-        size_t mount_length = strlen(port->mount);
         unsigned dash = 6;
         while (dash < n && strcmp(fields[dash], "-")) dash++;
-        if (++matches > 8 || (!multiple && matches != 1) || dash + 4 != n || strcmp(fields[3], "/")) { ok = 0; break; }
+        if (!music_line(fields, n, dash, port)) {
+            int music_fs = dash + 1 < n && (!strcmp(fields[dash + 1], "vfat") || !strcmp(fields[dash + 1], "fuseblk") ||
+                                            !strcmp(fields[dash + 1], "exfat") || !strcmp(fields[dash + 1], "hfsplus"));
+            if ((scope == MUSIC_ALL_GUESTS || (scope == MUSIC_ALL && music_fs)) &&
+                dash + 4 == n && !strcmp(fields[3], "/") &&
+                sd_block_name(fields[dash + 2]) && !block_attached(fields[dash + 2])) {
+                guest_skipped(fields[dash + 2], "DETACHED_MUSIC_MOUNT");
+                continue;
+            }
+            if (scope == MUSIC_ALL_GUESTS && dash + 2 < n && guest_partition(fields[dash + 2], port)) {
+                guest_skipped(fields[dash + 2], "UNSUPPORTED_MUSIC_MOUNT");
+                continue;
+            }
+            ok = 0; break;
+        }
         const char *kind = fields[dash + 1], *block = fields[dash + 2];
-        if (strcmp(kind, "vfat") && strcmp(kind, "fuseblk") && strcmp(kind, "exfat") &&
-            strcmp(kind, "hfsplus")) { ok = 0; break; }
-        /* Ordinary sd partitions, including later partitions; sysfs corroborates below. */
-        if (strncmp(block, "/dev/sd", 7) || strlen(block) >= sizeof(o->source)) { ok = 0; break; }
-        const char *p = block + 7;
-        while (*p >= 'a' && *p <= 'z') p++;
-        unsigned long partition;
-        if (p == block + 7 || *p == '0' || !decimal(p, &partition) || !partition || partition > 1048575 ||
-            fields[4][mount_length] != '/' || strcmp(fields[4] + mount_length + 1, block + 5) ||
-            strlen(fields[4]) >= sizeof(o->mount)) { ok = 0; break; }
+        /* A hot-unplugged stick whose FUSE/VFS mount lingered after udev's single umount failed EBUSY has no
+         * sysfs block node left; skip the dead mount in inventory scans so it cannot wedge 4-deck admission. */
+        if (scope != MUSIC_ONE && !block_attached(block)) {
+            guest_skipped(block, "DETACHED_MUSIC_MOUNT");
+            continue;
+        }
+        if (++matches > MUSIC_PARTITIONS || (scope == MUSIC_ONE && matches != 1)) { ok = 0; break; }
         if (matches - 1 != selected) continue;
         strcpy(o->source, block); strcpy(o->mount, fields[4]); strcpy(o->kind, kind);
         o->music_port = port->top;
@@ -360,14 +464,14 @@ static int music_endpoint(const char *ancestry, const struct xz_quad_port *port,
 }
 
 static enum admission_result observe_music(struct observation *o, int *keep_volume,
-    int *keep_block, const char **reason, unsigned selected, int multiple)
+    int *keep_block, const char **reason, unsigned selected, enum music_scope scope)
 {
     memset(o, 0, sizeof(*o));
     unsigned mount_major, mount_minor, block_major, block_minor;
     unsigned long bus, number;
     char path[128], dev[40], by_number[PATH_MAX], disk[32];
     int volume = -1, block = -1;
-    enum admission_result result = music_mount(o, &mount_major, &mount_minor, reason, selected, multiple);
+    enum admission_result result = music_mount(o, &mount_major, &mount_minor, reason, selected, scope);
     if (result != ADMIT_READY) return result;
     const struct xz_quad_port *port = xz_quad_port(o->music_port);
     char endpoint[32];
@@ -461,8 +565,8 @@ static int binding_check(struct binding *binding)
         !memcmp(&volume, &binding->identity.volume, sizeof(volume)) &&
         same_file(binding->block_fd, binding->identity.source, &block, S_IFBLK) &&
         !memcmp(&block, &binding->identity.block, sizeof(block)) &&
-        observe_music(&now, NULL, NULL, &reason, binding->media_index, binding->allow_multiple) == ADMIT_READY &&
-        observe_music(&again, NULL, NULL, &reason, binding->media_index, binding->allow_multiple) == ADMIT_READY &&
+        observe_music(&now, NULL, NULL, &reason, binding->media_index, binding->scope) == ADMIT_READY &&
+        observe_music(&again, NULL, NULL, &reason, binding->media_index, binding->scope) == ADMIT_READY &&
         !memcmp(&now, &again, sizeof(now)) && !memcmp(&now, &binding->identity, sizeof(now))) return 1;
     binding_close(binding);
     return 0;
@@ -550,21 +654,21 @@ static enum admission_result binding_admit(struct binding *binding, struct nativ
 {
     if (binding->state != BINDING_NEW) { binding->reason = "FATAL_BINDING_NOT_NEW"; return ADMIT_FATAL; }
     struct binding candidate = {.volume_fd = -1, .block_fd = -1,
-        .media_index = binding->media_index, .allow_multiple = binding->allow_multiple};
+        .media_index = binding->media_index, .scope = binding->scope};
     struct observation second;
     enum admission_result result = ADMIT_FATAL;
     const char *reason = "FATAL_PROCESS_SET_CHANGE";
-    if (native && !process_set(native->pid)) goto done;
+    if (native && !process_set_settled(native->pid)) goto done;
     reason = "WAIT_NATIVE_PAUSED"; result = ADMIT_WAIT;
     if (native && !native_stopped(native)) goto done;
-    result = observe_music(&candidate.identity, &candidate.volume_fd, &candidate.block_fd, &reason, candidate.media_index, candidate.allow_multiple);
+    result = observe_music(&candidate.identity, &candidate.volume_fd, &candidate.block_fd, &reason, candidate.media_index, candidate.scope);
     if (result != ADMIT_READY) goto done;
-    result = observe_music(&second, NULL, NULL, &reason, candidate.media_index, candidate.allow_multiple);
+    result = observe_music(&second, NULL, NULL, &reason, candidate.media_index, candidate.scope);
     if (result != ADMIT_READY) goto done;
     reason = "RACE_MUSIC_CAPTURE"; result = ADMIT_RACE;
     if (memcmp(&candidate.identity, &second, sizeof(second))) goto done;
     reason = "FATAL_PROCESS_SET_CHANGE"; result = ADMIT_FATAL;
-    if (native && !process_set(native->pid)) goto done;
+    if (native && !process_set_settled(native->pid)) goto done;
     reason = "WAIT_NATIVE_PAUSED"; result = ADMIT_WAIT;
     if (native && !native_stopped(native)) goto done;
     candidate.state = BINDING_ACTIVE;
@@ -609,7 +713,7 @@ static int qualify_native(struct native *native, pid_t pid)
     native->memory = -1;
     native->engine = native->begin = native->count = 0;
     native->start = start_time(pid);
-    if (!native->start || !process_set(pid)) return 0;
+    if (!native->start || !process_set_settled(pid)) return 0;
     snprintf(path, sizeof(path), "/proc/%d/exe", pid);
     if (!hash_file(path, RBP_SHA, 0, NULL)) return 0;
     snprintf(path, sizeof(path), "/proc/%d/environ", pid);
@@ -663,6 +767,14 @@ static int qualify_kernel(void)
     return ok;
 }
 
+/* Route selection. 1 or 2: the loopback cable is directly in that top port and the other one takes music.
+ * SHARED_HUB: no cable is directly in a top port, but a USB hub is. The kernel hides everything behind a hub it has
+ * not bound, so the hub is bound first and the cable is then looked for behind it (or directly in the port without
+ * a hub). Music may be in either port. */
+#define SHARED_HUB 8u
+static int route_port_valid(unsigned port) { return port == SHARED_HUB || xz_quad_port(port); }
+static unsigned route_music_port(unsigned port) { return port == SHARED_HUB ? 0 : 3 - port; } /* 0: either */
+
 struct device {
     char hub[16];
     unsigned long hub_number, number;
@@ -670,56 +782,82 @@ struct device {
     int bound;
 };
 
+static int loopback_id(const char *device)
+{
+    return attribute(device, "idVendor", "2b73") && attribute(device, "idProduct", "002e");
+}
+
 static int loopback_present(void)
 {
-    return (attribute("2-1.1", "idVendor", "2b73") && attribute("2-1.1", "idProduct", "002e")) ||
-           (attribute("2-1.2", "idVendor", "2b73") && attribute("2-1.2", "idProduct", "002e"));
+    return loopback_id("2-1.1") || loopback_id("2-1.2");
+}
+
+/* Next loopback hub one level behind a hub in a top port; *index starts at 0. */
+static int loopback_behind_hub(unsigned *index, char name[16])
+{
+    while (*index < 62) {
+        unsigned i = (*index)++;
+        snprintf(name, 16, "2-1.%u.%u", i / 31 + 1, i % 31 + 1);
+        if (loopback_id(name)) return 1;
+    }
+    return 0;
+}
+
+static int scan_loopback_hub(struct device *device, const char *hub)
+{
+    char path[256];
+    if (*device->hub || !attribute(hub, "bDeviceClass", "09") || !attribute(hub, "speed", "480")) return -1;
+    strcpy(device->hub, hub);
+    snprintf(path, sizeof(path), USB "%s", hub);
+    struct stat hub_identity;
+    if (stat(path, &hub_identity)) return -1;
+    device->hub_inode = hub_identity.st_ino;
+    snprintf(path, sizeof(path), USB "%s/devnum", hub);
+    if (!number_file(path, &device->hub_number)) return -1;
+    snprintf(path, sizeof(path), USB "%s/%s:1.0/driver", hub, hub);
+    char driver[PATH_MAX];
+    if (realpath(path, driver)) {
+        if (strcmp(driver, "/sys/bus/usb/drivers/hub")) return -1;
+        device->bound = 1;
+    }
+    for (unsigned child = 1; child <= 9; child++) {
+        char name[32];
+        snprintf(name, sizeof(name), "%s.%u", hub, child);
+        if (!attribute(name, "idVendor", "2b73") || !attribute(name, "idProduct", "002d")) continue;
+        if (device->number || !attribute(name, "busnum", "2") || !attribute(name, "speed", "480")) return -1;
+        snprintf(path, sizeof(path), USB "%s/devnum", name);
+        if (!number_file(path, &device->number) || device->number < 1 || device->number > 127) return -1;
+        snprintf(path, sizeof(path), USB "%s", name);
+        struct stat identity;
+        if (stat(path, &identity)) return -1;
+        device->inode = identity.st_ino;
+    }
+    return 0;
 }
 
 static int scan_device(struct device *device, unsigned loopback_port)
 {
     memset(device, 0, sizeof(*device));
-    const struct xz_quad_port *selected = xz_quad_port(loopback_port);
-    if (!selected) return -1;
+    if (!route_port_valid(loopback_port)) return -1;
     if (!attribute("2-1", "idVendor", "0451") || !attribute("2-1", "idProduct", "8027")) return -1;
     for (unsigned port = 1; port <= 2; port++) {
-        char hub[16], path[256];
+        char hub[16];
         snprintf(hub, sizeof(hub), "2-1.%u", port);
-        if (!attribute(hub, "idVendor", "2b73") || !attribute(hub, "idProduct", "002e")) continue;
-        if (strcmp(hub, selected->usb)) return -1;
-        if (*device->hub || !attribute(hub, "bDeviceClass", "09") || !attribute(hub, "speed", "480")) return -1;
-        strcpy(device->hub, hub);
-        snprintf(path, sizeof(path), USB "%s", hub);
-        struct stat hub_identity;
-        if (stat(path, &hub_identity)) return -1;
-        device->hub_inode = hub_identity.st_ino;
-        snprintf(path, sizeof(path), USB "%s/devnum", hub);
-        if (!number_file(path, &device->hub_number)) return -1;
-        snprintf(path, sizeof(path), USB "%s/%s:1.0/driver", hub, hub);
-        char driver[PATH_MAX];
-        if (realpath(path, driver)) {
-            if (strcmp(driver, "/sys/bus/usb/drivers/hub")) return -1;
-            device->bound = 1;
-        }
-        for (unsigned child = 1; child <= 9; child++) {
-            char name[32];
-            snprintf(name, sizeof(name), "%s.%u", hub, child);
-            if (!attribute(name, "idVendor", "2b73") || !attribute(name, "idProduct", "002d")) continue;
-            if (device->number || !attribute(name, "busnum", "2") || !attribute(name, "speed", "480")) return -1;
-            snprintf(path, sizeof(path), USB "%s/devnum", name);
-            if (!number_file(path, &device->number) || device->number < 1 || device->number > 127) return -1;
-            snprintf(path, sizeof(path), USB "%s", name);
-            struct stat identity;
-            if (stat(path, &identity)) return -1;
-            device->inode = identity.st_ino;
-        }
+        if (!loopback_id(hub)) continue;
+        if (loopback_port != SHARED_HUB && strcmp(hub, xz_quad_port(loopback_port)->usb)) return -1;
+        if (scan_loopback_hub(device, hub)) return -1;
+    }
+    if (loopback_port == SHARED_HUB) {
+        char hub[16];
+        for (unsigned index = 0; loopback_behind_hub(&index, hub);)
+            if (scan_loopback_hub(device, hub)) return -1;
     }
     return 0;
 }
 
 static int admission_loopback_safe(unsigned loopback_port)
 {
-    if (!xz_quad_port(loopback_port)) return 0;
+    if (!route_port_valid(loopback_port)) return 0;
     if (!loopback_present()) return 1;
     struct device device;
     if (scan_device(&device, loopback_port) || device.bound || device.number) return 0;
@@ -749,31 +887,54 @@ struct route_binding {
     const char *reason;
 };
 
+/* What the partition itself is like, not where it is or that it is changing. */
+static int partition_unsupported(const char *reason)
+{
+    return !strcmp(reason, "UNSUPPORTED_MUSIC_FILESYSTEM") || !strcmp(reason, "UNSUPPORTED_MUSIC_SERIAL_LENGTH");
+}
+
+/* Every mounted music partition sits in music_port, directly or behind one hub; 0 accepts either top port, and does not
+ * let a guest's odd partition keep decks 3 and 4 from starting. */
 static int music_inventory(unsigned music_port, const char **reason)
 {
+    enum music_scope scope = music_port ? MUSIC_ALL : MUSIC_ALL_GUESTS;
     struct observation probe, again;
     memset(&probe, 0, sizeof(probe)); memset(&again, 0, sizeof(again));
     unsigned major_number, minor_number;
-    enum admission_result result = music_mount(&probe, &major_number, &minor_number, reason, 0, 1);
+    enum admission_result result = music_mount(&probe, &major_number, &minor_number, reason, 0, scope);
     if (result == ADMIT_WAIT && !probe.mount_count && !strcmp(*reason, "WAIT_MUSIC_MOUNT")) {
-        result = music_mount(&again, &major_number, &minor_number, reason, 0, 1);
+        result = music_mount(&again, &major_number, &minor_number, reason, 0, scope);
         if (result == ADMIT_WAIT && !again.mount_count && !strcmp(*reason, "WAIT_MUSIC_MOUNT")) return 1;
         *reason = "RACE_MUSIC_INVENTORY"; return 0;
     }
     if (result != ADMIT_READY) return 0;
-    struct binding media[8];
+    struct binding media[MUSIC_PARTITIONS];
     memset(media, 0, sizeof(media));
     for (unsigned i = 0; i < COUNT(media); i++) media[i].volume_fd = media[i].block_fd = -1;
     int ok = 1;
     for (unsigned i = 0; i < probe.mount_count; i++) {
-        media[i].media_index = i; media[i].allow_multiple = 1;
+        media[i].media_index = i; media[i].scope = scope;
         if (binding_admit(media + i, NULL) != ADMIT_READY) {
+            struct observation guest;
+            memset(&guest, 0, sizeof(guest));
+            const char *mounted;
+            if (!strcmp(media[i].reason, "UNSUPPORTED_MUSIC_TOPOLOGY") &&
+                (music_mount(&guest, &major_number, &minor_number, &mounted, i, scope) != ADMIT_READY ||
+                 guest.mount_count != probe.mount_count)) {
+                *reason = "RACE_MUSIC_INVENTORY"; ok = 0; break;
+            }
+            if (scope == MUSIC_ALL_GUESTS && partition_unsupported(media[i].reason) &&
+                music_mount(&guest, &major_number, &minor_number, &mounted, i, scope) == ADMIT_READY &&
+                guest.mount_count == probe.mount_count && guest_partition(guest.source, xz_quad_port(guest.music_port))) {
+                guest_skipped(guest.source, media[i].reason);
+                continue;
+            }
             *reason = media[i].reason; ok = 0; break;
         }
         if (media[i].identity.mount_count != probe.mount_count) {
             *reason = "RACE_MUSIC_INVENTORY"; ok = 0; break;
         }
-        if (media[i].identity.music_port != music_port) {
+        if (music_port && media[i].identity.music_port != music_port) {
             *reason = "UNSUPPORTED_MUSIC_PORT"; ok = 0; break;
         }
         for (unsigned j = 0; j < i; j++)
@@ -784,97 +945,9 @@ static int music_inventory(unsigned music_port, const char **reason)
         if (!ok) break;
     }
     for (unsigned i = 0; ok && i < probe.mount_count; i++)
-        if (!binding_check(media + i)) { *reason = "RACE_MUSIC_INVENTORY"; ok = 0; }
+        if (media[i].state == BINDING_ACTIVE && !binding_check(media + i)) { *reason = "RACE_MUSIC_INVENTORY"; ok = 0; }
     for (unsigned i = 0; i < COUNT(media); i++) binding_close(media + i);
     return ok;
-}
-
-static int route_binding_check(struct route_binding *binding)
-{
-    struct observation unit;
-    struct device device;
-    memset(&unit, 0, sizeof(unit));
-    if (binding->state == BINDING_ACTIVE && unit_identity(&unit) &&
-        !memcmp(&unit, &binding->unit, sizeof(unit)) &&
-        !scan_device(&device, binding->loopback_port)) return 1;
-    binding->state = BINDING_RETIRED;
-    return 0;
-}
-
-/* The unit (boot and network identity) is fixed for the helper's lifetime; the cable's port is not. Once the route
- * is applied, a replug, a slow enumeration or a move to the other top port is handled by the active loop. */
-static int route_unit_check(struct route_binding *binding)
-{
-    struct observation unit;
-    memset(&unit, 0, sizeof(unit));
-    if (binding->state == BINDING_ACTIVE && unit_identity(&unit) &&
-        !memcmp(&unit, &binding->unit, sizeof(unit))) return 1;
-    binding->state = BINDING_RETIRED;
-    return 0;
-}
-
-/* The firmware's own short-lived children carry its name until they exec, so one extra "rbp" is not a new
- * application. Only a set that stays wrong for over half a second ends the helper. */
-static int debounce_wait(int milliseconds);
-static int process_set_settled(pid_t pid)
-{
-    for (unsigned i = 0; i < 3; i++) {
-        if (process_set(pid)) return 1;
-        if (i < 2 && !debounce_wait(300)) return 0;
-    }
-    return 0;
-}
-
-/* The loopback hub left the selected top port and sits alone in the other one. */
-static int loopback_moved(unsigned loopback_port)
-{
-    const struct xz_quad_port *selected = xz_quad_port(loopback_port), *other = xz_quad_port(3 - loopback_port);
-    return selected && other &&
-        !(attribute(selected->usb, "idVendor", "2b73") && attribute(selected->usb, "idProduct", "002e")) &&
-        attribute(other->usb, "idVendor", "2b73") && attribute(other->usb, "idProduct", "002e");
-}
-
-/* RETRY on the player writes this marker; the helper answers it on its next pass. */
-static int retry_requested(void)
-{
-    return unlink(RUN "/retry") == 0;
-}
-
-static enum admission_result route_binding_admit(struct route_binding *binding, struct native *native)
-{
-    if (binding->state != BINDING_NEW) { binding->reason = "FATAL_BINDING_NOT_NEW"; return ADMIT_FATAL; }
-    binding->reason = "FATAL_PROCESS_SET_CHANGE";
-    if (!process_set(native->pid)) return ADMIT_FATAL;
-    binding->reason = "WAIT_NATIVE_PAUSED";
-    if (!native_stopped(native)) return ADMIT_WAIT;
-    struct route_binding candidate = {0};
-    candidate.reason = "WAIT_LOOPBACK";
-    for (unsigned top = 1; top <= 2; top++) {
-        const struct xz_quad_port *port = xz_quad_port(top);
-        if (!attribute(port->usb, "idVendor", "2b73") || !attribute(port->usb, "idProduct", "002e")) continue;
-        struct device device;
-        if (candidate.loopback_port || scan_device(&device, top)) {
-            binding->reason = "WAIT_SAFE_LOOPBACK_DISCONNECT"; return ADMIT_UNSUPPORTED;
-        }
-        candidate.loopback_port = top;
-    }
-    if (!candidate.loopback_port) { binding->reason = candidate.reason; return ADMIT_WAIT; }
-    candidate.reason = "UNSUPPORTED_UNIT_OR_USB2_TOPOLOGY";
-    if (!unit_identity(&candidate.unit)) { binding->reason = candidate.reason; return ADMIT_UNSUPPORTED; }
-    if (!music_inventory(3 - candidate.loopback_port, &candidate.reason)) {
-        binding->reason = candidate.reason; return ADMIT_UNSUPPORTED;
-    }
-    binding->reason = "FATAL_PROCESS_SET_CHANGE";
-    if (!process_set(native->pid)) return ADMIT_FATAL;
-    binding->reason = "WAIT_NATIVE_PAUSED";
-    if (!native_stopped(native)) return ADMIT_WAIT;
-    candidate.state = BINDING_ACTIVE;
-    if (!route_binding_check(&candidate)) {
-        binding->reason = "RACE_MUSIC_INVENTORY"; return ADMIT_RACE;
-    }
-    candidate.reason = "WAIT_LOOPBACK";
-    *binding = candidate;
-    return ADMIT_READY;
 }
 
 struct music_hub {
@@ -930,22 +1003,177 @@ static int scan_music_hub(struct music_hub *hub, unsigned top)
     return 1;
 }
 
+/* A hub that is not the cable's own, not bound yet, in either top port, with no cable directly in the other one. */
+static int shared_hub_waiting(void)
+{
+    if (loopback_present()) return 0;
+    for (unsigned top = 1; top <= 2; top++) {
+        struct music_hub hub;
+        if (scan_music_hub(&hub, top) && *hub.name && !hub.bound) return 1;
+    }
+    return 0;
+}
+
+/* KOBJ_ADD for an external high-speed hub can precede its configuration sysfs attributes during boot. */
+static int shared_hub_settling(void)
+{
+    if (loopback_present() || !attribute("2-1", "idVendor", "0451") || !attribute("2-1", "idProduct", "8027"))
+        return 0;
+    for (unsigned top = 1; top <= 2; top++) {
+        const struct xz_quad_port *port = xz_quad_port(top);
+        if (!port || !attribute(port->usb, "bDeviceClass", "09")) continue;
+        if (attribute(port->usb, "idVendor", "2b73") && attribute(port->usb, "idProduct", "002e")) continue;
+        char path[256], text[16];
+        snprintf(path, sizeof(path), USB "%s/speed", port->usb);
+        int n = text_file(path, text, sizeof(text));
+        if (n > 0 && strcmp(text, "480")) continue;
+        struct stat driver;
+        snprintf(path, sizeof(path), USB "%s/%s:1.0/driver", port->usb, port->usb);
+        if (lstat(path, &driver) == 0 || errno != ENOENT) continue;
+        DIR *dir = opendir(USB);
+        if (!dir) continue;
+        struct dirent *entry;
+        int children = 0;
+        errno = 0;
+        while ((entry = readdir(dir))) {
+            size_t length = strlen(port->usb);
+            if (!strncmp(entry->d_name, port->usb, length) && entry->d_name[length] == '.') children = 1;
+        }
+        int error = errno;
+        if (closedir(dir) || error || children) continue;
+        return 1;
+    }
+    return 0;
+}
+
+static int route_binding_check(struct route_binding *binding)
+{
+    struct observation unit;
+    struct device device;
+    memset(&unit, 0, sizeof(unit));
+    if (binding->state == BINDING_ACTIVE && unit_identity(&unit) &&
+        !memcmp(&unit, &binding->unit, sizeof(unit)) &&
+        (binding->loopback_port != SHARED_HUB || shared_hub_waiting()) &&
+        !scan_device(&device, binding->loopback_port)) return 1;
+    binding->state = BINDING_RETIRED;
+    return 0;
+}
+
+/* The unit (boot and network identity) is fixed for the helper's lifetime; the cable's port is not. Once the route
+ * is applied, a replug, a slow enumeration or a move to the other top port is handled by the active loop. */
+static int same_unit(const struct route_binding *binding)
+{
+    struct observation unit;
+    memset(&unit, 0, sizeof(unit));
+    return unit_identity(&unit) && !memcmp(&unit, &binding->unit, sizeof(unit));
+}
+
+static int route_unit_check(struct route_binding *binding)
+{
+    if (binding->state == BINDING_ACTIVE && SETTLED(same_unit(binding))) return 1;
+    binding->state = BINDING_RETIRED;
+    return 0;
+}
+
+/* The loopback hub left the selected top port and sits alone in the other one. */
+static int loopback_moved(unsigned loopback_port)
+{
+    const struct xz_quad_port *selected = xz_quad_port(loopback_port), *other = xz_quad_port(3 - loopback_port);
+    return selected && other &&
+        !(attribute(selected->usb, "idVendor", "2b73") && attribute(selected->usb, "idProduct", "002e")) &&
+        attribute(other->usb, "idVendor", "2b73") && attribute(other->usb, "idProduct", "002e");
+}
+
+/* RETRY on the player writes this marker; the helper answers it on its next pass. */
+static int retry_requested(void)
+{
+    return unlink(RUN "/retry") == 0;
+}
+
+static enum admission_result route_binding_admit(struct route_binding *binding, struct native *native)
+{
+    if (binding->state != BINDING_NEW) { binding->reason = "FATAL_BINDING_NOT_NEW"; return ADMIT_FATAL; }
+    binding->reason = "WAIT_SINGLE_PLAYER";
+    if (!process_set_settled(native->pid)) return ADMIT_WAIT;
+    binding->reason = "WAIT_NATIVE_PAUSED";
+    if (!native_stopped(native)) return ADMIT_WAIT;
+    struct route_binding candidate = {0};
+    candidate.reason = "WAIT_LOOPBACK";
+    for (unsigned top = 1; top <= 2; top++) {
+        const struct xz_quad_port *port = xz_quad_port(top);
+        if (!attribute(port->usb, "idVendor", "2b73") || !attribute(port->usb, "idProduct", "002e")) continue;
+        struct device device;
+        if (candidate.loopback_port || scan_device(&device, top)) {
+            binding->reason = "WAIT_SAFE_LOOPBACK_DISCONNECT"; return ADMIT_UNSUPPORTED;
+        }
+        candidate.loopback_port = top;
+    }
+    if (!candidate.loopback_port && shared_hub_waiting()) candidate.loopback_port = SHARED_HUB;
+    if (!candidate.loopback_port) {
+        if (shared_hub_settling()) candidate.reason = "WAIT_MUSIC_HUB";
+        binding->reason = candidate.reason;
+        return ADMIT_WAIT;
+    }
+    candidate.reason = "UNSUPPORTED_UNIT_OR_USB2_TOPOLOGY";
+    if (!unit_identity(&candidate.unit)) { binding->reason = candidate.reason; return ADMIT_UNSUPPORTED; }
+    if (!music_inventory(route_music_port(candidate.loopback_port), &candidate.reason)) {
+        binding->reason = candidate.reason; return ADMIT_UNSUPPORTED;
+    }
+    binding->reason = "WAIT_SINGLE_PLAYER";
+    if (!process_set_settled(native->pid)) return ADMIT_WAIT;
+    binding->reason = "WAIT_NATIVE_PAUSED";
+    if (!native_stopped(native)) return ADMIT_WAIT;
+    candidate.state = BINDING_ACTIVE;
+    if (!route_binding_check(&candidate)) {
+        binding->reason = "RACE_MUSIC_INVENTORY"; return ADMIT_RACE;
+    }
+    candidate.reason = "WAIT_LOOPBACK";
+    *binding = candidate;
+    return ADMIT_READY;
+}
+
 static int module_configuration(unsigned loopback_port)
 {
     unsigned long selected;
+    int shared = loopback_port == SHARED_HUB;
     return equals(MODULE "parameters/apply", "Y") && equals(MODULE "parameters/music_hubs", "Y") &&
-        number_file(MODULE "parameters/loopback_port", &selected) && selected == loopback_port;
+        equals(MODULE "parameters/shared_hub", shared ? "Y" : "N") &&
+        number_file(MODULE "parameters/loopback_port", &selected) && selected == (shared ? 0 : loopback_port);
 }
 
 static int module_owns_hub(const char *parameter, unsigned long number, unsigned loopback_port)
 {
-    unsigned long selected, references, loopback, music;
+    unsigned long selected, references, loopback, music, shared;
     return module_configuration(loopback_port) &&
         number_file(MODULE "parameters/loopback_hub_devnum", &loopback) &&
         number_file(MODULE "parameters/music_hub_devnum", &music) &&
-        number_file(MODULE "refcnt", &references) && references >= 1 && references <= 2 &&
-        loopback <= 127 && music <= 127 && references == (unsigned long)(!!loopback + !!music) &&
+        number_file(MODULE "parameters/shared_hub_devnum", &shared) &&
+        number_file(MODULE "refcnt", &references) && references >= 1 &&
+        loopback <= 127 && music <= 127 && shared <= 127 &&
+        references == (unsigned long)(!!loopback + !!music + !!shared) &&
         number_file(parameter, &selected) && selected == number && number != 0;
+}
+
+static unsigned adopted_module_port(void)
+{
+    unsigned long selected, references, loopback, music, shared;
+    if (!equals(MODULE "parameters/apply", "Y") || !equals(MODULE "parameters/music_hubs", "Y") ||
+        !number_file(MODULE "parameters/loopback_port", &selected) ||
+        !number_file(MODULE "parameters/loopback_hub_devnum", &loopback) ||
+        !number_file(MODULE "parameters/music_hub_devnum", &music) ||
+        !number_file(MODULE "parameters/shared_hub_devnum", &shared) ||
+        !number_file(MODULE "refcnt", &references) || references < 1 ||
+        loopback > 127 || music > 127 || shared > 127 ||
+        references != (unsigned long)(!!loopback + !!music + !!shared)) return 0;
+    if (equals(MODULE "parameters/shared_hub", "Y")) return selected == 0 ? SHARED_HUB : 0;
+    if (equals(MODULE "parameters/shared_hub", "N")) return xz_quad_port((unsigned)selected) ? (unsigned)selected : 0;
+    return 0;
+}
+
+static int module_idle(void)
+{
+    unsigned long references;
+    return number_file(MODULE "refcnt", &references) && !references;
 }
 
 static int write_text(const char *path, const char *text, int flags)
@@ -958,42 +1186,70 @@ static int write_text(const char *path, const char *text, int flags)
     return ok;
 }
 
-static int service_music_hub(struct native *native, struct route_binding *binding,
+/* Bind the hub in one top port once the module holds it. attempt remembers one hub per port. */
+static int service_port_hub(struct native *native, struct route_binding *binding, unsigned top,
     struct music_hub *attempt, const char **reason)
 {
     *reason = NULL;
-    unsigned loopback_port = binding->loopback_port;
+    unsigned loopback_port = binding->loopback_port, music_port = route_music_port(loopback_port);
+    const char *owned = loopback_port == SHARED_HUB && top == 1 ?
+        MODULE "parameters/shared_hub_devnum" : MODULE "parameters/music_hub_devnum";
     struct music_hub music, fresh;
-    if (!scan_music_hub(&music, 3 - loopback_port)) {
+    if (!scan_music_hub(&music, top)) {
         /* Optional storage can be between add, configuration and mount events.
          * Refuse new binding until it settles; keep the existing audio route. */
         *reason = "WAIT_MUSIC_HUB"; return 1;
     }
     if (!*music.name) { memset(attempt, 0, sizeof(*attempt)); return 1; }
     if (music.bound || !memcmp(&music, attempt, sizeof(music))) return 1;
-    if (!music_inventory(3 - loopback_port, reason)) return 1;
+    if (!music_inventory(music_port, reason)) return 1;
     if (!native_stopped(native)) { *reason = "WAIT_MUSIC_HUB_PAUSED"; return 1; }
-    if (!module_owns_hub(MODULE "parameters/music_hub_devnum", music.number, loopback_port)) {
+    if (!module_owns_hub(owned, music.number, loopback_port)) {
         *reason = "WAIT_MUSIC_HUB"; return 1;
     }
-    if (!scan_music_hub(&fresh, 3 - loopback_port) || memcmp(&music, &fresh, sizeof(music))) {
+    if (!scan_music_hub(&fresh, top) || memcmp(&music, &fresh, sizeof(music))) {
         *reason = "WAIT_MUSIC_HUB"; return 1;
     }
-    if (!native_alive(native) || !process_set_settled(native->pid) || !route_unit_check(binding)) {
-        *reason = "TERMINATED_ROUTE_IDENTITY"; return 0;
-    }
+    if (!native_alive(native) || !route_unit_check(binding)) { *reason = "TERMINATED_ROUTE_IDENTITY"; return 0; }
+    if (!process_set_settled(native->pid)) { *reason = "WAIT_SINGLE_PLAYER"; return 1; }
     struct device loopback;
     if (scan_device(&loopback, loopback_port)) { *reason = "WAIT_MUSIC_HUB"; return 1; }
     if (!native_stopped(native)) { *reason = "WAIT_MUSIC_HUB_PAUSED"; return 1; }
-    if (!music_inventory(3 - loopback_port, reason)) return 1;
-    if (!module_owns_hub(MODULE "parameters/music_hub_devnum", fresh.number, loopback_port)) {
+    if (!music_inventory(music_port, reason)) return 1;
+    if (!module_owns_hub(owned, fresh.number, loopback_port)) {
         *reason = "WAIT_MUSIC_HUB"; return 1;
     }
     char interface[32];
     snprintf(interface, sizeof(interface), "%s:1.0", fresh.name);
     if (!write_text("/sys/bus/usb/drivers/hub/bind", interface, 0)) *reason = "MUSIC_HUB_BIND_FAILED";
-    else *attempt = fresh; /* Failed writes remain retryable after all guards pass again. */
+    else { *attempt = fresh; *reason = NULL; } /* Failed writes remain retryable after all guards pass again. */
     return 1;
+}
+
+static int service_music_hub(struct native *native, struct route_binding *binding,
+    struct music_hub attempt[2], const char **reason)
+{
+    if (binding->loopback_port != SHARED_HUB)
+        return service_port_hub(native, binding, 3 - binding->loopback_port, attempt, reason);
+    const char *first = NULL;
+    for (unsigned top = 1; top <= 2; top++) {
+        if (loopback_id(xz_quad_port(top)->usb)) continue; /* the cable itself, bound by the route */
+        if (!service_port_hub(native, binding, top, attempt + top - 1, reason)) return 0;
+        if (!first) first = *reason;
+    }
+    *reason = first;
+    return 1;
+}
+
+/* The module was loaded for a cable directly in a top port, but the cable now has to be reached through a hub: a hub
+ * took its port, or it shows up behind the music hub. */
+static int cable_needs_hub(unsigned loopback_port)
+{
+    if (loopback_port == SHARED_HUB || loopback_present()) return 0;
+    struct music_hub hub;
+    char name[16];
+    unsigned index = 0;
+    return (scan_music_hub(&hub, loopback_port) && *hub.name) || loopback_behind_hub(&index, name);
 }
 
 static int command(const char *program, const char *arg, const char *option, const char *extra, const char *selection, const char *music)
@@ -1059,7 +1315,7 @@ static int debounce_wait(int milliseconds)
     if (syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &now)) return 0;
     int64_t deadline = (int64_t)now.tv_sec * 1000000000 + now.tv_nsec + (int64_t)milliseconds * 1000000;
     for (;;) {
-        if (stopping || access(RUN "/stop", F_OK) == 0) return 0;
+        if (stopping || access(RUN "/stop", F_OK) == 0 || access(RUN "/handoff", F_OK) == 0) return 0;
         if (syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &now)) return 0;
         int64_t remaining = deadline - ((int64_t)now.tv_sec * 1000000000 + now.tv_nsec);
         if (remaining <= 0) return 1;
@@ -1138,12 +1394,8 @@ static void status_json(const char *message)
     if (!ok || rename(RUN "/status.json.tmp", RUN "/status.json")) unlink(RUN "/status.json.tmp");
 }
 
-static void state_log(const char *message)
+static void log_line(const char *message)
 {
-    status_json(message);
-    static char previous[160];
-    if (!strcmp(previous, message)) return;
-    snprintf(previous, sizeof(previous), "%s", message);
     int fd = open(RUN "/bridge.log", O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd < 0) return;
     struct stat info;
@@ -1152,7 +1404,23 @@ static void state_log(const char *message)
     int n = snprintf(line, sizeof(line), "%ld %s\n", (long)time(NULL), message);
     if (n > 0 && n < (int)sizeof(line)) { ssize_t ignored = write(fd, line, (size_t)n); (void)ignored; }
     close(fd);
+}
+
+static void state_log(const char *message)
+{
+    status_json(message);
+    static char previous[160];
+    if (!strcmp(previous, message)) return;
+    snprintf(previous, sizeof(previous), "%s", message);
+    log_line(message);
     write_text(RUN "/status", message, O_CREAT | O_TRUNC);
+}
+
+/* Ends that came from a check of this unit or a step of the start, not from the player, the user or a foreign module. */
+static int worth_another_start(const char *reason)
+{
+    return !strcmp(reason, "TERMINATED_ROUTE_IDENTITY") || !strcmp(reason, "TERMINATED_MODULE_ADMISSION_FAILURE") ||
+        !strcmp(reason, "TERMINATED_NODE_WRITE_FAILURE") || !strcmp(reason, "TERMINATED_BIND_DEBOUNCE_FAILURE");
 }
 
 static int run_bridge(struct native *native, const char *module, struct route_binding *binding)
@@ -1164,17 +1432,22 @@ static int run_bridge(struct native *native, const char *module, struct route_bi
     int lock = open(RUN "/owner.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (lock < 0) return 1;
     if (flock(lock, LOCK_EX | LOCK_NB)) { puts("ALREADY_OWNED; no changes"); close(lock); return 2; }
+    stopping = 0;
     status_attempt = 0; status_route_ready = 0; status_terminal[0] = 0;
-    const char *refusal = access(MODULE, F_OK) == 0 ? "TERMINATED_FOREIGN_MODULE" :
+    int handoff_requested = access(RUN "/handoff", F_OK) == 0;
+    unsigned retained_port = handoff_requested && access(MODULE, F_OK) == 0 ? adopted_module_port() : 0;
+    const char *refusal = access(MODULE, F_OK) == 0 && !retained_port ? "TERMINATED_FOREIGN_MODULE" :
         access(NODE, F_OK) == 0 ? "TERMINATED_FOREIGN_NODE" :
         access(RUN "/stop", F_OK) == 0 ? "TERMINATED_STOP_MARKER" :
-        !process_set(native->pid) ? "TERMINATED_PROCESS_SET_CHANGE" : NULL;
+        !process_set_settled(native->pid) ? "TERMINATED_PROCESS_SET_CHANGE" : NULL;
     if (refusal) {
+        if (handoff_requested && !strcmp(refusal, "TERMINATED_FOREIGN_MODULE")) (void)unlink(RUN "/handoff");
         state_log(refusal);
         state_log("STOPPED_WITH_ERROR");
         close(lock);
         return 1;
     }
+    if (handoff_requested) (void)unlink(RUN "/handoff");
     int events = event_socket();
     if (events < 0) {
         state_log("TERMINATED_EVENT_SOCKET_FAILURE");
@@ -1197,13 +1470,87 @@ static int run_bridge(struct native *native, const char *module, struct route_bi
     char port_option[32];
     const char *reason = NULL;
     struct route route = {0};
-    struct music_hub music_attempt = {0};
+    struct music_hub music_attempt[2];
+    struct { int64_t bound_ms; unsigned polls; } hub_settle[2];
+    memset(music_attempt, 0, sizeof(music_attempt));
+    memset(hub_settle, 0, sizeof(hub_settle));
+    int rearm = 0, second_player = 0;
+retained:
+    if (retained_port) {
+        loaded = 1;
+        loopback_port = retained_port;
+        for (;;) {
+            if (stopping) { reason = "TERMINATED_SIGNAL"; goto done; }
+            if (access(RUN "/stop", F_OK) == 0) { reason = "TERMINATED_STOP_MARKER"; goto done; }
+            if (access(RUN "/handoff", F_OK) == 0 || !SETTLED(native_alive(native))) {
+                reason = "TERMINATED_NATIVE_END_OR_IDENTITY_CHANGE"; goto done;
+            }
+            if (!process_set_settled(native->pid)) { state_log("WAIT_SINGLE_PLAYER"); event_wait(events, 300); continue; }
+            (void)retry_requested();
+            if (module_idle()) {
+                if (!command("/sbin/rmmod", "xz_hub_depth", NULL, NULL, NULL, NULL)) {
+                    unsigned long references;
+                    if (number_file(MODULE "refcnt", &references) && references) { event_wait(events, 300); continue; }
+                    reason = "TERMINATED_REARM_UNLOAD_FAILURE"; failed = 1; goto done;
+                }
+                loaded = 0; retained_port = 0;
+                memset(binding, 0, sizeof(*binding));
+                goto admission;
+            }
+            if (adopted_module_port() != retained_port || access(NODE, F_OK) == 0) {
+                loaded = 0;
+                reason = access(NODE, F_OK) == 0 ? "TERMINATED_FOREIGN_NODE" : "TERMINATED_FOREIGN_MODULE";
+                failed = 1; goto done;
+            }
+            if (!native_decks_ready(native)) { state_log("WAIT_NATIVE_DECKS"); event_wait(events, 500); continue; }
+            if (!native_stopped(native)) { state_log("WAIT_NATIVE_PAUSED"); event_wait(events, 1000); continue; }
+            if (status_attempt < UINT_MAX) status_attempt++;
+            struct route_binding candidate = {0};
+            if (!unit_identity(&candidate.unit)) {
+                state_log("UNSUPPORTED_UNIT_OR_USB2_TOPOLOGY"); event_wait(events, 1000); continue;
+            }
+            if (!music_inventory(route_music_port(retained_port), &candidate.reason)) {
+                state_log(candidate.reason); event_wait(events, 1000); continue;
+            }
+            candidate.loopback_port = retained_port;
+            candidate.state = BINDING_ACTIVE;
+            if (!route_unit_check(&candidate)) {
+                state_log("RACE_MUSIC_INVENTORY"); event_wait(events, 300); continue;
+            }
+            for (unsigned top = 1; top <= 2; top++) {
+                if (retained_port != SHARED_HUB && top == retained_port) continue;
+                if (loopback_id(xz_quad_port(top)->usb)) continue;
+                struct music_hub hub;
+                const char *owned = retained_port == SHARED_HUB && top == 1 ?
+                    MODULE "parameters/shared_hub_devnum" : MODULE "parameters/music_hub_devnum";
+                if (scan_music_hub(&hub, top) && *hub.name && hub.bound &&
+                    !module_owns_hub(owned, hub.number, retained_port)) {
+                    loaded = 0;
+                    reason = "TERMINATED_FOREIGN_MODULE"; failed = 1; goto done;
+                }
+            }
+            struct device device;
+            if (scan_device(&device, retained_port) == 0 && *device.hub && device.bound) {
+                if (!module_owns_hub(MODULE "parameters/loopback_hub_devnum", device.hub_number, retained_port)) {
+                    loaded = 0;
+                    reason = "TERMINATED_FOREIGN_MODULE"; failed = 1; goto done;
+                }
+                route.bound = device;
+                route.bind_attempted = 1;
+            }
+            *binding = candidate;
+            retained_port = 0;
+            goto active;
+        }
+    }
 admission:
     for (;;) {
         if (stopping) { reason = "TERMINATED_SIGNAL"; goto done; }
         if (access(RUN "/stop", F_OK) == 0) { reason = "TERMINATED_STOP_MARKER"; goto done; }
-        if (!native_alive(native)) { reason = "TERMINATED_NATIVE_END_OR_IDENTITY_CHANGE"; goto done; }
-        if (!process_set_settled(native->pid)) { reason = "TERMINATED_PROCESS_SET_CHANGE"; failed = 1; goto done; }
+        if (access(RUN "/handoff", F_OK) == 0 || !SETTLED(native_alive(native))) {
+            reason = "TERMINATED_NATIVE_END_OR_IDENTITY_CHANGE"; goto done;
+        }
+        if (!process_set_settled(native->pid)) { state_log("WAIT_SINGLE_PLAYER"); event_wait(events, 300); continue; }
         (void)retry_requested(); /* every pass of this loop is already a fresh check */
         if (!native_decks_ready(native)) { state_log("WAIT_NATIVE_DECKS"); event_wait(events, 500); continue; }
         if (binding->state == BINDING_NEW) {
@@ -1213,7 +1560,7 @@ admission:
             if (admission != ADMIT_READY) {
                 if (admission == ADMIT_FATAL) { reason = "TERMINATED_STOPPED_MEDIA_ADMISSION"; failed = 1; goto done; }
                 state_log(binding->reason);
-                event_wait(events, 1000);
+                event_wait(events, !strcmp(binding->reason, "WAIT_MUSIC_HUB") ? 300 : 1000);
                 continue;
             }
         }
@@ -1223,7 +1570,7 @@ admission:
             state_log("WAIT_LOOPBACK"); event_wait(events, 300); continue;
         }
         loopback_port = binding->loopback_port;
-        if (!music_inventory(3 - loopback_port, &binding->reason)) {
+        if (!music_inventory(route_music_port(loopback_port), &binding->reason)) {
             state_log(binding->reason); event_wait(events, 1000); continue;
         }
         if (access(MODULE, F_OK) == 0 || access(NODE, F_OK) == 0) {
@@ -1234,35 +1581,62 @@ admission:
         else break;
         event_wait(events, 1000);
     }
-    snprintf(port_option, sizeof(port_option), "loopback_port=%u", loopback_port);
+    if (loopback_port == SHARED_HUB) strcpy(port_option, "shared_hub=1");
+    else snprintf(port_option, sizeof(port_option), "loopback_port=%u", loopback_port);
     if (!command("/sbin/insmod", module, "apply=0", port_option, "music_hubs=1", NULL)) { reason = "TERMINATED_PROBE_LOAD_FAILURE"; failed = 1; goto done; }
     loaded = 1;
     if (!command("/sbin/rmmod", "xz_hub_depth", NULL, NULL, NULL, NULL)) { reason = "TERMINATED_PROBE_UNLOAD_FAILURE"; failed = 1; goto done; }
     loaded = 0;
-    if (!debounce_wait(300)) { reason = stopping ? "TERMINATED_SIGNAL" : access(RUN "/stop", F_OK) == 0 ? "TERMINATED_STOP_MARKER" : "TERMINATED_ADMISSION_DEBOUNCE_FAILURE"; goto done; }
+    if (!debounce_wait(300)) {
+        reason = stopping ? "TERMINATED_SIGNAL" :
+            access(RUN "/stop", F_OK) == 0 ? "TERMINATED_STOP_MARKER" :
+            access(RUN "/handoff", F_OK) == 0 ? "TERMINATED_NATIVE_END_OR_IDENTITY_CHANGE" :
+            "TERMINATED_ADMISSION_DEBOUNCE_FAILURE";
+        goto done;
+    }
     /* Repeat all admission guards before metadata-only existing-hub adoption. */
-    if (stopping || access(RUN "/stop", F_OK) == 0 || !native_alive(native) ||
+    if (stopping || access(RUN "/stop", F_OK) == 0 || access(RUN "/handoff", F_OK) == 0 || !native_alive(native) ||
         !native_stopped(native) || !admission_loopback_safe(loopback_port) || !process_set_settled(native->pid) ||
-        !route_binding_check(binding) || !music_inventory(3 - loopback_port, &binding->reason) ||
+        !route_binding_check(binding) || !music_inventory(route_music_port(loopback_port), &binding->reason) ||
         access(MODULE, F_OK) == 0 || access(NODE, F_OK) == 0) goto admission;
     if (!command("/sbin/insmod", module, "apply=1", "adopt_existing=1", port_option, "music_hubs=1")) { reason = "TERMINATED_APPLY_LOAD_FAILURE"; failed = 1; goto done; }
     loaded = 1;
-    state_log("WAIT_LOOPBACK");
-    while (!stopping && native_alive(native) && access(RUN "/stop", F_OK) != 0) {
-        if (!process_set_settled(native->pid)) { reason = "TERMINATED_PROCESS_SET_CHANGE"; failed = 1; break; }
+    state_log(loopback_port == SHARED_HUB ? "WAIT_MUSIC_HUB" : "WAIT_LOOPBACK");
+active:
+    while (!stopping && access(RUN "/stop", F_OK) != 0 && access(RUN "/handoff", F_OK) != 0 && SETTLED(native_alive(native))) {
+        /* The player this route was made for still runs. Another one is no reason to silence decks 3 and 4 in the
+         * middle of a mix; it only holds back a route that is not up yet. */
+        if (!process_set_settled(native->pid)) {
+            if (!route.published.number) { state_log("WAIT_SINGLE_PLAYER"); event_wait(events, 300); continue; }
+            if (!second_player) log_line("SECOND_PLAYER_SEEN; route kept");
+            second_player = 1;
+        } else second_player = 0;
         if (!route_unit_check(binding)) { reason = "TERMINATED_ROUTE_IDENTITY"; failed = 1; break; }
         if (retry_requested()) {
             /* RETRY: try a failed bind again without a replug. Every bind guard below still runs. */
             route.bind_attempted = 0;
-            memset(&music_attempt, 0, sizeof(music_attempt));
+            memset(music_attempt, 0, sizeof(music_attempt));
+            memset(hub_settle, 0, sizeof(hub_settle));
         }
+        struct music_hub prev_attempt[2];
+        memcpy(prev_attempt, music_attempt, sizeof(prev_attempt));
         const char *music_reason;
-        if (!service_music_hub(native, binding, &music_attempt, &music_reason)) {
+        if (!service_music_hub(native, binding, music_attempt, &music_reason)) {
             reason = music_reason; failed = 1; break;
         }
+        for (unsigned t = 0; t < 2; t++) {
+            if (!*music_attempt[t].name) memset(&hub_settle[t], 0, sizeof(hub_settle[t]));
+            else if (memcmp(&prev_attempt[t], &music_attempt[t], sizeof(music_attempt[t]))) {
+                hub_settle[t].bound_ms = monotonic_ms();
+                hub_settle[t].polls = 0;
+            }
+        }
         if (music_reason && !status_route_ready) state_log(music_reason);
+        /* Once seen, wait for the module to let go of its hubs even while everything is unplugged. */
+        if (loopback_present()) rearm = 0;
+        else if (cable_needs_hub(loopback_port)) rearm = 1;
         struct device device;
-        if (scan_device(&device, loopback_port)) {
+        if (route.published.number ? !SETTLED(!scan_device(&device, loopback_port)) : scan_device(&device, loopback_port)) {
             /* A replug still enumerating, or the cable moved to the other top port. Neither ends the helper. */
             if (route.published.number) {
                 if (!remove_node(&route)) { reason = "TERMINATED_NODE_REMOVE_FAILURE"; failed = 1; break; }
@@ -1270,21 +1644,17 @@ admission:
                 state_log("ROUTE_DISCONNECTED");
             }
             int moved = loopback_moved(loopback_port);
-            unsigned long references;
-            if (moved && number_file(MODULE "refcnt", &references) && !references) {
-                /* The module holds no hub any more: unload it and admit the cable in its new port from scratch,
-                 * as a fresh helper would. */
+            if (moved && module_idle()) {
                 state_log("LOOPBACK_MOVED");
-                if (!command("/sbin/rmmod", "xz_hub_depth", NULL, NULL, NULL, NULL)) {
-                    reason = "TERMINATED_REARM_UNLOAD_FAILURE"; failed = 1; break;
-                }
-                loaded = 0;
-                memset(&route, 0, sizeof(route));
-                memset(&music_attempt, 0, sizeof(music_attempt));
-                memset(binding, 0, sizeof(*binding));
-                goto admission;
+                goto readmit;
             }
             state_log(moved ? "LOOPBACK_MOVED" : "WAIT_LOOPBACK_SETTLING");
+            event_wait(events, 300);
+            continue;
+        }
+        if (rearm && !route.published.number) {
+            if (module_idle()) goto readmit;
+            state_log("LOOPBACK_BEHIND_MUSIC_HUB");
             event_wait(events, 300);
             continue;
         }
@@ -1297,21 +1667,27 @@ admission:
         }
         if (action == BIND) {
             if (!native_stopped(native)) { state_log("WAIT_NATIVE_PAUSED"); event_wait(events, 300); continue; }
-            if (!debounce_wait(300)) { reason = stopping ? "TERMINATED_SIGNAL" : access(RUN "/stop", F_OK) == 0 ? "TERMINATED_STOP_MARKER" : "TERMINATED_BIND_DEBOUNCE_FAILURE"; break; }
+            if (!debounce_wait(300)) {
+                reason = stopping ? "TERMINATED_SIGNAL" :
+                    access(RUN "/stop", F_OK) == 0 ? "TERMINATED_STOP_MARKER" :
+                    access(RUN "/handoff", F_OK) == 0 ? "TERMINATED_NATIVE_END_OR_IDENTITY_CHANGE" :
+                    "TERMINATED_BIND_DEBOUNCE_FAILURE";
+                break;
+            }
             struct device fresh;
             if (scan_device(&fresh, loopback_port) || !same_hub(&fresh, &device)) continue;
             if (!native_alive(native)) { reason = "TERMINATED_NATIVE_END_OR_IDENTITY_CHANGE"; failed = 1; break; }
-            if (!process_set_settled(native->pid)) { reason = "TERMINATED_PROCESS_SET_CHANGE"; failed = 1; break; }
+            if (!process_set_settled(native->pid)) { state_log("WAIT_SINGLE_PLAYER"); event_wait(events, 300); continue; }
             if (!native_stopped(native)) { state_log("WAIT_NATIVE_PAUSED"); event_wait(events, 300); continue; }
             if (!route_unit_check(binding)) { reason = "TERMINATED_ROUTE_IDENTITY"; failed = 1; break; }
-            if (!music_inventory(3 - loopback_port, &binding->reason)) {
+            if (!music_inventory(route_music_port(loopback_port), &binding->reason)) {
                 state_log(binding->reason); event_wait(events, 300); continue;
             }
             if (!module_configuration(loopback_port) || fresh.bound) { reason = "TERMINATED_MODULE_ADMISSION_FAILURE"; failed = 1; break; }
             if (!module_owns_hub(MODULE "parameters/loopback_hub_devnum", fresh.hub_number, loopback_port)) {
                 state_log("WAIT_LOOPBACK"); event_wait(events, 300); continue;
             }
-            if (stopping || access(RUN "/stop", F_OK) == 0) break;
+            if (stopping || access(RUN "/stop", F_OK) == 0 || access(RUN "/handoff", F_OK) == 0) break;
             char interface[32];
             snprintf(interface, sizeof(interface), "%s:1.0", fresh.hub);
             route.bind_attempted = 1;
@@ -1326,25 +1702,84 @@ admission:
             route.published = device;
             status_route_ready = 1;
             state_log("READY_CH3_CH4");
-        } else if (!*device.hub) state_log("WAIT_LOOPBACK");
-        event_wait(events, 2000);
+        } else if (!*device.hub && !status_route_ready) {
+            int hub_settling = 0;
+            if (loopback_port == SHARED_HUB) {
+                int64_t now_ms = monotonic_ms();
+                for (unsigned t = 0; t < 2; t++) {
+                    if (!*music_attempt[t].name) continue;
+                    if (hub_settle[t].polls < 50u &&
+                        (!now_ms || !hub_settle[t].bound_ms || now_ms - hub_settle[t].bound_ms < 15000)) {
+                        hub_settle[t].polls++;
+                        hub_settling = 1;
+                    }
+                }
+            }
+            if (!(loopback_port == SHARED_HUB && music_reason))
+                state_log(hub_settling ? "WAIT_MUSIC_HUB" : "WAIT_LOOPBACK");
+        }
+        event_wait(events, !status_route_ready ? 300 : 2000);
+        continue;
+readmit:
+        /* The module holds no hub any more: unload it and admit the cable where it is now from scratch, as a fresh
+         * helper would. */
+        if (!command("/sbin/rmmod", "xz_hub_depth", NULL, NULL, NULL, NULL)) {
+            unsigned long references;
+            /* A hub plugged in at this moment was admitted first; look again. */
+            if (number_file(MODULE "refcnt", &references) && references) { event_wait(events, 300); continue; }
+            reason = "TERMINATED_REARM_UNLOAD_FAILURE"; failed = 1; break;
+        }
+        loaded = 0; rearm = 0; retained_port = 0;
+        memset(&route, 0, sizeof(route));
+        memset(music_attempt, 0, sizeof(music_attempt));
+        memset(hub_settle, 0, sizeof(hub_settle));
+        memset(binding, 0, sizeof(*binding));
+        goto admission;
     }
 done:
     status_route_ready = 0;
     binding->state = BINDING_RETIRED;
     if (!reason) reason = stopping ? "TERMINATED_SIGNAL" :
         access(RUN "/stop", F_OK) == 0 ? "TERMINATED_STOP_MARKER" :
-        !native_alive(native) ? "TERMINATED_NATIVE_END_OR_IDENTITY_CHANGE" : "TERMINATED_UNSPECIFIED";
+        access(RUN "/handoff", F_OK) == 0 || !native_alive(native) ? "TERMINATED_NATIVE_END_OR_IDENTITY_CHANGE" :
+        "TERMINATED_UNSPECIFIED";
     state_log(reason);
     if (!remove_node(&route)) { state_log("CLEANUP_NODE_REMOVE_FAILURE"); failed = 1; }
+    int retained_handoff = 0;
     if (loaded) {
         unsigned long references;
         if (loopback_present() || !number_file(MODULE "refcnt", &references) || references) {
-            state_log("STOP_PENDING_DISCONNECT; module retained, no force unload");
-            while (loopback_present() || !number_file(MODULE "refcnt", &references) || references) event_wait(events, 2000);
+            if (access(RUN "/handoff", F_OK) != 0) {
+                state_log("STOP_PENDING_DISCONNECT; module retained, no force unload");
+                while ((loopback_present() || !number_file(MODULE "refcnt", &references) || references) &&
+                       access(RUN "/handoff", F_OK) != 0) {
+                    event_wait(events, 2000);
+                    /* The player and its cable are still here: take the module up again, as after a reload, instead
+                     * of waiting for somebody to pull the cable. */
+                    if (stopping || access(RUN "/stop", F_OK) == 0 || access(RUN "/handoff", F_OK) == 0 ||
+                        !worth_another_start(reason) || !native_alive(native) || !(retained_port = adopted_module_port())) continue;
+                    failed = 0; reason = NULL; status_terminal[0] = 0; rearm = 0;
+                    memset(&route, 0, sizeof(route));
+                    memset(music_attempt, 0, sizeof(music_attempt));
+                    memset(hub_settle, 0, sizeof(hub_settle));
+                    memset(binding, 0, sizeof(*binding));
+                    state_log("START_AGAIN");
+                    goto retained;
+                }
+            }
+            if ((loopback_present() || !number_file(MODULE "refcnt", &references) || references) &&
+                access(RUN "/handoff", F_OK) == 0) {
+                log_line("HANDOFF_MODULE_RETAINED");
+                retained_handoff = 1;
+            }
         }
-        if (!command("/sbin/rmmod", "xz_hub_depth", NULL, NULL, NULL, NULL)) { state_log("CLEANUP_MODULE_UNLOAD_FAILURE"); failed = 1; }
+        if (!retained_handoff &&
+            !command("/sbin/rmmod", "xz_hub_depth", NULL, NULL, NULL, NULL)) {
+            state_log("CLEANUP_MODULE_UNLOAD_FAILURE");
+            failed = 1;
+        }
     }
+    if (!retained_handoff) (void)unlink(RUN "/handoff");
     state_log(failed ? "STOPPED_WITH_ERROR" : "STOPPED");
     unlink(RUN "/bridge.pid");
     close(events);

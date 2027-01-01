@@ -98,8 +98,14 @@ static void *hammer(void *arg) {
 
 int main(void) {
  current_db=test_current_db;db_malloc=test_malloc;
+ /* Stock stores this pointer in a 32-bit slot. Linux honours the low hint on
+    AArch64; x86's MAP_32BIT is not defined there. Verify before narrowing. */
+#ifdef MAP_32BIT
  ctx_block=mmap(NULL,0x2000,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_32BIT,-1,0);
- assert(ctx_block!=MAP_FAILED);
+#else
+ ctx_block=mmap((void *)0x10000000,0x2000,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+#endif
+ assert(ctx_block!=MAP_FAILED&&(uintptr_t)ctx_block<=UINT32_MAX-0x2000);
  ctx_block[0x162+2]=0x1000;ctx_block[0x162+3]=0x2000; /* drive 2 = USB 1, drive 3 = USB 2 */
  service[0]=1;service[2]=(uint32_t)(uintptr_t)ctx_block;db_service=service;
  now_db=0x2000;

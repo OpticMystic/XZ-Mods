@@ -133,6 +133,11 @@ int main(void) {
     s = settle(&w); assert(!w.f.client_running);
     w.now += XZ_NET_FOLLOW_RETRY_MS; s = settle(&w); assert(w.f.client_running);
 
+    /* 13. Without any DHCP server the clients come less often, up to two minutes apart. */
+    static const unsigned waits[] = {12000, 12000, 12000, 24000, 48000, 96000, 120000, 120000};
+    for (unsigned i = 0; i < 8; i++) assert(xz_net_follow_retry_ms(i) == waits[i]);
+    assert(xz_net_follow_retry_ms(0xffffffffu) == 120000);
+
     puts("PASS follow: router at boot, no DHCP, DHCP later (one transient step), lease lost and back, off, stock DHCP wins, no fight, waiting, link down, manual static, retry spacing");
     return 0;
 }

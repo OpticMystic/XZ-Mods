@@ -22,7 +22,8 @@ int xz_key_native_valid(xz_key_memory_read read,void *ctx){
         !read(ctx,0xd9324,data,12)&&!memcmp(data,key,12)&&
         !read(ctx,0x61a34,data,12)&&!memcmp(data,tempo,12);
 }
-int xz_key_native_read(xz_key_memory_read read,void *ctx,unsigned deck,struct xz_key_snapshot *out){
+/* 1 read, 0 no usable track, -1 stock changed a field between the two copies. */
+static int read_once(xz_key_memory_read read,void *ctx,unsigned deck,struct xz_key_snapshot *out){
     uint32_t engine,range[2],player,reader,tempo,check,masters[8],after[8];
     unsigned char state[0x44],speed[0x64],speed_after[0x64],key[66],key_after[66],state_after[0x44];
     if(!read||!out||deck>1||read(ctx,0x10e9688,&engine,4)||block(read,ctx,engine,12,range,8)||
@@ -49,11 +50,18 @@ int xz_key_native_read(xz_key_memory_read read,void *ctx,unsigned deck,struct xz
         state_after[2]!=state[2]||state_after[0x3e]!=state[0x3e]||u32(state_after+0x38)!=tempo||
         block(read,ctx,tempo,0,speed_after,sizeof(speed_after))||memcmp(speed,speed_after,sizeof(speed))||
         read(ctx,0x0224e19c+deck*0x224,key_after,sizeof(key_after))||memcmp(key,key_after,sizeof(key))||
-        read(ctx,0x0222c61c,after,sizeof(after))||memcmp(masters,after,sizeof(masters)))return 0;
+        read(ctx,0x0222c61c,after,sizeof(after))||memcmp(masters,after,sizeof(masters)))return -1;
     *out=(struct xz_key_snapshot){.original=original,.player=player,.reader=reader,.tempo_ratio=multiplier,
         .loaded=1,.master=masters[deck*4]!=0&&masters[(1-deck)*4]==0,
         .master_tempo=state[0x3e],.format=text[0]>='1'&&text[0]<='9'?XZ_KEY_CAMELOT:XZ_KEY_CLASSIC};
     return 1;
+}
+/* A torn copy is read once more. Stock can write the tempo block while the track plays (a nudge, a ramp), and a torn read
+   reported as "no track" took the key, and with it the key master, off a deck that has both. */
+int xz_key_native_read(xz_key_memory_read read,void *ctx,unsigned deck,struct xz_key_snapshot *out){
+    int result=read_once(read,ctx,deck,out);
+    if(result<0)result=read_once(read,ctx,deck,out);
+    return result>0;
 }
 static int native_read(void *unused,uint32_t address,void *out,size_t n){(void)unused;return xz_read_memory(address,out,n);}
 int xz_key_native_snapshot(unsigned deck,struct xz_key_snapshot *out){

@@ -11,9 +11,14 @@ from pathlib import Path
 
 import numpy as np
 import soundfile as sf
-from scipy.signal import resample_poly
+from scipy.signal import firwin, resample_poly
 
 RATE = 44100
+
+
+def _kaiser_fir(up, down):
+    max_rate = max(up, down)
+    return firwin(2 * 10 * max_rate + 1, 1.0 / max_rate, window=('kaiser', 5.0)).astype(np.float32)
 
 
 def output_frames(frames, rate):
@@ -31,9 +36,10 @@ def resample(source, target, expected=None):
     total = output_frames(info.frames, info.samplerate)
     if expected is not None and total != expected:
         raise ValueError(f'Resampled length {total} does not match the inspected length {expected}')
-    block = down * max(1, min(2048, 65536 // down))
+    block = down * max(1, 262144 // down)
     radius = -(-10 * max(up, down) // up)
     context = -(-radius // down) * down
+    window = _kaiser_fir(up, down)
     written = 0
     with sf.SoundFile(source) as reader, sf.SoundFile(target, 'x', samplerate=RATE, channels=2, subtype='PCM_16') as writer:
         for start in range(0, info.frames, block):
@@ -43,7 +49,7 @@ def resample(source, target, expected=None):
             samples = reader.read(last - first, dtype='float32', always_2d=True)
             if len(samples) != last - first:
                 raise ValueError('Source WAV is truncated')
-            converted = resample_poly(samples, up, down, axis=0)
+            converted = resample_poly(samples, up, down, axis=0, window=window)
             out_first, out_last = start * up // down, -(-end * up // down)
             trim = (start - first) * up // down
             chunk = np.clip(converted[trim:trim + out_last - out_first], -1.0, 1.0)

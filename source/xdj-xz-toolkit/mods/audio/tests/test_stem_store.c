@@ -18,7 +18,7 @@
 
 static void expect_rank(uint32_t segments, uint64_t frames, int64_t near, int reverse, const int32_t *anchors, unsigned count,
                         const uint32_t *want, unsigned n) {
-    struct xz_oc_flat f = {.deck_rate = 44100, .frames = frames, .segments = segments};
+    struct xz_oc_flat f = {.deck_rate = 44100, .segment_frames = SEG, .frames = frames, .segments = segments};
     uint32_t rank[64], place[64];
     xz_oc_flat_rank(&f, near, reverse, anchors, count, rank, place);
     for (unsigned i = 0; i < n; i++) {
@@ -34,16 +34,16 @@ static void ranking(void) {
     const uint64_t ten = 10 * (uint64_t)SEG;
     expect_rank(10, ten, 4 * SEG + 100, 0, NULL, 0, (const uint32_t[]){4, 5, 6, 7, 3, 8, 9, 2, 1, 0}, 10);
     expect_rank(10, ten, 4 * SEG + 100, 1, NULL, 0, (const uint32_t[]){4, 3, 2, 1, 5, 0, 6, 7, 8, 9}, 10);
-    /* Anchors: the track start, and a cue 2 s before the end of segment 7, which also wants segment 8. */
+    /* Anchors: the segment behind, the track start, and a cue 2 s before the end of segment 7, which also wants segment 8. */
     const int32_t cue[] = {0, (int32_t)(8 * SEG - 2 * 44100)};
-    expect_rank(10, ten, 4 * SEG + 100, 0, cue, 2, (const uint32_t[]){4, 5, 0, 7, 8, 6, 3, 9, 2, 1}, 10);
+    expect_rank(10, ten, 4 * SEG + 100, 0, cue, 2, (const uint32_t[]){4, 5, 3, 0, 7, 8, 6, 9, 2, 1}, 10);
     /* The last 3 s of a segment, exactly at the line and one frame before it. */
     const int32_t at_line[] = {(int32_t)(8 * SEG - 3 * 44100)}, before_line[] = {(int32_t)(8 * SEG - 3 * 44100 - 1)};
-    expect_rank(10, ten, 4 * SEG, 0, at_line, 1, (const uint32_t[]){4, 5, 7, 8}, 4);
-    expect_rank(10, ten, 4 * SEG, 0, before_line, 1, (const uint32_t[]){4, 5, 7, 6}, 4);
-    /* Anchors outside the track and duplicates change nothing. */
+    expect_rank(10, ten, 4 * SEG, 0, at_line, 1, (const uint32_t[]){4, 5, 3, 7, 8}, 5);
+    expect_rank(10, ten, 4 * SEG, 0, before_line, 1, (const uint32_t[]){4, 5, 3, 7, 6}, 5);
+    /* Anchors outside the track and duplicates take no place. */
     const int32_t odd[] = {-5, (int32_t)ten + 10, (int32_t)(4 * SEG + 7)};
-    expect_rank(10, ten, 4 * SEG + 100, 0, odd, 3, (const uint32_t[]){4, 5, 6, 7, 3, 8, 9, 2, 1, 0}, 10);
+    expect_rank(10, ten, 4 * SEG + 100, 0, odd, 3, (const uint32_t[]){4, 5, 3, 6, 7, 8, 9, 2, 1, 0}, 10);
     /* Track ends. */
     expect_rank(10, ten, 0, 0, NULL, 0, (const uint32_t[]){0, 1, 2, 3, 4, 5, 6, 7, 8, 9}, 10);
     expect_rank(10, ten, -400, 1, NULL, 0, (const uint32_t[]){0, 1, 2, 3, 4, 5, 6, 7, 8, 9}, 10);
@@ -56,7 +56,7 @@ static void ranking(void) {
     for (unsigned trial = 0; trial < 20000; trial++) {
         seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
         uint32_t segments = 1 + seed % 60;
-        struct xz_oc_flat f = {.deck_rate = 44100, .frames = (uint64_t)segments * SEG - seed % 1000, .segments = segments};
+        struct xz_oc_flat f = {.deck_rate = 44100, .segment_frames = SEG, .frames = (uint64_t)segments * SEG - seed % 1000, .segments = segments};
         int64_t near = (int64_t)(seed % (segments * 4u + 1)) * (SEG / 4) - 3;
         int reverse = (int)((seed >> 7) & 1);
         int32_t anchors[12];
@@ -69,7 +69,7 @@ static void ranking(void) {
         assert(rank[0] == p);
         if (segments > 1 && (reverse ? p > 0 : p + 1 < segments)) assert(rank[1] == (reverse ? p - 1 : p + 1));
     }
-    struct xz_oc_flat wide = {.deck_rate = 44100, .frames = 61 * (uint64_t)SEG, .segments = 61};
+    struct xz_oc_flat wide = {.deck_rate = 44100, .segment_frames = SEG, .frames = 61 * (uint64_t)SEG, .segments = 61};
     uint32_t rank[64], place[64];
     for (int reverse = 0; reverse < 2; reverse++) {
         xz_oc_flat_rank(&wide, 30 * SEG + 5, reverse, NULL, 0, rank, place);
@@ -141,7 +141,7 @@ static int read_block(struct check *k, int64_t first, size_t frames) {
 }
 
 static void set_grant(struct xz_oc_flat *f, unsigned grant) {
-    struct xz_stem_want want = {XZ_STEM_PRELOAD, (uint16_t)grant, (uint16_t)(grant < 8 ? grant : 8), 1};
+    struct xz_stem_want want = {XZ_STEM_PRELOAD, (uint16_t)grant, (uint16_t)(grant < 8 ? grant : 8), 1, 0};
     xz_stem_pool_want(f->holder, &want);
     assert(xz_stem_pool_grant(f->holder) == grant);
 }

@@ -38,6 +38,28 @@ int main(void){
   assert(u.stack[u.depth-1].focus==d+1&&u.deck==focus&&m.sides_extra==sides);
   assert(xz_shell_render(&u,&m,pixels,800));
  }
+ /* The library row of the same track adds what the player does not carry, above all COMMENT, and changes nothing else. */
+ struct xz_shell_info_track row={.known=XZ_SHELL_KNOWN(XZ_SHELL_INFO_FIELD_COUNT)-1,.links=XZ_SHELL_KNOWN(XZ_SHELL_I_ALBUM),.loaded=0,
+  .track_id=77,.title="LIBRARY TITLE",.artist="LIBRARY ARTIST",.album="Album",.genre="Genre",.label="Label",.key="1A",.comment="Peak time, no vocals",
+  .date_added="2026-10-18",.file_name="file.flac",.album_id=5,.bpm_x100=9999,.duration_ms=1,.bitrate_kbps=1411,.rating=4,.color=XZ_SHELL_COLOR_COUNT-1};
+ row.known&=~XZ_SHELL_KNOWN(XZ_SHELL_I_ARTWORK);
+ for(int d=2;d<4;d++){
+  struct xz_shell_info_track was=im.deck[d];
+  memset(pixels,0,sizeof pixels);assert(!touch(&u,&m,xz_shell_info_rect(XZ_SHELL_INFO_R_TAB,d))&&xz_shell_render(&u,&m,pixels,800));
+  static uint16_t before[800*480];memcpy(before,pixels,sizeof before);
+  xz_shell_info_library(&im.deck[d],&row);
+  const struct xz_shell_info_track *t=&im.deck[d];
+  assert(t->loaded&&(t->known&XZ_SHELL_KNOWN(XZ_SHELL_I_COMMENT))&&!strcmp(t->comment,"Peak time, no vocals"));
+  assert(!strcmp(t->album,"Album")&&!strcmp(t->genre,"Genre")&&!strcmp(t->label,"Label")&&!strcmp(t->file_name,"file.flac")&&!strcmp(t->date_added,"2026-10-18"));
+  assert(t->rating==4&&t->bitrate_kbps==1411&&t->color==XZ_SHELL_COLOR_COUNT-1&&t->track_id==77&&t->album_id==5&&t->links==row.links&&!t->rating_writable);
+  assert(t->title==was.title&&t->bpm_x100==was.bpm_x100&&t->duration_ms==was.duration_ms&&t->artwork==was.artwork);
+  assert(xz_shell_render(&u,&m,pixels,800));
+  struct xz_shell_rect c=xz_shell_info_rect(XZ_SHELL_INFO_R_VALUE,XZ_SHELL_I_COMMENT);int changed=0;
+  for(int y=c.y;y<c.y+c.h;y++)for(int x=c.x;x<c.x+c.w;x++)changed+=pixels[y*800+x]!=before[y*800+x];
+  assert(changed>200); /* the words are on the screen */
+ }
+ struct xz_shell_info_track none={.known=XZ_SHELL_KNOWN(XZ_SHELL_I_LOADED)};
+ xz_shell_info_library(&none,&row);assert(none.known==XZ_SHELL_KNOWN(XZ_SHELL_I_LOADED)&&!none.comment&&!none.links);
  im.has_highlight=1;im.linked_count=XZ_SHELL_INFO_LINKED;
  for(int i=0;i<XZ_SHELL_INFO_DECKS+1+XZ_SHELL_INFO_LINKED;i++){
   struct xz_shell_rect r=xz_shell_info_rect(XZ_SHELL_INFO_R_TAB,i);

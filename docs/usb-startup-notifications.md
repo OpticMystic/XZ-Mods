@@ -35,6 +35,26 @@ boot partition's notice. Whether udev serializes the second stick's RUN chain
 is not established by the available source. Recovery therefore watches for
 later mounts instead of assuming that all partitions are ready at launch.
 
+## Boot order on a unit
+
+Stock 1.26 `apl_start` starts `rbp` once, in the background, and only then attaches the USB-A hub, so the player is
+normally running before any stick mounts. A unit's `XZ_RUNTIME/session.txt` (December 2026) agrees: all 22 cold
+boots in it log `Live insertion: replacing running rbp`, none `Early boot:`. Nothing in the stock scripts restarts
+a stopped player.
+
+In the first 40 seconds of uptime the loader therefore stops that stock player before staging and logs
+`Boot window: stopped stock rbp PID <pid> before staging`. If staging then fails, it starts the stock player again.
+Later than that, or when another loader already ran, the player is left alone until staging is verified.
+
+`apl_start` also starts the eXtremeDB registry daemon (`/usr/bin/edb_streamd`, TCP 12523) before `rbp`. The loader stops
+that one with the player it belonged to (GitHub #6), so before every player it launches it starts a new one the same
+way and logs `EDB_REGISTRY: started /usr/bin/edb_streamd (PID <pid>)`. A player that finds no daemon forks itself to be
+one. On a unit `ps` must list one `./rbp` and one `edb_streamd`.
+
+A second XZ Mods stick waits while the first loader works, not for the notification worker it leaves running for 45
+seconds. That worker's script path, `/dev/shm/xz-loader-gen-<pid>/autoexec.sh`, tells the two apart. Leftovers of loaders
+0.6 to 0.8 (`/dev/shm/xz-loader-<pid>/`) are still waited for: their early-boot check restarts the player.
+
 ## Recovery behavior
 
 The worker is embedded in the canonical `vendor/tools/xz_runtime/orchestrator.sh`

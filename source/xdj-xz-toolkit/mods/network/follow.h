@@ -19,6 +19,7 @@
 #include "network.h"
 #define XZ_NET_FOLLOW_MAX_FIGHTS 3
 #define XZ_NET_FOLLOW_RETRY_MS 12000u /* stock's MSEC_DHCPCLIENT_TIMER_INTERVAL */
+#define XZ_NET_FOLLOW_RETRY_MAX_MS 120000u
 enum xz_net_follow_action {
     XZ_NET_FOLLOW_IDLE,
     XZ_NET_FOLLOW_START_CLIENT,
@@ -36,6 +37,7 @@ enum xz_net_follow_mode {
 struct xz_net_follow {
     int client_running;
     uint64_t client_token, next_client_ms;
+    unsigned misses;           /* clients in a row that ended without a lease */
     int lease_valid;
     struct xz_net_address lease;
     uint64_t lease_expires_ms;
@@ -52,6 +54,11 @@ struct xz_net_follow_step {
     const char *why;
 };
 int xz_net_follow_is_link_local(struct xz_net_address);
+/* How long to wait before the next client after so many without a lease: 12 s twice, then twice as long each time, up
+ * to two minutes. On a cable to a computer there is never a lease, and each start makes two processes, for which the
+ * kernel must find four pages in a row: when memory is full of tracks it moves pages about for that, also those the
+ * audio thread is using. */
+unsigned xz_net_follow_retry_ms(unsigned misses);
 /* adapter: eth0 from the latest inventory, or NULL when absent. */
 struct xz_net_follow_step xz_net_follow_decide(const struct xz_net_adapter *adapter, const struct xz_net_follow *,
                                                int enabled, uint64_t now_ms);

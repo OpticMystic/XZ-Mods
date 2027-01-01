@@ -74,10 +74,10 @@ struct xz_settings {
     int wave_zoom;         /* 0..XZ_SHELL_ZOOM_MAX (6), default XZ_SHELL_ZOOM_DEFAULT (3) */
     int usb_colors;        /* enum xz_shell_usb_colors: 0 ALL (default), 1 TILE, 2 OFF */
     int hidden_parts;      /* bit per enum xz_shell_indicator set: hidden (mode lamps, quantize lamp, bypass, titles),
-                              plus XZ_HIDE_FOUR_STEMS (bit 4) and XZ_HIDE_ARTWORK (bit 5) */
+                              plus XZ_HIDE_FOUR_STEMS (bit 4), XZ_HIDE_ARTWORK (bit 5) and XZ_FOUR_STEMS_LANES (bit 6) */
     int network_dhcp; /* field 59, default on; only MODS-owned DHCP */
     int controller_locale; /* wire field 58; 0 English, 1..14 independent mod locales */
-    int modern_browse_columns; /* optional field 57: shell column bitmask, 0 keeps automatic columns, 0..2047 */
+    int modern_browse_columns; /* optional field 57: shell column bitmask, 0 keeps automatic columns, 0..4095 */
     int pro_dj_link_decks; /* field 60, default off: DECK 3 and DECK 4 announced on Pro DJ Link (djlink_runtime.h) */
     int ableton_link; /* field 61, enum xz_ableton_link, default off (link_runtime.h) */
     int recording_tracklist; /* field 62, default XZ_RECORDING_TRACKLIST_DEFAULT: a TXT/CUE list beside each MASTER REC
@@ -97,11 +97,13 @@ struct xz_settings {
 #define XZ_LIVE_STEMS_OFF 2
 static inline int xz_live_stems_setting_on(int value) { return value != XZ_LIVE_STEMS_OFF; }
 /* hidden_parts bit 4: MODERN's 4 DECKS view hides its stem buttons. The STEMS button sets and clears it there
-   (ui/wave_viewport.h xz_stems_press); the 2 DECKS layout, modern_stems, stays as it is. */
+   (ui/wave_viewport.h xz_stems_press); the 2 DECKS layout, modern_stems, stays as it is. Bit 6: they stand on each
+   deck's own waveform, not in the one panel below the four. While bit 4 is set, bit 6 changes nothing. */
 #define XZ_HIDE_FOUR_STEMS 16
 /* hidden_parts bit 5: MODERN hides album artwork in the browser, INFO and play decks (0 = shown, default). */
 #define XZ_HIDE_ARTWORK 32
-#define XZ_HIDDEN_PARTS_MAX 63
+#define XZ_FOUR_STEMS_LANES 64
+#define XZ_HIDDEN_PARTS_MAX 127
 /* The theme every renderer draws: FLAGSHIP (24) while MODERN, else the classic theme. */
 int xz_settings_look(int ui_interface, int classic_theme);
 void xz_settings_default(struct xz_settings *);

@@ -11,10 +11,21 @@ static int fixture_clock(clockid_t id,struct timespec *t){
 #include "extra_decks.c"
 #include "shell_runtime.h"
 #include <stdio.h>
+#include <assert.h>
+void xz_log(const char *message){(void)message;}
+xz_usb_result xz_usb_transport_submit(xz_usb_transport *p,xz_usb_deck d,uint32_t g,const float *s,uint32_t n,uint64_t a){
+ (void)p;(void)d;(void)g;(void)s;(void)n;(void)a;abort();
+}
+xz_usb_result xz_usb_transport_flush_and_submit(xz_usb_transport *p,xz_usb_deck d,uint32_t g,const float *s,uint32_t n,uint64_t a,uint32_t *next){
+ (void)p;(void)d;(void)g;(void)s;(void)n;(void)a;(void)next;abort();
+}
+xz_usb_result xz_usb_transport_flush(xz_usb_transport *p,xz_usb_deck d,uint32_t *g){(void)p;(void)d;(void)g;abort();}
+xz_usb_result xz_usb_transport_position(xz_usb_transport *p,xz_usb_position *out){(void)p;(void)out;abort();}
 
 static struct xz_extra_decks supplied,published;
 static struct xz_master_observation actual;
 static int copied,order;
+static uint32_t publish_gap; /* stock's sync pass stamps a newer observation this long into the snapshot */
 static unsigned checks,failures;
 #define CHECK(x) do{checks++;if(!(x)){failures++;fprintf(stderr,"FAIL %d: %s\n",__LINE__,#x);}}while(0)
 void xz_xp_read(struct xz_xp_players *p,struct xz_extra_decks *out){(void)p;order=order*10+1;*out=supplied;}
@@ -23,7 +34,10 @@ void xz_xp_release_analysis(struct xz_extra_decks *out,struct xz_extra_analysis_
  (void)hold;for(unsigned i=0;i<2;i++){out->deck[i].wave.columns=NULL;out->deck[i].grid=NULL;}
 }
 void xz_sync_link_runtime_poll(const struct xz_extra_decks *s){(void)s;order=order*10+2;}
-int xz_sync_link_runtime_master_observe(struct xz_master_observation *out){order=order*10+3;*out=actual;return copied;}
+int xz_sync_link_runtime_master_observe(struct xz_master_observation *out){
+ if(publish_gap){clock_ms+=publish_gap;actual.observed_ms=clock_ms;}
+ order=order*10+3;*out=actual;return copied;
+}
 void xz_jog_display_runtime_publish(const struct xz_extra_decks *s,uint32_t now){(void)now;order=order*10+4;published=*s;}
 
 static void reset(int deck){
@@ -98,6 +112,9 @@ int main(void){
   reset(d);actual.operator_epoch=0;run(XZ_MASTER_UNKNOWN,0);
   reset(d);copied=0;run(XZ_MASTER_UNKNOWN,0);
   reset(d);clock_ms=20;actual.observed_ms=UINT32_MAX-20;run(d,1);
+  /* Published while the snapshot was being taken (the players' copy and the poll came first): current. */
+  for(publish_gap=1;publish_gap<=XZ_MASTER_MAX_AGE_MS+1;publish_gap+=50){reset(d);run(d,1);}
+  publish_gap=0;
  }
  for(int d=2;d<4;d++)for(int bad=0;bad<7;bad++){
   reset(d);

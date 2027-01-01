@@ -25,7 +25,7 @@ Deck 1 is the master, deck 2 plays in a 4-beat loop with KEY SYNC holding its ke
 4 @ 380,40 BEAT FX | The effect, its beat and time, the FX BPM and the channel it is on. It fills red while the effect is on.
 5 @ 603,40 DECKS | Shows which decks the sides drive and opens DECK VIEW. See [Four decks](four-decks).
 6 @ 650,40 INFO | Opens INFO for the active deck's track.
-7 @ 708,40 STEMS | Steps the stem buttons through their layouts. Lit blue while stems are on. In 4 DECKS it shows or hides them. See [Stems](stems).
+7 @ 708,40 STEMS | Steps the stem buttons through their layouts. Lit blue while stems are on. In 4 DECKS it steps through one panel, a row on each waveform, and hidden. See [Stems](stems).
 8 @ 772,40 MODS | Opens MODS.
 ```
 
@@ -74,13 +74,56 @@ Each deck gets an info column and a scrolling waveform. The playhead is the red 
 4 @ 75,199 KEY SYNC | Replaces the KEY caption while KEY SYNC holds this deck's key.
 5 @ 108,222 Tuning | How many cents the playing key sits off the nearest semitone.
 6 @ 88,248 ORIGINAL | The track's analysed key, shown once the playing key has moved away from it.
-7 @ 482,44 Beat countdown | Bars and beats to the next cue ahead of the playhead, as bars.beats.
+7 @ 494,44 Beat countdown | Bars and beats to the next cue ahead of the playhead, as bars.beats. The small triangle has that cue's colour.
 8 @ 282,134 Bar number | Counts bars every four bars, so you can count phrases.
 9 @ 178,162 Loop | A running loop shades the waveform and names its length.
 10 @ 436,100 Playhead | The current position. The waveform scrolls past it.
 11 @ 700,253 ZOOM | How far the waveforms are zoomed. Turn the rotary encoder to zoom in or out.
 12 @ 245,277 Hot-cue lamps | Pads A to H in their cue colours. A dark lamp is an empty pad.
+13 @ 308,38 Phase meter | How this deck's beats stand against the master's. See [Phase meter, cue names and deck status](#phase-meter-cue-names-and-deck-status).
 ```
+
+### Phase meter, cue names and deck status {modern}
+
+```figure modern:play-extras PLAY · PHASE, NAMES, STATUS {modern}
+Deck 1 is the master. Deck 2 runs a little behind it, with SLIP on and its pads in SLIP LOOP.
+1 @ 335,40 Master's beat | The orange row of the phase meter is the master's bar, one block a beat. The lit block is the beat it plays now.
+2 @ 372,166 This deck's beat | The row under it is this deck's bar. It stands left of the master's row while the deck is behind and right of it while the deck is ahead. Its lit block turns green when the beats meet.
+3 @ 250,56 Cue name | The name your DJ software gave a hot cue stands beside its letter.
+4 @ 510,60 Next cue | The countdown to the next cue carries the name too, for hot cues and memory cues.
+5 @ 425,390 SLIP | On while SLIP is on. It fills while the track plays on silently underneath.
+6 @ 472,390 Pad mode | What the pads do now.
+7 @ 520,390 GATE | GATE CUE is switched on in MODS. SMART stands for SMART CUE.
+```
+
+**Phase meter.** Read it from left to right: beat 1 to beat 4 of the bar. When the two rows stand under each other and the green block is under the orange one, the deck is on the beat and on the same beat of the bar as the master. Green under another block means the beats meet but the bars do not: the deck is one, two or three beats out. The master itself shows its own row only. A deck shows no meter while no deck is master, or while it or the master has no beat grid. The meter only shows the two decks' positions. It moves nothing.
+
+**Cue names.** A name is shown while there is room up to the next cue mark, and a long one is cut short with "...". It belongs to the cue you named: store another cue on the pad and the name goes. Decks 1 to 4 read the names from the USB your DJ software exported.
+
+**Status.** Under the time, each deck says what its buttons are set to: **SLIP** and **REV** while they are on, then what the pads do (**HOT CUE**, **BEAT LOOP**, **SLIP LOOP**, **BEAT JUMP**, **CUE CALL** while hot cues are being called, **STEMS** on the page where the pads switch stems), then **GATE** and **SMART** when those are switched on in MODS. When everything is on at once, the words at the end give way. With four decks on screen the words stand under each title in a short form: CUE, LOOP, S.LOOP, JUMP, CALL. On decks 3 and 4, **PADS OFF** (or OFF) means [[SHIFT]] + [[HOT CUE]] switched the pads off.
+
+```gallery {modern}
+modern:play-extras-aligned The same moment with the beats together: the block turns green. REV is on
+modern:play-4deck-extras Four decks: the meter in each lane's title line, names on the waveforms, status under the titles
+```
+
+### Look ahead in a playing track {modern}
+
+While [NEEDLE LOCK](#shortcut) keeps a playing deck from being searched, a finger on its overview looks ahead instead. The deck's lane shows the waveform at that place, framed in blue, with the bars and beats to it from the playhead and its time. Slide the finger to look further on or back. Lift it and the lane returns to the playhead. The track plays on all the while, and nothing is sent to the deck.
+
+```figure modern:play-look-ahead PLAY · LOOK AHEAD {modern}
+Deck 1 plays while a finger on its overview looks ahead.
+1 @ 515,60 AHEAD | How far on the place is, in bars and beats, and its time in the track. BACK stands there for a place already played.
+2 @ 430,100 White line | The place under your finger. It is not the playhead, which is always red.
+3 @ 180,440 Finger's place | The same place on the overview. The red line is still the playhead.
+4 @ 340,434 NEEDLE LOCK | Lights to say the touch did not search.
+```
+
+```gallery {modern}
+modern:play-4deck-look-ahead Looking ahead on deck 3 with four decks on screen
+```
+
+With NEEDLE LOCK on UNLOCK, or on a paused deck, a touch on the overview searches as before.
 
 While you adjust a loop (press [[IN/CUE]] or [[OUT]] during a loop, then turn the jog), the end you are moving is a yellow line with a yellow box beside it: **IN** or **OUT** and that point's time. The other end stays orange. If the end is off screen, the box waits at the lane's edge with an arrow towards it. The yellow goes when adjusting ends, by the button or after ten seconds without input. All four decks show it the same way.
 
@@ -109,6 +152,7 @@ The two deck strips. Deck 1 is the tempo master, deck 2 is synced to it.
 11 @ 190,395 Cue marks | Hot cues as lettered chips and memory cues as red marks above the overview.
 12 @ 200,425 Overview | The whole track. The lighter part is what has played.
 13 @ 112,470 Minute scale | Minutes to the end in REMAIN, from the start in TIME.
+14 @ 72,377 Pad mode | What the deck's pads do now. SLIP, REV, GATE and SMART stand beside it while they are on. See [Phase meter, cue names and deck status](#phase-meter-cue-names-and-deck-status).
 ```
 
 In the last 30 seconds of a track the overview's playing address flashes slowly, and in the last 15 seconds it flashes fast, in either time mode.
@@ -124,6 +168,25 @@ modern:play-unknown The first frame after start, before anything has been read: 
 ```
 
 When no deck has a track, MODERN shows a calm screen instead of empty lanes: the logo of your DJ profile with your DJ name, or the XZ Mods logo when the USB has no profile logo, and **PRESS BROWSE TO CHOOSE MUSIC**. The top bar stays, so DECKS, STEMS and MODS work as usual. See [DJ profiles](connect) for your own logo.
+
+### Phrases {modern}
+
+When your DJ software has analysed a track's phrases, a thin coloured line runs along the foot of that deck's overview. Each colour is one phrase, so you can see where the next build, drop or break starts in the whole track. All four decks show it.
+
+```gallery {modern}
+modern:play-phrases Deck 1 with a high mood track, deck 2 with a mid mood one
+modern:play-4deck-phrases Four decks. Deck 4's track has no phrase analysis, so it has no line
+```
+
+The colours are the ones your DJ software uses. It gives each track a mood, and the mood decides which phrases the track has:
+
+| Mood | Phrases and colours |
+|---|---|
+| High | Intro red, Up violet to blue, Down brown, Chorus green, Outro blue |
+| Mid | Intro red, Verse 1 to 6 blue to violet, Bridge yellow, Chorus green, Outro grey-blue |
+| Low | Intro pink, Verse 1 and 2 lilac, Bridge pale yellow, Chorus pale green, Outro grey-blue |
+
+The line needs the track's phrase analysis and its beat grid on the USB. Turn on phrase analysis in your DJ software, analyse the track again and export it. A track without them shows the plain overview. The line only shows phrases: touch the overview to search as usual.
 
 ### Key and KEY SYNC {modern}
 
@@ -189,7 +252,7 @@ modern:play-notice-long The longest notice takes two lines
 modern:play-notice-expired The same screen once the notice has gone
 ```
 
-If a deck cannot go on, its lane turns red and names the problem, for example **EMERGENCY LOOP** (the deck loops until you load a track) or **CANNOT READ THE TRACK** with the player's error code. Tap **CHOOSE TRACK** on the red band to make that deck active and open BROWSE.
+If a deck cannot go on, its lane turns red and names the problem, for example **EMERGENCY LOOP** (the deck repeats its last four beats until you load a track, see [If a stick is pulled while it plays](four-decks#if-a-stick-is-pulled-while-it-plays)) or **CANNOT READ THE TRACK** with the player's error code. Tap **CHOOSE TRACK** on the red band to make that deck active and open BROWSE.
 
 ```gallery {modern}
 modern:parity-alert-emergency EMERGENCY LOOP on deck 2
@@ -219,7 +282,7 @@ The SHORTCUT screen with quantize, waveform and time settings for both decks.
 
 Which rows you can change depends on what the player lets XZ Mods write. A locked row shows its value and the reason it is read-only. A short [[MENU]] on SHORTCUT opens MODS.
 
-NEEDLE LOCK appears in PLAYER SETTINGS when the player reports it. LOCK prevents a waveform touch from searching a playing deck; when it refuses a touch, the NEEDLE LOCK mark on that deck's overview lights. Pause the deck to search, or choose UNLOCK when that setting is writable.
+NEEDLE LOCK appears in PLAYER SETTINGS when the player reports it. LOCK prevents a waveform touch from searching a playing deck; when it refuses a touch, the NEEDLE LOCK mark on that deck's overview lights and the lane [looks ahead](#look-ahead-in-a-playing-track) for as long as you hold the finger there. To search, pause the deck, or hold its platter with [[VINYL]] on, or choose UNLOCK when that setting is writable.
 
 ```gallery {modern}
 modern:settings-shortcut-full HOT CUE AUTO LOAD has choices; QUANTIZE BEAT VALUE and AUTO CUE LEVEL are read-only in this fixture
@@ -285,5 +348,5 @@ When a deck plays its whole track from RAM after the music USB went out, a teal 
 |---|---|---|
 | Dashes instead of numbers | The value has not been read yet, or the deck has no track | Wait a moment, or load a track |
 | A grey mode lamp that does not react | The player does not let XZ Mods change that mode | Change it in UTILITY (hold [[MENU]]) |
-| NO STEM WAVE YET · 3BAND in a lane | STEMS waveform chosen, but this track's stems are not loaded yet | Wait, or prepare the track's stems. See [Stems](stems) |
+| LOADING STEMS... or NO STEMS in a lane | STEMS waveform chosen, while stems are still loading or when the track has no stems | Wait if loading, or prepare the track's stems. See [Stems](stems) |
 | The key stays white on every deck | No master deck, or KEY MATCH COLOURS is off | Set a tempo master, or turn KEY MATCH COLOURS on in **SCREEN** |

@@ -13,4 +13,10 @@
 int xz_worker_create(pthread_t *thread, void *(*entry)(void *), void *argument) __attribute__((weak));
 #define XZ_WORKER_CREATE(thread, entry, argument) \
     (xz_worker_create ? xz_worker_create((thread), (entry), (argument)) : pthread_create((thread), NULL, (entry), (argument)))
+/* pthread_create without attributes, but with a stack of 2 MiB of address space instead of the default 8 MiB (the
+ * default size when that is refused): for MODS threads that keep their creator's cores and priority. Not for threads
+ * that run foreign code of unknown depth (games, SDK modules). */
+int xz_thread_create(pthread_t *thread, void *(*entry)(void *), void *argument) __attribute__((weak));
+#define XZ_THREAD_CREATE(thread, entry, argument) \
+    (xz_thread_create ? xz_thread_create((thread), (entry), (argument)) : pthread_create((thread), NULL, (entry), (argument)))
 #endif

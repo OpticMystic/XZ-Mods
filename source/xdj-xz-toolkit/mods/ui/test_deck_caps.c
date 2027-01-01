@@ -59,22 +59,21 @@ int main(void){
  for(int r=0;r<XZ_UI_GRID_ROWS;r++)assert(!(xz_ui_grid_features[r]&ABSENT));
  for(int d=0;d<2;d++)assert((xz_deck_caps(&m,d)&(PARITY|XZ_DECK_CAN_PLAYING_KEY|XZ_DECK_CAN_KEY_SYNC|XZ_DECK_CAN_RAM|XZ_DECK_CAN_DISPLAY))==
   (PARITY|XZ_DECK_CAN_PLAYING_KEY|XZ_DECK_CAN_KEY_SYNC|XZ_DECK_CAN_RAM|XZ_DECK_CAN_DISPLAY));
- /* Decks 3 and 4: the shared beat jump, Gate Cue and Smart Cue, and the display; not the playing key, key
-    sync, stems or RAM. The same while the route is down or starting: the players run. */
+ /* Decks 3 and 4: the shared beat jump, Gate Cue and Smart Cue, the display, and stems while the stem
+    engine is there; RAM once it is supported. The same while the route is down or starting: the players run. */
  for(int s=XZ_UI_ROUTE_NOT_DETECTED;s<XZ_UI_ROUTE_STATES;s++){
   m.route.state=s;
-  for(int d=2;d<4;d++)assert(xz_deck_caps(&m,d)==(PARITY|XZ_DECK_CAN_DISPLAY|XZ_DECK_CAN_PLAYING_KEY|XZ_DECK_CAN_KEY_SYNC));
+  for(int d=2;d<4;d++)assert(xz_deck_caps(&m,d)==(PARITY|XZ_DECK_CAN_DISPLAY|XZ_DECK_CAN_PLAYING_KEY|XZ_DECK_CAN_KEY_SYNC|XZ_DECK_CAN_STEMS));
   reasons(&m);
  }
  assert(!xz_deck_cap_reason(&m,2,XZ_DECK_CAN_PLAYING_KEY));
  /* Players not running right now: the same features, since WORKS ON says what works on a deck when it plays;
     whether decks 3 and 4 are connected is the 4 DECKS page's to say. */
  m.route.state=XZ_UI_ROUTE_NO_ENGINE;
- for(int d=2;d<4;d++){assert(xz_deck_caps(&m,d)==(PARITY|XZ_DECK_CAN_DISPLAY|XZ_DECK_CAN_PLAYING_KEY|XZ_DECK_CAN_KEY_SYNC));assert(!xz_deck_cap_reason(&m,d,XZ_DECK_CAN_BEAT_JUMP));}
+ for(int d=2;d<4;d++){assert(xz_deck_caps(&m,d)==(PARITY|XZ_DECK_CAN_DISPLAY|XZ_DECK_CAN_PLAYING_KEY|XZ_DECK_CAN_KEY_SYNC|XZ_DECK_CAN_STEMS));assert(!xz_deck_cap_reason(&m,d,XZ_DECK_CAN_BEAT_JUMP));}
  reasons(&m);
  for(int d=2;d<4;d++){
   m.deck[d].ram.supported=1;assert(xz_deck_caps(&m,d)&XZ_DECK_CAN_RAM);
-  assert(!(xz_deck_caps(&m,d)&XZ_DECK_CAN_STEMS));
   m.deck[d].ram.state=XZ_UI_RAM_DETACHED;m.route.state=XZ_UI_ROUTE_LOST;
   assert(xz_deck_caps(&m,d)&XZ_DECK_CAN_RAM);
   m.deck[d].ram.supported=0;assert(!(xz_deck_caps(&m,d)&XZ_DECK_CAN_RAM));
@@ -87,7 +86,10 @@ int main(void){
  m.deck[0].ready=XZ_UI_KEY;assert(!(xz_deck_caps(&m,1)&XZ_DECK_CAN_KEY_SYNC));
  m.deck[1].ram.state=XZ_UI_RAM_READY;assert(xz_deck_caps(&m,0)&XZ_DECK_CAN_RAM);
  assert(!(xz_deck_caps(&m,0)&XZ_DECK_CAN_STEMS)&&!strcmp(xz_deck_cap_reason(&m,0,XZ_DECK_CAN_STEMS),"This USB loader has no stem engine."));
+ for(int d=2;d<4;d++)assert(!(xz_deck_caps(&m,d)&XZ_DECK_CAN_STEMS)&&!strcmp(xz_deck_cap_reason(&m,d,XZ_DECK_CAN_STEMS),"This USB loader has no stem engine."));
  m.deck[0].ready|=XZ_UI_STEM;assert(xz_deck_caps(&m,0)&XZ_DECK_CAN_STEMS);
+ /* The same engine plays prepared stems on decks 3 and 4. */
+ for(int d=2;d<4;d++)assert((xz_deck_caps(&m,d)&XZ_DECK_CAN_STEMS)&&!xz_deck_cap_reason(&m,d,XZ_DECK_CAN_STEMS));
  reasons(&m);
  /* The grid rows and the chips read the same function: the picture's 4 DECKS grid never shows a check
     xz_deck_caps does not give. */
