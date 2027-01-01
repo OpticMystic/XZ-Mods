@@ -565,7 +565,8 @@ static void keep(const char *source) {
     pthread_mutex_lock(&gate); struct cached *c = cache_of(fileno(d.s->assets.role[mute].file)); const unsigned in_cache = cached_pages(c), pages = c->pages; pthread_mutex_unlock(&gate);
     hold_still(&d, &at, .5);
     printf("  %u pieces of the muted stem in memory after %.1f s, in %u extents; %u segments decoded; %u of %u pages left in the kernel's cache\n", pieces, now_s() - began, have_now(&d, mute), held_now(&d), in_cache, pages);
-    assert(have_now(&d, mute) == blocks && lend_now(&d) == blocks && held_now(&d) == 10 - blocks && pool_held(&d) == 10 && in_cache < 40);
+    /* No second copy of the stem: what may be left is what was asked for ahead (xz_oc_ask), 32 of the kernel's pages to a page. */
+    assert(have_now(&d, mute) == blocks && lend_now(&d) == blocks && held_now(&d) == 10 - blocks && pool_held(&d) == 10 && in_cache < XZ_OC_ASK_PAGES * 32u);
     /* A jump to a part the store does not hold: no page of that stem is read from the file, and each is held to its hash once. */
     unsigned jumps = 0; const unsigned proven_before = proven_now(&d, mute);
     for (unsigned turn = 0; turn < 3; turn++) {
@@ -585,7 +586,9 @@ static void keep(const char *source) {
         const struct xz_oc_file *f = &d.s->assets.role[mute]; uint32_t page = UINT32_MAX;
         for (uint32_t i = f->page_count - 2; i > 0 && page == UINT32_MAX; i--) {
             const int64_t frame = (int64_t)i * (XZ_OC_PAGE / 4);
-            if (!(f->proven[i >> 3] >> (i & 7u) & 1u) && !lead_ms(d.s, frame + 100) && frame + 44100 * 3 < (int64_t)d.frames) page = i;
+            /* Not beside a decoded page: the worker may be at it now, with the right bytes already read. */
+            unsigned beside = 0; for (unsigned k = 0; k < XZ_OC_PAGE_SLOTS; k++) { const uint32_t c8 = f->cached_page[k]; beside |= c8 != UINT32_MAX && i + 3 >= c8 && i <= c8 + 3; }
+            if (!beside && !(f->proven[i >> 3] >> (i & 7u) & 1u) && !lead_ms(d.s, frame + 100) && frame + 44100 * 3 < (int64_t)d.frames) page = i;
         }
         assert(page != UINT32_MAX);
         const uint64_t byte = f->pages[page].offset + f->pages[page].compressed / 2; const uint32_t piece = (uint32_t)(byte / XZ_OC_KEEP_PIECE);
