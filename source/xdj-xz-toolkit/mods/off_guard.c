@@ -29,14 +29,28 @@
  *    (how often it was switched out, /proc/self/task/<it>/status);
  *  - xz_og_step decides. Not begun 10 s after the key; begun and the main thread has not run for 30 s (never before
  *    40 s, and not while a recording is being closed); begun and 110 s gone, 10 s more than the longest way through
- *    stock's own limits; or 10 s after stock itself asked for the cut: then what stock was waiting for is written to
- *    xz-off-guard.txt on the stick that carries autoexec.bin and synced, everything is synced, every stick is
- *    unmounted or, where something still holds it, made read-only, and +0x50 is set as goStandby does. If the unit is
- *    still on two seconds later the main thread is not sending, and the frame goes out from here (the same bytes
- *    through the same call, PanelComPeerLinux::write 0x2b7d94, an ioctl without a lock).
- *  - After 20 s the same lines are written once without anything being done, when the stick is still mounted, so a
- *    switch-off that only took long leaves its reason too.
- *  - The next start says the report's first line in the log and keeps the file as xz-off-guard.seen.txt.
+ *    stock's own limits; begun, and for 8 s both ports' managers have answered or no stick is mounted any more and
+ *    nothing is recording (what the DJ could lose is safe then, and stock's own end is a 1.5 s timer and two
+ *    controllers away: the mixer's and the jogs' answers carry nothing that is kept); or 10 s after stock itself asked
+ *    for the cut. Then what stock was waiting for is written down, everything is synced, every stick is unmounted or,
+ *    where something still holds it, made read-only, and +0x50 is set as goStandby does. If the unit is still on two
+ *    seconds later the main thread is not sending, and the frame goes out from here (the same bytes through the same
+ *    call, PanelComPeerLinux::write 0x2b7d94, an ioctl without a lock).
+ *  - The report is early, because the sticks are mounted for some seconds after the key only (stock unmounts the loader's
+ *    stick within seconds): all of it at the key, again 3, 8 and 20 s after it and when the guard acts, and its first
+ *    lines every second in between and the moment stock asks for the cut or the sticks are done with. It goes to
+ *    xz-off-guard.txt beside autoexec.bin, a file laid out beforehand (32 KiB, once; not on a read-only stick or one with
+ *    under 64 MiB of room) and only ever written over in place through the file system: no new room is needed (a first
+ *    write to a large FAT stick can search its table for 20 s), no file of ours is open between two writes, and a stick
+ *    whose write fails or takes over 200 ms, or that is not mounted any more, is not written to again in that watch,
+ *    also not when it is mounted again. A second copy goes to another stick only where such a file already lies in the
+ *    diary's folder. Nothing is ever written to a partition itself, and nothing to the unit's own flash. What comes
+ *    after the last unmount (what our unmounts answered) is in the log and in /dev/shm only.
+ *    The report has: what stock waited for; which of decks 1 and 2 play; where the main thread is (its registers by a
+ *    signal, the code addresses on its stack) and its kernel wait channel; every thread's state; who holds a stick.
+ *    Its first line carries the time since the key, so the last one written says how long the unit was on at least: a
+ *    switch-off that ended by itself leaves that line too.
+ *  - The next start says a new report's first line in the log and marks it in place ("new" becomes "old").
  * Without the key nothing is ever done: AUTO STANDBY comes through the same prepareToStandy (from the power manager's
  * timer, 0x25356c) and is left to stock. A second press changes nothing, as in stock. Another operation of the key
  * before stock has begun (the switch taken back) ends the watch; once stock has begun it cannot be taken back there
@@ -95,11 +109,15 @@ enum xz_og_do xz_og_step(struct xz_og_guard *g, const struct xz_og_seen *s)
     if (s->asked && !g->asked) { g->asked = 1; g->asked_ms = s->now_ms; }
     if (!s->main_known) { g->moves_known = 0; g->moved_ms = s->now_ms; }
     else if (!g->moves_known || g->moves != s->main_moves) { g->moves_known = 1; g->moves = s->main_moves; g->moved_ms = s->now_ms; }
+    const int done = g->begun && s->sticks_done && !s->rec_closing; /* nothing of the DJ's can be lost any more */
+    if (done && !g->done) g->done_ms = s->now_ms;
+    g->done = done;
     const uint32_t since = s->now_ms - g->key_ms;
     enum xz_og_do answer = XZ_OG_WAIT;
     if (g->asked) { if ((uint32_t)(s->now_ms - g->asked_ms) >= XZ_OG_ASKED_MS) answer = XZ_OG_ACT_ASKED; }
     else if (!g->begun) { if (since >= XZ_OG_NOT_BEGUN_MS) answer = XZ_OG_ACT_NOT_BEGUN; }
     else if (since >= (g->late_ms ? g->late_ms : XZ_OG_LATE_MS)) answer = XZ_OG_ACT_LATE;
+    else if (g->done && (uint32_t)(s->now_ms - g->done_ms) >= XZ_OG_DONE_MS) answer = XZ_OG_ACT_DONE;
     else if (since >= XZ_OG_STUCK_FROM_MS && g->moves_known && (uint32_t)(s->now_ms - g->moved_ms) >= XZ_OG_STUCK_STILL_MS && !s->rec_closing)
         answer = XZ_OG_ACT_STUCK;
     else if (since >= XZ_OG_NOTE_MS && !g->noted) { g->noted = 1; return XZ_OG_NOTE; }
@@ -114,8 +132,21 @@ const char *xz_og_reason(enum xz_og_do why)
     case XZ_OG_ACT_STUCK: return "the player's main thread stood still";
     case XZ_OG_ACT_LATE: return "the player's switch-off did not end";
     case XZ_OG_ACT_ASKED: return "the player asked for the cut and the unit stayed on";
+    case XZ_OG_ACT_DONE: return "the sticks were done with and the player did not end";
+    case XZ_OG_ON: return "the switch-off runs, nothing done";
     default: return "nothing";
     }
+}
+
+int xz_og_report_due(struct xz_og_report *r, uint32_t since_ms, int asked, int done)
+{
+    const int all = r->fulls == 0 || (r->fulls == 1 && since_ms >= XZ_OG_REPORT_AGAIN_MS) || (r->fulls == 2 && since_ms >= XZ_OG_REPORT_THIRD_MS);
+    const int turned = (asked && !r->asked) || (done && !r->done);
+    r->asked = asked; r->done = done;
+    if (all) { r->fulls++; r->last_ms = since_ms; return XZ_OG_REPORT_ALL; }
+    if (!turned && (uint32_t)(since_ms - r->last_ms) < XZ_OG_REPORT_LINE_MS) return XZ_OG_REPORT_NONE;
+    r->last_ms = since_ms;
+    return XZ_OG_REPORT_LINES;
 }
 
 static int word(xz126_off_read_fn read, void *context, uint32_t address, uint32_t *out) { return read(context, address, out, 4); }
@@ -148,6 +179,7 @@ int xz_og_stock_read(xz126_off_read_fn read, void *context, struct xz_og_stock *
         for (unsigned k = 0; k < sizeof RECEIVERS / sizeof RECEIVERS[0]; k++)
             if (RECEIVERS[k].fn == fn) { out->receiver[i].kind = RECEIVERS[k].kind; out->receiver[i].object = receiver - RECEIVERS[k].back; }
         if (out->receiver[i].kind != XZ_OG_R_USB || out->usbs >= 2) continue;
+        if (out->waiting >> i & 1u) out->usbs_waiting++;
         const uint32_t usb = out->receiver[i].object;
         int at = out->usbs, status;
         uint32_t slot, state, led;
@@ -175,7 +207,7 @@ size_t xz_og_stock_text(char *out, size_t cap, enum xz_og_do why, uint32_t since
 {
     static const char *const kind[] = {"another part", "USB", "a jog", "the mixer", "the settings writer", "the 1.5 s timer"};
     static const char *const step[] = {"done", "asked", "not confirmed"};
-    size_t n = put(out, cap, 0, "XZ OFF GUARD 1: %s, %u.%u s after the power switch; ", xz_og_reason(why), (unsigned)(since_ms / 1000u), (unsigned)(since_ms % 1000u / 100u));
+    size_t n = put(out, cap, 0, "XZ OFF GUARD new: %s, %u.%u s after the power switch; ", xz_og_reason(why), (unsigned)(since_ms / 1000u), (unsigned)(since_ms % 1000u / 100u));
     if (!s) return put(out, cap, n, "the player's objects could not be read; main thread %s\n", main_state);
     n = put(out, cap, n, "stock had %s, %s; it waited for", s->begun ? "begun" : "not begun", s->asked ? "asked for the cut" : "not asked for the cut");
     int some = 0;
@@ -196,6 +228,24 @@ size_t xz_og_stock_text(char *out, size_t cap, enum xz_og_do why, uint32_t since
                 s->usb[u].mount[0] ? s->usb[u].mount : "no stick");
     }
     return n;
+}
+/* The engine's players (DjEngine at *0x10e9688: +12 the list's begin and end; a player's +0xe66 loaded, +0xe77 playing,
+ * +0xe78 the frame it is at), as ui/native_wave_runtime.c reads them. For the report only: nothing is decided by it. */
+size_t xz_og_decks_text(char *out, size_t cap, size_t used, xz126_off_read_fn read, void *context)
+{
+    uint32_t engine, range[2], player, frame;
+    unsigned char state[2];
+    used = put(out, cap, used, "decks:");
+    if (word(read, context, 0x010e9688u, &engine) || engine < 0x10000u || (engine & 3u) || read(context, engine + 12u, range, 8) ||
+        range[0] < 0x10000u || (range[0] & 3u) || range[1] < range[0] || range[1] - range[0] > 16u || ((range[1] - range[0]) & 3u))
+        return put(out, cap, used, " not known\n");
+    const unsigned count = (range[1] - range[0]) / 4u;
+    for (unsigned d = 0; d < count && d < 2u; d++) {
+        if (word(read, context, range[0] + 4u * d, &player) || player < 0x10000u || (player & 3u) || read(context, player + 0xe66u, &state[0], 1) ||
+            read(context, player + 0xe77u, &state[1], 1) || word(read, context, player + 0xe78u, &frame)) { used = put(out, cap, used, "%s %u not known", d ? "," : "", d + 1u); continue; }
+        used = put(out, cap, used, "%s %u %s at %u", d ? "," : "", d + 1u, !state[0] ? "empty," : state[1] ? "plays" : "loaded, stands", (unsigned)frame);
+    }
+    return put(out, cap, used, "%s\n", count ? "" : " none");
 }
 #ifndef XZ_OFF_GUARD_NO_RUNTIME
 #include "off_guard_runtime.h"

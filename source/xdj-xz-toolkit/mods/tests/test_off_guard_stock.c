@@ -10,10 +10,20 @@
 #define _GNU_SOURCE
 #include "../off_guard.c"
 #include <dlfcn.h>
+#include <pthread.h>
 #include <setjmp.h>
 #include <stdlib.h>
 void xz_log(const char *text) { fprintf(stderr, "log: %s\n", text); }
-int xz_read_memory(uint32_t address, void *out, size_t length) { memcpy(out, (const void *)(uintptr_t)address, length); return 0; }
+/* As the runtime's: through a pipe, so an address that is not there is an error and not a fault. */
+int xz_read_memory(uint32_t address, void *out, size_t length)
+{
+    static int pipes[2] = {-1, -1};
+    if (pipes[0] < 0 && pipe(pipes)) return -1;
+    if (length > 4096 || write(pipes[1], (const void *)(uintptr_t)address, length) != (ssize_t)length) return -1;
+    return read(pipes[0], out, length) == (ssize_t)length ? 0 : -1;
+}
+static int sleeper_tid;
+static void *sleeper(void *unused) { (void)unused; sleeper_tid = (int)syscall(SYS_gettid); for (;;) og_sleep(1000u); return NULL; }
 #define CHECK(what) do { if (!(what)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #what); _exit(1); } } while (0)
 
 /* The panel's device: every ioctl of the player's write lands here. */
@@ -88,7 +98,23 @@ static int test_main(int argc, char **argv, char **environment)
     CHECK(og_key_event == 1 && og_main_tid > 0);
     og_key_event = 0;
     CHECK(xz_off_guard_start() == 0);
-    puts("PASS off guard in the player: its frame is the player's own, byte for byte, through the player's write; nothing is sent to objects that are not the player's");
+    /* Where a thread is: its registers by the signal, its stack through the guarded reads up to where the stack ends,
+       each code address by its file. A thread of this test that sleeps: in the C library, called from this library. */
+    pthread_t thread;
+    static char line[4096];
+    uint32_t nothing;
+    CHECK(xz_read_memory(8u, &nothing, 4) == -1);
+    CHECK(!pthread_create(&thread, NULL, sleeper, NULL));
+    og_sleep(300u);
+    size_t used = og_where_ask(line, sizeof line, 0, sleeper_tid);
+    fprintf(stderr, "%s", line);
+    CHECK(used == strlen(line) && !strncmp(line, "main thread's way: at ", 22) && strstr(line, "+0x") && strstr(line, "; on its stack: ") && strstr(strstr(line, "; on its stack: "), "+0x"));
+    CHECK(og_where.sp && og_where.pc && line[used - 1] == '\n');
+    struct og_code ranges[96];
+    const int codes = og_code_ranges(ranges, 96);
+    CHECK(og_code_name(line, sizeof line, 0, ranges, codes, 0x26b840u, " ") > 0 && strstr(line, " 0x26b840") && !strchr(line, '+')); /* the player's own code by its address (qemu gives no file names) */
+    CHECK(og_code_name(line, sizeof line, 0, ranges, codes, 0x4b6000u, " ") == 0); /* its data is no code */
+    puts("PASS off guard in the player: its frame is the player's own, byte for byte, through the player's write; nothing is sent to objects that are not the player's; a sleeping thread says where it is");
     fflush(stdout);
     _exit(0);
 }
