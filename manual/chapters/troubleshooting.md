@@ -237,9 +237,9 @@ The diary stays on the sticks. Nothing is sent until you choose to include it in
 
 The power switch asks the player to finish first: it closes a recording, unloads the decks and stops the USB sticks, and only then is the power cut. That normally takes a few seconds and can take up to about a minute and a half with a slow stick. The screen is dark meanwhile, some lights stay on and a USB light may flash.
 
-XZ Mods watches this. If the player has not finished 110 seconds after the switch, or sooner when it has stopped working altogether (after 10 to 40 seconds), XZ Mods saves everything, lets go of the sticks and has the power cut itself. So wait two minutes before you pull the plug: a stick that was being written to can lose its latest changes when the plug is pulled.
+XZ Mods watches this. If the player has not finished 110 seconds after the switch, or sooner when it has stopped working altogether (after 10 to 40 seconds) or when the sticks have been stopped for 8 seconds and it still does not end, XZ Mods saves everything, lets go of the sticks and has the power cut itself. So wait two minutes before you pull the plug, and leave the USB sticks in until the unit is off: a stick that was being written to can lose its latest changes.
 
-When XZ Mods had to end a switch-off, it writes what the player was waiting for to `xz-off-guard.txt` on the XZ Mods USB. After the next start the file is kept as `xz-off-guard.seen.txt`. Include it when you report the problem. A switch-off that took longer than 20 seconds but ended by itself leaves the same file.
+XZ Mods keeps a note of every switch-off in `xz-off-guard.txt` on the XZ Mods USB: what the player was waiting for, which decks were playing and how long the unit was still on. It is written in the first seconds after the switch, while the stick can still take it. The file is always there and always the same size; it says `nothing to report` until the first switch-off, and its first line begins `XZ OFF GUARD new:` until the next start has read it. Include it when you report a switch-off that took long.
 
 To switch this off, put an empty file named `xz-off-guard.off` beside `autoexec.bin` on the XZ Mods USB.
 

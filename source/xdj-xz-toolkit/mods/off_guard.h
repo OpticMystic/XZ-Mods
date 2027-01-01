@@ -27,29 +27,46 @@ int xz126_off_guard_check(xz126_off_read_fn read, void *context); /* 0 firmware 
 #define XZ_OG_STUCK_STILL_MS 30000u /* ... has not run once for this long is stuck */
 #define XZ_OG_LATE_MS 110000u      /* past every limit of stock's */
 #define XZ_OG_ASKED_MS 10000u      /* stock told the panel's controller, 500 times by now, and the unit is still on */
-enum xz_og_do { XZ_OG_WAIT, XZ_OG_NOTE, XZ_OG_ACT_NOT_BEGUN, XZ_OG_ACT_STUCK, XZ_OG_ACT_LATE, XZ_OG_ACT_ASKED };
+#define XZ_OG_DONE_MS 8000u        /* the sticks are done with and nothing is recording, for this long: stock's end is 1.5 s away at most */
+enum xz_og_do { XZ_OG_WAIT, XZ_OG_NOTE, XZ_OG_ACT_NOT_BEGUN, XZ_OG_ACT_STUCK, XZ_OG_ACT_LATE, XZ_OG_ACT_ASKED, XZ_OG_ACT_DONE,
+                 XZ_OG_ON /* never an answer: the word for a report of a switch-off that runs */ };
 /* What one look sees. key: 0 none since the last look, 1 the switch went off, 2 any other operation of that key. */
 struct xz_og_seen {
     uint32_t now_ms;
     int key, off;           /* off: a switch file is there */
     int begun, asked;       /* IPowerManager +0x84; PanelComController +0x50 */
     int rec_closing;        /* a UsbStorageManager still waits for the recording to close (+0x94) */
+    int sticks_done;        /* every port's manager has answered, or no stick is mounted any more */
     int main_known;         /* main_moves is valid */
     uint32_t main_moves;    /* how often the main thread was switched out so far */
 };
 struct xz_og_guard {
-    int armed, begun, asked, noted, acted, moves_known;
-    uint32_t key_ms, asked_ms, moved_ms, moves, late_ms; /* late_ms 0: XZ_OG_LATE_MS */
+    int armed, begun, asked, noted, acted, moves_known, done;
+    uint32_t key_ms, asked_ms, moved_ms, moves, done_ms, late_ms; /* late_ms 0: XZ_OG_LATE_MS */
 };
 /* One look. An XZ_OG_ACT_ answer comes once; without the key none ever comes. */
 enum xz_og_do xz_og_step(struct xz_og_guard *, const struct xz_og_seen *);
 const char *xz_og_reason(enum xz_og_do);
 
+/* When the report is written during the watch, while a stick can still take it. The sticks are mounted for some seconds
+ * after the key only, so: all of it at once, again 3 s and 8 s after the key, and in between its first lines every
+ * second and the moment stock asks for the cut or the sticks are done with. The last one written says how long the
+ * unit was on at least: a switch-off that ended by itself leaves that line. */
+#define XZ_OG_REPORT_AGAIN_MS 3000u
+#define XZ_OG_REPORT_THIRD_MS 8000u
+#define XZ_OG_REPORT_LINE_MS 1000u
+struct xz_og_report { int fulls, asked, done; uint32_t last_ms; };
+enum { XZ_OG_REPORT_NONE, XZ_OG_REPORT_LINES, XZ_OG_REPORT_ALL };
+int xz_og_report_due(struct xz_og_report *, uint32_t since_ms, int asked, int done);
+/* "decks: 1 plays at 123456, 2 loaded, stands at 0" from the engine's two players (lock-free reads; "not known" when a
+ * pointer is not as expected). Returns the new length. */
+size_t xz_og_decks_text(char *out, size_t cap, size_t used, xz126_off_read_fn read, void *context);
+
 /* What stock is waiting for, read from the player's objects (each pointer checked against what it must point to). */
 enum { XZ_OG_R_OTHER, XZ_OG_R_USB, XZ_OG_R_JOG, XZ_OG_R_MIXER, XZ_OG_R_SETTINGS, XZ_OG_R_WAIT };
 struct xz_og_stock {
     uint32_t power, panel;   /* ui::PowerManager, ui::PanelComController */
-    int begun, asked, receivers, usbs, rec_closing;
+    int begun, asked, receivers, usbs, rec_closing, usbs_waiting;
     uint32_t waiting;        /* bit i: receiver i has not said it is ready (IPowerManager +0x7c) */
     struct { int kind; uint32_t object; } receiver[8];
     struct { int receiver, slot, state, led, flags; unsigned char status[4]; char mount[96]; } usb[2]; /* status: recording, deck A, deck B, database */

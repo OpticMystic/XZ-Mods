@@ -70,11 +70,23 @@ BROKEN = {
     'a receiver of another list': ('        if (out->begun && (owner != out->power || index != i)) return -1;\n', ''),
     'any number of receivers': (' || count > 8u', ''),
     'the recording is not looked at': ('        if (out->usb[at].status[0]) out->rec_closing = 1;\n', ''),
+    'done without stock having begun': ('const int done = g->begun && s->sticks_done', 'const int done = s->sticks_done'),
+    'done while a recording closes': ('s->sticks_done && !s->rec_closing; /*', 's->sticks_done; /*'),
+    'done counted from its first time': ('    if (done && !g->done) g->done_ms = s->now_ms;\n', '    if (done && !g->done_ms) g->done_ms = s->now_ms | 1u;\n'),
+    'done before asked': ('    if (g->asked) {', '    if (g->done && (uint32_t)(s->now_ms - g->done_ms) >= XZ_OG_DONE_MS) answer = XZ_OG_ACT_DONE;\n    else if (g->asked) {'),
+    'the ports that wait are not counted': ('        if (out->waiting >> i & 1u) out->usbs_waiting++;\n', ''),
+    'the report only once': ('const int all = r->fulls == 0 || (r->fulls == 1 && since_ms >= XZ_OG_REPORT_AGAIN_MS) || (r->fulls == 2 && since_ms >= XZ_OG_REPORT_THIRD_MS);', 'const int all = r->fulls == 0;'),
+    'all of it every second': ('    if (all) { r->fulls++;', '    if (all || r->fulls < 30) { r->fulls++;'),
+    'no line when stock asks for the cut': ('const int turned = (asked && !r->asked) || (done && !r->done);', 'const int turned = done && !r->done;'),
+    'a line at every look': (') < XZ_OG_REPORT_LINE_MS) return XZ_OG_REPORT_NONE;', ') < XZ_OG_REPORT_LINE_MS && !asked) return XZ_OG_REPORT_NONE;'),
+    'a deck that stands is said to play': ('state[1] ? "plays" : "loaded, stands"', 'state[0] ? "plays" : "loaded, stands"'),
+    'any number of players': (' || range[1] - range[0] > 16u', ''),
     'the first line without the port': ('put(out, cap, n, "%s USB %d", some ? "," : "", port)', 'put(out, cap, n, "%s USB", some ? "," : "")'),
 }
 HEADER_BROKEN = {
     'before stock\'s own limit': ('#define XZ_OG_LATE_MS 110000u', '#define XZ_OG_LATE_MS 95000u'),
     'stuck sooner': ('#define XZ_OG_STUCK_FROM_MS 40000u', '#define XZ_OG_STUCK_FROM_MS 30000u'),
+    'done at once': ('#define XZ_OG_DONE_MS 8000u', '#define XZ_OG_DONE_MS 1000u'),
     'not begun sooner': ('#define XZ_OG_NOT_BEGUN_MS 10000u', '#define XZ_OG_NOT_BEGUN_MS 5000u'),
 }
 with tempfile.TemporaryDirectory(prefix='xz-off-guard-') as folder:
@@ -87,6 +99,7 @@ with tempfile.TemporaryDirectory(prefix='xz-off-guard-') as folder:
         (tree / 'off_guard.c').write_text(source, encoding='utf-8')
         (tree / 'off_guard.h').write_text(head, encoding='utf-8')
         shutil.copy(root / 'runtime.h', tree / 'runtime.h')
+        shutil.copy(root / 'recorder_state.h', tree / 'recorder_state.h')
         shutil.copy(root / 'tests/test_off_guard.c', tree / 'tests')
         subprocess.run(['gcc', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', *extra, '-fsanitize=address,undefined',
                         '-fno-sanitize-recover=all', '-I' + str(tree), str(tree / 'tests/test_off_guard.c'), '-o', str(tree / 'test')], check=True)
@@ -129,24 +142,45 @@ if platform.system() == 'Linux' and os.geteuid() == 0 and not mounted:
             Path('/media').mkdir()
             stick = Path(tempfile.mkdtemp(prefix='usb9', dir='/media'))
         try:
-            subprocess.run(['gcc', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
-                            '-I' + str(root), str(root / 'tests/test_off_guard_host.c'), '-pthread', '-o', folder + '/host'], check=True)
+            subprocess.run(['gcc', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-format-truncation', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                            '-I' + str(root), str(root / 'tests/test_off_guard_host.c'), '-pthread', '-o', folder + '/test-off-guard-host'], check=True)
             for act in ('0', '1'):
-                for leftover in stick.iterdir(): leftover.unlink()
+                shutil.rmtree(stick); stick.mkdir()
                 (stick / 'autoexec.bin').write_bytes(b'x')
-                done = subprocess.run([folder + '/host', str(stick), act], capture_output=True, text=True, timeout=120)
+                done = subprocess.run([folder + '/test-off-guard-host', str(stick), act], capture_output=True, text=True, timeout=120)
                 if done.returncode:
                     raise SystemExit(done.stdout + done.stderr[-3000:])
             print(done.stdout.strip())
         finally:
             shutil.rmtree(stick, ignore_errors=True)
             Path('/dev/shm/xz-off-guard.txt').unlink(missing_ok=True)
+            for left in Path('/dev/shm').glob('xz-off-guard-test-mounts.*'): left.unlink()
 else:
     print('SKIP the player\'s part on a host: needs Linux, root and no stick below /media/usb')
 # The two threads use nothing a stuck thread of the player can hold.
 for banned in ('malloc(', 'calloc(', 'fopen(', 'fgets(', 'opendir(', 'pthread_mutex', 'printf("', 'getenv(', 'dlsym', 'umount(', 'umount2('):
     assert banned not in runtime, banned
-assert runtime.count('SYS_umount2') == 2 and 'MNT_DETACH' not in runtime and 'MNT_FORCE' not in runtime
+assert runtime.count('SYS_umount2') == 1 and 'MNT_DETACH' not in runtime and 'MNT_FORCE' not in runtime
+# No write to a partition, ever: nothing in these files names a disk, asks where a file's blocks are or writes at a place
+# of a device, and the one function that opens for writing takes a file below /media/usb or in /dev/shm and nothing else.
+for name in ('off_guard.c', 'off_guard.h', 'off_guard_runtime.h'):
+    source = (root / name).read_text(encoding='utf-8')
+    for banned in ('/dev/sd', 'FIBMAP', 'FIGETBSZ', 'pwrite64', 'pread64', 'O_SYNC', 'BLKSSZGET', 'lseek', 'linux/fs.h', 'mknod'):
+        assert banned not in source, (name, banned)
+    assert not re.search(r'O_DIRECT(?!ORY)', source), name
+    for call in re.finditer(r'(?<![a-z_])open\(([^;]*);', source):
+        if call.group(0) == 'open(path, flags | O_CLOEXEC, 0644);':   # the one inside og_open_write, after its refusal
+            assert name == 'off_guard_runtime.h' and source.count(call.group(0)) == 1
+            continue
+        assert 'O_RDONLY' in call.group(1) and not re.search(r'O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND', call.group(1)), call.group(0)
+        assert 'source' not in call.group(1), call.group(0)
+    assert not re.search(r'og_open_write\([^;]*source', source)
+guard = runtime[runtime.index('static int og_open_write('):]
+guard = guard[:guard.index('\n}')]
+assert 'if ((strncmp(path, "/media/usb", 10) && strncmp(path, "/dev/shm/", 9)) || strstr(path, "/../")) { errno = EPERM; return -1; }' in guard
+assert guard.index('errno = EPERM; return -1;') < guard.index('return open(path, flags | O_CLOEXEC, 0644);') and runtime.count('og_open_write(') == 6
+assert len(re.findall(r'(?<![a-z_2])mount\(', runtime)) == 1 and 'mount(NULL, point, NULL, MS_REMOUNT | MS_RDONLY, NULL)' in runtime
+assert runtime.count('pwrite(') == 2 and 'pwrite(fd, "old", 3, sizeof OG_WORDS - 1)' in runtime and 'pwrite(fd, og_page, now, 0)' in runtime
 key = runtime[runtime.index('void xz_off_guard_key('):]
 key = key[:key.index('\n}')]
 assert key.index('if (code != XZ_OG_KEY) return;') < key.index('__atomic_store_n(&og_key_event, 1u') and 'og_say' not in key and 'open(' not in key
@@ -160,8 +194,11 @@ for part in ('vt != VT_EUP', 'write_fn != FN_WRITE', 'bytes != frame + 20u', "= 
 assert send.index('write_fn != FN_WRITE') < send.index("= 'S';")
 watch = runtime[runtime.index('static void *og_watch('):]
 watch = watch[:watch.index('\nint xz_off_guard_start')]
-assert watch.index('xz_og_step(&guard, &seen)') < watch.index('__atomic_store_n(&og_job, job') < watch.index('og_cut(&stock);')
-assert watch.count('og_cut(') == 1 and runtime.count('og_cut(&stock);') == 1 and 'if (answer != XZ_OG_NOTE) {' in watch
+assert watch.index('xz_og_step(&guard, &seen)') < watch.index('__atomic_store_n(&og_job, ++job') < watch.index('og_cut(&stock);')
+assert watch.count('og_cut(') == 1 and runtime.count('og_cut(&stock);') == 1 and watch.index('if (kind == OG_JOB_ACT) {') < watch.index('og_cut(&stock);')
+job = runtime[runtime.index('static void og_helper_job('):]
+job = job[:job.index('\n}')]
+assert job.index('og_write_places(') < job.index('sync();') < job.index('og_let_go(') < job.index('og_places[i].closed = 1;') and job.count('og_write_places(') == 1
 assert 'access(' not in watch.replace('access(OG_OFF, F_OK)', '') and 'og_mounts' not in watch       # the watcher touches no stick
 start = runtime[runtime.index('int xz_off_guard_start(void)'):]
 assert start.index('if (xz126_off_guard_check(og_read, NULL)) return -1;') < start.index('XZ_THREAD_CREATE')

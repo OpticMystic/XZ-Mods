@@ -8,17 +8,18 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/loop.h>
+#include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/syscall.h>
 #include <time.h>
+#include <ucontext.h>
 #include <unistd.h>
+#include "recorder_state.h"
 #define OG_OFF "/dev/shm/xz-off-guard.off"
 #define OG_HOLD "/dev/shm/xz-off-guard.hold"
-#define OG_OWN_MOUNT "/dev/shm/xz-off-guard-stick"
-#define OG_REPORT "xz-off-guard.txt"
-#define OG_SEEN "xz-off-guard.seen.txt"
 #define OG_HELPER_MS 25000u /* the report, the sync and the unmounts together; then the power is cut without them */
 
 static uint32_t og_now(void)
@@ -112,6 +113,119 @@ static void og_thread_state(int tid, char *out, size_t cap, char *name, size_t n
     if (og_file(path, where, sizeof where) > 0) where[strcspn(where, "\n")] = 0;
     snprintf(out, cap, "%c in %s", state, where[0] && strcmp(where, "0") ? where : "nothing");
 }
+/* Where the main thread is: it is asked by a signal (its handler stores three registers and returns; a thread that
+ * waits in the kernel takes it and goes on waiting), and its stack is then read from the watcher through the guarded
+ * reads, so a bad address ends the reading and nothing else. Asked for every report of the whole (at the key, 3, 8 and 20 s
+ * after it, and when the guard acts), not for the lines in between. Every word that points into code is named by the file it is in, so the way it came reads
+ * "rbp 0x29d7bc" or "libxz-mods.so+0x1a2b4". */
+#define OG_SIGNAL (SIGRTMAX - 5)
+static struct { int tid; uint32_t want, have; uintptr_t pc, lr, sp; } og_where;
+static void og_where_handler(int number, siginfo_t *info, void *context)
+{
+    (void)number; (void)info;
+    const int error = errno;
+    if ((int)syscall(SYS_gettid) == og_where.tid && __atomic_load_n(&og_where.want, __ATOMIC_ACQUIRE)) {
+#if defined(__arm__)
+        const ucontext_t *u = context;
+        og_where.pc = u->uc_mcontext.arm_pc; og_where.lr = u->uc_mcontext.arm_lr; og_where.sp = u->uc_mcontext.arm_sp;
+#else
+        og_where.pc = og_where.lr = 0; og_where.sp = (uintptr_t)&context;
+#endif
+        __atomic_store_n(&og_where.have, 1u, __ATOMIC_RELEASE);
+    }
+    errno = error;
+}
+#if defined(__arm__)
+static int og_peek(uintptr_t address, void *out, size_t n) { return xz_read_memory((uint32_t)address, out, n); }
+#else
+__attribute__((no_sanitize("address"))) static int og_peek(uintptr_t address, void *out, size_t n)
+{
+    for (size_t i = 0; i < n; i++) ((unsigned char *)out)[i] = ((const volatile unsigned char *)address)[i]; /* a host test's own stack */
+    return 0;
+}
+#endif
+struct og_code { uintptr_t start, end, offset; char name[28]; };
+static int og_code_ranges(struct og_code *out, int cap)
+{
+    static char window[8192];
+    int fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC), n = 0;
+    size_t have = 0;
+    if (fd < 0) return 0;
+    for (;;) {
+        ssize_t more = read(fd, window + have, sizeof window - 1 - have);
+        if (more <= 0) break;
+        have += (size_t)more;
+        window[have] = 0;
+        char *line = window, *end;
+        while ((end = strchr(line, '\n'))) {
+            *end = 0;
+            uintptr_t value[3] = {0, 0, 0};
+            const char *c = line, *perms = NULL;
+            for (int k = 0; k < 3; k++) { /* "start-end perms offset ..." */
+                while ((*c >= '0' && *c <= '9') || (*c >= 'a' && *c <= 'f')) value[k] = value[k] << 4 | (uintptr_t)(*c <= '9' ? *c - '0' : *c - 'a' + 10), c++;
+                if (k == 0 && *c == '-') c++;
+                else if (k == 1 && *c == ' ' && strlen(c) > 6) { perms = c + 1; c += 6; }
+                else break;
+            }
+            const char *slash = strrchr(line, '/');
+            if (perms && perms[2] == 'x' && n < cap) {
+                out[n].start = value[0]; out[n].end = value[1]; out[n].offset = value[2];
+                snprintf(out[n].name, sizeof out[n].name, "%s", slash ? slash + 1 : "code"); /* no name: memory that was made executable */
+                n++;
+            }
+            line = end + 1;
+        }
+        have = strlen(line);
+        memmove(window, line, have);
+        if (have >= sizeof window - 1) have = 0;
+    }
+    close(fd);
+    return n;
+}
+static size_t og_code_name(char *out, size_t cap, size_t used, const struct og_code *code, int codes, uintptr_t address, const char *before)
+{
+    for (int i = 0; i < codes; i++) {
+        if (address < code[i].start || address >= code[i].end) continue;
+        if (code[i].start < 0x1000000u) return put(out, cap, used, "%s%s 0x%lx", before, code[i].name, (unsigned long)address);
+        return put(out, cap, used, "%s%s+0x%lx", before, code[i].name, (unsigned long)(address - code[i].start + code[i].offset));
+    }
+    return used;
+}
+/* One line into out: where the thread is and the code addresses on its stack, nearest first. */
+static size_t og_where_ask(char *out, size_t cap, size_t used, int tid)
+{
+    static struct og_code code[96];
+    struct sigaction now;
+    if (tid <= 0 || sigaction(OG_SIGNAL, NULL, &now) || now.sa_sigaction != og_where_handler) return used;
+    og_where.tid = tid;
+    __atomic_store_n(&og_where.have, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&og_where.want, 1u, __ATOMIC_RELEASE);
+    if (!syscall(SYS_tgkill, getpid(), tid, OG_SIGNAL))
+        for (int i = 0; i < 30 && !__atomic_load_n(&og_where.have, __ATOMIC_ACQUIRE); i++) og_sleep(10u);
+    __atomic_store_n(&og_where.want, 0u, __ATOMIC_RELEASE);
+    if (!__atomic_load_n(&og_where.have, __ATOMIC_ACQUIRE)) return put(out, cap, used, "main thread's way: it did not answer a signal in 300 ms\n");
+    const int codes = og_code_ranges(code, 96);
+    used = put(out, cap, used, "main thread's way:");
+    size_t mark = used;
+    used = og_code_name(out, cap, used, code, codes, og_where.pc, " at ");
+    used = og_code_name(out, cap, used, code, codes, og_where.lr, ", from ");
+    if (used == mark) used = put(out, cap, used, " at 0x%lx", (unsigned long)og_where.pc);
+    used = put(out, cap, used, "; on its stack:");
+    int named = 0;
+#if defined(__arm__)
+    const unsigned most = 2048u;
+#else
+    const unsigned most = 1024u; /* a host test's thread has this much above it */
+#endif
+    for (unsigned i = 0; i < most && named < 32; i++) {
+        uintptr_t value;
+        if (og_peek(og_where.sp + i * sizeof value, &value, sizeof value)) break;
+        mark = used;
+        used = og_code_name(out, cap, used, code, codes, value, " ");
+        if (used != mark) named++;
+    }
+    return put(out, cap, used, "\n");
+}
 struct og_entry { uint64_t ino; int64_t off; unsigned short length; unsigned char type; char name[]; };
 /* The numbered names of a /proc folder, one call at a time: no opendir, which allocates. */
 static int og_numbers(const char *folder, int *out, int cap)
@@ -135,63 +249,159 @@ static int og_numbers(const char *folder, int *out, int cap)
     return n;
 }
 
-/* ---- the stick that carries the loader (the helper thread's) ---- */
-static struct { char point[96], source[64], type[16]; int known, mounted; } og_loader;
-static int og_stick_off, og_told;
-struct og_mount { char source[64], point[96], type[16]; };
+/* ---- where the report goes (the helper thread's) ----
+ * The report's file is laid out beforehand on the stick that carries the loader, beside autoexec.bin: OG_FILE_BYTES
+ * long, and only ever written over in place through the file system, so a write needs no new room (a first write to a
+ * large FAT stick can search its table for 20 s) and is over in some milliseconds. A second copy goes to another
+ * stick only where such a file already lies in the diary's folder. Nothing is ever written to a stick in any other
+ * way: every file this module opens for writing goes through og_open_write, which takes a file below /media/usb or in
+ * /dev/shm and nothing else, never a device. Once a stick is not mounted any more, or a write to it failed or took
+ * longer than OG_WRITE_MS, it is not written to again while the watch lasts, also not when it is mounted again. */
+#define OG_FILE_BYTES 32768u
+#define OG_HEAD_BYTES 2048u /* the first lines have this much of the file, so they can be written alone */
+#define OG_WRITE_MS 200u
+#define OG_WORDS "XZ OFF GUARD "
+#ifndef OG_MOUNTS
+#define OG_MOUNTS "/proc/mounts"
+#endif
+#define OG_EMPTY OG_WORDS "file: nothing to report. XZ Mods writes here what the player waited for when a switch-off did not end by itself.\n"
+struct og_mount { char source[64], point[96], type[16]; int read_only; };
+struct og_place { int known, closed; char point[96], source[64], path[208]; size_t written; };
+static struct og_place og_places[2]; /* the loader's stick; another stick */
+static int og_stick_off, og_places_open;
+static uint32_t og_started_ms;
+static char og_page[OG_FILE_BYTES];
+#pragma weak xz_recorder_state
+static int og_open_write(const char *path, int flags)
+{
+    if ((strncmp(path, "/media/usb", 10) && strncmp(path, "/dev/shm/", 9)) || strstr(path, "/../")) { errno = EPERM; return -1; }
+    return open(path, flags | O_CLOEXEC, 0644);
+}
 static int og_mounts(struct og_mount *out, int cap)
 {
     static char text[8192];
     int n = 0;
-    if (og_file("/proc/mounts", text, sizeof text) <= 0) return 0;
+    if (og_file(OG_MOUNTS, text, sizeof text) <= 0) return 0;
     for (char *line = text, *next; line && *line && n < cap; line = next) {
         next = strchr(line, '\n');
         if (next) *next++ = 0;
-        char *point = strchr(line, ' '), *type = point ? strchr(point + 1, ' ') : NULL, *end = type ? strchr(type + 1, ' ') : NULL;
-        if (!end) continue;
-        *point++ = 0; *type++ = 0; *end = 0;
+        char *point = strchr(line, ' '), *type = point ? strchr(point + 1, ' ') : NULL, *options = type ? strchr(type + 1, ' ') : NULL;
+        if (!options) continue;
+        *point++ = 0; *type++ = 0; *options++ = 0;
         if (strncmp(point, "/media/usb", 10) || strlen(point) >= sizeof out->point || strlen(line) >= sizeof out->source || strlen(type) >= sizeof out->type) continue;
         strcpy(out[n].source, line); strcpy(out[n].point, point); strcpy(out[n].type, type);
+        out[n].read_only = !strncmp(options, "ro,", 3) || !strncmp(options, "ro ", 3);
         n++;
     }
     return n;
 }
-static void og_first_line(const char *point)
+static int og_write_all(int fd, const char *text, size_t n)
 {
-    char path[160], seen[160], text[600];
-    snprintf(path, sizeof path, "%s/" OG_REPORT, point);
-    snprintf(seen, sizeof seen, "%s/" OG_SEEN, point);
-    if (og_file(path, text, sizeof text) <= 0) return;
-    text[strcspn(text, "\r\n")] = 0;
-    const int kept = !rename(path, seen);
-    og_say("OFF GUARD last time: %.300s (%s on the stick)", text, kept ? "kept as " OG_SEEN : "still " OG_REPORT);
+    while (n) {
+        ssize_t done = write(fd, text, n);
+        if (done <= 0) return -1;
+        text += done; n -= (size_t)done;
+    }
+    return fsync(fd);
 }
-/* Every ten seconds while nothing is on: where the loader's stick is, its switch file, an earlier report. */
+/* The file of one stick. create: it is made when it is not there, once: never in the player's first minute, never
+ * while the player records, never on a read-only stick or one with less than 64 MiB of room. An earlier report in it is
+ * said once and marked as said, in place. A file of that name that is not this one is left alone, and then nothing
+ * is written to that stick. */
+static void og_place_look(struct og_place *place, const struct og_mount *mount, const char *folder, int create)
+{
+    struct og_place now;
+    struct stat st;
+    struct statvfs room;
+    char head[400];
+    memset(&now, 0, sizeof now);
+    strcpy(now.point, mount->point); strcpy(now.source, mount->source);
+    snprintf(now.path, sizeof now.path, "%s%s/xz-off-guard.txt", mount->point, folder);
+    if (place->known && !strcmp(place->path, now.path) && !strcmp(place->source, now.source)) { place->closed = 0; return; }
+    *place = now;
+    int fd = og_open_write(now.path, O_RDWR);
+    if (fd < 0 && errno == ENOENT && create && !mount->read_only && (uint32_t)(og_now() - og_started_ms) >= 60000u &&
+        !statvfs(mount->point, &room) && (uint64_t)room.f_bavail * room.f_frsize >= (64u << 20)) {
+        struct xz_recorder_state recorder;
+        if (xz_recorder_state && !xz_recorder_state(&recorder) && recorder.recording) return;
+        fd = og_open_write(now.path, O_RDWR | O_CREAT | O_EXCL);
+        if (fd < 0) return;
+        memset(og_page, '\n', OG_FILE_BYTES);
+        memcpy(og_page, OG_EMPTY, sizeof OG_EMPTY - 1);
+        if (og_write_all(fd, og_page, OG_FILE_BYTES)) { close(fd); (void)unlink(now.path); return; }
+        og_say("OFF GUARD its file was laid out on the loader's stick: %.200s", now.path);
+    }
+    if (fd < 0) return;
+    ssize_t got = 0;
+    if (fstat(fd, &st) || st.st_size != (off_t)OG_FILE_BYTES || (got = pread(fd, head, sizeof head - 1, 0)) < (ssize_t)sizeof OG_WORDS ||
+        memcmp(head, OG_WORDS, sizeof OG_WORDS - 1)) { close(fd); return; }
+    head[got] = 0;
+    if (!strncmp(head, OG_WORDS "new:", sizeof OG_WORDS + 3)) { /* a report nobody has been told of: said, and marked as said, in place */
+        head[strcspn(head, "\n")] = 0;
+        for (size_t end = strlen(head); end && head[end - 1] == ' '; end--) head[end - 1] = 0;
+        const int marked = pwrite(fd, "old", 3, sizeof OG_WORDS - 1) == 3 && !fsync(fd);
+        og_say("OFF GUARD last time: %.330s (%s, %s)", head, now.path, marked ? "kept there" : "could not be marked as said");
+    }
+    close(fd);
+    now.known = 1;
+    now.written = OG_FILE_BYTES; /* what lies in it now is not known to be short */
+    *place = now;
+}
+/* og_page into a place, in place: 1 written, -1 not (and then the place is closed). lines: its first OG_HEAD_BYTES only,
+ * the rest being what this watch wrote before; otherwise `bytes` of it, and as much more as an earlier one was long.
+ * Only while the stick is still mounted as it was: the table of mounts is the caller's, read for this write. */
+static int og_place_write(struct og_place *place, int lines, size_t bytes, const struct og_mount *mounts, int count)
+{
+    struct stat st;
+    if (!place->known || place->closed) return -1;
+    int mounted = 0;
+    for (int i = 0; i < count; i++) if (!strcmp(mounts[i].point, place->point) && !strcmp(mounts[i].source, place->source) && !mounts[i].read_only) mounted = 1;
+    if (!mounted) { place->closed = 1; return -1; }
+    bytes = (bytes + 511u) & ~(size_t)511u;
+    if (bytes > OG_FILE_BYTES) bytes = OG_FILE_BYTES;
+    const size_t now = lines && place->written < OG_FILE_BYTES ? OG_HEAD_BYTES : bytes > place->written ? bytes : place->written;
+    const uint32_t began = og_now();
+    int fd = og_open_write(place->path, O_WRONLY), ok = 0;
+    if (fd >= 0) {
+        ok = !fstat(fd, &st) && st.st_size == (off_t)OG_FILE_BYTES && pwrite(fd, og_page, now, 0) == (ssize_t)now && !fsync(fd);
+        close(fd); /* nothing of ours is open on the stick between two writes */
+    }
+    const uint32_t took = og_now() - began;
+    if (!ok || took > OG_WRITE_MS) {
+        place->closed = 1;
+        og_say("OFF GUARD %.200s is not written to any more: the write %s, %u ms", place->path, ok ? "took too long" : "failed", (unsigned)took);
+    }
+    if (ok && now > OG_HEAD_BYTES) place->written = bytes; /* the file's first write of a watch is all of it: what lay there is gone */
+    return ok ? 1 : -1;
+}
+/* Every ten seconds while the switch is not pressed: where the sticks are, the switch file, the files. */
 static void og_look_at_sticks(void)
 {
     static struct og_mount mounts[16];
-    char path[160];
-    int n = og_mounts(mounts, 16), found = 0;
-    for (int i = 0; i < n && !found; i++) {
+    char path[208];
+    struct stat st;
+    int n = og_mounts(mounts, 16), loader = -1, other = -1;
+    for (int i = 0; i < n; i++) {
         snprintf(path, sizeof path, "%s/autoexec.bin", mounts[i].point);
-        if (access(path, F_OK)) continue;
-        found = 1;
-        strcpy(og_loader.point, mounts[i].point); strcpy(og_loader.source, mounts[i].source); strcpy(og_loader.type, mounts[i].type);
-        og_loader.known = 1;
-        snprintf(path, sizeof path, "%s/xz-off-guard.off", mounts[i].point);
+        if (loader < 0 && !access(path, F_OK)) { loader = i; continue; }
+        snprintf(path, sizeof path, "%s/VJ.Tools/XZ-Mods-diary", mounts[i].point);
+        if (other < 0 && !stat(path, &st) && S_ISDIR(st.st_mode)) other = i;
+    }
+    if (loader >= 0) {
+        snprintf(path, sizeof path, "%s/xz-off-guard.off", mounts[loader].point);
         __atomic_store_n(&og_stick_off, !access(path, F_OK), __ATOMIC_RELAXED);
-        if (!og_told) { og_told = 1; og_first_line(mounts[i].point); }
+        og_place_look(&og_places[0], &mounts[loader], "", 1);
 #ifdef XZ_OFF_GUARD_TEST
-        snprintf(path, sizeof path, "%s/xz-off-guard.hold", mounts[i].point);
+        snprintf(path, sizeof path, "%s/xz-off-guard.hold", mounts[loader].point);
         char hold[32];
         if (og_file(path, hold, sizeof hold) > 0) { /* once: the file goes, what it asked for stays until the unit is off */
             (void)unlink(path);
-            int fd = open(OG_HOLD, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+            int fd = og_open_write(OG_HOLD, O_WRONLY | O_CREAT | O_TRUNC);
             if (fd >= 0) { (void)!write(fd, hold, strlen(hold)); close(fd); }
         }
 #endif
     }
-    og_loader.mounted = found;
+    if (other >= 0) og_place_look(&og_places[1], &mounts[other], "/VJ.Tools/XZ-Mods-diary", 0);
 #ifdef XZ_OFF_GUARD_TEST
     char hold[32];
     int mode = 0;
@@ -207,9 +417,9 @@ static void og_look_at_sticks(void)
 }
 
 /* ---- the report (the helper thread's) ---- */
-static char og_text[24576];
+static char og_text[OG_FILE_BYTES - 2048u];
 static size_t og_used;
-static char og_head[2048]; /* the watcher's lines, fixed before the helper is asked */
+static char og_head[OG_HEAD_BYTES]; /* the watcher's lines, fixed before the helper is asked */
 static void og_add_threads(void)
 {
     static int tids[256];
@@ -286,31 +496,6 @@ static void og_add_holders(void)
         og_used = put(og_text, sizeof og_text, og_used, " loop%d reads %s\n", k, target);
     }
 }
-static int og_write_all(int fd, const char *text, size_t n)
-{
-    while (n) {
-        ssize_t done = write(fd, text, n);
-        if (done <= 0) return -1;
-        text += done; n -= (size_t)done;
-    }
-    return fsync(fd);
-}
-/* The report's file on the loader's stick; when stock has unmounted a FAT stick already, it is mounted once more, aside. */
-static int og_report_open(int *own_mount, int may_mount)
-{
-    char path[160];
-    *own_mount = 0;
-    if (!og_loader.known) return -1;
-    snprintf(path, sizeof path, "%s/autoexec.bin", og_loader.point);
-    if (access(path, F_OK)) {
-        if (!may_mount || strcmp(og_loader.type, "vfat")) return -1;
-        (void)mkdir(OG_OWN_MOUNT, 0700);
-        if (mount(og_loader.source, OG_OWN_MOUNT, "vfat", MS_NOATIME, NULL)) return -1;
-        *own_mount = 1;
-        snprintf(path, sizeof path, OG_OWN_MOUNT "/" OG_REPORT);
-    } else snprintf(path, sizeof path, "%s/" OG_REPORT, og_loader.point);
-    return open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-}
 /* A stick is let go: unmounted, or made read-only where something still holds it. Never by force, never lazily. */
 static void og_let_go(const char *point)
 {
@@ -320,33 +505,53 @@ static void og_let_go(const char *point)
     if (read_only >= 0) og_used = put(og_text, sizeof og_text, og_used, ", read-only %s", read_only ? strerror(read_only) : "done");
     og_used = put(og_text, sizeof og_text, og_used, "\n");
 }
-static uint32_t og_job, og_job_done; /* odd: a note; even: the real thing */
-static int og_watching; /* the switch was pressed: the helper leaves the sticks alone until it is asked */
-static void og_helper_job(int act)
+enum { OG_JOB_LINES = 1, OG_JOB_ALL, OG_JOB_ACT };
+static uint32_t og_job, og_job_done; /* a number for each; its kind beside it */
+static int og_job_kind;
+static int og_watching; /* the switch was pressed: the helper leaves the sticks alone but for what it is asked */
+/* og_head, and below it the threads and holders as last gathered, into og_page and from there into the places that
+ * are still open. lines: the head's part of the file only. */
+static void og_write_places(int lines, int result[2])
 {
     static struct og_mount mounts[16];
-    int own = 0;
-    og_used = put(og_text, sizeof og_text, 0, "%s", og_head);
-    og_add_threads();
-    og_add_holders();
-    int fd = og_report_open(&own, act);
-    const int written = fd >= 0 && !og_write_all(fd, og_text, og_used);
-    if (!act) {
-        if (fd >= 0) close(fd);
-        og_say("OFF GUARD the unit is still on %u s after the power switch; what the player waits for is %s", XZ_OG_NOTE_MS / 1000u,
-               written ? "in " OG_REPORT " on the stick" : "not written: the loader's stick is not mounted");
-        return;
+    size_t head = strlen(og_head);
+    if (head > OG_HEAD_BYTES - 1u) head = OG_HEAD_BYTES - 1u;
+    memcpy(og_page, og_head, head);
+    memset(og_page + head, '\n', OG_HEAD_BYTES - head);
+    size_t tail = og_used > OG_FILE_BYTES - OG_HEAD_BYTES ? OG_FILE_BYTES - OG_HEAD_BYTES : og_used;
+    memcpy(og_page + OG_HEAD_BYTES, og_text, tail);
+    memset(og_page + OG_HEAD_BYTES + tail, '\n', OG_FILE_BYTES - OG_HEAD_BYTES - tail);
+    const int count = og_mounts(mounts, 16);
+    int open_places = 0;
+    for (int i = 0; i < 2; i++) {
+        result[i] = og_place_write(&og_places[i], lines, OG_HEAD_BYTES + tail, mounts, count);
+        if (og_places[i].known && !og_places[i].closed) open_places++;
     }
-    size_t first = og_used;
+    __atomic_store_n(&og_places_open, open_places, __ATOMIC_RELEASE);
+}
+static void og_helper_job(int kind)
+{
+    static struct og_mount mounts[16];
+    static const char *const how[] = {"not written", "written"};
+    int result[2];
+    if (kind != OG_JOB_LINES) { /* the threads and who holds a stick: /proc, some tens of ms */
+        og_used = 0;
+        og_add_threads();
+        og_add_holders();
+    }
+    og_write_places(kind == OG_JOB_LINES, result); /* before anything that can take long */
+    if (kind == OG_JOB_LINES) return;
+    og_say("OFF GUARD report %s on the loader's stick, %s on another: %.*s", how[result[0] > 0], how[result[1] > 0], (int)strcspn(og_head, "\n"), og_head);
+    if (kind != OG_JOB_ACT) return;
     sync();
     int n = og_mounts(mounts, 16);
-    for (int i = 0; i < n; i++) if (strcmp(mounts[i].point, og_loader.point)) og_let_go(mounts[i].point);
-    if (fd >= 0) { (void)og_write_all(fd, og_text + first, og_used - first); close(fd); }
-    if (own) { (void)syscall(SYS_umount2, OG_OWN_MOUNT, 0); }
-    else if (og_loader.known) for (int i = 0; i < n; i++) if (!strcmp(mounts[i].point, og_loader.point)) og_let_go(mounts[i].point);
-    fd = open("/dev/shm/" OG_REPORT, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644); /* for a unit that stays on after all */
-    if (fd >= 0) { (void)!write(fd, og_text, og_used); close(fd); }
-    og_say("OFF GUARD report %s; everything synced, the sticks let go", written ? "written to " OG_REPORT " on the loader's stick" : "NOT written to a stick");
+    for (int i = 0; i < n; i++) if (strcmp(mounts[i].point, og_places[0].point)) og_let_go(mounts[i].point);
+    for (int i = 0; i < n; i++) if (!strcmp(mounts[i].point, og_places[0].point)) og_let_go(mounts[i].point);
+    for (int i = 0; i < 2; i++) og_places[i].closed = 1; /* what the unmounts answered is kept in memory only */
+    __atomic_store_n(&og_places_open, 0, __ATOMIC_RELEASE);
+    int fd = og_open_write("/dev/shm/xz-off-guard.txt", O_WRONLY | O_CREAT | O_TRUNC); /* for a unit that stays on after all */
+    if (fd >= 0) { (void)!write(fd, og_head, strlen(og_head)); (void)!write(fd, og_text, og_used); close(fd); }
+    og_say("OFF GUARD everything synced, the sticks let go; the whole report is in /dev/shm/xz-off-guard.txt while the unit is on");
 }
 static void *og_helper(void *unused)
 {
@@ -354,14 +559,15 @@ static void *og_helper(void *unused)
     uint32_t looked = og_now() - 10000u;
     for (;;) {
         const uint32_t job = __atomic_load_n(&og_job, __ATOMIC_ACQUIRE);
-        if (job != og_job_done) {
-            og_helper_job(!(job & 1u));
+        if (job != __atomic_load_n(&og_job_done, __ATOMIC_RELAXED)) {
+            og_helper_job(__atomic_load_n(&og_job_kind, __ATOMIC_RELAXED));
             __atomic_store_n(&og_job_done, job, __ATOMIC_RELEASE);
         } else if ((uint32_t)(og_now() - looked) >= 10000u && !__atomic_load_n(&og_watching, __ATOMIC_ACQUIRE)) {
             og_look_at_sticks();
+            __atomic_store_n(&og_places_open, (og_places[0].known && !og_places[0].closed) + (og_places[1].known && !og_places[1].closed), __ATOMIC_RELEASE);
             looked = og_now();
         }
-        og_sleep(100u);
+        og_sleep(__atomic_load_n(&og_watching, __ATOMIC_ACQUIRE) ? 20u : 100u);
     }
     return NULL;
 }
@@ -402,17 +608,28 @@ static void og_cut(const struct xz_og_stock *stock)
     for (;;) { (void)og_send_cut(stock->panel); og_sleep(1000u); }
 }
 
+/* How many sticks are mounted: the mount table, not the sticks. */
+static int og_sticks_mounted(void)
+{
+    static char text[8192];
+    int n = 0;
+    if (og_file("/proc/self/mounts", text, sizeof text) <= 0) return 1; /* not known: as if one were */
+    for (const char *at = text; (at = strstr(at, " /media/usb")); at += 11) n++;
+    return n;
+}
 static void *og_watch(void *unused)
 {
     (void)unused;
     static struct xz_og_guard guard;
     static struct xz_og_stock stock;
+    static struct xz_og_report report;
+    static char where[1536]; /* the main thread's way as last asked for */
     int was_off = 0, unreadable = 0;
     for (;;) {
         struct xz_og_seen seen;
         memset(&seen, 0, sizeof seen);
         const int key = (int)__atomic_exchange_n(&og_key_event, 0u, __ATOMIC_ACQ_REL);
-        if (!guard.armed && !key) { og_sleep(250u); continue; }
+        if (!guard.armed && !key) { og_sleep(100u); continue; }
         seen.now_ms = og_now();
         seen.key = key;
         seen.off = !access(OG_OFF, F_OK) || __atomic_load_n(&og_stick_off, __ATOMIC_RELAXED);
@@ -426,6 +643,7 @@ static void *og_watch(void *unused)
             continue;
         }
         seen.begun = stock.begun; seen.asked = stock.asked; seen.rec_closing = stock.rec_closing;
+        seen.sticks_done = !stock.usbs_waiting || !og_sticks_mounted();
         const int tid = __atomic_load_n(&og_main_tid, __ATOMIC_RELAXED);
         seen.main_known = tid > 0 && !og_main_moves(tid, &seen.main_moves);
 #ifdef XZ_OFF_GUARD_TEST
@@ -439,19 +657,35 @@ static void *og_watch(void *unused)
         if (guard.armed && !armed_before) og_say("OFF GUARD the power switch was pressed; the unit is given %u s (%u if the player's main thread stands still)",
                                                  (guard.late_ms ? guard.late_ms : XZ_OG_LATE_MS) / 1000u, XZ_OG_STUCK_FROM_MS / 1000u);
         if (!guard.armed && armed_before && !seen.off) og_say("OFF GUARD the power switch was taken back before the player began: the watch is over");
-        if (answer != XZ_OG_WAIT) {
+        if (!guard.armed) memset(&report, 0, sizeof report);
+        int kind = 0;
+        enum xz_og_do why = XZ_OG_ON;
+        if (answer == XZ_OG_NOTE) kind = OG_JOB_ALL, why = answer;
+        else if (answer != XZ_OG_WAIT) kind = OG_JOB_ACT, why = answer;
+        else if (guard.armed && __atomic_load_n(&og_places_open, __ATOMIC_ACQUIRE)) {
+            const int due = xz_og_report_due(&report, seen.now_ms - guard.key_ms, stock.asked, guard.done);
+            kind = due == XZ_OG_REPORT_ALL ? OG_JOB_ALL : due == XZ_OG_REPORT_LINES ? OG_JOB_LINES : 0;
+        }
+        uint32_t job = __atomic_load_n(&og_job, __ATOMIC_RELAXED);
+        if (kind == OG_JOB_ACT) /* the helper may be in a write of a moment ago: it gets two seconds to come out of it */
+            for (int i = 0; i < 40 && __atomic_load_n(&og_job_done, __ATOMIC_ACQUIRE) != job; i++) og_sleep(50u);
+        const int idle = __atomic_load_n(&og_job_done, __ATOMIC_ACQUIRE) == job;
+        if (kind && idle) { /* og_head is the helper's to read from here until it is done */
             char main_state[96] = "unknown";
             if (tid > 0) og_thread_state(tid, main_state, sizeof main_state, NULL, 0);
-            (void)xz_og_stock_text(og_head, sizeof og_head, answer, seen.now_ms - guard.key_ms, &stock, main_state);
-            og_say("OFF GUARD %.*s", (int)strcspn(og_head, "\n"), og_head);
-            const uint32_t job = (__atomic_load_n(&og_job, __ATOMIC_RELAXED) | 1u) + (answer == XZ_OG_NOTE ? 2u : 1u); /* odd: note */
-            __atomic_store_n(&og_job, job, __ATOMIC_RELEASE);
-            if (answer != XZ_OG_NOTE) {
-                const uint32_t asked_at = og_now();
-                while (__atomic_load_n(&og_job_done, __ATOMIC_ACQUIRE) != job && (uint32_t)(og_now() - asked_at) < OG_HELPER_MS) og_sleep(50u);
-                if (__atomic_load_n(&og_job_done, __ATOMIC_ACQUIRE) != job) og_say("OFF GUARD the report and the sync did not end in %u s: a stick does not answer", OG_HELPER_MS / 1000u);
-                og_cut(&stock);
-            }
+            size_t head = xz_og_stock_text(og_head, sizeof og_head, why, seen.now_ms - guard.key_ms, &stock, main_state);
+            head = xz_og_decks_text(og_head, sizeof og_head, head, og_read, NULL);
+            if (kind != OG_JOB_LINES) { where[0] = 0; (void)og_where_ask(where, sizeof where, 0, tid); }
+            (void)put(og_head, sizeof og_head, head, "%s", where);
+            __atomic_store_n(&og_job_kind, kind, __ATOMIC_RELAXED);
+            __atomic_store_n(&og_job, ++job, __ATOMIC_RELEASE);
+        }
+        if (kind == OG_JOB_ACT) {
+            og_say("OFF GUARD acts: %s, %u ms after the power switch", xz_og_reason(why), (unsigned)(seen.now_ms - guard.key_ms));
+            const uint32_t asked_at = og_now();
+            while (idle && __atomic_load_n(&og_job_done, __ATOMIC_ACQUIRE) != job && (uint32_t)(og_now() - asked_at) < OG_HELPER_MS) og_sleep(50u);
+            if (__atomic_load_n(&og_job_done, __ATOMIC_ACQUIRE) != job) og_say("OFF GUARD the report and the sync did not end: a stick does not answer");
+            og_cut(&stock);
         }
         og_sleep(100u);
     }
@@ -463,6 +697,13 @@ int xz_off_guard_start(void)
     pthread_t thread;
     if (started) return 0;
     if (xz126_off_guard_check(og_read, NULL)) return -1;
+    struct sigaction action;
+    memset(&action, 0, sizeof action);
+    action.sa_sigaction = og_where_handler;
+    action.sa_flags = SA_SIGINFO | SA_RESTART;
+    sigemptyset(&action.sa_mask);
+    (void)sigaction(OG_SIGNAL, &action, NULL); /* without it the report lacks one line */
+    og_started_ms = og_now();
     if (XZ_THREAD_CREATE(&thread, og_helper, NULL)) return -1;
     pthread_detach(thread);
     if (XZ_THREAD_CREATE(&thread, og_watch, NULL)) return -1;
