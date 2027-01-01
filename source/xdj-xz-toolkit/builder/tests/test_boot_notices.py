@@ -23,7 +23,7 @@ class BootNoticesTests(unittest.TestCase):
             for name in ('XZ-Mods-MIT.txt','xz-quad-GPL-2.0.txt','xz-quad-build.json','xz-hub-source.tar.gz','other-source.zip'):
                 (resources/'licenses'/name).write_bytes(name.encode())
             observed={}
-            def stage(tree,*args):
+            def stage(tree,*args,**kwargs):
                 # Explicit profile members are retained even when they are archives.
                 member=tree/'licenses/xz-quad-source.zip';member.parent.mkdir(parents=True);member.write_bytes(b'paired-source')
                 return {'licenses/xz-quad-source.zip':b'paired-source'}

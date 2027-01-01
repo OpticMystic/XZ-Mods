@@ -116,7 +116,7 @@ int main(int argc, char **argv) {
     setenv("XZ_MODS_STEM_POOL_EXTENTS", "8", 1);
     store = xz_oc_flat_create(44100, 44100, FRAMES, 0, 3, pattern_read, NULL);
     assert(store && store->direct && store->segments == SEGMENTS);
-    struct xz_stem_want whole = {XZ_STEM_ENGAGED, SEGMENTS, 8, 1}, two = {XZ_STEM_PRELOAD, 2, 2, 1}, four = {XZ_STEM_PRELOAD, 4, 4, 1};
+    struct xz_stem_want whole = {XZ_STEM_ENGAGED, SEGMENTS, 8, 1, 0}, two = {XZ_STEM_PRELOAD, 2, 2, 1, 0}, four = {XZ_STEM_PRELOAD, 4, 4, 1, 0};
     xz_stem_pool_want(store->holder, &whole);
     pthread_t thread;
     assert(!pthread_create(&thread, NULL, reader, NULL));

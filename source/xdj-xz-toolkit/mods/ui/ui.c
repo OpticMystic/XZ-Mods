@@ -191,7 +191,7 @@ const char *xz_ui_usb_next_step(enum xz_ui_usb_reason why){
  switch(why){
  case XZ_UI_USB_WHY_NONE:return "STANDALONE STEMS READY ON THIS DECK.";
  case XZ_UI_USB_WHY_ENGINE:return "UPDATE THE USB LOADER WITH XZ MODS ON YOUR COMPUTER, THEN RESTART THE PLAYER.";
- case XZ_UI_USB_WHY_OFF:return "TURN ON USB STEMS FOR NATIVE DECKS 1 AND 2.";
+ case XZ_UI_USB_WHY_OFF:return "TURN ON USB STEMS.";
  case XZ_UI_USB_WHY_NO_TRACK:return "LOAD A TRACK FROM USB ON THIS DECK.";
  case XZ_UI_USB_WHY_NOT_PREPARED:return "PREPARE THIS TRACK IN XZ MODS ON YOUR COMPUTER, THEN LOAD IT AGAIN.";
  case XZ_UI_USB_WHY_LOADING:return "STEMS ARE LOADING FROM USB. WAIT A MOMENT.";
@@ -360,7 +360,7 @@ static size_t page_controls(const struct xz_ui *u,const struct xz_ui_model *m,st
      its check passes (step 1) the button turns stems on instead of looping. */
   enum xz_ui_usb_reason why=xz_ui_usb_blocked(m,u->deck<2?u->deck:0);
   int step=why==XZ_UI_USB_WHY_ENGINE?(u->stem_setup_step==1?1:0):why==XZ_UI_USB_WHY_OFF?1:2;
-  add(w,&n,XZ_UI_LOCAL_STEM_SETUP_STEP,step,0,step==0?xz_l10n_authored("CHECK STEM ENGINE"):step==1?xz_l10n_authored("TURN ON USB STEMS / DECKS 1 + 2"):
+  add(w,&n,XZ_UI_LOCAL_STEM_SETUP_STEP,step,0,step==0?xz_l10n_authored("CHECK STEM ENGINE"):step==1?xz_l10n_authored("TURN ON USB STEMS"):
    why==XZ_UI_USB_WHY_NONE?xz_l10n_authored("STEMS READY / BACK TO PLAY"):xz_l10n_authored("CHECK THIS DECK AGAIN"));
  }else if(u->page==XZ_UI_BROWSE_SETUP){
   add(w,&n,XZ_UI_KEY_FEEDBACK,0,0,xz_l10n_authored("KEY FEEDBACK"));

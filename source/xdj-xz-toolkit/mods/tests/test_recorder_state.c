@@ -327,6 +327,51 @@ int main(void)
         start(44, TEXT_A, path); put32(TEXT_A - 8, 0); put32(TEXT_A - 4, (uint32_t)strlen(path));
         CHECK(xz126_recorder_poll(fake_read, NULL, &t, &s) == XZ126_REC_OK && s.recording && !strcmp(s.file, path));
     }
-    puts("recorder_state: 23 groups passed");
+    /* 24. The ring is lapped. A write stands still: the read index stays, the audio thread goes on. As long as less
+     *     than a ring is ahead nothing is lost; the moment a whole ring is, the audio the writer takes next is not
+     *     what should follow (seen with the player's own recorder: no word from it, two jumps in the file). */
+    build(); memset(&t, 0, sizeof t);
+    start(9, TEXT_A, "/media/usb2/sda1/PIONEER REC/REC009.WAV");
+    put32(WRITER + 0x7c, 882000);                       /* 20 s written */
+    ring(100000, 108000);
+    CHECK(xz126_recorder_poll(fake_read, NULL, &t, &s) == XZ126_REC_OK && t.lapped == 0);
+    for (int step = 1; step <= 9; step++) {             /* 9 x 2 s more put in, nothing taken: 801,800 ahead */
+        ring(100000, (108000 + step * 88200) % 1000000);
+        CHECK(xz126_recorder_poll(fake_read, NULL, &t, &s) == XZ126_REC_OK && t.lapped == 0);
+    }
+    ring(100000, (108000 + 9 * 88200 + 190000) % 1000000); /* 991,800 ahead: still not */
+    CHECK(xz126_recorder_poll(fake_read, NULL, &t, &s) == XZ126_REC_OK && t.lapped == 0 && t.backlog == 991800);
+    ring(100000, (108000 + 9 * 88200 + 200000) % 1000000); /* 1,001,800: the write index has passed the read index */
+    CHECK(xz126_recorder_poll(fake_read, NULL, &t, &s) == XZ126_REC_OK && t.lapped == 1 && t.lapped_at_ms == 20000);
+    CHECK(t.backlog == 1800);                           /* which is all the indices alone can say */
+    ring(100000, (108000 + 9 * 88200 + 288200) % 1000000);
+    CHECK(xz126_recorder_poll(fake_read, NULL, &t, &s) == XZ126_REC_OK && t.lapped == 1); /* counted once, not at every poll */
+    /* The writer catches up, and a second stall later in the same file is counted again; the place stays the first. */
+    put32(WRITER + 0x7c, 2000000);
+    ring(350000, 360000);
+    CHECK(xz126_recorder_poll(fake_read, NULL, &t, &s) == XZ126_REC_OK && t.lapped == 1);
+    for (int step = 1; step <= 12; step++) {
+        ring(350000, (360000 + step * 88200) % 1000000);
+        CHECK(xz126_recorder_poll(fake_read, NULL, &t, &s) == XZ126_REC_OK);
+    }
+    CHECK(t.lapped == 2 && t.lapped_at_ms == 20000);
+    /* Writer and audio thread both moving, far round the ring many times: never a lap. */
+    build(); memset(&t, 0, sizeof t);
+    start(10, TEXT_A, "/media/usb2/sda1/PIONEER REC/REC010.WAV");
+    for (int step = 0; step < 400; step++) {
+        int32_t taken = (step * 88200) % 1000000;
+        put32(WRITER + 0x7c, (uint32_t)(step * 88200));
+        ring(taken, (taken + 8192 + step % 5 * 1000) % 1000000);
+        CHECK(xz126_recorder_poll(fake_read, NULL, &t, &s) == XZ126_REC_OK && t.lapped == 0);
+    }
+    /* A new file begins: its count starts at nothing. */
+    ring(0, 999000);
+    CHECK(xz126_recorder_poll(fake_read, NULL, &t, &s) == XZ126_REC_OK);
+    ring(0, 500);                                       /* lapped in file 10 */
+    CHECK(xz126_recorder_poll(fake_read, NULL, &t, &s) == XZ126_REC_OK && t.lapped == 1);
+    build(); start(11, TEXT_A, "/media/usb2/sda1/PIONEER REC/REC011.WAV");
+    ring(999824, 300);
+    CHECK(xz126_recorder_poll(fake_read, NULL, &t, &s) == XZ126_REC_OK && t.lapped == 0 && t.lapped_at_ms == 0);
+    puts("recorder_state: 24 groups passed");
     return 0;
 }

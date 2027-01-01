@@ -14,7 +14,9 @@ int main(int argc, char **argv) {
     struct document d = {0};
     char bundle[17] = "";
     int parsed = document_open(argv[1], &d);
-    int found = parsed ? -1 : find_entry(&d, argv[2], NULL, bundle);
+    struct oc_index *ci = parsed ? NULL : oc_index_build(&d);
+    int found = ci ? oc_index_find_entry(ci, argv[2], NULL, bundle) : -1;
+    oc_index_release(ci);
     uint64_t budget = d.count > 0 ? (uint64_t)d.count * 8 : 0;
     int correct = !parsed && found >= 0 && !strcmp(bundle, argv[3]);
     int bounded = token_inspections <= budget;

@@ -47,7 +47,8 @@ static struct {
  int capture[2]; uint32_t captured_frames[2]; float captured[2][XZ_USB_BLOCK_FRAMES*2];
 } f;
 /* ui/layered_wave_source.c links the stem loader; the players read no stems. */
-int xz_oc_bundle(const char *source, char *folder, size_t capacity) { (void)source; (void)folder; (void)capacity; return -1; }
+struct xz_oc_open_options;
+int xz_oc_bundle_with(const char *source, char *folder, size_t capacity, const struct xz_oc_open_options *options) { (void)options; (void)source; (void)folder; (void)capacity; return -1; }
 static uint32_t now_ms(void);
 static uint32_t clock_ms = 1000;
 static int threaded_clock;
@@ -217,6 +218,11 @@ static int resolve(int source, uint32_t id, struct xz_extra_track *out) {
   snprintf(out->title, sizeof out->title, "AIFF");
   out->track_bpm_x100 = 12000;
   return 0;
+ case 5: case 6: case 7: case 8: {
+  static const char *const names[] = {"aac", "alac", "he-aac", "protected"};
+  snprintf(out->path, sizeof out->path, "%s/%s.m4a", fixtures, names[id - 5]);
+  snprintf(out->title, sizeof out->title, "M4A");
+  return 0; }
  default: return -1;
  }
 }
@@ -802,6 +808,9 @@ static void test_controls(void) {
  assert(debug(0).loop_active && debug(0).loop_out - in == ms_frames(0, 500) && view.deck[0].slip_active);
  advance(800);
  assert(debug(0).position >= in && debug(0).position < debug(0).loop_out);
+ {/* the background, for the jog display: 800 ms on, past the loop's end */
+  int32_t from=(int32_t)(in*1000/ms_frames(0,1000));
+  assert(view.deck[0].slip_ms > from + 700 && view.deck[0].slip_ms < from + 1000 && view.deck[0].slip_ms > view.deck[0].loop.out_ms);}
  pad_key(0, 4, 0);
  assert(!debug(0).loop_active && !view.deck[0].slip_active && view.deck[0].active_pad == -1);
  assert(debug(0).position > in + ms_frames(0, 700) && debug(0).position < in + ms_frames(0, 1000));
@@ -1692,7 +1701,8 @@ static void test_stock_parity_b(void){
  search.hot_cue=0;search.pressed=1;assert(input(search));step();
  uint64_t from=completed_tag(0);advance(200);
  assert(completed_tag(0)>from+ms_frames(0,500));                 /* ~4x for 200 ms */
- search.pressed=0;assert(input(search));step();
+ assert(view.deck[0].scan_x10==40);                              /* for the jog display's needle */
+ search.pressed=0;assert(input(search));step();assert(!view.deck[0].scan_x10);
  from=completed_tag(0);advance(200);
  assert(completed_tag(0)<from+ms_frames(0,300)&&completed_tag(0)>from+ms_frames(0,100)); /* back to 1x */
  search.hot_cue=1;search.pressed=1;assert(input(search));step();
@@ -2220,6 +2230,25 @@ static void test_auto_cue_level(void){
  assert(none==-1&&"AUTO_CUE_LEVEL_NONE");
  printf("PASS AUTO CUE LEVEL: -78/-60 dB at %lld, -48/-36 dB at %lld frames, -6 dB none\n",(long long)at60,(long long)at48);
 }
+/* An AAC-LC M4A loads, plays, seeks and starts again on both decks at once; the M4A types the reader does not play are
+   refused by name, on LOAD and on the next track, and the deck takes the track after them. */
+static void test_m4a(void){
+ wire_horizon=0;position_interval=position_noise=position_blocked=pump_turn_frames=0;threaded_clock=0;
+ struct xz_xp_env env={{NULL,fake_link,fake_submit,fake_flush,fake_position,fake_transition},now_ms,resolve,master_bpm,NULL,NULL,0,0};
+ p=xz_xp_create(&env);assert(p);fake_route(1);step();master=0;
+ for(int d=0;d<2;d++){load(d,5);assert(debug(d).state==XZ_XP_CUED&&debug(d).source_rate==44100&&view.deck[d].loaded);
+  assert(view.deck[d].total_ms==55296*1000/44100);press(d,XZ_EXTRA_IN_PLAY);}
+ advance(500);assert(debug(0).state==XZ_XP_PLAYING&&debug(1).state==XZ_XP_PLAYING);
+ seek(0,100);advance(200);seek(1,700);advance(100);seek(0,0);advance(100);
+ assert(debug(0).state==XZ_XP_PLAYING&&debug(1).state==XZ_XP_PLAYING);
+ press(0,XZ_EXTRA_IN_PLAY);press(1,XZ_EXTRA_IN_PLAY);advance(30);
+ static const char *const said[]={"ALAC NOT SUPPORTED ON DECK 3/4","HE-AAC NOT SUPPORTED ON DECK 3/4","AAC TYPE NOT SUPPORTED ON DECK 3/4"};
+ for(uint32_t i=0;i<3;i++){uint32_t seq=view.notice_seq;load(0,6+i);expect_notice(said[i],&seq);
+  assert(debug(0).state==XZ_XP_ERROR&&!view.deck[0].loaded);}
+ load(0,5);assert(debug(0).state==XZ_XP_CUED);
+ xz_xp_destroy(p);p=NULL;
+ puts("PASS M4A: AAC-LC loads, plays and seeks on both decks; ALAC, HE-AAC and protected files are refused by name");
+}
 /* decks34 stream (fb1125/decks34): stock-parity fixes of decks 3/4 that show on the 2 s fixture. Track 1: beats at
    100/600/1100/1600 ms. The measurements with numbers are fb1125/decks34/host/probe34.c. */
 static int32_t heard34(void){xz_xp_read(p,&view);return view.deck[0].elapsed_ms;}
@@ -2304,8 +2333,21 @@ static void test_decks34(void){
  assert(!view.deck[0].sync.requested&&view.deck[0].tempo_reset&&view.deck[0].tempo_x100==0&&fabs(debug(0).speed-1)<1e-9);
  press(0,XZ_EXTRA_IN_TEMPO_RESET);assert(!view.deck[0].tempo_reset);
  master=0;press(0,XZ_EXTRA_IN_PLAY);
+ /* D6: synced far beyond the slider's range (120 BPM to 139.2: +16 % at +-10), SYNC off, TEMPO RESET on and off: the slider
+    stands at +2 % of +-10, and that is the tempo at every range (stock). It was +16 %, and +160 % at WIDE. */
+ load(0,1);press(0,XZ_EXTRA_IN_PLAY);while(view.deck[0].tempo_range!=10)press(0,XZ_EXTRA_IN_TEMPO_RANGE);
+ {struct xz_extra_deck_event slider=event(0,XZ_EXTRA_IN_TEMPO,1);slider.tempo_position=XZ_EXTRA_TEMPO_SPAN/5;assert(input(slider));step();}
+ advance(20);assert(view.deck[0].tempo_x100==200);
+ master=13920;press(0,XZ_EXTRA_IN_SYNC);advance(30);assert(view.deck[0].sync.requested&&view.deck[0].tempo_x100==1600);
+ press(0,XZ_EXTRA_IN_SYNC);advance(20);assert(!view.deck[0].sync.requested&&view.deck[0].tempo_x100==1600);
+ press(0,XZ_EXTRA_IN_TEMPO_RESET);advance(20);assert(view.deck[0].tempo_x100==0);
+ press(0,XZ_EXTRA_IN_TEMPO_RESET);advance(20);assert(view.deck[0].tempo_x100==200);
+ press(0,XZ_EXTRA_IN_TEMPO_RANGE);advance(20);assert(view.deck[0].tempo_range==16&&view.deck[0].tempo_x100==320);
+ press(0,XZ_EXTRA_IN_TEMPO_RANGE);advance(20);assert(view.deck[0].tempo_range==100&&view.deck[0].tempo_x100==2000&&fabs(debug(0).speed-1.2)<1e-9);
+ while(view.deck[0].tempo_range!=10)press(0,XZ_EXTRA_IN_TEMPO_RANGE);
+ master=0;press(0,XZ_EXTRA_IN_PLAY);
  xz_xp_destroy(p);p=NULL;
- puts("PASS decks34: RELOOP with SLIP; REV on the beat with QUANTIZE; 4/8BEAT in a paused loop; slip scratch; needle under a held platter; reload after SYNC off; loop hot cue on the beat; TEMPO RESET under SYNC");
+ puts("PASS decks34: RELOOP with SLIP; REV on the beat with QUANTIZE; 4/8BEAT in a paused loop; slip scratch; needle under a held platter; reload after SYNC off; loop hot cue on the beat; TEMPO RESET under SYNC, and after a tempo beyond the slider");
 }
 
 int main(int argc, char **argv) {
@@ -2352,6 +2394,7 @@ int main(int argc, char **argv) {
  test_auto_play();
  test_hot_cue_auto_load();
  test_auto_cue_level();
+ test_m4a();
  test_completed_rate();
  test_mods_cue();
  test_decks34();

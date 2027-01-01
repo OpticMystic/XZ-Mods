@@ -37,8 +37,10 @@ extern void xz_extra_decks_native_master_selected(unsigned native_deck);
 extern int xz_mods_takeover_v1(void);
 extern void xz_shell_runtime_notice(const char *text) __attribute__((weak));
 extern int xz_shell_runtime_owns(void) __attribute__((weak));
+extern int xz_shell_runtime_double(int deck) __attribute__((weak));
 extern void xz_shell_runtime_native_input(int side,uint32_t monotonic_ms) __attribute__((weak));
 extern void xz_shell_runtime_native_contact(int side,uint32_t monotonic_ms,int pressed) __attribute__((weak));
+extern void xz_shell_runtime_native_time_override(uint32_t monotonic_ms) __attribute__((weak));
 extern const char *xz_ui_runtime_build_label(void) __attribute__((weak)); /* ui_runtime.c: "0.6.1 r90" */
 /* classic_load.c: arms a one-shot divert of stock's next load for that side to DECK 3 / 4. 1 when armed. */
 extern int xz_classic_load_divert_arm(int side) __attribute__((weak));
@@ -52,6 +54,14 @@ static int kart_display_ready(void) { return xz_sdk_host_foreground() && xz_mods
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include "xz_md5.h"
+#include "stock_mutex.h"
+extern int xz_block_ring_start(void) __attribute__((weak)); /* block_order.c */
+#include "stock_thread.h"
+#include "anlz_stat.h"
+#include "off_guard.h"
+#include "xz_log_file.h"
+#include "rec_rescue.h"
 #include "xz_mutex.h"
 #include <sched.h>
 #include <stdint.h>
@@ -60,7 +70,10 @@ static int kart_display_ready(void) { return xz_sdk_host_foreground() && xz_mods
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/uio.h>
+#include <time.h>
 #include <unistd.h>
+#include "clock_compat.h"
+#include "stock_dialog.h"
 
 /* Development runtime. No constructor action unless explicitly enabled.
  * Hardware acceptance and the on-deck settings UI are still required. */
@@ -103,22 +116,11 @@ static int enabled(const char *name) {
 
 
 
-/* One append write per line, no stdio. fopen allocates the FILE, glibc 2.13 maps its buffer with mmap and fclose
- * unmaps it (the process's memory-map lock, twice), and both take the global FILE list lock: a real-time caller
- * (the DECK 3/4 connector's trails) waited behind normal-priority threads for any of them. The file is opened
- * without O_CREAT first, because an O_CREAT open takes the RAM disk's directory lock even when the file exists. */
+/* The log: a file in RAM with a limit, see xz_log_file.h. A real-time thread never moves the full file. */
+static int log_may_move(void) { int policy = sched_getscheduler(0); return policy != SCHED_FIFO && policy != SCHED_RR; }
 void xz_log(const char *message) {
-    static const char path[] = "/dev/shm/xz-mods.log";
-    int saved = errno;
-    if (!message) message = "(null)";
-    int fd = open(path, O_WRONLY | O_APPEND | O_CLOEXEC);
-    if (fd < 0 && errno == ENOENT) fd = open(path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0666);
-    if (fd >= 0) {
-        struct iovec line[2] = {{(void *)message, strlen(message)}, {(void *)"\n", 1}};
-        while (writev(fd, line, 2) < 0 && errno == EINTR) {}
-        close(fd);
-    }
-    errno = saved;
+    static uint32_t written = XZ_LOG_LOOK_EVERY; /* the first line of a player looks: the file may be an earlier player's */
+    xz_log_append("/dev/shm/xz-mods.log", "/dev/shm/xz-mods.log.1", XZ_LOG_LIMIT, XZ_LOG_LOOK_EVERY, &written, log_may_move, message);
 }
 
 /* Guarded reads of native memory. On the XZ kernel every pread of /proc/self/mem walks the page tables and
@@ -167,6 +169,12 @@ static int read_through_pipe(int pipe_end[2], uint32_t address, unsigned char *o
     }
     return 0;
 }
+/* The age of a thread's stock-window observation (stock_dialog.c): every read above is two system calls. */
+uint64_t xz_stock_dialog_clock_us(void) {
+    struct timespec now;
+    if (xz_clock_gettime_compat(CLOCK_MONOTONIC, &now)) return 0;
+    return (uint64_t)now.tv_sec * 1000000u + (uint64_t)now.tv_nsec / 1000u;
+}
 int xz_read_memory(uint32_t address, void *out, size_t length) {
     if (!application_verified || memory_fd < 0 || !address || !out ||
         !length || length > UINT32_MAX - address) return -1;
@@ -210,22 +218,16 @@ static int range_protection(uintptr_t address, size_t length) {
 }
 
 static int known_application(void) {
-    char path[256], command[96], digest[80];
+    char path[256], digest[33];
     ssize_t size = readlink("/proc/self/exe", path, sizeof(path) - 1);
-    FILE *result;
     if (size < 0 || size >= (ssize_t)sizeof(path) - 1) return 0;
     path[size] = 0;
     if (strcmp(path, "/root/pdj/rbp") != 0) return 0;
-    /* Resolve the parent's executable, not /proc/self/exe in the checksum child.
-     * The path contains only our numeric PID, never an environment string. */
-    snprintf(command, sizeof(command), "/bin/busybox md5sum /proc/%ld/exe", (long)getpid());
-    result = popen(command, "r");
-    if (!result) return 0;
-    int read_ok = fgets(digest, sizeof(digest), result) != NULL;
-    int exit_status = pclose(result);
-    if (!read_ok || exit_status != 0) return 0;
-    return strncmp(digest, "627f39fbabb0b47f2d45f4aeac7e5899 ", 33) == 0
-        || strncmp(digest, "6a7ccb454e52afa26a73f3380706c9ca ", 33) == 0;
+    /* Hash the running image itself, not whatever file the path names by now. Done in this process: popen
+     * would fork the player and needs a shell and busybox (xz_spawn.h). */
+    if (!xz_md5_file("/proc/self/exe", digest)) return 0;
+    return strcmp(digest, "627f39fbabb0b47f2d45f4aeac7e5899") == 0
+        || strcmp(digest, "6a7ccb454e52afa26a73f3380706c9ca") == 0;
 }
 
 int xz_hook_slot(uint32_t address, uint32_t expected, void *replacement, void **original) {
@@ -284,6 +286,9 @@ int xz_hook_arm(uint32_t address, const unsigned char expected[8],
                                  address == 0x2bde78 ? mixer_midi_cc_guard : NULL;
     static const unsigned char menu_back_guard[8]={0xf0,0x4f,0x2d,0xe9,0x01,0x40,0xa0,0xe1};
     if(address==0x2eae50)guard=menu_back_guard;
+    /* mixerengine::WavWriter::createFile, the part that opens RECTMP.WAV (rec_rescue.c): push {r3-r7,lr}; add r5,r0,#0x90. */
+    static const unsigned char rec_create_guard[8]={0xf8,0x40,0x2d,0xe9,0x90,0x50,0x80,0xe2};
+    if(address==0x7e118)guard=rec_create_guard;
     static const unsigned char master_tempo_guard[8]={0x38,0x40,0x2d,0xe9,0x00,0x40,0xa0,0xe1};
     if(address==0x28bac4)guard=master_tempo_guard;
     if(address==0xe15b0)guard=encoder_guard;
@@ -415,14 +420,15 @@ int xz_runtime_beat_jump(int deck,int beats) {
     return result;
 }
 
-/* Private test control, on the established native UI owner thread only. */
+/* Stock's seek (3, ms) and PLAY/PAUSE (1; value 0 pause, 1 as the PLAY key, 2 play at full speed at once: without the
+   VINYL SPEED ADJUST spin-up, as stock starts its own duplicate, 0x4f36c). On the established native UI owner thread only. */
 int xz_runtime_bench_transport(int deck,int operation,int32_t value){
  static const unsigned char play_pause_code[32]={0xf0,0x47,0x2d,0xe9,0x01,0x50,0xa0,0xe1,0xa8,0x70,0x9f,0xe5,0x02,0x40,0xa0,0xe1,0x03,0x60,0xa0,0xe1,0x20,0x80,0xdd,0xe5,0x00,0x00,0x97,0xe5,0x00,0x00,0x50,0xe3};
  static const unsigned char seek_code[32]={0xf0,0x41,0x2d,0xe9,0x01,0x50,0xa0,0xe1,0x98,0x60,0x9f,0xe5,0x02,0x40,0xa0,0xe1,0x00,0x00,0x96,0xe5,0x00,0x00,0x50,0xe3,0x03,0x00,0x00,0x0a,0x05,0x10,0xa0,0xe1};
  static const unsigned char get_code[32]={0xf8,0x40,0x2d,0xe9,0x01,0x50,0xa0,0xe1,0x90,0x40,0x9f,0xe5,0x00,0x00,0x94,0xe5,0x00,0x00,0x50,0xe3,0x02,0x00,0x00,0x0a,0x05,0x10,0xa0,0xe1,0xf8,0x40,0xbd,0xe8};
  if(!installed||observer||!native.verified||(unsigned)deck>=2)return -1;
  if(operation!=1&&operation!=3)return -2;
- if((operation==1&&(value<0||value>1))||(operation==3&&value<0))return -2;
+ if((operation==1&&(value<0||value>2))||(operation==3&&value<0))return -2;
  if(pthread_mutex_trylock(&cue_mutex))return -3;
  int blocked=native.input_blocked[deck];pthread_mutex_unlock(&cue_mutex);
  if(blocked)return -4;
@@ -441,12 +447,28 @@ int xz_runtime_bench_transport(int deck,int operation,int32_t value){
   if(!*(volatile uint32_t *)(uintptr_t)0x10e9688u)return -7;
   int playing=((int(*)(void*,int))(uintptr_t)0x400b0u)(NULL,deck);
   if(playing!=0&&playing!=1)return -8;
-  if(playing==value)return 0;
+  if(playing==(value!=0))return 0;
  }
  if(!*(volatile uint32_t *)(uintptr_t)0x10e9688u)return -7;
+ if(operation==3&&!xz_cue_native_loaded(deck))return -9; /* no track, or one still loading: the seek could hang the load */
  int accepted=operation==3?((int(*)(void*,int,int32_t))address)(NULL,deck,value):
-  ((int(*)(void*,int,int,int,int))address)(NULL,deck,value?0:1,1,0);
+  ((int(*)(void*,int,int,int,int))address)(NULL,deck,value?0:1,value!=2,0);
  return accepted?0:-6;
+}
+/* SYNC of DECK 1/2 as its key sets it (ui::PlayerInnards::onKey_Sync, 0x28be28): on 1/0 sets it, -1 reads it. Returns
+   the state before (0/1), negative when refused. Same thread and singleton rule as above. */
+int xz_runtime_deck_sync(int deck,int on){
+ static const unsigned char set_code[32]={0xf0,0x41,0x2d,0xe9,0x01,0x50,0xa0,0xe1,0x98,0x60,0x9f,0xe5,0x02,0x40,0xa0,0xe1,0x00,0x00,0x96,0xe5,0x00,0x00,0x50,0xe3,0x03,0x00,0x00,0x0a,0x05,0x10,0xa0,0xe1};
+ static const unsigned char get_code[32]={0xf8,0x40,0x2d,0xe9,0x01,0x50,0xa0,0xe1,0x90,0x40,0x9f,0xe5,0x00,0x00,0x94,0xe5,0x00,0x00,0x50,0xe3,0x02,0x00,0x00,0x0a,0x05,0x10,0xa0,0xe1,0xf8,0x40,0xbd,0xe8};
+ unsigned char code[32];uint32_t tail;
+ if(!installed||observer||!native.verified||(unsigned)deck>=2||on< -1||on>1)return -1;
+ if(xz_read_memory(0x4617cu,code,sizeof code)||memcmp(code,get_code,sizeof code)||xz_read_memory(0x4619cu,&tail,4)||tail!=0xea0016b2u||
+    xz_read_memory(0x460c4u,code,sizeof code)||memcmp(code,set_code,sizeof code)||xz_read_memory(0x460ecu,&tail,4)||tail!=0xea0016dau)return -5;
+ if(!*(volatile uint32_t *)(uintptr_t)0x10e9688u)return -7;
+ int was=((int(*)(void*,int))(uintptr_t)0x4617cu)(NULL,deck);
+ if(was!=0&&was!=1)return -8;
+ if(on>=0&&on!=was)((void(*)(void*,int,int))(uintptr_t)0x460c4u)(NULL,deck,on);
+ return was;
 }
 
 /* DECK 3 / DECK 4 (deck_select.h). The firmware's key task and the global key hook both route here. */
@@ -477,11 +499,22 @@ static int deck_outcome(const struct xz_ds_outcome *outcome, int left, int right
     }
     /* A fader move held back from a software deck still tells it where the slider is (deck_select.h). */
     if (outcome->slider_report && outcome->verdict == XZ_DS_SWALLOW) (void)xz_extra_deck_input(&outcome->event);
+    /* A stem pad of DECK 3/4 mutes; the player gets every other press (ui_runtime.c). */
+    extern int xz_ui_runtime_extra_pad(const struct xz_extra_deck_event *) __attribute__((weak));
+    if (outcome->verdict == XZ_DS_DELIVER && xz_ui_runtime_extra_pad && xz_ui_runtime_extra_pad(&outcome->event))
+        return !outcome->also_stock;
     if (outcome->verdict == XZ_DS_DELIVER && !xz_extra_deck_input(&outcome->event)) {
         /* The physical brake knob still belongs to native when its software copy is unavailable. */
         return !(outcome->also_stock && outcome->event.kind == XZ_EXTRA_IN_VINYL_SPEED);
     }
     return outcome->verdict != XZ_DS_PASS && !outcome->also_stock;
+}
+
+/* Instant Doubles on a side driving DECK 1/2: 1 when DECK 3/4 is the master, so the copy is made for stock (shell_runtime.h). */
+static int stock_deck_doubles(const struct xz_ds_outcome *outcome,int side,int on_extra,uint16_t code,unsigned op,int shift){
+    return xz_shell_runtime_double&&
+        xz_deck_select_stock_doubles(outcome,on_extra,code,op,shift,xz_shell_runtime_owns&&xz_shell_runtime_owns())&&
+        xz_shell_runtime_double(side);
 }
 
 static int deck_route(void *self, const void *input) {
@@ -508,6 +541,7 @@ static int deck_route(void *self, const void *input) {
         (left?1u:0u)|(right?2u:0u)|(route.route_up?4u:0u)|(route.available?8u:0u),input_ms);
     if(outcome.verdict==XZ_DS_PASS&&key.code==0x4306&&key.op<=3&&xz_shell_runtime_native_contact)
         xz_shell_runtime_native_contact(key.side,input_ms,key.op==0);
+    if(stock_deck_doubles(&outcome,key.side,key.side?right:left,key.code,key.op,key.shift))return 1;
     int r = deck_outcome(&outcome, left, right, route.available, key.code);
     if (outcome.toggled) (void)xz_extra_decks_snapshot(&feedback);
     return r;
@@ -542,9 +576,14 @@ int xz_runtime_deck_global_key(uint16_t code, unsigned channel, unsigned operati
     struct xz_ds_key trace_key={.side=(int)channel-1,.code=code,.op=operation};
     trace_key.shift=deck_select.side[channel-1].phase==XZ_DS_DOWN_ONCE||
         deck_select.side[channel-1].phase==XZ_DS_DOWN_TWICE||deck_select.side[channel-1].phase==XZ_DS_MODIFIER;
+    int native_shift_time=code==0x430b&&(operation==2||operation==3)&&
+        deck_select.side[channel-1].time_down&&!deck_select.side[channel-1].time_held&&
+        deck_select.side[channel-1].time_shift&&deck_select.side[channel-1].target==XZ_DS_NATIVE;
     struct xz_ds_outcome outcome = xz_deck_select_global_key(&deck_select, channel, code, operation, input_ms);
     int left = deck_select.side[0].target == XZ_DS_EXTRA, right = deck_select.side[1].target == XZ_DS_EXTRA;
     pthread_mutex_unlock(&deck_mutex);
+    if(native_shift_time&&outcome.verdict==XZ_DS_PASS&&xz_shell_runtime_native_time_override)
+        xz_shell_runtime_native_time_override(input_ms);
     xz_deck_input_trace_write_motion(&xz_mods_deck_input_trace_v1,&deck_input_motion,&trace_key,XZ_DECK_TRACE_GLOBAL_KEY,outcome.verdict,
         (left?1u:0u)|(right?2u:0u)|(route.route_up?4u:0u)|(route.available?8u:0u),input_ms);
     /* Native MASTER requests return the software group to the effective native master.
@@ -568,6 +607,7 @@ int xz_runtime_deck_global_key(uint16_t code, unsigned channel, unsigned operati
         }
         return to == XZ_DS_LOAD_SHELL ? XZ_RUNTIME_KEY_SHELL_LOAD + side : to == XZ_DS_LOAD_SWALLOW;
     }
+    if(stock_deck_doubles(&outcome,(int)channel-1,channel==1?left:right,code,operation,0))return 1;
     int r = deck_outcome(&outcome, left, right, route.available, code);
     if (outcome.toggled) (void)xz_extra_decks_snapshot(&feedback);
     return r;
@@ -646,7 +686,10 @@ int xz_runtime_deck_global_input(void *self, const void *input) {
      if(physical_priority(self,input))return 1;
     }
     struct xz_extra_route route=xz_extra_decks_route();
+    struct xz_extra_decks feedback;
+    int have_feedback=route.route_up&&(key.code==XZ_DS_KEY_SHIFT||key.code==XZ_DS_KEY_TEMPO)&&xz_extra_decks_snapshot(&feedback);
     pthread_mutex_lock(&deck_mutex);
+    if(have_feedback)xz_deck_select_feedback(&deck_select,&feedback);
     xz_deck_select_route_instance(&deck_select,route.route_up,xz_extra_decks_epoch());
     uint32_t input_ms=xz_game_milliseconds();
     struct xz_ds_outcome outcome=xz_deck_select_global_player(&deck_select,&key,input_ms);
@@ -660,6 +703,7 @@ int xz_runtime_deck_global_input(void *self, const void *input) {
         (left?1u:0u)|(right?2u:0u)|(route.route_up?4u:0u)|(route.available?8u:0u),input_ms);
     if(outcome.verdict==XZ_DS_PASS&&key.code==0x4306&&key.op<=3&&xz_shell_runtime_native_contact)
      xz_shell_runtime_native_contact(key.side,input_ms,key.op==0);
+    if(stock_deck_doubles(&outcome,key.side,key.side?right:left,key.code,key.op,key.shift))return 1;
     return deck_outcome(&outcome,left,right,route.available,key.code);
 }
 
@@ -783,7 +827,23 @@ __attribute__((constructor)) static void start(void) {
         char line[72];
         snprintf(line, sizeof(line), check ? "MUTEX priority inheritance self-check FAILED: %d" : "MUTEX priority inheritance verified", check);
         xz_log(line);
+        /* The player's own, those its audio thread shares: they are created after this constructor. */
+        xz_log(!check && xz_stock_mutex_start && !xz_stock_mutex_start() ? "MUTEX the audio engine's mutexes will lend priority" : "MUTEX the audio engine's mutexes stay as they are");
     }
+    /* The sound of DECK 1/2: the player opens its streams after this constructor, with a ring that a late interrupt does not stop (block_order.c). */
+    {
+        const int ring = xz_block_ring_start ? xz_block_ring_start() : -1;
+        xz_log(!ring ? "LONG RING the streams of DECK 1/2 will be opened with 8 periods" : ring > 0 ? "LONG RING switched off: the streams of DECK 1/2 keep stock's 2 periods" : "LONG RING not used: the streams of DECK 1/2 keep stock's 2 periods");
+    }
+    /* The player's threads: one that is refused its 8 MiB stack gets a smaller one (stock_thread.c). */
+    xz_log(xz_stock_thread_start && !xz_stock_thread_start() ? "STOCK THREAD a refused thread of the player is created with a smaller stack" : "STOCK THREAD the player's thread creation stays as it is");
+    xz_log(xz_stock_reader_start && !xz_stock_reader_start() ? "STOCK THREAD the file reader of DECK 1/2 runs after DECK 3/4 on their core" : "STOCK THREAD the file reader of DECK 1/2 keeps its priority");
+    /* A load's look for its analysis folder no longer reads the folders beside it from the stick (anlz_stat.c). */
+    xz_log(xz_anlz_stat_start && !xz_anlz_stat_start() ? "ANLZ STAT the player's look for an analysis folder asks the stick for that folder only" : "ANLZ STAT the player's look for an analysis folder stays as it is");
+    /* The unit goes off after its power switch even when the player does not reach the end of its switch-off (off_guard.c). */
+    xz_log(xz_off_guard_start && !xz_off_guard_start() ? "OFF GUARD watches the power switch: a switch-off that does not end is ended and written down" : "OFF GUARD does not run: the power switch is the player's alone");
+    /* MASTER REC: a recording left unfinished by a power cut or a restart is kept before the next one begins (rec_rescue.c). */
+    xz_log(xz_rec_rescue_start && !xz_rec_rescue_start() ? "MASTER REC an unfinished recording is saved before the next one begins" : "MASTER REC an unfinished recording is not looked for");
     if (xz_kernel_guard_start()) xz_log("KERNEL_GUARD unavailable");
     /* Before main starts the stock file-service threads: serialise their request handling (network/fns_guard.c),
        and record any fatal signal or exit() the player takes (crash_record.c). */

@@ -38,8 +38,10 @@ struct xz_shlib_filter {
  int my_tag_count, my_tags_any;          /* my_tags_any 0: a track carries every tag (AND), 1: any of them (OR) */
  int32_t bpm_min_x100, bpm_max_x100;    /* both 0: no BPM limit */
  int rating_min;                        /* 0: any */
+ int rating_exact;                      /* rating_min stars and no others */
  uint32_t colors;                       /* bit (colour id - 1), shell_browse.h XZ_SHELL_TAG_COLOR_*; 0: any */
- char master_key[32];                   /* non-empty: only keys xz_shell_key_match marks GREEN or AMBER */
+ char master_key[32];                   /* the master's or a chosen key: only keys xz_shell_key_match marks GREEN or
+                                           AMBER against it; empty: any */
 };
 /* arena_size: the reader arena for list builds (see shell_runtime.c for the deck size). */
 int xz_shlib_open(const char *path, size_t arena_size, struct xz_shlib **out);
@@ -118,6 +120,8 @@ int xz_shlib_playlist_is_folder(const struct xz_shlib *, uint32_t id);
 /* Worker only: the playlists (not folders) merged with edits, for ADD TO PLAYLIST. Names are copied. */
 struct xz_shlib_playlist_ref { uint32_t id; char name[XZ_SHELL_NAME_MAX]; int32_t tracks; };
 int xz_shlib_playlist_refs(struct xz_shlib *, const struct xz_shpl_set *, struct xz_shlib_playlist_ref *out, int capacity);
+/* The most rows xz_shlib_playlist_refs can write: the capacity that never cuts the list short. */
+int xz_shlib_playlist_refs_most(const struct xz_shlib *, const struct xz_shpl_set *);
 
 /* ---- Device Library Plus (PIONEER/rekordbox/exportLibrary.db, read by mods/onelib) ----
    A stick can carry both rekordbox libraries, listing different tracks. One row per file: a track both list keeps its

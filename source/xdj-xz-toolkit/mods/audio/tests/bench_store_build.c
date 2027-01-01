@@ -86,7 +86,7 @@ int main(int argc, char **argv) {
     s->live = 1; s->live_source = &source; s->rate = deck_rate; s->source_rate = 0;
     struct xz_oc_flat *f = xz_oc_flat_create(deck_rate, stem_rate, frames, lag, 3, timed_read, s);
     if (!f) { fprintf(stderr, "flat\n"); return 1; }
-    int16_t *extent = malloc((size_t)XZ_OC_FLAT_SEGMENT * XZ_OC_FLAT_MAX_SINGLES * XZ_OC_FLAT_SINGLE * sizeof(int16_t));
+    int16_t *extent = malloc((size_t)XZ_OC_FLAT_SEGMENT * XZ_OC_FLAT_LANES * XZ_OC_FLAT_SINGLE * sizeof(int16_t));
     if (!extent) return 1;
     struct timespec w0, w1;
     clock_gettime(CLOCK_MONOTONIC, &w0);
@@ -96,7 +96,7 @@ int main(int argc, char **argv) {
         if (xz_oc_flat_build(f, c, extent)) { fprintf(stderr, "chunk %u failed\n", c); return 1; }
         /* FNV-1a of what the chunk holds, so two builds of the engine can be compared bit for bit. */
         double h0 = cpu_now();
-        const uint8_t *bytes = (const uint8_t *)(extent + (size_t)(c % XZ_OC_FLAT_SEGMENT) * XZ_OC_FLAT_MAX_SINGLES * XZ_OC_FLAT_SINGLE);
+        const uint8_t *bytes = (const uint8_t *)(extent + (size_t)(c % XZ_OC_FLAT_SEGMENT) * XZ_OC_FLAT_LANES * XZ_OC_FLAT_SINGLE);
         uint64_t n = (uint64_t)(c + 1 < f->chunks ? XZ_OC_FLAT_CHUNK : f->frames - (uint64_t)c * XZ_OC_FLAT_CHUNK) * 4;
         for (unsigned r = 0; r < 3; r++)
             for (uint64_t b = 0; b < n; b++) hash = (hash ^ bytes[(size_t)r * XZ_OC_FLAT_SINGLE * 2 + b]) * 1099511628211u;

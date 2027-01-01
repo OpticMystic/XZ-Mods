@@ -35,6 +35,10 @@ pause/reset. Reconnection does not start playback automatically. New requests
 and unattached candidates require the same live route epoch. CANCEL and
 cleanup remain usable while that route is down.
 
+A RAM file is emptied (`ftruncate`) before its last MODS descriptor is closed, because on the unit a deleted
+`/dev/shm` file can outlive that. On decks 1 and 2 the worker first waits until the stock decoder's `FILE` is no
+longer on the file: a new load unbinds the deck before the stock closes it.
+
 ## Shared memory limits
 
 Original files on all four decks share one ledger:

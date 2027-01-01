@@ -1,9 +1,13 @@
 /* SPDX-License-Identifier: MIT */
 #include "native_wave.h"
 #include "wave_viewport.h"
+#include "../xz_draw_slots.h"
 #include <string.h>
 
-static _Thread_local uint16_t rows[XZ_NATIVE_WAVE_ROWS_PIXELS];
+/* The stem rows of one frame, per drawing thread (xz_draw_slots.h). */
+struct wave_rows {uint16_t pixels[XZ_NATIVE_WAVE_ROWS_PIXELS];};
+XZ_DRAW_SLOT_POOL(struct wave_rows,wave_rows)
+void xz_native_wave_prepare(void){wave_rows_prepare(1);}
 
 int xz_native_wave_scene_valid(const struct xz_native_wave_scene *s) {
     return s && s->enabled && !s->panel_open &&
@@ -51,11 +55,29 @@ int xz_native_wave_finish_styled_after(struct xz_native_wave_pair *p,const struc
     if(!p || !claim(p,s,thread,hw,scratch,count,&saved) || (unsigned)inline_rows>=XZ_STEM_LAYOUT_COUNT ||
        (inline_rows&&!render)||(!inline_rows&&!style&&!after))return 0;
     size_t bytes=XZ_NATIVE_WAVE_PIXELS*sizeof(*scratch);
+    if(inline_rows&&!style&&!after){
+        /* Stem rows on the unthemed surface, CLASSIC's usual frame, inside stock's own waveform draw on its
+           interface thread: the lanes move in place (wave_viewport.h: directional, no extra full-frame buffer) and
+           the rows go over them. The two whole-surface copies through the scratch (574 KiB a frame) are kept for
+           the passes that read the surface while they rewrite it. The rows are rendered first, so a renderer that
+           declines still leaves stock's pixels untouched. */
+        struct xz_wave_layout g;if(!xz_wave_layout_get(inline_rows,&g))return 0;
+        size_t row_pixels=536*g.control_height;
+        struct wave_rows *own=wave_rows();if(!own)return 0;
+        uint16_t *rows=own->pixels;
+        if(!render(context,rows,row_pixels*2,536,536,(int)g.control_height*2))return 0;
+        if(!xz_wave_layout_pixels(saved.pixels,XZ_NATIVE_WAVE_PIXELS,536,inline_rows))return 0;
+        memcpy(saved.pixels+536*g.control_y[0],rows,row_pixels*sizeof(*rows));
+        memcpy(saved.pixels+536*g.control_y[1],rows+row_pixels,row_pixels*sizeof(*rows));
+        return 1;
+    }
     memcpy(scratch,saved.pixels,bytes);
     if(style)style(scratch,XZ_NATIVE_WAVE_PIXELS);
     if(inline_rows){
         struct xz_wave_layout g;if(!xz_wave_layout_get(inline_rows,&g))return 0;
         size_t row_pixels=536*g.control_height;
+        struct wave_rows *own=wave_rows();if(!own)return 0;
+        uint16_t *rows=own->pixels;
         if(!xz_wave_layout_pixels(scratch,XZ_NATIVE_WAVE_PIXELS,536,inline_rows) ||
            !render(context,rows,row_pixels*2,536,536,(int)g.control_height*2))return 0;
         memcpy(scratch+536*g.control_y[0],rows,row_pixels*sizeof(*rows));
@@ -70,12 +92,14 @@ int xz_native_wave_finish_four(struct xz_native_wave_pair *p,const struct xz_nat
                          xz_native_wave_style extra,xz_native_wave_style style) {
     struct xz_native_wave_pair saved;
     if(!p || !claim(p,s,thread,hw,scratch,count,&saved) || !extra)return 0;
-    size_t bytes=XZ_NATIVE_WAVE_PIXELS*sizeof(*scratch);
-    memcpy(scratch,saved.pixels,bytes);
-    if(!xz_four_layout_pixels(scratch,XZ_NATIVE_WAVE_PIXELS,536,order))return 0;
-    extra(scratch,XZ_NATIVE_WAVE_PIXELS);
-    if(style)style(scratch,XZ_NATIVE_WAVE_PIXELS);
-    memcpy(saved.pixels,scratch,bytes);
+    /* In place, inside stock's own waveform draw on its interface thread: the lane move is directional and needs no
+       second buffer (wave_viewport.c), it refuses a bad order before it moves a pixel, and the two passes after it
+       cannot decline. Until 2026-12-26 every four-deck frame went out to the scratch and back, two whole-surface
+       copies (574 KiB a frame) the unmodded player never makes; the passes run over one buffer either way, so the
+       pixels are the same (ui/test_native_wave_inplace.c). The scratch is still checked by claim() and left alone. */
+    if(!xz_four_layout_pixels(saved.pixels,XZ_NATIVE_WAVE_PIXELS,536,order))return 0;
+    extra(saved.pixels,XZ_NATIVE_WAVE_PIXELS);
+    if(style)style(saved.pixels,XZ_NATIVE_WAVE_PIXELS);
     return 1;
 }
 int xz_native_wave_finish_pair(struct xz_native_wave_pair *p,const struct xz_native_wave_scene *s,
@@ -95,6 +119,8 @@ int xz_native_wave_finish_pair(struct xz_native_wave_pair *p,const struct xz_nat
     if(inline_rows&&native){
         struct xz_wave_layout g;if(!xz_wave_layout_get(inline_rows,&g))return 0;
         size_t row_pixels=536*g.control_height;
+        struct wave_rows *own=wave_rows();if(!own)return 0;
+        uint16_t *rows=own->pixels;
         if(!xz_wave_layout_pixels_decks(scratch,XZ_NATIVE_WAVE_PIXELS,536,inline_rows,native) ||
            !render(context,rows,row_pixels*2,536,536,(int)g.control_height*2))return 0;
         for(unsigned d=0;d<2;d++)if(native&(1u<<d))memcpy(scratch+536*g.control_y[d],rows+d*row_pixels,row_pixels*sizeof(*rows));

@@ -67,7 +67,7 @@ with tempfile.TemporaryDirectory(prefix='xz-backend-package-') as temporary:
     subprocess.run([sys.executable,'-m','PyInstaller','--noconfirm','--clean','--onedir','--debug=noarchive','--noupx',*identity,
         '--hidden-import','truststore','--hidden-import','certifi','--collect-data','certifi',
         '--name','xz-mods-service','--distpath',temporary+'/dist','--workpath',temporary+'/work','--specpath',temporary,
-        '--add-data',str(pin)+':builder','--paths',str(toolkit),'--add-data',str(toolkit/'builder/models.json')+':builder',
+        '--add-data',str(pin)+':builder','--paths',str(toolkit),'--add-data',str(toolkit/'builder/models.json')+':builder','--add-data',str(toolkit/'builder/models_four_stem.json')+':builder',
         str(toolkit/'builder/entry.py')],check=True,env={**os.environ,'PYINSTALLER_CONFIG_DIR':temporary+'/cache'})
     destination=resources/'backend'
     incoming=resources/('.backend-new-'+uuid.uuid4().hex)

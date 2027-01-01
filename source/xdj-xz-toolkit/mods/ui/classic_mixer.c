@@ -38,7 +38,8 @@ static struct panel project(const struct xz_classic_mixer_view *v,int id){
  p.load_known=1;p.loaded=d->loaded;p.title_known=EK(TITLE);p.title=d->title;p.remain=d->remain;p.time_known=EK(TIME_MODE)&&xz_extra_lane_position_ms(d,v->now_ms,&p.elapsed);p.total=d->total_ms;p.total_known=EK(TOTAL);
  p.bpm_known=EK(BPM);p.bpm=d->bpm_x100;p.tempo_known=EK(TEMPO);p.tempo=d->tempo_x100;p.range_known=EK(TEMPO_RANGE);p.range=d->tempo_range;p.mt_known=EK(MASTER_TEMPO);p.mt=d->master_tempo;p.quant_known=EK(QUANTIZE);p.quant=d->quantize;
  /* These software modes are value-owned snapshot fields, not native guesses. */
- p.acue_known=EK(TIME_MODE);p.acue=d->auto_cue;p.master_known=EK(MASTER);p.master=p.master_known&&d->master;p.master_scope=d->master_scope;p.source_known=EK(SOURCE);p.source=d->source;p.key_known=EK(KEY);p.key=xz_extra_key_text(d);p.key_color=xz_extra_key_ink(d,WHITE);xz_extra_key_label(d,p.key_label,sizeof p.key_label);p.loop=EK(LOOP)&&d->loop.active;p.slip=d->slip;p.rev=d->reverse;p.call=d->pad_mode==XZ_EXTRA_PAD_CALL;
+ int phys=d->physical_source?d->physical_source:d->source;
+ p.acue_known=EK(TIME_MODE);p.acue=d->auto_cue;p.master_known=EK(MASTER);p.master=p.master_known&&d->master;p.master_scope=d->master_scope;p.source_known=EK(SOURCE);p.source=phys==1||phys==2?phys:0;p.key_known=EK(KEY);p.key=xz_extra_key_text(d);p.key_color=xz_extra_key_ink(d,WHITE);xz_extra_key_label(d,p.key_label,sizeof p.key_label);p.loop=EK(LOOP)&&d->loop.active;p.slip=d->slip;p.rev=d->reverse;p.call=d->pad_mode==XZ_EXTRA_PAD_CALL;
  if(!p.master)xz_extra_sync_chip(d,p.sync,sizeof p.sync);
  if(EK(WAVE))p.wave=&d->wave;
 #undef EK
@@ -47,6 +48,26 @@ static struct panel project(const struct xz_classic_mixer_view *v,int id){
 }
 static void text(struct xz_canvas c,int x,int y,int w,const char *s,int scale,uint32_t color){if(!s)return;c.p+=x;c.width=w;xz_text(c,0,y,s,scale,w/(6*scale),color);}
 static void lamp(struct xz_canvas c,int x,int y,int w,const char *s,int known,int on,uint32_t color){text(c,x,y,w,known?s:"--",1,known&&on?color:0x59616a);}
+#define PANEL_BODY 0x030506
+/* Approximate native colours and markers by choosing the more saturated pixel in each 1..2-column bin, without
+   recolouring. */
+void xz_classic_mixer_fit_native(const uint16_t *src,uint16_t *out,size_t stride){
+ for(int x=0;x<188;x++){int a=x*300/188,b=(x+1)*300/188;for(int y=0;y<34;y++){uint16_t chosen=src[y*300+a];unsigned best=0;for(int j=a;j<b;j++){uint16_t q=src[y*300+j];unsigned r=(q>>11)&31,g=((q>>5)&63)/2,bl=q&31;unsigned hi=r>g?r:g;if(bl>hi)hi=bl;unsigned lo=r<g?r:g;if(bl<lo)lo=bl;unsigned score=(hi-lo)*64+hi;if(score>=best){best=score;chosen=q;}}out[(size_t)y*stride+(size_t)x]=chosen;}}
+}
+/* The wave over the channel's body: rows 1..32, the first and last row bare. */
+void xz_classic_mixer_fit_wave(const struct xz_extra_wave *w,uint16_t *out,size_t stride){
+ xz_rect((struct xz_canvas){out,stride,188,34,0},0,0,188,34,PANEL_BODY);
+ for(unsigned x=0;x<188;x++){uint32_t a=(uint32_t)((uint64_t)x*w->count/188),b=(uint32_t)((uint64_t)(x+1)*w->count/188);if(b<=a)b=a+1;unsigned samples=b-a;if(samples>8)samples=8;
+  /* Rank at most eight evenly spaced samples, then use the shared 3-band palette. */
+  struct xz_extra_column sample[8];
+  for(unsigned i=0;i<samples;i++)sample[i]=w->columns[a+(uint32_t)((uint64_t)i*(b-a)/samples)];
+  struct xz_layered_data data={(const uint8_t *)sample,samples,w->normalization?w->normalization:765,XZ_LAYERED_THREE_BAND,{0,0,0}};
+  xz_layered_band_colors(data.colors);
+  struct xz_layered_col col;xz_layered_heights(&data,0,samples,32,&col);
+  uint16_t span[32];unsigned n=xz_layered_span_pixels(&data,&col,span,32);
+  for(unsigned d=0;d<n;d++)out[(size_t)(32-d)*stride+x]=span[d];
+ }
+}
 static void overview(struct xz_canvas c,const struct xz_classic_mixer_view *v,int id,struct panel p){
  /* The native counter draws END over its overview when the transport finishes.
     Own the entire replacement overview in that state, so no resampled stock
@@ -55,23 +76,16 @@ static void overview(struct xz_canvas c,const struct xz_classic_mixer_view *v,in
   text(c,85,140,40,"END",1,RED);return;
  }
  const uint16_t *src=id<2&&p.loaded?v->native_overview[id]:NULL;
- if(src){/* Approximate native colours and markers by choosing
-              the more saturated pixel in each 1..2-column bin, without recolouring. */
-  for(int x=0;x<188;x++){int a=x*300/188,b=(x+1)*300/188;for(int y=0;y<34;y++){uint16_t chosen=src[y*300+a];unsigned best=0;for(int j=a;j<b;j++){uint16_t q=src[y*300+j];unsigned r=(q>>11)&31,g=((q>>5)&63)/2,bl=q&31;unsigned hi=r>g?r:g;if(bl>hi)hi=bl;unsigned lo=r<g?r:g;if(bl<lo)lo=bl;unsigned score=(hi-lo)*64+hi;if(score>=best){best=score;chosen=q;}}c.p[(size_t)(129+y)*c.stride+6+x]=chosen;}}
+ uint16_t *box=c.p+(size_t)129*c.stride+6;
+ const uint16_t *made=v->fitted[id];
+ if(src){
+  if(!made)xz_classic_mixer_fit_native(src,box,c.stride);
+  else for(int y=0;y<34;y++)memcpy(box+(size_t)y*c.stride,made+y*188,188*sizeof *made);
   return;
  }
  if(p.wave&&p.loaded&&p.wave->columns&&p.wave->count){
-  const struct xz_extra_wave *w=p.wave;
-  for(unsigned x=0;x<188;x++){uint32_t a=(uint32_t)((uint64_t)x*w->count/188),b=(uint32_t)((uint64_t)(x+1)*w->count/188);if(b<=a)b=a+1;unsigned samples=b-a;if(samples>8)samples=8;
-   /* Rank at most eight evenly spaced samples, then use the shared 3-band palette. */
-   struct xz_extra_column sample[8];
-   for(unsigned i=0;i<samples;i++)sample[i]=w->columns[a+(uint32_t)((uint64_t)i*(b-a)/samples)];
-   struct xz_layered_data data={(const uint8_t *)sample,samples,w->normalization?w->normalization:765,XZ_LAYERED_THREE_BAND,{0,0,0}};
-   xz_layered_band_colors(data.colors);
-   struct xz_layered_col col;xz_layered_heights(&data,0,samples,32,&col);
-   for(unsigned y=0;y<32;y++){int color=xz_layered_pixel(&data,&col,31-y);if(color>=0)c.p[(size_t)(130+y)*c.stride+6+x]=(uint16_t)color;}
-
-  }
+  if(!made)xz_classic_mixer_fit_wave(p.wave,box,c.stride);
+  else for(int y=0;y<34;y++)memcpy(box+(size_t)y*c.stride,made+y*188,188*sizeof *made);
   if(p.total_known&&p.total>0){
    const struct xz_extra_deck *d=&v->extra->deck[id-2];
    if(d->known&E(HOT_CUES))for(int i=0;i<XZ_EXTRA_HOT_CUES;i++)if(d->hot_cue[i].set){
@@ -89,13 +103,13 @@ static void overview(struct xz_canvas c,const struct xz_classic_mixer_view *v,in
   if(p.total_known&&p.total>0&&p.time_known){int64_t e=p.elapsed;if(e<0)e=0;if(e>p.total)e=p.total;int x=6+(int)(e*187/p.total);xz_rect(c,x,129,1,34,WHITE);}
  }else text(c,6,140,188,"--",1,GRAY);
 }
-/* Stock shell's antialiased 28px digits, clipped to each 188px value area. */
+/* Stock shell's antialiased 28px digits, clipped once per glyph into each 188px value area. */
 static void digits(struct xz_canvas c,int x,int y,const char *s,int big,int end,uint32_t color){
  const char *charset=XZ_SHELL_FONT_CHARSET;
  for(;*s;s++){const char *at=strchr(charset,*s);if(!at)continue;
   const struct xz_shell_glyph *g=(big?xz_shell_font_big:xz_shell_font_bpm)+(at-charset);
   if(x+g->advance>end)break;
-  for(unsigned row=0;row<g->height;row++)for(unsigned col=0;col<g->width;col++)xz_plot(c,x+g->x+(int)col,y+g->y+(int)row,color,xz_shell_font_coverage[g->offset+row*g->width+col]);
+  xz_blit_alpha(c,x+g->x,y+g->y,(int)g->width,(int)g->height,&xz_shell_font_coverage[g->offset],color);
   x+=g->advance;
  }
 }
@@ -138,7 +152,8 @@ static void half_overview(struct xz_canvas c,const struct xz_extra_deck *d,struc
    struct xz_layered_data data={(const uint8_t *)sample,samples,w->normalization?w->normalization:765,XZ_LAYERED_THREE_BAND,{0,0,0}};
    xz_layered_band_colors(data.colors);
    struct xz_layered_col col;xz_layered_heights(&data,0,samples,H,&col);
-   for(unsigned y=0;y<H;y++){int color=xz_layered_pixel(&data,&col,H-1-y);if(color>=0)c.p[(size_t)(Y+y)*c.stride+X+x]=(uint16_t)color;}
+   uint16_t span[H];unsigned n=xz_layered_span_pixels(&data,&col,span,H);
+   for(unsigned yd=0;yd<n;yd++)c.p[(size_t)(Y+H-1-yd)*c.stride+X+x]=span[yd];
   }
  }else{text(c,X,Y+12,W,p.loaded?"NO WAVEFORM YET":"NO TRACK",1,GRAY);}
  xz_rect(c,X,BAR,W,3,0x5a5a5a);
@@ -228,7 +243,7 @@ int xz_classic_mixer_draw(uint16_t *pixels,size_t stride,size_t count,const stru
   int id=xz_classic_mixer_order()[s];struct xz_canvas c={pixels+311*stride+s*200,stride,200,169,v->theme};char b[96];
   if(id>=2&&!live){not_connected(c,id);continue;}
   struct panel p=project(v,id);
-  xz_rect(c,0,0,200,169,0x030506);xz_rect(c,0,0,199,22,0x123461);xz_rect(c,199,0,1,169,0x52606c);xz_rect(c,0,22,199,1,0x536376);
+  xz_rect(c,0,0,200,169,PANEL_BODY);xz_rect(c,0,0,199,22,0x123461);xz_rect(c,199,0,1,169,0x52606c);xz_rect(c,0,22,199,1,0x536376);
   /* The deck's number in its badge (deck_colour.h), matching its tag beside the lanes. */
   xz_deck_box(c,3,2,20,18,id,1,0x123461,2,0);
   const char *title=p.load_known&&!p.loaded?"NO TRACK":p.title_known&&p.title?p.title:"--";text(c,29,1,166,title,2,WHITE);

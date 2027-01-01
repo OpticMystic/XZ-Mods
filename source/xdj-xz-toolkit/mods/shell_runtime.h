@@ -31,10 +31,13 @@ struct xz_shell_runtime_frame_input {
  struct xz_shell_runtime_key key[XZ_SHELL_NATIVE_DECKS];
  int browse_preview; /* applied saved preference from ui_runtime, default collapsed */
  int stems_known, stems_on;   /* the STEMS overlay layout (lights the shell's STEMS header button) */
- int stem_muted_known[XZ_SHELL_NATIVE_DECKS];  /* the deck plays 3-stem local stems: stem_muted is meaningful */
- unsigned stem_muted[XZ_SHELL_NATIVE_DECKS];   /* bit 0 drums, 1 harmonics, 2 vocal */
- int stem_bypass[XZ_SHELL_NATIVE_DECKS]; /* Native stem BYPASS state. */
- int stem_rgb_known; uint32_t stem_rgb[3]; /* stem pad colours 0xRRGGBB: drums, harmonics, vocal */
+ /* The stem state of all four decks; decks 3 and 4 from extra_stems.h. */
+ int stem_muted_known[XZ_SHELL_DECKS];  /* the deck plays local stems: stem_muted is meaningful */
+ unsigned char stem_count[XZ_SHELL_DECKS]; /* with it: 4 of a four-stem set, else three */
+ unsigned stem_muted[XZ_SHELL_DECKS];   /* bit 0 drums, 1 harmonics, 2 vocal, 3 bass (four stems) */
+ int stem_bypass[XZ_SHELL_DECKS]; /* Stem BYPASS state. */
+ unsigned char stem_state[XZ_SHELL_DECKS]; /* enum xz_shell_stem_state, for a deck without stem_muted_known */
+ int stem_rgb_known; uint32_t stem_rgb[4]; /* stem pad colours 0xRRGGBB: drums, harmonics, vocal, bass */
  int cached;                  /* ui_runtime.c's UI lock was busy: this is the previous frame's input */
  /* DJ profiles on the sticks: dj_runtime's view, copied (entry i = view entry i). */
  int dj_known, dj_count;
@@ -47,7 +50,7 @@ struct xz_shell_runtime_frame_input {
  int stem_order;
  int stems_overlay;           /* MODERN's stem layout (settings modern_stems): enum xz_shell_stem_layout */
  int rekordbox_known, rekordbox_assign[2]; /* the REKORDBOX button's press and SHIFT + press (enum xz_rekordbox_action) */
- int stem_level_known[XZ_SHELL_NATIVE_DECKS]; float stem_level[XZ_SHELL_NATIVE_DECKS][3]; /* the stem levels 0..1 (drums, harmonics, vocal) */
+ int stem_level_known[XZ_SHELL_DECKS]; float stem_level[XZ_SHELL_DECKS][4]; /* the stem levels 0..1 (drums, harmonics, vocal, bass) */
  struct xz_shell_runtime_dj { char name[48]; int usb, stick_active, locked, damaged, has_accent; uint32_t accent; } dj[XZ_SHELL_RUNTIME_DJ];
 };
 int xz_shell_runtime_start(void);
@@ -55,7 +58,12 @@ void xz_shell_runtime_stop(void);
 /* The shell runs only in the MODERN interface: starts it (thread, USB scan) on MODERN, stops it on
    CLASSIC. The stop happens off the caller's thread; drawing ends at once. Safe under the UI lock. */
 int xz_shell_runtime_follow_interface(int modern);
-/* ui_runtime.c's key hook: TRACK SEARCH 0x4212/0x4213 and the jog 0x4305 of a side driving DECK 1/2. 1 = taken. */
+/* Instant Doubles asked for on DECK 1/2 (deck 0/1): 1 when a DECK 3/4 is the sync master and its track is on its way to
+   that deck, so stock must not see the key; 0 when the copy is stock's own (its master is DECK 1/2, or none). */
+int xz_shell_runtime_double(int deck);
+/* ui_runtime.c's key hook: TRACK SEARCH 0x4212/0x4213 and the jog 0x4305 of a side driving DECK 1/2. 0 = stock's, 1 = taken,
+   XZ_SHELL_TS_TAKEN_RELEASE = taken, and stock must now get the release of the TRACK SEARCH back (0x4213) it saw pressed. */
+#define XZ_SHELL_TS_TAKEN_RELEASE 2
 int xz_shell_runtime_track_search(uint16_t code, unsigned channel, unsigned op, int32_t delta);
 /* Lock-free: the shell owns the screen now. */
 int xz_shell_runtime_owns(void);
@@ -216,21 +224,26 @@ int xz_shrt_load_double_tap(struct xz_shrt_load_taps *, int deck, uint32_t now);
    and on expiry registers the track once (DbProxy::reqRegHistory). Manual p.83: "Tracks that have been played
    for approximately 1 minute are stored on the playing history list ... displayed in green". Returns 1 at the
    step the track becomes played. The rule is xz_shrt_history_step below (shared with decks 3/4). */
-/* ON AIR on DECK 1/2 as stock shows it (CmnFunc_CmnInfo_IsDispMixerOnAir 0x139304): UTILITY ON AIR DISPLAY on, and
-   the mixer's on-air state for the channel is 1 (UiGetMixerOnAir 0xc8728 reads ui::MixerCpuCom::getOnairState, the
-   word at +0x194: byte 3 is channel 1, byte 2 channel 2). 1 on air, 0 not, -1 unknown (display setting unread). */
+/* ON AIR on DECK 1..4 as stock shows it (CmnFunc_CmnInfo_IsDispMixerOnAir 0x139304): UTILITY ON AIR DISPLAY on,
+   and the mixer's on-air state for the channel is 1 (UiGetMixerOnAir 0xc8728 / UiGetMixerOnAir4ch 0xc87bc read
+   ui::MixerCpuCom::getOnairState, the word at +0x194: bytes 3..0 are channels 1..4). 1 on air, 0 not, -1 unknown
+   (display setting unread or deck out of range). */
 int xz_shrt_on_air(uint32_t state, int deck, int display);
 /* TRACK SEARCH on DECK 1/2 over MODERN's list (manual pp.40-41), for a track MODERN loaded from a list: stock has no
    list for a load by id (its track count comes from its database for a list load only). Forward loads the next
    row; back goes to stock (the start of the current track) and pressed twice within XZ_SHRT_TS_PREV_MS loads the
    previous row; held, the jog moves one row per step_ticks and the row it rests on (XZ_SHRT_TS_SETTLE_MS) or the
-   one reached at the release loads. Rows with id 0 are skipped, as on decks 3/4. */
+   one reached at the release loads. Rows with id 0 are skipped, as on decks 3/4.
+   Stock saw TRACK SEARCH back pressed. While it is held stock refuses every load by id ("no LOAD during a track
+   operation", Total_Main_CheckLoadExec 0xbe03c, Pub_Total_GetTrackSearchOpe 0xa947c) and starts the current track again
+   every 500, then 100 ms (PnlCom_RcvTrackSearchSt_Rept 0xc770c). So the first jog turn ends that hold for stock
+   (release = 1), and the key's own release is swallowed later. */
 #define XZ_SHRT_TS_PREV_MS 500u
 #define XZ_SHRT_TS_SETTLE_MS 400u
 struct xz_shrt_ts_list { int known; uint32_t index, count; uint32_t (*id)(const void *ctx, uint32_t row); const void *ctx; };
 struct xz_shrt_ts_deck { int held, swallowed, pending, prev_known; int32_t ticks; uint32_t target, at, prev_at; };
 enum xz_shrt_ts_do { XZ_SHRT_TS_NONE, XZ_SHRT_TS_LOAD, XZ_SHRT_TS_END, XZ_SHRT_TS_START, XZ_SHRT_TS_STEP };
-struct xz_shrt_ts_out { int swallow; enum xz_shrt_ts_do act; uint32_t row; };
+struct xz_shrt_ts_out { int swallow; enum xz_shrt_ts_do act; uint32_t row; int release; };
 /* A TRACK SEARCH press or release (next: forward key). */
 struct xz_shrt_ts_out xz_shrt_ts_key(struct xz_shrt_ts_deck *, const struct xz_shrt_ts_list *, int next, int pressed, uint32_t now);
 /* A jog turn on that side (signed ticks): swallowed while TRACK SEARCH is held over a known list. */
@@ -263,14 +276,20 @@ struct xz_shrt_touch_step xz_shrt_touch_route(struct xz_shrt_touch *, int owns, 
    Ui_EventTask), so the shell neither synthesises it nor steps aside. Should a probe ever give
    PASS_HAND_OFF for MENU, the whole key goes to stock and the runtime steps aside only on the hold. */
 
-/* The rotary selector's push (encoder_push.h reads the phases from stock's browse key entry). A click acts
-   on its release, as stock's browse lists do (UiKey_EncoderPush does nothing on a list's press, 0xdeee0, and
-   enters on the release; a hold enters jump mode, 0xdf06c). A hold acts once, at 500 ms, while the selector
-   is still down, and the release after it does nothing (stock clears the entry on the hold, so its release
-   starts no pass). xz_shrt_push_event gives the shell event to deliver now (XZ_SHELL_ENCODER_PUSH or _HOLD)
-   or -1. */
-struct xz_shrt_push { int down, held; };
+/* The rotary selector's push (0x4207, channel 0): intercepted on UiMain (IKeyManager::onKey) before stock's
+   BrowseUiIfDpl -> UiKey_KeyPush -> Ui_EventTask -> UiKey_EncoderPush path so pushes work immediately after
+   boot, with encoder_push.h kept for the UiKey_EncoderPush fallback path. A click acts on its release, as
+   stock's browse lists do (UiKey_EncoderPush does nothing on a list's press, 0xdeee0, and enters on the
+   release; a hold enters jump mode, 0xdf06c). A hold acts once, at 500 ms (KeyInput::getLongPressTime
+   0x2ee4c0), while the selector is still down, and the release after it does nothing. When swallowed before
+   stock's timer, xz_shrt_push_press + xz_shrt_push_due time the 500 ms hold from the owner tick and before
+   key/push delivery. xz_shrt_push_event gives the shell event to deliver now (XZ_SHELL_ENCODER_PUSH or
+   _HOLD) or -1. */
+#define XZ_SHRT_PUSH_HOLD_MS 500u
+struct xz_shrt_push { int down, held; uint32_t at; int timed; };
 int xz_shrt_push_event(struct xz_shrt_push *, int phase /* enum xz_push_phase */);
+void xz_shrt_push_press(struct xz_shrt_push *, uint32_t now);
+int xz_shrt_push_due(struct xz_shrt_push *, uint32_t now);
 
 /* Hand-off. Resume once stock has been back on its play screen for
    XZ_SHRT_RESUME_STABLE_MS, after it either left the play screen or
@@ -293,6 +312,15 @@ void xz_shrt_handoff_shorten(struct xz_shrt_handoff *, uint32_t now, uint32_t re
 #define XZ_SHRT_CAUTION_RUNS 3
 struct xz_shrt_caution { uint32_t last, shown, ack; int unknown_run; };
 uint32_t xz_shrt_caution_filter(struct xz_shrt_caution *, uint32_t caution);
+/* TRACK FILTER: the shell's conditions as the library applies them (shell_library.h), with the master deck's BPM and
+   key taken from the model now. The master is any of the four decks, as the panel and the key colours read it. tags
+   are the published MY TAGs the my_tags bits name. Returns XZ_SHRT_FILTER_NO_* for a condition that needs a master
+   deck and has none: that condition is left out, the others apply. */
+enum { XZ_SHRT_FILTER_NO_BPM=1, XZ_SHRT_FILTER_NO_KEY=2 };
+struct xz_shlib_filter;
+struct xz_shell_my_tag;
+unsigned xz_shrt_filter_request(const struct xz_shell_filter *, const struct xz_shell_model *,
+ const struct xz_shell_my_tag *tags, int tag_count, struct xz_shlib_filter *out);
 /* BACK held while the shell yields to a caution: the user has seen it. That caution id (or the unknown
    sentinel) no longer yields until the read value changes or clears, so a caution id that stays latched
    in memory after the popup is gone cannot keep the shell away. */
@@ -326,6 +354,8 @@ struct xz_shrt_queue { struct xz_shrt_command c[XZ_SHRT_QUEUE]; unsigned head, c
 int xz_shrt_queue_push(struct xz_shrt_queue *, const struct xz_shrt_command *);
 int xz_shrt_queue_pop(struct xz_shrt_queue *, struct xz_shrt_command *);
 unsigned xz_shrt_queue_drop_source(struct xz_shrt_queue *,uint8_t device_kind);
+/* Drops the queued LOADs from one mount: no two mounts share a generation, whatever port they are on. */
+unsigned xz_shrt_queue_drop_generation(struct xz_shrt_queue *,uint32_t generation);
 int xz_shrt_load_generation_current(const struct xz_shrt_command *,uint32_t observed_generation);
 /* Shell-owned display settings (wave colour, wave position, key display, wave zoom): the shell already
    applied them; the runtime only stores the value and restores it with xz_shell_restore_setting after
@@ -347,6 +377,11 @@ int xz_shrt_quantize_index(int quantize_den);
 /* A render longer than this (half a 60 Hz vsync) marks the next frame late: moving pictures step down. */
 #define XZ_SHRT_LATE_RENDER_US 8000u
 #define XZ_SHRT_REFRESH_MS 33u
+/* The furthest xz_shrt_native_display_step forecasts past the last native read. A frame that does not refresh is
+   drawn less than XZ_SHRT_REFRESH_MS after that read and seen one lock wait, one vblank and half a scan-out later:
+   about 61 ms at most (shell_runtime.c asserts the sum). At 61.58 Hz the refresh lands every 2 or 3 frames, and the
+   third frame's forecast is about 55 ms: the renderer's 50 ms bound cut it short and made the next step long. */
+#define XZ_SHRT_DISPLAY_STEP_MS 70u
 /* model.clock_ms leads the render time by one presenter period: the receiver shows a frame on the vblank
    after it was drawn (present-then-prepare, 61.6 Hz measured on the deck). */
 #define XZ_SHRT_PRESENT_LEAD_MS 16u
@@ -394,6 +429,29 @@ int xz_shrt_native_position_step_us(struct xz_shrt_position *,int playing,int64_
                                 int32_t rate_ppm,int32_t *out_ms,uint32_t *out_at);
 int64_t xz_shrt_native_display_step(struct xz_shrt_position *,uint32_t target_ms);
 void xz_shrt_position_reset(struct xz_shrt_position *);
+/* The playhead of a deck the DJ moves by hand (jog nudge, scratch, reverse, release, brake). Normal play is drawn
+   where the deck will be when the frame is seen, 24 to 55 ms past the reading. Drawing the bare reading as soon as
+   the jog moved, and the forecast again when it rested, stepped the lane back and forth by that lead at every touch,
+   tick and release. This draws the same instant with the speed the readings show, never the pitch speed:
+   - xz_shrt_jog_sample takes each reading with its own time, in normal play too, so the speed is known at the touch.
+     A slowdown or a turn uses the newest interval alone, so the forecast ends with the movement.
+     rate: the source knows its speed at the reading (0: it stands, or cannot say); NULL: measure it.
+   - xz_shrt_jog_step starts from the position last drawn and takes out the rest of the error over a few frames;
+     an error above XZ_SHRT_POSITION_SNAP_MS (cue, loop, seek) is taken at once.
+   - xz_shrt_jog_carry / xz_shrt_jog_release hand the drawn position over from and to xz_shrt_native_display_step.
+   Times are monotonic microseconds, rate is track time per time. */
+#define XZ_SHRT_JOG_SAMPLES 6
+#define XZ_SHRT_JOG_WINDOW_US 56000u /* the speed is measured over this long */
+#define XZ_SHRT_JOG_TURN .6          /* a speed change past this is the hand's, not the reading's grain */
+struct xz_shrt_jog { struct { uint64_t at; int64_t us; } sample[XZ_SHRT_JOG_SAMPLES];
+ int count,active,shown,playing; double rate; uint64_t shown_at,held_at; int64_t shown_us; };
+#define XZ_SHRT_JOG_HOLD_US 120000u /* the follower stays this long after the hand (DECK 1/2: the jog input window) */
+void xz_shrt_jog_sample(struct xz_shrt_jog *,int64_t source_us,uint64_t at_us,const double *rate);
+int64_t xz_shrt_jog_step(struct xz_shrt_jog *,uint64_t target_us);
+void xz_shrt_jog_carry(struct xz_shrt_jog *,const struct xz_shrt_position *,uint64_t near_us);
+void xz_shrt_jog_release(struct xz_shrt_jog *,struct xz_shrt_position *,uint64_t target_us);
+/* The measured speed is not rate_ppm yet (XZ_SHRT_RATE_TOLERANCE_PPM): the platter still moves the deck. */
+int xz_shrt_jog_irregular(const struct xz_shrt_jog *,int32_t rate_ppm);
 int xz_shrt_position_step(struct xz_shrt_position *, int playing, int32_t elapsed_ms, uint32_t read_at,
                           int32_t rate_ppm, int measure, int32_t *out_ms, uint32_t *out_at);
 /* Speed in ppm from the stat frame's tempo (0.01 %), the fallback when the engine speed is not read. */
@@ -406,10 +464,13 @@ int32_t xz_shrt_rate_from_tempo(int32_t tempo_x100);
    seek input. */
 #define XZ_SHRT_DECK_CAPS (XZ_SHELL_CAP_SEEK|XZ_SHELL_CAP_LOAD|XZ_SHELL_CAP_SET_SETTING|XZ_SHELL_CAP_GRID|\
  XZ_SHELL_CAP_GRID_EDIT|XZ_SHELL_CAP_TAG_TRACK|XZ_SHELL_CAP_STEM_MUTE|XZ_SHELL_CAP_STEM_GAIN|XZ_SHELL_CAP_STEM_BYPASS|XZ_SHELL_CAP_CUE_LIST)
-#define XZ_SHRT_EXTRA_CAPS (XZ_SHELL_CAP_SEEK|XZ_SHELL_CAP_LOAD)
+/* Stem controls show and act only while the deck's stem state is known (its track has stems). */
+#define XZ_SHRT_EXTRA_STEM_CAPS (XZ_SHELL_CAP_STEM_MUTE|XZ_SHELL_CAP_STEM_GAIN|XZ_SHELL_CAP_STEM_BYPASS)
+#define XZ_SHRT_EXTRA_CAPS (XZ_SHELL_CAP_SEEK|XZ_SHELL_CAP_LOAD|XZ_SHELL_CAP_SET_SETTING|XZ_SHRT_EXTRA_STEM_CAPS)
 /* A player's wave (lane and overview columns) and beat grid, converted by the runtime into memory it keeps
    (the snapshot's arrays are the players'). */
 struct xz_shrt_extra_parts {
+ const struct xz_shell_column *stems; uint32_t stems_n, stems_span_ms; /* the STEMS waveform, when the track has one */
  const struct xz_shell_column *scroll, *overview; uint32_t scroll_n, overview_n, span_ms;
  const struct xz_shell_beat *grid; uint32_t grid_n;
 };
@@ -418,6 +479,9 @@ struct xz_shrt_extra_parts {
    this refresh's model clock; mono_now the monotonic ms that s->deck[].elapsed_at_ms counts in. */
 void xz_shrt_extra_map(struct xz_shell_model *, const struct xz_extra_decks *s, const struct xz_shrt_extra_parts parts[XZ_EXTRA_DECKS],
                        uint32_t model_now, uint32_t mono_now);
+/* ON AIR for DECK 3/4 from the mixer's 4-channel state word (CH3 byte 1, CH4 byte 0). Route down, a deck count
+   below 4, or an unreadable/unguarded state clears both decks' ON AIR bits (matching tracklist_runtime.c). */
+void xz_shrt_extra_on_air(struct xz_shell_model *, int route_up, int state_valid, uint32_t state, int display);
 /* The model's capabilities and every deck's caps_off for its deck count. caps: the runtime's capabilities
    without LOAD; native_load / extra_load: LOAD works for the native decks / the players; deck_select: the
    runtime can switch the sides (XZ_SHELL_ACT_DECK_SELECT). Two decks: caps (with LOAD when native_load) and
@@ -437,6 +501,14 @@ int xz_shrt_extra_notice(uint32_t *seen, const struct xz_extra_decks *s, uint32_
    words as the CLASSIC banner (deck_view.h xz_deck_view_pair_notice): the notice for this refresh, or NULL.
    seen keeps the last pair and when it was looked at. The route down, a refresh gap of a second or more (the
    shell was not drawing) and any view but 2 DECKS adopt the new pair silently. */
+/* model.key_master for this refresh, after xz_shrt_extra_map: the master deck's key the track lists light compatible
+   rows against (shell.h xz_shell_key_master_read). track: each deck's loaded track, 0 unknown. One refresh can miss a
+   healthy master (its observation is older than XZ_MASTER_MAX_AGE_MS or was being written) or its playing key (a key
+   block not heard for 150 ms); the last confirmed key then stays for up to XZ_SHRT_KEY_MASTER_HOLD_MS, so the rows do
+   not blink. Another master, no master or another track on the master deck is an answer and applies at once. */
+#define XZ_SHRT_KEY_MASTER_HOLD_MS 500u /* as ui_runtime.c XZ_KEY_MASTER_HOLD_MS */
+struct xz_shrt_key_hold { int valid; uint32_t at_ms, track; struct xz_shell_key_master master; };
+void xz_shrt_key_master(struct xz_shrt_key_hold *, struct xz_shell_model *, const uint32_t track[XZ_SHELL_DECKS], uint32_t now_ms);
 struct xz_shrt_pair_seen { int valid; unsigned pair; uint32_t at_ms; };
 const char *xz_shrt_pair_notice(struct xz_shrt_pair_seen *, const struct xz_shell_model *, int deck_view, uint32_t now_ms);
 /* DECK VIEW follows the loopback cable on MODERN (shell_runtime.c cable_tick_locked runs one step per owner tick).

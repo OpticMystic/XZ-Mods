@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 #include "stock_dialog.h"
 #include "runtime.h"
+#include "kernel_lines.h"
+#include "drive_watch.h"
 #include "ui/native_skin_runtime.h"
 #include <pthread.h>
 #include "xz_mutex.h"
@@ -8,6 +10,8 @@
 #include <string.h>
 #pragma weak xz_native_skin_request_repaint
 #pragma weak xz_log
+#pragma weak xz_kernel_lines_ask
+#pragma weak xz_drive_watch_read_only
 
 static int stable(xz_stock_dialog_read read,uint32_t at,void *out,size_t n){
  unsigned char again[16];
@@ -151,12 +155,21 @@ static void publish_window(const struct xz_stock_dialog_state *s){
   if(!s->text_at||xz_read_memory(s->text_at,a,sizeof a)||xz_read_memory(s->text_at,b,sizeof b)||memcmp(a,b,sizeof a)||!ascii_text(a,32,t))
    snprintf(t,sizeof t,"%s",XZ_STOCK_WINDOW_UNREAD);
  }
+ /* REC ERROR and USB FULL are the player's words for a recording it cannot make. While the recorder's drive is
+    read-only that is the reason, and it is what is shown (drive_watch.h). One atomic load. */
+ int refused=xz_stock_window_refuses_rec(t);
+ char stock[XZ_STOCK_WINDOW_TEXT];memcpy(stock,t,sizeof stock);
+ {const char *truth=xz_drive_window_truth(t,refused,xz_drive_watch_read_only?xz_drive_watch_read_only():0u);
+  if(truth!=t)snprintf(t,sizeof t,"%s",truth);}
  if(pthread_mutex_trylock(&window_mutex))return;
  int changed=strcmp(window_text,t)!=0;
  if(changed)memcpy(window_text,t,sizeof t);
  pthread_mutex_unlock(&window_mutex);
  void (*log)(const char*)=xz_log;
- if(changed&&log){char line[120];snprintf(line,sizeof line,"STOCK_DIALOG: window %s; shown by mods",t[0]?t:"cleared");log(line);}
+ if(changed&&log){char line[200];snprintf(line,sizeof line,"STOCK_DIALOG: window %s; shown by mods%s%s",t[0]?t:"cleared",strcmp(stock,t)?"; the player's words: ":"",strcmp(stock,t)?stock:"");log(line);}
+ /* A recording the player refuses: what the kernel said of the drive goes into the log now (kernel_lines.c). One
+    atomic OR; the lines are another thread's. */
+ if(changed&&refused&&xz_kernel_lines_ask)xz_kernel_lines_ask(XZ_KERNEL_LINES_REC);
 }
 size_t xz_stock_window_text(char out[XZ_STOCK_WINDOW_TEXT]){
  pthread_mutex_lock(&window_mutex);
@@ -188,13 +201,39 @@ static struct xz_stock_dialog_state poll_state(void){
  if(__atomic_exchange_n(&previous_priority,priority,__ATOMIC_ACQ_REL)!=priority&&repaint)repaint();
  return s;
 }
-int xz_stock_dialog_active(void){return poll_state().window!=0;}
+/* One observation serves the calls that follow it on the same thread within HOLD. An observation is 9 guarded reads
+   (runtime.c xz_read_memory: a pipe write and read each, 18 system calls), and in CLASSIC the stock interface thread
+   asked for one from every primary Flip (twice: xz_mods_visible_v1 and xz_mods_takeover_v1), every window unlock
+   (twice), every waveform lock and unlock and three times in every paint of the mods' controls: some twenty
+   observations and several hundred system calls in each 16 ms frame it draws, at real-time priority, where the
+   stock firmware makes none. HOLD is a quarter of a refresh, so a window is still seen in the frame that raises
+   it. Per thread: no lock, and no thread waits on another's observation. Without a clock (host fixtures) every call
+   observes, as before 2026-12-25. */
+#ifndef XZ_STOCK_DIALOG_HOLD_US
+#define XZ_STOCK_DIALOG_HOLD_US 4000u
+#endif
+#pragma weak xz_stock_dialog_clock_us
+static struct xz_stock_dialog_state held_state(void){
+#if XZ_STOCK_DIALOG_HOLD_US
+ static _Thread_local struct xz_stock_dialog_state held;
+ static _Thread_local uint64_t held_at;static _Thread_local int held_valid;
+ uint64_t (*clock)(void)=xz_stock_dialog_clock_us;
+ uint64_t now=clock?clock():0;
+ if(!now){held_valid=0;return poll_state();} /* no clock, or one that failed, never keeps an observation */
+ if(held_valid&&now>=held_at&&now-held_at<XZ_STOCK_DIALOG_HOLD_US)return held;
+ held=poll_state();held_at=clock();held_valid=held_at!=0; /* the age counts from the end of the reads */
+ return held;
+#else
+ return poll_state();
+#endif
+}
+int xz_stock_dialog_active(void){return held_state().window!=0;}
 const char *xz_stock_usb_hub_text(void){
  unsigned hub=__atomic_load_n(&shown_hub,__ATOMIC_ACQUIRE);
  return hub?usb_hub_text[hub-1]:NULL;
 }
 unsigned xz_stock_counter_ids(uint32_t out[2]){
- struct xz_stock_dialog_state s=poll_state();unsigned mask=0;
+ struct xz_stock_dialog_state s=held_state();unsigned mask=0;
  for(unsigned d=0;d<2;d++){if(out)out[d]=s.counter[d];if(xz_stock_counter_alert(s.counter[d],NULL))mask|=1u<<d;}
  return mask;
 }

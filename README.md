@@ -97,8 +97,8 @@ workflows write the [open OverCue format](https://github.com/OverCue-gg/overcue-
 under `CDJMODS` and never replace stems OverCue made. They write 44.1 kHz stems, the
 XDJ-XZ's own rate; choose **XDJ-XZ and OverCue players** for a USB you also play on
 players running OverCue, and they write 96 kHz stems instead. The source must be a
-44.1 kHz stereo WAV or FLAC track that your DJ software already exported to the USB's
-`Contents` folder. Separation runs on the CPU. The beta is not hardware-qualified,
+WAV, AIFF, FLAC, MP3 or AAC (M4A) track that your DJ software already exported to the
+USB's `Contents` folder. Separation runs on the CPU. The beta is not hardware-qualified,
 so check playback alignment on the player.
 
 ## Stem controls

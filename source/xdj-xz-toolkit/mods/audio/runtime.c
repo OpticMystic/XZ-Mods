@@ -11,6 +11,7 @@
 #include "trace.h"
 #include "../ram/runtime.h"
 #include "../runtime.h"
+#include "../usb_release.h"
 #include <dirent.h>
 #include <math.h>
 #include <pthread.h>
@@ -31,11 +32,13 @@
 #define DECKS 2
 #define PCM_CAP ((size_t)128 * 1024 * 1024)
 #define PCM_READER_VPTR UINT32_C(0x003b8330)
+#define MEMORY_POINTS 64u /* of a track's memory points, those that are looked at */
+#define WATCH_MS 100      /* how often the worker looks at a deck with stems: a few hundred bytes of stock's memory */
 
 struct publication {
     struct xz_stem_decoded decoded;
     struct xz_oc_stream *prepared;
-    uint32_t generation, reader, reader_impl, reader_frames;
+    uint32_t generation, player, reader, reader_impl, reader_rate, reader_frames;
     struct publication *next; /* worker only: on its deck's draining list */
     char path[1024];          /* the track, for the stem waveform's owner check */
 };
@@ -49,6 +52,10 @@ struct deck_state {
     unsigned users;
     struct publication *published;
     uint32_t levels[4];
+    uint32_t slew_gen;
+    float slew_levels[4];
+    uint32_t steady[5]; /* ring_consistent_again; the last is its answer, 0 for the zeros it begins with */
+    int paused, was_paused;
     uint32_t source_work;
     uint32_t mixed, skipped;
     /* Why a block after the native read was or was not mixed (see prove_source). moved and cue blocks
@@ -65,6 +72,13 @@ struct deck_state {
      * its source as captured then. 0: none. */
     uint32_t live_generation;
     struct xz126_deck_source live_source;
+    /* Worker only: the places the DJ can jump to, as this generation's stream was last told them (tell_anchors). */
+    struct {
+        uint32_t generation;
+        int32_t frame[XZ_OC_STREAM_ANCHORS];
+        unsigned count, memories;
+        uint32_t memory_at[3], memory_ms[MEMORY_POINTS];
+    } told;
 };
 static struct deck_state decks[DECKS];
 static _Thread_local struct xz_audio_batch *source_batch;
@@ -73,7 +87,7 @@ static pthread_mutex_t lifecycle_mutex = XZ_MUTEX_INITIALIZER;
 /* Wakes the stem worker (normal priority). The load and unload hooks run on the stock Player threads
  * (real-time, RR 35): never a condition variable, see xz_wake.h. */
 static struct xz_wake changed;
-static pthread_t worker;
+static pthread_t worker[DECKS]; /* one a deck: a deck whose track takes long to look up does not hold the other's stems */
 static int running, enabled, worker_created, hooks_installed;
 static int (*original_load)(void *, const void *);
 static void (*original_unload)(void *);
@@ -164,7 +178,8 @@ void xz_audio_hint_position(int index,int32_t frame){
     if(index<0||index>=DECKS||frame<0||!__atomic_load_n(&running,__ATOMIC_ACQUIRE)||
        !__atomic_load_n(&enabled,__ATOMIC_ACQUIRE))return;
     struct deck_state *deck=&decks[index];
-    if(__atomic_load_n(&deck->source_work,__ATOMIC_ACQUIRE)&1u)return;
+    /* The audio thread says it itself while the stems are in use, but for a deck that stands. */
+    if((__atomic_load_n(&deck->source_work,__ATOMIC_ACQUIRE)&1u)&&!__atomic_load_n(&deck->paused,__ATOMIC_ACQUIRE))return;
     struct publication *p=acquire(deck);if(!p)return;
     uint32_t gen=__atomic_load_n(&deck->generation,__ATOMIC_SEQ_CST);
     if(p->generation==gen&&p->prepared&&(uint32_t)frame<p->reader_frames)
@@ -172,9 +187,11 @@ void xz_audio_hint_position(int index,int32_t frame){
     release(deck);
 }
 void xz_audio_hint_paused(int index,int paused){
-    if(index<0||index>=DECKS||!__atomic_load_n(&running,__ATOMIC_ACQUIRE)||
-       !__atomic_load_n(&enabled,__ATOMIC_ACQUIRE))return;
+    if(index<0||index>=DECKS||!__atomic_load_n(&running,__ATOMIC_ACQUIRE))return;
     struct deck_state *deck=&decks[index];
+    __atomic_store_n(&deck->paused,paused?1:0,__ATOMIC_RELEASE);
+    if(paused)__atomic_store_n(&deck->was_paused,1,__ATOMIC_RELEASE);
+    if(!__atomic_load_n(&enabled,__ATOMIC_ACQUIRE))return;
     struct publication *p=acquire(deck);if(!p)return;
     uint32_t gen=__atomic_load_n(&deck->generation,__ATOMIC_SEQ_CST);
     if(p->generation==gen&&p->prepared)xz_oc_stream_paused(p->prepared,paused);
@@ -186,7 +203,7 @@ static void free_publication(struct publication *p)
     if (p) { xz_oc_stream_close(p->prepared); xz_stem_decoded_free(&p->decoded); free(p); }
 }
 
-/* Worker only. Frees the deck's draining publications once no source callback holds one: users counts every caller
+/* The deck's worker only. Frees the deck's draining publications once no source callback holds one: users counts every caller
  * between acquire and release, and nothing can load a publication after it was taken off the deck. Waits at most
  * `wait_ms`; returns 1 while some are still held. They are kept, never freed early (the audio thread would read
  * freed stem memory) and never dropped (with the stem pool that memory would be lost for good). */
@@ -212,8 +229,8 @@ static int drain(struct deck_state *deck, unsigned wait_ms)
     return deck->draining != NULL;
 }
 
-/* Worker only: takes the deck's publication off. A reader that stays longer than this short wait does not hold
- * the worker: the other deck is served meanwhile and the publication is freed on a later pass. */
+/* The deck's worker only: takes the deck's publication off. A reader that stays longer than this short wait does not
+ * hold the worker: the publication is freed on a later pass. */
 static void retire(struct deck_state *deck)
 {
     struct publication *old = __atomic_exchange_n(&deck->published, NULL, __ATOMIC_SEQ_CST);
@@ -224,9 +241,22 @@ static void retire(struct deck_state *deck)
 /* ---- USB STOP or a pulled stick (usb_release.h): the stem streams let go of it on their own workers ---- */
 extern int xz_usb_release_holder(const char *,unsigned (*)(void *,int,uint32_t),void *) __attribute__((weak));
 extern void xz_usb_release_answer(int,int,uint32_t) __attribute__((weak));
+extern enum xz_ur_part xz_usb_release_part(int,char [XZ_UR_POINT]) __attribute__((weak));
 static int stems_holder = -1;
 static const char *const stick_prefix[2] = {"/media/usb1/", "/media/usb2/"};
 static uint32_t stick_stops[2]; /* atomics: stops begun per slot, for a stream that opens while one begins */
+#define STOPS_KEPT 8u
+static char stick_ring[2][STOPS_KEPT][XZ_UR_POINT];
+static const char *stick_asked[2][STOPS_KEPT]; /* atomics: what each of the slot's latest stops was about */
+/* The stop's port, or one stick of it, in a per-slot ring so hot-swaps never exhaust a fixed table. */
+static const char *stick_text(int slot, uint32_t begun)
+{
+    char stick[XZ_UR_POINT];
+    if (!xz_usb_release_part || xz_usb_release_part(slot, stick) == XZ_UR_PART_PORT) return stick_prefix[slot - 1];
+    char *dst = stick_ring[slot - 1][begun % STOPS_KEPT];
+    snprintf(dst, XZ_UR_POINT, "%s", stick);
+    return dst;
+}
 static int stick_of(const char *path)
 {
     for (int slot = 1; slot <= 2; ++slot)
@@ -250,13 +280,18 @@ static unsigned stems_let_go(void *unused, int slot, uint32_t stop)
 {
     (void)unused;
     unsigned asked = 0;
-    __atomic_add_fetch(&stick_stops[slot - 1], 1, __ATOMIC_ACQ_REL);
+    if (slot < 1 || slot > 2) return 0;
+    uint32_t begun = __atomic_load_n(&stick_stops[slot - 1], __ATOMIC_RELAXED);
+    const char *stick = stick_text(slot, begun);
+    __atomic_store_n(&stick_asked[slot - 1][begun % STOPS_KEPT], stick, __ATOMIC_RELAXED);
+    __atomic_store_n(&stick_stops[slot - 1], begun + 1u, __ATOMIC_RELEASE);
+    xz_oc_index_cache_invalidate(stick);
     pthread_mutex_lock(&control_mutex);
     for (int i = 0; i < DECKS; ++i) {
         struct publication *p = acquire(&decks[i]);
         if (!p) continue;
         if (p->prepared) {
-            xz_oc_stream_source_gone(p->prepared, stick_prefix[slot - 1], stems_answer,
+            xz_oc_stream_source_gone(p->prepared, stick, stems_answer,
                                      stop << 2 | (uint32_t)(slot - 1) << 1 | (uint32_t)i);
             asked++;
         }
@@ -300,6 +335,8 @@ static uint32_t cancel_deck(int index, enum xz_audio_state state)
     deck->pending_kind = 2;
     deck->pending_generation = gen;
     deck->history_valid = 0;
+    __atomic_store_n(&deck->paused, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&deck->was_paused, 0, __ATOMIC_RELEASE);
     memset(&deck->status, 0, sizeof(deck->status));
     deck->status.state = state == XZ_AUDIO_STOPPED ||
         __atomic_load_n(&enabled, __ATOMIC_ACQUIRE) ? state : XZ_AUDIO_DISABLED;
@@ -336,13 +373,14 @@ static void queue_source(int index, uint32_t generation, uint32_t output_epoch,
     pthread_mutex_unlock(&control_mutex);
 }
 
-extern void xz_ram_track_load_begin(void) __attribute__((weak));
+extern void xz_ram_native_load_begin(void) __attribute__((weak));
+extern void xz_ram_native_load_opened(void) __attribute__((weak));
 extern int xz_ram_track_load_window(void) __attribute__((weak));
 extern int xz_ram_track_load_busy(void) __attribute__((weak));
 static int load_hook(void *reader, const void *track)
 {
     /* A track is loading: background stem copies leave the USB alone for a moment (ram/budget.h). */
-    if (xz_ram_track_load_begin) xz_ram_track_load_begin();
+    if (xz_ram_native_load_begin) xz_ram_native_load_begin();
     uint32_t engine = 0, generation = 0, output_epoch = 0;
     int index = -1, result;
     struct xz126_deck_source source;
@@ -359,7 +397,7 @@ static int load_hook(void *reader, const void *track)
     result = original_load(reader, track);
     if(xz_diary_busy_end)xz_diary_busy_end(3);
     /* The reader is open; the stock player goes on loading the track for a few seconds. Keep the window open. */
-    if (xz_ram_track_load_begin) xz_ram_track_load_begin();
+    if (xz_ram_native_load_opened) xz_ram_native_load_opened();
     if (index >= 0) {
         if (result) set_state(&decks[index], generation, XZ_AUDIO_WAITING_TRACK, 0);
         else if (!xz126_deck_source_read(read_worker, NULL, engine, (unsigned)index, &source) &&
@@ -454,21 +492,49 @@ static int ring_covers(struct ring_state r, struct xz126_source_extent span,
 /* Slot of position 0 under the base the reads use. */
 static uint32_t ring_shift(struct ring_state r)
 {
-    int64_t shift = ((int64_t)r.base_index - r.base_position) % PCM_RING_SLOTS;
-    return (uint32_t)(shift < 0 ? shift + PCM_RING_SLOTS : shift);
+    /* In 32 bits: a 64-bit remainder is a library call of a hundred instructions, and this runs for every block, which is
+     * every frame while MASTER TEMPO is off. */
+    uint32_t index = r.base_index % PCM_RING_SLOTS, position = r.base_position % PCM_RING_SLOTS;
+    return index >= position ? index - position : index + PCM_RING_SLOTS - position;
 }
 
 /* The window (center, behind, ahead) and the base the reads use describe the same slots. False between
  * a reset and the next prepare(), and for a snapshot torn by a concurrent update. */
 static int ring_consistent(struct ring_state r)
 {
-    return ((uint64_t)r.center + ring_shift(r)) % PCM_RING_SLOTS == r.center_index;
+    uint32_t slot = r.center % PCM_RING_SLOTS + ring_shift(r);
+    return (slot >= PCM_RING_SLOTS ? slot - PCM_RING_SLOTS : slot) == r.center_index;
+}
+
+/* ring_consistent, from what it was found to be the last time while the same four words say it. Audio thread. */
+static int ring_consistent_again(struct deck_state *deck, const struct ring_state *r)
+{
+    if (!((deck->steady[0] ^ r->center) | (deck->steady[1] ^ r->center_index) | (deck->steady[2] ^ r->base_position) | (deck->steady[3] ^ r->base_index)))
+        return deck->steady[4] != 0;
+    deck->steady[0] = r->center; deck->steady[1] = r->center_index; deck->steady[2] = r->base_position; deck->steady[3] = r->base_index;
+    return (deck->steady[4] = (uint32_t)ring_consistent(*r)) != 0;
 }
 
 static int same_ring(struct ring_state a, struct ring_state b)
 {
     return a.center == b.center && a.behind == b.behind && a.ahead == b.ahead &&
            a.impl == b.impl && a.loaded == b.loaded && a.ready == b.ready;
+}
+/* A second look at the ring sees the very same as the first: what was found out from the first holds for the second. */
+static int ring_unmoved(uint32_t reader, const struct ring_state *r)
+{
+    return !((native_word(reader + 0x6c) ^ r->center) | (native_word(reader + 0x88) ^ r->behind) | (native_word(reader + 0x84) ^ r->ahead) |
+             (native_word(reader + 4) ^ r->impl) | (native_word(reader + 0x74) ^ r->center_index) | (native_word(reader + 0x70) ^ r->base_position) |
+             (native_word(reader + 0x78) ^ r->base_index) | (native_word(reader + PCM_MISS) ^ r->miss) |
+             (__atomic_load_n((const unsigned char *)(uintptr_t)(reader + 0x9c), __ATOMIC_RELAXED) ^ r->loaded) |
+             (__atomic_load_n((const unsigned char *)(uintptr_t)(reader + 0x69), __ATOMIC_RELAXED) ^ r->ready));
+}
+static int same_levels(const float a[4], const float b[4])
+{
+    uint32_t x[4], y[4];
+    memcpy(x, a, sizeof x);
+    memcpy(y, b, sizeof y);
+    return !((x[0] ^ y[0]) | (x[1] ^ y[1]) | (x[2] ^ y[2]) | (x[3] ^ y[3]));
 }
 
 static int cue_covers(const struct cue_state *c, unsigned k, struct xz126_source_extent span)
@@ -514,12 +580,204 @@ static struct xz_stem_levels get_levels(const struct deck_state *deck)
     return levels;
 }
 
-static uint32_t stream_hook(void *self, int32_t position, void *buffer, uint32_t frames)
+/* One native read, and what was known of it before it was made. */
+struct stream_read {
+    struct deck_state *deck;
+    struct publication *p;
+    uint32_t gen, reader;
+    const struct ring_state *before;
+    const struct cue_state *cue_before; /* NULL: the ring covered the span */
+    struct xz126_source_extent span;
+    int covered;                        /* by the ring, and it described its own slots */
+    void *self;
+    int32_t position;
+    void *buffer;
+    uint32_t frames, result;
+    uint64_t native_started, native_finished;
+};
+/* The block the native read left, mixed when it is the track's audio. */
+static __attribute__((noinline)) void stream_settle(const struct stream_read *r)
+{
+    struct deck_state *deck = r->deck;
+    struct publication *p = r->p;
+    const uint32_t gen = r->gen, reader = r->reader, frames = r->frames, result = r->result;
+    const struct ring_state before = *r->before;
+    const struct xz126_source_extent span = r->span;
+    void *self = r->self, *buffer = r->buffer;
+    const int32_t position = r->position;
+    const uint64_t native_started = r->native_started, native_finished = r->native_finished;
+    struct ring_state after;
+    struct cue_state cue_after;
+    const struct ring_state *seen = r->before; /* as it is after the read */
+    enum source_proof proof = PROOF_RING;
+    if (!r->covered || !ring_unmoved(reader, r->before)) {
+        after = ring_read(reader);
+        seen = &after;
+        if (r->cue_before) cue_read(reader, &cue_after);
+        proof = prove_source(before, after, r->cue_before, r->cue_before ? &cue_after : NULL, span, p->reader_impl);
+    }
+    int current = __atomic_load_n(&running, __ATOMIC_ACQUIRE) &&
+        __atomic_load_n(&enabled, __ATOMIC_ACQUIRE) &&
+        gen == __atomic_load_n(&deck->generation, __ATOMIC_SEQ_CST);
+    if (current && proof <= PROOF_CUE) {
+        if (proof == PROOF_RING_MOVED) __atomic_fetch_add(&deck->moved, 1, __ATOMIC_RELAXED);
+        else if (proof == PROOF_CUE) __atomic_fetch_add(&deck->cue, 1, __ATOMIC_RELAXED);
+        uint32_t work=__atomic_load_n(&deck->source_work,__ATOMIC_ACQUIRE);
+        struct xz_stem_levels levels = get_levels(deck);
+        float values[4] = {levels.drums, levels.harmonics, levels.vocals, 1};
+        uint32_t bass_bits=__atomic_load_n(&deck->levels[3],__ATOMIC_RELAXED);
+        memcpy(values+3,&bass_bits,4);
+        float applied_values[4] = {values[0], values[1], values[2], values[3]};
+        if (p->prepared) {
+            int is_paused = __atomic_load_n(&deck->paused, __ATOMIC_ACQUIRE);
+            int snap_slew = is_paused || (__atomic_load_n(&deck->was_paused, __ATOMIC_RELAXED) &&
+                                          __atomic_exchange_n(&deck->was_paused, 0, __ATOMIC_ACQ_REL));
+            if (deck->slew_gen != gen || snap_slew || span.frames >= 128u || same_levels(deck->slew_levels, values)) {
+                memcpy(deck->slew_levels, values, sizeof(deck->slew_levels));
+                deck->slew_gen = gen;
+            } else {
+                float step = (float)span.frames / 128.0f;
+                for (unsigned r = 0; r < 4; ++r) {
+                    float diff = values[r] - deck->slew_levels[r];
+                    deck->slew_levels[r] = diff > step ? deck->slew_levels[r] + step :
+                                           (diff < -step ? deck->slew_levels[r] - step : values[r]);
+                }
+            }
+            memcpy(applied_values, deck->slew_levels, sizeof(applied_values));
+        }
+        struct xz_audio_trace_context trace;
+        if(native_started)trace=(struct xz_audio_trace_context){.epoch=gen,.rate=p->reader_frames?deck->output_rate:0,.frames=(uint32_t)span.frames,
+            .position=(int32_t)span.source_position,.result=(int32_t)result,.flags=0x10000u|((uint32_t)proof<<20)|(p->prepared?1u:0u),
+            .duration_us=(uint32_t)(native_finished-native_started),.levels={levels.drums,levels.harmonics,levels.vocals},
+            .owner=reader,.manager=__atomic_load_n(&deck->output_manager,__ATOMIC_RELAXED)};
+        if(native_started){
+            if(p->prepared)xz_oc_stream_trace_state(p->prepared,trace.prepared);
+            xz_audio_trace_record((unsigned)(deck-decks),XZ_TRACE_DECODE,(float*)buffer+span.skip*2,&trace);
+        }
+        if(p->prepared){
+            uint32_t object=(uint32_t)(uintptr_t)self;
+            int32_t loop_in=(int32_t)native_word(object+0x14),loop_out=(int32_t)native_word(object+0x18);
+            int looping=__atomic_load_n((const unsigned char *)(uintptr_t)(object+0x10),__ATOMIC_RELAXED);
+            xz_oc_stream_loop_start(p->prepared,looping&&loop_in>=0&&loop_out>loop_in&&(uint32_t)loop_out<=p->reader_frames?loop_in:-1);
+        }
+        size_t changed_frames = p->prepared ?
+            xz_oc_stream_mix4_trace(p->prepared, (float *)buffer + span.skip * 2, span.frames, span.source_position, applied_values,native_started?trace.mix:NULL) :
+            xz_stem_mix((float *)buffer + span.skip * 2,
+                span.frames, span.source_position, &p->decoded.pcm, levels);
+        if(native_started){
+            trace.duration_us=(uint32_t)(xz_audio_trace_time()-native_finished);trace.total_us=(uint32_t)(xz_audio_trace_time()-native_started);trace.aux0=(uint32_t)changed_frames;
+            if(p->prepared)xz_oc_stream_trace_state(p->prepared,trace.prepared);
+            xz_audio_trace_record((unsigned)(deck-decks),XZ_TRACE_STEMS,(float*)buffer+span.skip*2,&trace);
+        }
+        if (changed_frames) __atomic_fetch_add(&deck->mixed, 1, __ATOMIC_RELAXED);
+        if(values[0]==1&&values[1]==1&&values[2]==1&&values[3]==1&&
+           (!p->prepared||(same_levels(applied_values,values)&&xz_oc_stream_neutral(p->prepared)))&&
+           gen==__atomic_load_n(&deck->generation,__ATOMIC_SEQ_CST)){
+            uint32_t quiet=work&~1u;
+            __atomic_compare_exchange_n(&deck->source_work,&work,quiet,0,__ATOMIC_RELEASE,__ATOMIC_RELAXED);
+        }
+    } else {
+        __atomic_fetch_add(&deck->skipped, 1, __ATOMIC_RELAXED);
+        __atomic_fetch_add(!current ? &deck->identity : proof == PROOF_MISS ? &deck->miss : &deck->unproven,
+                           1, __ATOMIC_RELAXED);
+        /* Left as stock, but with every stem at one level the stems add nothing to the deck's own audio: that
+           level may go on any audio, silence too. The first blocks after PLAY from a position set while paused
+           (a seek, not CUE) are not proven (unit, r202: 15 blocks, 2.7 ms of the full mix at -42 dBFS with
+           every stem at 0). With the stems at different levels, the lowest is the share of the block that no stem
+           exceeds: a muted stem is not heard through it. */
+        if (current && p->prepared) {
+            struct xz_stem_levels levels = get_levels(deck);
+            uint32_t bass_bits = __atomic_load_n(&deck->levels[3], __ATOMIC_RELAXED);
+            float bass; memcpy(&bass, &bass_bits, 4);
+            const float values[4] = {levels.drums, levels.harmonics, levels.vocals, bass};
+            float level = levels.drums;
+            size_t unproven_applied = 0;
+            if (level != 1 && level >= 0 && level <= 1 && levels.harmonics == level && levels.vocals == level &&
+                (xz_oc_stream_stem_count(p->prepared) < 4 || bass == level)) {
+                float *pcm = (float *)buffer + span.skip * 2;
+                for (uint32_t k = 0; k < span.frames * 2; ++k) pcm[k] *= level;
+                unproven_applied = span.frames;
+            } else {
+                unproven_applied = xz_oc_stream_unproven(p->prepared, (float *)buffer + span.skip * 2,
+                                                         span.frames, span.source_position, values);
+            }
+            if (unproven_applied || __atomic_load_n(&deck->paused, __ATOMIC_ACQUIRE) ||
+                __atomic_load_n(&deck->was_paused, __ATOMIC_ACQUIRE)) {
+                memcpy(deck->slew_levels, values, sizeof(deck->slew_levels));
+                deck->slew_gen = gen;
+            }
+        }
+        if(native_started){
+            struct xz_audio_trace_context trace={.epoch=gen,.frames=frames,.position=position,.result=(int32_t)result,
+                .flags=0x1000u|(!same_ring(before,*seen)?0x2000u:0u)|(!ring_covers(*seen,span,p->reader_impl)?0x4000u:0u)|
+                    ((uint32_t)proof<<20)|(current?0u:0x800000u),
+                .duration_us=(uint32_t)(native_finished-native_started),.owner=reader,
+                .aux0=seen->center,.aux1=(seen->loaded<<1)|seen->ready};
+            xz_audio_trace_record((unsigned)(deck-decks),XZ_TRACE_DECODE,NULL,&trace);
+        }
+    }
+}
+/* The common block, short and by itself: with MASTER TEMPO off the stock asks for every frame alone, of a deck that stands
+ * too. A deck with the levels it has, from a ring that covers the block and stays as it is during the read. Everything is asked that
+ * stream_any asks, in its order; what is not so is left to it (0: nothing was read yet), or after the read to
+ * stream_settle. */
+#define SHORT_FRAMES 128u
+static int stream_short(void *self, int32_t position, void *buffer, uint32_t frames, uint32_t *result)
+{
+    if (!self || !buffer || !frames || frames >= SHORT_FRAMES || position < 0 || xz_audio_trace_enabled() ||
+        !__atomic_load_n(&running, __ATOMIC_ACQUIRE) || !__atomic_load_n(&enabled, __ATOMIC_ACQUIRE) ||
+        !((__atomic_load_n(&decks[0].source_work, __ATOMIC_ACQUIRE) | __atomic_load_n(&decks[1].source_work, __ATOMIC_ACQUIRE)) & 1u)) return 0;
+    const uint32_t reader = native_word((uint32_t)(uintptr_t)self + 4);
+    struct deck_state *deck = reader == __atomic_load_n(&decks[0].known_reader, __ATOMIC_ACQUIRE) ? &decks[0] :
+                              reader == __atomic_load_n(&decks[1].known_reader, __ATOMIC_ACQUIRE) ? &decks[1] : NULL;
+    if (!deck) return 0;
+    uint32_t work = __atomic_load_n(&deck->source_work, __ATOMIC_ACQUIRE);
+    if (!(work & 1u)) return 0;
+    struct publication *p = acquire(deck);
+    if (!p) return 0;
+    const uint32_t gen = __atomic_load_n(&deck->generation, __ATOMIC_SEQ_CST);
+    struct ring_state before;
+    if (!p->prepared || p->reader != reader || p->generation != gen || native_word(reader) != PCM_READER_VPTR ||
+        (uint32_t)position >= p->reader_frames || frames > p->reader_frames - (uint32_t)position) { release(deck); return 0; }
+    const struct xz126_source_extent span = {.source_position = (uint32_t)position, .frames = frames};
+    before = ring_read(reader);
+    if (!ring_covers(before, span, p->reader_impl) || !ring_consistent_again(deck, &before)) { release(deck); return 0; }
+    *result = original_stream(self, position, buffer, frames);
+    uint32_t level[4], slew[4];
+    float values[4];
+    for (unsigned r = 0; r < 4; ++r) level[r] = __atomic_load_n(&deck->levels[r], __ATOMIC_RELAXED);
+    memcpy(slew, deck->slew_levels, sizeof slew);
+    if (!((level[0] ^ slew[0]) | (level[1] ^ slew[1]) | (level[2] ^ slew[2]) | (level[3] ^ slew[3])) && deck->slew_gen == gen &&
+        (!__atomic_load_n(&deck->was_paused, __ATOMIC_RELAXED) || __atomic_load_n(&deck->paused, __ATOMIC_ACQUIRE)) &&
+        ring_unmoved(reader, &before) && __atomic_load_n(&running, __ATOMIC_ACQUIRE) && __atomic_load_n(&enabled, __ATOMIC_ACQUIRE) &&
+        gen == __atomic_load_n(&deck->generation, __ATOMIC_SEQ_CST)) {
+        const uint32_t object = (uint32_t)(uintptr_t)self;
+        const int32_t loop_in = (int32_t)native_word(object + 0x14), loop_out = (int32_t)native_word(object + 0x18);
+        const int looping = __atomic_load_n((const unsigned char *)(uintptr_t)(object + 0x10), __ATOMIC_RELAXED);
+        xz_oc_stream_loop_start(p->prepared, looping && loop_in >= 0 && loop_out > loop_in && (uint32_t)loop_out <= p->reader_frames ? loop_in : -1);
+        memcpy(values, level, sizeof values);
+        /* Below 0 nothing was done, and stream_settle does it. */
+        const int mixed = xz_oc_stream_mix_again(p->prepared, buffer, frames, position, values);
+        if (mixed >= 0) {
+            const uint32_t one = UINT32_C(0x3f800000);
+            if (mixed) __atomic_fetch_add(&deck->mixed, 1, __ATOMIC_RELAXED);
+            else if (level[0] == one && level[1] == one && level[2] == one && level[3] == one && xz_oc_stream_neutral(p->prepared))
+                __atomic_compare_exchange_n(&deck->source_work, &work, work & ~1u, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED); /* stream_settle's last lines */
+            release(deck);
+            return 1;
+        }
+    }
+    stream_settle(&(struct stream_read){deck, p, gen, reader, &before, NULL, span, 1, self, position, buffer, frames, *result, 0, 0});
+    release(deck);
+    return 1;
+}
+
+static uint32_t stream_any(void *self, int32_t position, void *buffer, uint32_t frames)
 {
     struct publication *p = NULL;
     struct deck_state *deck = NULL;
-    struct ring_state before = {0}, after;
-    struct cue_state cue_before, cue_after;
+    struct ring_state before = {0};
+    struct cue_state cue_before;
     int cue_taken = 0;
     struct xz126_source_extent span = {0};
     uint32_t reader = 0, gen = 0, result;
@@ -565,7 +823,8 @@ static uint32_t stream_hook(void *self, int32_t position, void *buffer, uint32_t
     }
     /* The cue buffers matter only while the ring does not cover the span: after a jump outside it, the
        stock plays the cue buffer while the decoder refills the ring. */
-    if (p && deck && !(ring_covers(before, span, p->reader_impl) && ring_consistent(before))) {
+    const int covered = p && deck && ring_covers(before, span, p->reader_impl) && ring_consistent(before);
+    if (p && deck && !covered) {
         cue_read(reader, &cue_before);
         cue_taken = 1;
     }
@@ -573,79 +832,8 @@ static uint32_t stream_hook(void *self, int32_t position, void *buffer, uint32_t
     result = original_stream(self, position, buffer, frames);
     uint64_t native_finished=native_started?xz_audio_trace_time():0;
     if (p && deck) {
-        after = ring_read(reader);
-        if (cue_taken) cue_read(reader, &cue_after);
-        enum source_proof proof = prove_source(before, after, cue_taken ? &cue_before : NULL,
-                                               cue_taken ? &cue_after : NULL, span, p->reader_impl);
-        int current = __atomic_load_n(&running, __ATOMIC_ACQUIRE) &&
-            __atomic_load_n(&enabled, __ATOMIC_ACQUIRE) &&
-            gen == __atomic_load_n(&deck->generation, __ATOMIC_SEQ_CST);
-        if (current && proof <= PROOF_CUE) {
-            if (proof == PROOF_RING_MOVED) __atomic_fetch_add(&deck->moved, 1, __ATOMIC_RELAXED);
-            else if (proof == PROOF_CUE) __atomic_fetch_add(&deck->cue, 1, __ATOMIC_RELAXED);
-            uint32_t work=__atomic_load_n(&deck->source_work,__ATOMIC_ACQUIRE);
-            struct xz_stem_levels levels = get_levels(deck);
-            float values[4] = {levels.drums, levels.harmonics, levels.vocals, 1};
-            uint32_t bass_bits=__atomic_load_n(&deck->levels[3],__ATOMIC_RELAXED);
-            memcpy(values+3,&bass_bits,4);
-            struct xz_audio_trace_context trace={.epoch=gen,.rate=p->reader_frames?deck->output_rate:0,.frames=(uint32_t)span.frames,
-                .position=(int32_t)span.source_position,.result=(int32_t)result,.flags=0x10000u|((uint32_t)proof<<20)|(p->prepared?1u:0u),
-                .duration_us=(uint32_t)(native_finished-native_started),.levels={levels.drums,levels.harmonics,levels.vocals},
-                .owner=reader,.manager=__atomic_load_n(&deck->output_manager,__ATOMIC_RELAXED)};
-            if(native_started){
-                if(p->prepared)xz_oc_stream_trace_state(p->prepared,trace.prepared);
-                xz_audio_trace_record((unsigned)(deck-decks),XZ_TRACE_DECODE,(float*)buffer+span.skip*2,&trace);
-            }
-            if(p->prepared){
-                uint32_t object=(uint32_t)(uintptr_t)self;
-                int32_t loop_in=(int32_t)native_word(object+0x14),loop_out=(int32_t)native_word(object+0x18);
-                int looping=__atomic_load_n((const unsigned char *)(uintptr_t)(object+0x10),__ATOMIC_RELAXED);
-                xz_oc_stream_loop_start(p->prepared,looping&&loop_in>=0&&loop_out>loop_in&&(uint32_t)loop_out<=p->reader_frames?loop_in:-1);
-            }
-            size_t changed_frames = p->prepared ?
-                xz_oc_stream_mix4_trace(p->prepared, (float *)buffer + span.skip * 2, span.frames, span.source_position, values,native_started?trace.mix:NULL) :
-                xz_stem_mix((float *)buffer + span.skip * 2,
-                    span.frames, span.source_position, &p->decoded.pcm, levels);
-            if(native_started){
-                trace.duration_us=(uint32_t)(xz_audio_trace_time()-native_finished);trace.total_us=(uint32_t)(xz_audio_trace_time()-native_started);trace.aux0=(uint32_t)changed_frames;
-                if(p->prepared)xz_oc_stream_trace_state(p->prepared,trace.prepared);
-                xz_audio_trace_record((unsigned)(deck-decks),XZ_TRACE_STEMS,(float*)buffer+span.skip*2,&trace);
-            }
-            if (changed_frames) __atomic_fetch_add(&deck->mixed, 1, __ATOMIC_RELAXED);
-            if(levels.drums==1&&levels.harmonics==1&&levels.vocals==1&&
-               (!p->prepared||xz_oc_stream_neutral(p->prepared))&&
-               gen==__atomic_load_n(&deck->generation,__ATOMIC_SEQ_CST)){
-                uint32_t quiet=work&~1u;
-                __atomic_compare_exchange_n(&deck->source_work,&work,quiet,0,__ATOMIC_RELEASE,__ATOMIC_RELAXED);
-            }
-        } else {
-            __atomic_fetch_add(&deck->skipped, 1, __ATOMIC_RELAXED);
-            __atomic_fetch_add(!current ? &deck->identity : proof == PROOF_MISS ? &deck->miss : &deck->unproven,
-                               1, __ATOMIC_RELAXED);
-            /* Left as stock, but with every stem at one level the stems add nothing to the deck's own audio: that
-               level may go on any audio, silence too. The first blocks after PLAY from a position set while paused
-               (a seek, not CUE) are not proven (unit, r202: 15 blocks, 2.7 ms of the full mix at -42 dBFS with
-               every stem at 0). */
-            if (current && p->prepared) {
-                struct xz_stem_levels levels = get_levels(deck);
-                uint32_t bass_bits = __atomic_load_n(&deck->levels[3], __ATOMIC_RELAXED);
-                float bass; memcpy(&bass, &bass_bits, 4);
-                float level = levels.drums;
-                if (level != 1 && level >= 0 && level <= 1 && levels.harmonics == level && levels.vocals == level &&
-                    (xz_oc_stream_stem_count(p->prepared) < 4 || bass == level)) {
-                    float *pcm = (float *)buffer + span.skip * 2;
-                    for (uint32_t k = 0; k < span.frames * 2; ++k) pcm[k] *= level;
-                }
-            }
-            if(native_started){
-                struct xz_audio_trace_context trace={.epoch=gen,.frames=frames,.position=position,.result=(int32_t)result,
-                    .flags=0x1000u|(!same_ring(before,after)?0x2000u:0u)|(!ring_covers(after,span,p->reader_impl)?0x4000u:0u)|
-                        ((uint32_t)proof<<20)|(current?0u:0x800000u),
-                    .duration_us=(uint32_t)(native_finished-native_started),.owner=reader,
-                    .aux0=after.center,.aux1=(after.loaded<<1)|after.ready};
-                xz_audio_trace_record((unsigned)(deck-decks),XZ_TRACE_DECODE,NULL,&trace);
-            }
-        }
+        stream_settle(&(struct stream_read){deck, p, gen, reader, &before, cue_taken ? &cue_before : NULL, span, covered, self, position, buffer, frames,
+                                            result, native_started, native_finished});
         if(!borrowed)release(deck);
     } else if(native_started&&self){
         uint32_t candidate=native_word((uint32_t)(uintptr_t)self+4);
@@ -656,6 +844,12 @@ static uint32_t stream_hook(void *self, int32_t position, void *buffer, uint32_t
         }
     }
     return result;
+}
+
+static uint32_t stream_hook(void *self, int32_t position, void *buffer, uint32_t frames)
+{
+    uint32_t result;
+    return stream_short(self, position, buffer, frames, &result) ? result : stream_any(self, position, buffer, frames);
 }
 
 static int is_wav_or_flac(const char *path)
@@ -780,7 +974,7 @@ static void log_preparation_recovery(int index,uint32_t gen,const struct xz_oc_o
 }
 
 /* Metadata-only check (no file reads or hashing): does the stick holding `source` have any prepared stems
- * catalog or folder (OverCue CDJMODS/index.json, AZ STEMS/, RX3_STEMS/)? When none exists, prepare_deck can
+ * catalog or folder (OverCue CDJMODS/index.json, raw XZ_STEMS/index.json, AZ STEMS/, RX3_STEMS/)? When none exists, prepare_deck can
  * skip the USB copy-demand wait and offer live stems immediately once the track load window ends — avoiding
  * a 90 s deadlock behind ram/cache.c's remote_fetch_hold() when another deck is separating. */
 static int has_prepared_stems_root(const char *source)
@@ -794,6 +988,8 @@ static int has_prepared_stems_root(const char *source)
     if (!contents) return 0;
     *contents = 0;
     if (snprintf(path, sizeof(path), "%s/CDJMODS/index.json", root) < (int)sizeof(path) &&
+        stat(path, &st) == 0 && S_ISREG(st.st_mode)) return 1;
+    if (snprintf(path, sizeof(path), "%s/XZ_STEMS/index.json", root) < (int)sizeof(path) &&
         stat(path, &st) == 0 && S_ISREG(st.st_mode)) return 1;
     if (snprintf(path, sizeof(path), "%s/STEMS", root) < (int)sizeof(path) &&
         stat(path, &st) == 0 && S_ISDIR(st.st_mode)) return 1;
@@ -847,29 +1043,51 @@ static void prepare_deck(int index, struct xz126_deck_source source, uint32_t ge
         set_state(deck, gen, XZ_AUDIO_SOURCE_UNSUPPORTED, 0); return;
     }
     if (has_prepared_stems_root(source.path)) {
-        /* Prepared stems on USB still stand back behind active original-file RAM copies. */
-        if (!wait_usb_copy_busy(&context)) return;
+        /* A set the catalog names by this path opens in a few hundred KB (four page tables): the RAM copies of the
+         * decks' own files, tens of MB each, leave the stick to it, as they do while the stream then builds its
+         * first seconds (ram/cache.c). Waiting for them instead cost every deck the copies of both decks first.
+         * Anything else may have to hash the whole track or read an RX3/AZ set, and still stands back behind them. */
+        xz_oc_stems_opening(1);
+        int listed = xz_oc_listed(source.path);
+        if (!listed) {
+            xz_oc_stems_opening(0);
+            /* A copy that stood back for the look goes on within 20 ms (ram/cache.c); until then it does not count
+             * as busy, and this deck would go ahead of it. */
+            struct timespec resumed = {0, 60000000}; nanosleep(&resumed, NULL);
+            if (!wait_usb_copy_busy(&context)) return;
+        }
         p = calloc(1, sizeof(*p));
-        if (!p) { set_state(deck, gen, XZ_AUDIO_DECODE_FAILED, 0); return; }
+        if (!p) { if (listed) xz_oc_stems_opening(0); set_state(deck, gen, XZ_AUDIO_DECODE_FAILED, 0); return; }
         char prepared_error[160]={0};
         struct xz_oc_open_diagnostics diagnostics;
         int stick = stick_of(source.path);
         uint32_t stops = stick ? __atomic_load_n(&stick_stops[stick - 1], __ATOMIC_ACQUIRE) : 0;
         p->prepared = xz_oc_stream_open_retry(source.path, source.reader_rate, prepared_error, sizeof(prepared_error), cancelled, &context, &diagnostics);
+        /* The stream's worker holds the stick itself from here (cue_short) until its first seconds are built. */
+        if (p->prepared && source.file_rate != source.reader_rate) xz_oc_stream_converted(p->prepared);
+        if (p->prepared) xz_oc_stream_track_frames(p->prepared, source.reader_frames);
+        if (listed) xz_oc_stems_opening(0);
         /* Its stick began to go while the stream opened: the stop asked the streams it saw, not this one. */
-        if (p->prepared && stick && __atomic_load_n(&stick_stops[stick - 1], __ATOMIC_ACQUIRE) != stops)
-            xz_oc_stream_source_gone(p->prepared, stick_prefix[stick - 1], stems_answer, (uint32_t)(stick - 1) << 1 | (uint32_t)index);
+        /* Of several stops only the latest one on this very stick counts (a stream takes one request at a time). */
+        for (uint32_t end = stick ? __atomic_load_n(&stick_stops[stick - 1], __ATOMIC_ACQUIRE) : 0; p->prepared && end != stops; ) {
+            const char *asked = __atomic_load_n(&stick_asked[stick - 1][--end % STOPS_KEPT], __ATOMIC_RELAXED);
+            if (!xz_usb_on_stick(source.path, asked)) continue;
+            xz_oc_stream_source_gone(p->prepared, asked, stems_answer, (uint32_t)(stick - 1) << 1 | (uint32_t)index);
+            break;
+        }
         if (cancelled(&context)) { free_publication(p); return; }
         log_preparation_recovery(index,gen,&diagnostics,p->prepared!=NULL,&context);
-        if (p->prepared) { xz_oc_stream_track_frames(p->prepared, source.reader_frames); goto publish; }
+        if (p->prepared) goto publish;
         pthread_mutex_lock(&control_mutex);
         if (!cancelled(&context)) snprintf(deck->status.error,sizeof(deck->status.error),"%s",prepared_error[0]?prepared_error:"Prepared stems open failed without diagnostic");
         pthread_mutex_unlock(&control_mutex);
         free(p);
         char declared_stems[4096];
-        if(!xz_oc_bundle(source.path,declared_stems,sizeof(declared_stems))){
+        const struct xz_oc_open_options lookup={cancelled,&context,0,0};
+        if(!xz_oc_bundle_with(source.path,declared_stems,sizeof(declared_stems),&lookup)){
             set_state(deck,gen,XZ_AUDIO_PREPARED_ERROR,0);return;
         }
+        if(cancelled(&context))return;
     }
     if (!is_wav_or_flac(source.path) || source.file_rate != 44100 ||
         source.reader_rate != 44100 || source.file_frames != source.reader_frames) {
@@ -906,15 +1124,17 @@ static void publish_stream(struct deck_state *deck, struct publication *p, const
 {
     struct cancel_context context = {deck, gen};
     struct xz126_deck_source source = *source_in;
+    p->player = source.player;
     p->reader = source.reader;
     p->reader_impl = source.reader_impl;
     p->generation = gen;
+    p->reader_rate = source.reader_rate;
     p->reader_frames = source.reader_frames;
     snprintf(p->path, sizeof p->path, "%s", source.path);
     pthread_mutex_lock(&control_mutex);
     if (!cancelled(&context)) {
         if (p->prepared) {
-            /* The track start is always worth keeping ready; cue and hot cues come through xz_audio_set_anchors. */
+            /* The track start is always worth keeping ready; the worker adds the cues (tell_anchors). */
             const int32_t start = 0;
             xz_oc_stream_anchors(p->prepared, &start, 1);
             xz_oc_stream_engaged(p->prepared, levels_engaged(deck));
@@ -922,7 +1142,7 @@ static void publish_stream(struct deck_state *deck, struct publication *p, const
         __atomic_store_n(&deck->published, p, __ATOMIC_SEQ_CST);
         deck->status.state = p->prepared ? XZ_AUDIO_PREPARED_ALIGNING : XZ_AUDIO_EXPERIMENTAL_READY;
         deck->status.stem_count = p->prepared ? xz_oc_stream_stem_count(p->prepared) : 3;
-        deck->status.pcm_bytes = p->prepared ? 4u * (deck->status.stem_count-1) * XZ_OC_WINDOW_FRAMES * 2u * sizeof(float) : p->decoded.pcm_bytes;
+        deck->status.pcm_bytes = p->prepared ? xz_oc_stream_window_bytes(p->prepared) : p->decoded.pcm_bytes;
         snprintf(deck->status.format_name,sizeof(deck->status.format_name),"%s",p->prepared?xz_oc_stream_format(p->prepared):"STEMD 3");
         deck->status.error[0]=0;
         deck->status.prepared = p->prepared != NULL;
@@ -963,40 +1183,107 @@ static void live_open(int index)
     publish_stream(deck, p, &deck->live_source, gen);
 }
 
-static void *worker_main(void *unused)
+/* Worker, every pass: tells the deck's stem store where the DJ can jump to, so the first seconds there are built before a
+ * jump and not after it. As decks 3 and 4 do it (extra_player.c stem_hint), from stock's own tables: they hold what the
+ * pads play now, whoever set it, on every screen. Guarded reads, about 700 bytes; the stream hears only of changes. */
+static void anchor_add(int32_t frame[XZ_OC_STREAM_ANCHORS], unsigned *n, int64_t at, uint32_t frames)
 {
-    (void)unused;
+    if (at < 0 || at >= frames || *n >= XZ_OC_STREAM_ANCHORS) return;
+    for (unsigned i = 0; i < *n; ++i) if (frame[i] == at) return;
+    frame[(*n)++] = (int32_t)at;
+}
+static void tell_anchors(struct deck_state *deck)
+{
+    struct publication *p = acquire(deck);
+    if (!p) return;
+    struct xz126_deck_cues cues;
+    if (p->prepared && p->generation == __atomic_load_n(&deck->generation, __ATOMIC_SEQ_CST) &&
+        !xz126_deck_cues_read(read_worker, NULL, p->player, p->reader, &cues)) {
+        if (deck->told.generation != p->generation) {
+            memset(&deck->told, 0, sizeof(deck->told));
+            deck->told.generation = p->generation;
+        }
+        int points = xz126_memory_points_read(read_worker, NULL, p->reader_impl, deck->told.memory_at, deck->told.memory_ms, MEMORY_POINTS);
+        if (points >= 0) deck->told.memories = (unsigned)points;
+        int32_t frame[XZ_OC_STREAM_ANCHORS] = {0};
+        unsigned n = 0;
+        anchor_add(frame, &n, cues.cue[0], p->reader_frames);
+        anchor_add(frame, &n, cues.armed, p->reader_frames);
+        for (unsigned i = 1; i < XZ126_CUES; ++i) anchor_add(frame, &n, cues.cue[i], p->reader_frames);
+        anchor_add(frame, &n, 0, p->reader_frames);
+        /* CUE/LOOP CALL: the memory points on either side of the playhead, but for the one it stands on. */
+        const int64_t at = xz_oc_stream_playhead(p->prepared), slack = p->reader_rate / 100;
+        int64_t next = -1, back = -1;
+        for (unsigned i = 0; i < deck->told.memories; ++i) {
+            const int64_t m = (int64_t)((uint64_t)deck->told.memory_ms[i] * p->reader_rate / 1000u);
+            if (m > at + slack && (next < 0 || m < next)) next = m;
+            if (m + slack < at && m > back) back = m;
+        }
+        anchor_add(frame, &n, next, p->reader_frames);
+        anchor_add(frame, &n, back, p->reader_frames);
+        /* The generation again: a load may have begun, and the tables may be the next track's. */
+        if ((n != deck->told.count || memcmp(frame, deck->told.frame, sizeof(frame))) &&
+            p->generation == __atomic_load_n(&deck->generation, __ATOMIC_SEQ_CST)) {
+            memcpy(deck->told.frame, frame, sizeof(frame));
+            deck->told.count = n;
+            xz_oc_stream_anchors(p->prepared, frame, n);
+        }
+    }
+    release(deck);
+}
+
+/* Worker, every pass: whether the deck stands, and where. MODERN says it at every refresh (shell_runtime.c); on the CLASSIC
+ * screen nobody did, so a deck moved while it stood had its stems built where it had been, and a mute pressed meanwhile
+ * was not in force at PLAY where its part was missing. Decks 3 and 4 say it themselves (extra_stems.c hint). */
+static void tell_place(struct deck_state *deck)
+{
+    int playing;
+    int32_t frame;
+    uint32_t player = 0;
+    struct publication *p = acquire(deck);
+    if (!p) return;
+    if (p->prepared && p->generation == __atomic_load_n(&deck->generation, __ATOMIC_SEQ_CST)) player = p->player;
+    release(deck);
+    if (!player || xz126_deck_place_read(read_worker, NULL, player, &playing, &frame)) return;
+    xz_audio_hint_paused((int)(deck - decks), !playing);
+    if (!playing) xz_audio_hint_position((int)(deck - decks), frame);
+}
+
+static void *worker_main(void *own)
+{
+    struct deck_state *deck = own;
+    int index = (int)(deck - decks);
     if (xz_oc_worker_schedule()) {
         xz_log("stems: background CPU assignment unavailable; native playback retained");
-        for (int i=0;i<DECKS;i++) set_state(&decks[i],decks[i].generation,XZ_AUDIO_HOOK_FAILED,0);
+        set_state(deck,deck->generation,XZ_AUDIO_HOOK_FAILED,0);
         return NULL;
     }
-    xz_log("stems: background workers use CPUs 0 and 2; native audio affinity unchanged");
+    if (!index) xz_log("stems: background workers use CPUs 0 and 2; native audio affinity unchanged");
     while (__atomic_load_n(&running, __ATOMIC_ACQUIRE)) {
         struct xz126_deck_source source;
         uint32_t gen = 0;
-        int index = -1, kind = 0, i;
         pthread_mutex_lock(&control_mutex);
-        for (i = 0; i < DECKS; ++i) if (decks[i].pending_kind) {
-            index = i; kind = decks[i].pending_kind;
-            source = decks[i].pending; gen = decks[i].pending_generation;
-            decks[i].pending_kind = 0; break;
-        }
-        int draining = 0;
-        for (i = 0; i < DECKS; ++i) draining |= decks[i].draining != NULL;
-        if (index < 0 && __atomic_load_n(&running, __ATOMIC_ACQUIRE))
-            xz_wake_wait_locked(&changed, &control_mutex, draining ? 10 : 1000);
+        int kind = deck->pending_kind;
+        if (kind) {
+            source = deck->pending; gen = deck->pending_generation;
+            deck->pending_kind = 0;
+        } else if (__atomic_load_n(&running, __ATOMIC_ACQUIRE))
+            xz_wake_wait_locked(&changed, &control_mutex, deck->draining ? 10 :
+                                __atomic_load_n(&deck->published, __ATOMIC_SEQ_CST) ? WATCH_MS : 1000);
         pthread_mutex_unlock(&control_mutex);
-        if (index >= 0) {
+        if (kind) {
             live_forget(index, gen);
-            retire(&decks[index]);
+            retire(deck);
             if (kind == 1) prepare_deck(index, source, gen);
         }
-        for (i = 0; i < DECKS; ++i) live_open(i);
-        for (i = 0; i < DECKS; ++i) if (decks[i].draining) drain(&decks[i], 0);
+        live_open(index);
+        tell_place(deck);
+        tell_anchors(deck);
+        if (deck->draining) drain(deck, 0);
     }
     /* Stopping: wait for the readers as long as it takes, a second at a time, so the log says why. */
-    for (int i = 0; i < DECKS; ++i) { retire(&decks[i]); while (drain(&decks[i], 1000)) {} }
+    retire(deck);
+    while (drain(deck, 1000)) {}
     return NULL;
 }
 
@@ -1021,26 +1308,6 @@ int xz_audio_set_levels4_for_generation(int deck,uint32_t generation,const float
     int current=generation==__atomic_load_n(&decks[deck].generation,__ATOMIC_SEQ_CST);
     if(current){store_levels(&decks[deck],values);publish_engaged(&decks[deck]);}
     pthread_mutex_unlock(&control_mutex);return current?0:-1;
-}
-int xz_audio_set_anchors(int deck,uint32_t generation,const uint32_t *ms,unsigned count){
-    if(deck<0||deck>=DECKS||(count&&!ms))return -1;
-    pthread_mutex_lock(&control_mutex);
-    struct deck_state *d=&decks[deck];
-    int current=generation==__atomic_load_n(&d->generation,__ATOMIC_SEQ_CST);
-    struct publication *p=current?acquire(d):NULL;
-    if(p){
-        if(p->prepared){
-            int32_t frames[XZ_AUDIO_ANCHORS];unsigned n=0;uint32_t rate=d->status.reader_rate;
-            frames[n++]=0;
-            for(unsigned i=0;i<count&&n<XZ_AUDIO_ANCHORS;i++){
-                uint64_t frame=(uint64_t)ms[i]*rate/1000u;
-                if(frame<p->reader_frames)frames[n++]=(int32_t)frame;
-            }
-            xz_oc_stream_anchors(p->prepared,frames,n);
-        }
-        release(d);
-    }
-    pthread_mutex_unlock(&control_mutex);return p?0:-1;
 }
 
 void xz_audio_set_enabled(int on)
@@ -1089,11 +1356,14 @@ int xz_audio_get_status(int index, struct xz_audio_status *out)
     out->identity_blocks = __atomic_load_n(&decks[index].identity, __ATOMIC_RELAXED);
     out->stream_miss_blocks = 0;
     struct publication *p = acquire(&decks[index]);
+    /* The track before this one keeps its stream until the worker takes it off: that is not this track's state. */
+    if (p && p->generation != out->generation) { release(&decks[index]); p = NULL; }
     if (p) {
         if (p->prepared) {
             out->stem_count=xz_oc_stream_stem_count(p->prepared);
             snprintf(out->format_name,sizeof(out->format_name),"%s",xz_oc_stream_format(p->prepared));
             out->retained_stems_bytes=xz_oc_stream_ram_bytes(p->prepared);
+            out->pcm_bytes=xz_oc_stream_window_bytes(p->prepared);
             struct xz_oc_status status;
             xz_oc_stream_status(p->prepared, &status);
             out->state = status.state == XZ_OC_READY ? XZ_AUDIO_EXPERIMENTAL_READY :
@@ -1443,8 +1713,11 @@ int xz_audio_start(void)
         cancel_deck(i, XZ_AUDIO_WAITING_TRACK);
     }
     __atomic_store_n(&running, 1, __ATOMIC_RELEASE);
-    if (XZ_WORKER_CREATE(&worker,worker_main,NULL)) {
+    for (i = 0; i < DECKS && !XZ_WORKER_CREATE(&worker[i],worker_main,&decks[i]); ++i) {}
+    if (i < DECKS) {
         __atomic_store_n(&running, 0, __ATOMIC_RELEASE);
+        xz_wake_set(&changed);
+        while (i) pthread_join(worker[--i], NULL);
         pthread_mutex_unlock(&lifecycle_mutex); return -1;
     }
     worker_created = 1;
@@ -1468,7 +1741,7 @@ void xz_audio_stop(void)
         __atomic_add_fetch(&decks[i].output_epoch, 1, __ATOMIC_ACQ_REL);
         cancel_deck(i, XZ_AUDIO_STOPPED);
     }
-    if (worker_created) { pthread_join(worker, NULL); worker_created = 0; }
+    if (worker_created) { for (int i = 0; i < DECKS; ++i) pthread_join(worker[i], NULL); worker_created = 0; }
     if (wave_worker_created) { pthread_join(wave_worker, NULL); wave_worker_created = 0; __atomic_store_n(&wave_on, 0, __ATOMIC_RELEASE); }
     pthread_mutex_unlock(&lifecycle_mutex);
 }

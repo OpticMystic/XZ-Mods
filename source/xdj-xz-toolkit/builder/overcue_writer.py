@@ -6,7 +6,8 @@ and never replaces another writer's entry. mods/audio/overcue_file.c is the
 acceptance reader, so the manifest carries every field it requires.
 """
 from __future__ import annotations
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import nullcontext
 import copy
 import hashlib
 import json
@@ -19,6 +20,7 @@ import re
 import shutil
 import struct
 import tempfile
+import threading
 import time
 import zlib
 import subprocess
@@ -31,7 +33,9 @@ PAGE_BYTES = 131072
 MAX_PAGES = 4096
 MAX_FRAMES = MAX_PAGES * PAGE_BYTES // 4
 MAX_COMPRESSED = PAGE_BYTES + 4096  # overcue_file.c's compressed page buffer
-MAX_JSON = 4 * 1024 * 1024
+MAX_JSON = 4 * 1024 * 1024  # manifests and role results
+# index.json may grow to what the XDJ-XZ reads (overcue_file.c XZ_OC_DOCUMENT_MAX, shell_analysis.c INDEX_CAP): about
+# 9,000 tracks. OverCue firmware before 0.14.0 on a CDJ-3000 reads 4 MiB; FORMAT.md allows a larger index.
 MAX_INDEX_JSON = 16 * 1024 * 1024
 INDEX_SCHEMA = "overcue-index/1"
 MANIFEST_SCHEMA = "overcue-stems/4"
@@ -48,6 +52,7 @@ SAMPLE_RATES = tuple(sorted(PROFILES))
 DEFAULT_SAMPLE_RATE = 44100
 UNLABELLED_RATE = 96000  # an index entry or manifest without sample_rate
 WRITER = "XZ Mods"
+AAC_SUFFIXES = ("m4a", "mp4", "aac")
 REFUSAL = "OverCue already prepared this track. XZ Mods left it unchanged."
 ID_TAKEN = ("Another OverCue entry already uses this track id from the exported library for a different file. "
             "XZ Mods left it unchanged.")
@@ -62,6 +67,7 @@ WAVEFORM_FILES = tuple(f"stems-{stem}-waveform{suffix}" for stem in WAVEFORM_STE
 WAVEFORM_COLUMNS_PER_SECOND = 150
 WAVEFORM_COLUMN_FRAMES = 96000 // WAVEFORM_COLUMNS_PER_SECOND  # 640 at 96 kHz; 294 at 44.1 kHz
 WAVEFORM_TEMPORARY = ".xz-mods-wave-"
+_INDEX_LOCK = threading.RLock()
 
 
 def requested_rate(request):
@@ -85,6 +91,14 @@ def role_file(role):
 def bundle_name(pcm_sha256):
     """First 16 hex of SHA-256('three-part/1:' + role digests in ROLES order joined by ':')."""
     return hashlib.sha256(("three-part/1:" + ":".join(pcm_sha256[role] for role in ROLES)).encode()).hexdigest()[:16]
+
+
+def flac_bundle_name(codec, pcm_sha256, table_sha256):
+    """First 16 hex of SHA-256('three-part/2:' + codec + ':' + role PCM digests + ':' + role table digests)."""
+    return hashlib.sha256(
+        ("three-part/2:" + codec + ":" + ":".join(pcm_sha256[role] for role in ROLES) + ":" +
+         ":".join(table_sha256[role] for role in ROLES)).encode()
+    ).hexdigest()[:16]
 
 
 def pack_role(raw, target, check=lambda: None):
@@ -116,6 +130,25 @@ def pack_role(raw, target, check=lambda: None):
         output.flush()
         os.fsync(output.fileno())
     return {"sha256": pcm.hexdigest(), "page_table_sha256": hashlib.sha256(header + table).hexdigest()}
+
+
+def _read_flac_table_sha(path, frames, rate):
+    """Check OVPGZ003/004 header and table bounds and return the page-table SHA-256."""
+    path = cache._regular(path)
+    total = frames * 4
+    with path.open("rb") as source:
+        header = source.read(24)
+        if len(header) != 24 or header[:8] not in (b"OVPGZ003", b"OVPGZ004"):
+            raise ValueError(f"{path.name}: invalid FLAC header")
+        if header[:8] != PROFILES[rate]["magic"]:
+            raise ValueError(f"{path.name}: FLAC pages are not at {rate} Hz")
+        page_bytes, count, stored = struct.unpack(">IIQ", header[8:])
+        if page_bytes != PAGE_BYTES or stored != total or not 0 < count <= MAX_PAGES or count != -(-total // PAGE_BYTES):
+            raise ValueError(f"{path.name}: invalid FLAC page geometry")
+        table = source.read(48 * count)
+        if len(table) != 48 * count:
+            raise ValueError(f"{path.name}: truncated table")
+        return hashlib.sha256(header + table).hexdigest()
 
 
 def verify_role(path, pcm_sha256, frames, rate=UNLABELLED_RATE):
@@ -193,10 +226,11 @@ def _parse_json(data, what):
 
 
 def read_index(mods):
-    path = cache._safe_path(mods / "index.json")
-    if not path.exists():
-        return {"schema": INDEX_SCHEMA, "keyed_by": "export.pdb", "tracks": {}, "tracks_onelibrary": {}}, None
-    raw = _read_bytes(path, "CDJMODS/index.json", MAX_INDEX_JSON)
+    with _INDEX_LOCK:
+        path = cache._safe_path(mods / "index.json")
+        if not path.exists():
+            return {"schema": INDEX_SCHEMA, "keyed_by": "export.pdb", "tracks": {}, "tracks_onelibrary": {}}, None
+        raw = _read_bytes(path, "CDJMODS/index.json", MAX_INDEX_JSON)
     index = _parse_json(raw, "CDJMODS/index.json")
     if index.get("schema") != INDEX_SCHEMA:
         raise ValueError("CDJMODS/index.json uses an unknown schema. XZ Mods left it unchanged.")
@@ -268,8 +302,11 @@ def merge(index, track_id, entry, replaceable):
     if not stale and key in index.get(table, {}):
         # Same bundle and path. The entry is current when it also names this file's fingerprint: a retagged file
         # keeps its audio, path and id but not its SHA-256, and the player refuses stems whose entry names the old
-        # one. Only an entry for our own bundle is rewritten; another writer's stays as it is.
-        if index[table][key].get("source_sha256") == entry.get("source_sha256") or not replaceable(entry["bundle"]):
+        # one. An entry of an earlier version that lacks the file's size gets it. Only an entry for our own bundle is
+        # rewritten; another writer's stays as it is.
+        old, size = index[table][key], entry.get("source_size")
+        if ((old.get("source_sha256") == entry.get("source_sha256") and size in (None, old.get("source_size")))
+                or not replaceable(entry["bundle"])):
             return None, False
     _require_replaceable(index, stale, entry["file_path"], replaceable)
     merged = copy.deepcopy(index)
@@ -277,6 +314,52 @@ def merge(index, track_id, entry, replaceable):
         del merged[name][entry_key]
     merged.setdefault(table, {})[key] = entry
     return merged, bool(stale)
+
+
+_SIZELESS = set()  # entries add_source_sizes could not complete, not looked at again for every track of a batch
+
+
+def _unchanged_size(usb_root, stems, entry):
+    """Size of the file an XZ Mods entry was made from, or None when that is not certain without reading it whole:
+    the bundle's manifest names the entry's fingerprint, and the file was not modified after that manifest was written."""
+    bundle, file_path = entry.get("bundle"), entry.get("file_path")
+    if not isinstance(file_path, str) or not file_path.startswith("/Contents/") or not owned_by_xz_mods(stems, bundle):
+        return None
+    try:
+        path = cache._regular(stems / bundle / "overcue-manifest.json")
+        source = _parse_json(_read_bytes(path, "manifest"), "manifest").get("source")
+        track = cache._regular(cache._safe_path(Path(usb_root) / file_path.lstrip("/"))).stat()
+        if (not isinstance(source, dict) or source.get("sha256") != entry["source_sha256"]
+                or track.st_mtime_ns > path.stat().st_mtime_ns):
+            return None
+        return track.st_size or None
+    except (OSError, ValueError):
+        return None
+
+
+def add_source_sizes(usb_root, stems, index, job, skip=None):
+    """Give XZ Mods entries written before source_size existed their size; return how many got one.
+
+    One entry without a size is enough to make the player read a whole track (5-30 s) on every load of a track that has
+    no stems: any entry could name its content. Entries of other writers are never touched.
+    """
+    missing = [entry for name in ("tracks", "tracks_onelibrary") for entry in index.get(name, {}).values()
+               if entry is not skip and entry.get("source_sha256") and "source_size" not in entry]
+    added = 0
+    for number, entry in enumerate(missing):
+        job.check()
+        key = (str(stems), entry.get("bundle"), entry.get("file_path"), entry["source_sha256"])
+        if key in _SIZELESS:
+            continue
+        if number % 100 == 0:
+            job.progress("verify", "Adding track sizes to the stem index", pct=round(100 * number / len(missing), 1))
+        size = _unchanged_size(usb_root, stems, entry)
+        if size is None:
+            _SIZELESS.add(key)
+        else:
+            entry["source_size"] = size
+            added += 1
+    return added
 
 
 def check_writable(usb_root, file_path, track_id):
@@ -352,7 +435,8 @@ def _read_roles(roles_dir):
 
 def _existing_bundle(folder, pcm, frames, source_sha256, rate):
     """Reuse only a bundle whose every page decodes to our PCM and whose manifest the device accepts."""
-    tables = {role: verify_role(folder / role_file(role), pcm[role], frames, rate) for role in ROLES}
+    with ThreadPoolExecutor(max_workers=min(len(ROLES), os.cpu_count() or 1)) as pool:
+        tables = dict(zip(ROLES, pool.map(lambda role: verify_role(folder / role_file(role), pcm[role], frames, rate), ROLES)))
     manifest = _parse_json(_read_bytes(folder / "overcue-manifest.json", "manifest"), "Existing bundle manifest")
     runtime, roles = manifest.get("runtime", {}), manifest.get("roles", {})
     valid = (manifest.get("schema") == PROFILES[rate]["manifest_schema"] and isinstance(runtime, dict) and isinstance(roles, dict)
@@ -494,6 +578,9 @@ def source_record(file_path, source_sha256, source_codec, source=None):
     source = source or {}
     record = {"file_path": file_path, "sha256": source_sha256, "codec": source_codec,
               "sample_rate": int(source.get("sample_rate") or 44100)}
+    if source_codec in AAC_SUFFIXES:
+        # The stems keep the encoder's delay, as all four decks of the player do: nothing is trimmed or padded.
+        record.update(codec="aac", aac={"timeline": "player"})
     mp3 = source.get("mp3")
     if source_codec == "mp3" and isinstance(mp3, dict):
         record["mp3"] = {"lame_tag": bool(mp3.get("lame_tag")), "delay_frames": int(mp3.get("delay_frames", 0)),
@@ -578,30 +665,43 @@ def copy_with_progress(pairs, job, block=1024 * 1024):
 
 
 def publish(usb_root, file_path, track_id, source_sha256, source_codec, roles_dir, separation, version, job, page_python=None,
-            source=None):
-    """``source`` describes the original file's timeline: ``{'sample_rate': int, 'mp3': helper mp3 object or None}``.
+            source=None, commit_lock=None):
+    """``source`` describes the original file: ``{'sample_rate': int, 'mp3': helper mp3 object or None, 'size': int}``.
+    ``size`` is its length in bytes when ``source_sha256`` was taken; without it the index entry has no source_size.
 
     The roles' result.json sets the profile: 44.1 kHz roles (overcue_roles' default) become an OVPGZ004
     ``cdj2000-44k1/1`` bundle, 96 kHz roles the CDJ-3000 profile. 44.1 kHz needs FLAC pages (``page_python``).
     """
     rate = _read_roles(roles_dir)[0]["sample_rate"]
+    guard = commit_lock if commit_lock is not None else nullcontext()
     if page_python is None:
-        return _publish(usb_root, file_path, track_id, source_sha256, source_codec, roles_dir, separation, version, job,
-                        source=source)
+        with guard:
+            return _publish(usb_root, file_path, track_id, source_sha256, source_codec, roles_dir, separation, version, job,
+                            source=source)
     with tempfile.TemporaryDirectory(prefix='xz-flac-pages-') as temporary:
         packed = Path(temporary) / 'pages'
         script = cache._regular(Path(os.environ['XZ_BUILDER_RESOURCES']) / 'inference/overcue_flac_pack.py')
         job.progress('pack', 'Encoding lossless FLAC stem pages')
-        job.run([page_python, '-I', script, '--roles', roles_dir, '--output', packed, '--rate', str(rate)])
-        waves, error = render_waveforms(page_python, ['--roles', roles_dir], Path(temporary) / 'waveforms', job)
-        receipt = _publish(usb_root, file_path, track_id, source_sha256, source_codec, roles_dir,
-                           separation, version, job, packed, waves, source=source)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            pack_future = pool.submit(
+                job.run, [page_python, '-I', script, '--roles', roles_dir, '--output', packed, '--rate', str(rate), '--no-verify']
+            )
+            wave_future = pool.submit(render_waveforms, page_python, ['--roles', roles_dir], Path(temporary) / 'waveforms', job)
+            pack_future.result()
+            waves, error = wave_future.result()
+        with guard:
+            receipt = _publish(usb_root, file_path, track_id, source_sha256, source_codec, roles_dir,
+                               separation, version, job, packed, waves, source=source)
         return {**receipt, 'waveform_error': error} if error else receipt
 
 
 def _publish(usb_root, file_path, track_id, source_sha256, source_codec, roles_dir, separation, version, job,
              packed=None, waves=None, source=None):
     """Pack, verify, and index one track. Returns the receipt fields shared by both entry points."""
+    explicit_no_size = isinstance(source, dict) and "size" in source and source["size"] is None
+    source_size = (source or {}).get("size")
+    if source_size is not None and (type(source_size) is not int or source_size <= 0):
+        raise ValueError("Source size is invalid")
     source = source_record(file_path, source_sha256, source_codec, source)
     result, files = _read_roles(roles_dir)
     frames, headroom, rate = result["frames"], float(result["headroom_gain"]), result["sample_rate"]
@@ -610,10 +710,9 @@ def _publish(usb_root, file_path, track_id, source_sha256, source_codec, roles_d
         raise ValueError(f"{rate} Hz stems need FLAC pages")
     waveforms, waveform_error = _generated_waveforms(waves, frames, rate)
     pcm = {role: result["roles"][role]["sha256"] for role in ROLES}
-    prepared_tables = {role: verify_role(packed / role_file(role), pcm[role], frames, rate) for role in ROLES} if packed else None
+    prepared_tables = {role: _read_flac_table_sha(packed / role_file(role), frames, rate) for role in ROLES} if packed else None
     codec = profile["page_codec"] if packed else 'zlib'
-    bundle = hashlib.sha256(('three-part/2:' + codec + ':' + ':'.join(pcm[role] for role in ROLES) + ':' +
-                            ':'.join(prepared_tables[role] for role in ROLES)).encode()).hexdigest()[:16] if packed else bundle_name(pcm)
+    bundle = flac_bundle_name(codec, pcm, prepared_tables) if packed else bundle_name(pcm)
     mods = cache._safe_path(Path(usb_root) / "CDJMODS")
     mods.mkdir(exist_ok=True)
     stems = cache._safe_path(mods / "stems")
@@ -649,10 +748,19 @@ def _publish(usb_root, file_path, track_id, source_sha256, source_codec, roles_d
                     if any(records[role]["sha256"] != pcm[role] for role in ROLES):
                         raise ValueError("Rendered role changed while packing")
                 tables = {}
-                for number, role in enumerate(ROLES):
-                    job.progress("verify", f"Reading back every stem page: part {number + 1} of {len(ROLES)}",
-                                 pct=round(100 * number / len(ROLES), 1))
-                    tables[role] = verify_role(staging / role_file(role), pcm[role], frames, rate)
+                job.progress("verify", f"Reading back every stem page: part 1 of {len(ROLES)}", pct=0.0)
+                with ThreadPoolExecutor(max_workers=min(len(ROLES), os.cpu_count() or 1)) as pool:
+                    futures = {pool.submit(verify_role, staging / role_file(role), pcm[role], frames, rate): role for role in ROLES}
+                    done_count = 0
+                    for future in as_completed(futures):
+                        role = futures[future]
+                        tables[role] = future.result()
+                        done_count += 1
+                        shown = min(len(ROLES), done_count + 1) if done_count < len(ROLES) else len(ROLES)
+                        job.progress("verify", f"Reading back every stem page: part {shown} of {len(ROLES)}",
+                                     pct=round(100 * done_count / len(ROLES), 1))
+                if prepared_tables and tables != prepared_tables:
+                    raise ValueError("Packed stem table changed while copying")
                 if waveforms:
                     try:
                         _copy_waveforms(waves, staging, waveforms, frames, rate)
@@ -702,38 +810,46 @@ def _publish(usb_root, file_path, track_id, source_sha256, source_codec, roles_d
             key = role.replace("-", "_")
             entry[key + "_sha256"] = pcm[role]
             entry[key + "_page_table_sha256"] = tables[role]
-        entry.update(source_sha256=source_sha256, separation=separation)
+        entry["source_sha256"] = source_sha256
+        if source_size is not None:
+            # The player compares a loaded file's size with these before it hashes the file to find stems by content.
+            entry["source_size"] = source_size
+        entry["separation"] = separation
         merged, replaced = merge(index, track_id, entry, is_replaceable)
+        if merged is not None:
+            table, key = index_slot(track_id)
+            skip_entry = merged.get(table, {}).get(key) if explicit_no_size else None
+            add_source_sizes(usb_root, stems, merged, job, skip=skip_entry)
         v2 = cache._safe_path(mods / "index-v2")
         prepared_v2 = overcue_index_v2.prepare(merged if merged is not None else index) if v2.is_dir() else None
-        if merged is not None:
-            job.check()
-            index_path = cache._safe_path(mods / "index.json")
-            current = cache._regular(index_path).read_bytes() if index_path.exists() else None
-            if current != raw_index:
-                raise ValueError("CDJMODS/index.json changed while XZ Mods was working. Try again.")
-            handle, pending = tempfile.mkstemp(prefix=".index.json.", suffix=".tmp", dir=mods)
-            os.close(handle)
-            pending = Path(pending)
-            try:
-                limit = MAX_INDEX_JSON if raw_index and len(raw_index) > MAX_JSON else MAX_JSON
-                _write_json(pending, merged, compact=True, limit=limit)
-                if prepared_v2 is not None:
-                    overcue_index_v2.mark_pending(mods)
-                os.replace(pending, index_path)
-            finally:
-                if pending.exists():
-                    pending.unlink()
-        published, _ = read_index(mods)
-        table, key = index_slot(track_id)
-        written = published.get(table, {}).get(key, {})
-        if (written.get("bundle") != bundle or conflicts(published, track_id, file_path, bundle)
-                or (merged is not None and written.get("source_sha256") != source_sha256)):
-            raise ValueError("CDJMODS/index.json did not read back as written")
-        if prepared_v2 is not None:
-            overcue_index_v2.mark_pending(mods)
-            overcue_index_v2.publish(mods, prepared_v2)
-        removed = remove_replaced(stems, published, previous)
+        with _INDEX_LOCK:
+            if merged is not None:
+                job.check()
+                index_path = cache._safe_path(mods / "index.json")
+                current = cache._regular(index_path).read_bytes() if index_path.exists() else None
+                if current != raw_index:
+                    raise ValueError("CDJMODS/index.json changed while XZ Mods was working. Try again.")
+                handle, pending = tempfile.mkstemp(prefix=".index.json.", suffix=".tmp", dir=mods)
+                os.close(handle)
+                pending = Path(pending)
+                try:
+                    _write_json(pending, merged, compact=True, limit=MAX_INDEX_JSON)
+                    if prepared_v2 is not None:
+                        overcue_index_v2.mark_pending(mods)
+                    os.replace(pending, index_path)
+                finally:
+                    if pending.exists():
+                        pending.unlink()
+            published, _ = read_index(mods)
+            table, key = index_slot(track_id)
+            written = published.get(table, {}).get(key, {})
+            if (written.get("bundle") != bundle or conflicts(published, track_id, file_path, bundle)
+                    or (merged is not None and written.get("source_sha256") != source_sha256)):
+                raise ValueError("CDJMODS/index.json did not read back as written")
+            if prepared_v2 is not None:
+                overcue_index_v2.mark_pending(mods)
+                overcue_index_v2.publish(mods, prepared_v2)
+            removed = remove_replaced(stems, published, previous)
     receipt = {"bundle": bundle, "frames": frames, "reused": merged is None and not rebuilt,
                "replaced_previous": replaced, "verified": True, "page_codec": codec, "sample_rate": rate,
                "waveforms": has_waveforms(folder, frames, rate)}

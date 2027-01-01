@@ -31,7 +31,9 @@ already put on the USB, and nothing is written.
   once per 15 s. PWV7 is then read from `ANLZ0000.2EX`, taking the entry offset
   from the section's own header length (24 bytes for PWV7, 20 for PWV6).
 - Stems: `xz_oc_bundle()` resolves the bundle folder from `CDJMODS/index.json`
-  without opening or hashing audio.
+  without opening stem audio. A track no entry names by path is hashed only when an
+  entry could still match it by size (`audio/OVERCUE.md`), and the search ends when
+  the deck moves on.
 - Normalization is the 99.5th percentile of low+mid+high, so a few clipped
   transients do not flatten the track. Zoomed out, a column shows its loudest sample.
 
@@ -52,9 +54,11 @@ samples from both the track and its stems, so the two timelines agree.
 
 The XDJ-XZ 1.26 function `ui_PlayMode_Wave_SetUpData` is at `0x1fab28`, guard
 `f04f2de98052a0e1`. It receives deck, screen column, first sample, end sample in
-r0-r3, background mode on the stack and zoom in s0. The wrapper calls stock with
-those arguments, then replaces the upper half of that column while the 536x268
-surface is locked. The stock caller mirrors the upper half, then draws half-beat
+r0-r3, background mode on the stack and zoom in s0. The wrapper draws the upper half of that column
+itself while the 536x268 surface is locked, and calls stock with those arguments
+only where it cannot (no data yet, past the track's end, stock's own mode): stock
+writes those same 52 pixels and nothing else, 1.6 to 1.8 million instructions a
+frame for both decks. The stock caller mirrors the upper half, then draws half-beat
 and cue marks and the playhead.
 
 The adapter is compiled separately with `-mfloat-abi=softfp -mfpu=neon` so its

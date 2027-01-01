@@ -134,6 +134,10 @@ struct xz_ds_outcome xz_deck_select_key(struct xz_deck_select *, const struct xz
 struct xz_ds_outcome xz_deck_select_global_key(struct xz_deck_select *, unsigned channel, uint16_t code,
  unsigned op, uint32_t now_ms);
 void xz_deck_select_load_route(struct xz_deck_select *, int side, enum xz_ds_load_route);
+/* 1 when this key, passed to stock, is Instant Doubles on a side driving DECK 1/2 (manual p.65): SYNC held 1 s, or LOAD's
+   second press, which stock's key input also sends as operation 1. SHIFT + SYNC held stays stock's, and MODERN's shell
+   (shell_owns) times LOAD itself. */
+int xz_deck_select_stock_doubles(const struct xz_ds_outcome *, int on_extra, uint16_t code, unsigned op, int shift, int shell_owns);
 /* A press of a key deck_select has no row for (the browse section's REKORDBOX, BACK, TAG TRACK, ...): it breaks a
    pending SHIFT double press like any other key (manual p.129: SHIFT pressed twice). channel 1/2 is that side,
    anything else (the browse section reports 0) both sides. */

@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "about": "What the raw four-stem sets (raw4.py) add to models.json: bass, from the same model families. Kept apart so an installed separation engine stays valid; the extra weights are fetched the first time four stems are asked for.",
+  "four_stem": {
+    "balanced": {
+      "title": "Balanced, four stems",
+      "passes": [
+        {"model": "melband-roformer-kj-vocals", "sources": ["vocals"]},
+        {"model": "htdemucs-ft-drums", "sources": ["drums"]},
+        {"model": "htdemucs-ft-bass", "sources": ["bass"]}
+      ],
+      "harmonics": "mix-vocals-drums-bass"
+    },
+    "fast": {
+      "title": "Fast, four stems",
+      "passes": [{"model": "htdemucs", "sources": ["vocals", "drums", "bass"]}],
+      "harmonics": "mix-vocals-drums-bass"
+    },
+    "umxhq": {
+      "title": "Light, four stems",
+      "passes": [{"model": "umxhq", "sources": ["vocals", "drums", "bass"]}],
+      "harmonics": "mix-vocals-drums-bass"
+    }
+  },
+  "separators": {
+    "htdemucs-ft-bass": {
+      "title": "Hybrid Transformer Demucs (bass fine-tune)",
+      "family": "htdemucs",
+      "weights": ["d12395a8-e57c48e6.th"],
+      "chunk_frames": 343980,
+      "hop_frames": 171990,
+      "cost": 1,
+      "max_batch": 8,
+      "gpu_reserve_bytes": 1610612736,
+      "gpu_bytes_per_item": 600000000
+    }
+  },
+  "models": {
+    "d12395a8-e57c48e6.th": {
+      "filename": "d12395a8-e57c48e6.th",
+      "url": "https://dl.fbaipublicfiles.com/demucs/hybrid_transformer/d12395a8-e57c48e6.th",
+      "sha256": "e57c48e6b0e38af4f7118d7bd08c49f0a0c0edf7d09143bdd902ea0d237303e6",
+      "bytes": 84141271,
+      "license": "demucs-mit"
+    }
+  }
+}

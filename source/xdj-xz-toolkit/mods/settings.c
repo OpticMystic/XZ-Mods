@@ -1,4 +1,7 @@
 /* SPDX-License-Identifier: MIT */
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE
+#endif
 #define _POSIX_C_SOURCE 200809L
 #include "settings.h"
 #include "ui/themes.h"
@@ -52,6 +55,7 @@ static int valid(const struct xz_settings *s) {
 #define FIELDS 64
 #define READOUTS_OPT_IN_FIELD 63
 #define MODERN_COLUMNS_FIELD 56
+#define HIDDEN_PARTS_FIELD 55 /* seven bits: up to three digits */
 #define BAND_COLORS_BLOCK 47
 #define MODERN_DISPLAY_BLOCK 50
 #define BROWSE_PREVIEW_BLOCK 46
@@ -109,7 +113,7 @@ int xz_settings_parse_present(const char *text, struct xz_settings *out, unsigne
             if (!value) return -1;
             value = value*10 + *text++ - '0';
         }
-        if(i==MODERN_COLUMNS_FIELD)for(int digit=2;digit<4&&*text>='0'&&*text<='9';digit++)value=value*10+*text++-'0';
+        if(i==MODERN_COLUMNS_FIELD||i==HIDDEN_PARTS_FIELD)for(int digit=2;digit<(i==HIDDEN_PARTS_FIELD?3:4)&&*text>='0'&&*text<='9';digit++)value=value*10+*text++-'0';
         if (*text++ != '\n') return -1;
         *values[i] = value;
     }
@@ -224,13 +228,15 @@ int xz_settings_save(const char *usb,const struct xz_settings *s) {
     unsigned long mount_id=usb&&!strncmp(usb,"/media/",7)?xz_settings_mount_id(usb):0;
     return xz_settings_save_mount(usb,mount_id,s);
 }
+extern int xz_usb_release_hidden(const char *point, unsigned long id, unsigned long long dev) __attribute__((weak));
 int xz_settings_find_usb(unsigned slot, char out[1024]) {
     if(slot>1||!out)return -1;
     char prefix[32];snprintf(prefix,sizeof(prefix),"/media/usb%u/",slot+1);
     FILE *mounts=setmntent("/proc/mounts","r");if(!mounts)return -1;
-    struct mntent *entry;int best=0;out[0]=0;
-    while((entry=getmntent(mounts))) {
+    struct mntent storage,*entry;char mnt_buf[4096];int best=0;out[0]=0;
+    while((entry=getmntent_r(mounts,&storage,mnt_buf,sizeof(mnt_buf)))!=NULL) {
         if(strncmp(entry->mnt_dir,prefix,strlen(prefix))||strlen(entry->mnt_dir)>=1024)continue;
+        if(xz_usb_release_hidden&&xz_usb_release_hidden(entry->mnt_dir,0,0))continue;
         struct stat st;char path[1060];int score=1;
         snprintf(path,sizeof(path),"%s/PIONEER/rekordbox/export.pdb",entry->mnt_dir);
         if(!lstat(path,&st)&&S_ISREG(st.st_mode))score=2;

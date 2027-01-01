@@ -24,7 +24,7 @@ static int nav_perf_fixture(int code){
  return 0;
 }
 static void nav_perf_shell(const struct xz_shell_action *a){
- if(a->kind==XZ_SHELL_ACT_TOGGLE_STEMS){if(sm.layout_preference>1)sm.four_stems_hidden=!sm.four_stems_hidden;else {for(int i=0;i<XZ_SHELL_STEM_LAYOUTS;i++)if(xz_shell_stem_cycle[i]==sm.stem_layout){sm.stem_layout=xz_shell_stem_cycle[(i+1)%XZ_SHELL_STEM_LAYOUTS];break;}sm.stem_layout_known=1;}}
+ if(a->kind==XZ_SHELL_ACT_TOGGLE_STEMS){if(sm.layout_preference>1){int h=sm.four_stems_hidden,l=sm.four_stems_lanes;sm.four_stems_lanes=!h&&!l;sm.four_stems_hidden=!h&&l;}else {for(int i=0;i<XZ_SHELL_STEM_LAYOUTS;i++)if(xz_shell_stem_cycle[i]==sm.stem_layout){sm.stem_layout=xz_shell_stem_cycle[(i+1)%XZ_SHELL_STEM_LAYOUTS];break;}sm.stem_layout_known=1;}}
  if(a->kind==XZ_SHELL_ACT_ROUTE_RESCAN){um.route.state=sm.route_state=XZ_UI_ROUTE_SCANNING;}
  if(a->kind==XZ_SHELL_ACT_DECK_SELECT){if(a->value)sm.sides_extra|=1u<<a->deck;else sm.sides_extra&=~(1u<<a->deck);}
  if(a->kind==XZ_SHELL_ACT_SET_SETTING&&a->id==XZ_SHELL_SET_TIME_MODE){sm.settings.time_mode=a->value;for(int d=0;d<4;d++)sm.deck[d].time_mode=a->value;}

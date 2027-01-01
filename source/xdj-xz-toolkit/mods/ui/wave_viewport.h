@@ -53,18 +53,18 @@ static inline const char *xz_modern_stems_name(int mode) {
 }
 /* One press of the STEMS button: MODERN's header STEMS, CLASSIC's top-bar STEMS and the REKORDBOX key set to
    STEMS. 2 DECKS view: it steps the stem layout as above (MODERN's six, CLASSIC's five). A 4 DECKS view leaves
-   that layout alone, because the four lanes have no room for the layouts: MODERN shows or hides its four
-   lanes' stem buttons, one press each, remembered apart from the layout (settings.h XZ_HIDE_FOUR_STEMS), and
-   CLASSIC, whose four lanes draw no stem rows at all, only says where they are. */
-enum xz_stems_press { XZ_STEMS_PRESS_STEP, XZ_STEMS_PRESS_SHOW, XZ_STEMS_PRESS_HIDE, XZ_STEMS_PRESS_TWO_ONLY };
-static inline enum xz_stems_press xz_stems_press(int modern,int four_view,int four_hidden) {
+   that layout alone, because the four lanes have no room for the layouts: MODERN steps the place of its stem
+   buttons, one panel below the four waveforms, a row on each deck's waveform, hidden, and the panel again,
+   remembered apart from the layout (settings.h XZ_HIDE_FOUR_STEMS, XZ_FOUR_STEMS_LANES), and CLASSIC, whose four lanes draw no stem rows at all, only says where they are. */
+enum xz_stems_press { XZ_STEMS_PRESS_STEP, XZ_STEMS_PRESS_PANEL, XZ_STEMS_PRESS_LANES, XZ_STEMS_PRESS_HIDE, XZ_STEMS_PRESS_TWO_ONLY };
+static inline enum xz_stems_press xz_stems_press(int modern,int four_view,int four_hidden,int four_lanes) {
  if(!four_view)return XZ_STEMS_PRESS_STEP;
  if(!modern)return XZ_STEMS_PRESS_TWO_ONLY;
- return four_hidden?XZ_STEMS_PRESS_SHOW:XZ_STEMS_PRESS_HIDE;
+ return four_hidden?XZ_STEMS_PRESS_PANEL:four_lanes?XZ_STEMS_PRESS_HIDE:XZ_STEMS_PRESS_LANES;
 }
 /* The notice a press raises; NULL for a layout step, whose marks under STEMS show the layout. */
 static inline const char *xz_stems_press_notice(enum xz_stems_press press) {
- return press==XZ_STEMS_PRESS_SHOW?"STEM BUTTONS SHOWN":press==XZ_STEMS_PRESS_HIDE?"STEM BUTTONS HIDDEN":
+ return press==XZ_STEMS_PRESS_PANEL?"STEM BUTTONS IN ONE PANEL":press==XZ_STEMS_PRESS_LANES?"STEM BUTTONS ON EACH WAVEFORM":press==XZ_STEMS_PRESS_HIDE?"STEM BUTTONS HIDDEN":
   press==XZ_STEMS_PRESS_TWO_ONLY?"STEM BUTTONS SHOW IN 2 DECKS VIEW":NULL;
 }
 /* CLASSIC's top-bar STEMS lamp and marks: the layout on screen, so none while four lanes show. */

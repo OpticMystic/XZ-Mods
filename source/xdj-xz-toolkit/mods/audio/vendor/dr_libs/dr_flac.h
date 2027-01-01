@@ -998,6 +998,19 @@ Return Value
 */
 DRFLAC_API drflac_bool32 drflac_seek_to_pcm_frame(drflac* pFlac, drflac_uint64 pcmFrameIndex);
 
+/*
+XZ local patch: the same for a caller that knows between which bytes of the file the frame starts. Reads nothing before byteLo and little
+after byteHi. When it returns false the bounds were wrong or the stream is damaged: the position is unknown, seek with the function above.
+*/
+DRFLAC_API drflac_bool32 drflac_seek_to_pcm_frame_between(drflac* pFlac, drflac_uint64 pcmFrameIndex, drflac_uint64 byteLo, drflac_uint64 byteHi);
+
+/*
+XZ local patch: for a caller that keeps its own index of the file. Decodes the first frame that starts at or after byteAt, with its
+checksum looked at, and stands at that frame's first sample, which is *pFirstPCMFrame. Reads nothing before byteAt. False: no frame from
+there to the end of the stream, and the decoder is at the stream's first frame.
+*/
+DRFLAC_API drflac_bool32 drflac_seek_to_frame_at_byte(drflac* pFlac, drflac_uint64 byteAt, drflac_uint64* pFirstPCMFrame);
+
 
 
 #ifndef DR_FLAC_NO_STDIO
@@ -5258,7 +5271,7 @@ static drflac_bool32 drflac__read_next_flac_frame_header(drflac_bs* bs, drflac_u
             }
             crc8 = drflac_crc8(crc8, header->blockSizeInPCMFrames, 16);
             if (header->blockSizeInPCMFrames == 0xFFFF) {
-                return DRFLAC_FALSE;    /* Frame is too big. This is the size of the frame minus 1. The STREAMINFO block defines the max block size which is 16-bits. Adding one will make it 17 bits and therefore too big. */
+                continue;    /* XZ local patch: not a frame, look on (was: return DRFLAC_FALSE). Frame is too big. This is the size of the frame minus 1. The STREAMINFO block defines the max block size which is 16-bits. Adding one will make it 17 bits and therefore too big. */
             }
             header->blockSizeInPCMFrames += 1;
         } else {
@@ -5298,11 +5311,6 @@ static drflac_bool32 drflac__read_next_flac_frame_header(drflac_bs* bs, drflac_u
             header->bitsPerSample = streaminfoBitsPerSample;
         }
 
-        if (header->bitsPerSample != streaminfoBitsPerSample) {
-            /* If this subframe has a different bitsPerSample then streaminfo or the first frame, reject it */
-            return DRFLAC_FALSE;
-        }
-
         if (!drflac__read_uint8(bs, 8, &header->crc8)) {
             return DRFLAC_FALSE;
         }
@@ -5312,6 +5320,16 @@ static drflac_bool32 drflac__read_next_flac_frame_header(drflac_bs* bs, drflac_u
             continue;    /* CRC mismatch. Loop back to the top and find the next sync code. */
         }
 #endif
+
+        /*
+        XZ local patch: after the CRC, not before it. A seek's probe starts inside a frame, where bytes that only look like a sync code often
+        give another bitsPerSample. That was reported like the end of the stream: the binary search gave up and the seek decoded the
+        track from its start, or failed.
+        */
+        if (header->bitsPerSample != streaminfoBitsPerSample) {
+            /* If this subframe has a different bitsPerSample then streaminfo or the first frame, reject it */
+            return DRFLAC_FALSE;
+        }
         return DRFLAC_TRUE;
     }
 }
@@ -11780,6 +11798,69 @@ DRFLAC_API drflac_uint64 drflac_read_pcm_frames_f32(drflac* pFlac, drflac_uint64
     return framesRead;
 }
 
+
+/* XZ local patch: see the declaration. */
+DRFLAC_API drflac_bool32 drflac_seek_to_pcm_frame_between(drflac* pFlac, drflac_uint64 pcmFrameIndex, drflac_uint64 byteLo, drflac_uint64 byteHi)
+{
+#if !defined(DR_FLAC_NO_CRC)
+    if (pFlac == NULL || pFlac->firstFLACFramePosInBytes == 0 || pcmFrameIndex >= pFlac->totalPCMFrameCount || byteHi <= byteLo) {
+        return DRFLAC_FALSE;
+    }
+#ifndef DR_FLAC_NO_OGG
+    if (pFlac->container == drflac_container_ogg) {
+        return DRFLAC_FALSE;
+    }
+#endif
+    if (byteLo < pFlac->firstFLACFramePosInBytes) {
+        byteLo = pFlac->firstFLACFramePosInBytes;
+    }
+
+    DRFLAC_ZERO_MEMORY(&pFlac->currentFLACFrame, sizeof(pFlac->currentFLACFrame));
+    if (byteHi > byteLo && drflac__seek_to_byte(&pFlac->bs, byteLo) &&
+        drflac__read_next_flac_frame_header(&pFlac->bs, pFlac->bitsPerSample, &pFlac->currentFLACFrame.header)) {
+        drflac__get_pcm_frame_range_of_current_flac_frame(pFlac, &pFlac->currentPCMFrame, NULL);
+        if (pFlac->currentPCMFrame <= pcmFrameIndex && drflac__seek_to_pcm_frame__binary_search_internal(pFlac, pcmFrameIndex, byteLo, byteHi)) {
+            pFlac->currentPCMFrame = pcmFrameIndex;
+            return DRFLAC_TRUE;
+        }
+    }
+    drflac__seek_to_first_frame(pFlac);
+#else
+    (void)pFlac; (void)pcmFrameIndex; (void)byteLo; (void)byteHi;
+#endif
+    return DRFLAC_FALSE;
+}
+
+/* XZ local patch: see the declaration. */
+DRFLAC_API drflac_bool32 drflac_seek_to_frame_at_byte(drflac* pFlac, drflac_uint64 byteAt, drflac_uint64* pFirstPCMFrame)
+{
+#if !defined(DR_FLAC_NO_CRC)
+    if (pFlac == NULL || pFirstPCMFrame == NULL || pFlac->firstFLACFramePosInBytes == 0) {
+        return DRFLAC_FALSE;
+    }
+#ifndef DR_FLAC_NO_OGG
+    if (pFlac->container == drflac_container_ogg) {
+        return DRFLAC_FALSE;
+    }
+#endif
+    if (byteAt < pFlac->firstFLACFramePosInBytes) {
+        byteAt = pFlac->firstFLACFramePosInBytes;
+    }
+
+    if (drflac__seek_to_byte(&pFlac->bs, byteAt)) {
+        DRFLAC_ZERO_MEMORY(&pFlac->currentFLACFrame, sizeof(pFlac->currentFLACFrame));
+        if (drflac__read_and_decode_next_flac_frame(pFlac)) {
+            drflac__get_pcm_frame_range_of_current_flac_frame(pFlac, &pFlac->currentPCMFrame, NULL);
+            *pFirstPCMFrame = pFlac->currentPCMFrame;
+            return DRFLAC_TRUE;
+        }
+    }
+    drflac__seek_to_first_frame(pFlac);
+#else
+    (void)pFlac; (void)byteAt; (void)pFirstPCMFrame;
+#endif
+    return DRFLAC_FALSE;
+}
 
 DRFLAC_API drflac_bool32 drflac_seek_to_pcm_frame(drflac* pFlac, drflac_uint64 pcmFrameIndex)
 {

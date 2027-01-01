@@ -32,6 +32,8 @@ struct xz_native_wave_pair {
 typedef int (*xz_native_wave_render)(void *context,uint16_t *pixels,
                                     size_t count,size_t stride,int width,int height);
 typedef void (*xz_native_wave_style)(uint16_t *,uint32_t);
+/* Once at start-up, before the first frame: the stem rows' buffer (xz_draw_slots.h). */
+void xz_native_wave_prepare(void);
 int xz_native_wave_scene_valid(const struct xz_native_wave_scene *);
 void xz_native_wave_reset(struct xz_native_wave_pair *);
 /* Call after stock GR lock. The adapter supplies only freshly returned outputs,

@@ -1,5 +1,6 @@
 from contextlib import contextmanager
 import ctypes
+import os
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -142,6 +143,7 @@ class FakeKernel:
         self.GetDriveTypeW=lambda name:drive_type
 
 
+@unittest.skipUnless(os.name == 'nt', 'Windows volume discovery')
 class TargetInfoTests(unittest.TestCase):
     """Any USB drive root takes the loader, whatever its file system. Computer disks and read-only drives do not."""
     def target(self,filesystem,*,drive_type=2,bus=None,read_only=False,folder=False,boot_loader=True):

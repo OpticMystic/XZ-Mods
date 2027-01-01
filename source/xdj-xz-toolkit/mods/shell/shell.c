@@ -251,9 +251,21 @@ static enum xz_shell_time_mode shown_time_mode(const struct xz_shell_model *m, i
  return XZ_SHELL_TIME_REMAIN;
 }
 /* A USB button: that stick's browser at its top level when it is ready, else the picker with that
-   slot shown empty (the view's focus pins the cursor to a slot that is not connected). */
+   slot shown empty (the view's focus pins the cursor to a slot that is not connected). While a hub holds
+   several drives on that port, the key opens SOURCE with their list, and steps through it while it is open. */
 static size_t stick(struct xz_shell *u, const struct xz_shell_model *m, int slot, struct xz_shell_action out[XZ_SHELL_ACTIONS]) {
  size_t n=0;
+ int drives=sh_source_hub_count(m->source,slot-1);
+ if(drives&&available(m,XZ_SHELL_SOURCE)){
+  struct xz_shell_view *v=&u->stack[u->depth-1];
+  if(xz_shell_screen(u)==XZ_SHELL_SOURCE&&v->cursor==slot&&v->scroll>0){
+   v->scroll=v->scroll%drives+1;v->focus=0;
+   return 0;
+  }
+  u->depth=1;close_panels(u);push(u,XZ_SHELL_SOURCE);
+  sh_source_open_hub(u,m,slot-1);
+  return 0;
+ }
  if(device_ready(m,slot)&&(m->capabilities&XZ_SHELL_CAP_SOURCE)&&(m->capabilities&XZ_SHELL_CAP_BROWSE)){
   n=emit(out,n,(struct xz_shell_action){XZ_SHELL_ACT_SET_SOURCE,-1,0,slot});
   u->depth=1;close_panels(u);
@@ -276,22 +288,21 @@ static size_t stick(struct xz_shell *u, const struct xz_shell_model *m, int slot
 static void say(struct xz_shell *u, const struct xz_shell_model *m, const char *text) { u->notice=text;u->notice_at_ms=m->clock_ms; }
 static int list_screen_of(enum xz_shell_screen s) { return s>=XZ_SHELL_BROWSE&&s<=XZ_SHELL_SEARCH; }
 /* TRACK FILTER as stock's (XZ manual p.79): pressed, the filter on or off with the conditions set; held 1 s, the
-   conditions (the FILTER panel), which is also where a press with no condition set goes. Over BROWSE when
-   another screen is up; the stock browser without the capability. */
+   conditions (the FILTER panel), which is also where a press with no condition set goes. While the panel is open
+   the button closes it and leaves the filter as it is, as stock's leaves its conditions screen (UiKey_Filter).
+   Over BROWSE when another screen is up; the stock browser without the capability. */
 static size_t track_filter(struct xz_shell *u, const struct xz_shell_model *m, int hold, struct xz_shell_action out[XZ_SHELL_ACTIONS]) {
  if(!(m->capabilities&XZ_SHELL_CAP_FILTER)||!available(m,XZ_SHELL_BROWSE)){
   say(u,m,"TRACK FILTER OPENS IN THE CLASSIC BROWSER");
   return emit(out,0,(struct xz_shell_action){XZ_SHELL_ACT_HAND_OFF,-1,0,XZ_SHELL_BROWSE});
  }
  if(!list_screen_of(xz_shell_screen(u)))open_screen(u,m,XZ_SHELL_BROWSE);
+ if(u->panel.kind==XZ_SHELL_PANEL_FILTER){close_panels(u);return 0;}
  if(!hold&&xz_shell_filter_conditions(&u->filter)){
   u->filter.off=!u->filter.off;
   return emit(out,0,(struct xz_shell_action){XZ_SHELL_ACT_BROWSE,-1,!u->filter.off,(int)XZ_SHELL_BROWSE_FILTER});
  }
- enum xz_shell_panel_kind was=u->panel.kind;
- close_panels(u);
- if(was!=XZ_SHELL_PANEL_FILTER)u->panel.kind=XZ_SHELL_PANEL_FILTER;
- return 0;
+ return sh_browse_open_filter(u,out,0);
 }
 /* Panels belong to the list screens; the same key closes the panel it opened. MENU on a USB stick's
    BROWSE with the category rail focused is that stick's MY SETTINGS panel. */

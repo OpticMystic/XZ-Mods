@@ -59,10 +59,6 @@ void xz_audio_set_levels(int deck, struct xz_stem_levels levels);
 void xz_audio_set_levels4(int deck, const float levels[4]);
 /* UI controls bind to a source generation; a late command cannot affect the next track. */
 int xz_audio_set_levels4_for_generation(int deck,uint32_t generation,const float levels[4]);
-/* Places the deck's stem store keeps ready besides the playhead, in ms of the track (cue point, hot cues): at most
- * XZ_AUDIO_ANCHORS - 1 of them; the track start is always kept. Control threads only. */
-#define XZ_AUDIO_ANCHORS 11u
-int xz_audio_set_anchors(int deck,uint32_t generation,const uint32_t *ms,unsigned count);
 int xz_audio_get_status(int deck, struct xz_audio_status *out);
 int xz_audio_waveform(int deck, unsigned role, unsigned char *bins, size_t count, float *progress);
 /* The live STEMS waveform of a deck whose stems come live (stem_wave.h), for the screen drawing `path`. 1: a copy of

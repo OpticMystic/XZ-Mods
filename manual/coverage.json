@@ -458,6 +458,16 @@
    "why": "software deck SYNC engage, tempo and beat alignment"
   },
   {
+   "path": "source/xdj-xz-toolkit/mods/shell_runtime_core.c",
+   "chapter": "browse",
+   "why": "TRACK SEARCH over MODERN's list on decks 1 and 2: next, previous, and held with the jog (xz_shrt_ts_*)"
+  },
+  {
+   "path": "source/xdj-xz-toolkit/mods/extra_stems.c",
+   "chapter": "stems",
+   "why": "prepared stems on decks 3 and 4: mutes, levels, BYPASS and what a new track resets"
+  },
+  {
    "path": "source/xdj-xz-toolkit/mods/ui/menu_key.c",
    "chapter": "mods-menu",
    "why": "what MENU does on each screen"
@@ -588,9 +598,19 @@
    "why": "playlists stored on the USB"
   },
   {
+   "path": "source/xdj-xz-toolkit/mods/usb_stock.c",
+   "chapter": "four-decks",
+   "why": "which stick of a hub decks 1 and 2 play from, and what the player takes over after a pull"
+  },
+  {
    "path": "source/xdj-xz-toolkit/mods/shell_artwork.c",
    "chapter": "browse",
    "why": "MODERN album artwork decoding, LRU cache and toggle"
+  },
+  {
+   "path": "source/xdj-xz-toolkit/mods/jog_display.c",
+   "chapter": "four-decks",
+   "why": "what the jog displays show for decks 3 and 4: JOG DISPLAY MODE, the cover, the cue and loop marks, the ring and the PLAY, CUE and LOOP lamps (drawn by the jog hardware, so no figure)"
   },
   {
    "path": "source/xdj-xz-toolkit/mods/sdk/xz_jog_ipc_server.c",
@@ -728,9 +748,29 @@
    "why": "the Windows notification for a report from the XZ"
   },
   {
+   "path": "source/xdj-xz-toolkit/mods/rec_flush.c",
+   "chapter": "extras",
+   "why": "how much of a recording's end a power cut can take (the recording is made safe on the stick every ten seconds), and the notice RECORDING: USB STICK TOO SLOW"
+  },
+  {
+   "path": "source/xdj-xz-toolkit/mods/rec_rescue.c",
+   "chapter": "extras",
+   "why": "a recording cut off by a power cut or a restart is saved as RECOVEREDnn.WAV when REC is pressed again, with a notice"
+  },
+  {
    "path": "source/xdj-xz-toolkit/mods/shell_library.c",
    "chapter": "browse",
    "why": "Device Library Plus: both rekordbox libraries listed once per track, and which decks load a track only in Device Library Plus"
+  },
+  {
+   "path": "source/xdj-xz-toolkit/mods/off_guard.c",
+   "chapter": "troubleshooting",
+   "why": "the unit goes off after its power switch when the player does not finish: the times, the report file on the USB and the file that switches it off"
+  },
+  {
+   "path": "source/xdj-xz-toolkit/mods/drive_watch.h",
+   "chapter": "troubleshooting",
+   "why": "a USB that became read-only: the two notices, when they are said, and what replaces REC ERROR and USB FULL"
   }
  ]
 }

@@ -117,8 +117,13 @@ void xz_deck_view_button_draw(struct xz_canvas c, const struct xz_deck_view_styl
   /* The lane glyph: two or four lanes, decks 3 and 4 grey while they are not ready. */
   int gy=y+(h-12)/2,pitch=12/n;
   for(int i=0;i<n;i++)xz_rect(c,x+6,gy+i*pitch,14,pitch-1,lanes[i]<=2||ready?s->ink:s->off);
-  int tx=x+26;
-  xz_text(c,tx,ty,xz_l10n_authored("DECKS"),1,99,s->dim);tx+=xz_text_width(c,xz_l10n_authored("DECKS"),1,99)+5;
+  int tx=x+26,nw=numbers_width(c,lanes,n),max_label=x+w-15-nw-5-tx;
+  const char *decks_word=xz_l10n_authored("DECKS");
+  if(max_label>0){
+   xz_ui_chrome_fit(c,tx,ty,max_label,decks_word,1,s->dim);
+   int dw=xz_text_width(c,decks_word,1,99);
+   tx+=(dw<max_label?dw:max_label)+5;
+  }
   deck_numbers(c,s,view,ready,lanes,n,tx,ty,fill);
  }
  if(!s->compact)triangle_down(c,x+w-10,y+h/2-1,4,s->ink);

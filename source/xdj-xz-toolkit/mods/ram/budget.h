@@ -29,14 +29,26 @@ void xz_ram_free_sampler(uint64_t (*)(void));
 /* Track loads come first. A deck that starts loading a track calls begin(); background copies of stem
  * files ask busy() and stand back while it is true, so they never share the USB with a loading track. */
 #define XZ_RAM_TRACK_LOAD_QUIET_MS 6000u
-/* Six seconds is a guess at how long a load takes. Whoever can read the stock player's load record calls
+/* Six seconds is a guess at how long a stock deck's load takes. Whoever can read the stock player's load record calls
  * loading_seen() for as long as a deck is still loading; busy() then stays true until two seconds after the
  * last sighting, and for at most a minute after begin() so a deck stuck in that state cannot hold stems off
  * for good. */
 #define XZ_RAM_TRACK_LOADING_HOLD_MS 2000u
 #define XZ_RAM_TRACK_LOADING_LIMIT_MS 60000u
+/* DECK 3/4 (extra_player.c): the load has the stick from begin() to its own end(), however short or long it is (a
+ * minute at most, for a read that hangs). Always in pairs, on any thread. end() comes before the load asks the stem
+ * service for anything: that may wait for the stem worker, which waits for this window. */
 void xz_ram_track_load_begin(void);
+void xz_ram_track_load_end(void);
+void xz_ram_native_load_begin(void);         /* a stock deck: its load can be seen to end, below */
+/* The same load, once its reader is open: the six seconds count from here. Not a new load: one that was seen loading
+ * while the reader opened, and is over by now, has been seen (a second begin() made such a load wait out the guess). */
+void xz_ram_native_load_opened(void);
 void xz_ram_track_loading_seen(void);
+/* Whoever reads the stock player's load records found none loading. The window of the newest stock load ends now, if
+ * that load had been seen loading since it began; it need not wait out the guess (stems waited up to 7 s for loads
+ * that were over). A load nobody saw keeps the six seconds. */
+void xz_ram_native_loads_settled(void);
 int xz_ram_track_load_busy(void);
 /* The USB has an order of use: a loading track, then the RAM copy of a playing track's own file, then stem
  * work. busy() is what stem work asks: it is also true while an original-file copy runs or waits its turn,
@@ -57,6 +69,24 @@ int xz_ram_assets_reserve(uint64_t);
  * watch xz_ram_track_refusals() and return the memory when the count moves: tracks come first. */
 int xz_ram_assets_reserve_yielding(uint64_t);
 uint32_t xz_ram_track_refusals(void);
+/* A track copy was refused for want of memory by somebody else than the ledger (the RAM disk, the address zone). */
+void xz_ram_track_refused(void);
+/* Asking again.
+ *
+ * A track copy that finds no memory is refused, and the stem pool gives some back when it sees the refusal, a second
+ * or two too late for the copy it was given back for. Nobody asked again, so that track was played from the stick
+ * until the next load, a stick that four decks' stems are read from as well: DECK 3/4 dropped out for up to a second
+ * whenever its queue was long. So both workers ask again by this record, one a loaded track, all zero to begin with.
+ *  - Want of memory: first after XZ_RAM_AGAIN_MS, then after twice as long each time. Every refusal takes memory from
+ *    the stems, and a track there is no room for at all must not empty their pool over and over.
+ *  - The tracks' own limit (XZ_RAM_TOTAL_LIMIT): no stem can help there. Looked at every XZ_RAM_AGAIN_MS, and asked
+ *    for only when the track fits, so nothing is refused and no message flickers meanwhile. */
+#ifndef XZ_RAM_AGAIN_MS
+#define XZ_RAM_AGAIN_MS 4000u
+#endif
+struct xz_ram_again { uint32_t at, wait; uint64_t bytes; int limit; };
+void xz_ram_again_refused(struct xz_ram_again *, int limit, uint64_t bytes);
+int xz_ram_again_due(struct xz_ram_again *); /* worker threads; the owner of the record holds its own lock */
 void xz_ram_assets_publish(uint64_t);
 void xz_ram_assets_cancel(uint64_t);
 void xz_ram_assets_release(uint64_t);

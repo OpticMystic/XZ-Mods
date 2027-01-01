@@ -417,7 +417,7 @@ static int ci_compare(const char *a,const char *b){
 }
 static int sort_paths(const void *a,const void *b){int c=ci_compare(a,b);return c?c:strcmp(a,b);}
 static int skipped_name(const char *name){
-    static const char *const skip[]={"PIONEER","DJPROFILE","DJPROFILES","VJ.Tools","CDJMODS","System Volume Information","$RECYCLE.BIN"};
+    static const char *const skip[]={"PIONEER","DJPROFILE","DJPROFILES","VJ.Tools","CDJMODS","XZ_STEMS","System Volume Information","$RECYCLE.BIN"};
     if(name[0]=='.')return 1;
     for(size_t i=0;i<sizeof(skip)/sizeof(skip[0]);i++)if(!ci_compare(name,skip[i]))return 1;
     return 0;

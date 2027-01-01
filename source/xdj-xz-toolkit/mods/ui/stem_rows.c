@@ -7,8 +7,11 @@ static void caption(struct xz_canvas c,const struct xz_ui_widget *a,const char *
  /* A long label (a reason such as NO TRACK LOADED) drops to the small face to stay in its slot. */
  if(scale==2&&xz_text_width(c,a->label,2,32)>a->w-12)scale=1;
  int y=compact?(a->h-12)/2:scale==1?8:4;
- xz_text(c,6-start,y,a->label,scale,32,color);
  int width=xz_text_width(c,value,1,16);
+ if(compact&&width>0){
+  int label_room=a->w-12-width-4;
+  if(label_room>0)xz_ui_chrome_fit(c,6-start,y,label_room,a->label,scale,color);
+ }else xz_text(c,6-start,y,a->label,scale,32,color);
  xz_text(c,a->w-6-width-start,compact?y:a->h-14,value,1,16,color);
 }
 /* Compact words for a reason when the full status would run into the label. */

@@ -24,6 +24,7 @@ parser.add_argument('--display-assets',action='store_true',help='Exercise raw ej
 parser.add_argument('--scalars',action='store_true',help='Exercise native title/wave/control identity getters')
 parser.add_argument('--attach-close',action='store_true',help='Exercise stock decoder reads during a slow stick close at RAM attach')
 parser.add_argument('--firmware', type=Path, default=HERE.parents[1] / 'vendor/decrypted_iso/pdj/extracted/pdj/rbp')
+parser.add_argument('--leak',action='store_true',help='Exercise RAM files that outlive their last descriptor')
 args = parser.parse_args()
 args.output.mkdir(parents=True, exist_ok=True)
 output = args.output.resolve()
@@ -91,7 +92,7 @@ subprocess.run(prefix + ['cc', *warnings, '-fsanitize=address,undefined', '-fno-
 assertion = subprocess.run(prefix + [linux(host), '--prove-assertions'], capture_output=True)
 if assertion.returncode == 0:
     raise ValueError('Disabled assertion acceptance')
-mode=['--attach-close'] if args.attach_close else ['--display-assets'] if args.display_assets else ['--scalars'] if args.scalars else ['--presentation'] if args.presentation else ['--stop-key'] if args.stop_key else ['--auto'] if args.auto else []
+mode=['--leak'] if args.leak else ['--attach-close'] if args.attach_close else ['--display-assets'] if args.display_assets else ['--scalars'] if args.scalars else ['--presentation'] if args.presentation else ['--stop-key'] if args.stop_key else ['--auto'] if args.auto else []
 host_result = subprocess.run(prefix + [linux(host)]+mode, check=True, capture_output=True, text=True, timeout=60)
 print(host_result.stdout.strip())
 arm = output / 'ram-arm-test'

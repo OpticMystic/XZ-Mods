@@ -102,9 +102,10 @@ static uint64_t xz_aiff_read(struct xz_aiff *a, size_t frames, float *out) {
    float sample;
    if (a->floating) memcpy(&sample, &value, sizeof sample);
    else {
-    int64_t signed_value = value;
-    if ((uint64_t)value & ((uint64_t)1 << (a->bits - 1))) signed_value -= (int64_t)((uint64_t)1 << a->bits);
-    sample = (float)((double)signed_value / (double)((uint64_t)1 << (a->bits - 1)));
+    uint32_t shifted = value << (32u - a->bits);
+    int32_t signed_value;
+    memcpy(&signed_value, &shifted, sizeof signed_value);
+    sample = (float)signed_value * (1.0f / 2147483648.0f);
    }
    if (!isfinite(sample)) return done;
    out[(done * 2) + i] = sample;

@@ -56,3 +56,11 @@ with tempfile.TemporaryDirectory(prefix='xz-shell-runtime-') as folder:
                        ['-o', str(bench)], check=True)
         subprocess.run([str(bench), '600'], check=True)
 print('PASS assertion rejection')
+# The core's pieces above are pure; the refresh has to call them. The lists' master key is taken after decks 3/4 and the
+# observed master are mapped: before that, or never, a late master observation blinks the lit rows.
+refresh = (ROOT / 'shell_runtime.c').read_text(encoding='utf-8')
+refresh = refresh[refresh.index('static void extra_refresh_locked('):]
+refresh = refresh[:refresh.index('\n}\n')]
+if not 0 <= refresh.find('xz_shrt_extra_map(&model') < refresh.find('xz_shrt_key_master(&key_hold,&model,track,mono)'):
+    raise RuntimeError('extra_refresh_locked does not take the master key after mapping decks 3/4')
+print('PASS the refresh takes the master key after mapping the decks')

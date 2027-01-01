@@ -20,13 +20,15 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import struct
 import sys
 import zlib
 
 import numpy as np
-from scipy.signal import butter, hilbert, resample_poly, sosfiltfilt
+from scipy.fft import ifft, rfft
+from scipy.signal import butter, firwin, resample_poly, sosfiltfilt
 
 STEMS = ('drums', 'harmonics', 'vocal')
 RATE = 96000  # the rate of roles that do not state one
@@ -80,6 +82,21 @@ def bytes_for_frames(frames, rate=RATE):
 BYTES_PER_MINUTE = bytes_for_frames(RATE * 60) - bytes_for_frames(0)
 
 
+def _hilbert_envelope(sig):
+    """Exact analytic-signal magnitude |hilbert(sig)| via real-input rfft + complex64 ifft."""
+    n = sig.shape[-1]
+    xf = rfft(sig, axis=-1)
+    full = np.zeros(sig.shape[:-1] + (n,), dtype=np.complex64)
+    if n % 2 == 0:
+        full[..., 0] = xf[..., 0]
+        full[..., 1:n // 2] = xf[..., 1:n // 2] * np.float32(2.0)
+        full[..., n // 2] = xf[..., n // 2]
+    else:
+        full[..., 0] = xf[..., 0]
+        full[..., 1:(n + 1) // 2] = xf[..., 1:] * np.float32(2.0)
+    return np.abs(ifft(full, axis=-1, overwrite_x=True))
+
+
 def analyse(pcm, scale, rate=RATE):
     """Per-column band amplitudes (n, 3) on 0..127 and overview heights (n,) on 0..31.
 
@@ -93,6 +110,15 @@ def analyse(pcm, scale, rate=RATE):
     step, (decimation, context) = column_frames(rate), PROFILES[rate]
     filters = [butter(FILTER_ORDER, band, 'bandpass', fs=rate / factor, output='sos')
                for band, factor in zip(BAND_HZ, decimation)]
+    fir_steps = []
+    previous = 1
+    for factor in sorted(set(decimation) - {1}):
+        down = factor // previous
+        fir_steps.append((factor, previous, down, firwin(2 * 10 * down + 1, 1.0 / down, window=('kaiser', 5.0)).astype(np.float32)))
+        previous = factor
+    by_factor = {}
+    for band, (sos, factor) in enumerate(zip(filters, decimation)):
+        by_factor.setdefault(factor, []).append((band, sos))
     detail = np.empty((count, 3), np.uint8)
     overview = np.empty(count, np.uint8)
     for first in range(0, count, CHUNK_COLUMNS):
@@ -100,14 +126,22 @@ def analyse(pcm, scale, rate=RATE):
         start = first * step
         mono = _mono(pcm, start - context, start + n * step + context, scale)
         decimated = {1: mono}
-        for factor in sorted(set(decimation) - {1}):
-            previous = max(decimated)
-            decimated[factor] = resample_poly(decimated[previous], 1, factor // previous)
-        for band, (sos, factor) in enumerate(zip(filters, decimation)):
+        for factor, prev, down, window in fir_steps:
+            decimated[factor] = resample_poly(decimated[prev], 1, down, window=window)
+        for factor, items in by_factor.items():
             margin, width = context // factor, step // factor
-            envelope = np.abs(hilbert(sosfiltfilt(sos, decimated[factor]).astype(np.float32)))
-            peak = envelope[margin:margin + n * width].reshape(n, width).max(axis=1)
-            detail[first:first + n, band] = np.minimum(DETAIL_FULL, np.rint(peak * DETAIL_FULL))
+            sig = decimated[factor]
+            if len(items) > 1:
+                filtered = np.stack([sosfiltfilt(sos, sig).astype(np.float32) for _, sos in items], axis=0)
+                envelopes = _hilbert_envelope(filtered)
+                for idx, (band, _) in enumerate(items):
+                    peak = envelopes[idx, margin:margin + n * width].reshape(n, width).max(axis=1)
+                    detail[first:first + n, band] = np.minimum(DETAIL_FULL, np.rint(peak * DETAIL_FULL))
+            else:
+                band, sos = items[0]
+                envelope = _hilbert_envelope(sosfiltfilt(sos, sig).astype(np.float32))
+                peak = envelope[margin:margin + n * width].reshape(n, width).max(axis=1)
+                detail[first:first + n, band] = np.minimum(DETAIL_FULL, np.rint(peak * DETAIL_FULL))
         peak = np.abs(mono[context:context + n * step]).reshape(n, step).max(axis=1)
         overview[first:first + n] = np.minimum(OVERVIEW_FULL, np.rint(peak * OVERVIEW_FULL))
     return detail, overview
@@ -117,7 +151,8 @@ def _mono(pcm, start, stop, scale):
     out = np.zeros(stop - start, np.float32)
     low, high = max(start, 0), min(stop, len(pcm))
     if high > low:
-        out[low - start:high - start] = pcm[low:high].astype(np.float32).sum(axis=1) * np.float32(scale)
+        seg = pcm[low:high]
+        out[low - start:high - start] = (seg[:, 0].astype(np.float32) + seg[:, 1].astype(np.float32)) * np.float32(scale)
     return out
 
 
@@ -184,29 +219,42 @@ def _roles(folder):
 MAGIC = {96000: (b'OVPGZ001', b'OVPGZ003'), 44100: (b'OVPGZ004',)}
 
 
-def _expand_role(path, frames, target, rate=RATE):
+def _decode_bundle_page(args):
+    path_name, number, magic, rate, payload, expanded, expected_sha = args
+    if magic == b'OVPGZ001':
+        page = zlib.decompressobj().decompress(payload, expanded + 1)
+    else:
+        import soundfile
+        pcm, decoded_rate = soundfile.read(io.BytesIO(payload), dtype='int16', always_2d=True)
+        if decoded_rate != rate:
+            raise ValueError(f'{path_name}: page {number} is not at {rate} Hz')
+        page = pcm.astype('<i2').tobytes()
+    if len(page) != expanded or hashlib.sha256(page).digest() != expected_sha:
+        raise ValueError(f'{path_name}: page {number} failed verification')
+    return page
+
+
+def _expand_role(path, frames, target, rate=RATE, pool=None):
     """Decode an OVPGZ001 (zlib) or OVPGZ003/OVPGZ004 (FLAC) role to raw s16le, checking every page hash."""
+    path_name = Path(path).name
     with open(path, 'rb') as source, open(target, 'wb') as output:
         header = source.read(24)
         magic, (page_bytes, count, total) = header[:8], struct.unpack('>IIQ', header[8:24])
         if magic not in MAGIC[rate] or page_bytes != PAGE_BYTES or total != frames * 4:
-            raise ValueError(f'{Path(path).name}: not a stem role of this bundle')
+            raise ValueError(f'{path_name}: not a stem role of this bundle')
         table = source.read(48 * count)
-        for number in range(count):
-            offset, compressed, expanded = struct.unpack_from('>QII', table, number * 48)
-            source.seek(offset)
-            payload = source.read(compressed)
-            if magic == b'OVPGZ001':
-                page = zlib.decompressobj().decompress(payload, expanded + 1)
-            else:
-                import soundfile
-                pcm, decoded_rate = soundfile.read(io.BytesIO(payload), dtype='int16', always_2d=True)
-                if decoded_rate != rate:
-                    raise ValueError(f'{Path(path).name}: page {number} is not at {rate} Hz')
-                page = pcm.astype('<i2').tobytes()
-            if len(page) != expanded or hashlib.sha256(page).digest() != table[number * 48 + 16:number * 48 + 48]:
-                raise ValueError(f'{Path(path).name}: page {number} failed verification')
-            output.write(page)
+        batch = 32
+        for first in range(0, count, batch):
+            tasks = []
+            for number in range(first, min(count, first + batch)):
+                offset, compressed, expanded = struct.unpack_from('>QII', table, number * 48)
+                source.seek(offset)
+                payload = source.read(compressed)
+                expected_sha = table[number * 48 + 16:number * 48 + 48]
+                tasks.append((path_name, number, magic, rate, payload, expanded, expected_sha))
+            pages = list(pool.map(_decode_bundle_page, tasks)) if pool is not None and len(tasks) > 1 else [_decode_bundle_page(t) for t in tasks]
+            for page in pages:
+                output.write(page)
 
 
 def _bundle(folder, scratch):
@@ -216,11 +264,18 @@ def _bundle(folder, scratch):
     frames, rate = runtime['frames'], int(runtime.get('sample_rate', RATE))
     if rate not in MAGIC:
         raise ValueError(f'Unsupported stem sample rate {rate}')
+    workers = max(1, min(12, os.cpu_count() or 1))
     stems = {}
-    for stem in STEMS:
-        raw = Path(scratch) / f'{stem}.s16le'
-        _expand_role(folder / f'stems-sidecar-{stem}.s16le.pgz', frames, raw, rate)
-        stems[stem] = RawPcm(raw, frames)
+    with ThreadPoolExecutor(max_workers=workers) as page_pool, \
+         ThreadPoolExecutor(max_workers=len(STEMS)) as stem_pool:
+        futures = {}
+        for stem in STEMS:
+            raw = Path(scratch) / f'{stem}.s16le'
+            futures[stem] = (raw, stem_pool.submit(_expand_role, folder / f'stems-sidecar-{stem}.s16le.pgz', frames, raw, rate, page_pool))
+        for stem in STEMS:
+            raw, future = futures[stem]
+            future.result()
+            stems[stem] = RawPcm(raw, frames)
     return stems, float(runtime.get('headroom_gain', 1)), rate
 
 

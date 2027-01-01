@@ -22,7 +22,8 @@ static xz_usb_result flush_pcm(void *p,uint32_t e,int d,uint32_t *g){(void)p;(vo
 static xz_usb_result position_pcm(void *p,uint32_t e,xz_usb_position *o){(void)p;(void)e;memset(o,0,sizeof *o);return XZ_USB_AGAIN;}
 static xz_usb_result transition_pcm(void *p,uint32_t e,int d,uint32_t g,const float *s,uint32_t n,uint64_t a,uint32_t *v){(void)p;(void)e;(void)d;(void)g;(void)s;(void)n;(void)a;(void)v;return XZ_USB_AGAIN;}
 static int resolve_track(int source,uint32_t id,struct xz_extra_track *out){memset(out,0,sizeof *out);out->source=source;out->track_id=id;out->track_bpm_x100=12000;snprintf(out->path,sizeof out->path,"%s/44100.wav",media_dir);return 0;}
-int xz_oc_bundle(const char *s,char *f,size_t n){(void)s;(void)f;(void)n;return -1;}
+struct xz_oc_open_options;
+int xz_oc_bundle_with(const char *s,char *f,size_t n, const struct xz_oc_open_options *options) { (void)options;(void)s;(void)f;(void)n;return -1;}
 int main(int argc,char **argv){
  assert(argc==3);media_dir=argv[1];
  struct xz_xp_env env={.sink={NULL,link_id,submit_pcm,flush_pcm,position_pcm,transition_pcm},.now_ms=test_now,.resolve=resolve_track};
@@ -42,7 +43,7 @@ int main(int argc,char **argv){
 #endif
  assert(snapshot.deck[0].wave.columns&&snapshot.deck[0].grid);
  event.load.track_id=2;assert(load(p,&p->deck[0],&event,1100,0));publish(p,&p->deck[0],1100);
- collect(&p->deck[0],1100+XZ_XP_RETIRE_MS+10000);
+ collect(p,&p->deck[0],1100+XZ_XP_RETIRE_MS+10000);
  if(!strcmp(argv[2],"shell")){
   assert(xz_shrt_band_peak((const uint8_t *)snapshot.deck[0].wave.columns,300)==43);
   struct xz_shell_column bins[30];assert(xz_shrt_bin_columns((const uint8_t *)snapshot.deck[0].wave.columns,300,43,bins,30)==30);
@@ -70,7 +71,7 @@ int main(int argc,char **argv){
   assert(atomic_load(&destroy_finished));puts("PASS teardown waits for the outstanding held frame without freeing on release");return 0;
  }
  xz_xp_release_analysis(&snapshot,&hold);assert(!snapshot.deck[0].wave.columns&&!snapshot.deck[0].grid);
- collect(&p->deck[0],1100+XZ_XP_RETIRE_MS+10000);assert(!p->deck[0].retired_count);
+ collect(p,&p->deck[0],1100+XZ_XP_RETIRE_MS+10000);assert(!p->deck[0].retired_count);
  xz_xp_read(p,&snapshot);assert(!snapshot.deck[0].wave.columns&&!snapshot.deck[0].grid);
 #endif
  xz_xp_destroy(p);printf("PASS %s consumes a coherent analysis across real LOAD and delayed collection\n",argv[2]);return 0;

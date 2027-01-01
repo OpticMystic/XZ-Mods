@@ -277,15 +277,14 @@ int xz_extra_lamp(const struct xz_extra_deck *d,uint32_t id){
  switch(id){
   /* p.45: paused at the cue, CUE lights and PLAY/PAUSE flashes. Playing: both lit (owner, stock deck).
      Paused away from the cue: CUE flashes (p.45 cue adjust). */
-  case XZ_LED_ID_PLAY_PAUSE:return !d->loaded?off:playing?on:flash;
+  case XZ_LED_ID_PLAY_PAUSE:return !d->loaded?off:playing&&!d->cue_play?on:flash;
   case XZ_LED_ID_CUE:return !d->loaded?off:playing||d->elapsed_ms==d->cue_ms?on:flash;
-  /* pp.47-48: adjusting one loop end flashes that button rapidly and turns the other off. Otherwise
-     both are lit while a track plays or loops (owner, stock deck). */
+  /* pp.47-48: adjusting one loop end flashes that button rapidly and turns the other off. In a loop both
+     flash, otherwise both are lit, also without a track (stock's Player::checkLedStat, 0x27f074). */
   case XZ_LED_ID_LOOP_IN:case XZ_LED_ID_LOOP_OUT:{
    int self=id==XZ_LED_ID_LOOP_IN?1:2;
-   if(!d->loaded)return off;
-   if(d->loop.edit)return d->loop.edit==self?flash:off;
-   return playing||d->loop.active?on:off;
+   if(!d->loaded||!d->loop.active)return on;
+   return !d->loop.edit||d->loop.edit==self?flash:off;
   }
   case XZ_LED_ID_RELOOP_EXIT:return d->loaded&&(d->loop.active||d->loop.stored)?on:off;
   case XZ_LED_ID_REVERSE:return d->loaded&&d->reverse?on:off;            /* p.42 */
@@ -341,8 +340,16 @@ static void release_sync_master(void *player,void *packet){
  xz_native_led_sync_master_release(&sync_master_owner[channel-1],
   valid?(void *)(uintptr_t)pointer:NULL,valid?(size_t)count*XZ_LED_RECORD_BYTES:0,count,channel);
 }
+extern int xz_ui_runtime_extra_pad_color(int,int,int,unsigned *,int *) __attribute__((weak));
 static int extra_pad_color(int deck,int pad,uint32_t *rgb,int *lit){
- (void)deck;return xz_extra_pad_led(&extra.deck[extra_side],pad,rgb,lit);
+ (void)deck;
+ /* Stem pads first, as on decks 1 and 2 (ui_runtime.c). */
+ unsigned stem_rgb=0;int stem_lit=0;
+ if(xz_ui_runtime_extra_pad_color&&extra.deck[extra_side].loaded&&
+    xz_ui_runtime_extra_pad_color(extra_side,extra.deck[extra_side].pad_mode,pad,&stem_rgb,&stem_lit)){
+  *rgb=stem_rgb;*lit=stem_lit;return XZ_LED_REPLACE;
+ }
+ return xz_extra_pad_led(&extra.deck[extra_side],pad,rgb,lit);
 }
 
 static void led_hook(void *player,void *packet) {

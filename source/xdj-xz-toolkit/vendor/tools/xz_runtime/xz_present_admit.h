@@ -89,4 +89,20 @@ static inline uint64_t xz_vsync_flywheel_plan(uint64_t anchor_us, uint64_t perio
     }
     return next;
 }
+/* Display background threads (vsync_waiter at FIFO 27 and framebuffer_presenter at FIFO 26 on CPU 1)
+ * must quiesce while Classic owns the screen (overlay inactive and async pipeline idle) so they never
+ * contend on kernel fb_info->lock or preempt Classic's RR 24 gui_task during stock flips. */
+static inline int xz_display_threads_quiesce(int overlay_active, int dp_active) {
+    return !overlay_active && !dp_active;
+}
+/* O(1) projection of the next blank strictly after now_us from anchor last_us (avoids long loops
+ * after returning from a quiesced Classic session). */
+static inline uint64_t xz_next_present_project(uint64_t last_us, uint64_t now_us, uint64_t period_us,
+                                               uint32_t *seq_io) {
+    if (!last_us || period_us < 12000u || period_us > 22000u) return last_us;
+    if (last_us > now_us) return last_us;
+    uint64_t steps = (now_us - last_us) / period_us + 1u;
+    if (seq_io) *seq_io += (uint32_t)steps;
+    return last_us + steps * period_us;
+}
 #endif

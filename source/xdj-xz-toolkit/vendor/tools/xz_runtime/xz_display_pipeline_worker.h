@@ -81,7 +81,7 @@ static int dp_start(void){
 }
 static void dp_cancel(int lost){
  uint32_t epoch=xz_dp_epoch(&dp_core,0);mods_pipeline_epoch(epoch,0,lost);
- dp_state=2;__atomic_store_n(&dp_waiter_requested,2u,__ATOMIC_RELEASE);
+ dp_set_state(2);__atomic_store_n(&dp_waiter_requested,2u,__ATOMIC_RELEASE);
 }
 /* Consumer never waits for preparation. It may remain quiescent until the
    previous producer exits and its own CPU2 affinity restoration succeeds. */
@@ -89,7 +89,7 @@ static int dp_drain(void){
  uint32_t idle=DP_COMPOSITOR_ASYNC_IDLE;
  if(!__atomic_compare_exchange_n(&dp_compositor,&idle,DP_COMPOSITOR_SERIAL,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)&&idle!=DP_COMPOSITOR_SERIAL)return 0;
  if(!dp_set_cpu(2)||xz_dp_load(&dp_waiter_applied)!=2)return 0;
- __atomic_store_n(&dp_render_owned,0u,__ATOMIC_RELEASE);dp_state=0;return 1;
+ __atomic_store_n(&dp_render_owned,0u,__ATOMIC_RELEASE);dp_set_state(0);return 1;
 }
 static int dp_activate(void){
  if(xz_dp_load(&dp_compositor)!=DP_COMPOSITOR_SERIAL||xz_dp_load(&dp_worker_state)!=1||!xz_dp_load(&dp_requested)||!mods_pipeline_eligible())return 0;
@@ -98,7 +98,7 @@ static int dp_activate(void){
  if(!mods_pipeline_epoch(epoch,1,0)){xz_dp_epoch(&dp_core,0);return 0;}
  __atomic_store_n(&dp_render_owned,1u,__ATOMIC_RELEASE);dp_resolved=0;
  if(!dp_set_cpu(3)){dp_cancel(0);return 0;}
- __atomic_store_n(&dp_waiter_requested,3u,__ATOMIC_RELEASE);dp_state=1;
+ __atomic_store_n(&dp_waiter_requested,3u,__ATOMIC_RELEASE);dp_set_state(1);
  __atomic_store_n(&dp_compositor,DP_COMPOSITOR_ASYNC_IDLE,__ATOMIC_RELEASE);return 1;
 }
 #endif
