@@ -203,11 +203,39 @@ static void test_beatmatch_and_master_handover(void){
  }
 }
 
+/* A DECK 1/2 that SYNC holds far from its slider (123 BPM under a 174.1 BPM master, slider at +8.35 %, seen on a unit on
+   2027-01-01): the frame's tempo is the slider's, so the lane goes by the speed of the sound. Beats stand above beats, and
+   the lane scrolls with the other one. The speed unknown: the frame's tempo, as before. */
+static void test_sync_far_from_the_slider(void){
+ static const int pps_values[]={32,48,64,96,128,192,256};
+ for(int zoom=0;zoom<7;zoom++)for(int stem=0;stem<2;stem++){
+  struct xz_shell u;struct xz_shell_model m,view;
+  xz_shell_init(&u);fx_model_four_players(&m,&track);
+  u.play_decks=2;u.zoom=zoom;u.display.wave_color=stem?XZ_SHELL_WAVE_STEMS:XZ_SHELL_WAVE_3BAND;
+  m.sides_extra=0;m.stem_layout_known=1;m.stem_layout=XZ_SHELL_STEMS_HIDDEN;
+  setup_deck(&m.deck[0],0,17410,0,16);setup_deck(&m.deck[1],1,12300,835,16);
+  m.deck[0].master=1;m.deck[1].master=0;m.deck[1].sync=1;m.deck[1].bpm_x100=17410;
+  m.deck[0].pitch_rate_ppm=1000000;m.deck[1].pitch_rate_ppm=1415447;
+  xz_shell_play_projection(&u,&m,&view);render(&u,&m,frame_a);
+  struct xz_shell_rect l0=xz_shell_play_rect(&view,XZ_SHELL_R_LANE,0),l1=xz_shell_play_rect(&view,XZ_SHELL_R_LANE,1);
+  struct sh_wave_axis ax=sh_axis(pps_values[zoom],&m.deck[0]);int ph=98+350;
+  for(int k=-4;k<=4;k++){
+   int x=ph+(int)(sh_axis_px(ax,grid[0][16+k].ms)-sh_axis_px(ax,grid[0][16].ms));
+   if(!k||x<99||x>796)continue;
+   cases++;
+   if(!check_tick_near(frame_a,l0,x,k%4==0)||!check_tick_near(frame_a,l1,x,k%4==0)){failures++;fprintf(stderr,"FAIL synced far from the slider: beat %d zoom=%d stem=%d x=%d\n",k,zoom,stem,x);}
+  }
+  m.deck[1].pitch_rate_ppm=0;cases++;
+  if(sh_axis(96,&m.deck[1]).rate!=10835u){failures++;fprintf(stderr,"FAIL speed unknown: not the frame's tempo\n");}
+ }
+}
+
 int main(void){
  fx_track_build(&track,7);
  test_pitch_fader_scales_smoothly();
  test_89_vs_178_alignment_and_scroll();
  test_beatmatch_and_master_handover();
+ test_sync_far_from_the_slider();
  printf("RESULT realtime pitch-scaled waveform cases=%u failures=%u\n",cases,failures);
  return failures?1:0;
 }

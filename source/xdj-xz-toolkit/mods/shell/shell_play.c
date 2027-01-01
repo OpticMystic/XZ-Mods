@@ -893,7 +893,7 @@ static int32_t slip_now(const struct xz_shell_model *m, const struct xz_shell_de
   uint32_t dt=m->clock_ms-d->slip_at_ms;
   if(dt<=0x7fffffffu){
    if(dt>XZ_SHELL_EXTRAPOLATE_MAX_MS)dt=XZ_SHELL_EXTRAPOLATE_MAX_MS;
-   int64_t rate=10000+(sh_has(d,XZ_SHELL_F_TEMPO)?d->tempo_x100:0);
+   int64_t rate=sh_pitch_rate(d);
    e+=(int64_t)dt*(rate<0?0:rate)/10000;
   }
  }
